@@ -26,6 +26,11 @@ message WithdrawRequest {
   int64 amount = 2;
 }
 
+// A command deciding nothing, for tests to read an account's state.
+message PeekRequest {
+  string account_id = 1;
+}
+
 message AccountEvent {
   oneof event {
     Opened opened = 1;

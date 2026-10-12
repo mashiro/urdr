@@ -131,7 +131,7 @@ Not built now; the design only keeps it open:
 
 1. (Done) Commands (§3), events with binary encoding (§4), projections and queries
    (§5), the PostgreSQL adapter, and the shopping-cart example application.
-2. Reactors, process managers and subscriptions (§6).
+2. (Done) Reactors, process managers and subscriptions (§6).
 3. Snapshots (§7), upcasters and crypto-shredding (§4).
 
 ## Not in scope (unless the owner adds it)

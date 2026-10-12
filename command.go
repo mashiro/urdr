@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
@@ -22,6 +23,7 @@ type Command[S, M any] struct {
 	typ    string
 	name   string
 	id     func(*M) string
+	encode func(*M) ([]byte, error)
 	fold   func(ctx context.Context, id string, upTo uint64) (S, uint64, error)
 	decide func(ctx context.Context, state S, cmd *M) ([]NewEvent, S, error)
 }
@@ -49,12 +51,13 @@ func NewCommand[S State[S, E], E proto.Message, M any, C interface {
 	*M
 	proto.Message
 }](stream *Stream[S, E], id func(C) string, decide Decide[S, E, C]) *Command[S, M] {
-	return &Command[S, M]{
-		app:  stream.app,
-		typ:  stream.typ,
-		name: string(C(new(M)).ProtoReflect().Descriptor().FullName()),
-		id:   func(m *M) string { return id(C(m)) },
-		fold: stream.fold,
+	c := &Command[S, M]{
+		app:    stream.app,
+		typ:    stream.typ,
+		name:   string(C(new(M)).ProtoReflect().Descriptor().FullName()),
+		id:     func(m *M) string { return id(C(m)) },
+		encode: func(m *M) ([]byte, error) { return proto.Marshal(C(m)) },
+		fold:   stream.fold,
 		decide: func(ctx context.Context, state S, cmd *M) ([]NewEvent, S, error) {
 			events, err := decide(state, ctx, C(cmd))
 			if err != nil {
@@ -70,6 +73,54 @@ func NewCommand[S State[S, E], E proto.Message, M any, C interface {
 			return out, state, nil
 		},
 	}
+	c.register(func(data []byte) (*M, error) {
+		m := new(M)
+		return m, proto.Unmarshal(data, C(m))
+	})
+	return c
+}
+
+// register lets scheduled commands of this message type run, unless the
+// type is bound more than once.
+func (c *Command[S, M]) register(decode func([]byte) (*M, error)) {
+	if _, bound := c.app.commands[c.name]; bound {
+		c.app.commands[c.name] = nil
+		return
+	}
+	c.app.commands[c.name] = func(ctx context.Context, key string, data []byte) error {
+		msg, err := decode(data)
+		if err != nil {
+			return internal(err)
+		}
+		req := connect.NewRequest(msg)
+		req.Header().Set(IdempotencyKeyHeader, key)
+		_, err = c.Execute(ctx, req)
+		return err
+	}
+}
+
+// Send runs the command on behalf of a reaction, with an id derived from
+// the reaction's event: a retried reaction gets the first outcome.
+func (c *Command[S, M]) Send(ctx context.Context, cause Cause, msg *M) (Result[S], error) {
+	req := connect.NewRequest(msg)
+	req.Header().Set(IdempotencyKeyHeader, cause.reaction().nextKey())
+	return c.Execute(ctx, req)
+}
+
+// Schedule makes Run send the command at a time, on behalf of a reaction:
+// the schedule is stored with the reaction, and the command carries an id
+// derived from the reaction's event. It fails when the message type is bound
+// to more than one Command, since Run could not tell which to run.
+func (c *Command[S, M]) Schedule(ctx context.Context, cause Cause, at time.Time, msg *M) error {
+	if c.app.commands[c.name] == nil {
+		return fmt.Errorf("urdr: %s is bound to more than one command, so it cannot be scheduled", c.name)
+	}
+	data, err := c.encode(msg)
+	if err != nil {
+		return err
+	}
+	rc := cause.reaction()
+	return c.app.store.Schedule(ctx, rc.tx, Scheduled{Key: rc.nextKey(), Command: c.name, Data: data, Due: at})
 }
 
 // Handle runs the command and responds with where its events landed.

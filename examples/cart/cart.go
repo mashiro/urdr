@@ -103,6 +103,7 @@ func projectTotals(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*cartv1.Cart
 
 // Server implements the CartService.
 type Server struct {
+	carts      *urdr.Stream[Cart, *cartv1.CartEvent]
 	addItem    *urdr.Command[Cart, cartv1.AddItemRequest]
 	removeItem *urdr.Command[Cart, cartv1.RemoveItemRequest]
 	totals     *urdr.Background
@@ -127,11 +128,17 @@ func New(ctx context.Context, db *sql.DB) (*urdr.App, *Server, error) {
 		return nil, nil, err
 	}
 	return app, &Server{
+		carts:      carts,
 		addItem:    urdr.NewCommand(carts, (*cartv1.AddItemRequest).GetCartId, Cart.AddItem),
 		removeItem: urdr.NewCommand(carts, (*cartv1.RemoveItemRequest).GetCartId, Cart.RemoveItem),
 		totals:     totals,
 		db:         db,
 	}, nil
+}
+
+// Carts is the cart stream type, for exposing its events.
+func (s *Server) Carts() *urdr.Stream[Cart, *cartv1.CartEvent] {
+	return s.carts
 }
 
 func (s *Server) AddItem(ctx context.Context, req *connect.Request[cartv1.AddItemRequest]) (*connect.Response[urdrv1.CommandResult], error) {

@@ -70,6 +70,7 @@ type fixture struct {
 	open     *urdr.Command[Account, testv1.OpenRequest]
 	deposit  *urdr.Command[Account, testv1.DepositRequest]
 	withdraw *urdr.Command[Account, testv1.WithdrawRequest]
+	peek     *urdr.Command[Account, testv1.PeekRequest]
 }
 
 func newFixture(t *testing.T, opts ...urdr.Option) *fixture {
@@ -84,6 +85,8 @@ func newFixture(t *testing.T, opts ...urdr.Option) *fixture {
 		open:     urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount),
 		deposit:  urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit),
 		withdraw: urdr.NewCommand(accounts, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw),
+		peek: urdr.NewCommand(accounts, (*testv1.PeekRequest).GetAccountId,
+			func(Account, context.Context, *testv1.PeekRequest) ([]*testv1.AccountEvent, error) { return nil, nil }),
 	}
 	return f
 }

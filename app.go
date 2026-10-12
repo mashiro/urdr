@@ -8,8 +8,12 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"connectrpc.com/connect"
 )
 
 // App holds an application's streams and projections. Register them before
@@ -22,7 +26,15 @@ type App struct {
 	projections map[string]bool
 	inline      map[string][]recordHandler
 	background  []*Background
-	wake        signal
+	reactors    []*Reactor
+	// commands runs scheduled commands by message name; nil marks a
+	// message bound to more than one command.
+	commands map[string]func(ctx context.Context, key string, data []byte) error
+	// wake announces appended events and advanced projections; due, new
+	// scheduled commands.
+	wake, due signal
+	// listening reports whether notifications are arriving in this process.
+	listening atomic.Bool
 }
 
 // recordHandler applies one stored event to a projection.
@@ -51,6 +63,7 @@ func New(store Store, opts ...Option) *App {
 		streams:     map[string]bool{},
 		projections: map[string]bool{},
 		inline:      map[string][]recordHandler{},
+		commands:    map[string]func(context.Context, string, []byte) error{},
 	}
 	for _, opt := range opts {
 		opt(a)
@@ -64,14 +77,19 @@ func (a *App) Migrate(ctx context.Context) error {
 	return a.store.Migrate(ctx)
 }
 
-// Run runs the background projections, and purges expired command ids when
-// a retention is set, until ctx ends.
+// Run runs the background projections, the reactors and the scheduled
+// commands, and purges expired command ids when a retention is set, until
+// ctx ends.
 func (a *App) Run(ctx context.Context) error {
 	var wg sync.WaitGroup
 	wg.Go(func() { a.listen(ctx) })
 	for _, b := range a.background {
 		wg.Go(func() { b.run(ctx) })
 	}
+	for _, r := range a.reactors {
+		wg.Go(func() { r.run(ctx) })
+	}
+	wg.Go(func() { a.schedule(ctx) })
 	if a.retention > 0 {
 		wg.Go(func() { a.purge(ctx) })
 	}
@@ -84,13 +102,26 @@ const retryDelay = time.Second
 
 func (a *App) listen(ctx context.Context) {
 	for {
-		err := a.store.Listen(ctx, a.wake.broadcast)
+		err := a.store.Listen(ctx, func(n Notice) {
+			a.listening.Store(true)
+			switch n {
+			case NoticeListening:
+				a.wake.broadcast()
+				a.due.broadcast()
+			case NoticeEvents:
+				a.wake.broadcast()
+			case NoticeScheduled:
+				a.due.broadcast()
+			}
+		})
+		a.listening.Store(false)
 		if ctx.Err() != nil {
 			return
 		}
 		slog.WarnContext(ctx, "urdr: listening for new events failed; retrying", "err", err)
 		// Catch up on whatever was missed while not listening.
 		a.wake.broadcast()
+		a.due.broadcast()
 		if !sleep(ctx, retryDelay) {
 			return
 		}
@@ -107,6 +138,89 @@ func (a *App) purge(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// maxScheduleWait bounds how long Run waits before checking the scheduled
+// commands again.
+const maxScheduleWait = time.Minute
+
+// schedule runs scheduled commands when they are due.
+func (a *App) schedule(ctx context.Context) {
+	for {
+		woken := a.due.wait()
+		due, next, err := a.store.Due(ctx, batchSize)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			slog.WarnContext(ctx, "urdr: reading scheduled commands failed; retrying", "err", err)
+			if !sleep(ctx, retryDelay) {
+				return
+			}
+			continue
+		}
+		failed := false
+		for _, s := range due {
+			if !a.fire(ctx, s) {
+				failed = true
+			}
+		}
+		if len(due) == batchSize && !failed {
+			continue
+		}
+		wait := maxScheduleWait
+		if next >= 0 && next < wait {
+			wait = next
+		}
+		if failed {
+			wait = min(wait, retryDelay)
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-woken:
+		case <-t.C:
+		}
+		t.Stop()
+	}
+}
+
+// fire runs a due command. A decision, accepted or rejected, clears it;
+// an outage or a lost race leaves it for a retry, reported by false.
+func (a *App) fire(ctx context.Context, s Scheduled) bool {
+	run := a.commands[s.Command]
+	if run == nil {
+		slog.ErrorContext(ctx, "urdr: a scheduled command has no single binding", "command", s.Command, "key", s.Key)
+		return false
+	}
+	err := run(ctx, s.Key, s.Data)
+	if err != nil && !isDecision(err) {
+		if ctx.Err() == nil {
+			slog.WarnContext(ctx, "urdr: a scheduled command failed; retrying", "command", s.Command, "key", s.Key, "err", err)
+		}
+		return false
+	}
+	if err != nil {
+		slog.InfoContext(ctx, "urdr: a scheduled command was rejected", "command", s.Command, "key", s.Key, "err", err)
+	}
+	if err := a.store.Unschedule(ctx, s.Key); err != nil {
+		if ctx.Err() == nil {
+			slog.WarnContext(ctx, "urdr: clearing a scheduled command failed", "key", s.Key, "err", err)
+		}
+		return false
+	}
+	return true
+}
+
+// isDecision reports whether a command's error is its decision (recorded
+// under its key) rather than an outage or a lost race.
+func isDecision(err error) bool {
+	return !slices.Contains([]connect.Code{
+		connect.CodeInternal, connect.CodeUnknown, connect.CodeAborted, connect.CodeUnavailable,
+		connect.CodeCanceled, connect.CodeDeadlineExceeded,
+	}, connect.CodeOf(err))
 }
 
 func (a *App) addProjection(name string) {

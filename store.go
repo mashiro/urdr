@@ -54,13 +54,55 @@ type Store interface {
 	// position (ErrUnknownPosition when there is no such event).
 	Reached(ctx context.Context, projection string, position uint64) (bool, error)
 
-	// Listen calls wake once it is listening, and again whenever events are
-	// appended or a projection advances, until ctx ends or the connection
-	// fails.
-	Listen(ctx context.Context, wake func()) error
+	// ReadAfter reads up to limit events after the event at the position
+	// (from the first when it is 0), in the order Advance reads them, and
+	// reports whether committed events are held back
+	// (ErrUnknownPosition when no event has the position).
+	ReadAfter(ctx context.Context, position uint64, limit int) (records []Record, held bool, err error)
+
+	// Skip records, in a reactor's Advance transaction, an event it gave
+	// up on.
+	Skip(ctx context.Context, tx *sql.Tx, reactor string, position uint64, reason string) error
+
+	// Schedule records, in a reactor's Advance transaction, a command to
+	// run when due; a key already scheduled keeps its first schedule.
+	Schedule(ctx context.Context, tx *sql.Tx, s Scheduled) error
+
+	// Due returns up to limit scheduled commands that are due, and how long
+	// until the earliest later one is (negative when there is none).
+	Due(ctx context.Context, limit int) (due []Scheduled, next time.Duration, err error)
+
+	// Unschedule deletes a scheduled command.
+	Unschedule(ctx context.Context, key string) error
+
+	// Listen calls notify with NoticeListening once it is listening, then
+	// with what changed, until ctx ends or the connection fails.
+	Listen(ctx context.Context, notify func(Notice)) error
 
 	// Purge deletes outcomes older than the retention.
 	Purge(ctx context.Context, retention time.Duration) error
+}
+
+// Notice is what Listen announces.
+type Notice int
+
+const (
+	// NoticeListening: Listen is listening; anything may have changed.
+	NoticeListening Notice = iota
+	// NoticeEvents: events were appended or a projection advanced.
+	NoticeEvents
+	// NoticeScheduled: a command was scheduled.
+	NoticeScheduled
+)
+
+// Scheduled is a command to run when due.
+type Scheduled struct {
+	// Key is the command's Idempotency-Key.
+	Key string
+	// Command is the command message's full name.
+	Command string
+	Data    []byte
+	Due     time.Time
 }
 
 // StreamRef names a stream.

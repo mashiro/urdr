@@ -101,10 +101,6 @@ func (p *Background) on(streamType string, h recordHandler) {
 // projection to reach.
 const PositionHeader = "Urdr-Position"
 
-// pollInterval bounds how long Await waits between checks when no
-// notification arrives, as when Run is not running in this process.
-const pollInterval = 100 * time.Millisecond
-
 // Await waits until the projection has applied the event at the position in
 // the request's Urdr-Position header, so a query reads the client's own
 // writes. It returns at once without the header.
@@ -120,6 +116,7 @@ func (p *Background) Await(ctx context.Context, req connect.AnyRequest) error {
 	if position == 0 {
 		return nil
 	}
+	w := waiter{app: p.app}
 	for {
 		woken := p.app.wake.wait()
 		if err := p.Err(); err != nil {
@@ -135,15 +132,10 @@ func (p *Background) Await(ctx context.Context, req connect.AnyRequest) error {
 		if reached {
 			return nil
 		}
-		t := time.NewTimer(pollInterval)
-		select {
-		case <-ctx.Done():
-			t.Stop()
+		// Events this projection waits on may be held back too.
+		if !w.wait(ctx, woken, true) {
 			return ctx.Err()
-		case <-woken:
-		case <-t.C:
 		}
-		t.Stop()
 	}
 }
 
@@ -158,60 +150,17 @@ func (p *Background) Err() error {
 // transaction.
 const batchSize = 100
 
-// heldDelay bounds how long a background projection waits before checking
-// again for events held back by an older transaction.
-const heldDelay = 500 * time.Millisecond
-
 func (p *Background) run(ctx context.Context) {
-	held := time.Millisecond
-	for {
-		woken := p.app.wake.wait()
-		n, isHeld, err := p.app.store.Advance(ctx, p.name, batchSize, p.apply)
-		if ctx.Err() != nil {
-			return
-		}
-		if ae := (applyError{}); errors.As(err, &ae) {
-			// The batch rolled back; apply the events before the failing one.
-			if ae.index > 0 {
-				if _, _, err := p.app.store.Advance(ctx, p.name, ae.index, p.apply); err != nil && ctx.Err() == nil {
-					slog.WarnContext(ctx, "urdr: applying the events before a failing one failed", "projection", p.name, "err", err)
-				}
+	follow(ctx, p.app, p.name, batchSize, p.apply, func(ae applyError) bool {
+		// The batch rolled back; apply the events before the failing one.
+		if ae.index > 0 {
+			if _, _, err := p.app.store.Advance(ctx, p.name, ae.index, p.apply); err != nil && ctx.Err() == nil {
+				slog.WarnContext(ctx, "urdr: applying the events before a failing one failed", "projection", p.name, "err", err)
 			}
-			p.stop(ctx, ae.err)
-			return
 		}
-		if err != nil {
-			slog.WarnContext(ctx, "urdr: advancing a projection failed; retrying", "projection", p.name, "err", err)
-			if !sleep(ctx, retryDelay) {
-				return
-			}
-			continue
-		}
-		if n == batchSize {
-			continue
-		}
-		if !isHeld {
-			held = time.Millisecond
-			select {
-			case <-ctx.Done():
-				return
-			case <-woken:
-			}
-			continue
-		}
-		// The older transaction may be in another database, whose commit
-		// is not announced here.
-		t := time.NewTimer(held)
-		select {
-		case <-ctx.Done():
-			t.Stop()
-			return
-		case <-woken:
-		case <-t.C:
-		}
-		t.Stop()
-		held = min(held*2, heldDelay)
-	}
+		p.stop(ctx, ae.err)
+		return false
+	}, func() {})
 }
 
 func (p *Background) apply(ctx context.Context, tx *sql.Tx, records []Record) error {

@@ -21,9 +21,12 @@ import (
 //go:embed schema.sql
 var schema string
 
-// channel is the LISTEN/NOTIFY channel announcing appended events and
-// advanced projections.
-const channel = "urdr"
+// channel is the LISTEN/NOTIFY channel; its payloads say what changed.
+const (
+	channel         = "urdr"
+	payloadEvents   = "events"
+	payloadSchedule = "schedule"
+)
 
 // Store stores urdr's events in PostgreSQL.
 type Store struct {
@@ -100,7 +103,7 @@ func (s *Store) Append(ctx context.Context, a urdr.Append, inline func(context.C
 			if err := inline(ctx, tx, records); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, `SELECT pg_notify($1, '')`, channel); err != nil {
+			if _, err := tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, channel, payloadEvents); err != nil {
 				return err
 			}
 		}
@@ -198,37 +201,12 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, `
-			SELECT tx_id::text, position, stream_type, stream_id, version, recorded_at, data FROM urdr_events
-			WHERE (tx_id, position) > ($1::xid8, $2) AND tx_id < pg_snapshot_xmin(pg_current_snapshot())
-			ORDER BY tx_id, position
-			LIMIT $3`, txID, position, limit)
+		records, lastTx, h, err := readAfter(ctx, tx, txID, position, limit)
 		if err != nil {
 			return err
 		}
-		var records []urdr.Record
-		for rows.Next() {
-			var r urdr.Record
-			if err := rows.Scan(&txID, &r.Position, &r.Stream.Type, &r.Stream.ID, &r.Version, &r.RecordedAt, &r.Data); err != nil {
-				_ = rows.Close()
-				return err
-			}
-			records = append(records, r)
-			// txID and position now mark the last event read.
-			position = int64(r.Position)
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
+		held = h
 		n = len(records)
-		if n < limit {
-			if err := tx.QueryRowContext(ctx, `
-				SELECT EXISTS (SELECT FROM urdr_events
-				WHERE (tx_id, position) > ($1::xid8, $2) AND tx_id >= pg_snapshot_xmin(pg_current_snapshot()))`,
-				txID, position).Scan(&held); err != nil {
-				return err
-			}
-		}
 		if n == 0 {
 			return nil
 		}
@@ -238,13 +216,148 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO urdr_projections (name, tx_id, position) VALUES ($1, $2::xid8, $3)
 			ON CONFLICT (name) DO UPDATE SET tx_id = excluded.tx_id, position = excluded.position`,
-			projection, txID, position); err != nil {
+			projection, lastTx, int64(records[n-1].Position)); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `SELECT pg_notify($1, '')`, channel)
+		_, err = tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, channel, payloadEvents)
 		return err
 	})
 	return n, held, err
+}
+
+// querier is a *sql.DB or a *sql.Tx.
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// readAfter reads up to limit events after (txID, position) in (tx_id,
+// position) order, only from transactions older than every running one: an
+// event's transaction may commit after one with a later position, and
+// reading by position alone would pass it over. It returns the events, the
+// last one's transaction id, and whether committed events are held back by
+// a running transaction.
+func readAfter(ctx context.Context, q querier, txID string, position int64, limit int) ([]urdr.Record, string, bool, error) {
+	// One horizon for both the read and the held check: a transaction in
+	// another database ending between them would otherwise hide events from
+	// both, and its end is not announced here.
+	var horizon string
+	if err := q.QueryRowContext(ctx, `SELECT pg_snapshot_xmin(pg_current_snapshot())::text`).Scan(&horizon); err != nil {
+		return nil, "", false, err
+	}
+	rows, err := q.QueryContext(ctx, `
+		SELECT tx_id::text, position, stream_type, stream_id, version, recorded_at, data FROM urdr_events
+		WHERE (tx_id, position) > ($1::xid8, $2) AND tx_id < $3::xid8
+		ORDER BY tx_id, position
+		LIMIT $4`, txID, position, horizon, limit)
+	if err != nil {
+		return nil, "", false, err
+	}
+	defer func() { _ = rows.Close() }()
+	var records []urdr.Record
+	for rows.Next() {
+		var r urdr.Record
+		if err := rows.Scan(&txID, &r.Position, &r.Stream.Type, &r.Stream.ID, &r.Version, &r.RecordedAt, &r.Data); err != nil {
+			return nil, "", false, err
+		}
+		records = append(records, r)
+		position = int64(r.Position)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", false, err
+	}
+	var held bool
+	if len(records) < limit {
+		if err := q.QueryRowContext(ctx, `
+			SELECT EXISTS (SELECT FROM urdr_events
+			WHERE (tx_id, position) > ($1::xid8, $2) AND tx_id >= $3::xid8)`,
+			txID, position, horizon).Scan(&held); err != nil {
+			return nil, "", false, err
+		}
+	}
+	return records, txID, held, nil
+}
+
+// ReadAfter implements urdr.Store.
+func (s *Store) ReadAfter(ctx context.Context, position uint64, limit int) ([]urdr.Record, bool, error) {
+	txID := "0"
+	if position > 0 {
+		err := s.db.QueryRowContext(ctx, `SELECT tx_id::text FROM urdr_events WHERE position = $1`, int64(position)).Scan(&txID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, false, urdr.ErrUnknownPosition
+		}
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	records, _, held, err := readAfter(ctx, s.db, txID, int64(position), limit)
+	return records, held, err
+}
+
+// Skip implements urdr.Store.
+func (s *Store) Skip(ctx context.Context, tx *sql.Tx, reactor string, position uint64, reason string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO urdr_skipped (name, position, error) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+		reactor, int64(position), reason)
+	return err
+}
+
+// Schedule implements urdr.Store.
+func (s *Store) Schedule(ctx context.Context, tx *sql.Tx, sc urdr.Scheduled) error {
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO urdr_schedule (key, command, data, due_at) VALUES ($1, $2, $3, $4)
+		ON CONFLICT (key) DO NOTHING`, sc.Key, sc.Command, sc.Data, sc.Due); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, channel, payloadSchedule)
+	return err
+}
+
+// Due implements urdr.Store.
+func (s *Store) Due(ctx context.Context, limit int) ([]urdr.Scheduled, time.Duration, error) {
+	var due []urdr.Scheduled
+	next := time.Duration(-1)
+	// One transaction, so both queries compare with the same now(): a
+	// command falling due between them would otherwise be in neither.
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT key, command, data, due_at FROM urdr_schedule WHERE due_at <= now()
+			ORDER BY due_at LIMIT $1`, limit)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var sc urdr.Scheduled
+			if err := rows.Scan(&sc.Key, &sc.Command, &sc.Data, &sc.Due); err != nil {
+				return err
+			}
+			due = append(due, sc)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		// Measured by the database's clock, which due times are compared
+		// with.
+		var seconds sql.NullFloat64
+		if err := tx.QueryRowContext(ctx, `
+			SELECT extract(epoch FROM min(due_at) - now()) FROM urdr_schedule WHERE due_at > now()`).Scan(&seconds); err != nil {
+			return err
+		}
+		if seconds.Valid {
+			next = time.Duration(seconds.Float64 * float64(time.Second))
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	return due, next, nil
+}
+
+// Unschedule implements urdr.Store.
+func (s *Store) Unschedule(ctx context.Context, key string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM urdr_schedule WHERE key = $1`, key)
+	return err
 }
 
 // Reached implements urdr.Store.
@@ -261,7 +374,7 @@ func (s *Store) Reached(ctx context.Context, projection string, position uint64)
 }
 
 // Listen implements urdr.Store.
-func (s *Store) Listen(ctx context.Context, wake func()) error {
+func (s *Store) Listen(ctx context.Context, notify func(urdr.Notice)) error {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return err
@@ -277,14 +390,20 @@ func (s *Store) Listen(ctx context.Context, wake func()) error {
 		if _, listenErr = c.Conn().Exec(ctx, "LISTEN "+channel); listenErr != nil {
 			return driver.ErrBadConn
 		}
-		wake()
+		notify(urdr.NoticeListening)
 		for {
-			if _, listenErr = c.Conn().WaitForNotification(ctx); listenErr != nil {
+			n, err := c.Conn().WaitForNotification(ctx)
+			if err != nil {
 				// The connection is listening, or broken; either way it
 				// must not go back to the pool.
+				listenErr = err
 				return driver.ErrBadConn
 			}
-			wake()
+			if n.Payload == payloadSchedule {
+				notify(urdr.NoticeScheduled)
+			} else {
+				notify(urdr.NoticeEvents)
+			}
 		}
 	})
 	return listenErr

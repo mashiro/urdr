@@ -1,5 +1,5 @@
-// Command cart serves the example application on DATABASE_URL, at ADDR
-// (":8080" by default).
+// Command cart serves the example application, and its events for other
+// services to follow, on DATABASE_URL, at ADDR (":8080" by default).
 package main
 
 import (
@@ -13,8 +13,10 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/examples/cart"
 	"github.com/mashiro/urdr/examples/cart/gen/cart/v1/cartv1connect"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 )
 
 func main() {
@@ -36,6 +38,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.Handle(cartv1connect.NewCartServiceHandler(server))
+	mux.Handle(urdrv1connect.NewEventServiceHandler(urdr.NewEventService(app, server.Carts())))
 	srv := &http.Server{Addr: cmp.Or(os.Getenv("ADDR"), ":8080"), Handler: mux, Protocols: new(http.Protocols)}
 	srv.Protocols.SetHTTP1(true)
 	srv.Protocols.SetUnencryptedHTTP2(true)

@@ -9,6 +9,8 @@ package urdrv1
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
+	anypb "google.golang.org/protobuf/types/known/anypb"
+	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	reflect "reflect"
 	unsafe "unsafe"
 )
@@ -111,27 +113,333 @@ func (b0 CommandResult_builder) Build() *CommandResult {
 	return m0
 }
 
+type SubscribeRequest struct {
+	state            protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_After uint64                 `protobuf:"varint,1,opt,name=after,proto3"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *SubscribeRequest) Reset() {
+	*x = SubscribeRequest{}
+	mi := &file_urdr_v1_urdr_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SubscribeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SubscribeRequest) ProtoMessage() {}
+
+func (x *SubscribeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_urdr_v1_urdr_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *SubscribeRequest) GetAfter() uint64 {
+	if x != nil {
+		return x.xxx_hidden_After
+	}
+	return 0
+}
+
+func (x *SubscribeRequest) SetAfter(v uint64) {
+	x.xxx_hidden_After = v
+}
+
+type SubscribeRequest_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	// The position of the last event the subscriber has; 0 for all events.
+	After uint64
+}
+
+func (b0 SubscribeRequest_builder) Build() *SubscribeRequest {
+	m0 := &SubscribeRequest{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_After = b.After
+	return m0
+}
+
+type SubscribeResponse struct {
+	state            protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Event *Event                 `protobuf:"bytes,1,opt,name=event,proto3"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *SubscribeResponse) Reset() {
+	*x = SubscribeResponse{}
+	mi := &file_urdr_v1_urdr_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SubscribeResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SubscribeResponse) ProtoMessage() {}
+
+func (x *SubscribeResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_urdr_v1_urdr_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *SubscribeResponse) GetEvent() *Event {
+	if x != nil {
+		return x.xxx_hidden_Event
+	}
+	return nil
+}
+
+func (x *SubscribeResponse) SetEvent(v *Event) {
+	x.xxx_hidden_Event = v
+}
+
+func (x *SubscribeResponse) HasEvent() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Event != nil
+}
+
+func (x *SubscribeResponse) ClearEvent() {
+	x.xxx_hidden_Event = nil
+}
+
+type SubscribeResponse_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	Event *Event
+}
+
+func (b0 SubscribeResponse_builder) Build() *SubscribeResponse {
+	m0 := &SubscribeResponse{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_Event = b.Event
+	return m0
+}
+
+// A stored event.
+type Event struct {
+	state                 protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_StreamType string                 `protobuf:"bytes,1,opt,name=stream_type,json=streamType,proto3"`
+	xxx_hidden_StreamId   string                 `protobuf:"bytes,2,opt,name=stream_id,json=streamId,proto3"`
+	xxx_hidden_Version    uint64                 `protobuf:"varint,3,opt,name=version,proto3"`
+	xxx_hidden_Position   uint64                 `protobuf:"varint,4,opt,name=position,proto3"`
+	xxx_hidden_RecordedAt *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=recorded_at,json=recordedAt,proto3"`
+	xxx_hidden_Event      *anypb.Any             `protobuf:"bytes,6,opt,name=event,proto3"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *Event) Reset() {
+	*x = Event{}
+	mi := &file_urdr_v1_urdr_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Event) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Event) ProtoMessage() {}
+
+func (x *Event) ProtoReflect() protoreflect.Message {
+	mi := &file_urdr_v1_urdr_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *Event) GetStreamType() string {
+	if x != nil {
+		return x.xxx_hidden_StreamType
+	}
+	return ""
+}
+
+func (x *Event) GetStreamId() string {
+	if x != nil {
+		return x.xxx_hidden_StreamId
+	}
+	return ""
+}
+
+func (x *Event) GetVersion() uint64 {
+	if x != nil {
+		return x.xxx_hidden_Version
+	}
+	return 0
+}
+
+func (x *Event) GetPosition() uint64 {
+	if x != nil {
+		return x.xxx_hidden_Position
+	}
+	return 0
+}
+
+func (x *Event) GetRecordedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.xxx_hidden_RecordedAt
+	}
+	return nil
+}
+
+func (x *Event) GetEvent() *anypb.Any {
+	if x != nil {
+		return x.xxx_hidden_Event
+	}
+	return nil
+}
+
+func (x *Event) SetStreamType(v string) {
+	x.xxx_hidden_StreamType = v
+}
+
+func (x *Event) SetStreamId(v string) {
+	x.xxx_hidden_StreamId = v
+}
+
+func (x *Event) SetVersion(v uint64) {
+	x.xxx_hidden_Version = v
+}
+
+func (x *Event) SetPosition(v uint64) {
+	x.xxx_hidden_Position = v
+}
+
+func (x *Event) SetRecordedAt(v *timestamppb.Timestamp) {
+	x.xxx_hidden_RecordedAt = v
+}
+
+func (x *Event) SetEvent(v *anypb.Any) {
+	x.xxx_hidden_Event = v
+}
+
+func (x *Event) HasRecordedAt() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_RecordedAt != nil
+}
+
+func (x *Event) HasEvent() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Event != nil
+}
+
+func (x *Event) ClearRecordedAt() {
+	x.xxx_hidden_RecordedAt = nil
+}
+
+func (x *Event) ClearEvent() {
+	x.xxx_hidden_Event = nil
+}
+
+type Event_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	// The stream type, e.g. "cart".
+	StreamType string
+	// The stream id, e.g. "42".
+	StreamId string
+	// The event's version in its stream.
+	Version uint64
+	// The event's global position.
+	Position   uint64
+	RecordedAt *timestamppb.Timestamp
+	// The stream type's event union, e.g. a cart.v1.CartEvent.
+	Event *anypb.Any
+}
+
+func (b0 Event_builder) Build() *Event {
+	m0 := &Event{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_StreamType = b.StreamType
+	x.xxx_hidden_StreamId = b.StreamId
+	x.xxx_hidden_Version = b.Version
+	x.xxx_hidden_Position = b.Position
+	x.xxx_hidden_RecordedAt = b.RecordedAt
+	x.xxx_hidden_Event = b.Event
+	return m0
+}
+
 var File_urdr_v1_urdr_proto protoreflect.FileDescriptor
 
 const file_urdr_v1_urdr_proto_rawDesc = "" +
 	"\n" +
-	"\x12urdr/v1/urdr.proto\x12\aurdr.v1\"b\n" +
+	"\x12urdr/v1/urdr.proto\x12\aurdr.v1\x1a\x19google/protobuf/any.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"b\n" +
 	"\rCommandResult\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x04R\aversion\x12\x1a\n" +
-	"\bposition\x18\x03 \x01(\x04R\bpositionB\x81\x01\n" +
+	"\bposition\x18\x03 \x01(\x04R\bposition\"(\n" +
+	"\x10SubscribeRequest\x12\x14\n" +
+	"\x05after\x18\x01 \x01(\x04R\x05after\"9\n" +
+	"\x11SubscribeResponse\x12$\n" +
+	"\x05event\x18\x01 \x01(\v2\x0e.urdr.v1.EventR\x05event\"\xe4\x01\n" +
+	"\x05Event\x12\x1f\n" +
+	"\vstream_type\x18\x01 \x01(\tR\n" +
+	"streamType\x12\x1b\n" +
+	"\tstream_id\x18\x02 \x01(\tR\bstreamId\x12\x18\n" +
+	"\aversion\x18\x03 \x01(\x04R\aversion\x12\x1a\n" +
+	"\bposition\x18\x04 \x01(\x04R\bposition\x12;\n" +
+	"\vrecorded_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"recordedAt\x12*\n" +
+	"\x05event\x18\x06 \x01(\v2\x14.google.protobuf.AnyR\x05event2T\n" +
+	"\fEventService\x12D\n" +
+	"\tSubscribe\x12\x19.urdr.v1.SubscribeRequest\x1a\x1a.urdr.v1.SubscribeResponse0\x01B\x81\x01\n" +
 	"\vcom.urdr.v1B\tUrdrProtoP\x01Z*github.com/mashiro/urdr/gen/urdr/v1;urdrv1\xa2\x02\x03UXX\xaa\x02\aUrdr.V1\xca\x02\aUrdr\\V1\xe2\x02\x13Urdr\\V1\\GPBMetadata\xea\x02\bUrdr::V1b\x06proto3"
 
-var file_urdr_v1_urdr_proto_msgTypes = make([]protoimpl.MessageInfo, 1)
+var file_urdr_v1_urdr_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_urdr_v1_urdr_proto_goTypes = []any{
-	(*CommandResult)(nil), // 0: urdr.v1.CommandResult
+	(*CommandResult)(nil),         // 0: urdr.v1.CommandResult
+	(*SubscribeRequest)(nil),      // 1: urdr.v1.SubscribeRequest
+	(*SubscribeResponse)(nil),     // 2: urdr.v1.SubscribeResponse
+	(*Event)(nil),                 // 3: urdr.v1.Event
+	(*timestamppb.Timestamp)(nil), // 4: google.protobuf.Timestamp
+	(*anypb.Any)(nil),             // 5: google.protobuf.Any
 }
 var file_urdr_v1_urdr_proto_depIdxs = []int32{
-	0, // [0:0] is the sub-list for method output_type
-	0, // [0:0] is the sub-list for method input_type
-	0, // [0:0] is the sub-list for extension type_name
-	0, // [0:0] is the sub-list for extension extendee
-	0, // [0:0] is the sub-list for field type_name
+	3, // 0: urdr.v1.SubscribeResponse.event:type_name -> urdr.v1.Event
+	4, // 1: urdr.v1.Event.recorded_at:type_name -> google.protobuf.Timestamp
+	5, // 2: urdr.v1.Event.event:type_name -> google.protobuf.Any
+	1, // 3: urdr.v1.EventService.Subscribe:input_type -> urdr.v1.SubscribeRequest
+	2, // 4: urdr.v1.EventService.Subscribe:output_type -> urdr.v1.SubscribeResponse
+	4, // [4:5] is the sub-list for method output_type
+	3, // [3:4] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_urdr_v1_urdr_proto_init() }
@@ -145,9 +453,9 @@ func file_urdr_v1_urdr_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_urdr_v1_urdr_proto_rawDesc), len(file_urdr_v1_urdr_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   1,
+			NumMessages:   4,
 			NumExtensions: 0,
-			NumServices:   0,
+			NumServices:   1,
 		},
 		GoTypes:           file_urdr_v1_urdr_proto_goTypes,
 		DependencyIndexes: file_urdr_v1_urdr_proto_depIdxs,

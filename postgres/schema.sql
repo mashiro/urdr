@@ -35,3 +35,20 @@ CREATE TABLE IF NOT EXISTS urdr_projections (
     tx_id xid8 NOT NULL,
     position bigint NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS urdr_skipped (
+    name text NOT NULL,
+    position bigint NOT NULL,
+    error text NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (name, position)
+);
+
+CREATE TABLE IF NOT EXISTS urdr_schedule (
+    key text PRIMARY KEY,
+    command text NOT NULL,
+    data bytea NOT NULL,
+    due_at timestamptz NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS urdr_schedule_due ON urdr_schedule (due_at);

@@ -1,4 +1,4 @@
-# urdr — Developer API (milestone 1)
+# urdr — Developer API (milestones 1 and 2)
 
 The Go API an application developer uses, designed from [SPEC.md](SPEC.md).
 The example application in [examples/cart](examples/cart) uses all of it.
@@ -269,7 +269,76 @@ func (s *cartServer) GetTotals(ctx context.Context, req *connect.Request[cartv1.
 
 `Await` honours the context's deadline.
 
-## 6. The application
+## 6. Reacting to events
+
+A reactor runs in the background like a background projection, but for
+side effects and commands rather than tables. It handles each event at least
+once: a failing reaction is retried (from 100 ms, doubling up to a minute),
+and the reactor moves past an event only after its reaction succeeds, so a
+reaction must tolerate a repeat.
+
+```go
+fulfilment := urdr.NewReactor(app, "fulfilment")
+
+urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv1.OrderEvent]) error {
+	switch r.Event.WhichEvent() {
+	case orderv1.OrderEvent_Placed_case:
+		// A side effect: retried until it succeeds.
+		if err := mailer.SendConfirmation(ctx, r.ID); err != nil {
+			return err
+		}
+		// A process manager: a command on another stream...
+		if _, err := s.reserveStock.Send(ctx, r, stockv1.ReserveRequest_builder{OrderId: r.ID}.Build()); err != nil {
+			return err
+		}
+		// ...and one after a timer.
+		return s.cancelUnpaid.Schedule(ctx, r, r.RecordedAt.Add(30*time.Minute),
+			orderv1.CancelUnpaidRequest_builder{OrderId: r.ID}.Build())
+	case orderv1.OrderEvent_Paid_case, orderv1.OrderEvent_Cancelled_case:
+	}
+	return nil
+})
+```
+
+- `Send` and `Schedule` take the reaction as their `urdr.Cause`: the
+  commands get ids derived from the event (reactor, position, and their
+  order in the reaction), so a retried reaction does not run them twice.
+  Issue them in the same order on every try.
+- `Schedule` stores the timer in the reaction's transaction; `Run` sends the
+  command when it is due. A decision (accepted or rejected) clears it; an
+  outage or a lost race retries it. The handler decides at that time whether
+  the command still applies (an order paid meanwhile rejects the
+  cancellation). A message type bound to more than one `Command` cannot be
+  scheduled, since `Run` could not tell which to run.
+- `urdr.Skip(err)` gives up on an event: the reactor records it in
+  `urdr_skipped` and moves on. `Err()` returns the error being retried.
+
+## 7. Other services following the events
+
+`urdr.NewEventService` serves `urdr.v1.EventService`, a Connect streaming RPC
+sending the events of the stream types it exposes, in the order background
+projections see them. A subscriber keeps the position of the last event it
+handled and subscribes after it to resume; each event's union arrives as a
+`google.protobuf.Any`.
+
+```go
+mux.Handle(urdrv1connect.NewEventServiceHandler(urdr.NewEventService(app, carts)))
+```
+
+```go
+stream, err := client.Subscribe(ctx, connect.NewRequest(urdrv1.SubscribeRequest_builder{After: last}.Build()))
+for stream.Receive() {
+	e := stream.Msg().GetEvent()
+	var event cartv1.CartEvent
+	if err := e.GetEvent().UnmarshalTo(&event); err != nil { /* ... */ }
+	// handle, then remember e.GetPosition()
+}
+```
+
+Authorize subscribers with Connect interceptors. A relay to Kafka or similar
+is built on this RPC; urdr does not ship one.
+
+## 8. The application
 
 ```go
 func main() {
@@ -302,7 +371,7 @@ Options on `urdr.New`, each with a default:
 | `urdr.WithMaxAttempts(n)` | 5 | Decisions per command before `Aborted` |
 | `urdr.WithCommandIDRetention(d)` | forever | How long `Idempotency-Key`s are kept |
 
-## 7. What the compiler checks
+## 9. What the compiler checks
 
 | Mistake | Caught by |
 | --- | --- |
@@ -313,20 +382,23 @@ Options on `urdr.New`, each with a default:
 | The stream id comes from another message's field | compiler (`func(*M) string`) |
 | Waiting on an inline projection | compiler (`Await` only on `Background`) |
 | `Execute`'s result read as another state type | compiler (`Result[S]`) |
+| A reaction handles another stream type's event | compiler (`Reaction[E]`) |
+| A command is sent or scheduled without the event causing it | compiler (`Cause`) |
+| A subscription exposes something that is not a stream type | compiler (`Exposed`) |
 | An event left out of a `switch` | `exhaustive` linter |
 
 Not checkable by types: that a handler calls no external service.
 
-## 8. Packages
+## 10. Packages
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App`, `Stream`, `Command`, `Inline`, `Background`, `On`, `Envelope`, `Result` |
+| `github.com/mashiro/urdr` | `App`, `Stream`, `Command`, `Inline`, `Background`, `On`, `Envelope`, `Result`, `Reactor`, `React`, `Reaction`, `Skip`, `EventService` |
 | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter |
-| `github.com/mashiro/urdr/gen/urdr/v1` | Generated `CommandResult` |
+| `github.com/mashiro/urdr/gen/urdr/v1` | Generated `CommandResult`, `EventService` |
 | `github.com/mashiro/urdr/examples/cart` | The shopping-cart example |
 
-## 9. The adapter contract
+## 11. The adapter contract
 
 What a database adapter implements: the `urdr.Store` interface (not used by
 application developers).
@@ -345,3 +417,7 @@ application developers).
 - Announce appended events and advanced projections (PostgreSQL:
   LISTEN/NOTIFY).
 - Store a projection's position in the same transaction as its writes.
+- Read events after any event's position in the same order, for
+  subscriptions.
+- Record skipped events and scheduled commands in a reactor's transaction;
+  return due commands and when the next one is due, by the database's clock.

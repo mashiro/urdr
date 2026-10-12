@@ -2,6 +2,9 @@ syntax = "proto3";
 
 package urdr.v1;
 
+import "google/protobuf/any.proto";
+import "google/protobuf/timestamp.proto";
+
 // The response of a command RPC: the command was accepted, and where its
 // events landed.
 message CommandResult {
@@ -12,4 +15,37 @@ message CommandResult {
   // The global position of the command's last event; queries pass it in the
   // Urdr-Position header to read a background projection that has reached it.
   uint64 position = 3;
+}
+
+// Follows the events of the stream types an application exposes, in the
+// order background projections see them.
+service EventService {
+  // Sends every event after the position, then each new one as it is
+  // stored. A subscriber keeps the position of the last event it handled
+  // and subscribes after it to resume.
+  rpc Subscribe(SubscribeRequest) returns (stream SubscribeResponse);
+}
+
+message SubscribeRequest {
+  // The position of the last event the subscriber has; 0 for all events.
+  uint64 after = 1;
+}
+
+message SubscribeResponse {
+  Event event = 1;
+}
+
+// A stored event.
+message Event {
+  // The stream type, e.g. "cart".
+  string stream_type = 1;
+  // The stream id, e.g. "42".
+  string stream_id = 2;
+  // The event's version in its stream.
+  uint64 version = 3;
+  // The event's global position.
+  uint64 position = 4;
+  google.protobuf.Timestamp recorded_at = 5;
+  // The stream type's event union, e.g. a cart.v1.CartEvent.
+  google.protobuf.Any event = 6;
 }
