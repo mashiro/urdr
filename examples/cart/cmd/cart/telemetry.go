@@ -21,7 +21,7 @@ import (
 // OTEL_EXPORTER_OTLP_ENDPOINT; OTEL_TRACES_EXPORTER=none and the like turn a
 // signal off. It returns a function flushing and stopping the exporters.
 func setupTelemetry(ctx context.Context) (func(context.Context) error, error) {
-	res, err := resource.Merge(resource.Default(), resource.NewSchemaless(semconv.ServiceName("cart")))
+	res, err := resource.Merge(resource.Default(), resource.NewSchemaless(semconv.ServiceName("urdr-example-cart")))
 	if err != nil {
 		return nil, err
 	}
