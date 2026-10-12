@@ -13,7 +13,7 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	semconv "go.opentelemetry.io/otel/semconv/v1.40.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 )
 
 // setupTelemetry sends traces, metrics and logs as the standard OTEL_*
@@ -21,7 +21,7 @@ import (
 // OTEL_EXPORTER_OTLP_ENDPOINT; OTEL_TRACES_EXPORTER=none and the like turn a
 // signal off. It returns a function flushing and stopping the exporters.
 func setupTelemetry(ctx context.Context) (func(context.Context) error, error) {
-	res, err := resource.Merge(resource.Default(), resource.NewSchemaless(semconv.ServiceName("urdr-example-cart")))
+	res, err := newResource(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -48,4 +48,15 @@ func setupTelemetry(ctx context.Context) (func(context.Context) error, error) {
 	return func(ctx context.Context) error {
 		return errors.Join(tp.Shutdown(ctx), mp.Shutdown(ctx), lp.Shutdown(ctx))
 	}, nil
+}
+
+// newResource describes this service. Later sources win, so
+// OTEL_SERVICE_NAME and OTEL_RESOURCE_ATTRIBUTES override the example's
+// default name.
+func newResource(ctx context.Context) (*resource.Resource, error) {
+	return resource.New(ctx,
+		resource.WithTelemetrySDK(),
+		resource.WithAttributes(semconv.ServiceName("urdr-example-cart")),
+		resource.WithFromEnv(),
+	)
 }
