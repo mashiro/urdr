@@ -129,7 +129,7 @@ Not built now; the design only keeps it open:
 
 ## 9. Milestones
 
-1. Commands (§3), events with binary encoding (§4), projections and queries
+1. (Done) Commands (§3), events with binary encoding (§4), projections and queries
    (§5), the PostgreSQL adapter, and the shopping-cart example application.
 2. Reactors, process managers and subscriptions (§6).
 3. Snapshots (§7), upcasters and crypto-shredding (§4).

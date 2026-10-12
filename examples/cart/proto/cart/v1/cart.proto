@@ -37,6 +37,8 @@ message ItemAdded {
 
 message ItemRemoved {
   string sku = 1;
+  // The quantity the line had.
+  int32 quantity = 2;
 }
 
 message GetCartRequest {

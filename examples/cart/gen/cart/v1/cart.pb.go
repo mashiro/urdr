@@ -420,10 +420,11 @@ func (b0 ItemAdded_builder) Build() *ItemAdded {
 }
 
 type ItemRemoved struct {
-	state          protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Sku string                 `protobuf:"bytes,1,opt,name=sku,proto3"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Sku      string                 `protobuf:"bytes,1,opt,name=sku,proto3"`
+	xxx_hidden_Quantity int32                  `protobuf:"varint,2,opt,name=quantity,proto3"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *ItemRemoved) Reset() {
@@ -458,14 +459,27 @@ func (x *ItemRemoved) GetSku() string {
 	return ""
 }
 
+func (x *ItemRemoved) GetQuantity() int32 {
+	if x != nil {
+		return x.xxx_hidden_Quantity
+	}
+	return 0
+}
+
 func (x *ItemRemoved) SetSku(v string) {
 	x.xxx_hidden_Sku = v
+}
+
+func (x *ItemRemoved) SetQuantity(v int32) {
+	x.xxx_hidden_Quantity = v
 }
 
 type ItemRemoved_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	Sku string
+	// The quantity the line had.
+	Quantity int32
 }
 
 func (b0 ItemRemoved_builder) Build() *ItemRemoved {
@@ -473,6 +487,7 @@ func (b0 ItemRemoved_builder) Build() *ItemRemoved {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Sku = b.Sku
+	x.xxx_hidden_Quantity = b.Quantity
 	return m0
 }
 
@@ -723,9 +738,10 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\x05event\"9\n" +
 	"\tItemAdded\x12\x10\n" +
 	"\x03sku\x18\x01 \x01(\tR\x03sku\x12\x1a\n" +
-	"\bquantity\x18\x02 \x01(\x05R\bquantity\"\x1f\n" +
+	"\bquantity\x18\x02 \x01(\x05R\bquantity\";\n" +
 	"\vItemRemoved\x12\x10\n" +
-	"\x03sku\x18\x01 \x01(\tR\x03sku\")\n" +
+	"\x03sku\x18\x01 \x01(\tR\x03sku\x12\x1a\n" +
+	"\bquantity\x18\x02 \x01(\x05R\bquantity\")\n" +
 	"\x0eGetCartRequest\x12\x17\n" +
 	"\acart_id\x18\x01 \x01(\tR\x06cartId\"\x86\x01\n" +
 	"\x0fGetCartResponse\x129\n" +

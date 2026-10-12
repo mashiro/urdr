@@ -1,7 +1,7 @@
-# urdr — Developer API (milestone 1, draft)
+# urdr — Developer API (milestone 1)
 
 The Go API an application developer uses, designed from [SPEC.md](SPEC.md).
-Shown to the owner before implementation.
+The example application in [examples/cart](examples/cart) uses all of it.
 
 Design rules, following SPEC.md's "choose the better implementation":
 
@@ -39,14 +39,14 @@ package cart.v1;
 import "urdr/v1/urdr.proto";
 
 service CartService {
-  rpc AddItem(AddItem) returns (urdr.v1.CommandResult);
-  rpc RemoveItem(RemoveItem) returns (urdr.v1.CommandResult);
+  rpc AddItem(AddItemRequest) returns (urdr.v1.CommandResult);
+  rpc RemoveItem(RemoveItemRequest) returns (urdr.v1.CommandResult);
   rpc GetCart(GetCartRequest) returns (GetCartResponse);
   rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
 }
 
-message AddItem    { string cart_id = 1; string sku = 2; int32 quantity = 3; }
-message RemoveItem { string cart_id = 1; string sku = 2; }
+message AddItemRequest    { string cart_id = 1; string sku = 2; int32 quantity = 3; }
+message RemoveItemRequest { string cart_id = 1; string sku = 2; }
 
 message CartEvent {
   oneof event {
@@ -55,7 +55,7 @@ message CartEvent {
   }
 }
 message ItemAdded   { string sku = 1; int32 quantity = 2; }
-message ItemRemoved { string sku = 1; }
+message ItemRemoved { string sku = 1; int32 quantity = 2; }
 
 message GetCartRequest  { string cart_id = 1; }
 message GetCartResponse { map<string, int32> lines = 1; }
@@ -98,7 +98,7 @@ func (c Cart) Apply(e *cartv1.CartEvent) Cart {
 	return c
 }
 
-func (c Cart) AddItem(ctx context.Context, cmd *cartv1.AddItem) ([]*cartv1.CartEvent, error) {
+func (c Cart) AddItem(ctx context.Context, cmd *cartv1.AddItemRequest) ([]*cartv1.CartEvent, error) {
 	if cmd.GetQuantity() <= 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("quantity must be positive"))
 	}
@@ -107,12 +107,13 @@ func (c Cart) AddItem(ctx context.Context, cmd *cartv1.AddItem) ([]*cartv1.CartE
 	}.Build()), nil
 }
 
-func (c Cart) RemoveItem(ctx context.Context, cmd *cartv1.RemoveItem) ([]*cartv1.CartEvent, error) {
-	if _, ok := c.Lines[cmd.GetSku()]; !ok {
+func (c Cart) RemoveItem(ctx context.Context, cmd *cartv1.RemoveItemRequest) ([]*cartv1.CartEvent, error) {
+	quantity, ok := c.Lines[cmd.GetSku()]
+	if !ok {
 		return nil, errors.New("item not in cart") // → FailedPrecondition
 	}
 	return urdr.Events(cartv1.CartEvent_builder{
-		ItemRemoved: cartv1.ItemRemoved_builder{Sku: cmd.GetSku()}.Build(),
+		ItemRemoved: cartv1.ItemRemoved_builder{Sku: cmd.GetSku(), Quantity: quantity}.Build(),
 	}.Build()), nil
 }
 ```
@@ -147,30 +148,32 @@ no-op that still succeeds.
 A command is bound once: its stream, how to get the stream id from the
 command message, and its handler. Every type parameter is inferred, and the
 binding fixes the request type, so an RPC method cannot pass the wrong
-handler or the wrong id field.
+handler or the wrong id field. `Command[S, M]` names the message type as
+Connect's `Request[M]` does: `M` is the generated struct, the handler takes
+`*M`.
 
 ```go
 type cartServer struct {
-	addItem    *urdr.Command[Cart, *cartv1.AddItem]
-	removeItem *urdr.Command[Cart, *cartv1.RemoveItem]
+	addItem    *urdr.Command[Cart, cartv1.AddItemRequest]
+	removeItem *urdr.Command[Cart, cartv1.RemoveItemRequest]
 	totals     *urdr.Background
 	db         *sql.DB
 }
 
 func newCartServer(carts *urdr.Stream[Cart, *cartv1.CartEvent], totals *urdr.Background, db *sql.DB) *cartServer {
 	return &cartServer{
-		addItem:    urdr.NewCommand(carts, (*cartv1.AddItem).GetCartId, Cart.AddItem),
-		removeItem: urdr.NewCommand(carts, (*cartv1.RemoveItem).GetCartId, Cart.RemoveItem),
+		addItem:    urdr.NewCommand(carts, (*cartv1.AddItemRequest).GetCartId, Cart.AddItem),
+		removeItem: urdr.NewCommand(carts, (*cartv1.RemoveItemRequest).GetCartId, Cart.RemoveItem),
 		totals:     totals,
 		db:         db,
 	}
 }
 
-func (s *cartServer) AddItem(ctx context.Context, req *connect.Request[cartv1.AddItem]) (*connect.Response[urdrv1.CommandResult], error) {
+func (s *cartServer) AddItem(ctx context.Context, req *connect.Request[cartv1.AddItemRequest]) (*connect.Response[urdrv1.CommandResult], error) {
 	return s.addItem.Handle(ctx, req)
 }
 
-func (s *cartServer) RemoveItem(ctx context.Context, req *connect.Request[cartv1.RemoveItem]) (*connect.Response[urdrv1.CommandResult], error) {
+func (s *cartServer) RemoveItem(ctx context.Context, req *connect.Request[cartv1.RemoveItemRequest]) (*connect.Response[urdrv1.CommandResult], error) {
 	return s.removeItem.Handle(ctx, req)
 }
 ```
@@ -183,7 +186,7 @@ When a command needs its own response message, `Execute` does the same
 work and returns a typed result to build the response from:
 
 ```go
-func (s *orderServer) PlaceOrder(ctx context.Context, req *connect.Request[orderv1.PlaceOrder]) (*connect.Response[orderv1.PlaceOrderResponse], error) {
+func (s *orderServer) PlaceOrder(ctx context.Context, req *connect.Request[orderv1.PlaceOrderRequest]) (*connect.Response[orderv1.PlaceOrderResponse], error) {
 	res, err := s.placeOrder.Execute(ctx, req) // res.State is an Order
 	if err != nil {
 		return nil, err
@@ -271,7 +274,7 @@ func (s *cartServer) GetTotals(ctx context.Context, req *connect.Request[cartv1.
 ```go
 func main() {
 	ctx := context.Background()
-	db, err := sql.Open("pgx", os.Getenv("DATABASE_URL"))
+	db, err := sql.Open("pgx", os.Getenv("DATABASE_URL")) // the pgx driver: postgres listens with it
 	// ...
 	app := urdr.New(postgres.New(db))
 	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
@@ -285,7 +288,10 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.Handle(cartv1connect.NewCartServiceHandler(newCartServer(carts, totals, db)))
-	http.ListenAndServe(":8080", h2c.NewHandler(mux, &http2.Server{}))
+	srv := &http.Server{Addr: ":8080", Handler: mux, Protocols: new(http.Protocols)}
+	srv.Protocols.SetHTTP1(true)
+	srv.Protocols.SetUnencryptedHTTP2(true)
+	srv.ListenAndServe()
 }
 ```
 
@@ -303,8 +309,8 @@ Options on `urdr.New`, each with a default:
 | A handler returns another stream type's event | compiler (`[]E`) |
 | `Apply` or a projection handles another stream type's event | compiler (`Which…()` case type) |
 | A handler is bound to a stream of another state type | compiler (`Decide[S, E, C]`) |
-| An RPC passes a request of another command type | compiler (`Command[S, C]`) |
-| The stream id comes from another message's field | compiler (`func(C) string`) |
+| An RPC passes a request of another command type | compiler (`Command[S, M]`) |
+| The stream id comes from another message's field | compiler (`func(*M) string`) |
 | Waiting on an inline projection | compiler (`Await` only on `Background`) |
 | `Execute`'s result read as another state type | compiler (`Result[S]`) |
 | An event left out of a `switch` | `exhaustive` linter |
@@ -322,7 +328,8 @@ Not checkable by types: that a handler calls no external service.
 
 ## 9. The adapter contract
 
-What a database adapter implements (not used by application developers):
+What a database adapter implements: the `urdr.Store` interface (not used by
+application developers).
 
 - Load a stream's events in order.
 - In one transaction: check the expected version, append events (assigning
@@ -331,6 +338,10 @@ What a database adapter implements (not used by application developers):
   distinct error so the command can be re-decided, and a unique violation
   is recognised so it maps to `AlreadyExists`.
 - Look up a command id's recorded result.
-- Read events after a global position without ever skipping one that
-  commits late.
+- Read events after a projection's position without ever skipping one
+  that commits late, and report events held back by an older transaction.
+  (PostgreSQL: events are read in transaction-id order, only from
+  transactions older than every running one.)
+- Announce appended events and advanced projections (PostgreSQL:
+  LISTEN/NOTIFY).
 - Store a projection's position in the same transaction as its writes.
