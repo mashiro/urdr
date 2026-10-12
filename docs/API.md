@@ -195,7 +195,11 @@ message type is bound to one command; binding it again panics.
 **Command ids**: `urdr.CommandID` names the request field holding the
 command's id. A request sent again with the same id returns the first result
 (or the first rejection). A command without the option, or a request with
-the field empty, is not deduplicated.
+the field empty, is not deduplicated. Only decisions are recorded: an
+outage, a lost race or a cancellation (`Internal`, `Unavailable`,
+`Aborted`, `Canceled`, `DeadlineExceeded`) is not, so the client can retry
+with the same id. Ids an application gives and ids urdr derives for
+reactions (§6) are kept apart, so neither can take the other's.
 
 ## 4. Projections
 
@@ -226,7 +230,8 @@ urdr.On(lines, carts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*car
 ```
 
 - A projection reading several stream types calls `urdr.On` once per
-  stream type; a background one still sees all its events in global order.
+  stream type; a background one still sees all its events in one order
+  (the order in which their transactions began, §7).
 - A unique-constraint violation in an inline projection fails the command
   with `AlreadyExists`; that is how a value is kept unique across streams.
 - The developer creates `cart_lines` with their own migrations; urdr only
@@ -285,7 +290,13 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
 			return err
 		}
 		// A process manager: a command on another stream...
-		if _, err := s.reserveStock.Send(ctx, r, stockv1.ReserveRequest_builder{OrderId: r.ID}.Build()); err != nil {
+		_, rejected, err := s.reserveStock.Send(ctx, r, stockv1.ReserveRequest_builder{OrderId: r.ID}.Build())
+		if err != nil {
+			return err // an outage: retried
+		}
+		if rejected != nil {
+			// a decision, e.g. out of stock: compensate rather than retry
+			_, _, err := s.cancelOrder.Send(ctx, r, orderv1.CancelOrderRequest_builder{OrderId: r.ID}.Build())
 			return err
 		}
 		// ...and one after a timer.
@@ -301,13 +312,21 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
   commands get ids derived from the event (reactor, position, and their
   order in the reaction), so a retried reaction does not run them twice.
   Issue them in the same order on every try.
+- `Send` returns a rejection as a value (`rejected`, with `err` nil): it is
+  the command's decision, which retrying would not change, so the reaction
+  decides what it means. Returning it as an error would retry the event
+  forever and hold up the reactor's later events.
 - `Schedule` stores the timer in the reaction's transaction; `Run` sends the
   command when it is due. A decision (accepted or rejected) clears it; an
-  outage or a lost race retries it. The handler decides at that time whether
-  the command still applies (an order paid meanwhile rejects the
-  cancellation).
-- `urdr.Skip(err)` gives up on an event: the reactor records it in
-  `urdr_skipped` and moves on. `Err()` returns the error being retried.
+  outage, a lost race or a command not bound in this process puts it off,
+  from a second doubling up to an hour, without holding up the commands due
+  after it. The handler decides at that time whether the command still
+  applies (an order paid meanwhile rejects the cancellation).
+- `urdr.Skip(err)` gives up on an event for that handler: the reactor
+  records it in `urdr_skipped`, runs the event's other handlers, and moves
+  on. `Err()` returns the error being retried.
+- A reaction holds a database connection while it runs, and the commands
+  it sends take another: size the pool for it (§9).
 
 ## 7. Other services following the events
 
@@ -316,6 +335,11 @@ sending the events of the stream types it exposes, in the order background
 projections see them. A subscriber keeps the position of the last event it
 handled and subscribes after it to resume; each event's union arrives as a
 `google.protobuf.Any`.
+
+That order is the order in which the events' transactions began, so
+positions are not increasing in it: with concurrent commands, position 7
+can arrive before 6. Resume from the last position delivered, and do not
+drop an event for having a lower position than the one before.
 
 ```go
 mux.Handle(urdrv1connect.NewEventServiceHandler(urdr.NewEventService(app, carts)))
@@ -356,11 +380,13 @@ with an empty body.
 
 **Snapshots**, for long streams: the state is stored every n versions, and
 loading reads only the events after the latest snapshot. The state is
-stored as JSON (exported fields); change the state version when its shape
-changes, and older snapshots are ignored.
+stored as JSON (its exported fields) unless `SnapshotWith` sets another
+encoding. Change the state version when the state type, its encoding or an
+upcaster changes, and older snapshots are ignored.
 
 ```go
 carts.SnapshotEvery(100, "cart-v1")
+carts.SnapshotWith(marshalCart, unmarshalCart) // optional: func(Cart) ([]byte, error), func([]byte) (Cart, error)
 ```
 
 Snapshots hold the state as it is, so an application keeping data in the
@@ -396,11 +422,24 @@ func main() {
 }
 ```
 
+The pool must serve `Run` and requests together. `Run` holds one
+connection for listening, one per background projection, two per reactor
+(its transaction, and the commands its reactions send) and one for
+scheduled commands; size `MaxConns` above that with room for requests. `Run`
+logs a warning when the pool is smaller than what it needs.
+
+Background work waits for every older write transaction on the whole
+PostgreSQL server to end before reading past it (that is how no event is
+skipped). A long write transaction anywhere on the server, or a session
+left idle in a transaction after writing, delays every projection,
+reactor and subscription until it ends; `idle_in_transaction_session_timeout`
+guards against the latter.
+
 Options on `urdr.New`, each with a default:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `urdr.WithMaxAttempts(n)` | 5 | Decisions per command before `Aborted` |
+| `urdr.WithMaxAttempts(n)` | 5 | Decisions per command before `Aborted` (at least 1) |
 | `urdr.WithCommandIDRetention(d)` | forever | How long command ids' outcomes are kept |
 
 ## 10. What the compiler checks
@@ -428,7 +467,7 @@ Not checkable by types: that a handler calls no external service.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App`, `Stream`, `Command`, `Respond`, `Handler`, `Inline`, `Background`, `On`, `Envelope`, `Result`, `Reactor`, `React`, `Reaction`, `Skip`, `EventService`; `Stream.Upcast`, `Stream.SnapshotEvery` |
+| `github.com/mashiro/urdr` | `App`, `State`, `Stream`, `Events`, `Decide`, `Command`, `CommandID`, `Respond`, `Handler`, `Inline`, `Background`, `On`, `Envelope`, `Result`, `Reactor`, `React`, `Reaction`, `Cause`, `Skip`, `EventService`, `Exposed`; `Stream.Upcast`, `Stream.SnapshotEvery`, `Stream.SnapshotWith` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
 | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter |
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
@@ -460,4 +499,8 @@ module.
 - Read events after any event's position in the same order, for
   subscriptions.
 - Record skipped events and scheduled commands in a reactor's transaction;
-  return due commands and when the next one is due, by the database's clock.
+  return due commands and when the next one is due, by the database's clock;
+  put off a command that failed, longer each time.
+- Tell apart, when announcing, appended events (which wake projections,
+  reactors and subscriptions) from projections advancing (which wake only
+  `Await`).

@@ -65,7 +65,7 @@ type cause struct {
 
 func (c *cause) nextKey() string {
 	c.issued++
-	return fmt.Sprintf("urdr/%s/%d/%d", c.reactor, c.position, c.issued)
+	return reactionKey(c.reactor, c.position, c.issued)
 }
 
 // React makes the reactor handle the stream type's events with fn.
@@ -80,7 +80,7 @@ func React[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], fn 
 }
 
 // Skip marks a reaction's error as final: the reactor records it and moves
-// past the event instead of retrying.
+// past the event instead of retrying. The event's other handlers still run.
 func Skip(err error) error {
 	return skipError{err}
 }
@@ -115,7 +115,7 @@ func (r *Reactor) apply(ctx context.Context, tx *sql.Tx, records []store.Record)
 				if err := r.app.engine.Store.Skip(ctx, tx, r.name, rec.Position, se.err.Error()); err != nil {
 					return err
 				}
-				break
+				continue
 			}
 			if err != nil {
 				return engine.ApplyError{Err: fmt.Errorf("reactor %s at position %d (%s version %d): %w", r.name, rec.Position, rec.Stream, rec.Version, err)}

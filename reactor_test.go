@@ -4,12 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/postgres"
 )
 
 // eventually fails the test unless cond holds within ten seconds.
@@ -47,7 +50,7 @@ func TestReactorSendsACommandOncePerEventAcrossRetries(t *testing.T) {
 	urdr.React(bonus, f.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
 		switch r.Event.WhichEvent() {
 		case testv1.AccountEvent_Opened_case:
-			if _, err := f.deposit.Send(ctx, r, depositReq(r.ID, 100)); err != nil {
+			if _, _, err := f.deposit.Send(ctx, r, depositReq(r.ID, 100)); err != nil {
 				return err
 			}
 			if calls.Add(1) == 1 {
@@ -185,4 +188,159 @@ func TestBindingAMessageTypeTwicePanics(t *testing.T) {
 		}
 	}()
 	urdr.NewCommand(f.accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
+}
+
+func TestAReactionMovesOnWhenTheCommandItSendsIsRejected(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	r := urdr.NewReactor(f.app, "overdraw")
+	var rejections atomic.Int32
+	urdr.React(r, f.accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
+		if re.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
+			return nil
+		}
+		_, rejected, err := f.withdraw.Send(ctx, re, withdrawReq(re.ID, 100))
+		if err != nil {
+			return err
+		}
+		if rejected != nil {
+			rejections.Add(1)
+		}
+		return nil
+	})
+	f.migrate(t)
+	run(t, f.app)
+
+	res, err := f.open.Execute(ctx, openReq("1", "a@example.com"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the reactor passes the opening", func() bool { return passed(t, f.db, "overdraw", res.Position) })
+	if got := rejections.Load(); got != 1 {
+		t.Errorf("rejections = %d, want 1", got)
+	}
+}
+
+func TestAClientCannotTakeTheIDOfACommandAReactionSends(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	bonus := urdr.NewReactor(f.app, "bonus")
+	urdr.React(bonus, f.accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
+		if re.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
+			return nil
+		}
+		_, _, err := f.deposit.Send(ctx, re, depositReq(re.ID, 100))
+		return err
+	})
+	f.migrate(t)
+
+	// Before the reactor runs, a client uses the id the reaction would get.
+	res, err := f.open.Execute(ctx, openReq("1", "a@example.com"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"urdr/bonus/1/1", fmt.Sprintf("bonus/%d/1", res.Position)} {
+		if _, err := f.withdraw.Execute(ctx, withID(withdrawReq("2", 1), id)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("client command %q: %v", id, err)
+		}
+	}
+	run(t, f.app)
+	eventually(t, "the bonus is paid", func() bool { return f.balance(t, "1") == 100 })
+}
+
+func TestASkipLeavesTheOtherHandlersOfTheEventRunning(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	r := urdr.NewReactor(f.app, "two")
+	var second atomic.Int32
+	urdr.React(r, f.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+		return urdr.Skip(errors.New("not mine"))
+	})
+	urdr.React(r, f.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+		second.Add(1)
+		return nil
+	})
+	f.migrate(t)
+	run(t, f.app)
+
+	res, err := f.deposit.Execute(ctx, depositReq("1", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.db, "two", res.Position) })
+	if second.Load() != 1 {
+		t.Errorf("the second handler ran %d times, want 1", second.Load())
+	}
+}
+
+func TestAScheduledCommandThatIsRejectedIsCleared(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	timer := urdr.NewReactor(f.app, "late_withdrawal")
+	urdr.React(timer, f.accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
+		if re.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
+			return nil
+		}
+		return f.withdraw.Schedule(ctx, re, re.RecordedAt, withdrawReq(re.ID, 100))
+	})
+	f.migrate(t)
+	run(t, f.app)
+
+	if _, err := f.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the rejected withdrawal is cleared", func() bool {
+		var scheduled, decided int
+		if err := f.db.QueryRow(`SELECT (SELECT count(*) FROM urdr_schedule), (SELECT count(*) FROM urdr_commands WHERE code <> 0)`).Scan(&scheduled, &decided); err != nil {
+			t.Fatal(err)
+		}
+		return scheduled == 0 && decided == 1
+	})
+}
+
+func TestAReactorResumesWhereItStoppedInANewProcess(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	var first atomic.Int32
+	urdr.React(urdr.NewReactor(f.app, "counter"), f.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+		first.Add(1)
+		return nil
+	})
+	f.migrate(t)
+	runCtx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		f.app.Run(runCtx)
+		close(done)
+	}()
+	res, err := f.deposit.Execute(ctx, depositReq("1", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the first process passes the deposit", func() bool { return passed(t, f.db, "counter", res.Position) })
+	stop()
+	<-done
+
+	app := urdr.New(postgres.New(f.pool))
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	var second atomic.Int32
+	urdr.React(urdr.NewReactor(app, "counter"), accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+		second.Add(1)
+		return nil
+	})
+	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
+	run(t, app)
+	res, err = deposit.Execute(ctx, depositReq("1", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the second process passes the next deposit", func() bool { return passed(t, f.db, "counter", res.Position) })
+	if first.Load() != 1 || second.Load() != 1 {
+		t.Errorf("reactions: first process %d, second %d; want 1 each", first.Load(), second.Load())
+	}
 }

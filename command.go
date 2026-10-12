@@ -2,6 +2,7 @@ package urdr
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -98,7 +99,7 @@ func NewCommand[S State[S, E], E proto.Message, M any, C interface {
 	ok := c.app.engine.Register(c.name, func(ctx context.Context, key string, data []byte) error {
 		m := new(M)
 		if err := proto.Unmarshal(data, C(m)); err != nil {
-			return engine.Internal(err)
+			return engine.Failure(err)
 		}
 		_, err := c.execute(ctx, m, key)
 		return err
@@ -129,9 +130,19 @@ func Respond[S, M, R any](c *Command[S, M], respond func(Result[S]) *R) Handler[
 func (c *Command[S, M]) Execute(ctx context.Context, cmd *M) (Result[S], error) {
 	var key string
 	if c.commandID != nil {
-		key = c.commandID(cmd)
+		if id := c.commandID(cmd); id != "" {
+			key = appKey(id)
+		}
 	}
 	return c.execute(ctx, cmd, key)
+}
+
+// Command ids live in two namespaces, so an application's ids can never
+// take the ones derived for reactions.
+func appKey(id string) string { return "app/" + id }
+
+func reactionKey(reactor string, position uint64, n int) string {
+	return fmt.Sprintf("reaction/%s/%d/%d", reactor, position, n)
 }
 
 // execute runs the command under a command id (none when key is empty).
@@ -157,9 +168,16 @@ func (c *Command[S, M]) execute(ctx context.Context, cmd *M, key string) (Result
 }
 
 // Send runs the command on behalf of a reaction, with an id derived from
-// the reaction's event: a retried reaction gets the first outcome.
-func (c *Command[S, M]) Send(ctx context.Context, cause Cause, cmd *M) (Result[S], error) {
-	return c.execute(ctx, cmd, cause.reaction().nextKey())
+// the reaction's event: a retried reaction gets the first outcome. A
+// rejection is the command's decision, returned as rejected with err nil,
+// so the reaction decides what it means; err is an outage, a lost race or
+// a cancellation, which the reaction returns to be retried.
+func (c *Command[S, M]) Send(ctx context.Context, cause Cause, cmd *M) (res Result[S], rejected *connect.Error, err error) {
+	res, err = c.execute(ctx, cmd, cause.reaction().nextKey())
+	if ce := new(connect.Error); errors.As(err, &ce) && engine.IsDecision(ce.Code()) {
+		return res, ce, nil
+	}
+	return res, nil, err
 }
 
 // Schedule makes Run send the command at a time, on behalf of a reaction:

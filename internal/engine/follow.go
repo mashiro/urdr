@@ -51,7 +51,7 @@ func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop fun
 		}
 		slog.ErrorContext(ctx, "urdr: a projection stopped on an event it cannot apply", "projection", name, "err", ae.Err)
 		stop(ae.Err)
-		e.wake.broadcast()
+		e.advanced.broadcast()
 		return false
 	}, func() {})
 }
@@ -112,7 +112,7 @@ func (e *Engine) follow(ctx context.Context, name string, limit int, apply Apply
 func (e *Engine) Await(ctx context.Context, name string, position uint64, stopped func() error) error {
 	w := waiter{e: e}
 	for {
-		woken := e.wake.wait()
+		woken := e.advanced.wait()
 		if err := stopped(); err != nil {
 			return err
 		}

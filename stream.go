@@ -33,6 +33,8 @@ type Stream[S State[S, E], E proto.Message] struct {
 	// snapshotEvery is 0 without snapshots.
 	snapshotEvery   uint64
 	snapshotVersion string
+	marshal         func(S) ([]byte, error)
+	unmarshal       func([]byte) (S, error)
 }
 
 // NewStream registers a stream type. It panics when the type is already
@@ -61,12 +63,35 @@ func (s *Stream[S, E]) Upcast(fn func(E) E) {
 
 // SnapshotEvery makes the stream type store its state every n versions, so
 // loading a stream reads only the events after its latest snapshot. The
-// state is stored as JSON, so its fields must be exported. stateVersion
-// names the state type's shape: change it when the shape changes, and
-// snapshots of other versions are ignored.
+// state is stored as JSON (its exported fields) unless SnapshotWith sets
+// another encoding. stateVersion names the state's shape: change it when
+// the state type, its encoding or an upcaster changes, and snapshots of
+// other versions are ignored.
 func (s *Stream[S, E]) SnapshotEvery(n uint64, stateVersion string) {
 	s.snapshotEvery = n
 	s.snapshotVersion = stateVersion
+}
+
+// SnapshotWith sets how snapshots encode the state.
+func (s *Stream[S, E]) SnapshotWith(marshal func(S) ([]byte, error), unmarshal func([]byte) (S, error)) {
+	s.marshal = marshal
+	s.unmarshal = unmarshal
+}
+
+func (s *Stream[S, E]) encodeState(state S) ([]byte, error) {
+	if s.marshal != nil {
+		return s.marshal(state)
+	}
+	return json.Marshal(state)
+}
+
+func (s *Stream[S, E]) decodeState(data []byte) (S, error) {
+	if s.unmarshal != nil {
+		return s.unmarshal(data)
+	}
+	var state S
+	err := json.Unmarshal(data, &state)
+	return state, err
 }
 
 func (s *Stream[S, E]) ref(id string) store.StreamRef {
@@ -117,12 +142,10 @@ func (s *Stream[S, E]) fold(ctx context.Context, id string, upTo uint64) (S, uin
 			return state, 0, err
 		}
 		if ok {
-			if err := json.Unmarshal(snap.Data, &state); err != nil {
+			if decoded, err := s.decodeState(snap.Data); err != nil {
 				slog.WarnContext(ctx, "urdr: ignoring a snapshot that does not decode", "stream", ref, "err", err)
-				var zero S
-				state = zero
 			} else {
-				version = snap.Version
+				state, version = decoded, snap.Version
 			}
 		}
 	}
@@ -146,7 +169,7 @@ func (s *Stream[S, E]) snapshot(ctx context.Context, ref store.StreamRef, before
 	if s.snapshotEvery == 0 || version/s.snapshotEvery == before/s.snapshotEvery {
 		return
 	}
-	data, err := json.Marshal(state)
+	data, err := s.encodeState(state)
 	if err == nil {
 		err = s.app.engine.Store.SaveSnapshot(ctx, ref, s.snapshotVersion, store.Snapshot{Version: version, Data: data})
 	}

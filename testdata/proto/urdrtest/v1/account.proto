@@ -48,6 +48,7 @@ message WithdrawResponse {
 // Decides nothing.
 message NoopRequest {
   string account_id = 1;
+  string command_id = 2;
 }
 
 // Decides an event without its case set.

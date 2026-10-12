@@ -3,6 +3,7 @@ package postgres_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"slices"
 	"sync"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/pgtest"
 	"github.com/mashiro/urdr/postgres"
+	"github.com/mashiro/urdr/store"
 )
 
 type account struct{}
@@ -84,8 +86,8 @@ func TestBackgroundProjectionDoesNotSkipALateCommit(t *testing.T) {
 
 	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
 	defer cancel()
-	if err := projection.Await(short, res.Position); err == nil {
-		t.Fatal("the projection passed the command's event while an earlier one was uncommitted")
+	if err := projection.Await(short, res.Position); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Await = %v, want the deadline: the projection must not pass the command's event while an earlier one is uncommitted", err)
 	}
 	if got := seenSnapshot(); len(got) != 0 {
 		t.Fatalf("seen = %v before the earlier event committed", got)
@@ -125,5 +127,123 @@ func TestMigrateIsSafeToRunTwiceAtOnce(t *testing.T) {
 	}
 	if err := postgres.New(pool).Migrate(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestListenTellsWhatChanged(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	s := postgres.New(pgtest.Pool(t))
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	notices := make(chan store.Notice, 16)
+	go func() { _ = s.Listen(ctx, func(n store.Notice) { notices <- n }) }()
+	want := func(n store.Notice) {
+		t.Helper()
+		for {
+			select {
+			case got := <-notices:
+				if got == n {
+					return
+				}
+			case <-ctx.Done():
+				t.Fatalf("no notice %v", n)
+			}
+		}
+	}
+	want(store.NoticeListening)
+
+	ref := store.StreamRef{Type: "account", ID: "1"}
+	if _, err := s.Append(ctx, store.Append{Stream: ref, Events: []store.NewEvent{{Case: "deposited", Data: []byte{}}}},
+		func(context.Context, *sql.Tx, []store.Record) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	want(store.NoticeEvents)
+	// A transaction running elsewhere on the server can hold the event back
+	// for a moment.
+	for {
+		n, _, err := s.Advance(ctx, "p", 10, func(context.Context, *sql.Tx, []store.Record) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	want(store.NoticeAdvanced)
+}
+
+func TestAPutOffCommandWaitsAndDoesNotHoldUpTheOthers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := postgres.New(pgtest.Pool(t))
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Hour)
+	for _, key := range []string{"failing", "fine"} {
+		if err := s.Schedule(ctx, tx, store.Scheduled{Key: key, Command: "c", Data: []byte{}, Due: past}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutOff(ctx, "failing"); err != nil {
+		t.Fatal(err)
+	}
+	due, next, err := s.Due(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(due) != 1 || due[0].Key != "fine" {
+		t.Errorf("due = %v, want only the command not put off", due)
+	}
+	if next <= 0 || next > 2*time.Second {
+		t.Errorf("next due in %v, want the put-off command within a couple of seconds", next)
+	}
+}
+
+func TestPurgeDeletesExpiredCommandIDs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := postgres.New(pgtest.Pool(t))
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reject(ctx, store.Outcome{Key: "old", Stream: store.StreamRef{Type: "a", ID: "1"}, Command: "c", Code: 9, Message: "no"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().Exec(`UPDATE urdr_commands SET recorded_at = now() - interval '2 hours'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reject(ctx, store.Outcome{Key: "new", Stream: store.StreamRef{Type: "a", ID: "1"}, Command: "c", Code: 9, Message: "no"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Purge(ctx, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	rows, err := s.DB().Query(`SELECT key FROM urdr_commands`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, k)
+	}
+	if len(keys) != 1 || keys[0] != "new" {
+		t.Errorf("kept %v, want only the unexpired id", keys)
 	}
 }

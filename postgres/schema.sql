@@ -48,10 +48,13 @@ CREATE TABLE IF NOT EXISTS urdr_schedule (
     key text PRIMARY KEY,
     command text NOT NULL,
     data bytea NOT NULL,
-    due_at timestamptz NOT NULL
+    due_at timestamptz NOT NULL,
+    -- How many times the command was put off after failing, and until when.
+    attempts integer NOT NULL DEFAULT 0,
+    retry_at timestamptz
 );
 
-CREATE INDEX IF NOT EXISTS urdr_schedule_due ON urdr_schedule (due_at);
+CREATE INDEX IF NOT EXISTS urdr_schedule_next ON urdr_schedule ((coalesce(retry_at, due_at)));
 
 CREATE TABLE IF NOT EXISTS urdr_snapshots (
     stream_type text NOT NULL,

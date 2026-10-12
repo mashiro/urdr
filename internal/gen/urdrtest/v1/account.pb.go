@@ -493,6 +493,7 @@ func (b0 WithdrawResponse_builder) Build() *WithdrawResponse {
 type NoopRequest struct {
 	state                protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_AccountId string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3"`
+	xxx_hidden_CommandId string                 `protobuf:"bytes,2,opt,name=command_id,json=commandId,proto3"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -529,14 +530,26 @@ func (x *NoopRequest) GetAccountId() string {
 	return ""
 }
 
+func (x *NoopRequest) GetCommandId() string {
+	if x != nil {
+		return x.xxx_hidden_CommandId
+	}
+	return ""
+}
+
 func (x *NoopRequest) SetAccountId(v string) {
 	x.xxx_hidden_AccountId = v
+}
+
+func (x *NoopRequest) SetCommandId(v string) {
+	x.xxx_hidden_CommandId = v
 }
 
 type NoopRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	AccountId string
+	CommandId string
 }
 
 func (b0 NoopRequest_builder) Build() *NoopRequest {
@@ -544,6 +557,7 @@ func (b0 NoopRequest_builder) Build() *NoopRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_AccountId = b.AccountId
+	x.xxx_hidden_CommandId = b.CommandId
 	return m0
 }
 
@@ -1196,10 +1210,12 @@ const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"command_id\x18\x03 \x01(\tR\tcommandId\"H\n" +
 	"\x10WithdrawResponse\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x1a\n" +
-	"\bposition\x18\x02 \x01(\x04R\bposition\",\n" +
+	"\bposition\x18\x02 \x01(\x04R\bposition\"K\n" +
 	"\vNoopRequest\x12\x1d\n" +
 	"\n" +
-	"account_id\x18\x01 \x01(\tR\taccountId\"2\n" +
+	"account_id\x18\x01 \x01(\tR\taccountId\x12\x1d\n" +
+	"\n" +
+	"command_id\x18\x02 \x01(\tR\tcommandId\"2\n" +
 	"\x11EmptyEventRequest\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x01 \x01(\tR\taccountId\"P\n" +

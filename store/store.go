@@ -86,6 +86,10 @@ type Store interface {
 	// Unschedule deletes a scheduled command.
 	Unschedule(ctx context.Context, key string) error
 
+	// PutOff makes a scheduled command due again later, longer after each
+	// time it is put off.
+	PutOff(ctx context.Context, key string) error
+
 	// Listen calls notify with NoticeListening once it is listening, then
 	// with what changed, until ctx ends or the connection fails.
 	Listen(ctx context.Context, notify func(Notice)) error
@@ -100,15 +104,17 @@ type Notice int
 const (
 	// NoticeListening: Listen is listening; anything may have changed.
 	NoticeListening Notice = iota
-	// NoticeEvents: events were appended or a projection advanced.
+	// NoticeEvents: events were appended.
 	NoticeEvents
+	// NoticeAdvanced: a projection or reactor advanced.
+	NoticeAdvanced
 	// NoticeScheduled: a command was scheduled.
 	NoticeScheduled
 )
 
 // Scheduled is a command to run when due.
 type Scheduled struct {
-	// Key is the command's Idempotency-Key.
+	// Key is the command's id.
 	Key string
 	// Command is the command message's full name.
 	Command string
@@ -158,7 +164,7 @@ type Append struct {
 	Retention time.Duration
 }
 
-// Outcome is what a command with an Idempotency-Key decided.
+// Outcome is what a command with an id decided.
 type Outcome struct {
 	Key    string
 	Stream StreamRef

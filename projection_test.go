@@ -216,18 +216,20 @@ func TestBackgroundProjectionStopsOnAnEventItCannotApply(t *testing.T) {
 		return projectLedger(ctx, tx, e)
 	})
 	f.migrate(t, ledgerTable)
-	run(t, f.app)
 
-	for _, amount := range []int64{1, 13, 2} {
-		if _, err := f.deposit.Execute(ctx, depositReq("1", amount)); err != nil {
+	// Stored before the projection runs, so they come in one batch: the
+	// failing event rolls the batch back, and the one before it is applied
+	// on its own.
+	var positions []uint64
+	for _, amount := range []int64{1, 13, 2, 3} {
+		res, err := f.deposit.Execute(ctx, depositReq("1", amount))
+		if err != nil {
 			t.Fatal(err)
 		}
+		positions = append(positions, res.Position)
 	}
-	res, err := f.deposit.Execute(ctx, depositReq("1", 3))
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = ledger.Await(awaitCtx(t), res.Position)
+	run(t, f.app)
+	err := ledger.Await(awaitCtx(t), positions[3])
 	wantCode(t, err, connect.CodeInternal)
 	if ledger.Err() == nil {
 		t.Error("Err() = nil, want the projection's error")
@@ -235,6 +237,13 @@ func TestBackgroundProjectionStopsOnAnEventItCannotApply(t *testing.T) {
 	// Nothing after the failing event was applied.
 	if got := ledgerRows(t, f.db); got != 1 {
 		t.Errorf("ledger rows = %d, want 1", got)
+	}
+	var position uint64
+	if err := f.db.QueryRow(`SELECT position FROM urdr_projections WHERE name = 'ledger'`).Scan(&position); err != nil {
+		t.Fatal(err)
+	}
+	if position != positions[0] {
+		t.Errorf("the projection stopped at %d, want %d", position, positions[0])
 	}
 }
 

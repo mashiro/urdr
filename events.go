@@ -74,7 +74,7 @@ func (s *EventService) Subscribe(ctx context.Context, req *connect.Request[urdrv
 		}
 		data, err := x.encode(r)
 		if err != nil {
-			return engine.Internal(err)
+			return engine.Failure(err)
 		}
 		return stream.Send(urdrv1.SubscribeResponse_builder{Event: urdrv1.Event_builder{
 			StreamType: r.Stream.Type,

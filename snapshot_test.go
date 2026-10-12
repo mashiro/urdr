@@ -2,6 +2,7 @@ package urdr_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/mashiro/urdr"
@@ -94,5 +95,41 @@ func TestRepeatedCommandsReplayTheStateAtTheirVersionPastASnapshot(t *testing.T)
 	}
 	if again.State.Balance != first.State.Balance || again.Version != 1 {
 		t.Errorf("repeat = %+v, want the state at version 1 (%+v)", again, first)
+	}
+}
+
+func TestSnapshotsUseTheEncodingTheStreamSets(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.accounts.SnapshotEvery(1, "account-text")
+	f.accounts.SnapshotWith(
+		func(a Account) ([]byte, error) { return []byte(fmt.Sprintf("balance=%d", a.Balance)), nil },
+		func(data []byte) (Account, error) {
+			var a Account
+			_, err := fmt.Sscanf(string(data), "balance=%d", &a.Balance)
+			return a, err
+		})
+	f.migrate(t)
+
+	if _, err := f.deposit.Execute(ctx, depositReq("1", 7)); err != nil {
+		t.Fatal(err)
+	}
+	var data string
+	if err := f.db.QueryRow(`SELECT convert_from(data, 'UTF8') FROM urdr_snapshots`).Scan(&data); err != nil {
+		t.Fatal(err)
+	}
+	if data != "balance=7" {
+		t.Errorf("snapshot = %q, want the stream's encoding", data)
+	}
+	if _, err := f.db.Exec(`DELETE FROM urdr_events`); err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.deposit.Execute(ctx, depositReq("1", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.State.Balance != 8 {
+		t.Errorf("balance = %d, want 8 from the snapshot", res.State.Balance)
 	}
 }

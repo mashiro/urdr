@@ -5,22 +5,20 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 
 	"connectrpc.com/connect"
 
 	"github.com/mashiro/urdr/store"
 )
 
-// IdempotencyKeyHeader carries a command's id; a command sent again with the
-// same key gets the first outcome.
-const IdempotencyKeyHeader = "Idempotency-Key"
-
 // Command is one command to execute on a stream with state S.
 type Command[S any] struct {
 	Stream store.StreamRef
 	// Name is the command message's full name.
 	Name string
-	// Key is the command's Idempotency-Key, or empty.
+	// Key is the command's id, or empty: a command run again with the same
+	// key gets the first outcome.
 	Key string
 	// Fold builds the stream's state up to and including version upTo
 	// (every event when it is 0), returning the state and its version.
@@ -48,7 +46,7 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 	if c.Key != "" {
 		o, ok, err := e.Store.Outcome(ctx, c.Key, e.Retention)
 		if err != nil {
-			return Result[S]{}, Internal(err)
+			return Result[S]{}, Failure(err)
 		}
 		if ok {
 			return replay(ctx, c, o)
@@ -57,14 +55,19 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 	for range e.MaxAttempts {
 		state, version, err := c.Fold(ctx, 0)
 		if err != nil {
-			return Result[S]{}, Internal(err)
+			return Result[S]{}, Failure(err)
 		}
 		events, next, err := c.Decide(ctx, state)
 		if err != nil {
 			if ie := (InternalError{}); errors.As(err, &ie) {
-				return Result[S]{}, Internal(ie.Err)
+				return Result[S]{}, Failure(ie.Err)
 			}
-			return Result[S]{}, reject(ctx, e, c, rejection(err))
+			rej := rejection(err)
+			if !IsDecision(rej.Code()) {
+				// An outage or a cancellation: the command may run again.
+				return Result[S]{}, rej
+			}
+			return Result[S]{}, reject(ctx, e, c, rej)
 		}
 		a := store.Append{Stream: c.Stream, Expected: version, Events: events, Retention: e.Retention}
 		if c.Key != "" {
@@ -79,7 +82,7 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 		case err != nil && e.Store.IsUniqueViolation(err):
 			return Result[S]{}, reject(ctx, e, c, connect.NewError(connect.CodeAlreadyExists, errors.New("a unique value is already taken")))
 		case err != nil:
-			return Result[S]{}, Internal(err)
+			return Result[S]{}, Failure(err)
 		}
 		res := Result[S]{Before: version, Version: version + uint64(len(records)), State: next}
 		if len(records) > 0 {
@@ -103,7 +106,7 @@ func reject[S any](ctx context.Context, e *Engine, c Command[S], rej *connect.Er
 		return err
 	}
 	if err != nil {
-		return Internal(err)
+		return Failure(err)
 	}
 	return rej
 }
@@ -111,10 +114,10 @@ func reject[S any](ctx context.Context, e *Engine, c Command[S], rej *connect.Er
 func replayRecorded[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], error) {
 	o, ok, err := e.Store.Outcome(ctx, c.Key, e.Retention)
 	if err != nil {
-		return Result[S]{}, Internal(err)
+		return Result[S]{}, Failure(err)
 	}
 	if !ok {
-		return Result[S]{}, Internal(fmt.Errorf("urdr: the outcome of %s is missing", c.Key))
+		return Result[S]{}, Failure(fmt.Errorf("urdr: the outcome of %s is missing", c.Key))
 	}
 	return replay(ctx, c, o)
 }
@@ -123,7 +126,7 @@ func replayRecorded[S any](ctx context.Context, e *Engine, c Command[S]) (Result
 func replay[S any](ctx context.Context, c Command[S], o store.Outcome) (Result[S], error) {
 	if o.Stream != c.Stream || o.Command != c.Name {
 		return Result[S]{}, connect.NewError(connect.CodeInvalidArgument,
-			fmt.Errorf("the %s %q was used for another command", IdempotencyKeyHeader, o.Key))
+			errors.New("the command id was used for another command"))
 	}
 	if o.Code != 0 {
 		return Result[S]{}, connect.NewError(o.Code, errors.New(o.Message))
@@ -132,19 +135,43 @@ func replay[S any](ctx context.Context, c Command[S], o store.Outcome) (Result[S
 	if o.Version > 0 {
 		state, _, err := c.Fold(ctx, o.Version)
 		if err != nil {
-			return Result[S]{}, Internal(err)
+			return Result[S]{}, Failure(err)
 		}
 		res.State = state
 	}
 	return res, nil
 }
 
-// rejection is a handler's error as the client sees it.
+// rejection is a handler's error as the client sees it: a *connect.Error
+// keeps its code, a context's end is Canceled or DeadlineExceeded, and any
+// other error is FailedPrecondition.
 func rejection(err error) *connect.Error {
 	if ce := new(connect.Error); errors.As(err, &ce) {
 		return ce
 	}
+	if code, ok := contextCode(err); ok {
+		return connect.NewError(code, err)
+	}
 	return connect.NewError(connect.CodeFailedPrecondition, err)
+}
+
+// IsDecision reports whether an error code is a command's decision, recorded
+// under its id, rather than an outage, a lost race or a cancellation.
+func IsDecision(code connect.Code) bool {
+	return !slices.Contains([]connect.Code{
+		connect.CodeInternal, connect.CodeUnknown, connect.CodeAborted, connect.CodeUnavailable,
+		connect.CodeCanceled, connect.CodeDeadlineExceeded,
+	}, code)
+}
+
+func contextCode(err error) (connect.Code, bool) {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return connect.CodeCanceled, true
+	case errors.Is(err, context.DeadlineExceeded):
+		return connect.CodeDeadlineExceeded, true
+	}
+	return 0, false
 }
 
 // InternalError marks an error from deciding that is a bug, not a decision.
@@ -152,7 +179,11 @@ type InternalError struct{ Err error }
 
 func (e InternalError) Error() string { return e.Err.Error() }
 
-// Internal is an error the client sees as Internal.
-func Internal(err error) error {
+// Failure is an error from storing or loading as the client sees it:
+// Canceled or DeadlineExceeded when the context ended, else Internal.
+func Failure(err error) error {
+	if code, ok := contextCode(err); ok {
+		return connect.NewError(code, err)
+	}
 	return connect.NewError(connect.CodeInternal, err)
 }

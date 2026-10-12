@@ -25,6 +25,7 @@ var schema string
 const (
 	channel         = "urdr"
 	payloadEvents   = "events"
+	payloadAdvanced = "advanced"
 	payloadSchedule = "schedule"
 )
 
@@ -251,7 +252,7 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 			projection, lastTx, int64(records[n-1].Position)); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, channel, payloadEvents)
+		_, err = tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, channel, payloadAdvanced)
 		return err
 	})
 	return n, held, err
@@ -352,8 +353,8 @@ func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Dur
 	// command falling due between them would otherwise be in neither.
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `
-			SELECT key, command, data, due_at FROM urdr_schedule WHERE due_at <= now()
-			ORDER BY due_at LIMIT $1`, limit)
+			SELECT key, command, data, due_at FROM urdr_schedule WHERE coalesce(retry_at, due_at) <= now()
+			ORDER BY coalesce(retry_at, due_at) LIMIT $1`, limit)
 		if err != nil {
 			return err
 		}
@@ -372,7 +373,8 @@ func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Dur
 		// with.
 		var seconds sql.NullFloat64
 		if err := tx.QueryRowContext(ctx, `
-			SELECT extract(epoch FROM min(due_at) - now()) FROM urdr_schedule WHERE due_at > now()`).Scan(&seconds); err != nil {
+			SELECT extract(epoch FROM min(coalesce(retry_at, due_at)) - now()) FROM urdr_schedule
+			WHERE coalesce(retry_at, due_at) > now()`).Scan(&seconds); err != nil {
 			return err
 		}
 		if seconds.Valid {
@@ -384,6 +386,21 @@ func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Dur
 		return nil, 0, err
 	}
 	return due, next, nil
+}
+
+// PutOff implements store.Store. The delay doubles from a second up to an
+// hour.
+func (s *Store) PutOff(ctx context.Context, key string) error {
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE urdr_schedule SET attempts = attempts + 1,
+		retry_at = now() + least(interval '1 second' * power(2, attempts), interval '1 hour')
+		WHERE key = $1`, key)
+	return err
+}
+
+// MaxConns is the most connections the store's pool opens.
+func (s *Store) MaxConns() int {
+	return int(s.pool.Config().MaxConns)
 }
 
 // Unschedule implements store.Store.
@@ -423,9 +440,12 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 		if err != nil {
 			return err
 		}
-		if n.Payload == payloadSchedule {
+		switch n.Payload {
+		case payloadSchedule:
 			notify(store.NoticeScheduled)
-		} else {
+		case payloadAdvanced:
+			notify(store.NoticeAdvanced)
+		default:
 			notify(store.NoticeEvents)
 		}
 	}

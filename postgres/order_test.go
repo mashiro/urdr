@@ -18,8 +18,8 @@ import (
 )
 
 // Many transactions take positions and commit in a random order while a
-// background projection follows: it must see every event exactly once, each
-// stream's in version order, and every event of a transaction together.
+// background projection follows: it must see every event exactly once, and
+// each stream's in version order.
 func TestBackgroundProjectionSeesEveryEventOnceInOrderUnderInterleavedCommits(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

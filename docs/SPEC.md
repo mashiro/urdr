@@ -92,7 +92,9 @@ projections in plain Go using the generated types. The developer API is in
 - **In the background**: runs in the application process. It never skips an
   event, including one whose transaction commits after an event with a
   higher position (guaranteed by the database adapter). Its table writes
-  and its position update are one transaction. On an event it cannot apply
+  and its position update are one transaction. On PostgreSQL this means
+  waiting for every older write transaction on the server to end, so a
+  long one delays background work (never skips it). On an event it cannot apply
   it stops and reports the error rather than skipping the event.
 - **Queries** read the tables. A query may pass the global position from a
   command's response to wait until a background projection has reached it,

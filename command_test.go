@@ -3,6 +3,7 @@ package urdr_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -345,4 +346,76 @@ func TestStreamTypesAreUnique(t *testing.T) {
 		}
 	}()
 	urdr.NewStream[Account, *testv1.AccountEvent](f.app, "account")
+}
+
+func TestAFailureThatIsNotADecisionIsNotRecordedUnderTheCommandID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.migrate(t)
+	var calls atomic.Int32
+	flaky := urdr.NewCommand(f.accounts, (*testv1.NoopRequest).GetAccountId,
+		func(Account, context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) {
+			if calls.Add(1) == 1 {
+				return nil, fmt.Errorf("looking up the price: %w", context.DeadlineExceeded)
+			}
+			return nil, nil
+		}, urdr.CommandID((*testv1.NoopRequest).GetCommandId))
+	req := testv1.NoopRequest_builder{AccountId: "1", CommandId: "k"}.Build()
+
+	_, err := flaky.Execute(ctx, req)
+	wantCode(t, err, connect.CodeDeadlineExceeded)
+	// A retry with the same id runs again rather than replaying the failure.
+	if _, err := flaky.Execute(ctx, req); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+}
+
+func TestACancelledRequestIsCanceledNotInternal(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.migrate(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := f.deposit.Execute(ctx, depositReq("1", 1))
+	wantCode(t, err, connect.CodeCanceled)
+}
+
+func TestMaxAttemptsBelowOneIsRefused(t *testing.T) {
+	t.Parallel()
+	defer func() {
+		if recover() == nil {
+			t.Error("WithMaxAttempts(0) did not panic")
+		}
+	}()
+	urdr.New(nil, urdr.WithMaxAttempts(0))
+}
+
+func TestARepeatedCommandThatAppendedNothingReplaysTheStateAtItsVersion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.migrate(t)
+	noop := urdr.NewCommand(f.accounts, (*testv1.NoopRequest).GetAccountId,
+		func(Account, context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) { return nil, nil },
+		urdr.CommandID((*testv1.NoopRequest).GetCommandId))
+	if _, err := f.deposit.Execute(ctx, depositReq("1", 5)); err != nil {
+		t.Fatal(err)
+	}
+	req := testv1.NoopRequest_builder{AccountId: "1", CommandId: "k"}.Build()
+	first, err := noop.Execute(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.deposit.Execute(ctx, depositReq("1", 1)); err != nil {
+		t.Fatal(err)
+	}
+	again, err := noop.Execute(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Version != 1 || again.Position != 0 || again.State.Balance != 5 || again.Version != first.Version {
+		t.Errorf("repeat = %+v, want version 1, no position and the balance of 5", again)
+	}
 }

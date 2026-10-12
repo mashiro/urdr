@@ -34,9 +34,9 @@ type Engine struct {
 
 	// commands runs scheduled commands by message name.
 	commands map[string]func(ctx context.Context, key string, data []byte) error
-	// wake announces appended events and advanced projections; due, new
-	// scheduled commands.
-	wake, due signal
+	// wake announces appended events; advanced, projections that advanced
+	// or stopped; due, new scheduled commands.
+	wake, advanced, due signal
 	// listening reports whether notifications are arriving in this process.
 	listening atomic.Bool
 }
@@ -65,11 +65,6 @@ func (e *Engine) Run(ctx context.Context, followers ...func(context.Context)) {
 	wg.Wait()
 }
 
-// Broadcast wakes everything waiting for events, as when a projection stops.
-func (e *Engine) Broadcast() {
-	e.wake.broadcast()
-}
-
 func (e *Engine) listen(ctx context.Context) {
 	for {
 		err := e.Store.Listen(ctx, func(n store.Notice) {
@@ -77,9 +72,12 @@ func (e *Engine) listen(ctx context.Context) {
 			switch n {
 			case store.NoticeListening:
 				e.wake.broadcast()
+				e.advanced.broadcast()
 				e.due.broadcast()
 			case store.NoticeEvents:
 				e.wake.broadcast()
+			case store.NoticeAdvanced:
+				e.advanced.broadcast()
 			case store.NoticeScheduled:
 				e.due.broadcast()
 			}
@@ -91,6 +89,7 @@ func (e *Engine) listen(ctx context.Context) {
 		slog.WarnContext(ctx, "urdr: listening for new events failed; retrying", "err", err)
 		// Catch up on whatever was missed while not listening.
 		e.wake.broadcast()
+		e.advanced.broadcast()
 		e.due.broadcast()
 		if !Sleep(ctx, retryDelay) {
 			return

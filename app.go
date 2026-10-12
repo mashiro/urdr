@@ -3,14 +3,15 @@
 // queries read them. See docs/API.md.
 //
 // This package is the typed API: the generic types an application uses,
-// turning stored events into their typed handlers' arguments, and Connect
-// headers. What runs behind it, untyped, is internal/engine.
+// and turning stored events into their typed handlers' arguments. What runs
+// behind it, untyped, is internal/engine.
 package urdr
 
 import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/mashiro/urdr/internal/engine"
@@ -35,12 +36,12 @@ type recordHandler func(ctx context.Context, tx *sql.Tx, r store.Record) error
 type Option func(*App)
 
 // WithMaxAttempts sets how many times a command is decided before losing
-// the race for its stream is reported as Aborted (5 by default).
+// the race for its stream is reported as Aborted (5 by default, at least 1).
 func WithMaxAttempts(n int) Option {
 	return func(a *App) { a.engine.MaxAttempts = n }
 }
 
-// WithCommandIDRetention sets how long an Idempotency-Key's outcome is kept
+// WithCommandIDRetention sets how long a command id's outcome is kept
 // (forever by default).
 func WithCommandIDRetention(d time.Duration) Option {
 	return func(a *App) { a.engine.Retention = d }
@@ -57,6 +58,9 @@ func New(s store.Store, opts ...Option) *App {
 	for _, opt := range opts {
 		opt(a)
 	}
+	if a.engine.MaxAttempts < 1 {
+		panic(fmt.Sprintf("urdr: WithMaxAttempts(%d): a command is decided at least once", a.engine.MaxAttempts))
+	}
 	return a
 }
 
@@ -70,6 +74,7 @@ func (a *App) Migrate(ctx context.Context) error {
 // commands, and purges expired command ids when a retention is set, until
 // ctx ends. Database outages are retried, not returned.
 func (a *App) Run(ctx context.Context) {
+	a.checkPoolSize(ctx)
 	var followers []func(context.Context)
 	for _, b := range a.background {
 		followers = append(followers, b.run)
@@ -78,6 +83,22 @@ func (a *App) Run(ctx context.Context) {
 		followers = append(followers, r.run)
 	}
 	a.engine.Run(ctx, followers...)
+}
+
+// checkPoolSize warns when the store's connection pool cannot serve Run:
+// listening holds one connection, each background projection one, each
+// reactor one plus one for the commands its reactions send, and scheduled
+// commands one; requests need more on top.
+func (a *App) checkPoolSize(ctx context.Context) {
+	sized, ok := a.engine.Store.(interface{ MaxConns() int })
+	if !ok {
+		return
+	}
+	need := 2 + len(a.background) + 2*len(a.reactors)
+	if have := sized.MaxConns(); have < need+1 {
+		slog.WarnContext(ctx, "urdr: the connection pool is too small for Run; it can stall waiting for a connection",
+			"max_conns", have, "run_needs", need, "advice", "raise the pool's MaxConns above what Run needs, with room for requests")
+	}
 }
 
 func (a *App) addProjection(name string) {

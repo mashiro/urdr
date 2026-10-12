@@ -116,7 +116,7 @@ func (p *Background) Await(ctx context.Context, position uint64) error {
 	case errors.Is(err, store.ErrUnknownPosition):
 		return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("no event at %d", position))
 	default:
-		return engine.Internal(err)
+		return engine.Failure(err)
 	}
 }
 

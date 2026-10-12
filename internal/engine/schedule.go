@@ -2,8 +2,8 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
-	"slices"
 	"time"
 
 	"connectrpc.com/connect"
@@ -40,21 +40,15 @@ func (e *Engine) schedule(ctx context.Context) {
 			}
 			continue
 		}
-		failed := false
 		for _, s := range due {
-			if !e.fire(ctx, s) {
-				failed = true
-			}
+			e.fire(ctx, s)
 		}
-		if len(due) == BatchSize && !failed {
+		if len(due) == BatchSize {
 			continue
 		}
 		wait := maxScheduleWait
 		if next >= 0 && next < wait {
 			wait = next
-		}
-		if failed {
-			wait = min(wait, retryDelay)
 		}
 		t := time.NewTimer(wait)
 		select {
@@ -68,38 +62,31 @@ func (e *Engine) schedule(ctx context.Context) {
 	}
 }
 
-// fire runs a due command. A decision, accepted or rejected, clears it;
-// an outage or a lost race leaves it for a retry, reported by false.
-func (e *Engine) fire(ctx context.Context, s store.Scheduled) bool {
+// fire runs a due command. A decision, accepted or rejected, clears it; an
+// outage, a lost race, or a command not bound in this process puts it off,
+// longer each time, so it does not hold up the commands due after it.
+func (e *Engine) fire(ctx context.Context, s store.Scheduled) {
 	run, ok := e.commands[s.Command]
-	if !ok {
-		slog.ErrorContext(ctx, "urdr: a scheduled command is not bound in this process", "command", s.Command, "key", s.Key)
-		return false
+	var err error
+	if ok {
+		err = run(ctx, s.Key, s.Data)
+	} else {
+		err = fmt.Errorf("%s is not bound to a command in this process", s.Command)
 	}
-	err := run(ctx, s.Key, s.Data)
-	if err != nil && !isDecision(err) {
-		if ctx.Err() == nil {
-			slog.WarnContext(ctx, "urdr: a scheduled command failed; retrying", "command", s.Command, "key", s.Key, "err", err)
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil && !IsDecision(connect.CodeOf(err)) || !ok {
+		slog.WarnContext(ctx, "urdr: a scheduled command failed; putting it off", "command", s.Command, "key", s.Key, "err", err)
+		if err := e.Store.PutOff(ctx, s.Key); err != nil {
+			slog.WarnContext(ctx, "urdr: putting off a scheduled command failed", "key", s.Key, "err", err)
 		}
-		return false
+		return
 	}
 	if err != nil {
 		slog.InfoContext(ctx, "urdr: a scheduled command was rejected", "command", s.Command, "key", s.Key, "err", err)
 	}
-	if err := e.Store.Unschedule(ctx, s.Key); err != nil {
-		if ctx.Err() == nil {
-			slog.WarnContext(ctx, "urdr: clearing a scheduled command failed", "key", s.Key, "err", err)
-		}
-		return false
+	if err := e.Store.Unschedule(ctx, s.Key); err != nil && ctx.Err() == nil {
+		slog.WarnContext(ctx, "urdr: clearing a scheduled command failed", "key", s.Key, "err", err)
 	}
-	return true
-}
-
-// isDecision reports whether a command's error is its decision (recorded
-// under its key) rather than an outage or a lost race.
-func isDecision(err error) bool {
-	return !slices.Contains([]connect.Code{
-		connect.CodeInternal, connect.CodeUnknown, connect.CodeAborted, connect.CodeUnavailable,
-		connect.CodeCanceled, connect.CodeDeadlineExceeded,
-	}, connect.CodeOf(err))
 }
