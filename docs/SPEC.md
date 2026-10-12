@@ -121,7 +121,15 @@ Opt-in per stream type, for long streams. A snapshot stores the state, as
 JSON, with a version of the state type; when the state type changes, old
 snapshots are ignored and the state is rebuilt from events.
 
-## 8. Keeping scale-out possible
+## 8. Telemetry
+
+urdr reports spans and metrics through the OpenTelemetry API, so an
+application sends them over OTLP to whatever it uses. A command's trace
+continues into the reactions to its events, the commands they send and the
+commands they schedule; background projections link to the commands whose
+events they apply.
+
+## 9. Keeping scale-out possible
 
 Not built now; the design only keeps it open:
 
@@ -131,12 +139,13 @@ Not built now; the design only keeps it open:
 - Projections, reactors and process managers record their position in the
   database, so another process can take one over.
 
-## 9. Milestones
+## 10. Milestones
 
 1. (Done) Commands (§3), events with binary encoding (§4), projections and queries
    (§5), the PostgreSQL adapter, and the shopping-cart example application.
 2. (Done) Reactors, process managers and subscriptions (§6).
 3. (Done) Snapshots (§7) and upcasters (§4).
+   Then: telemetry over OpenTelemetry (§8).
 4. (Planned) What event sourcing commonly offers and urdr does not yet:
    - Rebuilding a projection: today its recorded position and its tables
      are deleted by hand, and it then starts over from the first event.

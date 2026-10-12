@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS urdr_events (
     event text NOT NULL,
     data bytea NOT NULL,
     recorded_at timestamptz NOT NULL DEFAULT now(),
+    -- The W3C traceparent of the command that appended the event.
+    trace_context text NOT NULL DEFAULT '',
     CONSTRAINT urdr_events_stream_version UNIQUE (stream_type, stream_id, version)
 );
 
@@ -51,7 +53,9 @@ CREATE TABLE IF NOT EXISTS urdr_schedule (
     due_at timestamptz NOT NULL,
     -- How many times the command was put off after failing, and until when.
     attempts integer NOT NULL DEFAULT 0,
-    retry_at timestamptz
+    retry_at timestamptz,
+    -- The W3C traceparent of the reaction that scheduled the command.
+    trace_context text NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS urdr_schedule_next ON urdr_schedule ((coalesce(retry_at, due_at)));

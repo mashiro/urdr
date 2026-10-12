@@ -8,6 +8,9 @@ import (
 	"log/slog"
 	"sync"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr/internal/engine"
@@ -107,19 +110,42 @@ func (r *Reactor) run(ctx context.Context) {
 
 func (r *Reactor) apply(ctx context.Context, tx *sql.Tx, records []store.Record) error {
 	for _, rec := range records {
-		c := &cause{reactor: r.name, position: rec.Position, tx: tx}
-		for _, h := range r.handlers[rec.Stream.Type] {
-			err := h(ctx, rec, c)
-			if se := (skipError{}); errors.As(err, &se) {
-				slog.ErrorContext(ctx, "urdr: a reaction gave up on an event", "reactor", r.name, "position", rec.Position, "err", se.err)
-				if err := r.app.engine.Store.Skip(ctx, tx, r.name, rec.Position, se.err.Error()); err != nil {
-					return err
-				}
-				continue
+		if err := r.react(ctx, tx, rec); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// react runs the handlers of one event, in the trace of the command that
+// appended it.
+func (r *Reactor) react(ctx context.Context, tx *sql.Tx, rec store.Record) (err error) {
+	t := r.app.telemetry
+	ctx, span := t.tracer.Start(continuing(ctx, rec.TraceContext), "urdr.react "+r.name, trace.WithSpanKind(trace.SpanKindConsumer),
+		trace.WithAttributes(attribute.String("urdr.reactor", r.name), streamAttr(rec.Stream.String()),
+			attribute.Int64("urdr.position", int64(rec.Position))))
+	defer func() {
+		attrs := metric.WithAttributes(attribute.String("urdr.reactor", r.name))
+		if err != nil {
+			fail(span, err)
+			t.failed.Add(ctx, 1, attrs)
+		} else {
+			t.applied.Add(ctx, 1, attrs)
+		}
+		span.End()
+	}()
+	c := &cause{reactor: r.name, position: rec.Position, tx: tx}
+	for _, h := range r.handlers[rec.Stream.Type] {
+		err := h(ctx, rec, c)
+		if se := (skipError{}); errors.As(err, &se) {
+			slog.ErrorContext(ctx, "urdr: a reaction gave up on an event", "reactor", r.name, "position", rec.Position, "err", se.err)
+			if err := r.app.engine.Store.Skip(ctx, tx, r.name, rec.Position, se.err.Error()); err != nil {
+				return err
 			}
-			if err != nil {
-				return engine.ApplyError{Err: fmt.Errorf("reactor %s at position %d (%s version %d): %w", r.name, rec.Position, rec.Stream, rec.Version, err)}
-			}
+			continue
+		}
+		if err != nil {
+			return engine.ApplyError{Err: fmt.Errorf("reactor %s at position %d (%s version %d): %w", r.name, rec.Position, rec.Stream, rec.Version, err)}
 		}
 	}
 	return nil

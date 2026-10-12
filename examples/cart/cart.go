@@ -115,8 +115,9 @@ var _ cartv1connect.CartServiceHandler = (*Server)(nil)
 
 // New wires the application on the pool and creates its tables. It returns
 // the App, for the caller to run, and an HTTP handler serving the
-// CartService and the cart events for other services to follow.
-func New(ctx context.Context, pool *pgxpool.Pool) (*urdr.App, http.Handler, error) {
+// CartService and the cart events for other services to follow, with the
+// handler options (interceptors, for instance).
+func New(ctx context.Context, pool *pgxpool.Pool, opts ...connect.HandlerOption) (*urdr.App, http.Handler, error) {
 	store := postgres.New(pool)
 	db := store.DB()
 	app := urdr.New(store)
@@ -148,8 +149,8 @@ func New(ctx context.Context, pool *pgxpool.Pool) (*urdr.App, http.Handler, erro
 		db:     db,
 	}
 	mux := http.NewServeMux()
-	mux.Handle(cartv1connect.NewCartServiceHandler(server))
-	mux.Handle(urdrv1connect.NewEventServiceHandler(urdr.NewEventService(app, carts)))
+	mux.Handle(cartv1connect.NewCartServiceHandler(server, opts...))
+	mux.Handle(urdrv1connect.NewEventServiceHandler(urdr.NewEventService(app, carts), opts...))
 	return app, mux, nil
 }
 

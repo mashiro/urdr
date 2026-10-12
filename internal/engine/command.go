@@ -28,12 +28,17 @@ type Command[S any] struct {
 	Decide func(ctx context.Context, state S) ([]store.NewEvent, S, error)
 	// Inline applies the stream type's inline projections.
 	Inline func(ctx context.Context, tx *sql.Tx, records []store.Record) error
+	// TraceContext is stored with the events, for the work they cause.
+	TraceContext string
 }
 
 // Result is what a command did.
 type Result[S any] struct {
 	// Before is the stream's version before the command.
-	Before   uint64
+	Before uint64
+	// Attempts is how many times the command was decided; 0 for a replay
+	// of a recorded outcome.
+	Attempts int
 	Version  uint64
 	Position uint64
 	State    S
@@ -52,7 +57,7 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 			return replay(ctx, c, o)
 		}
 	}
-	for range e.MaxAttempts {
+	for attempt := 1; attempt <= e.MaxAttempts; attempt++ {
 		state, version, err := c.Fold(ctx, 0)
 		if err != nil {
 			return Result[S]{}, Failure(err)
@@ -69,7 +74,7 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 			}
 			return Result[S]{}, reject(ctx, e, c, rej)
 		}
-		a := store.Append{Stream: c.Stream, Expected: version, Events: events, Retention: e.Retention}
+		a := store.Append{Stream: c.Stream, Expected: version, Events: events, Retention: e.Retention, TraceContext: c.TraceContext}
 		if c.Key != "" {
 			a.Outcome = &store.Outcome{Key: c.Key, Stream: c.Stream, Command: c.Name}
 		}
@@ -84,7 +89,7 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 		case err != nil:
 			return Result[S]{}, Failure(err)
 		}
-		res := Result[S]{Before: version, Version: version + uint64(len(records)), State: next}
+		res := Result[S]{Before: version, Attempts: attempt, Version: version + uint64(len(records)), State: next}
 		if len(records) > 0 {
 			res.Position = records[len(records)-1].Position
 		}

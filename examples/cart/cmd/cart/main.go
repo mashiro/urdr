@@ -1,5 +1,7 @@
 // Command cart serves the example application, and its events for other
-// services to follow, on DATABASE_URL, at ADDR (":8080" by default).
+// services to follow, on DATABASE_URL, at ADDR (":8080" by default). It sends
+// traces, metrics and logs over OTLP as the OTEL_* environment variables say
+// (see telemetry.go).
 package main
 
 import (
@@ -10,6 +12,9 @@ import (
 	"os"
 	"os/signal"
 
+	"connectrpc.com/connect"
+	"connectrpc.com/otelconnect"
+	"github.com/exaring/otelpgx"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr/examples/cart"
@@ -18,12 +23,27 @@ import (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
+	shutdown, err := setupTelemetry(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer func() { _ = shutdown(context.Background()) }()
+
+	cfg, err := pgxpool.ParseConfig(os.Getenv("DATABASE_URL"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	cfg.ConnConfig.Tracer = otelpgx.NewTracer()
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer pool.Close()
-	app, handler, err := cart.New(ctx, pool)
+	interceptor, err := otelconnect.NewInterceptor()
+	if err != nil {
+		log.Fatal(err)
+	}
+	app, handler, err := cart.New(ctx, pool, connect.WithInterceptors(interceptor))
 	if err != nil {
 		log.Fatal(err)
 	}

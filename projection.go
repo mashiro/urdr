@@ -9,6 +9,9 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr/internal/engine"
@@ -135,7 +138,27 @@ func (p *Background) run(ctx context.Context) {
 	})
 }
 
-func (p *Background) apply(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+func (p *Background) apply(ctx context.Context, tx *sql.Tx, records []store.Record) (err error) {
+	// One span per batch, linked to the commands whose events it applies.
+	var links []trace.Link
+	seen := map[trace.SpanID]bool{}
+	for _, r := range records {
+		if sc := remote(r.TraceContext); sc.IsValid() && !seen[sc.SpanID()] {
+			seen[sc.SpanID()] = true
+			links = append(links, trace.Link{SpanContext: sc})
+		}
+	}
+	t := p.app.telemetry
+	ctx, span := t.tracer.Start(ctx, "urdr.project "+p.name, trace.WithSpanKind(trace.SpanKindConsumer), trace.WithLinks(links...),
+		trace.WithAttributes(attribute.String("urdr.projection", p.name), attribute.Int("urdr.events", len(records))))
+	defer func() {
+		if err != nil {
+			fail(span, err)
+		} else {
+			t.applied.Add(ctx, int64(len(records)), metric.WithAttributes(attribute.String("urdr.projection", p.name)))
+		}
+		span.End()
+	}()
 	for i, r := range records {
 		for _, h := range p.handlers[r.Stream.Type] {
 			if err := h(ctx, tx, r); err != nil {

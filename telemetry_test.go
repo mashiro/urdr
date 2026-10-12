@@ -1,0 +1,193 @@
+package urdr_test
+
+import (
+	"context"
+	"database/sql"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	"go.opentelemetry.io/otel/attribute"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/mashiro/urdr"
+	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+)
+
+// traced is a fixture whose spans and metrics are recorded.
+type traced struct {
+	*fixture
+	spans   *tracetest.SpanRecorder
+	tracer  trace.Tracer
+	metrics *sdkmetric.ManualReader
+}
+
+func newTraced(t *testing.T) *traced {
+	t.Helper()
+	spans := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
+	metrics := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(metrics))
+	return &traced{
+		fixture: newFixture(t, urdr.WithTracerProvider(tp), urdr.WithMeterProvider(mp)),
+		spans:   spans,
+		tracer:  tp.Tracer("test"),
+		metrics: metrics,
+	}
+}
+
+// span returns the ended span with the name, failing the test when there is
+// none within ten seconds.
+func (tr *traced) span(t *testing.T, name string) sdktrace.ReadOnlySpan {
+	t.Helper()
+	var found sdktrace.ReadOnlySpan
+	eventually(t, "a span named "+name, func() bool {
+		for _, s := range tr.spans.Ended() {
+			if s.Name() == name {
+				found = s
+				return true
+			}
+		}
+		return false
+	})
+	return found
+}
+
+func attr(s sdktrace.ReadOnlySpan, key string) attribute.Value {
+	for _, kv := range s.Attributes() {
+		if string(kv.Key) == key {
+			return kv.Value
+		}
+	}
+	return attribute.Value{}
+}
+
+func TestACommandIsTracedInsideTheRequest(t *testing.T) {
+	t.Parallel()
+	tr := newTraced(t)
+	tr.migrate(t)
+	ctx, request := tr.tracer.Start(context.Background(), "request")
+
+	res, err := tr.deposit.Execute(ctx, depositReq("1", 5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = tr.withdraw.Execute(ctx, withdrawReq("1", 100))
+	wantCode(t, err, connect.CodeFailedPrecondition)
+	request.End()
+
+	accepted := tr.span(t, "urdr.command urdrtest.v1.DepositRequest")
+	if accepted.Parent().SpanID() != request.SpanContext().SpanID() {
+		t.Error("the command span is not a child of the request span")
+	}
+	if got := attr(accepted, "urdr.outcome").AsString(); got != "accepted" {
+		t.Errorf("outcome = %q, want accepted", got)
+	}
+	if attr(accepted, "urdr.stream").AsString() != "account-1" || attr(accepted, "urdr.position").AsInt64() != int64(res.Position) {
+		t.Errorf("attributes = %v", accepted.Attributes())
+	}
+	rejected := tr.span(t, "urdr.command urdrtest.v1.WithdrawRequest")
+	if got := attr(rejected, "urdr.outcome").AsString(); got != "rejected" {
+		t.Errorf("outcome = %q, want rejected", got)
+	}
+
+	var rm metricdata.ResourceMetrics
+	if err := tr.metrics.Collect(context.Background(), &rm); err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int64{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != "urdr.commands" {
+				continue
+			}
+			for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
+				outcome, _ := dp.Attributes.Value("urdr.outcome")
+				counts[outcome.AsString()] += dp.Value
+			}
+		}
+	}
+	if counts["accepted"] != 1 || counts["rejected"] != 1 {
+		t.Errorf("urdr.commands = %v, want one accepted and one rejected", counts)
+	}
+}
+
+func TestAReactionContinuesTheTraceOfTheCommandThatCausedIt(t *testing.T) {
+	t.Parallel()
+	tr := newTraced(t)
+	urdr.React(urdr.NewReactor(tr.app, "bonus"), tr.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+		if r.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
+			return nil
+		}
+		_, _, err := tr.deposit.Send(ctx, r, depositReq(r.ID, 100))
+		return err
+	})
+	tr.migrate(t)
+	run(t, tr.app)
+	ctx, request := tr.tracer.Start(context.Background(), "request")
+	if _, err := tr.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	request.End()
+
+	reaction := tr.span(t, "urdr.react bonus")
+	sent := tr.span(t, "urdr.command urdrtest.v1.DepositRequest")
+	if reaction.SpanContext().TraceID() != request.SpanContext().TraceID() {
+		t.Error("the reaction is not in the request's trace")
+	}
+	if sent.Parent().SpanID() != reaction.SpanContext().SpanID() {
+		t.Error("the command the reaction sent is not a child of the reaction")
+	}
+}
+
+func TestABackgroundProjectionLinksToTheCommandsThatWroteItsEvents(t *testing.T) {
+	t.Parallel()
+	tr := newTraced(t)
+	ledger := urdr.NewBackground(tr.app, "ledger")
+	urdr.On(ledger, tr.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
+	tr.migrate(t)
+	run(t, tr.app)
+
+	if _, err := tr.deposit.Execute(context.Background(), depositReq("1", 1)); err != nil {
+		t.Fatal(err)
+	}
+	command := tr.span(t, "urdr.command urdrtest.v1.DepositRequest")
+	batch := tr.span(t, "urdr.project ledger")
+	linked := false
+	for _, l := range batch.Links() {
+		if l.SpanContext.SpanID() == command.SpanContext().SpanID() {
+			linked = true
+		}
+	}
+	if !linked {
+		t.Errorf("the projection's span links %v, not the command's span", batch.Links())
+	}
+}
+
+func TestAScheduledCommandContinuesTheTraceOfTheReactionThatScheduledIt(t *testing.T) {
+	t.Parallel()
+	tr := newTraced(t)
+	urdr.React(urdr.NewReactor(tr.app, "later"), tr.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+		if r.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
+			return nil
+		}
+		return tr.deposit.Schedule(ctx, r, time.Now(), depositReq(r.ID, 1))
+	})
+	tr.migrate(t)
+	run(t, tr.app)
+	ctx, request := tr.tracer.Start(context.Background(), "request")
+	if _, err := tr.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	request.End()
+
+	reaction := tr.span(t, "urdr.react later")
+	fired := tr.span(t, "urdr.scheduled urdrtest.v1.DepositRequest")
+	if fired.Parent().SpanID() != reaction.SpanContext().SpanID() || fired.SpanContext().TraceID() != request.SpanContext().TraceID() {
+		t.Error("the scheduled command does not continue the reaction's trace")
+	}
+}

@@ -17,7 +17,7 @@ const maxScheduleWait = time.Minute
 
 // Register lets scheduled commands of the named message type run through
 // run. It reports false when the type is already registered.
-func (e *Engine) Register(name string, run func(ctx context.Context, key string, data []byte) error) bool {
+func (e *Engine) Register(name string, run func(ctx context.Context, s store.Scheduled) error) bool {
 	if _, ok := e.commands[name]; ok {
 		return false
 	}
@@ -69,7 +69,7 @@ func (e *Engine) fire(ctx context.Context, s store.Scheduled) {
 	run, ok := e.commands[s.Command]
 	var err error
 	if ok {
-		err = run(ctx, s.Key, s.Data)
+		err = run(ctx, s)
 	} else {
 		err = fmt.Errorf("%s is not bound to a command in this process", s.Command)
 	}

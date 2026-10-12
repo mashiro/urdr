@@ -14,6 +14,9 @@ import (
 	"log/slog"
 	"time"
 
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
 )
@@ -22,11 +25,15 @@ import (
 // calling Run and serving requests.
 type App struct {
 	engine      *engine.Engine
+	telemetry   telemetry
 	streams     map[string]bool
 	projections map[string]bool
 	inline      map[string][]recordHandler
 	background  []*Background
 	reactors    []*Reactor
+
+	tracerProvider trace.TracerProvider
+	meterProvider  metric.MeterProvider
 }
 
 // recordHandler applies one stored event to a projection.
@@ -61,6 +68,7 @@ func New(s store.Store, opts ...Option) *App {
 	if a.engine.MaxAttempts < 1 {
 		panic(fmt.Sprintf("urdr: WithMaxAttempts(%d): a command is decided at least once", a.engine.MaxAttempts))
 	}
+	a.telemetry = newTelemetry(a.tracerProvider, a.meterProvider)
 	return a
 }
 

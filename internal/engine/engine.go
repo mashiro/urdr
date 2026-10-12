@@ -33,7 +33,7 @@ type Engine struct {
 	Retention time.Duration
 
 	// commands runs scheduled commands by message name.
-	commands map[string]func(ctx context.Context, key string, data []byte) error
+	commands map[string]func(ctx context.Context, s store.Scheduled) error
 	// wake announces appended events; advanced, projections that advanced
 	// or stopped; due, new scheduled commands.
 	wake, advanced, due signal
@@ -46,7 +46,7 @@ func New(s store.Store) *Engine {
 	return &Engine{
 		Store:       s,
 		MaxAttempts: 5,
-		commands:    map[string]func(context.Context, string, []byte) error{},
+		commands:    map[string]func(context.Context, store.Scheduled) error{},
 	}
 }
 

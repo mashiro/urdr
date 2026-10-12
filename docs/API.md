@@ -326,7 +326,7 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
   records it in `urdr_skipped`, runs the event's other handlers, and moves
   on. `Err()` returns the error being retried.
 - A reaction holds a database connection while it runs, and the commands
-  it sends take another: size the pool for it (§9).
+  it sends take another: size the pool for it (§10).
 
 ## 7. Other services following the events
 
@@ -393,7 +393,37 @@ Snapshots hold the state as it is, so an application keeping data in the
 state that it may have to delete decides whether that stream is
 snapshotted.
 
-## 9. The application
+## 9. Telemetry
+
+urdr reports through the OpenTelemetry API: the global providers by
+default, or the ones `urdr.WithTracerProvider` and `urdr.WithMeterProvider`
+give. Where the telemetry goes (OTLP to a collector, or to otelop while
+developing) is the application's SDK setup; the example's
+`examples/cart/cmd/cart/telemetry.go` exports over OTLP as the standard
+`OTEL_*` environment variables say.
+
+Spans:
+
+| Span | Where it sits | Attributes |
+| --- | --- | --- |
+| `urdr.command <message>` | inside the request (or reaction) that ran it | `urdr.command`, `urdr.stream`, `urdr.outcome` (`accepted`, `rejected`, or the failure's code), `urdr.version`, `urdr.position`, `urdr.attempts` |
+| `urdr.react <reactor>` | a child of the command that appended the event | `urdr.reactor`, `urdr.stream`, `urdr.position` |
+| `urdr.scheduled <message>` | a child of the reaction that scheduled it | `urdr.command` |
+| `urdr.project <projection>` | one per batch, linked to the commands whose events it applies | `urdr.projection`, `urdr.events` |
+
+So a request, its command, the reactions to its events, the commands they
+send and the ones they schedule form one trace, however long the timers
+wait. urdr stores each command's W3C trace context with its events, and each
+reaction's with what it schedules, to carry the trace across.
+
+Metrics: `urdr.commands` (by `urdr.command` and `urdr.outcome`),
+`urdr.command.duration` (seconds), `urdr.events.applied` (by projection or
+reactor) and `urdr.reactions.failed` (by reactor). urdr logs through `slog`;
+bridging `slog` to OpenTelemetry (as the example does) puts the logs in the
+traces they belong to. Instrumenting Connect (`otelconnect`) and pgx
+(`otelpgx`) is the application's choice too; the example does both.
+
+## 10. The application
 
 ```go
 func main() {
@@ -442,7 +472,7 @@ Options on `urdr.New`, each with a default:
 | `urdr.WithMaxAttempts(n)` | 5 | Decisions per command before `Aborted` (at least 1) |
 | `urdr.WithCommandIDRetention(d)` | forever | How long command ids' outcomes are kept |
 
-## 10. What the compiler checks
+## 11. What the compiler checks
 
 | Mistake | Caught by |
 | --- | --- |
@@ -463,7 +493,7 @@ Options on `urdr.New`, each with a default:
 
 Not checkable by types: that a handler calls no external service.
 
-## 11. Packages
+## 12. Packages
 
 | Package | Contents |
 | --- | --- |
@@ -474,7 +504,7 @@ Not checkable by types: that a handler calls no external service.
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService` |
 | `github.com/mashiro/urdr/examples/cart` | The shopping-cart example |
 
-## 12. The adapter contract
+## 13. The adapter contract
 
 What a database adapter implements: the `store.Store` interface (not used by
 application developers, who only pass an adapter to `urdr.New`). It is a
@@ -483,6 +513,8 @@ module.
 
 - Load a stream's events after a version, in order; load and save snapshots
   per state version.
+- Store the trace context a command and a schedule carry, and give it back
+  with the events and the due commands.
 - In one transaction: check the expected version, append events (assigning
   versions and global positions), record the command id and its result,
   and give the transaction to inline projections; a version mismatch is a

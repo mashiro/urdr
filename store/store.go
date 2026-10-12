@@ -120,6 +120,9 @@ type Scheduled struct {
 	Command string
 	Data    []byte
 	Due     time.Time
+	// TraceContext is the W3C traceparent of the reaction that scheduled
+	// the command, or empty.
+	TraceContext string
 }
 
 // Snapshot is a stream's state at a version, encoded.
@@ -144,6 +147,9 @@ type Record struct {
 	Position   uint64
 	RecordedAt time.Time
 	Data       []byte
+	// TraceContext is the W3C traceparent of the command that appended
+	// the event, or empty.
+	TraceContext string
 }
 
 // NewEvent is an event to append.
@@ -162,6 +168,8 @@ type Append struct {
 	// Outcome is recorded with the events when the command has a key.
 	Outcome   *Outcome
 	Retention time.Duration
+	// TraceContext is the W3C traceparent of the command, or empty.
+	TraceContext string
 }
 
 // Outcome is what a command with an id decided.

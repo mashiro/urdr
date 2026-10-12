@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr/internal/engine"
@@ -96,12 +99,19 @@ func NewCommand[S State[S, E], E proto.Message, M any, C interface {
 		c.commandID = func(m *M) string { return o.commandID(C(m)) }
 	}
 	// Lets Run send scheduled commands of this message type.
-	ok := c.app.engine.Register(c.name, func(ctx context.Context, key string, data []byte) error {
+	ok := c.app.engine.Register(c.name, func(ctx context.Context, s store.Scheduled) error {
+		ctx, span := c.app.telemetry.tracer.Start(continuing(ctx, s.TraceContext), "urdr.scheduled "+c.name,
+			trace.WithSpanKind(trace.SpanKindConsumer), trace.WithAttributes(attribute.String("urdr.command", c.name)))
+		defer span.End()
 		m := new(M)
-		if err := proto.Unmarshal(data, C(m)); err != nil {
+		if err := proto.Unmarshal(s.Data, C(m)); err != nil {
+			fail(span, err)
 			return engine.Failure(err)
 		}
-		_, err := c.execute(ctx, m, key)
+		_, err := c.execute(ctx, m, s.Key)
+		if err != nil && !engine.IsDecision(connect.CodeOf(err)) {
+			fail(span, err)
+		}
 		return err
 	})
 	if !ok {
@@ -146,12 +156,28 @@ func reactionKey(reactor string, position uint64, n int) string {
 }
 
 // execute runs the command under a command id (none when key is empty).
-func (c *Command[S, M]) execute(ctx context.Context, cmd *M, key string) (Result[S], error) {
+func (c *Command[S, M]) execute(ctx context.Context, cmd *M, key string) (_ Result[S], err error) {
 	ref := store.StreamRef{Type: c.typ, ID: c.id(cmd)}
+	t := c.app.telemetry
+	start := time.Now()
+	ctx, span := t.tracer.Start(ctx, "urdr.command "+c.name, trace.WithAttributes(
+		attribute.String("urdr.command", c.name), streamAttr(ref.String())))
+	defer func() {
+		result := outcome(err)
+		span.SetAttributes(attribute.String("urdr.outcome", result))
+		if err != nil && result != "rejected" {
+			fail(span, err)
+		}
+		span.End()
+		attrs := metric.WithAttributes(attribute.String("urdr.command", c.name), attribute.String("urdr.outcome", result))
+		t.commands.Add(ctx, 1, attrs)
+		t.duration.Record(ctx, time.Since(start).Seconds(), attrs)
+	}()
 	res, err := engine.Execute(ctx, c.app.engine, engine.Command[S]{
-		Stream: ref,
-		Name:   c.name,
-		Key:    key,
+		Stream:       ref,
+		Name:         c.name,
+		Key:          key,
+		TraceContext: traceparent(ctx),
 		Fold: func(ctx context.Context, upTo uint64) (S, uint64, error) {
 			return c.fold(ctx, ref.ID, upTo)
 		},
@@ -163,6 +189,8 @@ func (c *Command[S, M]) execute(ctx context.Context, cmd *M, key string) (Result
 	if err != nil {
 		return Result[S]{}, err
 	}
+	span.SetAttributes(attribute.Int64("urdr.version", int64(res.Version)), attribute.Int64("urdr.position", int64(res.Position)),
+		attribute.Int("urdr.attempts", res.Attempts))
 	c.snapshot(ctx, ref, res.Before, res.Version, res.State)
 	return Result[S]{StreamID: ref.String(), Version: res.Version, Position: res.Position, State: res.State}, nil
 }
@@ -189,5 +217,7 @@ func (c *Command[S, M]) Schedule(ctx context.Context, cause Cause, at time.Time,
 		return err
 	}
 	rc := cause.reaction()
-	return c.app.engine.Store.Schedule(ctx, rc.tx, store.Scheduled{Key: rc.nextKey(), Command: c.name, Data: data, Due: at})
+	return c.app.engine.Store.Schedule(ctx, rc.tx, store.Scheduled{
+		Key: rc.nextKey(), Command: c.name, Data: data, Due: at, TraceContext: traceparent(ctx),
+	})
 }
