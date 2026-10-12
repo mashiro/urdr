@@ -144,28 +144,44 @@ func TestAReactionContinuesTheTraceOfTheCommandThatCausedIt(t *testing.T) {
 	}
 }
 
-func TestABackgroundProjectionLinksToTheCommandsThatWroteItsEvents(t *testing.T) {
+func TestABackgroundProjectionContinuesTheTraceOfTheCommandThatWroteTheEvent(t *testing.T) {
 	t.Parallel()
 	tr := newTraced(t)
 	ledger := urdr.NewBackground(tr.app, "ledger")
 	urdr.On(ledger, tr.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
 	tr.migrate(t)
-	run(t, tr.app)
-
-	if _, err := tr.deposit.Execute(context.Background(), depositReq("1", 1)); err != nil {
-		t.Fatal(err)
-	}
-	command := tr.span(t, "urdr.command urdrtest.v1.DepositRequest")
-	batch := tr.span(t, "urdr.project ledger")
-	linked := false
-	for _, l := range batch.Links() {
-		if l.SpanContext.SpanID() == command.SpanContext().SpanID() {
-			linked = true
+	// Both events before the projection runs, so they come in one batch.
+	for _, id := range []string{"1", "2"} {
+		if _, err := tr.deposit.Execute(context.Background(), depositReq(id, 1)); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if !linked {
-		t.Errorf("the projection's span links %v, not the command's span", batch.Links())
-	}
+	run(t, tr.app)
+
+	eventually(t, "both events are projected", func() bool {
+		var commands, projected []sdktrace.ReadOnlySpan
+		for _, s := range tr.spans.Ended() {
+			switch s.Name() {
+			case "urdr.command urdrtest.v1.DepositRequest":
+				commands = append(commands, s)
+			case "urdr.project ledger":
+				projected = append(projected, s)
+			}
+		}
+		if len(commands) != 2 || len(projected) != 2 {
+			return false
+		}
+		for i, c := range commands {
+			p := projected[i]
+			if attr(p, "urdr.stream").AsString() != attr(c, "urdr.stream").AsString() {
+				p = projected[1-i]
+			}
+			if p.Parent().SpanID() != c.SpanContext().SpanID() || p.SpanContext().TraceID() != c.SpanContext().TraceID() {
+				t.Fatalf("the projection of %s is not a child of its command", attr(c, "urdr.stream").AsString())
+			}
+		}
+		return true
+	})
 }
 
 func TestAScheduledCommandContinuesTheTraceOfTheReactionThatScheduledIt(t *testing.T) {

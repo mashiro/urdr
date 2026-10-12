@@ -138,32 +138,32 @@ func (p *Background) run(ctx context.Context) {
 	})
 }
 
-func (p *Background) apply(ctx context.Context, tx *sql.Tx, records []store.Record) (err error) {
-	// One span per batch, linked to the commands whose events it applies.
-	var links []trace.Link
-	seen := map[trace.SpanID]bool{}
-	for _, r := range records {
-		if sc := remote(r.TraceContext); sc.IsValid() && !seen[sc.SpanID()] {
-			seen[sc.SpanID()] = true
-			links = append(links, trace.Link{SpanContext: sc})
+func (p *Background) apply(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+	for i, r := range records {
+		if err := p.project(ctx, tx, r); err != nil {
+			return engine.ApplyError{Index: i, Err: fmt.Errorf("projection %s at position %d (%s version %d): %w", p.name, r.Position, r.Stream, r.Version, err)}
 		}
 	}
+	return nil
+}
+
+// project applies one event, in the trace of the command that appended it.
+func (p *Background) project(ctx context.Context, tx *sql.Tx, r store.Record) (err error) {
 	t := p.app.telemetry
-	ctx, span := t.tracer.Start(ctx, "urdr.project "+p.name, trace.WithSpanKind(trace.SpanKindConsumer), trace.WithLinks(links...),
-		trace.WithAttributes(attribute.String("urdr.projection", p.name), attribute.Int("urdr.events", len(records))))
+	ctx, span := t.tracer.Start(continuing(ctx, r.TraceContext), "urdr.project "+p.name, trace.WithSpanKind(trace.SpanKindConsumer),
+		trace.WithAttributes(attribute.String("urdr.projection", p.name), streamAttr(r.Stream.String()),
+			attribute.Int64("urdr.position", int64(r.Position))))
 	defer func() {
 		if err != nil {
 			fail(span, err)
 		} else {
-			t.applied.Add(ctx, int64(len(records)), metric.WithAttributes(attribute.String("urdr.projection", p.name)))
+			t.applied.Add(ctx, 1, metric.WithAttributes(attribute.String("urdr.projection", p.name)))
 		}
 		span.End()
 	}()
-	for i, r := range records {
-		for _, h := range p.handlers[r.Stream.Type] {
-			if err := h(ctx, tx, r); err != nil {
-				return engine.ApplyError{Index: i, Err: fmt.Errorf("projection %s at position %d (%s version %d): %w", p.name, r.Position, r.Stream, r.Version, err)}
-			}
+	for _, h := range p.handlers[r.Stream.Type] {
+		if err := h(ctx, tx, r); err != nil {
+			return err
 		}
 	}
 	return nil

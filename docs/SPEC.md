@@ -125,9 +125,8 @@ snapshots are ignored and the state is rebuilt from events.
 
 urdr reports spans and metrics through the OpenTelemetry API, so an
 application sends them over OTLP to whatever it uses. A command's trace
-continues into the reactions to its events, the commands they send and the
-commands they schedule; background projections link to the commands whose
-events they apply.
+continues into the background projections and reactions of its events, the
+commands they send and the commands they schedule.
 
 ## 9. Keeping scale-out possible
 

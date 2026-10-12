@@ -413,11 +413,11 @@ Spans:
 | `urdr.command <message>` | inside the request (or reaction) that ran it | `urdr.command`, `urdr.stream`, `urdr.outcome` (`accepted`, `rejected`, `replayed` for a command returning the outcome recorded for its id, or the failure's code), `urdr.version`, `urdr.position`, `urdr.attempts` |
 | `urdr.react <reactor>` | a child of the command that appended the event | `urdr.reactor`, `urdr.stream`, `urdr.position` |
 | `urdr.scheduled <message>` | a child of the reaction that scheduled it | `urdr.command` |
-| `urdr.project <projection>` | one per batch, linked to the commands whose events it applies | `urdr.projection`, `urdr.events` |
+| `urdr.project <projection>` | one per event a background projection applies, a child of the command that appended it | `urdr.projection`, `urdr.stream`, `urdr.position` |
 
-So a request, its command, the reactions to its events, the commands they
-send and the ones they schedule form one trace, however long the timers
-wait. urdr stores each command's W3C trace context with its events, and each
+So a request, its command, the background projections and reactions of
+its events, the commands they send and the ones they schedule form one
+trace, however long the timers wait. urdr stores each command's W3C trace context with its events, and each
 reaction's with what it schedules, to carry the trace across.
 
 Metrics: `urdr.commands` (by `urdr.command` and `urdr.outcome`),
