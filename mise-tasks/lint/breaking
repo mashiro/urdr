@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Checks the proto files for breaking changes against HEAD"
+set -euo pipefail
+root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+cd "$root"
+if git cat-file -e HEAD:buf.yaml 2>/dev/null; then
+    buf breaking --against '.git#ref=HEAD'
+fi

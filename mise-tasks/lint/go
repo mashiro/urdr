@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Runs golangci-lint (vet, exhaustive event switches, formatting)"
+set -euo pipefail
+root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+cd "$root"
+golangci-lint run ./...

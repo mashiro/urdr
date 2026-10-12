@@ -1,0 +1,19 @@
+version: v2
+managed:
+  enabled: true
+  override:
+    - file_option: go_package_prefix
+      value: github.com/mashiro/urdr/gen
+    - file_option: go_package_prefix
+      path: cart
+      value: github.com/mashiro/urdr/examples/cart/gen
+    - file_option: go_package_prefix
+      path: urdrtest
+      value: github.com/mashiro/urdr/internal/gen
+plugins:
+  - remote: buf.build/protocolbuffers/go:v1.36.12
+    out: .
+    opt: [module=github.com/mashiro/urdr, default_api_level=API_OPAQUE]
+  - remote: buf.build/connectrpc/go:v1.21.0
+    out: .
+    opt: [module=github.com/mashiro/urdr]

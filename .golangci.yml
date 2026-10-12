@@ -1,0 +1,13 @@
+version: "2"
+linters:
+  enable:
+    - exhaustive
+  settings:
+    exhaustive:
+      # A switch over an event union's cases must name every event; the
+      # not-set case is a corrupt event, not one to handle.
+      ignore-enum-members: "_not_set_case$"
+formatters:
+  enable:
+    - gofmt
+    - goimports

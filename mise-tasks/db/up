@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+#MISE description="Starts the Postgres the tests share (kept running; stop it with db:down)"
+# One long-lived container on a fixed port: the tests read its URL, and a
+# fixed URL keeps go test's cache valid, so unchanged packages are not rerun.
+set -euo pipefail
+name=urdr-postgres
+if ! docker container inspect "$name" >/dev/null 2>&1; then
+    docker run -d --name "$name" -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:55432:5432 \
+        postgres:18.6-alpine postgres -c max_connections=500 >/dev/null
+elif [ "$(docker container inspect -f '{{.State.Running}}' "$name")" != true ]; then
+    docker start "$name" >/dev/null
+fi
+until docker exec "$name" pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; do sleep 0.2; done

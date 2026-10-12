@@ -1,0 +1,10 @@
+version: v2
+modules:
+  - path: proto
+  - path: examples/cart/proto
+  - path: testdata/proto
+lint:
+  use: [STANDARD]
+  except: [RPC_REQUEST_RESPONSE_UNIQUE, RPC_RESPONSE_STANDARD_NAME]
+breaking:
+  use: [FILE]

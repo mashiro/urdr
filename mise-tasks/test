@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Runs the tests of the given packages (all by default) on the shared Postgres; go test's cache skips unchanged packages"
+#MISE depends=["db:up"]
+#USAGE arg "[packages]..." default="./..." help="the packages to test"
+set -euo pipefail
+root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+cd "$root"
+export URDR_TEST_DATABASE_URL="postgres://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable"
+exec go test "${@:-./...}"

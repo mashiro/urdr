@@ -1,0 +1,328 @@
+package urdr_test
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+
+	"github.com/mashiro/urdr"
+	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+)
+
+func TestHandleAppendsEventsAndReportsWhereTheyLanded(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.migrate(t)
+
+	res, err := f.open.Handle(ctx, connect.NewRequest(openReq("1", "a@example.com")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Msg.GetStreamId(); got != "account-1" {
+		t.Errorf("stream id = %q, want account-1", got)
+	}
+	if got := res.Msg.GetVersion(); got != 1 {
+		t.Errorf("version = %d, want 1", got)
+	}
+	first := res.Msg.GetPosition()
+	if first == 0 {
+		t.Error("position = 0, want the event's position")
+	}
+
+	res, err = f.deposit.Handle(ctx, connect.NewRequest(depositReq("1", 10)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Msg.GetVersion(); got != 2 {
+		t.Errorf("version = %d, want 2", got)
+	}
+	if res.Msg.GetPosition() <= first {
+		t.Errorf("position = %d, want after %d", res.Msg.GetPosition(), first)
+	}
+}
+
+func TestHandlerDecidesOnTheStreamsState(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.migrate(t)
+
+	if _, err := f.deposit.Handle(ctx, connect.NewRequest(depositReq("1", 10))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.withdraw.Handle(ctx, connect.NewRequest(withdrawReq("1", 10))); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.withdraw.Handle(ctx, connect.NewRequest(withdrawReq("1", 1)))
+	wantCode(t, err, connect.CodeFailedPrecondition)
+	if got := countEvents(t, f.db); got != 2 {
+		t.Errorf("events = %d, want 2", got)
+	}
+}
+
+func TestHandlerConnectErrorKeepsItsCode(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.migrate(t)
+
+	_, err := f.deposit.Handle(context.Background(), connect.NewRequest(depositReq("1", 0)))
+	wantCode(t, err, connect.CodeInvalidArgument)
+}
+
+func TestStreamsAreSeparate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.migrate(t)
+
+	if _, err := f.deposit.Handle(ctx, connect.NewRequest(depositReq("1", 10))); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.withdraw.Handle(ctx, connect.NewRequest(withdrawReq("2", 10)))
+	wantCode(t, err, connect.CodeFailedPrecondition)
+}
+
+func TestExecuteReturnsTheNewState(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.migrate(t)
+
+	if _, err := f.deposit.Execute(ctx, connect.NewRequest(depositReq("1", 10))); err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.deposit.Execute(ctx, withKey(depositReq("1", 5), "k"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.State.Balance != 15 || res.Version != 2 || res.StreamID != "account-1" || res.Position == 0 {
+		t.Errorf("result = %+v", res)
+	}
+
+	// A repeat gets the state the command produced, not a later one.
+	if _, err := f.deposit.Execute(ctx, connect.NewRequest(depositReq("1", 100))); err != nil {
+		t.Fatal(err)
+	}
+	again, err := f.deposit.Execute(ctx, withKey(depositReq("1", 5), "k"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.State.Balance != 15 || again.Version != 2 || again.Position != res.Position {
+		t.Errorf("repeat = %+v, want %+v", again, res)
+	}
+}
+
+func TestNoEventsIsASuccess(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.migrate(t)
+	noop := urdr.NewCommand(f.accounts, (*testv1.DepositRequest).GetAccountId,
+		func(Account, context.Context, *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {
+			return nil, nil
+		})
+
+	res, err := noop.Handle(ctx, connect.NewRequest(depositReq("1", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Msg.GetVersion() != 0 || res.Msg.GetPosition() != 0 {
+		t.Errorf("result = %v, want version 0 and no position", res.Msg)
+	}
+}
+
+func TestAnEventWithoutItsCaseSetIsRefused(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.migrate(t)
+	bad := urdr.NewCommand(f.accounts, (*testv1.DepositRequest).GetAccountId,
+		func(Account, context.Context, *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {
+			return urdr.Events(&testv1.AccountEvent{}), nil
+		})
+
+	_, err := bad.Handle(context.Background(), connect.NewRequest(depositReq("1", 1)))
+	wantCode(t, err, connect.CodeInternal)
+	if got := countEvents(t, f.db); got != 0 {
+		t.Errorf("events = %d, want 0", got)
+	}
+}
+
+func TestRepeatedCommandGetsTheFirstResult(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.migrate(t)
+
+	first, err := f.deposit.Handle(ctx, withKey(depositReq("1", 10), "k1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := f.deposit.Handle(ctx, withKey(depositReq("1", 10), "k1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Msg.GetVersion() != first.Msg.GetVersion() || again.Msg.GetPosition() != first.Msg.GetPosition() {
+		t.Errorf("repeat = %v, want %v", again.Msg, first.Msg)
+	}
+	if got := countEvents(t, f.db); got != 1 {
+		t.Errorf("events = %d, want 1", got)
+	}
+}
+
+func TestRepeatedRejectionGetsTheFirstRejection(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.migrate(t)
+
+	_, err := f.withdraw.Handle(ctx, withKey(withdrawReq("1", 10), "k1"))
+	wantCode(t, err, connect.CodeFailedPrecondition)
+	if _, err := f.deposit.Handle(ctx, connect.NewRequest(depositReq("1", 100))); err != nil {
+		t.Fatal(err)
+	}
+	// The balance would now allow it, but the command was already decided.
+	_, err = f.withdraw.Handle(ctx, withKey(withdrawReq("1", 10), "k1"))
+	wantCode(t, err, connect.CodeFailedPrecondition)
+	var ce *connect.Error
+	if !errors.As(err, &ce) || ce.Message() != "insufficient balance" {
+		t.Errorf("error = %v, want the first rejection's message", err)
+	}
+	if got := countEvents(t, f.db); got != 1 {
+		t.Errorf("events = %d, want 1", got)
+	}
+}
+
+func TestAKeyReusedForAnotherCommandIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.migrate(t)
+
+	if _, err := f.deposit.Handle(ctx, withKey(depositReq("1", 10), "k1")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.withdraw.Handle(ctx, withKey(withdrawReq("1", 10), "k1"))
+	wantCode(t, err, connect.CodeInvalidArgument)
+	_, err = f.deposit.Handle(ctx, withKey(depositReq("2", 10), "k1"))
+	wantCode(t, err, connect.CodeInvalidArgument)
+}
+
+func TestConcurrentRepeatsRunOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.migrate(t)
+
+	const n = 8
+	results := make([]uint64, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			res, err := f.deposit.Handle(ctx, withKey(depositReq("1", 10), "k1"))
+			errs[i] = err
+			if err == nil {
+				results[i] = res.Msg.GetPosition()
+			}
+		})
+	}
+	wg.Wait()
+	for i := range n {
+		if errs[i] != nil {
+			t.Fatal(errs[i])
+		}
+		if results[i] != results[0] {
+			t.Errorf("result %d = position %d, want %d", i, results[i], results[0])
+		}
+	}
+	if got := countEvents(t, f.db); got != 1 {
+		t.Errorf("events = %d, want 1", got)
+	}
+}
+
+func TestConcurrentCommandsAreDecidedAgain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t, urdr.WithMaxAttempts(100))
+	f.migrate(t)
+
+	const n = 8
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i := range n {
+		wg.Go(func() {
+			_, errs[i] = f.deposit.Handle(ctx, connect.NewRequest(depositReq("1", 1)))
+		})
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := f.deposit.Execute(ctx, connect.NewRequest(depositReq("1", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.State.Balance != n+1 || res.Version != n+1 {
+		t.Errorf("result = %+v, want balance and version %d", res, n+1)
+	}
+}
+
+func TestLosingTooManyRacesIsAConflict(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t, urdr.WithMaxAttempts(3))
+	f.migrate(t)
+
+	var decisions atomic.Int32
+	// Every decision is overtaken by another command on the same stream.
+	contended := urdr.NewCommand(f.accounts, (*testv1.DepositRequest).GetAccountId,
+		func(a Account, ctx context.Context, cmd *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {
+			decisions.Add(1)
+			if _, err := f.deposit.Handle(ctx, connect.NewRequest(depositReq(cmd.GetAccountId(), 1))); err != nil {
+				return nil, err
+			}
+			return a.Deposit(ctx, cmd)
+		})
+
+	_, err := contended.Handle(ctx, connect.NewRequest(depositReq("1", 1)))
+	wantCode(t, err, connect.CodeAborted)
+	if got := decisions.Load(); got != 3 {
+		t.Errorf("decisions = %d, want 3", got)
+	}
+}
+
+func TestCommandIDsExpireAfterTheRetention(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t, urdr.WithCommandIDRetention(time.Millisecond))
+	f.migrate(t)
+
+	for range 2 {
+		if _, err := f.deposit.Handle(ctx, withKey(depositReq("1", 10), "k1")); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := countEvents(t, f.db); got != 2 {
+		t.Errorf("events = %d, want 2 (the key had expired)", got)
+	}
+}
+
+func TestStreamTypesAreUnique(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	defer func() {
+		if recover() == nil {
+			t.Error("a second stream named account did not panic")
+		}
+	}()
+	urdr.NewStream[Account, *testv1.AccountEvent](f.app, "account")
+}

@@ -1,0 +1,37 @@
+CREATE TABLE IF NOT EXISTS urdr_events (
+    position bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    -- The appending transaction; readers order by it so an event whose
+    -- transaction commits late is not passed over.
+    tx_id xid8 NOT NULL DEFAULT pg_current_xact_id(),
+    stream_type text NOT NULL,
+    stream_id text NOT NULL,
+    version bigint NOT NULL,
+    -- The event union's case, for reading the table by hand.
+    event text NOT NULL,
+    data bytea NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT urdr_events_stream_version UNIQUE (stream_type, stream_id, version)
+);
+
+CREATE INDEX IF NOT EXISTS urdr_events_order ON urdr_events (tx_id, position);
+
+CREATE TABLE IF NOT EXISTS urdr_commands (
+    key text PRIMARY KEY,
+    stream_type text NOT NULL,
+    stream_id text NOT NULL,
+    command text NOT NULL,
+    version bigint NOT NULL,
+    position bigint NOT NULL,
+    -- 0 when the command was accepted, else its Connect error code.
+    code integer NOT NULL,
+    message text NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS urdr_commands_recorded_at ON urdr_commands (recorded_at);
+
+CREATE TABLE IF NOT EXISTS urdr_projections (
+    name text PRIMARY KEY,
+    tx_id xid8 NOT NULL,
+    position bigint NOT NULL
+);

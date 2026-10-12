@@ -1,0 +1,56 @@
+syntax = "proto3";
+
+package cart.v1;
+
+import "urdr/v1/urdr.proto";
+
+// A shopping cart, urdr's example application.
+service CartService {
+  rpc AddItem(AddItemRequest) returns (urdr.v1.CommandResult);
+  rpc RemoveItem(RemoveItemRequest) returns (urdr.v1.CommandResult);
+  rpc GetCart(GetCartRequest) returns (GetCartResponse);
+  rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
+}
+
+message AddItemRequest {
+  string cart_id = 1;
+  string sku = 2;
+  int32 quantity = 3;
+}
+
+message RemoveItemRequest {
+  string cart_id = 1;
+  string sku = 2;
+}
+
+message CartEvent {
+  oneof event {
+    ItemAdded item_added = 1;
+    ItemRemoved item_removed = 2;
+  }
+}
+
+message ItemAdded {
+  string sku = 1;
+  int32 quantity = 2;
+}
+
+message ItemRemoved {
+  string sku = 1;
+}
+
+message GetCartRequest {
+  string cart_id = 1;
+}
+
+message GetCartResponse {
+  map<string, int32> lines = 1;
+}
+
+message GetTotalsRequest {
+  string cart_id = 1;
+}
+
+message GetTotalsResponse {
+  int32 items = 1;
+}

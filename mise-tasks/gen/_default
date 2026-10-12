@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Generates the Go code from the proto files"
+set -euo pipefail
+root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+cd "$root"
+buf generate
