@@ -1,6 +1,6 @@
 // Package urdr builds CQRS + Event Sourcing applications: commands decide
 // events from a stream's state, projections turn events into tables, and
-// queries read them. See API.md.
+// queries read them. See docs/API.md.
 package urdr
 
 import (
@@ -8,12 +8,9 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"connectrpc.com/connect"
 )
 
 // App holds an application's streams and projections. Register them before
@@ -138,89 +135,6 @@ func (a *App) purge(ctx context.Context) {
 			return
 		}
 	}
-}
-
-// maxScheduleWait bounds how long Run waits before checking the scheduled
-// commands again.
-const maxScheduleWait = time.Minute
-
-// schedule runs scheduled commands when they are due.
-func (a *App) schedule(ctx context.Context) {
-	for {
-		woken := a.due.wait()
-		due, next, err := a.store.Due(ctx, batchSize)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			slog.WarnContext(ctx, "urdr: reading scheduled commands failed; retrying", "err", err)
-			if !sleep(ctx, retryDelay) {
-				return
-			}
-			continue
-		}
-		failed := false
-		for _, s := range due {
-			if !a.fire(ctx, s) {
-				failed = true
-			}
-		}
-		if len(due) == batchSize && !failed {
-			continue
-		}
-		wait := maxScheduleWait
-		if next >= 0 && next < wait {
-			wait = next
-		}
-		if failed {
-			wait = min(wait, retryDelay)
-		}
-		t := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			t.Stop()
-			return
-		case <-woken:
-		case <-t.C:
-		}
-		t.Stop()
-	}
-}
-
-// fire runs a due command. A decision, accepted or rejected, clears it;
-// an outage or a lost race leaves it for a retry, reported by false.
-func (a *App) fire(ctx context.Context, s Scheduled) bool {
-	run := a.commands[s.Command]
-	if run == nil {
-		slog.ErrorContext(ctx, "urdr: a scheduled command has no single binding", "command", s.Command, "key", s.Key)
-		return false
-	}
-	err := run(ctx, s.Key, s.Data)
-	if err != nil && !isDecision(err) {
-		if ctx.Err() == nil {
-			slog.WarnContext(ctx, "urdr: a scheduled command failed; retrying", "command", s.Command, "key", s.Key, "err", err)
-		}
-		return false
-	}
-	if err != nil {
-		slog.InfoContext(ctx, "urdr: a scheduled command was rejected", "command", s.Command, "key", s.Key, "err", err)
-	}
-	if err := a.store.Unschedule(ctx, s.Key); err != nil {
-		if ctx.Err() == nil {
-			slog.WarnContext(ctx, "urdr: clearing a scheduled command failed", "key", s.Key, "err", err)
-		}
-		return false
-	}
-	return true
-}
-
-// isDecision reports whether a command's error is its decision (recorded
-// under its key) rather than an outage or a lost race.
-func isDecision(err error) bool {
-	return !slices.Contains([]connect.Code{
-		connect.CodeInternal, connect.CodeUnknown, connect.CodeAborted, connect.CodeUnavailable,
-		connect.CodeCanceled, connect.CodeDeadlineExceeded,
-	}, connect.CodeOf(err))
 }
 
 func (a *App) addProjection(name string) {

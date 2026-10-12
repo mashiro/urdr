@@ -1,7 +1,7 @@
 # urdr — Developer API (milestones 1 and 2)
 
 The Go API an application developer uses, designed from [SPEC.md](SPEC.md).
-The example application in [examples/cart](examples/cart) uses all of it.
+The example application in [examples/cart](../examples/cart) uses all of it.
 
 Design rules, following SPEC.md's "choose the better implementation":
 
