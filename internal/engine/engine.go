@@ -1,6 +1,10 @@
 // Package engine is what runs behind urdr's API: executing commands,
 // following events for projections, reactors and subscriptions, running
 // scheduled commands, and listening for what changed.
+//
+// It works on stored records and callbacks, never on an application's
+// types; turning records into typed events and calling typed handlers is
+// the urdr package's.
 package engine
 
 import (

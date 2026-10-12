@@ -1,6 +1,10 @@
 // Package urdr builds CQRS + Event Sourcing applications: commands decide
 // events from a stream's state, projections turn events into tables, and
 // queries read them. See docs/API.md.
+//
+// This package is the typed API: the generic types an application uses,
+// turning stored events into their typed handlers' arguments, and Connect
+// headers. What runs behind it, untyped, is internal/engine.
 package urdr
 
 import (
