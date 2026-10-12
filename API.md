@@ -5,8 +5,16 @@ Shown to the owner before implementation.
 
 Design rules, following SPEC.md's "choose the better implementation":
 
-- **No reflection, no naming conventions**: everything is plain typed Go —
-  generics and type switches, checked by the compiler.
+- **No reflection, no naming conventions**: everything is plain typed Go,
+  checked by the compiler.
+- **Each stream type's events are one closed union**: a proto message with
+  a `oneof`, as typed event sourcing does in any language. A handler cannot
+  return another stream's event and `Apply` cannot handle one (compile
+  errors); a `switch` that misses an event is reported by the `exhaustive`
+  linter.
+- **Go's Opaque protobuf API** (`default_api_level=API_OPAQUE`, the
+  recommended API for new Go code): builders and `Which…()` case constants,
+  which the linter can check. Proto files stay plain `proto3`.
 - **No extra code generator**: the standard `protoc-gen-go` and
   `protoc-gen-connect-go` output is used as is; the developer writes one
   line per RPC to hand it to urdr. (A `protoc` plugin that writes that line
@@ -17,10 +25,11 @@ Design rules, following SPEC.md's "choose the better implementation":
 
 ## 1. Proto
 
-Commands and events are the developer's messages. A command RPC usually
-returns urdr's `CommandResult` — the command was accepted and where its
-events landed; data is read through queries. A command that needs its own
-response message can have one (§3).
+Commands and events are the developer's messages; a stream type's events
+are gathered in one message with a `oneof`. A command RPC usually returns
+urdr's `CommandResult` — the command was accepted and where its events
+landed; data is read through queries. A command that needs its own response
+message can have one (§3).
 
 ```proto
 syntax = "proto3";
@@ -37,6 +46,12 @@ service CartService {
 message AddItem    { string cart_id = 1; string sku = 2; int32 quantity = 3; }
 message RemoveItem { string cart_id = 1; string sku = 2; }
 
+message CartEvent {
+  oneof event {
+    ItemAdded   item_added   = 1;
+    ItemRemoved item_removed = 2;
+  }
+}
 message ItemAdded   { string sku = 1; int32 quantity = 2; }
 message ItemRemoved { string sku = 1; }
 
@@ -65,31 +80,36 @@ type Cart struct {
 	Lines map[string]int32
 }
 
-func (c Cart) Apply(e proto.Message) Cart {
+func (c Cart) Apply(e *cartv1.CartEvent) Cart {
 	if c.Lines == nil {
 		c.Lines = map[string]int32{}
 	}
-	switch e := e.(type) {
-	case *cartv1.ItemAdded:
-		c.Lines[e.Sku] += e.Quantity
-	case *cartv1.ItemRemoved:
-		delete(c.Lines, e.Sku)
+	switch e.WhichEvent() {
+	case cartv1.CartEvent_ItemAdded_case:
+		ev := e.GetItemAdded()
+		c.Lines[ev.GetSku()] += ev.GetQuantity()
+	case cartv1.CartEvent_ItemRemoved_case:
+		delete(c.Lines, e.GetItemRemoved().GetSku())
 	}
 	return c
 }
 
-func (c Cart) AddItem(ctx context.Context, cmd *cartv1.AddItem) ([]proto.Message, error) {
-	if cmd.Quantity <= 0 {
+func (c Cart) AddItem(ctx context.Context, cmd *cartv1.AddItem) ([]*cartv1.CartEvent, error) {
+	if cmd.GetQuantity() <= 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("quantity must be positive"))
 	}
-	return []proto.Message{&cartv1.ItemAdded{Sku: cmd.Sku, Quantity: cmd.Quantity}}, nil
+	return urdr.Events(cartv1.CartEvent_builder{
+		ItemAdded: cartv1.ItemAdded_builder{Sku: cmd.GetSku(), Quantity: cmd.GetQuantity()}.Build(),
+	}.Build()), nil
 }
 
-func (c Cart) RemoveItem(ctx context.Context, cmd *cartv1.RemoveItem) ([]proto.Message, error) {
-	if _, ok := c.Lines[cmd.Sku]; !ok {
+func (c Cart) RemoveItem(ctx context.Context, cmd *cartv1.RemoveItem) ([]*cartv1.CartEvent, error) {
+	if _, ok := c.Lines[cmd.GetSku()]; !ok {
 		return nil, errors.New("item not in cart") // → FailedPrecondition
 	}
-	return []proto.Message{&cartv1.ItemRemoved{Sku: cmd.Sku}}, nil
+	return urdr.Events(cartv1.CartEvent_builder{
+		ItemRemoved: cartv1.ItemRemoved_builder{Sku: cmd.GetSku()}.Build(),
+	}.Build()), nil
 }
 ```
 
@@ -97,17 +117,22 @@ Contracts in the `urdr` package:
 
 ```go
 // S is a stream's state; its zero value is the state of an empty stream.
-type State[S any] interface {
-	Apply(event proto.Message) S
+// E is the stream type's event union.
+type State[S any, E proto.Message] interface {
+	Apply(event E) S
 }
 
 // Decide is a command handler: it decides events from the state and the
 // command, and does not call external services (it may run more than once).
-type Decide[S State[S], C proto.Message] func(state S, ctx context.Context, cmd C) ([]proto.Message, error)
+type Decide[S State[S, E], E, C proto.Message] func(state S, ctx context.Context, cmd C) ([]E, error)
+
+// Events is a convenience for returning a slice of events.
+func Events[E proto.Message](events ...E) []E
 ```
 
 A method expression such as `Cart.AddItem` has exactly the `Decide` shape
-(receiver first), so handlers are passed without wrappers.
+(receiver first), so handlers are passed without wrappers, and every type
+parameter is inferred.
 
 Errors from a handler: a `*connect.Error` passes through with its code; any
 other error becomes `FailedPrecondition`. Returning no events is a valid
@@ -117,34 +142,35 @@ no-op that still succeeds.
 
 ```go
 type cartServer struct {
-	app   *urdr.App
-	carts *urdr.Stream[Cart]
+	carts *urdr.Stream[Cart, *cartv1.CartEvent]
+	lines *urdr.Projection
 	db    *sql.DB
 }
 
 func (s *cartServer) AddItem(ctx context.Context, req *connect.Request[cartv1.AddItem]) (*connect.Response[urdrv1.CommandResult], error) {
-	return urdr.Handle(ctx, s.carts, req.Msg.CartId, req, Cart.AddItem)
+	return urdr.Handle(ctx, s.carts, req.Msg.GetCartId(), req, Cart.AddItem)
 }
 
 func (s *cartServer) RemoveItem(ctx context.Context, req *connect.Request[cartv1.RemoveItem]) (*connect.Response[urdrv1.CommandResult], error) {
-	return urdr.Handle(ctx, s.carts, req.Msg.CartId, req, Cart.RemoveItem)
+	return urdr.Handle(ctx, s.carts, req.Msg.GetCartId(), req, Cart.RemoveItem)
 }
 ```
 
 `urdr.Handle` loads `cart-<id>`, runs the handler, appends with optimistic
 concurrency (re-deciding on a lost race), runs inline projections in the
-same transaction, and returns the `CommandResult`.
+same transaction, and returns the `CommandResult`. Passing a handler of
+another stream type (one returning `*orderv1.OrderEvent`) does not compile.
 
 When a command needs its own response message, `urdr.Execute` does the same
 work and returns the result for the developer to build the response from:
 
 ```go
 func (s *orderServer) PlaceOrder(ctx context.Context, req *connect.Request[orderv1.PlaceOrder]) (*connect.Response[orderv1.PlaceOrderResponse], error) {
-	res, err := urdr.Execute(ctx, s.orders, req.Msg.OrderId, req, Order.Place)
+	res, err := urdr.Execute(ctx, s.orders, req.Msg.GetOrderId(), req, Order.Place)
 	if err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&orderv1.PlaceOrderResponse{Position: res.Position, Total: res.State.Total()}), nil
+	return connect.NewResponse(orderv1.PlaceOrderResponse_builder{Position: res.Position, Total: res.State.Total()}.Build()), nil
 }
 ```
 
@@ -156,17 +182,24 @@ it, the command is not deduplicated.
 
 ## 4. Projections
 
+A projection is named and has a mode; it handles each stream type it reads
+with a typed function.
+
 ```go
-app.Projection("cart_lines", urdr.Inline, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope) error {
-	switch ev := e.Event.(type) {
-	case *cartv1.ItemAdded:
+lines := app.Projection("cart_lines", urdr.Inline)
+
+urdr.On(lines, carts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*cartv1.CartEvent]) error {
+	switch e.Event.WhichEvent() {
+	case cartv1.CartEvent_ItemAdded_case:
+		ev := e.Event.GetItemAdded()
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO cart_lines (cart_id, sku, quantity) VALUES ($1, $2, $3)
 			ON CONFLICT (cart_id, sku) DO UPDATE SET quantity = cart_lines.quantity + $3`,
-			e.ID, ev.Sku, ev.Quantity)
+			e.ID, ev.GetSku(), ev.GetQuantity())
 		return err
-	case *cartv1.ItemRemoved:
-		_, err := tx.ExecContext(ctx, `DELETE FROM cart_lines WHERE cart_id = $1 AND sku = $2`, e.ID, ev.Sku)
+	case cartv1.CartEvent_ItemRemoved_case:
+		_, err := tx.ExecContext(ctx, `DELETE FROM cart_lines WHERE cart_id = $1 AND sku = $2`,
+			e.ID, e.Event.GetItemRemoved().GetSku())
 		return err
 	}
 	return nil
@@ -174,20 +207,22 @@ app.Projection("cart_lines", urdr.Inline, func(ctx context.Context, tx *sql.Tx, 
 ```
 
 - Mode: `urdr.Inline` (in the command's transaction) or `urdr.Background`.
+- A projection reading several stream types calls `urdr.On` once per
+  stream type; a background one still sees all its events in global order.
 - A unique-constraint violation in an inline projection fails the command
   with `AlreadyExists`; that is how a value is kept unique across streams.
 - The developer creates `cart_lines` with their own migrations; urdr only
   creates its own tables (`app.Migrate(ctx)`).
-- `urdr.Envelope`:
+- `urdr.Envelope[E]`:
 
   ```go
-  type Envelope struct {
-  	Type       string        // stream type, "cart"
-  	ID         string        // stream id, "42"
-  	Version    uint64        // the event's version in its stream
-  	Position   uint64        // the event's global position
+  type Envelope[E proto.Message] struct {
+  	Type       string    // stream type, "cart"
+  	ID         string    // stream id, "42"
+  	Version    uint64    // the event's version in its stream
+  	Position   uint64    // the event's global position
   	RecordedAt time.Time
-  	Event      proto.Message
+  	Event      E
   }
   ```
 
@@ -199,10 +234,10 @@ projection after the client's own command, the client sends the command's
 
 ```go
 func (s *cartServer) GetCart(ctx context.Context, req *connect.Request[cartv1.GetCartRequest]) (*connect.Response[cartv1.GetCartResponse], error) {
-	if err := s.app.Await(ctx, "cart_lines", req); err != nil { // req is a connect.AnyRequest; no-op without the header
+	if err := s.lines.Await(ctx, req); err != nil { // req is a connect.AnyRequest; no-op without the header
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT sku, quantity FROM cart_lines WHERE cart_id = $1`, req.Msg.CartId)
+	rows, err := s.db.QueryContext(ctx, `SELECT sku, quantity FROM cart_lines WHERE cart_id = $1`, req.Msg.GetCartId())
 	// ...
 }
 ```
@@ -218,14 +253,15 @@ func main() {
 	db, err := sql.Open("pgx", os.Getenv("DATABASE_URL"))
 	// ...
 	app := urdr.New(postgres.New(db))
-	carts := urdr.NewStream[Cart](app, "cart")
-	app.Projection("cart_lines", urdr.Inline, projectCartLines)
+	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
+	lines := app.Projection("cart_lines", urdr.Inline)
+	urdr.On(lines, carts, projectCartLines)
 
 	if err := app.Migrate(ctx); err != nil { /* ... */ }
 	go app.Run(ctx) // background projections; returns when ctx ends
 
 	mux := http.NewServeMux()
-	mux.Handle(cartv1connect.NewCartServiceHandler(&cartServer{carts: carts, db: db, app: app}))
+	mux.Handle(cartv1connect.NewCartServiceHandler(&cartServer{carts: carts, lines: lines, db: db}))
 	http.ListenAndServe(":8080", h2c.NewHandler(mux, &http2.Server{}))
 }
 ```
@@ -241,7 +277,7 @@ Options on `urdr.New`, each with a default:
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App`, `Stream`, `Handle`, `Projection`, `Envelope`, `Await` |
+| `github.com/mashiro/urdr` | `App`, `Stream`, `Handle`, `Execute`, `Projection`, `On`, `Envelope` |
 | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `CommandResult` |
 | `github.com/mashiro/urdr/examples/cart` | The shopping-cart example |

@@ -63,8 +63,10 @@ projections in plain Go using the generated types. The developer API is in
 
 ## 4. Events
 
-- Proto messages, stored in order per stream and overall.
-- The stored event type is the message's full proto name.
+- Each stream type's events are one proto message with a `oneof` (a closed
+  union), stored in order per stream and overall.
+- An event is stored as that union message, so its identity is the `oneof`
+  field number.
 - **Encoding**: binary protobuf. Proto's own evolution rules then apply —
   fields can be added, and renamed without touching stored events, since
   binary protobuf identifies fields by number. (protojson identifies fields
