@@ -394,14 +394,18 @@ Not checkable by types: that a handler calls no external service.
 | Package | Contents |
 | --- | --- |
 | `github.com/mashiro/urdr` | `App`, `Stream`, `Command`, `Inline`, `Background`, `On`, `Envelope`, `Result`, `Reactor`, `React`, `Reaction`, `Skip`, `EventService` |
+| `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
 | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter |
+| `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `CommandResult`, `EventService` |
 | `github.com/mashiro/urdr/examples/cart` | The shopping-cart example |
 
 ## 11. The adapter contract
 
-What a database adapter implements: the `urdr.Store` interface (not used by
-application developers).
+What a database adapter implements: the `store.Store` interface (not used by
+application developers, who only pass an adapter to `urdr.New`). It is a
+public package so that adapters for other databases can live outside this
+module.
 
 - Load a stream's events in order.
 - In one transaction: check the expected version, append events (assigning

@@ -1,0 +1,145 @@
+// Package engine is what runs behind urdr's API: executing commands,
+// following events for projections, reactors and subscriptions, running
+// scheduled commands, and listening for what changed.
+package engine
+
+import (
+	"context"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/mashiro/urdr/store"
+)
+
+// BatchSize is how many events are read or applied at a time.
+const BatchSize = 100
+
+// retryDelay is how long a loop waits before retrying after a database
+// error.
+const retryDelay = time.Second
+
+// Engine runs an application's commands and background work on a store.
+type Engine struct {
+	Store       store.Store
+	MaxAttempts int
+	// Retention is how long command outcomes are kept; 0 keeps them
+	// forever.
+	Retention time.Duration
+
+	// commands runs scheduled commands by message name; nil marks a
+	// message bound to more than one command.
+	commands map[string]func(ctx context.Context, key string, data []byte) error
+	// wake announces appended events and advanced projections; due, new
+	// scheduled commands.
+	wake, due signal
+	// listening reports whether notifications are arriving in this process.
+	listening atomic.Bool
+}
+
+// New returns an Engine on the store.
+func New(s store.Store) *Engine {
+	return &Engine{
+		Store:       s,
+		MaxAttempts: 5,
+		commands:    map[string]func(context.Context, string, []byte) error{},
+	}
+}
+
+// Run listens for changes, runs the followers and the scheduled commands,
+// and purges expired command outcomes, until ctx ends.
+func (e *Engine) Run(ctx context.Context, followers ...func(context.Context)) {
+	var wg sync.WaitGroup
+	wg.Go(func() { e.listen(ctx) })
+	for _, f := range followers {
+		wg.Go(func() { f(ctx) })
+	}
+	wg.Go(func() { e.schedule(ctx) })
+	if e.Retention > 0 {
+		wg.Go(func() { e.purge(ctx) })
+	}
+	wg.Wait()
+}
+
+// Broadcast wakes everything waiting for events, as when a projection stops.
+func (e *Engine) Broadcast() {
+	e.wake.broadcast()
+}
+
+func (e *Engine) listen(ctx context.Context) {
+	for {
+		err := e.Store.Listen(ctx, func(n store.Notice) {
+			e.listening.Store(true)
+			switch n {
+			case store.NoticeListening:
+				e.wake.broadcast()
+				e.due.broadcast()
+			case store.NoticeEvents:
+				e.wake.broadcast()
+			case store.NoticeScheduled:
+				e.due.broadcast()
+			}
+		})
+		e.listening.Store(false)
+		if ctx.Err() != nil {
+			return
+		}
+		slog.WarnContext(ctx, "urdr: listening for new events failed; retrying", "err", err)
+		// Catch up on whatever was missed while not listening.
+		e.wake.broadcast()
+		e.due.broadcast()
+		if !Sleep(ctx, retryDelay) {
+			return
+		}
+	}
+}
+
+func (e *Engine) purge(ctx context.Context) {
+	every := max(min(e.Retention, time.Hour), time.Minute)
+	for {
+		if err := e.Store.Purge(ctx, e.Retention); err != nil && ctx.Err() == nil {
+			slog.WarnContext(ctx, "urdr: purging expired command ids failed", "err", err)
+		}
+		if !Sleep(ctx, every) {
+			return
+		}
+	}
+}
+
+// Sleep waits for d, reporting false if ctx ends first.
+func Sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// signal wakes every waiter at once.
+type signal struct {
+	mu sync.Mutex
+	ch chan struct{}
+}
+
+// wait returns a channel closed by the next broadcast.
+func (s *signal) wait() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ch == nil {
+		s.ch = make(chan struct{})
+	}
+	return s.ch
+}
+
+func (s *signal) broadcast() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ch != nil {
+		close(s.ch)
+		s.ch = nil
+	}
+}

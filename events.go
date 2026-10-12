@@ -11,6 +11,7 @@ import (
 
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/store"
 )
 
 // Exposed is a stream type an EventService sends: a *Stream.
@@ -46,42 +47,26 @@ func NewEventService(app *App, streams ...Exposed) *EventService {
 // Subscribe implements urdrv1connect.EventServiceHandler.
 func (s *EventService) Subscribe(ctx context.Context, req *connect.Request[urdrv1.SubscribeRequest], stream *connect.ServerStream[urdrv1.SubscribeResponse]) error {
 	after := req.Msg.GetAfter()
-	w := waiter{app: s.app}
-	for {
-		woken := s.app.wake.wait()
-		records, held, err := s.app.store.ReadAfter(ctx, after, batchSize)
-		if errors.Is(err, ErrUnknownPosition) {
-			return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("no event at %d", after))
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return internal(err)
-		}
-		for _, r := range records {
-			after = r.Position
-			union, ok := s.unions[r.Stream.Type]
-			if !ok {
-				continue
-			}
-			err := stream.Send(urdrv1.SubscribeResponse_builder{Event: urdrv1.Event_builder{
-				StreamType: r.Stream.Type,
-				StreamId:   r.Stream.ID,
-				Version:    r.Version,
-				Position:   r.Position,
-				RecordedAt: timestamppb.New(r.RecordedAt),
-				Event:      &anypb.Any{TypeUrl: "type.googleapis.com/" + union, Value: r.Data},
-			}.Build()}.Build())
-			if err != nil {
-				return err
-			}
-		}
-		if len(records) == batchSize {
-			continue
-		}
-		if !w.wait(ctx, woken, held) {
+	err := s.app.engine.Tail(ctx, after, func(r store.Record) error {
+		union, ok := s.unions[r.Stream.Type]
+		if !ok {
 			return nil
 		}
+		return stream.Send(urdrv1.SubscribeResponse_builder{Event: urdrv1.Event_builder{
+			StreamType: r.Stream.Type,
+			StreamId:   r.Stream.ID,
+			Version:    r.Version,
+			Position:   r.Position,
+			RecordedAt: timestamppb.New(r.RecordedAt),
+			Event:      &anypb.Any{TypeUrl: "type.googleapis.com/" + union, Value: r.Data},
+		}.Build()}.Build())
+	})
+	switch {
+	case errors.Is(err, store.ErrUnknownPosition):
+		return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("no event at %d", after))
+	case ctx.Err() != nil:
+		return nil
+	default:
+		return err
 	}
 }

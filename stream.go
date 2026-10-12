@@ -6,6 +6,8 @@ import (
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+
+	"github.com/mashiro/urdr/store"
 )
 
 // State is a stream's state; its zero value is the state of an empty stream.
@@ -43,23 +45,23 @@ func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, 
 	return &Stream[S, E]{app: app, typ: typ, oneof: oneofs.Get(0)}
 }
 
-func (s *Stream[S, E]) ref(id string) StreamRef {
-	return StreamRef{Type: s.typ, ID: id}
+func (s *Stream[S, E]) ref(id string) store.StreamRef {
+	return store.StreamRef{Type: s.typ, ID: id}
 }
 
-func (s *Stream[S, E]) encode(e E) (NewEvent, error) {
+func (s *Stream[S, E]) encode(e E) (store.NewEvent, error) {
 	field := e.ProtoReflect().WhichOneof(s.oneof)
 	if field == nil {
-		return NewEvent{}, fmt.Errorf("urdr: a %s has no event set", s.oneof.Parent().FullName())
+		return store.NewEvent{}, fmt.Errorf("urdr: a %s has no event set", s.oneof.Parent().FullName())
 	}
 	data, err := proto.Marshal(e)
 	if err != nil {
-		return NewEvent{}, err
+		return store.NewEvent{}, err
 	}
-	return NewEvent{Case: string(field.Name()), Data: data}, nil
+	return store.NewEvent{Case: string(field.Name()), Data: data}, nil
 }
 
-func (s *Stream[S, E]) decode(r Record) (E, error) {
+func (s *Stream[S, E]) decode(r store.Record) (E, error) {
 	var zero E
 	e := zero.ProtoReflect().Type().New().Interface().(E)
 	if err := proto.Unmarshal(r.Data, e); err != nil {
@@ -72,7 +74,7 @@ func (s *Stream[S, E]) decode(r Record) (E, error) {
 // event when upTo is 0), returning the state and its version.
 func (s *Stream[S, E]) fold(ctx context.Context, id string, upTo uint64) (S, uint64, error) {
 	var state S
-	records, err := s.app.store.Load(ctx, s.ref(id), upTo)
+	records, err := s.app.engine.Store.Load(ctx, s.ref(id), upTo)
 	if err != nil {
 		return state, 0, err
 	}

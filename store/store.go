@@ -1,4 +1,7 @@
-package urdr
+// Package store is the contract between urdr and a database adapter. An
+// adapter, such as github.com/mashiro/urdr/postgres, implements Store;
+// applications only pass one to urdr.New.
+package store
 
 import (
 	"context"
@@ -9,8 +12,7 @@ import (
 	"connectrpc.com/connect"
 )
 
-// Store is the contract a database adapter implements. Application code does
-// not call it; it passes an adapter to New.
+// Store is what a database adapter implements.
 type Store interface {
 	// Migrate creates urdr's own tables. It is safe to run concurrently and
 	// repeatedly.

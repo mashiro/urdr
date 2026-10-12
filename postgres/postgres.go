@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/store"
 )
 
 //go:embed schema.sql
@@ -33,14 +33,14 @@ type Store struct {
 	db *sql.DB
 }
 
-var _ urdr.Store = (*Store)(nil)
+var _ store.Store = (*Store)(nil)
 
 // New returns a Store on the database.
 func New(db *sql.DB) *Store {
 	return &Store{db: db}
 }
 
-// Migrate implements urdr.Store.
+// Migrate implements store.Store.
 func (s *Store) Migrate(ctx context.Context) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		// Concurrent CREATE ... IF NOT EXISTS can still collide.
@@ -52,8 +52,8 @@ func (s *Store) Migrate(ctx context.Context) error {
 	})
 }
 
-// Load implements urdr.Store.
-func (s *Store) Load(ctx context.Context, stream urdr.StreamRef, upTo uint64) ([]urdr.Record, error) {
+// Load implements store.Store.
+func (s *Store) Load(ctx context.Context, stream store.StreamRef, upTo uint64) ([]store.Record, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT version, position, recorded_at, data FROM urdr_events
 		WHERE stream_type = $1 AND stream_id = $2 AND ($3 = 0 OR version <= $3)
@@ -62,9 +62,9 @@ func (s *Store) Load(ctx context.Context, stream urdr.StreamRef, upTo uint64) ([
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	var records []urdr.Record
+	var records []store.Record
 	for rows.Next() {
-		r := urdr.Record{Stream: stream}
+		r := store.Record{Stream: stream}
 		if err := rows.Scan(&r.Version, &r.Position, &r.RecordedAt, &r.Data); err != nil {
 			return nil, err
 		}
@@ -73,9 +73,9 @@ func (s *Store) Load(ctx context.Context, stream urdr.StreamRef, upTo uint64) ([
 	return records, rows.Err()
 }
 
-// Append implements urdr.Store.
-func (s *Store) Append(ctx context.Context, a urdr.Append, inline func(context.Context, *sql.Tx, []urdr.Record) error) ([]urdr.Record, error) {
-	var records []urdr.Record
+// Append implements store.Store.
+func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.Context, *sql.Tx, []store.Record) error) ([]store.Record, error) {
+	var records []store.Record
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		records = nil
 		if a.Outcome != nil {
@@ -86,13 +86,13 @@ func (s *Store) Append(ctx context.Context, a urdr.Append, inline func(context.C
 			}
 		}
 		for i, e := range a.Events {
-			r := urdr.Record{Stream: a.Stream, Version: a.Expected + uint64(i) + 1, Data: e.Data}
+			r := store.Record{Stream: a.Stream, Version: a.Expected + uint64(i) + 1, Data: e.Data}
 			err := tx.QueryRowContext(ctx, `
 				INSERT INTO urdr_events (stream_type, stream_id, version, event, data)
 				VALUES ($1, $2, $3, $4, $5) RETURNING position, recorded_at`,
 				a.Stream.Type, a.Stream.ID, int64(r.Version), e.Case, e.Data).Scan(&r.Position, &r.RecordedAt)
 			if isUniqueViolation(err, "urdr_events_stream_version") {
-				return urdr.ErrVersionConflict
+				return store.ErrVersionConflict
 			}
 			if err != nil {
 				return err
@@ -124,15 +124,15 @@ func (s *Store) Append(ctx context.Context, a urdr.Append, inline func(context.C
 	return records, nil
 }
 
-// Reject implements urdr.Store.
-func (s *Store) Reject(ctx context.Context, o urdr.Outcome, retention time.Duration) error {
+// Reject implements store.Store.
+func (s *Store) Reject(ctx context.Context, o store.Outcome, retention time.Duration) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		return reserve(ctx, tx, o, retention)
 	})
 }
 
 // reserve records an outcome, replacing an expired one with the same key.
-func reserve(ctx context.Context, tx *sql.Tx, o urdr.Outcome, retention time.Duration) error {
+func reserve(ctx context.Context, tx *sql.Tx, o store.Outcome, retention time.Duration) error {
 	if retention > 0 {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_commands WHERE key = $1 AND recorded_at < now() - $2 * interval '1 microsecond'`,
 			o.Key, retention.Microseconds()); err != nil {
@@ -144,14 +144,14 @@ func reserve(ctx context.Context, tx *sql.Tx, o urdr.Outcome, retention time.Dur
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
 		o.Key, o.Stream.Type, o.Stream.ID, o.Command, int64(o.Version), int64(o.Position), int32(o.Code), o.Message)
 	if isUniqueViolation(err, "urdr_commands_pkey") {
-		return urdr.ErrDuplicateCommand
+		return store.ErrDuplicateCommand
 	}
 	return err
 }
 
-// Outcome implements urdr.Store.
-func (s *Store) Outcome(ctx context.Context, key string, retention time.Duration) (urdr.Outcome, bool, error) {
-	o := urdr.Outcome{Key: key}
+// Outcome implements store.Store.
+func (s *Store) Outcome(ctx context.Context, key string, retention time.Duration) (store.Outcome, bool, error) {
+	o := store.Outcome{Key: key}
 	var code int32
 	err := s.db.QueryRowContext(ctx, `
 		SELECT stream_type, stream_id, command, version, position, code, message FROM urdr_commands
@@ -159,16 +159,16 @@ func (s *Store) Outcome(ctx context.Context, key string, retention time.Duration
 		key, retention.Microseconds()).
 		Scan(&o.Stream.Type, &o.Stream.ID, &o.Command, &o.Version, &o.Position, &code, &o.Message)
 	if errors.Is(err, sql.ErrNoRows) {
-		return urdr.Outcome{}, false, nil
+		return store.Outcome{}, false, nil
 	}
 	if err != nil {
-		return urdr.Outcome{}, false, err
+		return store.Outcome{}, false, err
 	}
 	o.Code = connect.Code(code)
 	return o, true, nil
 }
 
-// IsUniqueViolation implements urdr.Store.
+// IsUniqueViolation implements store.Store.
 func (s *Store) IsUniqueViolation(err error) bool {
 	return isUniqueViolation(err, "")
 }
@@ -180,13 +180,13 @@ func isUniqueViolation(err error, constraint string) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505" && (constraint == "" || pgErr.ConstraintName == constraint)
 }
 
-// Advance implements urdr.Store.
+// Advance implements store.Store.
 //
 // Events are read in (tx_id, position) order, and only from transactions
 // older than every transaction still running: an event's transaction may
 // commit after one with a later position, and reading by position alone
 // would pass it over.
-func (s *Store) Advance(ctx context.Context, projection string, limit int, apply func(context.Context, *sql.Tx, []urdr.Record) error) (int, bool, error) {
+func (s *Store) Advance(ctx context.Context, projection string, limit int, apply func(context.Context, *sql.Tx, []store.Record) error) (int, bool, error) {
 	var n int
 	var held bool
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
@@ -237,7 +237,7 @@ type querier interface {
 // reading by position alone would pass it over. It returns the events, the
 // last one's transaction id, and whether committed events are held back by
 // a running transaction.
-func readAfter(ctx context.Context, q querier, txID string, position int64, limit int) ([]urdr.Record, string, bool, error) {
+func readAfter(ctx context.Context, q querier, txID string, position int64, limit int) ([]store.Record, string, bool, error) {
 	// One horizon for both the read and the held check: a transaction in
 	// another database ending between them would otherwise hide events from
 	// both, and its end is not announced here.
@@ -254,9 +254,9 @@ func readAfter(ctx context.Context, q querier, txID string, position int64, limi
 		return nil, "", false, err
 	}
 	defer func() { _ = rows.Close() }()
-	var records []urdr.Record
+	var records []store.Record
 	for rows.Next() {
-		var r urdr.Record
+		var r store.Record
 		if err := rows.Scan(&txID, &r.Position, &r.Stream.Type, &r.Stream.ID, &r.Version, &r.RecordedAt, &r.Data); err != nil {
 			return nil, "", false, err
 		}
@@ -278,13 +278,13 @@ func readAfter(ctx context.Context, q querier, txID string, position int64, limi
 	return records, txID, held, nil
 }
 
-// ReadAfter implements urdr.Store.
-func (s *Store) ReadAfter(ctx context.Context, position uint64, limit int) ([]urdr.Record, bool, error) {
+// ReadAfter implements store.Store.
+func (s *Store) ReadAfter(ctx context.Context, position uint64, limit int) ([]store.Record, bool, error) {
 	txID := "0"
 	if position > 0 {
 		err := s.db.QueryRowContext(ctx, `SELECT tx_id::text FROM urdr_events WHERE position = $1`, int64(position)).Scan(&txID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, false, urdr.ErrUnknownPosition
+			return nil, false, store.ErrUnknownPosition
 		}
 		if err != nil {
 			return nil, false, err
@@ -294,15 +294,15 @@ func (s *Store) ReadAfter(ctx context.Context, position uint64, limit int) ([]ur
 	return records, held, err
 }
 
-// Skip implements urdr.Store.
+// Skip implements store.Store.
 func (s *Store) Skip(ctx context.Context, tx *sql.Tx, reactor string, position uint64, reason string) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO urdr_skipped (name, position, error) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
 		reactor, int64(position), reason)
 	return err
 }
 
-// Schedule implements urdr.Store.
-func (s *Store) Schedule(ctx context.Context, tx *sql.Tx, sc urdr.Scheduled) error {
+// Schedule implements store.Store.
+func (s *Store) Schedule(ctx context.Context, tx *sql.Tx, sc store.Scheduled) error {
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO urdr_schedule (key, command, data, due_at) VALUES ($1, $2, $3, $4)
 		ON CONFLICT (key) DO NOTHING`, sc.Key, sc.Command, sc.Data, sc.Due); err != nil {
@@ -312,9 +312,9 @@ func (s *Store) Schedule(ctx context.Context, tx *sql.Tx, sc urdr.Scheduled) err
 	return err
 }
 
-// Due implements urdr.Store.
-func (s *Store) Due(ctx context.Context, limit int) ([]urdr.Scheduled, time.Duration, error) {
-	var due []urdr.Scheduled
+// Due implements store.Store.
+func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Duration, error) {
+	var due []store.Scheduled
 	next := time.Duration(-1)
 	// One transaction, so both queries compare with the same now(): a
 	// command falling due between them would otherwise be in neither.
@@ -327,7 +327,7 @@ func (s *Store) Due(ctx context.Context, limit int) ([]urdr.Scheduled, time.Dura
 		}
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
-			var sc urdr.Scheduled
+			var sc store.Scheduled
 			if err := rows.Scan(&sc.Key, &sc.Command, &sc.Data, &sc.Due); err != nil {
 				return err
 			}
@@ -354,13 +354,13 @@ func (s *Store) Due(ctx context.Context, limit int) ([]urdr.Scheduled, time.Dura
 	return due, next, nil
 }
 
-// Unschedule implements urdr.Store.
+// Unschedule implements store.Store.
 func (s *Store) Unschedule(ctx context.Context, key string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM urdr_schedule WHERE key = $1`, key)
 	return err
 }
 
-// Reached implements urdr.Store.
+// Reached implements store.Store.
 func (s *Store) Reached(ctx context.Context, projection string, position uint64) (bool, error) {
 	var reached sql.NullBool
 	err := s.db.QueryRowContext(ctx, `
@@ -368,13 +368,13 @@ func (s *Store) Reached(ctx context.Context, projection string, position uint64)
 		FROM urdr_events e LEFT JOIN urdr_projections p ON p.name = $1
 		WHERE e.position = $2`, projection, int64(position)).Scan(&reached)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, urdr.ErrUnknownPosition
+		return false, store.ErrUnknownPosition
 	}
 	return reached.Bool, err
 }
 
-// Listen implements urdr.Store.
-func (s *Store) Listen(ctx context.Context, notify func(urdr.Notice)) error {
+// Listen implements store.Store.
+func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return err
@@ -390,7 +390,7 @@ func (s *Store) Listen(ctx context.Context, notify func(urdr.Notice)) error {
 		if _, listenErr = c.Conn().Exec(ctx, "LISTEN "+channel); listenErr != nil {
 			return driver.ErrBadConn
 		}
-		notify(urdr.NoticeListening)
+		notify(store.NoticeListening)
 		for {
 			n, err := c.Conn().WaitForNotification(ctx)
 			if err != nil {
@@ -400,16 +400,16 @@ func (s *Store) Listen(ctx context.Context, notify func(urdr.Notice)) error {
 				return driver.ErrBadConn
 			}
 			if n.Payload == payloadSchedule {
-				notify(urdr.NoticeScheduled)
+				notify(store.NoticeScheduled)
 			} else {
-				notify(urdr.NoticeEvents)
+				notify(store.NoticeEvents)
 			}
 		}
 	})
 	return listenErr
 }
 
-// Purge implements urdr.Store.
+// Purge implements store.Store.
 func (s *Store) Purge(ctx context.Context, retention time.Duration) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM urdr_commands WHERE recorded_at < now() - $1 * interval '1 microsecond'`,
 		retention.Microseconds())

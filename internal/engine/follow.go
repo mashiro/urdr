@@ -1,0 +1,188 @@
+package engine
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"log/slog"
+	"time"
+
+	"github.com/mashiro/urdr/store"
+)
+
+// heldDelay bounds how long a follower waits before checking again for
+// events held back by an older transaction, whose commit may not be
+// announced (it may be in another database).
+const heldDelay = 500 * time.Millisecond
+
+// pollInterval bounds how long a follower waits between checks while this
+// process is not listening for notifications (Run is not running here).
+const pollInterval = 100 * time.Millisecond
+
+// Retries of a failing reaction wait from minRetry, doubling up to
+// maxRetry.
+const (
+	minRetry = 100 * time.Millisecond
+	maxRetry = time.Minute
+)
+
+// ApplyError is a projection or reactor failing on the event at Index in
+// its batch, as opposed to the database failing.
+type ApplyError struct {
+	Index int
+	Err   error
+}
+
+func (e ApplyError) Error() string { return e.Err.Error() }
+func (e ApplyError) Unwrap() error { return e.Err }
+
+// Apply applies a batch of events in a transaction.
+type Apply func(ctx context.Context, tx *sql.Tx, records []store.Record) error
+
+// Project runs a background projection until ctx ends or it fails on an
+// event: then it applies the events before that one and calls stop.
+func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop func(error)) {
+	e.follow(ctx, name, BatchSize, apply, func(ae ApplyError) bool {
+		// The batch rolled back; apply the events before the failing one.
+		if ae.Index > 0 {
+			if _, _, err := e.Store.Advance(ctx, name, ae.Index, apply); err != nil && ctx.Err() == nil {
+				slog.WarnContext(ctx, "urdr: applying the events before a failing one failed", "projection", name, "err", err)
+			}
+		}
+		slog.ErrorContext(ctx, "urdr: a projection stopped on an event it cannot apply", "projection", name, "err", ae.Err)
+		stop(ae.Err)
+		e.wake.broadcast()
+		return false
+	}, func() {})
+}
+
+// React runs a reactor until ctx ends: one event per transaction, since a
+// side effect cannot roll back with a failing batch, retrying a failing
+// reaction with backoff. setErr is given the error being retried, then nil.
+func (e *Engine) React(ctx context.Context, name string, apply Apply, setErr func(error)) {
+	var backoff time.Duration
+	e.follow(ctx, name, 1, apply, func(ae ApplyError) bool {
+		setErr(ae.Err)
+		backoff = min(max(backoff*2, minRetry), maxRetry)
+		slog.WarnContext(ctx, "urdr: a reaction failed; retrying", "reactor", name, "in", backoff, "err", ae.Err)
+		return Sleep(ctx, backoff)
+	}, func() {
+		backoff = 0
+		setErr(nil)
+	})
+}
+
+// follow advances the named projection or reactor until ctx ends: limit
+// events per transaction through apply. When apply fails on an event,
+// failed decides whether to keep going; ok is called after each success.
+func (e *Engine) follow(ctx context.Context, name string, limit int, apply Apply, failed func(ApplyError) bool, ok func()) {
+	w := waiter{e: e}
+	for {
+		woken := e.wake.wait()
+		n, held, err := e.Store.Advance(ctx, name, limit, apply)
+		if ctx.Err() != nil {
+			return
+		}
+		if ae := (ApplyError{}); errors.As(err, &ae) {
+			if !failed(ae) {
+				return
+			}
+			continue
+		}
+		if err != nil {
+			slog.WarnContext(ctx, "urdr: advancing failed; retrying", "name", name, "err", err)
+			if !Sleep(ctx, retryDelay) {
+				return
+			}
+			continue
+		}
+		ok()
+		if n == limit {
+			continue
+		}
+		if !w.wait(ctx, woken, held) {
+			return
+		}
+	}
+}
+
+// Await waits until the named projection has passed the event at the
+// position. It returns stopped's error if the projection stops, and
+// store.ErrUnknownPosition when no event has the position.
+func (e *Engine) Await(ctx context.Context, name string, position uint64, stopped func() error) error {
+	w := waiter{e: e}
+	for {
+		woken := e.wake.wait()
+		if err := stopped(); err != nil {
+			return err
+		}
+		reached, err := e.Store.Reached(ctx, name, position)
+		if err != nil || reached {
+			return err
+		}
+		// Events this projection waits on may be held back too.
+		if !w.wait(ctx, woken, true) {
+			return ctx.Err()
+		}
+	}
+}
+
+// Tail sends every event after the position, then each new one, until ctx
+// ends or send fails. It returns store.ErrUnknownPosition when no event has
+// the position.
+func (e *Engine) Tail(ctx context.Context, after uint64, send func(store.Record) error) error {
+	w := waiter{e: e}
+	for {
+		woken := e.wake.wait()
+		records, held, err := e.Store.ReadAfter(ctx, after, BatchSize)
+		if err != nil {
+			return err
+		}
+		for _, r := range records {
+			after = r.Position
+			if err := send(r); err != nil {
+				return err
+			}
+		}
+		if len(records) == BatchSize {
+			continue
+		}
+		if !w.wait(ctx, woken, held) {
+			return ctx.Err()
+		}
+	}
+}
+
+// waiter waits for events to read: a notification, a recheck while events
+// are held back, or a poll while not listening.
+type waiter struct {
+	e    *Engine
+	held time.Duration
+}
+
+// wait waits until woken or a recheck is due, reporting false if ctx ends.
+func (w *waiter) wait(ctx context.Context, woken <-chan struct{}, held bool) bool {
+	d := time.Duration(-1)
+	if held {
+		w.held = min(max(w.held*2, time.Millisecond), heldDelay)
+		d = w.held
+	} else {
+		w.held = 0
+	}
+	if !w.e.listening.Load() && (d < 0 || d > pollInterval) {
+		d = pollInterval
+	}
+	var timeout <-chan time.Time
+	if d >= 0 {
+		t := time.NewTimer(d)
+		defer t.Stop()
+		timeout = t.C
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-woken:
+	case <-timeout:
+	}
+	return true
+}
