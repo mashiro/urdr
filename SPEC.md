@@ -29,55 +29,9 @@ application choose.**
 
 ## 2. What a developer writes
 
-Commands, events and queries in `.proto`; state, handlers, appliers,
-projections and queries in Go using the generated types.
-
-```proto
-service CartService {
-  rpc AddItem(AddItem) returns (AddItemResponse);
-}
-
-message AddItem {
-  string cart_id = 1;
-  string sku = 2;
-  int32 quantity = 3;
-}
-
-message ItemAdded {
-  string sku = 1;
-  int32 quantity = 2;
-}
-```
-
-```go
-type Cart struct {
-	Lines map[string]int32
-}
-
-func (c Cart) AddItem(cmd *cartv1.AddItem) ([]urdr.Event, error) {
-	if cmd.Quantity <= 0 {
-		return nil, errors.New("quantity must be positive")
-	}
-	return urdr.Events(&cartv1.ItemAdded{Sku: cmd.Sku, Quantity: cmd.Quantity}), nil
-}
-
-func (c Cart) ApplyItemAdded(e *cartv1.ItemAdded) Cart {
-	if c.Lines == nil {
-		c.Lines = map[string]int32{}
-	}
-	c.Lines[e.Sku] += e.Quantity
-	return c
-}
-```
-
-Designed in the first milestone and shown to the owner:
-
-- the exact API (method naming, registration);
-- how the generated Connect service reaches the framework's
-  load → decide → append (a `protoc` plugin, or a thin handler calling the
-  framework);
-- the response message of a command;
-- the limit on re-decisions before a conflict error (§3).
+Commands, events and queries in `.proto`; state, command handlers and
+projections in plain Go using the generated types. The developer API is in
+[API.md](API.md).
 
 ## 3. Commands
 
@@ -94,8 +48,10 @@ Designed in the first milestone and shown to the owner:
   checks the stream's version; a command that lost the race is decided
   again on the new state. After a limited number of lost races in a row it
   fails with a conflict error.
-- **Repeated commands**: the client gives each command an id, recorded in
-  the same transaction as the append. A command sent again with the same id
+- **Repeated commands**: the client may give a command an id (the
+  `Idempotency-Key` header), recorded in the same transaction as the
+  append; whether a command needs deduplication depends on the use case, so
+  without an id it is not deduplicated. A command sent again with the same id
   is not run again and gets the first result, including a rejection. Ids
   are kept forever by default; an application may set a retention period.
 - **Errors** map to Connect codes: a rejection by the handler →
