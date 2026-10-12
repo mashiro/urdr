@@ -39,6 +39,10 @@ type Result[S any] struct {
 	// Attempts is how many times the command was decided; 0 for a replay
 	// of a recorded outcome.
 	Attempts int
+	// Replayed reports that the command returned the outcome recorded for
+	// its id, accepted or rejected, instead of running. It is set along with
+	// a replayed rejection's error too.
+	Replayed bool
 	Version  uint64
 	Position uint64
 	State    S
@@ -134,9 +138,9 @@ func replay[S any](ctx context.Context, c Command[S], o store.Outcome) (Result[S
 			"the command id was used for another command")
 	}
 	if o.Code != 0 {
-		return Result[S]{}, connect.NewError(o.Code, o.Message)
+		return Result[S]{Replayed: true}, connect.NewError(o.Code, o.Message)
 	}
-	res := Result[S]{Before: o.Version, Version: o.Version, Position: o.Position}
+	res := Result[S]{Before: o.Version, Version: o.Version, Position: o.Position, Replayed: true}
 	if o.Version > 0 {
 		state, _, err := c.Fold(ctx, o.Version)
 		if err != nil {

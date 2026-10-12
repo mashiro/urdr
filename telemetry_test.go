@@ -191,3 +191,32 @@ func TestAScheduledCommandContinuesTheTraceOfTheReactionThatScheduledIt(t *testi
 		t.Error("the scheduled command does not continue the reaction's trace")
 	}
 }
+
+func TestARepeatedCommandIsTracedAsReplayed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tr := newTraced(t)
+	tr.migrate(t)
+
+	for range 2 {
+		if _, err := tr.deposit.Execute(ctx, withID(depositReq("1", 1), "k")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		_, err := tr.withdraw.Execute(ctx, withID(withdrawReq("1", 100), "w"))
+		wantCode(t, err, connect.CodeFailedPrecondition)
+	}
+	outcomes := map[string]int{}
+	for _, s := range tr.spans.Ended() {
+		outcomes[s.Name()+" "+attr(s, "urdr.outcome").AsString()]++
+	}
+	for _, want := range []string{
+		"urdr.command urdrtest.v1.DepositRequest accepted", "urdr.command urdrtest.v1.DepositRequest replayed",
+		"urdr.command urdrtest.v1.WithdrawRequest rejected", "urdr.command urdrtest.v1.WithdrawRequest replayed",
+	} {
+		if outcomes[want] != 1 {
+			t.Errorf("%q: %d spans, want 1 (all: %v)", want, outcomes[want], outcomes)
+		}
+	}
+}

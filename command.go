@@ -162,10 +162,14 @@ func (c *Command[S, M]) execute(ctx context.Context, cmd *M, key string) (_ Resu
 	start := time.Now()
 	ctx, span := t.tracer.Start(ctx, "urdr.command "+c.name, trace.WithAttributes(
 		attribute.String("urdr.command", c.name), streamAttr(ref.String())))
+	replayed := false
 	defer func() {
 		result := outcome(err)
+		if replayed {
+			result = "replayed"
+		}
 		span.SetAttributes(attribute.String("urdr.outcome", result))
-		if err != nil && result != "rejected" {
+		if err != nil && !engine.IsDecision(connect.CodeOf(err)) {
 			fail(span, err)
 		}
 		span.End()
@@ -186,6 +190,7 @@ func (c *Command[S, M]) execute(ctx context.Context, cmd *M, key string) (_ Resu
 		},
 		Inline: c.app.applyInline(c.typ),
 	})
+	replayed = res.Replayed
 	if err != nil {
 		return Result[S]{}, err
 	}

@@ -60,7 +60,9 @@ func newTelemetry(tp trace.TracerProvider, mp metric.MeterProvider) telemetry {
 	return t
 }
 
-// outcome names what a command's error means.
+// outcome names what a command's error means: accepted, rejected, or the
+// failure's code. A command returning its recorded outcome is "replayed"
+// instead.
 func outcome(err error) string {
 	switch {
 	case err == nil:

@@ -410,7 +410,7 @@ Spans:
 
 | Span | Where it sits | Attributes |
 | --- | --- | --- |
-| `urdr.command <message>` | inside the request (or reaction) that ran it | `urdr.command`, `urdr.stream`, `urdr.outcome` (`accepted`, `rejected`, or the failure's code), `urdr.version`, `urdr.position`, `urdr.attempts` |
+| `urdr.command <message>` | inside the request (or reaction) that ran it | `urdr.command`, `urdr.stream`, `urdr.outcome` (`accepted`, `rejected`, `replayed` for a command returning the outcome recorded for its id, or the failure's code), `urdr.version`, `urdr.position`, `urdr.attempts` |
 | `urdr.react <reactor>` | a child of the command that appended the event | `urdr.reactor`, `urdr.stream`, `urdr.position` |
 | `urdr.scheduled <message>` | a child of the reaction that scheduled it | `urdr.command` |
 | `urdr.project <projection>` | one per batch, linked to the commands whose events it applies | `urdr.projection`, `urdr.events` |
