@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
-
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
@@ -72,7 +70,7 @@ func TestUpcastRewritesOldEventsWhereverTheyAreRead(t *testing.T) {
 
 	subCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	stream, err := client.Subscribe(subCtx, connect.NewRequest(&urdrv1.SubscribeRequest{}))
+	stream, err := client.Subscribe(subCtx, &urdrv1.SubscribeRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}

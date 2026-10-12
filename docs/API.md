@@ -94,7 +94,7 @@ func (c Cart) Apply(e *cartv1.CartEvent) Cart {
 
 func (c Cart) AddItem(ctx context.Context, cmd *cartv1.AddItemRequest) ([]*cartv1.CartEvent, error) {
 	if cmd.GetQuantity() <= 0 {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("quantity must be positive"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "quantity must be positive")
 	}
 	return urdr.Events(cartv1.CartEvent_builder{
 		ItemAdded: cartv1.ItemAdded_builder{Sku: cmd.GetSku(), Quantity: cmd.GetQuantity()}.Build(),
@@ -134,7 +134,9 @@ A method expression such as `Cart.AddItem` has exactly the `Decide` shape
 parameter is inferred.
 
 Errors from a handler: a `*connect.Error` passes through with its code; any
-other error becomes `FailedPrecondition`. Returning no events is a valid
+other error becomes `FailedPrecondition` with the error's text as the
+message the client sees. Failures urdr hits itself (the database) reach the
+client as `Internal` without their details, which stay the error's cause. Returning no events is a valid
 no-op that still succeeds.
 
 ## 3. Wiring a command RPC
@@ -144,8 +146,8 @@ command message, and its handler. `urdr.Respond` makes it an RPC by building
 the RPC's response from what the command did. Every type parameter is
 inferred, and the binding fixes the request and response types, so an RPC
 method cannot pass the wrong handler, the wrong id field or the wrong
-response. Types name messages as Connect's `Request[M]` does: `M` is the
-generated struct, the handler takes `*M`.
+response. Type parameters name messages by the generated struct (`M`); the
+handlers and RPC methods take `*M`, as Connect v2's generated interfaces do.
 
 ```go
 type cartServer struct {
@@ -174,11 +176,11 @@ func newCartServer(carts *urdr.Stream[Cart, *cartv1.CartEvent], totals *urdr.Bac
 	}
 }
 
-func (s *cartServer) AddItem(ctx context.Context, req *connect.Request[cartv1.AddItemRequest]) (*connect.Response[cartv1.AddItemResponse], error) {
+func (s *cartServer) AddItem(ctx context.Context, req *cartv1.AddItemRequest) (*cartv1.AddItemResponse, error) {
 	return s.addItem(ctx, req)
 }
 
-func (s *cartServer) RemoveItem(ctx context.Context, req *connect.Request[cartv1.RemoveItemRequest]) (*connect.Response[cartv1.RemoveItemResponse], error) {
+func (s *cartServer) RemoveItem(ctx context.Context, req *cartv1.RemoveItemRequest) (*cartv1.RemoveItemResponse, error) {
 	return s.removeItem(ctx, req)
 }
 ```
@@ -259,11 +261,11 @@ the handler waits for it; `Await` exists only on `*urdr.Background`, so
 waiting on an inline projection does not compile:
 
 ```go
-func (s *cartServer) GetTotals(ctx context.Context, req *connect.Request[cartv1.GetTotalsRequest]) (*connect.Response[cartv1.GetTotalsResponse], error) {
-	if err := s.totals.Await(ctx, req.Msg.GetAfter()); err != nil { // no-op for 0
+func (s *cartServer) GetTotals(ctx context.Context, req *cartv1.GetTotalsRequest) (*cartv1.GetTotalsResponse, error) {
+	if err := s.totals.Await(ctx, req.GetAfter()); err != nil { // no-op for 0
 		return nil, err
 	}
-	row := s.db.QueryRowContext(ctx, `SELECT items FROM cart_totals WHERE cart_id = $1`, req.Msg.GetCartId())
+	row := s.db.QueryRowContext(ctx, `SELECT items FROM cart_totals WHERE cart_id = $1`, req.GetCartId())
 	// ...
 }
 ```
@@ -342,13 +344,15 @@ can arrive before 6. Resume from the last position delivered, and do not
 drop an event for having a lower position than the one before.
 
 ```go
-mux.Handle(urdrv1connect.NewEventServiceHandler(urdr.NewEventService(app, carts)))
+urdrv1connect.RegisterEventServiceHandler(server, urdr.NewEventService(app, carts))
 ```
 
 ```go
-stream, err := client.Subscribe(ctx, connect.NewRequest(urdrv1.SubscribeRequest_builder{After: last}.Build()))
-for stream.Receive() {
-	e := stream.Msg().GetEvent()
+stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{After: last}.Build())
+for {
+	msg, err := stream.Receive()
+	if err != nil { /* io.EOF, or a failure: subscribe again after last */ }
+	e := msg.GetEvent()
 	var event cartv1.CartEvent
 	if err := e.GetEvent().UnmarshalTo(&event); err != nil { /* ... */ }
 	// handle, then remember e.GetPosition()
@@ -442,9 +446,11 @@ func main() {
 	if err := app.Migrate(ctx); err != nil { /* ... */ }
 	go app.Run(ctx) // background work until ctx ends; database outages are retried
 
+	server := connect.NewServer( /* interceptors, e.g. otelconnect.NewServerInterceptor() */ )
+	cartv1connect.RegisterCartServiceHandler(server, newCartServer(carts, totals, db))
+	urdrv1connect.RegisterEventServiceHandler(server, urdr.NewEventService(app, carts))
 	mux := http.NewServeMux()
-	mux.Handle(cartv1connect.NewCartServiceHandler(newCartServer(carts, totals, db)))
-	mux.Handle(urdrv1connect.NewEventServiceHandler(urdr.NewEventService(app, carts)))
+	connecthttp.Mount(mux, server)
 	srv := &http.Server{Addr: ":8080", Handler: mux, Protocols: new(http.Protocols)}
 	srv.Protocols.SetHTTP1(true)
 	srv.Protocols.SetUnencryptedHTTP2(true)

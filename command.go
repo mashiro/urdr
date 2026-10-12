@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
@@ -122,17 +122,17 @@ func NewCommand[S State[S, E], E proto.Message, M any, C interface {
 
 // Handler serves a command RPC: the method a generated Connect service
 // interface asks for.
-type Handler[M, R any] func(ctx context.Context, req *connect.Request[M]) (*connect.Response[R], error)
+type Handler[M, R any] func(ctx context.Context, req *M) (*R, error)
 
 // Respond makes a command an RPC: it runs the command and builds the RPC's
 // own response message from what it did.
 func Respond[S, M, R any](c *Command[S, M], respond func(Result[S]) *R) Handler[M, R] {
-	return func(ctx context.Context, req *connect.Request[M]) (*connect.Response[R], error) {
-		res, err := c.Execute(ctx, req.Msg)
+	return func(ctx context.Context, req *M) (*R, error) {
+		res, err := c.Execute(ctx, req)
 		if err != nil {
 			return nil, err
 		}
-		return connect.NewResponse(respond(res)), nil
+		return respond(res), nil
 	}
 }
 

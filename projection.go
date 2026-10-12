@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
@@ -117,7 +117,7 @@ func (p *Background) Await(ctx context.Context, position uint64) error {
 	case err == nil || errors.Is(err, ctx.Err()):
 		return err
 	case errors.Is(err, store.ErrUnknownPosition):
-		return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("no event at %d", position))
+		return connect.Errorf(connect.CodeInvalidArgument, "no event at %d", position)
 	default:
 		return engine.Failure(err)
 	}

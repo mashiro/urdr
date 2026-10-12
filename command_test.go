@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
@@ -57,14 +57,14 @@ func TestRespondServesTheCommandAsAnRPC(t *testing.T) {
 		return testv1.OpenResponse_builder{Version: r.Version, Position: r.Position}.Build()
 	})
 
-	res, err := open(ctx, connect.NewRequest(openReq("1", "a@example.com")))
+	res, err := open(ctx, openReq("1", "a@example.com"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Msg.GetVersion() != 1 || res.Msg.GetPosition() == 0 {
-		t.Errorf("response = %v, want version 1 and the event's position", res.Msg)
+	if res.GetVersion() != 1 || res.GetPosition() == 0 {
+		t.Errorf("response = %v, want version 1 and the event's position", res)
 	}
-	_, err = open(ctx, connect.NewRequest(openReq("1", "a@example.com")))
+	_, err = open(ctx, openReq("1", "a@example.com"))
 	wantCode(t, err, connect.CodeFailedPrecondition)
 }
 

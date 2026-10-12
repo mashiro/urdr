@@ -14,6 +14,6 @@ plugins:
   - remote: buf.build/protocolbuffers/go:v1.36.12
     out: .
     opt: [module=github.com/mashiro/urdr, default_api_level=API_OPAQUE]
-  - remote: buf.build/connectrpc/go:v1.21.0
+  - remote: buf.build/connectrpc/go:v2.0.0
     out: .
     opt: [module=github.com/mashiro/urdr]

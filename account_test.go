@@ -6,7 +6,7 @@ import (
 	"errors"
 	"testing"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -52,7 +52,7 @@ func (a Account) OpenAccount(_ context.Context, cmd *testv1.OpenRequest) ([]*tes
 
 func (a Account) Deposit(_ context.Context, cmd *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {
 	if cmd.GetAmount() <= 0 {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("amount must be positive"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "amount must be positive")
 	}
 	return urdr.Events(testv1.AccountEvent_builder{
 		Deposited: testv1.Deposited_builder{Amount: cmd.GetAmount()}.Build(),

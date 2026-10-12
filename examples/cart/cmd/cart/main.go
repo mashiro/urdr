@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/signal"
 
-	"connectrpc.com/connect"
 	"connectrpc.com/otelconnect"
 	"github.com/exaring/otelpgx"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -39,11 +38,11 @@ func main() {
 		log.Fatal(err)
 	}
 	defer pool.Close()
-	interceptor, err := otelconnect.NewInterceptor()
+	interceptor, err := otelconnect.NewServerInterceptor()
 	if err != nil {
 		log.Fatal(err)
 	}
-	app, handler, err := cart.New(ctx, pool, connect.WithInterceptors(interceptor))
+	app, handler, err := cart.New(ctx, pool, interceptor)
 	if err != nil {
 		log.Fatal(err)
 	}

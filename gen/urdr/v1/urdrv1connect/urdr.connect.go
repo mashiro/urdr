@@ -5,36 +5,37 @@
 package urdrv1connect
 
 import (
-	connect "connectrpc.com/connect"
+	connect "connectrpc.com/connect/v2"
 	context "context"
-	errors "errors"
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
-	http "net/http"
-	strings "strings"
+	sync "sync"
 )
-
-// This is a compile-time assertion to ensure that this generated file and the connect package are
-// compatible. If you get a compiler error that this constant is not defined, this code was
-// generated with a version of connect newer than the one compiled into your binary. You can fix the
-// problem by either regenerating this code with an older version of connect or updating the connect
-// version compiled into your binary.
-const _ = connect.IsAtLeastVersion1_13_0
 
 const (
 	// EventServiceName is the fully-qualified name of the EventService service.
 	EventServiceName = "urdr.v1.EventService"
 )
 
-// These constants are the fully-qualified names of the RPCs defined in this package. They're
-// exposed at runtime as Spec.Procedure and as the final two segments of the HTTP route.
+// These constants are the procedure names of the RPCs defined in this package. They're exposed at
+// runtime as Spec.Procedure and as the final two segments of the HTTP route.
 //
 // Note that these are different from the fully-qualified method names used by
 // google.golang.org/protobuf/reflect/protoreflect. To convert from these constants to
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
-	// EventServiceSubscribeProcedure is the fully-qualified name of the EventService's Subscribe RPC.
+	// EventServiceSubscribeProcedure is the procedure name of the EventService's Subscribe RPC.
 	EventServiceSubscribeProcedure = "/urdr.v1.EventService/Subscribe"
+)
+
+var (
+	eventServiceSubscribeSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeServer,
+			Schema:     v1.File_urdr_v1_urdr_proto.Services().ByName("EventService").Methods().ByName("Subscribe"),
+			Procedure:  EventServiceSubscribeProcedure,
+		}
+	})
 )
 
 // EventServiceClient is a client for the urdr.v1.EventService service.
@@ -42,37 +43,33 @@ type EventServiceClient interface {
 	// Sends every event after the position, then each new one as it is
 	// stored. A subscriber keeps the position of the last event it handled
 	// and subscribes after it to resume.
-	Subscribe(context.Context, *connect.Request[v1.SubscribeRequest]) (*connect.ServerStreamForClient[v1.SubscribeResponse], error)
+	Subscribe(context.Context, *v1.SubscribeRequest) (EventServiceSubscribeClientStream, error)
 }
 
-// NewEventServiceClient constructs a client for the urdr.v1.EventService service. By default, it
-// uses the Connect protocol with the binary Protobuf Codec, asks for gzipped responses, and sends
-// uncompressed requests. To use the gRPC or gRPC-Web protocols, supply the connect.WithGRPC() or
-// connect.WithGRPCWeb() options.
-//
-// The URL supplied here should be the base URL for the Connect or gRPC server (for example,
-// http://api.acme.com or https://acme.com/grpc).
-func NewEventServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...connect.ClientOption) EventServiceClient {
-	baseURL = strings.TrimRight(baseURL, "/")
-	eventServiceMethods := v1.File_urdr_v1_urdr_proto.Services().ByName("EventService").Methods()
-	return &eventServiceClient{
-		subscribe: connect.NewClient[v1.SubscribeRequest, v1.SubscribeResponse](
-			httpClient,
-			baseURL+EventServiceSubscribeProcedure,
-			connect.WithSchema(eventServiceMethods.ByName("Subscribe")),
-			connect.WithClientOptions(opts...),
-		),
+// NewEventServiceClient constructs a client for the urdr.v1.EventService service. Multiple service
+// clients may share a single connect.Client.
+func NewEventServiceClient(client *connect.Client) EventServiceClient {
+	return &eventServiceClient{client: client}
+}
+
+// EventServiceSubscribeClientStream is the client stream for the EventService's Subscribe RPC.
+type EventServiceSubscribeClientStream struct {
+	stream connect.ClientStream
+}
+
+// Receive returns the next response message from the server.
+func (s EventServiceSubscribeClientStream) Receive() (*v1.SubscribeResponse, error) {
+	var res v1.SubscribeResponse
+	if err := s.stream.Receive(&res); err != nil {
+		return nil, err
 	}
+	return &res, nil
 }
 
-// eventServiceClient implements EventServiceClient.
-type eventServiceClient struct {
-	subscribe *connect.Client[v1.SubscribeRequest, v1.SubscribeResponse]
-}
-
-// Subscribe calls urdr.v1.EventService.Subscribe.
-func (c *eventServiceClient) Subscribe(ctx context.Context, req *connect.Request[v1.SubscribeRequest]) (*connect.ServerStreamForClient[v1.SubscribeResponse], error) {
-	return c.subscribe.CallServerStream(ctx, req)
+// Close releases the stream's resources. It is idempotent and is typically deferred to clean up a
+// stream abandoned before io.EOF.
+func (s EventServiceSubscribeClientStream) Close() error {
+	return s.stream.Close()
 }
 
 // EventServiceHandler is an implementation of the urdr.v1.EventService service.
@@ -80,35 +77,57 @@ type EventServiceHandler interface {
 	// Sends every event after the position, then each new one as it is
 	// stored. A subscriber keeps the position of the last event it handled
 	// and subscribes after it to resume.
-	Subscribe(context.Context, *connect.Request[v1.SubscribeRequest], *connect.ServerStream[v1.SubscribeResponse]) error
+	Subscribe(context.Context, *v1.SubscribeRequest, EventServiceSubscribeServerStream) error
 }
 
-// NewEventServiceHandler builds an HTTP handler from the service implementation. It returns the
-// path on which to mount the handler and the handler itself.
-//
-// By default, handlers support the Connect, gRPC, and gRPC-Web protocols with the binary Protobuf
-// and JSON codecs. They also support gzip compression.
-func NewEventServiceHandler(svc EventServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
-	eventServiceMethods := v1.File_urdr_v1_urdr_proto.Services().ByName("EventService").Methods()
-	eventServiceSubscribeHandler := connect.NewServerStreamHandler(
-		EventServiceSubscribeProcedure,
-		svc.Subscribe,
-		connect.WithSchema(eventServiceMethods.ByName("Subscribe")),
-		connect.WithHandlerOptions(opts...),
+// RegisterEventServiceHandler registers svc as the urdr.v1.EventService implementation on server.
+func RegisterEventServiceHandler(server *connect.Server, svc EventServiceHandler) {
+	adapter := eventServiceHandler{svc: svc}
+	server.Register(
+		connect.Method{Spec: eventServiceSubscribeSpec(), Handler: adapter.subscribe},
 	)
-	return "/urdr.v1.EventService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case EventServiceSubscribeProcedure:
-			eventServiceSubscribeHandler.ServeHTTP(w, r)
-		default:
-			http.NotFound(w, r)
-		}
-	})
+}
+
+// EventServiceSubscribeServerStream is the server stream for the EventService's Subscribe RPC.
+type EventServiceSubscribeServerStream struct {
+	stream connect.ServerStream
+}
+
+// SendHeaders flushes the response headers without a message. The first Send does this implicitly.
+func (s EventServiceSubscribeServerStream) SendHeaders() error {
+	return s.stream.SendHeaders()
+}
+
+// Send sends a response message to the client.
+func (s EventServiceSubscribeServerStream) Send(res *v1.SubscribeResponse) error {
+	return s.stream.Send(res)
 }
 
 // UnimplementedEventServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedEventServiceHandler struct{}
 
-func (UnimplementedEventServiceHandler) Subscribe(context.Context, *connect.Request[v1.SubscribeRequest], *connect.ServerStream[v1.SubscribeResponse]) error {
-	return connect.NewError(connect.CodeUnimplemented, errors.New("urdr.v1.EventService.Subscribe is not implemented"))
+func (UnimplementedEventServiceHandler) Subscribe(context.Context, *v1.SubscribeRequest, EventServiceSubscribeServerStream) error {
+	return connect.NewError(connect.CodeUnimplemented, "urdr.v1.EventService.Subscribe is not implemented")
+}
+
+type eventServiceClient struct {
+	client *connect.Client
+}
+
+func (c *eventServiceClient) Subscribe(ctx context.Context, req *v1.SubscribeRequest) (EventServiceSubscribeClientStream, error) {
+	stream, err := c.client.CallServerStream(ctx, eventServiceSubscribeSpec(), req)
+	if err != nil {
+		return EventServiceSubscribeClientStream{}, err
+	}
+	return EventServiceSubscribeClientStream{stream: stream}, nil
+}
+
+type eventServiceHandler struct{ svc EventServiceHandler }
+
+func (h eventServiceHandler) subscribe(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SubscribeRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	return h.svc.Subscribe(ctx, &req, EventServiceSubscribeServerStream{stream: stream})
 }

@@ -5,188 +5,200 @@
 package cartv1connect
 
 import (
-	connect "connectrpc.com/connect"
+	connect "connectrpc.com/connect/v2"
 	context "context"
-	errors "errors"
 	v1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
-	http "net/http"
-	strings "strings"
+	sync "sync"
 )
-
-// This is a compile-time assertion to ensure that this generated file and the connect package are
-// compatible. If you get a compiler error that this constant is not defined, this code was
-// generated with a version of connect newer than the one compiled into your binary. You can fix the
-// problem by either regenerating this code with an older version of connect or updating the connect
-// version compiled into your binary.
-const _ = connect.IsAtLeastVersion1_13_0
 
 const (
 	// CartServiceName is the fully-qualified name of the CartService service.
 	CartServiceName = "cart.v1.CartService"
 )
 
-// These constants are the fully-qualified names of the RPCs defined in this package. They're
-// exposed at runtime as Spec.Procedure and as the final two segments of the HTTP route.
+// These constants are the procedure names of the RPCs defined in this package. They're exposed at
+// runtime as Spec.Procedure and as the final two segments of the HTTP route.
 //
 // Note that these are different from the fully-qualified method names used by
 // google.golang.org/protobuf/reflect/protoreflect. To convert from these constants to
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
-	// CartServiceAddItemProcedure is the fully-qualified name of the CartService's AddItem RPC.
+	// CartServiceAddItemProcedure is the procedure name of the CartService's AddItem RPC.
 	CartServiceAddItemProcedure = "/cart.v1.CartService/AddItem"
-	// CartServiceRemoveItemProcedure is the fully-qualified name of the CartService's RemoveItem RPC.
+	// CartServiceRemoveItemProcedure is the procedure name of the CartService's RemoveItem RPC.
 	CartServiceRemoveItemProcedure = "/cart.v1.CartService/RemoveItem"
-	// CartServiceGetCartProcedure is the fully-qualified name of the CartService's GetCart RPC.
+	// CartServiceGetCartProcedure is the procedure name of the CartService's GetCart RPC.
 	CartServiceGetCartProcedure = "/cart.v1.CartService/GetCart"
-	// CartServiceGetTotalsProcedure is the fully-qualified name of the CartService's GetTotals RPC.
+	// CartServiceGetTotalsProcedure is the procedure name of the CartService's GetTotals RPC.
 	CartServiceGetTotalsProcedure = "/cart.v1.CartService/GetTotals"
+)
+
+var (
+	cartServiceAddItemSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_cart_v1_cart_proto.Services().ByName("CartService").Methods().ByName("AddItem"),
+			Procedure:  CartServiceAddItemProcedure,
+		}
+	})
+	cartServiceRemoveItemSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_cart_v1_cart_proto.Services().ByName("CartService").Methods().ByName("RemoveItem"),
+			Procedure:  CartServiceRemoveItemProcedure,
+		}
+	})
+	cartServiceGetCartSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_cart_v1_cart_proto.Services().ByName("CartService").Methods().ByName("GetCart"),
+			Procedure:  CartServiceGetCartProcedure,
+		}
+	})
+	cartServiceGetTotalsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_cart_v1_cart_proto.Services().ByName("CartService").Methods().ByName("GetTotals"),
+			Procedure:  CartServiceGetTotalsProcedure,
+		}
+	})
 )
 
 // CartServiceClient is a client for the cart.v1.CartService service.
 type CartServiceClient interface {
-	AddItem(context.Context, *connect.Request[v1.AddItemRequest]) (*connect.Response[v1.AddItemResponse], error)
-	RemoveItem(context.Context, *connect.Request[v1.RemoveItemRequest]) (*connect.Response[v1.RemoveItemResponse], error)
-	GetCart(context.Context, *connect.Request[v1.GetCartRequest]) (*connect.Response[v1.GetCartResponse], error)
-	GetTotals(context.Context, *connect.Request[v1.GetTotalsRequest]) (*connect.Response[v1.GetTotalsResponse], error)
+	AddItem(context.Context, *v1.AddItemRequest) (*v1.AddItemResponse, error)
+	RemoveItem(context.Context, *v1.RemoveItemRequest) (*v1.RemoveItemResponse, error)
+	GetCart(context.Context, *v1.GetCartRequest) (*v1.GetCartResponse, error)
+	GetTotals(context.Context, *v1.GetTotalsRequest) (*v1.GetTotalsResponse, error)
 }
 
-// NewCartServiceClient constructs a client for the cart.v1.CartService service. By default, it uses
-// the Connect protocol with the binary Protobuf Codec, asks for gzipped responses, and sends
-// uncompressed requests. To use the gRPC or gRPC-Web protocols, supply the connect.WithGRPC() or
-// connect.WithGRPCWeb() options.
-//
-// The URL supplied here should be the base URL for the Connect or gRPC server (for example,
-// http://api.acme.com or https://acme.com/grpc).
-func NewCartServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...connect.ClientOption) CartServiceClient {
-	baseURL = strings.TrimRight(baseURL, "/")
-	cartServiceMethods := v1.File_cart_v1_cart_proto.Services().ByName("CartService").Methods()
-	return &cartServiceClient{
-		addItem: connect.NewClient[v1.AddItemRequest, v1.AddItemResponse](
-			httpClient,
-			baseURL+CartServiceAddItemProcedure,
-			connect.WithSchema(cartServiceMethods.ByName("AddItem")),
-			connect.WithClientOptions(opts...),
-		),
-		removeItem: connect.NewClient[v1.RemoveItemRequest, v1.RemoveItemResponse](
-			httpClient,
-			baseURL+CartServiceRemoveItemProcedure,
-			connect.WithSchema(cartServiceMethods.ByName("RemoveItem")),
-			connect.WithClientOptions(opts...),
-		),
-		getCart: connect.NewClient[v1.GetCartRequest, v1.GetCartResponse](
-			httpClient,
-			baseURL+CartServiceGetCartProcedure,
-			connect.WithSchema(cartServiceMethods.ByName("GetCart")),
-			connect.WithClientOptions(opts...),
-		),
-		getTotals: connect.NewClient[v1.GetTotalsRequest, v1.GetTotalsResponse](
-			httpClient,
-			baseURL+CartServiceGetTotalsProcedure,
-			connect.WithSchema(cartServiceMethods.ByName("GetTotals")),
-			connect.WithClientOptions(opts...),
-		),
-	}
-}
-
-// cartServiceClient implements CartServiceClient.
-type cartServiceClient struct {
-	addItem    *connect.Client[v1.AddItemRequest, v1.AddItemResponse]
-	removeItem *connect.Client[v1.RemoveItemRequest, v1.RemoveItemResponse]
-	getCart    *connect.Client[v1.GetCartRequest, v1.GetCartResponse]
-	getTotals  *connect.Client[v1.GetTotalsRequest, v1.GetTotalsResponse]
-}
-
-// AddItem calls cart.v1.CartService.AddItem.
-func (c *cartServiceClient) AddItem(ctx context.Context, req *connect.Request[v1.AddItemRequest]) (*connect.Response[v1.AddItemResponse], error) {
-	return c.addItem.CallUnary(ctx, req)
-}
-
-// RemoveItem calls cart.v1.CartService.RemoveItem.
-func (c *cartServiceClient) RemoveItem(ctx context.Context, req *connect.Request[v1.RemoveItemRequest]) (*connect.Response[v1.RemoveItemResponse], error) {
-	return c.removeItem.CallUnary(ctx, req)
-}
-
-// GetCart calls cart.v1.CartService.GetCart.
-func (c *cartServiceClient) GetCart(ctx context.Context, req *connect.Request[v1.GetCartRequest]) (*connect.Response[v1.GetCartResponse], error) {
-	return c.getCart.CallUnary(ctx, req)
-}
-
-// GetTotals calls cart.v1.CartService.GetTotals.
-func (c *cartServiceClient) GetTotals(ctx context.Context, req *connect.Request[v1.GetTotalsRequest]) (*connect.Response[v1.GetTotalsResponse], error) {
-	return c.getTotals.CallUnary(ctx, req)
+// NewCartServiceClient constructs a client for the cart.v1.CartService service. Multiple service
+// clients may share a single connect.Client.
+func NewCartServiceClient(client *connect.Client) CartServiceClient {
+	return &cartServiceClient{client: client}
 }
 
 // CartServiceHandler is an implementation of the cart.v1.CartService service.
 type CartServiceHandler interface {
-	AddItem(context.Context, *connect.Request[v1.AddItemRequest]) (*connect.Response[v1.AddItemResponse], error)
-	RemoveItem(context.Context, *connect.Request[v1.RemoveItemRequest]) (*connect.Response[v1.RemoveItemResponse], error)
-	GetCart(context.Context, *connect.Request[v1.GetCartRequest]) (*connect.Response[v1.GetCartResponse], error)
-	GetTotals(context.Context, *connect.Request[v1.GetTotalsRequest]) (*connect.Response[v1.GetTotalsResponse], error)
+	AddItem(context.Context, *v1.AddItemRequest) (*v1.AddItemResponse, error)
+	RemoveItem(context.Context, *v1.RemoveItemRequest) (*v1.RemoveItemResponse, error)
+	GetCart(context.Context, *v1.GetCartRequest) (*v1.GetCartResponse, error)
+	GetTotals(context.Context, *v1.GetTotalsRequest) (*v1.GetTotalsResponse, error)
 }
 
-// NewCartServiceHandler builds an HTTP handler from the service implementation. It returns the path
-// on which to mount the handler and the handler itself.
-//
-// By default, handlers support the Connect, gRPC, and gRPC-Web protocols with the binary Protobuf
-// and JSON codecs. They also support gzip compression.
-func NewCartServiceHandler(svc CartServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
-	cartServiceMethods := v1.File_cart_v1_cart_proto.Services().ByName("CartService").Methods()
-	cartServiceAddItemHandler := connect.NewUnaryHandler(
-		CartServiceAddItemProcedure,
-		svc.AddItem,
-		connect.WithSchema(cartServiceMethods.ByName("AddItem")),
-		connect.WithHandlerOptions(opts...),
+// RegisterCartServiceHandler registers svc as the cart.v1.CartService implementation on server.
+func RegisterCartServiceHandler(server *connect.Server, svc CartServiceHandler) {
+	adapter := cartServiceHandler{svc: svc}
+	server.Register(
+		connect.Method{Spec: cartServiceAddItemSpec(), Handler: adapter.addItem},
+		connect.Method{Spec: cartServiceRemoveItemSpec(), Handler: adapter.removeItem},
+		connect.Method{Spec: cartServiceGetCartSpec(), Handler: adapter.getCart},
+		connect.Method{Spec: cartServiceGetTotalsSpec(), Handler: adapter.getTotals},
 	)
-	cartServiceRemoveItemHandler := connect.NewUnaryHandler(
-		CartServiceRemoveItemProcedure,
-		svc.RemoveItem,
-		connect.WithSchema(cartServiceMethods.ByName("RemoveItem")),
-		connect.WithHandlerOptions(opts...),
-	)
-	cartServiceGetCartHandler := connect.NewUnaryHandler(
-		CartServiceGetCartProcedure,
-		svc.GetCart,
-		connect.WithSchema(cartServiceMethods.ByName("GetCart")),
-		connect.WithHandlerOptions(opts...),
-	)
-	cartServiceGetTotalsHandler := connect.NewUnaryHandler(
-		CartServiceGetTotalsProcedure,
-		svc.GetTotals,
-		connect.WithSchema(cartServiceMethods.ByName("GetTotals")),
-		connect.WithHandlerOptions(opts...),
-	)
-	return "/cart.v1.CartService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case CartServiceAddItemProcedure:
-			cartServiceAddItemHandler.ServeHTTP(w, r)
-		case CartServiceRemoveItemProcedure:
-			cartServiceRemoveItemHandler.ServeHTTP(w, r)
-		case CartServiceGetCartProcedure:
-			cartServiceGetCartHandler.ServeHTTP(w, r)
-		case CartServiceGetTotalsProcedure:
-			cartServiceGetTotalsHandler.ServeHTTP(w, r)
-		default:
-			http.NotFound(w, r)
-		}
-	})
 }
 
 // UnimplementedCartServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedCartServiceHandler struct{}
 
-func (UnimplementedCartServiceHandler) AddItem(context.Context, *connect.Request[v1.AddItemRequest]) (*connect.Response[v1.AddItemResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("cart.v1.CartService.AddItem is not implemented"))
+func (UnimplementedCartServiceHandler) AddItem(context.Context, *v1.AddItemRequest) (*v1.AddItemResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "cart.v1.CartService.AddItem is not implemented")
 }
 
-func (UnimplementedCartServiceHandler) RemoveItem(context.Context, *connect.Request[v1.RemoveItemRequest]) (*connect.Response[v1.RemoveItemResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("cart.v1.CartService.RemoveItem is not implemented"))
+func (UnimplementedCartServiceHandler) RemoveItem(context.Context, *v1.RemoveItemRequest) (*v1.RemoveItemResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "cart.v1.CartService.RemoveItem is not implemented")
 }
 
-func (UnimplementedCartServiceHandler) GetCart(context.Context, *connect.Request[v1.GetCartRequest]) (*connect.Response[v1.GetCartResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("cart.v1.CartService.GetCart is not implemented"))
+func (UnimplementedCartServiceHandler) GetCart(context.Context, *v1.GetCartRequest) (*v1.GetCartResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "cart.v1.CartService.GetCart is not implemented")
 }
 
-func (UnimplementedCartServiceHandler) GetTotals(context.Context, *connect.Request[v1.GetTotalsRequest]) (*connect.Response[v1.GetTotalsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("cart.v1.CartService.GetTotals is not implemented"))
+func (UnimplementedCartServiceHandler) GetTotals(context.Context, *v1.GetTotalsRequest) (*v1.GetTotalsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "cart.v1.CartService.GetTotals is not implemented")
+}
+
+type cartServiceClient struct {
+	client *connect.Client
+}
+
+func (c *cartServiceClient) AddItem(ctx context.Context, req *v1.AddItemRequest) (*v1.AddItemResponse, error) {
+	var res v1.AddItemResponse
+	if err := c.client.CallUnary(ctx, cartServiceAddItemSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cartServiceClient) RemoveItem(ctx context.Context, req *v1.RemoveItemRequest) (*v1.RemoveItemResponse, error) {
+	var res v1.RemoveItemResponse
+	if err := c.client.CallUnary(ctx, cartServiceRemoveItemSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cartServiceClient) GetCart(ctx context.Context, req *v1.GetCartRequest) (*v1.GetCartResponse, error) {
+	var res v1.GetCartResponse
+	if err := c.client.CallUnary(ctx, cartServiceGetCartSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cartServiceClient) GetTotals(ctx context.Context, req *v1.GetTotalsRequest) (*v1.GetTotalsResponse, error) {
+	var res v1.GetTotalsResponse
+	if err := c.client.CallUnary(ctx, cartServiceGetTotalsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+type cartServiceHandler struct{ svc CartServiceHandler }
+
+func (h cartServiceHandler) addItem(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.AddItemRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.AddItem(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cartServiceHandler) removeItem(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.RemoveItemRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RemoveItem(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cartServiceHandler) getCart(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetCartRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetCart(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cartServiceHandler) getTotals(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetTotalsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetTotals(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
 }

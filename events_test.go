@@ -7,7 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
@@ -18,23 +19,26 @@ import (
 func eventClient(t *testing.T, f *fixture) urdrv1connect.EventServiceClient {
 	t.Helper()
 	mux := http.NewServeMux()
-	mux.Handle(urdrv1connect.NewEventServiceHandler(urdr.NewEventService(f.app, f.accounts)))
+	server := connect.NewServer()
+	urdrv1connect.RegisterEventServiceHandler(server, urdr.NewEventService(f.app, f.accounts))
+	connecthttp.Mount(mux, server)
 	srv := httptest.NewUnstartedServer(mux)
 	srv.EnableHTTP2 = true
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
-	return urdrv1connect.NewEventServiceClient(srv.Client(), srv.URL)
+	return urdrv1connect.NewEventServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
 }
 
 // receive reads n events from the subscription.
-func receive(t *testing.T, stream *connect.ServerStreamForClient[urdrv1.SubscribeResponse], n int) []*urdrv1.Event {
+func receive(t *testing.T, stream urdrv1connect.EventServiceSubscribeClientStream, n int) []*urdrv1.Event {
 	t.Helper()
 	var events []*urdrv1.Event
 	for len(events) < n {
-		if !stream.Receive() {
-			t.Fatalf("the subscription ended: %v", stream.Err())
+		msg, err := stream.Receive()
+		if err != nil {
+			t.Fatalf("the subscription ended: %v", err)
 		}
-		events = append(events, stream.Msg().GetEvent())
+		events = append(events, msg.GetEvent())
 	}
 	return events
 }
@@ -52,7 +56,7 @@ func TestSubscriptionSendsStoredAndNewEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream, err := client.Subscribe(ctx, connect.NewRequest(&urdrv1.SubscribeRequest{}))
+	stream, err := client.Subscribe(ctx, &urdrv1.SubscribeRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +101,7 @@ func TestSubscriptionResumesAfterAPosition(t *testing.T) {
 		}
 		positions = append(positions, res.Position)
 	}
-	stream, err := client.Subscribe(ctx, connect.NewRequest(urdrv1.SubscribeRequest_builder{After: positions[0]}.Build()))
+	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{After: positions[0]}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,13 +120,11 @@ func TestSubscriptionAfterAnUnknownPositionIsRefused(t *testing.T) {
 	f.migrate(t)
 	client := eventClient(t, f)
 
-	stream, err := client.Subscribe(ctx, connect.NewRequest(urdrv1.SubscribeRequest_builder{After: 99}.Build()))
+	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{After: 99}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = stream.Close() }()
-	if stream.Receive() {
-		t.Fatal("received an event after an unknown position")
-	}
-	wantCode(t, stream.Err(), connect.CodeInvalidArgument)
+	_, err = stream.Receive()
+	wantCode(t, err, connect.CodeInvalidArgument)
 }

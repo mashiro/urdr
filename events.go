@@ -3,9 +3,8 @@ package urdr
 import (
 	"context"
 	"errors"
-	"fmt"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -65,8 +64,8 @@ func NewEventService(app *App, streams ...Exposed) *EventService {
 }
 
 // Subscribe implements urdrv1connect.EventServiceHandler.
-func (s *EventService) Subscribe(ctx context.Context, req *connect.Request[urdrv1.SubscribeRequest], stream *connect.ServerStream[urdrv1.SubscribeResponse]) error {
-	after := req.Msg.GetAfter()
+func (s *EventService) Subscribe(ctx context.Context, req *urdrv1.SubscribeRequest, stream urdrv1connect.EventServiceSubscribeServerStream) error {
+	after := req.GetAfter()
 	err := s.app.engine.Tail(ctx, after, func(r store.Record) error {
 		x, ok := s.streams[r.Stream.Type]
 		if !ok {
@@ -87,7 +86,7 @@ func (s *EventService) Subscribe(ctx context.Context, req *connect.Request[urdrv
 	})
 	switch {
 	case errors.Is(err, store.ErrUnknownPosition):
-		return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("no event at %d", after))
+		return connect.Errorf(connect.CodeInvalidArgument, "no event at %d", after)
 	case ctx.Err() != nil:
 		return nil
 	default:

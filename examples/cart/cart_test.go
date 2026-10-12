@@ -6,7 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 
 	"github.com/mashiro/urdr/examples/cart"
 	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
@@ -33,11 +34,11 @@ func client(t *testing.T) cartv1connect.CartServiceClient {
 		cancel()
 		<-done
 	})
-	return cartv1connect.NewCartServiceClient(srv.Client(), srv.URL)
+	return cartv1connect.NewCartServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
 }
 
-func addItem(cartID, sku string, quantity int32) *connect.Request[cartv1.AddItemRequest] {
-	return connect.NewRequest(cartv1.AddItemRequest_builder{CartId: cartID, Sku: sku, Quantity: quantity}.Build())
+func addItem(cartID, sku string, quantity int32) *cartv1.AddItemRequest {
+	return cartv1.AddItemRequest_builder{CartId: cartID, Sku: sku, Quantity: quantity}.Build()
 }
 
 func TestCart(t *testing.T) {
@@ -50,7 +51,7 @@ func TestCart(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := addItem("42", "pear", 1)
-	req.Msg.SetCommandId("add-pear")
+	req.SetCommandId("add-pear")
 	added, err := c.AddItem(ctx, req)
 	if err != nil {
 		t.Fatal(err)
@@ -61,35 +62,35 @@ func TestCart(t *testing.T) {
 	}
 
 	// The lines are projected inline: current as soon as the command returns.
-	got, err := c.GetCart(ctx, connect.NewRequest(cartv1.GetCartRequest_builder{CartId: "42"}.Build()))
+	got, err := c.GetCart(ctx, cartv1.GetCartRequest_builder{CartId: "42"}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lines := got.Msg.GetLines(); len(lines) != 2 || lines["apple"] != 2 || lines["pear"] != 1 {
+	if lines := got.GetLines(); len(lines) != 2 || lines["apple"] != 2 || lines["pear"] != 1 {
 		t.Errorf("lines = %v, want apple 2 and pear 1", lines)
 	}
 
 	// The totals are projected in the background: read after the command.
-	totals, err := c.GetTotals(ctx, connect.NewRequest(cartv1.GetTotalsRequest_builder{CartId: "42", After: added.Msg.GetPosition()}.Build()))
+	totals, err := c.GetTotals(ctx, cartv1.GetTotalsRequest_builder{CartId: "42", After: added.GetPosition()}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if items := totals.Msg.GetItems(); items != 3 {
+	if items := totals.GetItems(); items != 3 {
 		t.Errorf("items = %d, want 3", items)
 	}
 
-	removed, err := c.RemoveItem(ctx, connect.NewRequest(cartv1.RemoveItemRequest_builder{CartId: "42", Sku: "apple"}.Build()))
+	removed, err := c.RemoveItem(ctx, cartv1.RemoveItemRequest_builder{CartId: "42", Sku: "apple"}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v := removed.Msg.GetVersion(); v != 3 {
+	if v := removed.GetVersion(); v != 3 {
 		t.Errorf("version = %d, want 3", v)
 	}
-	totals, err = c.GetTotals(ctx, connect.NewRequest(cartv1.GetTotalsRequest_builder{CartId: "42", After: removed.Msg.GetPosition()}.Build()))
+	totals, err = c.GetTotals(ctx, cartv1.GetTotalsRequest_builder{CartId: "42", After: removed.GetPosition()}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if items := totals.Msg.GetItems(); items != 1 {
+	if items := totals.GetItems(); items != 1 {
 		t.Errorf("items = %d, want 1", items)
 	}
 }
@@ -104,7 +105,7 @@ func TestCartRejections(t *testing.T) {
 	if connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Errorf("adding nothing: %v, want invalid_argument", err)
 	}
-	_, err = c.RemoveItem(ctx, connect.NewRequest(cartv1.RemoveItemRequest_builder{CartId: "42", Sku: "apple"}.Build()))
+	_, err = c.RemoveItem(ctx, cartv1.RemoveItemRequest_builder{CartId: "42", Sku: "apple"}.Build())
 	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Errorf("removing a missing item: %v, want failed_precondition", err)
 	}

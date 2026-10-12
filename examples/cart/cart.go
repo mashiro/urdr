@@ -9,7 +9,8 @@ import (
 	"errors"
 	"net/http"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
@@ -40,7 +41,7 @@ func (c Cart) Apply(e *cartv1.CartEvent) Cart {
 
 func (c Cart) AddItem(_ context.Context, cmd *cartv1.AddItemRequest) ([]*cartv1.CartEvent, error) {
 	if cmd.GetQuantity() <= 0 {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("quantity must be positive"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "quantity must be positive")
 	}
 	return urdr.Events(cartv1.CartEvent_builder{
 		ItemAdded: cartv1.ItemAdded_builder{Sku: cmd.GetSku(), Quantity: cmd.GetQuantity()}.Build(),
@@ -115,9 +116,9 @@ var _ cartv1connect.CartServiceHandler = (*Server)(nil)
 
 // New wires the application on the pool and creates its tables. It returns
 // the App, for the caller to run, and an HTTP handler serving the
-// CartService and the cart events for other services to follow, with the
-// handler options (interceptors, for instance).
-func New(ctx context.Context, pool *pgxpool.Pool, opts ...connect.HandlerOption) (*urdr.App, http.Handler, error) {
+// CartService and the cart events for other services to follow, through the
+// interceptors.
+func New(ctx context.Context, pool *pgxpool.Pool, interceptors ...connect.ServerInterceptor) (*urdr.App, http.Handler, error) {
 	store := postgres.New(pool)
 	db := store.DB()
 	app := urdr.New(store)
@@ -148,22 +149,24 @@ func New(ctx context.Context, pool *pgxpool.Pool, opts ...connect.HandlerOption)
 		totals: totals,
 		db:     db,
 	}
+	srv := connect.NewServer(interceptors...)
+	cartv1connect.RegisterCartServiceHandler(srv, server)
+	urdrv1connect.RegisterEventServiceHandler(srv, urdr.NewEventService(app, carts))
 	mux := http.NewServeMux()
-	mux.Handle(cartv1connect.NewCartServiceHandler(server, opts...))
-	mux.Handle(urdrv1connect.NewEventServiceHandler(urdr.NewEventService(app, carts), opts...))
+	connecthttp.Mount(mux, srv)
 	return app, mux, nil
 }
 
-func (s *Server) AddItem(ctx context.Context, req *connect.Request[cartv1.AddItemRequest]) (*connect.Response[cartv1.AddItemResponse], error) {
+func (s *Server) AddItem(ctx context.Context, req *cartv1.AddItemRequest) (*cartv1.AddItemResponse, error) {
 	return s.addItem(ctx, req)
 }
 
-func (s *Server) RemoveItem(ctx context.Context, req *connect.Request[cartv1.RemoveItemRequest]) (*connect.Response[cartv1.RemoveItemResponse], error) {
+func (s *Server) RemoveItem(ctx context.Context, req *cartv1.RemoveItemRequest) (*cartv1.RemoveItemResponse, error) {
 	return s.removeItem(ctx, req)
 }
 
-func (s *Server) GetCart(ctx context.Context, req *connect.Request[cartv1.GetCartRequest]) (*connect.Response[cartv1.GetCartResponse], error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT sku, quantity FROM cart_lines WHERE cart_id = $1`, req.Msg.GetCartId())
+func (s *Server) GetCart(ctx context.Context, req *cartv1.GetCartRequest) (*cartv1.GetCartResponse, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT sku, quantity FROM cart_lines WHERE cart_id = $1`, req.GetCartId())
 	if err != nil {
 		return nil, err
 	}
@@ -180,17 +183,17 @@ func (s *Server) GetCart(ctx context.Context, req *connect.Request[cartv1.GetCar
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(cartv1.GetCartResponse_builder{Lines: lines}.Build()), nil
+	return cartv1.GetCartResponse_builder{Lines: lines}.Build(), nil
 }
 
-func (s *Server) GetTotals(ctx context.Context, req *connect.Request[cartv1.GetTotalsRequest]) (*connect.Response[cartv1.GetTotalsResponse], error) {
-	if err := s.totals.Await(ctx, req.Msg.GetAfter()); err != nil {
+func (s *Server) GetTotals(ctx context.Context, req *cartv1.GetTotalsRequest) (*cartv1.GetTotalsResponse, error) {
+	if err := s.totals.Await(ctx, req.GetAfter()); err != nil {
 		return nil, err
 	}
 	var items int32
-	err := s.db.QueryRowContext(ctx, `SELECT items FROM cart_totals WHERE cart_id = $1`, req.Msg.GetCartId()).Scan(&items)
+	err := s.db.QueryRowContext(ctx, `SELECT items FROM cart_totals WHERE cart_id = $1`, req.GetCartId()).Scan(&items)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	return connect.NewResponse(cartv1.GetTotalsResponse_builder{Items: items}.Build()), nil
+	return cartv1.GetTotalsResponse_builder{Items: items}.Build(), nil
 }
