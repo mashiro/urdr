@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strconv"
 	"sync"
 	"time"
 
@@ -103,31 +102,19 @@ func (p *Background) on(streamType string, h recordHandler) {
 	p.handlers[streamType] = append(p.handlers[streamType], h)
 }
 
-// PositionHeader carries the position a query waits for a background
-// projection to reach.
-const PositionHeader = "Urdr-Position"
-
-// Await waits until the projection has applied the event at the position in
-// the request's Urdr-Position header, so a query reads the client's own
-// writes. It returns at once without the header.
-func (p *Background) Await(ctx context.Context, req connect.AnyRequest) error {
-	h := req.Header().Get(PositionHeader)
-	if h == "" {
-		return nil
-	}
-	position, err := strconv.ParseUint(h, 10, 64)
-	if err != nil {
-		return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("%s: %w", PositionHeader, err))
-	}
+// Await waits until the projection has applied the event at the position,
+// so a query reads the client's own writes: the client passes the position
+// from a command's response. It returns at once for position 0.
+func (p *Background) Await(ctx context.Context, position uint64) error {
 	if position == 0 {
 		return nil
 	}
-	err = p.app.engine.Await(ctx, p.name, position, p.Err)
+	err := p.app.engine.Await(ctx, p.name, position, p.Err)
 	switch {
 	case err == nil || errors.Is(err, ctx.Err()):
 		return err
 	case errors.Is(err, store.ErrUnknownPosition):
-		return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("%s: no event at %d", PositionHeader, position))
+		return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("no event at %d", position))
 	default:
 		return engine.Internal(err)
 	}

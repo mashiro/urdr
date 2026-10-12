@@ -68,21 +68,15 @@ func ledgerRows(t *testing.T, db *sql.DB) int {
 func run(t *testing.T, app *urdr.App) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- app.Run(ctx) }()
+	done := make(chan struct{})
+	go func() {
+		app.Run(ctx)
+		close(done)
+	}()
 	t.Cleanup(func() {
 		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
+		<-done
 	})
-}
-
-// after is a query request asking to read the command's position.
-func after(position uint64) *connect.Request[struct{}] {
-	req := connect.NewRequest(&struct{}{})
-	req.Header().Set("Urdr-Position", strconv.FormatUint(position, 10))
-	return req
 }
 
 func awaitCtx(t *testing.T) context.Context {
@@ -99,7 +93,7 @@ func TestInlineProjectionIsCurrentWhenTheCommandReturns(t *testing.T) {
 	urdr.On(urdr.NewInline(f.app, "emails"), f.accounts, projectEmails)
 	f.migrate(t, emailsTable)
 
-	if _, err := f.open.Execute(ctx, connect.NewRequest(openReq("1", "a@example.com"))); err != nil {
+	if _, err := f.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
 		t.Fatal(err)
 	}
 	var id string
@@ -118,10 +112,10 @@ func TestInlineUniqueViolationIsAlreadyExists(t *testing.T) {
 	urdr.On(urdr.NewInline(f.app, "emails"), f.accounts, projectEmails)
 	f.migrate(t, emailsTable)
 
-	if _, err := f.open.Execute(ctx, connect.NewRequest(openReq("1", "a@example.com"))); err != nil {
+	if _, err := f.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
 		t.Fatal(err)
 	}
-	_, err := f.open.Execute(ctx, withKey(openReq("2", "a@example.com"), "k2"))
+	_, err := f.open.Execute(ctx, withID(openReq("2", "a@example.com"), "k2"))
 	wantCode(t, err, connect.CodeAlreadyExists)
 	if got := countEvents(t, f.db); got != 1 {
 		t.Errorf("events = %d, want 1", got)
@@ -130,7 +124,7 @@ func TestInlineUniqueViolationIsAlreadyExists(t *testing.T) {
 	if _, err := f.db.Exec(`DELETE FROM emails`); err != nil {
 		t.Fatal(err)
 	}
-	_, err = f.open.Execute(ctx, withKey(openReq("2", "a@example.com"), "k2"))
+	_, err = f.open.Execute(ctx, withID(openReq("2", "a@example.com"), "k2"))
 	wantCode(t, err, connect.CodeAlreadyExists)
 }
 
@@ -142,7 +136,7 @@ func TestFailingInlineProjectionFailsTheCommand(t *testing.T) {
 		func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return errors.New("broken") })
 	f.migrate(t)
 
-	_, err := f.deposit.Execute(ctx, connect.NewRequest(depositReq("1", 10)))
+	_, err := f.deposit.Execute(ctx, depositReq("1", 10))
 	wantCode(t, err, connect.CodeInternal)
 	if got := countEvents(t, f.db); got != 0 {
 		t.Errorf("events = %d, want 0", got)
@@ -158,14 +152,14 @@ func TestBackgroundProjectionCatchesUpAndAwaitWaitsForIt(t *testing.T) {
 	f.migrate(t, ledgerTable)
 	run(t, f.app)
 
-	if _, err := f.deposit.Execute(ctx, connect.NewRequest(depositReq("1", 10))); err != nil {
+	if _, err := f.deposit.Execute(ctx, depositReq("1", 10)); err != nil {
 		t.Fatal(err)
 	}
-	res, err := f.withdraw.Execute(ctx, connect.NewRequest(withdrawReq("1", 3)))
+	res, err := f.withdraw.Execute(ctx, withdrawReq("1", 3))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.Await(awaitCtx(t), after(res.Position)); err != nil {
+	if err := ledger.Await(awaitCtx(t), res.Position); err != nil {
 		t.Fatal(err)
 	}
 	var sum, version int64
@@ -184,12 +178,10 @@ func TestAwaitWithoutAPositionReturnsAtOnce(t *testing.T) {
 	ledger := urdr.NewBackground(f.app, "ledger")
 	f.migrate(t)
 
-	if err := ledger.Await(awaitCtx(t), connect.NewRequest(&struct{}{})); err != nil {
+	if err := ledger.Await(awaitCtx(t), 0); err != nil {
 		t.Fatal(err)
 	}
-	bad := connect.NewRequest(&struct{}{})
-	bad.Header().Set("Urdr-Position", "x")
-	wantCode(t, ledger.Await(awaitCtx(t), bad), connect.CodeInvalidArgument)
+	wantCode(t, ledger.Await(awaitCtx(t), 99), connect.CodeInvalidArgument)
 }
 
 func TestBackgroundProjectionPassesEventsItDoesNotHandle(t *testing.T) {
@@ -200,11 +192,11 @@ func TestBackgroundProjectionPassesEventsItDoesNotHandle(t *testing.T) {
 	f.migrate(t)
 	run(t, f.app)
 
-	res, err := f.deposit.Execute(ctx, connect.NewRequest(depositReq("1", 10)))
+	res, err := f.deposit.Execute(ctx, depositReq("1", 10))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := idle.Await(awaitCtx(t), after(res.Position)); err != nil {
+	if err := idle.Await(awaitCtx(t), res.Position); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -224,15 +216,15 @@ func TestBackgroundProjectionStopsOnAnEventItCannotApply(t *testing.T) {
 	run(t, f.app)
 
 	for _, amount := range []int64{1, 13, 2} {
-		if _, err := f.deposit.Execute(ctx, connect.NewRequest(depositReq("1", amount))); err != nil {
+		if _, err := f.deposit.Execute(ctx, depositReq("1", amount)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	res, err := f.deposit.Execute(ctx, connect.NewRequest(depositReq("1", 3)))
+	res, err := f.deposit.Execute(ctx, depositReq("1", 3))
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = ledger.Await(awaitCtx(t), after(res.Position))
+	err = ledger.Await(awaitCtx(t), res.Position)
 	wantCode(t, err, connect.CodeInternal)
 	if ledger.Err() == nil {
 		t.Error("Err() = nil, want the projection's error")
@@ -252,33 +244,34 @@ func TestBackgroundProjectionResumesWhereItStopped(t *testing.T) {
 	f.migrate(t, ledgerTable)
 
 	first, cancel := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() { done <- f.app.Run(first) }()
-	res, err := f.deposit.Execute(ctx, connect.NewRequest(depositReq("1", 10)))
+	done := make(chan struct{})
+	go func() {
+		f.app.Run(first)
+		close(done)
+	}()
+	res, err := f.deposit.Execute(ctx, depositReq("1", 10))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.Await(awaitCtx(t), after(res.Position)); err != nil {
+	if err := ledger.Await(awaitCtx(t), res.Position); err != nil {
 		t.Fatal(err)
 	}
 	cancel()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+	<-done
 
 	// A new process continues from the recorded position; the ledger's
 	// primary key would stop it on a repeated event.
-	app := urdr.New(postgres.New(f.db))
+	app := urdr.New(postgres.New(f.pool))
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
 	again := urdr.NewBackground(app, "ledger")
 	urdr.On(again, accounts, projectLedger)
 	run(t, app)
-	res, err = deposit.Execute(ctx, connect.NewRequest(depositReq("1", 5)))
+	res, err = deposit.Execute(ctx, depositReq("1", 5))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := again.Await(awaitCtx(t), after(res.Position)); err != nil {
+	if err := again.Await(awaitCtx(t), res.Position); err != nil {
 		t.Fatal(err)
 	}
 	if got := ledgerRows(t, f.db); got != 2 {
@@ -294,7 +287,7 @@ func TestTwoProcessesShareABackgroundProjection(t *testing.T) {
 	urdr.On(ledger, f.accounts, projectLedger)
 	f.migrate(t, ledgerTable)
 
-	other := urdr.New(postgres.New(f.db))
+	other := urdr.New(postgres.New(f.pool))
 	urdr.On(urdr.NewBackground(other, "ledger"), urdr.NewStream[Account, *testv1.AccountEvent](other, "account"), projectLedger)
 	run(t, f.app)
 	run(t, other)
@@ -304,7 +297,7 @@ func TestTwoProcessesShareABackgroundProjection(t *testing.T) {
 	positions := make(chan urdr.Result[Account], n)
 	for i := range n {
 		wg.Go(func() {
-			res, err := f.deposit.Execute(ctx, connect.NewRequest(depositReq(strconv.Itoa(i), 1)))
+			res, err := f.deposit.Execute(ctx, depositReq(strconv.Itoa(i), 1))
 			if err != nil {
 				t.Error(err)
 				return
@@ -315,7 +308,7 @@ func TestTwoProcessesShareABackgroundProjection(t *testing.T) {
 	wg.Wait()
 	close(positions)
 	for res := range positions {
-		if err := ledger.Await(awaitCtx(t), after(res.Position)); err != nil {
+		if err := ledger.Await(awaitCtx(t), res.Position); err != nil {
 			t.Fatal(err)
 		}
 	}

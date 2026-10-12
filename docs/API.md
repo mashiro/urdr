@@ -29,7 +29,9 @@ Design rules, following SPEC.md's "choose the better implementation":
 Commands, their responses and events are the developer's messages; a stream
 type's events are gathered in one message with a `oneof`. Every RPC has its
 own request and response messages, as Buf's standard lint asks; urdr ships
-no message for an application's RPCs. A command's response usually carries
+no message for an application's RPCs, and reads nothing outside them: a
+command's id and a query's position to wait for are fields the application
+declares. A command's response usually carries
 where its events landed, for queries to wait on (§5); data is read through
 queries.
 
@@ -44,8 +46,8 @@ service CartService {
   rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
 }
 
-message AddItemRequest    { string cart_id = 1; string sku = 2; int32 quantity = 3; }
-message RemoveItemRequest { string cart_id = 1; string sku = 2; }
+message AddItemRequest    { string cart_id = 1; string sku = 2; int32 quantity = 3; string command_id = 4; }
+message RemoveItemRequest { string cart_id = 1; string sku = 2; string command_id = 3; }
 message AddItemResponse    { uint64 version = 1; uint64 position = 2; }
 message RemoveItemResponse { uint64 version = 1; uint64 position = 2; }
 
@@ -60,7 +62,7 @@ message ItemRemoved { string sku = 1; int32 quantity = 2; }
 
 message GetCartRequest  { string cart_id = 1; }
 message GetCartResponse { map<string, int32> lines = 1; }
-message GetTotalsRequest  { string cart_id = 1; }
+message GetTotalsRequest  { string cart_id = 1; uint64 after = 2; }
 message GetTotalsResponse { int32 items = 1; }
 ```
 
@@ -155,11 +157,15 @@ type cartServer struct {
 
 func newCartServer(carts *urdr.Stream[Cart, *cartv1.CartEvent], totals *urdr.Background, db *sql.DB) *cartServer {
 	return &cartServer{
-		addItem: urdr.Respond(urdr.NewCommand(carts, (*cartv1.AddItemRequest).GetCartId, Cart.AddItem),
+		addItem: urdr.Respond(
+			urdr.NewCommand(carts, (*cartv1.AddItemRequest).GetCartId, Cart.AddItem,
+				urdr.CommandID((*cartv1.AddItemRequest).GetCommandId)),
 			func(r urdr.Result[Cart]) *cartv1.AddItemResponse {
 				return cartv1.AddItemResponse_builder{Version: r.Version, Position: r.Position}.Build()
 			}),
-		removeItem: urdr.Respond(urdr.NewCommand(carts, (*cartv1.RemoveItemRequest).GetCartId, Cart.RemoveItem),
+		removeItem: urdr.Respond(
+			urdr.NewCommand(carts, (*cartv1.RemoveItemRequest).GetCartId, Cart.RemoveItem,
+				urdr.CommandID((*cartv1.RemoveItemRequest).GetCommandId)),
 			func(r urdr.Result[Cart]) *cartv1.RemoveItemResponse {
 				return cartv1.RemoveItemResponse_builder{Version: r.Version, Position: r.Position}.Build()
 			}),
@@ -183,11 +189,13 @@ same transaction, and the response is built from its `urdr.Result[S]`:
 `StreamID`, `Version`, `Position` and the new `State`.
 
 A command without an RPC (one only a reactor sends, §6) needs no
-`Respond`; `Command.Execute` runs a command and returns its `Result`.
+`Respond`; `Command.Execute` runs a command and returns its `Result`. A
+message type is bound to one command; binding it again panics.
 
-**Command ids**: the client sends the standard `Idempotency-Key` header.
-With it, a repeat returns the first result (or the first rejection). Without
-it, the command is not deduplicated.
+**Command ids**: `urdr.CommandID` names the request field holding the
+command's id. A request sent again with the same id returns the first result
+(or the first rejection). A command without the option, or a request with
+the field empty, is not deduplicated.
 
 ## 4. Projections
 
@@ -240,14 +248,14 @@ urdr.On(lines, carts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*car
 
 Plain Connect handlers reading the developer's tables. An inline
 projection's table is current as soon as the command returns. To read a
-background projection after the client's own command, the client sends the
-command's `position` in the `Urdr-Position` header and the handler waits for
-it; `Await` exists only on `*urdr.Background`, so waiting on an inline
-projection does not compile:
+background projection after the client's own command, the client passes the
+command's position (from its response) in a field of the query's request and
+the handler waits for it; `Await` exists only on `*urdr.Background`, so
+waiting on an inline projection does not compile:
 
 ```go
 func (s *cartServer) GetTotals(ctx context.Context, req *connect.Request[cartv1.GetTotalsRequest]) (*connect.Response[cartv1.GetTotalsResponse], error) {
-	if err := s.totals.Await(ctx, req); err != nil { // no-op without the header
+	if err := s.totals.Await(ctx, req.Msg.GetAfter()); err != nil { // no-op for 0
 		return nil, err
 	}
 	row := s.db.QueryRowContext(ctx, `SELECT items FROM cart_totals WHERE cart_id = $1`, req.Msg.GetCartId())
@@ -255,7 +263,8 @@ func (s *cartServer) GetTotals(ctx context.Context, req *connect.Request[cartv1.
 }
 ```
 
-`Await` honours the context's deadline.
+`Await` honours the context's deadline, and a position with no event is
+`InvalidArgument`.
 
 ## 6. Reacting to events
 
@@ -296,8 +305,7 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
   command when it is due. A decision (accepted or rejected) clears it; an
   outage or a lost race retries it. The handler decides at that time whether
   the command still applies (an order paid meanwhile rejects the
-  cancellation). A message type bound to more than one `Command` cannot be
-  scheduled, since `Run` could not tell which to run.
+  cancellation).
 - `urdr.Skip(err)` gives up on an event: the reactor records it in
   `urdr_skipped` and moves on. `Err()` returns the error being retried.
 
@@ -331,9 +339,11 @@ is built on this RPC; urdr does not ship one.
 ```go
 func main() {
 	ctx := context.Background()
-	db, err := sql.Open("pgx", os.Getenv("DATABASE_URL")) // the pgx driver: postgres listens with it
+	pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
 	// ...
-	app := urdr.New(postgres.New(db))
+	store := postgres.New(pool)
+	db := store.DB() // database/sql on the same pool, for projections' and queries' SQL
+	app := urdr.New(store)
 	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
 	lines := urdr.NewInline(app, "cart_lines")
 	urdr.On(lines, carts, projectCartLines)
@@ -341,10 +351,11 @@ func main() {
 	urdr.On(totals, carts, projectCartTotals)
 
 	if err := app.Migrate(ctx); err != nil { /* ... */ }
-	go app.Run(ctx) // background projections; returns when ctx ends
+	go app.Run(ctx) // background work until ctx ends; database outages are retried
 
 	mux := http.NewServeMux()
 	mux.Handle(cartv1connect.NewCartServiceHandler(newCartServer(carts, totals, db)))
+	mux.Handle(urdrv1connect.NewEventServiceHandler(urdr.NewEventService(app, carts)))
 	srv := &http.Server{Addr: ":8080", Handler: mux, Protocols: new(http.Protocols)}
 	srv.Protocols.SetHTTP1(true)
 	srv.Protocols.SetUnencryptedHTTP2(true)
@@ -357,7 +368,7 @@ Options on `urdr.New`, each with a default:
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `urdr.WithMaxAttempts(n)` | 5 | Decisions per command before `Aborted` |
-| `urdr.WithCommandIDRetention(d)` | forever | How long `Idempotency-Key`s are kept |
+| `urdr.WithCommandIDRetention(d)` | forever | How long command ids' outcomes are kept |
 
 ## 9. What the compiler checks
 
@@ -370,6 +381,7 @@ Options on `urdr.New`, each with a default:
 | An RPC returns another RPC's response | compiler (`Handler[M, R]`) |
 | The stream id comes from another message's field | compiler (`func(*M) string`) |
 | Waiting on an inline projection | compiler (`Await` only on `Background`) |
+| The command id comes from another message's field | compiler (`CommandID(func(C) string)`) |
 | `Execute`'s result read as another state type | compiler (`Result[S]`) |
 | A reaction handles another stream type's event | compiler (`Reaction[E]`) |
 | A command is sent or scheduled without the event causing it | compiler (`Cause`) |

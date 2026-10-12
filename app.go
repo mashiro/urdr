@@ -68,8 +68,8 @@ func (a *App) Migrate(ctx context.Context) error {
 
 // Run runs the background projections, the reactors and the scheduled
 // commands, and purges expired command ids when a retention is set, until
-// ctx ends.
-func (a *App) Run(ctx context.Context) error {
+// ctx ends. Database outages are retried, not returned.
+func (a *App) Run(ctx context.Context) {
 	var followers []func(context.Context)
 	for _, b := range a.background {
 		followers = append(followers, b.run)
@@ -78,7 +78,6 @@ func (a *App) Run(ctx context.Context) error {
 		followers = append(followers, r.run)
 	}
 	a.engine.Run(ctx, followers...)
-	return nil
 }
 
 func (a *App) addProjection(name string) {

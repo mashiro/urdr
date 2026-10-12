@@ -14,15 +14,18 @@ message AddItemRequest {
   string cart_id = 1;
   string sku = 2;
   int32 quantity = 3;
+  // Optional; a request sent again with the same id gets the first outcome.
+  string command_id = 4;
 }
 
 message RemoveItemRequest {
   string cart_id = 1;
   string sku = 2;
+  string command_id = 3;
 }
 
 // A command's response: the cart's version after it, and the position of
-// its event, which GetTotals waits for in the Urdr-Position header.
+// its event, which GetTotals can wait for.
 message AddItemResponse {
   uint64 version = 1;
   uint64 position = 2;
@@ -61,6 +64,9 @@ message GetCartResponse {
 
 message GetTotalsRequest {
   string cart_id = 1;
+  // A command's position to wait for, so the totals include its event; 0
+  // reads them as they are.
+  uint64 after = 2;
 }
 
 message GetTotalsResponse {

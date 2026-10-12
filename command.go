@@ -19,13 +19,14 @@ type Decide[S State[S, E], E, C proto.Message] func(state S, ctx context.Context
 
 // Command runs one command message type M on streams with state S.
 type Command[S, M any] struct {
-	app    *App
-	typ    string
-	name   string
-	id     func(*M) string
-	encode func(*M) ([]byte, error)
-	fold   func(ctx context.Context, id string, upTo uint64) (S, uint64, error)
-	decide func(ctx context.Context, state S, cmd *M) ([]store.NewEvent, S, error)
+	app       *App
+	typ       string
+	name      string
+	id        func(*M) string
+	commandID func(*M) string
+	encode    func(*M) ([]byte, error)
+	fold      func(ctx context.Context, id string, upTo uint64) (S, uint64, error)
+	decide    func(ctx context.Context, state S, cmd *M) ([]store.NewEvent, S, error)
 }
 
 // Result is what a command did.
@@ -41,16 +42,31 @@ type Result[S any] struct {
 	State S
 }
 
-// IdempotencyKeyHeader carries a command's id; a command sent again with the
-// same key gets the first outcome.
-const IdempotencyKeyHeader = engine.IdempotencyKeyHeader
+// CommandOption configures a command whose message is C.
+type CommandOption[C proto.Message] func(*commandOptions[C])
+
+type commandOptions[C proto.Message] struct {
+	commandID func(C) string
+}
+
+// CommandID names the message field holding the command's id: a command
+// sent again with the same id is not run again and gets the first outcome.
+// A command without an id is not deduplicated.
+func CommandID[C proto.Message](field func(C) string) CommandOption[C] {
+	return func(o *commandOptions[C]) { o.commandID = field }
+}
 
 // NewCommand binds a command message type to its stream, the field naming
-// its stream id, and its handler.
+// its stream id, and its handler. It panics when the message type is already
+// bound: a message is one command.
 func NewCommand[S State[S, E], E proto.Message, M any, C interface {
 	*M
 	proto.Message
-}](stream *Stream[S, E], id func(C) string, decide Decide[S, E, C]) *Command[S, M] {
+}](stream *Stream[S, E], id func(C) string, decide Decide[S, E, C], opts ...CommandOption[C]) *Command[S, M] {
+	var o commandOptions[C]
+	for _, opt := range opts {
+		opt(&o)
+	}
 	c := &Command[S, M]{
 		app:    stream.app,
 		typ:    stream.typ,
@@ -73,17 +89,21 @@ func NewCommand[S State[S, E], E proto.Message, M any, C interface {
 			return out, state, nil
 		},
 	}
+	if o.commandID != nil {
+		c.commandID = func(m *M) string { return o.commandID(C(m)) }
+	}
 	// Lets Run send scheduled commands of this message type.
-	c.app.engine.Register(c.name, func(ctx context.Context, key string, data []byte) error {
+	ok := c.app.engine.Register(c.name, func(ctx context.Context, key string, data []byte) error {
 		m := new(M)
 		if err := proto.Unmarshal(data, C(m)); err != nil {
 			return engine.Internal(err)
 		}
-		req := connect.NewRequest(m)
-		req.Header().Set(IdempotencyKeyHeader, key)
-		_, err := c.Execute(ctx, req)
+		_, err := c.execute(ctx, m, key)
 		return err
 	})
+	if !ok {
+		panic(fmt.Sprintf("urdr: %s is already bound to a command", c.name))
+	}
 	return c
 }
 
@@ -95,7 +115,7 @@ type Handler[M, R any] func(ctx context.Context, req *connect.Request[M]) (*conn
 // own response message from what it did.
 func Respond[S, M, R any](c *Command[S, M], respond func(Result[S]) *R) Handler[M, R] {
 	return func(ctx context.Context, req *connect.Request[M]) (*connect.Response[R], error) {
-		res, err := c.Execute(ctx, req)
+		res, err := c.Execute(ctx, req.Msg)
 		if err != nil {
 			return nil, err
 		}
@@ -104,17 +124,26 @@ func Respond[S, M, R any](c *Command[S, M], respond func(Result[S]) *R) Handler[
 }
 
 // Execute runs the command and returns what it did.
-func (c *Command[S, M]) Execute(ctx context.Context, req *connect.Request[M]) (Result[S], error) {
-	ref := store.StreamRef{Type: c.typ, ID: c.id(req.Msg)}
+func (c *Command[S, M]) Execute(ctx context.Context, cmd *M) (Result[S], error) {
+	var key string
+	if c.commandID != nil {
+		key = c.commandID(cmd)
+	}
+	return c.execute(ctx, cmd, key)
+}
+
+// execute runs the command under a command id (none when key is empty).
+func (c *Command[S, M]) execute(ctx context.Context, cmd *M, key string) (Result[S], error) {
+	ref := store.StreamRef{Type: c.typ, ID: c.id(cmd)}
 	res, err := engine.Execute(ctx, c.app.engine, engine.Command[S]{
 		Stream: ref,
 		Name:   c.name,
-		Key:    req.Header().Get(IdempotencyKeyHeader),
+		Key:    key,
 		Fold: func(ctx context.Context, upTo uint64) (S, uint64, error) {
 			return c.fold(ctx, ref.ID, upTo)
 		},
 		Decide: func(ctx context.Context, state S) ([]store.NewEvent, S, error) {
-			return c.decide(ctx, state, req.Msg)
+			return c.decide(ctx, state, cmd)
 		},
 		Inline: c.app.applyInline(c.typ),
 	})
@@ -126,21 +155,15 @@ func (c *Command[S, M]) Execute(ctx context.Context, req *connect.Request[M]) (R
 
 // Send runs the command on behalf of a reaction, with an id derived from
 // the reaction's event: a retried reaction gets the first outcome.
-func (c *Command[S, M]) Send(ctx context.Context, cause Cause, msg *M) (Result[S], error) {
-	req := connect.NewRequest(msg)
-	req.Header().Set(IdempotencyKeyHeader, cause.reaction().nextKey())
-	return c.Execute(ctx, req)
+func (c *Command[S, M]) Send(ctx context.Context, cause Cause, cmd *M) (Result[S], error) {
+	return c.execute(ctx, cmd, cause.reaction().nextKey())
 }
 
 // Schedule makes Run send the command at a time, on behalf of a reaction:
 // the schedule is stored with the reaction, and the command carries an id
-// derived from the reaction's event. It fails when the message type is bound
-// to more than one Command, since Run could not tell which to run.
-func (c *Command[S, M]) Schedule(ctx context.Context, cause Cause, at time.Time, msg *M) error {
-	if !c.app.engine.Schedulable(c.name) {
-		return fmt.Errorf("urdr: %s is bound to more than one command, so it cannot be scheduled", c.name)
-	}
-	data, err := c.encode(msg)
+// derived from the reaction's event.
+func (c *Command[S, M]) Schedule(ctx context.Context, cause Cause, at time.Time, cmd *M) error {
+	data, err := c.encode(cmd)
 	if err != nil {
 		return err
 	}

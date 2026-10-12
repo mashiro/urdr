@@ -7,12 +7,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
 
 	"connectrpc.com/connect"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
 	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
 	"github.com/mashiro/urdr/examples/cart/gen/cart/v1/cartv1connect"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/postgres"
 )
 
@@ -102,7 +105,6 @@ func projectTotals(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*cartv1.Cart
 
 // Server implements the CartService.
 type Server struct {
-	carts      *urdr.Stream[Cart, *cartv1.CartEvent]
 	addItem    urdr.Handler[cartv1.AddItemRequest, cartv1.AddItemResponse]
 	removeItem urdr.Handler[cartv1.RemoveItemRequest, cartv1.RemoveItemResponse]
 	totals     *urdr.Background
@@ -111,10 +113,13 @@ type Server struct {
 
 var _ cartv1connect.CartServiceHandler = (*Server)(nil)
 
-// New wires the application on the database and creates its tables. The
-// caller runs the returned App and serves the Server.
-func New(ctx context.Context, db *sql.DB) (*urdr.App, *Server, error) {
-	app := urdr.New(postgres.New(db))
+// New wires the application on the pool and creates its tables. It returns
+// the App, for the caller to run, and an HTTP handler serving the
+// CartService and the cart events for other services to follow.
+func New(ctx context.Context, pool *pgxpool.Pool) (*urdr.App, http.Handler, error) {
+	store := postgres.New(pool)
+	db := store.DB()
+	app := urdr.New(store)
 	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
 	urdr.On(urdr.NewInline(app, "cart_lines"), carts, projectLines)
 	totals := urdr.NewBackground(app, "cart_totals")
@@ -126,24 +131,26 @@ func New(ctx context.Context, db *sql.DB) (*urdr.App, *Server, error) {
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		return nil, nil, err
 	}
-	return app, &Server{
-		carts: carts,
-		addItem: urdr.Respond(urdr.NewCommand(carts, (*cartv1.AddItemRequest).GetCartId, Cart.AddItem),
+	server := &Server{
+		addItem: urdr.Respond(
+			urdr.NewCommand(carts, (*cartv1.AddItemRequest).GetCartId, Cart.AddItem,
+				urdr.CommandID((*cartv1.AddItemRequest).GetCommandId)),
 			func(r urdr.Result[Cart]) *cartv1.AddItemResponse {
 				return cartv1.AddItemResponse_builder{Version: r.Version, Position: r.Position}.Build()
 			}),
-		removeItem: urdr.Respond(urdr.NewCommand(carts, (*cartv1.RemoveItemRequest).GetCartId, Cart.RemoveItem),
+		removeItem: urdr.Respond(
+			urdr.NewCommand(carts, (*cartv1.RemoveItemRequest).GetCartId, Cart.RemoveItem,
+				urdr.CommandID((*cartv1.RemoveItemRequest).GetCommandId)),
 			func(r urdr.Result[Cart]) *cartv1.RemoveItemResponse {
 				return cartv1.RemoveItemResponse_builder{Version: r.Version, Position: r.Position}.Build()
 			}),
 		totals: totals,
 		db:     db,
-	}, nil
-}
-
-// Carts is the cart stream type, for exposing its events.
-func (s *Server) Carts() *urdr.Stream[Cart, *cartv1.CartEvent] {
-	return s.carts
+	}
+	mux := http.NewServeMux()
+	mux.Handle(cartv1connect.NewCartServiceHandler(server))
+	mux.Handle(urdrv1connect.NewEventServiceHandler(urdr.NewEventService(app, carts)))
+	return app, mux, nil
 }
 
 func (s *Server) AddItem(ctx context.Context, req *connect.Request[cartv1.AddItemRequest]) (*connect.Response[cartv1.AddItemResponse], error) {
@@ -176,7 +183,7 @@ func (s *Server) GetCart(ctx context.Context, req *connect.Request[cartv1.GetCar
 }
 
 func (s *Server) GetTotals(ctx context.Context, req *connect.Request[cartv1.GetTotalsRequest]) (*connect.Response[cartv1.GetTotalsResponse], error) {
-	if err := s.totals.Await(ctx, req); err != nil {
+	if err := s.totals.Await(ctx, req.Msg.GetAfter()); err != nil {
 		return nil, err
 	}
 	var items int32

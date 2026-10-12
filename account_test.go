@@ -8,6 +8,8 @@ import (
 
 	"connectrpc.com/connect"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/pgtest"
@@ -61,44 +63,76 @@ func (a Account) Withdraw(_ context.Context, cmd *testv1.WithdrawRequest) ([]*te
 	}.Build()), nil
 }
 
-// fixture is an app on a fresh database with the account stream and its
-// commands.
+// fixture is an app on a fresh database with the account stream, its
+// commands, and an inline projection of balances.
 type fixture struct {
+	pool     *pgxpool.Pool
 	db       *sql.DB
 	app      *urdr.App
 	accounts *urdr.Stream[Account, *testv1.AccountEvent]
 	open     *urdr.Command[Account, testv1.OpenRequest]
 	deposit  *urdr.Command[Account, testv1.DepositRequest]
 	withdraw *urdr.Command[Account, testv1.WithdrawRequest]
-	peek     *urdr.Command[Account, testv1.PeekRequest]
 }
 
 func newFixture(t *testing.T, opts ...urdr.Option) *fixture {
 	t.Helper()
-	db := pgtest.DB(t)
-	app := urdr.New(postgres.New(db), opts...)
+	pool := pgtest.Pool(t)
+	store := postgres.New(pool)
+	app := urdr.New(store, opts...)
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	f := &fixture{
-		db:       db,
+	urdr.On(urdr.NewInline(app, "balances"), accounts, projectBalances)
+	return &fixture{
+		pool:     pool,
+		db:       store.DB(),
 		app:      app,
 		accounts: accounts,
-		open:     urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount),
-		deposit:  urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit),
-		withdraw: urdr.NewCommand(accounts, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw),
-		peek: urdr.NewCommand(accounts, (*testv1.PeekRequest).GetAccountId,
-			func(Account, context.Context, *testv1.PeekRequest) ([]*testv1.AccountEvent, error) { return nil, nil }),
+		open: urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
+			urdr.CommandID((*testv1.OpenRequest).GetCommandId)),
+		deposit: urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
+			urdr.CommandID((*testv1.DepositRequest).GetCommandId)),
+		withdraw: urdr.NewCommand(accounts, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw,
+			urdr.CommandID((*testv1.WithdrawRequest).GetCommandId)),
 	}
-	return f
 }
 
-// migrate creates urdr's tables and the given read-model tables.
+const balancesTable = `CREATE TABLE balances (account_id text PRIMARY KEY, balance bigint NOT NULL)`
+
+func projectBalances(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+	var change int64
+	switch e.Event.WhichEvent() {
+	case testv1.AccountEvent_Opened_case:
+	case testv1.AccountEvent_Deposited_case:
+		change = e.Event.GetDeposited().GetAmount()
+	case testv1.AccountEvent_Withdrawn_case:
+		change = -e.Event.GetWithdrawn().GetAmount()
+	}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO balances (account_id, balance) VALUES ($1, $2)
+		ON CONFLICT (account_id) DO UPDATE SET balance = balances.balance + $2`, e.ID, change)
+	return err
+}
+
+// balance reads an account's balance from the inline projection.
+func (f *fixture) balance(t *testing.T, id string) int64 {
+	t.Helper()
+	var b int64
+	err := f.db.QueryRow(`SELECT balance FROM balances WHERE account_id = $1`, id).Scan(&b)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// migrate creates urdr's tables, the balances, and the given read-model
+// tables.
 func (f *fixture) migrate(t *testing.T, ddl ...string) {
 	t.Helper()
 	ctx := context.Background()
 	if err := f.app.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range ddl {
+	for _, q := range append([]string{balancesTable}, ddl...) {
 		if _, err := f.db.ExecContext(ctx, q); err != nil {
 			t.Fatal(err)
 		}
@@ -117,11 +151,10 @@ func withdrawReq(id string, amount int64) *testv1.WithdrawRequest {
 	return testv1.WithdrawRequest_builder{AccountId: id, Amount: amount}.Build()
 }
 
-// withKey returns a request carrying an Idempotency-Key.
-func withKey[T any](msg *T, key string) *connect.Request[T] {
-	req := connect.NewRequest(msg)
-	req.Header().Set("Idempotency-Key", key)
-	return req
+// withID gives a command message its command id.
+func withID[M interface{ SetCommandId(string) }](msg M, id string) M {
+	msg.SetCommandId(id)
+	return msg
 }
 
 func wantCode(t *testing.T, err error, want connect.Code) {

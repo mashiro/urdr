@@ -48,7 +48,7 @@ func TestSubscriptionSendsStoredAndNewEvents(t *testing.T) {
 	run(t, f.app)
 	client := eventClient(t, f)
 
-	first, err := f.deposit.Execute(ctx, connect.NewRequest(depositReq("1", 10)))
+	first, err := f.deposit.Execute(ctx, depositReq("1", 10))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestSubscriptionSendsStoredAndNewEvents(t *testing.T) {
 	defer func() { _ = stream.Close() }()
 	got := receive(t, stream, 1)
 	// An event stored after subscribing arrives too.
-	second, err := f.withdraw.Execute(ctx, connect.NewRequest(withdrawReq("1", 4)))
+	second, err := f.withdraw.Execute(ctx, withdrawReq("1", 4))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestSubscriptionResumesAfterAPosition(t *testing.T) {
 
 	var positions []uint64
 	for _, amount := range []int64{1, 2, 3} {
-		res, err := f.deposit.Execute(ctx, connect.NewRequest(depositReq("1", amount)))
+		res, err := f.deposit.Execute(ctx, depositReq("1", amount))
 		if err != nil {
 			t.Fatal(err)
 		}

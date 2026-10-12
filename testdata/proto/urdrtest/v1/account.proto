@@ -9,17 +9,14 @@ service AccountService {
   rpc Withdraw(WithdrawRequest) returns (WithdrawResponse);
 }
 
-message OpenResponse {
-  uint64 version = 1;
-  uint64 position = 2;
-}
-
 message OpenRequest {
   string account_id = 1;
   string email = 2;
+  // Optional; a request sent again with the same id gets the first outcome.
+  string command_id = 3;
 }
 
-message DepositResponse {
+message OpenResponse {
   uint64 version = 1;
   uint64 position = 2;
 }
@@ -27,9 +24,10 @@ message DepositResponse {
 message DepositRequest {
   string account_id = 1;
   int64 amount = 2;
+  string command_id = 3;
 }
 
-message WithdrawResponse {
+message DepositResponse {
   uint64 version = 1;
   uint64 position = 2;
 }
@@ -37,11 +35,30 @@ message WithdrawResponse {
 message WithdrawRequest {
   string account_id = 1;
   int64 amount = 2;
+  string command_id = 3;
 }
 
-// A command deciding nothing, for tests to read an account's state.
-message PeekRequest {
+message WithdrawResponse {
+  uint64 version = 1;
+  uint64 position = 2;
+}
+
+// Commands only tests send.
+
+// Decides nothing.
+message NoopRequest {
   string account_id = 1;
+}
+
+// Decides an event without its case set.
+message EmptyEventRequest {
+  string account_id = 1;
+}
+
+// Deposits after another command on the same account.
+message ContendedDepositRequest {
+  string account_id = 1;
+  int64 amount = 2;
 }
 
 message AccountEvent {

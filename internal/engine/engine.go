@@ -32,8 +32,7 @@ type Engine struct {
 	// forever.
 	Retention time.Duration
 
-	// commands runs scheduled commands by message name; nil marks a
-	// message bound to more than one command.
+	// commands runs scheduled commands by message name.
 	commands map[string]func(ctx context.Context, key string, data []byte) error
 	// wake announces appended events and advanced projections; due, new
 	// scheduled commands.

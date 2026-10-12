@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
-
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 )
@@ -24,16 +22,6 @@ func eventually(t *testing.T, what string, cond func() bool) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-}
-
-// balance reads an account's balance through a command that decides nothing.
-func balance(t *testing.T, f *fixture, id string) int64 {
-	t.Helper()
-	res, err := f.peek.Execute(context.Background(), connect.NewRequest(testv1.PeekRequest_builder{AccountId: id}.Build()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return res.State.Balance
 }
 
 // passed reports whether the reactor or projection has passed the position.
@@ -72,7 +60,7 @@ func TestReactorSendsACommandOncePerEventAcrossRetries(t *testing.T) {
 	f.migrate(t)
 	run(t, f.app)
 
-	res, err := f.open.Execute(ctx, connect.NewRequest(openReq("1", "a@example.com")))
+	res, err := f.open.Execute(ctx, openReq("1", "a@example.com"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +68,7 @@ func TestReactorSendsACommandOncePerEventAcrossRetries(t *testing.T) {
 	if got := calls.Load(); got != 2 {
 		t.Errorf("calls = %d, want 2", got)
 	}
-	if got := balance(t, f, "1"); got != 100 {
+	if got := f.balance(t, "1"); got != 100 {
 		t.Errorf("balance = %d, want one bonus of 100", got)
 	}
 	if bonus.Err() != nil {
@@ -99,7 +87,7 @@ func TestReactorReportsTheErrorItRetries(t *testing.T) {
 	f.migrate(t)
 	run(t, f.app)
 
-	if _, err := f.deposit.Execute(ctx, connect.NewRequest(depositReq("1", 1))); err != nil {
+	if _, err := f.deposit.Execute(ctx, depositReq("1", 1)); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "the reactor reports its error", func() bool { return stuck.Err() != nil })
@@ -123,7 +111,7 @@ func TestReactorSkipsAnEventItGivesUpOn(t *testing.T) {
 
 	var last urdr.Result[Account]
 	for _, amount := range []int64{1, 13, 2} {
-		res, err := f.deposit.Execute(ctx, connect.NewRequest(depositReq("1", amount)))
+		res, err := f.deposit.Execute(ctx, depositReq("1", amount))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -167,10 +155,10 @@ func TestScheduledCommandRunsWhenDue(t *testing.T) {
 	run(t, f.app)
 
 	opened := time.Now()
-	if _, err := f.open.Execute(ctx, connect.NewRequest(openReq("1", "a@example.com"))); err != nil {
+	if _, err := f.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the deposit is made", func() bool { return balance(t, f, "1") > 0 })
+	eventually(t, "the deposit is made", func() bool { return f.balance(t, "1") > 0 })
 	if elapsed := time.Since(opened); elapsed < delay-50*time.Millisecond {
 		t.Errorf("the deposit came after %v, before it was due", elapsed)
 	}
@@ -181,37 +169,18 @@ func TestScheduledCommandRunsWhenDue(t *testing.T) {
 		}
 		return n == 0
 	})
-	if got := balance(t, f, "1"); got != 1 {
+	if got := f.balance(t, "1"); got != 1 {
 		t.Errorf("balance = %d, want 1", got)
 	}
 }
 
-func TestSchedulingACommandBoundTwiceIsRefused(t *testing.T) {
+func TestBindingAMessageTypeTwicePanics(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	f := newFixture(t)
-	again := urdr.NewCommand(f.accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
-	timer := urdr.NewReactor(f.app, "timer")
-	errs := make(chan error, 1)
-	urdr.React(timer, f.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
-		select {
-		case errs <- again.Schedule(ctx, r, time.Now(), depositReq(r.ID, 1)):
-		default:
+	defer func() {
+		if recover() == nil {
+			t.Error("binding DepositRequest a second time did not panic")
 		}
-		return nil
-	})
-	f.migrate(t)
-	run(t, f.app)
-
-	if _, err := f.deposit.Execute(ctx, connect.NewRequest(depositReq("1", 1))); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-errs:
-		if err == nil {
-			t.Error("scheduling an ambiguous command succeeded")
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the reactor did not run")
-	}
+	}()
+	urdr.NewCommand(f.accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
 }

@@ -5,30 +5,29 @@ package pgtest
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/hex"
 	"fmt"
-	"net/url"
 	"os"
 	"sync"
 	"testing"
 
-	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" driver
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // EnvURL names the variable holding the URL of the server's admin database.
 const EnvURL = "URDR_TEST_DATABASE_URL"
 
-var admin = sync.OnceValues(func() (*sql.DB, error) {
+var admin = sync.OnceValues(func() (*pgxpool.Pool, error) {
 	u := os.Getenv(EnvURL)
 	if u == "" {
 		return nil, fmt.Errorf("%s is not set; run the tests with `mise run test`", EnvURL)
 	}
-	return sql.Open("pgx", u)
+	return pgxpool.New(context.Background(), u)
 })
 
-// DB creates an empty database for the test and drops it when the test ends.
-func DB(t testing.TB) *sql.DB {
+// Pool creates an empty database for the test and drops it when the test
+// ends.
+func Pool(t testing.TB) *pgxpool.Pool {
 	t.Helper()
 	ctx := context.Background()
 	adm, err := admin()
@@ -38,25 +37,25 @@ func DB(t testing.TB) *sql.DB {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	name := "urdr_test_" + hex.EncodeToString(b)
-	if _, err := adm.ExecContext(ctx, "CREATE DATABASE "+name); err != nil {
+	if _, err := adm.Exec(ctx, "CREATE DATABASE "+name); err != nil {
 		t.Fatal(err)
 	}
-	u, err := url.Parse(os.Getenv(EnvURL))
+	cfg, err := pgxpool.ParseConfig(os.Getenv(EnvURL))
 	if err != nil {
 		t.Fatal(err)
 	}
-	u.Path = "/" + name
-	db, err := sql.Open("pgx", u.String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg.ConnConfig.Database = name
 	// go test runs packages in parallel, each with parallel tests.
-	db.SetMaxOpenConns(8)
+	cfg.MaxConns = 8
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
-		_ = db.Close()
-		if _, err := adm.ExecContext(ctx, "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
+		pool.Close()
+		if _, err := adm.Exec(ctx, "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
 			t.Error(err)
 		}
 	})
-	return db
+	return pool
 }

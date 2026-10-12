@@ -16,19 +16,13 @@ import (
 const maxScheduleWait = time.Minute
 
 // Register lets scheduled commands of the named message type run through
-// run, unless the type is registered more than once.
-func (e *Engine) Register(name string, run func(ctx context.Context, key string, data []byte) error) {
+// run. It reports false when the type is already registered.
+func (e *Engine) Register(name string, run func(ctx context.Context, key string, data []byte) error) bool {
 	if _, ok := e.commands[name]; ok {
-		e.commands[name] = nil
-		return
+		return false
 	}
 	e.commands[name] = run
-}
-
-// Schedulable reports whether the named message type has exactly one
-// command to run it.
-func (e *Engine) Schedulable(name string) bool {
-	return e.commands[name] != nil
+	return true
 }
 
 // schedule runs scheduled commands when they are due.
@@ -77,9 +71,9 @@ func (e *Engine) schedule(ctx context.Context) {
 // fire runs a due command. A decision, accepted or rejected, clears it;
 // an outage or a lost race leaves it for a retry, reported by false.
 func (e *Engine) fire(ctx context.Context, s store.Scheduled) bool {
-	run := e.commands[s.Command]
-	if run == nil {
-		slog.ErrorContext(ctx, "urdr: a scheduled command has no single binding", "command", s.Command, "key", s.Key)
+	run, ok := e.commands[s.Command]
+	if !ok {
+		slog.ErrorContext(ctx, "urdr: a scheduled command is not bound in this process", "command", s.Command, "key", s.Key)
 		return false
 	}
 	err := run(ctx, s.Key, s.Data)

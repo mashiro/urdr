@@ -48,8 +48,8 @@ projections in plain Go using the generated types. The developer API is in
   checks the stream's version; a command that lost the race is decided
   again on the new state. After a limited number of lost races in a row it
   fails with a conflict error.
-- **Repeated commands**: the client may give a command an id (the
-  `Idempotency-Key` header), recorded in the same transaction as the
+- **Repeated commands**: the client may give a command an id (a field of
+  the command message the application names), recorded in the same transaction as the
   append; whether a command needs deduplication depends on the use case, so
   without an id it is not deduplicated. A command sent again with the same id
   is not run again and gets the first result, including a rejection. Ids

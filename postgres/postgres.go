@@ -1,18 +1,18 @@
-// Package postgres is urdr's PostgreSQL adapter. Open the database with the
-// pgx driver (github.com/jackc/pgx/v5/stdlib): sql.Open("pgx", url).
+// Package postgres is urdr's PostgreSQL adapter, on a pgx pool: it listens
+// for notifications on a pgx connection, and gives projections and queries a
+// database/sql view of the same pool.
 package postgres
 
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	_ "embed"
 	"errors"
-	"fmt"
 	"time"
 
 	"connectrpc.com/connect"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/mashiro/urdr/store"
@@ -30,14 +30,21 @@ const (
 
 // Store stores urdr's events in PostgreSQL.
 type Store struct {
-	db *sql.DB
+	pool *pgxpool.Pool
+	db   *sql.DB
 }
 
 var _ store.Store = (*Store)(nil)
 
 // New returns a Store on the database.
-func New(db *sql.DB) *Store {
-	return &Store{db: db}
+func New(pool *pgxpool.Pool) *Store {
+	return &Store{pool: pool, db: stdlib.OpenDBFromPool(pool)}
+}
+
+// DB is a database/sql view of the store's pool, for the application's
+// queries and migrations.
+func (s *Store) DB() *sql.DB {
+	return s.db
 }
 
 // Migrate implements store.Store.
@@ -375,38 +382,28 @@ func (s *Store) Reached(ctx context.Context, projection string, position uint64)
 
 // Listen implements store.Store.
 func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
-	conn, err := s.db.Conn(ctx)
+	pooled, err := s.pool.Acquire(ctx)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = conn.Close() }()
-	var listenErr error
-	_ = conn.Raw(func(driverConn any) error {
-		c, ok := driverConn.(*stdlib.Conn)
-		if !ok {
-			listenErr = fmt.Errorf("postgres: open the database with the pgx driver to listen for events, not %T", driverConn)
-			return nil
+	// A listening connection must not go back to the pool.
+	conn := pooled.Hijack()
+	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := conn.Exec(ctx, "LISTEN "+channel); err != nil {
+		return err
+	}
+	notify(store.NoticeListening)
+	for {
+		n, err := conn.WaitForNotification(ctx)
+		if err != nil {
+			return err
 		}
-		if _, listenErr = c.Conn().Exec(ctx, "LISTEN "+channel); listenErr != nil {
-			return driver.ErrBadConn
+		if n.Payload == payloadSchedule {
+			notify(store.NoticeScheduled)
+		} else {
+			notify(store.NoticeEvents)
 		}
-		notify(store.NoticeListening)
-		for {
-			n, err := c.Conn().WaitForNotification(ctx)
-			if err != nil {
-				// The connection is listening, or broken; either way it
-				// must not go back to the pool.
-				listenErr = err
-				return driver.ErrBadConn
-			}
-			if n.Payload == payloadSchedule {
-				notify(store.NoticeScheduled)
-			} else {
-				notify(store.NoticeEvents)
-			}
-		}
-	})
-	return listenErr
+	}
 }
 
 // Purge implements store.Store.

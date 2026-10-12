@@ -4,12 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"slices"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
@@ -33,8 +31,9 @@ func (account) Deposit(_ context.Context, cmd *testv1.DepositRequest) ([]*testv1
 func TestBackgroundProjectionDoesNotSkipALateCommit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	db := pgtest.DB(t)
-	app := urdr.New(postgres.New(db))
+	store := postgres.New(pgtest.Pool(t))
+	db := store.DB()
+	app := urdr.New(store)
 	accounts := urdr.NewStream[account, *testv1.AccountEvent](app, "account")
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, account.Deposit)
 	var mu sync.Mutex
@@ -56,7 +55,7 @@ func TestBackgroundProjectionDoesNotSkipALateCommit(t *testing.T) {
 	}
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
-	go func() { _ = app.Run(runCtx) }()
+	go app.Run(runCtx)
 
 	// A transaction takes a position and stays open.
 	late, err := db.BeginTx(ctx, nil)
@@ -75,19 +74,17 @@ func TestBackgroundProjectionDoesNotSkipALateCommit(t *testing.T) {
 	}
 
 	// A later position commits first.
-	res, err := deposit.Execute(ctx, connect.NewRequest(testv1.DepositRequest_builder{AccountId: "early", Amount: 1}.Build()))
+	res, err := deposit.Execute(ctx, testv1.DepositRequest_builder{AccountId: "early", Amount: 1}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Position <= latePosition {
 		t.Fatalf("command position %d, want after %d", res.Position, latePosition)
 	}
-	req := connect.NewRequest(&struct{}{})
-	req.Header().Set("Urdr-Position", strconv.FormatUint(res.Position, 10))
 
 	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
 	defer cancel()
-	if err := projection.Await(short, req); err == nil {
+	if err := projection.Await(short, res.Position); err == nil {
 		t.Fatal("the projection passed the command's event while an earlier one was uncommitted")
 	}
 	if got := seenSnapshot(); len(got) != 0 {
@@ -103,7 +100,7 @@ func TestBackgroundProjectionDoesNotSkipALateCommit(t *testing.T) {
 	}
 	long, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := projection.Await(long, req); err != nil {
+	if err := projection.Await(long, res.Position); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := seenSnapshot(), []uint64{latePosition, res.Position}; !slices.Equal(got, want) {
@@ -114,11 +111,11 @@ func TestBackgroundProjectionDoesNotSkipALateCommit(t *testing.T) {
 func TestMigrateIsSafeToRunTwiceAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	db := pgtest.DB(t)
+	pool := pgtest.Pool(t)
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
 	for i := range errs {
-		wg.Go(func() { errs[i] = postgres.New(db).Migrate(ctx) })
+		wg.Go(func() { errs[i] = postgres.New(pool).Migrate(ctx) })
 	}
 	wg.Wait()
 	for _, err := range errs {
@@ -126,7 +123,7 @@ func TestMigrateIsSafeToRunTwiceAtOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := postgres.New(db).Migrate(ctx); err != nil {
+	if err := postgres.New(pool).Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
 }
