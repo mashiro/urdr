@@ -137,6 +137,24 @@ Not built now; the design only keeps it open:
    (§5), the PostgreSQL adapter, and the shopping-cart example application.
 2. (Done) Reactors, process managers and subscriptions (§6).
 3. (Done) Snapshots (§7) and upcasters (§4).
+4. (Planned) What event sourcing commonly offers and urdr does not yet:
+   - Rebuilding a projection: today its recorded position and its tables
+     are deleted by hand, and it then starts over from the first event.
+   - Event metadata: causation and correlation ids (which event or request
+     a command and its events came from), and who acted. Today only the
+     time an event was stored is recorded; a command a reaction sends
+     carries its causing event's position only in its id.
+   - Reading a stream's history: urdr reads it internally but exposes no
+     API for it.
+   - A stream's state at a past version: built internally (replaying a
+     repeated command) but not exposed.
+   - Deleting or archiving streams.
+   - Subscribing to selected event types, rather than every event of the
+     exposed stream types.
+
+   The first three are likely needed first: rebuilding after a
+   projection's logic changes, tracing what led to what, and inspecting a
+   stream.
 
 ## Not in scope (unless the owner adds it)
 
