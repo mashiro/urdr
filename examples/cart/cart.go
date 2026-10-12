@@ -13,7 +13,6 @@ import (
 	"github.com/mashiro/urdr"
 	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
 	"github.com/mashiro/urdr/examples/cart/gen/cart/v1/cartv1connect"
-	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/postgres"
 )
 
@@ -104,8 +103,8 @@ func projectTotals(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*cartv1.Cart
 // Server implements the CartService.
 type Server struct {
 	carts      *urdr.Stream[Cart, *cartv1.CartEvent]
-	addItem    *urdr.Command[Cart, cartv1.AddItemRequest]
-	removeItem *urdr.Command[Cart, cartv1.RemoveItemRequest]
+	addItem    urdr.Handler[cartv1.AddItemRequest, cartv1.AddItemResponse]
+	removeItem urdr.Handler[cartv1.RemoveItemRequest, cartv1.RemoveItemResponse]
 	totals     *urdr.Background
 	db         *sql.DB
 }
@@ -128,11 +127,17 @@ func New(ctx context.Context, db *sql.DB) (*urdr.App, *Server, error) {
 		return nil, nil, err
 	}
 	return app, &Server{
-		carts:      carts,
-		addItem:    urdr.NewCommand(carts, (*cartv1.AddItemRequest).GetCartId, Cart.AddItem),
-		removeItem: urdr.NewCommand(carts, (*cartv1.RemoveItemRequest).GetCartId, Cart.RemoveItem),
-		totals:     totals,
-		db:         db,
+		carts: carts,
+		addItem: urdr.Respond(urdr.NewCommand(carts, (*cartv1.AddItemRequest).GetCartId, Cart.AddItem),
+			func(r urdr.Result[Cart]) *cartv1.AddItemResponse {
+				return cartv1.AddItemResponse_builder{Version: r.Version, Position: r.Position}.Build()
+			}),
+		removeItem: urdr.Respond(urdr.NewCommand(carts, (*cartv1.RemoveItemRequest).GetCartId, Cart.RemoveItem),
+			func(r urdr.Result[Cart]) *cartv1.RemoveItemResponse {
+				return cartv1.RemoveItemResponse_builder{Version: r.Version, Position: r.Position}.Build()
+			}),
+		totals: totals,
+		db:     db,
 	}, nil
 }
 
@@ -141,12 +146,12 @@ func (s *Server) Carts() *urdr.Stream[Cart, *cartv1.CartEvent] {
 	return s.carts
 }
 
-func (s *Server) AddItem(ctx context.Context, req *connect.Request[cartv1.AddItemRequest]) (*connect.Response[urdrv1.CommandResult], error) {
-	return s.addItem.Handle(ctx, req)
+func (s *Server) AddItem(ctx context.Context, req *connect.Request[cartv1.AddItemRequest]) (*connect.Response[cartv1.AddItemResponse], error) {
+	return s.addItem(ctx, req)
 }
 
-func (s *Server) RemoveItem(ctx context.Context, req *connect.Request[cartv1.RemoveItemRequest]) (*connect.Response[urdrv1.CommandResult], error) {
-	return s.removeItem.Handle(ctx, req)
+func (s *Server) RemoveItem(ctx context.Context, req *connect.Request[cartv1.RemoveItemRequest]) (*connect.Response[cartv1.RemoveItemResponse], error) {
+	return s.removeItem(ctx, req)
 }
 
 func (s *Server) GetCart(ctx context.Context, req *connect.Request[cartv1.GetCartRequest]) (*connect.Response[cartv1.GetCartResponse], error) {

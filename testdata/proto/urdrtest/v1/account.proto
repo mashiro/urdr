@@ -2,13 +2,16 @@ syntax = "proto3";
 
 package urdrtest.v1;
 
-import "urdr/v1/urdr.proto";
-
 // A bank account, the domain urdr's own tests run on.
 service AccountService {
-  rpc Open(OpenRequest) returns (urdr.v1.CommandResult);
-  rpc Deposit(DepositRequest) returns (urdr.v1.CommandResult);
-  rpc Withdraw(WithdrawRequest) returns (urdr.v1.CommandResult);
+  rpc Open(OpenRequest) returns (OpenResponse);
+  rpc Deposit(DepositRequest) returns (DepositResponse);
+  rpc Withdraw(WithdrawRequest) returns (WithdrawResponse);
+}
+
+message OpenResponse {
+  uint64 version = 1;
+  uint64 position = 2;
 }
 
 message OpenRequest {
@@ -16,9 +19,19 @@ message OpenRequest {
   string email = 2;
 }
 
+message DepositResponse {
+  uint64 version = 1;
+  uint64 position = 2;
+}
+
 message DepositRequest {
   string account_id = 1;
   int64 amount = 2;
+}
+
+message WithdrawResponse {
+  uint64 version = 1;
+  uint64 position = 2;
 }
 
 message WithdrawRequest {

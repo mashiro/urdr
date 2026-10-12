@@ -7,7 +7,6 @@
 package urdrtestv1
 
 import (
-	v1 "github.com/mashiro/urdr/gen/urdr/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -21,6 +20,77 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type OpenResponse struct {
+	state               protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Version  uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
+	xxx_hidden_Position uint64                 `protobuf:"varint,2,opt,name=position,proto3"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *OpenResponse) Reset() {
+	*x = OpenResponse{}
+	mi := &file_urdrtest_v1_account_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OpenResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OpenResponse) ProtoMessage() {}
+
+func (x *OpenResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_urdrtest_v1_account_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *OpenResponse) GetVersion() uint64 {
+	if x != nil {
+		return x.xxx_hidden_Version
+	}
+	return 0
+}
+
+func (x *OpenResponse) GetPosition() uint64 {
+	if x != nil {
+		return x.xxx_hidden_Position
+	}
+	return 0
+}
+
+func (x *OpenResponse) SetVersion(v uint64) {
+	x.xxx_hidden_Version = v
+}
+
+func (x *OpenResponse) SetPosition(v uint64) {
+	x.xxx_hidden_Position = v
+}
+
+type OpenResponse_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	Version  uint64
+	Position uint64
+}
+
+func (b0 OpenResponse_builder) Build() *OpenResponse {
+	m0 := &OpenResponse{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_Version = b.Version
+	x.xxx_hidden_Position = b.Position
+	return m0
+}
+
 type OpenRequest struct {
 	state                protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_AccountId string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3"`
@@ -31,7 +101,7 @@ type OpenRequest struct {
 
 func (x *OpenRequest) Reset() {
 	*x = OpenRequest{}
-	mi := &file_urdrtest_v1_account_proto_msgTypes[0]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -43,7 +113,7 @@ func (x *OpenRequest) String() string {
 func (*OpenRequest) ProtoMessage() {}
 
 func (x *OpenRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_urdrtest_v1_account_proto_msgTypes[0]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -92,6 +162,77 @@ func (b0 OpenRequest_builder) Build() *OpenRequest {
 	return m0
 }
 
+type DepositResponse struct {
+	state               protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Version  uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
+	xxx_hidden_Position uint64                 `protobuf:"varint,2,opt,name=position,proto3"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *DepositResponse) Reset() {
+	*x = DepositResponse{}
+	mi := &file_urdrtest_v1_account_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DepositResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DepositResponse) ProtoMessage() {}
+
+func (x *DepositResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_urdrtest_v1_account_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *DepositResponse) GetVersion() uint64 {
+	if x != nil {
+		return x.xxx_hidden_Version
+	}
+	return 0
+}
+
+func (x *DepositResponse) GetPosition() uint64 {
+	if x != nil {
+		return x.xxx_hidden_Position
+	}
+	return 0
+}
+
+func (x *DepositResponse) SetVersion(v uint64) {
+	x.xxx_hidden_Version = v
+}
+
+func (x *DepositResponse) SetPosition(v uint64) {
+	x.xxx_hidden_Position = v
+}
+
+type DepositResponse_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	Version  uint64
+	Position uint64
+}
+
+func (b0 DepositResponse_builder) Build() *DepositResponse {
+	m0 := &DepositResponse{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_Version = b.Version
+	x.xxx_hidden_Position = b.Position
+	return m0
+}
+
 type DepositRequest struct {
 	state                protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_AccountId string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3"`
@@ -102,7 +243,7 @@ type DepositRequest struct {
 
 func (x *DepositRequest) Reset() {
 	*x = DepositRequest{}
-	mi := &file_urdrtest_v1_account_proto_msgTypes[1]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -114,7 +255,7 @@ func (x *DepositRequest) String() string {
 func (*DepositRequest) ProtoMessage() {}
 
 func (x *DepositRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_urdrtest_v1_account_proto_msgTypes[1]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -163,6 +304,77 @@ func (b0 DepositRequest_builder) Build() *DepositRequest {
 	return m0
 }
 
+type WithdrawResponse struct {
+	state               protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Version  uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
+	xxx_hidden_Position uint64                 `protobuf:"varint,2,opt,name=position,proto3"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *WithdrawResponse) Reset() {
+	*x = WithdrawResponse{}
+	mi := &file_urdrtest_v1_account_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WithdrawResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WithdrawResponse) ProtoMessage() {}
+
+func (x *WithdrawResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_urdrtest_v1_account_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *WithdrawResponse) GetVersion() uint64 {
+	if x != nil {
+		return x.xxx_hidden_Version
+	}
+	return 0
+}
+
+func (x *WithdrawResponse) GetPosition() uint64 {
+	if x != nil {
+		return x.xxx_hidden_Position
+	}
+	return 0
+}
+
+func (x *WithdrawResponse) SetVersion(v uint64) {
+	x.xxx_hidden_Version = v
+}
+
+func (x *WithdrawResponse) SetPosition(v uint64) {
+	x.xxx_hidden_Position = v
+}
+
+type WithdrawResponse_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	Version  uint64
+	Position uint64
+}
+
+func (b0 WithdrawResponse_builder) Build() *WithdrawResponse {
+	m0 := &WithdrawResponse{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_Version = b.Version
+	x.xxx_hidden_Position = b.Position
+	return m0
+}
+
 type WithdrawRequest struct {
 	state                protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_AccountId string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3"`
@@ -173,7 +385,7 @@ type WithdrawRequest struct {
 
 func (x *WithdrawRequest) Reset() {
 	*x = WithdrawRequest{}
-	mi := &file_urdrtest_v1_account_proto_msgTypes[2]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -185,7 +397,7 @@ func (x *WithdrawRequest) String() string {
 func (*WithdrawRequest) ProtoMessage() {}
 
 func (x *WithdrawRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_urdrtest_v1_account_proto_msgTypes[2]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -244,7 +456,7 @@ type PeekRequest struct {
 
 func (x *PeekRequest) Reset() {
 	*x = PeekRequest{}
-	mi := &file_urdrtest_v1_account_proto_msgTypes[3]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -256,7 +468,7 @@ func (x *PeekRequest) String() string {
 func (*PeekRequest) ProtoMessage() {}
 
 func (x *PeekRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_urdrtest_v1_account_proto_msgTypes[3]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -301,7 +513,7 @@ type AccountEvent struct {
 
 func (x *AccountEvent) Reset() {
 	*x = AccountEvent{}
-	mi := &file_urdrtest_v1_account_proto_msgTypes[4]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -313,7 +525,7 @@ func (x *AccountEvent) String() string {
 func (*AccountEvent) ProtoMessage() {}
 
 func (x *AccountEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_urdrtest_v1_account_proto_msgTypes[4]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -478,7 +690,7 @@ func (b0 AccountEvent_builder) Build() *AccountEvent {
 type case_AccountEvent_Event protoreflect.FieldNumber
 
 func (x case_AccountEvent_Event) String() string {
-	md := file_urdrtest_v1_account_proto_msgTypes[4].Descriptor()
+	md := file_urdrtest_v1_account_proto_msgTypes[7].Descriptor()
 	if x == 0 {
 		return "not set"
 	}
@@ -516,7 +728,7 @@ type Opened struct {
 
 func (x *Opened) Reset() {
 	*x = Opened{}
-	mi := &file_urdrtest_v1_account_proto_msgTypes[5]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -528,7 +740,7 @@ func (x *Opened) String() string {
 func (*Opened) ProtoMessage() {}
 
 func (x *Opened) ProtoReflect() protoreflect.Message {
-	mi := &file_urdrtest_v1_account_proto_msgTypes[5]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -573,7 +785,7 @@ type Deposited struct {
 
 func (x *Deposited) Reset() {
 	*x = Deposited{}
-	mi := &file_urdrtest_v1_account_proto_msgTypes[6]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -585,7 +797,7 @@ func (x *Deposited) String() string {
 func (*Deposited) ProtoMessage() {}
 
 func (x *Deposited) ProtoReflect() protoreflect.Message {
-	mi := &file_urdrtest_v1_account_proto_msgTypes[6]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -630,7 +842,7 @@ type Withdrawn struct {
 
 func (x *Withdrawn) Reset() {
 	*x = Withdrawn{}
-	mi := &file_urdrtest_v1_account_proto_msgTypes[7]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -642,7 +854,7 @@ func (x *Withdrawn) String() string {
 func (*Withdrawn) ProtoMessage() {}
 
 func (x *Withdrawn) ProtoReflect() protoreflect.Message {
-	mi := &file_urdrtest_v1_account_proto_msgTypes[7]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -682,15 +894,24 @@ var File_urdrtest_v1_account_proto protoreflect.FileDescriptor
 
 const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"\n" +
-	"\x19urdrtest/v1/account.proto\x12\vurdrtest.v1\x1a\x12urdr/v1/urdr.proto\"B\n" +
+	"\x19urdrtest/v1/account.proto\x12\vurdrtest.v1\"D\n" +
+	"\fOpenResponse\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x1a\n" +
+	"\bposition\x18\x02 \x01(\x04R\bposition\"B\n" +
 	"\vOpenRequest\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x01 \x01(\tR\taccountId\x12\x14\n" +
 	"\x05email\x18\x02 \x01(\tR\x05email\"G\n" +
+	"\x0fDepositResponse\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x1a\n" +
+	"\bposition\x18\x02 \x01(\x04R\bposition\"G\n" +
 	"\x0eDepositRequest\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x01 \x01(\tR\taccountId\x12\x16\n" +
 	"\x06amount\x18\x02 \x01(\x03R\x06amount\"H\n" +
+	"\x10WithdrawResponse\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x1a\n" +
+	"\bposition\x18\x02 \x01(\x04R\bposition\"H\n" +
 	"\x0fWithdrawRequest\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x01 \x01(\tR\taccountId\x12\x16\n" +
@@ -708,40 +929,42 @@ const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"\tDeposited\x12\x16\n" +
 	"\x06amount\x18\x01 \x01(\x03R\x06amount\"#\n" +
 	"\tWithdrawn\x12\x16\n" +
-	"\x06amount\x18\x01 \x01(\x03R\x06amount2\xcc\x01\n" +
-	"\x0eAccountService\x128\n" +
-	"\x04Open\x12\x18.urdrtest.v1.OpenRequest\x1a\x16.urdr.v1.CommandResult\x12>\n" +
-	"\aDeposit\x12\x1b.urdrtest.v1.DepositRequest\x1a\x16.urdr.v1.CommandResult\x12@\n" +
-	"\bWithdraw\x12\x1c.urdrtest.v1.WithdrawRequest\x1a\x16.urdr.v1.CommandResultB\xa9\x01\n" +
+	"\x06amount\x18\x01 \x01(\x03R\x06amount2\xdc\x01\n" +
+	"\x0eAccountService\x12;\n" +
+	"\x04Open\x12\x18.urdrtest.v1.OpenRequest\x1a\x19.urdrtest.v1.OpenResponse\x12D\n" +
+	"\aDeposit\x12\x1b.urdrtest.v1.DepositRequest\x1a\x1c.urdrtest.v1.DepositResponse\x12G\n" +
+	"\bWithdraw\x12\x1c.urdrtest.v1.WithdrawRequest\x1a\x1d.urdrtest.v1.WithdrawResponseB\xa9\x01\n" +
 	"\x0fcom.urdrtest.v1B\fAccountProtoP\x01Z;github.com/mashiro/urdr/internal/gen/urdrtest/v1;urdrtestv1\xa2\x02\x03UXX\xaa\x02\vUrdrtest.V1\xca\x02\vUrdrtest\\V1\xe2\x02\x17Urdrtest\\V1\\GPBMetadata\xea\x02\fUrdrtest::V1b\x06proto3"
 
-var file_urdrtest_v1_account_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_urdrtest_v1_account_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_urdrtest_v1_account_proto_goTypes = []any{
-	(*OpenRequest)(nil),      // 0: urdrtest.v1.OpenRequest
-	(*DepositRequest)(nil),   // 1: urdrtest.v1.DepositRequest
-	(*WithdrawRequest)(nil),  // 2: urdrtest.v1.WithdrawRequest
-	(*PeekRequest)(nil),      // 3: urdrtest.v1.PeekRequest
-	(*AccountEvent)(nil),     // 4: urdrtest.v1.AccountEvent
-	(*Opened)(nil),           // 5: urdrtest.v1.Opened
-	(*Deposited)(nil),        // 6: urdrtest.v1.Deposited
-	(*Withdrawn)(nil),        // 7: urdrtest.v1.Withdrawn
-	(*v1.CommandResult)(nil), // 8: urdr.v1.CommandResult
+	(*OpenResponse)(nil),     // 0: urdrtest.v1.OpenResponse
+	(*OpenRequest)(nil),      // 1: urdrtest.v1.OpenRequest
+	(*DepositResponse)(nil),  // 2: urdrtest.v1.DepositResponse
+	(*DepositRequest)(nil),   // 3: urdrtest.v1.DepositRequest
+	(*WithdrawResponse)(nil), // 4: urdrtest.v1.WithdrawResponse
+	(*WithdrawRequest)(nil),  // 5: urdrtest.v1.WithdrawRequest
+	(*PeekRequest)(nil),      // 6: urdrtest.v1.PeekRequest
+	(*AccountEvent)(nil),     // 7: urdrtest.v1.AccountEvent
+	(*Opened)(nil),           // 8: urdrtest.v1.Opened
+	(*Deposited)(nil),        // 9: urdrtest.v1.Deposited
+	(*Withdrawn)(nil),        // 10: urdrtest.v1.Withdrawn
 }
 var file_urdrtest_v1_account_proto_depIdxs = []int32{
-	5, // 0: urdrtest.v1.AccountEvent.opened:type_name -> urdrtest.v1.Opened
-	6, // 1: urdrtest.v1.AccountEvent.deposited:type_name -> urdrtest.v1.Deposited
-	7, // 2: urdrtest.v1.AccountEvent.withdrawn:type_name -> urdrtest.v1.Withdrawn
-	0, // 3: urdrtest.v1.AccountService.Open:input_type -> urdrtest.v1.OpenRequest
-	1, // 4: urdrtest.v1.AccountService.Deposit:input_type -> urdrtest.v1.DepositRequest
-	2, // 5: urdrtest.v1.AccountService.Withdraw:input_type -> urdrtest.v1.WithdrawRequest
-	8, // 6: urdrtest.v1.AccountService.Open:output_type -> urdr.v1.CommandResult
-	8, // 7: urdrtest.v1.AccountService.Deposit:output_type -> urdr.v1.CommandResult
-	8, // 8: urdrtest.v1.AccountService.Withdraw:output_type -> urdr.v1.CommandResult
-	6, // [6:9] is the sub-list for method output_type
-	3, // [3:6] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	8,  // 0: urdrtest.v1.AccountEvent.opened:type_name -> urdrtest.v1.Opened
+	9,  // 1: urdrtest.v1.AccountEvent.deposited:type_name -> urdrtest.v1.Deposited
+	10, // 2: urdrtest.v1.AccountEvent.withdrawn:type_name -> urdrtest.v1.Withdrawn
+	1,  // 3: urdrtest.v1.AccountService.Open:input_type -> urdrtest.v1.OpenRequest
+	3,  // 4: urdrtest.v1.AccountService.Deposit:input_type -> urdrtest.v1.DepositRequest
+	5,  // 5: urdrtest.v1.AccountService.Withdraw:input_type -> urdrtest.v1.WithdrawRequest
+	0,  // 6: urdrtest.v1.AccountService.Open:output_type -> urdrtest.v1.OpenResponse
+	2,  // 7: urdrtest.v1.AccountService.Deposit:output_type -> urdrtest.v1.DepositResponse
+	4,  // 8: urdrtest.v1.AccountService.Withdraw:output_type -> urdrtest.v1.WithdrawResponse
+	6,  // [6:9] is the sub-list for method output_type
+	3,  // [3:6] is the sub-list for method input_type
+	3,  // [3:3] is the sub-list for extension type_name
+	3,  // [3:3] is the sub-list for extension extendee
+	0,  // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_urdrtest_v1_account_proto_init() }
@@ -749,7 +972,7 @@ func file_urdrtest_v1_account_proto_init() {
 	if File_urdrtest_v1_account_proto != nil {
 		return
 	}
-	file_urdrtest_v1_account_proto_msgTypes[4].OneofWrappers = []any{
+	file_urdrtest_v1_account_proto_msgTypes[7].OneofWrappers = []any{
 		(*accountEvent_Opened)(nil),
 		(*accountEvent_Deposited)(nil),
 		(*accountEvent_Withdrawn)(nil),
@@ -760,7 +983,7 @@ func file_urdrtest_v1_account_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_urdrtest_v1_account_proto_rawDesc), len(file_urdrtest_v1_account_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   8,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

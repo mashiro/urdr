@@ -5,18 +5,6 @@ package urdr.v1;
 import "google/protobuf/any.proto";
 import "google/protobuf/timestamp.proto";
 
-// The response of a command RPC: the command was accepted, and where its
-// events landed.
-message CommandResult {
-  // The stream the command ran on, e.g. "cart-42".
-  string stream_id = 1;
-  // The stream's version after the command.
-  uint64 version = 2;
-  // The global position of the command's last event; queries pass it in the
-  // Urdr-Position header to read a background projection that has reached it.
-  uint64 position = 3;
-}
-
 // Follows the events of the stream types an application exposes, in the
 // order background projections see them.
 service EventService {

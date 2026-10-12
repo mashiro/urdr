@@ -9,7 +9,6 @@ import (
 	context "context"
 	errors "errors"
 	v1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
-	v11 "github.com/mashiro/urdr/gen/urdr/v1"
 	http "net/http"
 	strings "strings"
 )
@@ -46,8 +45,8 @@ const (
 
 // CartServiceClient is a client for the cart.v1.CartService service.
 type CartServiceClient interface {
-	AddItem(context.Context, *connect.Request[v1.AddItemRequest]) (*connect.Response[v11.CommandResult], error)
-	RemoveItem(context.Context, *connect.Request[v1.RemoveItemRequest]) (*connect.Response[v11.CommandResult], error)
+	AddItem(context.Context, *connect.Request[v1.AddItemRequest]) (*connect.Response[v1.AddItemResponse], error)
+	RemoveItem(context.Context, *connect.Request[v1.RemoveItemRequest]) (*connect.Response[v1.RemoveItemResponse], error)
 	GetCart(context.Context, *connect.Request[v1.GetCartRequest]) (*connect.Response[v1.GetCartResponse], error)
 	GetTotals(context.Context, *connect.Request[v1.GetTotalsRequest]) (*connect.Response[v1.GetTotalsResponse], error)
 }
@@ -63,13 +62,13 @@ func NewCartServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 	baseURL = strings.TrimRight(baseURL, "/")
 	cartServiceMethods := v1.File_cart_v1_cart_proto.Services().ByName("CartService").Methods()
 	return &cartServiceClient{
-		addItem: connect.NewClient[v1.AddItemRequest, v11.CommandResult](
+		addItem: connect.NewClient[v1.AddItemRequest, v1.AddItemResponse](
 			httpClient,
 			baseURL+CartServiceAddItemProcedure,
 			connect.WithSchema(cartServiceMethods.ByName("AddItem")),
 			connect.WithClientOptions(opts...),
 		),
-		removeItem: connect.NewClient[v1.RemoveItemRequest, v11.CommandResult](
+		removeItem: connect.NewClient[v1.RemoveItemRequest, v1.RemoveItemResponse](
 			httpClient,
 			baseURL+CartServiceRemoveItemProcedure,
 			connect.WithSchema(cartServiceMethods.ByName("RemoveItem")),
@@ -92,19 +91,19 @@ func NewCartServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 
 // cartServiceClient implements CartServiceClient.
 type cartServiceClient struct {
-	addItem    *connect.Client[v1.AddItemRequest, v11.CommandResult]
-	removeItem *connect.Client[v1.RemoveItemRequest, v11.CommandResult]
+	addItem    *connect.Client[v1.AddItemRequest, v1.AddItemResponse]
+	removeItem *connect.Client[v1.RemoveItemRequest, v1.RemoveItemResponse]
 	getCart    *connect.Client[v1.GetCartRequest, v1.GetCartResponse]
 	getTotals  *connect.Client[v1.GetTotalsRequest, v1.GetTotalsResponse]
 }
 
 // AddItem calls cart.v1.CartService.AddItem.
-func (c *cartServiceClient) AddItem(ctx context.Context, req *connect.Request[v1.AddItemRequest]) (*connect.Response[v11.CommandResult], error) {
+func (c *cartServiceClient) AddItem(ctx context.Context, req *connect.Request[v1.AddItemRequest]) (*connect.Response[v1.AddItemResponse], error) {
 	return c.addItem.CallUnary(ctx, req)
 }
 
 // RemoveItem calls cart.v1.CartService.RemoveItem.
-func (c *cartServiceClient) RemoveItem(ctx context.Context, req *connect.Request[v1.RemoveItemRequest]) (*connect.Response[v11.CommandResult], error) {
+func (c *cartServiceClient) RemoveItem(ctx context.Context, req *connect.Request[v1.RemoveItemRequest]) (*connect.Response[v1.RemoveItemResponse], error) {
 	return c.removeItem.CallUnary(ctx, req)
 }
 
@@ -120,8 +119,8 @@ func (c *cartServiceClient) GetTotals(ctx context.Context, req *connect.Request[
 
 // CartServiceHandler is an implementation of the cart.v1.CartService service.
 type CartServiceHandler interface {
-	AddItem(context.Context, *connect.Request[v1.AddItemRequest]) (*connect.Response[v11.CommandResult], error)
-	RemoveItem(context.Context, *connect.Request[v1.RemoveItemRequest]) (*connect.Response[v11.CommandResult], error)
+	AddItem(context.Context, *connect.Request[v1.AddItemRequest]) (*connect.Response[v1.AddItemResponse], error)
+	RemoveItem(context.Context, *connect.Request[v1.RemoveItemRequest]) (*connect.Response[v1.RemoveItemResponse], error)
 	GetCart(context.Context, *connect.Request[v1.GetCartRequest]) (*connect.Response[v1.GetCartResponse], error)
 	GetTotals(context.Context, *connect.Request[v1.GetTotalsRequest]) (*connect.Response[v1.GetTotalsResponse], error)
 }
@@ -176,11 +175,11 @@ func NewCartServiceHandler(svc CartServiceHandler, opts ...connect.HandlerOption
 // UnimplementedCartServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedCartServiceHandler struct{}
 
-func (UnimplementedCartServiceHandler) AddItem(context.Context, *connect.Request[v1.AddItemRequest]) (*connect.Response[v11.CommandResult], error) {
+func (UnimplementedCartServiceHandler) AddItem(context.Context, *connect.Request[v1.AddItemRequest]) (*connect.Response[v1.AddItemResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("cart.v1.CartService.AddItem is not implemented"))
 }
 
-func (UnimplementedCartServiceHandler) RemoveItem(context.Context, *connect.Request[v1.RemoveItemRequest]) (*connect.Response[v11.CommandResult], error) {
+func (UnimplementedCartServiceHandler) RemoveItem(context.Context, *connect.Request[v1.RemoveItemRequest]) (*connect.Response[v1.RemoveItemResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("cart.v1.CartService.RemoveItem is not implemented"))
 }
 

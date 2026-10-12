@@ -26,27 +26,28 @@ Design rules, following SPEC.md's "choose the better implementation":
 
 ## 1. Proto
 
-Commands and events are the developer's messages; a stream type's events
-are gathered in one message with a `oneof`. A command RPC usually returns
-urdr's `CommandResult` — the command was accepted and where its events
-landed; data is read through queries. A command that needs its own response
-message can have one (§3).
+Commands, their responses and events are the developer's messages; a stream
+type's events are gathered in one message with a `oneof`. Every RPC has its
+own request and response messages, as Buf's standard lint asks; urdr ships
+no message for an application's RPCs. A command's response usually carries
+where its events landed, for queries to wait on (§5); data is read through
+queries.
 
 ```proto
 syntax = "proto3";
 package cart.v1;
 
-import "urdr/v1/urdr.proto";
-
 service CartService {
-  rpc AddItem(AddItemRequest) returns (urdr.v1.CommandResult);
-  rpc RemoveItem(RemoveItemRequest) returns (urdr.v1.CommandResult);
+  rpc AddItem(AddItemRequest) returns (AddItemResponse);
+  rpc RemoveItem(RemoveItemRequest) returns (RemoveItemResponse);
   rpc GetCart(GetCartRequest) returns (GetCartResponse);
   rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
 }
 
 message AddItemRequest    { string cart_id = 1; string sku = 2; int32 quantity = 3; }
 message RemoveItemRequest { string cart_id = 1; string sku = 2; }
+message AddItemResponse    { uint64 version = 1; uint64 position = 2; }
+message RemoveItemResponse { uint64 version = 1; uint64 position = 2; }
 
 message CartEvent {
   oneof event {
@@ -63,15 +64,6 @@ message GetTotalsRequest  { string cart_id = 1; }
 message GetTotalsResponse { int32 items = 1; }
 ```
 
-urdr ships `urdr/v1/urdr.proto`:
-
-```proto
-message CommandResult {
-  string stream_id = 1;  // "cart-42"
-  uint64 version   = 2;  // the stream's version after the command
-  uint64 position  = 3;  // global position of the command's last event
-}
-```
 
 ## 2. State, decisions, evolution
 
@@ -146,56 +138,52 @@ no-op that still succeeds.
 ## 3. Wiring a command RPC
 
 A command is bound once: its stream, how to get the stream id from the
-command message, and its handler. Every type parameter is inferred, and the
-binding fixes the request type, so an RPC method cannot pass the wrong
-handler or the wrong id field. `Command[S, M]` names the message type as
-Connect's `Request[M]` does: `M` is the generated struct, the handler takes
-`*M`.
+command message, and its handler. `urdr.Respond` makes it an RPC by building
+the RPC's response from what the command did. Every type parameter is
+inferred, and the binding fixes the request and response types, so an RPC
+method cannot pass the wrong handler, the wrong id field or the wrong
+response. Types name messages as Connect's `Request[M]` does: `M` is the
+generated struct, the handler takes `*M`.
 
 ```go
 type cartServer struct {
-	addItem    *urdr.Command[Cart, cartv1.AddItemRequest]
-	removeItem *urdr.Command[Cart, cartv1.RemoveItemRequest]
+	addItem    urdr.Handler[cartv1.AddItemRequest, cartv1.AddItemResponse]
+	removeItem urdr.Handler[cartv1.RemoveItemRequest, cartv1.RemoveItemResponse]
 	totals     *urdr.Background
 	db         *sql.DB
 }
 
 func newCartServer(carts *urdr.Stream[Cart, *cartv1.CartEvent], totals *urdr.Background, db *sql.DB) *cartServer {
 	return &cartServer{
-		addItem:    urdr.NewCommand(carts, (*cartv1.AddItemRequest).GetCartId, Cart.AddItem),
-		removeItem: urdr.NewCommand(carts, (*cartv1.RemoveItemRequest).GetCartId, Cart.RemoveItem),
-		totals:     totals,
-		db:         db,
+		addItem: urdr.Respond(urdr.NewCommand(carts, (*cartv1.AddItemRequest).GetCartId, Cart.AddItem),
+			func(r urdr.Result[Cart]) *cartv1.AddItemResponse {
+				return cartv1.AddItemResponse_builder{Version: r.Version, Position: r.Position}.Build()
+			}),
+		removeItem: urdr.Respond(urdr.NewCommand(carts, (*cartv1.RemoveItemRequest).GetCartId, Cart.RemoveItem),
+			func(r urdr.Result[Cart]) *cartv1.RemoveItemResponse {
+				return cartv1.RemoveItemResponse_builder{Version: r.Version, Position: r.Position}.Build()
+			}),
+		totals: totals,
+		db:     db,
 	}
 }
 
-func (s *cartServer) AddItem(ctx context.Context, req *connect.Request[cartv1.AddItemRequest]) (*connect.Response[urdrv1.CommandResult], error) {
-	return s.addItem.Handle(ctx, req)
+func (s *cartServer) AddItem(ctx context.Context, req *connect.Request[cartv1.AddItemRequest]) (*connect.Response[cartv1.AddItemResponse], error) {
+	return s.addItem(ctx, req)
 }
 
-func (s *cartServer) RemoveItem(ctx context.Context, req *connect.Request[cartv1.RemoveItemRequest]) (*connect.Response[urdrv1.CommandResult], error) {
-	return s.removeItem.Handle(ctx, req)
+func (s *cartServer) RemoveItem(ctx context.Context, req *connect.Request[cartv1.RemoveItemRequest]) (*connect.Response[cartv1.RemoveItemResponse], error) {
+	return s.removeItem(ctx, req)
 }
 ```
 
-`Handle` loads `cart-<id>`, runs the handler, appends with optimistic
+The command loads `cart-<id>`, runs the handler, appends with optimistic
 concurrency (re-deciding on a lost race), runs inline projections in the
-same transaction, and returns the `CommandResult`.
+same transaction, and the response is built from its `urdr.Result[S]`:
+`StreamID`, `Version`, `Position` and the new `State`.
 
-When a command needs its own response message, `Execute` does the same
-work and returns a typed result to build the response from:
-
-```go
-func (s *orderServer) PlaceOrder(ctx context.Context, req *connect.Request[orderv1.PlaceOrderRequest]) (*connect.Response[orderv1.PlaceOrderResponse], error) {
-	res, err := s.placeOrder.Execute(ctx, req) // res.State is an Order
-	if err != nil {
-		return nil, err
-	}
-	return connect.NewResponse(orderv1.PlaceOrderResponse_builder{Position: res.Position, Total: res.State.Total()}.Build()), nil
-}
-```
-
-`urdr.Result[S]` holds `StreamID`, `Version`, `Position` and the new `State`.
+A command without an RPC (one only a reactor sends, §6) needs no
+`Respond`; `Command.Execute` runs a command and returns its `Result`.
 
 **Command ids**: the client sends the standard `Idempotency-Key` header.
 With it, a repeat returns the first result (or the first rejection). Without
@@ -378,7 +366,8 @@ Options on `urdr.New`, each with a default:
 | A handler returns another stream type's event | compiler (`[]E`) |
 | `Apply` or a projection handles another stream type's event | compiler (`Which…()` case type) |
 | A handler is bound to a stream of another state type | compiler (`Decide[S, E, C]`) |
-| An RPC passes a request of another command type | compiler (`Command[S, M]`) |
+| An RPC passes a request of another command type | compiler (`Handler[M, R]`) |
+| An RPC returns another RPC's response | compiler (`Handler[M, R]`) |
 | The stream id comes from another message's field | compiler (`func(*M) string`) |
 | Waiting on an inline projection | compiler (`Await` only on `Background`) |
 | `Execute`'s result read as another state type | compiler (`Result[S]`) |
@@ -393,11 +382,11 @@ Not checkable by types: that a handler calls no external service.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App`, `Stream`, `Command`, `Inline`, `Background`, `On`, `Envelope`, `Result`, `Reactor`, `React`, `Reaction`, `Skip`, `EventService` |
+| `github.com/mashiro/urdr` | `App`, `Stream`, `Command`, `Respond`, `Handler`, `Inline`, `Background`, `On`, `Envelope`, `Result`, `Reactor`, `React`, `Reaction`, `Skip`, `EventService` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
 | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter |
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
-| `github.com/mashiro/urdr/gen/urdr/v1` | Generated `CommandResult`, `EventService` |
+| `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService` |
 | `github.com/mashiro/urdr/examples/cart` | The shopping-cart example |
 
 ## 11. The adapter contract

@@ -75,15 +75,15 @@ func TestBackgroundProjectionDoesNotSkipALateCommit(t *testing.T) {
 	}
 
 	// A later position commits first.
-	res, err := deposit.Handle(ctx, connect.NewRequest(testv1.DepositRequest_builder{AccountId: "early", Amount: 1}.Build()))
+	res, err := deposit.Execute(ctx, connect.NewRequest(testv1.DepositRequest_builder{AccountId: "early", Amount: 1}.Build()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Msg.GetPosition() <= latePosition {
-		t.Fatalf("command position %d, want after %d", res.Msg.GetPosition(), latePosition)
+	if res.Position <= latePosition {
+		t.Fatalf("command position %d, want after %d", res.Position, latePosition)
 	}
 	req := connect.NewRequest(&struct{}{})
-	req.Header().Set("Urdr-Position", strconv.FormatUint(res.Msg.GetPosition(), 10))
+	req.Header().Set("Urdr-Position", strconv.FormatUint(res.Position, 10))
 
 	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
 	defer cancel()
@@ -106,7 +106,7 @@ func TestBackgroundProjectionDoesNotSkipALateCommit(t *testing.T) {
 	if err := projection.Await(long, req); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := seenSnapshot(), []uint64{latePosition, res.Msg.GetPosition()}; !slices.Equal(got, want) {
+	if got, want := seenSnapshot(), []uint64{latePosition, res.Position}; !slices.Equal(got, want) {
 		t.Errorf("seen = %v, want %v", got, want)
 	}
 }

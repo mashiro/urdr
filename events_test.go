@@ -48,7 +48,7 @@ func TestSubscriptionSendsStoredAndNewEvents(t *testing.T) {
 	run(t, f.app)
 	client := eventClient(t, f)
 
-	first, err := f.deposit.Handle(ctx, connect.NewRequest(depositReq("1", 10)))
+	first, err := f.deposit.Execute(ctx, connect.NewRequest(depositReq("1", 10)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,14 +59,14 @@ func TestSubscriptionSendsStoredAndNewEvents(t *testing.T) {
 	defer func() { _ = stream.Close() }()
 	got := receive(t, stream, 1)
 	// An event stored after subscribing arrives too.
-	second, err := f.withdraw.Handle(ctx, connect.NewRequest(withdrawReq("1", 4)))
+	second, err := f.withdraw.Execute(ctx, connect.NewRequest(withdrawReq("1", 4)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	got = append(got, receive(t, stream, 1)...)
 
-	if got[0].GetPosition() != first.Msg.GetPosition() || got[1].GetPosition() != second.Msg.GetPosition() {
-		t.Fatalf("positions = %d, %d; want %d, %d", got[0].GetPosition(), got[1].GetPosition(), first.Msg.GetPosition(), second.Msg.GetPosition())
+	if got[0].GetPosition() != first.Position || got[1].GetPosition() != second.Position {
+		t.Fatalf("positions = %d, %d; want %d, %d", got[0].GetPosition(), got[1].GetPosition(), first.Position, second.Position)
 	}
 	e := got[1]
 	if e.GetStreamType() != "account" || e.GetStreamId() != "1" || e.GetVersion() != 2 || time.Since(e.GetRecordedAt().AsTime()) > time.Minute {
@@ -91,11 +91,11 @@ func TestSubscriptionResumesAfterAPosition(t *testing.T) {
 
 	var positions []uint64
 	for _, amount := range []int64{1, 2, 3} {
-		res, err := f.deposit.Handle(ctx, connect.NewRequest(depositReq("1", amount)))
+		res, err := f.deposit.Execute(ctx, connect.NewRequest(depositReq("1", amount)))
 		if err != nil {
 			t.Fatal(err)
 		}
-		positions = append(positions, res.Msg.GetPosition())
+		positions = append(positions, res.Position)
 	}
 	stream, err := client.Subscribe(ctx, connect.NewRequest(urdrv1.SubscribeRequest_builder{After: positions[0]}.Build()))
 	if err != nil {

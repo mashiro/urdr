@@ -7,7 +7,6 @@
 package cartv1
 
 import (
-	v1 "github.com/mashiro/urdr/gen/urdr/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -177,6 +176,150 @@ func (b0 RemoveItemRequest_builder) Build() *RemoveItemRequest {
 	return m0
 }
 
+// A command's response: the cart's version after it, and the position of
+// its event, which GetTotals waits for in the Urdr-Position header.
+type AddItemResponse struct {
+	state               protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Version  uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
+	xxx_hidden_Position uint64                 `protobuf:"varint,2,opt,name=position,proto3"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *AddItemResponse) Reset() {
+	*x = AddItemResponse{}
+	mi := &file_cart_v1_cart_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AddItemResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AddItemResponse) ProtoMessage() {}
+
+func (x *AddItemResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_cart_v1_cart_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *AddItemResponse) GetVersion() uint64 {
+	if x != nil {
+		return x.xxx_hidden_Version
+	}
+	return 0
+}
+
+func (x *AddItemResponse) GetPosition() uint64 {
+	if x != nil {
+		return x.xxx_hidden_Position
+	}
+	return 0
+}
+
+func (x *AddItemResponse) SetVersion(v uint64) {
+	x.xxx_hidden_Version = v
+}
+
+func (x *AddItemResponse) SetPosition(v uint64) {
+	x.xxx_hidden_Position = v
+}
+
+type AddItemResponse_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	Version  uint64
+	Position uint64
+}
+
+func (b0 AddItemResponse_builder) Build() *AddItemResponse {
+	m0 := &AddItemResponse{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_Version = b.Version
+	x.xxx_hidden_Position = b.Position
+	return m0
+}
+
+type RemoveItemResponse struct {
+	state               protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Version  uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
+	xxx_hidden_Position uint64                 `protobuf:"varint,2,opt,name=position,proto3"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *RemoveItemResponse) Reset() {
+	*x = RemoveItemResponse{}
+	mi := &file_cart_v1_cart_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RemoveItemResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RemoveItemResponse) ProtoMessage() {}
+
+func (x *RemoveItemResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_cart_v1_cart_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *RemoveItemResponse) GetVersion() uint64 {
+	if x != nil {
+		return x.xxx_hidden_Version
+	}
+	return 0
+}
+
+func (x *RemoveItemResponse) GetPosition() uint64 {
+	if x != nil {
+		return x.xxx_hidden_Position
+	}
+	return 0
+}
+
+func (x *RemoveItemResponse) SetVersion(v uint64) {
+	x.xxx_hidden_Version = v
+}
+
+func (x *RemoveItemResponse) SetPosition(v uint64) {
+	x.xxx_hidden_Position = v
+}
+
+type RemoveItemResponse_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	Version  uint64
+	Position uint64
+}
+
+func (b0 RemoveItemResponse_builder) Build() *RemoveItemResponse {
+	m0 := &RemoveItemResponse{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_Version = b.Version
+	x.xxx_hidden_Position = b.Position
+	return m0
+}
+
 type CartEvent struct {
 	state            protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Event isCartEvent_Event      `protobuf_oneof:"event"`
@@ -186,7 +329,7 @@ type CartEvent struct {
 
 func (x *CartEvent) Reset() {
 	*x = CartEvent{}
-	mi := &file_cart_v1_cart_proto_msgTypes[2]
+	mi := &file_cart_v1_cart_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -198,7 +341,7 @@ func (x *CartEvent) String() string {
 func (*CartEvent) ProtoMessage() {}
 
 func (x *CartEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_cart_v1_cart_proto_msgTypes[2]
+	mi := &file_cart_v1_cart_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -325,7 +468,7 @@ func (b0 CartEvent_builder) Build() *CartEvent {
 type case_CartEvent_Event protoreflect.FieldNumber
 
 func (x case_CartEvent_Event) String() string {
-	md := file_cart_v1_cart_proto_msgTypes[2].Descriptor()
+	md := file_cart_v1_cart_proto_msgTypes[4].Descriptor()
 	if x == 0 {
 		return "not set"
 	}
@@ -358,7 +501,7 @@ type ItemAdded struct {
 
 func (x *ItemAdded) Reset() {
 	*x = ItemAdded{}
-	mi := &file_cart_v1_cart_proto_msgTypes[3]
+	mi := &file_cart_v1_cart_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -370,7 +513,7 @@ func (x *ItemAdded) String() string {
 func (*ItemAdded) ProtoMessage() {}
 
 func (x *ItemAdded) ProtoReflect() protoreflect.Message {
-	mi := &file_cart_v1_cart_proto_msgTypes[3]
+	mi := &file_cart_v1_cart_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -429,7 +572,7 @@ type ItemRemoved struct {
 
 func (x *ItemRemoved) Reset() {
 	*x = ItemRemoved{}
-	mi := &file_cart_v1_cart_proto_msgTypes[4]
+	mi := &file_cart_v1_cart_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -441,7 +584,7 @@ func (x *ItemRemoved) String() string {
 func (*ItemRemoved) ProtoMessage() {}
 
 func (x *ItemRemoved) ProtoReflect() protoreflect.Message {
-	mi := &file_cart_v1_cart_proto_msgTypes[4]
+	mi := &file_cart_v1_cart_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -500,7 +643,7 @@ type GetCartRequest struct {
 
 func (x *GetCartRequest) Reset() {
 	*x = GetCartRequest{}
-	mi := &file_cart_v1_cart_proto_msgTypes[5]
+	mi := &file_cart_v1_cart_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -512,7 +655,7 @@ func (x *GetCartRequest) String() string {
 func (*GetCartRequest) ProtoMessage() {}
 
 func (x *GetCartRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cart_v1_cart_proto_msgTypes[5]
+	mi := &file_cart_v1_cart_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -557,7 +700,7 @@ type GetCartResponse struct {
 
 func (x *GetCartResponse) Reset() {
 	*x = GetCartResponse{}
-	mi := &file_cart_v1_cart_proto_msgTypes[6]
+	mi := &file_cart_v1_cart_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -569,7 +712,7 @@ func (x *GetCartResponse) String() string {
 func (*GetCartResponse) ProtoMessage() {}
 
 func (x *GetCartResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_cart_v1_cart_proto_msgTypes[6]
+	mi := &file_cart_v1_cart_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -614,7 +757,7 @@ type GetTotalsRequest struct {
 
 func (x *GetTotalsRequest) Reset() {
 	*x = GetTotalsRequest{}
-	mi := &file_cart_v1_cart_proto_msgTypes[7]
+	mi := &file_cart_v1_cart_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -626,7 +769,7 @@ func (x *GetTotalsRequest) String() string {
 func (*GetTotalsRequest) ProtoMessage() {}
 
 func (x *GetTotalsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_cart_v1_cart_proto_msgTypes[7]
+	mi := &file_cart_v1_cart_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -671,7 +814,7 @@ type GetTotalsResponse struct {
 
 func (x *GetTotalsResponse) Reset() {
 	*x = GetTotalsResponse{}
-	mi := &file_cart_v1_cart_proto_msgTypes[8]
+	mi := &file_cart_v1_cart_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -683,7 +826,7 @@ func (x *GetTotalsResponse) String() string {
 func (*GetTotalsResponse) ProtoMessage() {}
 
 func (x *GetTotalsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_cart_v1_cart_proto_msgTypes[8]
+	mi := &file_cart_v1_cart_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -723,14 +866,20 @@ var File_cart_v1_cart_proto protoreflect.FileDescriptor
 
 const file_cart_v1_cart_proto_rawDesc = "" +
 	"\n" +
-	"\x12cart/v1/cart.proto\x12\acart.v1\x1a\x12urdr/v1/urdr.proto\"W\n" +
+	"\x12cart/v1/cart.proto\x12\acart.v1\"W\n" +
 	"\x0eAddItemRequest\x12\x17\n" +
 	"\acart_id\x18\x01 \x01(\tR\x06cartId\x12\x10\n" +
 	"\x03sku\x18\x02 \x01(\tR\x03sku\x12\x1a\n" +
 	"\bquantity\x18\x03 \x01(\x05R\bquantity\">\n" +
 	"\x11RemoveItemRequest\x12\x17\n" +
 	"\acart_id\x18\x01 \x01(\tR\x06cartId\x12\x10\n" +
-	"\x03sku\x18\x02 \x01(\tR\x03sku\"\x84\x01\n" +
+	"\x03sku\x18\x02 \x01(\tR\x03sku\"G\n" +
+	"\x0fAddItemResponse\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x1a\n" +
+	"\bposition\x18\x02 \x01(\x04R\bposition\"J\n" +
+	"\x12RemoveItemResponse\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x1a\n" +
+	"\bposition\x18\x02 \x01(\x04R\bposition\"\x84\x01\n" +
 	"\tCartEvent\x123\n" +
 	"\n" +
 	"item_added\x18\x01 \x01(\v2\x12.cart.v1.ItemAddedH\x00R\titemAdded\x129\n" +
@@ -753,41 +902,42 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\x10GetTotalsRequest\x12\x17\n" +
 	"\acart_id\x18\x01 \x01(\tR\x06cartId\")\n" +
 	"\x11GetTotalsResponse\x12\x14\n" +
-	"\x05items\x18\x01 \x01(\x05R\x05items2\x8d\x02\n" +
-	"\vCartService\x12:\n" +
-	"\aAddItem\x12\x17.cart.v1.AddItemRequest\x1a\x16.urdr.v1.CommandResult\x12@\n" +
+	"\x05items\x18\x01 \x01(\x05R\x05items2\x94\x02\n" +
+	"\vCartService\x12<\n" +
+	"\aAddItem\x12\x17.cart.v1.AddItemRequest\x1a\x18.cart.v1.AddItemResponse\x12E\n" +
 	"\n" +
-	"RemoveItem\x12\x1a.cart.v1.RemoveItemRequest\x1a\x16.urdr.v1.CommandResult\x12<\n" +
+	"RemoveItem\x12\x1a.cart.v1.RemoveItemRequest\x1a\x1b.cart.v1.RemoveItemResponse\x12<\n" +
 	"\aGetCart\x12\x17.cart.v1.GetCartRequest\x1a\x18.cart.v1.GetCartResponse\x12B\n" +
 	"\tGetTotals\x12\x19.cart.v1.GetTotalsRequest\x1a\x1a.cart.v1.GetTotalsResponseB\x8f\x01\n" +
 	"\vcom.cart.v1B\tCartProtoP\x01Z8github.com/mashiro/urdr/examples/cart/gen/cart/v1;cartv1\xa2\x02\x03CXX\xaa\x02\aCart.V1\xca\x02\aCart\\V1\xe2\x02\x13Cart\\V1\\GPBMetadata\xea\x02\bCart::V1b\x06proto3"
 
-var file_cart_v1_cart_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_cart_v1_cart_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_cart_v1_cart_proto_goTypes = []any{
-	(*AddItemRequest)(nil),    // 0: cart.v1.AddItemRequest
-	(*RemoveItemRequest)(nil), // 1: cart.v1.RemoveItemRequest
-	(*CartEvent)(nil),         // 2: cart.v1.CartEvent
-	(*ItemAdded)(nil),         // 3: cart.v1.ItemAdded
-	(*ItemRemoved)(nil),       // 4: cart.v1.ItemRemoved
-	(*GetCartRequest)(nil),    // 5: cart.v1.GetCartRequest
-	(*GetCartResponse)(nil),   // 6: cart.v1.GetCartResponse
-	(*GetTotalsRequest)(nil),  // 7: cart.v1.GetTotalsRequest
-	(*GetTotalsResponse)(nil), // 8: cart.v1.GetTotalsResponse
-	nil,                       // 9: cart.v1.GetCartResponse.LinesEntry
-	(*v1.CommandResult)(nil),  // 10: urdr.v1.CommandResult
+	(*AddItemRequest)(nil),     // 0: cart.v1.AddItemRequest
+	(*RemoveItemRequest)(nil),  // 1: cart.v1.RemoveItemRequest
+	(*AddItemResponse)(nil),    // 2: cart.v1.AddItemResponse
+	(*RemoveItemResponse)(nil), // 3: cart.v1.RemoveItemResponse
+	(*CartEvent)(nil),          // 4: cart.v1.CartEvent
+	(*ItemAdded)(nil),          // 5: cart.v1.ItemAdded
+	(*ItemRemoved)(nil),        // 6: cart.v1.ItemRemoved
+	(*GetCartRequest)(nil),     // 7: cart.v1.GetCartRequest
+	(*GetCartResponse)(nil),    // 8: cart.v1.GetCartResponse
+	(*GetTotalsRequest)(nil),   // 9: cart.v1.GetTotalsRequest
+	(*GetTotalsResponse)(nil),  // 10: cart.v1.GetTotalsResponse
+	nil,                        // 11: cart.v1.GetCartResponse.LinesEntry
 }
 var file_cart_v1_cart_proto_depIdxs = []int32{
-	3,  // 0: cart.v1.CartEvent.item_added:type_name -> cart.v1.ItemAdded
-	4,  // 1: cart.v1.CartEvent.item_removed:type_name -> cart.v1.ItemRemoved
-	9,  // 2: cart.v1.GetCartResponse.lines:type_name -> cart.v1.GetCartResponse.LinesEntry
+	5,  // 0: cart.v1.CartEvent.item_added:type_name -> cart.v1.ItemAdded
+	6,  // 1: cart.v1.CartEvent.item_removed:type_name -> cart.v1.ItemRemoved
+	11, // 2: cart.v1.GetCartResponse.lines:type_name -> cart.v1.GetCartResponse.LinesEntry
 	0,  // 3: cart.v1.CartService.AddItem:input_type -> cart.v1.AddItemRequest
 	1,  // 4: cart.v1.CartService.RemoveItem:input_type -> cart.v1.RemoveItemRequest
-	5,  // 5: cart.v1.CartService.GetCart:input_type -> cart.v1.GetCartRequest
-	7,  // 6: cart.v1.CartService.GetTotals:input_type -> cart.v1.GetTotalsRequest
-	10, // 7: cart.v1.CartService.AddItem:output_type -> urdr.v1.CommandResult
-	10, // 8: cart.v1.CartService.RemoveItem:output_type -> urdr.v1.CommandResult
-	6,  // 9: cart.v1.CartService.GetCart:output_type -> cart.v1.GetCartResponse
-	8,  // 10: cart.v1.CartService.GetTotals:output_type -> cart.v1.GetTotalsResponse
+	7,  // 5: cart.v1.CartService.GetCart:input_type -> cart.v1.GetCartRequest
+	9,  // 6: cart.v1.CartService.GetTotals:input_type -> cart.v1.GetTotalsRequest
+	2,  // 7: cart.v1.CartService.AddItem:output_type -> cart.v1.AddItemResponse
+	3,  // 8: cart.v1.CartService.RemoveItem:output_type -> cart.v1.RemoveItemResponse
+	8,  // 9: cart.v1.CartService.GetCart:output_type -> cart.v1.GetCartResponse
+	10, // 10: cart.v1.CartService.GetTotals:output_type -> cart.v1.GetTotalsResponse
 	7,  // [7:11] is the sub-list for method output_type
 	3,  // [3:7] is the sub-list for method input_type
 	3,  // [3:3] is the sub-list for extension type_name
@@ -800,7 +950,7 @@ func file_cart_v1_cart_proto_init() {
 	if File_cart_v1_cart_proto != nil {
 		return
 	}
-	file_cart_v1_cart_proto_msgTypes[2].OneofWrappers = []any{
+	file_cart_v1_cart_proto_msgTypes[4].OneofWrappers = []any{
 		(*cartEvent_ItemAdded)(nil),
 		(*cartEvent_ItemRemoved)(nil),
 	}
@@ -810,7 +960,7 @@ func file_cart_v1_cart_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_cart_v1_cart_proto_rawDesc), len(file_cart_v1_cart_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   10,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

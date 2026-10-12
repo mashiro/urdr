@@ -8,7 +8,6 @@ import (
 	connect "connectrpc.com/connect"
 	context "context"
 	errors "errors"
-	v11 "github.com/mashiro/urdr/gen/urdr/v1"
 	v1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	http "net/http"
 	strings "strings"
@@ -44,9 +43,9 @@ const (
 
 // AccountServiceClient is a client for the urdrtest.v1.AccountService service.
 type AccountServiceClient interface {
-	Open(context.Context, *connect.Request[v1.OpenRequest]) (*connect.Response[v11.CommandResult], error)
-	Deposit(context.Context, *connect.Request[v1.DepositRequest]) (*connect.Response[v11.CommandResult], error)
-	Withdraw(context.Context, *connect.Request[v1.WithdrawRequest]) (*connect.Response[v11.CommandResult], error)
+	Open(context.Context, *connect.Request[v1.OpenRequest]) (*connect.Response[v1.OpenResponse], error)
+	Deposit(context.Context, *connect.Request[v1.DepositRequest]) (*connect.Response[v1.DepositResponse], error)
+	Withdraw(context.Context, *connect.Request[v1.WithdrawRequest]) (*connect.Response[v1.WithdrawResponse], error)
 }
 
 // NewAccountServiceClient constructs a client for the urdrtest.v1.AccountService service. By
@@ -60,19 +59,19 @@ func NewAccountServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 	baseURL = strings.TrimRight(baseURL, "/")
 	accountServiceMethods := v1.File_urdrtest_v1_account_proto.Services().ByName("AccountService").Methods()
 	return &accountServiceClient{
-		open: connect.NewClient[v1.OpenRequest, v11.CommandResult](
+		open: connect.NewClient[v1.OpenRequest, v1.OpenResponse](
 			httpClient,
 			baseURL+AccountServiceOpenProcedure,
 			connect.WithSchema(accountServiceMethods.ByName("Open")),
 			connect.WithClientOptions(opts...),
 		),
-		deposit: connect.NewClient[v1.DepositRequest, v11.CommandResult](
+		deposit: connect.NewClient[v1.DepositRequest, v1.DepositResponse](
 			httpClient,
 			baseURL+AccountServiceDepositProcedure,
 			connect.WithSchema(accountServiceMethods.ByName("Deposit")),
 			connect.WithClientOptions(opts...),
 		),
-		withdraw: connect.NewClient[v1.WithdrawRequest, v11.CommandResult](
+		withdraw: connect.NewClient[v1.WithdrawRequest, v1.WithdrawResponse](
 			httpClient,
 			baseURL+AccountServiceWithdrawProcedure,
 			connect.WithSchema(accountServiceMethods.ByName("Withdraw")),
@@ -83,31 +82,31 @@ func NewAccountServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 
 // accountServiceClient implements AccountServiceClient.
 type accountServiceClient struct {
-	open     *connect.Client[v1.OpenRequest, v11.CommandResult]
-	deposit  *connect.Client[v1.DepositRequest, v11.CommandResult]
-	withdraw *connect.Client[v1.WithdrawRequest, v11.CommandResult]
+	open     *connect.Client[v1.OpenRequest, v1.OpenResponse]
+	deposit  *connect.Client[v1.DepositRequest, v1.DepositResponse]
+	withdraw *connect.Client[v1.WithdrawRequest, v1.WithdrawResponse]
 }
 
 // Open calls urdrtest.v1.AccountService.Open.
-func (c *accountServiceClient) Open(ctx context.Context, req *connect.Request[v1.OpenRequest]) (*connect.Response[v11.CommandResult], error) {
+func (c *accountServiceClient) Open(ctx context.Context, req *connect.Request[v1.OpenRequest]) (*connect.Response[v1.OpenResponse], error) {
 	return c.open.CallUnary(ctx, req)
 }
 
 // Deposit calls urdrtest.v1.AccountService.Deposit.
-func (c *accountServiceClient) Deposit(ctx context.Context, req *connect.Request[v1.DepositRequest]) (*connect.Response[v11.CommandResult], error) {
+func (c *accountServiceClient) Deposit(ctx context.Context, req *connect.Request[v1.DepositRequest]) (*connect.Response[v1.DepositResponse], error) {
 	return c.deposit.CallUnary(ctx, req)
 }
 
 // Withdraw calls urdrtest.v1.AccountService.Withdraw.
-func (c *accountServiceClient) Withdraw(ctx context.Context, req *connect.Request[v1.WithdrawRequest]) (*connect.Response[v11.CommandResult], error) {
+func (c *accountServiceClient) Withdraw(ctx context.Context, req *connect.Request[v1.WithdrawRequest]) (*connect.Response[v1.WithdrawResponse], error) {
 	return c.withdraw.CallUnary(ctx, req)
 }
 
 // AccountServiceHandler is an implementation of the urdrtest.v1.AccountService service.
 type AccountServiceHandler interface {
-	Open(context.Context, *connect.Request[v1.OpenRequest]) (*connect.Response[v11.CommandResult], error)
-	Deposit(context.Context, *connect.Request[v1.DepositRequest]) (*connect.Response[v11.CommandResult], error)
-	Withdraw(context.Context, *connect.Request[v1.WithdrawRequest]) (*connect.Response[v11.CommandResult], error)
+	Open(context.Context, *connect.Request[v1.OpenRequest]) (*connect.Response[v1.OpenResponse], error)
+	Deposit(context.Context, *connect.Request[v1.DepositRequest]) (*connect.Response[v1.DepositResponse], error)
+	Withdraw(context.Context, *connect.Request[v1.WithdrawRequest]) (*connect.Response[v1.WithdrawResponse], error)
 }
 
 // NewAccountServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -152,14 +151,14 @@ func NewAccountServiceHandler(svc AccountServiceHandler, opts ...connect.Handler
 // UnimplementedAccountServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedAccountServiceHandler struct{}
 
-func (UnimplementedAccountServiceHandler) Open(context.Context, *connect.Request[v1.OpenRequest]) (*connect.Response[v11.CommandResult], error) {
+func (UnimplementedAccountServiceHandler) Open(context.Context, *connect.Request[v1.OpenRequest]) (*connect.Response[v1.OpenResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("urdrtest.v1.AccountService.Open is not implemented"))
 }
 
-func (UnimplementedAccountServiceHandler) Deposit(context.Context, *connect.Request[v1.DepositRequest]) (*connect.Response[v11.CommandResult], error) {
+func (UnimplementedAccountServiceHandler) Deposit(context.Context, *connect.Request[v1.DepositRequest]) (*connect.Response[v1.DepositResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("urdrtest.v1.AccountService.Deposit is not implemented"))
 }
 
-func (UnimplementedAccountServiceHandler) Withdraw(context.Context, *connect.Request[v1.WithdrawRequest]) (*connect.Response[v11.CommandResult], error) {
+func (UnimplementedAccountServiceHandler) Withdraw(context.Context, *connect.Request[v1.WithdrawRequest]) (*connect.Response[v1.WithdrawResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("urdrtest.v1.AccountService.Withdraw is not implemented"))
 }

@@ -8,7 +8,6 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
 
-	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
 )
@@ -88,21 +87,23 @@ func NewCommand[S State[S, E], E proto.Message, M any, C interface {
 	return c
 }
 
-// Handle runs the command and responds with where its events landed.
-func (c *Command[S, M]) Handle(ctx context.Context, req *connect.Request[M]) (*connect.Response[urdrv1.CommandResult], error) {
-	res, err := c.Execute(ctx, req)
-	if err != nil {
-		return nil, err
+// Handler serves a command RPC: the method a generated Connect service
+// interface asks for.
+type Handler[M, R any] func(ctx context.Context, req *connect.Request[M]) (*connect.Response[R], error)
+
+// Respond makes a command an RPC: it runs the command and builds the RPC's
+// own response message from what it did.
+func Respond[S, M, R any](c *Command[S, M], respond func(Result[S]) *R) Handler[M, R] {
+	return func(ctx context.Context, req *connect.Request[M]) (*connect.Response[R], error) {
+		res, err := c.Execute(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		return connect.NewResponse(respond(res)), nil
 	}
-	return connect.NewResponse(urdrv1.CommandResult_builder{
-		StreamId: res.StreamID,
-		Version:  res.Version,
-		Position: res.Position,
-	}.Build()), nil
 }
 
-// Execute runs the command and returns what it did, for a command that
-// builds its own response.
+// Execute runs the command and returns what it did.
 func (c *Command[S, M]) Execute(ctx context.Context, req *connect.Request[M]) (Result[S], error) {
 	ref := store.StreamRef{Type: c.typ, ID: c.id(req.Msg)}
 	res, err := engine.Execute(ctx, c.app.engine, engine.Command[S]{

@@ -11,7 +11,6 @@ import (
 	"connectrpc.com/connect"
 
 	"github.com/mashiro/urdr"
-	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 )
 
@@ -73,11 +72,11 @@ func TestReactorSendsACommandOncePerEventAcrossRetries(t *testing.T) {
 	f.migrate(t)
 	run(t, f.app)
 
-	res, err := f.open.Handle(ctx, connect.NewRequest(openReq("1", "a@example.com")))
+	res, err := f.open.Execute(ctx, connect.NewRequest(openReq("1", "a@example.com")))
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor passes the opening", func() bool { return passed(t, f.db, "bonus", res.Msg.GetPosition()) })
+	eventually(t, "the reactor passes the opening", func() bool { return passed(t, f.db, "bonus", res.Position) })
 	if got := calls.Load(); got != 2 {
 		t.Errorf("calls = %d, want 2", got)
 	}
@@ -100,7 +99,7 @@ func TestReactorReportsTheErrorItRetries(t *testing.T) {
 	f.migrate(t)
 	run(t, f.app)
 
-	if _, err := f.deposit.Handle(ctx, connect.NewRequest(depositReq("1", 1))); err != nil {
+	if _, err := f.deposit.Execute(ctx, connect.NewRequest(depositReq("1", 1))); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "the reactor reports its error", func() bool { return stuck.Err() != nil })
@@ -122,15 +121,15 @@ func TestReactorSkipsAnEventItGivesUpOn(t *testing.T) {
 	f.migrate(t)
 	run(t, f.app)
 
-	var last *connect.Response[urdrv1.CommandResult]
+	var last urdr.Result[Account]
 	for _, amount := range []int64{1, 13, 2} {
-		res, err := f.deposit.Handle(ctx, connect.NewRequest(depositReq("1", amount)))
+		res, err := f.deposit.Execute(ctx, connect.NewRequest(depositReq("1", amount)))
 		if err != nil {
 			t.Fatal(err)
 		}
 		last = res
 	}
-	eventually(t, "the reactor passes the last event", func() bool { return passed(t, f.db, "skipper", last.Msg.GetPosition()) })
+	eventually(t, "the reactor passes the last event", func() bool { return passed(t, f.db, "skipper", last.Position) })
 	if got := seen.Load(); got != 3 {
 		t.Errorf("seen = %d, want 1 + 2", got)
 	}
@@ -168,7 +167,7 @@ func TestScheduledCommandRunsWhenDue(t *testing.T) {
 	run(t, f.app)
 
 	opened := time.Now()
-	if _, err := f.open.Handle(ctx, connect.NewRequest(openReq("1", "a@example.com"))); err != nil {
+	if _, err := f.open.Execute(ctx, connect.NewRequest(openReq("1", "a@example.com"))); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "the deposit is made", func() bool { return balance(t, f, "1") > 0 })
@@ -204,7 +203,7 @@ func TestSchedulingACommandBoundTwiceIsRefused(t *testing.T) {
 	f.migrate(t)
 	run(t, f.app)
 
-	if _, err := f.deposit.Handle(ctx, connect.NewRequest(depositReq("1", 1))); err != nil {
+	if _, err := f.deposit.Execute(ctx, connect.NewRequest(depositReq("1", 1))); err != nil {
 		t.Fatal(err)
 	}
 	select {
