@@ -62,17 +62,3 @@ CREATE TABLE IF NOT EXISTS urdr_snapshots (
     data bytea NOT NULL,
     PRIMARY KEY (stream_type, stream_id, state_version)
 );
-
-CREATE TABLE IF NOT EXISTS urdr_subject_keys (
-    subject text PRIMARY KEY,
-    key bytea NOT NULL
-);
-
--- The streams holding each subject's data; kept after the subject is
--- forgotten, so those streams are no longer snapshotted.
-CREATE TABLE IF NOT EXISTS urdr_subject_streams (
-    subject text NOT NULL,
-    stream_type text NOT NULL,
-    stream_id text NOT NULL,
-    PRIMARY KEY (subject, stream_type, stream_id)
-);

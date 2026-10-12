@@ -26,21 +26,17 @@ func Events[E proto.Message](events ...E) []E {
 // Stream is a stream type: its streams are named "<type>-<id>", their state
 // is S and their events are E.
 type Stream[S State[S, E], E proto.Message] struct {
-	app   *App
-	typ   string
-	oneof protoreflect.OneofDescriptor
-	// personal lists, by the union's case, the fields marked as personal
-	// data.
-	personal map[protoreflect.FieldNumber][]personalField
-	upcast   func(E) E
+	app    *App
+	typ    string
+	oneof  protoreflect.OneofDescriptor
+	upcast func(E) E
 	// snapshotEvery is 0 without snapshots.
 	snapshotEvery   uint64
 	snapshotVersion string
 }
 
 // NewStream registers a stream type. It panics when the type is already
-// registered, E is not a message whose fields are all in one oneof, or a
-// field is marked as personal data where it cannot be.
+// registered or E is not a message whose fields are all in one oneof.
 func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, E] {
 	if app.streams[typ] {
 		panic(fmt.Sprintf("urdr: stream type %q is already registered", typ))
@@ -51,12 +47,8 @@ func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, 
 	if oneofs.Len() != 1 || oneofs.Get(0).IsSynthetic() || oneofs.Get(0).Fields().Len() != desc.Fields().Len() {
 		panic(fmt.Sprintf("urdr: %s must hold its events in one oneof and nothing else", desc.FullName()))
 	}
-	personal, err := personalFields(oneofs.Get(0))
-	if err != nil {
-		panic(err.Error())
-	}
 	app.streams[typ] = true
-	return &Stream[S, E]{app: app, typ: typ, oneof: oneofs.Get(0), personal: personal}
+	return &Stream[S, E]{app: app, typ: typ, oneof: oneofs.Get(0)}
 }
 
 // Upcast makes every event of the stream type pass through fn when it is
@@ -89,17 +81,10 @@ func (s *Stream[S, E]) current(e E) E {
 	return s.upcast(e)
 }
 
-func (s *Stream[S, E]) encode(ctx context.Context, ref store.StreamRef, e E) (store.NewEvent, error) {
+func (s *Stream[S, E]) encode(e E) (store.NewEvent, error) {
 	field := e.ProtoReflect().WhichOneof(s.oneof)
 	if field == nil {
 		return store.NewEvent{}, fmt.Errorf("urdr: a %s has no event set", s.oneof.Parent().FullName())
-	}
-	if fields := s.personal[field.Number()]; len(fields) > 0 {
-		sealed, err := s.seal(ctx, ref, e, field, fields)
-		if err != nil {
-			return store.NewEvent{}, err
-		}
-		e = sealed
 	}
 	data, err := proto.Marshal(e)
 	if err != nil {
@@ -108,20 +93,12 @@ func (s *Stream[S, E]) encode(ctx context.Context, ref store.StreamRef, e E) (st
 	return store.NewEvent{Case: string(field.Name()), Data: data}, nil
 }
 
-// decode reads a stored event: its personal data opened, or emptied for a
-// forgotten subject, and the event upcast.
-func (s *Stream[S, E]) decode(ctx context.Context, r store.Record) (E, error) {
+// decode reads a stored event, upcast.
+func (s *Stream[S, E]) decode(r store.Record) (E, error) {
 	var zero E
 	e := zero.ProtoReflect().Type().New().Interface().(E)
 	if err := proto.Unmarshal(r.Data, e); err != nil {
 		return zero, fmt.Errorf("urdr: decoding %s version %d: %w", r.Stream, r.Version, err)
-	}
-	if field := e.ProtoReflect().WhichOneof(s.oneof); field != nil {
-		if fields := s.personal[field.Number()]; len(fields) > 0 {
-			if err := s.open(ctx, r.Stream, e, field, fields); err != nil {
-				return zero, fmt.Errorf("urdr: decoding %s version %d: %w", r.Stream, r.Version, err)
-			}
-		}
 	}
 	return s.current(e), nil
 }
@@ -154,7 +131,7 @@ func (s *Stream[S, E]) fold(ctx context.Context, id string, upTo uint64) (S, uin
 		return state, 0, err
 	}
 	for _, r := range records {
-		e, err := s.decode(ctx, r)
+		e, err := s.decode(r)
 		if err != nil {
 			return state, 0, err
 		}

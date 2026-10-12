@@ -26,7 +26,7 @@ type Command[S, M any] struct {
 	commandID func(*M) string
 	encode    func(*M) ([]byte, error)
 	fold      func(ctx context.Context, id string, upTo uint64) (S, uint64, error)
-	decide    func(ctx context.Context, ref store.StreamRef, state S, cmd *M) ([]store.NewEvent, S, error)
+	decide    func(ctx context.Context, state S, cmd *M) ([]store.NewEvent, S, error)
 	snapshot  func(ctx context.Context, ref store.StreamRef, before, version uint64, state S)
 }
 
@@ -76,14 +76,14 @@ func NewCommand[S State[S, E], E proto.Message, M any, C interface {
 		encode:   func(m *M) ([]byte, error) { return proto.Marshal(C(m)) },
 		fold:     stream.fold,
 		snapshot: stream.snapshot,
-		decide: func(ctx context.Context, ref store.StreamRef, state S, cmd *M) ([]store.NewEvent, S, error) {
+		decide: func(ctx context.Context, state S, cmd *M) ([]store.NewEvent, S, error) {
 			events, err := decide(state, ctx, C(cmd))
 			if err != nil {
 				return nil, state, err
 			}
 			out := make([]store.NewEvent, len(events))
 			for i, e := range events {
-				if out[i], err = stream.encode(ctx, ref, e); err != nil {
+				if out[i], err = stream.encode(e); err != nil {
 					return nil, state, engine.InternalError{Err: err}
 				}
 				state = state.Apply(stream.current(e))
@@ -145,7 +145,7 @@ func (c *Command[S, M]) execute(ctx context.Context, cmd *M, key string) (Result
 			return c.fold(ctx, ref.ID, upTo)
 		},
 		Decide: func(ctx context.Context, state S) ([]store.NewEvent, S, error) {
-			return c.decide(ctx, ref, state, cmd)
+			return c.decide(ctx, state, cmd)
 		},
 		Inline: c.app.applyInline(c.typ),
 	})

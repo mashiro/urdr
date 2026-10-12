@@ -76,11 +76,9 @@ projections in plain Go using the generated types. The developer API is in
   registers an upcaster rewriting the old case into it; old events are
   upcast wherever they are read, and stay stored as written.
 - **Personal data** (a user asks to be forgotten, but their name is inside
-  stored events): opt-in crypto-shredding — fields marked in the proto are
-  encrypted with a per-subject key (the subject is the stream, or the
-  person a field of the event names), and deleting the key makes them read
-  as empty. Snapshots of streams holding a forgotten subject's data are
-  dropped and not written again.
+  stored events) is the application's to design: it encrypts the fields it
+  chooses itself, and a field that can be deleted is modelled as optional.
+  urdr treats no data specially.
 
 ## 5. Projections and queries
 
@@ -136,7 +134,7 @@ Not built now; the design only keeps it open:
 1. (Done) Commands (§3), events with binary encoding (§4), projections and queries
    (§5), the PostgreSQL adapter, and the shopping-cart example application.
 2. (Done) Reactors, process managers and subscriptions (§6).
-3. (Done) Snapshots (§7), upcasters and crypto-shredding (§4).
+3. (Done) Snapshots (§7) and upcasters (§4).
 
 ## Not in scope (unless the owner adds it)
 

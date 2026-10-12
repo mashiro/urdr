@@ -28,18 +28,8 @@ type Store interface {
 	LoadSnapshot(ctx context.Context, stream StreamRef, stateVersion string, upTo uint64) (Snapshot, bool, error)
 
 	// SaveSnapshot stores a stream's snapshot for the state version unless
-	// a later one is stored, or the stream holds data of a forgotten
-	// subject.
+	// a later one is stored.
 	SaveSnapshot(ctx context.Context, stream StreamRef, stateVersion string, s Snapshot) error
-
-	// SubjectKeys returns the encryption keys of the subjects that have one.
-	// With a stream, it first creates the missing keys and records that the
-	// stream holds the subjects' data.
-	SubjectKeys(ctx context.Context, subjects []string, stream *StreamRef) (map[string][]byte, error)
-
-	// Forget deletes the subject's key, and the snapshots of the streams
-	// holding its data.
-	Forget(ctx context.Context, subject string) error
 
 	// Append, in one transaction: reserves the command's outcome when there
 	// is one (ErrDuplicateCommand when its key is already recorded and not

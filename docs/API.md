@@ -334,7 +334,7 @@ for stream.Receive() {
 Authorize subscribers with Connect interceptors. A relay to Kafka or similar
 is built on this RPC; urdr does not ship one.
 
-## 8. Changing events, snapshots and personal data
+## 8. Changing events and snapshots
 
 **Changing an event's shape** beyond what proto allows (splitting a field,
 changing its meaning): add the new shape as a new case of the union, keep
@@ -363,30 +363,9 @@ changes, and older snapshots are ignored.
 carts.SnapshotEvery(100, "cart-v1")
 ```
 
-**Personal data**: mark string or bytes fields in the proto. They are
-stored encrypted with a key per subject — the stream (e.g. `account-1`), or
-the person a field of the same event names.
-
-```proto
-import "urdr/v1/options.proto";
-
-message Opened {
-  string email = 1 [(urdr.v1.personal) = {}];
-}
-message Referred {
-  string referrer_id = 1;
-  string referrer_email = 2 [(urdr.v1.personal).subject_field = "referrer_id"];
-}
-```
-
-```go
-err := app.Forget(ctx, "account-1")
-```
-
-After `Forget`, the subject's fields read as empty everywhere, and the
-snapshots of streams holding its data are dropped and not written again.
-Read-model tables already written are the application's to clean (a
-reactor can do it).
+Snapshots hold the state as it is, so an application keeping data in the
+state that it may have to delete decides whether that stream is
+snapshotted.
 
 ## 9. The application
 
@@ -441,7 +420,6 @@ Options on `urdr.New`, each with a default:
 | A command is sent or scheduled without the event causing it | compiler (`Cause`) |
 | A subscription exposes something that is not a stream type | compiler (`Exposed`) |
 | An upcaster turns events into another stream type's | compiler (`Upcast(func(E) E)`) |
-| A field marked as personal data cannot hold ciphertext | `NewStream` panics at startup |
 | An event left out of a `switch` | `exhaustive` linter |
 
 Not checkable by types: that a handler calls no external service.
@@ -450,11 +428,11 @@ Not checkable by types: that a handler calls no external service.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App`, `Stream`, `Command`, `Respond`, `Handler`, `Inline`, `Background`, `On`, `Envelope`, `Result`, `Reactor`, `React`, `Reaction`, `Skip`, `EventService`; `Stream.Upcast`, `Stream.SnapshotEvery`, `App.Forget` |
+| `github.com/mashiro/urdr` | `App`, `Stream`, `Command`, `Respond`, `Handler`, `Inline`, `Background`, `On`, `Envelope`, `Result`, `Reactor`, `React`, `Reaction`, `Skip`, `EventService`; `Stream.Upcast`, `Stream.SnapshotEvery` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
 | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter |
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
-| `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService` and the `personal` field option |
+| `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService` |
 | `github.com/mashiro/urdr/examples/cart` | The shopping-cart example |
 
 ## 12. The adapter contract
@@ -466,11 +444,6 @@ module.
 
 - Load a stream's events after a version, in order; load and save snapshots
   per state version.
-- Create and look up subject keys, recording which streams hold each
-  subject's data; forget a subject by deleting its key and those streams'
-  snapshots, and never save a snapshot of a stream holding a forgotten
-  subject's data (PostgreSQL: saving locks the stream's subject keys, so a
-  concurrent forget waits and then deletes the new snapshot too).
 - In one transaction: check the expected version, append events (assigning
   versions and global positions), record the command id and its result,
   and give the transaction to inline projections; a version mismatch is a

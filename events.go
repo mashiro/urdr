@@ -25,17 +25,16 @@ type Exposed interface {
 type exposure struct {
 	typ   string
 	union string
-	// encode returns a stored event as subscribers get it: upcast, with
-	// its personal data opened.
-	encode func(context.Context, store.Record) ([]byte, error)
+	// encode returns a stored event as subscribers get it: upcast.
+	encode func(store.Record) ([]byte, error)
 }
 
 func (s *Stream[S, E]) exposed() exposure {
 	return exposure{
 		typ:   s.typ,
 		union: string(s.oneof.Parent().FullName()),
-		encode: func(ctx context.Context, r store.Record) ([]byte, error) {
-			e, err := s.decode(ctx, r)
+		encode: func(r store.Record) ([]byte, error) {
+			e, err := s.decode(r)
 			if err != nil {
 				return nil, err
 			}
@@ -73,7 +72,7 @@ func (s *EventService) Subscribe(ctx context.Context, req *connect.Request[urdrv
 		if !ok {
 			return nil
 		}
-		data, err := x.encode(ctx, r)
+		data, err := x.encode(r)
 		if err != nil {
 			return engine.Internal(err)
 		}

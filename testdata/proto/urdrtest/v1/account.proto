@@ -2,8 +2,6 @@ syntax = "proto3";
 
 package urdrtest.v1;
 
-import "urdr/v1/options.proto";
-
 // A bank account, the domain urdr's own tests run on.
 service AccountService {
   rpc Open(OpenRequest) returns (OpenResponse);
@@ -57,13 +55,6 @@ message EmptyEventRequest {
   string account_id = 1;
 }
 
-// Records who referred the account's owner.
-message ReferRequest {
-  string account_id = 1;
-  string referrer_id = 2;
-  string referrer_email = 3;
-}
-
 // Deposits after another command on the same account.
 message ContendedDepositRequest {
   string account_id = 1;
@@ -76,12 +67,11 @@ message AccountEvent {
     Deposited deposited = 2;
     Withdrawn withdrawn = 3;
     MoneyIn money_in = 4;
-    Referred referred = 5;
   }
 }
 
 message Opened {
-  string email = 1 [(urdr.v1.personal) = {}];
+  string email = 1;
 }
 
 message Deposited {
@@ -95,31 +85,4 @@ message Withdrawn {
 // A deposit in cents, which newer code writes instead of Deposited.
 message MoneyIn {
   int64 cents = 1;
-}
-
-// Another person referred the account's owner.
-message Referred {
-  string referrer_id = 1;
-  string referrer_email = 2 [(urdr.v1.personal).subject_field = "referrer_id"];
-}
-
-// Unions marking personal data where it cannot be, which NewStream refuses.
-message BadKindEvent {
-  oneof event {
-    BadKind bad = 1;
-  }
-}
-
-message BadKind {
-  int64 amount = 1 [(urdr.v1.personal) = {}];
-}
-
-message BadSubjectEvent {
-  oneof event {
-    BadSubject bad = 1;
-  }
-}
-
-message BadSubject {
-  string email = 1 [(urdr.v1.personal).subject_field = "missing"];
 }

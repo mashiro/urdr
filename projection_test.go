@@ -26,7 +26,7 @@ func projectEmails(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.Acco
 			e.Event.GetOpened().GetEmail(), e.ID)
 		return err
 	case testv1.AccountEvent_Deposited_case, testv1.AccountEvent_Withdrawn_case,
-		testv1.AccountEvent_MoneyIn_case, testv1.AccountEvent_Referred_case:
+		testv1.AccountEvent_MoneyIn_case:
 	}
 	return nil
 }
@@ -50,7 +50,7 @@ func projectLedger(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.Acco
 		amount = -e.Event.GetWithdrawn().GetAmount()
 	case testv1.AccountEvent_MoneyIn_case:
 		amount = e.Event.GetMoneyIn().GetCents() / 100
-	case testv1.AccountEvent_Opened_case, testv1.AccountEvent_Referred_case:
+	case testv1.AccountEvent_Opened_case:
 		return nil
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO ledger (position, account_id, version, amount, recorded_at) VALUES ($1, $2, $3, $4, $5)`,
