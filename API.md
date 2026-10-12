@@ -5,8 +5,9 @@ Shown to the owner before implementation.
 
 Design rules, following SPEC.md's "choose the better implementation":
 
-- **No reflection, no naming conventions**: everything is plain typed Go,
-  checked by the compiler.
+- **Types guard everything generics can carry**: no reflection, no naming
+  conventions, no `proto.Message` or `any` in the developer's API. What
+  mismatches are compile errors is listed in §7.
 - **Each stream type's events are one closed union**: a proto message with
   a `oneof`, as typed event sourcing does in any language. A handler cannot
   return another stream's event and `Apply` cannot handle one (compile
@@ -41,6 +42,7 @@ service CartService {
   rpc AddItem(AddItem) returns (urdr.v1.CommandResult);
   rpc RemoveItem(RemoveItem) returns (urdr.v1.CommandResult);
   rpc GetCart(GetCartRequest) returns (GetCartResponse);
+  rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
 }
 
 message AddItem    { string cart_id = 1; string sku = 2; int32 quantity = 3; }
@@ -57,6 +59,8 @@ message ItemRemoved { string sku = 1; }
 
 message GetCartRequest  { string cart_id = 1; }
 message GetCartResponse { map<string, int32> lines = 1; }
+message GetTotalsRequest  { string cart_id = 1; }
+message GetTotalsResponse { int32 items = 1; }
 ```
 
 urdr ships `urdr/v1/urdr.proto`:
@@ -140,33 +144,47 @@ no-op that still succeeds.
 
 ## 3. Wiring a command RPC
 
+A command is bound once: its stream, how to get the stream id from the
+command message, and its handler. Every type parameter is inferred, and the
+binding fixes the request type, so an RPC method cannot pass the wrong
+handler or the wrong id field.
+
 ```go
 type cartServer struct {
-	carts *urdr.Stream[Cart, *cartv1.CartEvent]
-	lines *urdr.Projection
-	db    *sql.DB
+	addItem    *urdr.Command[Cart, *cartv1.AddItem]
+	removeItem *urdr.Command[Cart, *cartv1.RemoveItem]
+	totals     *urdr.Background
+	db         *sql.DB
+}
+
+func newCartServer(carts *urdr.Stream[Cart, *cartv1.CartEvent], totals *urdr.Background, db *sql.DB) *cartServer {
+	return &cartServer{
+		addItem:    urdr.NewCommand(carts, (*cartv1.AddItem).GetCartId, Cart.AddItem),
+		removeItem: urdr.NewCommand(carts, (*cartv1.RemoveItem).GetCartId, Cart.RemoveItem),
+		totals:     totals,
+		db:         db,
+	}
 }
 
 func (s *cartServer) AddItem(ctx context.Context, req *connect.Request[cartv1.AddItem]) (*connect.Response[urdrv1.CommandResult], error) {
-	return urdr.Handle(ctx, s.carts, req.Msg.GetCartId(), req, Cart.AddItem)
+	return s.addItem.Handle(ctx, req)
 }
 
 func (s *cartServer) RemoveItem(ctx context.Context, req *connect.Request[cartv1.RemoveItem]) (*connect.Response[urdrv1.CommandResult], error) {
-	return urdr.Handle(ctx, s.carts, req.Msg.GetCartId(), req, Cart.RemoveItem)
+	return s.removeItem.Handle(ctx, req)
 }
 ```
 
-`urdr.Handle` loads `cart-<id>`, runs the handler, appends with optimistic
+`Handle` loads `cart-<id>`, runs the handler, appends with optimistic
 concurrency (re-deciding on a lost race), runs inline projections in the
-same transaction, and returns the `CommandResult`. Passing a handler of
-another stream type (one returning `*orderv1.OrderEvent`) does not compile.
+same transaction, and returns the `CommandResult`.
 
-When a command needs its own response message, `urdr.Execute` does the same
-work and returns the result for the developer to build the response from:
+When a command needs its own response message, `Execute` does the same
+work and returns a typed result to build the response from:
 
 ```go
 func (s *orderServer) PlaceOrder(ctx context.Context, req *connect.Request[orderv1.PlaceOrder]) (*connect.Response[orderv1.PlaceOrderResponse], error) {
-	res, err := urdr.Execute(ctx, s.orders, req.Msg.GetOrderId(), req, Order.Place)
+	res, err := s.placeOrder.Execute(ctx, req) // res.State is an Order
 	if err != nil {
 		return nil, err
 	}
@@ -182,11 +200,13 @@ it, the command is not deduplicated.
 
 ## 4. Projections
 
-A projection is named and has a mode; it handles each stream type it reads
-with a typed function.
+A projection is created as inline (`urdr.NewInline`, in the command's
+transaction) or background (`urdr.NewBackground`); the two are distinct
+types. It handles each stream type it reads with a function typed by that
+stream's event union.
 
 ```go
-lines := app.Projection("cart_lines", urdr.Inline)
+lines := urdr.NewInline(app, "cart_lines")
 
 urdr.On(lines, carts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*cartv1.CartEvent]) error {
 	switch e.Event.WhichEvent() {
@@ -206,7 +226,6 @@ urdr.On(lines, carts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*car
 })
 ```
 
-- Mode: `urdr.Inline` (in the command's transaction) or `urdr.Background`.
 - A projection reading several stream types calls `urdr.On` once per
   stream type; a background one still sees all its events in global order.
 - A unique-constraint violation in an inline projection fails the command
@@ -228,22 +247,24 @@ urdr.On(lines, carts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*car
 
 ## 5. Queries
 
-Plain Connect handlers reading the developer's tables. To read a background
-projection after the client's own command, the client sends the command's
-`position` in the `Urdr-Position` header and the handler waits for it:
+Plain Connect handlers reading the developer's tables. An inline
+projection's table is current as soon as the command returns. To read a
+background projection after the client's own command, the client sends the
+command's `position` in the `Urdr-Position` header and the handler waits for
+it; `Await` exists only on `*urdr.Background`, so waiting on an inline
+projection does not compile:
 
 ```go
-func (s *cartServer) GetCart(ctx context.Context, req *connect.Request[cartv1.GetCartRequest]) (*connect.Response[cartv1.GetCartResponse], error) {
-	if err := s.lines.Await(ctx, req); err != nil { // req is a connect.AnyRequest; no-op without the header
+func (s *cartServer) GetTotals(ctx context.Context, req *connect.Request[cartv1.GetTotalsRequest]) (*connect.Response[cartv1.GetTotalsResponse], error) {
+	if err := s.totals.Await(ctx, req); err != nil { // no-op without the header
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT sku, quantity FROM cart_lines WHERE cart_id = $1`, req.Msg.GetCartId())
+	row := s.db.QueryRowContext(ctx, `SELECT items FROM cart_totals WHERE cart_id = $1`, req.Msg.GetCartId())
 	// ...
 }
 ```
 
-`Await` returns immediately for inline projections and when the header is
-absent; it honours the context's deadline.
+`Await` honours the context's deadline.
 
 ## 6. The application
 
@@ -254,14 +275,16 @@ func main() {
 	// ...
 	app := urdr.New(postgres.New(db))
 	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
-	lines := app.Projection("cart_lines", urdr.Inline)
+	lines := urdr.NewInline(app, "cart_lines")
 	urdr.On(lines, carts, projectCartLines)
+	totals := urdr.NewBackground(app, "cart_totals")
+	urdr.On(totals, carts, projectCartTotals)
 
 	if err := app.Migrate(ctx); err != nil { /* ... */ }
 	go app.Run(ctx) // background projections; returns when ctx ends
 
 	mux := http.NewServeMux()
-	mux.Handle(cartv1connect.NewCartServiceHandler(&cartServer{carts: carts, lines: lines, db: db}))
+	mux.Handle(cartv1connect.NewCartServiceHandler(newCartServer(carts, totals, db)))
 	http.ListenAndServe(":8080", h2c.NewHandler(mux, &http2.Server{}))
 }
 ```
@@ -273,16 +296,31 @@ Options on `urdr.New`, each with a default:
 | `urdr.WithMaxAttempts(n)` | 5 | Decisions per command before `Aborted` |
 | `urdr.WithCommandIDRetention(d)` | forever | How long `Idempotency-Key`s are kept |
 
-## 7. Packages
+## 7. What the compiler checks
+
+| Mistake | Caught by |
+| --- | --- |
+| A handler returns another stream type's event | compiler (`[]E`) |
+| `Apply` or a projection handles another stream type's event | compiler (`Which…()` case type) |
+| A handler is bound to a stream of another state type | compiler (`Decide[S, E, C]`) |
+| An RPC passes a request of another command type | compiler (`Command[S, C]`) |
+| The stream id comes from another message's field | compiler (`func(C) string`) |
+| Waiting on an inline projection | compiler (`Await` only on `Background`) |
+| `Execute`'s result read as another state type | compiler (`Result[S]`) |
+| An event left out of a `switch` | `exhaustive` linter |
+
+Not checkable by types: that a handler calls no external service.
+
+## 8. Packages
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App`, `Stream`, `Handle`, `Execute`, `Projection`, `On`, `Envelope` |
+| `github.com/mashiro/urdr` | `App`, `Stream`, `Command`, `Inline`, `Background`, `On`, `Envelope`, `Result` |
 | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `CommandResult` |
 | `github.com/mashiro/urdr/examples/cart` | The shopping-cart example |
 
-## 8. The adapter contract
+## 9. The adapter contract
 
 What a database adapter implements (not used by application developers):
 
