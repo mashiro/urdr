@@ -414,6 +414,7 @@ Spans:
 | `urdr.react <reactor>` | a child of the command that appended the event | `urdr.reactor`, `urdr.stream`, `urdr.position` |
 | `urdr.scheduled <message>` | a child of the reaction that scheduled it | `urdr.command` |
 | `urdr.project <projection>` | one per event a background projection applies, a child of the command that appended it | `urdr.projection`, `urdr.stream`, `urdr.position` |
+| `urdr.deliver <stream type>` | one per event `EventService` sends, a child of the subscription's request, linked to the command that appended the event | `urdr.stream`, `urdr.position` |
 
 So a request, its command, the background projections and reactions of
 its events, the commands they send and the ones they schedule form one

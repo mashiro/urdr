@@ -15,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mashiro/urdr"
+	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 )
 
@@ -234,5 +235,38 @@ func TestARepeatedCommandIsTracedAsReplayed(t *testing.T) {
 		if outcomes[want] != 1 {
 			t.Errorf("%q: %d spans, want 1 (all: %v)", want, outcomes[want], outcomes)
 		}
+	}
+}
+
+func TestADeliveredEventLinksToTheCommandThatAppendedIt(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tr := newTraced(t)
+	tr.migrate(t)
+	client := eventClient(t, tr.fixture)
+
+	res, err := tr.deposit.Execute(ctx, depositReq("1", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := client.Subscribe(ctx, &urdrv1.SubscribeRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stream.Close() }()
+	receive(t, stream, 1)
+
+	command := tr.span(t, "urdr.command urdrtest.v1.DepositRequest")
+	delivery := tr.span(t, "urdr.deliver account")
+	if delivery.SpanKind() != trace.SpanKindProducer {
+		t.Errorf("delivery span kind = %v, want producer", delivery.SpanKind())
+	}
+	if attr(delivery, "urdr.position").AsInt64() != int64(res.Position) {
+		t.Errorf("delivery attributes = %v", delivery.Attributes())
+	}
+	links := delivery.Links()
+	if len(links) != 1 || links[0].SpanContext.SpanID() != command.SpanContext().SpanID() {
+		t.Errorf("delivery links %v, want the command's span", links)
 	}
 }

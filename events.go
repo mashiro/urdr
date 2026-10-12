@@ -5,6 +5,8 @@ import (
 	"errors"
 
 	"connectrpc.com/connect/v2"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -71,18 +73,7 @@ func (s *EventService) Subscribe(ctx context.Context, req *urdrv1.SubscribeReque
 		if !ok {
 			return nil
 		}
-		data, err := x.encode(r)
-		if err != nil {
-			return engine.Failure(err)
-		}
-		return stream.Send(urdrv1.SubscribeResponse_builder{Event: urdrv1.Event_builder{
-			StreamType: r.Stream.Type,
-			StreamId:   r.Stream.ID,
-			Version:    r.Version,
-			Position:   r.Position,
-			RecordedAt: timestamppb.New(r.RecordedAt),
-			Event:      &anypb.Any{TypeUrl: "type.googleapis.com/" + x.union, Value: data},
-		}.Build()}.Build())
+		return s.deliver(ctx, stream, x, r)
 	})
 	switch {
 	case errors.Is(err, store.ErrUnknownPosition):
@@ -92,4 +83,35 @@ func (s *EventService) Subscribe(ctx context.Context, req *urdrv1.SubscribeReque
 	default:
 		return err
 	}
+}
+
+// deliver sends one event to a subscriber, in a span of the subscription
+// that links to the command that appended the event: the delivery belongs to
+// the subscriber's request, and the link leads back to where the event came
+// from.
+func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventServiceSubscribeServerStream, x exposure, r store.Record) (err error) {
+	var links []trace.Link
+	if sc := remote(r.TraceContext); sc.IsValid() {
+		links = append(links, trace.Link{SpanContext: sc})
+	}
+	_, span := s.app.telemetry.tracer.Start(ctx, "urdr.deliver "+r.Stream.Type, trace.WithSpanKind(trace.SpanKindProducer),
+		trace.WithLinks(links...), trace.WithAttributes(streamAttr(r.Stream.String()), attribute.Int64("urdr.position", int64(r.Position))))
+	defer func() {
+		if err != nil {
+			fail(span, err)
+		}
+		span.End()
+	}()
+	data, err := x.encode(r)
+	if err != nil {
+		return engine.Failure(err)
+	}
+	return stream.Send(urdrv1.SubscribeResponse_builder{Event: urdrv1.Event_builder{
+		StreamType: r.Stream.Type,
+		StreamId:   r.Stream.ID,
+		Version:    r.Version,
+		Position:   r.Position,
+		RecordedAt: timestamppb.New(r.RecordedAt),
+		Event:      &anypb.Any{TypeUrl: "type.googleapis.com/" + x.union, Value: data},
+	}.Build()}.Build())
 }
