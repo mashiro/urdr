@@ -53,7 +53,8 @@ func TestReactorSendsACommandOncePerEventAcrossRetries(t *testing.T) {
 			if calls.Add(1) == 1 {
 				return errors.New("crashed after sending")
 			}
-		case testv1.AccountEvent_Deposited_case, testv1.AccountEvent_Withdrawn_case:
+		case testv1.AccountEvent_Deposited_case, testv1.AccountEvent_Withdrawn_case,
+			testv1.AccountEvent_MoneyIn_case, testv1.AccountEvent_Referred_case:
 		}
 		return nil
 	})
@@ -147,7 +148,8 @@ func TestScheduledCommandRunsWhenDue(t *testing.T) {
 			if calls.Add(1) == 1 {
 				return errors.New("crashed after scheduling")
 			}
-		case testv1.AccountEvent_Deposited_case, testv1.AccountEvent_Withdrawn_case:
+		case testv1.AccountEvent_Deposited_case, testv1.AccountEvent_Withdrawn_case,
+			testv1.AccountEvent_MoneyIn_case, testv1.AccountEvent_Referred_case:
 		}
 		return nil
 	})

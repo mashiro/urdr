@@ -72,11 +72,15 @@ projections in plain Go using the generated types. The developer API is in
   binary protobuf identifies fields by number. (protojson identifies fields
   by name, so a rename would break old events.)
 - **Schema changes** beyond proto's rules (splitting a field, changing its
-  meaning): an application registers an upcaster from the old message to
-  the new one; old events are upcast when read.
+  meaning): the new shape is a new case of the union, and an application
+  registers an upcaster rewriting the old case into it; old events are
+  upcast wherever they are read, and stay stored as written.
 - **Personal data** (a user asks to be forgotten, but their name is inside
-  stored events): opt-in crypto-shredding — marked fields are encrypted
-  with a per-subject key, and deleting the key makes them unreadable.
+  stored events): opt-in crypto-shredding — fields marked in the proto are
+  encrypted with a per-subject key (the subject is the stream, or the
+  person a field of the event names), and deleting the key makes them read
+  as empty. Snapshots of streams holding a forgotten subject's data are
+  dropped and not written again.
 
 ## 5. Projections and queries
 
@@ -113,9 +117,9 @@ projections in plain Go using the generated types. The developer API is in
 
 ## 7. Snapshots
 
-Opt-in per stream type, for long streams. A snapshot stores the state with
-a version of the state type; when the state type changes, old snapshots are
-ignored and the state is rebuilt from events.
+Opt-in per stream type, for long streams. A snapshot stores the state, as
+JSON, with a version of the state type; when the state type changes, old
+snapshots are ignored and the state is rebuilt from events.
 
 ## 8. Keeping scale-out possible
 
@@ -132,7 +136,7 @@ Not built now; the design only keeps it open:
 1. (Done) Commands (§3), events with binary encoding (§4), projections and queries
    (§5), the PostgreSQL adapter, and the shopping-cart example application.
 2. (Done) Reactors, process managers and subscriptions (§6).
-3. Snapshots (§7), upcasters and crypto-shredding (§4).
+3. (Done) Snapshots (§7), upcasters and crypto-shredding (§4).
 
 ## Not in scope (unless the owner adds it)
 

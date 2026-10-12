@@ -1,4 +1,4 @@
-# urdr — Developer API (milestones 1 and 2)
+# urdr — Developer API
 
 The Go API an application developer uses, designed from [SPEC.md](SPEC.md).
 The example application in [examples/cart](../examples/cart) uses all of it.
@@ -334,7 +334,61 @@ for stream.Receive() {
 Authorize subscribers with Connect interceptors. A relay to Kafka or similar
 is built on this RPC; urdr does not ship one.
 
-## 8. The application
+## 8. Changing events, snapshots and personal data
+
+**Changing an event's shape** beyond what proto allows (splitting a field,
+changing its meaning): add the new shape as a new case of the union, keep
+the old case, and register an upcaster. Every read — the state,
+projections, reactors, subscriptions — gets the new case; what is stored
+stays as written.
+
+```go
+carts.Upcast(func(e *cartv1.CartEvent) *cartv1.CartEvent {
+	if old := e.GetItemAdded(); old != nil {
+		return cartv1.CartEvent_builder{ItemAddedV2: /* from old */}.Build()
+	}
+	return e
+})
+```
+
+The old case still has to be listed in a `switch` (the `exhaustive` linter),
+with an empty body.
+
+**Snapshots**, for long streams: the state is stored every n versions, and
+loading reads only the events after the latest snapshot. The state is
+stored as JSON (exported fields); change the state version when its shape
+changes, and older snapshots are ignored.
+
+```go
+carts.SnapshotEvery(100, "cart-v1")
+```
+
+**Personal data**: mark string or bytes fields in the proto. They are
+stored encrypted with a key per subject — the stream (e.g. `account-1`), or
+the person a field of the same event names.
+
+```proto
+import "urdr/v1/options.proto";
+
+message Opened {
+  string email = 1 [(urdr.v1.personal) = {}];
+}
+message Referred {
+  string referrer_id = 1;
+  string referrer_email = 2 [(urdr.v1.personal).subject_field = "referrer_id"];
+}
+```
+
+```go
+err := app.Forget(ctx, "account-1")
+```
+
+After `Forget`, the subject's fields read as empty everywhere, and the
+snapshots of streams holding its data are dropped and not written again.
+Read-model tables already written are the application's to clean (a
+reactor can do it).
+
+## 9. The application
 
 ```go
 func main() {
@@ -370,7 +424,7 @@ Options on `urdr.New`, each with a default:
 | `urdr.WithMaxAttempts(n)` | 5 | Decisions per command before `Aborted` |
 | `urdr.WithCommandIDRetention(d)` | forever | How long command ids' outcomes are kept |
 
-## 9. What the compiler checks
+## 10. What the compiler checks
 
 | Mistake | Caught by |
 | --- | --- |
@@ -386,29 +440,37 @@ Options on `urdr.New`, each with a default:
 | A reaction handles another stream type's event | compiler (`Reaction[E]`) |
 | A command is sent or scheduled without the event causing it | compiler (`Cause`) |
 | A subscription exposes something that is not a stream type | compiler (`Exposed`) |
+| An upcaster turns events into another stream type's | compiler (`Upcast(func(E) E)`) |
+| A field marked as personal data cannot hold ciphertext | `NewStream` panics at startup |
 | An event left out of a `switch` | `exhaustive` linter |
 
 Not checkable by types: that a handler calls no external service.
 
-## 10. Packages
+## 11. Packages
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App`, `Stream`, `Command`, `Respond`, `Handler`, `Inline`, `Background`, `On`, `Envelope`, `Result`, `Reactor`, `React`, `Reaction`, `Skip`, `EventService` |
+| `github.com/mashiro/urdr` | `App`, `Stream`, `Command`, `Respond`, `Handler`, `Inline`, `Background`, `On`, `Envelope`, `Result`, `Reactor`, `React`, `Reaction`, `Skip`, `EventService`; `Stream.Upcast`, `Stream.SnapshotEvery`, `App.Forget` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
 | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter |
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
-| `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService` |
+| `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService` and the `personal` field option |
 | `github.com/mashiro/urdr/examples/cart` | The shopping-cart example |
 
-## 11. The adapter contract
+## 12. The adapter contract
 
 What a database adapter implements: the `store.Store` interface (not used by
 application developers, who only pass an adapter to `urdr.New`). It is a
 public package so that adapters for other databases can live outside this
 module.
 
-- Load a stream's events in order.
+- Load a stream's events after a version, in order; load and save snapshots
+  per state version.
+- Create and look up subject keys, recording which streams hold each
+  subject's data; forget a subject by deleting its key and those streams'
+  snapshots, and never save a snapshot of a stream holding a forgotten
+  subject's data (PostgreSQL: saving locks the stream's subject keys, so a
+  concurrent forget waits and then deletes the new snapshot too).
 - In one transaction: check the expected version, append events (assigning
   versions and global positions), record the command id and its result,
   and give the transaction to inline projections; a version mismatch is a

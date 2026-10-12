@@ -18,9 +18,28 @@ type Store interface {
 	// repeatedly.
 	Migrate(ctx context.Context) error
 
-	// Load returns a stream's events in version order, up to and including
-	// version upTo (every event when upTo is 0).
-	Load(ctx context.Context, stream StreamRef, upTo uint64) ([]Record, error)
+	// Load returns a stream's events after version after in version order,
+	// up to and including version upTo (to the last when upTo is 0).
+	Load(ctx context.Context, stream StreamRef, after, upTo uint64) ([]Record, error)
+
+	// LoadSnapshot returns a stream's snapshot written for the state
+	// version, if there is one at or before version upTo (any when upTo is
+	// 0).
+	LoadSnapshot(ctx context.Context, stream StreamRef, stateVersion string, upTo uint64) (Snapshot, bool, error)
+
+	// SaveSnapshot stores a stream's snapshot for the state version unless
+	// a later one is stored, or the stream holds data of a forgotten
+	// subject.
+	SaveSnapshot(ctx context.Context, stream StreamRef, stateVersion string, s Snapshot) error
+
+	// SubjectKeys returns the encryption keys of the subjects that have one.
+	// With a stream, it first creates the missing keys and records that the
+	// stream holds the subjects' data.
+	SubjectKeys(ctx context.Context, subjects []string, stream *StreamRef) (map[string][]byte, error)
+
+	// Forget deletes the subject's key, and the snapshots of the streams
+	// holding its data.
+	Forget(ctx context.Context, subject string) error
 
 	// Append, in one transaction: reserves the command's outcome when there
 	// is one (ErrDuplicateCommand when its key is already recorded and not
@@ -105,6 +124,12 @@ type Scheduled struct {
 	Command string
 	Data    []byte
 	Due     time.Time
+}
+
+// Snapshot is a stream's state at a version, encoded.
+type Snapshot struct {
+	Version uint64
+	Data    []byte
 }
 
 // StreamRef names a stream.

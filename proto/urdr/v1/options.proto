@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+package urdr.v1;
+
+import "google/protobuf/descriptor.proto";
+
+// Marks an event field as personal data: urdr stores it encrypted with a key
+// per subject (a person), and once the subject is forgotten the field reads
+// as empty. Only string and bytes fields can be marked.
+message PersonalData {
+  // The field of the same message holding the subject's id; empty for the
+  // stream id.
+  string subject_field = 1;
+}
+
+extend google.protobuf.FieldOptions {
+  PersonalData personal = 51200;
+}

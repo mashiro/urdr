@@ -18,9 +18,12 @@ import (
 
 // Account is the domain urdr's tests run on.
 type Account struct {
-	Open    bool
-	Email   string
-	Balance int64
+	Open          bool
+	Email         string
+	ReferrerEmail string
+	Balance       int64
+	// MoneyIns counts the deposits seen as MoneyIn, the newer shape.
+	MoneyIns int
 }
 
 func (a Account) Apply(e *testv1.AccountEvent) Account {
@@ -32,8 +35,19 @@ func (a Account) Apply(e *testv1.AccountEvent) Account {
 		a.Balance += e.GetDeposited().GetAmount()
 	case testv1.AccountEvent_Withdrawn_case:
 		a.Balance -= e.GetWithdrawn().GetAmount()
+	case testv1.AccountEvent_MoneyIn_case:
+		a.Balance += e.GetMoneyIn().GetCents() / 100
+		a.MoneyIns++
+	case testv1.AccountEvent_Referred_case:
+		a.ReferrerEmail = e.GetReferred().GetReferrerEmail()
 	}
 	return a
+}
+
+func (a Account) Refer(_ context.Context, cmd *testv1.ReferRequest) ([]*testv1.AccountEvent, error) {
+	return urdr.Events(testv1.AccountEvent_builder{
+		Referred: testv1.Referred_builder{ReferrerId: cmd.GetReferrerId(), ReferrerEmail: cmd.GetReferrerEmail()}.Build(),
+	}.Build()), nil
 }
 
 func (a Account) OpenAccount(_ context.Context, cmd *testv1.OpenRequest) ([]*testv1.AccountEvent, error) {
@@ -73,6 +87,7 @@ type fixture struct {
 	open     *urdr.Command[Account, testv1.OpenRequest]
 	deposit  *urdr.Command[Account, testv1.DepositRequest]
 	withdraw *urdr.Command[Account, testv1.WithdrawRequest]
+	refer    *urdr.Command[Account, testv1.ReferRequest]
 }
 
 func newFixture(t *testing.T, opts ...urdr.Option) *fixture {
@@ -93,6 +108,7 @@ func newFixture(t *testing.T, opts ...urdr.Option) *fixture {
 			urdr.CommandID((*testv1.DepositRequest).GetCommandId)),
 		withdraw: urdr.NewCommand(accounts, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw,
 			urdr.CommandID((*testv1.WithdrawRequest).GetCommandId)),
+		refer: urdr.NewCommand(accounts, (*testv1.ReferRequest).GetAccountId, Account.Refer),
 	}
 }
 
@@ -106,6 +122,9 @@ func projectBalances(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.Ac
 		change = e.Event.GetDeposited().GetAmount()
 	case testv1.AccountEvent_Withdrawn_case:
 		change = -e.Event.GetWithdrawn().GetAmount()
+	case testv1.AccountEvent_MoneyIn_case:
+		change = e.Event.GetMoneyIn().GetCents() / 100
+	case testv1.AccountEvent_Referred_case:
 	}
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO balances (account_id, balance) VALUES ($1, $2)

@@ -71,7 +71,7 @@ func (c *cause) nextKey() string {
 // React makes the reactor handle the stream type's events with fn.
 func React[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], fn func(ctx context.Context, r Reaction[E]) error) {
 	r.handlers[stream.typ] = append(r.handlers[stream.typ], func(ctx context.Context, rec store.Record, c *cause) error {
-		e, err := stream.decode(rec)
+		e, err := stream.decode(ctx, rec)
 		if err != nil {
 			return err
 		}

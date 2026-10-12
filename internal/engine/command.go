@@ -34,6 +34,8 @@ type Command[S any] struct {
 
 // Result is what a command did.
 type Result[S any] struct {
+	// Before is the stream's version before the command.
+	Before   uint64
 	Version  uint64
 	Position uint64
 	State    S
@@ -79,7 +81,7 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 		case err != nil:
 			return Result[S]{}, Internal(err)
 		}
-		res := Result[S]{Version: version + uint64(len(records)), State: next}
+		res := Result[S]{Before: version, Version: version + uint64(len(records)), State: next}
 		if len(records) > 0 {
 			res.Position = records[len(records)-1].Position
 		}
@@ -126,7 +128,7 @@ func replay[S any](ctx context.Context, c Command[S], o store.Outcome) (Result[S
 	if o.Code != 0 {
 		return Result[S]{}, connect.NewError(o.Code, errors.New(o.Message))
 	}
-	res := Result[S]{Version: o.Version, Position: o.Position}
+	res := Result[S]{Before: o.Version, Version: o.Version, Position: o.Position}
 	if o.Version > 0 {
 		state, _, err := c.Fold(ctx, o.Version)
 		if err != nil {

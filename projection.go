@@ -49,7 +49,7 @@ type Projection interface {
 // On makes the projection apply the stream type's events with fn.
 func On[S State[S, E], E proto.Message](p Projection, stream *Stream[S, E], fn func(ctx context.Context, tx *sql.Tx, e Envelope[E]) error) {
 	p.on(stream.typ, func(ctx context.Context, tx *sql.Tx, r store.Record) error {
-		e, err := stream.decode(r)
+		e, err := stream.decode(ctx, r)
 		if err != nil {
 			return err
 		}

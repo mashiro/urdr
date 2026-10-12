@@ -52,3 +52,27 @@ CREATE TABLE IF NOT EXISTS urdr_schedule (
 );
 
 CREATE INDEX IF NOT EXISTS urdr_schedule_due ON urdr_schedule (due_at);
+
+CREATE TABLE IF NOT EXISTS urdr_snapshots (
+    stream_type text NOT NULL,
+    stream_id text NOT NULL,
+    -- The state type's version the snapshot was written for.
+    state_version text NOT NULL,
+    version bigint NOT NULL,
+    data bytea NOT NULL,
+    PRIMARY KEY (stream_type, stream_id, state_version)
+);
+
+CREATE TABLE IF NOT EXISTS urdr_subject_keys (
+    subject text PRIMARY KEY,
+    key bytea NOT NULL
+);
+
+-- The streams holding each subject's data; kept after the subject is
+-- forgotten, so those streams are no longer snapshotted.
+CREATE TABLE IF NOT EXISTS urdr_subject_streams (
+    subject text NOT NULL,
+    stream_type text NOT NULL,
+    stream_id text NOT NULL,
+    PRIMARY KEY (subject, stream_type, stream_id)
+);

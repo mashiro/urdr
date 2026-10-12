@@ -26,7 +26,8 @@ type Command[S, M any] struct {
 	commandID func(*M) string
 	encode    func(*M) ([]byte, error)
 	fold      func(ctx context.Context, id string, upTo uint64) (S, uint64, error)
-	decide    func(ctx context.Context, state S, cmd *M) ([]store.NewEvent, S, error)
+	decide    func(ctx context.Context, ref store.StreamRef, state S, cmd *M) ([]store.NewEvent, S, error)
+	snapshot  func(ctx context.Context, ref store.StreamRef, before, version uint64, state S)
 }
 
 // Result is what a command did.
@@ -68,23 +69,24 @@ func NewCommand[S State[S, E], E proto.Message, M any, C interface {
 		opt(&o)
 	}
 	c := &Command[S, M]{
-		app:    stream.app,
-		typ:    stream.typ,
-		name:   string(C(new(M)).ProtoReflect().Descriptor().FullName()),
-		id:     func(m *M) string { return id(C(m)) },
-		encode: func(m *M) ([]byte, error) { return proto.Marshal(C(m)) },
-		fold:   stream.fold,
-		decide: func(ctx context.Context, state S, cmd *M) ([]store.NewEvent, S, error) {
+		app:      stream.app,
+		typ:      stream.typ,
+		name:     string(C(new(M)).ProtoReflect().Descriptor().FullName()),
+		id:       func(m *M) string { return id(C(m)) },
+		encode:   func(m *M) ([]byte, error) { return proto.Marshal(C(m)) },
+		fold:     stream.fold,
+		snapshot: stream.snapshot,
+		decide: func(ctx context.Context, ref store.StreamRef, state S, cmd *M) ([]store.NewEvent, S, error) {
 			events, err := decide(state, ctx, C(cmd))
 			if err != nil {
 				return nil, state, err
 			}
 			out := make([]store.NewEvent, len(events))
 			for i, e := range events {
-				if out[i], err = stream.encode(e); err != nil {
+				if out[i], err = stream.encode(ctx, ref, e); err != nil {
 					return nil, state, engine.InternalError{Err: err}
 				}
-				state = state.Apply(e)
+				state = state.Apply(stream.current(e))
 			}
 			return out, state, nil
 		},
@@ -143,13 +145,14 @@ func (c *Command[S, M]) execute(ctx context.Context, cmd *M, key string) (Result
 			return c.fold(ctx, ref.ID, upTo)
 		},
 		Decide: func(ctx context.Context, state S) ([]store.NewEvent, S, error) {
-			return c.decide(ctx, state, cmd)
+			return c.decide(ctx, ref, state, cmd)
 		},
 		Inline: c.app.applyInline(c.typ),
 	})
 	if err != nil {
 		return Result[S]{}, err
 	}
+	c.snapshot(ctx, ref, res.Before, res.Version, res.State)
 	return Result[S]{StreamID: ref.String(), Version: res.Version, Position: res.Position, State: res.State}, nil
 }
 

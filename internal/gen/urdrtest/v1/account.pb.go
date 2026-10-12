@@ -7,6 +7,7 @@
 package urdrtestv1
 
 import (
+	_ "github.com/mashiro/urdr/gen/urdr/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -605,6 +606,92 @@ func (b0 EmptyEventRequest_builder) Build() *EmptyEventRequest {
 	return m0
 }
 
+// Records who referred the account's owner.
+type ReferRequest struct {
+	state                    protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_AccountId     string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3"`
+	xxx_hidden_ReferrerId    string                 `protobuf:"bytes,2,opt,name=referrer_id,json=referrerId,proto3"`
+	xxx_hidden_ReferrerEmail string                 `protobuf:"bytes,3,opt,name=referrer_email,json=referrerEmail,proto3"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
+}
+
+func (x *ReferRequest) Reset() {
+	*x = ReferRequest{}
+	mi := &file_urdrtest_v1_account_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReferRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReferRequest) ProtoMessage() {}
+
+func (x *ReferRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_urdrtest_v1_account_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *ReferRequest) GetAccountId() string {
+	if x != nil {
+		return x.xxx_hidden_AccountId
+	}
+	return ""
+}
+
+func (x *ReferRequest) GetReferrerId() string {
+	if x != nil {
+		return x.xxx_hidden_ReferrerId
+	}
+	return ""
+}
+
+func (x *ReferRequest) GetReferrerEmail() string {
+	if x != nil {
+		return x.xxx_hidden_ReferrerEmail
+	}
+	return ""
+}
+
+func (x *ReferRequest) SetAccountId(v string) {
+	x.xxx_hidden_AccountId = v
+}
+
+func (x *ReferRequest) SetReferrerId(v string) {
+	x.xxx_hidden_ReferrerId = v
+}
+
+func (x *ReferRequest) SetReferrerEmail(v string) {
+	x.xxx_hidden_ReferrerEmail = v
+}
+
+type ReferRequest_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	AccountId     string
+	ReferrerId    string
+	ReferrerEmail string
+}
+
+func (b0 ReferRequest_builder) Build() *ReferRequest {
+	m0 := &ReferRequest{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_AccountId = b.AccountId
+	x.xxx_hidden_ReferrerId = b.ReferrerId
+	x.xxx_hidden_ReferrerEmail = b.ReferrerEmail
+	return m0
+}
+
 // Deposits after another command on the same account.
 type ContendedDepositRequest struct {
 	state                protoimpl.MessageState `protogen:"opaque.v1"`
@@ -616,7 +703,7 @@ type ContendedDepositRequest struct {
 
 func (x *ContendedDepositRequest) Reset() {
 	*x = ContendedDepositRequest{}
-	mi := &file_urdrtest_v1_account_proto_msgTypes[8]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -628,7 +715,7 @@ func (x *ContendedDepositRequest) String() string {
 func (*ContendedDepositRequest) ProtoMessage() {}
 
 func (x *ContendedDepositRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_urdrtest_v1_account_proto_msgTypes[8]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -686,7 +773,7 @@ type AccountEvent struct {
 
 func (x *AccountEvent) Reset() {
 	*x = AccountEvent{}
-	mi := &file_urdrtest_v1_account_proto_msgTypes[9]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -698,7 +785,7 @@ func (x *AccountEvent) String() string {
 func (*AccountEvent) ProtoMessage() {}
 
 func (x *AccountEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_urdrtest_v1_account_proto_msgTypes[9]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -736,6 +823,24 @@ func (x *AccountEvent) GetWithdrawn() *Withdrawn {
 	return nil
 }
 
+func (x *AccountEvent) GetMoneyIn() *MoneyIn {
+	if x != nil {
+		if x, ok := x.xxx_hidden_Event.(*accountEvent_MoneyIn); ok {
+			return x.MoneyIn
+		}
+	}
+	return nil
+}
+
+func (x *AccountEvent) GetReferred() *Referred {
+	if x != nil {
+		if x, ok := x.xxx_hidden_Event.(*accountEvent_Referred); ok {
+			return x.Referred
+		}
+	}
+	return nil
+}
+
 func (x *AccountEvent) SetOpened(v *Opened) {
 	if v == nil {
 		x.xxx_hidden_Event = nil
@@ -758,6 +863,22 @@ func (x *AccountEvent) SetWithdrawn(v *Withdrawn) {
 		return
 	}
 	x.xxx_hidden_Event = &accountEvent_Withdrawn{v}
+}
+
+func (x *AccountEvent) SetMoneyIn(v *MoneyIn) {
+	if v == nil {
+		x.xxx_hidden_Event = nil
+		return
+	}
+	x.xxx_hidden_Event = &accountEvent_MoneyIn{v}
+}
+
+func (x *AccountEvent) SetReferred(v *Referred) {
+	if v == nil {
+		x.xxx_hidden_Event = nil
+		return
+	}
+	x.xxx_hidden_Event = &accountEvent_Referred{v}
 }
 
 func (x *AccountEvent) HasEvent() bool {
@@ -791,6 +912,22 @@ func (x *AccountEvent) HasWithdrawn() bool {
 	return ok
 }
 
+func (x *AccountEvent) HasMoneyIn() bool {
+	if x == nil {
+		return false
+	}
+	_, ok := x.xxx_hidden_Event.(*accountEvent_MoneyIn)
+	return ok
+}
+
+func (x *AccountEvent) HasReferred() bool {
+	if x == nil {
+		return false
+	}
+	_, ok := x.xxx_hidden_Event.(*accountEvent_Referred)
+	return ok
+}
+
 func (x *AccountEvent) ClearEvent() {
 	x.xxx_hidden_Event = nil
 }
@@ -813,10 +950,24 @@ func (x *AccountEvent) ClearWithdrawn() {
 	}
 }
 
+func (x *AccountEvent) ClearMoneyIn() {
+	if _, ok := x.xxx_hidden_Event.(*accountEvent_MoneyIn); ok {
+		x.xxx_hidden_Event = nil
+	}
+}
+
+func (x *AccountEvent) ClearReferred() {
+	if _, ok := x.xxx_hidden_Event.(*accountEvent_Referred); ok {
+		x.xxx_hidden_Event = nil
+	}
+}
+
 const AccountEvent_Event_not_set_case case_AccountEvent_Event = 0
 const AccountEvent_Opened_case case_AccountEvent_Event = 1
 const AccountEvent_Deposited_case case_AccountEvent_Event = 2
 const AccountEvent_Withdrawn_case case_AccountEvent_Event = 3
+const AccountEvent_MoneyIn_case case_AccountEvent_Event = 4
+const AccountEvent_Referred_case case_AccountEvent_Event = 5
 
 func (x *AccountEvent) WhichEvent() case_AccountEvent_Event {
 	if x == nil {
@@ -829,6 +980,10 @@ func (x *AccountEvent) WhichEvent() case_AccountEvent_Event {
 		return AccountEvent_Deposited_case
 	case *accountEvent_Withdrawn:
 		return AccountEvent_Withdrawn_case
+	case *accountEvent_MoneyIn:
+		return AccountEvent_MoneyIn_case
+	case *accountEvent_Referred:
+		return AccountEvent_Referred_case
 	default:
 		return AccountEvent_Event_not_set_case
 	}
@@ -841,6 +996,8 @@ type AccountEvent_builder struct {
 	Opened    *Opened
 	Deposited *Deposited
 	Withdrawn *Withdrawn
+	MoneyIn   *MoneyIn
+	Referred  *Referred
 	// -- end of xxx_hidden_Event
 }
 
@@ -857,13 +1014,19 @@ func (b0 AccountEvent_builder) Build() *AccountEvent {
 	if b.Withdrawn != nil {
 		x.xxx_hidden_Event = &accountEvent_Withdrawn{b.Withdrawn}
 	}
+	if b.MoneyIn != nil {
+		x.xxx_hidden_Event = &accountEvent_MoneyIn{b.MoneyIn}
+	}
+	if b.Referred != nil {
+		x.xxx_hidden_Event = &accountEvent_Referred{b.Referred}
+	}
 	return m0
 }
 
 type case_AccountEvent_Event protoreflect.FieldNumber
 
 func (x case_AccountEvent_Event) String() string {
-	md := file_urdrtest_v1_account_proto_msgTypes[9].Descriptor()
+	md := file_urdrtest_v1_account_proto_msgTypes[10].Descriptor()
 	if x == 0 {
 		return "not set"
 	}
@@ -886,11 +1049,23 @@ type accountEvent_Withdrawn struct {
 	Withdrawn *Withdrawn `protobuf:"bytes,3,opt,name=withdrawn,proto3,oneof"`
 }
 
+type accountEvent_MoneyIn struct {
+	MoneyIn *MoneyIn `protobuf:"bytes,4,opt,name=money_in,json=moneyIn,proto3,oneof"`
+}
+
+type accountEvent_Referred struct {
+	Referred *Referred `protobuf:"bytes,5,opt,name=referred,proto3,oneof"`
+}
+
 func (*accountEvent_Opened) isAccountEvent_Event() {}
 
 func (*accountEvent_Deposited) isAccountEvent_Event() {}
 
 func (*accountEvent_Withdrawn) isAccountEvent_Event() {}
+
+func (*accountEvent_MoneyIn) isAccountEvent_Event() {}
+
+func (*accountEvent_Referred) isAccountEvent_Event() {}
 
 type Opened struct {
 	state            protoimpl.MessageState `protogen:"opaque.v1"`
@@ -901,7 +1076,7 @@ type Opened struct {
 
 func (x *Opened) Reset() {
 	*x = Opened{}
-	mi := &file_urdrtest_v1_account_proto_msgTypes[10]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -913,7 +1088,7 @@ func (x *Opened) String() string {
 func (*Opened) ProtoMessage() {}
 
 func (x *Opened) ProtoReflect() protoreflect.Message {
-	mi := &file_urdrtest_v1_account_proto_msgTypes[10]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -958,7 +1133,7 @@ type Deposited struct {
 
 func (x *Deposited) Reset() {
 	*x = Deposited{}
-	mi := &file_urdrtest_v1_account_proto_msgTypes[11]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -970,7 +1145,7 @@ func (x *Deposited) String() string {
 func (*Deposited) ProtoMessage() {}
 
 func (x *Deposited) ProtoReflect() protoreflect.Message {
-	mi := &file_urdrtest_v1_account_proto_msgTypes[11]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1015,7 +1190,7 @@ type Withdrawn struct {
 
 func (x *Withdrawn) Reset() {
 	*x = Withdrawn{}
-	mi := &file_urdrtest_v1_account_proto_msgTypes[12]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1027,7 +1202,7 @@ func (x *Withdrawn) String() string {
 func (*Withdrawn) ProtoMessage() {}
 
 func (x *Withdrawn) ProtoReflect() protoreflect.Message {
-	mi := &file_urdrtest_v1_account_proto_msgTypes[12]
+	mi := &file_urdrtest_v1_account_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1063,11 +1238,510 @@ func (b0 Withdrawn_builder) Build() *Withdrawn {
 	return m0
 }
 
+// A deposit in cents, which newer code writes instead of Deposited.
+type MoneyIn struct {
+	state            protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Cents int64                  `protobuf:"varint,1,opt,name=cents,proto3"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *MoneyIn) Reset() {
+	*x = MoneyIn{}
+	mi := &file_urdrtest_v1_account_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MoneyIn) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MoneyIn) ProtoMessage() {}
+
+func (x *MoneyIn) ProtoReflect() protoreflect.Message {
+	mi := &file_urdrtest_v1_account_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *MoneyIn) GetCents() int64 {
+	if x != nil {
+		return x.xxx_hidden_Cents
+	}
+	return 0
+}
+
+func (x *MoneyIn) SetCents(v int64) {
+	x.xxx_hidden_Cents = v
+}
+
+type MoneyIn_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	Cents int64
+}
+
+func (b0 MoneyIn_builder) Build() *MoneyIn {
+	m0 := &MoneyIn{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_Cents = b.Cents
+	return m0
+}
+
+// Another person referred the account's owner.
+type Referred struct {
+	state                    protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_ReferrerId    string                 `protobuf:"bytes,1,opt,name=referrer_id,json=referrerId,proto3"`
+	xxx_hidden_ReferrerEmail string                 `protobuf:"bytes,2,opt,name=referrer_email,json=referrerEmail,proto3"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
+}
+
+func (x *Referred) Reset() {
+	*x = Referred{}
+	mi := &file_urdrtest_v1_account_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Referred) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Referred) ProtoMessage() {}
+
+func (x *Referred) ProtoReflect() protoreflect.Message {
+	mi := &file_urdrtest_v1_account_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *Referred) GetReferrerId() string {
+	if x != nil {
+		return x.xxx_hidden_ReferrerId
+	}
+	return ""
+}
+
+func (x *Referred) GetReferrerEmail() string {
+	if x != nil {
+		return x.xxx_hidden_ReferrerEmail
+	}
+	return ""
+}
+
+func (x *Referred) SetReferrerId(v string) {
+	x.xxx_hidden_ReferrerId = v
+}
+
+func (x *Referred) SetReferrerEmail(v string) {
+	x.xxx_hidden_ReferrerEmail = v
+}
+
+type Referred_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	ReferrerId    string
+	ReferrerEmail string
+}
+
+func (b0 Referred_builder) Build() *Referred {
+	m0 := &Referred{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_ReferrerId = b.ReferrerId
+	x.xxx_hidden_ReferrerEmail = b.ReferrerEmail
+	return m0
+}
+
+// Unions marking personal data where it cannot be, which NewStream refuses.
+type BadKindEvent struct {
+	state            protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Event isBadKindEvent_Event   `protobuf_oneof:"event"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *BadKindEvent) Reset() {
+	*x = BadKindEvent{}
+	mi := &file_urdrtest_v1_account_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BadKindEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BadKindEvent) ProtoMessage() {}
+
+func (x *BadKindEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_urdrtest_v1_account_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *BadKindEvent) GetBad() *BadKind {
+	if x != nil {
+		if x, ok := x.xxx_hidden_Event.(*badKindEvent_Bad); ok {
+			return x.Bad
+		}
+	}
+	return nil
+}
+
+func (x *BadKindEvent) SetBad(v *BadKind) {
+	if v == nil {
+		x.xxx_hidden_Event = nil
+		return
+	}
+	x.xxx_hidden_Event = &badKindEvent_Bad{v}
+}
+
+func (x *BadKindEvent) HasEvent() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Event != nil
+}
+
+func (x *BadKindEvent) HasBad() bool {
+	if x == nil {
+		return false
+	}
+	_, ok := x.xxx_hidden_Event.(*badKindEvent_Bad)
+	return ok
+}
+
+func (x *BadKindEvent) ClearEvent() {
+	x.xxx_hidden_Event = nil
+}
+
+func (x *BadKindEvent) ClearBad() {
+	if _, ok := x.xxx_hidden_Event.(*badKindEvent_Bad); ok {
+		x.xxx_hidden_Event = nil
+	}
+}
+
+const BadKindEvent_Event_not_set_case case_BadKindEvent_Event = 0
+const BadKindEvent_Bad_case case_BadKindEvent_Event = 1
+
+func (x *BadKindEvent) WhichEvent() case_BadKindEvent_Event {
+	if x == nil {
+		return BadKindEvent_Event_not_set_case
+	}
+	switch x.xxx_hidden_Event.(type) {
+	case *badKindEvent_Bad:
+		return BadKindEvent_Bad_case
+	default:
+		return BadKindEvent_Event_not_set_case
+	}
+}
+
+type BadKindEvent_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	// Fields of oneof xxx_hidden_Event:
+	Bad *BadKind
+	// -- end of xxx_hidden_Event
+}
+
+func (b0 BadKindEvent_builder) Build() *BadKindEvent {
+	m0 := &BadKindEvent{}
+	b, x := &b0, m0
+	_, _ = b, x
+	if b.Bad != nil {
+		x.xxx_hidden_Event = &badKindEvent_Bad{b.Bad}
+	}
+	return m0
+}
+
+type case_BadKindEvent_Event protoreflect.FieldNumber
+
+func (x case_BadKindEvent_Event) String() string {
+	md := file_urdrtest_v1_account_proto_msgTypes[16].Descriptor()
+	if x == 0 {
+		return "not set"
+	}
+	return protoimpl.X.MessageFieldStringOf(md, protoreflect.FieldNumber(x))
+}
+
+type isBadKindEvent_Event interface {
+	isBadKindEvent_Event()
+}
+
+type badKindEvent_Bad struct {
+	Bad *BadKind `protobuf:"bytes,1,opt,name=bad,proto3,oneof"`
+}
+
+func (*badKindEvent_Bad) isBadKindEvent_Event() {}
+
+type BadKind struct {
+	state             protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Amount int64                  `protobuf:"varint,1,opt,name=amount,proto3"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *BadKind) Reset() {
+	*x = BadKind{}
+	mi := &file_urdrtest_v1_account_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BadKind) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BadKind) ProtoMessage() {}
+
+func (x *BadKind) ProtoReflect() protoreflect.Message {
+	mi := &file_urdrtest_v1_account_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *BadKind) GetAmount() int64 {
+	if x != nil {
+		return x.xxx_hidden_Amount
+	}
+	return 0
+}
+
+func (x *BadKind) SetAmount(v int64) {
+	x.xxx_hidden_Amount = v
+}
+
+type BadKind_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	Amount int64
+}
+
+func (b0 BadKind_builder) Build() *BadKind {
+	m0 := &BadKind{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_Amount = b.Amount
+	return m0
+}
+
+type BadSubjectEvent struct {
+	state            protoimpl.MessageState  `protogen:"opaque.v1"`
+	xxx_hidden_Event isBadSubjectEvent_Event `protobuf_oneof:"event"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *BadSubjectEvent) Reset() {
+	*x = BadSubjectEvent{}
+	mi := &file_urdrtest_v1_account_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BadSubjectEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BadSubjectEvent) ProtoMessage() {}
+
+func (x *BadSubjectEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_urdrtest_v1_account_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *BadSubjectEvent) GetBad() *BadSubject {
+	if x != nil {
+		if x, ok := x.xxx_hidden_Event.(*badSubjectEvent_Bad); ok {
+			return x.Bad
+		}
+	}
+	return nil
+}
+
+func (x *BadSubjectEvent) SetBad(v *BadSubject) {
+	if v == nil {
+		x.xxx_hidden_Event = nil
+		return
+	}
+	x.xxx_hidden_Event = &badSubjectEvent_Bad{v}
+}
+
+func (x *BadSubjectEvent) HasEvent() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Event != nil
+}
+
+func (x *BadSubjectEvent) HasBad() bool {
+	if x == nil {
+		return false
+	}
+	_, ok := x.xxx_hidden_Event.(*badSubjectEvent_Bad)
+	return ok
+}
+
+func (x *BadSubjectEvent) ClearEvent() {
+	x.xxx_hidden_Event = nil
+}
+
+func (x *BadSubjectEvent) ClearBad() {
+	if _, ok := x.xxx_hidden_Event.(*badSubjectEvent_Bad); ok {
+		x.xxx_hidden_Event = nil
+	}
+}
+
+const BadSubjectEvent_Event_not_set_case case_BadSubjectEvent_Event = 0
+const BadSubjectEvent_Bad_case case_BadSubjectEvent_Event = 1
+
+func (x *BadSubjectEvent) WhichEvent() case_BadSubjectEvent_Event {
+	if x == nil {
+		return BadSubjectEvent_Event_not_set_case
+	}
+	switch x.xxx_hidden_Event.(type) {
+	case *badSubjectEvent_Bad:
+		return BadSubjectEvent_Bad_case
+	default:
+		return BadSubjectEvent_Event_not_set_case
+	}
+}
+
+type BadSubjectEvent_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	// Fields of oneof xxx_hidden_Event:
+	Bad *BadSubject
+	// -- end of xxx_hidden_Event
+}
+
+func (b0 BadSubjectEvent_builder) Build() *BadSubjectEvent {
+	m0 := &BadSubjectEvent{}
+	b, x := &b0, m0
+	_, _ = b, x
+	if b.Bad != nil {
+		x.xxx_hidden_Event = &badSubjectEvent_Bad{b.Bad}
+	}
+	return m0
+}
+
+type case_BadSubjectEvent_Event protoreflect.FieldNumber
+
+func (x case_BadSubjectEvent_Event) String() string {
+	md := file_urdrtest_v1_account_proto_msgTypes[18].Descriptor()
+	if x == 0 {
+		return "not set"
+	}
+	return protoimpl.X.MessageFieldStringOf(md, protoreflect.FieldNumber(x))
+}
+
+type isBadSubjectEvent_Event interface {
+	isBadSubjectEvent_Event()
+}
+
+type badSubjectEvent_Bad struct {
+	Bad *BadSubject `protobuf:"bytes,1,opt,name=bad,proto3,oneof"`
+}
+
+func (*badSubjectEvent_Bad) isBadSubjectEvent_Event() {}
+
+type BadSubject struct {
+	state            protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Email string                 `protobuf:"bytes,1,opt,name=email,proto3"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *BadSubject) Reset() {
+	*x = BadSubject{}
+	mi := &file_urdrtest_v1_account_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BadSubject) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BadSubject) ProtoMessage() {}
+
+func (x *BadSubject) ProtoReflect() protoreflect.Message {
+	mi := &file_urdrtest_v1_account_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *BadSubject) GetEmail() string {
+	if x != nil {
+		return x.xxx_hidden_Email
+	}
+	return ""
+}
+
+func (x *BadSubject) SetEmail(v string) {
+	x.xxx_hidden_Email = v
+}
+
+type BadSubject_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	Email string
+}
+
+func (b0 BadSubject_builder) Build() *BadSubject {
+	m0 := &BadSubject{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_Email = b.Email
+	return m0
+}
+
 var File_urdrtest_v1_account_proto protoreflect.FileDescriptor
 
 const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"\n" +
-	"\x19urdrtest/v1/account.proto\x12\vurdrtest.v1\"a\n" +
+	"\x19urdrtest/v1/account.proto\x12\vurdrtest.v1\x1a\x15urdr/v1/options.proto\"a\n" +
 	"\vOpenRequest\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x01 \x01(\tR\taccountId\x12\x14\n" +
@@ -1100,29 +1774,56 @@ const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"account_id\x18\x01 \x01(\tR\taccountId\"2\n" +
 	"\x11EmptyEventRequest\x12\x1d\n" +
 	"\n" +
-	"account_id\x18\x01 \x01(\tR\taccountId\"P\n" +
+	"account_id\x18\x01 \x01(\tR\taccountId\"u\n" +
+	"\fReferRequest\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x01 \x01(\tR\taccountId\x12\x1f\n" +
+	"\vreferrer_id\x18\x02 \x01(\tR\n" +
+	"referrerId\x12%\n" +
+	"\x0ereferrer_email\x18\x03 \x01(\tR\rreferrerEmail\"P\n" +
 	"\x17ContendedDepositRequest\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x01 \x01(\tR\taccountId\x12\x16\n" +
-	"\x06amount\x18\x02 \x01(\x03R\x06amount\"\xb6\x01\n" +
+	"\x06amount\x18\x02 \x01(\x03R\x06amount\"\x9e\x02\n" +
 	"\fAccountEvent\x12-\n" +
 	"\x06opened\x18\x01 \x01(\v2\x13.urdrtest.v1.OpenedH\x00R\x06opened\x126\n" +
 	"\tdeposited\x18\x02 \x01(\v2\x16.urdrtest.v1.DepositedH\x00R\tdeposited\x126\n" +
-	"\twithdrawn\x18\x03 \x01(\v2\x16.urdrtest.v1.WithdrawnH\x00R\twithdrawnB\a\n" +
-	"\x05event\"\x1e\n" +
-	"\x06Opened\x12\x14\n" +
-	"\x05email\x18\x01 \x01(\tR\x05email\"#\n" +
+	"\twithdrawn\x18\x03 \x01(\v2\x16.urdrtest.v1.WithdrawnH\x00R\twithdrawn\x121\n" +
+	"\bmoney_in\x18\x04 \x01(\v2\x14.urdrtest.v1.MoneyInH\x00R\amoneyIn\x123\n" +
+	"\breferred\x18\x05 \x01(\v2\x15.urdrtest.v1.ReferredH\x00R\breferredB\a\n" +
+	"\x05event\"$\n" +
+	"\x06Opened\x12\x1a\n" +
+	"\x05email\x18\x01 \x01(\tB\x04\x82\x80\x19\x00R\x05email\"#\n" +
 	"\tDeposited\x12\x16\n" +
 	"\x06amount\x18\x01 \x01(\x03R\x06amount\"#\n" +
 	"\tWithdrawn\x12\x16\n" +
-	"\x06amount\x18\x01 \x01(\x03R\x06amount2\xdc\x01\n" +
+	"\x06amount\x18\x01 \x01(\x03R\x06amount\"\x1f\n" +
+	"\aMoneyIn\x12\x14\n" +
+	"\x05cents\x18\x01 \x01(\x03R\x05cents\"e\n" +
+	"\bReferred\x12\x1f\n" +
+	"\vreferrer_id\x18\x01 \x01(\tR\n" +
+	"referrerId\x128\n" +
+	"\x0ereferrer_email\x18\x02 \x01(\tB\x11\x82\x80\x19\r\n" +
+	"\vreferrer_idR\rreferrerEmail\"A\n" +
+	"\fBadKindEvent\x12(\n" +
+	"\x03bad\x18\x01 \x01(\v2\x14.urdrtest.v1.BadKindH\x00R\x03badB\a\n" +
+	"\x05event\"'\n" +
+	"\aBadKind\x12\x1c\n" +
+	"\x06amount\x18\x01 \x01(\x03B\x04\x82\x80\x19\x00R\x06amount\"G\n" +
+	"\x0fBadSubjectEvent\x12+\n" +
+	"\x03bad\x18\x01 \x01(\v2\x17.urdrtest.v1.BadSubjectH\x00R\x03badB\a\n" +
+	"\x05event\"1\n" +
+	"\n" +
+	"BadSubject\x12#\n" +
+	"\x05email\x18\x01 \x01(\tB\r\x82\x80\x19\t\n" +
+	"\amissingR\x05email2\xdc\x01\n" +
 	"\x0eAccountService\x12;\n" +
 	"\x04Open\x12\x18.urdrtest.v1.OpenRequest\x1a\x19.urdrtest.v1.OpenResponse\x12D\n" +
 	"\aDeposit\x12\x1b.urdrtest.v1.DepositRequest\x1a\x1c.urdrtest.v1.DepositResponse\x12G\n" +
 	"\bWithdraw\x12\x1c.urdrtest.v1.WithdrawRequest\x1a\x1d.urdrtest.v1.WithdrawResponseB\xa9\x01\n" +
 	"\x0fcom.urdrtest.v1B\fAccountProtoP\x01Z;github.com/mashiro/urdr/internal/gen/urdrtest/v1;urdrtestv1\xa2\x02\x03UXX\xaa\x02\vUrdrtest.V1\xca\x02\vUrdrtest\\V1\xe2\x02\x17Urdrtest\\V1\\GPBMetadata\xea\x02\fUrdrtest::V1b\x06proto3"
 
-var file_urdrtest_v1_account_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_urdrtest_v1_account_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_urdrtest_v1_account_proto_goTypes = []any{
 	(*OpenRequest)(nil),             // 0: urdrtest.v1.OpenRequest
 	(*OpenResponse)(nil),            // 1: urdrtest.v1.OpenResponse
@@ -1132,27 +1833,38 @@ var file_urdrtest_v1_account_proto_goTypes = []any{
 	(*WithdrawResponse)(nil),        // 5: urdrtest.v1.WithdrawResponse
 	(*NoopRequest)(nil),             // 6: urdrtest.v1.NoopRequest
 	(*EmptyEventRequest)(nil),       // 7: urdrtest.v1.EmptyEventRequest
-	(*ContendedDepositRequest)(nil), // 8: urdrtest.v1.ContendedDepositRequest
-	(*AccountEvent)(nil),            // 9: urdrtest.v1.AccountEvent
-	(*Opened)(nil),                  // 10: urdrtest.v1.Opened
-	(*Deposited)(nil),               // 11: urdrtest.v1.Deposited
-	(*Withdrawn)(nil),               // 12: urdrtest.v1.Withdrawn
+	(*ReferRequest)(nil),            // 8: urdrtest.v1.ReferRequest
+	(*ContendedDepositRequest)(nil), // 9: urdrtest.v1.ContendedDepositRequest
+	(*AccountEvent)(nil),            // 10: urdrtest.v1.AccountEvent
+	(*Opened)(nil),                  // 11: urdrtest.v1.Opened
+	(*Deposited)(nil),               // 12: urdrtest.v1.Deposited
+	(*Withdrawn)(nil),               // 13: urdrtest.v1.Withdrawn
+	(*MoneyIn)(nil),                 // 14: urdrtest.v1.MoneyIn
+	(*Referred)(nil),                // 15: urdrtest.v1.Referred
+	(*BadKindEvent)(nil),            // 16: urdrtest.v1.BadKindEvent
+	(*BadKind)(nil),                 // 17: urdrtest.v1.BadKind
+	(*BadSubjectEvent)(nil),         // 18: urdrtest.v1.BadSubjectEvent
+	(*BadSubject)(nil),              // 19: urdrtest.v1.BadSubject
 }
 var file_urdrtest_v1_account_proto_depIdxs = []int32{
-	10, // 0: urdrtest.v1.AccountEvent.opened:type_name -> urdrtest.v1.Opened
-	11, // 1: urdrtest.v1.AccountEvent.deposited:type_name -> urdrtest.v1.Deposited
-	12, // 2: urdrtest.v1.AccountEvent.withdrawn:type_name -> urdrtest.v1.Withdrawn
-	0,  // 3: urdrtest.v1.AccountService.Open:input_type -> urdrtest.v1.OpenRequest
-	2,  // 4: urdrtest.v1.AccountService.Deposit:input_type -> urdrtest.v1.DepositRequest
-	4,  // 5: urdrtest.v1.AccountService.Withdraw:input_type -> urdrtest.v1.WithdrawRequest
-	1,  // 6: urdrtest.v1.AccountService.Open:output_type -> urdrtest.v1.OpenResponse
-	3,  // 7: urdrtest.v1.AccountService.Deposit:output_type -> urdrtest.v1.DepositResponse
-	5,  // 8: urdrtest.v1.AccountService.Withdraw:output_type -> urdrtest.v1.WithdrawResponse
-	6,  // [6:9] is the sub-list for method output_type
-	3,  // [3:6] is the sub-list for method input_type
-	3,  // [3:3] is the sub-list for extension type_name
-	3,  // [3:3] is the sub-list for extension extendee
-	0,  // [0:3] is the sub-list for field type_name
+	11, // 0: urdrtest.v1.AccountEvent.opened:type_name -> urdrtest.v1.Opened
+	12, // 1: urdrtest.v1.AccountEvent.deposited:type_name -> urdrtest.v1.Deposited
+	13, // 2: urdrtest.v1.AccountEvent.withdrawn:type_name -> urdrtest.v1.Withdrawn
+	14, // 3: urdrtest.v1.AccountEvent.money_in:type_name -> urdrtest.v1.MoneyIn
+	15, // 4: urdrtest.v1.AccountEvent.referred:type_name -> urdrtest.v1.Referred
+	17, // 5: urdrtest.v1.BadKindEvent.bad:type_name -> urdrtest.v1.BadKind
+	19, // 6: urdrtest.v1.BadSubjectEvent.bad:type_name -> urdrtest.v1.BadSubject
+	0,  // 7: urdrtest.v1.AccountService.Open:input_type -> urdrtest.v1.OpenRequest
+	2,  // 8: urdrtest.v1.AccountService.Deposit:input_type -> urdrtest.v1.DepositRequest
+	4,  // 9: urdrtest.v1.AccountService.Withdraw:input_type -> urdrtest.v1.WithdrawRequest
+	1,  // 10: urdrtest.v1.AccountService.Open:output_type -> urdrtest.v1.OpenResponse
+	3,  // 11: urdrtest.v1.AccountService.Deposit:output_type -> urdrtest.v1.DepositResponse
+	5,  // 12: urdrtest.v1.AccountService.Withdraw:output_type -> urdrtest.v1.WithdrawResponse
+	10, // [10:13] is the sub-list for method output_type
+	7,  // [7:10] is the sub-list for method input_type
+	7,  // [7:7] is the sub-list for extension type_name
+	7,  // [7:7] is the sub-list for extension extendee
+	0,  // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_urdrtest_v1_account_proto_init() }
@@ -1160,10 +1872,18 @@ func file_urdrtest_v1_account_proto_init() {
 	if File_urdrtest_v1_account_proto != nil {
 		return
 	}
-	file_urdrtest_v1_account_proto_msgTypes[9].OneofWrappers = []any{
+	file_urdrtest_v1_account_proto_msgTypes[10].OneofWrappers = []any{
 		(*accountEvent_Opened)(nil),
 		(*accountEvent_Deposited)(nil),
 		(*accountEvent_Withdrawn)(nil),
+		(*accountEvent_MoneyIn)(nil),
+		(*accountEvent_Referred)(nil),
+	}
+	file_urdrtest_v1_account_proto_msgTypes[16].OneofWrappers = []any{
+		(*badKindEvent_Bad)(nil),
+	}
+	file_urdrtest_v1_account_proto_msgTypes[18].OneofWrappers = []any{
+		(*badSubjectEvent_Bad)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1171,7 +1891,7 @@ func file_urdrtest_v1_account_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_urdrtest_v1_account_proto_rawDesc), len(file_urdrtest_v1_account_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   13,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

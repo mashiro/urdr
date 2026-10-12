@@ -5,6 +5,7 @@ package postgres
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	_ "embed"
 	"errors"
@@ -60,11 +61,11 @@ func (s *Store) Migrate(ctx context.Context) error {
 }
 
 // Load implements store.Store.
-func (s *Store) Load(ctx context.Context, stream store.StreamRef, upTo uint64) ([]store.Record, error) {
+func (s *Store) Load(ctx context.Context, stream store.StreamRef, after, upTo uint64) ([]store.Record, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT version, position, recorded_at, data FROM urdr_events
-		WHERE stream_type = $1 AND stream_id = $2 AND ($3 = 0 OR version <= $3)
-		ORDER BY version`, stream.Type, stream.ID, int64(upTo))
+		WHERE stream_type = $1 AND stream_id = $2 AND version > $3 AND ($4 = 0 OR version <= $4)
+		ORDER BY version`, stream.Type, stream.ID, int64(after), int64(upTo))
 	if err != nil {
 		return nil, err
 	}
@@ -78,6 +79,103 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, upTo uint64) (
 		records = append(records, r)
 	}
 	return records, rows.Err()
+}
+
+// LoadSnapshot implements store.Store.
+func (s *Store) LoadSnapshot(ctx context.Context, stream store.StreamRef, stateVersion string, upTo uint64) (store.Snapshot, bool, error) {
+	var snap store.Snapshot
+	err := s.db.QueryRowContext(ctx, `
+		SELECT version, data FROM urdr_snapshots
+		WHERE stream_type = $1 AND stream_id = $2 AND state_version = $3 AND ($4 = 0 OR version <= $4)`,
+		stream.Type, stream.ID, stateVersion, int64(upTo)).Scan(&snap.Version, &snap.Data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return store.Snapshot{}, false, nil
+	}
+	return snap, err == nil, err
+}
+
+// SaveSnapshot implements store.Store.
+func (s *Store) SaveSnapshot(ctx context.Context, stream store.StreamRef, stateVersion string, snap store.Snapshot) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		// Locking the stream's subject keys makes a concurrent Forget wait,
+		// then delete this snapshot with the others.
+		if _, err := tx.ExecContext(ctx, `
+			SELECT FROM urdr_subject_keys k JOIN urdr_subject_streams l ON l.subject = k.subject
+			WHERE l.stream_type = $1 AND l.stream_id = $2 FOR SHARE OF k`, stream.Type, stream.ID); err != nil {
+			return err
+		}
+		var forgotten bool
+		if err := tx.QueryRowContext(ctx, `
+			SELECT EXISTS (SELECT FROM urdr_subject_streams l
+			WHERE l.stream_type = $1 AND l.stream_id = $2
+			AND NOT EXISTS (SELECT FROM urdr_subject_keys k WHERE k.subject = l.subject))`,
+			stream.Type, stream.ID).Scan(&forgotten); err != nil {
+			return err
+		}
+		if forgotten {
+			return nil
+		}
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO urdr_snapshots (stream_type, stream_id, state_version, version, data)
+			VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT (stream_type, stream_id, state_version) DO UPDATE
+			SET version = excluded.version, data = excluded.data
+			WHERE excluded.version > urdr_snapshots.version`,
+			stream.Type, stream.ID, stateVersion, int64(snap.Version), snap.Data)
+		return err
+	})
+}
+
+// SubjectKeys implements store.Store.
+func (s *Store) SubjectKeys(ctx context.Context, subjects []string, stream *store.StreamRef) (map[string][]byte, error) {
+	keys := map[string][]byte{}
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		if stream != nil {
+			for _, subject := range subjects {
+				key := make([]byte, 32)
+				if _, err := rand.Read(key); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO urdr_subject_keys (subject, key) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+					subject, key); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `
+					INSERT INTO urdr_subject_streams (subject, stream_type, stream_id) VALUES ($1, $2, $3)
+					ON CONFLICT DO NOTHING`, subject, stream.Type, stream.ID); err != nil {
+					return err
+				}
+			}
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT subject, key FROM urdr_subject_keys WHERE subject = ANY($1)`, subjects)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var subject string
+			var key []byte
+			if err := rows.Scan(&subject, &key); err != nil {
+				return err
+			}
+			keys[subject] = key
+		}
+		return rows.Err()
+	})
+	return keys, err
+}
+
+// Forget implements store.Store.
+func (s *Store) Forget(ctx context.Context, subject string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_subject_keys WHERE subject = $1`, subject); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `
+			DELETE FROM urdr_snapshots s USING urdr_subject_streams l
+			WHERE l.subject = $1 AND s.stream_type = l.stream_type AND s.stream_id = l.stream_id`, subject)
+		return err
+	})
 }
 
 // Append implements store.Store.
