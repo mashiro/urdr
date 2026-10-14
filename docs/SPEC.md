@@ -129,7 +129,9 @@ projections in plain Go using the generated types. The developer API is in
   carry ids derived from the triggering event, so a retried reaction does
   not run a command twice.
 - **Subscriptions**: other services follow the events over a Connect
-  streaming RPC, from a position they keep. A relay to Kafka or similar can
+  streaming RPC, from a position they keep, optionally only some stream
+  types or events. A Go package does a subscriber's bookkeeping (its
+  position, resubscribing, retrying its handler). A relay to Kafka or similar can
   be built on it; the framework does not ship one.
 
 ## 7. Snapshots

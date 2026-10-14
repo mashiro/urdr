@@ -17,10 +17,22 @@ service EventService {
 message SubscribeRequest {
   // The position of the last event the subscriber has; 0 for all events.
   uint64 after = 1;
+  // Only the events of these stream types, e.g. "cart"; every exposed
+  // stream type when empty.
+  repeated string stream_types = 2;
+  // Only these events, named "<stream type>.<case of the union>" after
+  // upcasting, e.g. "cart.item_added"; every event of the stream types
+  // when empty.
+  repeated string events = 3;
 }
 
 message SubscribeResponse {
+  // The next event; unset in a checkpoint.
   Event event = 1;
+  // Set, without an event, after passing events the subscription leaves
+  // out: the position to resume after, so that a subscriber whose events
+  // are rare does not pass over the same events again.
+  uint64 checkpoint = 2;
 }
 
 // A stored event.

@@ -212,6 +212,7 @@ func (s *Store) Delete(ctx context.Context, stream store.StreamRef, followers []
 		}
 		for _, q := range []string{
 			`INSERT INTO urdr_deleted (stream_type, stream_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+			`INSERT INTO urdr_gone (position, tx_id) SELECT position, tx_id FROM urdr_events WHERE stream_type = $1 AND stream_id = $2`,
 			`DELETE FROM urdr_events WHERE stream_type = $1 AND stream_id = $2`,
 			`DELETE FROM urdr_snapshots WHERE stream_type = $1 AND stream_id = $2`,
 		} {
@@ -381,7 +382,9 @@ func readAfter(ctx context.Context, q querier, txID string, position int64, limi
 func (s *Store) ReadAfter(ctx context.Context, position uint64, limit int) ([]store.Record, bool, error) {
 	txID := "0"
 	if position > 0 {
-		err := s.db.QueryRowContext(ctx, `SELECT tx_id::text FROM urdr_events WHERE position = $1`, int64(position)).Scan(&txID)
+		err := s.db.QueryRowContext(ctx, `
+			SELECT tx_id::text FROM urdr_events WHERE position = $1
+			UNION ALL SELECT tx_id::text FROM urdr_gone WHERE position = $1`, int64(position)).Scan(&txID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, false, store.ErrUnknownPosition
 		}
@@ -604,8 +607,9 @@ func (s *Store) Reached(ctx context.Context, projection string, position uint64)
 	var reached sql.NullBool
 	err := s.db.QueryRowContext(ctx, `
 		SELECT (p.tx_id, p.position) >= (e.tx_id, e.position)
-		FROM urdr_events e LEFT JOIN urdr_projections p ON p.name = $1
-		WHERE e.position = $2`, projection, int64(position)).Scan(&reached)
+		FROM (SELECT tx_id, position FROM urdr_events WHERE position = $2
+		      UNION ALL SELECT tx_id, position FROM urdr_gone WHERE position = $2) e
+		LEFT JOIN urdr_projections p ON p.name = $1`, projection, int64(position)).Scan(&reached)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, store.ErrUnknownPosition
 	}

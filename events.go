@@ -3,6 +3,7 @@ package urdr
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
@@ -26,20 +27,34 @@ type Exposed interface {
 type exposure struct {
 	typ   string
 	union string
-	// encode returns a stored event as subscribers get it: upcast.
-	encode func(store.Record) ([]byte, error)
+	// cases are the union's cases.
+	cases map[string]bool
+	// encode returns a stored event as subscribers get it, upcast, and its
+	// case.
+	encode func(store.Record) ([]byte, string, error)
 }
 
 func (s *Stream[S, E]) exposed() exposure {
+	cases := map[string]bool{}
+	fields := s.oneof.Fields()
+	for i := range fields.Len() {
+		cases[string(fields.Get(i).Name())] = true
+	}
 	return exposure{
 		typ:   s.typ,
 		union: string(s.oneof.Parent().FullName()),
-		encode: func(r store.Record) ([]byte, error) {
+		cases: cases,
+		encode: func(r store.Record) ([]byte, string, error) {
 			e, err := s.decode(r)
 			if err != nil {
-				return nil, err
+				return nil, "", err
 			}
-			return proto.Marshal(e)
+			var c string
+			if f := e.ProtoReflect().WhichOneof(s.oneof); f != nil {
+				c = string(f.Name())
+			}
+			data, err := proto.Marshal(e)
+			return data, c, err
 		},
 	}
 }
@@ -65,15 +80,35 @@ func NewEventService(app *App, streams ...Exposed) *EventService {
 	return &EventService{app: app, streams: exposed}
 }
 
+// checkpointEvery is how many events a subscription leaves out in a row
+// before it sends a checkpoint.
+const checkpointEvery = 100
+
 // Subscribe implements urdrv1connect.EventServiceHandler.
 func (s *EventService) Subscribe(ctx context.Context, req *urdrv1.SubscribeRequest, stream urdrv1connect.EventServiceSubscribeServerStream) error {
+	f, err := s.filter(req)
+	if err != nil {
+		return err
+	}
 	after := req.GetAfter()
-	err := s.app.engine.Tail(ctx, after, func(r store.Record) error {
-		x, ok := s.streams[r.Stream.Type]
-		if !ok {
-			return nil
+	var left int
+	err = s.app.engine.Tail(ctx, after, func(r store.Record) error {
+		x, ok := f.streams[r.Stream.Type]
+		if ok {
+			data, c, err := x.encode(r)
+			if err != nil {
+				return engine.Failure(err)
+			}
+			if len(f.events) == 0 || f.events[r.Stream.Type+"."+c] {
+				left = 0
+				return s.deliver(ctx, stream, x, r, data)
+			}
 		}
-		return s.deliver(ctx, stream, x, r)
+		if left++; left == checkpointEvery {
+			left = 0
+			return stream.Send(urdrv1.SubscribeResponse_builder{Checkpoint: r.Position}.Build())
+		}
+		return nil
 	})
 	switch {
 	case errors.Is(err, store.ErrUnknownPosition):
@@ -85,11 +120,43 @@ func (s *EventService) Subscribe(ctx context.Context, req *urdrv1.SubscribeReque
 	}
 }
 
+// filter is what a subscription sends: the stream types, and the events
+// as "<stream type>.<case>" (all of them when empty).
+type filter struct {
+	streams map[string]exposure
+	events  map[string]bool
+}
+
+func (s *EventService) filter(req *urdrv1.SubscribeRequest) (filter, error) {
+	f := filter{streams: s.streams, events: map[string]bool{}}
+	if types := req.GetStreamTypes(); len(types) > 0 {
+		f.streams = map[string]exposure{}
+		for _, typ := range types {
+			x, ok := s.streams[typ]
+			if !ok {
+				return filter{}, connect.Errorf(connect.CodeInvalidArgument, "no stream type %q is exposed", typ)
+			}
+			f.streams[typ] = x
+		}
+	}
+	for _, name := range req.GetEvents() {
+		typ, c, _ := strings.Cut(name, ".")
+		if x, ok := s.streams[typ]; !ok || !x.cases[c] {
+			return filter{}, connect.Errorf(connect.CodeInvalidArgument, "no exposed event is named %q", name)
+		}
+		if _, ok := f.streams[typ]; !ok {
+			return filter{}, connect.Errorf(connect.CodeInvalidArgument, "%q is not of the stream types asked for", name)
+		}
+		f.events[name] = true
+	}
+	return f, nil
+}
+
 // deliver sends one event to a subscriber, in a span of the subscription
 // that links to the command that appended the event: the delivery belongs to
 // the subscriber's request, and the link leads back to where the event came
 // from.
-func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventServiceSubscribeServerStream, x exposure, r store.Record) (err error) {
+func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventServiceSubscribeServerStream, x exposure, r store.Record, data []byte) (err error) {
 	var links []trace.Link
 	if sc := remote(r.TraceContext); sc.IsValid() {
 		links = append(links, trace.Link{SpanContext: sc})
@@ -102,19 +169,21 @@ func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventSe
 		}
 		span.End()
 	}()
-	e, err := x.message(r)
-	if err != nil {
-		return engine.Failure(err)
-	}
-	return stream.Send(urdrv1.SubscribeResponse_builder{Event: e}.Build())
+	return stream.Send(urdrv1.SubscribeResponse_builder{Event: x.event(r, data)}.Build())
 }
 
 // message returns a stored event as the urdr.v1.Event others get.
 func (x exposure) message(r store.Record) (*urdrv1.Event, error) {
-	data, err := x.encode(r)
+	data, _, err := x.encode(r)
 	if err != nil {
 		return nil, err
 	}
+	return x.event(r, data), nil
+}
+
+// event returns a stored event, encoded as subscribers get it, as the
+// urdr.v1.Event others get.
+func (x exposure) event(r store.Record, data []byte) *urdrv1.Event {
 	return urdrv1.Event_builder{
 		StreamType: r.Stream.Type,
 		StreamId:   r.Stream.ID,
@@ -123,7 +192,7 @@ func (x exposure) message(r store.Record) (*urdrv1.Event, error) {
 		RecordedAt: timestamppb.New(r.RecordedAt),
 		Event:      &anypb.Any{TypeUrl: "type.googleapis.com/" + x.union, Value: data},
 		Metadata:   metadataMessage(r.Metadata),
-	}.Build(), nil
+	}.Build()
 }
 
 func metadataMessage(m store.Metadata) *urdrv1.Metadata {

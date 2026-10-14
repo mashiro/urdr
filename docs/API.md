@@ -434,6 +434,33 @@ for {
 }
 ```
 
+A subscription can ask for only some stream types (`stream_types`, e.g.
+`"cart"`) or some events (`events`, as `"<stream type>.<case>"` after
+upcasting, e.g. `"cart.item_added"`). After passing a hundred events in a
+row that it leaves out, it sends a `checkpoint` (a position, with no event)
+to resume after, so a subscriber of rare events does not pass over the same
+ones again. Each event carries its metadata (§4). A subscriber can resume
+after an event whose stream was deleted since.
+
+From Go, the `subscriber` package does the bookkeeping: it loads and saves
+the position, resubscribes after a failure, and retries a failing handler
+(each event is handled at least once):
+
+```go
+err := subscriber.Run(ctx, client, checkpoint, func(ctx context.Context, e *urdrv1.Event) error {
+	event, err := subscriber.Decode[*cartv1.CartEvent](e)
+	if err != nil {
+		return err
+	}
+	// handle, tolerating a repeat
+	return nil
+}, subscriber.Events("cart.item_added"))
+```
+
+`checkpoint` is the subscriber's own `subscriber.Checkpoint` (`Load` and
+`Save` a position), e.g. a row in its database. `Run` returns when ctx ends,
+or when the server refuses the subscription as invalid.
+
 Authorize subscribers with Connect interceptors. A relay to Kafka or similar
 is built on this RPC; urdr does not ship one.
 
@@ -607,6 +634,7 @@ Not checkable by types: that a handler calls no external service.
 | `github.com/mashiro/urdr` | `App`, `State`, `Stream`, `Events`, `Decide`, `Command`, `CommandID`, `Respond`, `Handler`, `Inline`, `Background`, `On`, `Envelope`, `Result`, `Reactor`, `React`, `Reaction`, `Cause`, `Skip`, `EventService`, `Exposed`; `Stream.Upcast`, `Stream.SnapshotEvery`, `Stream.SnapshotWith` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
 | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter |
+| `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Decode` |
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService` |
 | `github.com/mashiro/urdr/examples/cart` | The shopping-cart example |

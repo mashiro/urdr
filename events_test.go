@@ -2,8 +2,11 @@ package urdr_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +17,7 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/subscriber"
 )
 
 func eventClient(t *testing.T, f *fixture) urdrv1connect.EventServiceClient {
@@ -38,7 +42,9 @@ func receive(t *testing.T, stream urdrv1connect.EventServiceSubscribeClientStrea
 		if err != nil {
 			t.Fatalf("the subscription ended: %v", err)
 		}
-		events = append(events, msg.GetEvent())
+		if msg.HasEvent() {
+			events = append(events, msg.GetEvent())
+		}
 	}
 	return events
 }
@@ -127,4 +133,138 @@ func TestSubscriptionAfterAnUnknownPositionIsRefused(t *testing.T) {
 	defer func() { _ = stream.Close() }()
 	_, err = stream.Receive()
 	wantCode(t, err, connect.CodeInvalidArgument)
+}
+
+func TestASubscriptionSendsOnlyTheEventsAskedFor(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	f.migrate(t)
+	client := eventClient(t, f)
+
+	if _, err := f.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	// Enough left out in a row for a checkpoint.
+	var last uint64
+	for range 100 {
+		res, err := f.withdraw.Execute(ctx, withdrawReq("1", 0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		last = res.Position
+	}
+	deposited, err := f.deposit.Execute(ctx, depositReq("1", 5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{
+		StreamTypes: []string{"account"}, Events: []string{"account.opened", "account.deposited"}}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stream.Close() }()
+	var got []*urdrv1.SubscribeResponse
+	for len(got) < 3 {
+		msg, err := stream.Receive()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, msg)
+	}
+	if got[0].GetEvent().GetVersion() != 1 || got[1].GetCheckpoint() != last || got[2].GetEvent().GetPosition() != deposited.Position {
+		t.Errorf("got %v; want the opening, a checkpoint at %d, and the deposit", got, last)
+	}
+
+	for _, req := range []*urdrv1.SubscribeRequest{
+		urdrv1.SubscribeRequest_builder{StreamTypes: []string{"secret"}}.Build(),
+		urdrv1.SubscribeRequest_builder{Events: []string{"account.closed"}}.Build(),
+	} {
+		stream, err := client.Subscribe(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = stream.Receive()
+		wantCode(t, err, connect.CodeInvalidArgument)
+		_ = stream.Close()
+	}
+}
+
+// memoryCheckpoint keeps a subscriber's place in memory.
+type memoryCheckpoint struct{ position atomic.Uint64 }
+
+func (c *memoryCheckpoint) Load(context.Context) (uint64, error) { return c.position.Load(), nil }
+func (c *memoryCheckpoint) Save(_ context.Context, p uint64) error {
+	c.position.Store(p)
+	return nil
+}
+
+func TestASubscriberHandlesEachEventAndKeepsItsPlace(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(awaitCtx(t))
+	defer cancel()
+	f := newFixture(t)
+	f.migrate(t)
+	client := eventClient(t, f)
+	last := deposits(t, f, 1, 2)
+	if _, err := f.withdraw.Execute(ctx, withdrawReq("1", 1)); err != nil {
+		t.Fatal(err)
+	}
+
+	cp := &memoryCheckpoint{}
+	var mu sync.Mutex
+	var amounts []int64
+	failed := false
+	done := make(chan error, 1)
+	go func() {
+		done <- subscriber.Run(ctx, client, cp, func(_ context.Context, e *urdrv1.Event) error {
+			event, err := subscriber.Decode[*testv1.AccountEvent](e)
+			if err != nil {
+				return err
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !failed {
+				failed = true
+				return errors.New("down for a moment") // retried
+			}
+			amounts = append(amounts, event.GetDeposited().GetAmount())
+			return nil
+		}, subscriber.Events("account.deposited"))
+	}()
+	eventually(t, "the subscriber reaches the last deposit", func() bool { return cp.position.Load() == last.Position })
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Errorf("Run() = %v, want context.Canceled", err)
+	}
+	if len(amounts) != 2 || amounts[0] != 1 || amounts[1] != 2 {
+		t.Errorf("amounts = %v, want 1, 2", amounts)
+	}
+}
+
+func TestASubscriptionResumesAfterADeletedEvent(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	f.migrate(t)
+	client := eventClient(t, f)
+	gone, err := f.deposit.Execute(ctx, depositReq("1", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.accounts.Delete(ctx, "1"); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := f.deposit.Execute(ctx, depositReq("2", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{After: gone.Position}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stream.Close() }()
+	if got := receive(t, stream, 1); got[0].GetPosition() != kept.Position {
+		t.Errorf("got %v, want the event after the deleted one", got)
+	}
 }

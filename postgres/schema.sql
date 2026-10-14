@@ -89,6 +89,13 @@ CREATE TABLE IF NOT EXISTS urdr_deleted (
     PRIMARY KEY (stream_type, stream_id)
 );
 
+-- Where deleted events were in the order, so that a subscriber or Await can
+-- still name them.
+CREATE TABLE IF NOT EXISTS urdr_gone (
+    position bigint PRIMARY KEY,
+    tx_id xid8 NOT NULL
+);
+
 -- Columns added after the tables were first created.
 ALTER TABLE urdr_events
     ADD COLUMN IF NOT EXISTS command text NOT NULL DEFAULT '',

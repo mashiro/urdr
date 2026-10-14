@@ -23,10 +23,12 @@ const (
 )
 
 type SubscribeRequest struct {
-	state            protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_After uint64                 `protobuf:"varint,1,opt,name=after,proto3"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	state                  protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_After       uint64                 `protobuf:"varint,1,opt,name=after,proto3"`
+	xxx_hidden_StreamTypes []string               `protobuf:"bytes,2,rep,name=stream_types,json=streamTypes,proto3"`
+	xxx_hidden_Events      []string               `protobuf:"bytes,3,rep,name=events,proto3"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *SubscribeRequest) Reset() {
@@ -61,8 +63,30 @@ func (x *SubscribeRequest) GetAfter() uint64 {
 	return 0
 }
 
+func (x *SubscribeRequest) GetStreamTypes() []string {
+	if x != nil {
+		return x.xxx_hidden_StreamTypes
+	}
+	return nil
+}
+
+func (x *SubscribeRequest) GetEvents() []string {
+	if x != nil {
+		return x.xxx_hidden_Events
+	}
+	return nil
+}
+
 func (x *SubscribeRequest) SetAfter(v uint64) {
 	x.xxx_hidden_After = v
+}
+
+func (x *SubscribeRequest) SetStreamTypes(v []string) {
+	x.xxx_hidden_StreamTypes = v
+}
+
+func (x *SubscribeRequest) SetEvents(v []string) {
+	x.xxx_hidden_Events = v
 }
 
 type SubscribeRequest_builder struct {
@@ -70,6 +94,13 @@ type SubscribeRequest_builder struct {
 
 	// The position of the last event the subscriber has; 0 for all events.
 	After uint64
+	// Only the events of these stream types, e.g. "cart"; every exposed
+	// stream type when empty.
+	StreamTypes []string
+	// Only these events, named "<stream type>.<case of the union>" after
+	// upcasting, e.g. "cart.item_added"; every event of the stream types
+	// when empty.
+	Events []string
 }
 
 func (b0 SubscribeRequest_builder) Build() *SubscribeRequest {
@@ -77,14 +108,17 @@ func (b0 SubscribeRequest_builder) Build() *SubscribeRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_After = b.After
+	x.xxx_hidden_StreamTypes = b.StreamTypes
+	x.xxx_hidden_Events = b.Events
 	return m0
 }
 
 type SubscribeResponse struct {
-	state            protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Event *Event                 `protobuf:"bytes,1,opt,name=event,proto3"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	state                 protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Event      *Event                 `protobuf:"bytes,1,opt,name=event,proto3"`
+	xxx_hidden_Checkpoint uint64                 `protobuf:"varint,2,opt,name=checkpoint,proto3"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *SubscribeResponse) Reset() {
@@ -119,8 +153,19 @@ func (x *SubscribeResponse) GetEvent() *Event {
 	return nil
 }
 
+func (x *SubscribeResponse) GetCheckpoint() uint64 {
+	if x != nil {
+		return x.xxx_hidden_Checkpoint
+	}
+	return 0
+}
+
 func (x *SubscribeResponse) SetEvent(v *Event) {
 	x.xxx_hidden_Event = v
+}
+
+func (x *SubscribeResponse) SetCheckpoint(v uint64) {
+	x.xxx_hidden_Checkpoint = v
 }
 
 func (x *SubscribeResponse) HasEvent() bool {
@@ -137,7 +182,12 @@ func (x *SubscribeResponse) ClearEvent() {
 type SubscribeResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
+	// The next event; unset in a checkpoint.
 	Event *Event
+	// Set, without an event, after passing events the subscription leaves
+	// out: the position to resume after, so that a subscriber whose events
+	// are rare does not pass over the same events again.
+	Checkpoint uint64
 }
 
 func (b0 SubscribeResponse_builder) Build() *SubscribeResponse {
@@ -145,6 +195,7 @@ func (b0 SubscribeResponse_builder) Build() *SubscribeResponse {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Event = b.Event
+	x.xxx_hidden_Checkpoint = b.Checkpoint
 	return m0
 }
 
@@ -455,11 +506,16 @@ var File_urdr_v1_urdr_proto protoreflect.FileDescriptor
 
 const file_urdr_v1_urdr_proto_rawDesc = "" +
 	"\n" +
-	"\x12urdr/v1/urdr.proto\x12\aurdr.v1\x1a\x19google/protobuf/any.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"(\n" +
+	"\x12urdr/v1/urdr.proto\x12\aurdr.v1\x1a\x19google/protobuf/any.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"c\n" +
 	"\x10SubscribeRequest\x12\x14\n" +
-	"\x05after\x18\x01 \x01(\x04R\x05after\"9\n" +
+	"\x05after\x18\x01 \x01(\x04R\x05after\x12!\n" +
+	"\fstream_types\x18\x02 \x03(\tR\vstreamTypes\x12\x16\n" +
+	"\x06events\x18\x03 \x03(\tR\x06events\"Y\n" +
 	"\x11SubscribeResponse\x12$\n" +
-	"\x05event\x18\x01 \x01(\v2\x0e.urdr.v1.EventR\x05event\"\x93\x02\n" +
+	"\x05event\x18\x01 \x01(\v2\x0e.urdr.v1.EventR\x05event\x12\x1e\n" +
+	"\n" +
+	"checkpoint\x18\x02 \x01(\x04R\n" +
+	"checkpoint\"\x93\x02\n" +
 	"\x05Event\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1b\n" +
