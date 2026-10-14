@@ -101,6 +101,8 @@ projections in plain Go using the generated types. The developer API is in
   waiting for every older write transaction on the server to end, so a
   long one delays background work (never skips it). On an event it cannot apply
   it stops and reports the error rather than skipping the event.
+- **Reading a stream**: its history (its events, a page at a time) and its
+  state at any version can be read directly, without a projection.
 - **Queries** read the tables. A query may pass the global position from a
   command's response to wait until a background projection has reached it,
   so a client can read its own writes from a lagging table when it needs

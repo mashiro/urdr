@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -176,4 +178,43 @@ func (s *Stream[S, E]) snapshot(ctx context.Context, ref store.StreamRef, before
 	if err != nil {
 		slog.WarnContext(ctx, "urdr: storing a snapshot failed", "stream", ref, "err", err)
 	}
+}
+
+// History returns a stream's events after version after, in order and
+// upcast: up to limit of them, or all when limit is 0. A stream with no
+// events has an empty history.
+func (s *Stream[S, E]) History(ctx context.Context, id string, after uint64, limit int) ([]Envelope[E], error) {
+	var upTo uint64
+	if limit > 0 {
+		upTo = after + uint64(limit)
+	}
+	records, err := s.app.engine.Store.Load(ctx, s.ref(id), after, upTo)
+	if err != nil {
+		return nil, engine.Failure(err)
+	}
+	history := make([]Envelope[E], len(records))
+	for i, r := range records {
+		e, err := s.decode(r)
+		if err != nil {
+			return nil, engine.Failure(err)
+		}
+		history[i] = envelope(r, e)
+	}
+	return history, nil
+}
+
+// StateAt returns a stream's state at a version, or its current state when
+// version is 0, and the version the state is at. A version the stream has
+// not reached is NotFound.
+func (s *Stream[S, E]) StateAt(ctx context.Context, id string, version uint64) (S, uint64, error) {
+	state, at, err := s.fold(ctx, id, version)
+	if err != nil {
+		var zero S
+		return zero, 0, engine.Failure(err)
+	}
+	if version > 0 && at < version {
+		var zero S
+		return zero, 0, connect.Errorf(connect.CodeNotFound, "%s has no version %d", s.ref(id), version)
+	}
+	return state, at, nil
 }

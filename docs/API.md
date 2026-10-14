@@ -298,6 +298,16 @@ func (s *cartServer) GetTotals(ctx context.Context, req *cartv1.GetTotalsRequest
 `Await` honours the context's deadline, and a position with no event is
 `InvalidArgument`.
 
+**Reading a stream itself**, for an audit view, support or debugging,
+needs no projection:
+
+```go
+history, err := carts.History(ctx, "42", 0, 50)  // events after version 0, at most 50 (0: all), upcast
+state, version, err := carts.StateAt(ctx, "42", 7) // the state at version 7 (0: now); NotFound past the end
+```
+
+Each entry of the history is an `Envelope`, with its metadata.
+
 ## 6. Reacting to events
 
 A reactor runs in the background like a background projection, but for
