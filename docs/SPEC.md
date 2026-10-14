@@ -123,7 +123,9 @@ projections in plain Go using the generated types. The developer API is in
 - **Reactors** run in the background like background projections, and do
   side effects (e.g. send a confirmation email when an order is placed).
   Delivery is at least once with retries, so a reactor must tolerate a
-  repeat; its position is recorded only after it succeeds.
+  repeat; its position is recorded only after it succeeds. A reactor can
+  run in partitions by stream, so that streams are reacted to at the same
+  time and a failing reaction holds up only its own partition.
 - **Process managers** react to events by issuing commands, possibly after
   a timer (e.g. after an order is placed, reduce the stock). The commands
   carry ids derived from the triggering event, so a retried reaction does

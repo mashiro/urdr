@@ -616,6 +616,17 @@ func (s *Store) Reached(ctx context.Context, projection string, position uint64)
 	return reached.Bool, err
 }
 
+// Seed implements store.Store.
+func (s *Store) Seed(ctx context.Context, name, reactor string) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO urdr_projections (name, tx_id, position)
+		SELECT $1, tx_id, position FROM urdr_projections
+		WHERE name = $2 OR left(name, length($2) + 1) = $2 || '#'
+		ORDER BY tx_id, position LIMIT 1
+		ON CONFLICT (name) DO NOTHING`, name, reactor)
+	return err
+}
+
 // Progress implements store.Store.
 func (s *Store) Progress(ctx context.Context, name string) (store.Progress, error) {
 	var p store.Progress

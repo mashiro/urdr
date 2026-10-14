@@ -94,7 +94,7 @@ func (a *App) Run(ctx context.Context) {
 		followers = append(followers, b.run)
 	}
 	for _, r := range a.reactors {
-		followers = append(followers, r.run)
+		followers = append(followers, r.runners()...)
 	}
 	a.engine.Run(ctx, followers...)
 }
@@ -108,7 +108,10 @@ func (a *App) checkPoolSize(ctx context.Context) {
 	if !ok {
 		return
 	}
-	need := 2 + len(a.background) + 2*len(a.reactors)
+	need := 2 + len(a.background)
+	for _, r := range a.reactors {
+		need += 2 * r.partitions
+	}
 	if have := sized.MaxConns(); have < need+1 {
 		slog.WarnContext(ctx, "urdr: the connection pool is too small for Run; it can stall waiting for a connection",
 			"max_conns", have, "run_needs", need, "advice", "raise the pool's MaxConns above what Run needs, with room for requests")

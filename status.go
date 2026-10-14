@@ -14,7 +14,8 @@ import (
 // Status is how an application's background work is doing.
 type Status struct {
 	// Projections are the background projections and Reactors the
-	// reactors, in the order they were registered.
+	// reactors, in the order they were registered; a partitioned reactor's
+	// partitions are each named "<reactor>#<i>/<n>".
 	Projections []Progress
 	Reactors    []Progress
 	// Overdue counts the scheduled commands that are due and not yet run.
@@ -50,11 +51,13 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 		s.Projections = append(s.Projections, p)
 	}
 	for _, r := range a.reactors {
-		p, err := a.progress(ctx, r.name, r.Err())
-		if err != nil {
-			return Status{}, err
+		for i, name := range r.followerNames() {
+			p, err := a.progress(ctx, name, r.partitionErr(i))
+			if err != nil {
+				return Status{}, err
+			}
+			s.Reactors = append(s.Reactors, p)
 		}
-		s.Reactors = append(s.Reactors, p)
 	}
 	overdue, err := a.engine.Store.Overdue(ctx)
 	if err != nil {

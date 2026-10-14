@@ -1,13 +1,19 @@
 package urdr
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
+	"time"
 
+	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
@@ -26,18 +32,45 @@ type Reactor struct {
 	app      *App
 	name     string
 	handlers map[string][]reactionHandler
+	// partitions is how many partitions the reactor runs in: 1 unless
+	// Partitions says otherwise.
+	partitions int
 
-	mu  sync.Mutex
-	err error
+	mu sync.Mutex
+	// errs are the errors each partition is retrying.
+	errs []error
+}
+
+// ReactorOption configures a reactor.
+type ReactorOption func(*Reactor)
+
+// Partitions runs the reactor in n partitions, each reacting to the events
+// of its own streams: a stream's events stay in order, a failing reaction
+// holds up only its partition's later events, and the partitions run at the
+// same time. Each partition holds the connections a reactor does. Changing
+// n goes on from the earliest position of the old partitions, so events
+// some of them had passed are reacted to again (as any retry may be).
+func Partitions(n int) ReactorOption {
+	return func(r *Reactor) { r.partitions = n }
 }
 
 type reactionHandler func(ctx context.Context, r store.Record, c *cause) error
 
 // NewReactor registers a reactor. Its name shares the namespace of
 // projections.
-func NewReactor(app *App, name string) *Reactor {
+func NewReactor(app *App, name string, opts ...ReactorOption) *Reactor {
+	if strings.Contains(name, "#") {
+		panic(fmt.Sprintf("urdr: reactor name %q holds a #, which partitions' names use", name))
+	}
 	app.addProjection(name)
-	r := &Reactor{app: app, name: name, handlers: map[string][]reactionHandler{}}
+	r := &Reactor{app: app, name: name, handlers: map[string][]reactionHandler{}, partitions: 1}
+	for _, opt := range opts {
+		opt(r)
+	}
+	if r.partitions < 1 {
+		panic(fmt.Sprintf("urdr: Partitions(%d): a reactor runs in at least one partition", r.partitions))
+	}
+	r.errs = make([]error, r.partitions)
 	app.reactors = append(app.reactors, r)
 	return r
 }
@@ -95,9 +128,19 @@ type skipError struct{ err error }
 func (e skipError) Error() string { return e.err.Error() }
 func (e skipError) Unwrap() error { return e.err }
 
-// Skipped returns the events the reactor gave up on (Skip).
+// Skipped returns the events the reactor gave up on (Skip), in position
+// order.
 func (r *Reactor) Skipped(ctx context.Context) ([]Skipped, error) {
-	return skipped(ctx, r.app, r.name)
+	var all []Skipped
+	for _, name := range r.followerNames() {
+		s, err := skipped(ctx, r.app, name)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, s...)
+	}
+	slices.SortFunc(all, func(a, b Skipped) int { return cmp.Compare(a.Position, b.Position) })
+	return all, nil
 }
 
 // Retry reacts to an event the reactor gave up on, now, and forgets that it
@@ -105,36 +148,100 @@ func (r *Reactor) Skipped(ctx context.Context) ([]Skipped, error) {
 // the new error. It is NotFound when the event was not skipped. Commands
 // the reaction sent before keep their ids, so they do not run again.
 func (r *Reactor) Retry(ctx context.Context, position uint64) error {
-	return retry(ctx, r.app, r.name, position, r.react)
-}
-
-// Err returns the error the reactor is retrying, or nil.
-func (r *Reactor) Err() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.err
-}
-
-func (r *Reactor) run(ctx context.Context) {
-	r.app.engine.React(ctx, r.name, r.apply, func(err error) {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		r.err = err
-	})
-}
-
-func (r *Reactor) apply(ctx context.Context, tx *sql.Tx, records []store.Record) error {
-	for _, rec := range records {
-		if err := r.react(ctx, tx, rec); err != nil {
+	for _, name := range r.followerNames() {
+		err := retry(ctx, r.app, name, position, func(ctx context.Context, tx *sql.Tx, rec store.Record) error {
+			return r.reactAs(ctx, tx, rec, name)
+		})
+		if connect.CodeOf(err) != connect.CodeNotFound {
 			return err
 		}
 	}
-	return nil
+	return connect.Errorf(connect.CodeNotFound, "%s did not skip the event at %d", r.name, position)
 }
 
-// react runs the handlers of one event, in the trace of the command that
-// appended it.
-func (r *Reactor) react(ctx context.Context, tx *sql.Tx, rec store.Record) (err error) {
+// Err returns an error the reactor is retrying, or nil.
+func (r *Reactor) Err() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return errors.Join(r.errs...)
+}
+
+// partitionErr returns the error a partition is retrying, or nil.
+func (r *Reactor) partitionErr(i int) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.errs[i]
+}
+
+// partitionName is the name a partition records its position under: the
+// reactor's own when it is not partitioned.
+func (r *Reactor) partitionName(i int) string {
+	if r.partitions == 1 {
+		return r.name
+	}
+	return fmt.Sprintf("%s#%d/%d", r.name, i, r.partitions)
+}
+
+// followerNames are the names the reactor records its positions under.
+func (r *Reactor) followerNames() []string {
+	names := make([]string, r.partitions)
+	for i := range names {
+		names[i] = r.partitionName(i)
+	}
+	return names
+}
+
+// partition returns the partition a stream's events go to.
+func (r *Reactor) partition(s store.StreamRef) int {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(s.Type))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(s.ID))
+	return int(h.Sum32() % uint32(r.partitions))
+}
+
+// runners return what runs each partition until ctx ends.
+func (r *Reactor) runners() []func(context.Context) {
+	runners := make([]func(context.Context), r.partitions)
+	for i := range runners {
+		runners[i] = func(ctx context.Context) { r.run(ctx, i) }
+	}
+	return runners
+}
+
+func (r *Reactor) run(ctx context.Context, i int) {
+	name := r.partitionName(i)
+	// A partition new to the database goes on from where the reactor was.
+	for {
+		err := r.app.engine.Store.Seed(ctx, name, r.name)
+		if err == nil {
+			break
+		}
+		slog.WarnContext(ctx, "urdr: seeding a reactor partition failed; retrying", "reactor", name, "err", err)
+		if !engine.Sleep(ctx, time.Second) {
+			return
+		}
+	}
+	r.app.engine.React(ctx, name, func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+		for _, rec := range records {
+			if r.partitions > 1 && r.partition(rec.Stream) != i {
+				continue
+			}
+			if err := r.reactAs(ctx, tx, rec, name); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, func(err error) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.errs[i] = err
+	})
+}
+
+// reactAs runs the handlers of one event, in the trace of the command that
+// appended it, as the named partition, which records what it skips.
+func (r *Reactor) reactAs(ctx context.Context, tx *sql.Tx, rec store.Record, name string) (err error) {
 	t := r.app.telemetry
 	ctx, span := t.tracer.Start(continuing(ctx, rec.TraceContext), "urdr.react "+r.name, trace.WithSpanKind(trace.SpanKindConsumer),
 		trace.WithAttributes(attribute.String("urdr.reactor", r.name), streamAttr(rec.Stream.String()),
@@ -156,7 +263,7 @@ func (r *Reactor) react(ctx context.Context, tx *sql.Tx, rec store.Record) (err 
 		err := h(ctx, rec, c)
 		if se := (skipError{}); errors.As(err, &se) {
 			slog.ErrorContext(ctx, "urdr: a reaction gave up on an event", "reactor", r.name, "position", rec.Position, "err", se.err)
-			if err := r.app.engine.Store.Skip(ctx, tx, r.name, rec.Position, se.err.Error()); err != nil {
+			if err := r.app.engine.Store.Skip(ctx, tx, name, rec.Position, se.err.Error()); err != nil {
 				return err
 			}
 			continue
@@ -166,9 +273,4 @@ func (r *Reactor) react(ctx context.Context, tx *sql.Tx, rec store.Record) (err 
 		}
 	}
 	return nil
-}
-
-// followerNames are the names the reactor records its positions under.
-func (r *Reactor) followerNames() []string {
-	return []string{r.name}
 }
