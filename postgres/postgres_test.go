@@ -117,7 +117,7 @@ func TestMigrateIsSafeToRunTwiceAtOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
 	for i := range errs {
-		wg.Go(func() { errs[i] = postgres.New(pool).Migrate(ctx) })
+		wg.Go(func() { errs[i] = postgres.New(pool).Migrate(ctx, nil) })
 	}
 	wg.Wait()
 	for _, err := range errs {
@@ -125,7 +125,7 @@ func TestMigrateIsSafeToRunTwiceAtOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := postgres.New(pool).Migrate(ctx); err != nil {
+	if err := postgres.New(pool).Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -135,7 +135,7 @@ func TestListenTellsWhatChanged(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	s := postgres.New(pgtest.Pool(t))
-	if err := s.Migrate(ctx); err != nil {
+	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
 	notices := make(chan store.Notice, 16)
@@ -180,7 +180,7 @@ func TestAPutOffCommandWaitsAndDoesNotHoldUpTheOthers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := postgres.New(pgtest.Pool(t))
-	if err := s.Migrate(ctx); err != nil {
+	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := s.DB().BeginTx(ctx, nil)
@@ -215,7 +215,7 @@ func TestDueClaimsWhatItReturns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := postgres.New(pgtest.Pool(t))
-	if err := s.Migrate(ctx); err != nil {
+	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := s.DB().BeginTx(ctx, nil)
@@ -246,7 +246,7 @@ func TestPurgeDeletesExpiredCommandIDs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := postgres.New(pgtest.Pool(t))
-	if err := s.Migrate(ctx); err != nil {
+	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Reject(ctx, store.Outcome{Key: "old", Streams: []store.StreamVersion{{Stream: store.StreamRef{Type: "a", ID: "1"}}}, Command: "c", Code: 9, Message: "no"}, 0); err != nil {

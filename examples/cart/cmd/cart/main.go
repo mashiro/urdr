@@ -9,7 +9,6 @@ import (
 	"context"
 	"log"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/signal"
 
@@ -47,17 +46,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	go app.Run(ctx)
-
-	srv := &http.Server{Addr: cmp.Or(os.Getenv("ADDR"), ":8080"), Handler: handler, Protocols: new(http.Protocols)}
-	srv.Protocols.SetHTTP1(true)
-	srv.Protocols.SetUnencryptedHTTP2(true)
-	go func() {
-		<-ctx.Done()
-		_ = srv.Shutdown(context.Background())
-	}()
-	slog.InfoContext(ctx, "cart: serving", "addr", srv.Addr)
-	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
+	addr := cmp.Or(os.Getenv("ADDR"), ":8080")
+	slog.InfoContext(ctx, "cart: serving", "addr", addr)
+	if err := app.Serve(ctx, addr, handler); err != nil {
 		log.Fatal(err)
 	}
 }

@@ -33,6 +33,9 @@ type App struct {
 	inlines     []*Inline
 	background  []*Background
 	reactors    []*Reactor
+	// schemas are the projections' Schema, in the order they were
+	// registered.
+	schemas []schema
 
 	tracerProvider trace.TracerProvider
 	meterProvider  metric.MeterProvider
@@ -77,10 +80,35 @@ func New(s store.Store, opts ...Option) *App {
 	return a
 }
 
-// Migrate creates urdr's own tables. The application's read-model tables are
-// its own to create.
+// schema is a projection's Schema.
+type schema struct {
+	projection string
+	ddl        string
+}
+
+func (a *App) addSchema(projection, ddl string) {
+	if ddl != "" {
+		a.schemas = append(a.schemas, schema{projection, ddl})
+	}
+}
+
+// Migrate creates urdr's own tables, then runs the projections' Schema in
+// the order they were registered, all in one transaction. Tables without a
+// projection's Schema are the application's to create.
 func (a *App) Migrate(ctx context.Context) error {
-	return a.engine.Store.Migrate(ctx)
+	return a.engine.Store.Migrate(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		for _, s := range a.schemas {
+			if _, err := tx.ExecContext(ctx, s.ddl); err != nil {
+				return fmt.Errorf("schema of projection %s: %w", s.projection, err)
+			}
+		}
+		return nil
+	})
+}
+
+// DB is the store's database through database/sql, for the queries.
+func (a *App) DB() *sql.DB {
+	return a.engine.Store.DB()
 }
 
 // Run runs the background projections, the reactors and the scheduled

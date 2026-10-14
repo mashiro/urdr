@@ -67,7 +67,16 @@ func On[S State[S, E], E proto.Message](p Projection, stream *Stream[S, E], fn f
 type ProjectionOption func(*projectionOptions)
 
 type projectionOptions struct {
-	reset func(ctx context.Context, tx *sql.Tx) error
+	reset  func(ctx context.Context, tx *sql.Tx) error
+	schema string
+}
+
+// Schema gives a projection the SQL that creates its tables, which
+// App.Migrate runs after creating urdr's own, in the same transaction. It
+// runs on every Migrate, so it must be safe to repeat (CREATE TABLE IF NOT
+// EXISTS ...); it may hold several statements.
+func Schema(ddl string) ProjectionOption {
+	return func(o *projectionOptions) { o.schema = ddl }
 }
 
 // ResetWith gives a projection a way to empty its tables (e.g. with
@@ -101,7 +110,9 @@ type Inline struct {
 // NewInline registers an inline projection.
 func NewInline(app *App, name string, opts ...ProjectionOption) *Inline {
 	app.addProjection(name)
-	p := &Inline{app: app, name: name, reset: projectionOpts(opts).reset, handlers: map[string][]recordHandler{}}
+	o := projectionOpts(opts)
+	app.addSchema(name, o.schema)
+	p := &Inline{app: app, name: name, reset: o.reset, handlers: map[string][]recordHandler{}}
 	app.inlines = append(app.inlines, p)
 	return p
 }
@@ -164,7 +175,9 @@ type Background struct {
 // NewBackground registers a background projection.
 func NewBackground(app *App, name string, opts ...ProjectionOption) *Background {
 	app.addProjection(name)
-	b := &Background{app: app, name: name, reset: projectionOpts(opts).reset, handlers: map[string][]recordHandler{},
+	o := projectionOpts(opts)
+	app.addSchema(name, o.schema)
+	b := &Background{app: app, name: name, reset: o.reset, handlers: map[string][]recordHandler{},
 		resume: make(chan struct{}, 1)}
 	app.background = append(app.background, b)
 	return b

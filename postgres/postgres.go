@@ -53,14 +53,19 @@ func (s *Store) DB() *sql.DB {
 }
 
 // Migrate implements store.Store.
-func (s *Store) Migrate(ctx context.Context) error {
+func (s *Store) Migrate(ctx context.Context, also func(context.Context, *sql.Tx) error) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		// Concurrent CREATE ... IF NOT EXISTS can still collide.
 		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('urdr:migrate', 0))`); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, schema)
-		return err
+		if _, err := tx.ExecContext(ctx, schema); err != nil {
+			return err
+		}
+		if also == nil {
+			return nil
+		}
+		return also(ctx, tx)
 	})
 }
 

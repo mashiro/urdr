@@ -57,18 +57,21 @@ func (c Cart) RemoveItem(_ context.Context, cmd *cartv1.RemoveItemRequest) ([]*c
 	}.Build()), nil
 }
 
-// The read-model tables, which the application creates itself.
-const schema = `
+// The projections' tables, which app.Migrate creates.
+const (
+	linesSchema = `
 CREATE TABLE IF NOT EXISTS cart_lines (
     cart_id text NOT NULL,
     sku text NOT NULL,
     quantity integer NOT NULL,
     PRIMARY KEY (cart_id, sku)
-);
+)`
+	totalsSchema = `
 CREATE TABLE IF NOT EXISTS cart_totals (
     cart_id text PRIMARY KEY,
     items integer NOT NULL
-);`
+)`
+)
 
 func projectLines(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*cartv1.CartEvent]) error {
 	switch e.Event.WhichEvent() {
@@ -114,22 +117,17 @@ type Server struct {
 var _ cartv1connect.CartServiceHandler = (*Server)(nil)
 
 // New wires the application on the pool and creates its tables. It returns
-// the App, for the caller to run, and an HTTP handler serving the
+// the App, for the caller to serve, and an HTTP handler serving the
 // CartService and the cart events for other services to follow, through the
 // interceptors, after checking each request against its proto's rules.
 func New(ctx context.Context, pool *pgxpool.Pool, interceptors ...connect.ServerInterceptor) (*urdr.App, http.Handler, error) {
-	store := postgres.New(pool)
-	db := store.DB()
-	app := urdr.New(store)
+	app := urdr.New(postgres.New(pool))
 	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
-	urdr.On(urdr.NewInline(app, "cart_lines"), carts, projectLines)
-	totals := urdr.NewBackground(app, "cart_totals")
+	urdr.On(urdr.NewInline(app, "cart_lines", urdr.Schema(linesSchema)), carts, projectLines)
+	totals := urdr.NewBackground(app, "cart_totals", urdr.Schema(totalsSchema))
 	urdr.On(totals, carts, projectTotals)
 
 	if err := app.Migrate(ctx); err != nil {
-		return nil, nil, err
-	}
-	if _, err := db.ExecContext(ctx, schema); err != nil {
 		return nil, nil, err
 	}
 	server := &Server{
@@ -138,7 +136,7 @@ func New(ctx context.Context, pool *pgxpool.Pool, interceptors ...connect.Server
 			RemoveItemHandler: cartv1.RespondRemoveItem(cartv1.NewRemoveItemCommand(carts, Cart.RemoveItem)),
 		},
 		totals: totals,
-		db:     db,
+		db:     app.DB(),
 	}
 	// protovalidate checks the requests' fields against the rules in the
 	// proto, inside the caller's interceptors (so a rejected request is

@@ -14,9 +14,14 @@ import (
 
 // Store is what a database adapter implements.
 type Store interface {
-	// Migrate creates urdr's own tables. It is safe to run concurrently and
-	// repeatedly.
-	Migrate(ctx context.Context) error
+	// Migrate creates urdr's own tables and then, in the same transaction,
+	// runs also when it is not nil (the application's tables). It is safe
+	// to run concurrently and repeatedly: concurrent calls take turns.
+	Migrate(ctx context.Context, also func(context.Context, *sql.Tx) error) error
+
+	// DB is the database through database/sql, for the application's
+	// queries.
+	DB() *sql.DB
 
 	// Load returns a stream's events after version after in version order,
 	// up to and including version upTo (to the last when upTo is 0).

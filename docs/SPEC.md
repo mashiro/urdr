@@ -103,9 +103,10 @@ background work has caught up.
 
 ## 5. Projections and queries
 
-- The developer creates read-model tables and writes the SQL; the framework
-  passes the transaction and owns only its own tables (events, projection
-  positions, command ids, snapshots).
+- The developer writes the read-model tables' DDL and SQL; the framework
+  passes the transaction, owns only its own tables (events, projection
+  positions, command ids, snapshots), and runs a projection's DDL, when
+  given, when it creates its own.
 - **In the command's transaction**: if the projection fails, the command
   fails. A `UNIQUE` constraint on such a table is how a value is kept unique
   across streams (e.g. two users signing up with the same email at the same

@@ -16,10 +16,10 @@ Design rules, following SPEC.md's "choose the better implementation":
 - **Go's Opaque protobuf API** (`default_api_level=API_OPAQUE`, the
   recommended API for new Go code): builders and `Which…()` case constants,
   which the linter can check. Proto files stay plain `proto3`.
-- **No extra code generator**: the standard `protoc-gen-go` and
-  `protoc-gen-connect-go` output is used as is; the developer writes one
-  line per RPC to hand it to urdr. (A `protoc` plugin that writes that line
-  can come later if it proves repetitive.)
+- **The standard generated code, plus one optional plugin**: the
+  `protoc-gen-go` and `protoc-gen-connect-go` output is used as is; a
+  command RPC is handed to urdr in one line, which `protoc-gen-urdr` writes
+  from an option on the RPC (§3), or the developer writes by hand.
 - **`database/sql`** for the developer's SQL, so read models work with any
   driver-level tool (`sqlc`, plain SQL) and do not depend on the adapter.
   This means adapters are for SQL databases.
@@ -298,9 +298,15 @@ the plugin with buf next to `protoc-gen-go`:
 
 ```yaml
 plugins:
+  - remote: buf.build/protocolbuffers/go
+    out: .
+    opt: [module=example.com/app, default_api_level=API_OPAQUE]
+  - remote: buf.build/connectrpc/go:v2.0.0
+    out: .
+    opt: [module=example.com/app]
   - local: [go, run, github.com/mashiro/urdr/cmd/protoc-gen-urdr]
-    out: gen
-    opt: [paths=source_relative]
+    out: .
+    opt: [module=example.com/app]
 ```
 
 ## 4. Projections
@@ -336,8 +342,19 @@ urdr.On(lines, carts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*car
   (the order in which their transactions began, §7).
 - A unique-constraint violation in an inline projection fails the command
   with `AlreadyExists`; that is how a value is kept unique across streams.
-- The developer creates `cart_lines` with their own migrations; urdr only
-  creates its own tables (`app.Migrate(ctx)`).
+- A projection creates its tables with `urdr.Schema`: `app.Migrate(ctx)`
+  runs it after creating urdr's own tables, in the same transaction, on
+  every start, so it must be safe to repeat (`CREATE TABLE IF NOT EXISTS`).
+  A projection without it has its tables created by the developer's own
+  migrations.
+
+  ```go
+  lines := urdr.NewInline(app, "cart_lines", urdr.Schema(`
+  CREATE TABLE IF NOT EXISTS cart_lines (
+      cart_id text NOT NULL, sku text NOT NULL, quantity integer NOT NULL,
+      PRIMARY KEY (cart_id, sku)
+  )`))
+  ```
 - `urdr.Envelope[E]`:
 
   ```go
@@ -665,32 +682,36 @@ in memory (a projection's error, resuming it) is the serving process's.
 
 ```go
 func main() {
-	ctx := context.Background()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
 	pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
 	// ...
-	store := postgres.New(pool)
-	db := store.DB() // database/sql on the same pool, for projections' and queries' SQL
-	app := urdr.New(store)
+	app := urdr.New(postgres.New(pool))
 	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
-	lines := urdr.NewInline(app, "cart_lines")
-	urdr.On(lines, carts, projectCartLines)
-	totals := urdr.NewBackground(app, "cart_totals")
+	urdr.On(urdr.NewInline(app, "cart_lines", urdr.Schema(linesSchema)), carts, projectCartLines)
+	totals := urdr.NewBackground(app, "cart_totals", urdr.Schema(totalsSchema))
 	urdr.On(totals, carts, projectCartTotals)
 
-	if err := app.Migrate(ctx); err != nil { /* ... */ }
-	go app.Run(ctx) // background work until ctx ends; database outages are retried
+	if err := app.Migrate(ctx); err != nil { /* ... */ } // urdr's tables, then the projections' Schema
 
 	server := connect.NewServer( /* interceptors, e.g. otelconnect.NewServerInterceptor() */ )
-	cartv1connect.RegisterCartServiceHandler(server, newCartServer(carts, totals, db))
+	cartv1connect.RegisterCartServiceHandler(server, &cartServer{ /* commands */ totals: totals, db: app.DB()})
 	urdrv1connect.RegisterEventServiceHandler(server, urdr.NewEventService(app, carts))
 	mux := http.NewServeMux()
 	connecthttp.Mount(mux, server)
-	srv := &http.Server{Addr: ":8080", Handler: mux, Protocols: new(http.Protocols)}
-	srv.Protocols.SetHTTP1(true)
-	srv.Protocols.SetUnencryptedHTTP2(true)
-	srv.ListenAndServe()
+	if err := app.Serve(ctx, ":8080", mux); err != nil { /* ... */ }
 }
 ```
+
+`app.DB()` is the store's database through `database/sql`, on the same
+pool, for queries' SQL. `app.Serve` runs the background work (`app.Run`:
+projections, reactors, scheduled commands; database outages are retried)
+and serves the handler over HTTP/1.1 and unencrypted HTTP/2, so Connect,
+gRPC and gRPC-Web clients all work. When ctx ends it stops accepting
+requests, gives those in flight 10 seconds (closing the rest, such as
+`Subscribe` streams), then stops `Run` and returns nil. To serve with TLS
+or other server settings, use an `http.Server` of your own and run
+`go app.Run(ctx)` beside it.
 
 The pool must serve `Run` and requests together. `Run` holds one
 connection for listening, one per background projection, two per reactor
@@ -710,8 +731,7 @@ process with its database in a file:
 
 ```go
 store, err := sqlite.Open("cart.db") // WAL mode; no cgo (modernc.org/sqlite)
-db := store.DB()                     // database/sql on the same file
-app := urdr.New(store)
+app := urdr.New(store)               // app.DB() is the same file through database/sql
 ```
 
 Every SQLite transaction begins `IMMEDIATE`, so writes take turns: events
@@ -781,7 +801,7 @@ Not checkable by types: that a handler calls no external service.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App`, `State`, `Stream`, `Events`, `Decide`, `Command`, `CommandID`, `Respond`, `Handler`, `Inline`, `Background`, `On`, `Envelope`, `Result`, `Reactor`, `React`, `Reaction`, `Cause`, `Skip`, `EventService`, `Exposed`; `Stream.Upcast`, `Stream.SnapshotEvery`, `Stream.SnapshotWith` |
+| `github.com/mashiro/urdr` | `App`, `State`, `Stream`, `Events`, `Decide`, `Command`, `CommandID`, `Respond`, `Handler`, `Inline`, `Background`, `On`, `Schema`, `ResetWith`, `Envelope`, `Result`, `Reactor`, `React`, `Reaction`, `Cause`, `Skip`, `EventService`, `Exposed`; `Stream.Upcast`, `Stream.SnapshotEvery`, `Stream.SnapshotWith` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
 | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter |
 | `github.com/mashiro/urdr/sqlite` | The SQLite adapter |
@@ -800,6 +820,9 @@ application developers, who only pass an adapter to `urdr.New`). It is a
 public package so that adapters for other databases can live outside this
 module.
 
+- Create urdr's tables, safely when several processes start at once, and
+  run the application's schema in the same transaction; give the database
+  to the application through `database/sql`.
 - Load a stream's events after a version, in order; load and save snapshots
   per state version.
 - Store the trace context a command and a schedule carry, and give it back
