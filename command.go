@@ -45,9 +45,9 @@ type Result[S any] struct {
 	StreamID string
 	// Version is the stream's version after the command.
 	Version uint64
-	// Versions is each stream's version after the command, by name: one
-	// for a command on one stream, two for one on two.
-	Versions map[string]uint64
+	// Versions is each stream's version after the command, in the
+	// command's order: one for a command on one stream, two for one on two.
+	Versions []uint64
 	// Position is the global position of the command's last event, or 0
 	// when it appended none.
 	Position uint64
@@ -222,6 +222,11 @@ func (c *Command[S, M]) execute(ctx context.Context, cmd *M, key string) (_ Resu
 		t.commands.Add(ctx, 1, attrs)
 		t.duration.Record(ctx, time.Since(start).Seconds(), attrs)
 	}()
+	for _, ref := range refs {
+		if ref.ID == "" {
+			return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names no %s id", ref.Type)
+		}
+	}
 	if len(refs) == 2 && refs[0] == refs[1] {
 		return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names %s twice", refs[0])
 	}
@@ -253,11 +258,7 @@ func (c *Command[S, M]) execute(ctx context.Context, cmd *M, key string) (_ Resu
 	span.SetAttributes(attribute.Int64("urdr.version", int64(res.Versions[0])), attribute.Int64("urdr.position", int64(res.Position)),
 		attribute.Int("urdr.attempts", res.Attempts))
 	c.snapshot(ctx, refs, res.Before, res.Versions, res.State)
-	versions := make(map[string]uint64, len(refs))
-	for i, ref := range refs {
-		versions[ref.String()] = res.Versions[i]
-	}
-	return Result[S]{StreamID: refs[0].String(), Version: res.Versions[0], Versions: versions, Position: res.Position, State: res.State}, nil
+	return Result[S]{StreamID: refs[0].String(), Version: res.Versions[0], Versions: res.Versions, Position: res.Position, State: res.State}, nil
 }
 
 // Send runs the command on behalf of a reaction, with an id derived from

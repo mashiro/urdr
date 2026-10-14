@@ -419,3 +419,16 @@ func TestARepeatedCommandThatAppendedNothingReplaysTheStateAtItsVersion(t *testi
 		t.Errorf("repeat = %+v, want version 1, no position and the balance of 5", again)
 	}
 }
+
+// A command naming no stream id is invalid, rather than every such command
+// sharing one stream.
+func TestACommandWithoutAStreamIDIsInvalid(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.migrate(t)
+	_, err := f.deposit.Execute(context.Background(), depositReq("", 1))
+	wantCode(t, err, connect.CodeInvalidArgument)
+	if n := countEvents(t, f.db); n != 0 {
+		t.Errorf("events = %d, want none", n)
+	}
+}

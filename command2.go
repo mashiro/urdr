@@ -26,7 +26,7 @@ type Decide2[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.Message,
 // warehouses; for anything that may lag, prefer a reactor sending a command
 // to each. The streams may be of the same type, but not the same stream
 // (InvalidArgument). Its Result names the first stream, with both in
-// Versions. It panics when the message type is already bound.
+// Versions, in this order. It panics when the message type is already bound.
 func NewCommand2[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.Message, M any, C interface {
 	*M
 	proto.Message

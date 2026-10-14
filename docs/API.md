@@ -209,7 +209,8 @@ move := urdr.NewCommand2(accounts, (*bankv1.TransferRequest).GetFromId,
 
 It is an ordinary `*urdr.Command` (its state is `urdr.Both[A, B]`), so
 `Respond`, `Send`, `Schedule` and `CommandID` work as for any command; its
-`Result` names the first stream, with both streams' versions in `Versions`.
+`Result` names the first stream, with both streams' versions in `Versions`
+(in the command's order).
 The two streams may be of different types. For what may lag, a reactor
 sending a command to each stream is still the simpler choice.
 

@@ -44,7 +44,7 @@ func TestACommandOnTwoStreamsAppendsToBothOrNeither(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.State.A.Balance != 3 || res.State.B.Balance != 7 || res.Versions["account-a"] != 2 || res.Versions["account-b"] != 1 ||
+	if res.State.A.Balance != 3 || res.State.B.Balance != 7 || res.Versions[0] != 2 || res.Versions[1] != 1 ||
 		res.StreamID != "account-a" || res.Position == 0 {
 		t.Errorf("result = %+v", res)
 	}
@@ -83,7 +83,7 @@ func TestARepeatedCommandOnTwoStreamsReplaysBothStates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Position != first.Position || again.State.B.Balance != 4 || again.Versions["account-b"] != 1 {
+	if again.Position != first.Position || again.State.B.Balance != 4 || again.Versions[1] != 1 {
 		t.Errorf("replayed %+v, want the first result %+v", again, first)
 	}
 	// The id names this command on these streams only.
