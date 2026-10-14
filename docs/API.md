@@ -754,6 +754,11 @@ left idle in a transaction after writing, delays every projection,
 reactor and subscription until it ends; `idle_in_transaction_session_timeout`
 guards against the latter.
 
+Listening and reactors keep a server session for a while (`LISTEN`, and a
+reactor's lock held while its reaction runs), so connect directly or
+through a pooler in session mode: a pooler in transaction mode, such as
+PgBouncer's, is not supported.
+
 **SQLite** instead of PostgreSQL, for an application that runs as one
 process with its database in a file:
 
@@ -765,9 +770,10 @@ app := urdr.New(store)               // app.DB() is the same file through databa
 Every SQLite transaction begins `IMMEDIATE`, so writes take turns: events
 are stored in the order of their positions, nothing is held back, and a
 background projection's transaction holds up commands while it runs. A
-reaction's commands join the reaction's transaction (they are run with its
-context), since SQLite has one writer at a time; run them with the context
-the reaction gets. Changes another process makes to the file are noticed
+reaction runs outside any transaction, as on PostgreSQL, so a slow one
+does not hold the one write lock; its commands commit on their own, and
+what it scheduled or skipped commits with the reactor's progress after it.
+Changes another process makes to the file are noticed
 by polling, so one process per file is the intended use. Projections'
 SQL is the application's, in SQLite's dialect.
 

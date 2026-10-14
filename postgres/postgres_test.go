@@ -381,6 +381,7 @@ func TestIsTransientIsTheDatabasesFailuresOnly(t *testing.T) {
 		{fmt.Errorf("writing: %w", &pgconn.PgError{Code: "40P01"}), true},
 		{&pgconn.PgError{Code: "08006"}, true},
 		{&pgconn.PgError{Code: "23505"}, false},
+		{&pgconn.PgError{Code: "53200"}, false}, // out of memory: the same batch fails again
 		{fmt.Errorf("parsing: %w", io.ErrUnexpectedEOF), false},
 		{context.DeadlineExceeded, false},
 		{errors.New("a handler's own failure"), false},

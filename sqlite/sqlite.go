@@ -39,6 +39,8 @@ type Store struct {
 
 	mu        sync.Mutex
 	listeners map[*listener]struct{}
+	// locks are the reactors' locks in this process (React).
+	locks map[string]*sync.Mutex
 	// savepoints numbers the savepoints of nested transactions.
 	savepoints atomic.Int64
 }
@@ -58,7 +60,7 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Store{db: db, listeners: map[*listener]struct{}{}}, nil
+	return &Store{db: db, listeners: map[*listener]struct{}{}, locks: map[string]*sync.Mutex{}}, nil
 }
 
 // DB is the database, for the application's queries and migrations. Its
@@ -411,44 +413,101 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 
 // React implements store.Store. The events are read, and react runs,
 // outside any transaction, so that a long reaction does not hold the one
-// write lock. It is exclusive within the process, which runs one loop per
-// reactor; another process on the same file (not the intended use) may
-// react to the same events, and then only the first to finish records its
-// position, since the position is recorded only if it has not moved.
-func (s *Store) React(ctx context.Context, reactor string, limit int, react store.ReactFunc) (int, int, bool, error) {
+// write lock. It is exclusive within the process; another process on the
+// same file (not the intended use) may react to the same events, and then
+// only the first to finish moves the position, since it moves only from
+// where it was read (what the reactions wrote is kept either way).
+func (s *Store) React(ctx context.Context, reactor string, limit int, react store.ReactFunc) (read, done int, held bool, err error) {
+	unlock := s.lock(reactor)
+	defer unlock()
 	from, err := projectionPosition(ctx, s.reader(ctx), reactor)
 	if err != nil {
 		return 0, 0, false, err
 	}
 	records, err := queryRecords(ctx, s.reader(ctx), `SELECT `+recordColumns+` FROM urdr_events WHERE position > ? ORDER BY position LIMIT ?`,
 		from, limit)
-	if err != nil || len(records) == 0 {
-		return 0, 0, false, err
-	}
-	n, write, err := react(ctx, records)
-	if err != nil || n == 0 {
-		return len(records), 0, false, err
-	}
-	err = s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		at, err := projectionPosition(ctx, tx, reactor)
-		if err != nil {
-			return err
-		}
-		if at != from {
-			n = 0 // another process reacted to them meanwhile
-			return nil
-		}
-		if write != nil {
-			if err := write(ctx, tx); err != nil {
-				return err
-			}
-		}
-		return setPosition(ctx, tx, reactor, records[n-1].Position)
-	})
 	if err != nil {
 		return 0, 0, false, err
 	}
-	return len(records), n, false, nil
+	read = len(records)
+	for done < read {
+		n, write, err := react(ctx, records[done:])
+		if err != nil || n == 0 {
+			return read, done, false, err
+		}
+		moved := false
+		if err := s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			if write != nil {
+				if err := write(ctx, tx); err != nil {
+					return err
+				}
+			}
+			at, err := projectionPosition(ctx, tx, reactor)
+			if err != nil {
+				return err
+			}
+			if at != from {
+				moved = true // another process reacted to them meanwhile
+				return nil
+			}
+			from = int64(records[done+n-1].Position)
+			return setPosition(ctx, tx, reactor, records[done+n-1].Position)
+		}); err != nil {
+			return read, done, false, err
+		}
+		if moved {
+			return read, done, false, nil
+		}
+		done += n
+	}
+	return read, done, false, nil
+}
+
+// RetryReaction implements store.Store.
+func (s *Store) RetryReaction(ctx context.Context, name string, position uint64, react store.RetryFunc) error {
+	unlock := s.lock(name)
+	defer unlock()
+	var skipped bool
+	if err := s.reader(ctx).QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM urdr_skipped WHERE name = ? AND position = ?)`,
+		name, int64(position)).Scan(&skipped); err != nil {
+		return err
+	}
+	if !skipped {
+		return store.ErrNotSkipped
+	}
+	records, err := queryRecords(ctx, s.reader(ctx), `SELECT `+recordColumns+` FROM urdr_events WHERE position = ?`, int64(position))
+	if err != nil {
+		return err
+	}
+	var write func(context.Context, *sql.Tx) error
+	if len(records) > 0 { // else its stream was deleted: nothing is left to react to
+		if write, err = react(ctx, records[0]); err != nil {
+			return err
+		}
+	}
+	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_skipped WHERE name = ? AND position = ?`, name, int64(position)); err != nil {
+			return err
+		}
+		if write == nil {
+			return nil
+		}
+		return write(ctx, tx)
+	})
+}
+
+// lock takes the named reactor's lock in this process, returning what
+// releases it.
+func (s *Store) lock(name string) func() {
+	s.mu.Lock()
+	l, ok := s.locks[name]
+	if !ok {
+		l = &sync.Mutex{}
+		s.locks[name] = l
+	}
+	s.mu.Unlock()
+	l.Lock()
+	return l.Unlock
 }
 
 // behind reports whether there are events after the projection's position.
@@ -538,23 +597,6 @@ func (s *Store) Skipped(ctx context.Context, name string) ([]store.Skipped, erro
 		skipped = append(skipped, sk)
 	}
 	return skipped, rows.Err()
-}
-
-// SkippedEvent implements store.Store.
-func (s *Store) SkippedEvent(ctx context.Context, name string, position uint64) (store.Record, bool, error) {
-	var skipped bool
-	if err := s.reader(ctx).QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM urdr_skipped WHERE name = ? AND position = ?)`,
-		name, int64(position)).Scan(&skipped); err != nil {
-		return store.Record{}, false, err
-	}
-	if !skipped {
-		return store.Record{}, false, store.ErrNotSkipped
-	}
-	records, err := queryRecords(ctx, s.reader(ctx), `SELECT `+recordColumns+` FROM urdr_events WHERE position = ?`, int64(position))
-	if err != nil || len(records) == 0 {
-		return store.Record{}, false, err
-	}
-	return records[0], true, nil
 }
 
 // Retry implements store.Store.
@@ -774,25 +816,16 @@ func (s *Store) Seed(ctx context.Context, reactor string, current []string) erro
 		if err != nil {
 			return err
 		}
-		const names = `(SELECT value FROM json_each(?1))`
-		for _, q := range []string{
-			// A current name goes on from the earliest of the names before,
-			// unless it is already further on (a stale position, from when
-			// the reactor last had these names, is moved up).
-			`INSERT INTO urdr_projections (name, position)
+		// A current name goes on from the earliest of the names before,
+		// unless it is already further on (a stale position, from when the
+		// reactor last had these names, is moved up).
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO urdr_projections (name, position)
 			SELECT c.value, e.position FROM json_each(?2) c
-			CROSS JOIN (SELECT min(position) AS position FROM urdr_projections WHERE name IN ` + names + `) e
+			CROSS JOIN (SELECT min(position) AS position FROM urdr_projections WHERE name IN (SELECT value FROM json_each(?1))) e
 			WHERE e.position IS NOT NULL
 			ON CONFLICT (name) DO UPDATE SET position = excluded.position WHERE urdr_projections.position < excluded.position`,
-			`INSERT INTO urdr_skipped (name, position, error, recorded_at)
-			SELECT json_extract(?2, '$[0]'), position, error, recorded_at FROM urdr_skipped WHERE name IN ` + names + `
-			ON CONFLICT DO NOTHING`,
-		} {
-			if _, err := tx.ExecContext(ctx, q, string(earlier), string(list)); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_skipped WHERE name IN `+names, string(earlier)); err != nil {
+			string(earlier), string(list)); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `

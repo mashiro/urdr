@@ -83,16 +83,17 @@ type Store interface {
 
 	// React, exclusively for the reactor among the processes the adapter
 	// serves (one, for an adapter meant for one process): reads up to limit
-	// events after
-	// its position, as Advance does, and passes them to react outside any
-	// transaction that has written anything, so that react's side effects,
-	// however long they take, neither hold a write lock nor hold back other
-	// transactions' events. react returns how many of the events it is done
-	// with and what to write for them (nil for nothing); then, in one
-	// transaction, React runs write and records the position of the last of
-	// them. It returns how many events it read and how many react was done
-	// with, and whether committed events are held back. An error from react
-	// or write is returned as is, with nothing recorded.
+	// events after its position, as Advance does, and passes them to react
+	// outside any transaction that has written anything, so that react's
+	// side effects, however long they take, neither hold a write lock nor
+	// hold back other transactions' events. react returns how many of the
+	// events it is done with and what to write for them (nil for nothing);
+	// React then, in one transaction, runs write and records the position
+	// of the last of them, and passes react the rest, until it is done with
+	// all of them. It returns how many events it read and how many react was
+	// done with (and recorded), and whether committed events are held back.
+	// An error from react or write is returned as is, with nothing recorded
+	// for the events not done.
 	React(ctx context.Context, reactor string, limit int, react ReactFunc) (read, done int, held bool, err error)
 
 	// Reached reports whether the projection has passed the event at the
@@ -113,10 +114,14 @@ type Store interface {
 	// on, in position order.
 	Skipped(ctx context.Context, name string) ([]Skipped, error)
 
-	// SkippedEvent returns the event the named projection or reactor gave
-	// up on at the position (ErrNotSkipped when it did not), and false when
-	// its stream was deleted since.
-	SkippedEvent(ctx context.Context, name string, position uint64) (Record, bool, error)
+	// RetryReaction, exclusively for the name as React is: passes the
+	// event the named reactor gave up on at the position (ErrNotSkipped when
+	// it did not) to react, with nothing written meanwhile, then in one
+	// transaction forgets that it gave up on it and runs the write react
+	// returns. When the event's stream was deleted since, react is not
+	// called and the entry is only forgotten. An error from react is
+	// returned as is, with nothing changed.
+	RetryReaction(ctx context.Context, name string, position uint64, react RetryFunc) error
 
 	// Retry, in one transaction: forgets that the named projection or
 	// reactor gave up on the event at the position (ErrNotSkipped when it
@@ -157,8 +162,7 @@ type Store interface {
 	// its positions under now (current: its own name, or its partitions'
 	// names) from the ones it last had, which it records: each current name
 	// goes on from the earliest position of those, unless it is already
-	// further on, and the events those gave up on move to current[0]. The
-	// earlier names keep their positions, so that a process still running
+	// further on. The earlier names keep their positions, so that a process still running
 	// with them (a rolling deploy) goes on from where it was. When the
 	// reactor has no names recorded, the earlier ones are its name and its
 	// name followed by "#", but not current. Seeding the names recorded
@@ -182,6 +186,9 @@ type Store interface {
 // ReactFunc reacts to events read by React, returning how many of them it is
 // done with and what to write for them.
 type ReactFunc func(ctx context.Context, records []Record) (done int, write func(context.Context, *sql.Tx) error, err error)
+
+// RetryFunc reacts again to an event, returning what to write for it.
+type RetryFunc func(ctx context.Context, r Record) (write func(context.Context, *sql.Tx) error, err error)
 
 // Notice is what Listen announces.
 type Notice int

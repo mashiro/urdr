@@ -229,11 +229,15 @@ func (p *Background) run(ctx context.Context) {
 			p.mu.Lock()
 			defer p.mu.Unlock()
 			p.err = err
+			p.retrying = nil
 		}, func(err error) {
 			p.mu.Lock()
 			defer p.mu.Unlock()
 			p.retrying = err
 		})
+		p.mu.Lock()
+		p.retrying = nil // not retrying once it stopped, or ctx ended
+		p.mu.Unlock()
 		select {
 		case <-ctx.Done():
 			return

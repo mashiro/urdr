@@ -442,3 +442,61 @@ func TestASlowRetriedReactionHoldsUpNothingElse(t *testing.T) {
 		t.Errorf("scheduled = %d, want the retried reaction's command", scheduled)
 	}
 }
+
+// Two retries of the same skipped event at once react to it once.
+func TestConcurrentRetriesReactOnce(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	var retrying atomic.Bool
+	var reactions atomic.Int32
+	r := urdr.NewReactor(f.app, "once", urdr.Partitions(2))
+	urdr.React(r, f.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+		if !retrying.Load() {
+			return urdr.Skip(errors.New("later"))
+		}
+		reactions.Add(1)
+		time.Sleep(100 * time.Millisecond)
+		return nil
+	})
+	f.migrate(t)
+	run(t, f.app)
+	res, err := f.deposit.Execute(ctx, depositReq("1", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the reactor skips the event", func() bool {
+		skipped, err := r.Skipped(ctx)
+		return err == nil && len(skipped) == 1
+	})
+
+	retrying.Store(true)
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() { errs <- r.Retry(ctx, res.Position) }()
+	}
+	var ok, notFound int
+	for range 2 {
+		err := <-errs
+		switch {
+		case err == nil:
+			ok++
+		case connect.CodeOf(err) == connect.CodeNotFound:
+			notFound++
+		default:
+			t.Fatal(err)
+		}
+	}
+	if ok != 1 || notFound != 1 || reactions.Load() != 1 {
+		t.Errorf("retries: %d succeeded, %d not found, %d reactions; want 1, 1, 1", ok, notFound, reactions.Load())
+	}
+	s, err := f.app.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range s.Reactors {
+		if p.Skipped != 0 {
+			t.Errorf("%s skipped %d, want none left", p.Name, p.Skipped)
+		}
+	}
+}

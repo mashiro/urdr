@@ -31,7 +31,8 @@ type Progress struct {
 	// ago the oldest of them was stored (0 when it is caught up).
 	Behind uint64
 	Lag    time.Duration
-	// Skipped counts the events it gave up on.
+	// Skipped counts the events it gave up on; a reactor's are all counted
+	// on its first partition.
 	Skipped int
 	// Err is, in this process, why a projection stopped or the error it or
 	// a reactor is retrying; nil when it is running fine.
@@ -65,6 +66,14 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 			if err != nil {
 				return Status{}, err
 			}
+			// What a reactor gave up on is recorded under its name, and
+			// counted on its first partition.
+			p.Skipped = 0
+			if i == 0 {
+				if p.Skipped, err = a.skippedCount(ctx, r.name); err != nil {
+					return Status{}, err
+				}
+			}
 			s.Reactors = append(s.Reactors, p)
 		}
 	}
@@ -82,15 +91,25 @@ func (a *App) progress(ctx context.Context, name string, failing error) (Progres
 	if err != nil {
 		return Progress{}, engine.Failure(err)
 	}
-	skipped, err := st.Skipped(ctx, name)
+	skipped, err := a.skippedCount(ctx, name)
 	if err != nil {
-		return Progress{}, engine.Failure(err)
+		return Progress{}, err
 	}
-	out := Progress{Name: name, Position: p.Position, Behind: p.Behind, Skipped: len(skipped), Err: failing}
+	out := Progress{Name: name, Position: p.Position, Behind: p.Behind, Skipped: skipped, Err: failing}
 	if !p.Oldest.IsZero() {
 		out.Lag = max(time.Since(p.Oldest), 0)
 	}
 	return out, nil
+}
+
+// skippedCount counts the events the named projection or reactor gave up
+// on.
+func (a *App) skippedCount(ctx context.Context, name string) (int, error) {
+	skipped, err := a.engine.Store.Skipped(ctx, name)
+	if err != nil {
+		return 0, engine.Failure(err)
+	}
+	return len(skipped), nil
 }
 
 // Check reports whether the application is healthy, for a health or

@@ -1,14 +1,12 @@
 package urdr
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"hash/fnv"
 	"log/slog"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -54,8 +52,9 @@ type ReactorOption func(*Reactor)
 // holds up only its partition's later events, and the partitions run at the
 // same time. Each partition holds the connections a reactor does. Changing
 // n goes on from the earliest position of the old partitions, so events
-// some of them had passed are reacted to again (as any retry may be), and
-// the events they gave up on are listed with the new ones'. Going back to
+// some of them had passed are reacted to again (as any retry may be); what
+// any partition gave up on is recorded under the reactor's name, so it
+// stays listed whatever the partitions. Going back to
 // an n used before goes on from where the reactor is, not from where that n
 // was left. While processes with the old and the new n run side by side (a
 // rolling deploy), both react, each from where it was.
@@ -114,9 +113,9 @@ type cause struct {
 	skipped   string
 }
 
-// write stores what the reaction scheduled and gave up on, as the named
-// partition.
-func (c *cause) write(s store.Store, name string) func(context.Context, *sql.Tx) error {
+// write stores what the reaction scheduled and gave up on (under the
+// reactor's name, whatever its partition).
+func (c *cause) write(s store.Store) func(context.Context, *sql.Tx) error {
 	return func(ctx context.Context, tx *sql.Tx) error {
 		for _, sc := range c.scheduled {
 			if err := s.Schedule(ctx, tx, sc); err != nil {
@@ -124,7 +123,7 @@ func (c *cause) write(s store.Store, name string) func(context.Context, *sql.Tx)
 			}
 		}
 		if c.skipped != "" {
-			return s.Skip(ctx, tx, name, c.position, c.skipped)
+			return s.Skip(ctx, tx, c.reactor, c.position, c.skipped)
 		}
 		return nil
 	}
@@ -158,51 +157,37 @@ func (e skipError) Error() string { return e.err.Error() }
 func (e skipError) Unwrap() error { return e.err }
 
 // Skipped returns the events the reactor gave up on (Skip), in position
-// order.
+// order. They are recorded under the reactor's name whatever partition gave
+// up on them, so they stay listed when the partitions change.
 func (r *Reactor) Skipped(ctx context.Context) ([]Skipped, error) {
-	var all []Skipped
-	for _, name := range r.followerNames() {
-		s, err := skipped(ctx, r.app, name)
-		if err != nil {
-			return nil, err
-		}
-		all = append(all, s...)
-	}
-	slices.SortFunc(all, func(a, b Skipped) int { return cmp.Compare(a.Position, b.Position) })
-	return all, nil
+	return skipped(ctx, r.app, r.name)
 }
 
 // Retry reacts to an event the reactor gave up on, now, and forgets that it
 // did when the reaction succeeds; a reaction that skips it again records
 // the new error. It is NotFound when the event was not skipped. Commands
 // the reaction sent before keep their ids, so they do not run again. As in
-// Run, nothing is written while the reaction runs.
+// Run, nothing is written while the reaction runs, and two retries of the
+// reactor do not run at once.
 func (r *Reactor) Retry(ctx context.Context, position uint64) error {
 	st := r.app.engine.Store
-	for _, name := range r.followerNames() {
-		rec, found, err := st.SkippedEvent(ctx, name, position)
-		if errors.Is(err, store.ErrNotSkipped) {
-			continue
-		}
+	err := st.RetryReaction(ctx, r.name, position, func(ctx context.Context, rec store.Record) (func(context.Context, *sql.Tx) error, error) {
+		c, err := r.react(ctx, rec)
 		if err != nil {
-			return engine.Failure(err)
+			return nil, err
 		}
-		var write func(context.Context, *sql.Tx) error
-		if found { // else its stream was deleted: the entry is only cleared
-			c, err := r.react(ctx, rec)
-			if err != nil {
-				return connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
-			}
-			write = c.write(st, name)
-		}
-		return retry(ctx, r.app, name, position, func(ctx context.Context, tx *sql.Tx, _ store.Record) error {
-			if write == nil {
-				return nil
-			}
-			return write(ctx, tx)
-		})
+		return c.write(st), nil
+	})
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, store.ErrNotSkipped):
+		return connect.Errorf(connect.CodeNotFound, "%s did not skip the event at %d", r.name, position)
+	case errors.As(err, new(engine.ApplyError)):
+		return connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
+	default:
+		return engine.Failure(err)
 	}
-	return connect.Errorf(connect.CodeNotFound, "%s did not skip the event at %d", r.name, position)
 }
 
 // Err returns an error the reactor is retrying, or nil.
@@ -278,13 +263,9 @@ func (r *Reactor) run(ctx context.Context, i int) {
 		return
 	}
 	name := r.partitionName(i)
-	// A partition passes the other partitions' events a batch at a time,
-	// and reacts to one of its own per transaction.
-	limit := 1
-	if r.partitions > 1 {
-		limit = engine.BatchSize
-	}
-	r.app.engine.React(ctx, name, limit, func(ctx context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+	// A batch at a time: a partition passes the other partitions' events
+	// together, and records each of its own as it reacts to it.
+	r.app.engine.React(ctx, name, engine.BatchSize, func(ctx context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 		for j, rec := range records {
 			if r.partitions > 1 && r.partition(rec.Stream) != i {
 				continue
@@ -293,7 +274,7 @@ func (r *Reactor) run(ctx context.Context, i int) {
 			if err != nil {
 				return 0, nil, err
 			}
-			return j + 1, c.write(r.app.engine.Store, name), nil
+			return j + 1, c.write(r.app.engine.Store), nil
 		}
 		return len(records), nil, nil
 	}, func(err error) {

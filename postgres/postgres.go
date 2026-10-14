@@ -347,7 +347,7 @@ func (s *Store) IsTransient(err error) bool {
 	if pgErr := new(pgconn.PgError); errors.As(err, &pgErr) {
 		switch {
 		case strings.HasPrefix(pgErr.Code, "08"), // connection exception
-			strings.HasPrefix(pgErr.Code, "53"),          // insufficient resources
+			pgErr.Code == "53300",                        // too many connections
 			pgErr.Code == "40001", pgErr.Code == "40P01", // serialization failure, deadlock
 			pgErr.Code == "57P01", pgErr.Code == "57P02", pgErr.Code == "57P03", // shutting down, starting up
 			pgErr.Code == "55P03": // lock not available
@@ -414,54 +414,119 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 // rather than a transaction, on a connection of its own: nothing is open
 // while react runs, so a reaction of any length neither holds back other
 // transactions' events nor runs into idle_in_transaction_session_timeout.
+// That needs a connection that stays the same server session, as LISTEN
+// does: a pooler in transaction mode (PgBouncer's) is not supported.
 func (s *Store) React(ctx context.Context, reactor string, limit int, react store.ReactFunc) (read, done int, held bool, err error) {
+	err = s.withLock(ctx, reactor, func(conn *sql.Conn) error {
+		records, txIDs, h, err := readFollower(ctx, conn, reactor, limit)
+		if err != nil {
+			return err
+		}
+		read, held = len(records), h
+		// react goes on through the events it is not done with, without
+		// reading them again.
+		for done < read {
+			n, write, err := react(ctx, records[done:])
+			if err != nil || n == 0 {
+				return err
+			}
+			done += n
+			if err := inConnTx(ctx, conn, func(tx *sql.Tx) error {
+				if write != nil {
+					if err := write(ctx, tx); err != nil {
+						return err
+					}
+				}
+				// Reactors are not awaited, so their advancing is not
+				// announced.
+				return setFollower(ctx, tx, reactor, txIDs[done-1], records[done-1].Position)
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return read, done, held, err
+}
+
+// RetryReaction implements store.Store.
+func (s *Store) RetryReaction(ctx context.Context, name string, position uint64, react store.RetryFunc) error {
+	return s.withLock(ctx, name, func(conn *sql.Conn) error {
+		var skipped bool
+		if err := conn.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM urdr_skipped WHERE name = $1 AND position = $2)`,
+			name, int64(position)).Scan(&skipped); err != nil {
+			return err
+		}
+		if !skipped {
+			return store.ErrNotSkipped
+		}
+		var r store.Record
+		err := scanRecord(conn.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM urdr_events WHERE position = $1`, int64(position)), &r)
+		var write func(context.Context, *sql.Tx) error
+		switch {
+		case errors.Is(err, sql.ErrNoRows): // its stream was deleted: nothing is left to react to
+		case err != nil:
+			return err
+		default:
+			if write, err = react(ctx, r); err != nil {
+				return err
+			}
+		}
+		return inConnTx(ctx, conn, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_skipped WHERE name = $1 AND position = $2`, name, int64(position)); err != nil {
+				return err
+			}
+			if write == nil {
+				return nil
+			}
+			return write(ctx, tx)
+		})
+	})
+}
+
+// withLock runs fn on a connection of its own holding the named
+// projection's or reactor's lock for the session.
+func (s *Store) withLock(ctx context.Context, name string, fn func(*sql.Conn) error) error {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
-		return 0, 0, false, err
+		return err
 	}
 	defer func() { _ = conn.Close() }()
-	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(`+followerLock+`)`, reactor); err != nil {
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(`+followerLock+`)`, name); err != nil {
 		// Cancelled, it may have taken the lock all the same.
-		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
-		return 0, 0, false, err
+		discard(conn)
+		return err
 	}
 	defer func() {
-		if _, err := conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(`+followerLock+`)`, reactor); err != nil {
-			// A connection that may still hold the lock must not go back
-			// to the pool.
-			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		if _, err := conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(`+followerLock+`)`, name); err != nil {
+			discard(conn)
 		}
 	}()
-	records, txIDs, held, err := readFollower(ctx, conn, reactor, limit)
-	if err != nil || len(records) == 0 {
-		return 0, 0, held, err
-	}
-	n, write, err := react(ctx, records)
-	if err != nil {
-		return 0, 0, false, err
-	}
-	if n == 0 {
-		return len(records), 0, held, nil
-	}
+	return fn(conn)
+}
+
+// discard closes a connection that may still hold a session lock, so that
+// it does not go back to the pool.
+func discard(conn *sql.Conn) {
+	_ = conn.Raw(func(dc any) error {
+		if c, ok := dc.(*stdlib.Conn); ok {
+			_ = c.Conn().Close(context.Background())
+		}
+		return driver.ErrBadConn
+	})
+}
+
+// inConnTx runs fn in a transaction on the connection.
+func inConnTx(ctx context.Context, conn *sql.Conn, fn func(*sql.Tx) error) error {
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, 0, false, err
+		return err
 	}
-	if write != nil {
-		if err := write(ctx, tx); err != nil {
-			_ = tx.Rollback()
-			return 0, 0, false, err
-		}
-	}
-	// Reactors are not awaited, so their advancing is not announced.
-	if err := setFollower(ctx, tx, reactor, txIDs[n-1], records[n-1].Position); err != nil {
+	if err := fn(tx); err != nil {
 		_ = tx.Rollback()
-		return 0, 0, false, err
+		return err
 	}
-	if err := tx.Commit(); err != nil {
-		return 0, 0, false, err
-	}
-	return len(records), n, held, nil
+	return tx.Commit()
 }
 
 // followerLock is the SQL naming the advisory lock of the projection or
@@ -584,24 +649,6 @@ func (s *Store) Skipped(ctx context.Context, name string) ([]store.Skipped, erro
 		skipped = append(skipped, sk)
 	}
 	return skipped, rows.Err()
-}
-
-// SkippedEvent implements store.Store.
-func (s *Store) SkippedEvent(ctx context.Context, name string, position uint64) (store.Record, bool, error) {
-	var skipped bool
-	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM urdr_skipped WHERE name = $1 AND position = $2)`,
-		name, int64(position)).Scan(&skipped); err != nil {
-		return store.Record{}, false, err
-	}
-	if !skipped {
-		return store.Record{}, false, store.ErrNotSkipped
-	}
-	var r store.Record
-	err := scanRecord(s.db.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM urdr_events WHERE position = $1`, int64(position)), &r)
-	if errors.Is(err, sql.ErrNoRows) {
-		return store.Record{}, false, nil
-	}
-	return r, err == nil, err
 }
 
 // Retry implements store.Store.
@@ -841,25 +888,17 @@ func (s *Store) Seed(ctx context.Context, reactor string, current []string) erro
 			return nil
 		}
 		before = slices.DeleteFunc(before, func(name string) bool { return slices.Contains(current, name) })
-		for _, q := range []string{
-			// A current name goes on from the earliest of the names before,
-			// unless it is already further on (a stale position, from when
-			// the reactor last had these names, is moved up).
-			`INSERT INTO urdr_projections (name, tx_id, position)
+		// A current name goes on from the earliest of the names before,
+		// unless it is already further on (a stale position, from when the
+		// reactor last had these names, is moved up).
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO urdr_projections (name, tx_id, position)
 			SELECT c.name, e.tx_id, e.position FROM unnest($2::text[]) AS c(name)
 			CROSS JOIN (SELECT tx_id, position FROM urdr_projections WHERE name = ANY ($1::text[])
 			            ORDER BY tx_id, position LIMIT 1) e
 			ON CONFLICT (name) DO UPDATE SET tx_id = excluded.tx_id, position = excluded.position
 			WHERE (urdr_projections.tx_id, urdr_projections.position) < (excluded.tx_id, excluded.position)`,
-			`INSERT INTO urdr_skipped (name, position, error, recorded_at)
-			SELECT ($2::text[])[1], position, error, recorded_at FROM urdr_skipped WHERE name = ANY ($1::text[])
-			ON CONFLICT DO NOTHING`,
-		} {
-			if _, err := tx.ExecContext(ctx, q, before, current); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_skipped WHERE name = ANY ($1::text[])`, before); err != nil {
+			before, current); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `
