@@ -3,6 +3,7 @@ package urdr_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 	"time"
 
@@ -268,5 +269,41 @@ func TestADeliveredEventLinksToTheCommandThatAppendedIt(t *testing.T) {
 	links := delivery.Links()
 	if len(links) != 1 || links[0].SpanContext.SpanID() != command.SpanContext().SpanID() {
 		t.Errorf("delivery links %v, want the command's span", links)
+	}
+}
+
+func TestHowFarProjectionsAreIsAMetric(t *testing.T) {
+	t.Parallel()
+	tr := newTraced(t)
+	urdr.On(urdr.NewBackground(tr.app, "stuck"), tr.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error {
+		return errors.New("stuck")
+	})
+	tr.migrate(t)
+	for _, amount := range []int64{1, 2} {
+		if _, err := tr.deposit.Execute(context.Background(), depositReq("1", amount)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(t, tr.app)
+
+	gauges := map[string]int64{}
+	eventually(t, "the projection is reported stopped", func() bool {
+		var rm metricdata.ResourceMetrics
+		if err := tr.metrics.Collect(context.Background(), &rm); err != nil {
+			t.Fatal(err)
+		}
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				if g, ok := m.Data.(metricdata.Gauge[int64]); ok {
+					for _, dp := range g.DataPoints {
+						gauges[m.Name] = dp.Value
+					}
+				}
+			}
+		}
+		return gauges["urdr.stopped"] == 1
+	})
+	if gauges["urdr.lag.events"] != 2 {
+		t.Errorf("urdr.lag.events = %d, want 2", gauges["urdr.lag.events"])
 	}
 }

@@ -101,7 +101,9 @@ type Inline struct {
 // NewInline registers an inline projection.
 func NewInline(app *App, name string, opts ...ProjectionOption) *Inline {
 	app.addProjection(name)
-	return &Inline{app: app, name: name, reset: projectionOpts(opts).reset, handlers: map[string][]recordHandler{}}
+	p := &Inline{app: app, name: name, reset: projectionOpts(opts).reset, handlers: map[string][]recordHandler{}}
+	app.inlines = append(app.inlines, p)
+	return p
 }
 
 func (p *Inline) on(streamType string, h recordHandler) {

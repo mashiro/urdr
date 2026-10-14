@@ -113,6 +113,12 @@ type Store interface {
 	// time it is put off.
 	PutOff(ctx context.Context, key string) error
 
+	// Progress reports how far the named projection or reactor is.
+	Progress(ctx context.Context, name string) (Progress, error)
+
+	// Overdue counts the scheduled commands that are due and not yet run.
+	Overdue(ctx context.Context) (int, error)
+
 	// Listen calls notify with NoticeListening once it is listening, then
 	// with what changed, until ctx ends or the connection fails.
 	Listen(ctx context.Context, notify func(Notice)) error
@@ -174,6 +180,16 @@ type Metadata struct {
 	// events appended together share it.
 	RunID string
 	Origin
+}
+
+// Progress is how far a projection or reactor is.
+type Progress struct {
+	// Position is the position of the last event it passed, or 0.
+	Position uint64
+	// Behind counts the events it has not passed yet.
+	Behind uint64
+	// Oldest is when the oldest of those was stored, or zero.
+	Oldest time.Time
 }
 
 // Skipped is an event a projection or reactor gave up on.

@@ -562,6 +562,29 @@ func (s *Store) Reached(ctx context.Context, projection string, position uint64)
 	return reached.Bool, err
 }
 
+// Progress implements store.Store.
+func (s *Store) Progress(ctx context.Context, name string) (store.Progress, error) {
+	var p store.Progress
+	var oldest sql.NullTime
+	err := s.db.QueryRowContext(ctx, `
+		WITH p AS (
+			SELECT coalesce((SELECT tx_id FROM urdr_projections WHERE name = $1), '0'::xid8) AS tx_id,
+			       coalesce((SELECT position FROM urdr_projections WHERE name = $1), 0) AS position
+		)
+		SELECT p.position, count(e.position), min(e.recorded_at)
+		FROM p LEFT JOIN urdr_events e ON (e.tx_id, e.position) > (p.tx_id, p.position)
+		GROUP BY p.position`, name).Scan(&p.Position, &p.Behind, &oldest)
+	p.Oldest = oldest.Time
+	return p, err
+}
+
+// Overdue implements store.Store.
+func (s *Store) Overdue(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM urdr_schedule WHERE due_at <= now()`).Scan(&n)
+	return n, err
+}
+
 // Listen implements store.Store.
 func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 	pooled, err := s.pool.Acquire(ctx)

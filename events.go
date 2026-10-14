@@ -102,11 +102,20 @@ func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventSe
 		}
 		span.End()
 	}()
-	data, err := x.encode(r)
+	e, err := x.message(r)
 	if err != nil {
 		return engine.Failure(err)
 	}
-	return stream.Send(urdrv1.SubscribeResponse_builder{Event: urdrv1.Event_builder{
+	return stream.Send(urdrv1.SubscribeResponse_builder{Event: e}.Build())
+}
+
+// message returns a stored event as the urdr.v1.Event others get.
+func (x exposure) message(r store.Record) (*urdrv1.Event, error) {
+	data, err := x.encode(r)
+	if err != nil {
+		return nil, err
+	}
+	return urdrv1.Event_builder{
 		StreamType: r.Stream.Type,
 		StreamId:   r.Stream.ID,
 		Version:    r.Version,
@@ -114,7 +123,7 @@ func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventSe
 		RecordedAt: timestamppb.New(r.RecordedAt),
 		Event:      &anypb.Any{TypeUrl: "type.googleapis.com/" + x.union, Value: data},
 		Metadata:   metadataMessage(r.Metadata),
-	}.Build()}.Build())
+	}.Build(), nil
 }
 
 func metadataMessage(m store.Metadata) *urdrv1.Metadata {

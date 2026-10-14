@@ -32,6 +32,7 @@ func WithMeterProvider(mp metric.MeterProvider) Option {
 // telemetry is urdr's tracer and instruments.
 type telemetry struct {
 	tracer trace.Tracer
+	meter  metric.Meter
 	// commands counts commands by command and outcome; duration measures
 	// them in seconds.
 	commands metric.Int64Counter
@@ -50,7 +51,7 @@ func newTelemetry(tp trace.TracerProvider, mp metric.MeterProvider) telemetry {
 		mp = otel.GetMeterProvider()
 	}
 	meter := mp.Meter(instrumentation)
-	t := telemetry{tracer: tp.Tracer(instrumentation)}
+	t := telemetry{tracer: tp.Tracer(instrumentation), meter: meter}
 	// Instrument creation fails only on invalid names; the ones here are
 	// fixed and valid, and a failed instrument is a working no-op.
 	t.commands, _ = meter.Int64Counter("urdr.commands", metric.WithDescription("Commands run, by command and outcome."))

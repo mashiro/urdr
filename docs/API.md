@@ -484,10 +484,35 @@ reaction's with what it schedules, to carry the trace across.
 
 Metrics: `urdr.commands` (by `urdr.command` and `urdr.outcome`),
 `urdr.command.duration` (seconds), `urdr.events.applied` (by projection or
-reactor) and `urdr.reactions.failed` (by reactor). urdr logs through `slog`;
+reactor) and `urdr.reactions.failed` (by reactor). Once `Run` has started,
+each background projection and reactor (by `urdr.projection` or
+`urdr.reactor`) also reports `urdr.lag.events` (events not passed yet),
+`urdr.lag` (seconds since the oldest of them was stored), `urdr.stopped`
+(1 when stopped, or retrying, in this process) and `urdr.skipped`; and
+`urdr.scheduled.overdue` counts scheduled commands due and not yet run.
+They are read from the database when collected. urdr logs through `slog`;
 bridging `slog` to OpenTelemetry (as the example does) puts the logs in the
 traces they belong to. Instrumenting Connect (`otelconnect`) and pgx
 (`otelpgx`) is the application's choice too; the example does both.
+
+### Status and health
+
+```go
+status, err := app.Status(ctx) // per background projection and reactor: Position, Behind, Lag, Skipped, Err; and Overdue
+
+mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+	if err := app.Check(r.Context()); err != nil { // the database is unreachable, or a projection stopped
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+	}
+})
+```
+
+`urdr.NewAdminService(app, carts)` serves `urdr.v1.AdminService` over
+Connect for operators: the status, rebuilding, resuming and skipping
+projections, listing and retrying skipped events, and reading the streams
+of the stream types it exposes. Mount it behind an interceptor that lets
+operators alone in. Positions and counts come from the database; what is
+in memory (a projection's error, resuming it) is the serving process's.
 
 ## 10. The application
 

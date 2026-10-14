@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel/metric"
@@ -29,11 +30,14 @@ type App struct {
 	streams     map[string]bool
 	projections map[string]bool
 	inline      map[string][]recordHandler
+	inlines     []*Inline
 	background  []*Background
 	reactors    []*Reactor
 
 	tracerProvider trace.TracerProvider
 	meterProvider  metric.MeterProvider
+	// running is set once Run starts.
+	running atomic.Bool
 }
 
 // recordHandler applies one stored event to a projection.
@@ -69,6 +73,7 @@ func New(s store.Store, opts ...Option) *App {
 		panic(fmt.Sprintf("urdr: WithMaxAttempts(%d): a command is decided at least once", a.engine.MaxAttempts))
 	}
 	a.telemetry = newTelemetry(a.tracerProvider, a.meterProvider)
+	a.observeStatus(a.telemetry.meter)
 	return a
 }
 
@@ -82,6 +87,7 @@ func (a *App) Migrate(ctx context.Context) error {
 // commands, and purges expired command ids when a retention is set, until
 // ctx ends. Database outages are retried, not returned.
 func (a *App) Run(ctx context.Context) {
+	a.running.Store(true)
 	a.checkPoolSize(ctx)
 	var followers []func(context.Context)
 	for _, b := range a.background {

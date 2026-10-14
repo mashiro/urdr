@@ -1,0 +1,107 @@
+syntax = "proto3";
+
+package urdr.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "urdr/v1/urdr.proto";
+
+// Operates an application: its background work, its projections and its
+// streams. Mount it only behind an interceptor that lets operators alone in.
+service AdminService {
+  // How far each background projection and reactor is.
+  rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
+  // Empties a projection's tables and applies every event again.
+  rpc RebuildProjection(RebuildProjectionRequest) returns (RebuildProjectionResponse);
+  // Restarts a background projection that stopped on an event.
+  rpc ResumeProjection(ResumeProjectionRequest) returns (ResumeProjectionResponse);
+  // Gives up on the event a background projection stopped on, and resumes.
+  rpc SkipFailedEvent(SkipFailedEventRequest) returns (SkipFailedEventResponse);
+  // The events a background projection or reactor gave up on.
+  rpc ListSkippedEvents(ListSkippedEventsRequest) returns (ListSkippedEventsResponse);
+  // Applies, or reacts to, a skipped event again.
+  rpc RetrySkippedEvent(RetrySkippedEventRequest) returns (RetrySkippedEventResponse);
+  // A page of a stream's events.
+  rpc ReadStream(ReadStreamRequest) returns (ReadStreamResponse);
+}
+
+message GetStatusRequest {}
+
+message GetStatusResponse {
+  repeated Progress projections = 1;
+  repeated Progress reactors = 2;
+  // Scheduled commands that are due and not yet run.
+  uint32 overdue = 3;
+}
+
+// How far a background projection or a reactor is.
+message Progress {
+  string name = 1;
+  // The position of the last event it passed, or 0.
+  uint64 position = 2;
+  // The events it has not passed yet, and how long ago the oldest of them
+  // was stored.
+  uint64 behind = 3;
+  google.protobuf.Duration lag = 4;
+  // The events it gave up on.
+  uint32 skipped = 5;
+  // Why it stopped, or the error it is retrying, in the serving process;
+  // empty when it runs fine.
+  string error = 6;
+}
+
+message RebuildProjectionRequest {
+  // A background or inline projection's name.
+  string name = 1;
+}
+
+message RebuildProjectionResponse {}
+
+message ResumeProjectionRequest {
+  string name = 1;
+}
+
+message ResumeProjectionResponse {}
+
+message SkipFailedEventRequest {
+  string name = 1;
+}
+
+message SkipFailedEventResponse {}
+
+message ListSkippedEventsRequest {
+  // A background projection's or a reactor's name.
+  string name = 1;
+}
+
+message ListSkippedEventsResponse {
+  repeated SkippedEvent events = 1;
+}
+
+// An event a background projection or a reactor gave up on.
+message SkippedEvent {
+  uint64 position = 1;
+  string error = 2;
+  google.protobuf.Timestamp recorded_at = 3;
+}
+
+message RetrySkippedEventRequest {
+  string name = 1;
+  uint64 position = 2;
+}
+
+message RetrySkippedEventResponse {}
+
+message ReadStreamRequest {
+  // The stream type, e.g. "cart", and id, e.g. "42".
+  string stream_type = 1;
+  string stream_id = 2;
+  // The version after which to read; 0 from the first event.
+  uint64 after = 3;
+  // How many events to read at most; 0 for 100.
+  uint32 limit = 4;
+}
+
+message ReadStreamResponse {
+  repeated Event events = 1;
+}
