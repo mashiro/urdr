@@ -742,7 +742,7 @@ of your own and run `go app.Run(ctx)` beside it.
 
 The pool must serve `Run` and requests together. `Run` holds one
 connection for listening, one per background projection, two per reactor
-(its transaction, and the commands its reactions send) and one for
+(its connection, and the commands its reactions send) and one for
 scheduled commands; size `MaxConns` above that with room for requests. `Run`
 logs a warning when the pool is smaller than what it needs.
 

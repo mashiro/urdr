@@ -386,15 +386,10 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 		// An advisory lock rather than a row lock: a row lock would give
 		// this transaction an id before it reads, and hold back the events
 		// of transactions that started after it.
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('urdr:projection:' || $1, 0))`, projection); err != nil {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+followerLock+`)`, projection); err != nil {
 			return err
 		}
-		txID, position := "0", int64(0)
-		err := tx.QueryRowContext(ctx, `SELECT tx_id::text, position FROM urdr_projections WHERE name = $1`, projection).Scan(&txID, &position)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		records, txIDs, h, err := readAfter(ctx, tx, txID, position, limit)
+		records, txIDs, h, err := readFollower(ctx, tx, projection, limit)
 		if err != nil {
 			return err
 		}
@@ -406,10 +401,7 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 		if err := apply(ctx, tx, records); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO urdr_projections (name, tx_id, position) VALUES ($1, $2::xid8, $3)
-			ON CONFLICT (name) DO UPDATE SET tx_id = excluded.tx_id, position = excluded.position`,
-			projection, txIDs[n-1], int64(records[n-1].Position)); err != nil {
+		if err := setFollower(ctx, tx, projection, txIDs[n-1], records[n-1].Position); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, channel, payloadAdvanced)
@@ -418,57 +410,85 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 	return n, held, err
 }
 
-// React implements store.Store. The transaction it reads in writes nothing
-// until react returns, so it has no transaction id meanwhile and holds back
-// no other transaction's events.
-func (s *Store) React(ctx context.Context, reactor string, limit int, react store.ReactFunc) (int, int, bool, error) {
-	var read, done int
-	var held bool
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('urdr:projection:' || $1, 0))`, reactor); err != nil {
-			return err
-		}
-		txID, position := "0", int64(0)
-		err := tx.QueryRowContext(ctx, `SELECT tx_id::text, position FROM urdr_projections WHERE name = $1`, reactor).Scan(&txID, &position)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		records, txIDs, h, err := readAfter(ctx, tx, txID, position, limit)
-		if err != nil {
-			return err
-		}
-		held = h
-		read = len(records)
-		if read == 0 {
-			return nil
-		}
-		n, write, err := react(ctx, records)
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return nil
-		}
-		done = n
-		if write != nil {
-			if err := write(ctx, tx); err != nil {
-				return err
-			}
-		}
-		// Reactors are not awaited, so their advancing is not announced.
-		_, err = tx.ExecContext(ctx, `
-			INSERT INTO urdr_projections (name, tx_id, position) VALUES ($1, $2::xid8, $3)
-			ON CONFLICT (name) DO UPDATE SET tx_id = excluded.tx_id, position = excluded.position`,
-			reactor, txIDs[n-1], int64(records[n-1].Position))
-		return err
-	})
+// React implements store.Store. It holds the reactor's lock for the session
+// rather than a transaction, on a connection of its own: nothing is open
+// while react runs, so a reaction of any length neither holds back other
+// transactions' events nor runs into idle_in_transaction_session_timeout.
+func (s *Store) React(ctx context.Context, reactor string, limit int, react store.ReactFunc) (read, done int, held bool, err error) {
+	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return 0, 0, false, err
 	}
-	return read, done, held, nil
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(`+followerLock+`)`, reactor); err != nil {
+		// Cancelled, it may have taken the lock all the same.
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		return 0, 0, false, err
+	}
+	defer func() {
+		if _, err := conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(`+followerLock+`)`, reactor); err != nil {
+			// A connection that may still hold the lock must not go back
+			// to the pool.
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+	}()
+	records, txIDs, held, err := readFollower(ctx, conn, reactor, limit)
+	if err != nil || len(records) == 0 {
+		return 0, 0, held, err
+	}
+	n, write, err := react(ctx, records)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if n == 0 {
+		return len(records), 0, held, nil
+	}
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if write != nil {
+		if err := write(ctx, tx); err != nil {
+			_ = tx.Rollback()
+			return 0, 0, false, err
+		}
+	}
+	// Reactors are not awaited, so their advancing is not announced.
+	if err := setFollower(ctx, tx, reactor, txIDs[n-1], records[n-1].Position); err != nil {
+		_ = tx.Rollback()
+		return 0, 0, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, false, err
+	}
+	return len(records), n, held, nil
 }
 
-// querier is a *sql.DB or a *sql.Tx.
+// followerLock is the SQL naming the advisory lock of the projection or
+// reactor named by $1.
+const followerLock = `hashtextextended('urdr:projection:' || $1, 0)`
+
+// readFollower reads up to limit events after the projection's or
+// reactor's position, as readAfter does.
+func readFollower(ctx context.Context, q querier, name string, limit int) ([]store.Record, []string, bool, error) {
+	txID, position := "0", int64(0)
+	err := q.QueryRowContext(ctx, `SELECT tx_id::text, position FROM urdr_projections WHERE name = $1`, name).Scan(&txID, &position)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, false, err
+	}
+	return readAfter(ctx, q, txID, position, limit)
+}
+
+// setFollower records a projection's or reactor's position.
+func setFollower(ctx context.Context, tx *sql.Tx, name, txID string, position uint64) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO urdr_projections (name, tx_id, position) VALUES ($1, $2::xid8, $3)
+		ON CONFLICT (name) DO UPDATE SET tx_id = excluded.tx_id, position = excluded.position`,
+		name, txID, int64(position))
+	return err
+}
+
+// querier is a *sql.DB, a *sql.Conn or a *sql.Tx.
 type querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
@@ -594,7 +614,7 @@ func (s *Store) Retry(ctx context.Context, name string, position uint64, apply f
 // Reset implements store.Store.
 func (s *Store) Reset(ctx context.Context, projection string, reset func(context.Context, *sql.Tx) error) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('urdr:projection:' || $1, 0))`, projection); err != nil {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+followerLock+`)`, projection); err != nil {
 			return err
 		}
 		if err := reset(ctx, tx); err != nil {
