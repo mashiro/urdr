@@ -14,7 +14,7 @@ import (
 )
 
 func resetLedger(ctx context.Context, tx *sql.Tx) error {
-	_, err := tx.ExecContext(ctx, `TRUNCATE ledger`)
+	_, err := tx.ExecContext(ctx, `DELETE FROM ledger`)
 	return err
 }
 

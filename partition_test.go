@@ -9,7 +9,6 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/postgres"
 )
 
 func TestAPartitionedReactorIsHeldUpOnlyInTheFailingPartition(t *testing.T) {
@@ -100,7 +99,7 @@ func TestRepartitioningGoesOnFromWhereTheReactorWas(t *testing.T) {
 	<-done
 
 	// The same reactor in three partitions, in a new process.
-	app := urdr.New(postgres.New(f.pool))
+	app := urdr.New(f.another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
 	urdr.React(urdr.NewReactor(app, "mail", urdr.Partitions(3)), accounts, react)

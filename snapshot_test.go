@@ -7,7 +7,6 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/postgres"
 )
 
 func TestSnapshotsLetLoadingSkipTheEventsBeforeThem(t *testing.T) {
@@ -60,7 +59,7 @@ func TestSnapshotsOfAnotherStateVersionAreIgnored(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	app := urdr.New(postgres.New(f.pool))
+	app := urdr.New(f.another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	accounts.SnapshotEvery(2, "account-2")
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
@@ -115,11 +114,11 @@ func TestSnapshotsUseTheEncodingTheStreamSets(t *testing.T) {
 	if _, err := f.deposit.Execute(ctx, depositReq("1", 7)); err != nil {
 		t.Fatal(err)
 	}
-	var data string
-	if err := f.db.QueryRow(`SELECT convert_from(data, 'UTF8') FROM urdr_snapshots`).Scan(&data); err != nil {
+	var data []byte
+	if err := f.db.QueryRow(`SELECT data FROM urdr_snapshots`).Scan(&data); err != nil {
 		t.Fatal(err)
 	}
-	if data != "balance=7" {
+	if string(data) != "balance=7" {
 		t.Errorf("snapshot = %q, want the stream's encoding", data)
 	}
 	if _, err := f.db.Exec(`DELETE FROM urdr_events`); err != nil {

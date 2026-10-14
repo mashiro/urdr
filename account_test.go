@@ -4,16 +4,18 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"connectrpc.com/connect/v2"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/postgres"
 	"github.com/mashiro/urdr/postgres/pgtest"
+	"github.com/mashiro/urdr/sqlite"
+	"github.com/mashiro/urdr/store"
 )
 
 // Account is the domain urdr's tests run on.
@@ -68,10 +70,31 @@ func (a Account) Withdraw(_ context.Context, cmd *testv1.WithdrawRequest) ([]*te
 	}.Build()), nil
 }
 
+// testStore returns a fresh database for the test, and a way to open
+// stores on it: SQLite when URDR_TEST_STORE is sqlite, else PostgreSQL.
+func testStore(t *testing.T) (*sql.DB, func() store.Store) {
+	t.Helper()
+	if os.Getenv("URDR_TEST_STORE") == "sqlite" {
+		path := filepath.Join(t.TempDir(), "urdr.db")
+		open := func() store.Store {
+			s, err := sqlite.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = s.Close() })
+			return s
+		}
+		return open().(*sqlite.Store).DB(), open
+	}
+	pool := pgtest.Pool(t)
+	return postgres.New(pool).DB(), func() store.Store { return postgres.New(pool) }
+}
+
 // fixture is an app on a fresh database with the account stream, its
 // commands, and an inline projection of balances.
 type fixture struct {
-	pool     *pgxpool.Pool
+	// another opens the database again, as another process would.
+	another  func() store.Store
 	db       *sql.DB
 	app      *urdr.App
 	accounts *urdr.Stream[Account, *testv1.AccountEvent]
@@ -82,14 +105,13 @@ type fixture struct {
 
 func newFixture(t *testing.T, opts ...urdr.Option) *fixture {
 	t.Helper()
-	pool := pgtest.Pool(t)
-	store := postgres.New(pool)
-	app := urdr.New(store, opts...)
+	db, another := testStore(t)
+	app := urdr.New(another(), opts...)
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	urdr.On(urdr.NewInline(app, "balances"), accounts, projectBalances)
 	return &fixture{
-		pool:     pool,
-		db:       store.DB(),
+		another:  another,
+		db:       db,
 		app:      app,
 		accounts: accounts,
 		open: urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,

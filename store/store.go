@@ -123,11 +123,12 @@ type Store interface {
 	PutOff(ctx context.Context, key string) error
 
 	// Seed gives the named reactor partition, when it has no position yet,
-	// the earliest position among the reactor's: those recorded under the
-	// reactor's name, or under its name followed by "#" (its partitions),
-	// so that repartitioning a reactor goes on from where it was rather
-	// than from the first event.
-	Seed(ctx context.Context, name, reactor string) error
+	// the earliest position among the reactor's earlier ones: those
+	// recorded under the reactor's name, or under its name followed by "#"
+	// (its partitions), but not under current (its partitions now), so that
+	// repartitioning a reactor goes on from where it was rather than from
+	// the first event.
+	Seed(ctx context.Context, name, reactor string, current []string) error
 
 	// Progress reports how far the named projection or reactor is.
 	Progress(ctx context.Context, name string) (Progress, error)

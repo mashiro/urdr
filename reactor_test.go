@@ -12,7 +12,6 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/postgres"
 )
 
 // eventually fails the test unless cond holds within ten seconds.
@@ -326,7 +325,7 @@ func TestAReactorResumesWhereItStoppedInANewProcess(t *testing.T) {
 	stop()
 	<-done
 
-	app := urdr.New(postgres.New(f.pool))
+	app := urdr.New(f.another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	var second atomic.Int32
 	urdr.React(urdr.NewReactor(app, "counter"), accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {

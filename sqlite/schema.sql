@@ -1,0 +1,81 @@
+CREATE TABLE IF NOT EXISTS urdr_events (
+    -- Positions are in commit order: every write transaction begins
+    -- IMMEDIATE, so they do not overlap.
+    position INTEGER PRIMARY KEY AUTOINCREMENT,
+    stream_type TEXT NOT NULL,
+    stream_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    -- The event union's case, for reading the table by hand.
+    event TEXT NOT NULL,
+    data BLOB NOT NULL,
+    -- Unix microseconds.
+    recorded_at INTEGER NOT NULL,
+    trace_context TEXT NOT NULL DEFAULT '',
+    command TEXT NOT NULL DEFAULT '',
+    run_id TEXT NOT NULL DEFAULT '',
+    caused_by INTEGER NOT NULL DEFAULT 0,
+    correlation_id TEXT NOT NULL DEFAULT '',
+    actor TEXT NOT NULL DEFAULT '',
+    UNIQUE (stream_type, stream_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS urdr_commands (
+    key TEXT PRIMARY KEY,
+    stream_type TEXT NOT NULL,
+    stream_id TEXT NOT NULL,
+    command TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    position INTEGER NOT NULL,
+    code INTEGER NOT NULL,
+    message TEXT NOT NULL,
+    -- The streams after the first, as [{"type", "id", "version"}].
+    others TEXT NOT NULL DEFAULT '[]',
+    recorded_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS urdr_commands_recorded_at ON urdr_commands (recorded_at);
+
+CREATE TABLE IF NOT EXISTS urdr_projections (
+    name TEXT PRIMARY KEY,
+    position INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS urdr_skipped (
+    name TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    error TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    PRIMARY KEY (name, position)
+);
+
+CREATE TABLE IF NOT EXISTS urdr_schedule (
+    key TEXT PRIMARY KEY,
+    command TEXT NOT NULL,
+    data BLOB NOT NULL,
+    due_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    -- When it is due again after being put off or claimed, if it was.
+    retry_at INTEGER,
+    trace_context TEXT NOT NULL DEFAULT '',
+    caused_by INTEGER NOT NULL DEFAULT 0,
+    correlation_id TEXT NOT NULL DEFAULT '',
+    actor TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS urdr_schedule_next ON urdr_schedule (coalesce(retry_at, due_at));
+
+CREATE TABLE IF NOT EXISTS urdr_snapshots (
+    stream_type TEXT NOT NULL,
+    stream_id TEXT NOT NULL,
+    state_version TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    data BLOB NOT NULL,
+    PRIMARY KEY (stream_type, stream_id, state_version)
+);
+
+CREATE TABLE IF NOT EXISTS urdr_deleted (
+    stream_type TEXT NOT NULL,
+    stream_id TEXT NOT NULL,
+    deleted_at INTEGER NOT NULL,
+    PRIMARY KEY (stream_type, stream_id)
+);

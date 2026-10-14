@@ -628,6 +628,24 @@ left idle in a transaction after writing, delays every projection,
 reactor and subscription until it ends; `idle_in_transaction_session_timeout`
 guards against the latter.
 
+**SQLite** instead of PostgreSQL, for an application that runs as one
+process with its database in a file:
+
+```go
+store, err := sqlite.Open("cart.db") // WAL mode; no cgo (modernc.org/sqlite)
+db := store.DB()                     // database/sql on the same file
+app := urdr.New(store)
+```
+
+Every SQLite transaction begins `IMMEDIATE`, so writes take turns: events
+are stored in the order of their positions, nothing is held back, and a
+background projection's transaction holds up commands while it runs. A
+reaction's commands join the reaction's transaction (they are run with its
+context), since SQLite has one writer at a time; run them with the context
+the reaction gets. Changes another process makes to the file are noticed
+by polling, so one process per file is the intended use. Projections'
+SQL is the application's, in SQLite's dialect.
+
 Options on `urdr.New`, each with a default:
 
 | Option | Default | Meaning |
@@ -689,6 +707,7 @@ Not checkable by types: that a handler calls no external service.
 | `github.com/mashiro/urdr` | `App`, `State`, `Stream`, `Events`, `Decide`, `Command`, `CommandID`, `Respond`, `Handler`, `Inline`, `Background`, `On`, `Envelope`, `Result`, `Reactor`, `React`, `Reaction`, `Cause`, `Skip`, `EventService`, `Exposed`; `Stream.Upcast`, `Stream.SnapshotEvery`, `Stream.SnapshotWith` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
 | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter |
+| `github.com/mashiro/urdr/sqlite` | The SQLite adapter |
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `Decide2`, `Run`, `Settle` |
 | `github.com/mashiro/urdr/postgres/pgtest` | An empty PostgreSQL database per test |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Decode` |

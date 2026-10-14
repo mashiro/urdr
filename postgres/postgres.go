@@ -677,13 +677,13 @@ func (s *Store) Reached(ctx context.Context, projection string, position uint64)
 }
 
 // Seed implements store.Store.
-func (s *Store) Seed(ctx context.Context, name, reactor string) error {
+func (s *Store) Seed(ctx context.Context, name, reactor string, current []string) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO urdr_projections (name, tx_id, position)
 		SELECT $1, tx_id, position FROM urdr_projections
-		WHERE name = $2 OR left(name, length($2) + 1) = $2 || '#'
+		WHERE (name = $2 OR left(name, length($2) + 1) = $2 || '#') AND name <> ALL ($3::text[])
 		ORDER BY tx_id, position LIMIT 1
-		ON CONFLICT (name) DO NOTHING`, name, reactor)
+		ON CONFLICT (name) DO NOTHING`, name, reactor, current)
 	return err
 }
 

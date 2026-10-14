@@ -21,7 +21,8 @@ application choose.**
 - **Commands and events are types defined in `.proto`.**
 - **The database sits behind an adapter**, so another database can be
   plugged in; supporting more than one is welcome but not required. The
-  first adapter is **PostgreSQL**.
+  first adapter is **PostgreSQL**; a **SQLite** adapter serves an
+  application that runs as one process with its database in a file.
 - **Each read-model table chooses when it is updated**: in the command's
   transaction (a client reads its own writes at once) or in the background
   (it may lag).

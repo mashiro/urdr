@@ -213,7 +213,7 @@ func (r *Reactor) run(ctx context.Context, i int) {
 	name := r.partitionName(i)
 	// A partition new to the database goes on from where the reactor was.
 	for {
-		err := r.app.engine.Store.Seed(ctx, name, r.name)
+		err := r.app.engine.Store.Seed(ctx, name, r.name, r.followerNames())
 		if err == nil {
 			break
 		}

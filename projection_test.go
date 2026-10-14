@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strconv"
 	"sync"
 	"testing"
@@ -13,7 +14,6 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/postgres"
 )
 
 const emailsTable = `CREATE TABLE emails (email text PRIMARY KEY, account_id text NOT NULL)`
@@ -166,11 +166,14 @@ func TestBackgroundProjectionCatchesUpAndAwaitWaitsForIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	var sum, version int64
-	var recordedAt time.Time
-	if err := f.db.QueryRow(`SELECT sum(amount), max(version), max(recorded_at) FROM ledger WHERE account_id = '1'`).Scan(&sum, &version, &recordedAt); err != nil {
+	var recordedAt anyTime
+	if err := f.db.QueryRow(`SELECT sum(amount), max(version) FROM ledger WHERE account_id = '1'`).Scan(&sum, &version); err != nil {
 		t.Fatal(err)
 	}
-	if sum != 7 || version != 2 || time.Since(recordedAt) > time.Minute {
+	if err := f.db.QueryRow(`SELECT recorded_at FROM ledger WHERE account_id = '1' AND version = 2`).Scan(&recordedAt); err != nil {
+		t.Fatal(err)
+	}
+	if sum != 7 || version != 2 || time.Since(recordedAt.Time) > time.Minute {
 		t.Errorf("ledger: sum %d, version %d, recorded at %v", sum, version, recordedAt)
 	}
 }
@@ -273,7 +276,7 @@ func TestBackgroundProjectionResumesWhereItStopped(t *testing.T) {
 
 	// A new process continues from the recorded position; the ledger's
 	// primary key would stop it on a repeated event.
-	app := urdr.New(postgres.New(f.pool))
+	app := urdr.New(f.another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
 	again := urdr.NewBackground(app, "ledger")
@@ -299,7 +302,7 @@ func TestTwoProcessesShareABackgroundProjection(t *testing.T) {
 	urdr.On(ledger, f.accounts, projectLedger)
 	f.migrate(t, ledgerTable)
 
-	other := urdr.New(postgres.New(f.pool))
+	other := urdr.New(f.another())
 	urdr.On(urdr.NewBackground(other, "ledger"), urdr.NewStream[Account, *testv1.AccountEvent](other, "account"), projectLedger)
 	run(t, f.app)
 	run(t, other)
@@ -327,4 +330,20 @@ func TestTwoProcessesShareABackgroundProjection(t *testing.T) {
 	if got := ledgerRows(t, f.db); got != n {
 		t.Errorf("ledger rows = %d, want %d", got, n)
 	}
+}
+
+// anyTime scans a time a driver returns as a time.Time or as text (SQLite).
+type anyTime struct{ time.Time }
+
+func (t *anyTime) Scan(v any) error {
+	switch v := v.(type) {
+	case time.Time:
+		t.Time = v
+		return nil
+	case string:
+		var err error
+		t.Time, err = time.Parse("2006-01-02 15:04:05.999999999 -0700 MST", v)
+		return err
+	}
+	return fmt.Errorf("cannot scan %T as a time", v)
 }
