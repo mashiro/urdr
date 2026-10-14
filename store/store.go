@@ -101,7 +101,8 @@ type Store interface {
 
 	// Retry, in one transaction: forgets that the named projection or
 	// reactor gave up on the event at the position (ErrNotSkipped when it
-	// did not), and passes the event to apply. An error from apply is
+	// did not), and passes the event to apply, unless its stream was
+	// deleted since (then there is nothing to apply). An error from apply is
 	// returned as is, with nothing changed.
 	Retry(ctx context.Context, name string, position uint64, apply func(context.Context, *sql.Tx, Record) error) error
 

@@ -522,7 +522,11 @@ func (s *Store) Retry(ctx context.Context, name string, position uint64, apply f
 			return store.ErrNotSkipped
 		}
 		var r store.Record
-		if err := scanRecord(tx.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM urdr_events WHERE position = $1`, int64(position)), &r); err != nil {
+		err = scanRecord(tx.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM urdr_events WHERE position = $1`, int64(position)), &r)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil // its stream was deleted: nothing is left to apply
+		}
+		if err != nil {
 			return err
 		}
 		return apply(ctx, tx, r)

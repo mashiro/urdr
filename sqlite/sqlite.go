@@ -499,10 +499,10 @@ func (s *Store) Retry(ctx context.Context, name string, position uint64, apply f
 		if err != nil {
 			return err
 		}
-		if len(records) == 0 {
-			return sql.ErrNoRows
-		}
 		s.announce(ctx, store.NoticeAdvanced)
+		if len(records) == 0 {
+			return nil // its stream was deleted: nothing is left to apply
+		}
 		return apply(ctx, tx, records[0])
 	})
 }

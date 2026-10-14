@@ -1,11 +1,14 @@
 package urdr_test
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
+	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 )
 
 func TestADeletedStreamIsGoneForGood(t *testing.T) {
@@ -46,5 +49,33 @@ func TestADeletedStreamIsGoneForGood(t *testing.T) {
 	}
 	if snapshots != 0 {
 		t.Errorf("snapshots = %d, want none", snapshots)
+	}
+}
+
+// Retrying an event a reactor skipped, after its stream was deleted, clears
+// the skipped entry: there is nothing left to react to.
+func TestRetryingASkippedEventOfADeletedStreamClearsIt(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	skipper := urdr.NewReactor(f.app, "skipper")
+	urdr.React(skipper, f.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+		return urdr.Skip(errors.New("unlucky"))
+	})
+	f.migrate(t)
+	run(t, f.app)
+	res, err := f.deposit.Execute(ctx, depositReq("1", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the reactor passes the event", func() bool { return passed(t, f.db, "skipper", res.Position) })
+	if err := f.accounts.Delete(ctx, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := skipper.Retry(ctx, res.Position); err != nil {
+		t.Fatalf("Retry = %v, want the entry cleared", err)
+	}
+	if skipped, err := skipper.Skipped(ctx); err != nil || len(skipped) != 0 {
+		t.Errorf("skipped = %v, %v; want none", skipped, err)
 	}
 }
