@@ -388,3 +388,57 @@ func TestASlowReactionHoldsUpNothingElse(t *testing.T) {
 		t.Fatalf("the ledger during the reaction: %v", err)
 	}
 }
+
+// Retrying a skipped event runs the reaction with nothing written too, so a
+// slow one holds up no command.
+func TestASlowRetriedReactionHoldsUpNothingElse(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	var retrying atomic.Bool
+	release := make(chan struct{})
+	started := make(chan struct{})
+	slow := urdr.NewReactor(f.app, "slow")
+	urdr.React(slow, f.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+		if r.ID != "1" {
+			return nil
+		}
+		if !retrying.Load() {
+			return urdr.Skip(errors.New("later"))
+		}
+		if err := f.deposit.Schedule(ctx, r, time.Now().Add(time.Hour), depositReq(r.ID, 1)); err != nil {
+			return err
+		}
+		close(started)
+		<-release
+		return nil
+	})
+	f.migrate(t)
+	run(t, f.app)
+	res, err := f.deposit.Execute(ctx, depositReq("1", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the reactor skips the event", func() bool { return passed(t, f.db, "slow", res.Position) })
+
+	retrying.Store(true)
+	done := make(chan error, 1)
+	go func() { done <- slow.Retry(ctx, res.Position) }()
+	<-started
+	short, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if _, err := f.deposit.Execute(short, depositReq("2", 5)); err != nil {
+		t.Errorf("a command during the retried reaction: %v", err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	var scheduled int
+	if err := f.db.QueryRow(`SELECT count(*) FROM urdr_schedule`).Scan(&scheduled); err != nil {
+		t.Fatal(err)
+	}
+	if scheduled != 1 {
+		t.Errorf("scheduled = %d, want the retried reaction's command", scheduled)
+	}
+}

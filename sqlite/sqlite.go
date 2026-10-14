@@ -411,7 +411,10 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 
 // React implements store.Store. The events are read, and react runs,
 // outside any transaction, so that a long reaction does not hold the one
-// write lock; the position is recorded only if it has not moved meanwhile.
+// write lock. It is exclusive within the process, which runs one loop per
+// reactor; another process on the same file (not the intended use) may
+// react to the same events, and then only the first to finish records its
+// position, since the position is recorded only if it has not moved.
 func (s *Store) React(ctx context.Context, reactor string, limit int, react store.ReactFunc) (int, int, bool, error) {
 	from, err := projectionPosition(ctx, s.reader(ctx), reactor)
 	if err != nil {
@@ -535,6 +538,23 @@ func (s *Store) Skipped(ctx context.Context, name string) ([]store.Skipped, erro
 		skipped = append(skipped, sk)
 	}
 	return skipped, rows.Err()
+}
+
+// SkippedEvent implements store.Store.
+func (s *Store) SkippedEvent(ctx context.Context, name string, position uint64) (store.Record, bool, error) {
+	var skipped bool
+	if err := s.reader(ctx).QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM urdr_skipped WHERE name = ? AND position = ?)`,
+		name, int64(position)).Scan(&skipped); err != nil {
+		return store.Record{}, false, err
+	}
+	if !skipped {
+		return store.Record{}, false, store.ErrNotSkipped
+	}
+	records, err := queryRecords(ctx, s.reader(ctx), `SELECT `+recordColumns+` FROM urdr_events WHERE position = ?`, int64(position))
+	if err != nil || len(records) == 0 {
+		return store.Record{}, false, err
+	}
+	return records[0], true, nil
 }
 
 // Retry implements store.Store.

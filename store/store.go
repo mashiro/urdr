@@ -81,7 +81,9 @@ type Store interface {
 	// recorded.
 	Advance(ctx context.Context, projection string, limit int, apply func(context.Context, *sql.Tx, []Record) error) (n int, held bool, err error)
 
-	// React, exclusively for the reactor: reads up to limit events after
+	// React, exclusively for the reactor among the processes the adapter
+	// serves (one, for an adapter meant for one process): reads up to limit
+	// events after
 	// its position, as Advance does, and passes them to react outside any
 	// transaction that has written anything, so that react's side effects,
 	// however long they take, neither hold a write lock nor hold back other
@@ -110,6 +112,11 @@ type Store interface {
 	// Skipped returns the events the named projection or reactor gave up
 	// on, in position order.
 	Skipped(ctx context.Context, name string) ([]Skipped, error)
+
+	// SkippedEvent returns the event the named projection or reactor gave
+	// up on at the position (ErrNotSkipped when it did not), and false when
+	// its stream was deleted since.
+	SkippedEvent(ctx context.Context, name string, position uint64) (Record, bool, error)
 
 	// Retry, in one transaction: forgets that the named projection or
 	// reactor gave up on the event at the position (ErrNotSkipped when it

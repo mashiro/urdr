@@ -586,6 +586,24 @@ func (s *Store) Skipped(ctx context.Context, name string) ([]store.Skipped, erro
 	return skipped, rows.Err()
 }
 
+// SkippedEvent implements store.Store.
+func (s *Store) SkippedEvent(ctx context.Context, name string, position uint64) (store.Record, bool, error) {
+	var skipped bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM urdr_skipped WHERE name = $1 AND position = $2)`,
+		name, int64(position)).Scan(&skipped); err != nil {
+		return store.Record{}, false, err
+	}
+	if !skipped {
+		return store.Record{}, false, store.ErrNotSkipped
+	}
+	var r store.Record
+	err := scanRecord(s.db.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM urdr_events WHERE position = $1`, int64(position)), &r)
+	if errors.Is(err, sql.ErrNoRows) {
+		return store.Record{}, false, nil
+	}
+	return r, err == nil, err
+}
+
 // Retry implements store.Store.
 func (s *Store) Retry(ctx context.Context, name string, position uint64, apply func(context.Context, *sql.Tx, store.Record) error) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {

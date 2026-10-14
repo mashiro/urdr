@@ -175,19 +175,32 @@ func (r *Reactor) Skipped(ctx context.Context) ([]Skipped, error) {
 // Retry reacts to an event the reactor gave up on, now, and forgets that it
 // did when the reaction succeeds; a reaction that skips it again records
 // the new error. It is NotFound when the event was not skipped. Commands
-// the reaction sent before keep their ids, so they do not run again.
+// the reaction sent before keep their ids, so they do not run again. As in
+// Run, nothing is written while the reaction runs.
 func (r *Reactor) Retry(ctx context.Context, position uint64) error {
+	st := r.app.engine.Store
 	for _, name := range r.followerNames() {
-		err := retry(ctx, r.app, name, position, func(ctx context.Context, tx *sql.Tx, rec store.Record) error {
+		rec, found, err := st.SkippedEvent(ctx, name, position)
+		if errors.Is(err, store.ErrNotSkipped) {
+			continue
+		}
+		if err != nil {
+			return engine.Failure(err)
+		}
+		var write func(context.Context, *sql.Tx) error
+		if found { // else its stream was deleted: the entry is only cleared
 			c, err := r.react(ctx, rec)
 			if err != nil {
-				return err
+				return connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
 			}
-			return c.write(r.app.engine.Store, name)(ctx, tx)
-		})
-		if connect.CodeOf(err) != connect.CodeNotFound {
-			return err
+			write = c.write(st, name)
 		}
+		return retry(ctx, r.app, name, position, func(ctx context.Context, tx *sql.Tx, _ store.Record) error {
+			if write == nil {
+				return nil
+			}
+			return write(ctx, tx)
+		})
 	}
 	return connect.Errorf(connect.CodeNotFound, "%s did not skip the event at %d", r.name, position)
 }
