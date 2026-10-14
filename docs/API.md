@@ -231,7 +231,9 @@ reactions (§6) are kept apart, so neither can take the other's.
 A request's shape (a required id, a positive quantity) is checked by
 protovalidate, from rules in the proto, before the command runs; what
 depends on the state (removing an item that is not in the cart) is the
-handler's decision. The example application does this:
+handler's decision. `app.Serve` and `app.Handler` (§10) check every
+request against its rules, inside the interceptors (so a rejected request
+is still traced); `urdr.WithoutValidation()` turns it off.
 
 ```proto
 import "buf/validate/validate.proto";
@@ -240,10 +242,6 @@ message AddItemRequest {
   string cart_id = 1 [(buf.validate.field).string.min_len = 1];
   int32 quantity = 3 [(buf.validate.field).int32.gt = 0];
 }
-```
-
-```go
-srv := connect.NewServer(append(slices.Clip(interceptors), validate.NewServerInterceptor())...)
 ```
 
 `connectrpc.com/validate` answers a request breaking a rule with
@@ -272,7 +270,10 @@ service CartService {
 
 It writes `New<RPC>Command(stream, handler)`, `Respond<RPC>(command)` when
 the response has `uint64 version` and `uint64 position` fields, and
-`<Service>Commands`, whose methods serve the command RPCs. The service
+`<Service>Commands`, whose methods serve the command RPCs. For every
+service, with commands or not, it also writes `Serve<Service>(impl)` in the
+service's Connect package (`cartv1connect.ServeCartService`), which
+`app.Serve` takes (§10). The service
 embeds it and implements only the queries:
 
 ```go
@@ -542,7 +543,7 @@ can arrive before 6. Resume from the last position delivered, and do not
 drop an event for having a lower position than the one before.
 
 ```go
-urdrv1connect.RegisterEventServiceHandler(server, urdr.NewEventService(app, carts))
+app.Serve(ctx, ":8080", /* ... */, urdr.ServeEvents(carts)) // §10
 ```
 
 ```go
@@ -671,8 +672,9 @@ mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 })
 ```
 
-`urdr.NewAdminService(app, carts)` serves `urdr.v1.AdminService` over
-Connect for operators: the status, rebuilding, resuming and skipping
+`urdr.ServeAdmin(carts)` serves `urdr.v1.AdminService` over
+Connect for operators (`urdr.NewAdminService(app, carts)` is the
+implementation, for registering it by hand): the status, rebuilding, resuming and skipping
 projections, listing and retrying skipped events, and reading the streams
 of the stream types it exposes. Mount it behind an interceptor that lets
 operators alone in. Positions and counts come from the database; what is
@@ -694,24 +696,38 @@ func main() {
 
 	if err := app.Migrate(ctx); err != nil { /* ... */ } // urdr's tables, then the projections' Schema
 
-	server := connect.NewServer( /* interceptors, e.g. otelconnect.NewServerInterceptor() */ )
-	cartv1connect.RegisterCartServiceHandler(server, &cartServer{ /* commands */ totals: totals, db: app.DB()})
-	urdrv1connect.RegisterEventServiceHandler(server, urdr.NewEventService(app, carts))
-	mux := http.NewServeMux()
-	connecthttp.Mount(mux, server)
-	if err := app.Serve(ctx, ":8080", mux); err != nil { /* ... */ }
+	err = app.Serve(ctx, ":8080",
+		cartv1connect.ServeCartService(&cartServer{ /* commands */ totals: totals, db: app.DB()}),
+		urdr.ServeEvents(carts),                          // the cart events, for other services (§7)
+		urdr.Interceptors(otelconnect.NewServerInterceptor()), // optional
+	)
 }
 ```
+
+What `app.Serve` serves is named by options:
+
+| Option | Serves |
+| --- | --- |
+| `<pkg>connect.Serve<Service>(impl)` | A service; written by `protoc-gen-urdr` for every service (§3) |
+| `urdr.Service(<pkg>connect.Register<Service>Handler, impl)` | The same, by hand (`impl` typed as the `<Service>Handler` interface) |
+| `urdr.ServeEvents(streams...)` | `EventService` for the streams (§7) |
+| `urdr.ServeAdmin(streams...)` | `AdminService` (§9); put it behind an interceptor that lets operators alone in |
+| `urdr.HTTP(pattern, handler)` | A plain HTTP handler, e.g. a health check |
+| `urdr.Interceptors(...)` | Connect interceptors around every RPC, outermost first |
+| `urdr.WithoutValidation()` | Stops checking requests against their protovalidate rules |
+
+`app.Handler(options...)` is the same as an `http.Handler`, for tests
+(`httptest.NewServer`) or an `http.Server` of your own.
 
 `app.DB()` is the store's database through `database/sql`, on the same
 pool, for queries' SQL. `app.Serve` runs the background work (`app.Run`:
 projections, reactors, scheduled commands; database outages are retried)
-and serves the handler over HTTP/1.1 and unencrypted HTTP/2, so Connect,
+and serves over HTTP/1.1 and unencrypted HTTP/2, so Connect,
 gRPC and gRPC-Web clients all work. When ctx ends it stops accepting
 requests, gives those in flight 10 seconds (closing the rest, such as
 `Subscribe` streams), then stops `Run` and returns nil. To serve with TLS
-or other server settings, use an `http.Server` of your own and run
-`go app.Run(ctx)` beside it.
+or other server settings, serve `app.Handler(...)` with an `http.Server`
+of your own and run `go app.Run(ctx)` beside it.
 
 The pool must serve `Run` and requests together. `Run` holds one
 connection for listening, one per background projection, two per reactor
@@ -801,7 +817,7 @@ Not checkable by types: that a handler calls no external service.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App`, `State`, `Stream`, `Events`, `Decide`, `Command`, `CommandID`, `Respond`, `Handler`, `Inline`, `Background`, `On`, `Schema`, `ResetWith`, `Envelope`, `Result`, `Reactor`, `React`, `Reaction`, `Cause`, `Skip`, `EventService`, `Exposed`; `Stream.Upcast`, `Stream.SnapshotEvery`, `Stream.SnapshotWith` |
+| `github.com/mashiro/urdr` | `App`, `State`, `Stream`, `Events`, `Decide`, `Command`, `CommandID`, `Respond`, `Handler`, `Inline`, `Background`, `On`, `Schema`, `ResetWith`, `Envelope`, `Serve`/`Handler` and their options, `Result`, `Reactor`, `React`, `Reaction`, `Cause`, `Skip`, `EventService`, `Exposed`; `Stream.Upcast`, `Stream.SnapshotEvery`, `Stream.SnapshotWith` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
 | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter |
 | `github.com/mashiro/urdr/sqlite` | The SQLite adapter |

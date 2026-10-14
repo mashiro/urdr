@@ -16,6 +16,7 @@ import (
 	"github.com/exaring/otelpgx"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/examples/cart"
 )
 
@@ -42,13 +43,13 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	app, handler, err := cart.New(ctx, pool, interceptor)
+	app, services, err := cart.New(ctx, pool)
 	if err != nil {
 		log.Fatal(err)
 	}
 	addr := cmp.Or(os.Getenv("ADDR"), ":8080")
 	slog.InfoContext(ctx, "cart: serving", "addr", addr)
-	if err := app.Serve(ctx, addr, handler); err != nil {
+	if err := app.Serve(ctx, addr, append(services, urdr.Interceptors(interceptor))...); err != nil {
 		log.Fatal(err)
 	}
 }

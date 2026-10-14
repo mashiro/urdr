@@ -7,18 +7,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"net/http"
-	"slices"
 
-	"connectrpc.com/connect/v2"
-	"connectrpc.com/connect/v2/connecthttp"
-	"connectrpc.com/validate"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
 	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
 	"github.com/mashiro/urdr/examples/cart/gen/cart/v1/cartv1connect"
-	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/postgres"
 )
 
@@ -117,10 +111,10 @@ type Server struct {
 var _ cartv1connect.CartServiceHandler = (*Server)(nil)
 
 // New wires the application on the pool and creates its tables. It returns
-// the App, for the caller to serve, and an HTTP handler serving the
-// CartService and the cart events for other services to follow, through the
-// interceptors, after checking each request against its proto's rules.
-func New(ctx context.Context, pool *pgxpool.Pool, interceptors ...connect.ServerInterceptor) (*urdr.App, http.Handler, error) {
+// the App and what it serves: the CartService, and the cart events for
+// other services to follow; app.Serve or app.Handler serves them, checking
+// each request against its proto's rules.
+func New(ctx context.Context, pool *pgxpool.Pool) (*urdr.App, []urdr.ServeOption, error) {
 	app := urdr.New(postgres.New(pool))
 	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
 	urdr.On(urdr.NewInline(app, "cart_lines", urdr.Schema(linesSchema)), carts, projectLines)
@@ -138,15 +132,10 @@ func New(ctx context.Context, pool *pgxpool.Pool, interceptors ...connect.Server
 		totals: totals,
 		db:     app.DB(),
 	}
-	// protovalidate checks the requests' fields against the rules in the
-	// proto, inside the caller's interceptors (so a rejected request is
-	// still traced) and before the handlers run.
-	srv := connect.NewServer(append(slices.Clip(interceptors), validate.NewServerInterceptor())...)
-	cartv1connect.RegisterCartServiceHandler(srv, server)
-	urdrv1connect.RegisterEventServiceHandler(srv, urdr.NewEventService(app, carts))
-	mux := http.NewServeMux()
-	connecthttp.Mount(mux, srv)
-	return app, mux, nil
+	return app, []urdr.ServeOption{
+		cartv1connect.ServeCartService(server),
+		urdr.ServeEvents(carts),
+	}, nil
 }
 
 func (s *Server) GetCart(ctx context.Context, req *cartv1.GetCartRequest) (*cartv1.GetCartResponse, error) {

@@ -21,12 +21,12 @@ import (
 // it, and the app.
 func serve(t *testing.T) (cartv1connect.CartServiceClient, *urdr.App) {
 	t.Helper()
-	app, handler, err := cart.New(t.Context(), pgtest.Pool(t))
+	app, services, err := cart.New(t.Context(), pgtest.Pool(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Run(t, app)
-	srv := httptest.NewServer(handler)
+	srv := httptest.NewServer(app.Handler(services...))
 	t.Cleanup(srv.Close)
 	return cartv1connect.NewCartServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL))), app
 }

@@ -5,8 +5,17 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+
+	"github.com/mashiro/urdr"
+	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 )
 
 // freeAddr returns a local address nothing listens on.
@@ -30,9 +39,9 @@ func TestServeServesUntilTheContextEnds(t *testing.T) {
 	addr := freeAddr(t)
 	served := make(chan error, 1)
 	go func() {
-		served <- f.app.Serve(ctx, addr, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		served <- f.app.Serve(ctx, addr, urdr.HTTP("/", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, "ok")
-		}))
+		})))
 	}()
 
 	var res *http.Response
@@ -72,7 +81,30 @@ func TestServeReturnsWhenTheAddressIsTaken(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = l.Close() }()
-	if err := f.app.Serve(context.Background(), l.Addr().String(), http.NotFoundHandler()); err == nil {
+	if err := f.app.Serve(context.Background(), l.Addr().String()); err == nil {
 		t.Error("Serve on a taken address returned nil")
+	}
+}
+
+func TestHandlerServesTheServicesThroughTheInterceptors(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	f.migrate(t)
+	var calls atomic.Int32
+	count := func(next connect.ServerFunc) connect.ServerFunc {
+		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+			calls.Add(1)
+			return next(ctx, spec, stream)
+		}
+	}
+	srv := httptest.NewServer(f.app.Handler(urdr.ServeAdmin(f.accounts), urdr.Interceptors(count)))
+	t.Cleanup(srv.Close)
+	admin := urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
+	if _, err := admin.GetStatus(ctx, &urdrv1.GetStatusRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Errorf("the interceptor ran %d times, want 1", calls.Load())
 	}
 }

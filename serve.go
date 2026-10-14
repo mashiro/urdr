@@ -4,23 +4,120 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
+
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+	"connectrpc.com/validate"
+
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 )
 
 // shutdownGrace is how long Serve waits for requests in flight once ctx
 // ends, before closing their connections.
 const shutdownGrace = 10 * time.Second
 
-// Serve runs the App (Run) and serves the handler on the address, over
-// HTTP/1.1 and unencrypted HTTP/2 (gRPC and Connect both work), until ctx
-// ends. It then stops accepting requests, waits up to 10 seconds for those
-// in flight (and closes the rest, e.g. Subscribe streams), stops Run, and
-// returns nil. It returns the error if the address cannot be listened on.
+// ServeOption is what Handler and Serve serve: a service, the events of
+// streams, a plain HTTP handler, or interceptors.
+type ServeOption func(*serveConfig)
+
+type serveConfig struct {
+	interceptors []connect.ServerInterceptor
+	validate     bool
+	register     []func(*App, *connect.Server)
+	routes       []route
+}
+
+type route struct {
+	pattern string
+	handler http.Handler
+}
+
+// Service serves a Connect service: its generated Register function and its
+// implementation, e.g.
+//
+//	urdr.Service(cartv1connect.RegisterCartServiceHandler, server)
+func Service[H any](register func(*connect.Server, H), impl H) ServeOption {
+	return func(c *serveConfig) {
+		c.register = append(c.register, func(_ *App, s *connect.Server) { register(s, impl) })
+	}
+}
+
+// ServeEvents serves the streams' events to other services (EventService).
+func ServeEvents(streams ...Exposed) ServeOption {
+	return func(c *serveConfig) {
+		c.register = append(c.register, func(app *App, s *connect.Server) {
+			urdrv1connect.RegisterEventServiceHandler(s, NewEventService(app, streams...))
+		})
+	}
+}
+
+// ServeAdmin serves the operations on projections and reactors
+// (AdminService), reading the streams' events for ReadStream. Serve it only
+// to operators, e.g. behind an interceptor that checks who calls.
+func ServeAdmin(streams ...Exposed) ServeOption {
+	return func(c *serveConfig) {
+		c.register = append(c.register, func(app *App, s *connect.Server) {
+			urdrv1connect.RegisterAdminServiceHandler(s, NewAdminService(app, streams...))
+		})
+	}
+}
+
+// Interceptors wraps every service's RPCs in the interceptors, outermost
+// first (e.g. otelconnect's, then authentication).
+func Interceptors(interceptors ...connect.ServerInterceptor) ServeOption {
+	return func(c *serveConfig) { c.interceptors = append(c.interceptors, interceptors...) }
+}
+
+// WithoutValidation stops checking requests against their protovalidate
+// rules, which Handler and Serve do by default inside the interceptors.
+func WithoutValidation() ServeOption {
+	return func(c *serveConfig) { c.validate = false }
+}
+
+// HTTP serves a plain HTTP handler beside the services, e.g. a health
+// check, on an http.ServeMux pattern.
+func HTTP(pattern string, h http.Handler) ServeOption {
+	return func(c *serveConfig) { c.routes = append(c.routes, route{pattern, h}) }
+}
+
+// Handler returns the HTTP handler serving what the options name. Requests
+// to a service are checked against the rules in their proto
+// (protovalidate) inside the interceptors, so a rejected request is still
+// traced, and before the implementation runs.
+func (a *App) Handler(opts ...ServeOption) http.Handler {
+	c := serveConfig{validate: true}
+	for _, opt := range opts {
+		opt(&c)
+	}
+	interceptors := slices.Clip(c.interceptors)
+	if c.validate {
+		interceptors = append(interceptors, validate.NewServerInterceptor())
+	}
+	srv := connect.NewServer(interceptors...)
+	for _, register := range c.register {
+		register(a, srv)
+	}
+	mux := http.NewServeMux()
+	connecthttp.Mount(mux, srv)
+	for _, r := range c.routes {
+		mux.Handle(r.pattern, r.handler)
+	}
+	return mux
+}
+
+// Serve runs the App (Run) and serves what the options name (Handler) on
+// the address, over HTTP/1.1 and unencrypted HTTP/2 (Connect, gRPC and
+// gRPC-Web all work), until ctx ends. It then stops accepting requests,
+// waits up to 10 seconds for those in flight (and closes the rest, e.g.
+// Subscribe streams), stops Run, and returns nil. It returns the error if
+// the address cannot be listened on.
 //
 // It is for an application served on its own; to serve with TLS or with
-// other settings, use an http.Server and run Run beside it.
-func (a *App) Serve(ctx context.Context, addr string, handler http.Handler) error {
-	srv := &http.Server{Addr: addr, Handler: handler, Protocols: new(http.Protocols)}
+// other settings, serve Handler with an http.Server and run Run beside it.
+func (a *App) Serve(ctx context.Context, addr string, opts ...ServeOption) error {
+	srv := &http.Server{Addr: addr, Handler: a.Handler(opts...), Protocols: new(http.Protocols)}
 	srv.Protocols.SetHTTP1(true)
 	srv.Protocols.SetUnencryptedHTTP2(true)
 
