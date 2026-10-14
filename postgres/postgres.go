@@ -788,24 +788,66 @@ func (s *Store) Reached(ctx context.Context, projection string, position uint64)
 // Seed implements store.Store.
 func (s *Store) Seed(ctx context.Context, reactor string, current []string) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
-		const earlier = `(name = $1 OR left(name, length($1) + 1) = $1 || '#') AND name <> ALL ($2::text[])`
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('urdr:reactor:' || $1, 0))`, reactor); err != nil {
+			return err
+		}
+		var before []string
+		var data []byte
+		err := tx.QueryRowContext(ctx, `SELECT to_json(partitions) FROM urdr_reactors WHERE name = $1`, reactor).Scan(&data)
+		if err == nil {
+			err = json.Unmarshal(data, &before)
+		}
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			// Recorded before reactors' names were: every earlier name.
+			rows, err := tx.QueryContext(ctx, `
+				SELECT name FROM urdr_projections
+				WHERE (name = $1 OR left(name, length($1) + 1) = $1 || '#') AND name <> ALL ($2::text[])`, reactor, current)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var name string
+				if err := rows.Scan(&name); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				before = append(before, name)
+			}
+			if err := rows.Close(); err != nil {
+				return err
+			}
+		case err != nil:
+			return err
+		case slices.Equal(before, current):
+			return nil
+		}
+		before = slices.DeleteFunc(before, func(name string) bool { return slices.Contains(current, name) })
 		for _, q := range []string{
+			// A current name goes on from the earliest of the names before,
+			// unless it is already further on (a stale position, from when
+			// the reactor last had these names, is moved up).
 			`INSERT INTO urdr_projections (name, tx_id, position)
 			SELECT c.name, e.tx_id, e.position FROM unnest($2::text[]) AS c(name)
-			CROSS JOIN (SELECT tx_id, position FROM urdr_projections WHERE ` + earlier + `
+			CROSS JOIN (SELECT tx_id, position FROM urdr_projections WHERE name = ANY ($1::text[])
 			            ORDER BY tx_id, position LIMIT 1) e
-			ON CONFLICT (name) DO NOTHING`,
-			`DELETE FROM urdr_projections WHERE ` + earlier,
+			ON CONFLICT (name) DO UPDATE SET tx_id = excluded.tx_id, position = excluded.position
+			WHERE (urdr_projections.tx_id, urdr_projections.position) < (excluded.tx_id, excluded.position)`,
 			`INSERT INTO urdr_skipped (name, position, error, recorded_at)
-			SELECT ($2::text[])[1], position, error, recorded_at FROM urdr_skipped WHERE ` + earlier + `
+			SELECT ($2::text[])[1], position, error, recorded_at FROM urdr_skipped WHERE name = ANY ($1::text[])
 			ON CONFLICT DO NOTHING`,
-			`DELETE FROM urdr_skipped WHERE ` + earlier,
 		} {
-			if _, err := tx.ExecContext(ctx, q, reactor, current); err != nil {
+			if _, err := tx.ExecContext(ctx, q, before, current); err != nil {
 				return err
 			}
 		}
-		return nil
+		if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_skipped WHERE name = ANY ($1::text[])`, before); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO urdr_reactors (name, partitions) VALUES ($1, $2)
+			ON CONFLICT (name) DO UPDATE SET partitions = excluded.partitions`, reactor, current)
+		return err
 	})
 }
 

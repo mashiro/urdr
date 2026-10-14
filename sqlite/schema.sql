@@ -40,6 +40,14 @@ CREATE TABLE IF NOT EXISTS urdr_projections (
     position INTEGER NOT NULL
 );
 
+-- The names each reactor last recorded its positions under (its own, or
+-- its partitions'), as a JSON array, so that repartitioning knows where it
+-- was.
+CREATE TABLE IF NOT EXISTS urdr_reactors (
+    name TEXT PRIMARY KEY,
+    partitions TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS urdr_skipped (
     name TEXT NOT NULL,
     position INTEGER NOT NULL,

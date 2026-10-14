@@ -46,6 +46,13 @@ CREATE TABLE IF NOT EXISTS urdr_projections (
     position bigint NOT NULL
 );
 
+-- The names each reactor last recorded its positions under (its own, or
+-- its partitions'), so that repartitioning knows where it was.
+CREATE TABLE IF NOT EXISTS urdr_reactors (
+    name text PRIMARY KEY,
+    partitions text[] NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS urdr_skipped (
     name text NOT NULL,
     position bigint NOT NULL,

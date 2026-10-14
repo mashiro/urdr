@@ -719,23 +719,66 @@ func (s *Store) Seed(ctx context.Context, reactor string, current []string) erro
 		return err
 	}
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		const earlier = `(name = ?1 OR substr(name, 1, length(?1) + 1) = ?1 || '#') AND name NOT IN (SELECT value FROM json_each(?2))`
+		var before []string
+		var stored string
+		err := tx.QueryRowContext(ctx, `SELECT partitions FROM urdr_reactors WHERE name = ?`, reactor).Scan(&stored)
+		if err == nil {
+			err = json.Unmarshal([]byte(stored), &before)
+		}
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			// Recorded before reactors' names were: every earlier name.
+			rows, err := tx.QueryContext(ctx, `
+				SELECT name FROM urdr_projections WHERE name = ?1 OR substr(name, 1, length(?1) + 1) = ?1 || '#'`, reactor)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var name string
+				if err := rows.Scan(&name); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				before = append(before, name)
+			}
+			if err := rows.Close(); err != nil {
+				return err
+			}
+		case err != nil:
+			return err
+		case slices.Equal(before, current):
+			return nil
+		}
+		before = slices.DeleteFunc(before, func(name string) bool { return slices.Contains(current, name) })
+		earlier, err := json.Marshal(before)
+		if err != nil {
+			return err
+		}
+		const names = `(SELECT value FROM json_each(?1))`
 		for _, q := range []string{
+			// A current name goes on from the earliest of the names before,
+			// unless it is already further on (a stale position, from when
+			// the reactor last had these names, is moved up).
 			`INSERT INTO urdr_projections (name, position)
 			SELECT c.value, e.position FROM json_each(?2) c
-			CROSS JOIN (SELECT position FROM urdr_projections WHERE ` + earlier + ` ORDER BY position LIMIT 1) e
-			WHERE true ON CONFLICT (name) DO NOTHING`,
-			`DELETE FROM urdr_projections WHERE ` + earlier,
+			CROSS JOIN (SELECT min(position) AS position FROM urdr_projections WHERE name IN ` + names + `) e
+			WHERE e.position IS NOT NULL
+			ON CONFLICT (name) DO UPDATE SET position = excluded.position WHERE urdr_projections.position < excluded.position`,
 			`INSERT INTO urdr_skipped (name, position, error, recorded_at)
-			SELECT json_extract(?2, '$[0]'), position, error, recorded_at FROM urdr_skipped WHERE ` + earlier + `
+			SELECT json_extract(?2, '$[0]'), position, error, recorded_at FROM urdr_skipped WHERE name IN ` + names + `
 			ON CONFLICT DO NOTHING`,
-			`DELETE FROM urdr_skipped WHERE ` + earlier,
 		} {
-			if _, err := tx.ExecContext(ctx, q, reactor, string(list)); err != nil {
+			if _, err := tx.ExecContext(ctx, q, string(earlier), string(list)); err != nil {
 				return err
 			}
 		}
-		return nil
+		if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_skipped WHERE name IN `+names, string(earlier)); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO urdr_reactors (name, partitions) VALUES (?, ?)
+			ON CONFLICT (name) DO UPDATE SET partitions = excluded.partitions`, reactor, string(list))
+		return err
 	})
 }
 

@@ -535,10 +535,11 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
   at the same time, and a failing reaction holds up only its partition.
   Each partition records its position as `mail#<i>/8` and takes the
   connections of a reactor. Changing the count goes on from the earliest
-  position of the old partitions, so some events are reacted to again; the
-  old partitions' positions are then dropped, so going back to an earlier
-  count does not resume from where it was left. While processes with the
-  old and the new count run side by side (a rolling deploy), both react.
+  position of the old partitions, so some events are reacted to again.
+  `urdr_reactors` records the names in use, so going back to an earlier
+  count goes on from where the reactor is, not from where that count was
+  left. While processes with the old and the new count run side by side (a
+  rolling deploy), both react, each from where it was.
 
 ## 7. Other services following the events
 

@@ -148,13 +148,14 @@ type Store interface {
 
 	// Seed, in one transaction, moves a reactor onto the names it records
 	// its positions under now (current: its own name, or its partitions'
-	// names), from the names it used before (its name, or its name followed
-	// by "#", not in current): each current name with no position yet
-	// starts from the earliest of the earlier names' positions, the earlier
-	// names' positions are forgotten, and the events they gave up on move to
-	// current[0]. So repartitioning goes on from where the reactor was, and
-	// going back to an earlier partitioning does not resume from where that
-	// one was left.
+	// names) from the ones it last had, which it records: each current name
+	// goes on from the earliest position of those, unless it is already
+	// further on, and the events those gave up on move to current[0]. The
+	// earlier names keep their positions, so that a process still running
+	// with them (a rolling deploy) goes on from where it was. When the
+	// reactor has no names recorded, the earlier ones are its name and its
+	// name followed by "#", but not current. Seeding the names recorded
+	// does nothing.
 	Seed(ctx context.Context, reactor string, current []string) error
 
 	// Progress reports how far the named projection or reactor is.

@@ -54,10 +54,11 @@ type ReactorOption func(*Reactor)
 // holds up only its partition's later events, and the partitions run at the
 // same time. Each partition holds the connections a reactor does. Changing
 // n goes on from the earliest position of the old partitions, so events
-// some of them had passed are reacted to again (as any retry may be); the
-// old partitions' positions are then forgotten, and the events they gave up
-// on are listed with the new ones'. While processes with the old and the
-// new n run side by side (a rolling deploy), both react.
+// some of them had passed are reacted to again (as any retry may be), and
+// the events they gave up on are listed with the new ones'. Going back to
+// an n used before goes on from where the reactor is, not from where that n
+// was left. While processes with the old and the new n run side by side (a
+// rolling deploy), both react, each from where it was.
 func Partitions(n int) ReactorOption {
 	return func(r *Reactor) { r.partitions = n }
 }

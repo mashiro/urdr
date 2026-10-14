@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mashiro/urdr"
@@ -184,11 +185,55 @@ func TestRepartitioningBackDoesNotReactAgain(t *testing.T) {
 	if count != 4 {
 		t.Errorf("reactions = %d, want 4: none repeated", count)
 	}
-	var names int
-	if err := f.db.QueryRow(`SELECT count(*) FROM urdr_projections WHERE name LIKE 'mail%'`).Scan(&names); err != nil {
+}
+
+// While a process with the old partitioning still runs (a rolling deploy),
+// repartitioning leaves its position alone: it goes on from where it was
+// rather than from the first event.
+func TestRepartitioningLeavesARunningOldProcessWhereItWas(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	f.migrate(t)
+	// start runs the reactor in n partitions, counting its reactions.
+	start := func(n int) (*atomic.Int64, *urdr.Command[Account, testv1.DepositRequest]) {
+		app := urdr.New(f.another())
+		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+		deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
+		var opts []urdr.ReactorOption
+		if n > 1 {
+			opts = append(opts, urdr.Partitions(n))
+		}
+		var count atomic.Int64
+		urdr.React(urdr.NewReactor(app, "mail", opts...), accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+			count.Add(1)
+			return nil
+		})
+		run(t, app)
+		return &count, deposit
+	}
+	old, deposit := start(1)
+	for _, amount := range []int64{1, 2} {
+		if _, err := deposit.Execute(ctx, depositReq("1", amount)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eventually(t, "the old process reacts to both deposits", func() bool { return old.Load() == 2 })
+
+	start(3)
+	eventually(t, "the new process moves onto its partitions", func() bool {
+		var n int
+		if err := f.db.QueryRow(`SELECT count(*) FROM urdr_projections WHERE name LIKE 'mail#%'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n == 3
+	})
+	res, err := deposit.Execute(ctx, depositReq("1", 3))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if names != 3 {
-		t.Errorf("positions recorded under %d names, want the 3 partitions'", names)
+	eventually(t, "the old process passes the new deposit", func() bool { return passed(t, f.db, "mail", res.Position) })
+	if got := old.Load(); got != 3 {
+		t.Errorf("the old process reacted %d times, want 3: the new deposit only, not the first ones again", got)
 	}
 }
