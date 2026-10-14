@@ -9,6 +9,7 @@ import (
 	_ "embed"
 	"errors"
 	"slices"
+	"strconv"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -123,6 +124,18 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 	var records []store.Record
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		records = nil
+		// Shared with other appends, exclusive with Delete.
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))`, streamLock(a.Stream)); err != nil {
+			return err
+		}
+		var deleted bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM urdr_deleted WHERE stream_type = $1 AND stream_id = $2)`,
+			a.Stream.Type, a.Stream.ID).Scan(&deleted); err != nil {
+			return err
+		}
+		if deleted {
+			return store.ErrDeleted
+		}
 		if a.Outcome != nil {
 			// Reserved first: a concurrent repeat waits here for this
 			// transaction, then finds the key taken.
@@ -171,6 +184,43 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 		return nil, err
 	}
 	return records, nil
+}
+
+// streamLock names a stream's advisory lock.
+func streamLock(ref store.StreamRef) string {
+	return "urdr:stream:" + strconv.Itoa(len(ref.Type)) + ":" + ref.Type + ref.ID
+}
+
+// Delete implements store.Store.
+func (s *Store) Delete(ctx context.Context, stream store.StreamRef, followers []string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, streamLock(stream)); err != nil {
+			return err
+		}
+		var behind bool
+		if err := tx.QueryRowContext(ctx, `
+			SELECT EXISTS (
+				SELECT FROM urdr_events e CROSS JOIN unnest($3::text[]) AS f(name)
+				LEFT JOIN urdr_projections p ON p.name = f.name
+				WHERE e.stream_type = $1 AND e.stream_id = $2
+				AND (p.name IS NULL OR (p.tx_id, p.position) < (e.tx_id, e.position)))`,
+			stream.Type, stream.ID, followers).Scan(&behind); err != nil {
+			return err
+		}
+		if behind {
+			return store.ErrBehind
+		}
+		for _, q := range []string{
+			`INSERT INTO urdr_deleted (stream_type, stream_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+			`DELETE FROM urdr_events WHERE stream_type = $1 AND stream_id = $2`,
+			`DELETE FROM urdr_snapshots WHERE stream_type = $1 AND stream_id = $2`,
+		} {
+			if _, err := tx.ExecContext(ctx, q, stream.Type, stream.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // Reject implements store.Store.

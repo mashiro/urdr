@@ -167,3 +167,8 @@ func (r *Reactor) react(ctx context.Context, tx *sql.Tx, rec store.Record) (err 
 	}
 	return nil
 }
+
+// followerNames are the names the reactor records its positions under.
+func (r *Reactor) followerNames() []string {
+	return []string{r.name}
+}

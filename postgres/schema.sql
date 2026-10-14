@@ -82,6 +82,13 @@ CREATE TABLE IF NOT EXISTS urdr_snapshots (
     PRIMARY KEY (stream_type, stream_id, state_version)
 );
 
+CREATE TABLE IF NOT EXISTS urdr_deleted (
+    stream_type text NOT NULL,
+    stream_id text NOT NULL,
+    deleted_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (stream_type, stream_id)
+);
+
 -- Columns added after the tables were first created.
 ALTER TABLE urdr_events
     ADD COLUMN IF NOT EXISTS command text NOT NULL DEFAULT '',

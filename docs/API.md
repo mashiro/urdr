@@ -332,6 +332,20 @@ state, version, err := carts.StateAt(ctx, "42", 7) // the state at version 7 (0:
 
 Each entry of the history is an `Envelope`, with its metadata.
 
+**Deleting a stream** for good (to drop what is no longer needed, or to
+forget a person): first have a command append the event that makes the
+projections remove the stream's rows, then
+
+```go
+err := carts.Delete(ctx, "42")
+```
+
+deletes its events and snapshots. Commands on it are refused from then on
+(`FailedPrecondition`), so the id is not reused. `Delete` refuses, deleting
+nothing, until every background projection and reactor has passed the
+stream's last event; subscribers are not waited for. To archive a stream
+instead, read its `History` into cold storage, then delete it.
+
 ## 6. Reacting to events
 
 A reactor runs in the background like a background projection, but for

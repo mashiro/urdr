@@ -3,6 +3,7 @@ package urdr
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -217,4 +218,31 @@ func (s *Stream[S, E]) StateAt(ctx context.Context, id string, version uint64) (
 		return zero, 0, connect.Errorf(connect.CodeNotFound, "%s has no version %d", s.ref(id), version)
 	}
 	return state, at, nil
+}
+
+// Delete deletes a stream's events and snapshots for good, e.g. to keep
+// only what is still needed, or to forget a person. Commands on the stream
+// are refused from then on (FailedPrecondition), so its id is not reused.
+//
+// Projections are not told: before deleting, have a command append the
+// event that makes them remove the stream's rows (e.g. CartClosed). Delete
+// is FailedPrecondition, deleting nothing, until every background
+// projection and reactor has passed the stream's last event; subscribers
+// that have not are not waited for and miss the events.
+func (s *Stream[S, E]) Delete(ctx context.Context, id string) error {
+	var followers []string
+	for _, b := range s.app.background {
+		followers = append(followers, b.name)
+	}
+	for _, r := range s.app.reactors {
+		followers = append(followers, r.followerNames()...)
+	}
+	err := s.app.engine.Store.Delete(ctx, s.ref(id), followers)
+	if errors.Is(err, store.ErrBehind) {
+		return connect.Errorf(connect.CodeFailedPrecondition, "a projection or reactor has not passed the events of %s yet", s.ref(id))
+	}
+	if err != nil {
+		return engine.Failure(err)
+	}
+	return nil
 }

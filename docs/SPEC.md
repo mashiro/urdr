@@ -80,6 +80,10 @@ projections in plain Go using the generated types. The developer API is in
   any), a correlation id shared by everything that follows from one
   request, and who acted (as the application names them, through the
   request's context).
+- **Deleting a stream**: a stream's events and snapshots can be deleted
+  for good, once every background projection and reactor has passed them;
+  its id is not reused. Projections learn of it from an event the
+  application appends first.
 - **Personal data** (a user asks to be forgotten, but their name is inside
   stored events) is the application's to design: it encrypts the fields it
   chooses itself, and a field that can be deleted is modelled as optional.

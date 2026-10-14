@@ -91,6 +91,8 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 			continue
 		case errors.Is(err, store.ErrDuplicateCommand):
 			return replayRecorded(ctx, e, c)
+		case errors.Is(err, store.ErrDeleted):
+			return Result[S]{}, reject(ctx, e, c, connect.Errorf(connect.CodeFailedPrecondition, "%s was deleted", c.Stream))
 		case err != nil && e.Store.IsUniqueViolation(err):
 			return Result[S]{}, reject(ctx, e, c, connect.NewError(connect.CodeAlreadyExists, "a unique value is already taken"))
 		case err != nil:

@@ -31,13 +31,21 @@ type Store interface {
 	// a later one is stored.
 	SaveSnapshot(ctx context.Context, stream StreamRef, stateVersion string, s Snapshot) error
 
-	// Append, in one transaction: reserves the command's outcome when there
+	// Append, in one transaction: refuses a deleted stream (ErrDeleted),
+	// reserves the command's outcome when there
 	// is one (ErrDuplicateCommand when its key is already recorded and not
 	// older than the retention), appends the events at the versions after
 	// expected (ErrVersionConflict when the stream has moved on), passes the
 	// transaction and the appended records to inline, and records the
 	// outcome's version and position. It returns the appended records.
 	Append(ctx context.Context, a Append, inline func(context.Context, *sql.Tx, []Record) error) ([]Record, error)
+
+	// Delete, in one transaction: deletes a stream's events and snapshots,
+	// and records that it was deleted, so that Append refuses it from then
+	// on (ErrDeleted). It is ErrBehind, with nothing deleted, while one of
+	// the named projections or reactors has not passed the stream's last
+	// event. Deleting a stream with no events records it all the same.
+	Delete(ctx context.Context, stream StreamRef, followers []string) error
 
 	// Reject records a rejected command's outcome (ErrDuplicateCommand when
 	// its key is already recorded and not older than the retention).
@@ -274,6 +282,11 @@ var (
 	// ErrUnknownPosition is returned by Reached when no event has the
 	// position.
 	ErrUnknownPosition = errors.New("urdr: no event has the position")
+	// ErrDeleted is returned by Append for a stream that was deleted.
+	ErrDeleted = errors.New("urdr: the stream was deleted")
+	// ErrBehind is returned by Delete when a projection or reactor has not
+	// passed the stream's last event.
+	ErrBehind = errors.New("urdr: a projection or reactor has not passed the stream's events")
 	// ErrNotSkipped is returned by Retry when the event was not skipped.
 	ErrNotSkipped = errors.New("urdr: the event was not skipped")
 )
