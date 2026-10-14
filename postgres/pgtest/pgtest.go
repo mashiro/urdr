@@ -1,5 +1,8 @@
-// Package pgtest gives each test its own PostgreSQL database on the server
-// that `mise run test` starts.
+// Package pgtest gives each test its own empty PostgreSQL database, for
+// testing an application's projections, reactors and queries against the
+// real thing. Point URDR_TEST_DATABASE_URL at a server's admin database
+// (urdr's own `mise run test` starts one): each Pool creates a database on
+// it and drops it when the test ends, so tests can run in parallel.
 package pgtest
 
 import (
@@ -20,7 +23,7 @@ const EnvURL = "URDR_TEST_DATABASE_URL"
 var admin = sync.OnceValues(func() (*pgxpool.Pool, error) {
 	u := os.Getenv(EnvURL)
 	if u == "" {
-		return nil, fmt.Errorf("%s is not set; run the tests with `mise run test`", EnvURL)
+		return nil, fmt.Errorf("%s is not set: point it at a PostgreSQL server's admin database", EnvURL)
 	}
 	return pgxpool.New(context.Background(), u)
 })

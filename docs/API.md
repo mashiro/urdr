@@ -635,6 +635,32 @@ Options on `urdr.New`, each with a default:
 | `urdr.WithMaxAttempts(n)` | 5 | Decisions per command before `Aborted` (at least 1) |
 | `urdr.WithCommandIDRetention(d)` | forever | How long command ids' outcomes are kept |
 
+### Testing
+
+Handlers are tested without a database, as given events, a command, and
+the events it should decide (or its rejection):
+
+```go
+urdrtest.Decide(t, Cart.RemoveItem, urdr.Events(added("apple", 2)), removeReq("apple")).
+	Then(removed("apple", 2))
+urdrtest.Decide(t, Cart.AddItem, nil, addReq("apple", 0)).
+	ThenRejected(connect.CodeInvalidArgument)
+```
+
+The rejection is what a client would get (an error that is not a
+`*connect.Error` is `FailedPrecondition`), and `Decision.State` is the state
+after the events. `urdrtest.Decide2` does the same for a command on two
+streams.
+
+Projections, reactors and queries are tested against a real database:
+`pgtest.Pool(t)` (package `postgres/pgtest`) creates an empty PostgreSQL
+database for the test on the server `URDR_TEST_DATABASE_URL` names and drops
+it afterwards; `urdrtest.Run(t, app)` runs the background work until the
+test ends; and `urdrtest.Settle(t, app)` waits until every background
+projection and reactor has passed every event and no scheduled command is
+overdue, so the test can read the tables without passing positions around.
+The example's tests (`examples/cart`) use all of them.
+
 ## 11. What the compiler checks
 
 | Mistake | Caught by |
@@ -663,6 +689,8 @@ Not checkable by types: that a handler calls no external service.
 | `github.com/mashiro/urdr` | `App`, `State`, `Stream`, `Events`, `Decide`, `Command`, `CommandID`, `Respond`, `Handler`, `Inline`, `Background`, `On`, `Envelope`, `Result`, `Reactor`, `React`, `Reaction`, `Cause`, `Skip`, `EventService`, `Exposed`; `Stream.Upcast`, `Stream.SnapshotEvery`, `Stream.SnapshotWith` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
 | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter |
+| `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `Decide2`, `Run`, `Settle` |
+| `github.com/mashiro/urdr/postgres/pgtest` | An empty PostgreSQL database per test |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Decode` |
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService` |

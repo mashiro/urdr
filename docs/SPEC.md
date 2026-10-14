@@ -33,6 +33,11 @@ Commands, events and queries in `.proto`; state, command handlers and
 projections in plain Go using the generated types. The developer API is in
 [API.md](API.md).
 
+**Testing**: handlers are tested as given events, a command, and the
+events decided (or the rejection), without a database; projections,
+reactors and queries against a fresh database per test, waiting until the
+background work has caught up.
+
 ## 3. Commands
 
 - **Streams**: a command names its stream by type and id (e.g. `cart-42`).

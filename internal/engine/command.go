@@ -80,7 +80,7 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 			if ie := (InternalError{}); errors.As(err, &ie) {
 				return Result[S]{}, Failure(ie.Err)
 			}
-			rej := rejection(err)
+			rej := Rejection(err)
 			if !IsDecision(rej.Code()) {
 				// An outage or a cancellation: the command may run again.
 				return Result[S]{}, rej
@@ -187,10 +187,10 @@ func replay[S any](ctx context.Context, c Command[S], o store.Outcome) (Result[S
 	return res, nil
 }
 
-// rejection is a handler's error as the client sees it: a *connect.Error
+// Rejection is a handler's error as the client sees it: a *connect.Error
 // keeps its code, a context's end is Canceled or DeadlineExceeded, and any
 // other error is FailedPrecondition.
-func rejection(err error) *connect.Error {
+func Rejection(err error) *connect.Error {
 	if ce := new(connect.Error); errors.As(err, &ce) {
 		return ce
 	}

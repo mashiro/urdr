@@ -9,32 +9,32 @@ import (
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 
+	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/examples/cart"
 	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
 	"github.com/mashiro/urdr/examples/cart/gen/cart/v1/cartv1connect"
-	"github.com/mashiro/urdr/internal/pgtest"
+	"github.com/mashiro/urdr/postgres/pgtest"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
-// client serves the example on a fresh database and returns a client for it.
-func client(t *testing.T) cartv1connect.CartServiceClient {
+// client serves the example on a fresh database and returns a client for
+// it, and the app.
+func serve(t *testing.T) (cartv1connect.CartServiceClient, *urdr.App) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	app, handler, err := cart.New(ctx, pgtest.Pool(t))
+	app, handler, err := cart.New(t.Context(), pgtest.Pool(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan struct{})
-	go func() {
-		app.Run(ctx)
-		close(done)
-	}()
+	urdrtest.Run(t, app)
 	srv := httptest.NewServer(handler)
-	t.Cleanup(func() {
-		srv.Close()
-		cancel()
-		<-done
-	})
-	return cartv1connect.NewCartServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
+	t.Cleanup(srv.Close)
+	return cartv1connect.NewCartServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL))), app
+}
+
+func client(t *testing.T) cartv1connect.CartServiceClient {
+	t.Helper()
+	c, _ := serve(t)
+	return c
 }
 
 func addItem(cartID, sku string, quantity int32) *cartv1.AddItemRequest {
@@ -108,5 +108,25 @@ func TestCartRejections(t *testing.T) {
 	_, err = c.RemoveItem(ctx, cartv1.RemoveItemRequest_builder{CartId: "42", Sku: "apple"}.Build())
 	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Errorf("removing a missing item: %v, want failed_precondition", err)
+	}
+}
+
+func TestCartTotalsSettle(t *testing.T) {
+	t.Parallel()
+	c, app := serve(t)
+	ctx := t.Context()
+	for _, sku := range []string{"apple", "pear"} {
+		if _, err := c.AddItem(ctx, addItem("7", sku, 2)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Waits for every background projection, without passing positions.
+	urdrtest.Settle(t, app)
+	totals, err := c.GetTotals(ctx, cartv1.GetTotalsRequest_builder{CartId: "7"}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items := totals.GetItems(); items != 4 {
+		t.Errorf("items = %d, want 4", items)
 	}
 }
