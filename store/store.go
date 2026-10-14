@@ -123,6 +123,34 @@ type Scheduled struct {
 	// TraceContext is the W3C traceparent of the reaction that scheduled
 	// the command, or empty.
 	TraceContext string
+	// Origin is what the command carries on to its events: the scheduling
+	// reaction's event, its correlation id and its actor.
+	Origin Origin
+}
+
+// Origin is what a command carries on to the events it appends, besides
+// itself: the event whose reaction sent it, the correlation id of what it
+// belongs to, and who acted.
+type Origin struct {
+	// CausedBy is the position of the event whose reaction sent the
+	// command, or 0 when a request did.
+	CausedBy uint64
+	// CorrelationID is shared by a request's command and everything that
+	// follows from it.
+	CorrelationID string
+	// Actor is who acted, as the application names them, or empty.
+	Actor string
+}
+
+// Metadata is where an event came from.
+type Metadata struct {
+	// Command is the full name of the command message that appended the
+	// event.
+	Command string
+	// RunID identifies the run of the command that appended the event:
+	// events appended together share it.
+	RunID string
+	Origin
 }
 
 // Snapshot is a stream's state at a version, encoded.
@@ -147,9 +175,12 @@ type Record struct {
 	Position   uint64
 	RecordedAt time.Time
 	Data       []byte
+	// Case is the event union's case the event was stored as.
+	Case string
 	// TraceContext is the W3C traceparent of the command that appended
 	// the event, or empty.
 	TraceContext string
+	Metadata     Metadata
 }
 
 // NewEvent is an event to append.
@@ -170,6 +201,8 @@ type Append struct {
 	Retention time.Duration
 	// TraceContext is the W3C traceparent of the command, or empty.
 	TraceContext string
+	// Metadata is stored with each event.
+	Metadata Metadata
 }
 
 // Outcome is what a command with an id decided.

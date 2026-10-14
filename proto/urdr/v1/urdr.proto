@@ -36,4 +36,23 @@ message Event {
   google.protobuf.Timestamp recorded_at = 5;
   // The stream type's event union, e.g. a cart.v1.CartEvent.
   google.protobuf.Any event = 6;
+  // Where the event came from.
+  Metadata metadata = 7;
+}
+
+// Where an event came from: the command that appended it, what caused that
+// command, and who acted.
+message Metadata {
+  // The full name of the command message that appended the event.
+  string command = 1;
+  // The run of the command that appended the event: events appended
+  // together share it.
+  string run_id = 2;
+  // The position of the event whose reaction sent the command, or 0 when a
+  // request ran it.
+  uint64 caused_by = 3;
+  // Shared by everything that follows from one request.
+  string correlation_id = 4;
+  // Who acted, as the application names them, or empty.
+  string actor = 5;
 }

@@ -75,6 +75,11 @@ projections in plain Go using the generated types. The developer API is in
   meaning): the new shape is a new case of the union, and an application
   registers an upcaster rewriting the old case into it; old events are
   upcast wherever they are read, and stay stored as written.
+- **Metadata**: every event records where it came from: the command
+  message and its run, the event whose reaction sent the command (if
+  any), a correlation id shared by everything that follows from one
+  request, and who acted (as the application names them, through the
+  request's context).
 - **Personal data** (a user asks to be forgotten, but their name is inside
   stored events) is the application's to design: it encrypts the fields it
   chooses itself, and a field that can be deleted is modelled as optional.

@@ -60,10 +60,21 @@ func (s *Store) Migrate(ctx context.Context) error {
 	})
 }
 
+// recordColumns are the columns scanRecord reads, in its order.
+const recordColumns = `position, stream_type, stream_id, version, recorded_at, data, event, trace_context,
+	command, run_id, caused_by, correlation_id, actor`
+
+// scanRecord reads a row of recordColumns, after any columns in before.
+func scanRecord(rows interface{ Scan(...any) error }, r *store.Record, before ...any) error {
+	m := &r.Metadata
+	return rows.Scan(append(before, &r.Position, &r.Stream.Type, &r.Stream.ID, &r.Version, &r.RecordedAt, &r.Data, &r.Case,
+		&r.TraceContext, &m.Command, &m.RunID, &m.CausedBy, &m.CorrelationID, &m.Actor)...)
+}
+
 // Load implements store.Store.
 func (s *Store) Load(ctx context.Context, stream store.StreamRef, after, upTo uint64) ([]store.Record, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT version, position, recorded_at, data FROM urdr_events
+		SELECT `+recordColumns+` FROM urdr_events
 		WHERE stream_type = $1 AND stream_id = $2 AND version > $3 AND ($4 = 0 OR version <= $4)
 		ORDER BY version`, stream.Type, stream.ID, int64(after), int64(upTo))
 	if err != nil {
@@ -72,8 +83,8 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, after, upTo ui
 	defer func() { _ = rows.Close() }()
 	var records []store.Record
 	for rows.Next() {
-		r := store.Record{Stream: stream}
-		if err := rows.Scan(&r.Version, &r.Position, &r.RecordedAt, &r.Data); err != nil {
+		var r store.Record
+		if err := scanRecord(rows, &r); err != nil {
 			return nil, err
 		}
 		records = append(records, r)
@@ -119,11 +130,15 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 			}
 		}
 		for i, e := range a.Events {
-			r := store.Record{Stream: a.Stream, Version: a.Expected + uint64(i) + 1, Data: e.Data, TraceContext: a.TraceContext}
+			r := store.Record{Stream: a.Stream, Version: a.Expected + uint64(i) + 1, Data: e.Data, Case: e.Case,
+				TraceContext: a.TraceContext, Metadata: a.Metadata}
+			m := a.Metadata
 			err := tx.QueryRowContext(ctx, `
-				INSERT INTO urdr_events (stream_type, stream_id, version, event, data, trace_context)
-				VALUES ($1, $2, $3, $4, $5, $6) RETURNING position, recorded_at`,
-				a.Stream.Type, a.Stream.ID, int64(r.Version), e.Case, e.Data, a.TraceContext).Scan(&r.Position, &r.RecordedAt)
+				INSERT INTO urdr_events (stream_type, stream_id, version, event, data, trace_context,
+					command, run_id, caused_by, correlation_id, actor)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING position, recorded_at`,
+				a.Stream.Type, a.Stream.ID, int64(r.Version), e.Case, e.Data, a.TraceContext,
+				m.Command, m.RunID, int64(m.CausedBy), m.CorrelationID, m.Actor).Scan(&r.Position, &r.RecordedAt)
 			if isUniqueViolation(err, "urdr_events_stream_version") {
 				return store.ErrVersionConflict
 			}
@@ -279,7 +294,7 @@ func readAfter(ctx context.Context, q querier, txID string, position int64, limi
 		return nil, "", false, err
 	}
 	rows, err := q.QueryContext(ctx, `
-		SELECT tx_id::text, position, stream_type, stream_id, version, recorded_at, data, trace_context FROM urdr_events
+		SELECT tx_id::text, `+recordColumns+` FROM urdr_events
 		WHERE (tx_id, position) > ($1::xid8, $2) AND tx_id < $3::xid8
 		ORDER BY tx_id, position
 		LIMIT $4`, txID, position, horizon, limit)
@@ -290,7 +305,7 @@ func readAfter(ctx context.Context, q querier, txID string, position int64, limi
 	var records []store.Record
 	for rows.Next() {
 		var r store.Record
-		if err := rows.Scan(&txID, &r.Position, &r.Stream.Type, &r.Stream.ID, &r.Version, &r.RecordedAt, &r.Data, &r.TraceContext); err != nil {
+		if err := scanRecord(rows, &r, &txID); err != nil {
 			return nil, "", false, err
 		}
 		records = append(records, r)
@@ -337,8 +352,10 @@ func (s *Store) Skip(ctx context.Context, tx *sql.Tx, reactor string, position u
 // Schedule implements store.Store.
 func (s *Store) Schedule(ctx context.Context, tx *sql.Tx, sc store.Scheduled) error {
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO urdr_schedule (key, command, data, due_at, trace_context) VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (key) DO NOTHING`, sc.Key, sc.Command, sc.Data, sc.Due, sc.TraceContext); err != nil {
+		INSERT INTO urdr_schedule (key, command, data, due_at, trace_context, caused_by, correlation_id, actor)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		ON CONFLICT (key) DO NOTHING`, sc.Key, sc.Command, sc.Data, sc.Due, sc.TraceContext,
+		int64(sc.Origin.CausedBy), sc.Origin.CorrelationID, sc.Origin.Actor); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, channel, payloadSchedule)
@@ -353,7 +370,7 @@ func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Dur
 	// command falling due between them would otherwise be in neither.
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `
-			SELECT key, command, data, due_at, trace_context FROM urdr_schedule WHERE coalesce(retry_at, due_at) <= now()
+			SELECT key, command, data, due_at, trace_context, caused_by, correlation_id, actor FROM urdr_schedule WHERE coalesce(retry_at, due_at) <= now()
 			ORDER BY coalesce(retry_at, due_at) LIMIT $1`, limit)
 		if err != nil {
 			return err
@@ -361,7 +378,8 @@ func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Dur
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var sc store.Scheduled
-			if err := rows.Scan(&sc.Key, &sc.Command, &sc.Data, &sc.Due, &sc.TraceContext); err != nil {
+			if err := rows.Scan(&sc.Key, &sc.Command, &sc.Data, &sc.Due, &sc.TraceContext,
+				&sc.Origin.CausedBy, &sc.Origin.CorrelationID, &sc.Origin.Actor); err != nil {
 				return err
 			}
 			due = append(due, sc)

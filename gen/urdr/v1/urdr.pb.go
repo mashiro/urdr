@@ -157,6 +157,7 @@ type Event struct {
 	xxx_hidden_Position   uint64                 `protobuf:"varint,4,opt,name=position,proto3"`
 	xxx_hidden_RecordedAt *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=recorded_at,json=recordedAt,proto3"`
 	xxx_hidden_Event      *anypb.Any             `protobuf:"bytes,6,opt,name=event,proto3"`
+	xxx_hidden_Metadata   *Metadata              `protobuf:"bytes,7,opt,name=metadata,proto3"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -228,6 +229,13 @@ func (x *Event) GetEvent() *anypb.Any {
 	return nil
 }
 
+func (x *Event) GetMetadata() *Metadata {
+	if x != nil {
+		return x.xxx_hidden_Metadata
+	}
+	return nil
+}
+
 func (x *Event) SetStreamType(v string) {
 	x.xxx_hidden_StreamType = v
 }
@@ -252,6 +260,10 @@ func (x *Event) SetEvent(v *anypb.Any) {
 	x.xxx_hidden_Event = v
 }
 
+func (x *Event) SetMetadata(v *Metadata) {
+	x.xxx_hidden_Metadata = v
+}
+
 func (x *Event) HasRecordedAt() bool {
 	if x == nil {
 		return false
@@ -266,12 +278,23 @@ func (x *Event) HasEvent() bool {
 	return x.xxx_hidden_Event != nil
 }
 
+func (x *Event) HasMetadata() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Metadata != nil
+}
+
 func (x *Event) ClearRecordedAt() {
 	x.xxx_hidden_RecordedAt = nil
 }
 
 func (x *Event) ClearEvent() {
 	x.xxx_hidden_Event = nil
+}
+
+func (x *Event) ClearMetadata() {
+	x.xxx_hidden_Metadata = nil
 }
 
 type Event_builder struct {
@@ -288,6 +311,8 @@ type Event_builder struct {
 	RecordedAt *timestamppb.Timestamp
 	// The stream type's event union, e.g. a cart.v1.CartEvent.
 	Event *anypb.Any
+	// Where the event came from.
+	Metadata *Metadata
 }
 
 func (b0 Event_builder) Build() *Event {
@@ -300,6 +325,129 @@ func (b0 Event_builder) Build() *Event {
 	x.xxx_hidden_Position = b.Position
 	x.xxx_hidden_RecordedAt = b.RecordedAt
 	x.xxx_hidden_Event = b.Event
+	x.xxx_hidden_Metadata = b.Metadata
+	return m0
+}
+
+// Where an event came from: the command that appended it, what caused that
+// command, and who acted.
+type Metadata struct {
+	state                    protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Command       string                 `protobuf:"bytes,1,opt,name=command,proto3"`
+	xxx_hidden_RunId         string                 `protobuf:"bytes,2,opt,name=run_id,json=runId,proto3"`
+	xxx_hidden_CausedBy      uint64                 `protobuf:"varint,3,opt,name=caused_by,json=causedBy,proto3"`
+	xxx_hidden_CorrelationId string                 `protobuf:"bytes,4,opt,name=correlation_id,json=correlationId,proto3"`
+	xxx_hidden_Actor         string                 `protobuf:"bytes,5,opt,name=actor,proto3"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
+}
+
+func (x *Metadata) Reset() {
+	*x = Metadata{}
+	mi := &file_urdr_v1_urdr_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Metadata) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Metadata) ProtoMessage() {}
+
+func (x *Metadata) ProtoReflect() protoreflect.Message {
+	mi := &file_urdr_v1_urdr_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *Metadata) GetCommand() string {
+	if x != nil {
+		return x.xxx_hidden_Command
+	}
+	return ""
+}
+
+func (x *Metadata) GetRunId() string {
+	if x != nil {
+		return x.xxx_hidden_RunId
+	}
+	return ""
+}
+
+func (x *Metadata) GetCausedBy() uint64 {
+	if x != nil {
+		return x.xxx_hidden_CausedBy
+	}
+	return 0
+}
+
+func (x *Metadata) GetCorrelationId() string {
+	if x != nil {
+		return x.xxx_hidden_CorrelationId
+	}
+	return ""
+}
+
+func (x *Metadata) GetActor() string {
+	if x != nil {
+		return x.xxx_hidden_Actor
+	}
+	return ""
+}
+
+func (x *Metadata) SetCommand(v string) {
+	x.xxx_hidden_Command = v
+}
+
+func (x *Metadata) SetRunId(v string) {
+	x.xxx_hidden_RunId = v
+}
+
+func (x *Metadata) SetCausedBy(v uint64) {
+	x.xxx_hidden_CausedBy = v
+}
+
+func (x *Metadata) SetCorrelationId(v string) {
+	x.xxx_hidden_CorrelationId = v
+}
+
+func (x *Metadata) SetActor(v string) {
+	x.xxx_hidden_Actor = v
+}
+
+type Metadata_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	// The full name of the command message that appended the event.
+	Command string
+	// The run of the command that appended the event: events appended
+	// together share it.
+	RunId string
+	// The position of the event whose reaction sent the command, or 0 when a
+	// request ran it.
+	CausedBy uint64
+	// Shared by everything that follows from one request.
+	CorrelationId string
+	// Who acted, as the application names them, or empty.
+	Actor string
+}
+
+func (b0 Metadata_builder) Build() *Metadata {
+	m0 := &Metadata{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_Command = b.Command
+	x.xxx_hidden_RunId = b.RunId
+	x.xxx_hidden_CausedBy = b.CausedBy
+	x.xxx_hidden_CorrelationId = b.CorrelationId
+	x.xxx_hidden_Actor = b.Actor
 	return m0
 }
 
@@ -311,7 +459,7 @@ const file_urdr_v1_urdr_proto_rawDesc = "" +
 	"\x10SubscribeRequest\x12\x14\n" +
 	"\x05after\x18\x01 \x01(\x04R\x05after\"9\n" +
 	"\x11SubscribeResponse\x12$\n" +
-	"\x05event\x18\x01 \x01(\v2\x0e.urdr.v1.EventR\x05event\"\xe4\x01\n" +
+	"\x05event\x18\x01 \x01(\v2\x0e.urdr.v1.EventR\x05event\"\x93\x02\n" +
 	"\x05Event\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1b\n" +
@@ -320,30 +468,39 @@ const file_urdr_v1_urdr_proto_rawDesc = "" +
 	"\bposition\x18\x04 \x01(\x04R\bposition\x12;\n" +
 	"\vrecorded_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"recordedAt\x12*\n" +
-	"\x05event\x18\x06 \x01(\v2\x14.google.protobuf.AnyR\x05event2T\n" +
+	"\x05event\x18\x06 \x01(\v2\x14.google.protobuf.AnyR\x05event\x12-\n" +
+	"\bmetadata\x18\a \x01(\v2\x11.urdr.v1.MetadataR\bmetadata\"\x95\x01\n" +
+	"\bMetadata\x12\x18\n" +
+	"\acommand\x18\x01 \x01(\tR\acommand\x12\x15\n" +
+	"\x06run_id\x18\x02 \x01(\tR\x05runId\x12\x1b\n" +
+	"\tcaused_by\x18\x03 \x01(\x04R\bcausedBy\x12%\n" +
+	"\x0ecorrelation_id\x18\x04 \x01(\tR\rcorrelationId\x12\x14\n" +
+	"\x05actor\x18\x05 \x01(\tR\x05actor2T\n" +
 	"\fEventService\x12D\n" +
 	"\tSubscribe\x12\x19.urdr.v1.SubscribeRequest\x1a\x1a.urdr.v1.SubscribeResponse0\x01B\x81\x01\n" +
 	"\vcom.urdr.v1B\tUrdrProtoP\x01Z*github.com/mashiro/urdr/gen/urdr/v1;urdrv1\xa2\x02\x03UXX\xaa\x02\aUrdr.V1\xca\x02\aUrdr\\V1\xe2\x02\x13Urdr\\V1\\GPBMetadata\xea\x02\bUrdr::V1b\x06proto3"
 
-var file_urdr_v1_urdr_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_urdr_v1_urdr_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_urdr_v1_urdr_proto_goTypes = []any{
 	(*SubscribeRequest)(nil),      // 0: urdr.v1.SubscribeRequest
 	(*SubscribeResponse)(nil),     // 1: urdr.v1.SubscribeResponse
 	(*Event)(nil),                 // 2: urdr.v1.Event
-	(*timestamppb.Timestamp)(nil), // 3: google.protobuf.Timestamp
-	(*anypb.Any)(nil),             // 4: google.protobuf.Any
+	(*Metadata)(nil),              // 3: urdr.v1.Metadata
+	(*timestamppb.Timestamp)(nil), // 4: google.protobuf.Timestamp
+	(*anypb.Any)(nil),             // 5: google.protobuf.Any
 }
 var file_urdr_v1_urdr_proto_depIdxs = []int32{
 	2, // 0: urdr.v1.SubscribeResponse.event:type_name -> urdr.v1.Event
-	3, // 1: urdr.v1.Event.recorded_at:type_name -> google.protobuf.Timestamp
-	4, // 2: urdr.v1.Event.event:type_name -> google.protobuf.Any
-	0, // 3: urdr.v1.EventService.Subscribe:input_type -> urdr.v1.SubscribeRequest
-	1, // 4: urdr.v1.EventService.Subscribe:output_type -> urdr.v1.SubscribeResponse
-	4, // [4:5] is the sub-list for method output_type
-	3, // [3:4] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	4, // 1: urdr.v1.Event.recorded_at:type_name -> google.protobuf.Timestamp
+	5, // 2: urdr.v1.Event.event:type_name -> google.protobuf.Any
+	3, // 3: urdr.v1.Event.metadata:type_name -> urdr.v1.Metadata
+	0, // 4: urdr.v1.EventService.Subscribe:input_type -> urdr.v1.SubscribeRequest
+	1, // 5: urdr.v1.EventService.Subscribe:output_type -> urdr.v1.SubscribeResponse
+	5, // [5:6] is the sub-list for method output_type
+	4, // [4:5] is the sub-list for method input_type
+	4, // [4:4] is the sub-list for extension type_name
+	4, // [4:4] is the sub-list for extension extendee
+	0, // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_urdr_v1_urdr_proto_init() }
@@ -357,7 +514,7 @@ func file_urdr_v1_urdr_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_urdr_v1_urdr_proto_rawDesc), len(file_urdr_v1_urdr_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   3,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

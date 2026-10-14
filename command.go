@@ -108,7 +108,7 @@ func NewCommand[S State[S, E], E proto.Message, M any, C interface {
 			fail(span, err)
 			return engine.Failure(err)
 		}
-		_, err := c.execute(ctx, m, s.Key)
+		_, err := c.execute(withOrigin(ctx, s.Origin), m, s.Key)
 		if err != nil && !engine.IsDecision(connect.CodeOf(err)) {
 			fail(span, err)
 		}
@@ -177,11 +177,16 @@ func (c *Command[S, M]) execute(ctx context.Context, cmd *M, key string) (_ Resu
 		t.commands.Add(ctx, 1, attrs)
 		t.duration.Record(ctx, time.Since(start).Seconds(), attrs)
 	}()
+	meta := store.Metadata{Command: c.name, RunID: newRunID(), Origin: originFrom(ctx)}
+	if meta.CorrelationID == "" {
+		meta.CorrelationID = meta.RunID
+	}
 	res, err := engine.Execute(ctx, c.app.engine, engine.Command[S]{
 		Stream:       ref,
 		Name:         c.name,
 		Key:          key,
 		TraceContext: traceparent(ctx),
+		Metadata:     meta,
 		Fold: func(ctx context.Context, upTo uint64) (S, uint64, error) {
 			return c.fold(ctx, ref.ID, upTo)
 		},
@@ -206,7 +211,8 @@ func (c *Command[S, M]) execute(ctx context.Context, cmd *M, key string) (_ Resu
 // so the reaction decides what it means; err is an outage, a lost race or
 // a cancellation, which the reaction returns to be retried.
 func (c *Command[S, M]) Send(ctx context.Context, cause Cause, cmd *M) (res Result[S], rejected *connect.Error, err error) {
-	res, err = c.execute(ctx, cmd, cause.reaction().nextKey())
+	rc := cause.reaction()
+	res, err = c.execute(withOrigin(ctx, rc.origin), cmd, rc.nextKey())
 	if ce := new(connect.Error); errors.As(err, &ce) && engine.IsDecision(ce.Code()) {
 		return res, ce, nil
 	}
@@ -223,6 +229,6 @@ func (c *Command[S, M]) Schedule(ctx context.Context, cause Cause, at time.Time,
 	}
 	rc := cause.reaction()
 	return c.app.engine.Store.Schedule(ctx, rc.tx, store.Scheduled{
-		Key: rc.nextKey(), Command: c.name, Data: data, Due: at, TraceContext: traceparent(ctx),
+		Key: rc.nextKey(), Command: c.name, Data: data, Due: at, TraceContext: traceparent(ctx), Origin: rc.origin,
 	})
 }

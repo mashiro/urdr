@@ -64,6 +64,8 @@ type cause struct {
 	position uint64
 	issued   int
 	tx       *sql.Tx
+	// origin is what the commands carry on to their events.
+	origin store.Origin
 }
 
 func (c *cause) nextKey() string {
@@ -134,7 +136,9 @@ func (r *Reactor) react(ctx context.Context, tx *sql.Tx, rec store.Record) (err 
 		}
 		span.End()
 	}()
-	c := &cause{reactor: r.name, position: rec.Position, tx: tx}
+	c := &cause{reactor: r.name, position: rec.Position, tx: tx, origin: following(rec)}
+	// A command run with ctx, sent or not, follows from the event.
+	ctx = withOrigin(ctx, c.origin)
 	for _, h := range r.handlers[rec.Stream.Type] {
 		err := h(ctx, rec, c)
 		if se := (skipError{}); errors.As(err, &se) {

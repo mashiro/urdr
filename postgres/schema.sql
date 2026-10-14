@@ -12,6 +12,14 @@ CREATE TABLE IF NOT EXISTS urdr_events (
     recorded_at timestamptz NOT NULL DEFAULT now(),
     -- The W3C traceparent of the command that appended the event.
     trace_context text NOT NULL DEFAULT '',
+    -- Where the event came from: the command message's full name, the
+    -- command's run, the event whose reaction sent the command (0 for a
+    -- request), the correlation id, and who acted.
+    command text NOT NULL DEFAULT '',
+    run_id text NOT NULL DEFAULT '',
+    caused_by bigint NOT NULL DEFAULT 0,
+    correlation_id text NOT NULL DEFAULT '',
+    actor text NOT NULL DEFAULT '',
     CONSTRAINT urdr_events_stream_version UNIQUE (stream_type, stream_id, version)
 );
 
@@ -55,7 +63,11 @@ CREATE TABLE IF NOT EXISTS urdr_schedule (
     attempts integer NOT NULL DEFAULT 0,
     retry_at timestamptz,
     -- The W3C traceparent of the reaction that scheduled the command.
-    trace_context text NOT NULL DEFAULT ''
+    trace_context text NOT NULL DEFAULT '',
+    -- What the command carries on to its events.
+    caused_by bigint NOT NULL DEFAULT 0,
+    correlation_id text NOT NULL DEFAULT '',
+    actor text NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS urdr_schedule_next ON urdr_schedule ((coalesce(retry_at, due_at)));
@@ -69,3 +81,15 @@ CREATE TABLE IF NOT EXISTS urdr_snapshots (
     data bytea NOT NULL,
     PRIMARY KEY (stream_type, stream_id, state_version)
 );
+
+-- Columns added after the tables were first created.
+ALTER TABLE urdr_events
+    ADD COLUMN IF NOT EXISTS command text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS run_id text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS caused_by bigint NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS correlation_id text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS actor text NOT NULL DEFAULT '';
+ALTER TABLE urdr_schedule
+    ADD COLUMN IF NOT EXISTS caused_by bigint NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS correlation_id text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS actor text NOT NULL DEFAULT '';

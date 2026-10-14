@@ -247,9 +247,34 @@ urdr.On(lines, carts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*car
   	Version    uint64    // the event's version in its stream
   	Position   uint64    // the event's global position
   	RecordedAt time.Time
+  	Metadata   Metadata  // where the event came from, below
   	Event      E
   }
   ```
+
+- `urdr.Metadata` is where an event came from, recorded with every event:
+
+  | Field | Meaning |
+  | --- | --- |
+  | `Command` | The full name of the command message that appended it |
+  | `RunID` | The run of that command (a UUIDv7); events appended together share it |
+  | `CausedBy` | The position of the event whose reaction sent or scheduled the command; 0 for a request |
+  | `CorrelationID` | Shared by a request and everything that follows from it |
+  | `Actor` | Who acted, as the application names them |
+
+  The application names the actor, and may give a correlation id, through
+  the request's context, usually in an interceptor:
+
+  ```go
+  ctx = urdr.WithActor(ctx, "user:"+userID)        // e.g. from the authenticated caller
+  ctx = urdr.WithCorrelationID(ctx, req.Header().Get("X-Request-Id")) // optional
+  ```
+
+  Without a correlation id, a request's command uses its run id. A command
+  a reaction sends or schedules carries on the event's correlation id and
+  actor, with `CausedBy` naming the event, so following `CausedBy` back
+  leads to the request that started it all. `urdr.ActorFrom(ctx)` reads the
+  actor back, e.g. in a handler.
 
 ## 5. Queries
 

@@ -30,6 +30,8 @@ type Command[S any] struct {
 	Inline func(ctx context.Context, tx *sql.Tx, records []store.Record) error
 	// TraceContext is stored with the events, for the work they cause.
 	TraceContext string
+	// Metadata is stored with the events.
+	Metadata store.Metadata
 }
 
 // Result is what a command did.
@@ -78,7 +80,8 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 			}
 			return Result[S]{}, reject(ctx, e, c, rej)
 		}
-		a := store.Append{Stream: c.Stream, Expected: version, Events: events, Retention: e.Retention, TraceContext: c.TraceContext}
+		a := store.Append{Stream: c.Stream, Expected: version, Events: events, Retention: e.Retention, TraceContext: c.TraceContext,
+			Metadata: c.Metadata}
 		if c.Key != "" {
 			a.Outcome = &store.Outcome{Key: c.Key, Stream: c.Stream, Command: c.Name}
 		}

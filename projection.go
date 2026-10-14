@@ -30,7 +30,9 @@ type Envelope[E proto.Message] struct {
 	Position uint64
 	// RecordedAt is when the event was stored.
 	RecordedAt time.Time
-	Event      E
+	// Metadata is where the event came from.
+	Metadata Metadata
+	Event    E
 }
 
 func envelope[E proto.Message](r store.Record, e E) Envelope[E] {
@@ -40,6 +42,7 @@ func envelope[E proto.Message](r store.Record, e E) Envelope[E] {
 		Version:    r.Version,
 		Position:   r.Position,
 		RecordedAt: r.RecordedAt,
+		Metadata:   metadataOf(r.Metadata),
 		Event:      e,
 	}
 }

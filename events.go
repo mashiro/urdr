@@ -113,5 +113,16 @@ func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventSe
 		Position:   r.Position,
 		RecordedAt: timestamppb.New(r.RecordedAt),
 		Event:      &anypb.Any{TypeUrl: "type.googleapis.com/" + x.union, Value: data},
+		Metadata:   metadataMessage(r.Metadata),
 	}.Build()}.Build())
+}
+
+func metadataMessage(m store.Metadata) *urdrv1.Metadata {
+	return urdrv1.Metadata_builder{
+		Command:       m.Command,
+		RunId:         m.RunID,
+		CausedBy:      m.CausedBy,
+		CorrelationId: m.CorrelationID,
+		Actor:         m.Actor,
+	}.Build()
 }
