@@ -190,6 +190,29 @@ concurrency (re-deciding on a lost race), runs inline projections in the
 same transaction, and the response is built from its `urdr.Result[S]`:
 `StreamID`, `Version`, `Position` and the new `State`.
 
+**A command on two streams**, when one decision needs two streams to
+agree (moving stock between two warehouses, a transfer between two
+accounts), decides on both states and appends to both in one transaction,
+or to neither:
+
+```go
+func transfer(s urdr.Both[Account, Account], ctx context.Context, cmd *bankv1.TransferRequest) ([]*bankv1.AccountEvent, []*bankv1.AccountEvent, error) {
+	if cmd.GetAmount() > s.A.Balance {
+		return nil, nil, errors.New("insufficient balance")
+	}
+	return urdr.Events(withdrawn(cmd.GetAmount())), urdr.Events(deposited(cmd.GetAmount())), nil
+}
+
+move := urdr.NewCommand2(accounts, (*bankv1.TransferRequest).GetFromId,
+	accounts, (*bankv1.TransferRequest).GetToId, transfer)
+```
+
+It is an ordinary `*urdr.Command` (its state is `urdr.Both[A, B]`), so
+`Respond`, `Send`, `Schedule` and `CommandID` work as for any command; its
+`Result` names the first stream, with both streams' versions in `Versions`.
+The two streams may be of different types. For what may lag, a reactor
+sending a command to each stream is still the simpler choice.
+
 A command without an RPC (one only a reactor sends, §6) needs no
 `Respond`; `Command.Execute` runs a command and returns its `Result`. A
 message type is bound to one command; binding it again panics.
@@ -618,7 +641,7 @@ Options on `urdr.New`, each with a default:
 | --- | --- |
 | A handler returns another stream type's event | compiler (`[]E`) |
 | `Apply` or a projection handles another stream type's event | compiler (`Which…()` case type) |
-| A handler is bound to a stream of another state type | compiler (`Decide[S, E, C]`) |
+| A handler is bound to a stream of another state type | compiler (`Decide[S, E, C]`, `Decide2`) |
 | An RPC passes a request of another command type | compiler (`Handler[M, R]`) |
 | An RPC returns another RPC's response | compiler (`Handler[M, R]`) |
 | The stream id comes from another message's field | compiler (`func(*M) string`) |

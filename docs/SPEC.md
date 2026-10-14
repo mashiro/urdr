@@ -44,6 +44,12 @@ projections in plain Go using the generated types. The developer API is in
 - **Handlers only decide**: a handler decides events from the state and the
   command; it does not call external services. This is what makes
   re-decision (below) safe. Side effects belong in reactors (§6).
+- **Commands on two streams**: a command may decide on two streams'
+  states and append to both in one transaction, or to neither, for a
+  decision that needs both to agree (a transfer between two accounts).
+  This is the only consistency across streams besides unique values (§5);
+  urdr does not take the tag-based (DCB) approach, which would trade the
+  typed per-stream API for flexibility the owner does not need.
 - **Concurrent commands on one stream**: optimistic concurrency. The append
   checks the stream's version; a command that lost the race is decided
   again on the new state. After a limited number of lost races in a row it

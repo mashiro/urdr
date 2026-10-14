@@ -156,7 +156,7 @@ func TestListenTellsWhatChanged(t *testing.T) {
 	want(store.NoticeListening)
 
 	ref := store.StreamRef{Type: "account", ID: "1"}
-	if _, err := s.Append(ctx, store.Append{Stream: ref, Events: []store.NewEvent{{Case: "deposited", Data: []byte{}}}},
+	if _, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Events: []store.NewEvent{{Case: "deposited", Data: []byte{}}}}}},
 		func(context.Context, *sql.Tx, []store.Record) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -249,13 +249,13 @@ func TestPurgeDeletesExpiredCommandIDs(t *testing.T) {
 	if err := s.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Reject(ctx, store.Outcome{Key: "old", Stream: store.StreamRef{Type: "a", ID: "1"}, Command: "c", Code: 9, Message: "no"}, 0); err != nil {
+	if err := s.Reject(ctx, store.Outcome{Key: "old", Streams: []store.StreamVersion{{Stream: store.StreamRef{Type: "a", ID: "1"}}}, Command: "c", Code: 9, Message: "no"}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.DB().Exec(`UPDATE urdr_commands SET recorded_at = now() - interval '2 hours'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Reject(ctx, store.Outcome{Key: "new", Stream: store.StreamRef{Type: "a", ID: "1"}, Command: "c", Code: 9, Message: "no"}, 0); err != nil {
+	if err := s.Reject(ctx, store.Outcome{Key: "new", Streams: []store.StreamVersion{{Stream: store.StreamRef{Type: "a", ID: "1"}}}, Command: "c", Code: 9, Message: "no"}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Purge(ctx, time.Hour); err != nil {

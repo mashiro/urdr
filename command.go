@@ -24,22 +24,30 @@ type Decide[S State[S, E], E, C proto.Message] func(state S, ctx context.Context
 // Command runs one command message type M on streams with state S.
 type Command[S, M any] struct {
 	app       *App
-	typ       string
 	name      string
-	id        func(*M) string
 	commandID func(*M) string
 	encode    func(*M) ([]byte, error)
-	fold      func(ctx context.Context, id string, upTo uint64) (S, uint64, error)
-	decide    func(ctx context.Context, state S, cmd *M) ([]store.NewEvent, S, error)
-	snapshot  func(ctx context.Context, ref store.StreamRef, before, version uint64, state S)
+	// streams returns the streams a message names.
+	streams func(*M) []store.StreamRef
+	// fold builds the streams' state, each up to its version in upTo (all
+	// events when upTo is nil; none for a version of 0 in it).
+	fold func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, error)
+	// decide runs the handler, returning each stream's encoded events.
+	decide func(ctx context.Context, state S, cmd *M) ([][]store.NewEvent, S, error)
+	// snapshot stores the streams' snapshots after the command.
+	snapshot func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state S)
 }
 
 // Result is what a command did.
 type Result[S any] struct {
-	// StreamID is the stream's name, e.g. "cart-42".
+	// StreamID is the stream's name, e.g. "cart-42"; the first stream's for
+	// a command on two streams.
 	StreamID string
 	// Version is the stream's version after the command.
 	Version uint64
+	// Versions is each stream's version after the command, by name: one
+	// for a command on one stream, two for one on two.
+	Versions map[string]uint64
 	// Position is the global position of the command's last event, or 0
 	// when it appended none.
 	Position uint64
@@ -68,32 +76,69 @@ func NewCommand[S State[S, E], E proto.Message, M any, C interface {
 	*M
 	proto.Message
 }](stream *Stream[S, E], id func(C) string, decide Decide[S, E, C], opts ...CommandOption[C]) *Command[S, M] {
+	return newCommand(stream.app, opts, func(m *M) []store.StreamRef { return []store.StreamRef{stream.ref(id(C(m)))} },
+		func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, error) {
+			state, version, err := stream.foldAt(ctx, refs[0].ID, at(upTo, 0))
+			return state, []uint64{version}, err
+		},
+		func(ctx context.Context, state S, cmd *M) ([][]store.NewEvent, S, error) {
+			events, err := decide(state, ctx, C(cmd))
+			if err != nil {
+				return nil, state, err
+			}
+			out, state, err := apply(stream, state, events)
+			return [][]store.NewEvent{out}, state, err
+		},
+		func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state S) {
+			stream.snapshot(ctx, refs[0], before[0], after[0], state)
+		})
+}
+
+// at returns the version at i in upTo, or 0 (every event) when upTo is nil;
+// an absent version is noVersion.
+func at(upTo []uint64, i int) uint64 {
+	if upTo == nil {
+		return 0
+	}
+	if upTo[i] == 0 {
+		return noVersion
+	}
+	return upTo[i]
+}
+
+// apply encodes events and applies them to the state.
+func apply[S State[S, E], E proto.Message](stream *Stream[S, E], state S, events []E) ([]store.NewEvent, S, error) {
+	out := make([]store.NewEvent, len(events))
+	for i, e := range events {
+		var err error
+		if out[i], err = stream.encode(e); err != nil {
+			return nil, state, engine.InternalError{Err: err}
+		}
+		state = state.Apply(stream.current(e))
+	}
+	return out, state, nil
+}
+
+// newCommand binds a command message type M, whose streams' state is S.
+func newCommand[S, M any, C interface {
+	*M
+	proto.Message
+}](app *App, opts []CommandOption[C], streams func(*M) []store.StreamRef,
+	fold func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, error),
+	decide func(ctx context.Context, state S, cmd *M) ([][]store.NewEvent, S, error),
+	snapshot func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state S)) *Command[S, M] {
 	var o commandOptions[C]
 	for _, opt := range opts {
 		opt(&o)
 	}
 	c := &Command[S, M]{
-		app:      stream.app,
-		typ:      stream.typ,
+		app:      app,
 		name:     string(C(new(M)).ProtoReflect().Descriptor().FullName()),
-		id:       func(m *M) string { return id(C(m)) },
 		encode:   func(m *M) ([]byte, error) { return proto.Marshal(C(m)) },
-		fold:     stream.fold,
-		snapshot: stream.snapshot,
-		decide: func(ctx context.Context, state S, cmd *M) ([]store.NewEvent, S, error) {
-			events, err := decide(state, ctx, C(cmd))
-			if err != nil {
-				return nil, state, err
-			}
-			out := make([]store.NewEvent, len(events))
-			for i, e := range events {
-				if out[i], err = stream.encode(e); err != nil {
-					return nil, state, engine.InternalError{Err: err}
-				}
-				state = state.Apply(stream.current(e))
-			}
-			return out, state, nil
-		},
+		streams:  streams,
+		fold:     fold,
+		decide:   decide,
+		snapshot: snapshot,
 	}
 	if o.commandID != nil {
 		c.commandID = func(m *M) string { return o.commandID(C(m)) }
@@ -157,11 +202,11 @@ func reactionKey(reactor string, position uint64, n int) string {
 
 // execute runs the command under a command id (none when key is empty).
 func (c *Command[S, M]) execute(ctx context.Context, cmd *M, key string) (_ Result[S], err error) {
-	ref := store.StreamRef{Type: c.typ, ID: c.id(cmd)}
+	refs := c.streams(cmd)
 	t := c.app.telemetry
 	start := time.Now()
 	ctx, span := t.tracer.Start(ctx, "urdr.command "+c.name, trace.WithAttributes(
-		attribute.String("urdr.command", c.name), streamAttr(ref.String())))
+		attribute.String("urdr.command", c.name), streamAttr(refs[0].String())))
 	replayed := false
 	defer func() {
 		result := outcome(err)
@@ -177,32 +222,42 @@ func (c *Command[S, M]) execute(ctx context.Context, cmd *M, key string) (_ Resu
 		t.commands.Add(ctx, 1, attrs)
 		t.duration.Record(ctx, time.Since(start).Seconds(), attrs)
 	}()
+	if len(refs) == 2 && refs[0] == refs[1] {
+		return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names %s twice", refs[0])
+	}
+	if len(refs) == 2 {
+		span.SetAttributes(attribute.String("urdr.stream.other", refs[1].String()))
+	}
 	meta := store.Metadata{Command: c.name, RunID: newRunID(), Origin: originFrom(ctx)}
 	if meta.CorrelationID == "" {
 		meta.CorrelationID = meta.RunID
 	}
 	res, err := engine.Execute(ctx, c.app.engine, engine.Command[S]{
-		Stream:       ref,
+		Streams:      refs,
 		Name:         c.name,
 		Key:          key,
 		TraceContext: traceparent(ctx),
 		Metadata:     meta,
-		Fold: func(ctx context.Context, upTo uint64) (S, uint64, error) {
-			return c.fold(ctx, ref.ID, upTo)
+		Fold: func(ctx context.Context, upTo []uint64) (S, []uint64, error) {
+			return c.fold(ctx, refs, upTo)
 		},
-		Decide: func(ctx context.Context, state S) ([]store.NewEvent, S, error) {
+		Decide: func(ctx context.Context, state S) ([][]store.NewEvent, S, error) {
 			return c.decide(ctx, state, cmd)
 		},
-		Inline: c.app.applyInline(c.typ),
+		Inline: c.app.applyInline,
 	})
 	replayed = res.Replayed
 	if err != nil {
 		return Result[S]{}, err
 	}
-	span.SetAttributes(attribute.Int64("urdr.version", int64(res.Version)), attribute.Int64("urdr.position", int64(res.Position)),
+	span.SetAttributes(attribute.Int64("urdr.version", int64(res.Versions[0])), attribute.Int64("urdr.position", int64(res.Position)),
 		attribute.Int("urdr.attempts", res.Attempts))
-	c.snapshot(ctx, ref, res.Before, res.Version, res.State)
-	return Result[S]{StreamID: ref.String(), Version: res.Version, Position: res.Position, State: res.State}, nil
+	c.snapshot(ctx, refs, res.Before, res.Versions, res.State)
+	versions := make(map[string]uint64, len(refs))
+	for i, ref := range refs {
+		versions[ref.String()] = res.Versions[i]
+	}
+	return Result[S]{StreamID: refs[0].String(), Version: res.Versions[0], Versions: versions, Position: res.Position, State: res.State}, nil
 }
 
 // Send runs the command on behalf of a reaction, with an id derived from

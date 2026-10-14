@@ -56,6 +56,14 @@ message EmptyEventRequest {
   string account_id = 1;
 }
 
+// Moves money between two accounts at once.
+message TransferRequest {
+  string from_id = 1;
+  string to_id = 2;
+  int64 amount = 3;
+  string command_id = 4;
+}
+
 // Deposits after another command on the same account.
 message ContendedDepositRequest {
   string account_id = 1;

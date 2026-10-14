@@ -4,9 +4,11 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
@@ -124,17 +126,19 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 	var records []store.Record
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		records = nil
-		// Shared with other appends, exclusive with Delete.
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))`, streamLock(a.Stream)); err != nil {
-			return err
-		}
-		var deleted bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM urdr_deleted WHERE stream_type = $1 AND stream_id = $2)`,
-			a.Stream.Type, a.Stream.ID).Scan(&deleted); err != nil {
-			return err
-		}
-		if deleted {
-			return store.ErrDeleted
+		for _, w := range a.Writes {
+			// Shared with other appends, exclusive with Delete.
+			if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))`, streamLock(w.Stream)); err != nil {
+				return err
+			}
+			var deleted bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM urdr_deleted WHERE stream_type = $1 AND stream_id = $2)`,
+				w.Stream.Type, w.Stream.ID).Scan(&deleted); err != nil {
+				return err
+			}
+			if deleted {
+				return store.ErrDeleted
+			}
 		}
 		if a.Outcome != nil {
 			// Reserved first: a concurrent repeat waits here for this
@@ -143,23 +147,44 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 				return err
 			}
 		}
-		for i, e := range a.Events {
-			r := store.Record{Stream: a.Stream, Version: a.Expected + uint64(i) + 1, Data: e.Data, Case: e.Case,
-				TraceContext: a.TraceContext, Metadata: a.Metadata}
-			m := a.Metadata
-			err := tx.QueryRowContext(ctx, `
-				INSERT INTO urdr_events (stream_type, stream_id, version, event, data, trace_context,
-					command, run_id, caused_by, correlation_id, actor)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING position, recorded_at`,
-				a.Stream.Type, a.Stream.ID, int64(r.Version), e.Case, e.Data, a.TraceContext,
-				m.Command, m.RunID, int64(m.CausedBy), m.CorrelationID, m.Actor).Scan(&r.Position, &r.RecordedAt)
-			if isUniqueViolation(err, "urdr_events_stream_version") {
-				return store.ErrVersionConflict
+		// Inserted in one order whatever the command's order, so that two
+		// commands on the same streams do not deadlock on each other's
+		// versions.
+		order := make([]int, len(a.Writes))
+		for i := range order {
+			order[i] = i
+		}
+		slices.SortFunc(order, func(i, j int) int {
+			return cmp.Or(cmp.Compare(a.Writes[i].Stream.Type, a.Writes[j].Stream.Type), cmp.Compare(a.Writes[i].Stream.ID, a.Writes[j].Stream.ID))
+		})
+		written := make([][]store.Record, len(a.Writes))
+		m := a.Metadata
+		for _, w := range order {
+			write := a.Writes[w]
+			for i, e := range write.Events {
+				r := store.Record{Stream: write.Stream, Version: write.Expected + uint64(i) + 1, Data: e.Data, Case: e.Case,
+					TraceContext: a.TraceContext, Metadata: m}
+				err := tx.QueryRowContext(ctx, `
+					INSERT INTO urdr_events (stream_type, stream_id, version, event, data, trace_context,
+						command, run_id, caused_by, correlation_id, actor)
+					VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING position, recorded_at`,
+					write.Stream.Type, write.Stream.ID, int64(r.Version), e.Case, e.Data, a.TraceContext,
+					m.Command, m.RunID, int64(m.CausedBy), m.CorrelationID, m.Actor).Scan(&r.Position, &r.RecordedAt)
+				if isUniqueViolation(err, "urdr_events_stream_version") {
+					return store.ErrVersionConflict
+				}
+				if err != nil {
+					return err
+				}
+				written[w] = append(written[w], r)
 			}
-			if err != nil {
-				return err
+		}
+		var position uint64
+		for _, rs := range written {
+			for _, r := range rs {
+				records = append(records, r)
+				position = max(position, r.Position)
 			}
-			records = append(records, r)
 		}
 		if len(records) > 0 {
 			if err := inline(ctx, tx, records); err != nil {
@@ -170,12 +195,16 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 			}
 		}
 		if a.Outcome != nil {
-			var position uint64
-			if len(records) > 0 {
-				position = records[len(records)-1].Position
+			versions := make([]store.StreamVersion, len(a.Writes))
+			for i, w := range a.Writes {
+				versions[i] = store.StreamVersion{Stream: w.Stream, Version: w.Expected + uint64(len(w.Events))}
 			}
-			_, err := tx.ExecContext(ctx, `UPDATE urdr_commands SET version = $2, position = $3 WHERE key = $1`,
-				a.Outcome.Key, int64(a.Expected)+int64(len(records)), int64(position))
+			others, err := encodeOthers(versions)
+			if err != nil {
+				return err
+			}
+			_, err = tx.ExecContext(ctx, `UPDATE urdr_commands SET version = $2, position = $3, others = $4 WHERE key = $1`,
+				a.Outcome.Key, int64(versions[0].Version), int64(position), others)
 			return err
 		}
 		return nil
@@ -184,6 +213,22 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 		return nil, err
 	}
 	return records, nil
+}
+
+// other is how a command's streams after its first are stored.
+type other struct {
+	Type    string `json:"type"`
+	ID      string `json:"id"`
+	Version uint64 `json:"version"`
+}
+
+// encodeOthers encodes the streams after the first.
+func encodeOthers(streams []store.StreamVersion) ([]byte, error) {
+	others := []other{}
+	for _, s := range streams[1:] {
+		others = append(others, other{Type: s.Stream.Type, ID: s.Stream.ID, Version: s.Version})
+	}
+	return json.Marshal(others)
 }
 
 // streamLock names a stream's advisory lock.
@@ -239,10 +284,15 @@ func reserve(ctx context.Context, tx *sql.Tx, o store.Outcome, retention time.Du
 			return err
 		}
 	}
-	_, err := tx.ExecContext(ctx, `
-		INSERT INTO urdr_commands (key, stream_type, stream_id, command, version, position, code, message)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-		o.Key, o.Stream.Type, o.Stream.ID, o.Command, int64(o.Version), int64(o.Position), int32(o.Code), o.Message)
+	others, err := encodeOthers(o.Streams)
+	if err != nil {
+		return err
+	}
+	first := o.Streams[0]
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO urdr_commands (key, stream_type, stream_id, command, version, position, code, message, others)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		o.Key, first.Stream.Type, first.Stream.ID, o.Command, int64(first.Version), int64(o.Position), int32(o.Code), o.Message, others)
 	if isUniqueViolation(err, "urdr_commands_pkey") {
 		return store.ErrDuplicateCommand
 	}
@@ -252,17 +302,27 @@ func reserve(ctx context.Context, tx *sql.Tx, o store.Outcome, retention time.Du
 // Outcome implements store.Store.
 func (s *Store) Outcome(ctx context.Context, key string, retention time.Duration) (store.Outcome, bool, error) {
 	o := store.Outcome{Key: key}
+	var first store.StreamVersion
 	var code int32
+	var others []byte
 	err := s.db.QueryRowContext(ctx, `
-		SELECT stream_type, stream_id, command, version, position, code, message FROM urdr_commands
+		SELECT stream_type, stream_id, command, version, position, code, message, others FROM urdr_commands
 		WHERE key = $1 AND ($2 = 0 OR recorded_at >= now() - $2 * interval '1 microsecond')`,
 		key, retention.Microseconds()).
-		Scan(&o.Stream.Type, &o.Stream.ID, &o.Command, &o.Version, &o.Position, &code, &o.Message)
+		Scan(&first.Stream.Type, &first.Stream.ID, &o.Command, &first.Version, &o.Position, &code, &o.Message, &others)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.Outcome{}, false, nil
 	}
 	if err != nil {
 		return store.Outcome{}, false, err
+	}
+	var rest []other
+	if err := json.Unmarshal(others, &rest); err != nil {
+		return store.Outcome{}, false, err
+	}
+	o.Streams = []store.StreamVersion{first}
+	for _, r := range rest {
+		o.Streams = append(o.Streams, store.StreamVersion{Stream: store.StreamRef{Type: r.Type, ID: r.ID}, Version: r.Version})
 	}
 	o.Code = connect.Code(code)
 	return o, true, nil

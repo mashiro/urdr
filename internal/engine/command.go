@@ -12,21 +12,26 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// Command is one command to execute on a stream with state S.
+// Command is one command to execute on its streams, whose state (all of
+// them together) is S.
 type Command[S any] struct {
-	Stream store.StreamRef
+	// Streams are the command's streams: one, or more for a command on
+	// several streams.
+	Streams []store.StreamRef
 	// Name is the command message's full name.
 	Name string
 	// Key is the command's id, or empty: a command run again with the same
 	// key gets the first outcome.
 	Key string
-	// Fold builds the stream's state up to and including version upTo
-	// (every event when it is 0), returning the state and its version.
-	Fold func(ctx context.Context, upTo uint64) (S, uint64, error)
+	// Fold builds the streams' state, each up to and including its version
+	// in upTo (every event when upTo is nil), returning the state and each
+	// stream's version.
+	Fold func(ctx context.Context, upTo []uint64) (S, []uint64, error)
 	// Decide runs the handler on the state, returning the encoded events
-	// and the state after them. An InternalError is a bug, not a decision.
-	Decide func(ctx context.Context, state S) ([]store.NewEvent, S, error)
-	// Inline applies the stream type's inline projections.
+	// for each stream and the state after them. An InternalError is a bug,
+	// not a decision.
+	Decide func(ctx context.Context, state S) ([][]store.NewEvent, S, error)
+	// Inline applies the inline projections.
 	Inline func(ctx context.Context, tx *sql.Tx, records []store.Record) error
 	// TraceContext is stored with the events, for the work they cause.
 	TraceContext string
@@ -36,8 +41,8 @@ type Command[S any] struct {
 
 // Result is what a command did.
 type Result[S any] struct {
-	// Before is the stream's version before the command.
-	Before uint64
+	// Before is each stream's version before the command.
+	Before []uint64
 	// Attempts is how many times the command was decided; 0 for a replay
 	// of a recorded outcome.
 	Attempts int
@@ -45,13 +50,15 @@ type Result[S any] struct {
 	// its id, accepted or rejected, instead of running. It is set along with
 	// a replayed rejection's error too.
 	Replayed bool
-	Version  uint64
+	// Versions is each stream's version after the command.
+	Versions []uint64
+	// Position is the global position of the command's last event, or 0.
 	Position uint64
 	State    S
 }
 
 // Execute runs the command: it replays a recorded outcome for its key;
-// otherwise decides on the stream's state and appends, deciding again when
+// otherwise decides on the streams' state and appends, deciding again when
 // another command appended first, up to MaxAttempts times.
 func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], error) {
 	if c.Key != "" {
@@ -64,7 +71,7 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 		}
 	}
 	for attempt := 1; attempt <= e.MaxAttempts; attempt++ {
-		state, version, err := c.Fold(ctx, 0)
+		state, versions, err := c.Fold(ctx, nil)
 		if err != nil {
 			return Result[S]{}, Failure(err)
 		}
@@ -80,10 +87,14 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 			}
 			return Result[S]{}, reject(ctx, e, c, rej)
 		}
-		a := store.Append{Stream: c.Stream, Expected: version, Events: events, Retention: e.Retention, TraceContext: c.TraceContext,
-			Metadata: c.Metadata}
+		a := store.Append{Retention: e.Retention, TraceContext: c.TraceContext, Metadata: c.Metadata}
+		after := make([]uint64, len(c.Streams))
+		for i, ref := range c.Streams {
+			a.Writes = append(a.Writes, store.Write{Stream: ref, Expected: versions[i], Events: events[i]})
+			after[i] = versions[i] + uint64(len(events[i]))
+		}
 		if c.Key != "" {
-			a.Outcome = &store.Outcome{Key: c.Key, Stream: c.Stream, Command: c.Name}
+			a.Outcome = &store.Outcome{Key: c.Key, Streams: streamVersions(c.Streams, nil), Command: c.Name}
 		}
 		records, err := e.Store.Append(ctx, a, c.Inline)
 		switch {
@@ -92,20 +103,33 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 		case errors.Is(err, store.ErrDuplicateCommand):
 			return replayRecorded(ctx, e, c)
 		case errors.Is(err, store.ErrDeleted):
-			return Result[S]{}, reject(ctx, e, c, connect.Errorf(connect.CodeFailedPrecondition, "%s was deleted", c.Stream))
+			return Result[S]{}, reject(ctx, e, c, connect.NewError(connect.CodeFailedPrecondition, "a stream of the command was deleted"))
 		case err != nil && e.Store.IsUniqueViolation(err):
 			return Result[S]{}, reject(ctx, e, c, connect.NewError(connect.CodeAlreadyExists, "a unique value is already taken"))
 		case err != nil:
 			return Result[S]{}, Failure(err)
 		}
-		res := Result[S]{Before: version, Attempts: attempt, Version: version + uint64(len(records)), State: next}
-		if len(records) > 0 {
-			res.Position = records[len(records)-1].Position
+		res := Result[S]{Before: versions, Attempts: attempt, Versions: after, State: next}
+		for _, r := range records {
+			res.Position = max(res.Position, r.Position)
 		}
 		return res, nil
 	}
 	return Result[S]{}, connect.Errorf(connect.CodeAborted,
-		"%s changed under the command %d times in a row", c.Stream, e.MaxAttempts)
+		"%s changed under the command %d times in a row", c.Streams[0], e.MaxAttempts)
+}
+
+// streamVersions pairs the streams with their versions (0 when versions is
+// nil).
+func streamVersions(streams []store.StreamRef, versions []uint64) []store.StreamVersion {
+	out := make([]store.StreamVersion, len(streams))
+	for i, s := range streams {
+		out[i].Stream = s
+		if versions != nil {
+			out[i].Version = versions[i]
+		}
+	}
+	return out
 }
 
 // reject records a rejected command's outcome when it has a key, and returns
@@ -114,7 +138,8 @@ func reject[S any](ctx context.Context, e *Engine, c Command[S], rej *connect.Er
 	if c.Key == "" {
 		return rej
 	}
-	err := e.Store.Reject(ctx, store.Outcome{Key: c.Key, Stream: c.Stream, Command: c.Name, Code: rej.Code(), Message: rej.Message()}, e.Retention)
+	err := e.Store.Reject(ctx, store.Outcome{Key: c.Key, Streams: streamVersions(c.Streams, nil), Command: c.Name,
+		Code: rej.Code(), Message: rej.Message()}, e.Retention)
 	if errors.Is(err, store.ErrDuplicateCommand) {
 		_, err := replayRecorded(ctx, e, c)
 		return err
@@ -138,21 +163,27 @@ func replayRecorded[S any](ctx context.Context, e *Engine, c Command[S]) (Result
 
 // replay returns a recorded outcome as this request's.
 func replay[S any](ctx context.Context, c Command[S], o store.Outcome) (Result[S], error) {
-	if o.Stream != c.Stream || o.Command != c.Name {
+	same := o.Command == c.Name && len(o.Streams) == len(c.Streams)
+	for i := 0; same && i < len(c.Streams); i++ {
+		same = o.Streams[i].Stream == c.Streams[i]
+	}
+	if !same {
 		return Result[S]{}, connect.NewError(connect.CodeInvalidArgument,
 			"the command id was used for another command")
 	}
 	if o.Code != 0 {
 		return Result[S]{Replayed: true}, connect.NewError(o.Code, o.Message)
 	}
-	res := Result[S]{Before: o.Version, Version: o.Version, Position: o.Position, Replayed: true}
-	if o.Version > 0 {
-		state, _, err := c.Fold(ctx, o.Version)
-		if err != nil {
-			return Result[S]{}, Failure(err)
-		}
-		res.State = state
+	versions := make([]uint64, len(o.Streams))
+	for i, s := range o.Streams {
+		versions[i] = s.Version
 	}
+	res := Result[S]{Before: versions, Versions: versions, Position: o.Position, Replayed: true}
+	state, _, err := c.Fold(ctx, versions)
+	if err != nil {
+		return Result[S]{}, Failure(err)
+	}
+	res.State = state
 	return res, nil
 }
 

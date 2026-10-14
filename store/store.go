@@ -32,12 +32,13 @@ type Store interface {
 	SaveSnapshot(ctx context.Context, stream StreamRef, stateVersion string, s Snapshot) error
 
 	// Append, in one transaction: refuses a deleted stream (ErrDeleted),
-	// reserves the command's outcome when there
-	// is one (ErrDuplicateCommand when its key is already recorded and not
-	// older than the retention), appends the events at the versions after
-	// expected (ErrVersionConflict when the stream has moved on), passes the
-	// transaction and the appended records to inline, and records the
-	// outcome's version and position. It returns the appended records.
+	// reserves the command's outcome when there is one
+	// (ErrDuplicateCommand when its key is already recorded and not older
+	// than the retention), appends each write's events at the versions
+	// after its expected one (ErrVersionConflict when a stream has moved
+	// on), passes the transaction and the appended records to inline, and
+	// records the outcome's versions and position. It returns the appended
+	// records, in the order of the writes.
 	Append(ctx context.Context, a Append, inline func(context.Context, *sql.Tx, []Record) error) ([]Record, error)
 
 	// Delete, in one transaction: deletes a stream's events and snapshots,
@@ -254,9 +255,9 @@ type NewEvent struct {
 
 // Append is what a command appends.
 type Append struct {
-	Stream   StreamRef
-	Expected uint64
-	Events   []NewEvent
+	// Writes are what it appends to each of its streams: one, or more for
+	// a command on several streams.
+	Writes []Write
 	// Outcome is recorded with the events when the command has a key.
 	Outcome   *Outcome
 	Retention time.Duration
@@ -266,13 +267,29 @@ type Append struct {
 	Metadata Metadata
 }
 
+// Write is what a command appends to one stream.
+type Write struct {
+	Stream StreamRef
+	// Expected is the stream's version the command decided on.
+	Expected uint64
+	Events   []NewEvent
+}
+
+// StreamVersion is a stream's version.
+type StreamVersion struct {
+	Stream  StreamRef
+	Version uint64
+}
+
 // Outcome is what a command with an id decided.
 type Outcome struct {
-	Key    string
-	Stream StreamRef
+	Key string
+	// Streams are the command's streams, in its order, with their versions
+	// after it (0 for a rejection).
+	Streams []StreamVersion
 	// Command is the command message's full name.
-	Command  string
-	Version  uint64
+	Command string
+	// Position is the global position of the command's last event, or 0.
 	Position uint64
 	// Code is 0 when the command was accepted.
 	Code    connect.Code

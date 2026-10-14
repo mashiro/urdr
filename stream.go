@@ -131,6 +131,18 @@ func (s *Stream[S, E]) decode(r store.Record) (E, error) {
 	return s.current(e), nil
 }
 
+// noVersion asks foldAt for a stream's state before its first event.
+const noVersion = ^uint64(0)
+
+// foldAt is fold, with noVersion for the empty state.
+func (s *Stream[S, E]) foldAt(ctx context.Context, id string, upTo uint64) (S, uint64, error) {
+	if upTo == noVersion {
+		var zero S
+		return zero, 0, nil
+	}
+	return s.fold(ctx, id, upTo)
+}
+
 // fold builds a stream's state up to and including version upTo (every
 // event when upTo is 0), from its latest snapshot when there is one,
 // returning the state and its version.

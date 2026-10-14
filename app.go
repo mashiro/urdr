@@ -125,17 +125,14 @@ func (a *App) addProjection(name string) {
 	a.projections[name] = true
 }
 
-// applyInline applies the inline projections of the stream type.
-func (a *App) applyInline(streamType string) func(context.Context, *sql.Tx, []store.Record) error {
-	handlers := a.inline[streamType]
-	return func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
-		for _, r := range records {
-			for _, h := range handlers {
-				if err := h(ctx, tx, r); err != nil {
-					return err
-				}
+// applyInline applies the inline projections of the records' stream types.
+func (a *App) applyInline(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+	for _, r := range records {
+		for _, h := range a.inline[r.Stream.Type] {
+			if err := h(ctx, tx, r); err != nil {
+				return err
 			}
 		}
-		return nil
 	}
+	return nil
 }

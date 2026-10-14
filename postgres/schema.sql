@@ -103,6 +103,10 @@ ALTER TABLE urdr_events
     ADD COLUMN IF NOT EXISTS caused_by bigint NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS correlation_id text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS actor text NOT NULL DEFAULT '';
+-- The streams of a command on several streams after its first, as
+-- [{"type", "id", "version"}].
+ALTER TABLE urdr_commands
+    ADD COLUMN IF NOT EXISTS others jsonb NOT NULL DEFAULT '[]';
 ALTER TABLE urdr_schedule
     ADD COLUMN IF NOT EXISTS caused_by bigint NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS correlation_id text NOT NULL DEFAULT '',
