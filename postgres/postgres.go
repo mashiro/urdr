@@ -651,7 +651,7 @@ func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Dur
 func (s *Store) PutOff(ctx context.Context, key string) error {
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE urdr_schedule SET attempts = attempts + 1,
-		retry_at = now() + least(interval '1 second' * power(2, attempts), interval '1 hour')
+		retry_at = now() + least(interval '1 second' * power(2, least(attempts, 12)), interval '1 hour')
 		WHERE key = $1`, key)
 	return err
 }

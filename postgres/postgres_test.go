@@ -278,3 +278,37 @@ func TestPurgeDeletesExpiredCommandIDs(t *testing.T) {
 		t.Errorf("kept %v, want only the unexpired id", keys)
 	}
 }
+
+// A command put off many times waits an hour, rather than the delay
+// overflowing.
+func TestPutOffCapsTheDelay(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := postgres.New(pgtest.Pool(t))
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Schedule(ctx, tx, store.Scheduled{Key: "k", Command: "c", Data: []byte{}, Due: time.Now().Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().ExecContext(ctx, `UPDATE urdr_schedule SET attempts = 100 WHERE key = 'k'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutOff(ctx, "k"); err != nil {
+		t.Fatal(err)
+	}
+	_, next, err := s.Due(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next < 59*time.Minute || next > time.Hour {
+		t.Errorf("next due in %v, want an hour", next)
+	}
+}
