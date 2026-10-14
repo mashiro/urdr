@@ -170,6 +170,8 @@ type Background struct {
 	err error
 	// failing is the position of the event the projection stopped on.
 	failing uint64
+	// retrying is the database's failure the projection is retrying.
+	retrying error
 }
 
 // NewBackground registers a background projection.
@@ -205,6 +207,14 @@ func (p *Background) Await(ctx context.Context, position uint64) error {
 	}
 }
 
+// retryingErr returns the database's failure the projection is retrying in
+// this process, or nil.
+func (p *Background) retryingErr() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.retrying
+}
+
 // Err returns why the projection stopped in this process, or nil.
 func (p *Background) Err() error {
 	p.mu.Lock()
@@ -219,6 +229,10 @@ func (p *Background) run(ctx context.Context) {
 			p.mu.Lock()
 			defer p.mu.Unlock()
 			p.err = err
+		}, func(err error) {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			p.retrying = err
 		})
 		select {
 		case <-ctx.Done():

@@ -33,9 +33,12 @@ type Progress struct {
 	Lag    time.Duration
 	// Skipped counts the events it gave up on.
 	Skipped int
-	// Err is, in this process, why a projection stopped or the error a
-	// reactor is retrying; nil when it is running fine.
+	// Err is, in this process, why a projection stopped or the error it or
+	// a reactor is retrying; nil when it is running fine.
 	Err error
+	// Stopped is whether a projection has stopped in this process (Err
+	// says why), rather than retrying.
+	Stopped bool
 }
 
 // Status reports how far each background projection and reactor is, and
@@ -44,10 +47,16 @@ type Progress struct {
 func (a *App) Status(ctx context.Context) (Status, error) {
 	var s Status
 	for _, b := range a.background {
-		p, err := a.progress(ctx, b.name, b.Err())
+		failing := b.Err()
+		stopped := failing != nil
+		if !stopped {
+			failing = b.retryingErr()
+		}
+		p, err := a.progress(ctx, b.name, failing)
 		if err != nil {
 			return Status{}, err
 		}
+		p.Stopped = stopped
 		s.Projections = append(s.Projections, p)
 	}
 	for _, r := range a.reactors {
@@ -67,7 +76,7 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 	return s, nil
 }
 
-func (a *App) progress(ctx context.Context, name string, stopped error) (Progress, error) {
+func (a *App) progress(ctx context.Context, name string, failing error) (Progress, error) {
 	st := a.engine.Store
 	p, err := st.Progress(ctx, name)
 	if err != nil {
@@ -77,7 +86,7 @@ func (a *App) progress(ctx context.Context, name string, stopped error) (Progres
 	if err != nil {
 		return Progress{}, engine.Failure(err)
 	}
-	out := Progress{Name: name, Position: p.Position, Behind: p.Behind, Skipped: len(skipped), Err: stopped}
+	out := Progress{Name: name, Position: p.Position, Behind: p.Behind, Skipped: len(skipped), Err: failing}
 	if !p.Oldest.IsZero() {
 		out.Lag = max(time.Since(p.Oldest), 0)
 	}

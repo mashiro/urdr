@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -317,21 +319,18 @@ func TestPutOffCapsTheDelay(t *testing.T) {
 }
 
 // A background projection whose handler fails on the database for a while
-// (a deadlock, a lost connection) retries rather than stopping.
+// (a deadlock, a lost connection) retries rather than stopping, and Status
+// shows what it retries.
 func TestBackgroundProjectionRetriesATransientFailure(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	app := urdr.New(postgres.New(pgtest.Pool(t)))
 	accounts := urdr.NewStream[account, *testv1.AccountEvent](app, "account")
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, account.Deposit)
-	var mu sync.Mutex
-	failures := 2
+	var recovered atomic.Bool
 	projection := urdr.NewBackground(app, "flaky")
 	urdr.On(projection, accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error {
-		mu.Lock()
-		defer mu.Unlock()
-		if failures > 0 {
-			failures--
+		if !recovered.Load() {
 			return fmt.Errorf("writing: %w", &pgconn.PgError{Code: "40P01", Message: "deadlock detected"})
 		}
 		return nil
@@ -344,6 +343,24 @@ func TestBackgroundProjectionRetriesATransientFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		s, err := app.Status(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p := s.Projections[0]; p.Err != nil {
+			if p.Stopped {
+				t.Fatalf("the projection stopped on %v, want it retrying", p.Err)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Status never showed the error being retried")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	recovered.Store(true)
 	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := projection.Await(wait, res.Position); err != nil {
@@ -351,5 +368,25 @@ func TestBackgroundProjectionRetriesATransientFailure(t *testing.T) {
 	}
 	if err := projection.Err(); err != nil {
 		t.Errorf("Err = %v, want the projection running", err)
+	}
+}
+
+func TestIsTransientIsTheDatabasesFailuresOnly(t *testing.T) {
+	t.Parallel()
+	s := new(postgres.Store)
+	for _, c := range []struct {
+		err  error
+		want bool
+	}{
+		{fmt.Errorf("writing: %w", &pgconn.PgError{Code: "40P01"}), true},
+		{&pgconn.PgError{Code: "08006"}, true},
+		{&pgconn.PgError{Code: "23505"}, false},
+		{fmt.Errorf("parsing: %w", io.ErrUnexpectedEOF), false},
+		{context.DeadlineExceeded, false},
+		{errors.New("a handler's own failure"), false},
+	} {
+		if got := s.IsTransient(c.err); got != c.want {
+			t.Errorf("IsTransient(%v) = %v, want %v", c.err, got, c.want)
+		}
 	}
 }

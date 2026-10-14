@@ -259,7 +259,7 @@ func Settle(t testing.TB, app *urdr.App) {
 			t.Fatal(err)
 		}
 		for _, p := range s.Projections {
-			if p.Err != nil {
+			if p.Stopped {
 				t.Fatalf("projection %s stopped: %v", p.Name, p.Err)
 			}
 		}

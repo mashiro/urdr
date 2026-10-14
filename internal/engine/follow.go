@@ -42,8 +42,8 @@ type Apply func(ctx context.Context, tx *sql.Tx, records []store.Record) error
 // Project runs a background projection until ctx ends or it fails on an
 // event: then it applies the events before that one and calls stop. A
 // failure that is the database's for a while (Store.IsTransient) is retried
-// with backoff instead.
-func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop func(error)) {
+// with backoff instead; setErr is given the error being retried, then nil.
+func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop, setErr func(error)) {
 	var backoff time.Duration
 	step := func() (bool, bool, error) {
 		n, held, err := e.Store.Advance(ctx, name, BatchSize, apply)
@@ -51,6 +51,7 @@ func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop fun
 	}
 	e.follow(ctx, name, step, func(ae ApplyError) bool {
 		if e.Store.IsTransient(ae.Err) {
+			setErr(ae.Err)
 			backoff = min(max(backoff*2, minRetry), maxRetry)
 			slog.WarnContext(ctx, "urdr: a projection failed on the database; retrying", "projection", name, "in", backoff, "err", ae.Err)
 			return Sleep(ctx, backoff)
@@ -65,7 +66,10 @@ func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop fun
 		stop(ae.Err)
 		e.advanced.broadcast()
 		return false
-	}, func() { backoff = 0 })
+	}, func() {
+		backoff = 0
+		setErr(nil)
+	})
 }
 
 // React runs a reactor until ctx ends, reading limit events at a time:

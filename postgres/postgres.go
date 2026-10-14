@@ -355,9 +355,15 @@ func (s *Store) IsTransient(err error) bool {
 		}
 		return false
 	}
+	if errors.Is(err, driver.ErrBadConn) || pgconn.SafeToRetry(err) || pgconn.Timeout(err) || errors.As(err, new(*pgconn.ConnectError)) {
+		return true
+	}
+	// A connection lost mid-query: pgconn's own error (which says whether
+	// it is safe to retry) around the I/O failure. An EOF or a network
+	// error a handler gets from elsewhere is not the database's.
+	var fromConn interface{ SafeToRetry() bool }
 	var netErr net.Error
-	return errors.Is(err, driver.ErrBadConn) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.As(err, &netErr) || pgconn.Timeout(err) || pgconn.SafeToRetry(err) || errors.As(err, new(*pgconn.ConnectError))
+	return errors.As(err, &fromConn) && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &netErr))
 }
 
 // isUniqueViolation reports whether err is a unique violation, of the named
