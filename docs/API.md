@@ -790,8 +790,11 @@ urdrtest.Decide(t, Cart.AddItem, nil, addReq("apple", 0)).
 ```
 
 The rejection is what a client would get (an error that is not a
-`*connect.Error` is `FailedPrecondition`), and `Decision.State` is the state
-after the events. `urdrtest.Decide2` does the same for a command on two
+`*connect.Error` is `FailedPrecondition`, and an event a command could not
+store, such as one with no event set, is `Internal`), and `Decision.State`
+is the state after the events. A stream with `Upcast` passes its upcaster
+too, so that given events in an older shape build the state they do at
+runtime: `urdrtest.Decide(t, Cart.AddItem, given, req, urdrtest.Upcast(upcastCart))`. `urdrtest.Decide2` does the same for a command on two
 streams.
 
 Projections, reactors and queries are tested against a real database:

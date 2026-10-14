@@ -110,15 +110,7 @@ func (s *Stream[S, E]) current(e E) E {
 }
 
 func (s *Stream[S, E]) encode(e E) (store.NewEvent, error) {
-	field := e.ProtoReflect().WhichOneof(s.oneof)
-	if field == nil {
-		return store.NewEvent{}, fmt.Errorf("urdr: a %s has no event set", s.oneof.Parent().FullName())
-	}
-	data, err := proto.Marshal(e)
-	if err != nil {
-		return store.NewEvent{}, err
-	}
-	return store.NewEvent{Case: string(field.Name()), Data: data}, nil
+	return engine.EncodeEvent(s.oneof, e)
 }
 
 // decode reads a stored event, upcast.

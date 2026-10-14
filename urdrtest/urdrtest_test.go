@@ -1,6 +1,7 @@
 package urdrtest_test
 
 import (
+	"context"
 	"fmt"
 	"runtime"
 	"testing"
@@ -82,5 +83,30 @@ func TestThenRejectedReportsAnotherCodeOrAnAcceptance(t *testing.T) {
 	})
 	if len(got) != 1 {
 		t.Errorf("failures = %v, want one for the acceptance", got)
+	}
+}
+
+// An event a command could not store fails as it would at runtime.
+func TestDecideRefusesAnEventWithNoEventSet(t *testing.T) {
+	d := urdrtest.Decide(t, func(cart.Cart, context.Context, *cartv1.AddItemRequest) ([]*cartv1.CartEvent, error) {
+		return []*cartv1.CartEvent{cartv1.CartEvent_builder{}.Build()}, nil
+	}, nil, add(1))
+	if d.Err == nil || d.Err.Code() != connect.CodeInternal {
+		t.Errorf("Err = %v, want Internal", d.Err)
+	}
+}
+
+// Upcast gives given events in an older shape the state they build at
+// runtime.
+func TestDecideUpcastsTheGivenEvents(t *testing.T) {
+	doubled := urdrtest.Upcast(func(e *cartv1.CartEvent) *cartv1.CartEvent {
+		if a := e.GetItemAdded(); a != nil {
+			return added(a.GetQuantity() * 2)
+		}
+		return e
+	})
+	d := urdrtest.Decide(t, cart.Cart.AddItem, []*cartv1.CartEvent{added(1)}, add(1), doubled)
+	if got := d.State.Lines["apple"]; got != 4 {
+		t.Errorf("apple = %d, want 2 (the given one, upcast) + 2 (the decided one, upcast)", got)
 	}
 }

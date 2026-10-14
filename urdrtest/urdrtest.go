@@ -39,21 +39,91 @@ type Decision[S any, E proto.Message] struct {
 // Decide runs a command handler on the state the given events build (each
 // applied in order, as stored events are), and returns what it decided.
 // The handler's errors become what a client would get: a *connect.Error
-// keeps its code, and any other error is FailedPrecondition.
-func Decide[S urdr.State[S, E], E, C proto.Message](t testing.TB, decide urdr.Decide[S, E, C], given []E, cmd C) Decision[S, E] {
+// keeps its code, and any other error is FailedPrecondition. An event a
+// command could not store (one with no event set) is Internal, as it is at
+// runtime. Pass Upcast with the stream's upcaster for given events in an
+// older shape.
+func Decide[S urdr.State[S, E], E, C proto.Message](t testing.TB, decide urdr.Decide[S, E, C], given []E, cmd C, opts ...Option) Decision[S, E] {
 	t.Helper()
+	o := options(opts)
 	var state S
 	for _, e := range given {
-		state = state.Apply(e)
+		state = state.Apply(current(o, e))
 	}
 	events, err := decide(state, t.Context(), cmd)
+	if err == nil {
+		err = check(events)
+	}
 	if err != nil {
-		return Decision[S, E]{t: t, State: state, Err: engine.Rejection(err)}
+		return Decision[S, E]{t: t, State: state, Err: rejection(err)}
 	}
 	for _, e := range events {
-		state = state.Apply(e)
+		state = state.Apply(current(o, e))
 	}
 	return Decision[S, E]{t: t, Events: events, State: state}
+}
+
+// Option configures Decide and Decide2.
+type Option func(*settings)
+
+type settings struct {
+	upcasts []func(proto.Message) (proto.Message, bool)
+}
+
+func options(opts []Option) *settings {
+	o := &settings{}
+	for _, opt := range opts {
+		opt(o)
+	}
+	return o
+}
+
+// Upcast passes the given and decided events of type E through fn, as
+// Stream.Upcast does at runtime: pass the stream's upcaster, so that given
+// events in an older shape build the state they do in production.
+func Upcast[E proto.Message](fn func(E) E) Option {
+	return func(o *settings) {
+		o.upcasts = append(o.upcasts, func(m proto.Message) (proto.Message, bool) {
+			e, ok := m.(E)
+			if !ok {
+				return m, false
+			}
+			return fn(e), true
+		})
+	}
+}
+
+// current returns an event in its current shape.
+func current[E proto.Message](o *settings, e E) E {
+	for _, up := range o.upcasts {
+		if m, ok := up(e); ok {
+			return m.(E)
+		}
+	}
+	return e
+}
+
+// check fails as storing the events would.
+func check[E proto.Message](events []E) error {
+	for _, e := range events {
+		oneofs := e.ProtoReflect().Descriptor().Oneofs()
+		if oneofs.Len() == 0 {
+			continue // not an event union; NewStream refuses it anyway
+		}
+		if _, err := engine.EncodeEvent(oneofs.Get(0), e); err != nil {
+			return engine.InternalError{Err: err}
+		}
+	}
+	return nil
+}
+
+// rejection is a handler's error as a client would get it, with a bug's
+// message kept for the test to show.
+func rejection(err error) *connect.Error {
+	if ie := (engine.InternalError{}); errors.As(err, &ie) {
+		return connect.NewError(connect.CodeInternal, ie.Err.Error()).WithCause(ie.Err)
+	}
+	return engine.Rejection(err)
 }
 
 // Then fails the test unless the handler accepted the command and decided
@@ -101,24 +171,28 @@ type Decision2[A any, EA proto.Message, B any, EB proto.Message] struct {
 // Decide2 is Decide for a command on two streams: givenA and givenB build
 // each stream's state.
 func Decide2[A urdr.State[A, EA], EA proto.Message, B urdr.State[B, EB], EB proto.Message, C proto.Message](t testing.TB,
-	decide urdr.Decide2[A, EA, B, EB, C], givenA []EA, givenB []EB, cmd C) Decision2[A, EA, B, EB] {
+	decide urdr.Decide2[A, EA, B, EB, C], givenA []EA, givenB []EB, cmd C, opts ...Option) Decision2[A, EA, B, EB] {
 	t.Helper()
+	o := options(opts)
 	var state urdr.Both[A, B]
 	for _, e := range givenA {
-		state.A = state.A.Apply(e)
+		state.A = state.A.Apply(current(o, e))
 	}
 	for _, e := range givenB {
-		state.B = state.B.Apply(e)
+		state.B = state.B.Apply(current(o, e))
 	}
 	ea, eb, err := decide(state, t.Context(), cmd)
+	if err == nil {
+		err = errors.Join(check(ea), check(eb))
+	}
 	if err != nil {
-		return Decision2[A, EA, B, EB]{t: t, State: state, Err: engine.Rejection(err)}
+		return Decision2[A, EA, B, EB]{t: t, State: state, Err: rejection(err)}
 	}
 	for _, e := range ea {
-		state.A = state.A.Apply(e)
+		state.A = state.A.Apply(current(o, e))
 	}
 	for _, e := range eb {
-		state.B = state.B.Apply(e)
+		state.B = state.B.Apply(current(o, e))
 	}
 	return Decision2[A, EA, B, EB]{t: t, EventsA: ea, EventsB: eb, State: state}
 }
