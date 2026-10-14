@@ -63,26 +63,84 @@ func On[S State[S, E], E proto.Message](p Projection, stream *Stream[S, E], fn f
 	})
 }
 
+// ProjectionOption configures a projection.
+type ProjectionOption func(*projectionOptions)
+
+type projectionOptions struct {
+	reset func(ctx context.Context, tx *sql.Tx) error
+}
+
+// ResetWith gives a projection a way to empty its tables (e.g. with
+// TRUNCATE), which Rebuild runs before applying every event again.
+func ResetWith(reset func(ctx context.Context, tx *sql.Tx) error) ProjectionOption {
+	return func(o *projectionOptions) { o.reset = reset }
+}
+
+func projectionOpts(opts []ProjectionOption) projectionOptions {
+	var o projectionOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	return o
+}
+
+// errNoReset is Rebuild's error for a projection without ResetWith.
+func errNoReset(name string) error {
+	return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has no ResetWith to rebuild with", name)
+}
+
 // Inline is a projection applied in the command's transaction: its tables
 // are current when the command returns, and its failure fails the command.
 type Inline struct {
-	app  *App
-	name string
+	app      *App
+	name     string
+	reset    func(ctx context.Context, tx *sql.Tx) error
+	handlers map[string][]recordHandler
 }
 
 // NewInline registers an inline projection.
-func NewInline(app *App, name string) *Inline {
+func NewInline(app *App, name string, opts ...ProjectionOption) *Inline {
 	app.addProjection(name)
-	return &Inline{app: app, name: name}
+	return &Inline{app: app, name: name, reset: projectionOpts(opts).reset, handlers: map[string][]recordHandler{}}
 }
 
 func (p *Inline) on(streamType string, h recordHandler) {
-	p.app.inline[streamType] = append(p.app.inline[streamType], func(ctx context.Context, tx *sql.Tx, r store.Record) error {
+	wrapped := func(ctx context.Context, tx *sql.Tx, r store.Record) error {
 		if err := h(ctx, tx, r); err != nil {
 			return fmt.Errorf("projection %s at %s version %d: %w", p.name, r.Stream, r.Version, err)
 		}
 		return nil
+	}
+	p.handlers[streamType] = append(p.handlers[streamType], wrapped)
+	p.app.inline[streamType] = append(p.app.inline[streamType], wrapped)
+}
+
+// Rebuild empties the projection's tables with its ResetWith and applies
+// every event of its stream types again, in one transaction: commands wait
+// until it ends, and queries read the old tables until then. Use it after
+// changing what the projection writes.
+func (p *Inline) Rebuild(ctx context.Context) error {
+	if p.reset == nil {
+		return errNoReset(p.name)
+	}
+	types := make([]string, 0, len(p.handlers))
+	for typ := range p.handlers {
+		types = append(types, typ)
+	}
+	err := p.app.engine.Store.Replay(ctx, types, p.reset, func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+		for _, r := range records {
+			for _, h := range p.handlers[r.Stream.Type] {
+				if err := h(ctx, tx, r); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	})
+	if err != nil {
+		return engine.Failure(err)
+	}
+	return nil
 }
 
 // Background is a projection applied by Run after the command, in global
@@ -90,16 +148,22 @@ func (p *Inline) on(streamType string, h recordHandler) {
 type Background struct {
 	app      *App
 	name     string
+	reset    func(ctx context.Context, tx *sql.Tx) error
 	handlers map[string][]recordHandler
+	// resume restarts the projection after it stopped.
+	resume chan struct{}
 
 	mu  sync.Mutex
 	err error
+	// failing is the position of the event the projection stopped on.
+	failing uint64
 }
 
 // NewBackground registers a background projection.
-func NewBackground(app *App, name string) *Background {
+func NewBackground(app *App, name string, opts ...ProjectionOption) *Background {
 	app.addProjection(name)
-	b := &Background{app: app, name: name, handlers: map[string][]recordHandler{}}
+	b := &Background{app: app, name: name, reset: projectionOpts(opts).reset, handlers: map[string][]recordHandler{},
+		resume: make(chan struct{}, 1)}
 	app.background = append(app.background, b)
 	return b
 }
@@ -133,21 +197,100 @@ func (p *Background) Err() error {
 	return p.err
 }
 
+// run projects until ctx ends; a stopped projection waits for Resume.
 func (p *Background) run(ctx context.Context) {
-	p.app.engine.Project(ctx, p.name, p.apply, func(err error) {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		p.err = err
-	})
+	for {
+		p.app.engine.Project(ctx, p.name, p.apply, func(err error) {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			p.err = err
+		})
+		select {
+		case <-ctx.Done():
+			return
+		case <-p.resume:
+		}
+	}
 }
 
 func (p *Background) apply(ctx context.Context, tx *sql.Tx, records []store.Record) error {
 	for i, r := range records {
 		if err := p.project(ctx, tx, r); err != nil {
+			p.mu.Lock()
+			p.failing = r.Position
+			p.mu.Unlock()
 			return engine.ApplyError{Index: i, Err: fmt.Errorf("projection %s at position %d (%s version %d): %w", p.name, r.Position, r.Stream, r.Version, err)}
 		}
 	}
 	return nil
+}
+
+// Resume restarts the projection in this process after it stopped on an
+// event, e.g. once the code that failed is fixed or what it needed is in
+// place. It does nothing while the projection runs.
+func (p *Background) Resume() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.err == nil {
+		return
+	}
+	p.err = nil
+	select {
+	case p.resume <- struct{}{}:
+	default:
+	}
+}
+
+// SkipFailed gives up on the event the projection stopped on: it records
+// it as skipped (Skipped lists it, Retry applies it later) and resumes
+// after it. It is FailedPrecondition while the projection runs.
+func (p *Background) SkipFailed(ctx context.Context) error {
+	p.mu.Lock()
+	stopped, failing := p.err, p.failing
+	p.mu.Unlock()
+	if stopped == nil {
+		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has not stopped", p.name)
+	}
+	_, _, err := p.app.engine.Store.Advance(ctx, p.name, 1, func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+		if records[0].Position != failing {
+			return fmt.Errorf("projection %s is at position %d, not at %d where it stopped", p.name, records[0].Position, failing)
+		}
+		return p.app.engine.Store.Skip(ctx, tx, p.name, failing, stopped.Error())
+	})
+	if err != nil {
+		return engine.Failure(err)
+	}
+	p.Resume()
+	return nil
+}
+
+// Rebuild empties the projection's tables with its ResetWith and makes it
+// start over from the first event; queries see the tables fill up again,
+// and Await waits for them. It also resumes a stopped projection. Use it
+// after changing what the projection writes. To keep serving the old
+// tables while new ones are built, register the new code as another
+// projection with tables of its own instead, and switch queries to it once
+// it has caught up (Status).
+func (p *Background) Rebuild(ctx context.Context) error {
+	if p.reset == nil {
+		return errNoReset(p.name)
+	}
+	if err := p.app.engine.Store.Reset(ctx, p.name, p.reset); err != nil {
+		return engine.Failure(err)
+	}
+	p.Resume()
+	return nil
+}
+
+// Skipped returns the events the projection gave up on (SkipFailed).
+func (p *Background) Skipped(ctx context.Context) ([]Skipped, error) {
+	return skipped(ctx, p.app, p.name)
+}
+
+// Retry applies an event the projection gave up on, now, and forgets that
+// it did when it succeeds. It is NotFound when the event was not skipped.
+func (p *Background) Retry(ctx context.Context, position uint64) error {
+	return retry(ctx, p.app, p.name, position, p.project)
 }
 
 // project applies one event, in the trace of the command that appended it.
@@ -170,4 +313,42 @@ func (p *Background) project(ctx context.Context, tx *sql.Tx, r store.Record) (e
 		}
 	}
 	return nil
+}
+
+// Skipped is an event a background projection or a reactor gave up on.
+type Skipped struct {
+	Position   uint64
+	Error      string
+	RecordedAt time.Time
+}
+
+func skipped(ctx context.Context, app *App, name string) ([]Skipped, error) {
+	records, err := app.engine.Store.Skipped(ctx, name)
+	if err != nil {
+		return nil, engine.Failure(err)
+	}
+	out := make([]Skipped, len(records))
+	for i, r := range records {
+		out[i] = Skipped(r)
+	}
+	return out, nil
+}
+
+// retry applies a skipped event with apply.
+func retry(ctx context.Context, app *App, name string, position uint64, apply func(context.Context, *sql.Tx, store.Record) error) error {
+	err := app.engine.Store.Retry(ctx, name, position, apply)
+	switch {
+	case err == nil:
+		app.engine.Advanced()
+		return nil
+	case errors.Is(err, store.ErrNotSkipped):
+		return connect.Errorf(connect.CodeNotFound, "%s did not skip the event at %d", name, position)
+	case errors.As(err, new(engine.ApplyError)):
+		return connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
+	default:
+		if _, ok := errors.AsType[*connect.Error](err); ok {
+			return err
+		}
+		return connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
+	}
 }

@@ -95,6 +95,19 @@ type skipError struct{ err error }
 func (e skipError) Error() string { return e.err.Error() }
 func (e skipError) Unwrap() error { return e.err }
 
+// Skipped returns the events the reactor gave up on (Skip).
+func (r *Reactor) Skipped(ctx context.Context) ([]Skipped, error) {
+	return skipped(ctx, r.app, r.name)
+}
+
+// Retry reacts to an event the reactor gave up on, now, and forgets that it
+// did when the reaction succeeds; a reaction that skips it again records
+// the new error. It is NotFound when the event was not skipped. Commands
+// the reaction sent before keep their ids, so they do not run again.
+func (r *Reactor) Retry(ctx context.Context, position uint64) error {
+	return retry(ctx, r.app, r.name, position, r.react)
+}
+
 // Err returns the error the reactor is retrying, or nil.
 func (r *Reactor) Err() error {
 	r.mu.Lock()

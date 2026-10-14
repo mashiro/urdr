@@ -344,10 +344,118 @@ func (s *Store) ReadAfter(ctx context.Context, position uint64, limit int) ([]st
 }
 
 // Skip implements store.Store.
-func (s *Store) Skip(ctx context.Context, tx *sql.Tx, reactor string, position uint64, reason string) error {
+func (s *Store) Skip(ctx context.Context, tx *sql.Tx, name string, position uint64, reason string) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO urdr_skipped (name, position, error) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-		reactor, int64(position), reason)
+		name, int64(position), reason)
 	return err
+}
+
+// Skipped implements store.Store.
+func (s *Store) Skipped(ctx context.Context, name string) ([]store.Skipped, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT position, error, recorded_at FROM urdr_skipped WHERE name = $1 ORDER BY position`, name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var skipped []store.Skipped
+	for rows.Next() {
+		var sk store.Skipped
+		if err := rows.Scan(&sk.Position, &sk.Error, &sk.RecordedAt); err != nil {
+			return nil, err
+		}
+		skipped = append(skipped, sk)
+	}
+	return skipped, rows.Err()
+}
+
+// Retry implements store.Store.
+func (s *Store) Retry(ctx context.Context, name string, position uint64, apply func(context.Context, *sql.Tx, store.Record) error) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		// Deleted first: a concurrent retry waits here, then finds nothing.
+		res, err := tx.ExecContext(ctx, `DELETE FROM urdr_skipped WHERE name = $1 AND position = $2`, name, int64(position))
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return store.ErrNotSkipped
+		}
+		var r store.Record
+		if err := scanRecord(tx.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM urdr_events WHERE position = $1`, int64(position)), &r); err != nil {
+			return err
+		}
+		return apply(ctx, tx, r)
+	})
+}
+
+// Reset implements store.Store.
+func (s *Store) Reset(ctx context.Context, projection string, reset func(context.Context, *sql.Tx) error) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('urdr:projection:' || $1, 0))`, projection); err != nil {
+			return err
+		}
+		if err := reset(ctx, tx); err != nil {
+			return err
+		}
+		for _, q := range []string{`DELETE FROM urdr_projections WHERE name = $1`, `DELETE FROM urdr_skipped WHERE name = $1`} {
+			if _, err := tx.ExecContext(ctx, q, projection); err != nil {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, channel, payloadEvents)
+		return err
+	})
+}
+
+// replayBatch is how many events Replay reads at a time.
+const replayBatch = 1000
+
+// Replay implements store.Store.
+func (s *Store) Replay(ctx context.Context, types []string, reset func(context.Context, *sql.Tx) error, apply func(context.Context, *sql.Tx, []store.Record) error) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		// Conflicts with appending, not with reading: commands wait until
+		// the replay ends, and every event appended before it is committed
+		// once the lock is taken.
+		if _, err := tx.ExecContext(ctx, `LOCK TABLE urdr_events IN SHARE MODE`); err != nil {
+			return err
+		}
+		if err := reset(ctx, tx); err != nil {
+			return err
+		}
+		txID, position := "0", int64(0)
+		for {
+			rows, err := tx.QueryContext(ctx, `
+				SELECT tx_id::text, `+recordColumns+` FROM urdr_events
+				WHERE stream_type = ANY($1) AND (tx_id, position) > ($2::xid8, $3)
+				ORDER BY tx_id, position LIMIT $4`, types, txID, position, replayBatch)
+			if err != nil {
+				return err
+			}
+			var records []store.Record
+			for rows.Next() {
+				var r store.Record
+				if err := scanRecord(rows, &r, &txID); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				records = append(records, r)
+				position = int64(r.Position)
+			}
+			if err := rows.Close(); err != nil {
+				return err
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			if len(records) == 0 {
+				return nil
+			}
+			if err := apply(ctx, tx, records); err != nil {
+				return err
+			}
+		}
+	})
 }
 
 // Schedule implements store.Store.

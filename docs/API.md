@@ -276,6 +276,30 @@ urdr.On(lines, carts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*car
   leads to the request that started it all. `urdr.ActorFrom(ctx)` reads the
   actor back, e.g. in a handler.
 
+### Operating projections
+
+A projection that may need rebuilding says how to empty its tables:
+
+```go
+totals := urdr.NewBackground(app, "cart_totals", urdr.ResetWith(func(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `TRUNCATE cart_totals`)
+	return err
+}))
+```
+
+| Call | What it does |
+| --- | --- |
+| `Background.Rebuild(ctx)` | Empties the tables and starts over from the first event; `Await` waits for the tables to fill again |
+| `Inline.Rebuild(ctx)` | Empties the tables and applies every event again in one transaction, while commands wait |
+| `Background.Resume()` | Restarts a projection that stopped on an event, e.g. after fixing what it needed |
+| `Background.SkipFailed(ctx)` | Gives up on the event it stopped on, records it as skipped, and resumes |
+| `Background.Skipped(ctx)`, `Background.Retry(ctx, position)` | Lists skipped events; applies one again later |
+
+To keep serving the old tables while a projection's new version catches
+up, register the new version under another name with its own tables, and
+switch the queries to it once `app.Status` shows it caught up (§9); then
+drop the old one. `AdminService` (§9) exposes these calls over Connect.
+
 ## 5. Queries
 
 Plain Connect handlers reading the developer's tables. An inline
@@ -361,7 +385,9 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
   applies (an order paid meanwhile rejects the cancellation).
 - `urdr.Skip(err)` gives up on an event for that handler: the reactor
   records it in `urdr_skipped`, runs the event's other handlers, and moves
-  on. `Err()` returns the error being retried.
+  on. `Err()` returns the error being retried. `Skipped(ctx)` lists what
+  the reactor gave up on, and `Retry(ctx, position)` reacts to one again
+  once the cause is fixed (commands it sent before keep their ids).
 - A reaction holds a database connection while it runs, and the commands
   it sends take another: size the pool for it (§10).
 

@@ -71,9 +71,29 @@ type Store interface {
 	// (ErrUnknownPosition when no event has the position).
 	ReadAfter(ctx context.Context, position uint64, limit int) (records []Record, held bool, err error)
 
-	// Skip records, in a reactor's Advance transaction, an event it gave
-	// up on.
-	Skip(ctx context.Context, tx *sql.Tx, reactor string, position uint64, reason string) error
+	// Skip records, in a projection's or reactor's Advance transaction, an
+	// event it gave up on.
+	Skip(ctx context.Context, tx *sql.Tx, name string, position uint64, reason string) error
+
+	// Skipped returns the events the named projection or reactor gave up
+	// on, in position order.
+	Skipped(ctx context.Context, name string) ([]Skipped, error)
+
+	// Retry, in one transaction: forgets that the named projection or
+	// reactor gave up on the event at the position (ErrNotSkipped when it
+	// did not), and passes the event to apply. An error from apply is
+	// returned as is, with nothing changed.
+	Retry(ctx context.Context, name string, position uint64, apply func(context.Context, *sql.Tx, Record) error) error
+
+	// Reset, in one transaction and exclusively for the projection: runs
+	// reset and forgets the projection's position, so that it starts over
+	// from the first event.
+	Reset(ctx context.Context, projection string, reset func(context.Context, *sql.Tx) error) error
+
+	// Replay, in one transaction that holds back appends until it ends:
+	// runs reset, then passes every event of the stream types to apply, in
+	// the order Advance reads them, a batch at a time.
+	Replay(ctx context.Context, types []string, reset func(context.Context, *sql.Tx) error, apply func(context.Context, *sql.Tx, []Record) error) error
 
 	// Schedule records, in a reactor's Advance transaction, a command to
 	// run when due; a key already scheduled keeps its first schedule.
@@ -156,6 +176,13 @@ type Metadata struct {
 	Origin
 }
 
+// Skipped is an event a projection or reactor gave up on.
+type Skipped struct {
+	Position   uint64
+	Error      string
+	RecordedAt time.Time
+}
+
 // Snapshot is a stream's state at a version, encoded.
 type Snapshot struct {
 	Version uint64
@@ -231,4 +258,6 @@ var (
 	// ErrUnknownPosition is returned by Reached when no event has the
 	// position.
 	ErrUnknownPosition = errors.New("urdr: no event has the position")
+	// ErrNotSkipped is returned by Retry when the event was not skipped.
+	ErrNotSkipped = errors.New("urdr: the event was not skipped")
 )

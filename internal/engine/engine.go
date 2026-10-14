@@ -109,6 +109,11 @@ func (e *Engine) purge(ctx context.Context) {
 	}
 }
 
+// Advanced wakes whatever waits for projections to advance in this process.
+func (e *Engine) Advanced() {
+	e.advanced.broadcast()
+}
+
 // Sleep waits for d, reporting false if ctx ends first.
 func Sleep(ctx context.Context, d time.Duration) bool {
 	t := time.NewTimer(d)

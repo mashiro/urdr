@@ -103,6 +103,12 @@ projections in plain Go using the generated types. The developer API is in
   it stops and reports the error rather than skipping the event.
 - **Reading a stream**: its history (its events, a page at a time) and its
   state at any version can be read directly, without a projection.
+- **Operating projections**: a projection given a way to empty its tables
+  can be rebuilt (a background one starts over from the first event; an
+  inline one is rebuilt in one transaction while commands wait). A stopped
+  background projection can be resumed, or made to skip the event it
+  stopped on; skipped events (also a reactor's) are listed and can be
+  retried.
 - **Queries** read the tables. A query may pass the global position from a
   command's response to wait until a background projection has reached it,
   so a client can read its own writes from a lagging table when it needs
