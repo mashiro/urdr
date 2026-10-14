@@ -379,6 +379,12 @@ func isConstraint(err error, on string) bool {
 // after the projection's position never passes over an event, and none is
 // ever held back.
 func (s *Store) Advance(ctx context.Context, projection string, limit int, apply func(context.Context, *sql.Tx, []store.Record) error) (int, bool, error) {
+	// Checked first without the write lock: wakeups with nothing to read
+	// are common (every poll after a write), and the lock is the
+	// database's only one.
+	if behind, err := s.behind(ctx, projection); err != nil || !behind {
+		return 0, false, err
+	}
 	var n int
 	err := s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		position, err := projectionPosition(ctx, tx, projection)
@@ -440,6 +446,15 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 		return 0, 0, false, err
 	}
 	return len(records), n, false, nil
+}
+
+// behind reports whether there are events after the projection's position.
+func (s *Store) behind(ctx context.Context, projection string) (bool, error) {
+	var behind bool
+	err := s.reader(ctx).QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM urdr_events
+		WHERE position > coalesce((SELECT position FROM urdr_projections WHERE name = ?), 0))`, projection).Scan(&behind)
+	return behind, err
 }
 
 func projectionPosition(ctx context.Context, q querier, name string) (int64, error) {
@@ -616,6 +631,17 @@ const claim = time.Minute
 func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Duration, error) {
 	var due []store.Scheduled
 	next := time.Duration(-1)
+	// Checked first without the write lock, as in Advance.
+	var earliest sql.NullInt64
+	if err := s.reader(ctx).QueryRowContext(ctx, `SELECT min(coalesce(retry_at, due_at)) FROM urdr_schedule`).Scan(&earliest); err != nil {
+		return nil, 0, err
+	}
+	if t := now(); !earliest.Valid || earliest.Int64 > t {
+		if earliest.Valid {
+			next = time.Duration(earliest.Int64-t) * time.Microsecond
+		}
+		return nil, next, nil
+	}
 	err := s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		t := now()
 		rows, err := tx.QueryContext(ctx, `
@@ -784,6 +810,9 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 				return err
 			}
 			if v != seen {
+				// Any connection's commit changes it, this process's
+				// too; what wakes up checks without the write lock
+				// whether there is anything to do.
 				seen = v
 				notify(store.NoticeListening) // anything may have changed
 			}
