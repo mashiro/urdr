@@ -39,6 +39,11 @@ type Reactor struct {
 	mu sync.Mutex
 	// errs are the errors each partition is retrying.
 	errs []error
+
+	seedMu sync.Mutex
+	// seeded is whether the reactor has moved onto its partitions' names
+	// (Seed) in this process.
+	seeded bool
 }
 
 // ReactorOption configures a reactor.
@@ -49,7 +54,10 @@ type ReactorOption func(*Reactor)
 // holds up only its partition's later events, and the partitions run at the
 // same time. Each partition holds the connections a reactor does. Changing
 // n goes on from the earliest position of the old partitions, so events
-// some of them had passed are reacted to again (as any retry may be).
+// some of them had passed are reacted to again (as any retry may be); the
+// old partitions' positions are then forgotten, and the events they gave up
+// on are listed with the new ones'. While processes with the old and the
+// new n run side by side (a rolling deploy), both react.
 func Partitions(n int) ReactorOption {
 	return func(r *Reactor) { r.partitions = n }
 }
@@ -96,9 +104,29 @@ type cause struct {
 	reactor  string
 	position uint64
 	issued   int
-	tx       *sql.Tx
 	// origin is what the commands carry on to their events.
 	origin store.Origin
+	// scheduled are the commands the reaction scheduled, and skipped why it
+	// gave up on the event (empty if it did not): stored once the reaction
+	// ends, so that nothing is written while it runs.
+	scheduled []store.Scheduled
+	skipped   string
+}
+
+// write stores what the reaction scheduled and gave up on, as the named
+// partition.
+func (c *cause) write(s store.Store, name string) func(context.Context, *sql.Tx) error {
+	return func(ctx context.Context, tx *sql.Tx) error {
+		for _, sc := range c.scheduled {
+			if err := s.Schedule(ctx, tx, sc); err != nil {
+				return err
+			}
+		}
+		if c.skipped != "" {
+			return s.Skip(ctx, tx, name, c.position, c.skipped)
+		}
+		return nil
+	}
 }
 
 func (c *cause) nextKey() string {
@@ -150,7 +178,11 @@ func (r *Reactor) Skipped(ctx context.Context) ([]Skipped, error) {
 func (r *Reactor) Retry(ctx context.Context, position uint64) error {
 	for _, name := range r.followerNames() {
 		err := retry(ctx, r.app, name, position, func(ctx context.Context, tx *sql.Tx, rec store.Record) error {
-			return r.reactAs(ctx, tx, rec, name)
+			c, err := r.react(ctx, rec)
+			if err != nil {
+				return err
+			}
+			return c.write(r.app.engine.Store, name)(ctx, tx)
 		})
 		if connect.CodeOf(err) != connect.CodeNotFound {
 			return err
@@ -209,29 +241,47 @@ func (r *Reactor) runners() []func(context.Context) {
 	return runners
 }
 
-func (r *Reactor) run(ctx context.Context, i int) {
-	name := r.partitionName(i)
-	// A partition new to the database goes on from where the reactor was.
-	for {
-		err := r.app.engine.Store.Seed(ctx, name, r.name, r.followerNames())
+// seed moves the reactor onto its partitions' names, once per process.
+func (r *Reactor) seed(ctx context.Context) bool {
+	r.seedMu.Lock()
+	defer r.seedMu.Unlock()
+	for !r.seeded {
+		err := r.app.engine.Store.Seed(ctx, r.name, r.followerNames())
 		if err == nil {
+			r.seeded = true
 			break
 		}
-		slog.WarnContext(ctx, "urdr: seeding a reactor partition failed; retrying", "reactor", name, "err", err)
+		slog.WarnContext(ctx, "urdr: seeding a reactor's partitions failed; retrying", "reactor", r.name, "err", err)
 		if !engine.Sleep(ctx, time.Second) {
-			return
+			return false
 		}
 	}
-	r.app.engine.React(ctx, name, func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
-		for _, rec := range records {
+	return true
+}
+
+func (r *Reactor) run(ctx context.Context, i int) {
+	if !r.seed(ctx) {
+		return
+	}
+	name := r.partitionName(i)
+	// A partition passes the other partitions' events a batch at a time,
+	// and reacts to one of its own per transaction.
+	limit := 1
+	if r.partitions > 1 {
+		limit = engine.BatchSize
+	}
+	r.app.engine.React(ctx, name, limit, func(ctx context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		for j, rec := range records {
 			if r.partitions > 1 && r.partition(rec.Stream) != i {
 				continue
 			}
-			if err := r.reactAs(ctx, tx, rec, name); err != nil {
-				return err
+			c, err := r.react(ctx, rec)
+			if err != nil {
+				return 0, nil, err
 			}
+			return j + 1, c.write(r.app.engine.Store, name), nil
 		}
-		return nil
+		return len(records), nil, nil
 	}, func(err error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -239,9 +289,10 @@ func (r *Reactor) run(ctx context.Context, i int) {
 	})
 }
 
-// reactAs runs the handlers of one event, in the trace of the command that
-// appended it, as the named partition, which records what it skips.
-func (r *Reactor) reactAs(ctx context.Context, tx *sql.Tx, rec store.Record, name string) (err error) {
+// react runs the handlers of one event, in the trace of the command that
+// appended it, returning what they scheduled and gave up on for the caller
+// to store.
+func (r *Reactor) react(ctx context.Context, rec store.Record) (c *cause, err error) {
 	t := r.app.telemetry
 	ctx, span := t.tracer.Start(continuing(ctx, rec.TraceContext), "urdr.react "+r.name, trace.WithSpanKind(trace.SpanKindConsumer),
 		trace.WithAttributes(attribute.String("urdr.reactor", r.name), streamAttr(rec.Stream.String()),
@@ -256,21 +307,21 @@ func (r *Reactor) reactAs(ctx context.Context, tx *sql.Tx, rec store.Record, nam
 		}
 		span.End()
 	}()
-	c := &cause{reactor: r.name, position: rec.Position, tx: tx, origin: following(rec)}
+	c = &cause{reactor: r.name, position: rec.Position, origin: following(rec)}
 	// A command run with ctx, sent or not, follows from the event.
 	ctx = withOrigin(ctx, c.origin)
 	for _, h := range r.handlers[rec.Stream.Type] {
 		err := h(ctx, rec, c)
 		if se := (skipError{}); errors.As(err, &se) {
 			slog.ErrorContext(ctx, "urdr: a reaction gave up on an event", "reactor", r.name, "position", rec.Position, "err", se.err)
-			if err := r.app.engine.Store.Skip(ctx, tx, name, rec.Position, se.err.Error()); err != nil {
-				return err
+			if c.skipped == "" {
+				c.skipped = se.err.Error()
 			}
 			continue
 		}
 		if err != nil {
-			return engine.ApplyError{Err: fmt.Errorf("reactor %s at position %d (%s version %d): %w", r.name, rec.Position, rec.Stream, rec.Version, err)}
+			return nil, engine.ApplyError{Err: fmt.Errorf("reactor %s at position %d (%s version %d): %w", r.name, rec.Position, rec.Stream, rec.Version, err)}
 		}
 	}
-	return nil
+	return c, nil
 }

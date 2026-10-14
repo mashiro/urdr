@@ -275,15 +275,17 @@ func (c *Command[S, M]) Send(ctx context.Context, cause Cause, cmd *M) (res Resu
 }
 
 // Schedule makes Run send the command at a time, on behalf of a reaction:
-// the schedule is stored with the reaction, and the command carries an id
-// derived from the reaction's event.
+// the schedule is stored with the reaction's progress once the reaction
+// ends (not if it fails), and the command carries an id derived from the
+// reaction's event.
 func (c *Command[S, M]) Schedule(ctx context.Context, cause Cause, at time.Time, cmd *M) error {
 	data, err := c.encode(cmd)
 	if err != nil {
 		return err
 	}
 	rc := cause.reaction()
-	return c.app.engine.Store.Schedule(ctx, rc.tx, store.Scheduled{
+	rc.scheduled = append(rc.scheduled, store.Scheduled{
 		Key: rc.nextKey(), Command: c.name, Data: data, Due: at, TraceContext: traceparent(ctx), Origin: rc.origin,
 	})
+	return nil
 }

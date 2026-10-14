@@ -343,3 +343,48 @@ func TestAReactorResumesWhereItStoppedInANewProcess(t *testing.T) {
 		t.Errorf("reactions: first process %d, second %d; want 1 each", first.Load(), second.Load())
 	}
 }
+
+// A reaction that takes long (an external call) after scheduling a command
+// holds up neither commands nor other followers: nothing is written for it
+// until it ends.
+func TestASlowReactionHoldsUpNothingElse(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	release := make(chan struct{})
+	var started atomic.Bool
+	slow := urdr.NewReactor(f.app, "slow")
+	urdr.React(slow, f.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+		if r.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
+			return nil
+		}
+		if err := f.deposit.Schedule(ctx, r, time.Now().Add(time.Hour), depositReq(r.ID, 1)); err != nil {
+			return err
+		}
+		started.Store(true)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil
+	})
+	ledger := urdr.NewBackground(f.app, "ledger")
+	urdr.On(ledger, f.accounts, projectLedger)
+	f.migrate(t, ledgerTable)
+	run(t, f.app)
+	defer close(release)
+
+	if _, err := f.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the reaction is under way", started.Load)
+	short, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	res, err := f.deposit.Execute(short, depositReq("2", 5))
+	if err != nil {
+		t.Fatalf("a command during the reaction: %v", err)
+	}
+	if err := ledger.Await(short, res.Position); err != nil {
+		t.Fatalf("the ledger during the reaction: %v", err)
+	}
+}

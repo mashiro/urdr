@@ -514,8 +514,8 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
   the command's decision, which retrying would not change, so the reaction
   decides what it means. Returning it as an error would retry the event
   forever and hold up the reactor's later events.
-- `Schedule` stores the timer in the reaction's transaction; `Run` sends the
-  command when it is due. A decision (accepted or rejected) clears it; an
+- `Schedule` stores the timer with the reactor's progress once the reaction
+  ends (not when it fails); `Run` sends the command when it is due. A decision (accepted or rejected) clears it; an
   outage, a lost race or a command not bound in this process puts it off,
   from a second doubling up to an hour, without holding up the commands due
   after it. The handler decides at that time whether the command still
@@ -526,13 +526,18 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
   the reactor gave up on, and `Retry(ctx, position)` reacts to one again
   once the cause is fixed (commands it sent before keep their ids).
 - A reaction holds a database connection while it runs, and the commands
-  it sends take another: size the pool for it (§10).
+  it sends take another: size the pool for it (§10). Nothing is written in
+  that connection until the reaction ends, so a slow external call holds
+  no lock and does not hold back other followers' events.
 - `urdr.NewReactor(app, "mail", urdr.Partitions(8))` runs a reactor in
   partitions by stream: a stream's events stay in order, partitions react
   at the same time, and a failing reaction holds up only its partition.
   Each partition records its position as `mail#<i>/8` and takes the
   connections of a reactor. Changing the count goes on from the earliest
-  position of the old partitions, so some events are reacted to again.
+  position of the old partitions, so some events are reacted to again; the
+  old partitions' positions are then dropped, so going back to an earlier
+  count does not resume from where it was left. While processes with the
+  old and the new count run side by side (a rolling deploy), both react.
 
 ## 7. Other services following the events
 

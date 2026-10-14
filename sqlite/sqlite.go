@@ -403,6 +403,45 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 	return n, false, err
 }
 
+// React implements store.Store. The events are read, and react runs,
+// outside any transaction, so that a long reaction does not hold the one
+// write lock; the position is recorded only if it has not moved meanwhile.
+func (s *Store) React(ctx context.Context, reactor string, limit int, react store.ReactFunc) (int, int, bool, error) {
+	from, err := projectionPosition(ctx, s.reader(ctx), reactor)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	records, err := queryRecords(ctx, s.reader(ctx), `SELECT `+recordColumns+` FROM urdr_events WHERE position > ? ORDER BY position LIMIT ?`,
+		from, limit)
+	if err != nil || len(records) == 0 {
+		return 0, 0, false, err
+	}
+	n, write, err := react(ctx, records)
+	if err != nil || n == 0 {
+		return len(records), 0, false, err
+	}
+	err = s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		at, err := projectionPosition(ctx, tx, reactor)
+		if err != nil {
+			return err
+		}
+		if at != from {
+			n = 0 // another process reacted to them meanwhile
+			return nil
+		}
+		if write != nil {
+			if err := write(ctx, tx); err != nil {
+				return err
+			}
+		}
+		return setPosition(ctx, tx, reactor, records[n-1].Position)
+	})
+	if err != nil {
+		return 0, 0, false, err
+	}
+	return len(records), n, false, nil
+}
+
 func projectionPosition(ctx context.Context, q querier, name string) (int64, error) {
 	var position int64
 	err := q.QueryRowContext(ctx, `SELECT position FROM urdr_projections WHERE name = ?`, name).Scan(&position)
@@ -648,19 +687,29 @@ func (s *Store) PutOff(ctx context.Context, key string) error {
 }
 
 // Seed implements store.Store.
-func (s *Store) Seed(ctx context.Context, name, reactor string, current []string) error {
+func (s *Store) Seed(ctx context.Context, reactor string, current []string) error {
 	list, err := json.Marshal(current)
 	if err != nil {
 		return err
 	}
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO urdr_projections (name, position)
-			SELECT ?, position FROM urdr_projections
-			WHERE (name = ? OR substr(name, 1, length(?) + 1) = ? || '#') AND name NOT IN (SELECT value FROM json_each(?))
-			ORDER BY position LIMIT 1
-			ON CONFLICT (name) DO NOTHING`, name, reactor, reactor, reactor, string(list))
-		return err
+		const earlier = `(name = ?1 OR substr(name, 1, length(?1) + 1) = ?1 || '#') AND name NOT IN (SELECT value FROM json_each(?2))`
+		for _, q := range []string{
+			`INSERT INTO urdr_projections (name, position)
+			SELECT c.value, e.position FROM json_each(?2) c
+			CROSS JOIN (SELECT position FROM urdr_projections WHERE ` + earlier + ` ORDER BY position LIMIT 1) e
+			WHERE true ON CONFLICT (name) DO NOTHING`,
+			`DELETE FROM urdr_projections WHERE ` + earlier,
+			`INSERT INTO urdr_skipped (name, position, error, recorded_at)
+			SELECT json_extract(?2, '$[0]'), position, error, recorded_at FROM urdr_skipped WHERE ` + earlier + `
+			ON CONFLICT DO NOTHING`,
+			`DELETE FROM urdr_skipped WHERE ` + earlier,
+		} {
+			if _, err := tx.ExecContext(ctx, q, reactor, string(list)); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

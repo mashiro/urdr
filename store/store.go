@@ -81,6 +81,18 @@ type Store interface {
 	// recorded.
 	Advance(ctx context.Context, projection string, limit int, apply func(context.Context, *sql.Tx, []Record) error) (n int, held bool, err error)
 
+	// React, exclusively for the reactor: reads up to limit events after
+	// its position, as Advance does, and passes them to react outside any
+	// transaction that has written anything, so that react's side effects,
+	// however long they take, neither hold a write lock nor hold back other
+	// transactions' events. react returns how many of the events it is done
+	// with and what to write for them (nil for nothing); then, in one
+	// transaction, React runs write and records the position of the last of
+	// them. It returns how many events it read and how many react was done
+	// with, and whether committed events are held back. An error from react
+	// or write is returned as is, with nothing recorded.
+	React(ctx context.Context, reactor string, limit int, react ReactFunc) (read, done int, held bool, err error)
+
 	// Reached reports whether the projection has passed the event at the
 	// position (ErrUnknownPosition when there is no such event).
 	Reached(ctx context.Context, projection string, position uint64) (bool, error)
@@ -134,13 +146,16 @@ type Store interface {
 	// time it is put off.
 	PutOff(ctx context.Context, key string) error
 
-	// Seed gives the named reactor partition, when it has no position yet,
-	// the earliest position among the reactor's earlier ones: those
-	// recorded under the reactor's name, or under its name followed by "#"
-	// (its partitions), but not under current (its partitions now), so that
-	// repartitioning a reactor goes on from where it was rather than from
-	// the first event.
-	Seed(ctx context.Context, name, reactor string, current []string) error
+	// Seed, in one transaction, moves a reactor onto the names it records
+	// its positions under now (current: its own name, or its partitions'
+	// names), from the names it used before (its name, or its name followed
+	// by "#", not in current): each current name with no position yet
+	// starts from the earliest of the earlier names' positions, the earlier
+	// names' positions are forgotten, and the events they gave up on move to
+	// current[0]. So repartitioning goes on from where the reactor was, and
+	// going back to an earlier partitioning does not resume from where that
+	// one was left.
+	Seed(ctx context.Context, reactor string, current []string) error
 
 	// Progress reports how far the named projection or reactor is.
 	Progress(ctx context.Context, name string) (Progress, error)
@@ -155,6 +170,10 @@ type Store interface {
 	// Purge deletes outcomes older than the retention.
 	Purge(ctx context.Context, retention time.Duration) error
 }
+
+// ReactFunc reacts to events read by React, returning how many of them it is
+// done with and what to write for them.
+type ReactFunc func(ctx context.Context, records []Record) (done int, write func(context.Context, *sql.Tx) error, err error)
 
 // Notice is what Listen announces.
 type Notice int

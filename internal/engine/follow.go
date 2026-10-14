@@ -45,7 +45,11 @@ type Apply func(ctx context.Context, tx *sql.Tx, records []store.Record) error
 // with backoff instead.
 func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop func(error)) {
 	var backoff time.Duration
-	e.follow(ctx, name, BatchSize, apply, func(ae ApplyError) bool {
+	step := func() (bool, bool, error) {
+		n, held, err := e.Store.Advance(ctx, name, BatchSize, apply)
+		return n == BatchSize, held, err
+	}
+	e.follow(ctx, name, step, func(ae ApplyError) bool {
 		if e.Store.IsTransient(ae.Err) {
 			backoff = min(max(backoff*2, minRetry), maxRetry)
 			slog.WarnContext(ctx, "urdr: a projection failed on the database; retrying", "projection", name, "in", backoff, "err", ae.Err)
@@ -64,12 +68,18 @@ func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop fun
 	}, func() { backoff = 0 })
 }
 
-// React runs a reactor until ctx ends: one event per transaction, since a
-// side effect cannot roll back with a failing batch, retrying a failing
-// reaction with backoff. setErr is given the error being retried, then nil.
-func (e *Engine) React(ctx context.Context, name string, apply Apply, setErr func(error)) {
+// React runs a reactor until ctx ends, reading limit events at a time:
+// react is done with some of them (a side effect cannot roll back with a
+// failing batch, so it reacts to one event at a time), and a failing
+// reaction is retried with backoff. setErr is given the error being
+// retried, then nil.
+func (e *Engine) React(ctx context.Context, name string, limit int, react store.ReactFunc, setErr func(error)) {
 	var backoff time.Duration
-	e.follow(ctx, name, 1, apply, func(ae ApplyError) bool {
+	step := func() (bool, bool, error) {
+		read, done, held, err := e.Store.React(ctx, name, limit, react)
+		return read == limit || done < read, held, err
+	}
+	e.follow(ctx, name, step, func(ae ApplyError) bool {
 		setErr(ae.Err)
 		backoff = min(max(backoff*2, minRetry), maxRetry)
 		slog.WarnContext(ctx, "urdr: a reaction failed; retrying", "reactor", name, "in", backoff, "err", ae.Err)
@@ -80,14 +90,15 @@ func (e *Engine) React(ctx context.Context, name string, apply Apply, setErr fun
 	})
 }
 
-// follow advances the named projection or reactor until ctx ends: limit
-// events per transaction through apply. When apply fails on an event,
-// failed decides whether to keep going; ok is called after each success.
-func (e *Engine) follow(ctx context.Context, name string, limit int, apply Apply, failed func(ApplyError) bool, ok func()) {
+// follow advances the named projection or reactor with step until ctx
+// ends; step reports whether there may be more to read at once. When it
+// fails on an event, failed decides whether to keep going; ok is called
+// after each success.
+func (e *Engine) follow(ctx context.Context, name string, step func() (more, held bool, err error), failed func(ApplyError) bool, ok func()) {
 	w := waiter{e: e}
 	for {
 		woken := e.wake.wait()
-		n, held, err := e.Store.Advance(ctx, name, limit, apply)
+		more, held, err := step()
 		if ctx.Err() != nil {
 			return
 		}
@@ -105,7 +116,7 @@ func (e *Engine) follow(ctx context.Context, name string, limit int, apply Apply
 			continue
 		}
 		ok()
-		if n == limit {
+		if more {
 			continue
 		}
 		if !w.wait(ctx, woken, held) {

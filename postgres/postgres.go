@@ -388,7 +388,7 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		records, lastTx, h, err := readAfter(ctx, tx, txID, position, limit)
+		records, txIDs, h, err := readAfter(ctx, tx, txID, position, limit)
 		if err != nil {
 			return err
 		}
@@ -403,13 +403,63 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO urdr_projections (name, tx_id, position) VALUES ($1, $2::xid8, $3)
 			ON CONFLICT (name) DO UPDATE SET tx_id = excluded.tx_id, position = excluded.position`,
-			projection, lastTx, int64(records[n-1].Position)); err != nil {
+			projection, txIDs[n-1], int64(records[n-1].Position)); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, channel, payloadAdvanced)
 		return err
 	})
 	return n, held, err
+}
+
+// React implements store.Store. The transaction it reads in writes nothing
+// until react returns, so it has no transaction id meanwhile and holds back
+// no other transaction's events.
+func (s *Store) React(ctx context.Context, reactor string, limit int, react store.ReactFunc) (int, int, bool, error) {
+	var read, done int
+	var held bool
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('urdr:projection:' || $1, 0))`, reactor); err != nil {
+			return err
+		}
+		txID, position := "0", int64(0)
+		err := tx.QueryRowContext(ctx, `SELECT tx_id::text, position FROM urdr_projections WHERE name = $1`, reactor).Scan(&txID, &position)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		records, txIDs, h, err := readAfter(ctx, tx, txID, position, limit)
+		if err != nil {
+			return err
+		}
+		held = h
+		read = len(records)
+		if read == 0 {
+			return nil
+		}
+		n, write, err := react(ctx, records)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return nil
+		}
+		done = n
+		if write != nil {
+			if err := write(ctx, tx); err != nil {
+				return err
+			}
+		}
+		// Reactors are not awaited, so their advancing is not announced.
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO urdr_projections (name, tx_id, position) VALUES ($1, $2::xid8, $3)
+			ON CONFLICT (name) DO UPDATE SET tx_id = excluded.tx_id, position = excluded.position`,
+			reactor, txIDs[n-1], int64(records[n-1].Position))
+		return err
+	})
+	if err != nil {
+		return 0, 0, false, err
+	}
+	return read, done, held, nil
 }
 
 // querier is a *sql.DB or a *sql.Tx.
@@ -421,16 +471,16 @@ type querier interface {
 // readAfter reads up to limit events after (txID, position) in (tx_id,
 // position) order, only from transactions older than every running one: an
 // event's transaction may commit after one with a later position, and
-// reading by position alone would pass it over. It returns the events, the
-// last one's transaction id, and whether committed events are held back by
-// a running transaction.
-func readAfter(ctx context.Context, q querier, txID string, position int64, limit int) ([]store.Record, string, bool, error) {
+// reading by position alone would pass it over. It returns the events, each
+// one's transaction id, and whether committed events are held back by a
+// running transaction.
+func readAfter(ctx context.Context, q querier, txID string, position int64, limit int) ([]store.Record, []string, bool, error) {
 	// One horizon for both the read and the held check: a transaction in
 	// another database ending between them would otherwise hide events from
 	// both, and its end is not announced here.
 	var horizon string
 	if err := q.QueryRowContext(ctx, `SELECT pg_snapshot_xmin(pg_current_snapshot())::text`).Scan(&horizon); err != nil {
-		return nil, "", false, err
+		return nil, nil, false, err
 	}
 	rows, err := q.QueryContext(ctx, `
 		SELECT tx_id::text, `+recordColumns+` FROM urdr_events
@@ -438,20 +488,22 @@ func readAfter(ctx context.Context, q querier, txID string, position int64, limi
 		ORDER BY tx_id, position
 		LIMIT $4`, txID, position, horizon, limit)
 	if err != nil {
-		return nil, "", false, err
+		return nil, nil, false, err
 	}
 	defer func() { _ = rows.Close() }()
 	var records []store.Record
+	var txIDs []string
 	for rows.Next() {
 		var r store.Record
 		if err := scanRecord(rows, &r, &txID); err != nil {
-			return nil, "", false, err
+			return nil, nil, false, err
 		}
 		records = append(records, r)
+		txIDs = append(txIDs, txID)
 		position = int64(r.Position)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, "", false, err
+		return nil, nil, false, err
 	}
 	var held bool
 	if len(records) < limit {
@@ -459,10 +511,10 @@ func readAfter(ctx context.Context, q querier, txID string, position int64, limi
 			SELECT EXISTS (SELECT FROM urdr_events
 			WHERE (tx_id, position) > ($1::xid8, $2) AND tx_id >= $3::xid8)`,
 			txID, position, horizon).Scan(&held); err != nil {
-			return nil, "", false, err
+			return nil, nil, false, err
 		}
 	}
-	return records, txID, held, nil
+	return records, txIDs, held, nil
 }
 
 // ReadAfter implements store.Store.
@@ -708,14 +760,27 @@ func (s *Store) Reached(ctx context.Context, projection string, position uint64)
 }
 
 // Seed implements store.Store.
-func (s *Store) Seed(ctx context.Context, name, reactor string, current []string) error {
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO urdr_projections (name, tx_id, position)
-		SELECT $1, tx_id, position FROM urdr_projections
-		WHERE (name = $2 OR left(name, length($2) + 1) = $2 || '#') AND name <> ALL ($3::text[])
-		ORDER BY tx_id, position LIMIT 1
-		ON CONFLICT (name) DO NOTHING`, name, reactor, current)
-	return err
+func (s *Store) Seed(ctx context.Context, reactor string, current []string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		const earlier = `(name = $1 OR left(name, length($1) + 1) = $1 || '#') AND name <> ALL ($2::text[])`
+		for _, q := range []string{
+			`INSERT INTO urdr_projections (name, tx_id, position)
+			SELECT c.name, e.tx_id, e.position FROM unnest($2::text[]) AS c(name)
+			CROSS JOIN (SELECT tx_id, position FROM urdr_projections WHERE ` + earlier + `
+			            ORDER BY tx_id, position LIMIT 1) e
+			ON CONFLICT (name) DO NOTHING`,
+			`DELETE FROM urdr_projections WHERE ` + earlier,
+			`INSERT INTO urdr_skipped (name, position, error, recorded_at)
+			SELECT ($2::text[])[1], position, error, recorded_at FROM urdr_skipped WHERE ` + earlier + `
+			ON CONFLICT DO NOTHING`,
+			`DELETE FROM urdr_skipped WHERE ` + earlier,
+		} {
+			if _, err := tx.ExecContext(ctx, q, reactor, current); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // Progress implements store.Store.

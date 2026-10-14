@@ -122,3 +122,73 @@ func TestRepartitioningGoesOnFromWhereTheReactorWas(t *testing.T) {
 		t.Errorf("reactions = %d, want 4: the old ones not repeated", count)
 	}
 }
+
+// Going back to a partitioning used before goes on from where the reactor
+// is, not from where that partitioning was left.
+func TestRepartitioningBackDoesNotReactAgain(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	f.migrate(t)
+	var mu sync.Mutex
+	count := 0
+	// process runs the reactor in n partitions until it has passed a new
+	// deposit.
+	process := func(n int, amount int64) {
+		app := urdr.New(f.another())
+		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+		deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
+		var opts []urdr.ReactorOption
+		if n > 1 {
+			opts = append(opts, urdr.Partitions(n))
+		}
+		mail := urdr.NewReactor(app, "mail", opts...)
+		urdr.React(mail, accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+			mu.Lock()
+			defer mu.Unlock()
+			count++
+			return nil
+		})
+		running, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			app.Run(running)
+			close(done)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+		res, err := deposit.Execute(ctx, depositReq(strconv.Itoa(int(amount)), amount))
+		if err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "every partition passes the deposit", func() bool {
+			if n == 1 {
+				return passed(t, f.db, "mail", res.Position)
+			}
+			for i := range n {
+				if !passed(t, f.db, "mail#"+strconv.Itoa(i)+"/"+strconv.Itoa(n), res.Position) {
+					return false
+				}
+			}
+			return true
+		})
+	}
+	process(1, 1)
+	process(3, 2)
+	process(1, 3)
+	process(3, 4)
+	mu.Lock()
+	defer mu.Unlock()
+	if count != 4 {
+		t.Errorf("reactions = %d, want 4: none repeated", count)
+	}
+	var names int
+	if err := f.db.QueryRow(`SELECT count(*) FROM urdr_projections WHERE name LIKE 'mail%'`).Scan(&names); err != nil {
+		t.Fatal(err)
+	}
+	if names != 3 {
+		t.Errorf("positions recorded under %d names, want the 3 partitions'", names)
+	}
+}
