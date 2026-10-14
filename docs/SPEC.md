@@ -190,24 +190,15 @@ Not built now; the design only keeps it open:
 2. (Done) Reactors, process managers and subscriptions (§6).
 3. (Done) Snapshots (§7) and upcasters (§4).
    Then: telemetry over OpenTelemetry (§8).
-4. (Planned) What event sourcing commonly offers and urdr does not yet:
-   - Rebuilding a projection: today its recorded position and its tables
-     are deleted by hand, and it then starts over from the first event.
-   - Event metadata: causation and correlation ids (which event or request
-     a command and its events came from), and who acted. Today only the
-     time an event was stored is recorded; a command a reaction sends
-     carries its causing event's position only in its id.
-   - Reading a stream's history: urdr reads it internally but exposes no
-     API for it.
-   - A stream's state at a past version: built internally (replaying a
-     repeated command) but not exposed.
-   - Deleting or archiving streams.
-   - Subscribing to selected event types, rather than every event of the
-     exposed stream types.
-
-   The first three are likely needed first: rebuilding after a
-   projection's logic changes, tracing what led to what, and inspecting a
-   stream.
+4. (Done) What event sourcing commonly offers, for running applications:
+   rebuilding, resuming and retrying projections and reactors; event
+   metadata (causation, correlation, actor); a stream's history and its
+   state at a past version; deleting streams; subscribing to selected
+   event types, with a Go subscriber; lag and health; partitioned
+   reactors; commands on two streams; given/when/then testing; the SQLite
+   adapter; protoc-gen-urdr; and request validation in the example.
+   Consistency across more than two streams (DCB) was left out on purpose:
+   urdr favours CQRS convenience over strict event sourcing.
 
 ## Not in scope (unless the owner adds it)
 

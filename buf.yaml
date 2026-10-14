@@ -3,6 +3,8 @@ modules:
   - path: proto
   - path: examples/cart/proto
   - path: testdata/proto
+deps:
+  - buf.build/bufbuild/protovalidate
 lint:
   use: [STANDARD]
 breaking:

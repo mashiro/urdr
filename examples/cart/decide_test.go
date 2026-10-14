@@ -28,8 +28,6 @@ func TestAddingAnItem(t *testing.T) {
 	if d.State.Lines["apple"] != 2 {
 		t.Errorf("lines = %v", d.State.Lines)
 	}
-	urdrtest.Decide(t, cart.Cart.AddItem, nil, addItem("42", "apple", 0)).
-		ThenRejected(connect.CodeInvalidArgument)
 }
 
 func TestRemovingAnItemRemovesAllOfIt(t *testing.T) {

@@ -43,6 +43,11 @@ func add(quantity int32) *cartv1.AddItemRequest {
 	return cartv1.AddItemRequest_builder{CartId: "1", Sku: "apple", Quantity: quantity}.Build()
 }
 
+// remove is rejected on an empty cart.
+func remove() *cartv1.RemoveItemRequest {
+	return cartv1.RemoveItemRequest_builder{CartId: "1", Sku: "apple"}.Build()
+}
+
 func added(quantity int32) *cartv1.CartEvent {
 	return cartv1.CartEvent_builder{ItemAdded: cartv1.ItemAdded_builder{Sku: "apple", Quantity: quantity}.Build()}.Build()
 }
@@ -58,7 +63,7 @@ func TestThenReportsOtherEvents(t *testing.T) {
 
 func TestThenReportsARejection(t *testing.T) {
 	got := failures(t, func(tb testing.TB) {
-		urdrtest.Decide(tb, cart.Cart.AddItem, nil, add(0)).Then(added(0))
+		urdrtest.Decide(tb, cart.Cart.RemoveItem, nil, remove()).Then()
 	})
 	if len(got) != 1 {
 		t.Errorf("failures = %v, want the rejection", got)
@@ -67,7 +72,7 @@ func TestThenReportsARejection(t *testing.T) {
 
 func TestThenRejectedReportsAnotherCodeOrAnAcceptance(t *testing.T) {
 	got := failures(t, func(tb testing.TB) {
-		urdrtest.Decide(tb, cart.Cart.AddItem, nil, add(0)).ThenRejected(connect.CodeFailedPrecondition)
+		urdrtest.Decide(tb, cart.Cart.RemoveItem, nil, remove()).ThenRejected(connect.CodeInvalidArgument)
 	})
 	if len(got) != 1 {
 		t.Errorf("failures = %v, want one for the code", got)

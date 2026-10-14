@@ -226,6 +226,33 @@ outage, a lost race or a cancellation (`Internal`, `Unavailable`,
 with the same id. Ids an application gives and ids urdr derives for
 reactions (§6) are kept apart, so neither can take the other's.
 
+### Validating requests
+
+A request's shape (a required id, a positive quantity) is checked by
+protovalidate, from rules in the proto, before the command runs; what
+depends on the state (removing an item that is not in the cart) is the
+handler's decision. The example application does this:
+
+```proto
+import "buf/validate/validate.proto";
+
+message AddItemRequest {
+  string cart_id = 1 [(buf.validate.field).string.min_len = 1];
+  int32 quantity = 3 [(buf.validate.field).int32.gt = 0];
+}
+```
+
+```go
+srv := connect.NewServer(append(slices.Clip(interceptors), validate.NewServerInterceptor())...)
+```
+
+`connectrpc.com/validate` answers a request breaking a rule with
+`InvalidArgument` and the violations as error details. buf needs the
+rules' proto as a dependency (`deps: [buf.build/bufbuild/protovalidate]`
+in `buf.yaml`, then `buf dep update`). A command a reactor sends or
+schedules does not pass through RPC interceptors, so a rule it must keep
+belongs in the handler too.
+
 ### Generating the wiring
 
 `protoc-gen-urdr` writes the lines above from the proto. Mark each command

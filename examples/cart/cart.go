@@ -8,9 +8,11 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"slices"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	"connectrpc.com/validate"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
@@ -40,9 +42,6 @@ func (c Cart) Apply(e *cartv1.CartEvent) Cart {
 }
 
 func (c Cart) AddItem(_ context.Context, cmd *cartv1.AddItemRequest) ([]*cartv1.CartEvent, error) {
-	if cmd.GetQuantity() <= 0 {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "quantity must be positive")
-	}
 	return urdr.Events(cartv1.CartEvent_builder{
 		ItemAdded: cartv1.ItemAdded_builder{Sku: cmd.GetSku(), Quantity: cmd.GetQuantity()}.Build(),
 	}.Build()), nil
@@ -117,7 +116,7 @@ var _ cartv1connect.CartServiceHandler = (*Server)(nil)
 // New wires the application on the pool and creates its tables. It returns
 // the App, for the caller to run, and an HTTP handler serving the
 // CartService and the cart events for other services to follow, through the
-// interceptors.
+// interceptors, after checking each request against its proto's rules.
 func New(ctx context.Context, pool *pgxpool.Pool, interceptors ...connect.ServerInterceptor) (*urdr.App, http.Handler, error) {
 	store := postgres.New(pool)
 	db := store.DB()
@@ -141,7 +140,10 @@ func New(ctx context.Context, pool *pgxpool.Pool, interceptors ...connect.Server
 		totals: totals,
 		db:     db,
 	}
-	srv := connect.NewServer(interceptors...)
+	// protovalidate checks the requests' fields against the rules in the
+	// proto, inside the caller's interceptors (so a rejected request is
+	// still traced) and before the handlers run.
+	srv := connect.NewServer(append(slices.Clip(interceptors), validate.NewServerInterceptor())...)
 	cartv1connect.RegisterCartServiceHandler(srv, server)
 	urdrv1connect.RegisterEventServiceHandler(srv, urdr.NewEventService(app, carts))
 	mux := http.NewServeMux()

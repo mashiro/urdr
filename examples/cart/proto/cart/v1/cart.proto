@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package cart.v1;
 
+import "buf/validate/validate.proto";
 import "urdr/v1/options.proto";
 
 // A shopping cart, urdr's example application.
@@ -16,17 +17,18 @@ service CartService {
   rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
 }
 
+// The fields' rules are checked by protovalidate before the command runs.
 message AddItemRequest {
-  string cart_id = 1;
-  string sku = 2;
-  int32 quantity = 3;
+  string cart_id = 1 [(buf.validate.field).string.min_len = 1];
+  string sku = 2 [(buf.validate.field).string.min_len = 1];
+  int32 quantity = 3 [(buf.validate.field).int32.gt = 0];
   // Optional; a request sent again with the same id gets the first outcome.
   string command_id = 4;
 }
 
 message RemoveItemRequest {
-  string cart_id = 1;
-  string sku = 2;
+  string cart_id = 1 [(buf.validate.field).string.min_len = 1];
+  string sku = 2 [(buf.validate.field).string.min_len = 1];
   string command_id = 3;
 }
 
