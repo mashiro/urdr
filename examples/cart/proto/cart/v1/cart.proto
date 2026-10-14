@@ -2,10 +2,16 @@ syntax = "proto3";
 
 package cart.v1;
 
+import "urdr/v1/options.proto";
+
 // A shopping cart, urdr's example application.
 service CartService {
-  rpc AddItem(AddItemRequest) returns (AddItemResponse);
-  rpc RemoveItem(RemoveItemRequest) returns (RemoveItemResponse);
+  rpc AddItem(AddItemRequest) returns (AddItemResponse) {
+    option (urdr.v1.command) = {stream_id: "cart_id", command_id: "command_id"};
+  }
+  rpc RemoveItem(RemoveItemRequest) returns (RemoveItemResponse) {
+    option (urdr.v1.command) = {stream_id: "cart_id", command_id: "command_id"};
+  }
   rpc GetCart(GetCartRequest) returns (GetCartResponse);
   rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
 }

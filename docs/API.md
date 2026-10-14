@@ -226,6 +226,56 @@ outage, a lost race or a cancellation (`Internal`, `Unavailable`,
 with the same id. Ids an application gives and ids urdr derives for
 reactions (§6) are kept apart, so neither can take the other's.
 
+### Generating the wiring
+
+`protoc-gen-urdr` writes the lines above from the proto. Mark each command
+RPC with the field holding its stream id, and its command id field if it has
+one:
+
+```proto
+import "urdr/v1/options.proto";
+
+service CartService {
+  rpc AddItem(AddItemRequest) returns (AddItemResponse) {
+    option (urdr.v1.command) = {stream_id: "cart_id", command_id: "command_id"};
+  }
+  rpc GetCart(GetCartRequest) returns (GetCartResponse);
+}
+```
+
+It writes `New<RPC>Command(stream, handler)`, `Respond<RPC>(command)` when
+the response has `uint64 version` and `uint64 position` fields, and
+`<Service>Commands`, whose methods serve the command RPCs. The service
+embeds it and implements only the queries:
+
+```go
+type cartServer struct {
+	cartv1.CartServiceCommands
+	totals *urdr.Background
+	db     *sql.DB
+}
+
+server := &cartServer{
+	CartServiceCommands: cartv1.CartServiceCommands{
+		AddItemHandler:    cartv1.RespondAddItem(cartv1.NewAddItemCommand(carts, Cart.AddItem)),
+		RemoveItemHandler: cartv1.RespondRemoveItem(cartv1.NewRemoveItemCommand(carts, Cart.RemoveItem)),
+	},
+	totals: totals,
+	db:     db,
+}
+```
+
+A response of another shape takes `urdr.Respond` with a function, as
+above; a command on two streams is bound with `NewCommand2` by hand. Run
+the plugin with buf next to `protoc-gen-go`:
+
+```yaml
+plugins:
+  - local: [go, run, github.com/mashiro/urdr/cmd/protoc-gen-urdr]
+    out: gen
+    opt: [paths=source_relative]
+```
+
 ## 4. Projections
 
 A projection is created as inline (`urdr.NewInline`, in the command's
@@ -711,6 +761,7 @@ Not checkable by types: that a handler calls no external service.
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `Decide2`, `Run`, `Settle` |
 | `github.com/mashiro/urdr/postgres/pgtest` | An empty PostgreSQL database per test |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Decode` |
+| `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing command wiring from `(urdr.v1.command)` options |
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService` |
 | `github.com/mashiro/urdr/examples/cart` | The shopping-cart example |

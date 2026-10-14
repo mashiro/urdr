@@ -106,10 +106,10 @@ func projectTotals(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*cartv1.Cart
 
 // Server implements the CartService.
 type Server struct {
-	addItem    urdr.Handler[cartv1.AddItemRequest, cartv1.AddItemResponse]
-	removeItem urdr.Handler[cartv1.RemoveItemRequest, cartv1.RemoveItemResponse]
-	totals     *urdr.Background
-	db         *sql.DB
+	// The command RPCs, from protoc-gen-urdr.
+	cartv1.CartServiceCommands
+	totals *urdr.Background
+	db     *sql.DB
 }
 
 var _ cartv1connect.CartServiceHandler = (*Server)(nil)
@@ -134,18 +134,10 @@ func New(ctx context.Context, pool *pgxpool.Pool, interceptors ...connect.Server
 		return nil, nil, err
 	}
 	server := &Server{
-		addItem: urdr.Respond(
-			urdr.NewCommand(carts, (*cartv1.AddItemRequest).GetCartId, Cart.AddItem,
-				urdr.CommandID((*cartv1.AddItemRequest).GetCommandId)),
-			func(r urdr.Result[Cart]) *cartv1.AddItemResponse {
-				return cartv1.AddItemResponse_builder{Version: r.Version, Position: r.Position}.Build()
-			}),
-		removeItem: urdr.Respond(
-			urdr.NewCommand(carts, (*cartv1.RemoveItemRequest).GetCartId, Cart.RemoveItem,
-				urdr.CommandID((*cartv1.RemoveItemRequest).GetCommandId)),
-			func(r urdr.Result[Cart]) *cartv1.RemoveItemResponse {
-				return cartv1.RemoveItemResponse_builder{Version: r.Version, Position: r.Position}.Build()
-			}),
+		CartServiceCommands: cartv1.CartServiceCommands{
+			AddItemHandler:    cartv1.RespondAddItem(cartv1.NewAddItemCommand(carts, Cart.AddItem)),
+			RemoveItemHandler: cartv1.RespondRemoveItem(cartv1.NewRemoveItemCommand(carts, Cart.RemoveItem)),
+		},
 		totals: totals,
 		db:     db,
 	}
@@ -155,14 +147,6 @@ func New(ctx context.Context, pool *pgxpool.Pool, interceptors ...connect.Server
 	mux := http.NewServeMux()
 	connecthttp.Mount(mux, srv)
 	return app, mux, nil
-}
-
-func (s *Server) AddItem(ctx context.Context, req *cartv1.AddItemRequest) (*cartv1.AddItemResponse, error) {
-	return s.addItem(ctx, req)
-}
-
-func (s *Server) RemoveItem(ctx context.Context, req *cartv1.RemoveItemRequest) (*cartv1.RemoveItemResponse, error) {
-	return s.removeItem(ctx, req)
 }
 
 func (s *Server) GetCart(ctx context.Context, req *cartv1.GetCartRequest) (*cartv1.GetCartResponse, error) {

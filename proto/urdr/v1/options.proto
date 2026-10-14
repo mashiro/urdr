@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+package urdr.v1;
+
+import "google/protobuf/descriptor.proto";
+
+extend google.protobuf.MethodOptions {
+  // Marks an RPC as a command, for protoc-gen-urdr to bind.
+  CommandOptions command = 50710;
+}
+
+// How protoc-gen-urdr binds a command RPC.
+message CommandOptions {
+  // The request's field naming the stream id, e.g. "cart_id".
+  string stream_id = 1;
+  // The request's field holding the command id, if it has one.
+  string command_id = 2;
+}

@@ -17,3 +17,6 @@ plugins:
   - remote: buf.build/connectrpc/go:v2.0.0
     out: .
     opt: [module=github.com/mashiro/urdr]
+  - local: [go, run, ./cmd/protoc-gen-urdr]
+    out: .
+    opt: [module=github.com/mashiro/urdr]
