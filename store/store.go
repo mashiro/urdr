@@ -79,8 +79,11 @@ type Store interface {
 	// run when due; a key already scheduled keeps its first schedule.
 	Schedule(ctx context.Context, tx *sql.Tx, s Scheduled) error
 
-	// Due returns up to limit scheduled commands that are due, and how long
-	// until the earliest later one is (negative when there is none).
+	// Due returns up to limit scheduled commands that are due, claiming
+	// them for a while so that another process's Due does not return them
+	// too (one not unscheduled or put off in that time is due again), and
+	// how long until the earliest later one is (negative when there is
+	// none).
 	Due(ctx context.Context, limit int) (due []Scheduled, next time.Duration, err error)
 
 	// Unschedule deletes a scheduled command.

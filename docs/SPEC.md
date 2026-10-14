@@ -146,6 +146,9 @@ Not built now; the design only keeps it open:
   concurrency is decided by the database.
 - Projections, reactors and process managers record their position in the
   database, so another process can take one over.
+- A due scheduled command is claimed by the process that runs it, so two
+  processes do not both run it; a claim left by a process that stopped
+  runs out after a minute.
 
 ## 10. Milestones
 

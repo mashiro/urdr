@@ -211,6 +211,37 @@ func TestAPutOffCommandWaitsAndDoesNotHoldUpTheOthers(t *testing.T) {
 	}
 }
 
+func TestDueClaimsWhatItReturns(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := postgres.New(pgtest.Pool(t))
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Schedule(ctx, tx, store.Scheduled{Key: "k", Command: "c", Data: []byte{}, Due: time.Now().Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	first, _, err := s.Due(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another process asking now gets nothing.
+	second, _, err := s.Due(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first) != 1 || len(second) != 0 {
+		t.Errorf("due = %d then %d, want 1 then 0", len(first), len(second))
+	}
+}
+
 func TestPurgeDeletesExpiredCommandIDs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

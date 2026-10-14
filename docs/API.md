@@ -573,7 +573,8 @@ module.
 - Read events after any event's position in the same order, for
   subscriptions.
 - Record skipped events and scheduled commands in a reactor's transaction;
-  return due commands and when the next one is due, by the database's clock;
+  return due commands and when the next one is due, by the database's clock,
+  claiming the due ones for a while so two processes do not both run them;
   put off a command that failed, longer each time.
 - Tell apart, when announcing, appended events (which wake projections,
   reactors and subscriptions) from projections advancing (which wake only

@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	_ "embed"
 	"errors"
+	"slices"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -362,6 +363,9 @@ func (s *Store) Schedule(ctx context.Context, tx *sql.Tx, sc store.Scheduled) er
 	return err
 }
 
+// claim is how long Due keeps the commands it returns from other processes.
+const claim = time.Minute
+
 // Due implements store.Store.
 func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Duration, error) {
 	var due []store.Scheduled
@@ -369,9 +373,18 @@ func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Dur
 	// One transaction, so both queries compare with the same now(): a
 	// command falling due between them would otherwise be in neither.
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		// Claimed for a while, so that another process does not run them
+		// too; one left claimed by a process that stopped runs once the
+		// claim runs out.
 		rows, err := tx.QueryContext(ctx, `
-			SELECT key, command, data, due_at, trace_context, caused_by, correlation_id, actor FROM urdr_schedule WHERE coalesce(retry_at, due_at) <= now()
-			ORDER BY coalesce(retry_at, due_at) LIMIT $1`, limit)
+			WITH due AS (
+				SELECT key FROM urdr_schedule WHERE coalesce(retry_at, due_at) <= now()
+				ORDER BY coalesce(retry_at, due_at) LIMIT $1 FOR UPDATE SKIP LOCKED
+			)
+			UPDATE urdr_schedule s SET retry_at = now() + $2 * interval '1 microsecond'
+			FROM due WHERE s.key = due.key
+			RETURNING s.key, s.command, s.data, s.due_at, s.trace_context, s.caused_by, s.correlation_id, s.actor`,
+			limit, claim.Microseconds())
 		if err != nil {
 			return err
 		}
@@ -387,6 +400,7 @@ func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Dur
 		if err := rows.Err(); err != nil {
 			return err
 		}
+		slices.SortFunc(due, func(a, b store.Scheduled) int { return a.Due.Compare(b.Due) })
 		// Measured by the database's clock, which due times are compared
 		// with.
 		var seconds sql.NullFloat64
