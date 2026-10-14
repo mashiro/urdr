@@ -39,8 +39,9 @@ type Store struct {
 
 	mu        sync.Mutex
 	listeners map[*listener]struct{}
-	// locks are the reactors' locks in this process (React).
-	locks map[string]*sync.Mutex
+	// locks are the reactors' locks in this process (React), each a
+	// channel holding one token while taken.
+	locks map[string]chan struct{}
 	// savepoints numbers the savepoints of nested transactions.
 	savepoints atomic.Int64
 }
@@ -60,7 +61,7 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Store{db: db, listeners: map[*listener]struct{}{}, locks: map[string]*sync.Mutex{}}, nil
+	return &Store{db: db, listeners: map[*listener]struct{}{}, locks: map[string]chan struct{}{}}, nil
 }
 
 // DB is the database, for the application's queries and migrations. Its
@@ -418,7 +419,10 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 // only the first to finish moves the position, since it moves only from
 // where it was read (what the reactions wrote is kept either way).
 func (s *Store) React(ctx context.Context, reactor string, limit int, react store.ReactFunc) (read, done int, held bool, err error) {
-	unlock := s.lock(reactor)
+	unlock, err := s.lock(ctx, reactor)
+	if err != nil {
+		return 0, 0, false, err
+	}
 	defer unlock()
 	from, err := projectionPosition(ctx, s.reader(ctx), reactor)
 	if err != nil {
@@ -465,7 +469,10 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 
 // RetryReaction implements store.Store.
 func (s *Store) RetryReaction(ctx context.Context, name string, position uint64, react store.RetryFunc) error {
-	unlock := s.lock(name)
+	unlock, err := s.lock(ctx, name)
+	if err != nil {
+		return err
+	}
 	defer unlock()
 	var skipped bool
 	if err := s.reader(ctx).QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM urdr_skipped WHERE name = ? AND position = ?)`,
@@ -496,18 +503,22 @@ func (s *Store) RetryReaction(ctx context.Context, name string, position uint64,
 	})
 }
 
-// lock takes the named reactor's lock in this process, returning what
-// releases it.
-func (s *Store) lock(name string) func() {
+// lock takes the named reactor's lock in this process, waiting no longer
+// than ctx, and returns what releases it.
+func (s *Store) lock(ctx context.Context, name string) (func(), error) {
 	s.mu.Lock()
 	l, ok := s.locks[name]
 	if !ok {
-		l = &sync.Mutex{}
+		l = make(chan struct{}, 1)
 		s.locks[name] = l
 	}
 	s.mu.Unlock()
-	l.Lock()
-	return l.Unlock
+	select {
+	case l <- struct{}{}:
+		return func() { <-l }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // behind reports whether there are events after the projection's position.

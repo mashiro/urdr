@@ -48,6 +48,10 @@ message Progress {
   // Why it stopped, or the error it is retrying, in the serving process;
   // empty when it runs fine.
   string error = 6;
+  // Whether a background projection has stopped in the serving process
+  // (error says why) and waits for ResumeProjection, SkipFailedEvent or
+  // RebuildProjection, rather than retrying by itself.
+  bool stopped = 7;
 }
 
 message RebuildProjectionRequest {

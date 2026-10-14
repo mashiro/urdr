@@ -53,7 +53,7 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 		if !stopped {
 			failing = b.retryingErr()
 		}
-		p, err := a.progress(ctx, b.name, failing)
+		p, err := a.progress(ctx, b.name, failing, b.name)
 		if err != nil {
 			return Status{}, err
 		}
@@ -62,17 +62,15 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 	}
 	for _, r := range a.reactors {
 		for i, name := range r.followerNames() {
-			p, err := a.progress(ctx, name, r.partitionErr(i))
-			if err != nil {
-				return Status{}, err
-			}
 			// What a reactor gave up on is recorded under its name, and
 			// counted on its first partition.
-			p.Skipped = 0
+			skippedAs := ""
 			if i == 0 {
-				if p.Skipped, err = a.skippedCount(ctx, r.name); err != nil {
-					return Status{}, err
-				}
+				skippedAs = r.name
+			}
+			p, err := a.progress(ctx, name, r.partitionErr(i), skippedAs)
+			if err != nil {
+				return Status{}, err
 			}
 			s.Reactors = append(s.Reactors, p)
 		}
@@ -85,31 +83,26 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 	return s, nil
 }
 
-func (a *App) progress(ctx context.Context, name string, failing error) (Progress, error) {
-	st := a.engine.Store
-	p, err := st.Progress(ctx, name)
+// progress reports how far the named projection or reactor partition is,
+// with the events skipped under skippedAs (none when it is empty).
+func (a *App) progress(ctx context.Context, name string, failing error, skippedAs string) (Progress, error) {
+	p, err := a.engine.Store.Progress(ctx, name)
 	if err != nil {
 		return Progress{}, engine.Failure(err)
 	}
-	skipped, err := a.skippedCount(ctx, name)
-	if err != nil {
-		return Progress{}, err
+	var skipped int
+	if skippedAs != "" {
+		list, err := a.engine.Store.Skipped(ctx, skippedAs)
+		if err != nil {
+			return Progress{}, engine.Failure(err)
+		}
+		skipped = len(list)
 	}
 	out := Progress{Name: name, Position: p.Position, Behind: p.Behind, Skipped: skipped, Err: failing}
 	if !p.Oldest.IsZero() {
 		out.Lag = max(time.Since(p.Oldest), 0)
 	}
 	return out, nil
-}
-
-// skippedCount counts the events the named projection or reactor gave up
-// on.
-func (a *App) skippedCount(ctx context.Context, name string) (int, error) {
-	skipped, err := a.engine.Store.Skipped(ctx, name)
-	if err != nil {
-		return 0, engine.Failure(err)
-	}
-	return len(skipped), nil
 }
 
 // Check reports whether the application is healthy, for a health or
@@ -139,7 +132,7 @@ func (a *App) observeStatus(meter metric.Meter) {
 	lag, _ := meter.Float64ObservableGauge("urdr.lag", metric.WithUnit("s"),
 		metric.WithDescription("How long ago the oldest event a background projection or reactor has not passed was stored."))
 	stopped, _ := meter.Int64ObservableGauge("urdr.stopped",
-		metric.WithDescription("1 when a background projection has stopped, or a reactor is retrying, in this process."))
+		metric.WithDescription("1 when a background projection has stopped or is retrying, or a reactor is retrying, in this process."))
 	skipped, _ := meter.Int64ObservableGauge("urdr.skipped",
 		metric.WithDescription("Events a background projection or reactor gave up on."))
 	overdue, _ := meter.Int64ObservableGauge("urdr.scheduled.overdue",

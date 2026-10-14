@@ -64,6 +64,7 @@ func progressMessages(ps []Progress) []*urdrv1.Progress {
 			Lag:      durationpb.New(p.Lag),
 			Skipped:  uint32(p.Skipped),
 			Error:    msg,
+			Stopped:  p.Stopped,
 		}.Build()
 	}
 	return out

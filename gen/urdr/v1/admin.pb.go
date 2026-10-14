@@ -164,6 +164,7 @@ type Progress struct {
 	xxx_hidden_Lag      *durationpb.Duration   `protobuf:"bytes,4,opt,name=lag,proto3"`
 	xxx_hidden_Skipped  uint32                 `protobuf:"varint,5,opt,name=skipped,proto3"`
 	xxx_hidden_Error    string                 `protobuf:"bytes,6,opt,name=error,proto3"`
+	xxx_hidden_Stopped  bool                   `protobuf:"varint,7,opt,name=stopped,proto3"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -235,6 +236,13 @@ func (x *Progress) GetError() string {
 	return ""
 }
 
+func (x *Progress) GetStopped() bool {
+	if x != nil {
+		return x.xxx_hidden_Stopped
+	}
+	return false
+}
+
 func (x *Progress) SetName(v string) {
 	x.xxx_hidden_Name = v
 }
@@ -257,6 +265,10 @@ func (x *Progress) SetSkipped(v uint32) {
 
 func (x *Progress) SetError(v string) {
 	x.xxx_hidden_Error = v
+}
+
+func (x *Progress) SetStopped(v bool) {
+	x.xxx_hidden_Stopped = v
 }
 
 func (x *Progress) HasLag() bool {
@@ -285,6 +297,10 @@ type Progress_builder struct {
 	// Why it stopped, or the error it is retrying, in the serving process;
 	// empty when it runs fine.
 	Error string
+	// Whether a background projection has stopped in the serving process
+	// (error says why) and waits for ResumeProjection, SkipFailedEvent or
+	// RebuildProjection, rather than retrying by itself.
+	Stopped bool
 }
 
 func (b0 Progress_builder) Build() *Progress {
@@ -297,6 +313,7 @@ func (b0 Progress_builder) Build() *Progress {
 	x.xxx_hidden_Lag = b.Lag
 	x.xxx_hidden_Skipped = b.Skipped
 	x.xxx_hidden_Error = b.Error
+	x.xxx_hidden_Stopped = b.Stopped
 	return m0
 }
 
@@ -1099,14 +1116,15 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x11GetStatusResponse\x123\n" +
 	"\vprojections\x18\x01 \x03(\v2\x11.urdr.v1.ProgressR\vprojections\x12-\n" +
 	"\breactors\x18\x02 \x03(\v2\x11.urdr.v1.ProgressR\breactors\x12\x18\n" +
-	"\aoverdue\x18\x03 \x01(\rR\aoverdue\"\xaf\x01\n" +
+	"\aoverdue\x18\x03 \x01(\rR\aoverdue\"\xc9\x01\n" +
 	"\bProgress\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
 	"\bposition\x18\x02 \x01(\x04R\bposition\x12\x16\n" +
 	"\x06behind\x18\x03 \x01(\x04R\x06behind\x12+\n" +
 	"\x03lag\x18\x04 \x01(\v2\x19.google.protobuf.DurationR\x03lag\x12\x18\n" +
 	"\askipped\x18\x05 \x01(\rR\askipped\x12\x14\n" +
-	"\x05error\x18\x06 \x01(\tR\x05error\".\n" +
+	"\x05error\x18\x06 \x01(\tR\x05error\x12\x18\n" +
+	"\astopped\x18\a \x01(\bR\astopped\".\n" +
 	"\x18RebuildProjectionRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\"\x1b\n" +
 	"\x19RebuildProjectionResponse\"-\n" +

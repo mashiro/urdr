@@ -665,7 +665,8 @@ reactor) and `urdr.reactions.failed` (by reactor). Once `Run` has started,
 each background projection and reactor (by `urdr.projection` or
 `urdr.reactor`) also reports `urdr.lag.events` (events not passed yet),
 `urdr.lag` (seconds since the oldest of them was stored), `urdr.stopped`
-(1 when stopped, or retrying, in this process) and `urdr.skipped`; and
+(1 when stopped, or retrying, in this process; `Progress.Stopped`, and
+`stopped` in the admin API, tells them apart) and `urdr.skipped`; and
 `urdr.scheduled.overdue` counts scheduled commands due and not yet run.
 They are read from the database when collected. urdr logs through `slog`;
 bridging `slog` to OpenTelemetry (as the example does) puts the logs in the
