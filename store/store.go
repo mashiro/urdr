@@ -65,6 +65,12 @@ type Store interface {
 	// is the database rejecting a duplicate unique value.
 	IsUniqueViolation(err error) bool
 
+	// IsTransient reports whether an error, e.g. from a projection's
+	// handler, is the database failing for a while (a lost connection, a
+	// deadlock, a serialization failure, a busy database) rather than
+	// refusing what was done: doing it again may succeed.
+	IsTransient(err error) bool
+
 	// Advance, in one transaction and exclusively for the projection: reads
 	// up to limit events after the projection's position, passes them to
 	// apply, and records the new position. It never passes over an event

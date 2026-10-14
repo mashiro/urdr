@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
@@ -16,6 +18,7 @@ import (
 	"github.com/mashiro/urdr/postgres"
 	"github.com/mashiro/urdr/postgres/pgtest"
 	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 type account struct{}
@@ -310,5 +313,43 @@ func TestPutOffCapsTheDelay(t *testing.T) {
 	}
 	if next < 59*time.Minute || next > time.Hour {
 		t.Errorf("next due in %v, want an hour", next)
+	}
+}
+
+// A background projection whose handler fails on the database for a while
+// (a deadlock, a lost connection) retries rather than stopping.
+func TestBackgroundProjectionRetriesATransientFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	app := urdr.New(postgres.New(pgtest.Pool(t)))
+	accounts := urdr.NewStream[account, *testv1.AccountEvent](app, "account")
+	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, account.Deposit)
+	var mu sync.Mutex
+	failures := 2
+	projection := urdr.NewBackground(app, "flaky")
+	urdr.On(projection, accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if failures > 0 {
+			failures--
+			return fmt.Errorf("writing: %w", &pgconn.PgError{Code: "40P01", Message: "deadlock detected"})
+		}
+		return nil
+	})
+	if err := app.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Run(t, app)
+	res, err := deposit.Execute(ctx, testv1.DepositRequest_builder{AccountId: "a", Amount: 1}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := projection.Await(wait, res.Position); err != nil {
+		t.Fatalf("Await = %v, want the projection to retry past the deadlock", err)
+	}
+	if err := projection.Err(); err != nil {
+		t.Errorf("Err = %v, want the projection running", err)
 	}
 }

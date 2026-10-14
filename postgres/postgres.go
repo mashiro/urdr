@@ -7,11 +7,15 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -336,6 +340,24 @@ func (s *Store) Outcome(ctx context.Context, key string, retention time.Duration
 // IsUniqueViolation implements store.Store.
 func (s *Store) IsUniqueViolation(err error) bool {
 	return isUniqueViolation(err, "")
+}
+
+// IsTransient implements store.Store.
+func (s *Store) IsTransient(err error) bool {
+	if pgErr := new(pgconn.PgError); errors.As(err, &pgErr) {
+		switch {
+		case strings.HasPrefix(pgErr.Code, "08"), // connection exception
+			strings.HasPrefix(pgErr.Code, "53"),          // insufficient resources
+			pgErr.Code == "40001", pgErr.Code == "40P01", // serialization failure, deadlock
+			pgErr.Code == "57P01", pgErr.Code == "57P02", pgErr.Code == "57P03", // shutting down, starting up
+			pgErr.Code == "55P03": // lock not available
+			return true
+		}
+		return false
+	}
+	var netErr net.Error
+	return errors.Is(err, driver.ErrBadConn) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.As(err, &netErr) || pgconn.Timeout(err) || pgconn.SafeToRetry(err) || errors.As(err, new(*pgconn.ConnectError))
 }
 
 // isUniqueViolation reports whether err is a unique violation, of the named

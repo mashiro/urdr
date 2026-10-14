@@ -396,6 +396,11 @@ urdr.On(lines, carts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*car
 
 ### Operating projections
 
+A background projection stops on an event its handler fails on, until
+`Resume`, `SkipFailed` or `Rebuild`; a failure that is the database's for a
+while (a lost connection, a deadlock, a serialization failure) is retried
+with backoff instead.
+
 A projection that may need rebuilding says how to empty its tables:
 
 ```go

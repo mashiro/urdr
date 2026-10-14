@@ -40,9 +40,17 @@ func (e ApplyError) Unwrap() error { return e.Err }
 type Apply func(ctx context.Context, tx *sql.Tx, records []store.Record) error
 
 // Project runs a background projection until ctx ends or it fails on an
-// event: then it applies the events before that one and calls stop.
+// event: then it applies the events before that one and calls stop. A
+// failure that is the database's for a while (Store.IsTransient) is retried
+// with backoff instead.
 func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop func(error)) {
+	var backoff time.Duration
 	e.follow(ctx, name, BatchSize, apply, func(ae ApplyError) bool {
+		if e.Store.IsTransient(ae.Err) {
+			backoff = min(max(backoff*2, minRetry), maxRetry)
+			slog.WarnContext(ctx, "urdr: a projection failed on the database; retrying", "projection", name, "in", backoff, "err", ae.Err)
+			return Sleep(ctx, backoff)
+		}
 		// The batch rolled back; apply the events before the failing one.
 		if ae.Index > 0 {
 			if _, _, err := e.Store.Advance(ctx, name, ae.Index, apply); err != nil && ctx.Err() == nil {
@@ -53,7 +61,7 @@ func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop fun
 		stop(ae.Err)
 		e.advanced.broadcast()
 		return false
-	}, func() {})
+	}, func() { backoff = 0 })
 }
 
 // React runs a reactor until ctx ends: one event per transaction, since a

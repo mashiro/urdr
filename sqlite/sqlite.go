@@ -349,6 +349,19 @@ func (s *Store) IsUniqueViolation(err error) bool {
 	return isConstraint(err, "")
 }
 
+// IsTransient implements store.Store: the database is busy or locked.
+func (s *Store) IsTransient(err error) bool {
+	var se *sqlite3.Error
+	if !errors.As(err, &se) {
+		return false
+	}
+	switch se.Code() & 0xff {
+	case sqlite3lib.SQLITE_BUSY, sqlite3lib.SQLITE_LOCKED:
+		return true
+	}
+	return false
+}
+
 // isConstraint reports whether err is a unique or primary key violation, on
 // a column whose "table.column" name starts with on unless it is empty.
 func isConstraint(err error, on string) bool {
