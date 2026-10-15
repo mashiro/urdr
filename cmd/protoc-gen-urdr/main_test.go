@@ -11,11 +11,11 @@ import (
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/pluginpb"
 
-	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 )
 
-// run generates the cart example's proto, changed by edit, and returns the
+// run generates the proto urdr's tests use, changed by edit, and returns the
 // generated files' content by name.
 func run(t *testing.T, edit func(*descriptorpb.FileDescriptorProto)) (map[string]string, error) {
 	t.Helper()
@@ -39,11 +39,11 @@ func runWith(t *testing.T, params string, edit func(*descriptorpb.FileDescriptor
 		}
 		files = append(files, protodesc.ToFileDescriptorProto(fd))
 	}
-	add(cartv1.File_cart_v1_cart_proto)
-	cart := files[len(files)-1]
-	edit(cart)
+	add(testv1.File_urdrtest_v1_account_proto)
+	account := files[len(files)-1]
+	edit(account)
 	req := &pluginpb.CodeGeneratorRequest{
-		FileToGenerate: []string{cart.GetName()},
+		FileToGenerate: []string{account.GetName()},
 		Parameter:      proto.String(params),
 		ProtoFile:      files,
 	}
@@ -83,17 +83,17 @@ func commandOption(f *descriptorpb.FileDescriptorProto, rpc string) *urdrv1.Comm
 	panic("no rpc " + rpc)
 }
 
-func TestGeneratesTheExample(t *testing.T) {
+func TestGeneratesTheTestProto(t *testing.T) {
 	out, err := run(t, func(*descriptorpb.FileDescriptorProto) {})
 	if err != nil {
 		t.Fatal(err)
 	}
-	code := out["examples/cart/gen/cart/v1/cart.urdr.go"]
+	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
 	for _, want := range []string{
-		"func BindCartServiceCommands[s1, s2 any](",
-		"func RespondAddItem[S any](",
-		"func (b ItemAdded_builder) CartEvent() *CartEvent {",
-		"func (x *ItemRemoved) CartEvent() *CartEvent {",
+		"func BindAccountServiceCommands[s1, s2, s3 any](",
+		"func RespondDeposit[S any](",
+		"func (b Deposited_builder) AccountEvent() *AccountEvent {",
+		"func (x *Withdrawn) AccountEvent() *AccountEvent {",
 	} {
 		if !strings.Contains(code, want) {
 			t.Errorf("the generated code has no %q", want)
@@ -103,7 +103,7 @@ func TestGeneratesTheExample(t *testing.T) {
 
 func TestAnEventUnionHoldsOnlyMessages(t *testing.T) {
 	_, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
-		u := message(f, "CartEvent")
+		u := message(f, "AccountEvent")
 		u.Field = append(u.Field, &descriptorpb.FieldDescriptorProto{
 			Name: proto.String("note"), Number: proto.Int32(9), JsonName: proto.String("note"),
 			Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(), Type: descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(),
@@ -117,32 +117,32 @@ func TestAnEventUnionHoldsOnlyMessages(t *testing.T) {
 
 func TestAResponseFieldTheOptionNamesMustExist(t *testing.T) {
 	_, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
-		commandOption(f, "AddItem").SetVersion("cart_version")
+		commandOption(f, "Deposit").SetVersion("account_version")
 	})
-	if err == nil || !strings.Contains(err.Error(), `no field "cart_version"`) {
+	if err == nil || !strings.Contains(err.Error(), `no field "account_version"`) {
 		t.Errorf("err = %v, want one naming the missing field", err)
 	}
 }
 
 func TestTheOptionNamesTheResponseFields(t *testing.T) {
 	out, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
-		for _, name := range []string{"AddItemResponse", "RemoveItemResponse"} {
+		for _, name := range []string{"OpenResponse", "DepositResponse", "WithdrawResponse"} {
 			fields := message(f, name).GetField()
-			fields[0].Name, fields[0].JsonName = proto.String("cart_version"), proto.String("cartVersion")
+			fields[0].Name, fields[0].JsonName = proto.String("account_version"), proto.String("accountVersion")
 		}
-		commandOption(f, "AddItem").SetVersion("cart_version")
+		commandOption(f, "Deposit").SetVersion("account_version")
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	code := out["examples/cart/gen/cart/v1/cart.urdr.go"]
-	if !strings.Contains(code, "res.SetCartVersion(r.Version)") {
-		t.Error("RespondAddItem does not answer with cart_version")
+	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
+	if !strings.Contains(code, "res.SetAccountVersion(r.Version)") {
+		t.Error("RespondDeposit does not answer with account_version")
 	}
-	// RemoveItem's response has no version field by default, so it gets no
+	// Withdraw's response has no version field by default, so it gets no
 	// Respond, and the service no Bind.
-	if strings.Contains(code, "func RespondRemoveItem") || strings.Contains(code, "func BindCartServiceCommands") {
-		t.Error("RemoveItem was given a Respond without a version field")
+	if strings.Contains(code, "func RespondWithdraw") || strings.Contains(code, "func BindAccountServiceCommands") {
+		t.Error("Withdraw was given a Respond without a version field")
 	}
 }
 
@@ -152,24 +152,24 @@ func TestEventUnionErrors(t *testing.T) {
 		want string
 	}{
 		"a case message twice": {func(f *descriptorpb.FileDescriptorProto) {
-			u := message(f, "CartEvent")
+			u := message(f, "AccountEvent")
 			again := proto.Clone(u.GetField()[0]).(*descriptorpb.FieldDescriptorProto)
 			again.Name, again.JsonName, again.Number = proto.String("again"), proto.String("again"), proto.Int32(9)
 			u.Field = append(u.Field, again)
 		}, "more than one of its events"},
 		"a reserved name": {func(f *descriptorpb.FileDescriptorProto) {
-			message(f, "CartEvent").Name = proto.String("Reset")
+			message(f, "AccountEvent").Name = proto.String("Reset")
 		}, "a method of every message"},
 		"an event field named like the union": {func(f *descriptorpb.FileDescriptorProto) {
-			m := message(f, "ItemAdded")
+			m := message(f, "Deposited")
 			m.Field = append(m.Field, &descriptorpb.FieldDescriptorProto{
-				Name: proto.String("cart_event"), Number: proto.Int32(9), JsonName: proto.String("cartEvent"),
+				Name: proto.String("account_event"), Number: proto.Int32(9), JsonName: proto.String("accountEvent"),
 				Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(), Type: descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(),
 			})
 		}, "takes the name of the method"},
 		"a version field that is not a uint64": {func(f *descriptorpb.FileDescriptorProto) {
-			message(f, "AddItemResponse").GetField()[0].Type = descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum()
-			commandOption(f, "AddItem").SetVersion("version")
+			message(f, "DepositResponse").GetField()[0].Type = descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum()
+			commandOption(f, "Deposit").SetVersion("version")
 		}, "is not a uint64"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -191,15 +191,15 @@ func TestTheOpenAPIIsRefused(t *testing.T) {
 func TestBindNamesItsParameters(t *testing.T) {
 	out, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
 		// A request named like a type parameter, and an RPC starting with an initialism.
-		message(f, "AddItemRequest").Name = proto.String("S1")
-		f.GetService()[0].GetMethod()[0].InputType = proto.String(".cart.v1.S1")
-		f.GetService()[0].GetMethod()[0].Name = proto.String("HTTPAdd")
+		message(f, "OpenRequest").Name = proto.String("S1")
+		f.GetService()[0].GetMethod()[0].InputType = proto.String(".urdrtest.v1.S1")
+		f.GetService()[0].GetMethod()[0].Name = proto.String("HTTPOpen")
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "func BindCartServiceCommands[s1, s2 any](httpAddCommand *urdr.Command[s1, *S1], "
-	if code := out["examples/cart/gen/cart/v1/cart.urdr.go"]; !strings.Contains(code, want) {
+	want := "func BindAccountServiceCommands[s1, s2, s3 any](httpOpenCommand *urdr.Command[s1, *S1], "
+	if code := out["internal/gen/urdrtest/v1/account.urdr.go"]; !strings.Contains(code, want) {
 		t.Errorf("the generated code has no %q", want)
 	}
 }

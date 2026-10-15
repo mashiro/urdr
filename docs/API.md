@@ -947,21 +947,30 @@ Not checkable by types: that a handler calls no external service.
 
 ## 12. Packages
 
-| Package | Contents |
-| --- | --- |
-| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `StateAt`, `Delete`), `Events`; `Decide`, `Command`, `NewCommand`, `WithCommandID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `NewCommand2`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope`, `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options; `EventService`, `AdminService`, `Exposed` |
-| `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
-| `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter |
-| `github.com/mashiro/urdr/sqlite` | The SQLite adapter |
-| `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `Decide2`, `Upcast`, `Run`, `Settle` |
-| `github.com/mashiro/urdr/postgres/pgtest` | An empty PostgreSQL database per test |
-| `github.com/mashiro/urdr/sqlite/sqlitetest` | An empty SQLite database per test |
-| `github.com/mashiro/urdr/urdrotel` | The OpenTelemetry extension: `New` and its options (§9) |
-| `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |
-| `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
-| `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
-| `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService` |
-| `github.com/mashiro/urdr/examples/cart` | The shopping-cart example |
+The repository holds several Go modules, so that an application depends
+only on the driver it uses. The root module has no database driver and no
+OpenTelemetry SDK. The published modules share one version: `v0.x.y` on
+the root, `postgres/v0.x.y`, `sqlite/v0.x.y` and `urdrotel/v0.x.y`.
+
+| Module | Package | Contents |
+| --- | --- | --- |
+| `github.com/mashiro/urdr` | `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `StateAt`, `Delete`), `Events`; `Decide`, `Command`, `NewCommand`, `WithCommandID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `NewCommand2`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope`, `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options; `EventService`, `AdminService`, `Exposed` |
+| | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
+| | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `Decide2`, `Upcast`, `Run`, `Settle` |
+| | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |
+| | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
+| | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
+| | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService`, `AdminService` and the options |
+| `github.com/mashiro/urdr/postgres` | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter (pgx) |
+| | `github.com/mashiro/urdr/postgres/pgtest` | An empty PostgreSQL database per test |
+| `github.com/mashiro/urdr/sqlite` | `github.com/mashiro/urdr/sqlite` | The SQLite adapter (modernc.org/sqlite) |
+| | `github.com/mashiro/urdr/sqlite/sqlitetest` | An empty SQLite database per test |
+| `github.com/mashiro/urdr/urdrotel` | `github.com/mashiro/urdr/urdrotel` | The OpenTelemetry extension: `New` and its options (§9), with the SDK and exporters |
+| `github.com/mashiro/urdr/tests` | `github.com/mashiro/urdr/tests` | The `urdr` package's tests on both adapters; not published |
+| `github.com/mashiro/urdr/examples/cart` | `github.com/mashiro/urdr/examples/cart` | The shopping-cart example; not published |
+
+An application needs `github.com/mashiro/urdr` and the adapter it uses;
+`urdrotel` only when it wants the OpenTelemetry SDK set up for it (§9).
 
 ## 13. The adapter contract
 

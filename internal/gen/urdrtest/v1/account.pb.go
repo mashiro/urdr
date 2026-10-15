@@ -7,6 +7,7 @@
 package urdrtestv1
 
 import (
+	_ "github.com/mashiro/urdr/gen/urdr/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -1283,7 +1284,7 @@ var File_urdrtest_v1_account_proto protoreflect.FileDescriptor
 
 const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"\n" +
-	"\x19urdrtest/v1/account.proto\x12\vurdrtest.v1\"a\n" +
+	"\x19urdrtest/v1/account.proto\x12\vurdrtest.v1\x1a\x15urdr/v1/options.proto\"a\n" +
 	"\vOpenRequest\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x01 \x01(\tR\taccountId\x12\x14\n" +
@@ -1328,12 +1329,12 @@ const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"\x17ContendedDepositRequest\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x01 \x01(\tR\taccountId\x12\x16\n" +
-	"\x06amount\x18\x02 \x01(\x03R\x06amount\"\xe9\x01\n" +
+	"\x06amount\x18\x02 \x01(\x03R\x06amount\"\xef\x01\n" +
 	"\fAccountEvent\x12-\n" +
 	"\x06opened\x18\x01 \x01(\v2\x13.urdrtest.v1.OpenedH\x00R\x06opened\x126\n" +
 	"\tdeposited\x18\x02 \x01(\v2\x16.urdrtest.v1.DepositedH\x00R\tdeposited\x126\n" +
 	"\twithdrawn\x18\x03 \x01(\v2\x16.urdrtest.v1.WithdrawnH\x00R\twithdrawn\x121\n" +
-	"\bmoney_in\x18\x04 \x01(\v2\x14.urdrtest.v1.MoneyInH\x00R\amoneyInB\a\n" +
+	"\bmoney_in\x18\x04 \x01(\v2\x14.urdrtest.v1.MoneyInH\x00R\amoneyIn:\x04\xb8\xe1\x18\x01B\a\n" +
 	"\x05event\"\x1e\n" +
 	"\x06Opened\x12\x14\n" +
 	"\x05email\x18\x01 \x01(\tR\x05email\"#\n" +
@@ -1342,11 +1343,20 @@ const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"\tWithdrawn\x12\x16\n" +
 	"\x06amount\x18\x01 \x01(\x03R\x06amount\"\x1f\n" +
 	"\aMoneyIn\x12\x14\n" +
-	"\x05cents\x18\x01 \x01(\x03R\x05cents2\xdc\x01\n" +
-	"\x0eAccountService\x12;\n" +
-	"\x04Open\x12\x18.urdrtest.v1.OpenRequest\x1a\x19.urdrtest.v1.OpenResponse\x12D\n" +
-	"\aDeposit\x12\x1b.urdrtest.v1.DepositRequest\x1a\x1c.urdrtest.v1.DepositResponse\x12G\n" +
-	"\bWithdraw\x12\x1c.urdrtest.v1.WithdrawRequest\x1a\x1d.urdrtest.v1.WithdrawResponseB\xa9\x01\n" +
+	"\x05cents\x18\x01 \x01(\x03R\x05cents2\xb6\x02\n" +
+	"\x0eAccountService\x12Y\n" +
+	"\x04Open\x12\x18.urdrtest.v1.OpenRequest\x1a\x19.urdrtest.v1.OpenResponse\"\x1c\xb2\xe1\x18\x18\n" +
+	"\n" +
+	"account_id\x12\n" +
+	"command_id\x12b\n" +
+	"\aDeposit\x12\x1b.urdrtest.v1.DepositRequest\x1a\x1c.urdrtest.v1.DepositResponse\"\x1c\xb2\xe1\x18\x18\n" +
+	"\n" +
+	"account_id\x12\n" +
+	"command_id\x12e\n" +
+	"\bWithdraw\x12\x1c.urdrtest.v1.WithdrawRequest\x1a\x1d.urdrtest.v1.WithdrawResponse\"\x1c\xb2\xe1\x18\x18\n" +
+	"\n" +
+	"account_id\x12\n" +
+	"command_idB\xa9\x01\n" +
 	"\x0fcom.urdrtest.v1B\fAccountProtoP\x01Z;github.com/mashiro/urdr/internal/gen/urdrtest/v1;urdrtestv1\xa2\x02\x03UXX\xaa\x02\vUrdrtest.V1\xca\x02\vUrdrtest\\V1\xe2\x02\x17Urdrtest\\V1\\GPBMetadata\xea\x02\fUrdrtest::V1b\x06proto3"
 
 var file_urdrtest_v1_account_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
