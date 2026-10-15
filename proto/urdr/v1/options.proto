@@ -9,6 +9,13 @@ extend google.protobuf.MethodOptions {
   CommandOptions command = 50710;
 }
 
+extend google.protobuf.MessageOptions {
+  // Marks a message as a stream type's event union (one oneof holding every
+  // event), for protoc-gen-urdr to write a method on each event wrapping it
+  // in the union.
+  bool events = 50711;
+}
+
 // How protoc-gen-urdr binds a command RPC.
 message CommandOptions {
   // The request's field naming the stream id, e.g. "cart_id".

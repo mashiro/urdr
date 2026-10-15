@@ -931,11 +931,11 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\bposition\x18\x02 \x01(\x04R\bposition\"J\n" +
 	"\x12RemoveItemResponse\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x1a\n" +
-	"\bposition\x18\x02 \x01(\x04R\bposition\"\x84\x01\n" +
+	"\bposition\x18\x02 \x01(\x04R\bposition\"\x8a\x01\n" +
 	"\tCartEvent\x123\n" +
 	"\n" +
 	"item_added\x18\x01 \x01(\v2\x12.cart.v1.ItemAddedH\x00R\titemAdded\x129\n" +
-	"\fitem_removed\x18\x02 \x01(\v2\x14.cart.v1.ItemRemovedH\x00R\vitemRemovedB\a\n" +
+	"\fitem_removed\x18\x02 \x01(\v2\x14.cart.v1.ItemRemovedH\x00R\vitemRemoved:\x04\xb8\xe1\x18\x01B\a\n" +
 	"\x05event\"9\n" +
 	"\tItemAdded\x12\x10\n" +
 	"\x03sku\x18\x01 \x01(\tR\x03sku\x12\x1a\n" +

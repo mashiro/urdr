@@ -36,9 +36,7 @@ func (c Cart) Apply(e *cartv1.CartEvent) Cart {
 }
 
 func (c Cart) AddItem(_ context.Context, cmd *cartv1.AddItemRequest) ([]*cartv1.CartEvent, error) {
-	return urdr.Events(cartv1.CartEvent_builder{
-		ItemAdded: cartv1.ItemAdded_builder{Sku: cmd.GetSku(), Quantity: cmd.GetQuantity()}.Build(),
-	}.Build()), nil
+	return urdr.Events(cartv1.ItemAdded_builder{Sku: cmd.GetSku(), Quantity: cmd.GetQuantity()}.CartEvent()), nil
 }
 
 func (c Cart) RemoveItem(_ context.Context, cmd *cartv1.RemoveItemRequest) ([]*cartv1.CartEvent, error) {
@@ -46,9 +44,7 @@ func (c Cart) RemoveItem(_ context.Context, cmd *cartv1.RemoveItemRequest) ([]*c
 	if !ok {
 		return nil, errors.New("item not in cart")
 	}
-	return urdr.Events(cartv1.CartEvent_builder{
-		ItemRemoved: cartv1.ItemRemoved_builder{Sku: cmd.GetSku(), Quantity: quantity}.Build(),
-	}.Build()), nil
+	return urdr.Events(cartv1.ItemRemoved_builder{Sku: cmd.GetSku(), Quantity: quantity}.CartEvent()), nil
 }
 
 // The projections' tables, which app.Migrate creates.

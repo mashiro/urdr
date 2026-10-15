@@ -60,3 +60,23 @@ func (c CartServiceCommands) AddItem(ctx context.Context, req *AddItemRequest) (
 func (c CartServiceCommands) RemoveItem(ctx context.Context, req *RemoveItemRequest) (*RemoveItemResponse, error) {
 	return c.RemoveItemHandler(ctx, req)
 }
+
+// CartEvent wraps the event in a CartEvent.
+func (x *ItemAdded) CartEvent() *CartEvent {
+	return CartEvent_builder{ItemAdded: x}.Build()
+}
+
+// CartEvent builds the event and wraps it in a CartEvent.
+func (b ItemAdded_builder) CartEvent() *CartEvent {
+	return b.Build().CartEvent()
+}
+
+// CartEvent wraps the event in a CartEvent.
+func (x *ItemRemoved) CartEvent() *CartEvent {
+	return CartEvent_builder{ItemRemoved: x}.Build()
+}
+
+// CartEvent builds the event and wraps it in a CartEvent.
+func (b ItemRemoved_builder) CartEvent() *CartEvent {
+	return b.Build().CartEvent()
+}

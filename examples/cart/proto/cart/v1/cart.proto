@@ -45,6 +45,8 @@ message RemoveItemResponse {
 }
 
 message CartEvent {
+  option (urdr.v1.events) = true;
+
   oneof event {
     ItemAdded item_added = 1;
     ItemRemoved item_removed = 2;

@@ -14,11 +14,11 @@ import (
 // The handlers, given events and a command, without a database.
 
 func added(sku string, quantity int32) *cartv1.CartEvent {
-	return cartv1.CartEvent_builder{ItemAdded: cartv1.ItemAdded_builder{Sku: sku, Quantity: quantity}.Build()}.Build()
+	return cartv1.ItemAdded_builder{Sku: sku, Quantity: quantity}.CartEvent()
 }
 
 func removed(sku string, quantity int32) *cartv1.CartEvent {
-	return cartv1.CartEvent_builder{ItemRemoved: cartv1.ItemRemoved_builder{Sku: sku, Quantity: quantity}.Build()}.Build()
+	return cartv1.ItemRemoved_builder{Sku: sku, Quantity: quantity}.CartEvent()
 }
 
 func TestAddingAnItem(t *testing.T) {

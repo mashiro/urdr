@@ -104,6 +104,14 @@ var file_urdr_v1_options_proto_extTypes = []protoimpl.ExtensionInfo{
 		Tag:           "bytes,50710,opt,name=command",
 		Filename:      "urdr/v1/options.proto",
 	},
+	{
+		ExtendedType:  (*descriptorpb.MessageOptions)(nil),
+		ExtensionType: (*bool)(nil),
+		Field:         50711,
+		Name:          "urdr.v1.events",
+		Tag:           "varint,50711,opt,name=events",
+		Filename:      "urdr/v1/options.proto",
+	},
 }
 
 // Extension fields to descriptorpb.MethodOptions.
@@ -112,6 +120,16 @@ var (
 	//
 	// optional urdr.v1.CommandOptions command = 50710;
 	E_Command = &file_urdr_v1_options_proto_extTypes[0]
+)
+
+// Extension fields to descriptorpb.MessageOptions.
+var (
+	// Marks a message as a stream type's event union (one oneof holding every
+	// event), for protoc-gen-urdr to write a method on each event wrapping it
+	// in the union.
+	//
+	// optional bool events = 50711;
+	E_Events = &file_urdr_v1_options_proto_extTypes[1]
 )
 
 var File_urdr_v1_options_proto protoreflect.FileDescriptor
@@ -123,21 +141,24 @@ const file_urdr_v1_options_proto_rawDesc = "" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x02 \x01(\tR\tcommandId:S\n" +
-	"\acommand\x12\x1e.google.protobuf.MethodOptions\x18\x96\x8c\x03 \x01(\v2\x17.urdr.v1.CommandOptionsR\acommandB\x84\x01\n" +
+	"\acommand\x12\x1e.google.protobuf.MethodOptions\x18\x96\x8c\x03 \x01(\v2\x17.urdr.v1.CommandOptionsR\acommand:9\n" +
+	"\x06events\x12\x1f.google.protobuf.MessageOptions\x18\x97\x8c\x03 \x01(\bR\x06eventsB\x84\x01\n" +
 	"\vcom.urdr.v1B\fOptionsProtoP\x01Z*github.com/mashiro/urdr/gen/urdr/v1;urdrv1\xa2\x02\x03UXX\xaa\x02\aUrdr.V1\xca\x02\aUrdr\\V1\xe2\x02\x13Urdr\\V1\\GPBMetadata\xea\x02\bUrdr::V1b\x06proto3"
 
 var file_urdr_v1_options_proto_msgTypes = make([]protoimpl.MessageInfo, 1)
 var file_urdr_v1_options_proto_goTypes = []any{
-	(*CommandOptions)(nil),             // 0: urdr.v1.CommandOptions
-	(*descriptorpb.MethodOptions)(nil), // 1: google.protobuf.MethodOptions
+	(*CommandOptions)(nil),              // 0: urdr.v1.CommandOptions
+	(*descriptorpb.MethodOptions)(nil),  // 1: google.protobuf.MethodOptions
+	(*descriptorpb.MessageOptions)(nil), // 2: google.protobuf.MessageOptions
 }
 var file_urdr_v1_options_proto_depIdxs = []int32{
 	1, // 0: urdr.v1.command:extendee -> google.protobuf.MethodOptions
-	0, // 1: urdr.v1.command:type_name -> urdr.v1.CommandOptions
-	2, // [2:2] is the sub-list for method output_type
-	2, // [2:2] is the sub-list for method input_type
-	1, // [1:2] is the sub-list for extension type_name
-	0, // [0:1] is the sub-list for extension extendee
+	2, // 1: urdr.v1.events:extendee -> google.protobuf.MessageOptions
+	0, // 2: urdr.v1.command:type_name -> urdr.v1.CommandOptions
+	3, // [3:3] is the sub-list for method output_type
+	3, // [3:3] is the sub-list for method input_type
+	2, // [2:3] is the sub-list for extension type_name
+	0, // [0:2] is the sub-list for extension extendee
 	0, // [0:0] is the sub-list for field type_name
 }
 
@@ -153,7 +174,7 @@ func file_urdr_v1_options_proto_init() {
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_urdr_v1_options_proto_rawDesc), len(file_urdr_v1_options_proto_rawDesc)),
 			NumEnums:      0,
 			NumMessages:   1,
-			NumExtensions: 1,
+			NumExtensions: 2,
 			NumServices:   0,
 		},
 		GoTypes:           file_urdr_v1_options_proto_goTypes,

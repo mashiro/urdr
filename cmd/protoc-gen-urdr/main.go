@@ -140,7 +140,11 @@ func generate(gen *protogen.Plugin, file *protogen.File) error {
 			services = append(services, service{s, commands})
 		}
 	}
-	if len(services) == 0 {
+	unions, err := unionsOf(file)
+	if err != nil {
+		return err
+	}
+	if len(services) == 0 && len(unions) == 0 {
 		return nil
 	}
 	g := gen.NewGeneratedFile(file.GeneratedFilenamePrefix+".urdr.go", file.GoImportPath)
@@ -155,7 +159,81 @@ func generate(gen *protogen.Plugin, file *protogen.File) error {
 		}
 		genCommands(g, sv.s, sv.commands)
 	}
+	for _, u := range unions {
+		genUnion(g, file, u)
+	}
 	return nil
+}
+
+// unionsOf returns the file's messages marked (urdr.v1.events), checking
+// that each is an event union: one oneof holding every field, each a
+// message of its own type.
+func unionsOf(file *protogen.File) ([]*protogen.Message, error) {
+	var unions []*protogen.Message
+	var walk func([]*protogen.Message) error
+	walk = func(msgs []*protogen.Message) error {
+		for _, m := range msgs {
+			if err := walk(m.Messages); err != nil {
+				return err
+			}
+			opts, ok := m.Desc.Options().(*descriptorpb.MessageOptions)
+			if !ok || !proto.GetExtension(opts, urdrv1.E_Events).(bool) {
+				continue
+			}
+			if len(m.Oneofs) != 1 || m.Oneofs[0].Desc.IsSynthetic() || len(m.Oneofs[0].Fields) != len(m.Fields) {
+				return fmt.Errorf("%s: an event union holds its events in one oneof and nothing else", m.Desc.FullName())
+			}
+			seen := map[protoreflect.FullName]bool{}
+			for _, f := range m.Fields {
+				if f.Message == nil {
+					return fmt.Errorf("%s.%s: an event is a message", m.Desc.FullName(), f.Desc.Name())
+				}
+				if seen[f.Message.Desc.FullName()] {
+					return fmt.Errorf("%s: %s is more than one of its events", m.Desc.FullName(), f.Message.Desc.FullName())
+				}
+				seen[f.Message.Desc.FullName()] = true
+				name := m.GoIdent.GoName
+				if reserved[name] {
+					return fmt.Errorf("%s: its Go name %s is a method of every message", m.Desc.FullName(), name)
+				}
+				for _, ff := range f.Message.Fields {
+					if ff.GoName == name {
+						return fmt.Errorf("%s: its field %s takes the name of the method wrapping it in %s",
+							f.Message.Desc.FullName(), ff.Desc.Name(), m.Desc.FullName())
+					}
+				}
+			}
+			unions = append(unions, m)
+		}
+		return nil
+	}
+	return unions, walk(file.Messages)
+}
+
+// reserved are the methods every generated message, or its builder, has.
+var reserved = map[string]bool{"Reset": true, "String": true, "ProtoMessage": true, "ProtoReflect": true, "Build": true}
+
+// genUnion writes, for each event of the union generated in this Go
+// package, the methods wrapping it in the union: on the event, and on its
+// builder.
+func genUnion(g *protogen.GeneratedFile, file *protogen.File, u *protogen.Message) {
+	name := u.GoIdent.GoName
+	for _, f := range u.Fields {
+		e := f.Message
+		if e.GoIdent.GoImportPath != file.GoImportPath {
+			continue // another package's message takes no methods here
+		}
+		g.P("// ", name, " wraps the event in a ", name, ".")
+		g.P("func (x *", e.GoIdent, ") ", name, "() *", u.GoIdent, " {")
+		g.P("return ", u.GoIdent.GoName, "_builder{", f.GoName, ": x}.Build()")
+		g.P("}")
+		g.P()
+		g.P("// ", name, " builds the event and wraps it in a ", name, ".")
+		g.P("func (b ", e.GoIdent.GoName, "_builder) ", name, "() *", u.GoIdent, " {")
+		g.P("return b.Build().", name, "()")
+		g.P("}")
+		g.P()
+	}
 }
 
 // genServe writes Serve<Service> for each service, beside the service's
