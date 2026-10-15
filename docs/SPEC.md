@@ -141,7 +141,8 @@ background work has caught up.
 - **Process managers** react to events by issuing commands, possibly after
   a timer (e.g. after an order is placed, reduce the stock). The commands
   carry ids derived from the triggering event, so a retried reaction does
-  not run a command twice.
+  not run a command twice. A request can set such a timer too, under a
+  command id of its own, and cancel it.
 - **Subscriptions**: other services follow the events over a Connect
   streaming RPC, from a position they keep, optionally only some stream
   types or events. A Go package does a subscriber's bookkeeping (its
@@ -182,7 +183,9 @@ Not built now; the design only keeps it open:
   stream's state is rebuilt from the database (or a snapshot in it), and
   concurrency is decided by the database.
 - Projections, reactors and process managers record their position in the
-  database, so another process can take one over.
+  database, so another process can take one over; a process chooses which
+  of them, and whether the scheduled commands, it runs, so requests and
+  background work can be served by different processes.
 - A due scheduled command is claimed by the process that runs it, so two
   processes do not both run it; a claim left by a process that stopped
   runs out after a minute.

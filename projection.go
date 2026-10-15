@@ -189,6 +189,8 @@ type Background struct {
 	retrying error
 }
 
+func (*Background) follower() {}
+
 // NewBackground registers a background projection.
 func NewBackground(app *App, name string, opts ...ProjectionOption) *Background {
 	app.addProjection(name)

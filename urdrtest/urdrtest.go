@@ -226,13 +226,14 @@ func (d Decision2[A, EA, B, EB]) ThenRejected(code connect.Code) Decision2[A, EA
 	return d
 }
 
-// Run runs the app's background work until the test ends.
-func Run(t testing.TB, app *urdr.App) {
+// Run runs the app's background work (all of it, or what opts say, as
+// App.Run) until the test ends.
+func Run(t testing.TB, app *urdr.App, opts ...urdr.RunOption) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
 	done := make(chan struct{})
 	go func() {
-		app.Run(ctx)
+		app.Run(ctx, opts...)
 		close(done)
 	}()
 	t.Cleanup(func() {

@@ -140,8 +140,9 @@ type Store interface {
 	// the order Advance reads them, a batch at a time.
 	Replay(ctx context.Context, types []string, reset func(context.Context, *sql.Tx) error, apply func(context.Context, *sql.Tx, []Record) error) error
 
-	// Schedule records, in a reactor's Advance transaction, a command to
-	// run when due; a key already scheduled keeps its first schedule.
+	// Schedule records a command to run when due, in the transaction (a
+	// reactor's) or in one of its own when tx is nil; a key already
+	// scheduled keeps its first schedule.
 	Schedule(ctx context.Context, tx *sql.Tx, s Scheduled) error
 
 	// Due returns up to limit scheduled commands that are due, claiming

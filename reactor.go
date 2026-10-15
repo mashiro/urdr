@@ -64,6 +64,8 @@ func WithPartitions(n int) ReactorOption {
 
 type reactionHandler func(ctx context.Context, r store.Record, c *cause) error
 
+func (*Reactor) follower() {}
+
 // NewReactor registers a reactor. Its name shares the namespace of
 // projections.
 func NewReactor(app *App, name string, opts ...ReactorOption) *Reactor {

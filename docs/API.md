@@ -566,6 +566,15 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
   from a second doubling up to an hour, without holding up the commands due
   after it. The handler decides at that time whether the command still
   applies (an order paid meanwhile rejects the cancellation).
+- **A request schedules a command too**, with an id of its own instead of
+  a reaction's `Cause`: `cancelUnpaid.ScheduleAt(ctx, "cancel-"+orderID, due, req)`
+  stores the timer at once (not in a reaction's transaction), and
+  `cancelUnpaid.Unschedule(ctx, "cancel-"+orderID)` cancels it while it has
+  not run. The id is a command id (`WithCommandID`'s namespace): the same id
+  scheduled again keeps the first schedule, and the command runs under it,
+  so an id whose command already ran replays its outcome instead of running
+  again. The events carry ctx's actor and correlation id, with no
+  `CausedBy`. A recurring job is a command that schedules its next run.
 - `urdr.Skip(err)` gives up on an event for that handler: the reactor
   records it in `urdr_skipped`, runs the event's other handlers, and moves
   on. `Err()` returns the error being retried. `Skipped(ctx)` lists what
@@ -804,6 +813,7 @@ What `app.Serve` serves is named by options:
 | `urdr.HTTP(pattern, handler)` | A plain HTTP handler, e.g. a health check |
 | `urdr.Interceptors(...)` | Connect interceptors around every RPC, outermost first, inside the extensions' |
 | `urdr.WithoutValidation()` | Stops checking requests against their protovalidate rules |
+| `urdr.RunWith(urdr.Only(...))`, `urdr.RunWith(urdr.Except(...))` | What this process's `Run` runs (below); everything by default |
 
 `app.Handler(options...)` is the same as an `http.Handler`, for tests
 (`httptest.NewServer`) or an `http.Server` of your own.
@@ -818,6 +828,25 @@ requests, gives those in flight 10 seconds (closing the rest, such as
 or other server settings, serve `app.Handler(...)` with an `http.Server`
 of your own, start the extensions with `stop, err := app.StartExtensions(ctx)`
 (and `stop(ctx)` at the end), and run `go app.Run(ctx)` beside it.
+
+**What a process runs.** `app.Run(ctx)` runs every background projection,
+every reactor and the scheduled commands. To serve requests in some
+processes and do the background work in others (a reactor calling a slow
+service, scaled apart from the web tier), `Run` takes `urdr.Only` or
+`urdr.Except`, naming `*Background`s, `*Reactor`s and `urdr.Schedules`
+(the scheduled commands); `Serve` takes them through `urdr.RunWith`:
+
+```go
+app.Run(ctx, urdr.Only(totals, fulfilment))              // these two, nothing else
+app.Run(ctx, urdr.Except(fulfilment, urdr.Schedules))    // everything but these
+app.Serve(ctx, ":8080", services..., urdr.RunWith(urdr.Only())) // web only: no background work
+```
+
+Positions are the database's, so a projection or reactor one process does
+not run goes on in another, and two processes running the same one take
+turns; `Await` works in a process that does not run the projection, as do
+`Status` and `Check` (`Err` and `Stopped` are the running process's). What
+no process runs falls behind, which `Status` shows.
 
 ### Extensions
 
@@ -852,8 +881,9 @@ extension returned panics.
 The pool must serve `Run` and requests together. `Run` holds one
 connection for listening, one per background projection, two per reactor
 (its connection, and the commands its reactions send) and one for
-scheduled commands; size `MaxConns` above that with room for requests. `Run`
-logs a warning when the pool is smaller than what it needs.
+scheduled commands, counting what it runs; size `MaxConns` above that with
+room for requests. `Run` logs a warning when the pool is smaller than what
+it needs.
 
 Background work waits for every older write transaction on the whole
 PostgreSQL server to end before reading past it (that is how no event is
@@ -954,7 +984,7 @@ the root, `postgres/v0.x.y`, `sqlite/v0.x.y` and `urdrotel/v0.x.y`.
 
 | Module | Package | Contents |
 | --- | --- | --- |
-| `github.com/mashiro/urdr` | `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `StateAt`, `Delete`), `Events`; `Decide`, `Command`, `NewCommand`, `WithCommandID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `NewCommand2`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope`, `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options; `EventService`, `AdminService`, `Exposed` |
+| `github.com/mashiro/urdr` | `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `StateAt`, `Delete`), `Events`; `Decide`, `Command` (`Execute`, `Send`, `Schedule`, `ScheduleAt`, `Unschedule`), `NewCommand`, `WithCommandID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `NewCommand2`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope`, `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options; `EventService`, `AdminService`, `Exposed` |
 | | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
 | | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `Decide2`, `Upcast`, `Run`, `Settle` |
 | | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |
@@ -1001,8 +1031,9 @@ module.
 - Store a projection's position in the same transaction as its writes.
 - Read events after any event's position in the same order, for
   subscriptions.
-- Record skipped events and scheduled commands in a reactor's transaction;
-  return due commands and when the next one is due, by the database's clock,
+- Record skipped events and scheduled commands in a reactor's transaction
+  (a command a request schedules, in one of the adapter's own); return due
+  commands and when the next one is due, by the database's clock,
   claiming the due ones for a while so two processes do not both run them;
   put off a command that failed, longer each time.
 - Tell apart, when announcing, appended events (which wake projections,

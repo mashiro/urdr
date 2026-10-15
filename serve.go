@@ -27,6 +27,7 @@ type serveConfig struct {
 	validate     bool
 	register     []func(*App, *connect.Server)
 	routes       []route
+	run          []RunOption
 }
 
 type route struct {
@@ -82,6 +83,12 @@ func HTTP(pattern string, h http.Handler) ServeOption {
 	return func(c *serveConfig) { c.routes = append(c.routes, route{pattern, h}) }
 }
 
+// RunWith chooses what Serve's Run runs (Only, Except): everything, by
+// default. Handler ignores it.
+func RunWith(opts ...RunOption) ServeOption {
+	return func(c *serveConfig) { c.run = append(c.run, opts...) }
+}
+
 // Handler returns the HTTP handler serving what the options name. The
 // extensions' interceptors (Extender.Interceptors) wrap the RPCs outside the
 // application's. Requests to a service are checked against the rules in
@@ -134,6 +141,10 @@ func (a *App) Serve(ctx context.Context, addr string, opts ...ServeOption) error
 		}
 	}()
 
+	var c serveConfig
+	for _, opt := range opts {
+		opt(&c)
+	}
 	srv := &http.Server{Addr: addr, Handler: a.Handler(opts...), Protocols: new(http.Protocols)}
 	srv.Protocols.SetHTTP1(true)
 	srv.Protocols.SetUnencryptedHTTP2(true)
@@ -144,7 +155,7 @@ func (a *App) Serve(ctx context.Context, addr string, opts ...ServeOption) error
 	ran := make(chan struct{})
 	go func() {
 		defer close(ran)
-		a.Run(runCtx)
+		a.Run(runCtx, c.run...)
 	}()
 	defer func() {
 		stopRun()

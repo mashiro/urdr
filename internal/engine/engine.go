@@ -50,15 +50,18 @@ func New(s store.Store) *Engine {
 	}
 }
 
-// Run listens for changes, runs the followers and the scheduled commands,
-// and purges expired command outcomes, until ctx ends.
-func (e *Engine) Run(ctx context.Context, followers ...func(context.Context)) {
+// Run listens for changes, runs the followers and, when schedules says
+// so, the scheduled commands, and purges expired command outcomes, until
+// ctx ends.
+func (e *Engine) Run(ctx context.Context, schedules bool, followers ...func(context.Context)) {
 	var wg sync.WaitGroup
 	wg.Go(func() { e.listen(ctx) })
 	for _, f := range followers {
 		wg.Go(func() { f(ctx) })
 	}
-	wg.Go(func() { e.schedule(ctx) })
+	if schedules {
+		wg.Go(func() { e.schedule(ctx) })
+	}
 	if e.Retention > 0 {
 		wg.Go(func() { e.purge(ctx) })
 	}

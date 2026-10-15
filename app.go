@@ -118,34 +118,106 @@ func (a *App) DB() *sql.DB {
 	return a.engine.Store.DB()
 }
 
+// Follower is background work Run runs: a *Background, a *Reactor, or
+// Schedules.
+type Follower interface {
+	follower()
+}
+
+// Schedules stands for the scheduled commands in Only and Except.
+var Schedules Follower = schedules{}
+
+type schedules struct{}
+
+func (schedules) follower() {}
+
+// RunOption chooses what Run runs.
+type RunOption func(*runConfig)
+
+type runConfig struct {
+	only   map[Follower]bool
+	except map[Follower]bool
+}
+
+// Only makes Run run the followers alone: the named background
+// projections and reactors, and the scheduled commands when Schedules is
+// among them. With none, Run runs nothing but still serves what the
+// requests wait for (Await). What a process does not run, another may:
+// positions are the database's.
+func Only(followers ...Follower) RunOption {
+	return func(c *runConfig) {
+		c.only = map[Follower]bool{}
+		for _, f := range followers {
+			c.only[f] = true
+		}
+	}
+}
+
+// Except makes Run run everything but the followers.
+func Except(followers ...Follower) RunOption {
+	return func(c *runConfig) {
+		if c.except == nil {
+			c.except = map[Follower]bool{}
+		}
+		for _, f := range followers {
+			c.except[f] = true
+		}
+	}
+}
+
+// runs reports whether the configuration runs the follower.
+func (c *runConfig) runs(f Follower) bool {
+	return (c.only == nil || c.only[f]) && !c.except[f]
+}
+
 // Run runs the background projections, the reactors and the scheduled
-// commands, and purges expired command ids when a retention is set, until
-// ctx ends. Database outages are retried, not returned.
-func (a *App) Run(ctx context.Context) {
+// commands (all of them, or what Only and Except say, so that a process
+// serving requests and one doing the background work can be separate),
+// and purges expired command ids when a retention is set, until ctx ends.
+// Database outages are retried, not returned.
+func (a *App) Run(ctx context.Context, opts ...RunOption) {
 	a.running.Store(true)
-	a.checkPoolSize(ctx)
+	var c runConfig
+	for _, opt := range opts {
+		opt(&c)
+	}
+	a.checkPoolSize(ctx, &c)
 	var followers []func(context.Context)
 	for _, b := range a.background {
-		followers = append(followers, b.run)
+		if c.runs(b) {
+			followers = append(followers, b.run)
+		}
 	}
 	for _, r := range a.reactors {
-		followers = append(followers, r.runners()...)
+		if c.runs(r) {
+			followers = append(followers, r.runners()...)
+		}
 	}
-	a.engine.Run(ctx, followers...)
+	a.engine.Run(ctx, c.runs(Schedules), followers...)
 }
 
 // checkPoolSize warns when the store's connection pool cannot serve Run:
 // listening holds one connection, each background projection one, each
 // reactor one plus one for the commands its reactions send, and scheduled
 // commands one; requests need more on top.
-func (a *App) checkPoolSize(ctx context.Context) {
+func (a *App) checkPoolSize(ctx context.Context, c *runConfig) {
 	sized, ok := a.engine.Store.(interface{ MaxConns() int })
 	if !ok {
 		return
 	}
-	need := 2 + len(a.background)
+	need := 1
+	if c.runs(Schedules) {
+		need++
+	}
+	for _, b := range a.background {
+		if c.runs(b) {
+			need++
+		}
+	}
 	for _, r := range a.reactors {
-		need += 2 * r.partitions
+		if c.runs(r) {
+			need += 2 * r.partitions
+		}
 	}
 	if have := sized.MaxConns(); have < need+1 {
 		slog.WarnContext(ctx, "urdr: the connection pool is too small for Run; it can stall waiting for a connection",
