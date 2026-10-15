@@ -102,9 +102,18 @@ These rules are in docs/API.md; keep new API consistent with them:
   something does and when, without marketing. Match the surrounding
   comment density.
 - Doc comments begin with the name they document, as Go's do.
-- Commit messages: a subject in the imperative saying what changed
-  ("Add OnEvent and ReactTo for one event of a union"), then a body
-  explaining why, wrapped at about 72 columns.
+- Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/):
+  a subject `<type>(<scope>): <summary>`, with the type `feat`, `fix`,
+  `docs`, `refactor`, `test`, `build`, `ci` or `chore`, an optional scope
+  naming the package (`feat(urdrotel): ...`), and the summary in the
+  imperative saying what changed ("feat: add OnEvent and ReactTo for one
+  event of a union"); then a body explaining why, wrapped at about 72
+  columns. Mark a change with `!` only when it would need a major
+  version; adding a feature that moves or renames some API is a `feat`.
+- A pull request's branch is named to match: `<type>/<short-topic>` with
+  the type of its main change (`feat/otel-extension`, `fix/reactor-retry`,
+  `docs/agents-commits`). Rename the branch before opening the pull
+  request if it is named otherwise.
 - Commits are authored with the owner's own git identity. Commit
   messages carry no agent attribution: no `Co-Authored-By:` trailer and no
   session URL. Pull request descriptions carry no session URL either.
