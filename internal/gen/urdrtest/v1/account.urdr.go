@@ -10,16 +10,23 @@ import (
 )
 
 // NewOpenCommand binds OpenRequest to the stream and the handler: the stream id is
-// its account_id and its command id is its command_id.
-func NewOpenCommand[S urdr.State[S, E], E proto.Message](stream *urdr.Stream[S, E], decide urdr.Decide[S, E, *OpenRequest]) *urdr.Command[S, *OpenRequest] {
-	return urdr.NewCommand(stream, (*OpenRequest).GetAccountId, decide, urdr.WithCommandID((*OpenRequest).GetCommandId))
+// its account_id (a new one when it is empty) and its command id is its command_id. opts are the command's other options.
+func NewOpenCommand[S urdr.State[S, E], E proto.Message](stream *urdr.Stream[S, E], decide urdr.Decide[S, E, *OpenRequest], opts ...urdr.CommandOption[*OpenRequest]) *urdr.Command[S, *OpenRequest] {
+	return urdr.NewCommand(stream, (*OpenRequest).GetAccountId, decide, append([]urdr.CommandOption[*OpenRequest]{urdr.WithCommandID((*OpenRequest).GetCommandId), urdr.WithNewID[*OpenRequest](urdr.NewID)}, opts...)...)
+}
+
+// NewOpenCommandWith is NewOpenCommand for a handler with an input, which load loads
+// once per run of the command (urdr.NewCommandWith).
+func NewOpenCommandWith[S urdr.State[S, E], E proto.Message, I any](stream *urdr.Stream[S, E], load urdr.Load[*OpenRequest, I], decide urdr.DecideWith[S, E, *OpenRequest, I], opts ...urdr.CommandOption[*OpenRequest]) *urdr.Command[S, *OpenRequest] {
+	return urdr.NewCommandWith(stream, (*OpenRequest).GetAccountId, load, decide, append([]urdr.CommandOption[*OpenRequest]{urdr.WithCommandID((*OpenRequest).GetCommandId), urdr.WithNewID[*OpenRequest](urdr.NewID)}, opts...)...)
 }
 
 // RespondOpen makes the command the Open RPC, answering with the stream's version
-// and the position of its last event.
+// and id, and the position of its last event.
 func RespondOpen[S any](c *urdr.Command[S, *OpenRequest]) urdr.Handler[*OpenRequest, *OpenResponse] {
 	return urdr.Respond(c, func(r urdr.Result[S]) *OpenResponse {
 		res := new(OpenResponse)
+		res.SetAccountId(r.ID)
 		res.SetVersion(r.Version)
 		res.SetPosition(r.Position)
 		return res
@@ -27,9 +34,15 @@ func RespondOpen[S any](c *urdr.Command[S, *OpenRequest]) urdr.Handler[*OpenRequ
 }
 
 // NewDepositCommand binds DepositRequest to the stream and the handler: the stream id is
-// its account_id and its command id is its command_id.
-func NewDepositCommand[S urdr.State[S, E], E proto.Message](stream *urdr.Stream[S, E], decide urdr.Decide[S, E, *DepositRequest]) *urdr.Command[S, *DepositRequest] {
-	return urdr.NewCommand(stream, (*DepositRequest).GetAccountId, decide, urdr.WithCommandID((*DepositRequest).GetCommandId))
+// its account_id and its command id is its command_id. opts are the command's other options.
+func NewDepositCommand[S urdr.State[S, E], E proto.Message](stream *urdr.Stream[S, E], decide urdr.Decide[S, E, *DepositRequest], opts ...urdr.CommandOption[*DepositRequest]) *urdr.Command[S, *DepositRequest] {
+	return urdr.NewCommand(stream, (*DepositRequest).GetAccountId, decide, append([]urdr.CommandOption[*DepositRequest]{urdr.WithCommandID((*DepositRequest).GetCommandId)}, opts...)...)
+}
+
+// NewDepositCommandWith is NewDepositCommand for a handler with an input, which load loads
+// once per run of the command (urdr.NewCommandWith).
+func NewDepositCommandWith[S urdr.State[S, E], E proto.Message, I any](stream *urdr.Stream[S, E], load urdr.Load[*DepositRequest, I], decide urdr.DecideWith[S, E, *DepositRequest, I], opts ...urdr.CommandOption[*DepositRequest]) *urdr.Command[S, *DepositRequest] {
+	return urdr.NewCommandWith(stream, (*DepositRequest).GetAccountId, load, decide, append([]urdr.CommandOption[*DepositRequest]{urdr.WithCommandID((*DepositRequest).GetCommandId)}, opts...)...)
 }
 
 // RespondDeposit makes the command the Deposit RPC, answering with the stream's version
@@ -44,9 +57,15 @@ func RespondDeposit[S any](c *urdr.Command[S, *DepositRequest]) urdr.Handler[*De
 }
 
 // NewWithdrawCommand binds WithdrawRequest to the stream and the handler: the stream id is
-// its account_id and its command id is its command_id.
-func NewWithdrawCommand[S urdr.State[S, E], E proto.Message](stream *urdr.Stream[S, E], decide urdr.Decide[S, E, *WithdrawRequest]) *urdr.Command[S, *WithdrawRequest] {
-	return urdr.NewCommand(stream, (*WithdrawRequest).GetAccountId, decide, urdr.WithCommandID((*WithdrawRequest).GetCommandId))
+// its account_id and its command id is its command_id. opts are the command's other options.
+func NewWithdrawCommand[S urdr.State[S, E], E proto.Message](stream *urdr.Stream[S, E], decide urdr.Decide[S, E, *WithdrawRequest], opts ...urdr.CommandOption[*WithdrawRequest]) *urdr.Command[S, *WithdrawRequest] {
+	return urdr.NewCommand(stream, (*WithdrawRequest).GetAccountId, decide, append([]urdr.CommandOption[*WithdrawRequest]{urdr.WithCommandID((*WithdrawRequest).GetCommandId)}, opts...)...)
+}
+
+// NewWithdrawCommandWith is NewWithdrawCommand for a handler with an input, which load loads
+// once per run of the command (urdr.NewCommandWith).
+func NewWithdrawCommandWith[S urdr.State[S, E], E proto.Message, I any](stream *urdr.Stream[S, E], load urdr.Load[*WithdrawRequest, I], decide urdr.DecideWith[S, E, *WithdrawRequest, I], opts ...urdr.CommandOption[*WithdrawRequest]) *urdr.Command[S, *WithdrawRequest] {
+	return urdr.NewCommandWith(stream, (*WithdrawRequest).GetAccountId, load, decide, append([]urdr.CommandOption[*WithdrawRequest]{urdr.WithCommandID((*WithdrawRequest).GetCommandId)}, opts...)...)
 }
 
 // RespondWithdraw makes the command the Withdraw RPC, answering with the stream's version

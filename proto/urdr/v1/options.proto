@@ -27,4 +27,11 @@ message CommandOptions {
   // ("version" and "position" when the response has them).
   string version = 3;
   string position = 4;
+  // The response's string field for the stream's id, which Respond<RPC>
+  // answers with when the command made the id (urdr.WithNewID): the field
+  // named as the request's stream id field when the response has one.
+  string id = 5;
+  // Whether a request naming no stream id (an empty one) creates a stream
+  // with a new id (urdr.WithNewID with urdr.NewID).
+  bool new_id = 6;
 }

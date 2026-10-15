@@ -7,6 +7,13 @@ import "urdr/v1/options.proto";
 
 // A shopping cart, urdr's example application.
 service CartService {
+  rpc CreateCart(CreateCartRequest) returns (CreateCartResponse) {
+    option (urdr.v1.command) = {
+      stream_id: "cart_id"
+      command_id: "command_id"
+      new_id: true
+    };
+  }
   rpc AddItem(AddItemRequest) returns (AddItemResponse) {
     option (urdr.v1.command) = {
       stream_id: "cart_id"
@@ -21,6 +28,21 @@ service CartService {
   }
   rpc GetCart(GetCartRequest) returns (GetCartResponse);
   rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
+}
+
+// Creates a cart: with the given id, or a new one when it is empty.
+message CreateCartRequest {
+  string cart_id = 1;
+  // Optional; a request sent again with the same id gets the first outcome,
+  // the same cart.
+  string command_id = 2;
+}
+
+message CreateCartResponse {
+  // The cart's id, made up when the request named none.
+  string cart_id = 1;
+  uint64 version = 2;
+  uint64 position = 3;
 }
 
 // The fields' rules are checked by protovalidate before the command runs.
@@ -56,8 +78,11 @@ message CartEvent {
   oneof event {
     ItemAdded item_added = 1;
     ItemRemoved item_removed = 2;
+    Created created = 3;
   }
 }
+
+message Created {}
 
 message ItemAdded {
   string sku = 1;

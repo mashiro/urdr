@@ -19,6 +19,10 @@ type Both[A, B any] struct {
 // services (it may run more than once).
 type Decide2[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.Message, C proto.Message] func(state Both[A, B], ctx context.Context, cmd C) ([]EA, []EB, error)
 
+// Decide2With is Decide2 for a handler that also takes what its Load
+// loaded.
+type Decide2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.Message, C proto.Message, I any] func(state Both[A, B], ctx context.Context, cmd C, in I) ([]EA, []EB, error)
+
 // NewCommand2 binds a command message type to two streams, the fields
 // naming their ids, and its handler: the command decides on both streams'
 // state and appends to both in one transaction, or to neither. Use it when
@@ -29,6 +33,15 @@ type Decide2[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.Message,
 // Versions, in this order. It panics when the message type is already bound.
 func NewCommand2[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.Message, C proto.Message](a *Stream[A, EA], aID func(C) string, b *Stream[B, EB], bID func(C) string, decide Decide2[A, EA, B, EB, C],
 	opts ...CommandOption[C]) *Command[Both[A, B], C] {
+	return NewCommand2With(a, aID, b, bID, nil, func(state Both[A, B], ctx context.Context, cmd C, _ struct{}) ([]EA, []EB, error) {
+		return decide(state, ctx, cmd)
+	}, opts...)
+}
+
+// NewCommand2With is NewCommand2 for a handler that needs an input from
+// outside its streams, as NewCommandWith is for NewCommand.
+func NewCommand2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.Message, C proto.Message, I any](a *Stream[A, EA], aID func(C) string, b *Stream[B, EB], bID func(C) string,
+	load Load[C, I], decide Decide2With[A, EA, B, EB, C, I], opts ...CommandOption[C]) *Command[Both[A, B], C] {
 	return newCommand(a.app, opts,
 		func(m C) []store.StreamRef { return []store.StreamRef{a.ref(aID(m)), b.ref(bID(m))} },
 		func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (Both[A, B], []uint64, error) {
@@ -43,8 +56,9 @@ func NewCommand2[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.Mess
 			}
 			return both, []uint64{va, vb}, nil
 		},
-		func(ctx context.Context, state Both[A, B], cmd C) ([][]store.NewEvent, Both[A, B], error) {
-			ea, eb, err := decide(state, ctx, cmd)
+		loader(load),
+		func(ctx context.Context, state Both[A, B], cmd C, in any) ([][]store.NewEvent, Both[A, B], error) {
+			ea, eb, err := decide(state, ctx, cmd, in.(I))
 			if err != nil {
 				return nil, state, err
 			}

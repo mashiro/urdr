@@ -92,6 +92,11 @@ func TestGeneratesTheTestProto(t *testing.T) {
 	for _, want := range []string{
 		"func BindAccountServiceCommands[s1, s2, s3 any](",
 		"func RespondDeposit[S any](",
+		"func NewDepositCommandWith[S urdr.State[S, E], E proto.Message, I any](",
+		"opts ...urdr.CommandOption[*DepositRequest]",
+		// Open makes up an id (new_id) and answers with it (account_id).
+		"urdr.WithNewID[*OpenRequest](urdr.NewID)",
+		"res.SetAccountId(r.ID)",
 		"func (b Deposited_builder) AccountEvent() *AccountEvent {",
 		"func (x *Withdrawn) AccountEvent() *AccountEvent {",
 	} {
@@ -146,6 +151,25 @@ func TestTheOptionNamesTheResponseFields(t *testing.T) {
 	}
 }
 
+func TestTheOptionNamesTheResponseIDField(t *testing.T) {
+	out, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
+		fields := message(f, "OpenResponse").GetField()
+		fields[2].Name, fields[2].JsonName = proto.String("id"), proto.String("id")
+		commandOption(f, "Open").SetId("id")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
+	if !strings.Contains(code, "res.SetId(r.ID)") {
+		t.Error("RespondOpen does not answer with id")
+	}
+	// Deposit's response has no account_id, so its Respond answers without one.
+	if strings.Contains(code, "res.SetAccountId(r.ID)") {
+		t.Error("a Respond answers with an id its response has no field for")
+	}
+}
+
 func TestEventUnionErrors(t *testing.T) {
 	for name, tc := range map[string]struct {
 		edit func(*descriptorpb.FileDescriptorProto)
@@ -171,6 +195,9 @@ func TestEventUnionErrors(t *testing.T) {
 			message(f, "DepositResponse").GetField()[0].Type = descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum()
 			commandOption(f, "Deposit").SetVersion("version")
 		}, "is not a uint64"},
+		"an id field that is not a string": {func(f *descriptorpb.FileDescriptorProto) {
+			commandOption(f, "Open").SetId("version")
+		}, "is not a string"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := run(t, tc.edit)

@@ -10,6 +10,7 @@ service AccountService {
     option (urdr.v1.command) = {
       stream_id: "account_id"
       command_id: "command_id"
+      new_id: true
     };
   }
   rpc Deposit(DepositRequest) returns (DepositResponse) {
@@ -27,6 +28,7 @@ service AccountService {
 }
 
 message OpenRequest {
+  // Empty to open an account with a new id.
   string account_id = 1;
   string email = 2;
   // Optional; a request sent again with the same id gets the first outcome.
@@ -36,6 +38,8 @@ message OpenRequest {
 message OpenResponse {
   uint64 version = 1;
   uint64 position = 2;
+  // The account's id, made up when the request named none.
+  string account_id = 3;
 }
 
 message DepositRequest {
@@ -79,6 +83,13 @@ message TransferRequest {
   string to_id = 2;
   int64 amount = 3;
   string command_id = 4;
+}
+
+// Deposits up to a limit loaded from outside the stream.
+message LimitedDepositRequest {
+  string account_id = 1;
+  int64 amount = 2;
+  string command_id = 3;
 }
 
 // Deposits after another command on the same account.

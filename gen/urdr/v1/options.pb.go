@@ -28,6 +28,8 @@ type CommandOptions struct {
 	xxx_hidden_CommandId string                 `protobuf:"bytes,2,opt,name=command_id,json=commandId,proto3"`
 	xxx_hidden_Version   string                 `protobuf:"bytes,3,opt,name=version,proto3"`
 	xxx_hidden_Position  string                 `protobuf:"bytes,4,opt,name=position,proto3"`
+	xxx_hidden_Id        string                 `protobuf:"bytes,5,opt,name=id,proto3"`
+	xxx_hidden_NewId     bool                   `protobuf:"varint,6,opt,name=new_id,json=newId,proto3"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -85,6 +87,20 @@ func (x *CommandOptions) GetPosition() string {
 	return ""
 }
 
+func (x *CommandOptions) GetId() string {
+	if x != nil {
+		return x.xxx_hidden_Id
+	}
+	return ""
+}
+
+func (x *CommandOptions) GetNewId() bool {
+	if x != nil {
+		return x.xxx_hidden_NewId
+	}
+	return false
+}
+
 func (x *CommandOptions) SetStreamId(v string) {
 	x.xxx_hidden_StreamId = v
 }
@@ -101,6 +117,14 @@ func (x *CommandOptions) SetPosition(v string) {
 	x.xxx_hidden_Position = v
 }
 
+func (x *CommandOptions) SetId(v string) {
+	x.xxx_hidden_Id = v
+}
+
+func (x *CommandOptions) SetNewId(v bool) {
+	x.xxx_hidden_NewId = v
+}
+
 type CommandOptions_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -113,6 +137,13 @@ type CommandOptions_builder struct {
 	// ("version" and "position" when the response has them).
 	Version  string
 	Position string
+	// The response's string field for the stream's id, which Respond<RPC>
+	// answers with when the command made the id (urdr.WithNewID): the field
+	// named as the request's stream id field when the response has one.
+	Id string
+	// Whether a request naming no stream id (an empty one) creates a stream
+	// with a new id (urdr.WithNewID with urdr.NewID).
+	NewId bool
 }
 
 func (b0 CommandOptions_builder) Build() *CommandOptions {
@@ -123,6 +154,8 @@ func (b0 CommandOptions_builder) Build() *CommandOptions {
 	x.xxx_hidden_CommandId = b.CommandId
 	x.xxx_hidden_Version = b.Version
 	x.xxx_hidden_Position = b.Position
+	x.xxx_hidden_Id = b.Id
+	x.xxx_hidden_NewId = b.NewId
 	return m0
 }
 
@@ -167,13 +200,15 @@ var File_urdr_v1_options_proto protoreflect.FileDescriptor
 
 const file_urdr_v1_options_proto_rawDesc = "" +
 	"\n" +
-	"\x15urdr/v1/options.proto\x12\aurdr.v1\x1a google/protobuf/descriptor.proto\"\x82\x01\n" +
+	"\x15urdr/v1/options.proto\x12\aurdr.v1\x1a google/protobuf/descriptor.proto\"\xa9\x01\n" +
 	"\x0eCommandOptions\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x02 \x01(\tR\tcommandId\x12\x18\n" +
 	"\aversion\x18\x03 \x01(\tR\aversion\x12\x1a\n" +
-	"\bposition\x18\x04 \x01(\tR\bposition:S\n" +
+	"\bposition\x18\x04 \x01(\tR\bposition\x12\x0e\n" +
+	"\x02id\x18\x05 \x01(\tR\x02id\x12\x15\n" +
+	"\x06new_id\x18\x06 \x01(\bR\x05newId:S\n" +
 	"\acommand\x12\x1e.google.protobuf.MethodOptions\x18\x96\x8c\x03 \x01(\v2\x17.urdr.v1.CommandOptionsR\acommand:9\n" +
 	"\x06events\x12\x1f.google.protobuf.MessageOptions\x18\x97\x8c\x03 \x01(\bR\x06eventsB\x84\x01\n" +
 	"\vcom.urdr.v1B\fOptionsProtoP\x01Z*github.com/mashiro/urdr/gen/urdr/v1;urdrv1\xa2\x02\x03UXX\xaa\x02\aUrdr.V1\xca\x02\aUrdr\\V1\xe2\x02\x13Urdr\\V1\\GPBMetadata\xea\x02\bUrdr::V1b\x06proto3"
