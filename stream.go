@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
@@ -43,6 +44,10 @@ type Stream[S State[S, E], E proto.Message] struct {
 // NewStream registers a stream type. It panics when the type is already
 // registered or E is not a message whose fields are all in one oneof.
 func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, E] {
+	app.register("registering stream type " + typ)
+	if t := reflect.TypeFor[S](); t.Kind() == reflect.Pointer {
+		panic(fmt.Sprintf("urdr: stream type %q has the state %v, a pointer whose zero value is nil; use the state type itself", typ, t))
+	}
 	if app.streams[typ] {
 		panic(fmt.Sprintf("urdr: stream type %q is already registered", typ))
 	}
@@ -61,6 +66,7 @@ func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, 
 // events stored in an older shape into the current one; what is stored
 // stays as written.
 func (s *Stream[S, E]) Upcast(fn func(E) E) {
+	s.app.register("Upcast of " + s.typ)
 	s.upcast = fn
 }
 
@@ -71,12 +77,14 @@ func (s *Stream[S, E]) Upcast(fn func(E) E) {
 // the state type, its encoding or an upcaster changes, and snapshots of
 // other versions are ignored.
 func (s *Stream[S, E]) SnapshotEvery(n uint64, stateVersion string) {
+	s.app.register("SnapshotEvery of " + s.typ)
 	s.snapshotEvery = n
 	s.snapshotVersion = stateVersion
 }
 
 // SnapshotWith sets how snapshots encode the state.
 func (s *Stream[S, E]) SnapshotWith(marshal func(S) ([]byte, error), unmarshal func([]byte) (S, error)) {
+	s.app.register("SnapshotWith of " + s.typ)
 	s.marshal = marshal
 	s.unmarshal = unmarshal
 }

@@ -14,7 +14,7 @@ import (
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/postgres"
 	"github.com/mashiro/urdr/postgres/pgtest"
-	"github.com/mashiro/urdr/sqlite"
+	"github.com/mashiro/urdr/sqlite/sqlitetest"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -76,15 +76,7 @@ func testStore(t *testing.T) (*sql.DB, func() store.Store) {
 	t.Helper()
 	if os.Getenv("URDR_TEST_STORE") == "sqlite" {
 		path := filepath.Join(t.TempDir(), "urdr.db")
-		open := func() store.Store {
-			s, err := sqlite.Open(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = s.Close() })
-			return s
-		}
-		return open().(*sqlite.Store).DB(), open
+		return sqlitetest.Open(t, path).DB(), func() store.Store { return sqlitetest.Open(t, path) }
 	}
 	pool := pgtest.Pool(t)
 	return postgres.New(pool).DB(), func() store.Store { return postgres.New(pool) }

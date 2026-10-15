@@ -217,11 +217,7 @@ func TestASubscriberHandlesEachEventAndKeepsItsPlace(t *testing.T) {
 	failed := false
 	done := make(chan error, 1)
 	go func() {
-		done <- subscriber.Run(ctx, client, cp, func(_ context.Context, e *urdrv1.Event) error {
-			event, err := subscriber.Decode[*testv1.AccountEvent](e)
-			if err != nil {
-				return err
-			}
+		done <- subscriber.Run(ctx, client, cp, subscriber.Of(func(_ context.Context, _ *urdrv1.Event, event *testv1.AccountEvent) error {
 			mu.Lock()
 			defer mu.Unlock()
 			if !failed {
@@ -230,7 +226,7 @@ func TestASubscriberHandlesEachEventAndKeepsItsPlace(t *testing.T) {
 			}
 			amounts = append(amounts, event.GetDeposited().GetAmount())
 			return nil
-		}, subscriber.Events("account.deposited"))
+		}), subscriber.Events("account.deposited"))
 	}()
 	eventually(t, "the subscriber reaches the last deposit", func() bool { return cp.position.Load() == last.Position })
 	cancel()

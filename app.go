@@ -146,7 +146,16 @@ func (a *App) checkPoolSize(ctx context.Context) {
 	}
 }
 
+// register panics once Run has started: what the background work reads
+// is registered before it.
+func (a *App) register(what string) {
+	if a.running.Load() {
+		panic("urdr: " + what + " after Run started; register everything before running the App")
+	}
+}
+
 func (a *App) addProjection(name string) {
+	a.register("registering " + name)
 	if a.projections[name] {
 		panic(fmt.Sprintf("urdr: projection %q is already registered", name))
 	}

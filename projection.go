@@ -132,6 +132,7 @@ func NewInline(app *App, name string, opts ...ProjectionOption) *Inline {
 }
 
 func (p *Inline) on(streamType string, h recordHandler) {
+	p.app.register("adding a handler to " + p.name)
 	wrapped := func(ctx context.Context, tx *sql.Tx, r store.Record) error {
 		if err := h(ctx, tx, r); err != nil {
 			return fmt.Errorf("projection %s at %s version %d: %w", p.name, r.Stream, r.Version, err)
@@ -200,6 +201,7 @@ func NewBackground(app *App, name string, opts ...ProjectionOption) *Background 
 }
 
 func (p *Background) on(streamType string, h recordHandler) {
+	p.app.register("adding a handler to " + p.name)
 	p.handlers[streamType] = append(p.handlers[streamType], h)
 }
 

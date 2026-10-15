@@ -123,6 +123,7 @@ func TestABackgroundProjectionRebuilds(t *testing.T) {
 		}
 		return projectLedger(ctx, tx, e)
 	})
+	without := urdr.NewBackground(f.app, "without")
 	f.migrate(t, ledgerTable)
 	run(t, f.app)
 
@@ -145,7 +146,6 @@ func TestABackgroundProjectionRebuilds(t *testing.T) {
 		t.Errorf("the rebuilt ledger sums to %d, want 6", sum)
 	}
 
-	without := urdr.NewBackground(f.app, "without")
 	wantCode(t, without.Rebuild(ctx), connect.CodeFailedPrecondition)
 }
 

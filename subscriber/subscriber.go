@@ -156,3 +156,21 @@ func Decode[E proto.Message](e *urdrv1.Event) (E, error) {
 	}
 	return msg, nil
 }
+
+// Of makes a handler for Run from one typed by a stream type's union E,
+// e.g. Of(func(ctx context.Context, e *urdrv1.Event, cart *cartv1.CartEvent) error {...}).
+// Events of other stream types pass it by; narrow Run with StreamTypes to
+// leave them out.
+func Of[E proto.Message](handle func(ctx context.Context, e *urdrv1.Event, event E) error) func(ctx context.Context, e *urdrv1.Event) error {
+	var zero E
+	return func(ctx context.Context, e *urdrv1.Event) error {
+		if !e.GetEvent().MessageIs(zero) {
+			return nil
+		}
+		event, err := Decode[E](e)
+		if err != nil {
+			return err
+		}
+		return handle(ctx, e, event)
+	}
+}

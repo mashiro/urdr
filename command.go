@@ -121,12 +121,13 @@ func newCommand[S any, C proto.Message](app *App, opts []CommandOption[C], strea
 	fold func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, error),
 	decide func(ctx context.Context, state S, cmd C) ([][]store.NewEvent, S, error),
 	snapshot func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state S)) *Command[S, C] {
+	var zero C
+	msg := zero.ProtoReflect().Type()
+	app.register("binding " + string(msg.Descriptor().FullName()))
 	var o commandOptions[C]
 	for _, opt := range opts {
 		opt(&o)
 	}
-	var zero C
-	msg := zero.ProtoReflect().Type()
 	c := &Command[S, C]{
 		app:      app,
 		name:     string(msg.Descriptor().FullName()),
