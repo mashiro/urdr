@@ -1,4 +1,4 @@
-package urdrotel_test
+package urdr_test
 
 import (
 	"context"
@@ -41,7 +41,7 @@ func getStatus(t *testing.T, app *urdr.App) {
 	}
 }
 
-func traced(spans *tracetest.SpanRecorder, name string) bool {
+func spanEnded(spans *tracetest.SpanRecorder, name string) bool {
 	for _, s := range spans.Ended() {
 		if s.Name() == name {
 			return true
@@ -55,7 +55,7 @@ func TestEachRPCIsTraced(t *testing.T) {
 	spans := tracetest.NewSpanRecorder()
 	app := newApp(t, urdrotel.WithTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))))
 	getStatus(t, app)
-	if !traced(spans, "urdr.v1.AdminService/GetStatus") {
+	if !spanEnded(spans, "urdr.v1.AdminService/GetStatus") {
 		t.Error("the RPC was not traced")
 	}
 }
@@ -65,7 +65,7 @@ func TestWithoutRPCsTheRPCsAreNotTraced(t *testing.T) {
 	spans := tracetest.NewSpanRecorder()
 	app := newApp(t, urdrotel.WithTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))), urdrotel.WithoutRPCs())
 	getStatus(t, app)
-	if traced(spans, "urdr.v1.AdminService/GetStatus") {
+	if spanEnded(spans, "urdr.v1.AdminService/GetStatus") {
 		t.Error("the RPC was traced")
 	}
 }

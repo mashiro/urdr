@@ -75,6 +75,5 @@ require (
 replace (
 	github.com/mashiro/urdr => ../../
 	github.com/mashiro/urdr/postgres => ../../postgres
-	github.com/mashiro/urdr/sqlite => ../../sqlite
 	github.com/mashiro/urdr/urdrotel => ../../urdrotel
 )

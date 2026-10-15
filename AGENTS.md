@@ -59,9 +59,11 @@ The repository is one `go.work` workspace of several modules (listed in
 uses: the root module never depends on a database driver or the
 OpenTelemetry SDK; `tests/` and `examples/cart` are not published.
 
-- The root module imports nothing from the other modules, not even in
-  tests; a test of the `urdr` package that needs a database goes in
-  `tests/`, and `cmd/protoc-gen-urdr`'s tests use `testdata/proto`.
+- A published module requires nothing from the other published modules,
+  not even in tests, so that `go get` of it resolves without the
+  `replace`s and brings in nothing it does not use. A test that needs a
+  database goes in `tests/`, which has both adapters, and
+  `cmd/protoc-gen-urdr`'s tests use `testdata/proto`.
 - Each module's `go.mod` has a `replace` for the others it uses, pointing
   into this repository; `go mod tidy` ignores `go.work`, so the replaces
   are what make it work. Users' builds ignore them.
