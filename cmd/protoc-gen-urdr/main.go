@@ -11,12 +11,18 @@
 //
 //   - New<RPC>Command, binding the request to a stream and a handler, with
 //     the id fields the option names;
-//   - Respond<RPC>, when the response has uint64 fields named version and
-//     position: the RPC, answering with them;
+//   - Respond<RPC>, when the response has uint64 fields for the stream's
+//     version and the command's position (named version and position, or
+//     as the option's version and position say): the RPC, answering with
+//     them;
 //
 // and <Service>Commands, a struct of handlers whose methods serve the
 // command RPCs, to embed in the service's implementation beside its
-// queries. For every service, with commands or not, it writes
+// queries, with Bind<Service>Commands filling it from the commands when
+// each has a Respond<RPC>. For a message marked (urdr.v1.events) = true, a
+// stream type's event union, it writes on each event and its builder a
+// method named after the union wrapping the event in it, e.g.
+// ItemAdded_builder{...}.CartEvent(). For every service, with commands or not, it writes
 // Serve<Service>(implementation) in the service's Connect package
 // (<package>connect, as protoc-gen-connect-go names it), for App.Serve.
 //

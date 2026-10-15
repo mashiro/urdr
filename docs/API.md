@@ -52,6 +52,7 @@ message AddItemResponse    { uint64 version = 1; uint64 position = 2; }
 message RemoveItemResponse { uint64 version = 1; uint64 position = 2; }
 
 message CartEvent {
+  option (urdr.v1.events) = true; // optional: protoc-gen-urdr writes ItemAdded_builder{...}.CartEvent() (§2)
   oneof event {
     ItemAdded   item_added   = 1;
     ItemRemoved item_removed = 2;
@@ -93,12 +94,10 @@ func (c Cart) Apply(e *cartv1.CartEvent) Cart {
 }
 
 func (c Cart) AddItem(ctx context.Context, cmd *cartv1.AddItemRequest) ([]*cartv1.CartEvent, error) {
-	if cmd.GetQuantity() <= 0 {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "quantity must be positive")
+	if len(c.Lines) >= 100 {
+		return nil, connect.Errorf(connect.CodeResourceExhausted, "a cart holds at most 100 lines")
 	}
-	return urdr.Events(cartv1.CartEvent_builder{
-		ItemAdded: cartv1.ItemAdded_builder{Sku: cmd.GetSku(), Quantity: cmd.GetQuantity()}.Build(),
-	}.Build()), nil
+	return urdr.Events(cartv1.ItemAdded_builder{Sku: cmd.GetSku(), Quantity: cmd.GetQuantity()}.CartEvent()), nil
 }
 
 func (c Cart) RemoveItem(ctx context.Context, cmd *cartv1.RemoveItemRequest) ([]*cartv1.CartEvent, error) {
@@ -106,11 +105,17 @@ func (c Cart) RemoveItem(ctx context.Context, cmd *cartv1.RemoveItemRequest) ([]
 	if !ok {
 		return nil, errors.New("item not in cart") // → FailedPrecondition
 	}
-	return urdr.Events(cartv1.CartEvent_builder{
-		ItemRemoved: cartv1.ItemRemoved_builder{Sku: cmd.GetSku(), Quantity: quantity}.Build(),
-	}.Build()), nil
+	return urdr.Events(cartv1.ItemRemoved_builder{Sku: cmd.GetSku(), Quantity: quantity}.CartEvent()), nil
 }
 ```
+
+`ItemAdded_builder{...}.CartEvent()` builds the event and wraps it in the
+union; `protoc-gen-urdr` (§3) writes it, on each event's builder and on the
+event itself (`(*ItemAdded).CartEvent()`), for a union marked
+`option (urdr.v1.events) = true`. Without the plugin, the union's own
+builder does the same: `cartv1.CartEvent_builder{ItemAdded: ...}.Build()`.
+A request's shape (a positive quantity) is checked by its proto's rules
+before the handler runs (§3).
 
 Contracts in the `urdr` package:
 
@@ -146,13 +151,13 @@ command message, and its handler. `urdr.Respond` makes it an RPC by building
 the RPC's response from what the command did. Every type parameter is
 inferred, and the binding fixes the request and response types, so an RPC
 method cannot pass the wrong handler, the wrong id field or the wrong
-response. Type parameters name messages by the generated struct (`M`); the
-handlers and RPC methods take `*M`, as Connect v2's generated interfaces do.
+response. Messages are named by their pointer type (`*cartv1.AddItemRequest`)
+everywhere, as Connect v2's generated interfaces take them.
 
 ```go
 type cartServer struct {
-	addItem    urdr.Handler[cartv1.AddItemRequest, cartv1.AddItemResponse]
-	removeItem urdr.Handler[cartv1.RemoveItemRequest, cartv1.RemoveItemResponse]
+	addItem    urdr.Handler[*cartv1.AddItemRequest, *cartv1.AddItemResponse]
+	removeItem urdr.Handler[*cartv1.RemoveItemRequest, *cartv1.RemoveItemResponse]
 	totals     *urdr.Background
 	db         *sql.DB
 }
@@ -188,7 +193,8 @@ func (s *cartServer) RemoveItem(ctx context.Context, req *cartv1.RemoveItemReque
 The command loads `cart-<id>`, runs the handler, appends with optimistic
 concurrency (re-deciding on a lost race), runs inline projections in the
 same transaction, and the response is built from its `urdr.Result[S]`:
-`StreamID`, `Version`, `Position` and the new `State`.
+`Type` and `ID` (the stream, named as in `Envelope`), `Version`, `Position`
+and the new `State`.
 
 **A command on two streams**, when one decision needs two streams to
 agree (moving stock between two warehouses, a transfer between two
@@ -218,7 +224,7 @@ A command without an RPC (one only a reactor sends, §6) needs no
 `Respond`; `Command.Execute` runs a command and returns its `Result`. A
 message type is bound to one command; binding it again panics.
 
-**Command ids**: `urdr.CommandID` names the request field holding the
+**Command ids**: `urdr.WithCommandID` names the request field holding the
 command's id. A request sent again with the same id returns the first result
 (or the first rejection). A command without the option, or a request with
 the field empty, is not deduplicated. Only decisions are recorded: an
@@ -269,9 +275,12 @@ service CartService {
 }
 ```
 
-It writes `New<RPC>Command(stream, handler)`, `Respond<RPC>(command)` when
-the response has `uint64 version` and `uint64 position` fields, and
-`<Service>Commands`, whose methods serve the command RPCs. For every
+It writes `New<RPC>Command(stream, handler)`; `Respond<RPC>(command)`,
+answering with the stream's version and the command's position, when the
+response has `uint64` fields for them (named `version` and `position`, or
+as the option's `version` and `position` say); and `<Service>Commands`,
+whose methods serve the command RPCs, with `Bind<Service>Commands` filling
+it from the commands when every one has a `Respond<RPC>`. For every
 service, with commands or not, it also writes `Serve<Service>(impl)` in the
 service's Connect package (`cartv1connect.ServeCartService`), which
 `app.Serve` takes (§10). The service
@@ -285,17 +294,28 @@ type cartServer struct {
 }
 
 server := &cartServer{
-	CartServiceCommands: cartv1.CartServiceCommands{
-		AddItemHandler:    cartv1.RespondAddItem(cartv1.NewAddItemCommand(carts, Cart.AddItem)),
-		RemoveItemHandler: cartv1.RespondRemoveItem(cartv1.NewRemoveItemCommand(carts, Cart.RemoveItem)),
-	},
+	CartServiceCommands: cartv1.BindCartServiceCommands(
+		cartv1.NewAddItemCommand(carts, Cart.AddItem),
+		cartv1.NewRemoveItemCommand(carts, Cart.RemoveItem),
+	),
 	totals: totals,
 	db:     db,
 }
 ```
 
-A response of another shape takes `urdr.Respond` with a function, as
-above; a command on two streams is bound with `NewCommand2` by hand. Run
+Each argument is typed by its request, so two cannot be swapped. A command
+a reactor also sends (§6) is kept in a variable and passed here too. When
+one RPC's response has another shape, fill the struct instead, that RPC's
+handler from `urdr.Respond` with a function, as above:
+
+```go
+cartv1.CartServiceCommands{
+	AddItemHandler:    cartv1.RespondAddItem(addItem),
+	RemoveItemHandler: urdr.Respond(removeItem, removedResponse),
+}
+```
+
+A command on two streams is bound with `NewCommand2` by hand. Run
 the plugin with buf next to `protoc-gen-go`:
 
 ```yaml
@@ -339,12 +359,26 @@ urdr.On(lines, carts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*car
 })
 ```
 
+- A handler for one event of the union takes it from the union's getter,
+  and the stream's other events pass it by, so it needs no `switch`:
+
+  ```go
+  urdr.OnEvent(lines, carts, (*cartv1.CartEvent).GetItemRemoved,
+  	func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*cartv1.CartEvent], ev *cartv1.ItemRemoved) error {
+  		_, err := tx.ExecContext(ctx, `DELETE FROM cart_lines WHERE cart_id = $1 AND sku = $2`, e.ID, ev.GetSku())
+  		return err
+  	})
+  ```
+
+  A projection's handlers for a stream type run in the order they were
+  registered. `On` is for a handler that should see every event (and so
+  have the `exhaustive` linter check it).
 - A projection reading several stream types calls `urdr.On` once per
   stream type; a background one still sees all its events in one order
   (the order in which their transactions began, §7).
 - A unique-constraint violation in an inline projection fails the command
   with `AlreadyExists`; that is how a value is kept unique across streams.
-- A projection creates its tables with `urdr.Schema`: `app.Migrate(ctx)`
+- A projection creates its tables with `urdr.WithSchema`: `app.Migrate(ctx)`
   runs it after creating urdr's own tables, in the same transaction, on
   every start, so it must be safe to repeat (`CREATE TABLE IF NOT EXISTS`).
   A projection without it has its tables created by the developer's own
@@ -507,6 +541,11 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
 })
 ```
 
+- `urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced, fn)`
+  reacts to one event of the union, as `OnEvent` does for projections (§4);
+  `fn` gets the reaction and the event (`*orderv1.Placed`). A reactor's
+  handlers for a stream type run in the order they were registered, so the
+  commands they send keep their order across retries.
 - `Send` and `Schedule` take the reaction as their `urdr.Cause`: the
   commands get ids derived from the event (reactor, position, and their
   order in the reaction), so a retried reaction does not run them twice.
@@ -583,15 +622,15 @@ the position, resubscribes after a failure, and retries a failing handler
 (each event is handled at least once):
 
 ```go
-err := subscriber.Run(ctx, client, checkpoint, func(ctx context.Context, e *urdrv1.Event) error {
-	event, err := subscriber.Decode[*cartv1.CartEvent](e)
-	if err != nil {
-		return err
-	}
+err := subscriber.Run(ctx, client, checkpoint, subscriber.Of(func(ctx context.Context, e *urdrv1.Event, event *cartv1.CartEvent) error {
 	// handle, tolerating a repeat
 	return nil
-}, subscriber.Events("cart.item_added"))
+}), subscriber.Events("cart.item_added"))
 ```
+
+`subscriber.Of` decodes each event of its stream type's union and passes
+the others by; a handler of several stream types takes the
+`*urdrv1.Event` itself and decodes it with `subscriber.Decode`.
 
 `checkpoint` is the subscriber's own `subscriber.Checkpoint` (`Load` and
 `Save` a position), e.g. a row in its database. `Run` returns when ctx ends,
@@ -707,15 +746,22 @@ func main() {
 	totals := urdr.NewBackground(app, "cart_totals", urdr.WithSchema(totalsSchema))
 	urdr.On(totals, carts, projectCartTotals)
 
-	if err := app.Migrate(ctx); err != nil { /* ... */ } // urdr's tables, then the projections' Schema
+	if err := app.Migrate(ctx); err != nil { /* ... */ } // urdr's tables, then the projections' WithSchema
 
+	otel, err := otelconnect.NewServerInterceptor() // optional
+	// ...
 	err = app.Serve(ctx, ":8080",
 		cartv1connect.ServeCartService(&cartServer{ /* commands */ totals: totals, db: app.DB()}),
-		urdr.ServeEvents(carts),                          // the cart events, for other services (§7)
-		urdr.Interceptors(otelconnect.NewServerInterceptor()), // optional
+		urdr.ServeEvents(carts), // the cart events, for other services (§7)
+		urdr.Interceptors(otel),
 	)
 }
 ```
+
+Streams, commands, projections, reactors and their handlers are all
+registered before `Run` (or `Serve`) starts; registering one after it
+panics, as does a state type that is a pointer (its zero value would be
+nil).
 
 What `app.Serve` serves is named by options:
 
@@ -808,7 +854,8 @@ streams.
 Projections, reactors and queries are tested against a real database:
 `pgtest.Pool(t)` (package `postgres/pgtest`) creates an empty PostgreSQL
 database for the test on the server `URDR_TEST_DATABASE_URL` names and drops
-it afterwards; `urdrtest.Run(t, app)` runs the background work until the
+it afterwards, and `sqlitetest.Store(t)` (package `sqlite/sqlitetest`) an
+empty SQLite file, for an application on SQLite or SQL both understand; `urdrtest.Run(t, app)` runs the background work until the
 test ends; and `urdrtest.Settle(t, app)` waits until every background
 projection and reactor has passed every event and no scheduled command is
 overdue, so the test can read the tables without passing positions around.
@@ -821,9 +868,10 @@ The example's tests (`examples/cart`) use all of them.
 | A handler returns another stream type's event | compiler (`[]E`) |
 | `Apply` or a projection handles another stream type's event | compiler (`Which…()` case type) |
 | A handler is bound to a stream of another state type | compiler (`Decide[S, E, C]`, `Decide2`) |
-| An RPC passes a request of another command type | compiler (`Handler[M, R]`) |
-| An RPC returns another RPC's response | compiler (`Handler[M, R]`) |
-| The stream id comes from another message's field | compiler (`func(*M) string`) |
+| An RPC passes a request of another command type | compiler (`Handler[C, R]`) |
+| An RPC returns another RPC's response | compiler (`Handler[C, R]`) |
+| The stream id comes from another message's field | compiler (`func(C) string`) |
+| `OnEvent`/`ReactTo` handle another event than the getter's | compiler (`func(E) V`) |
 | Waiting on an inline projection | compiler (`Await` only on `Background`) |
 | The command id comes from another message's field | compiler (`WithCommandID(func(C) string)`) |
 | `Execute`'s result read as another state type | compiler (`Result[S]`) |
@@ -839,14 +887,15 @@ Not checkable by types: that a handler calls no external service.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App`, `State`, `Stream`, `Events`, `Decide`, `Command`, `CommandID`, `Respond`, `Handler`, `Inline`, `Background`, `On`, `Schema`, `WithReset`, `Envelope`, `Serve`/`Handler` and their options, `Result`, `Reactor`, `React`, `Reaction`, `Cause`, `Skip`, `EventService`, `Exposed`; `Stream.Upcast`, `Stream.SnapshotEvery`, `Stream.SnapshotWith` |
+| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `DB`, `Status`, `Check`) and `New`'s options; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `StateAt`, `Delete`), `Events`; `Decide`, `Command`, `NewCommand`, `WithCommandID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `NewCommand2`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope`, `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options; `EventService`, `AdminService`, `Exposed` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
 | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter |
 | `github.com/mashiro/urdr/sqlite` | The SQLite adapter |
-| `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `Decide2`, `Run`, `Settle` |
+| `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `Decide2`, `Upcast`, `Run`, `Settle` |
 | `github.com/mashiro/urdr/postgres/pgtest` | An empty PostgreSQL database per test |
-| `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Decode` |
-| `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing command wiring from `(urdr.v1.command)` options |
+| `github.com/mashiro/urdr/sqlite/sqlitetest` | An empty SQLite database per test |
+| `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |
+| `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService` |
 | `github.com/mashiro/urdr/examples/cart` | The shopping-cart example |
