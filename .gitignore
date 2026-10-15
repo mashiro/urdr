@@ -1,0 +1,16 @@
+# OS and editor files
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Build output
+/cart
+/protoc-gen-urdr
+examples/cart/cmd/cart/cart
+cmd/protoc-gen-urdr/protoc-gen-urdr
+*.test
+*.out
+
+# Local agent settings
+.claude/

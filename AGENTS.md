@@ -26,9 +26,10 @@ Follow these unless the owner says otherwise:
   distributing them.
 - **Single node is enough, scale-out stays possible.** Keep no state in a
   process that another process would need. Multi-node operation is not
-  built. The "Not in scope" list at the end of SPEC.md stands.
-- **No remote yet.** Work on a local branch and commit there; do not add a
-  remote or push.
+  built, and nothing in the "Not in scope" list at the end of SPEC.md is
+  built unless the owner asks for it.
+- **Ask before pushing.** Work on a branch and commit there; do not push,
+  open pull requests or change remotes unless the owner asks.
 
 ## Commands
 
@@ -104,5 +105,6 @@ These rules are in docs/API.md; keep new API consistent with them:
 - Commit messages: a subject in the imperative saying what changed
   ("Add OnEvent and ReactTo for one event of a union"), then a body
   explaining why, wrapped at about 72 columns.
-- Do not add a session URL (`Claude-Session:` or similar) to commit
-  messages; a `Co-Authored-By:` trailer is enough.
+- Commits are authored with the owner's own git identity. Commit
+  messages carry no agent attribution: no `Co-Authored-By:` trailer and no
+  session URL. Pull request descriptions carry no session URL either.

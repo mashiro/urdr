@@ -3,12 +3,11 @@
 urdr is a Go framework for building CQRS + Event Sourcing applications
 easily, without having to think about the machinery.
 
-Where the owner decided something, it is stated in §1. Everything else
-follows the owner's rule: **choose what makes the better CQRS
-implementation; where the better choice depends on the use case, let the
-application choose.**
+§1 lists the requirements. Everything else follows one rule: **choose
+what makes the better CQRS implementation; where the better choice depends
+on the use case, let the application choose.**
 
-## 1. Requirements (from the owner)
+## 1. Requirements
 
 - **Easy**: an application developer writes domain logic and read models in
   plain Go; the framework does the rest.
@@ -55,7 +54,7 @@ background work has caught up.
   decision that needs both to agree (a transfer between two accounts).
   This is the only consistency across streams besides unique values (§5);
   urdr does not take the tag-based (DCB) approach, which would trade the
-  typed per-stream API for flexibility the owner does not need.
+  typed per-stream API for flexibility urdr does not aim for.
 - **Concurrent commands on one stream**: optimistic concurrency. The append
   checks the stream's version; a command that lost the race is decided
   again on the new state. After a limited number of lost races in a row it
@@ -184,24 +183,7 @@ Not built now; the design only keeps it open:
   processes do not both run it; a claim left by a process that stopped
   runs out after a minute.
 
-## 10. Milestones
-
-1. (Done) Commands (§3), events with binary encoding (§4), projections and queries
-   (§5), the PostgreSQL adapter, and the shopping-cart example application.
-2. (Done) Reactors, process managers and subscriptions (§6).
-3. (Done) Snapshots (§7) and upcasters (§4).
-   Then: telemetry over OpenTelemetry (§8).
-4. (Done) What event sourcing commonly offers, for running applications:
-   rebuilding, resuming and retrying projections and reactors; event
-   metadata (causation, correlation, actor); a stream's history and its
-   state at a past version; deleting streams; subscribing to selected
-   event types, with a Go subscriber; lag and health; partitioned
-   reactors; commands on two streams; given/when/then testing; the SQLite
-   adapter; protoc-gen-urdr; and request validation in the example.
-   Consistency across more than two streams (DCB) was left out on purpose:
-   urdr favours CQRS convenience over strict event sourcing.
-
-## Not in scope (unless the owner adds it)
+## Not in scope
 
 Multiple nodes, replication, partitioning, a control plane, a Kafka relay,
 and any mechanism whose only purpose is to enforce how applications are
