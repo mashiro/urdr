@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-#MISE description="Runs golangci-lint (vet, exhaustive event switches, formatting)"
+#MISE description="Runs golangci-lint (vet, exhaustive event switches, formatting) on every module"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 cd "$root"
-golangci-lint run ./...
+# golangci-lint does not cross module boundaries either.
+for dir in $(go list -m -f '{{.Dir}}'); do
+    (cd "$dir" && golangci-lint run ./...)
+done

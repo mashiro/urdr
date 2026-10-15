@@ -1,4 +1,4 @@
-package urdrtest_test
+package cart_test
 
 import (
 	"context"
@@ -49,13 +49,9 @@ func remove() *cartv1.RemoveItemRequest {
 	return cartv1.RemoveItemRequest_builder{CartId: "1", Sku: "apple"}.Build()
 }
 
-func added(quantity int32) *cartv1.CartEvent {
-	return cartv1.CartEvent_builder{ItemAdded: cartv1.ItemAdded_builder{Sku: "apple", Quantity: quantity}.Build()}.Build()
-}
-
 func TestThenReportsOtherEvents(t *testing.T) {
 	got := failures(t, func(tb testing.TB) {
-		urdrtest.Decide(tb, cart.Cart.AddItem, nil, add(2)).Then(added(3))
+		urdrtest.Decide(tb, cart.Cart.AddItem, nil, add(2)).Then(added("apple", 3))
 	})
 	if len(got) != 1 {
 		t.Errorf("failures = %v, want one for the quantity", got)
@@ -101,11 +97,11 @@ func TestDecideRefusesAnEventWithNoEventSet(t *testing.T) {
 func TestDecideUpcastsTheGivenEvents(t *testing.T) {
 	doubled := urdrtest.Upcast(func(e *cartv1.CartEvent) *cartv1.CartEvent {
 		if a := e.GetItemAdded(); a != nil {
-			return added(a.GetQuantity() * 2)
+			return added("apple", a.GetQuantity()*2)
 		}
 		return e
 	})
-	d := urdrtest.Decide(t, cart.Cart.AddItem, []*cartv1.CartEvent{added(1)}, add(1), doubled)
+	d := urdrtest.Decide(t, cart.Cart.AddItem, []*cartv1.CartEvent{added("apple", 1)}, add(1), doubled)
 	if got := d.State.Lines["apple"]; got != 4 {
 		t.Errorf("apple = %d, want 2 (the given one, upcast) + 2 (the decided one, upcast)", got)
 	}

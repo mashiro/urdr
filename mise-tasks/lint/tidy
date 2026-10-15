@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+#MISE description="Fails if go mod tidy or go work sync would change a go.mod, go.sum or go.work"
+set -euo pipefail
+root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+cd "$root"
+for dir in $(go list -m -f '{{.Dir}}'); do
+    (cd "$dir" && GOWORK=off go mod tidy -diff)
+done
+go work sync
+git diff --exit-code -- go.work '**/go.work.sum' go.work.sum

@@ -2,11 +2,28 @@ syntax = "proto3";
 
 package urdrtest.v1;
 
+import "urdr/v1/options.proto";
+
 // A bank account, the domain urdr's own tests run on.
 service AccountService {
-  rpc Open(OpenRequest) returns (OpenResponse);
-  rpc Deposit(DepositRequest) returns (DepositResponse);
-  rpc Withdraw(WithdrawRequest) returns (WithdrawResponse);
+  rpc Open(OpenRequest) returns (OpenResponse) {
+    option (urdr.v1.command) = {
+      stream_id: "account_id"
+      command_id: "command_id"
+    };
+  }
+  rpc Deposit(DepositRequest) returns (DepositResponse) {
+    option (urdr.v1.command) = {
+      stream_id: "account_id"
+      command_id: "command_id"
+    };
+  }
+  rpc Withdraw(WithdrawRequest) returns (WithdrawResponse) {
+    option (urdr.v1.command) = {
+      stream_id: "account_id"
+      command_id: "command_id"
+    };
+  }
 }
 
 message OpenRequest {
@@ -71,6 +88,8 @@ message ContendedDepositRequest {
 }
 
 message AccountEvent {
+  option (urdr.v1.events) = true;
+
   oneof event {
     Opened opened = 1;
     Deposited deposited = 2;

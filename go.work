@@ -1,0 +1,10 @@
+go 1.27.2
+
+use (
+	.
+	./examples/cart
+	./postgres
+	./sqlite
+	./tests
+	./urdrotel
+)
