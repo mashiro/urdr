@@ -26,6 +26,8 @@ type CommandOptions struct {
 	state                protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_StreamId  string                 `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3"`
 	xxx_hidden_CommandId string                 `protobuf:"bytes,2,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_Version   string                 `protobuf:"bytes,3,opt,name=version,proto3"`
+	xxx_hidden_Position  string                 `protobuf:"bytes,4,opt,name=position,proto3"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -69,12 +71,34 @@ func (x *CommandOptions) GetCommandId() string {
 	return ""
 }
 
+func (x *CommandOptions) GetVersion() string {
+	if x != nil {
+		return x.xxx_hidden_Version
+	}
+	return ""
+}
+
+func (x *CommandOptions) GetPosition() string {
+	if x != nil {
+		return x.xxx_hidden_Position
+	}
+	return ""
+}
+
 func (x *CommandOptions) SetStreamId(v string) {
 	x.xxx_hidden_StreamId = v
 }
 
 func (x *CommandOptions) SetCommandId(v string) {
 	x.xxx_hidden_CommandId = v
+}
+
+func (x *CommandOptions) SetVersion(v string) {
+	x.xxx_hidden_Version = v
+}
+
+func (x *CommandOptions) SetPosition(v string) {
+	x.xxx_hidden_Position = v
 }
 
 type CommandOptions_builder struct {
@@ -84,6 +108,11 @@ type CommandOptions_builder struct {
 	StreamId string
 	// The request's field holding the command id, if it has one.
 	CommandId string
+	// The response's uint64 fields for the stream's version after the command
+	// and the position of its last event, from which Respond<RPC> answers
+	// ("version" and "position" when the response has them).
+	Version  string
+	Position string
 }
 
 func (b0 CommandOptions_builder) Build() *CommandOptions {
@@ -92,6 +121,8 @@ func (b0 CommandOptions_builder) Build() *CommandOptions {
 	_, _ = b, x
 	x.xxx_hidden_StreamId = b.StreamId
 	x.xxx_hidden_CommandId = b.CommandId
+	x.xxx_hidden_Version = b.Version
+	x.xxx_hidden_Position = b.Position
 	return m0
 }
 
@@ -136,11 +167,13 @@ var File_urdr_v1_options_proto protoreflect.FileDescriptor
 
 const file_urdr_v1_options_proto_rawDesc = "" +
 	"\n" +
-	"\x15urdr/v1/options.proto\x12\aurdr.v1\x1a google/protobuf/descriptor.proto\"L\n" +
+	"\x15urdr/v1/options.proto\x12\aurdr.v1\x1a google/protobuf/descriptor.proto\"\x82\x01\n" +
 	"\x0eCommandOptions\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x1d\n" +
 	"\n" +
-	"command_id\x18\x02 \x01(\tR\tcommandId:S\n" +
+	"command_id\x18\x02 \x01(\tR\tcommandId\x12\x18\n" +
+	"\aversion\x18\x03 \x01(\tR\aversion\x12\x1a\n" +
+	"\bposition\x18\x04 \x01(\tR\bposition:S\n" +
 	"\acommand\x12\x1e.google.protobuf.MethodOptions\x18\x96\x8c\x03 \x01(\v2\x17.urdr.v1.CommandOptionsR\acommand:9\n" +
 	"\x06events\x12\x1f.google.protobuf.MessageOptions\x18\x97\x8c\x03 \x01(\bR\x06eventsB\x84\x01\n" +
 	"\vcom.urdr.v1B\fOptionsProtoP\x01Z*github.com/mashiro/urdr/gen/urdr/v1;urdrv1\xa2\x02\x03UXX\xaa\x02\aUrdr.V1\xca\x02\aUrdr\\V1\xe2\x02\x13Urdr\\V1\\GPBMetadata\xea\x02\bUrdr::V1b\x06proto3"

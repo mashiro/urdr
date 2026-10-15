@@ -63,6 +63,20 @@ func On[S State[S, E], E proto.Message](p Projection, stream *Stream[S, E], fn f
 	})
 }
 
+// OnEvent makes the projection apply one of the stream type's events with
+// fn, passing the others by: get is the union's getter for that event, e.g.
+// (*cartv1.CartEvent).GetItemAdded. A projection's handlers for a stream
+// type run in the order they were registered.
+func OnEvent[S State[S, E], E, V proto.Message](p Projection, stream *Stream[S, E], get func(E) V,
+	fn func(ctx context.Context, tx *sql.Tx, e Envelope[E], event V) error) {
+	On(p, stream, func(ctx context.Context, tx *sql.Tx, e Envelope[E]) error {
+		if v := get(e.Event); v.ProtoReflect().IsValid() {
+			return fn(ctx, tx, e, v)
+		}
+		return nil
+	})
+}
+
 // ProjectionOption configures a projection.
 type ProjectionOption func(*projectionOptions)
 

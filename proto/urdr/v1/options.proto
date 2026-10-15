@@ -22,4 +22,9 @@ message CommandOptions {
   string stream_id = 1;
   // The request's field holding the command id, if it has one.
   string command_id = 2;
+  // The response's uint64 fields for the stream's version after the command
+  // and the position of its last event, from which Respond<RPC> answers
+  // ("version" and "position" when the response has them).
+  string version = 3;
+  string position = 4;
 }

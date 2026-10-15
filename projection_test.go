@@ -347,3 +347,31 @@ func (t *anyTime) Scan(v any) error {
 	}
 	return fmt.Errorf("cannot scan %T as a time", v)
 }
+
+func TestOnEventAppliesOnlyItsEvent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	emails := urdr.NewInline(f.app, "emails")
+	urdr.OnEvent(emails, f.accounts, (*testv1.AccountEvent).GetOpened,
+		func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent], opened *testv1.Opened) error {
+			_, err := tx.ExecContext(ctx, `INSERT INTO emails (email, account_id) VALUES ($1, $2)`, opened.GetEmail(), e.ID)
+			return err
+		})
+	f.migrate(t, emailsTable)
+
+	if _, err := f.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.deposit.Execute(ctx, depositReq("1", 5)); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	var email string
+	if err := f.db.QueryRow(`SELECT count(*), min(email) FROM emails WHERE account_id = '1'`).Scan(&n, &email); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 || email != "a@example.com" {
+		t.Errorf("emails = %d (%q), want the opening's only", n, email)
+	}
+}

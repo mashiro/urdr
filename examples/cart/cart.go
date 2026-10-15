@@ -121,10 +121,10 @@ func New(ctx context.Context, pool *pgxpool.Pool) (*urdr.App, []urdr.ServeOption
 		return nil, nil, err
 	}
 	server := &Server{
-		CartServiceCommands: cartv1.CartServiceCommands{
-			AddItemHandler:    cartv1.RespondAddItem(cartv1.NewAddItemCommand(carts, Cart.AddItem)),
-			RemoveItemHandler: cartv1.RespondRemoveItem(cartv1.NewRemoveItemCommand(carts, Cart.RemoveItem)),
-		},
+		CartServiceCommands: cartv1.BindCartServiceCommands(
+			cartv1.NewAddItemCommand(carts, Cart.AddItem),
+			cartv1.NewRemoveItemCommand(carts, Cart.RemoveItem),
+		),
 		totals: totals,
 		db:     app.DB(),
 	}

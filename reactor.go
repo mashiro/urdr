@@ -145,6 +145,20 @@ func React[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], fn 
 	})
 }
 
+// ReactTo makes the reactor handle one of the stream type's events with fn,
+// passing the others by: get is the union's getter for that event, e.g.
+// (*orderv1.OrderEvent).GetPlaced. A reactor's handlers for a stream type
+// run in the order they were registered.
+func ReactTo[S State[S, E], E, V proto.Message](r *Reactor, stream *Stream[S, E], get func(E) V,
+	fn func(ctx context.Context, r Reaction[E], event V) error) {
+	React(r, stream, func(ctx context.Context, re Reaction[E]) error {
+		if v := get(re.Event); v.ProtoReflect().IsValid() {
+			return fn(ctx, re, v)
+		}
+		return nil
+	})
+}
+
 // Skip marks a reaction's error as final: the reactor records it and moves
 // past the event instead of retrying. The event's other handlers still run.
 func Skip(err error) error {

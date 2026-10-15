@@ -51,6 +51,15 @@ type CartServiceCommands struct {
 	RemoveItemHandler urdr.Handler[*RemoveItemRequest, *RemoveItemResponse]
 }
 
+// BindCartServiceCommands serves the command RPCs of CartService with the commands,
+// each answering with Respond<RPC>.
+func BindCartServiceCommands[S1, S2 any](addItemCommand *urdr.Command[S1, *AddItemRequest], removeItemCommand *urdr.Command[S2, *RemoveItemRequest]) CartServiceCommands {
+	return CartServiceCommands{
+		AddItemHandler:    RespondAddItem(addItemCommand),
+		RemoveItemHandler: RespondRemoveItem(removeItemCommand),
+	}
+}
+
 // AddItem serves the AddItem RPC.
 func (c CartServiceCommands) AddItem(ctx context.Context, req *AddItemRequest) (*AddItemResponse, error) {
 	return c.AddItemHandler(ctx, req)

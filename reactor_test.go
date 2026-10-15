@@ -500,3 +500,30 @@ func TestConcurrentRetriesReactOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestReactToHandlesOnlyItsEvent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	deposits := urdr.NewReactor(f.app, "deposits")
+	var got atomic.Int64
+	urdr.ReactTo(deposits, f.accounts, (*testv1.AccountEvent).GetDeposited,
+		func(_ context.Context, _ urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
+			got.Add(d.GetAmount())
+			return nil
+		})
+	f.migrate(t)
+	run(t, f.app)
+
+	if _, err := f.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.deposit.Execute(ctx, depositReq("1", 7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.db, "deposits", res.Position) })
+	if got.Load() != 7 {
+		t.Errorf("reacted to deposits of %d, want 7", got.Load())
+	}
+}

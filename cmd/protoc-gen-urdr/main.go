@@ -30,6 +30,7 @@ package main
 import (
 	"fmt"
 	"path"
+	"strings"
 
 	"google.golang.org/protobuf/compiler/protogen"
 	"google.golang.org/protobuf/proto"
@@ -93,7 +94,12 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 				return nil, fmt.Errorf("%s: command_id: %w", m.Desc.FullName(), err)
 			}
 		}
-		c.version, c.position = uint64Field(m.Output, "version"), uint64Field(m.Output, "position")
+		if c.version, err = responseField(m.Output, o.GetVersion(), "version"); err != nil {
+			return nil, fmt.Errorf("%s: version: %w", m.Desc.FullName(), err)
+		}
+		if c.position, err = responseField(m.Output, o.GetPosition(), "position"); err != nil {
+			return nil, fmt.Errorf("%s: position: %w", m.Desc.FullName(), err)
+		}
 		commands = append(commands, c)
 	}
 	return commands, nil
@@ -111,13 +117,29 @@ func stringField(msg *protogen.Message, name string) (*protogen.Field, error) {
 	return nil, fmt.Errorf("%s has no field %q", msg.Desc.FullName(), name)
 }
 
-func uint64Field(msg *protogen.Message, name string) *protogen.Field {
-	for _, f := range msg.Fields {
-		if string(f.Desc.Name()) == name && f.Desc.Kind() == protoreflect.Uint64Kind && !f.Desc.IsList() {
-			return f
-		}
+// responseField is the response's uint64 field the option names, or the
+// one named by default when the option names none (nil if there is none).
+func responseField(msg *protogen.Message, named, byDefault string) (*protogen.Field, error) {
+	name := named
+	if name == "" {
+		name = byDefault
 	}
-	return nil
+	for _, f := range msg.Fields {
+		if string(f.Desc.Name()) != name {
+			continue
+		}
+		if f.Desc.Kind() != protoreflect.Uint64Kind || f.Desc.IsList() {
+			if named == "" {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("%s.%s is not a uint64", msg.Desc.FullName(), name)
+		}
+		return f, nil
+	}
+	if named == "" {
+		return nil, nil
+	}
+	return nil, fmt.Errorf("%s has no field %q", msg.Desc.FullName(), name)
 }
 
 func generate(gen *protogen.Plugin, file *protogen.File) error {
@@ -307,6 +329,7 @@ func genCommands(g *protogen.GeneratedFile, s *protogen.Service, commands []comm
 	}
 	g.P("}")
 	g.P()
+	genBind(g, s, commands)
 	for _, c := range commands {
 		m := c.method
 		g.P("// ", m.GoName, " serves the ", m.GoName, " RPC.")
@@ -315,4 +338,33 @@ func genCommands(g *protogen.GeneratedFile, s *protogen.Service, commands []comm
 		g.P("}")
 		g.P()
 	}
+}
+
+// genBind writes Bind<Service>Commands, serving every command RPC with
+// Respond<RPC>, when each has one.
+func genBind(g *protogen.GeneratedFile, s *protogen.Service, commands []command) {
+	for _, c := range commands {
+		if c.version == nil || c.position == nil {
+			return
+		}
+	}
+	name := s.GoName + "Commands"
+	var types, params, fields []string
+	for i, c := range commands {
+		m := c.method
+		param := strings.ToLower(m.GoName[:1]) + m.GoName[1:] + "Command"
+		types = append(types, fmt.Sprintf("S%d", i+1))
+		params = append(params, fmt.Sprintf("%s *%s[S%d, *%s]", param, g.QualifiedGoIdent(urdrPkg.Ident("Command")), i+1, g.QualifiedGoIdent(m.Input.GoIdent)))
+		fields = append(fields, fmt.Sprintf("%sHandler: Respond%s(%s),", m.GoName, m.GoName, param))
+	}
+	g.P("// Bind", name, " serves the command RPCs of ", s.GoName, " with the commands,")
+	g.P("// each answering with Respond<RPC>.")
+	g.P("func Bind", name, "[", strings.Join(types, ", "), " any](", strings.Join(params, ", "), ") ", name, " {")
+	g.P("return ", name, "{")
+	for _, f := range fields {
+		g.P(f)
+	}
+	g.P("}")
+	g.P("}")
+	g.P()
 }
