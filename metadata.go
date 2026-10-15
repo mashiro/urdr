@@ -16,7 +16,7 @@ type Metadata struct {
 	Command string
 	// RunID identifies the run of the command that appended the event:
 	// events appended together share it. It is urdr's, not the command id
-	// an application gives (CommandID).
+	// an application gives (WithCommandID).
 	RunID string
 	// CausedBy is the position of the event whose reaction sent or
 	// scheduled the command, or 0 when a request ran it.

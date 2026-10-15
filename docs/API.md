@@ -161,13 +161,13 @@ func newCartServer(carts *urdr.Stream[Cart, *cartv1.CartEvent], totals *urdr.Bac
 	return &cartServer{
 		addItem: urdr.Respond(
 			urdr.NewCommand(carts, (*cartv1.AddItemRequest).GetCartId, Cart.AddItem,
-				urdr.CommandID((*cartv1.AddItemRequest).GetCommandId)),
+				urdr.WithCommandID((*cartv1.AddItemRequest).GetCommandId)),
 			func(r urdr.Result[Cart]) *cartv1.AddItemResponse {
 				return cartv1.AddItemResponse_builder{Version: r.Version, Position: r.Position}.Build()
 			}),
 		removeItem: urdr.Respond(
 			urdr.NewCommand(carts, (*cartv1.RemoveItemRequest).GetCartId, Cart.RemoveItem,
-				urdr.CommandID((*cartv1.RemoveItemRequest).GetCommandId)),
+				urdr.WithCommandID((*cartv1.RemoveItemRequest).GetCommandId)),
 			func(r urdr.Result[Cart]) *cartv1.RemoveItemResponse {
 				return cartv1.RemoveItemResponse_builder{Version: r.Version, Position: r.Position}.Build()
 			}),
@@ -351,7 +351,7 @@ urdr.On(lines, carts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*car
   migrations.
 
   ```go
-  lines := urdr.NewInline(app, "cart_lines", urdr.Schema(`
+  lines := urdr.NewInline(app, "cart_lines", urdr.WithSchema(`
   CREATE TABLE IF NOT EXISTS cart_lines (
       cart_id text NOT NULL, sku text NOT NULL, quantity integer NOT NULL,
       PRIMARY KEY (cart_id, sku)
@@ -405,7 +405,7 @@ with backoff instead.
 A projection that may need rebuilding says how to empty its tables:
 
 ```go
-totals := urdr.NewBackground(app, "cart_totals", urdr.ResetWith(func(ctx context.Context, tx *sql.Tx) error {
+totals := urdr.NewBackground(app, "cart_totals", urdr.WithReset(func(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, `TRUNCATE cart_totals`)
 	return err
 }))
@@ -530,7 +530,7 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
   it sends take another: size the pool for it (§10). Nothing is written in
   that connection until the reaction ends, so a slow external call holds
   no lock and does not hold back other followers' events.
-- `urdr.NewReactor(app, "mail", urdr.Partitions(8))` runs a reactor in
+- `urdr.NewReactor(app, "mail", urdr.WithPartitions(8))` runs a reactor in
   partitions by stream: a stream's events stay in order, partitions react
   at the same time, and a failing reaction holds up only its partition.
   Each partition records its position as `mail#<i>/8` and takes the
@@ -703,8 +703,8 @@ func main() {
 	// ...
 	app := urdr.New(postgres.New(pool))
 	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
-	urdr.On(urdr.NewInline(app, "cart_lines", urdr.Schema(linesSchema)), carts, projectCartLines)
-	totals := urdr.NewBackground(app, "cart_totals", urdr.Schema(totalsSchema))
+	urdr.On(urdr.NewInline(app, "cart_lines", urdr.WithSchema(linesSchema)), carts, projectCartLines)
+	totals := urdr.NewBackground(app, "cart_totals", urdr.WithSchema(totalsSchema))
 	urdr.On(totals, carts, projectCartTotals)
 
 	if err := app.Migrate(ctx); err != nil { /* ... */ } // urdr's tables, then the projections' Schema
@@ -825,7 +825,7 @@ The example's tests (`examples/cart`) use all of them.
 | An RPC returns another RPC's response | compiler (`Handler[M, R]`) |
 | The stream id comes from another message's field | compiler (`func(*M) string`) |
 | Waiting on an inline projection | compiler (`Await` only on `Background`) |
-| The command id comes from another message's field | compiler (`CommandID(func(C) string)`) |
+| The command id comes from another message's field | compiler (`WithCommandID(func(C) string)`) |
 | `Execute`'s result read as another state type | compiler (`Result[S]`) |
 | A reaction handles another stream type's event | compiler (`Reaction[E]`) |
 | A command is sent or scheduled without the event causing it | compiler (`Cause`) |
@@ -839,7 +839,7 @@ Not checkable by types: that a handler calls no external service.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App`, `State`, `Stream`, `Events`, `Decide`, `Command`, `CommandID`, `Respond`, `Handler`, `Inline`, `Background`, `On`, `Schema`, `ResetWith`, `Envelope`, `Serve`/`Handler` and their options, `Result`, `Reactor`, `React`, `Reaction`, `Cause`, `Skip`, `EventService`, `Exposed`; `Stream.Upcast`, `Stream.SnapshotEvery`, `Stream.SnapshotWith` |
+| `github.com/mashiro/urdr` | `App`, `State`, `Stream`, `Events`, `Decide`, `Command`, `CommandID`, `Respond`, `Handler`, `Inline`, `Background`, `On`, `Schema`, `WithReset`, `Envelope`, `Serve`/`Handler` and their options, `Result`, `Reactor`, `React`, `Reaction`, `Cause`, `Skip`, `EventService`, `Exposed`; `Stream.Upcast`, `Stream.SnapshotEvery`, `Stream.SnapshotWith` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
 | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter |
 | `github.com/mashiro/urdr/sqlite` | The SQLite adapter |

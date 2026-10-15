@@ -113,8 +113,8 @@ var _ cartv1connect.CartServiceHandler = (*Server)(nil)
 func New(ctx context.Context, pool *pgxpool.Pool) (*urdr.App, []urdr.ServeOption, error) {
 	app := urdr.New(postgres.New(pool))
 	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
-	urdr.On(urdr.NewInline(app, "cart_lines", urdr.Schema(linesSchema)), carts, projectLines)
-	totals := urdr.NewBackground(app, "cart_totals", urdr.Schema(totalsSchema))
+	urdr.On(urdr.NewInline(app, "cart_lines", urdr.WithSchema(linesSchema)), carts, projectLines)
+	totals := urdr.NewBackground(app, "cart_totals", urdr.WithSchema(totalsSchema))
 	urdr.On(totals, carts, projectTotals)
 
 	if err := app.Migrate(ctx); err != nil {

@@ -71,17 +71,17 @@ type projectionOptions struct {
 	schema string
 }
 
-// Schema gives a projection the SQL that creates its tables, which
+// WithSchema gives a projection the SQL that creates its tables, which
 // App.Migrate runs after creating urdr's own, in the same transaction. It
 // runs on every Migrate, so it must be safe to repeat (CREATE TABLE IF NOT
 // EXISTS ...); it may hold several statements.
-func Schema(ddl string) ProjectionOption {
+func WithSchema(ddl string) ProjectionOption {
 	return func(o *projectionOptions) { o.schema = ddl }
 }
 
-// ResetWith gives a projection a way to empty its tables (e.g. with
+// WithReset gives a projection a way to empty its tables (e.g. with
 // TRUNCATE), which Rebuild runs before applying every event again.
-func ResetWith(reset func(ctx context.Context, tx *sql.Tx) error) ProjectionOption {
+func WithReset(reset func(ctx context.Context, tx *sql.Tx) error) ProjectionOption {
 	return func(o *projectionOptions) { o.reset = reset }
 }
 
@@ -93,9 +93,9 @@ func projectionOpts(opts []ProjectionOption) projectionOptions {
 	return o
 }
 
-// errNoReset is Rebuild's error for a projection without ResetWith.
+// errNoReset is Rebuild's error for a projection without WithReset.
 func errNoReset(name string) error {
-	return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has no ResetWith to rebuild with", name)
+	return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has no WithReset to rebuild with", name)
 }
 
 // Inline is a projection applied in the command's transaction: its tables
@@ -128,7 +128,7 @@ func (p *Inline) on(streamType string, h recordHandler) {
 	p.app.inline[streamType] = append(p.app.inline[streamType], wrapped)
 }
 
-// Rebuild empties the projection's tables with its ResetWith and applies
+// Rebuild empties the projection's tables with its WithReset and applies
 // every event of its stream types again, in one transaction: commands wait
 // until it ends, and queries read the old tables until then. Use it after
 // changing what the projection writes.
@@ -297,7 +297,7 @@ func (p *Background) SkipFailed(ctx context.Context) error {
 	return nil
 }
 
-// Rebuild empties the projection's tables with its ResetWith and makes it
+// Rebuild empties the projection's tables with its WithReset and makes it
 // start over from the first event; queries see the tables fill up again,
 // and Await waits for them. It also resumes a stopped projection. Use it
 // after changing what the projection writes. To keep serving the old

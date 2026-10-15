@@ -21,28 +21,28 @@ import (
 // A *connect.Error keeps its code; any other error is FailedPrecondition.
 type Decide[S State[S, E], E, C proto.Message] func(state S, ctx context.Context, cmd C) ([]E, error)
 
-// Command runs one command message type M on streams with state S.
-type Command[S, M any] struct {
+// Command runs one command message type C on streams with state S.
+type Command[S any, C proto.Message] struct {
 	app       *App
 	name      string
-	commandID func(*M) string
-	encode    func(*M) ([]byte, error)
+	commandID func(C) string
 	// streams returns the streams a message names.
-	streams func(*M) []store.StreamRef
+	streams func(C) []store.StreamRef
 	// fold builds the streams' state, each up to its version in upTo (all
 	// events when upTo is nil; none for a version of 0 in it).
 	fold func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, error)
 	// decide runs the handler, returning each stream's encoded events.
-	decide func(ctx context.Context, state S, cmd *M) ([][]store.NewEvent, S, error)
+	decide func(ctx context.Context, state S, cmd C) ([][]store.NewEvent, S, error)
 	// snapshot stores the streams' snapshots after the command.
 	snapshot func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state S)
 }
 
 // Result is what a command did.
 type Result[S any] struct {
-	// StreamID is the stream's name, e.g. "cart-42"; the first stream's for
-	// a command on two streams.
-	StreamID string
+	// Type and ID name the stream, e.g. "cart" and "42", as Envelope does;
+	// the first stream's for a command on two streams.
+	Type string
+	ID   string
 	// Version is the stream's version after the command.
 	Version uint64
 	// Versions is each stream's version after the command, in the
@@ -62,27 +62,24 @@ type commandOptions[C proto.Message] struct {
 	commandID func(C) string
 }
 
-// CommandID names the message field holding the command's id: a command
+// WithCommandID names the message field holding the command's id: a command
 // sent again with the same id is not run again and gets the first outcome.
 // A command without an id is not deduplicated.
-func CommandID[C proto.Message](field func(C) string) CommandOption[C] {
+func WithCommandID[C proto.Message](field func(C) string) CommandOption[C] {
 	return func(o *commandOptions[C]) { o.commandID = field }
 }
 
 // NewCommand binds a command message type to its stream, the field naming
 // its stream id, and its handler. It panics when the message type is already
 // bound: a message is one command.
-func NewCommand[S State[S, E], E proto.Message, M any, C interface {
-	*M
-	proto.Message
-}](stream *Stream[S, E], id func(C) string, decide Decide[S, E, C], opts ...CommandOption[C]) *Command[S, M] {
-	return newCommand(stream.app, opts, func(m *M) []store.StreamRef { return []store.StreamRef{stream.ref(id(C(m)))} },
+func NewCommand[S State[S, E], E, C proto.Message](stream *Stream[S, E], id func(C) string, decide Decide[S, E, C], opts ...CommandOption[C]) *Command[S, C] {
+	return newCommand(stream.app, opts, func(m C) []store.StreamRef { return []store.StreamRef{stream.ref(id(m))} },
 		func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, error) {
 			state, version, err := stream.foldAt(ctx, refs[0].ID, at(upTo, 0))
 			return state, []uint64{version}, err
 		},
-		func(ctx context.Context, state S, cmd *M) ([][]store.NewEvent, S, error) {
-			events, err := decide(state, ctx, C(cmd))
+		func(ctx context.Context, state S, cmd C) ([][]store.NewEvent, S, error) {
+			events, err := decide(state, ctx, cmd)
 			if err != nil {
 				return nil, state, err
 			}
@@ -119,37 +116,35 @@ func apply[S State[S, E], E proto.Message](stream *Stream[S, E], state S, events
 	return out, state, nil
 }
 
-// newCommand binds a command message type M, whose streams' state is S.
-func newCommand[S, M any, C interface {
-	*M
-	proto.Message
-}](app *App, opts []CommandOption[C], streams func(*M) []store.StreamRef,
+// newCommand binds a command message type C, whose streams' state is S.
+func newCommand[S any, C proto.Message](app *App, opts []CommandOption[C], streams func(C) []store.StreamRef,
 	fold func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, error),
-	decide func(ctx context.Context, state S, cmd *M) ([][]store.NewEvent, S, error),
-	snapshot func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state S)) *Command[S, M] {
+	decide func(ctx context.Context, state S, cmd C) ([][]store.NewEvent, S, error),
+	snapshot func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state S)) *Command[S, C] {
 	var o commandOptions[C]
 	for _, opt := range opts {
 		opt(&o)
 	}
-	c := &Command[S, M]{
+	var zero C
+	msg := zero.ProtoReflect().Type()
+	c := &Command[S, C]{
 		app:      app,
-		name:     string(C(new(M)).ProtoReflect().Descriptor().FullName()),
-		encode:   func(m *M) ([]byte, error) { return proto.Marshal(C(m)) },
+		name:     string(msg.Descriptor().FullName()),
 		streams:  streams,
 		fold:     fold,
 		decide:   decide,
 		snapshot: snapshot,
 	}
 	if o.commandID != nil {
-		c.commandID = func(m *M) string { return o.commandID(C(m)) }
+		c.commandID = o.commandID
 	}
 	// Lets Run send scheduled commands of this message type.
 	ok := c.app.engine.Register(c.name, func(ctx context.Context, s store.Scheduled) error {
 		ctx, span := c.app.telemetry.tracer.Start(continuing(ctx, s.TraceContext), "urdr.scheduled "+c.name,
 			trace.WithSpanKind(trace.SpanKindConsumer), trace.WithAttributes(attribute.String("urdr.command", c.name)))
 		defer span.End()
-		m := new(M)
-		if err := proto.Unmarshal(s.Data, C(m)); err != nil {
+		m := msg.New().Interface().(C)
+		if err := proto.Unmarshal(s.Data, m); err != nil {
 			fail(span, err)
 			return engine.Failure(err)
 		}
@@ -167,22 +162,23 @@ func newCommand[S, M any, C interface {
 
 // Handler serves a command RPC: the method a generated Connect service
 // interface asks for.
-type Handler[M, R any] func(ctx context.Context, req *M) (*R, error)
+type Handler[C, R proto.Message] func(ctx context.Context, req C) (R, error)
 
 // Respond makes a command an RPC: it runs the command and builds the RPC's
 // own response message from what it did.
-func Respond[S, M, R any](c *Command[S, M], respond func(Result[S]) *R) Handler[M, R] {
-	return func(ctx context.Context, req *M) (*R, error) {
+func Respond[S any, C, R proto.Message](c *Command[S, C], respond func(Result[S]) R) Handler[C, R] {
+	return func(ctx context.Context, req C) (R, error) {
 		res, err := c.Execute(ctx, req)
 		if err != nil {
-			return nil, err
+			var zero R
+			return zero, err
 		}
 		return respond(res), nil
 	}
 }
 
 // Execute runs the command and returns what it did.
-func (c *Command[S, M]) Execute(ctx context.Context, cmd *M) (Result[S], error) {
+func (c *Command[S, C]) Execute(ctx context.Context, cmd C) (Result[S], error) {
 	var key string
 	if c.commandID != nil {
 		if id := c.commandID(cmd); id != "" {
@@ -201,7 +197,7 @@ func reactionKey(reactor string, position uint64, n int) string {
 }
 
 // execute runs the command under a command id (none when key is empty).
-func (c *Command[S, M]) execute(ctx context.Context, cmd *M, key string) (_ Result[S], err error) {
+func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string) (_ Result[S], err error) {
 	refs := c.streams(cmd)
 	t := c.app.telemetry
 	start := time.Now()
@@ -258,7 +254,7 @@ func (c *Command[S, M]) execute(ctx context.Context, cmd *M, key string) (_ Resu
 	span.SetAttributes(attribute.Int64("urdr.version", int64(res.Versions[0])), attribute.Int64("urdr.position", int64(res.Position)),
 		attribute.Int("urdr.attempts", res.Attempts))
 	c.snapshot(ctx, refs, res.Before, res.Versions, res.State)
-	return Result[S]{StreamID: refs[0].String(), Version: res.Versions[0], Versions: res.Versions, Position: res.Position, State: res.State}, nil
+	return Result[S]{Type: refs[0].Type, ID: refs[0].ID, Version: res.Versions[0], Versions: res.Versions, Position: res.Position, State: res.State}, nil
 }
 
 // Send runs the command on behalf of a reaction, with an id derived from
@@ -266,7 +262,7 @@ func (c *Command[S, M]) execute(ctx context.Context, cmd *M, key string) (_ Resu
 // rejection is the command's decision, returned as rejected with err nil,
 // so the reaction decides what it means; err is an outage, a lost race or
 // a cancellation, which the reaction returns to be retried.
-func (c *Command[S, M]) Send(ctx context.Context, cause Cause, cmd *M) (res Result[S], rejected *connect.Error, err error) {
+func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Result[S], rejected *connect.Error, err error) {
 	rc := cause.reaction()
 	res, err = c.execute(withOrigin(ctx, rc.origin), cmd, rc.nextKey())
 	if ce := new(connect.Error); errors.As(err, &ce) && engine.IsDecision(ce.Code()) {
@@ -279,8 +275,8 @@ func (c *Command[S, M]) Send(ctx context.Context, cause Cause, cmd *M) (res Resu
 // the schedule is stored with the reaction's progress once the reaction
 // ends (not if it fails), and the command carries an id derived from the
 // reaction's event.
-func (c *Command[S, M]) Schedule(ctx context.Context, cause Cause, at time.Time, cmd *M) error {
-	data, err := c.encode(cmd)
+func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, at time.Time, cmd C) error {
+	data, err := proto.Marshal(cmd)
 	if err != nil {
 		return err
 	}

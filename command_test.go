@@ -25,7 +25,7 @@ func TestExecuteAppendsEventsAndReportsWhereTheyLanded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := res.StreamID; got != "account-1" {
+	if got := res.Type + "-" + res.ID; got != "account-1" {
 		t.Errorf("stream id = %q, want account-1", got)
 	}
 	if got := res.Version; got != 1 {
@@ -122,7 +122,7 @@ func TestExecuteReturnsTheNewState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.State.Balance != 15 || res.Version != 2 || res.StreamID != "account-1" || res.Position == 0 {
+	if res.State.Balance != 15 || res.Version != 2 || res.ID != "1" || res.Position == 0 {
 		t.Errorf("result = %+v", res)
 	}
 
@@ -360,7 +360,7 @@ func TestAFailureThatIsNotADecisionIsNotRecordedUnderTheCommandID(t *testing.T) 
 				return nil, fmt.Errorf("looking up the price: %w", context.DeadlineExceeded)
 			}
 			return nil, nil
-		}, urdr.CommandID((*testv1.NoopRequest).GetCommandId))
+		}, urdr.WithCommandID((*testv1.NoopRequest).GetCommandId))
 	req := testv1.NoopRequest_builder{AccountId: "1", CommandId: "k"}.Build()
 
 	_, err := flaky.Execute(ctx, req)
@@ -399,7 +399,7 @@ func TestARepeatedCommandThatAppendedNothingReplaysTheStateAtItsVersion(t *testi
 	f.migrate(t)
 	noop := urdr.NewCommand(f.accounts, (*testv1.NoopRequest).GetAccountId,
 		func(Account, context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) { return nil, nil },
-		urdr.CommandID((*testv1.NoopRequest).GetCommandId))
+		urdr.WithCommandID((*testv1.NoopRequest).GetCommandId))
 	if _, err := f.deposit.Execute(ctx, depositReq("1", 5)); err != nil {
 		t.Fatal(err)
 	}

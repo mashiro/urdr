@@ -450,7 +450,7 @@ func TestConcurrentRetriesReactOnce(t *testing.T) {
 	f := newFixture(t)
 	var retrying atomic.Bool
 	var reactions atomic.Int32
-	r := urdr.NewReactor(f.app, "once", urdr.Partitions(2))
+	r := urdr.NewReactor(f.app, "once", urdr.WithPartitions(2))
 	urdr.React(r, f.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
 		if !retrying.Load() {
 			return urdr.Skip(errors.New("later"))

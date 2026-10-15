@@ -31,7 +31,7 @@ type Reactor struct {
 	name     string
 	handlers map[string][]reactionHandler
 	// partitions is how many partitions the reactor runs in: 1 unless
-	// Partitions says otherwise.
+	// WithPartitions says otherwise.
 	partitions int
 
 	mu sync.Mutex
@@ -47,7 +47,7 @@ type Reactor struct {
 // ReactorOption configures a reactor.
 type ReactorOption func(*Reactor)
 
-// Partitions runs the reactor in n partitions, each reacting to the events
+// WithPartitions runs the reactor in n partitions, each reacting to the events
 // of its own streams: a stream's events stay in order, a failing reaction
 // holds up only its partition's later events, and the partitions run at the
 // same time. Each partition holds the connections a reactor does. Changing
@@ -58,7 +58,7 @@ type ReactorOption func(*Reactor)
 // an n used before goes on from where the reactor is, not from where that n
 // was left. While processes with the old and the new n run side by side (a
 // rolling deploy), both react, each from where it was.
-func Partitions(n int) ReactorOption {
+func WithPartitions(n int) ReactorOption {
 	return func(r *Reactor) { r.partitions = n }
 }
 
@@ -76,7 +76,7 @@ func NewReactor(app *App, name string, opts ...ReactorOption) *Reactor {
 		opt(r)
 	}
 	if r.partitions < 1 {
-		panic(fmt.Sprintf("urdr: Partitions(%d): a reactor runs in at least one partition", r.partitions))
+		panic(fmt.Sprintf("urdr: WithPartitions(%d): a reactor runs in at least one partition", r.partitions))
 	}
 	r.errs = make([]error, r.partitions)
 	app.reactors = append(app.reactors, r)

@@ -27,13 +27,10 @@ type Decide2[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.Message,
 // to each. The streams may be of the same type, but not the same stream
 // (InvalidArgument). Its Result names the first stream, with both in
 // Versions, in this order. It panics when the message type is already bound.
-func NewCommand2[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.Message, M any, C interface {
-	*M
-	proto.Message
-}](a *Stream[A, EA], aID func(C) string, b *Stream[B, EB], bID func(C) string, decide Decide2[A, EA, B, EB, C],
-	opts ...CommandOption[C]) *Command[Both[A, B], M] {
+func NewCommand2[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.Message, C proto.Message](a *Stream[A, EA], aID func(C) string, b *Stream[B, EB], bID func(C) string, decide Decide2[A, EA, B, EB, C],
+	opts ...CommandOption[C]) *Command[Both[A, B], C] {
 	return newCommand(a.app, opts,
-		func(m *M) []store.StreamRef { return []store.StreamRef{a.ref(aID(C(m))), b.ref(bID(C(m)))} },
+		func(m C) []store.StreamRef { return []store.StreamRef{a.ref(aID(m)), b.ref(bID(m))} },
 		func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (Both[A, B], []uint64, error) {
 			var both Both[A, B]
 			var va, vb uint64
@@ -46,8 +43,8 @@ func NewCommand2[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.Mess
 			}
 			return both, []uint64{va, vb}, nil
 		},
-		func(ctx context.Context, state Both[A, B], cmd *M) ([][]store.NewEvent, Both[A, B], error) {
-			ea, eb, err := decide(state, ctx, C(cmd))
+		func(ctx context.Context, state Both[A, B], cmd C) ([][]store.NewEvent, Both[A, B], error) {
+			ea, eb, err := decide(state, ctx, cmd)
 			if err != nil {
 				return nil, state, err
 			}

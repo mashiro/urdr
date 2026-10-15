@@ -116,7 +116,7 @@ func TestABackgroundProjectionRebuilds(t *testing.T) {
 	ctx := awaitCtx(t)
 	f := newFixture(t)
 	var doubled atomic.Bool
-	ledger := urdr.NewBackground(f.app, "ledger", urdr.ResetWith(resetLedger))
+	ledger := urdr.NewBackground(f.app, "ledger", urdr.WithReset(resetLedger))
 	urdr.On(ledger, f.accounts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
 		if doubled.Load() {
 			e.Event = testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 2 * e.Event.GetDeposited().GetAmount()}.Build()}.Build()
@@ -154,7 +154,7 @@ func TestAnInlineProjectionRebuilds(t *testing.T) {
 	ctx := awaitCtx(t)
 	f := newFixture(t)
 	var doubled atomic.Bool
-	ledger := urdr.NewInline(f.app, "ledger", urdr.ResetWith(resetLedger))
+	ledger := urdr.NewInline(f.app, "ledger", urdr.WithReset(resetLedger))
 	urdr.On(ledger, f.accounts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
 		if doubled.Load() {
 			e.Event = testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 2 * e.Event.GetDeposited().GetAmount()}.Build()}.Build()

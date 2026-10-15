@@ -98,9 +98,9 @@ type fixture struct {
 	db       *sql.DB
 	app      *urdr.App
 	accounts *urdr.Stream[Account, *testv1.AccountEvent]
-	open     *urdr.Command[Account, testv1.OpenRequest]
-	deposit  *urdr.Command[Account, testv1.DepositRequest]
-	withdraw *urdr.Command[Account, testv1.WithdrawRequest]
+	open     *urdr.Command[Account, *testv1.OpenRequest]
+	deposit  *urdr.Command[Account, *testv1.DepositRequest]
+	withdraw *urdr.Command[Account, *testv1.WithdrawRequest]
 }
 
 func newFixture(t *testing.T, opts ...urdr.Option) *fixture {
@@ -115,11 +115,11 @@ func newFixture(t *testing.T, opts ...urdr.Option) *fixture {
 		app:      app,
 		accounts: accounts,
 		open: urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
-			urdr.CommandID((*testv1.OpenRequest).GetCommandId)),
+			urdr.WithCommandID((*testv1.OpenRequest).GetCommandId)),
 		deposit: urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
-			urdr.CommandID((*testv1.DepositRequest).GetCommandId)),
+			urdr.WithCommandID((*testv1.DepositRequest).GetCommandId)),
 		withdraw: urdr.NewCommand(accounts, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw,
-			urdr.CommandID((*testv1.WithdrawRequest).GetCommandId)),
+			urdr.WithCommandID((*testv1.WithdrawRequest).GetCommandId)),
 	}
 }
 

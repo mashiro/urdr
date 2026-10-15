@@ -271,10 +271,10 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 	}
 	g.P(idDoc, ".")
 	g.P("func New", m.GoName, "Command[S ", state, "[S, E], E ", msg, "](stream *", urdrPkg.Ident("Stream"), "[S, E], decide ",
-		urdrPkg.Ident("Decide"), "[S, E, *", req, "]) *", urdrPkg.Ident("Command"), "[S, ", req, "] {")
+		urdrPkg.Ident("Decide"), "[S, E, *", req, "]) *", urdrPkg.Ident("Command"), "[S, *", req, "] {")
 	opts := ""
 	if c.commandID != nil {
-		opts = ", " + g.QualifiedGoIdent(urdrPkg.Ident("CommandID")) + "((*" + req + ").Get" + c.commandID.GoName + ")"
+		opts = ", " + g.QualifiedGoIdent(urdrPkg.Ident("WithCommandID")) + "((*" + req + ").Get" + c.commandID.GoName + ")"
 	}
 	g.P("return ", urdrPkg.Ident("NewCommand"), "(stream, (*", req, ").Get", c.streamID.GoName, ", decide", opts, ")")
 	g.P("}")
@@ -284,7 +284,7 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 	}
 	g.P("// Respond", m.GoName, " makes the command the ", m.GoName, " RPC, answering with the stream's version")
 	g.P("// and the position of its last event.")
-	g.P("func Respond", m.GoName, "[S any](c *", urdrPkg.Ident("Command"), "[S, ", req, "]) ", urdrPkg.Ident("Handler"), "[", req, ", ", resp, "] {")
+	g.P("func Respond", m.GoName, "[S any](c *", urdrPkg.Ident("Command"), "[S, *", req, "]) ", urdrPkg.Ident("Handler"), "[*", req, ", *", resp, "] {")
 	g.P("return ", urdrPkg.Ident("Respond"), "(c, func(r ", urdrPkg.Ident("Result"), "[S]) *", resp, " {")
 	g.P("res := new(", resp, ")")
 	g.P("res.Set", c.version.GoName, "(r.Version)")
@@ -303,7 +303,7 @@ func genCommands(g *protogen.GeneratedFile, s *protogen.Service, commands []comm
 	g.P("type ", name, " struct {")
 	for _, c := range commands {
 		m := c.method
-		g.P(m.GoName, "Handler ", urdrPkg.Ident("Handler"), "[", m.Input.GoIdent, ", ", m.Output.GoIdent, "]")
+		g.P(m.GoName, "Handler ", urdrPkg.Ident("Handler"), "[*", m.Input.GoIdent, ", *", m.Output.GoIdent, "]")
 	}
 	g.P("}")
 	g.P()

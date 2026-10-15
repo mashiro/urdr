@@ -26,7 +26,7 @@ func TestMigrateCreatesTheProjectionsTables(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	urdr.On(urdr.NewInline(f.app, "deposits", urdr.Schema(depositsTable)), f.accounts, projectDeposits)
+	urdr.On(urdr.NewInline(f.app, "deposits", urdr.WithSchema(depositsTable)), f.accounts, projectDeposits)
 	f.migrate(t)
 	// Migrate runs the schema again, as each start of the application does.
 	if err := f.app.Migrate(ctx); err != nil {
@@ -48,7 +48,7 @@ func TestMigrateCreatesNothingWhenASchemaFails(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	urdr.NewBackground(f.app, "broken", urdr.Schema(`CREATE TABLE broken (`))
+	urdr.NewBackground(f.app, "broken", urdr.WithSchema(`CREATE TABLE broken (`))
 	err := f.app.Migrate(ctx)
 	if err == nil || !strings.Contains(err.Error(), "projection broken") {
 		t.Fatalf("Migrate: %v, want the broken projection's error", err)

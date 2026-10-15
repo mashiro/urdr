@@ -33,7 +33,7 @@ type App struct {
 	inlines     []*Inline
 	background  []*Background
 	reactors    []*Reactor
-	// schemas are the projections' Schema, in the order they were
+	// schemas are the projections' WithSchema, in the order they were
 	// registered.
 	schemas []schema
 
@@ -80,7 +80,7 @@ func New(s store.Store, opts ...Option) *App {
 	return a
 }
 
-// schema is a projection's Schema.
+// schema is a projection's WithSchema.
 type schema struct {
 	projection string
 	ddl        string
@@ -92,9 +92,9 @@ func (a *App) addSchema(projection, ddl string) {
 	}
 }
 
-// Migrate creates urdr's own tables, then runs the projections' Schema in
+// Migrate creates urdr's own tables, then runs the projections' WithSchema in
 // the order they were registered, all in one transaction. Tables without a
-// projection's Schema are the application's to create.
+// projection's WithSchema are the application's to create.
 func (a *App) Migrate(ctx context.Context) error {
 	return a.engine.Store.Migrate(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		for _, s := range a.schemas {

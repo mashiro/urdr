@@ -16,7 +16,7 @@ func TestAPartitionedReactorIsHeldUpOnlyInTheFailingPartition(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	mail := urdr.NewReactor(f.app, "mail", urdr.Partitions(4))
+	mail := urdr.NewReactor(f.app, "mail", urdr.WithPartitions(4))
 	var mu sync.Mutex
 	seen := map[string][]int64{}
 	urdr.React(mail, f.accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
@@ -103,7 +103,7 @@ func TestRepartitioningGoesOnFromWhereTheReactorWas(t *testing.T) {
 	app := urdr.New(f.another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
-	urdr.React(urdr.NewReactor(app, "mail", urdr.Partitions(3)), accounts, react)
+	urdr.React(urdr.NewReactor(app, "mail", urdr.WithPartitions(3)), accounts, react)
 	run(t, app)
 	res, err := deposit.Execute(ctx, depositReq("1", 4))
 	if err != nil {
@@ -141,7 +141,7 @@ func TestRepartitioningBackDoesNotReactAgain(t *testing.T) {
 		deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
 		var opts []urdr.ReactorOption
 		if n > 1 {
-			opts = append(opts, urdr.Partitions(n))
+			opts = append(opts, urdr.WithPartitions(n))
 		}
 		mail := urdr.NewReactor(app, "mail", opts...)
 		urdr.React(mail, accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
@@ -196,13 +196,13 @@ func TestRepartitioningLeavesARunningOldProcessWhereItWas(t *testing.T) {
 	f := newFixture(t)
 	f.migrate(t)
 	// start runs the reactor in n partitions, counting its reactions.
-	start := func(n int) (*atomic.Int64, *urdr.Command[Account, testv1.DepositRequest]) {
+	start := func(n int) (*atomic.Int64, *urdr.Command[Account, *testv1.DepositRequest]) {
 		app := urdr.New(f.another())
 		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 		deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
 		var opts []urdr.ReactorOption
 		if n > 1 {
-			opts = append(opts, urdr.Partitions(n))
+			opts = append(opts, urdr.WithPartitions(n))
 		}
 		var count atomic.Int64
 		urdr.React(urdr.NewReactor(app, "mail", opts...), accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {

@@ -25,9 +25,9 @@ func transferReq(from, to string, amount int64) *testv1.TransferRequest {
 	return testv1.TransferRequest_builder{FromId: from, ToId: to, Amount: amount}.Build()
 }
 
-func newTransfer(f *fixture) *urdr.Command[urdr.Both[Account, Account], testv1.TransferRequest] {
+func newTransfer(f *fixture) *urdr.Command[urdr.Both[Account, Account], *testv1.TransferRequest] {
 	return urdr.NewCommand2(f.accounts, (*testv1.TransferRequest).GetFromId, f.accounts, (*testv1.TransferRequest).GetToId, transfer,
-		urdr.CommandID((*testv1.TransferRequest).GetCommandId))
+		urdr.WithCommandID((*testv1.TransferRequest).GetCommandId))
 }
 
 func TestACommandOnTwoStreamsAppendsToBothOrNeither(t *testing.T) {
@@ -45,7 +45,7 @@ func TestACommandOnTwoStreamsAppendsToBothOrNeither(t *testing.T) {
 		t.Fatal(err)
 	}
 	if res.State.A.Balance != 3 || res.State.B.Balance != 7 || res.Versions[0] != 2 || res.Versions[1] != 1 ||
-		res.StreamID != "account-a" || res.Position == 0 {
+		res.ID != "a" || res.Position == 0 {
 		t.Errorf("result = %+v", res)
 	}
 	// The inline projection saw both sides.
