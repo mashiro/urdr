@@ -39,6 +39,8 @@ queries.
 syntax = "proto3";
 package cart.v1;
 
+import "urdr/v1/options.proto";
+
 service CartService {
   rpc AddItem(AddItemRequest) returns (AddItemResponse);
   rpc RemoveItem(RemoveItemRequest) returns (RemoveItemResponse);
@@ -114,6 +116,10 @@ union; `protoc-gen-urdr` (§3) writes it, on each event's builder and on the
 event itself (`(*ItemAdded).CartEvent()`), for a union marked
 `option (urdr.v1.events) = true`. Without the plugin, the union's own
 builder does the same: `cartv1.CartEvent_builder{ItemAdded: ...}.Build()`.
+The method is named after the union (`Outer_CartEvent()` for a union nested
+in `Outer`); an event whose message is in another Go package gets none (Go
+adds methods only in a type's own package), and wrapping a nil event
+panics.
 A request's shape (a positive quantity) is checked by its proto's rules
 before the handler runs (§3).
 
@@ -328,7 +334,7 @@ plugins:
     opt: [module=example.com/app]
   - local: [go, run, github.com/mashiro/urdr/cmd/protoc-gen-urdr]
     out: .
-    opt: [module=example.com/app]
+    opt: [module=example.com/app, default_api_level=API_OPAQUE] # it writes Opaque API code, and refuses the open API
 ```
 
 ## 4. Projections
@@ -760,8 +766,8 @@ func main() {
 
 Streams, commands, projections, reactors and their handlers are all
 registered before `Run` (or `Serve`) starts; registering one after it
-panics, as does a state type that is a pointer (its zero value would be
-nil).
+panics, as does a state type that is a pointer or an interface (its zero
+value would be nil).
 
 What `app.Serve` serves is named by options:
 

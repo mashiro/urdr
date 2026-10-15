@@ -19,6 +19,12 @@ import (
 // generated files' content by name.
 func run(t *testing.T, edit func(*descriptorpb.FileDescriptorProto)) (map[string]string, error) {
 	t.Helper()
+	return runWith(t, "module=github.com/mashiro/urdr,default_api_level=API_OPAQUE", edit)
+}
+
+// runWith is run with the plugin's parameters.
+func runWith(t *testing.T, params string, edit func(*descriptorpb.FileDescriptorProto)) (map[string]string, error) {
+	t.Helper()
 	var files []*descriptorpb.FileDescriptorProto
 	seen := map[string]bool{}
 	var add func(protoreflect.FileDescriptor)
@@ -38,7 +44,7 @@ func run(t *testing.T, edit func(*descriptorpb.FileDescriptorProto)) (map[string
 	edit(cart)
 	req := &pluginpb.CodeGeneratorRequest{
 		FileToGenerate: []string{cart.GetName()},
-		Parameter:      proto.String("module=github.com/mashiro/urdr"),
+		Parameter:      proto.String(params),
 		ProtoFile:      files,
 	}
 	gen, err := protogen.Options{}.New(req)
@@ -84,7 +90,7 @@ func TestGeneratesTheExample(t *testing.T) {
 	}
 	code := out["examples/cart/gen/cart/v1/cart.urdr.go"]
 	for _, want := range []string{
-		"func BindCartServiceCommands[S1, S2 any](",
+		"func BindCartServiceCommands[s1, s2 any](",
 		"func RespondAddItem[S any](",
 		"func (b ItemAdded_builder) CartEvent() *CartEvent {",
 		"func (x *ItemRemoved) CartEvent() *CartEvent {",
@@ -137,5 +143,63 @@ func TestTheOptionNamesTheResponseFields(t *testing.T) {
 	// Respond, and the service no Bind.
 	if strings.Contains(code, "func RespondRemoveItem") || strings.Contains(code, "func BindCartServiceCommands") {
 		t.Error("RemoveItem was given a Respond without a version field")
+	}
+}
+
+func TestEventUnionErrors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		edit func(*descriptorpb.FileDescriptorProto)
+		want string
+	}{
+		"a case message twice": {func(f *descriptorpb.FileDescriptorProto) {
+			u := message(f, "CartEvent")
+			again := proto.Clone(u.GetField()[0]).(*descriptorpb.FieldDescriptorProto)
+			again.Name, again.JsonName, again.Number = proto.String("again"), proto.String("again"), proto.Int32(9)
+			u.Field = append(u.Field, again)
+		}, "more than one of its events"},
+		"a reserved name": {func(f *descriptorpb.FileDescriptorProto) {
+			message(f, "CartEvent").Name = proto.String("Reset")
+		}, "a method of every message"},
+		"an event field named like the union": {func(f *descriptorpb.FileDescriptorProto) {
+			m := message(f, "ItemAdded")
+			m.Field = append(m.Field, &descriptorpb.FieldDescriptorProto{
+				Name: proto.String("cart_event"), Number: proto.Int32(9), JsonName: proto.String("cartEvent"),
+				Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(), Type: descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(),
+			})
+		}, "takes the name of the method"},
+		"a version field that is not a uint64": {func(f *descriptorpb.FileDescriptorProto) {
+			message(f, "AddItemResponse").GetField()[0].Type = descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum()
+			commandOption(f, "AddItem").SetVersion("version")
+		}, "is not a uint64"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := run(t, tc.edit)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want one saying %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestTheOpenAPIIsRefused(t *testing.T) {
+	_, err := runWith(t, "module=github.com/mashiro/urdr", func(*descriptorpb.FileDescriptorProto) {})
+	if err == nil || !strings.Contains(err.Error(), "default_api_level=API_OPAQUE") {
+		t.Errorf("err = %v, want one asking for the Opaque API", err)
+	}
+}
+
+func TestBindNamesItsParameters(t *testing.T) {
+	out, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
+		// A request named like a type parameter, and an RPC starting with an initialism.
+		message(f, "AddItemRequest").Name = proto.String("S1")
+		f.GetService()[0].GetMethod()[0].InputType = proto.String(".cart.v1.S1")
+		f.GetService()[0].GetMethod()[0].Name = proto.String("HTTPAdd")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "func BindCartServiceCommands[s1, s2 any](httpAddCommand *urdr.Command[s1, *S1], "
+	if code := out["examples/cart/gen/cart/v1/cart.urdr.go"]; !strings.Contains(code, want) {
+		t.Errorf("the generated code has no %q", want)
 	}
 }

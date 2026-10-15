@@ -45,8 +45,8 @@ type Stream[S State[S, E], E proto.Message] struct {
 // registered or E is not a message whose fields are all in one oneof.
 func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, E] {
 	app.register("registering stream type " + typ)
-	if t := reflect.TypeFor[S](); t.Kind() == reflect.Pointer {
-		panic(fmt.Sprintf("urdr: stream type %q has the state %v, a pointer whose zero value is nil; use the state type itself", typ, t))
+	if t := reflect.TypeFor[S](); t.Kind() == reflect.Pointer || t.Kind() == reflect.Interface {
+		panic(fmt.Sprintf("urdr: stream type %q has the state %v, whose zero value is nil; use a struct type", typ, t))
 	}
 	if app.streams[typ] {
 		panic(fmt.Sprintf("urdr: stream type %q is already registered", typ))

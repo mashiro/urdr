@@ -74,9 +74,8 @@ func TestReactorSendsACommandOncePerEventAcrossRetries(t *testing.T) {
 	if got := f.balance(t, "1"); got != 100 {
 		t.Errorf("balance = %d, want one bonus of 100", got)
 	}
-	if bonus.Err() != nil {
-		t.Errorf("Err() = %v after the retry succeeded", bonus.Err())
-	}
+	// The error is cleared just after the position is stored.
+	eventually(t, "the reactor clears its error", func() bool { return bonus.Err() == nil })
 }
 
 func TestReactorReportsTheErrorItRetries(t *testing.T) {

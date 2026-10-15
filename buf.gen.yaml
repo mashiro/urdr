@@ -22,4 +22,4 @@ plugins:
     opt: [module=github.com/mashiro/urdr]
   - local: [go, run, ./cmd/protoc-gen-urdr]
     out: .
-    opt: [module=github.com/mashiro/urdr]
+    opt: [module=github.com/mashiro/urdr, default_api_level=API_OPAQUE]

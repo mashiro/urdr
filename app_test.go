@@ -1,6 +1,7 @@
 package urdr_test
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -31,6 +32,12 @@ func TestRegisteringAfterRunPanics(t *testing.T) {
 		"a reactor": func() { urdr.NewReactor(f.app, "late") },
 		"a handler": func() { urdr.On(ledger, f.accounts, projectLedger) },
 		"an upcast": func() { f.accounts.Upcast(func(e *testv1.AccountEvent) *testv1.AccountEvent { return e }) },
+		"a stream":  func() { urdr.NewStream[Account, *testv1.AccountEvent](f.app, "late") },
+		"a command": func() {
+			urdr.NewCommand(f.accounts, (*testv1.NoopRequest).GetAccountId,
+				func(Account, context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) { return nil, nil })
+		},
+		"a projection": func() { urdr.NewBackground(f.app, "late_background") },
 	} {
 		if v := panics(fn); v == nil || !strings.Contains(fmt.Sprint(v), "after Run started") {
 			t.Errorf("registering %s after Run: panic = %v, want one saying Run started", what, v)
@@ -46,7 +53,7 @@ func TestAPointerStatePanics(t *testing.T) {
 	t.Parallel()
 	app := urdr.New(nil)
 	v := panics(func() { urdr.NewStream[*pointerState, *testv1.AccountEvent](app, "pointer") })
-	if v == nil || !strings.Contains(v.(string), "a pointer") {
+	if v == nil || !strings.Contains(v.(string), "zero value is nil") {
 		t.Errorf("panic = %v, want one about a pointer state", v)
 	}
 }

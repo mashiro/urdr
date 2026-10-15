@@ -53,7 +53,7 @@ type CartServiceCommands struct {
 
 // BindCartServiceCommands serves the command RPCs of CartService with the commands,
 // each answering with Respond<RPC>.
-func BindCartServiceCommands[S1, S2 any](addItemCommand *urdr.Command[S1, *AddItemRequest], removeItemCommand *urdr.Command[S2, *RemoveItemRequest]) CartServiceCommands {
+func BindCartServiceCommands[s1, s2 any](addItemCommand *urdr.Command[s1, *AddItemRequest], removeItemCommand *urdr.Command[s2, *RemoveItemRequest]) CartServiceCommands {
 	return CartServiceCommands{
 		AddItemHandler:    RespondAddItem(addItemCommand),
 		RemoveItemHandler: RespondRemoveItem(removeItemCommand),
@@ -71,7 +71,11 @@ func (c CartServiceCommands) RemoveItem(ctx context.Context, req *RemoveItemRequ
 }
 
 // CartEvent wraps the event in a CartEvent.
+// It panics on a nil event, which would make a union with no event set.
 func (x *ItemAdded) CartEvent() *CartEvent {
+	if x == nil {
+		panic("cart.v1.ItemAdded is nil: no event to wrap in a cart.v1.CartEvent")
+	}
 	return CartEvent_builder{ItemAdded: x}.Build()
 }
 
@@ -81,7 +85,11 @@ func (b ItemAdded_builder) CartEvent() *CartEvent {
 }
 
 // CartEvent wraps the event in a CartEvent.
+// It panics on a nil event, which would make a union with no event set.
 func (x *ItemRemoved) CartEvent() *CartEvent {
+	if x == nil {
+		panic("cart.v1.ItemRemoved is nil: no event to wrap in a cart.v1.CartEvent")
+	}
 	return CartEvent_builder{ItemRemoved: x}.Build()
 }
 

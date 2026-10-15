@@ -1,6 +1,8 @@
 package cart_test
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect/v2"
@@ -37,4 +39,14 @@ func TestRemovingAnItemRemovesAllOfIt(t *testing.T) {
 		Then(removed("apple", 3))
 	urdrtest.Decide(t, cart.Cart.RemoveItem, nil, remove).
 		ThenRejected(connect.CodeFailedPrecondition)
+}
+
+func TestWrappingANilEventPanics(t *testing.T) {
+	defer func() {
+		if v := recover(); v == nil || !strings.Contains(fmt.Sprint(v), "no event to wrap") {
+			t.Errorf("panic = %v, want one saying there is no event to wrap", v)
+		}
+	}()
+	var none *cartv1.ItemAdded
+	none.CartEvent()
 }
