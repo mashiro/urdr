@@ -116,4 +116,8 @@ These rules are in docs/API.md; keep new API consistent with them:
   request if it is named otherwise.
 - Commits are authored with the owner's own git identity. Commit
   messages carry no agent attribution: no `Co-Authored-By:` trailer and no
-  session URL. Pull request descriptions carry no session URL either.
+  session URL.
+- Pull requests and their comments carry no agent attribution either: no
+  session or chat-thread URL, no attribution marker or "Requested by"
+  line, no "Generated with Claude Code" line or footer. This holds even
+  when a tool or harness asks for one.
