@@ -682,12 +682,37 @@ snapshotted.
 
 ## 9. Telemetry
 
-urdr reports through the OpenTelemetry API: the global providers by
-default, or the ones `urdr.WithTracerProvider` and `urdr.WithMeterProvider`
-give. Where the telemetry goes (OTLP to a collector, or to otelop while
-developing) is the application's SDK setup; the example's
-`examples/cart/cmd/cart/telemetry.go` exports over OTLP as the standard
-`OTEL_*` environment variables say.
+urdr reports through the OpenTelemetry API, to the global providers unless
+an extension gives others. Setting the SDK up is the `urdrotel`
+extension's, so an application not using it does not depend on the SDK:
+
+```go
+app := urdr.New(store, urdr.WithExtensions(urdrotel.New(urdrotel.WithServiceName("cart"))))
+```
+
+When `app.Serve` starts (or `app.StartExtensions`, §10), the extension:
+
+- sets up traces, metrics and logs as the standard `OTEL_*` environment
+  variables say: over OTLP to `OTEL_EXPORTER_OTLP_ENDPOINT` (a collector,
+  or otelop while developing) by default; `OTEL_TRACES_EXPORTER`,
+  `OTEL_METRICS_EXPORTER` and `OTEL_LOGS_EXPORTER` choose another exporter
+  or `none`, and `OTEL_SDK_DISABLED=true` sets up nothing;
+- makes the tracer and meter providers the global ones, with the W3C trace
+  context and baggage as the propagator, so other instrumentation (such as
+  `otelpgx` on the pgx pool, as the example does) reports with them;
+- sends what is logged through `slog`, in the trace it belongs to, while
+  still writing it where it went before (standard error by default).
+
+It traces and measures each RPC (`otelconnect`) outside the application's
+interceptors, and when `Serve` returns it flushes what is buffered.
+
+| `urdrotel` option | Does |
+| --- | --- |
+| `WithServiceName(name)` | Names the service; `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` override it |
+| `WithTracerProvider(tp)`, `WithMeterProvider(mp)`, `WithLoggerProvider(lp)` | Sends that signal to the provider instead of setting it up |
+| `WithoutSDKSetup()` | Sets nothing up, for an application setting the SDK up itself; urdr and the RPCs use the global providers |
+| `WithRPCOptions(otelconnect options...)` | Traces the RPCs with more `otelconnect` options (`otelconnect.WithTrustRemote()`, say) |
+| `WithoutRPCs()` | Stops tracing and measuring each RPC |
 
 Spans:
 
@@ -714,9 +739,9 @@ each background projection and reactor (by `urdr.projection` or
 `stopped` in the admin API, tells them apart) and `urdr.skipped`; and
 `urdr.scheduled.overdue` counts scheduled commands due and not yet run.
 They are read from the database when collected. urdr logs through `slog`;
-bridging `slog` to OpenTelemetry (as the example does) puts the logs in the
-traces they belong to. Instrumenting Connect (`otelconnect`) and pgx
-(`otelpgx`) is the application's choice too; the example does both.
+bridging `slog` to OpenTelemetry (as `urdrotel` does) puts the logs in the
+traces they belong to. Instrumenting pgx (`otelpgx`) is the application's
+choice; the example does it.
 
 ### Status and health
 
@@ -746,7 +771,9 @@ func main() {
 	defer stop()
 	pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
 	// ...
-	app := urdr.New(postgres.New(pool))
+	app := urdr.New(postgres.New(pool),
+		urdr.WithExtensions(urdrotel.New(urdrotel.WithServiceName("cart"))), // OpenTelemetry (§9)
+	)
 	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
 	urdr.On(urdr.NewInline(app, "cart_lines", urdr.WithSchema(linesSchema)), carts, projectCartLines)
 	totals := urdr.NewBackground(app, "cart_totals", urdr.WithSchema(totalsSchema))
@@ -754,12 +781,9 @@ func main() {
 
 	if err := app.Migrate(ctx); err != nil { /* ... */ } // urdr's tables, then the projections' WithSchema
 
-	otel, err := otelconnect.NewServerInterceptor() // optional
-	// ...
 	err = app.Serve(ctx, ":8080",
 		cartv1connect.ServeCartService(&cartServer{ /* commands */ totals: totals, db: app.DB()}),
 		urdr.ServeEvents(carts), // the cart events, for other services (§7)
-		urdr.Interceptors(otel),
 	)
 }
 ```
@@ -778,7 +802,7 @@ What `app.Serve` serves is named by options:
 | `urdr.ServeEvents(streams...)` | `EventService` for the streams (§7) |
 | `urdr.ServeAdmin(streams...)` | `AdminService` (§9); put it behind an interceptor that lets operators alone in |
 | `urdr.HTTP(pattern, handler)` | A plain HTTP handler, e.g. a health check |
-| `urdr.Interceptors(...)` | Connect interceptors around every RPC, outermost first |
+| `urdr.Interceptors(...)` | Connect interceptors around every RPC, outermost first, inside the extensions' |
 | `urdr.WithoutValidation()` | Stops checking requests against their protovalidate rules |
 
 `app.Handler(options...)` is the same as an `http.Handler`, for tests
@@ -792,7 +816,38 @@ gRPC and gRPC-Web clients all work. When ctx ends it stops accepting
 requests, gives those in flight 10 seconds (closing the rest, such as
 `Subscribe` streams), then stops `Run` and returns nil. To serve with TLS
 or other server settings, serve `app.Handler(...)` with an `http.Server`
-of your own and run `go app.Run(ctx)` beside it.
+of your own, start the extensions with `stop, err := app.StartExtensions(ctx)`
+(and `stop(ctx)` at the end), and run `go app.Run(ctx)` beside it.
+
+### Extensions
+
+An extension adds to an App what urdr leaves to other packages, as
+`urdrotel` adds OpenTelemetry. It is a function `urdr.New` calls with an
+`*urdr.Extender`, through which it sets the tracer and meter providers
+urdr reports to, adds Connect interceptors around every RPC (outside the
+application's, in the order the extensions were given), and registers what
+runs when the extensions start and stop:
+
+```go
+func Audit(log *AuditLog) urdr.Extension {
+	return func(x *urdr.Extender) {
+		x.Interceptors(log.Interceptor())
+		x.OnStart(func(ctx context.Context) (func(context.Context) error, error) {
+			if err := log.Open(ctx); err != nil {
+				return nil, err
+			}
+			return log.Close, nil // runs when the extensions stop
+		})
+	}
+}
+
+app := urdr.New(store, urdr.WithExtensions(urdrotel.New(), Audit(auditLog)))
+```
+
+`app.Serve` starts the extensions in order before serving and stops them
+in reverse once `Run` has stopped; if one fails to start, those started
+are stopped and `Serve` returns its error. Using an `Extender` after its
+extension returned panics.
 
 The pool must serve `Run` and requests together. `Run` holds one
 connection for listening, one per background projection, two per reactor
@@ -894,13 +949,14 @@ Not checkable by types: that a handler calls no external service.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `DB`, `Status`, `Check`) and `New`'s options; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `StateAt`, `Delete`), `Events`; `Decide`, `Command`, `NewCommand`, `WithCommandID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `NewCommand2`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope`, `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options; `EventService`, `AdminService`, `Exposed` |
+| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `StateAt`, `Delete`), `Events`; `Decide`, `Command`, `NewCommand`, `WithCommandID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `NewCommand2`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope`, `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options; `EventService`, `AdminService`, `Exposed` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
 | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter |
 | `github.com/mashiro/urdr/sqlite` | The SQLite adapter |
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `Decide2`, `Upcast`, `Run`, `Settle` |
 | `github.com/mashiro/urdr/postgres/pgtest` | An empty PostgreSQL database per test |
 | `github.com/mashiro/urdr/sqlite/sqlitetest` | An empty SQLite database per test |
+| `github.com/mashiro/urdr/urdrotel` | The OpenTelemetry extension: `New` and its options (§9) |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |

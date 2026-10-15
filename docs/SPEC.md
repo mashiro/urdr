@@ -156,8 +156,12 @@ snapshots are ignored and the state is rebuilt from events.
 
 ## 8. Telemetry
 
-urdr reports spans and metrics through the OpenTelemetry API, so an
-application sends them over OTLP to whatever it uses. A command's trace
+urdr reports spans and metrics through the OpenTelemetry API. An
+extension, urdrotel, sets the SDK up when the application starts serving:
+traces, metrics and logs go over OTLP as the standard `OTEL_*` environment
+variables say, each RPC is traced, and the application can bring its own
+providers or set the SDK up itself. Without the extension urdr does not
+depend on the SDK. A command's trace
 continues into the background projections and reactions of its events, the
 commands they send and the commands they schedule. An event sent to a
 subscriber is traced in the subscription's request, linked to the command

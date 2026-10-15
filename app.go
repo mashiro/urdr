@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
@@ -37,8 +38,13 @@ type App struct {
 	// registered.
 	schemas []schema
 
+	extensions []Extension
+	// What the extensions set: the providers, the interceptors around
+	// the RPCs, and what runs when they start.
 	tracerProvider trace.TracerProvider
 	meterProvider  metric.MeterProvider
+	interceptors   []connect.ServerInterceptor
+	starts         []func(context.Context) (func(context.Context) error, error)
 	// running is set once Run starts.
 	running atomic.Bool
 }
@@ -75,6 +81,7 @@ func New(s store.Store, opts ...Option) *App {
 	if a.engine.MaxAttempts < 1 {
 		panic(fmt.Sprintf("urdr: WithMaxAttempts(%d): a command is decided at least once", a.engine.MaxAttempts))
 	}
+	a.extend()
 	a.telemetry = newTelemetry(a.tracerProvider, a.meterProvider)
 	a.observeStatus(a.telemetry.meter)
 	return a

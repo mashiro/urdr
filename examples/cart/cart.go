@@ -106,12 +106,13 @@ type Server struct {
 
 var _ cartv1connect.CartServiceHandler = (*Server)(nil)
 
-// New wires the application on the pool and creates its tables. It returns
-// the App and what it serves: the CartService, and the cart events for
-// other services to follow; app.Serve or app.Handler serves them, checking
-// each request against its proto's rules.
-func New(ctx context.Context, pool *pgxpool.Pool) (*urdr.App, []urdr.ServeOption, error) {
-	app := urdr.New(postgres.New(pool))
+// New wires the application on the pool, with the App's options (main's
+// extensions, say), and creates its tables. It returns the App and what it
+// serves: the CartService, and the cart events for other services to
+// follow; app.Serve or app.Handler serves them, checking each request
+// against its proto's rules.
+func New(ctx context.Context, pool *pgxpool.Pool, opts ...urdr.Option) (*urdr.App, []urdr.ServeOption, error) {
+	app := urdr.New(postgres.New(pool), opts...)
 	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
 	urdr.On(urdr.NewInline(app, "cart_lines", urdr.WithSchema(linesSchema)), carts, projectLines)
 	totals := urdr.NewBackground(app, "cart_totals", urdr.WithSchema(totalsSchema))
