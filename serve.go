@@ -3,8 +3,8 @@ package urdr
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
-	"slices"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -65,7 +65,7 @@ func ServeAdmin(streams ...Exposed) ServeOption {
 }
 
 // Interceptors wraps every service's RPCs in the interceptors, outermost
-// first (e.g. otelconnect's, then authentication).
+// first (e.g. authentication), inside the extensions' interceptors.
 func Interceptors(interceptors ...connect.ServerInterceptor) ServeOption {
 	return func(c *serveConfig) { c.interceptors = append(c.interceptors, interceptors...) }
 }
@@ -82,16 +82,19 @@ func HTTP(pattern string, h http.Handler) ServeOption {
 	return func(c *serveConfig) { c.routes = append(c.routes, route{pattern, h}) }
 }
 
-// Handler returns the HTTP handler serving what the options name. Requests
-// to a service are checked against the rules in their proto
-// (protovalidate) inside the interceptors, so a rejected request is still
-// traced, and before the implementation runs.
+// Handler returns the HTTP handler serving what the options name. The
+// extensions' interceptors (Extender.Interceptors) wrap the RPCs outside the
+// application's. Requests to a service are checked against the rules in
+// their proto (protovalidate) inside the interceptors, so a rejected
+// request is still traced, and before the implementation runs.
 func (a *App) Handler(opts ...ServeOption) http.Handler {
 	c := serveConfig{validate: true}
 	for _, opt := range opts {
 		opt(&c)
 	}
-	interceptors := slices.Clip(c.interceptors)
+	var interceptors []connect.ServerInterceptor
+	interceptors = append(interceptors, a.interceptors...)
+	interceptors = append(interceptors, c.interceptors...)
 	if c.validate {
 		interceptors = append(interceptors, validate.NewServerInterceptor())
 	}
@@ -107,16 +110,30 @@ func (a *App) Handler(opts ...ServeOption) http.Handler {
 	return mux
 }
 
-// Serve runs the App (Run) and serves what the options name (Handler) on
-// the address, over HTTP/1.1 and unencrypted HTTP/2 (Connect, gRPC and
-// gRPC-Web all work), until ctx ends. It then stops accepting requests,
-// waits up to 10 seconds for those in flight (and closes the rest, e.g.
-// Subscribe streams), stops Run, and returns nil. It returns the error if
-// the address cannot be listened on.
+// Serve starts the extensions (StartExtensions), runs the App (Run) and
+// serves what the options name (Handler) on the address, over HTTP/1.1 and
+// unencrypted HTTP/2 (Connect, gRPC and gRPC-Web all work), until ctx
+// ends. It then stops accepting requests, waits up to 10 seconds for those
+// in flight (and closes the rest, e.g. Subscribe streams), stops Run, stops
+// the extensions, and returns nil. It returns the error if an extension
+// fails to start or the address cannot be listened on.
 //
 // It is for an application served on its own; to serve with TLS or with
-// other settings, serve Handler with an http.Server and run Run beside it.
+// other settings, serve Handler with an http.Server and run
+// StartExtensions and Run beside it.
 func (a *App) Serve(ctx context.Context, addr string, opts ...ServeOption) error {
+	stopExtensions, err := a.StartExtensions(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownGrace)
+		defer cancel()
+		if err := stopExtensions(stopCtx); err != nil {
+			slog.WarnContext(ctx, "urdr: stopping the extensions failed", "error", err)
+		}
+	}()
+
 	srv := &http.Server{Addr: addr, Handler: a.Handler(opts...), Protocols: new(http.Protocols)}
 	srv.Protocols.SetHTTP1(true)
 	srv.Protocols.SetUnencryptedHTTP2(true)

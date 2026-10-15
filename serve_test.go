@@ -2,10 +2,12 @@ package urdr_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,7 +34,8 @@ func freeAddr(t *testing.T) string {
 
 func TestServeServesUntilTheContextEnds(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
+	j := &journal{}
+	f := newFixture(t, urdr.WithExtensions(recording(j, "extension", nil)))
 	f.migrate(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -69,6 +72,18 @@ func TestServeServesUntilTheContextEnds(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Serve did not return after the context ended")
+	}
+	if want := []string{"start extension", "stop extension"}; !slices.Equal(j.list(), want) {
+		t.Errorf("journal = %v, want %v", j.list(), want)
+	}
+}
+
+func TestServeReturnsWhenAnExtensionFailsToStart(t *testing.T) {
+	t.Parallel()
+	failed := errors.New("no collector")
+	f := newFixture(t, urdr.WithExtensions(recording(&journal{}, "extension", failed)))
+	if err := f.app.Serve(context.Background(), freeAddr(t)); !errors.Is(err, failed) {
+		t.Errorf("Serve = %v, want %v", err, failed)
 	}
 }
 

@@ -31,7 +31,8 @@ subscriptions over Connect, and telemetry.
   streaming RPC, with a Go `subscriber` package doing the bookkeeping.
 - **Operations**: rebuilding, resuming and skipping projections, lag and
   health, an admin service, snapshots, stream history and deletion, and
-  spans and metrics through OpenTelemetry.
+  spans and metrics through OpenTelemetry, set up by the `urdrotel`
+  extension.
 - **PostgreSQL and SQLite** adapters behind one `store.Store` contract.
 - **Types over conventions**: generics carry the stream's state, event
   union, command and response, so most wiring mistakes are compile errors
@@ -164,6 +165,7 @@ logs over OTLP to `OTEL_EXPORTER_OTLP_ENDPOINT`.
 | `postgres/`, `sqlite/` | The adapters, with `pgtest` and `sqlitetest` for tests |
 | `urdrtest/` | Testing an application: `Decide`, `Run`, `Settle` |
 | `subscriber/` | Following an application's events from Go |
+| `urdrotel/` | The OpenTelemetry extension |
 | `cmd/protoc-gen-urdr/` | The protoc plugin writing command wiring and event wrapping methods |
 | `internal/engine/` | Command execution, following events, timers |
 | `proto/urdr/v1/` | urdr's protos: options, `EventService`, `AdminService` |

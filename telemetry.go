@@ -17,18 +17,6 @@ import (
 // instrumentation is the name urdr's tracer and meter carry.
 const instrumentation = "github.com/mashiro/urdr"
 
-// WithTracerProvider sets where urdr's spans go (the global provider by
-// default).
-func WithTracerProvider(tp trace.TracerProvider) Option {
-	return func(a *App) { a.tracerProvider = tp }
-}
-
-// WithMeterProvider sets where urdr's metrics go (the global provider by
-// default).
-func WithMeterProvider(mp metric.MeterProvider) Option {
-	return func(a *App) { a.meterProvider = mp }
-}
-
 // telemetry is urdr's tracer and instruments.
 type telemetry struct {
 	tracer trace.Tracer

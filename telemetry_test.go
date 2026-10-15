@@ -35,7 +35,10 @@ func newTraced(t *testing.T) *traced {
 	metrics := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(metrics))
 	return &traced{
-		fixture: newFixture(t, urdr.WithTracerProvider(tp), urdr.WithMeterProvider(mp)),
+		fixture: newFixture(t, urdr.WithExtensions(func(x *urdr.Extender) {
+			x.TracerProvider(tp)
+			x.MeterProvider(mp)
+		})),
 		spans:   spans,
 		tracer:  tp.Tracer("test"),
 		metrics: metrics,
