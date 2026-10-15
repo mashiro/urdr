@@ -1,0 +1,173 @@
+# urdr
+
+urdr is a Go framework for building CQRS applications on an event store.
+You define commands, events and queries in `.proto`, write the state,
+command handlers and read models in plain Go, and urdr does the rest:
+loading streams, optimistic concurrency, projections, reactions, timers,
+subscriptions over Connect, and telemetry.
+
+> **Status: in development.** There is no release and no published module
+> yet, and the API changes whenever a change makes it better. urdr's own
+> protos (`urdr/v1/options.proto` and the rest) will be published on the
+> Buf Schema Registry later.
+
+## What it does
+
+- **Commands over Connect** (connect-go v2): a command loads its stream's
+  state, decides events, and appends them with optimistic concurrency,
+  deciding again after a lost race. A command id makes a retry return the
+  first outcome. A command can also decide on two streams at once.
+- **Events are proto**: each stream type's events are one message with a
+  `oneof`, stored as binary protobuf. Upcasters handle shape changes that
+  proto's own rules do not cover.
+- **Read models in your own SQL**: each projection is either inline (in the
+  command's transaction, so clients read their own writes at once, and a
+  `UNIQUE` constraint keeps a value unique across streams) or in the
+  background (it may lag, and a query can wait for a command's position).
+- **Reactors** for side effects and process managers: at-least-once
+  delivery, commands with ids derived from the event, timers, optional
+  partitions by stream.
+- **Subscriptions**: other services follow the events over a Connect
+  streaming RPC, with a Go `subscriber` package doing the bookkeeping.
+- **Operations**: rebuilding, resuming and skipping projections, lag and
+  health, an admin service, snapshots, stream history and deletion, and
+  spans and metrics through OpenTelemetry.
+- **PostgreSQL and SQLite** adapters behind one `store.Store` contract.
+- **Types over conventions**: generics carry the stream's state, event
+  union, command and response, so most wiring mistakes are compile errors
+  ([docs/API.md §11](docs/API.md#11-what-the-compiler-checks)).
+
+urdr favours CQRS convenience over strict event sourcing: it keeps what
+makes an application easy to write and run, and leaves out machinery such
+as tag-based consistency across many streams (DCB). One process and one
+database is a complete deployment; nothing in the design prevents running
+more processes later.
+
+## A taste
+
+The proto, from [examples/cart](examples/cart/proto/cart/v1/cart.proto):
+
+```proto
+service CartService {
+  rpc AddItem(AddItemRequest) returns (AddItemResponse) {
+    option (urdr.v1.command) = {stream_id: "cart_id", command_id: "command_id"};
+  }
+  rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
+}
+
+message CartEvent {
+  option (urdr.v1.events) = true;
+  oneof event {
+    ItemAdded item_added = 1;
+    ItemRemoved item_removed = 2;
+  }
+}
+```
+
+The state and a command handler, in plain Go:
+
+```go
+type Cart struct {
+	Lines map[string]int32
+}
+
+func (c Cart) Apply(e *cartv1.CartEvent) Cart {
+	if c.Lines == nil {
+		c.Lines = map[string]int32{}
+	}
+	switch e.WhichEvent() {
+	case cartv1.CartEvent_ItemAdded_case:
+		ev := e.GetItemAdded()
+		c.Lines[ev.GetSku()] += ev.GetQuantity()
+	case cartv1.CartEvent_ItemRemoved_case:
+		delete(c.Lines, e.GetItemRemoved().GetSku())
+	}
+	return c
+}
+
+func (c Cart) AddItem(_ context.Context, cmd *cartv1.AddItemRequest) ([]*cartv1.CartEvent, error) {
+	return urdr.Events(cartv1.ItemAdded_builder{Sku: cmd.GetSku(), Quantity: cmd.GetQuantity()}.CartEvent()), nil
+}
+```
+
+The wiring, with what `protoc-gen-urdr` generates from the options above:
+
+```go
+app := urdr.New(postgres.New(pool)) // or sqlite.Open("cart.db")
+carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
+totals := urdr.NewBackground(app, "cart_totals", urdr.WithSchema(totalsSchema))
+urdr.On(totals, carts, projectTotals)
+
+if err := app.Migrate(ctx); err != nil { /* ... */ }
+server := &Server{
+	CartServiceCommands: cartv1.BindCartServiceCommands(
+		cartv1.NewAddItemCommand(carts, Cart.AddItem),
+		cartv1.NewRemoveItemCommand(carts, Cart.RemoveItem),
+	),
+	totals: totals,
+	db:     app.DB(),
+}
+err := app.Serve(ctx, ":8080", cartv1connect.ServeCartService(server), urdr.ServeEvents(carts))
+```
+
+`app.Serve` runs the background work and serves Connect, gRPC and
+gRPC-Web, checking each request against its protovalidate rules. The
+whole example is [examples/cart](examples/cart).
+
+## Documentation
+
+- [docs/SPEC.md](docs/SPEC.md): what urdr does and why, and what is out of
+  scope.
+- [docs/API.md](docs/API.md): the developer API, section by section, from
+  the proto to testing and the adapter contract.
+- [examples/cart](examples/cart): a shopping cart using the API, with its
+  tests.
+
+## Developing urdr
+
+The tools (Go, buf, golangci-lint) are pinned in [mise.toml](mise.toml);
+`mise install` installs them. The tests need Docker for PostgreSQL.
+
+| Task | What it does |
+| --- | --- |
+| `mise run check` | Every check below, in parallel |
+| `mise run test [packages]` | Starts the test PostgreSQL if needed, runs the tests on it, then the `urdr` package's tests again on SQLite |
+| `mise run gen` | Generates the Go code from the protos (`buf generate`; the remote plugins need buf.build) |
+| `mise run gen:check` | Fails if the generated code is not what the protos generate |
+| `mise run lint:go` | golangci-lint: vet, formatting, and exhaustive switches over event unions |
+| `mise run lint:proto` | `buf lint` and `buf format` |
+| `mise run lint:breaking` | `buf breaking` against `HEAD` |
+| `mise run db:up`, `mise run db:down` | Starts or removes the test PostgreSQL (`127.0.0.1:55432`) |
+
+To run the example on that database:
+
+```sh
+mise run db:up
+DATABASE_URL='postgres://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable' \
+OTEL_TRACES_EXPORTER=none OTEL_METRICS_EXPORTER=none OTEL_LOGS_EXPORTER=none \
+go run ./examples/cart/cmd/cart
+
+curl -H 'Content-Type: application/json' \
+  -d '{"cartId": "42", "sku": "apple", "quantity": 2}' \
+  http://localhost:8080/cart.v1.CartService/AddItem
+```
+
+Without the `OTEL_*_EXPORTER=none` variables it sends traces, metrics and
+logs over OTLP to `OTEL_EXPORTER_OTLP_ENDPOINT`.
+
+## Repository layout
+
+| Path | Contents |
+| --- | --- |
+| `*.go` | The `urdr` package: the API applications use |
+| `store/` | The adapter contract |
+| `postgres/`, `sqlite/` | The adapters, with `pgtest` and `sqlitetest` for tests |
+| `urdrtest/` | Testing an application: `Decide`, `Run`, `Settle` |
+| `subscriber/` | Following an application's events from Go |
+| `cmd/protoc-gen-urdr/` | The protoc plugin writing command wiring and event wrapping methods |
+| `internal/engine/` | Command execution, following events, timers |
+| `proto/urdr/v1/` | urdr's protos: options, `EventService`, `AdminService` |
+| `gen/`, `examples/cart/gen/`, `internal/gen/` | Generated code (do not edit) |
+| `testdata/proto/` | Protos for urdr's own tests |
+| `examples/cart/` | The example application |
+| `mise-tasks/` | The tasks above |
