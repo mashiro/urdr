@@ -140,9 +140,12 @@ These rules are in docs/API.md; keep new API consistent with them:
   the type of its main change (`feat/otel-extension`, `fix/reactor-retry`,
   `docs/agents-commits`). Rename the branch before opening the pull
   request if it is named otherwise.
-- Commits are authored with the owner's own git identity. Commit
-  messages carry no agent attribution: no `Co-Authored-By:` trailer and no
-  session URL.
+- Commits made by an agent have `Claude <noreply@anthropic.com>` as both
+  author and committer, and a `Co-Authored-By: <name> <address>` trailer
+  naming the person who asked for the work, with the git identity that
+  person uses in this repository (see earlier commits). Commit messages
+  carry nothing else about the agent: no session URL and no other
+  attribution trailer.
 - Pull requests and their comments carry no agent attribution either: no
   session or chat-thread URL, no attribution marker or "Requested by"
   line, no "Generated with Claude Code" line or footer. This holds even
