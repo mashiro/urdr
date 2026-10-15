@@ -72,13 +72,13 @@ func (a Account) Withdraw(_ context.Context, cmd *testv1.WithdrawRequest) ([]*te
 
 // testStore returns a fresh database for the test, and a way to open
 // stores on it: SQLite when URDR_TEST_STORE is sqlite, else PostgreSQL.
-func testStore(t *testing.T) (*sql.DB, func() store.Store) {
+func testStore(t *testing.T, opts ...pgtest.Option) (*sql.DB, func() store.Store) {
 	t.Helper()
 	if os.Getenv("URDR_TEST_STORE") == "sqlite" {
 		path := filepath.Join(t.TempDir(), "urdr.db")
 		return sqlitetest.Open(t, path).DB(), func() store.Store { return sqlitetest.Open(t, path) }
 	}
-	pool := pgtest.Pool(t)
+	pool := pgtest.Pool(t, opts...)
 	return postgres.New(pool).DB(), func() store.Store { return postgres.New(pool) }
 }
 
@@ -97,7 +97,14 @@ type fixture struct {
 
 func newFixture(t *testing.T, opts ...urdr.Option) *fixture {
 	t.Helper()
-	db, another := testStore(t)
+	return newFixtureOn(t, nil, opts...)
+}
+
+// newFixtureOn is newFixture on a pool configured by pgOpts, for tests
+// whose Run needs more connections than the default pool has.
+func newFixtureOn(t *testing.T, pgOpts []pgtest.Option, opts ...urdr.Option) *fixture {
+	t.Helper()
+	db, another := testStore(t, pgOpts...)
 	app := urdr.New(another(), opts...)
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	urdr.On(urdr.NewInline(app, "balances"), accounts, projectBalances)

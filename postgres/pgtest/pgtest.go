@@ -28,9 +28,20 @@ var admin = sync.OnceValues(func() (*pgxpool.Pool, error) {
 	return pgxpool.New(context.Background(), u)
 })
 
+// Option configures a Pool.
+type Option func(*pgxpool.Config)
+
+// MaxConns sets how many connections the pool opens (8 by default). An
+// App's Run takes some for itself (App.Run logs a warning when the pool is
+// too small): a test running reactors in partitions, or several Apps on
+// one pool, needs more.
+func MaxConns(n int32) Option {
+	return func(c *pgxpool.Config) { c.MaxConns = n }
+}
+
 // Pool creates an empty database for the test and drops it when the test
 // ends.
-func Pool(t testing.TB) *pgxpool.Pool {
+func Pool(t testing.TB, opts ...Option) *pgxpool.Pool {
 	t.Helper()
 	ctx := context.Background()
 	adm, err := admin()
@@ -50,6 +61,9 @@ func Pool(t testing.TB) *pgxpool.Pool {
 	cfg.ConnConfig.Database = name
 	// go test runs packages in parallel, each with parallel tests.
 	cfg.MaxConns = 8
+	for _, opt := range opts {
+		opt(cfg)
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)

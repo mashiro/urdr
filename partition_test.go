@@ -10,12 +10,17 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/postgres/pgtest"
 )
+
+// partitioned sizes a test's pool for Run with reactors in partitions,
+// and for two processes on it: each partition takes two connections.
+var partitioned = []pgtest.Option{pgtest.MaxConns(16)}
 
 func TestAPartitionedReactorIsHeldUpOnlyInTheFailingPartition(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
-	f := newFixture(t)
+	f := newFixtureOn(t, partitioned)
 	mail := urdr.NewReactor(f.app, "mail", urdr.WithPartitions(4))
 	var mu sync.Mutex
 	seen := map[string][]int64{}
@@ -77,7 +82,7 @@ func TestAPartitionedReactorIsHeldUpOnlyInTheFailingPartition(t *testing.T) {
 func TestRepartitioningGoesOnFromWhereTheReactorWas(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
-	f := newFixture(t)
+	f := newFixtureOn(t, partitioned)
 	var mu sync.Mutex
 	count := 0
 	react := func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
@@ -129,7 +134,7 @@ func TestRepartitioningGoesOnFromWhereTheReactorWas(t *testing.T) {
 func TestRepartitioningBackDoesNotReactAgain(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
-	f := newFixture(t)
+	f := newFixtureOn(t, partitioned)
 	f.migrate(t)
 	var mu sync.Mutex
 	count := 0
@@ -193,7 +198,7 @@ func TestRepartitioningBackDoesNotReactAgain(t *testing.T) {
 func TestRepartitioningLeavesARunningOldProcessWhereItWas(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
-	f := newFixture(t)
+	f := newFixtureOn(t, partitioned)
 	f.migrate(t)
 	// start runs the reactor in n partitions, counting its reactions.
 	start := func(n int) (*atomic.Int64, *urdr.Command[Account, *testv1.DepositRequest]) {

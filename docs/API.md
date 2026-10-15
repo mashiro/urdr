@@ -860,7 +860,8 @@ streams.
 Projections, reactors and queries are tested against a real database:
 `pgtest.Pool(t)` (package `postgres/pgtest`) creates an empty PostgreSQL
 database for the test on the server `URDR_TEST_DATABASE_URL` names and drops
-it afterwards, and `sqlitetest.Store(t)` (package `sqlite/sqlitetest`) an
+it afterwards (`pgtest.MaxConns(n)` for a test whose `Run` needs more
+than its 8 connections, such as reactors in partitions), and `sqlitetest.Store(t)` (package `sqlite/sqlitetest`) an
 empty SQLite file, for an application on SQLite or SQL both understand; `urdrtest.Run(t, app)` runs the background work until the
 test ends; and `urdrtest.Settle(t, app)` waits until every background
 projection and reactor has passed every event and no scheduled command is
