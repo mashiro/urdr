@@ -3,7 +3,6 @@ module github.com/mashiro/urdr/postgres
 go 1.27.2
 
 require (
-	connectrpc.com/connect/v2 v2.0.0
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/mashiro/urdr v0.0.0-00010101000000-000000000000
 	google.golang.org/protobuf v1.36.12
@@ -15,6 +14,7 @@ require (
 	cel.dev/cel-go v0.32.0 // indirect
 	cel.dev/expr v0.25.3 // indirect
 	connectrpc.com/connect v1.21.0 // indirect
+	connectrpc.com/connect/v2 v2.0.0 // indirect
 	connectrpc.com/validate v0.9.0 // indirect
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect

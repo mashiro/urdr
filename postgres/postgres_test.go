@@ -254,13 +254,15 @@ func TestPurgeDeletesExpiredCommandIDs(t *testing.T) {
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Reject(ctx, store.Outcome{Key: "old", Streams: []store.StreamVersion{{Stream: store.StreamRef{Type: "a", ID: "1"}}}, Command: "c", Code: 9, Message: "no"}, 0); err != nil {
+	// Binary google.rpc.Status with code 9 and message "no".
+	rejection := []byte{8, 9, 18, 2, 110, 111}
+	if err := s.Reject(ctx, store.Outcome{Key: "old", Streams: []store.StreamVersion{{Stream: store.StreamRef{Type: "a", ID: "1"}}}, Command: "c", Rejection: rejection}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.DB().Exec(`UPDATE urdr_commands SET recorded_at = now() - interval '2 hours'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Reject(ctx, store.Outcome{Key: "new", Streams: []store.StreamVersion{{Stream: store.StreamRef{Type: "a", ID: "1"}}}, Command: "c", Code: 9, Message: "no"}, 0); err != nil {
+	if err := s.Reject(ctx, store.Outcome{Key: "new", Streams: []store.StreamVersion{{Stream: store.StreamRef{Type: "a", ID: "1"}}}, Command: "c", Rejection: rejection}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Purge(ctx, time.Hour); err != nil {

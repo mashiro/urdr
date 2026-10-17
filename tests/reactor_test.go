@@ -293,7 +293,7 @@ func TestAScheduledCommandThatIsRejectedIsCleared(t *testing.T) {
 	}
 	eventually(t, "the rejected withdrawal is cleared", func() bool {
 		var scheduled, decided int
-		if err := f.db.QueryRow(`SELECT (SELECT count(*) FROM urdr_schedule), (SELECT count(*) FROM urdr_commands WHERE code <> 0)`).Scan(&scheduled, &decided); err != nil {
+		if err := f.db.QueryRow(`SELECT (SELECT count(*) FROM urdr_schedule), (SELECT count(*) FROM urdr_commands WHERE rejection IS NOT NULL)`).Scan(&scheduled, &decided); err != nil {
 			t.Fatal(err)
 		}
 		return scheduled == 0 && decided == 1

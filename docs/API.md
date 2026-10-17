@@ -119,7 +119,8 @@ builder does the same: `cartv1.CartEvent_builder{ItemAdded: ...}.Build()`.
 The method is named after the union (`Outer_CartEvent()` for a union nested
 in `Outer`); an event whose message is in another Go package gets none (Go
 adds methods only in a type's own package), and wrapping a nil event
-panics.
+panics. A wrapping method that would collide with the event's generated
+fields or methods is rejected during generation.
 A request's shape (a positive quantity) is checked by its proto's rules
 before the handler runs (§3).
 
@@ -273,7 +274,7 @@ sending a command to each stream is still the simpler choice.
 A handler with an input (`DecideWith`, §2) is bound with
 `urdr.NewCommandWith(carts, (*cartv1.ApplyCouponRequest).GetCartId, loadCoupon(db), Cart.ApplyCoupon)`,
 and one on two streams with `urdr.NewCommand2With`; they take the same
-options, and the plugin writes `New<RPC>CommandWith` for them (below).
+options, and the plugin writes `New<Service><RPC>CommandWith` for them (below).
 
 **A command that creates a stream** names its id itself when the request
 names none: `urdr.WithNewID(newID)` makes the command use `newID()` (such
@@ -291,9 +292,9 @@ message type is bound to one command; binding it again panics.
 
 **Command ids**: `urdr.WithCommandID` names the request field holding the
 command's id. A request sent again with the same id returns the first result
-(or the first rejection). A command without the option, or a request with
-the field empty, is not deduplicated. Only decisions are recorded: an
-outage, a lost race or a cancellation (`Internal`, `Unavailable`,
+(or the first rejection, including its structured error details). A command
+without the option, or a request with the field empty, is not deduplicated.
+Only decisions are recorded: an outage, a lost race or a cancellation (`Internal`, `Unavailable`,
 `Aborted`, `Canceled`, `DeadlineExceeded`) is not, so the client can retry
 with the same id. Ids an application gives and ids urdr derives for
 reactions (§6) are kept apart, so neither can take the other's.
@@ -343,19 +344,25 @@ service CartService {
 }
 ```
 
-It writes `New<RPC>Command(stream, handler, opts...)` and
-`New<RPC>CommandWith(stream, load, handler, opts...)` (for a handler with
+Helper names include the service name, matching the service scope of RPCs in
+Proto; different services may use the same RPC name. Use distinct request
+and response types for each RPC, such as `UserServiceCreateRequest` and
+`OrderServiceCreateRequest`, as Buf STANDARD permits. Generated field
+accessors and builder fields follow protoc-gen-go's Opaque naming rules.
+
+It writes `New<Service><RPC>Command(stream, handler, opts...)` and
+`New<Service><RPC>CommandWith(stream, load, handler, opts...)` (for a handler with
 an input, §2), with `WithCommandID` from the option's `command_id` and,
 when the option says `new_id`, `WithNewID(urdr.NewID)`, so a request
 naming no stream id creates a stream; `opts` are the command's other
-options. It writes `Respond<RPC>(command)`,
+options. It writes `Respond<Service><RPC>(command)`,
 answering with the stream's version and the command's position, when the
 response has `uint64` fields for them (named `version` and `position`, or
 as the option's `version` and `position` say), and with the stream's id
 when the response has a `string` field named as the request's stream id
 field (`cart_id` here, or as the option's `id` says); and `<Service>Commands`,
 whose methods serve the command RPCs, with `Bind<Service>Commands` filling
-it from the commands when every one has a `Respond<RPC>`. For every
+it from the commands when every one has a `Respond<Service><RPC>`. For every
 service, with commands or not, it also writes `Serve<Service>(impl)` in the
 service's Connect package (`cartv1connect.ServeCartService`), which
 `app.Serve` takes (§10). The service
@@ -370,10 +377,10 @@ type cartServer struct {
 
 server := &cartServer{
 	CartServiceCommands: cartv1.BindCartServiceCommands(
-		cartv1.NewCreateCartCommand(carts, Cart.Create),
-		cartv1.NewAddItemCommand(carts, Cart.AddItem),
-		cartv1.NewApplyCouponCommandWith(carts, loadCoupon(db), Cart.ApplyCoupon),
-		cartv1.NewRemoveItemCommand(carts, Cart.RemoveItem),
+		cartv1.NewCartServiceCreateCartCommand(carts, Cart.Create),
+		cartv1.NewCartServiceAddItemCommand(carts, Cart.AddItem),
+		cartv1.NewCartServiceApplyCouponCommandWith(carts, loadCoupon(db), Cart.ApplyCoupon),
+		cartv1.NewCartServiceRemoveItemCommand(carts, Cart.RemoveItem),
 	),
 	totals: totals,
 	db:     db,
@@ -387,10 +394,15 @@ handler from `urdr.Respond` with a function, as above:
 
 ```go
 cartv1.CartServiceCommands{
-	AddItemHandler:    cartv1.RespondAddItem(addItem),
+	AddItemHandler:    cartv1.RespondCartServiceAddItem(addItem),
 	RemoveItemHandler: urdr.Respond(removeItem, removedResponse),
 }
 ```
+
+The generated response must hold both coordinates: `version` and `position`
+must name distinct fields and cannot belong to the same `oneof`. Proto3
+`optional` fields are supported. Invalid mappings fail generation instead
+of silently overwriting one coordinate with the other.
 
 A command on two streams is bound with `NewCommand2` by hand. Run
 the plugin with buf next to `protoc-gen-go`:
@@ -1045,7 +1057,7 @@ the root, `postgres/v0.x.y`, `sqlite/v0.x.y` and `urdrotel/v0.x.y`.
 | | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
 | | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `Run`, `Settle` |
 | | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |
-| | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
+| | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
 | | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
 | | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService`, `AdminService` and the options |
 | `github.com/mashiro/urdr/postgres` | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter (pgx) |
@@ -1095,3 +1107,9 @@ module.
 - Tell apart, when announcing, appended events (which wake projections,
   reactors and subscriptions) from projections advancing (which wake only
   `Await`).
+
+A stored command outcome's `Rejection` is a binary `google.rpc.Status`
+(code, message and `Any` details), or empty for success. Adapters preserve
+those bytes; replay does not need the detail message types registered.
+`Migrate` converts existing code/message outcomes to this format in the
+same transaction, preserving command IDs and their original outcomes.

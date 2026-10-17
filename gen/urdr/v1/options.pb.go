@@ -133,8 +133,9 @@ type CommandOptions_builder struct {
 	// The request's field holding the command id, if it has one.
 	CommandId string
 	// The response's uint64 fields for the stream's version after the command
-	// and the position of its last event, from which Respond<RPC> answers
-	// ("version" and "position" when the response has them).
+	// and the position of its last event, from which Respond<Service><RPC> answers
+	// ("version" and "position" when the response has them). They must be
+	// distinct fields and cannot belong to the same oneof.
 	Version  string
 	Position string
 	// The response's string field for the stream's id, which Respond<RPC>

@@ -1,0 +1,53 @@
+syntax = "proto3";
+
+package urdrtest.v1;
+
+import "urdr/v1/options.proto";
+
+// Same-name RPCs use distinct, service-qualified request and response types.
+service UserService {
+  rpc Create(UserServiceCreateRequest) returns (UserServiceCreateResponse) {
+    option (urdr.v1.command) = {
+      stream_id: "reset"
+      command_id: "string"
+      version: "reset"
+      position: "string"
+    };
+  }
+}
+
+service OrderService {
+  rpc Create(OrderServiceCreateRequest) returns (OrderServiceCreateResponse) {
+    option (urdr.v1.command) = {stream_id: "order_id"};
+  }
+}
+
+// These names collide with Open API methods but are valid Opaque fields.
+message UserServiceCreateRequest {
+  optional string reset = 1;
+  string string = 2;
+}
+
+message UserServiceCreateResponse {
+  optional uint64 reset = 1;
+  uint64 string = 2;
+}
+
+message OrderServiceCreateRequest {
+  string order_id = 1;
+}
+
+message OrderServiceCreateResponse {
+  uint64 version = 1;
+  uint64 position = 2;
+}
+
+message NamingEvent {
+  option (urdr.v1.events) = true;
+
+  oneof event {
+    NamingReset reset = 1;
+  }
+}
+
+message NamingReset {}

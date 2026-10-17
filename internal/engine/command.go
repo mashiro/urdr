@@ -8,6 +8,9 @@ import (
 	"slices"
 
 	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connectproto"
+	statuspb "google.golang.org/genproto/googleapis/rpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr/store"
 )
@@ -83,7 +86,7 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 	}
 	if c.Prepare != nil {
 		if err := c.Prepare(ctx); err != nil {
-			return Result[S]{}, decided(ctx, e, c, err)
+			return decided(ctx, e, c, err)
 		}
 	}
 	for attempt := 1; attempt <= e.MaxAttempts; attempt++ {
@@ -93,7 +96,7 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 		}
 		events, next, err := c.Decide(ctx, state)
 		if err != nil {
-			return Result[S]{}, decided(ctx, e, c, err)
+			return decided(ctx, e, c, err)
 		}
 		a := store.Append{Retention: e.Retention, TraceContext: c.TraceContext, Metadata: c.Metadata}
 		after := make([]uint64, len(c.Streams))
@@ -111,9 +114,9 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 		case errors.Is(err, store.ErrDuplicateCommand):
 			return replayRecorded(ctx, e, c)
 		case errors.Is(err, store.ErrDeleted):
-			return Result[S]{}, reject(ctx, e, c, connect.NewError(connect.CodeFailedPrecondition, "a stream of the command was deleted"))
+			return reject(ctx, e, c, connect.NewError(connect.CodeFailedPrecondition, "a stream of the command was deleted"))
 		case err != nil && e.Store.IsUniqueViolation(err):
-			return Result[S]{}, reject(ctx, e, c, connect.NewError(connect.CodeAlreadyExists, "a unique value is already taken"))
+			return reject(ctx, e, c, connect.NewError(connect.CodeAlreadyExists, "a unique value is already taken"))
 		case err != nil:
 			return Result[S]{}, Failure(err)
 		}
@@ -129,14 +132,14 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 
 // decided returns a Prepare or Decide error as the client sees it,
 // recording it under the command's key when it is a decision.
-func decided[S any](ctx context.Context, e *Engine, c Command[S], err error) error {
+func decided[S any](ctx context.Context, e *Engine, c Command[S], err error) (Result[S], error) {
 	if ie := (InternalError{}); errors.As(err, &ie) {
-		return Failure(ie.Err)
+		return Result[S]{}, Failure(ie.Err)
 	}
 	rej := Rejection(err)
 	if !IsDecision(rej.Code()) {
 		// An outage or a cancellation: the command may run again.
-		return rej
+		return Result[S]{}, rej
 	}
 	return reject(ctx, e, c, rej)
 }
@@ -156,20 +159,27 @@ func streamVersions(streams []store.StreamRef, versions []uint64) []store.Stream
 
 // reject records a rejected command's outcome when it has a key, and returns
 // the rejection (or the outcome another request recorded first).
-func reject[S any](ctx context.Context, e *Engine, c Command[S], rej *connect.Error) error {
+func reject[S any](ctx context.Context, e *Engine, c Command[S], rej *connect.Error) (Result[S], error) {
 	if c.Key == "" {
-		return rej
+		return Result[S]{}, rej
 	}
-	err := e.Store.Reject(ctx, store.Outcome{Key: c.Key, Streams: streamVersions(c.Streams, nil), Command: c.Name,
-		Code: rej.Code(), Message: rej.Message()}, e.Retention)
+	status := &statuspb.Status{Code: int32(rej.Code()), Message: rej.Message()}
+	for _, detail := range rej.Details() {
+		status.Details = append(status.Details, connectproto.ErrorDetailToAny(detail))
+	}
+	data, err := proto.Marshal(status)
+	if err != nil {
+		return Result[S]{}, Failure(err)
+	}
+	err = e.Store.Reject(ctx, store.Outcome{Key: c.Key, Streams: streamVersions(c.Streams, nil), Command: c.Name,
+		Rejection: data}, e.Retention)
 	if errors.Is(err, store.ErrDuplicateCommand) {
-		_, err := replayRecorded(ctx, e, c)
-		return err
+		return replayRecorded(ctx, e, c)
 	}
 	if err != nil {
-		return Failure(err)
+		return Result[S]{}, Failure(err)
 	}
-	return rej
+	return Result[S]{}, rej
 }
 
 func replayRecorded[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], error) {
@@ -197,8 +207,20 @@ func replay[S any](ctx context.Context, c Command[S], o store.Outcome) (Result[S
 		return Result[S]{}, connect.NewError(connect.CodeInvalidArgument,
 			"the command id was used for another command")
 	}
-	if o.Code != 0 {
-		return Result[S]{Streams: streams, Replayed: true}, connect.NewError(o.Code, o.Message)
+	if len(o.Rejection) > 0 {
+		status := new(statuspb.Status)
+		if err := proto.Unmarshal(o.Rejection, status); err != nil {
+			return Result[S]{}, Failure(err)
+		}
+		rejection := connect.NewError(connect.Code(status.GetCode()), status.GetMessage())
+		for _, any := range status.GetDetails() {
+			detail, err := connectproto.NewErrorDetail(any)
+			if err != nil {
+				return Result[S]{}, Failure(err)
+			}
+			rejection = rejection.WithDetail(detail)
+		}
+		return Result[S]{Streams: streams, Replayed: true}, rejection
 	}
 	versions := make([]uint64, len(o.Streams))
 	for i, s := range o.Streams {
