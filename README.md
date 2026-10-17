@@ -126,6 +126,11 @@ whole example is [examples/cart](examples/cart).
 
 ## Developing urdr
 
+Code generation runs pinned Go and Connect plugins locally, avoiding remote
+plugin execution quotas. The first run still needs network access to fetch
+Go modules and Buf schema dependencies; subsequent runs can reuse their
+caches.
+
 The tools (Go, buf, golangci-lint) are pinned in [mise.toml](mise.toml);
 `mise install` installs them. The tests need Docker for PostgreSQL.
 
@@ -133,7 +138,7 @@ The tools (Go, buf, golangci-lint) are pinned in [mise.toml](mise.toml);
 | --- | --- |
 | `mise run check` | Every check below, in parallel |
 | `mise run test [packages]` | Starts the test PostgreSQL if needed, runs the tests of every module on it, then the `tests` module again on SQLite |
-| `mise run gen` | Generates the Go code from the protos (`buf generate`; the remote plugins need buf.build) |
+| `mise run gen` | Generates the Go code from the protos (`buf generate`; pinned plugins run locally through Go) |
 | `mise run gen:check` | Fails if the generated code is not what the protos generate |
 | `mise run lint:go` | golangci-lint on every module: vet, formatting, and exhaustive switches over event unions |
 | `mise run lint:proto` | `buf lint` and `buf format` |
