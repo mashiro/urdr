@@ -286,6 +286,17 @@ by hand it is `urdr.WithNewID[*cartv1.CreateCartRequest](urdr.NewID)`; the
 plugin writes it from the option's `new_id` (below). A request naming an
 empty id without the option is `InvalidArgument`.
 
+**Authorization on every attempt.** `Load` and `Decide` do not run on a
+recorded outcome. Use an interceptor or
+`urdr.WithAuthorization(func(ctx context.Context, cmd *cartv1.AddItemRequest) error { ... })`
+for permissions that must be checked on retries too. The option runs before
+loading input or replaying an outcome, for `Execute`, `Send`, and scheduled
+execution. It reads only; a rule depending on the state being changed still
+belongs in the decision. A `*connect.Error` keeps its code, other errors
+become `Unavailable`, and cancellation keeps its context code. Failures are
+not stored as command outcomes. Scheduled commands carry the original actor,
+so the policy can check whether that actor is still allowed to act.
+
 A command without an RPC (one only a reactor sends, §6) needs no
 `Respond`; `Command.Execute` runs a command and returns its `Result`. A
 message type is bound to one command; binding it again panics.
@@ -1083,7 +1094,7 @@ the root, `postgres/v0.x.y`, `sqlite/v0.x.y` and `urdrotel/v0.x.y`.
 
 | Module | Package | Contents |
 | --- | --- | --- |
-| `github.com/mashiro/urdr` | `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `StateAt`, `Delete`), `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope`, `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options; `EventService`, `AdminService`, `Exposed` |
+| `github.com/mashiro/urdr` | `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `StateAt`, `Delete`), `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope`, `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options; `EventService`, `AdminService`, `Exposed` |
 | | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
 | | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `Run`, `Settle` |
 | | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |

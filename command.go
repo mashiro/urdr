@@ -40,6 +40,7 @@ type Command[S any, C proto.Message] struct {
 	app       *App
 	name      string
 	commandID func(C) string
+	authorize func(context.Context, C) error
 	// newID makes a stream id for a message naming none, or is nil.
 	newID func() string
 	// streams returns the streams a message names.
@@ -79,6 +80,7 @@ type CommandOption[C proto.Message] func(*commandOptions[C])
 
 type commandOptions[C proto.Message] struct {
 	commandID func(C) string
+	authorize func(context.Context, C) error
 	newID     func() string
 }
 
@@ -87,6 +89,22 @@ type commandOptions[C proto.Message] struct {
 // A command without an id is not deduplicated.
 func WithCommandID[C proto.Message](field func(C) string) CommandOption[C] {
 	return func(o *commandOptions[C]) { o.commandID = field }
+}
+
+// WithAuthorization checks the caller before every execution, including a
+// replay, Send and a scheduled execution. Unlike Load and Decide, it also
+// runs when the command already has a recorded outcome. It reads only;
+// state-dependent business rules still belong in Decide.
+//
+// A *connect.Error keeps its code. Other errors are Unavailable (context
+// cancellation keeps its code). An authorization failure is not recorded
+// as the command's outcome, so a later authorized attempt may run.
+// Authentication and the authorization policy remain the application's.
+func WithAuthorization[C proto.Message](check func(context.Context, C) error) CommandOption[C] {
+	if check == nil {
+		panic("urdr: WithAuthorization requires a check")
+	}
+	return func(o *commandOptions[C]) { o.authorize = check }
 }
 
 // WithNewID makes the command create a stream when its message names no
@@ -196,14 +214,15 @@ func newCommand[S any, C proto.Message](app *App, opts []CommandOption[C], strea
 		opt(&o)
 	}
 	c := &Command[S, C]{
-		app:      app,
-		name:     string(msg.Descriptor().FullName()),
-		newID:    o.newID,
-		streams:  streams,
-		fold:     fold,
-		load:     load,
-		decide:   decide,
-		snapshot: snapshot,
+		app:       app,
+		name:      string(msg.Descriptor().FullName()),
+		newID:     o.newID,
+		authorize: o.authorize,
+		streams:   streams,
+		fold:      fold,
+		load:      load,
+		decide:    decide,
+		snapshot:  snapshot,
 	}
 	if o.commandID != nil {
 		c.commandID = o.commandID
@@ -304,6 +323,17 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string) (_ Resul
 	}
 	if len(refs) == 2 {
 		span.SetAttributes(attribute.String("urdr.stream.other", refs[1].String()))
+	}
+	if c.authorize != nil {
+		if err := c.authorize(ctx, cmd); err != nil {
+			if ce := new(connect.Error); errors.As(err, &ce) {
+				return Result[S]{}, err
+			}
+			if _, ok := engine.ContextCode(err); ok {
+				return Result[S]{}, engine.Failure(err)
+			}
+			return Result[S]{}, connect.NewError(connect.CodeUnavailable, "the command could not be authorized").WithCause(err)
+		}
 	}
 	meta := store.Metadata{Command: c.name, RunID: newRunID(), Origin: originFrom(ctx)}
 	if meta.CorrelationID == "" {

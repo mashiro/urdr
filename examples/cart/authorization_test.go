@@ -1,0 +1,40 @@
+package cart_test
+
+import (
+	"context"
+	"testing"
+
+	"connectrpc.com/connect/v2"
+
+	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/examples/cart"
+	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
+	"github.com/mashiro/urdr/postgres"
+	"github.com/mashiro/urdr/postgres/pgtest"
+)
+
+// Generated constructors accept authorization options without custom RPC
+// wrappers. Real applications look up permissions for the authenticated
+// actor; this example uses one fixed owner.
+func TestGeneratedCommandChecksAuthorizationOnReplay(t *testing.T) {
+	t.Parallel()
+	app := urdr.New(postgres.New(pgtest.Pool(t)))
+	carts := urdr.NewStream[cart.Cart, *cartv1.CartEvent](app, "cart")
+	add := cartv1.NewCartServiceAddItemCommand(carts, cart.Cart.AddItem,
+		urdr.WithAuthorization(func(ctx context.Context, _ *cartv1.AddItemRequest) error {
+			if urdr.ActorFrom(ctx) != "owner" {
+				return connect.NewError(connect.CodePermissionDenied, "not the owner")
+			}
+			return nil
+		}))
+	if err := app.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	req := cartv1.AddItemRequest_builder{CartId: "1", Sku: "apple", Quantity: 1, CommandId: "add-apple"}.Build()
+	if _, err := add.Execute(urdr.WithActor(t.Context(), "owner"), req); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := add.Execute(urdr.WithActor(t.Context(), "other"), req); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("replay = %v", err)
+	}
+}

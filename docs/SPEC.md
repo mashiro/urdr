@@ -78,8 +78,10 @@ background work has caught up.
   `FailedPrecondition` (or `InvalidArgument` for malformed input); a
   conflict → `Aborted`; a unique-value collision (§5) → `AlreadyExists`.
 - **Authentication / authorization** is the application's, through Connect
-  interceptors. Handlers receive the request context, so they can check
-  who is calling.
+  interceptors or a command authorization option that runs on every
+  attempt, including replays and scheduled execution. A failed check does
+  not record a command outcome. Handlers receive the request context for
+  state-dependent rules, but do not run when replaying a recorded outcome.
 
 ## 4. Events
 
