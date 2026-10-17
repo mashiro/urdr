@@ -45,12 +45,22 @@ type Decision[S any, E proto.Message] struct {
 // older shape.
 func Decide[S urdr.State[S, E], E, C proto.Message](t testing.TB, decide urdr.Decide[S, E, C], given []E, cmd C, opts ...Option) Decision[S, E] {
 	t.Helper()
+	return DecideWith(t, func(state S, ctx context.Context, cmd C, _ struct{}) ([]E, error) {
+		return decide(state, ctx, cmd)
+	}, given, cmd, struct{}{}, opts...)
+}
+
+// DecideWith is Decide for a handler with an input (NewCommandWith): it
+// runs the handler on the input as given, so no Load runs and the test
+// needs nothing the Load would read.
+func DecideWith[S urdr.State[S, E], E, C proto.Message, I any](t testing.TB, decide urdr.DecideWith[S, E, C, I], given []E, cmd C, in I, opts ...Option) Decision[S, E] {
+	t.Helper()
 	o := options(opts)
 	var state S
 	for _, e := range given {
 		state = state.Apply(current(o, e))
 	}
-	events, err := decide(state, t.Context(), cmd)
+	events, err := decide(state, t.Context(), cmd, in)
 	if err == nil {
 		err = check(events)
 	}
@@ -173,6 +183,16 @@ type Decision2[A any, EA proto.Message, B any, EB proto.Message] struct {
 func Decide2[A urdr.State[A, EA], EA proto.Message, B urdr.State[B, EB], EB proto.Message, C proto.Message](t testing.TB,
 	decide urdr.Decide2[A, EA, B, EB, C], givenA []EA, givenB []EB, cmd C, opts ...Option) Decision2[A, EA, B, EB] {
 	t.Helper()
+	return Decide2With(t, func(state urdr.Both[A, B], ctx context.Context, cmd C, _ struct{}) ([]EA, []EB, error) {
+		return decide(state, ctx, cmd)
+	}, givenA, givenB, cmd, struct{}{}, opts...)
+}
+
+// Decide2With is Decide2 for a handler with an input (NewCommand2With), as
+// DecideWith is for Decide.
+func Decide2With[A urdr.State[A, EA], EA proto.Message, B urdr.State[B, EB], EB proto.Message, C proto.Message, I any](t testing.TB,
+	decide urdr.Decide2With[A, EA, B, EB, C, I], givenA []EA, givenB []EB, cmd C, in I, opts ...Option) Decision2[A, EA, B, EB] {
+	t.Helper()
 	o := options(opts)
 	var state urdr.Both[A, B]
 	for _, e := range givenA {
@@ -181,7 +201,7 @@ func Decide2[A urdr.State[A, EA], EA proto.Message, B urdr.State[B, EB], EB prot
 	for _, e := range givenB {
 		state.B = state.B.Apply(current(o, e))
 	}
-	ea, eb, err := decide(state, t.Context(), cmd)
+	ea, eb, err := decide(state, t.Context(), cmd, in)
 	if err == nil {
 		err = errors.Join(check(ea), check(eb))
 	}

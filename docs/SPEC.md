@@ -49,6 +49,13 @@ background work has caught up.
 - **Handlers only decide**: a handler decides events from the state and the
   command; it does not call external services. This is what makes
   re-decision (below) safe. Side effects belong in reactors (§6).
+- **Inputs from outside the stream**: what a decision needs from elsewhere
+  (another service, another database, a read model, another stream's
+  state) is loaded once per run of the command, before the handler, and
+  passed to it; a re-decision reuses it. Loading only reads.
+- **Creating a stream**: a command may name the new stream's id itself
+  when the request names none, and reports it; repeated with the same
+  command id, it reports the stream it created the first time.
 - **Commands on two streams**: a command may decide on two streams'
   states and append to both in one transaction, or to neither, for a
   decision that needs both to agree (a transfer between two accounts).
