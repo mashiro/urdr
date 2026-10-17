@@ -8,8 +8,6 @@ import (
 	"database/sql"
 	"errors"
 	"time"
-
-	"connectrpc.com/connect/v2"
 )
 
 // Store is what a database adapter implements.
@@ -339,9 +337,9 @@ type Outcome struct {
 	Command string
 	// Position is the global position of the command's last event, or 0.
 	Position uint64
-	// Code is 0 when the command was accepted.
-	Code    connect.Code
-	Message string
+	// Rejection is a binary google.rpc.Status, including its Any details.
+	// It is empty when the command was accepted.
+	Rejection []byte
 }
 
 var (

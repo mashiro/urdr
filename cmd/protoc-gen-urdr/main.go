@@ -9,11 +9,11 @@
 // For each service with commands it writes, in the service's Go package,
 // for each command:
 //
-//   - New<RPC>Command, binding the request to a stream and a handler, with
+//   - New<Service><RPC>Command, binding the request to a stream and a handler, with
 //     the id fields the option names (and urdr.WithNewID when the option
-//     says new_id), and New<RPC>CommandWith for a handler with an input
+//     says new_id), and New<Service><RPC>CommandWith for a handler with an input
 //     (urdr.NewCommandWith); both take the command's other options;
-//   - Respond<RPC>, when the response has uint64 fields for the stream's
+//   - Respond<Service><RPC>, when the response has uint64 fields for the stream's
 //     version and the command's position (named version and position, or
 //     as the option's version and position say): the RPC, answering with
 //     them, and with the stream's id when the response has a string field
@@ -22,7 +22,7 @@
 // and <Service>Commands, a struct of handlers whose methods serve the
 // command RPCs, to embed in the service's implementation beside its
 // queries, with Bind<Service>Commands filling it from the commands when
-// each has a Respond<RPC>. For a message marked (urdr.v1.events) = true, a
+// each has a Respond<Service><RPC>. For a message marked (urdr.v1.events) = true, a
 // stream type's event union, it writes on each event and its builder a
 // method named after the union wrapping the event in it, e.g.
 // ItemAdded_builder{...}.CartEvent(); an event whose message is in another
@@ -78,6 +78,7 @@ func main() {
 
 // command is a command RPC and its options.
 type command struct {
+	service   *protogen.Service
 	method    *protogen.Method
 	streamID  *protogen.Field
 	commandID *protogen.Field
@@ -100,7 +101,7 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 		if m.Desc.IsStreamingClient() || m.Desc.IsStreamingServer() {
 			return nil, fmt.Errorf("%s: a command is a unary RPC", m.Desc.FullName())
 		}
-		c := command{method: m, newID: o.GetNewId()}
+		c := command{service: s, method: m, newID: o.GetNewId()}
 		var err error
 		if c.streamID, err = stringField(m.Input, o.GetStreamId()); err != nil {
 			return nil, fmt.Errorf("%s: stream_id: %w", m.Desc.FullName(), err)
@@ -115,6 +116,10 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 		}
 		if c.position, err = responseField(m.Output, o.GetPosition(), "position"); err != nil {
 			return nil, fmt.Errorf("%s: position: %w", m.Desc.FullName(), err)
+		}
+		if c.version != nil && c.position != nil && (c.version == c.position ||
+			(c.version.Oneof != nil && c.version.Oneof == c.position.Oneof)) {
+			return nil, fmt.Errorf("%s: version and position must be distinct fields outside the same oneof", m.Desc.FullName())
 		}
 		if c.id, err = responseIDField(m.Output, o.GetId(), string(c.streamID.Desc.Name())); err != nil {
 			return nil, fmt.Errorf("%s: id: %w", m.Desc.FullName(), err)
@@ -267,10 +272,9 @@ func unionsOf(file *protogen.File) ([]*protogen.Message, error) {
 				if reserved[name] {
 					return fmt.Errorf("%s: its Go name %s is a method of every message", m.Desc.FullName(), name)
 				}
-				for _, ff := range f.Message.Fields {
-					if ff.GoName == name {
-						return fmt.Errorf("%s: its field %s takes the name of the method wrapping it in %s",
-							f.Message.Desc.FullName(), ff.Desc.Name(), m.Desc.FullName())
+				if f.Message.GoIdent.GoImportPath == file.GoImportPath {
+					if conflict := wrappingNameConflict(f.Message, name); conflict != "" {
+						return fmt.Errorf("%s: wrapping method %s conflicts with %s", m.Desc.FullName(), name, conflict)
 					}
 				}
 			}
@@ -279,6 +283,37 @@ func unionsOf(file *protogen.File) ([]*protogen.Message, error) {
 		return nil
 	}
 	return unions, walk(file.Messages)
+}
+
+// wrappingNameConflict describes the generated field or method that takes
+// name, or returns an empty string when the wrapping method can use it.
+func wrappingNameConflict(message *protogen.Message, name string) string {
+	for _, field := range message.Fields {
+		if field.BuilderFieldName() == name {
+			return fmt.Sprintf("builder field %s for field %s", name, field.Desc.FullName())
+		}
+		methods := []string{"Get", "Set"}
+		if field.Desc.HasPresence() {
+			methods = append(methods, "Has", "Clear")
+		}
+		for _, method := range methods {
+			primary, compat := field.MethodName(method)
+			if name == primary || name == compat {
+				return fmt.Sprintf("accessor %s for field %s", name, field.Desc.FullName())
+			}
+		}
+	}
+	for _, oneof := range message.Oneofs {
+		if oneof.Desc.IsSynthetic() {
+			continue
+		}
+		for _, method := range []string{"Has", "Clear", "Which"} {
+			if name == oneof.MethodName(method) {
+				return fmt.Sprintf("method %s for oneof %s", name, oneof.Desc.FullName())
+			}
+		}
+	}
+	return ""
 }
 
 // reserved are the methods every generated message, or its builder, has.
@@ -300,7 +335,7 @@ func genUnion(g *protogen.GeneratedFile, file *protogen.File, u *protogen.Messag
 		g.P("if x == nil {")
 		g.P(`panic("`, e.Desc.FullName(), ` is nil: no event to wrap in a `, u.Desc.FullName(), `")`)
 		g.P("}")
-		g.P("return ", u.GoIdent.GoName, "_builder{", f.GoName, ": x}.Build()")
+		g.P("return ", u.GoIdent.GoName, "_builder{", f.BuilderFieldName(), ": x}.Build()")
 		g.P("}")
 		g.P()
 		g.P("// ", name, " builds the event and wraps it in a ", name, ".")
@@ -347,9 +382,11 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 	if c.commandID != nil {
 		idDoc += " and its command id is its " + string(c.commandID.Desc.Name())
 	}
+	streamGetter, _ := c.streamID.MethodName("Get")
 	var given []string
 	if c.commandID != nil {
-		given = append(given, g.QualifiedGoIdent(urdrPkg.Ident("WithCommandID"))+"((*"+req+").Get"+c.commandID.GoName+")")
+		commandGetter, _ := c.commandID.MethodName("Get")
+		given = append(given, g.QualifiedGoIdent(urdrPkg.Ident("WithCommandID"))+"((*"+req+")."+commandGetter+")")
 	}
 	if c.newID {
 		given = append(given, g.QualifiedGoIdent(urdrPkg.Ident("WithNewID"))+"[*"+req+"]("+g.QualifiedGoIdent(urdrPkg.Ident("NewID"))+")")
@@ -358,37 +395,40 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 	if len(given) > 0 {
 		opts = "append([]" + option + "[*" + req + "]{" + strings.Join(given, ", ") + "}, opts...)"
 	}
-	g.P("// New", m.GoName, "Command binds ", m.Input.GoIdent.GoName, " to the stream and the handler: the stream id is")
+	g.P("// New", c.service.GoName, m.GoName, "Command binds ", m.Input.GoIdent.GoName, " to the stream and the handler: the stream id is")
 	g.P(idDoc, ". opts are the command's other options.")
-	g.P("func New", m.GoName, "Command[S ", state, "[S, E], E ", msg, "](stream *", urdrPkg.Ident("Stream"), "[S, E], decide ",
+	g.P("func New", c.service.GoName, m.GoName, "Command[S ", state, "[S, E], E ", msg, "](stream *", urdrPkg.Ident("Stream"), "[S, E], decide ",
 		urdrPkg.Ident("Decide"), "[S, E, *", req, "], opts ...", option, "[*", req, "]) *", urdrPkg.Ident("Command"), "[S, *", req, "] {")
-	g.P("return ", urdrPkg.Ident("NewCommand"), "(stream, (*", req, ").Get", c.streamID.GoName, ", decide, ", opts, "...)")
+	g.P("return ", urdrPkg.Ident("NewCommand"), "(stream, (*", req, ").", streamGetter, ", decide, ", opts, "...)")
 	g.P("}")
 	g.P()
-	g.P("// New", m.GoName, "CommandWith is New", m.GoName, "Command for a handler with an input, which load loads")
+	g.P("// New", c.service.GoName, m.GoName, "CommandWith is New", c.service.GoName, m.GoName, "Command for a handler with an input, which load loads")
 	g.P("// once per run of the command (urdr.NewCommandWith).")
-	g.P("func New", m.GoName, "CommandWith[S ", state, "[S, E], E ", msg, ", I any](stream *", urdrPkg.Ident("Stream"), "[S, E], load ",
+	g.P("func New", c.service.GoName, m.GoName, "CommandWith[S ", state, "[S, E], E ", msg, ", I any](stream *", urdrPkg.Ident("Stream"), "[S, E], load ",
 		urdrPkg.Ident("Load"), "[*", req, ", I], decide ", urdrPkg.Ident("DecideWith"), "[S, E, *", req, ", I], opts ...", option, "[*", req, "]) *", urdrPkg.Ident("Command"), "[S, *", req, "] {")
-	g.P("return ", urdrPkg.Ident("NewCommandWith"), "(stream, (*", req, ").Get", c.streamID.GoName, ", load, decide, ", opts, "...)")
+	g.P("return ", urdrPkg.Ident("NewCommandWith"), "(stream, (*", req, ").", streamGetter, ", load, decide, ", opts, "...)")
 	g.P("}")
 	g.P()
 	if c.version == nil || c.position == nil {
 		return
 	}
-	g.P("// Respond", m.GoName, " makes the command the ", m.GoName, " RPC, answering with the stream's version")
+	g.P("// Respond", c.service.GoName, m.GoName, " makes the command the ", m.GoName, " RPC, answering with the stream's version")
 	if c.id != nil {
 		g.P("// and id, and the position of its last event.")
 	} else {
 		g.P("// and the position of its last event.")
 	}
-	g.P("func Respond", m.GoName, "[S any](c *", urdrPkg.Ident("Command"), "[S, *", req, "]) ", urdrPkg.Ident("Handler"), "[*", req, ", *", resp, "] {")
+	g.P("func Respond", c.service.GoName, m.GoName, "[S any](c *", urdrPkg.Ident("Command"), "[S, *", req, "]) ", urdrPkg.Ident("Handler"), "[*", req, ", *", resp, "] {")
 	g.P("return ", urdrPkg.Ident("Respond"), "(c, func(r ", urdrPkg.Ident("Result"), "[S]) *", resp, " {")
 	g.P("res := new(", resp, ")")
 	if c.id != nil {
-		g.P("res.Set", c.id.GoName, "(r.ID)")
+		idSetter, _ := c.id.MethodName("Set")
+		g.P("res.", idSetter, "(r.ID)")
 	}
-	g.P("res.Set", c.version.GoName, "(r.Version)")
-	g.P("res.Set", c.position.GoName, "(r.Position)")
+	versionSetter, _ := c.version.MethodName("Set")
+	g.P("res.", versionSetter, "(r.Version)")
+	positionSetter, _ := c.position.MethodName("Set")
+	g.P("res.", positionSetter, "(r.Position)")
 	g.P("return res")
 	g.P("})")
 	g.P("}")
@@ -398,7 +438,7 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 func genCommands(g *protogen.GeneratedFile, s *protogen.Service, commands []command) {
 	name := s.GoName + "Commands"
 	g.P("// ", name, " serves the command RPCs of ", s.GoName, " with their handlers")
-	g.P("// (from Respond<RPC>, or urdr.Respond). Embed it in the service's")
+	g.P("// (from Respond<Service><RPC>, or urdr.Respond). Embed it in the service's")
 	g.P("// implementation, which adds the queries.")
 	g.P("type ", name, " struct {")
 	for _, c := range commands {
@@ -419,7 +459,7 @@ func genCommands(g *protogen.GeneratedFile, s *protogen.Service, commands []comm
 }
 
 // genBind writes Bind<Service>Commands, serving every command RPC with
-// Respond<RPC>, when each has one.
+// Respond<Service><RPC>, when each has one.
 func genBind(g *protogen.GeneratedFile, s *protogen.Service, commands []command) {
 	for _, c := range commands {
 		if c.version == nil || c.position == nil {
@@ -434,10 +474,10 @@ func genBind(g *protogen.GeneratedFile, s *protogen.Service, commands []command)
 		param := lowerInitial(m.GoName) + "Command"
 		types = append(types, fmt.Sprintf("s%d", i+1))
 		params = append(params, fmt.Sprintf("%s *%s[s%d, *%s]", param, g.QualifiedGoIdent(urdrPkg.Ident("Command")), i+1, g.QualifiedGoIdent(m.Input.GoIdent)))
-		fields = append(fields, fmt.Sprintf("%sHandler: Respond%s(%s),", m.GoName, m.GoName, param))
+		fields = append(fields, fmt.Sprintf("%sHandler: Respond%s(%s),", m.GoName, s.GoName+m.GoName, param))
 	}
 	g.P("// Bind", name, " serves the command RPCs of ", s.GoName, " with the commands,")
-	g.P("// each answering with Respond<RPC>.")
+	g.P("// each answering with Respond<Service><RPC>.")
 	g.P("func Bind", name, "[", strings.Join(types, ", "), " any](", strings.Join(params, ", "), ") ", name, " {")
 	g.P("return ", name, "{")
 	for _, f := range fields {

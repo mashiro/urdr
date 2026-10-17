@@ -136,9 +136,9 @@ func New(ctx context.Context, pool *pgxpool.Pool, opts ...urdr.Option) (*urdr.Ap
 	}
 	server := &Server{
 		CartServiceCommands: cartv1.BindCartServiceCommands(
-			cartv1.NewCreateCartCommand(carts, Cart.Create),
-			cartv1.NewAddItemCommand(carts, Cart.AddItem),
-			cartv1.NewRemoveItemCommand(carts, Cart.RemoveItem),
+			cartv1.NewCartServiceCreateCartCommand(carts, Cart.Create),
+			cartv1.NewCartServiceAddItemCommand(carts, Cart.AddItem),
+			cartv1.NewCartServiceRemoveItemCommand(carts, Cart.RemoveItem),
 		),
 		totals: totals,
 		db:     app.DB(),

@@ -32,9 +32,8 @@ CREATE TABLE IF NOT EXISTS urdr_commands (
     command text NOT NULL,
     version bigint NOT NULL,
     position bigint NOT NULL,
-    -- 0 when the command was accepted, else its Connect error code.
-    code integer NOT NULL,
-    message text NOT NULL,
+    -- Binary google.rpc.Status for a rejection; NULL for success.
+    rejection bytea,
     recorded_at timestamptz NOT NULL DEFAULT now()
 );
 

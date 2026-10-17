@@ -1,6 +1,9 @@
 package main
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"strings"
 	"testing"
 
@@ -25,6 +28,11 @@ func run(t *testing.T, edit func(*descriptorpb.FileDescriptorProto)) (map[string
 // runWith is run with the plugin's parameters.
 func runWith(t *testing.T, params string, edit func(*descriptorpb.FileDescriptorProto)) (map[string]string, error) {
 	t.Helper()
+	return runFile(t, params, testv1.File_urdrtest_v1_account_proto, edit)
+}
+
+func runFile(t *testing.T, params string, source protoreflect.FileDescriptor, edit func(*descriptorpb.FileDescriptorProto)) (map[string]string, error) {
+	t.Helper()
 	var files []*descriptorpb.FileDescriptorProto
 	seen := map[string]bool{}
 	var add func(protoreflect.FileDescriptor)
@@ -39,7 +47,7 @@ func runWith(t *testing.T, params string, edit func(*descriptorpb.FileDescriptor
 		}
 		files = append(files, protodesc.ToFileDescriptorProto(fd))
 	}
-	add(testv1.File_urdrtest_v1_account_proto)
+	add(source)
 	account := files[len(files)-1]
 	edit(account)
 	req := &pluginpb.CodeGeneratorRequest{
@@ -91,8 +99,8 @@ func TestGeneratesTheTestProto(t *testing.T) {
 	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
 	for _, want := range []string{
 		"func BindAccountServiceCommands[s1, s2, s3 any](",
-		"func RespondDeposit[S any](",
-		"func NewDepositCommandWith[S urdr.State[S, E], E proto.Message, I any](",
+		"func RespondAccountServiceDeposit[S any](",
+		"func NewAccountServiceDepositCommandWith[S urdr.State[S, E], E proto.Message, I any](",
 		"opts ...urdr.CommandOption[*DepositRequest]",
 		// Open makes up an id (new_id) and answers with it (account_id).
 		"urdr.WithNewID[*OpenRequest](urdr.NewID)",
@@ -142,11 +150,11 @@ func TestTheOptionNamesTheResponseFields(t *testing.T) {
 	}
 	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
 	if !strings.Contains(code, "res.SetAccountVersion(r.Version)") {
-		t.Error("RespondDeposit does not answer with account_version")
+		t.Error("RespondAccountServiceDeposit does not answer with account_version")
 	}
 	// Withdraw's response has no version field by default, so it gets no
 	// Respond, and the service no Bind.
-	if strings.Contains(code, "func RespondWithdraw") || strings.Contains(code, "func BindAccountServiceCommands") {
+	if strings.Contains(code, "func RespondAccountServiceWithdraw") || strings.Contains(code, "func BindAccountServiceCommands") {
 		t.Error("Withdraw was given a Respond without a version field")
 	}
 }
@@ -184,13 +192,16 @@ func TestEventUnionErrors(t *testing.T) {
 		"a reserved name": {func(f *descriptorpb.FileDescriptorProto) {
 			message(f, "AccountEvent").Name = proto.String("Reset")
 		}, "a method of every message"},
+		"an event accessor named like the union": {func(f *descriptorpb.FileDescriptorProto) {
+			message(f, "AccountEvent").Name = proto.String("GetAmount")
+		}, "accessor GetAmount for field urdrtest.v1.Deposited.amount"},
 		"an event field named like the union": {func(f *descriptorpb.FileDescriptorProto) {
 			m := message(f, "Deposited")
 			m.Field = append(m.Field, &descriptorpb.FieldDescriptorProto{
 				Name: proto.String("account_event"), Number: proto.Int32(9), JsonName: proto.String("accountEvent"),
 				Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(), Type: descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(),
 			})
-		}, "takes the name of the method"},
+		}, "builder field AccountEvent for field urdrtest.v1.Deposited.account_event"},
 		"a version field that is not a uint64": {func(f *descriptorpb.FileDescriptorProto) {
 			message(f, "DepositResponse").GetField()[0].Type = descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum()
 			commandOption(f, "Deposit").SetVersion("version")
@@ -228,5 +239,56 @@ func TestBindNamesItsParameters(t *testing.T) {
 	want := "func BindAccountServiceCommands[s1, s2, s3 any](httpOpenCommand *urdr.Command[s1, *S1], "
 	if code := out["internal/gen/urdrtest/v1/account.urdr.go"]; !strings.Contains(code, want) {
 		t.Errorf("the generated code has no %q", want)
+	}
+}
+
+func TestCommandHelpersAreScopedByService(t *testing.T) {
+	out, err := runFile(t, "module=github.com/mashiro/urdr,default_api_level=API_OPAQUE",
+		testv1.File_urdrtest_v1_naming_proto, func(*descriptorpb.FileDescriptorProto) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := out["internal/gen/urdrtest/v1/naming.urdr.go"]
+	file, err := parser.ParseFile(token.NewFileSet(), "naming.urdr.go", code, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil {
+			if names[fn.Name.Name] {
+				t.Errorf("duplicate generated function %s", fn.Name.Name)
+			}
+			names[fn.Name.Name] = true
+		}
+	}
+	for _, service := range []string{"UserService", "OrderService"} {
+		for _, prefix := range []string{"New", "Respond"} {
+			want := "func " + prefix + service + "Create"
+			if !strings.Contains(code, want) {
+				t.Errorf("missing %s", want)
+			}
+		}
+	}
+}
+
+func TestResponseCoordinatesMustCoexist(t *testing.T) {
+	for _, name := range []string{"same field", "same oneof"} {
+		t.Run(name, func(t *testing.T) {
+			_, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
+				if name == "same field" {
+					commandOption(f, "Open").SetPosition("version")
+					return
+				}
+				response := message(f, "OpenResponse")
+				response.OneofDecl = []*descriptorpb.OneofDescriptorProto{{Name: proto.String("coordinate")}}
+				for _, field := range response.Field {
+					field.OneofIndex = proto.Int32(0)
+				}
+			})
+			if err == nil || !strings.Contains(err.Error(), "distinct fields outside the same oneof") {
+				t.Fatalf("error = %v, want incompatible response coordinates", err)
+			}
+		})
 	}
 }

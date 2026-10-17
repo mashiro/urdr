@@ -23,10 +23,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"connectrpc.com/connect/v2"
 	sqlite3 "modernc.org/sqlite"
 	sqlite3lib "modernc.org/sqlite/lib"
 
+	"github.com/mashiro/urdr/internal/sqlmigration"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -87,6 +87,15 @@ func (s *Store) Migrate(ctx context.Context, also func(context.Context, *sql.Tx)
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, schema); err != nil {
 			return err
+		}
+		var oldOutcomes bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pragma_table_info('urdr_commands') WHERE name = 'code')`).Scan(&oldOutcomes); err != nil {
+			return err
+		}
+		if oldOutcomes {
+			if err := sqlmigration.Rejections(ctx, tx, "BLOB"); err != nil {
+				return err
+			}
 		}
 		if also == nil {
 			return nil
@@ -309,9 +318,9 @@ func reserve(ctx context.Context, tx *sql.Tx, o store.Outcome, retention time.Du
 	}
 	first := o.Streams[0]
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO urdr_commands (key, stream_type, stream_id, command, version, position, code, message, others, recorded_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		o.Key, first.Stream.Type, first.Stream.ID, o.Command, int64(first.Version), int64(o.Position), int32(o.Code), o.Message, others, now())
+		INSERT INTO urdr_commands (key, stream_type, stream_id, command, version, position, rejection, others, recorded_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		o.Key, first.Stream.Type, first.Stream.ID, o.Command, int64(first.Version), int64(o.Position), o.Rejection, others, now())
 	if isConstraint(err, "urdr_commands.key") {
 		return store.ErrDuplicateCommand
 	}
@@ -322,13 +331,12 @@ func reserve(ctx context.Context, tx *sql.Tx, o store.Outcome, retention time.Du
 func (s *Store) Outcome(ctx context.Context, key string, retention time.Duration) (store.Outcome, bool, error) {
 	o := store.Outcome{Key: key}
 	var first store.StreamVersion
-	var code int32
 	var others string
 	err := s.reader(ctx).QueryRowContext(ctx, `
-		SELECT stream_type, stream_id, command, version, position, code, message, others FROM urdr_commands
+		SELECT stream_type, stream_id, command, version, position, rejection, others FROM urdr_commands
 		WHERE key = ? AND (? = 0 OR recorded_at >= ?)`,
 		key, retention.Microseconds(), now()-retention.Microseconds()).
-		Scan(&first.Stream.Type, &first.Stream.ID, &o.Command, &first.Version, &o.Position, &code, &o.Message, &others)
+		Scan(&first.Stream.Type, &first.Stream.ID, &o.Command, &first.Version, &o.Position, &o.Rejection, &others)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.Outcome{}, false, nil
 	}
@@ -343,7 +351,6 @@ func (s *Store) Outcome(ctx context.Context, key string, retention time.Duration
 	for _, r := range rest {
 		o.Streams = append(o.Streams, store.StreamVersion{Stream: store.StreamRef{Type: r.Type, ID: r.ID}, Version: r.Version})
 	}
-	o.Code = connect.Code(code)
 	return o, true, nil
 }
 

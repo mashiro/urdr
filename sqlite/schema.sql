@@ -26,8 +26,8 @@ CREATE TABLE IF NOT EXISTS urdr_commands (
     command TEXT NOT NULL,
     version INTEGER NOT NULL,
     position INTEGER NOT NULL,
-    code INTEGER NOT NULL,
-    message TEXT NOT NULL,
+    -- Binary google.rpc.Status for a rejection; NULL for success.
+    rejection BLOB,
     -- The streams after the first, as [{"type", "id", "version"}].
     others TEXT NOT NULL DEFAULT '[]',
     recorded_at INTEGER NOT NULL
