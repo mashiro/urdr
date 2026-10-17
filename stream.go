@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"reflect"
 
 	"connectrpc.com/connect/v2"
@@ -212,6 +213,29 @@ func (s *Stream[S, E]) History(ctx context.Context, id string, after uint64, lim
 			return nil, engine.Failure(err)
 		}
 		history[i] = envelope(r, e)
+	}
+	return history, nil
+}
+
+// HistoryBefore returns up to limit events in newest-first order, upcast,
+// strictly before the version (0 starts at the newest event). Pass the last
+// returned event's Version as before to continue toward older events. New
+// appends do not shift these pages. limit must be positive.
+func (s *Stream[S, E]) HistoryBefore(ctx context.Context, id string, before uint64, limit int) ([]Envelope[E], error) {
+	if limit <= 0 || before > math.MaxInt64 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "history requires a positive limit and a version within the database range")
+	}
+	records, err := s.app.engine.Store.LoadBefore(ctx, s.ref(id), before, limit)
+	if err != nil {
+		return nil, engine.Failure(err)
+	}
+	history := make([]Envelope[E], len(records))
+	for i, r := range records {
+		event, err := s.decode(r)
+		if err != nil {
+			return nil, engine.Failure(err)
+		}
+		history[i] = envelope(r, event)
 	}
 	return history, nil
 }

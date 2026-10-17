@@ -2,6 +2,7 @@ package urdr_test
 
 import (
 	"context"
+	"math"
 	"testing"
 
 	"connectrpc.com/connect/v2"
@@ -61,4 +62,48 @@ func TestStateAtBuildsAPastState(t *testing.T) {
 	}
 	_, _, err = f.accounts.StateAt(ctx, "1", 4)
 	wantCode(t, err, connect.CodeNotFound)
+}
+
+func TestHistoryBeforePagesNewestFirstWhileNewEventsArrive(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.migrate(t)
+	ctx := t.Context()
+	for i := int64(1); i <= 7; i++ {
+		if _, err := f.deposit.Execute(ctx, depositReq("1", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := f.accounts.HistoryBefore(ctx, "1", 0, 3)
+	if err != nil || len(page) != 3 || page[0].Version != 7 || page[2].Version != 5 {
+		t.Fatalf("latest: %v %v", page, err)
+	}
+	if page[0].Event.GetDeposited().GetAmount() != 7 || page[0].Metadata.Command != "urdrtest.v1.DepositRequest" {
+		t.Fatal("event or metadata lost")
+	}
+	if _, err := f.deposit.Execute(ctx, depositReq("1", 8)); err != nil {
+		t.Fatal(err)
+	}
+	page, err = f.accounts.HistoryBefore(ctx, "1", 5, 3)
+	if err != nil || len(page) != 3 || page[0].Version != 4 || page[2].Version != 2 {
+		t.Fatalf("older: %v %v", page, err)
+	}
+	page, err = f.accounts.HistoryBefore(ctx, "1", 2, 3)
+	if err != nil || len(page) != 1 || page[0].Version != 1 {
+		t.Fatalf("oldest: %v %v", page, err)
+	}
+	page, err = f.accounts.HistoryBefore(ctx, "1", 1, 3)
+	if err != nil || len(page) != 0 {
+		t.Fatalf("before first: %v %v", page, err)
+	}
+	page, err = f.accounts.HistoryBefore(ctx, "missing", 0, 3)
+	if err != nil || len(page) != 0 {
+		t.Fatalf("missing: %v %v", page, err)
+	}
+	_, err = f.accounts.HistoryBefore(ctx, "1", math.MaxUint64, 3)
+	wantCode(t, err, connect.CodeInvalidArgument)
+	for _, limit := range []int{0, -1} {
+		_, err = f.accounts.HistoryBefore(ctx, "1", 0, limit)
+		wantCode(t, err, connect.CodeInvalidArgument)
+	}
 }

@@ -148,6 +148,22 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, after, upTo ui
 		ORDER BY version`, stream.Type, stream.ID, int64(after), int64(upTo), int64(upTo))
 }
 
+// LoadBefore implements store.Store.
+func (s *Store) LoadBefore(ctx context.Context, stream store.StreamRef, before uint64, limit int) ([]store.Record, error) {
+	if limit <= 0 {
+		return nil, errors.New("urdr: history page size must be positive")
+	}
+	query := "SELECT " + recordColumns + " FROM urdr_events WHERE stream_type = ? AND stream_id = ?"
+	args := []any{stream.Type, stream.ID}
+	if before != 0 {
+		query += " AND version < ?"
+		args = append(args, int64(before))
+	}
+	query += " ORDER BY version DESC LIMIT ?"
+	args = append(args, limit)
+	return queryRecords(ctx, s.reader(ctx), query, args...)
+}
+
 // LoadSnapshot implements store.Store.
 func (s *Store) LoadSnapshot(ctx context.Context, stream store.StreamRef, stateVersion string, upTo uint64) (store.Snapshot, bool, error) {
 	var snap store.Snapshot
