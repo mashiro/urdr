@@ -170,14 +170,14 @@ func TestEventUnionErrors(t *testing.T) {
 		}, "a method of every message"},
 		"an event accessor named like the union": {func(f *descriptorpb.FileDescriptorProto) {
 			message(f, "AccountEvent").Name = proto.String("GetAmount")
-		}, "takes the name of the method"},
+		}, "accessor GetAmount for field urdrtest.v1.Deposited.amount"},
 		"an event field named like the union": {func(f *descriptorpb.FileDescriptorProto) {
 			m := message(f, "Deposited")
 			m.Field = append(m.Field, &descriptorpb.FieldDescriptorProto{
 				Name: proto.String("account_event"), Number: proto.Int32(9), JsonName: proto.String("accountEvent"),
 				Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(), Type: descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(),
 			})
-		}, "takes the name of the method"},
+		}, "builder field AccountEvent for field urdrtest.v1.Deposited.account_event"},
 		"a version field that is not a uint64": {func(f *descriptorpb.FileDescriptorProto) {
 			message(f, "DepositResponse").GetField()[0].Type = descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum()
 			commandOption(f, "Deposit").SetVersion("version")

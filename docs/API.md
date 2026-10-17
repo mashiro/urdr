@@ -234,8 +234,8 @@ message type is bound to one command; binding it again panics.
 **Command ids**: `urdr.WithCommandID` names the request field holding the
 command's id. A request sent again with the same id returns the first result
 (or the first rejection, including its structured error details). A command
-without the option, or a request with the field empty, is not deduplicated. Only decisions are recorded: an
-outage, a lost race or a cancellation (`Internal`, `Unavailable`,
+without the option, or a request with the field empty, is not deduplicated.
+Only decisions are recorded: an outage, a lost race or a cancellation (`Internal`, `Unavailable`,
 `Aborted`, `Canceled`, `DeadlineExceeded`) is not, so the client can retry
 with the same id. Ids an application gives and ids urdr derives for
 reactions (§6) are kept apart, so neither can take the other's.

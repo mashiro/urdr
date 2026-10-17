@@ -236,9 +236,10 @@ func unionsOf(file *protogen.File) ([]*protogen.Message, error) {
 				if reserved[name] {
 					return fmt.Errorf("%s: its Go name %s is a method of every message", m.Desc.FullName(), name)
 				}
-				if f.Message.GoIdent.GoImportPath == file.GoImportPath && wrappingNameTaken(f.Message, name) {
-					return fmt.Errorf("%s: a generated field or method takes the name of the method wrapping it in %s",
-						f.Message.Desc.FullName(), m.Desc.FullName())
+				if f.Message.GoIdent.GoImportPath == file.GoImportPath {
+					if conflict := wrappingNameConflict(f.Message, name); conflict != "" {
+						return fmt.Errorf("%s: wrapping method %s conflicts with %s", m.Desc.FullName(), name, conflict)
+					}
 				}
 			}
 			unions = append(unions, m)
@@ -248,12 +249,12 @@ func unionsOf(file *protogen.File) ([]*protogen.Message, error) {
 	return unions, walk(file.Messages)
 }
 
-// wrappingNameTaken checks the names protoc-gen-go gives the event and
-// its builder, including accessors and oneof methods.
-func wrappingNameTaken(message *protogen.Message, name string) bool {
+// wrappingNameConflict describes the generated field or method that takes
+// name, or returns an empty string when the wrapping method can use it.
+func wrappingNameConflict(message *protogen.Message, name string) string {
 	for _, field := range message.Fields {
 		if field.BuilderFieldName() == name {
-			return true
+			return fmt.Sprintf("builder field %s for field %s", name, field.Desc.FullName())
 		}
 		methods := []string{"Get", "Set"}
 		if field.Desc.HasPresence() {
@@ -262,7 +263,7 @@ func wrappingNameTaken(message *protogen.Message, name string) bool {
 		for _, method := range methods {
 			primary, compat := field.MethodName(method)
 			if name == primary || name == compat {
-				return true
+				return fmt.Sprintf("accessor %s for field %s", name, field.Desc.FullName())
 			}
 		}
 	}
@@ -272,11 +273,11 @@ func wrappingNameTaken(message *protogen.Message, name string) bool {
 		}
 		for _, method := range []string{"Has", "Clear", "Which"} {
 			if name == oneof.MethodName(method) {
-				return true
+				return fmt.Sprintf("method %s for oneof %s", name, oneof.Desc.FullName())
 			}
 		}
 	}
-	return false
+	return ""
 }
 
 // reserved are the methods every generated message, or its builder, has.
