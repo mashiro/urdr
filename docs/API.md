@@ -119,7 +119,8 @@ builder does the same: `cartv1.CartEvent_builder{ItemAdded: ...}.Build()`.
 The method is named after the union (`Outer_CartEvent()` for a union nested
 in `Outer`); an event whose message is in another Go package gets none (Go
 adds methods only in a type's own package), and wrapping a nil event
-panics.
+panics. A wrapping method that would collide with the event's generated
+fields or methods is rejected during generation.
 A request's shape (a positive quantity) is checked by its proto's rules
 before the handler runs (§3).
 
@@ -282,7 +283,10 @@ service CartService {
 ```
 
 Helper names include the service name, matching the service scope of RPCs in
-Proto; different services may use the same RPC name.
+Proto; different services may use the same RPC name. Use distinct request
+and response types for each RPC, such as `UserServiceCreateRequest` and
+`OrderServiceCreateRequest`, as Buf STANDARD permits. Generated field
+accessors and builder fields follow protoc-gen-go's Opaque naming rules.
 
 It writes `New<Service><RPC>Command(stream, handler)`; `Respond<Service><RPC>(command)`,
 answering with the stream's version and the command's position, when the
@@ -323,6 +327,11 @@ cartv1.CartServiceCommands{
 	RemoveItemHandler: urdr.Respond(removeItem, removedResponse),
 }
 ```
+
+The generated response must hold both coordinates: `version` and `position`
+must name distinct fields and cannot belong to the same `oneof`. Proto3
+`optional` fields are supported. Invalid mappings fail generation instead
+of silently overwriting one coordinate with the other.
 
 A command on two streams is bound with `NewCommand2` by hand. Run
 the plugin with buf next to `protoc-gen-go`:

@@ -28,6 +28,11 @@ func run(t *testing.T, edit func(*descriptorpb.FileDescriptorProto)) (map[string
 // runWith is run with the plugin's parameters.
 func runWith(t *testing.T, params string, edit func(*descriptorpb.FileDescriptorProto)) (map[string]string, error) {
 	t.Helper()
+	return runFile(t, params, testv1.File_urdrtest_v1_account_proto, edit)
+}
+
+func runFile(t *testing.T, params string, source protoreflect.FileDescriptor, edit func(*descriptorpb.FileDescriptorProto)) (map[string]string, error) {
+	t.Helper()
 	var files []*descriptorpb.FileDescriptorProto
 	seen := map[string]bool{}
 	var add func(protoreflect.FileDescriptor)
@@ -42,7 +47,7 @@ func runWith(t *testing.T, params string, edit func(*descriptorpb.FileDescriptor
 		}
 		files = append(files, protodesc.ToFileDescriptorProto(fd))
 	}
-	add(testv1.File_urdrtest_v1_account_proto)
+	add(source)
 	account := files[len(files)-1]
 	edit(account)
 	req := &pluginpb.CodeGeneratorRequest{
@@ -163,6 +168,9 @@ func TestEventUnionErrors(t *testing.T) {
 		"a reserved name": {func(f *descriptorpb.FileDescriptorProto) {
 			message(f, "AccountEvent").Name = proto.String("Reset")
 		}, "a method of every message"},
+		"an event accessor named like the union": {func(f *descriptorpb.FileDescriptorProto) {
+			message(f, "AccountEvent").Name = proto.String("GetAmount")
+		}, "takes the name of the method"},
 		"an event field named like the union": {func(f *descriptorpb.FileDescriptorProto) {
 			m := message(f, "Deposited")
 			m.Field = append(m.Field, &descriptorpb.FieldDescriptorProto{
@@ -208,16 +216,13 @@ func TestBindNamesItsParameters(t *testing.T) {
 }
 
 func TestCommandHelpersAreScopedByService(t *testing.T) {
-	out, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
-		other := proto.Clone(f.GetService()[0]).(*descriptorpb.ServiceDescriptorProto)
-		other.Name = proto.String("OtherService")
-		f.Service = append(f.Service, other)
-	})
+	out, err := runFile(t, "module=github.com/mashiro/urdr,default_api_level=API_OPAQUE",
+		testv1.File_urdrtest_v1_naming_proto, func(*descriptorpb.FileDescriptorProto) {})
 	if err != nil {
 		t.Fatal(err)
 	}
-	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
-	file, err := parser.ParseFile(token.NewFileSet(), "account.urdr.go", code, 0)
+	code := out["internal/gen/urdrtest/v1/naming.urdr.go"]
+	file, err := parser.ParseFile(token.NewFileSet(), "naming.urdr.go", code, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,12 +235,33 @@ func TestCommandHelpersAreScopedByService(t *testing.T) {
 			names[fn.Name.Name] = true
 		}
 	}
-	for _, service := range []string{"AccountService", "OtherService"} {
+	for _, service := range []string{"UserService", "OrderService"} {
 		for _, prefix := range []string{"New", "Respond"} {
-			want := "func " + prefix + service + "Open"
+			want := "func " + prefix + service + "Create"
 			if !strings.Contains(code, want) {
 				t.Errorf("missing %s", want)
 			}
 		}
+	}
+}
+
+func TestResponseCoordinatesMustCoexist(t *testing.T) {
+	for _, name := range []string{"same field", "same oneof"} {
+		t.Run(name, func(t *testing.T) {
+			_, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
+				if name == "same field" {
+					commandOption(f, "Open").SetPosition("version")
+					return
+				}
+				response := message(f, "OpenResponse")
+				response.OneofDecl = []*descriptorpb.OneofDescriptorProto{{Name: proto.String("coordinate")}}
+				for _, field := range response.Field {
+					field.OneofIndex = proto.Int32(0)
+				}
+			})
+			if err == nil || !strings.Contains(err.Error(), "distinct fields outside the same oneof") {
+				t.Fatalf("error = %v, want incompatible response coordinates", err)
+			}
+		})
 	}
 }

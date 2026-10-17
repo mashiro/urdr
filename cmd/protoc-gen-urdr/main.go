@@ -110,6 +110,10 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 		if c.position, err = responseField(m.Output, o.GetPosition(), "position"); err != nil {
 			return nil, fmt.Errorf("%s: position: %w", m.Desc.FullName(), err)
 		}
+		if c.version != nil && c.position != nil && (c.version == c.position ||
+			(c.version.Oneof != nil && c.version.Oneof == c.position.Oneof)) {
+			return nil, fmt.Errorf("%s: version and position must be distinct fields outside the same oneof", m.Desc.FullName())
+		}
 		commands = append(commands, c)
 	}
 	return commands, nil
@@ -232,11 +236,9 @@ func unionsOf(file *protogen.File) ([]*protogen.Message, error) {
 				if reserved[name] {
 					return fmt.Errorf("%s: its Go name %s is a method of every message", m.Desc.FullName(), name)
 				}
-				for _, ff := range f.Message.Fields {
-					if ff.GoName == name {
-						return fmt.Errorf("%s: its field %s takes the name of the method wrapping it in %s",
-							f.Message.Desc.FullName(), ff.Desc.Name(), m.Desc.FullName())
-					}
+				if f.Message.GoIdent.GoImportPath == file.GoImportPath && wrappingNameTaken(f.Message, name) {
+					return fmt.Errorf("%s: a generated field or method takes the name of the method wrapping it in %s",
+						f.Message.Desc.FullName(), m.Desc.FullName())
 				}
 			}
 			unions = append(unions, m)
@@ -244,6 +246,37 @@ func unionsOf(file *protogen.File) ([]*protogen.Message, error) {
 		return nil
 	}
 	return unions, walk(file.Messages)
+}
+
+// wrappingNameTaken checks the names protoc-gen-go gives the event and
+// its builder, including accessors and oneof methods.
+func wrappingNameTaken(message *protogen.Message, name string) bool {
+	for _, field := range message.Fields {
+		if field.BuilderFieldName() == name {
+			return true
+		}
+		methods := []string{"Get", "Set"}
+		if field.Desc.HasPresence() {
+			methods = append(methods, "Has", "Clear")
+		}
+		for _, method := range methods {
+			primary, compat := field.MethodName(method)
+			if name == primary || name == compat {
+				return true
+			}
+		}
+	}
+	for _, oneof := range message.Oneofs {
+		if oneof.Desc.IsSynthetic() {
+			continue
+		}
+		for _, method := range []string{"Has", "Clear", "Which"} {
+			if name == oneof.MethodName(method) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // reserved are the methods every generated message, or its builder, has.
@@ -265,7 +298,7 @@ func genUnion(g *protogen.GeneratedFile, file *protogen.File, u *protogen.Messag
 		g.P("if x == nil {")
 		g.P(`panic("`, e.Desc.FullName(), ` is nil: no event to wrap in a `, u.Desc.FullName(), `")`)
 		g.P("}")
-		g.P("return ", u.GoIdent.GoName, "_builder{", f.GoName, ": x}.Build()")
+		g.P("return ", u.GoIdent.GoName, "_builder{", f.BuilderFieldName(), ": x}.Build()")
 		g.P("}")
 		g.P()
 		g.P("// ", name, " builds the event and wraps it in a ", name, ".")
@@ -312,11 +345,13 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 	g.P(idDoc, ".")
 	g.P("func New", c.service.GoName, m.GoName, "Command[S ", state, "[S, E], E ", msg, "](stream *", urdrPkg.Ident("Stream"), "[S, E], decide ",
 		urdrPkg.Ident("Decide"), "[S, E, *", req, "]) *", urdrPkg.Ident("Command"), "[S, *", req, "] {")
+	streamGetter, _ := c.streamID.MethodName("Get")
 	opts := ""
 	if c.commandID != nil {
-		opts = ", " + g.QualifiedGoIdent(urdrPkg.Ident("WithCommandID")) + "((*" + req + ").Get" + c.commandID.GoName + ")"
+		commandGetter, _ := c.commandID.MethodName("Get")
+		opts = ", " + g.QualifiedGoIdent(urdrPkg.Ident("WithCommandID")) + "((*" + req + ")." + commandGetter + ")"
 	}
-	g.P("return ", urdrPkg.Ident("NewCommand"), "(stream, (*", req, ").Get", c.streamID.GoName, ", decide", opts, ")")
+	g.P("return ", urdrPkg.Ident("NewCommand"), "(stream, (*", req, ").", streamGetter, ", decide", opts, ")")
 	g.P("}")
 	g.P()
 	if c.version == nil || c.position == nil {
@@ -327,8 +362,10 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 	g.P("func Respond", c.service.GoName, m.GoName, "[S any](c *", urdrPkg.Ident("Command"), "[S, *", req, "]) ", urdrPkg.Ident("Handler"), "[*", req, ", *", resp, "] {")
 	g.P("return ", urdrPkg.Ident("Respond"), "(c, func(r ", urdrPkg.Ident("Result"), "[S]) *", resp, " {")
 	g.P("res := new(", resp, ")")
-	g.P("res.Set", c.version.GoName, "(r.Version)")
-	g.P("res.Set", c.position.GoName, "(r.Position)")
+	versionSetter, _ := c.version.MethodName("Set")
+	positionSetter, _ := c.position.MethodName("Set")
+	g.P("res.", versionSetter, "(r.Version)")
+	g.P("res.", positionSetter, "(r.Position)")
 	g.P("return res")
 	g.P("})")
 	g.P("}")
