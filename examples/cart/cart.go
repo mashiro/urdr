@@ -18,7 +18,8 @@ import (
 
 // Cart is a cart's state.
 type Cart struct {
-	Lines map[string]int32
+	Created bool
+	Lines   map[string]int32
 }
 
 func (c Cart) Apply(e *cartv1.CartEvent) Cart {
@@ -31,8 +32,18 @@ func (c Cart) Apply(e *cartv1.CartEvent) Cart {
 		c.Lines[ev.GetSku()] += ev.GetQuantity()
 	case cartv1.CartEvent_ItemRemoved_case:
 		delete(c.Lines, e.GetItemRemoved().GetSku())
+	case cartv1.CartEvent_Created_case:
+		c.Created = true
 	}
 	return c
+}
+
+// Create creates the cart; creating one again is refused.
+func (c Cart) Create(_ context.Context, _ *cartv1.CreateCartRequest) ([]*cartv1.CartEvent, error) {
+	if c.Created {
+		return nil, errors.New("the cart exists")
+	}
+	return urdr.Events(cartv1.Created_builder{}.CartEvent()), nil
 }
 
 func (c Cart) AddItem(_ context.Context, cmd *cartv1.AddItemRequest) ([]*cartv1.CartEvent, error) {
@@ -76,11 +87,12 @@ func projectLines(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*cartv1.CartE
 		_, err := tx.ExecContext(ctx, `DELETE FROM cart_lines WHERE cart_id = $1 AND sku = $2`,
 			e.ID, e.Event.GetItemRemoved().GetSku())
 		return err
+	case cartv1.CartEvent_Created_case:
 	}
 	return nil
 }
 
-// projectTotals counts a cart's items.
+// projectTotals counts a cart's items, from 0 when it is created.
 func projectTotals(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*cartv1.CartEvent]) error {
 	var change int32
 	switch e.Event.WhichEvent() {
@@ -88,6 +100,7 @@ func projectTotals(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*cartv1.Cart
 		change = e.Event.GetItemAdded().GetQuantity()
 	case cartv1.CartEvent_ItemRemoved_case:
 		change = -e.Event.GetItemRemoved().GetQuantity()
+	case cartv1.CartEvent_Created_case:
 	}
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO cart_totals (cart_id, items) VALUES ($1, $2)
@@ -123,6 +136,7 @@ func New(ctx context.Context, pool *pgxpool.Pool, opts ...urdr.Option) (*urdr.Ap
 	}
 	server := &Server{
 		CartServiceCommands: cartv1.BindCartServiceCommands(
+			cartv1.NewCreateCartCommand(carts, Cart.Create),
 			cartv1.NewAddItemCommand(carts, Cart.AddItem),
 			cartv1.NewRemoveItemCommand(carts, Cart.RemoveItem),
 		),

@@ -10,11 +10,14 @@
 // for each command:
 //
 //   - New<RPC>Command, binding the request to a stream and a handler, with
-//     the id fields the option names;
+//     the id fields the option names (and urdr.WithNewID when the option
+//     says new_id), and New<RPC>CommandWith for a handler with an input
+//     (urdr.NewCommandWith); both take the command's other options;
 //   - Respond<RPC>, when the response has uint64 fields for the stream's
 //     version and the command's position (named version and position, or
 //     as the option's version and position say): the RPC, answering with
-//     them;
+//     them, and with the stream's id when the response has a string field
+//     named as the request's stream id field (or as the option's id says);
 //
 // and <Service>Commands, a struct of handlers whose methods serve the
 // command RPCs, to embed in the service's implementation beside its
@@ -80,6 +83,10 @@ type command struct {
 	commandID *protogen.Field
 	// version and position are the response's fields, if it has both.
 	version, position *protogen.Field
+	// id is the response's field for the stream id, if it has one.
+	id *protogen.Field
+	// newID is whether a request naming no stream id creates a stream.
+	newID bool
 }
 
 func commandsOf(s *protogen.Service) ([]command, error) {
@@ -93,7 +100,7 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 		if m.Desc.IsStreamingClient() || m.Desc.IsStreamingServer() {
 			return nil, fmt.Errorf("%s: a command is a unary RPC", m.Desc.FullName())
 		}
-		c := command{method: m}
+		c := command{method: m, newID: o.GetNewId()}
 		var err error
 		if c.streamID, err = stringField(m.Input, o.GetStreamId()); err != nil {
 			return nil, fmt.Errorf("%s: stream_id: %w", m.Desc.FullName(), err)
@@ -108,6 +115,9 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 		}
 		if c.position, err = responseField(m.Output, o.GetPosition(), "position"); err != nil {
 			return nil, fmt.Errorf("%s: position: %w", m.Desc.FullName(), err)
+		}
+		if c.id, err = responseIDField(m.Output, o.GetId(), string(c.streamID.Desc.Name())); err != nil {
+			return nil, fmt.Errorf("%s: id: %w", m.Desc.FullName(), err)
 		}
 		commands = append(commands, c)
 	}
@@ -142,6 +152,32 @@ func responseField(msg *protogen.Message, named, byDefault string) (*protogen.Fi
 				return nil, nil
 			}
 			return nil, fmt.Errorf("%s.%s is not a uint64", msg.Desc.FullName(), name)
+		}
+		return f, nil
+	}
+	if named == "" {
+		return nil, nil
+	}
+	return nil, fmt.Errorf("%s has no field %q", msg.Desc.FullName(), name)
+}
+
+// responseIDField is the response's string field the option names for the
+// stream id, or the one named as the request's stream id field when the
+// option names none (nil if there is none).
+func responseIDField(msg *protogen.Message, named, byDefault string) (*protogen.Field, error) {
+	name := named
+	if name == "" {
+		name = byDefault
+	}
+	for _, f := range msg.Fields {
+		if string(f.Desc.Name()) != name {
+			continue
+		}
+		if f.Desc.Kind() != protoreflect.StringKind || f.Desc.IsList() || f.Desc.IsMap() {
+			if named == "" {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("%s.%s is not a string", msg.Desc.FullName(), name)
 		}
 		return f, nil
 	}
@@ -303,29 +339,54 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 	req, resp := g.QualifiedGoIdent(m.Input.GoIdent), g.QualifiedGoIdent(m.Output.GoIdent)
 	state := g.QualifiedGoIdent(urdrPkg.Ident("State"))
 	msg := g.QualifiedGoIdent(protoPkg.Ident("Message"))
-	g.P("// New", m.GoName, "Command binds ", m.Input.GoIdent.GoName, " to the stream and the handler: the stream id is")
+	option := g.QualifiedGoIdent(urdrPkg.Ident("CommandOption"))
 	idDoc := "// its " + string(c.streamID.Desc.Name())
+	if c.newID {
+		idDoc += " (a new one when it is empty)"
+	}
 	if c.commandID != nil {
 		idDoc += " and its command id is its " + string(c.commandID.Desc.Name())
 	}
-	g.P(idDoc, ".")
-	g.P("func New", m.GoName, "Command[S ", state, "[S, E], E ", msg, "](stream *", urdrPkg.Ident("Stream"), "[S, E], decide ",
-		urdrPkg.Ident("Decide"), "[S, E, *", req, "]) *", urdrPkg.Ident("Command"), "[S, *", req, "] {")
-	opts := ""
+	var given []string
 	if c.commandID != nil {
-		opts = ", " + g.QualifiedGoIdent(urdrPkg.Ident("WithCommandID")) + "((*" + req + ").Get" + c.commandID.GoName + ")"
+		given = append(given, g.QualifiedGoIdent(urdrPkg.Ident("WithCommandID"))+"((*"+req+").Get"+c.commandID.GoName+")")
 	}
-	g.P("return ", urdrPkg.Ident("NewCommand"), "(stream, (*", req, ").Get", c.streamID.GoName, ", decide", opts, ")")
+	if c.newID {
+		given = append(given, g.QualifiedGoIdent(urdrPkg.Ident("WithNewID"))+"[*"+req+"]("+g.QualifiedGoIdent(urdrPkg.Ident("NewID"))+")")
+	}
+	opts := "opts"
+	if len(given) > 0 {
+		opts = "append([]" + option + "[*" + req + "]{" + strings.Join(given, ", ") + "}, opts...)"
+	}
+	g.P("// New", m.GoName, "Command binds ", m.Input.GoIdent.GoName, " to the stream and the handler: the stream id is")
+	g.P(idDoc, ". opts are the command's other options.")
+	g.P("func New", m.GoName, "Command[S ", state, "[S, E], E ", msg, "](stream *", urdrPkg.Ident("Stream"), "[S, E], decide ",
+		urdrPkg.Ident("Decide"), "[S, E, *", req, "], opts ...", option, "[*", req, "]) *", urdrPkg.Ident("Command"), "[S, *", req, "] {")
+	g.P("return ", urdrPkg.Ident("NewCommand"), "(stream, (*", req, ").Get", c.streamID.GoName, ", decide, ", opts, "...)")
+	g.P("}")
+	g.P()
+	g.P("// New", m.GoName, "CommandWith is New", m.GoName, "Command for a handler with an input, which load loads")
+	g.P("// once per run of the command (urdr.NewCommandWith).")
+	g.P("func New", m.GoName, "CommandWith[S ", state, "[S, E], E ", msg, ", I any](stream *", urdrPkg.Ident("Stream"), "[S, E], load ",
+		urdrPkg.Ident("Load"), "[*", req, ", I], decide ", urdrPkg.Ident("DecideWith"), "[S, E, *", req, ", I], opts ...", option, "[*", req, "]) *", urdrPkg.Ident("Command"), "[S, *", req, "] {")
+	g.P("return ", urdrPkg.Ident("NewCommandWith"), "(stream, (*", req, ").Get", c.streamID.GoName, ", load, decide, ", opts, "...)")
 	g.P("}")
 	g.P()
 	if c.version == nil || c.position == nil {
 		return
 	}
 	g.P("// Respond", m.GoName, " makes the command the ", m.GoName, " RPC, answering with the stream's version")
-	g.P("// and the position of its last event.")
+	if c.id != nil {
+		g.P("// and id, and the position of its last event.")
+	} else {
+		g.P("// and the position of its last event.")
+	}
 	g.P("func Respond", m.GoName, "[S any](c *", urdrPkg.Ident("Command"), "[S, *", req, "]) ", urdrPkg.Ident("Handler"), "[*", req, ", *", resp, "] {")
 	g.P("return ", urdrPkg.Ident("Respond"), "(c, func(r ", urdrPkg.Ident("Result"), "[S]) *", resp, " {")
 	g.P("res := new(", resp, ")")
+	if c.id != nil {
+		g.P("res.Set", c.id.GoName, "(r.ID)")
+	}
 	g.P("res.Set", c.version.GoName, "(r.Version)")
 	g.P("res.Set", c.position.GoName, "(r.Position)")
 	g.P("return res")

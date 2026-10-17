@@ -9,10 +9,40 @@ import (
 	proto "google.golang.org/protobuf/proto"
 )
 
+// NewCreateCartCommand binds CreateCartRequest to the stream and the handler: the stream id is
+// its cart_id (a new one when it is empty) and its command id is its command_id. opts are the command's other options.
+func NewCreateCartCommand[S urdr.State[S, E], E proto.Message](stream *urdr.Stream[S, E], decide urdr.Decide[S, E, *CreateCartRequest], opts ...urdr.CommandOption[*CreateCartRequest]) *urdr.Command[S, *CreateCartRequest] {
+	return urdr.NewCommand(stream, (*CreateCartRequest).GetCartId, decide, append([]urdr.CommandOption[*CreateCartRequest]{urdr.WithCommandID((*CreateCartRequest).GetCommandId), urdr.WithNewID[*CreateCartRequest](urdr.NewID)}, opts...)...)
+}
+
+// NewCreateCartCommandWith is NewCreateCartCommand for a handler with an input, which load loads
+// once per run of the command (urdr.NewCommandWith).
+func NewCreateCartCommandWith[S urdr.State[S, E], E proto.Message, I any](stream *urdr.Stream[S, E], load urdr.Load[*CreateCartRequest, I], decide urdr.DecideWith[S, E, *CreateCartRequest, I], opts ...urdr.CommandOption[*CreateCartRequest]) *urdr.Command[S, *CreateCartRequest] {
+	return urdr.NewCommandWith(stream, (*CreateCartRequest).GetCartId, load, decide, append([]urdr.CommandOption[*CreateCartRequest]{urdr.WithCommandID((*CreateCartRequest).GetCommandId), urdr.WithNewID[*CreateCartRequest](urdr.NewID)}, opts...)...)
+}
+
+// RespondCreateCart makes the command the CreateCart RPC, answering with the stream's version
+// and id, and the position of its last event.
+func RespondCreateCart[S any](c *urdr.Command[S, *CreateCartRequest]) urdr.Handler[*CreateCartRequest, *CreateCartResponse] {
+	return urdr.Respond(c, func(r urdr.Result[S]) *CreateCartResponse {
+		res := new(CreateCartResponse)
+		res.SetCartId(r.ID)
+		res.SetVersion(r.Version)
+		res.SetPosition(r.Position)
+		return res
+	})
+}
+
 // NewAddItemCommand binds AddItemRequest to the stream and the handler: the stream id is
-// its cart_id and its command id is its command_id.
-func NewAddItemCommand[S urdr.State[S, E], E proto.Message](stream *urdr.Stream[S, E], decide urdr.Decide[S, E, *AddItemRequest]) *urdr.Command[S, *AddItemRequest] {
-	return urdr.NewCommand(stream, (*AddItemRequest).GetCartId, decide, urdr.WithCommandID((*AddItemRequest).GetCommandId))
+// its cart_id and its command id is its command_id. opts are the command's other options.
+func NewAddItemCommand[S urdr.State[S, E], E proto.Message](stream *urdr.Stream[S, E], decide urdr.Decide[S, E, *AddItemRequest], opts ...urdr.CommandOption[*AddItemRequest]) *urdr.Command[S, *AddItemRequest] {
+	return urdr.NewCommand(stream, (*AddItemRequest).GetCartId, decide, append([]urdr.CommandOption[*AddItemRequest]{urdr.WithCommandID((*AddItemRequest).GetCommandId)}, opts...)...)
+}
+
+// NewAddItemCommandWith is NewAddItemCommand for a handler with an input, which load loads
+// once per run of the command (urdr.NewCommandWith).
+func NewAddItemCommandWith[S urdr.State[S, E], E proto.Message, I any](stream *urdr.Stream[S, E], load urdr.Load[*AddItemRequest, I], decide urdr.DecideWith[S, E, *AddItemRequest, I], opts ...urdr.CommandOption[*AddItemRequest]) *urdr.Command[S, *AddItemRequest] {
+	return urdr.NewCommandWith(stream, (*AddItemRequest).GetCartId, load, decide, append([]urdr.CommandOption[*AddItemRequest]{urdr.WithCommandID((*AddItemRequest).GetCommandId)}, opts...)...)
 }
 
 // RespondAddItem makes the command the AddItem RPC, answering with the stream's version
@@ -27,9 +57,15 @@ func RespondAddItem[S any](c *urdr.Command[S, *AddItemRequest]) urdr.Handler[*Ad
 }
 
 // NewRemoveItemCommand binds RemoveItemRequest to the stream and the handler: the stream id is
-// its cart_id and its command id is its command_id.
-func NewRemoveItemCommand[S urdr.State[S, E], E proto.Message](stream *urdr.Stream[S, E], decide urdr.Decide[S, E, *RemoveItemRequest]) *urdr.Command[S, *RemoveItemRequest] {
-	return urdr.NewCommand(stream, (*RemoveItemRequest).GetCartId, decide, urdr.WithCommandID((*RemoveItemRequest).GetCommandId))
+// its cart_id and its command id is its command_id. opts are the command's other options.
+func NewRemoveItemCommand[S urdr.State[S, E], E proto.Message](stream *urdr.Stream[S, E], decide urdr.Decide[S, E, *RemoveItemRequest], opts ...urdr.CommandOption[*RemoveItemRequest]) *urdr.Command[S, *RemoveItemRequest] {
+	return urdr.NewCommand(stream, (*RemoveItemRequest).GetCartId, decide, append([]urdr.CommandOption[*RemoveItemRequest]{urdr.WithCommandID((*RemoveItemRequest).GetCommandId)}, opts...)...)
+}
+
+// NewRemoveItemCommandWith is NewRemoveItemCommand for a handler with an input, which load loads
+// once per run of the command (urdr.NewCommandWith).
+func NewRemoveItemCommandWith[S urdr.State[S, E], E proto.Message, I any](stream *urdr.Stream[S, E], load urdr.Load[*RemoveItemRequest, I], decide urdr.DecideWith[S, E, *RemoveItemRequest, I], opts ...urdr.CommandOption[*RemoveItemRequest]) *urdr.Command[S, *RemoveItemRequest] {
+	return urdr.NewCommandWith(stream, (*RemoveItemRequest).GetCartId, load, decide, append([]urdr.CommandOption[*RemoveItemRequest]{urdr.WithCommandID((*RemoveItemRequest).GetCommandId)}, opts...)...)
 }
 
 // RespondRemoveItem makes the command the RemoveItem RPC, answering with the stream's version
@@ -47,17 +83,24 @@ func RespondRemoveItem[S any](c *urdr.Command[S, *RemoveItemRequest]) urdr.Handl
 // (from Respond<RPC>, or urdr.Respond). Embed it in the service's
 // implementation, which adds the queries.
 type CartServiceCommands struct {
+	CreateCartHandler urdr.Handler[*CreateCartRequest, *CreateCartResponse]
 	AddItemHandler    urdr.Handler[*AddItemRequest, *AddItemResponse]
 	RemoveItemHandler urdr.Handler[*RemoveItemRequest, *RemoveItemResponse]
 }
 
 // BindCartServiceCommands serves the command RPCs of CartService with the commands,
 // each answering with Respond<RPC>.
-func BindCartServiceCommands[s1, s2 any](addItemCommand *urdr.Command[s1, *AddItemRequest], removeItemCommand *urdr.Command[s2, *RemoveItemRequest]) CartServiceCommands {
+func BindCartServiceCommands[s1, s2, s3 any](createCartCommand *urdr.Command[s1, *CreateCartRequest], addItemCommand *urdr.Command[s2, *AddItemRequest], removeItemCommand *urdr.Command[s3, *RemoveItemRequest]) CartServiceCommands {
 	return CartServiceCommands{
+		CreateCartHandler: RespondCreateCart(createCartCommand),
 		AddItemHandler:    RespondAddItem(addItemCommand),
 		RemoveItemHandler: RespondRemoveItem(removeItemCommand),
 	}
+}
+
+// CreateCart serves the CreateCart RPC.
+func (c CartServiceCommands) CreateCart(ctx context.Context, req *CreateCartRequest) (*CreateCartResponse, error) {
+	return c.CreateCartHandler(ctx, req)
 }
 
 // AddItem serves the AddItem RPC.
@@ -95,5 +138,19 @@ func (x *ItemRemoved) CartEvent() *CartEvent {
 
 // CartEvent builds the event and wraps it in a CartEvent.
 func (b ItemRemoved_builder) CartEvent() *CartEvent {
+	return b.Build().CartEvent()
+}
+
+// CartEvent wraps the event in a CartEvent.
+// It panics on a nil event, which would make a union with no event set.
+func (x *Created) CartEvent() *CartEvent {
+	if x == nil {
+		panic("cart.v1.Created is nil: no event to wrap in a cart.v1.CartEvent")
+	}
+	return CartEvent_builder{Created: x}.Build()
+}
+
+// CartEvent builds the event and wraps it in a CartEvent.
+func (b Created_builder) CartEvent() *CartEvent {
 	return b.Build().CartEvent()
 }

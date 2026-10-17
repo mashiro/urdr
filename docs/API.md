@@ -150,6 +150,50 @@ message the client sees. Failures urdr hits itself (the database) reach the
 client as `Internal` without their details, which stay the error's cause. Returning no events is a valid
 no-op that still succeeds.
 
+**A decision that needs something from outside the stream** (a coupon
+from a table, a limit from another service, a row of a projection's table,
+another stream's `StateAt`) loads it with a `Load`, which runs once per run
+of the command, before the handler, and the handler takes what it loaded
+as its last argument:
+
+```go
+// Load loads a handler's input, once per run of the command, before it is
+// decided. It reads only: a write that must happen belongs in a reactor.
+type Load[C proto.Message, I any] func(ctx context.Context, cmd C) (I, error)
+
+// DecideWith is a handler that also takes what its Load loaded.
+type DecideWith[S State[S, E], E, C proto.Message, I any] func(state S, ctx context.Context, cmd C, in I) ([]E, error)
+```
+
+```go
+type Coupon struct{ PercentOff int32 }
+
+func loadCoupon(coupons *sql.DB) urdr.Load[*cartv1.ApplyCouponRequest, Coupon] {
+	return func(ctx context.Context, cmd *cartv1.ApplyCouponRequest) (Coupon, error) {
+		var c Coupon
+		err := coupons.QueryRowContext(ctx, `SELECT percent_off FROM coupons WHERE code = $1`, cmd.GetCode()).Scan(&c.PercentOff)
+		if errors.Is(err, sql.ErrNoRows) {
+			return c, connect.NewError(connect.CodeNotFound, "no such coupon")
+		}
+		return c, err
+	}
+}
+
+func (c Cart) ApplyCoupon(ctx context.Context, cmd *cartv1.ApplyCouponRequest, coupon Coupon) ([]*cartv1.CartEvent, error) {
+	// decide from c, cmd and coupon; coupon is the same on every re-decision
+}
+```
+
+The handler may run more than once (§3), on the same input; the `Load`
+does not, and it is skipped when a repeated command replays its outcome.
+Its errors: a `*connect.Error` keeps its code and, when it is a decision
+(`NotFound` here), is recorded under the command id like a rejection; any
+other error is `Unavailable`, with the error kept as its cause and not sent,
+and is not recorded, since an input that could not be loaded is an outage,
+not a decision, and the client may send the command again. Dependencies
+(the coupons' `*sql.DB`, an HTTP client) reach a `Load`, like a handler
+or a reaction, as a closure's variables: urdr has no container for them.
+
 ## 3. Wiring a command RPC
 
 A command is bound once: its stream, how to get the stream id from the
@@ -226,6 +270,21 @@ It is an ordinary `*urdr.Command` (its state is `urdr.Both[A, B]`), so
 The two streams may be of different types. For what may lag, a reactor
 sending a command to each stream is still the simpler choice.
 
+A handler with an input (`DecideWith`, §2) is bound with
+`urdr.NewCommandWith(carts, (*cartv1.ApplyCouponRequest).GetCartId, loadCoupon(db), Cart.ApplyCoupon)`,
+and one on two streams with `urdr.NewCommand2With`; they take the same
+options, and the plugin writes `New<RPC>CommandWith` for them (below).
+
+**A command that creates a stream** names its id itself when the request
+names none: `urdr.WithNewID(newID)` makes the command use `newID()` (such
+as `urdr.NewID`, a UUIDv7) for an empty stream id, and `Result.ID` reports
+it. With a command id, a request sent again gets the stream it created the
+first time; without one, each run creates a stream, so give creates a
+command id. The option's type parameter cannot be inferred from `newID`, so
+by hand it is `urdr.WithNewID[*cartv1.CreateCartRequest](urdr.NewID)`; the
+plugin writes it from the option's `new_id` (below). A request naming an
+empty id without the option is `InvalidArgument`.
+
 A command without an RPC (one only a reactor sends, §6) needs no
 `Respond`; `Command.Execute` runs a command and returns its `Result`. A
 message type is bound to one command; binding it again panics.
@@ -274,6 +333,9 @@ one:
 import "urdr/v1/options.proto";
 
 service CartService {
+  rpc CreateCart(CreateCartRequest) returns (CreateCartResponse) {
+    option (urdr.v1.command) = {stream_id: "cart_id", command_id: "command_id", new_id: true};
+  }
   rpc AddItem(AddItemRequest) returns (AddItemResponse) {
     option (urdr.v1.command) = {stream_id: "cart_id", command_id: "command_id"};
   }
@@ -281,10 +343,17 @@ service CartService {
 }
 ```
 
-It writes `New<RPC>Command(stream, handler)`; `Respond<RPC>(command)`,
+It writes `New<RPC>Command(stream, handler, opts...)` and
+`New<RPC>CommandWith(stream, load, handler, opts...)` (for a handler with
+an input, §2), with `WithCommandID` from the option's `command_id` and,
+when the option says `new_id`, `WithNewID(urdr.NewID)`, so a request
+naming no stream id creates a stream; `opts` are the command's other
+options. It writes `Respond<RPC>(command)`,
 answering with the stream's version and the command's position, when the
 response has `uint64` fields for them (named `version` and `position`, or
-as the option's `version` and `position` say); and `<Service>Commands`,
+as the option's `version` and `position` say), and with the stream's id
+when the response has a `string` field named as the request's stream id
+field (`cart_id` here, or as the option's `id` says); and `<Service>Commands`,
 whose methods serve the command RPCs, with `Bind<Service>Commands` filling
 it from the commands when every one has a `Respond<RPC>`. For every
 service, with commands or not, it also writes `Serve<Service>(impl)` in the
@@ -301,7 +370,9 @@ type cartServer struct {
 
 server := &cartServer{
 	CartServiceCommands: cartv1.BindCartServiceCommands(
+		cartv1.NewCreateCartCommand(carts, Cart.Create),
 		cartv1.NewAddItemCommand(carts, Cart.AddItem),
+		cartv1.NewApplyCouponCommandWith(carts, loadCoupon(db), Cart.ApplyCoupon),
 		cartv1.NewRemoveItemCommand(carts, Cart.RemoveItem),
 	),
 	totals: totals,
@@ -464,6 +535,14 @@ up, register the new version under another name with its own tables, and
 switch the queries to it once `app.Status` shows it caught up (§9); then
 drop the old one. `AdminService` (§9) exposes these calls over Connect.
 
+**A projection into something else** than the store's database (another
+database, a search index, a cache) is a reactor (§6) writing to it with an
+idempotent write (an upsert keyed by stream and version), since the
+transaction a projection gets is the store's; from another process, it is
+a subscriber (§7) keeping its checkpoint in that other store. Neither has
+`Await`; a query that must see such a projection's state reads what it
+recorded.
+
 ## 5. Queries
 
 Plain Connect handlers reading the developer's tables. An inline
@@ -513,10 +592,13 @@ instead, read its `History` into cold storage, then delete it.
 ## 6. Reacting to events
 
 A reactor runs in the background like a background projection, but for
-side effects and commands rather than tables. It handles each event at least
+side effects and commands rather than tables: calling an external service,
+writing to another database, sending a command to another stream. It
+handles each event at least
 once: a failing reaction is retried (from 100 ms, doubling up to a minute),
 and the reactor moves past an event only after its reaction succeeds, so a
-reaction must tolerate a repeat.
+reaction must tolerate a repeat. What a reaction needs (a mail client, a
+`*sql.DB`) it takes from the variables its closure captures.
 
 ```go
 fulfilment := urdr.NewReactor(app, "fulfilment")
@@ -910,7 +992,10 @@ store, such as one with no event set, is `Internal`), and `Decision.State`
 is the state after the events. A stream with `Upcast` passes its upcaster
 too, so that given events in an older shape build the state they do at
 runtime: `urdrtest.Decide(t, Cart.AddItem, given, req, urdrtest.Upcast(upcastCart))`. `urdrtest.Decide2` does the same for a command on two
-streams.
+streams. A handler with an input (§2) is tested with the input as given,
+so the test needs nothing its `Load` would read:
+`urdrtest.DecideWith(t, Cart.ApplyCoupon, given, req, Coupon{PercentOff: 10})`, and
+`urdrtest.Decide2With` for two streams.
 
 Projections, reactors and queries are tested against a real database:
 `pgtest.Pool(t)` (package `postgres/pgtest`) creates an empty PostgreSQL
@@ -941,9 +1026,11 @@ The example's tests (`examples/cart`) use all of them.
 | A command is sent or scheduled without the event causing it | compiler (`Cause`) |
 | A subscription exposes something that is not a stream type | compiler (`Exposed`) |
 | An upcaster turns events into another stream type's | compiler (`Upcast(func(E) E)`) |
+| A handler is given another `Load`'s input | compiler (`Load[C, I]`, `DecideWith[S, E, C, I]`) |
 | An event left out of a `switch` | `exhaustive` linter |
 
-Not checkable by types: that a handler calls no external service.
+Not checkable by types: that a handler calls no external service (a `Load`
+is where that goes), and that a `Load` only reads.
 
 ## 12. Packages
 
@@ -954,9 +1041,9 @@ the root, `postgres/v0.x.y`, `sqlite/v0.x.y` and `urdrotel/v0.x.y`.
 
 | Module | Package | Contents |
 | --- | --- | --- |
-| `github.com/mashiro/urdr` | `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `StateAt`, `Delete`), `Events`; `Decide`, `Command`, `NewCommand`, `WithCommandID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `NewCommand2`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope`, `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options; `EventService`, `AdminService`, `Exposed` |
+| `github.com/mashiro/urdr` | `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `StateAt`, `Delete`), `Events`; `Decide`, `Load`, `DecideWith`, `Command`, `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope`, `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options; `EventService`, `AdminService`, `Exposed` |
 | | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
-| | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `Decide2`, `Upcast`, `Run`, `Settle` |
+| | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `Run`, `Settle` |
 | | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |
 | | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
 | | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
