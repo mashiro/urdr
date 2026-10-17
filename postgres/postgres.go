@@ -754,6 +754,9 @@ func (s *Store) Replay(ctx context.Context, types []string, reset func(context.C
 
 // Schedule implements store.Store.
 func (s *Store) Schedule(ctx context.Context, tx *sql.Tx, sc store.Scheduled) error {
+	if tx == nil {
+		return s.inTx(ctx, func(tx *sql.Tx) error { return s.Schedule(ctx, tx, sc) })
+	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO urdr_schedule (key, command, data, due_at, trace_context, caused_by, correlation_id, actor)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)

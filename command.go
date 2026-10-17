@@ -355,6 +355,39 @@ func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Resul
 	return res, nil, err
 }
 
+// ScheduleAt makes Run send the command at a time, on behalf of a request:
+// id is the command's id (WithCommandID's namespace), under which the
+// schedule and then the command's outcome are recorded, so that the same
+// id scheduled again keeps the first schedule, and an id whose command
+// already ran does not run it again. The events carry the actor and the
+// correlation id of ctx. Unschedule cancels it. A command a reaction
+// schedules uses Schedule, whose ids come from the event.
+func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time, cmd C) error {
+	if id == "" {
+		return connect.NewError(connect.CodeInvalidArgument, "a scheduled command needs an id")
+	}
+	data, err := proto.Marshal(cmd)
+	if err != nil {
+		return engine.Failure(err)
+	}
+	err = c.app.engine.Store.Schedule(ctx, nil, store.Scheduled{
+		Key: appKey(id), Command: c.name, Data: data, Due: at, TraceContext: traceparent(ctx), Origin: originFrom(ctx),
+	})
+	if err != nil {
+		return engine.Failure(err)
+	}
+	return nil
+}
+
+// Unschedule cancels what ScheduleAt scheduled under the id, if it has
+// not run yet; it is not an error when nothing is scheduled.
+func (c *Command[S, C]) Unschedule(ctx context.Context, id string) error {
+	if err := c.app.engine.Store.Unschedule(ctx, appKey(id)); err != nil {
+		return engine.Failure(err)
+	}
+	return nil
+}
+
 // Schedule makes Run send the command at a time, on behalf of a reaction:
 // the schedule is stored with the reaction's progress once the reaction
 // ends (not if it fails), and the command carries an id derived from the

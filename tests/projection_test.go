@@ -68,12 +68,12 @@ func ledgerRows(t *testing.T, db *sql.DB) int {
 }
 
 // run runs the app's background work until the test ends.
-func run(t *testing.T, app *urdr.App) {
+func run(t *testing.T, app *urdr.App, opts ...urdr.RunOption) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		app.Run(ctx)
+		app.Run(ctx, opts...)
 		close(done)
 	}()
 	t.Cleanup(func() {
