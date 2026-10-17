@@ -9,9 +9,9 @@
 // For each service with commands it writes, in the service's Go package,
 // for each command:
 //
-//   - New<RPC>Command, binding the request to a stream and a handler, with
+//   - New<Service><RPC>Command, binding the request to a stream and a handler, with
 //     the id fields the option names;
-//   - Respond<RPC>, when the response has uint64 fields for the stream's
+//   - Respond<Service><RPC>, when the response has uint64 fields for the stream's
 //     version and the command's position (named version and position, or
 //     as the option's version and position say): the RPC, answering with
 //     them;
@@ -19,7 +19,7 @@
 // and <Service>Commands, a struct of handlers whose methods serve the
 // command RPCs, to embed in the service's implementation beside its
 // queries, with Bind<Service>Commands filling it from the commands when
-// each has a Respond<RPC>. For a message marked (urdr.v1.events) = true, a
+// each has a Respond<Service><RPC>. For a message marked (urdr.v1.events) = true, a
 // stream type's event union, it writes on each event and its builder a
 // method named after the union wrapping the event in it, e.g.
 // ItemAdded_builder{...}.CartEvent(); an event whose message is in another
@@ -75,6 +75,7 @@ func main() {
 
 // command is a command RPC and its options.
 type command struct {
+	service   *protogen.Service
 	method    *protogen.Method
 	streamID  *protogen.Field
 	commandID *protogen.Field
@@ -93,7 +94,7 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 		if m.Desc.IsStreamingClient() || m.Desc.IsStreamingServer() {
 			return nil, fmt.Errorf("%s: a command is a unary RPC", m.Desc.FullName())
 		}
-		c := command{method: m}
+		c := command{service: s, method: m}
 		var err error
 		if c.streamID, err = stringField(m.Input, o.GetStreamId()); err != nil {
 			return nil, fmt.Errorf("%s: stream_id: %w", m.Desc.FullName(), err)
@@ -303,13 +304,13 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 	req, resp := g.QualifiedGoIdent(m.Input.GoIdent), g.QualifiedGoIdent(m.Output.GoIdent)
 	state := g.QualifiedGoIdent(urdrPkg.Ident("State"))
 	msg := g.QualifiedGoIdent(protoPkg.Ident("Message"))
-	g.P("// New", m.GoName, "Command binds ", m.Input.GoIdent.GoName, " to the stream and the handler: the stream id is")
+	g.P("// New", c.service.GoName, m.GoName, "Command binds ", m.Input.GoIdent.GoName, " to the stream and the handler: the stream id is")
 	idDoc := "// its " + string(c.streamID.Desc.Name())
 	if c.commandID != nil {
 		idDoc += " and its command id is its " + string(c.commandID.Desc.Name())
 	}
 	g.P(idDoc, ".")
-	g.P("func New", m.GoName, "Command[S ", state, "[S, E], E ", msg, "](stream *", urdrPkg.Ident("Stream"), "[S, E], decide ",
+	g.P("func New", c.service.GoName, m.GoName, "Command[S ", state, "[S, E], E ", msg, "](stream *", urdrPkg.Ident("Stream"), "[S, E], decide ",
 		urdrPkg.Ident("Decide"), "[S, E, *", req, "]) *", urdrPkg.Ident("Command"), "[S, *", req, "] {")
 	opts := ""
 	if c.commandID != nil {
@@ -321,9 +322,9 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 	if c.version == nil || c.position == nil {
 		return
 	}
-	g.P("// Respond", m.GoName, " makes the command the ", m.GoName, " RPC, answering with the stream's version")
+	g.P("// Respond", c.service.GoName, m.GoName, " makes the command the ", m.GoName, " RPC, answering with the stream's version")
 	g.P("// and the position of its last event.")
-	g.P("func Respond", m.GoName, "[S any](c *", urdrPkg.Ident("Command"), "[S, *", req, "]) ", urdrPkg.Ident("Handler"), "[*", req, ", *", resp, "] {")
+	g.P("func Respond", c.service.GoName, m.GoName, "[S any](c *", urdrPkg.Ident("Command"), "[S, *", req, "]) ", urdrPkg.Ident("Handler"), "[*", req, ", *", resp, "] {")
 	g.P("return ", urdrPkg.Ident("Respond"), "(c, func(r ", urdrPkg.Ident("Result"), "[S]) *", resp, " {")
 	g.P("res := new(", resp, ")")
 	g.P("res.Set", c.version.GoName, "(r.Version)")
@@ -337,7 +338,7 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 func genCommands(g *protogen.GeneratedFile, s *protogen.Service, commands []command) {
 	name := s.GoName + "Commands"
 	g.P("// ", name, " serves the command RPCs of ", s.GoName, " with their handlers")
-	g.P("// (from Respond<RPC>, or urdr.Respond). Embed it in the service's")
+	g.P("// (from Respond<Service><RPC>, or urdr.Respond). Embed it in the service's")
 	g.P("// implementation, which adds the queries.")
 	g.P("type ", name, " struct {")
 	for _, c := range commands {
@@ -358,7 +359,7 @@ func genCommands(g *protogen.GeneratedFile, s *protogen.Service, commands []comm
 }
 
 // genBind writes Bind<Service>Commands, serving every command RPC with
-// Respond<RPC>, when each has one.
+// Respond<Service><RPC>, when each has one.
 func genBind(g *protogen.GeneratedFile, s *protogen.Service, commands []command) {
 	for _, c := range commands {
 		if c.version == nil || c.position == nil {
@@ -373,10 +374,10 @@ func genBind(g *protogen.GeneratedFile, s *protogen.Service, commands []command)
 		param := lowerInitial(m.GoName) + "Command"
 		types = append(types, fmt.Sprintf("s%d", i+1))
 		params = append(params, fmt.Sprintf("%s *%s[s%d, *%s]", param, g.QualifiedGoIdent(urdrPkg.Ident("Command")), i+1, g.QualifiedGoIdent(m.Input.GoIdent)))
-		fields = append(fields, fmt.Sprintf("%sHandler: Respond%s(%s),", m.GoName, m.GoName, param))
+		fields = append(fields, fmt.Sprintf("%sHandler: Respond%s(%s),", m.GoName, s.GoName+m.GoName, param))
 	}
 	g.P("// Bind", name, " serves the command RPCs of ", s.GoName, " with the commands,")
-	g.P("// each answering with Respond<RPC>.")
+	g.P("// each answering with Respond<Service><RPC>.")
 	g.P("func Bind", name, "[", strings.Join(types, ", "), " any](", strings.Join(params, ", "), ") ", name, " {")
 	g.P("return ", name, "{")
 	for _, f := range fields {

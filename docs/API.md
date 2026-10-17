@@ -232,8 +232,8 @@ message type is bound to one command; binding it again panics.
 
 **Command ids**: `urdr.WithCommandID` names the request field holding the
 command's id. A request sent again with the same id returns the first result
-(or the first rejection). A command without the option, or a request with
-the field empty, is not deduplicated. Only decisions are recorded: an
+(or the first rejection, including its structured error details). A command
+without the option, or a request with the field empty, is not deduplicated. Only decisions are recorded: an
 outage, a lost race or a cancellation (`Internal`, `Unavailable`,
 `Aborted`, `Canceled`, `DeadlineExceeded`) is not, so the client can retry
 with the same id. Ids an application gives and ids urdr derives for
@@ -281,12 +281,15 @@ service CartService {
 }
 ```
 
-It writes `New<RPC>Command(stream, handler)`; `Respond<RPC>(command)`,
+Helper names include the service name, matching the service scope of RPCs in
+Proto; different services may use the same RPC name.
+
+It writes `New<Service><RPC>Command(stream, handler)`; `Respond<Service><RPC>(command)`,
 answering with the stream's version and the command's position, when the
 response has `uint64` fields for them (named `version` and `position`, or
 as the option's `version` and `position` say); and `<Service>Commands`,
 whose methods serve the command RPCs, with `Bind<Service>Commands` filling
-it from the commands when every one has a `Respond<RPC>`. For every
+it from the commands when every one has a `Respond<Service><RPC>`. For every
 service, with commands or not, it also writes `Serve<Service>(impl)` in the
 service's Connect package (`cartv1connect.ServeCartService`), which
 `app.Serve` takes (§10). The service
@@ -301,8 +304,8 @@ type cartServer struct {
 
 server := &cartServer{
 	CartServiceCommands: cartv1.BindCartServiceCommands(
-		cartv1.NewAddItemCommand(carts, Cart.AddItem),
-		cartv1.NewRemoveItemCommand(carts, Cart.RemoveItem),
+		cartv1.NewCartServiceAddItemCommand(carts, Cart.AddItem),
+		cartv1.NewCartServiceRemoveItemCommand(carts, Cart.RemoveItem),
 	),
 	totals: totals,
 	db:     db,
@@ -316,7 +319,7 @@ handler from `urdr.Respond` with a function, as above:
 
 ```go
 cartv1.CartServiceCommands{
-	AddItemHandler:    cartv1.RespondAddItem(addItem),
+	AddItemHandler:    cartv1.RespondCartServiceAddItem(addItem),
 	RemoveItemHandler: urdr.Respond(removeItem, removedResponse),
 }
 ```
@@ -958,7 +961,7 @@ the root, `postgres/v0.x.y`, `sqlite/v0.x.y` and `urdrotel/v0.x.y`.
 | | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
 | | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `Decide2`, `Upcast`, `Run`, `Settle` |
 | | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |
-| | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
+| | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
 | | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
 | | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService`, `AdminService` and the options |
 | `github.com/mashiro/urdr/postgres` | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter (pgx) |
@@ -1008,3 +1011,9 @@ module.
 - Tell apart, when announcing, appended events (which wake projections,
   reactors and subscriptions) from projections advancing (which wake only
   `Await`).
+
+A stored command outcome's `Rejection` is a binary `google.rpc.Status`
+(code, message and `Any` details), or empty for success. Adapters preserve
+those bytes; replay does not need the detail message types registered.
+`Migrate` converts existing code/message outcomes to this format in the
+same transaction, preserving command IDs and their original outcomes.

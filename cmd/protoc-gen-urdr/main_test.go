@@ -1,6 +1,9 @@
 package main
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"strings"
 	"testing"
 
@@ -91,7 +94,7 @@ func TestGeneratesTheTestProto(t *testing.T) {
 	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
 	for _, want := range []string{
 		"func BindAccountServiceCommands[s1, s2, s3 any](",
-		"func RespondDeposit[S any](",
+		"func RespondAccountServiceDeposit[S any](",
 		"func (b Deposited_builder) AccountEvent() *AccountEvent {",
 		"func (x *Withdrawn) AccountEvent() *AccountEvent {",
 	} {
@@ -137,11 +140,11 @@ func TestTheOptionNamesTheResponseFields(t *testing.T) {
 	}
 	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
 	if !strings.Contains(code, "res.SetAccountVersion(r.Version)") {
-		t.Error("RespondDeposit does not answer with account_version")
+		t.Error("RespondAccountServiceDeposit does not answer with account_version")
 	}
 	// Withdraw's response has no version field by default, so it gets no
 	// Respond, and the service no Bind.
-	if strings.Contains(code, "func RespondWithdraw") || strings.Contains(code, "func BindAccountServiceCommands") {
+	if strings.Contains(code, "func RespondAccountServiceWithdraw") || strings.Contains(code, "func BindAccountServiceCommands") {
 		t.Error("Withdraw was given a Respond without a version field")
 	}
 }
@@ -201,5 +204,38 @@ func TestBindNamesItsParameters(t *testing.T) {
 	want := "func BindAccountServiceCommands[s1, s2, s3 any](httpOpenCommand *urdr.Command[s1, *S1], "
 	if code := out["internal/gen/urdrtest/v1/account.urdr.go"]; !strings.Contains(code, want) {
 		t.Errorf("the generated code has no %q", want)
+	}
+}
+
+func TestCommandHelpersAreScopedByService(t *testing.T) {
+	out, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
+		other := proto.Clone(f.GetService()[0]).(*descriptorpb.ServiceDescriptorProto)
+		other.Name = proto.String("OtherService")
+		f.Service = append(f.Service, other)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
+	file, err := parser.ParseFile(token.NewFileSet(), "account.urdr.go", code, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil {
+			if names[fn.Name.Name] {
+				t.Errorf("duplicate generated function %s", fn.Name.Name)
+			}
+			names[fn.Name.Name] = true
+		}
+	}
+	for _, service := range []string{"AccountService", "OtherService"} {
+		for _, prefix := range []string{"New", "Respond"} {
+			want := "func " + prefix + service + "Open"
+			if !strings.Contains(code, want) {
+				t.Errorf("missing %s", want)
+			}
+		}
 	}
 }

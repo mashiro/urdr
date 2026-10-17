@@ -63,7 +63,8 @@ background work has caught up.
   the command message the application names), recorded in the same transaction as the
   append; whether a command needs deduplication depends on the use case, so
   without an id it is not deduplicated. A command sent again with the same id
-  is not run again and gets the first result, including a rejection. Ids
+  is not run again and gets the first result, including a rejection and its
+  structured error details. Concurrent retries return that same outcome even if a later decision would reject it. Ids
   are kept forever by default; an application may set a retention period.
 - **Errors** map to Connect codes: a rejection by the handler →
   `FailedPrecondition` (or `InvalidArgument` for malformed input); a

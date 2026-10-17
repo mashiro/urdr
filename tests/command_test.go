@@ -10,6 +10,9 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connectproto"
+	"github.com/mashiro/urdr/store"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
@@ -430,5 +433,91 @@ func TestACommandWithoutAStreamIDIsInvalid(t *testing.T) {
 	wantCode(t, err, connect.CodeInvalidArgument)
 	if n := countEvents(t, f.db); n != 0 {
 		t.Errorf("events = %d, want none", n)
+	}
+}
+
+// outcomeRaceStore lets another request finish after the initial lookup
+// but before this request loads the stream.
+type outcomeRaceStore struct {
+	store.Store
+	afterLookup func()
+}
+
+func (s *outcomeRaceStore) Outcome(ctx context.Context, key string, retention time.Duration) (store.Outcome, bool, error) {
+	o, ok, err := s.Store.Outcome(ctx, key, retention)
+	if fn := s.afterLookup; fn != nil {
+		s.afterLookup = nil
+		fn()
+	}
+	return o, ok, err
+}
+
+func TestConcurrentRejectionReplaysSuccessfulOutcome(t *testing.T) {
+	t.Parallel()
+	_, another := testStore(t)
+	st := &outcomeRaceStore{Store: another()}
+	app := urdr.New(st)
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
+		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId))
+	if err := app.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	req := withID(openReq("1", "a@example.com"), "race")
+	var first urdr.Result[Account]
+	st.afterLookup = func() {
+		var err error
+		first, err = open.Execute(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	again, err := open.Execute(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Version != first.Version || again.Position != first.Position || again.State != first.State {
+		t.Fatalf("repeat = %+v, want %+v", again, first)
+	}
+}
+
+func TestRepeatedRejectionPreservesDetails(t *testing.T) {
+	t.Parallel()
+	_, another := testStore(t)
+	detail, err := connectproto.NewErrorDetail(&errdetails.BadRequest{
+		FieldViolations: []*errdetails.BadRequest_FieldViolation{{Field: "email", Description: "already taken"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Unknown detail types must survive a restart without a registered Go type.
+	unknown := &connect.ErrorDetail{Type: "example.v1.Unknown", Value: []byte{8, 1}}
+	rejection := connect.NewError(connect.CodeInvalidArgument, "invalid email").WithDetail(detail).WithDetail(unknown)
+	for i := range 2 {
+		app := urdr.New(another())
+		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+		command := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId,
+			func(_ Account, _ context.Context, _ *testv1.OpenRequest) ([]*testv1.AccountEvent, error) {
+				if i > 0 {
+					t.Fatal("a recorded rejection was decided again")
+				}
+				return nil, rejection
+			}, urdr.WithCommandID((*testv1.OpenRequest).GetCommandId))
+		if err := app.Migrate(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		_, err := command.Execute(t.Context(), withID(openReq("1", "taken"), "details"))
+		var got *connect.Error
+		if !errors.As(err, &got) {
+			t.Fatalf("error = %v", err)
+		}
+		if got.Code() != rejection.Code() || got.Message() != rejection.Message() || len(got.Details()) != 2 {
+			t.Fatalf("attempt %d: error = %v, details = %v", i, got, got.Details())
+		}
+		for j, want := range rejection.Details() {
+			if got.Details()[j].Type != want.Type || string(got.Details()[j].Value) != string(want.Value) {
+				t.Errorf("detail %d = %v, want %v", j, got.Details()[j], want)
+			}
+		}
 	}
 }
