@@ -481,6 +481,46 @@ func TestConcurrentRejectionReplaysSuccessfulOutcome(t *testing.T) {
 	}
 }
 
+func TestConcurrentLoadRejectionReplaysSuccessfulOutcome(t *testing.T) {
+	t.Parallel()
+	_, another := testStore(t)
+	st := &outcomeRaceStore{Store: another()}
+	app := urdr.New(st)
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	loads := 0
+	open := urdr.NewCommandWith(accounts, (*testv1.OpenRequest).GetAccountId,
+		func(context.Context, *testv1.OpenRequest) (struct{}, error) {
+			loads++
+			if loads > 1 {
+				return struct{}{}, connect.NewError(connect.CodeFailedPrecondition, "already opened")
+			}
+			return struct{}{}, nil
+		},
+		func(a Account, ctx context.Context, req *testv1.OpenRequest, _ struct{}) ([]*testv1.AccountEvent, error) {
+			return a.OpenAccount(ctx, req)
+		},
+		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId))
+	if err := app.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	req := withID(openReq("1", "a@example.com"), "race")
+	var first urdr.Result[Account]
+	st.afterLookup = func() {
+		var err error
+		first, err = open.Execute(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	again, err := open.Execute(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Version != first.Version || again.Position != first.Position || again.State != first.State {
+		t.Fatalf("repeat = %+v, want %+v", again, first)
+	}
+}
+
 func TestRepeatedRejectionPreservesDetails(t *testing.T) {
 	t.Parallel()
 	_, another := testStore(t)

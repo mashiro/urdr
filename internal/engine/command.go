@@ -26,10 +26,18 @@ type Command[S any] struct {
 	// Key is the command's id, or empty: a command run again with the same
 	// key gets the first outcome.
 	Key string
+	// Generated reports that a stream's id was made up for this run: a
+	// recorded outcome of the command's key then names the streams, which
+	// the result reports.
+	Generated bool
+	// Prepare, when not nil, runs once before the command is decided, after
+	// a recorded outcome is ruled out: it loads what the decision needs
+	// from outside. Its error ends the command as a Decide error does.
+	Prepare func(ctx context.Context) error
 	// Fold builds the streams' state, each up to and including its version
 	// in upTo (every event when upTo is nil), returning the state and each
 	// stream's version.
-	Fold func(ctx context.Context, upTo []uint64) (S, []uint64, error)
+	Fold func(ctx context.Context, streams []store.StreamRef, upTo []uint64) (S, []uint64, error)
 	// Decide runs the handler on the state, returning the encoded events
 	// for each stream and the state after them. An InternalError is a bug,
 	// not a decision.
@@ -44,6 +52,9 @@ type Command[S any] struct {
 
 // Result is what a command did.
 type Result[S any] struct {
+	// Streams are the command's streams: the ones recorded under its key
+	// when the outcome was replayed and the ids were generated.
+	Streams []store.StreamRef
 	// Before is each stream's version before the command.
 	Before []uint64
 	// Attempts is how many times the command was decided; 0 for a replay
@@ -73,22 +84,19 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 			return replay(ctx, c, o)
 		}
 	}
+	if c.Prepare != nil {
+		if err := c.Prepare(ctx); err != nil {
+			return decided(ctx, e, c, err)
+		}
+	}
 	for attempt := 1; attempt <= e.MaxAttempts; attempt++ {
-		state, versions, err := c.Fold(ctx, nil)
+		state, versions, err := c.Fold(ctx, c.Streams, nil)
 		if err != nil {
 			return Result[S]{}, Failure(err)
 		}
 		events, next, err := c.Decide(ctx, state)
 		if err != nil {
-			if ie := (InternalError{}); errors.As(err, &ie) {
-				return Result[S]{}, Failure(ie.Err)
-			}
-			rej := Rejection(err)
-			if !IsDecision(rej.Code()) {
-				// An outage or a cancellation: the command may run again.
-				return Result[S]{}, rej
-			}
-			return reject(ctx, e, c, rej)
+			return decided(ctx, e, c, err)
 		}
 		a := store.Append{Retention: e.Retention, TraceContext: c.TraceContext, Metadata: c.Metadata}
 		after := make([]uint64, len(c.Streams))
@@ -112,7 +120,7 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 		case err != nil:
 			return Result[S]{}, Failure(err)
 		}
-		res := Result[S]{Before: versions, Attempts: attempt, Versions: after, State: next}
+		res := Result[S]{Streams: c.Streams, Before: versions, Attempts: attempt, Versions: after, State: next}
 		for _, r := range records {
 			res.Position = max(res.Position, r.Position)
 		}
@@ -120,6 +128,20 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 	}
 	return Result[S]{}, connect.Errorf(connect.CodeAborted,
 		"%s changed under the command %d times in a row", c.Streams[0], e.MaxAttempts)
+}
+
+// decided returns a Prepare or Decide error as the client sees it,
+// recording it under the command's key when it is a decision.
+func decided[S any](ctx context.Context, e *Engine, c Command[S], err error) (Result[S], error) {
+	if ie := (InternalError{}); errors.As(err, &ie) {
+		return Result[S]{}, Failure(ie.Err)
+	}
+	rej := Rejection(err)
+	if !IsDecision(rej.Code()) {
+		// An outage or a cancellation: the command may run again.
+		return Result[S]{}, rej
+	}
+	return reject(ctx, e, c, rej)
 }
 
 // streamVersions pairs the streams with their versions (0 when versions is
@@ -174,8 +196,12 @@ func replayRecorded[S any](ctx context.Context, e *Engine, c Command[S]) (Result
 // replay returns a recorded outcome as this request's.
 func replay[S any](ctx context.Context, c Command[S], o store.Outcome) (Result[S], error) {
 	same := o.Command == c.Name && len(o.Streams) == len(c.Streams)
+	streams := make([]store.StreamRef, len(o.Streams))
 	for i := 0; same && i < len(c.Streams); i++ {
-		same = o.Streams[i].Stream == c.Streams[i]
+		streams[i] = o.Streams[i].Stream
+		// A generated id differs on every run: the recorded one is the
+		// command's.
+		same = c.Generated || streams[i] == c.Streams[i]
 	}
 	if !same {
 		return Result[S]{}, connect.NewError(connect.CodeInvalidArgument,
@@ -194,14 +220,14 @@ func replay[S any](ctx context.Context, c Command[S], o store.Outcome) (Result[S
 			}
 			rejection = rejection.WithDetail(detail)
 		}
-		return Result[S]{Replayed: true}, rejection
+		return Result[S]{Streams: streams, Replayed: true}, rejection
 	}
 	versions := make([]uint64, len(o.Streams))
 	for i, s := range o.Streams {
 		versions[i] = s.Version
 	}
-	res := Result[S]{Before: versions, Versions: versions, Position: o.Position, Replayed: true}
-	state, _, err := c.Fold(ctx, versions)
+	res := Result[S]{Streams: streams, Before: versions, Versions: versions, Position: o.Position, Replayed: true}
+	state, _, err := c.Fold(ctx, streams, versions)
 	if err != nil {
 		return Result[S]{}, Failure(err)
 	}
@@ -216,7 +242,7 @@ func Rejection(err error) *connect.Error {
 	if ce := new(connect.Error); errors.As(err, &ce) {
 		return ce
 	}
-	if code, ok := contextCode(err); ok {
+	if code, ok := ContextCode(err); ok {
 		return connect.NewError(code, err.Error()).WithCause(err)
 	}
 	return connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
@@ -231,7 +257,9 @@ func IsDecision(code connect.Code) bool {
 	}, code)
 }
 
-func contextCode(err error) (connect.Code, bool) {
+// ContextCode is the code of a context's end, Canceled or DeadlineExceeded,
+// when err is one.
+func ContextCode(err error) (connect.Code, bool) {
 	switch {
 	case errors.Is(err, context.Canceled):
 		return connect.CodeCanceled, true
@@ -250,7 +278,7 @@ func (e InternalError) Error() string { return e.Err.Error() }
 // Canceled or DeadlineExceeded when the context ended, else Internal. The
 // error itself stays a cause, for logs and traces, and is not sent.
 func Failure(err error) error {
-	if code, ok := contextCode(err); ok {
+	if code, ok := ContextCode(err); ok {
 		return connect.NewError(code, code.String()).WithCause(err)
 	}
 	return connect.NewError(connect.CodeInternal, "internal error").WithCause(err)

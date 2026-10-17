@@ -95,6 +95,42 @@ func TestCart(t *testing.T) {
 	}
 }
 
+// CreateCart makes up the cart's id, which a repeat of the request keeps.
+func TestCreateCartMakesUpAnID(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c := client(t)
+
+	req := cartv1.CreateCartRequest_builder{CommandId: "create-1"}.Build()
+	created, err := c.CreateCart(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.GetCartId() == "" || created.GetVersion() != 1 {
+		t.Fatalf("response = %v, want a cart id at version 1", created)
+	}
+	again, err := c.CreateCart(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.GetCartId() != created.GetCartId() {
+		t.Errorf("a repeat created %s, want %s again", again.GetCartId(), created.GetCartId())
+	}
+	// The cart is there: its totals start at 0, and creating it again is refused.
+	totals, err := c.GetTotals(ctx, cartv1.GetTotalsRequest_builder{CartId: created.GetCartId(), After: created.GetPosition()}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if totals.GetItems() != 0 {
+		t.Errorf("items = %d, want 0", totals.GetItems())
+	}
+	_, err = c.CreateCart(ctx, cartv1.CreateCartRequest_builder{CartId: created.GetCartId()}.Build())
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Errorf("creating the cart again: %v, want failed_precondition", err)
+	}
+}
+
 func TestCartRejections(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

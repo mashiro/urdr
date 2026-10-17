@@ -17,22 +17,41 @@ import (
 )
 
 // Decide is a command handler: it decides events from the state and the
-// command, and does not call external services (it may run more than once).
-// A *connect.Error keeps its code; any other error is FailedPrecondition.
+// command, and does not call external services (it may run more than once;
+// what it needs from outside, a Load loads once). A *connect.Error keeps
+// its code; any other error is FailedPrecondition.
 type Decide[S State[S, E], E, C proto.Message] func(state S, ctx context.Context, cmd C) ([]E, error)
+
+// Load loads what a command's decision needs from outside its streams (an
+// external service, another database, a projection's table, another
+// stream's state), once per run of the command, before it is decided. It
+// reads only: writing belongs in a reactor. A *connect.Error keeps its
+// code; any other error is Unavailable, so a client may send the command
+// again.
+type Load[C proto.Message, I any] func(ctx context.Context, cmd C) (I, error)
+
+// DecideWith is a command handler that also takes what its Load loaded. As
+// Decide, it does not call external services (it may run more than once on
+// the same input).
+type DecideWith[S State[S, E], E, C proto.Message, I any] func(state S, ctx context.Context, cmd C, in I) ([]E, error)
 
 // Command runs one command message type C on streams with state S.
 type Command[S any, C proto.Message] struct {
 	app       *App
 	name      string
 	commandID func(C) string
+	// newID makes a stream id for a message naming none, or is nil.
+	newID func() string
 	// streams returns the streams a message names.
 	streams func(C) []store.StreamRef
 	// fold builds the streams' state, each up to its version in upTo (all
 	// events when upTo is nil; none for a version of 0 in it).
 	fold func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, error)
-	// decide runs the handler, returning each stream's encoded events.
-	decide func(ctx context.Context, state S, cmd C) ([][]store.NewEvent, S, error)
+	// load loads the handler's input (nothing, for a handler without one).
+	load func(ctx context.Context, cmd C) (any, error)
+	// decide runs the handler on the input load loaded, returning each
+	// stream's encoded events.
+	decide func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error)
 	// snapshot stores the streams' snapshots after the command.
 	snapshot func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state S)
 }
@@ -60,6 +79,7 @@ type CommandOption[C proto.Message] func(*commandOptions[C])
 
 type commandOptions[C proto.Message] struct {
 	commandID func(C) string
+	newID     func() string
 }
 
 // WithCommandID names the message field holding the command's id: a command
@@ -69,17 +89,41 @@ func WithCommandID[C proto.Message](field func(C) string) CommandOption[C] {
 	return func(o *commandOptions[C]) { o.commandID = field }
 }
 
+// WithNewID makes the command create a stream when its message names no
+// stream id (an empty one): newID, e.g. NewID, makes the id, which Result
+// reports. A command sent again with the same command id (WithCommandID)
+// gets the stream it created the first time; without a command id, each
+// run creates a stream.
+func WithNewID[C proto.Message](newID func() string) CommandOption[C] {
+	return func(o *commandOptions[C]) { o.newID = newID }
+}
+
+// NewID returns a new stream id: a UUIDv7, which sorts by creation time.
+func NewID() string {
+	return newRunID()
+}
+
 // NewCommand binds a command message type to its stream, the field naming
 // its stream id, and its handler. It panics when the message type is already
 // bound: a message is one command.
 func NewCommand[S State[S, E], E, C proto.Message](stream *Stream[S, E], id func(C) string, decide Decide[S, E, C], opts ...CommandOption[C]) *Command[S, C] {
+	return NewCommandWith(stream, id, nil, func(state S, ctx context.Context, cmd C, _ struct{}) ([]E, error) {
+		return decide(state, ctx, cmd)
+	}, opts...)
+}
+
+// NewCommandWith is NewCommand for a handler that needs an input from
+// outside its stream: load loads it once per run of the command, before the
+// handler is decided, and the handler gets it as its last argument.
+func NewCommandWith[S State[S, E], E, C proto.Message, I any](stream *Stream[S, E], id func(C) string, load Load[C, I], decide DecideWith[S, E, C, I], opts ...CommandOption[C]) *Command[S, C] {
 	return newCommand(stream.app, opts, func(m C) []store.StreamRef { return []store.StreamRef{stream.ref(id(m))} },
 		func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, error) {
 			state, version, err := stream.foldAt(ctx, refs[0].ID, at(upTo, 0))
 			return state, []uint64{version}, err
 		},
-		func(ctx context.Context, state S, cmd C) ([][]store.NewEvent, S, error) {
-			events, err := decide(state, ctx, cmd)
+		loader(load),
+		func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error) {
+			events, err := decide(state, ctx, cmd, in.(I))
 			if err != nil {
 				return nil, state, err
 			}
@@ -89,6 +133,28 @@ func NewCommand[S State[S, E], E, C proto.Message](stream *Stream[S, E], id func
 		func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state S) {
 			stream.snapshot(ctx, refs[0], before[0], after[0], state)
 		})
+}
+
+// loader is load, untyped, or nil when there is none; a load error that
+// is not a *connect.Error is Unavailable, with the error as its cause.
+func loader[C proto.Message, I any](load Load[C, I]) func(ctx context.Context, cmd C) (any, error) {
+	if load == nil {
+		var zero I
+		return func(context.Context, C) (any, error) { return zero, nil }
+	}
+	return func(ctx context.Context, cmd C) (any, error) {
+		in, err := load(ctx, cmd)
+		if err != nil {
+			if ce := new(connect.Error); errors.As(err, &ce) {
+				return nil, err
+			}
+			if _, ok := engine.ContextCode(err); ok {
+				return nil, err
+			}
+			return nil, connect.NewError(connect.CodeUnavailable, "the command's input could not be loaded").WithCause(err)
+		}
+		return in, nil
+	}
 }
 
 // at returns the version at i in upTo, or 0 (every event) when upTo is nil;
@@ -119,7 +185,8 @@ func apply[S State[S, E], E proto.Message](stream *Stream[S, E], state S, events
 // newCommand binds a command message type C, whose streams' state is S.
 func newCommand[S any, C proto.Message](app *App, opts []CommandOption[C], streams func(C) []store.StreamRef,
 	fold func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, error),
-	decide func(ctx context.Context, state S, cmd C) ([][]store.NewEvent, S, error),
+	load func(ctx context.Context, cmd C) (any, error),
+	decide func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error),
 	snapshot func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state S)) *Command[S, C] {
 	var zero C
 	msg := zero.ProtoReflect().Type()
@@ -131,8 +198,10 @@ func newCommand[S any, C proto.Message](app *App, opts []CommandOption[C], strea
 	c := &Command[S, C]{
 		app:      app,
 		name:     string(msg.Descriptor().FullName()),
+		newID:    o.newID,
 		streams:  streams,
 		fold:     fold,
+		load:     load,
 		decide:   decide,
 		snapshot: snapshot,
 	}
@@ -200,6 +269,17 @@ func reactionKey(reactor string, position uint64, n int) string {
 // execute runs the command under a command id (none when key is empty).
 func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string) (_ Result[S], err error) {
 	refs := c.streams(cmd)
+	generated := false
+	for i, ref := range refs {
+		if ref.ID != "" {
+			continue
+		}
+		if c.newID == nil {
+			return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names no %s id", ref.Type)
+		}
+		refs[i].ID = c.newID()
+		generated = true
+	}
 	t := c.app.telemetry
 	start := time.Now()
 	ctx, span := t.tracer.Start(ctx, "urdr.command "+c.name, trace.WithAttributes(
@@ -219,11 +299,6 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string) (_ Resul
 		t.commands.Add(ctx, 1, attrs)
 		t.duration.Record(ctx, time.Since(start).Seconds(), attrs)
 	}()
-	for _, ref := range refs {
-		if ref.ID == "" {
-			return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names no %s id", ref.Type)
-		}
-	}
 	if len(refs) == 2 && refs[0] == refs[1] {
 		return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names %s twice", refs[0])
 	}
@@ -234,23 +309,31 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string) (_ Resul
 	if meta.CorrelationID == "" {
 		meta.CorrelationID = meta.RunID
 	}
+	var in any
 	res, err := engine.Execute(ctx, c.app.engine, engine.Command[S]{
 		Streams:      refs,
 		Name:         c.name,
 		Key:          key,
+		Generated:    generated,
 		TraceContext: traceparent(ctx),
 		Metadata:     meta,
-		Fold: func(ctx context.Context, upTo []uint64) (S, []uint64, error) {
-			return c.fold(ctx, refs, upTo)
+		Prepare: func(ctx context.Context) (err error) {
+			in, err = c.load(ctx, cmd)
+			return err
 		},
+		Fold: c.fold,
 		Decide: func(ctx context.Context, state S) ([][]store.NewEvent, S, error) {
-			return c.decide(ctx, state, cmd)
+			return c.decide(ctx, state, cmd, in)
 		},
 		Inline: c.app.applyInline,
 	})
 	replayed = res.Replayed
 	if err != nil {
 		return Result[S]{}, err
+	}
+	refs = res.Streams
+	if generated {
+		span.SetAttributes(streamAttr(refs[0].String()))
 	}
 	span.SetAttributes(attribute.Int64("urdr.version", int64(res.Versions[0])), attribute.Int64("urdr.position", int64(res.Position)),
 		attribute.Int("urdr.attempts", res.Attempts))

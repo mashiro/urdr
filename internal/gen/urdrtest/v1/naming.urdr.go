@@ -10,9 +10,15 @@ import (
 )
 
 // NewUserServiceCreateCommand binds UserServiceCreateRequest to the stream and the handler: the stream id is
-// its reset and its command id is its string.
-func NewUserServiceCreateCommand[S urdr.State[S, E], E proto.Message](stream *urdr.Stream[S, E], decide urdr.Decide[S, E, *UserServiceCreateRequest]) *urdr.Command[S, *UserServiceCreateRequest] {
-	return urdr.NewCommand(stream, (*UserServiceCreateRequest).GetReset, decide, urdr.WithCommandID((*UserServiceCreateRequest).GetString))
+// its reset and its command id is its string. opts are the command's other options.
+func NewUserServiceCreateCommand[S urdr.State[S, E], E proto.Message](stream *urdr.Stream[S, E], decide urdr.Decide[S, E, *UserServiceCreateRequest], opts ...urdr.CommandOption[*UserServiceCreateRequest]) *urdr.Command[S, *UserServiceCreateRequest] {
+	return urdr.NewCommand(stream, (*UserServiceCreateRequest).GetReset, decide, append([]urdr.CommandOption[*UserServiceCreateRequest]{urdr.WithCommandID((*UserServiceCreateRequest).GetString)}, opts...)...)
+}
+
+// NewUserServiceCreateCommandWith is NewUserServiceCreateCommand for a handler with an input, which load loads
+// once per run of the command (urdr.NewCommandWith).
+func NewUserServiceCreateCommandWith[S urdr.State[S, E], E proto.Message, I any](stream *urdr.Stream[S, E], load urdr.Load[*UserServiceCreateRequest, I], decide urdr.DecideWith[S, E, *UserServiceCreateRequest, I], opts ...urdr.CommandOption[*UserServiceCreateRequest]) *urdr.Command[S, *UserServiceCreateRequest] {
+	return urdr.NewCommandWith(stream, (*UserServiceCreateRequest).GetReset, load, decide, append([]urdr.CommandOption[*UserServiceCreateRequest]{urdr.WithCommandID((*UserServiceCreateRequest).GetString)}, opts...)...)
 }
 
 // RespondUserServiceCreate makes the command the Create RPC, answering with the stream's version
@@ -47,9 +53,15 @@ func (c UserServiceCommands) Create(ctx context.Context, req *UserServiceCreateR
 }
 
 // NewOrderServiceCreateCommand binds OrderServiceCreateRequest to the stream and the handler: the stream id is
-// its order_id.
-func NewOrderServiceCreateCommand[S urdr.State[S, E], E proto.Message](stream *urdr.Stream[S, E], decide urdr.Decide[S, E, *OrderServiceCreateRequest]) *urdr.Command[S, *OrderServiceCreateRequest] {
-	return urdr.NewCommand(stream, (*OrderServiceCreateRequest).GetOrderId, decide)
+// its order_id. opts are the command's other options.
+func NewOrderServiceCreateCommand[S urdr.State[S, E], E proto.Message](stream *urdr.Stream[S, E], decide urdr.Decide[S, E, *OrderServiceCreateRequest], opts ...urdr.CommandOption[*OrderServiceCreateRequest]) *urdr.Command[S, *OrderServiceCreateRequest] {
+	return urdr.NewCommand(stream, (*OrderServiceCreateRequest).GetOrderId, decide, opts...)
+}
+
+// NewOrderServiceCreateCommandWith is NewOrderServiceCreateCommand for a handler with an input, which load loads
+// once per run of the command (urdr.NewCommandWith).
+func NewOrderServiceCreateCommandWith[S urdr.State[S, E], E proto.Message, I any](stream *urdr.Stream[S, E], load urdr.Load[*OrderServiceCreateRequest, I], decide urdr.DecideWith[S, E, *OrderServiceCreateRequest, I], opts ...urdr.CommandOption[*OrderServiceCreateRequest]) *urdr.Command[S, *OrderServiceCreateRequest] {
+	return urdr.NewCommandWith(stream, (*OrderServiceCreateRequest).GetOrderId, load, decide, opts...)
 }
 
 // RespondOrderServiceCreate makes the command the Create RPC, answering with the stream's version

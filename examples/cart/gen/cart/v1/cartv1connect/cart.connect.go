@@ -24,6 +24,8 @@ const (
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
+	// CartServiceCreateCartProcedure is the procedure name of the CartService's CreateCart RPC.
+	CartServiceCreateCartProcedure = "/cart.v1.CartService/CreateCart"
 	// CartServiceAddItemProcedure is the procedure name of the CartService's AddItem RPC.
 	CartServiceAddItemProcedure = "/cart.v1.CartService/AddItem"
 	// CartServiceRemoveItemProcedure is the procedure name of the CartService's RemoveItem RPC.
@@ -35,6 +37,13 @@ const (
 )
 
 var (
+	cartServiceCreateCartSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_cart_v1_cart_proto.Services().ByName("CartService").Methods().ByName("CreateCart"),
+			Procedure:  CartServiceCreateCartProcedure,
+		}
+	})
 	cartServiceAddItemSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -67,6 +76,7 @@ var (
 
 // CartServiceClient is a client for the cart.v1.CartService service.
 type CartServiceClient interface {
+	CreateCart(context.Context, *v1.CreateCartRequest) (*v1.CreateCartResponse, error)
 	AddItem(context.Context, *v1.AddItemRequest) (*v1.AddItemResponse, error)
 	RemoveItem(context.Context, *v1.RemoveItemRequest) (*v1.RemoveItemResponse, error)
 	GetCart(context.Context, *v1.GetCartRequest) (*v1.GetCartResponse, error)
@@ -81,6 +91,7 @@ func NewCartServiceClient(client *connect.Client) CartServiceClient {
 
 // CartServiceHandler is an implementation of the cart.v1.CartService service.
 type CartServiceHandler interface {
+	CreateCart(context.Context, *v1.CreateCartRequest) (*v1.CreateCartResponse, error)
 	AddItem(context.Context, *v1.AddItemRequest) (*v1.AddItemResponse, error)
 	RemoveItem(context.Context, *v1.RemoveItemRequest) (*v1.RemoveItemResponse, error)
 	GetCart(context.Context, *v1.GetCartRequest) (*v1.GetCartResponse, error)
@@ -91,6 +102,7 @@ type CartServiceHandler interface {
 func RegisterCartServiceHandler(server *connect.Server, svc CartServiceHandler) {
 	adapter := cartServiceHandler{svc: svc}
 	server.Register(
+		connect.Method{Spec: cartServiceCreateCartSpec(), Handler: adapter.createCart},
 		connect.Method{Spec: cartServiceAddItemSpec(), Handler: adapter.addItem},
 		connect.Method{Spec: cartServiceRemoveItemSpec(), Handler: adapter.removeItem},
 		connect.Method{Spec: cartServiceGetCartSpec(), Handler: adapter.getCart},
@@ -100,6 +112,10 @@ func RegisterCartServiceHandler(server *connect.Server, svc CartServiceHandler) 
 
 // UnimplementedCartServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedCartServiceHandler struct{}
+
+func (UnimplementedCartServiceHandler) CreateCart(context.Context, *v1.CreateCartRequest) (*v1.CreateCartResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "cart.v1.CartService.CreateCart is not implemented")
+}
 
 func (UnimplementedCartServiceHandler) AddItem(context.Context, *v1.AddItemRequest) (*v1.AddItemResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "cart.v1.CartService.AddItem is not implemented")
@@ -119,6 +135,14 @@ func (UnimplementedCartServiceHandler) GetTotals(context.Context, *v1.GetTotalsR
 
 type cartServiceClient struct {
 	client *connect.Client
+}
+
+func (c *cartServiceClient) CreateCart(ctx context.Context, req *v1.CreateCartRequest) (*v1.CreateCartResponse, error) {
+	var res v1.CreateCartResponse
+	if err := c.client.CallUnary(ctx, cartServiceCreateCartSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
 }
 
 func (c *cartServiceClient) AddItem(ctx context.Context, req *v1.AddItemRequest) (*v1.AddItemResponse, error) {
@@ -154,6 +178,18 @@ func (c *cartServiceClient) GetTotals(ctx context.Context, req *v1.GetTotalsRequ
 }
 
 type cartServiceHandler struct{ svc CartServiceHandler }
+
+func (h cartServiceHandler) createCart(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.CreateCartRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.CreateCart(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
 
 func (h cartServiceHandler) addItem(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
 	var req v1.AddItemRequest
