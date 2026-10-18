@@ -981,10 +981,11 @@ database as the admin server's does: it lists what the processes recorded
 running the application, and `Application.version` is the latest
 process's. A running process records it again every ten minutes. A
 stream type, projection or reactor comes with when a process last
-recorded it (`last_seen_at`), in the version first seen last of those
-recorded in the twenty minutes before that, so that while two versions
-run side by side it is the newer, and after a rollback the older once the
-newer stops. One last recorded more than an hour before the latest
+recorded it (`last_seen_at`), in the version whose descriptor was first
+seen last of those recorded in the twenty minutes before that: while two
+versions run side by side it is usually the newer (not when the newer
+brings back an older descriptor), and after a rollback the older once
+the newer stops. One last recorded more than an hour before the latest
 recording is left out, as one a deploy removed or renamed: status no
 longer lists it, rebuilding it is NotFound, and the events of a stream
 type left out are not read. A union is the version first seen last,
@@ -1108,9 +1109,10 @@ not run goes on in another, and two processes running the same one take
 turns; `Await` works in a process that does not run the projection, as do
 `Status` and `Check` (which reports the projections stopped in its own
 process). What
-no process runs falls behind, which `Status` shows. When it starts, `Run`
-records what the application registered (what `GetApplication` reports)
-in the database, retrying while the database is down or not migrated, so
+no process runs falls behind, which `Status` shows. When it starts, and
+every ten minutes while it runs, `Run` records what the application
+registered (what `GetApplication` reports) in the database, retrying
+while the database is down or not migrated, so
 that a console reading the database alone shows it; a version that
 changes is recorded beside the earlier ones, so that a rolling deploy
 does not flip between them. An event union's version covers its file and
@@ -1338,8 +1340,9 @@ module.
   no process claimed within `store.RequestExpiry` as expired, by the
   clock the adapter keeps; purge old finished ones.
 - Record the registry entries `Run` gives, a row for each kind, name and
-  digest, updating when one was last seen; return them all, by kind, name
-  and when first seen.
+  digest, updating when one was last seen; return them all without their
+  data, by kind, name and when first seen, and the data of those asked
+  for.
 
 A stored command outcome's `Rejection` is a binary `google.rpc.Status`
 (code, message and `Any` details), or empty for success. Adapters preserve

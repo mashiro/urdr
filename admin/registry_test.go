@@ -43,8 +43,13 @@ func TestInUse(t *testing.T) {
 		}, []string{"projection p a", "union u a"}, "a"},
 		{"while the application is down, what it ran stays", []store.RegistryEntry{
 			entry(store.KindProjection, "p", "a", ago(96*time.Hour), ago(72*time.Hour)),
+			entry(store.KindReactor, "r", "a", ago(200*time.Hour), ago(72*time.Hour+time.Hour)),
 			entry(store.KindReactor, "r", "b", ago(96*time.Hour), ago(72*time.Hour+time.Minute)),
 		}, []string{"projection p a", "reactor r b"}, "a"},
+		{"a name last recorded within the hour, by itself", []store.RegistryEntry{
+			entry(store.KindProjection, "p", "a", ago(48*time.Hour), now),
+			entry(store.KindProjection, "q", "a", ago(48*time.Hour), ago(40*time.Minute)),
+		}, []string{"projection p a", "projection q a"}, "a"},
 	} {
 		got, version := inUse(tc.entries)
 		var names []string

@@ -211,9 +211,12 @@ type Store interface {
 	// the times are the adapter's.
 	Register(ctx context.Context, entries []RegistryEntry) error
 
-	// Registry returns every entry recorded, by kind, name and when it was
-	// first seen.
+	// Registry returns every entry recorded, without its Data, by kind,
+	// name and when it was first seen.
 	Registry(ctx context.Context) ([]RegistryEntry, error)
+	// RegistryData sets the Data of the entries, recorded with their kinds,
+	// names and digests.
+	RegistryData(ctx context.Context, entries []RegistryEntry) error
 
 	// Overdue counts the scheduled commands that are due and not yet run.
 	Overdue(ctx context.Context) (int, error)

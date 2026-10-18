@@ -9,7 +9,7 @@ import (
 
 // alive is how long after a version was last recorded it may still be
 // running: a running process records it every adminsvc.RecordEvery, and
-// once more after a recording fails and is retried.
+// retries a recording that fails for up to as long again.
 const alive = 2 * adminsvc.RecordEvery
 
 // inUse returns, by kind and name, the version in use of each kind and
@@ -21,7 +21,8 @@ const alive = 2 * adminsvc.RecordEvery
 // still reads older events after a rollback. For the other kinds it is the
 // one first seen last of those still running (recorded within alive of
 // the last recording of the name), so that while two versions run side by
-// side, as in a rolling deploy, it is the newer, and after a rollback the
+// side, as in a rolling deploy, it is usually the newer (a descriptor
+// first seen in an older release keeps its time), and after a rollback the
 // older once the newer stops. A stream type, projection or reactor last
 // recorded more than adminsvc.ForgetAfter before the latest recording is
 // left out: no process runs it any more. While the application is down

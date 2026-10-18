@@ -1059,7 +1059,7 @@ func (s *Store) Register(ctx context.Context, entries []store.RegistryEntry) err
 // Registry implements store.Store.
 func (s *Store) Registry(ctx context.Context) ([]store.RegistryEntry, error) {
 	rows, err := s.reader(ctx).QueryContext(ctx, `
-		SELECT kind, name, digest, data, version, first_seen_at, last_seen_at
+		SELECT kind, name, digest, version, first_seen_at, last_seen_at
 		FROM urdr_registry
 		ORDER BY kind, name, first_seen_at, digest`)
 	if err != nil {
@@ -1070,13 +1070,24 @@ func (s *Store) Registry(ctx context.Context) ([]store.RegistryEntry, error) {
 	for rows.Next() {
 		var e store.RegistryEntry
 		var first, last int64
-		if err := rows.Scan(&e.Kind, &e.Name, &e.Digest, &e.Data, &e.Version, &first, &last); err != nil {
+		if err := rows.Scan(&e.Kind, &e.Name, &e.Digest, &e.Version, &first, &last); err != nil {
 			return nil, err
 		}
 		e.FirstSeenAt, e.LastSeenAt = fromMicros(first), fromMicros(last)
 		entries = append(entries, e)
 	}
 	return entries, rows.Err()
+}
+
+// RegistryData implements store.Store.
+func (s *Store) RegistryData(ctx context.Context, entries []store.RegistryEntry) error {
+	for i, e := range entries {
+		if err := s.reader(ctx).QueryRowContext(ctx, `SELECT data FROM urdr_registry WHERE kind = ?1 AND name = ?2 AND digest = ?3`,
+			string(e.Kind), e.Name, e.Digest).Scan(&entries[i].Data); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // requestColumns are the columns scanRequest reads, in its order.

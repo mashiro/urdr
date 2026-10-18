@@ -99,6 +99,9 @@ func (a *standalone) Application(ctx context.Context) (*urdrv1.Application, erro
 		return nil, engine.Failure(err)
 	}
 	entries, version := inUse(entries)
+	if err := a.store.RegistryData(ctx, entries); err != nil {
+		return nil, engine.Failure(err)
+	}
 	var b urdrv1.Application_builder
 	for _, e := range entries {
 		seen := timestamppb.New(e.LastSeenAt)

@@ -38,6 +38,9 @@ func TestRunRecordsWhatTheAppRegistered(t *testing.T) {
 		}
 		return len(entries) > 0
 	})
+	if err := s.RegistryData(ctx, entries); err != nil {
+		t.Fatal(err)
+	}
 	type key struct {
 		kind store.Kind
 		name string
@@ -140,6 +143,14 @@ func TestTheRegistryReturnsEveryEntry(t *testing.T) {
 	register("a")
 	got, err := s.Registry(ctx)
 	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range got {
+		if e.Data != nil {
+			t.Errorf("entry %s %s has its data", e.Name, e.Digest)
+		}
+	}
+	if err := s.RegistryData(ctx, got); err != nil {
 		t.Fatal(err)
 	}
 	var digests []string
