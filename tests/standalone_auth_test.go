@@ -97,11 +97,9 @@ func TestStandaloneAuthenticatesTheOperatorsAndTheViewers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := bob.GetRequest(ctx, urdrv1.GetRequestRequest_builder{Id: rebuilt.GetRequestId()}.Build())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r.GetRequest().GetActor() != "alice" {
+	// Waited for: run after the projection stops below, the rebuild would
+	// start it again.
+	if r := awaitRequest(t, bob, rebuilt.GetRequestId()); r.GetActor() != "alice" {
 		t.Errorf("request = %v, want it requested by alice", r)
 	}
 	// What Standalone does itself is recorded as by the user too.
