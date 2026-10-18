@@ -37,6 +37,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -64,19 +65,22 @@ type cli struct {
 	headers http.Header
 	json    bool
 	timeout time.Duration
+	// timeoutCtx is the command's context under --timeout, or nil.
+	timeoutCtx context.Context
 
 	stdout, stderr io.Writer
 }
 
 // run runs the command line args and returns the exit code: 0, or 1 when
-// it failed.
+// it failed. urfave/cli exits the process itself, with its own code, on an
+// error that carries one (3 for an unknown help topic).
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	c := &cli{stdout: stdout, stderr: stderr}
 	err := c.command().Run(ctx, append([]string{"urdr"}, args...))
 	if err == nil {
 		return 0
 	}
-	if connect.CodeOf(err) == connect.CodeDeadlineExceeded && c.timeout > 0 {
+	if c.timeoutCtx != nil && errors.Is(c.timeoutCtx.Err(), context.DeadlineExceeded) {
 		err = fmt.Errorf("%w (gave up after --timeout %s; --timeout 0 waits as long as it takes)", err, c.timeout)
 	}
 	_, _ = fmt.Fprintf(stderr, "urdr: %v\n", err)
@@ -121,6 +125,7 @@ func (c *cli) command() *ucli.Command {
 			c.headers = parseHeaders(cmd.StringSlice("header"))
 			if c.timeout > 0 {
 				ctx, cancel = context.WithTimeout(ctx, c.timeout)
+				c.timeoutCtx = ctx
 			}
 			return ctx, nil
 		},

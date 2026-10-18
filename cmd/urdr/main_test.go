@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,7 +20,6 @@ import (
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 	"connectrpc.com/grpcreflect/v2"
-	ucli "github.com/urfave/cli/v3"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -35,6 +36,8 @@ type fakeAdmin struct {
 
 	// unknown adds an event of a type reflection does not know to a page.
 	unknown bool
+	// statusErr is GetStatus's error, if any.
+	statusErr error
 
 	mu          sync.Mutex
 	calls       []string
@@ -54,6 +57,9 @@ func (f *fakeAdmin) record(ctx context.Context, call string) {
 
 func (f *fakeAdmin) GetStatus(ctx context.Context, _ *urdrv1.GetStatusRequest) (*urdrv1.GetStatusResponse, error) {
 	f.record(ctx, "GetStatus")
+	if f.statusErr != nil {
+		return nil, f.statusErr
+	}
 	return urdrv1.GetStatusResponse_builder{
 		Projections: []*urdrv1.Progress{
 			urdrv1.Progress_builder{Name: "ledger", Position: 12, Behind: 3, Lag: durationpb.New(1500 * time.Millisecond), Skipped: 1, Error: "no\ttable\n", Stopped: true}.Build(),
@@ -153,8 +159,9 @@ func serve(t *testing.T, f *fakeAdmin, reflect bool) string {
 }
 
 func TestMain(m *testing.M) {
-	// urfave/cli exits on some errors; urdr's tests read the error instead.
-	ucli.OsExiter = func(int) {}
+	if os.Getenv("URDR_TEST_MAIN") == "1" {
+		main() // the command, for the tests of how it exits
+	}
 	os.Exit(m.Run())
 }
 
@@ -280,6 +287,15 @@ func TestACommandGivesUpAfterTheTimeout(t *testing.T) {
 	}
 }
 
+func TestAServersDeadlineIsNotTheTimeouts(t *testing.T) {
+	t.Parallel()
+	addr := serve(t, &fakeAdmin{statusErr: connect.Errorf(connect.CodeDeadlineExceeded, "the query timed out")}, false)
+	code, _, stderr := urdr(t, "--addr", addr, "status")
+	if code != 1 || !strings.Contains(stderr, "the query timed out") || strings.Contains(stderr, "--timeout") {
+		t.Errorf("exit code %d, stderr %q", code, stderr)
+	}
+}
+
 func TestSkippedListsTheEvents(t *testing.T) {
 	t.Parallel()
 	addr := serve(t, &fakeAdmin{}, false)
@@ -374,7 +390,6 @@ func TestReadShowsTheEventsUndecodedWithoutReflection(t *testing.T) {
 func TestAWrongCommandLineExitsWithUsage(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{
-		{"nothing"},
 		{"rebuild"},
 		{"retry", "mailer"},
 		{"read", "account", "42", "--limit", "x"},
@@ -382,7 +397,6 @@ func TestAWrongCommandLineExitsWithUsage(t *testing.T) {
 		{"read", "--limit", "4294967296", "account", "42"},
 		{"retry", "mailer", "seven"},
 		{"-H", "Bad Name: v", "status"},
-		{"help", "nothing"},
 	} {
 		code, stdout, stderr := urdr(t, args...)
 		if code != 1 || !strings.Contains(stderr, "urdr: ") {
@@ -397,6 +411,19 @@ func TestAWrongCommandLineExitsWithUsage(t *testing.T) {
 	for _, args := range [][]string{{"help", "read"}, {"read", "-h"}} {
 		if code, stdout, _ := urdr(t, args...); code != 0 || !strings.Contains(stdout, "urdr read [options] stream-type stream-id") {
 			t.Errorf("%q: exit code %d, stdout %q", args, code, stdout)
+		}
+	}
+}
+
+func TestAnUnknownCommandExitsWithUrfaveCLIsCode(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{{"nothing"}, {"help", "nothing"}} {
+		cmd := exec.Command(os.Args[0], args...)
+		cmd.Env = append(os.Environ(), "URDR_TEST_MAIN=1")
+		out, err := cmd.CombinedOutput()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 3 || !strings.Contains(string(out), "No help topic for 'nothing'") {
+			t.Errorf("%q: %v, output %q", args, err, out)
 		}
 	}
 }
