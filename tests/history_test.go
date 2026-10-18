@@ -1,11 +1,14 @@
 package urdr_test
 
 import (
+	"bytes"
 	"context"
 	"math"
 	"testing"
 
 	"connectrpc.com/connect/v2"
+
+	"github.com/mashiro/urdr/store"
 )
 
 func TestHistoryReadsAStreamsEvents(t *testing.T) {
@@ -162,6 +165,38 @@ func TestHistoryTakesVersionsAbove32Bits(t *testing.T) {
 		page, err := f.accounts.History(ctx, "1", after, 2)
 		if err != nil || len(page.Events) != 0 || page.More {
 			t.Errorf("after %d: %v %v", after, page, err)
+		}
+	}
+}
+
+func TestLoadingDataOnlyReadsTheVersionsAndData(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.migrate(t)
+	for _, amount := range []int64{1, 2, 3} {
+		if _, err := f.deposit.Execute(ctx, depositReq("1", amount)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := f.another()
+	ref := store.StreamRef{Type: "account", ID: "1"}
+	all, err := st.Load(ctx, ref, store.Range{After: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bare, err := st.Load(ctx, ref, store.Range{After: 1, DataOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 2 || len(bare) != 2 {
+		t.Fatalf("loaded %d and %d events, want 2 each", len(all), len(bare))
+	}
+	for i, r := range bare {
+		want := store.Record{Stream: ref, Version: all[i].Version, Data: all[i].Data}
+		if r.Stream != want.Stream || r.Version != want.Version || !bytes.Equal(r.Data, want.Data) ||
+			r.Position != 0 || r.Case != "" || r.Metadata != (store.Metadata{}) || !r.RecordedAt.IsZero() {
+			t.Errorf("data-only record %d = %+v, want only %+v", i, r, want)
 		}
 	}
 }

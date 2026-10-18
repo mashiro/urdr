@@ -37,7 +37,8 @@ var schema string
 
 // Store stores urdr's events in a SQLite database.
 type Store struct {
-	db *sql.DB
+	db    *sql.DB
+	stmts stmts
 
 	mu        sync.Mutex
 	listeners map[*listener]struct{}
@@ -83,7 +84,7 @@ func Open(path string, opts ...Option) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Store{db: db, listeners: map[*listener]struct{}{}, locks: map[string]chan struct{}{}}, nil
+	return &Store{db: db, stmts: stmts{db: db, m: map[string]*sql.Stmt{}}, listeners: map[*listener]struct{}{}, locks: map[string]chan struct{}{}}, nil
 }
 
 // fileURI is the SQLite URI of the file at path: what SQLite would read
@@ -100,6 +101,7 @@ func (s *Store) DB() *sql.DB {
 
 // Close closes the database.
 func (s *Store) Close() error {
+	s.stmts.close()
 	return s.db.Close()
 }
 
@@ -157,20 +159,24 @@ func scanRecord(rows interface{ Scan(...any) error }, r *store.Record) error {
 	return err
 }
 
-// querier is a *sql.DB or a *sql.Tx.
+// querier runs statements: the store's database or a transaction, prepared
+// (Store.on).
 type querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-func queryRecords(ctx context.Context, q querier, query string, args ...any) ([]store.Record, error) {
+// queryRecords reads the records a query selects: up to limit of them, or
+// all of them when limit is 0 or less.
+func queryRecords(ctx context.Context, q querier, limit int, query string, args ...any) ([]store.Record, error) {
 	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	var records []store.Record
-	for rows.Next() {
+	for (limit <= 0 || len(records) < limit) && rows.Next() {
 		var r store.Record
 		if err := scanRecord(rows, &r); err != nil {
 			return nil, err
@@ -192,15 +198,30 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 	if r.Newest {
 		order = "DESC"
 	}
-	// LIMIT -1 is no limit.
-	limit := -1
-	if r.Limit > 0 {
-		limit = r.Limit
-	}
-	return queryRecords(ctx, s.reader(ctx), `
-		SELECT `+recordColumns+` FROM urdr_events
+	// The limit is applied while reading, which stops SQLite walking the
+	// index, rather than in the statement: a limit the caller chooses
+	// would make a statement for each, each prepared and kept.
+	where := ` FROM urdr_events
 		WHERE stream_type = ? AND stream_id = ? AND version > ? AND (? = 0 OR version < ?)
-		ORDER BY version `+order+` LIMIT ?`, stream.Type, stream.ID, int64(r.After), int64(r.Before), int64(r.Before), limit)
+		ORDER BY version ` + order
+	args := []any{stream.Type, stream.ID, int64(r.After), int64(r.Before), int64(r.Before)}
+	if !r.DataOnly {
+		return queryRecords(ctx, s.reader(ctx), r.Limit, `SELECT `+recordColumns+where, args...)
+	}
+	rows, err := s.reader(ctx).QueryContext(ctx, `SELECT version, data`+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var records []store.Record
+	for (r.Limit <= 0 || len(records) < r.Limit) && rows.Next() {
+		rec := store.Record{Stream: stream}
+		if err := rows.Scan(&rec.Version, &rec.Data); err != nil {
+			return nil, err
+		}
+		records = append(records, rec)
+	}
+	return records, rows.Err()
 }
 
 // Event implements store.Store.
@@ -232,7 +253,7 @@ func (s *Store) LoadSnapshot(ctx context.Context, stream store.StreamRef, stateV
 // SaveSnapshot implements store.Store.
 func (s *Store) SaveSnapshot(ctx context.Context, stream store.StreamRef, stateVersion string, snap store.Snapshot) error {
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `
+		_, err := s.on(tx).ExecContext(ctx, `
 			INSERT INTO urdr_snapshots (stream_type, stream_id, state_version, version, data)
 			VALUES (?, ?, ?, ?, ?)
 			ON CONFLICT (stream_type, stream_id, state_version) DO UPDATE
@@ -250,7 +271,7 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 		records = nil
 		for _, w := range a.Writes {
 			var deleted bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM urdr_deleted WHERE stream_type = ? AND stream_id = ?)`,
+			if err := s.on(tx).QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM urdr_deleted WHERE stream_type = ? AND stream_id = ?)`,
 				w.Stream.Type, w.Stream.ID).Scan(&deleted); err != nil {
 				return err
 			}
@@ -259,7 +280,7 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 			}
 		}
 		if a.Outcome != nil {
-			if err := reserve(ctx, tx, *a.Outcome, a.Retention); err != nil {
+			if err := reserve(ctx, s.on(tx), *a.Outcome, a.Retention); err != nil {
 				return err
 			}
 		}
@@ -270,7 +291,7 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 			for i, e := range w.Events {
 				r := store.Record{Stream: w.Stream, Version: w.Expected + uint64(i) + 1, Data: e.Data, Case: e.Case,
 					TraceContext: a.TraceContext, Metadata: m, RecordedAt: fromMicros(at)}
-				err := tx.QueryRowContext(ctx, `
+				err := s.on(tx).QueryRowContext(ctx, `
 					INSERT INTO urdr_events (stream_type, stream_id, version, event, data, recorded_at, trace_context,
 						command, run_id, caused_by, correlation_id, actor)
 					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING position`,
@@ -301,7 +322,7 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 			if err != nil {
 				return err
 			}
-			_, err = tx.ExecContext(ctx, `UPDATE urdr_commands SET version = ?, position = ?, others = ? WHERE key = ?`,
+			_, err = s.on(tx).ExecContext(ctx, `UPDATE urdr_commands SET version = ?, position = ?, others = ? WHERE key = ?`,
 				int64(versions[0].Version), int64(position), others, a.Outcome.Key)
 			return err
 		}
@@ -333,14 +354,14 @@ func encodeOthers(streams []store.StreamVersion) (string, error) {
 func (s *Store) Delete(ctx context.Context, stream store.StreamRef, followers []string) error {
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var last int64
-		if err := tx.QueryRowContext(ctx, `SELECT coalesce(max(position), 0) FROM urdr_events WHERE stream_type = ? AND stream_id = ?`,
+		if err := s.on(tx).QueryRowContext(ctx, `SELECT coalesce(max(position), 0) FROM urdr_events WHERE stream_type = ? AND stream_id = ?`,
 			stream.Type, stream.ID).Scan(&last); err != nil {
 			return err
 		}
 		if last > 0 {
 			for _, name := range followers {
 				var position int64
-				err := tx.QueryRowContext(ctx, `SELECT position FROM urdr_projections WHERE name = ?`, name).Scan(&position)
+				err := s.on(tx).QueryRowContext(ctx, `SELECT position FROM urdr_projections WHERE name = ?`, name).Scan(&position)
 				if err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return err
 				}
@@ -349,7 +370,7 @@ func (s *Store) Delete(ctx context.Context, stream store.StreamRef, followers []
 				}
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO urdr_deleted (stream_type, stream_id, deleted_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
+		if _, err := s.on(tx).ExecContext(ctx, `INSERT INTO urdr_deleted (stream_type, stream_id, deleted_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
 			stream.Type, stream.ID, now()); err != nil {
 			return err
 		}
@@ -357,7 +378,7 @@ func (s *Store) Delete(ctx context.Context, stream store.StreamRef, followers []
 			`DELETE FROM urdr_events WHERE stream_type = ? AND stream_id = ?`,
 			`DELETE FROM urdr_snapshots WHERE stream_type = ? AND stream_id = ?`,
 		} {
-			if _, err := tx.ExecContext(ctx, q, stream.Type, stream.ID); err != nil {
+			if _, err := s.on(tx).ExecContext(ctx, q, stream.Type, stream.ID); err != nil {
 				return err
 			}
 		}
@@ -368,14 +389,14 @@ func (s *Store) Delete(ctx context.Context, stream store.StreamRef, followers []
 // Reject implements store.Store.
 func (s *Store) Reject(ctx context.Context, o store.Outcome, retention time.Duration) error {
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		return reserve(ctx, tx, o, retention)
+		return reserve(ctx, s.on(tx), o, retention)
 	})
 }
 
 // reserve records an outcome, replacing an expired one with the same key.
-func reserve(ctx context.Context, tx *sql.Tx, o store.Outcome, retention time.Duration) error {
+func reserve(ctx context.Context, q querier, o store.Outcome, retention time.Duration) error {
 	if retention > 0 {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_commands WHERE key = ? AND recorded_at < ?`,
+		if _, err := q.ExecContext(ctx, `DELETE FROM urdr_commands WHERE key = ? AND recorded_at < ?`,
 			o.Key, now()-retention.Microseconds()); err != nil {
 			return err
 		}
@@ -385,7 +406,7 @@ func reserve(ctx context.Context, tx *sql.Tx, o store.Outcome, retention time.Du
 		return err
 	}
 	first := o.Streams[0]
-	_, err = tx.ExecContext(ctx, `
+	_, err = q.ExecContext(ctx, `
 		INSERT INTO urdr_commands (key, stream_type, stream_id, command, version, position, rejection, others, recorded_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		o.Key, first.Stream.Type, first.Stream.ID, o.Command, int64(first.Version), int64(o.Position), o.Rejection, others, now())
@@ -465,12 +486,12 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 	}
 	var n int
 	err := s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		position, err := projectionPosition(ctx, tx, projection)
+		position, err := projectionPosition(ctx, s.on(tx), projection)
 		if err != nil {
 			return err
 		}
-		records, err := queryRecords(ctx, tx, `SELECT `+recordColumns+` FROM urdr_events WHERE position > ? ORDER BY position LIMIT ?`,
-			position, limit)
+		records, err := queryRecords(ctx, s.on(tx), 0, `SELECT `+recordColumns+` FROM urdr_events WHERE position > ? ORDER BY position`+limitTo(limit),
+			position)
 		if err != nil {
 			return err
 		}
@@ -503,8 +524,8 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 	if err != nil {
 		return 0, 0, false, err
 	}
-	records, err := queryRecords(ctx, s.reader(ctx), `SELECT `+recordColumns+` FROM urdr_events WHERE position > ? ORDER BY position LIMIT ?`,
-		from, limit)
+	records, err := queryRecords(ctx, s.reader(ctx), 0, `SELECT `+recordColumns+` FROM urdr_events WHERE position > ? ORDER BY position`+limitTo(limit),
+		from)
 	if err != nil {
 		return 0, 0, false, err
 	}
@@ -521,7 +542,7 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 					return err
 				}
 			}
-			at, err := projectionPosition(ctx, tx, reactor)
+			at, err := projectionPosition(ctx, s.on(tx), reactor)
 			if err != nil {
 				return err
 			}
@@ -557,7 +578,7 @@ func (s *Store) RetryReaction(ctx context.Context, name string, position uint64,
 	if !skipped {
 		return store.ErrNotSkipped
 	}
-	records, err := queryRecords(ctx, s.reader(ctx), `SELECT `+recordColumns+` FROM urdr_events WHERE position = ?`, int64(position))
+	records, err := queryRecords(ctx, s.reader(ctx), 0, `SELECT `+recordColumns+` FROM urdr_events WHERE position = ?`, int64(position))
 	if err != nil {
 		return err
 	}
@@ -568,7 +589,7 @@ func (s *Store) RetryReaction(ctx context.Context, name string, position uint64,
 		}
 	}
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_skipped WHERE name = ? AND position = ?`, name, int64(position)); err != nil {
+		if _, err := s.on(tx).ExecContext(ctx, `DELETE FROM urdr_skipped WHERE name = ? AND position = ?`, name, int64(position)); err != nil {
 			return err
 		}
 		if write == nil {
@@ -618,18 +639,30 @@ func projectionPosition(ctx context.Context, q querier, name string) (int64, err
 // failure at or before it, and announcing NoticeResumed when that failure
 // had stopped it, so that the processes stopped on it go on.
 func (s *Store) setPosition(ctx context.Context, tx *sql.Tx, name string, position uint64) error {
-	var stopped bool
-	if err := tx.QueryRowContext(ctx, `
-		SELECT coalesce(max(stopped), 0) FROM urdr_failures WHERE name = ? AND position <= ?`, name, int64(position)).Scan(&stopped); err != nil {
+	rows, err := s.on(tx).QueryContext(ctx, `DELETE FROM urdr_failures WHERE name = ? AND position <= ? RETURNING stopped`, name, int64(position))
+	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_failures WHERE name = ? AND position <= ?`, name, int64(position)); err != nil {
+	var stopped bool
+	for rows.Next() {
+		var st bool
+		if err := rows.Scan(&st); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		stopped = stopped || st
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
 		return err
 	}
 	if stopped {
 		s.announce(ctx, store.NoticeResumed)
 	}
-	_, err := tx.ExecContext(ctx, `
+	_, err = s.on(tx).ExecContext(ctx, `
 		INSERT INTO urdr_projections (name, position) VALUES (?, ?)
 		ON CONFLICT (name) DO UPDATE SET position = excluded.position`, name, int64(position))
 	return err
@@ -667,21 +700,25 @@ func (s *Store) ReadAfter(ctx context.Context, position uint64, limit int) ([]st
 			return nil, false, store.ErrUnknownPosition
 		}
 	}
-	records, err := queryRecords(ctx, s.reader(ctx), `SELECT `+recordColumns+` FROM urdr_events WHERE position > ? ORDER BY position LIMIT ?`,
-		int64(position), limit)
+	records, err := queryRecords(ctx, s.reader(ctx), 0, `SELECT `+recordColumns+` FROM urdr_events WHERE position > ? ORDER BY position`+limitTo(limit),
+		int64(position))
 	return records, false, err
 }
 
 // ReadLatest implements store.Store.
 func (s *Store) ReadLatest(ctx context.Context, limit int) ([]store.Record, error) {
-	records, err := queryRecords(ctx, s.reader(ctx), `SELECT `+recordColumns+` FROM urdr_events ORDER BY position DESC LIMIT ?`, limit)
+	if limit <= 0 {
+		return nil, nil
+	}
+	// The limit is applied while reading, as Load's is.
+	records, err := queryRecords(ctx, s.reader(ctx), limit, `SELECT `+recordColumns+` FROM urdr_events ORDER BY position DESC`)
 	slices.Reverse(records)
 	return records, err
 }
 
 // Skip implements store.Store.
 func (s *Store) Skip(ctx context.Context, tx *sql.Tx, name string, position uint64, reason string) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO urdr_skipped (name, position, error, recorded_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+	_, err := s.on(tx).ExecContext(ctx, `INSERT INTO urdr_skipped (name, position, error, recorded_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
 		name, int64(position), reason, now())
 	return err
 }
@@ -709,7 +746,7 @@ func (s *Store) Skipped(ctx context.Context, name string) ([]store.Skipped, erro
 // Retry implements store.Store.
 func (s *Store) Retry(ctx context.Context, name string, position uint64, apply func(context.Context, *sql.Tx, store.Record) error) error {
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `DELETE FROM urdr_skipped WHERE name = ? AND position = ?`, name, int64(position))
+		res, err := s.on(tx).ExecContext(ctx, `DELETE FROM urdr_skipped WHERE name = ? AND position = ?`, name, int64(position))
 		if err != nil {
 			return err
 		}
@@ -718,7 +755,7 @@ func (s *Store) Retry(ctx context.Context, name string, position uint64, apply f
 		} else if n == 0 {
 			return store.ErrNotSkipped
 		}
-		records, err := queryRecords(ctx, tx, `SELECT `+recordColumns+` FROM urdr_events WHERE position = ?`, int64(position))
+		records, err := queryRecords(ctx, s.on(tx), 0, `SELECT `+recordColumns+` FROM urdr_events WHERE position = ?`, int64(position))
 		if err != nil {
 			return err
 		}
@@ -738,7 +775,7 @@ func (s *Store) Reset(ctx context.Context, projection string, reset func(context
 		}
 		for _, q := range []string{`DELETE FROM urdr_projections WHERE name = ?`, `DELETE FROM urdr_skipped WHERE name = ?`,
 			`DELETE FROM urdr_failures WHERE name = ?`} {
-			if _, err := tx.ExecContext(ctx, q, projection); err != nil {
+			if _, err := s.on(tx).ExecContext(ctx, q, projection); err != nil {
 				return err
 			}
 		}
@@ -766,7 +803,7 @@ func (s *Store) ReportFailure(ctx context.Context, f store.Failure) (store.Failu
 		// another process may have passed it, or reset the projection,
 		// since this one failed on it.
 		at := now()
-		err := scanFailure(tx.QueryRowContext(ctx, `
+		err := scanFailure(s.on(tx).QueryRowContext(ctx, `
 			INSERT INTO urdr_failures (name, position, error, stopped, since, updated_at)
 			SELECT ?1, ?2, ?3, ?4, ?5, ?5
 			FROM (SELECT coalesce((SELECT position FROM urdr_projections WHERE name = ?1), 0) AS position) p
@@ -808,14 +845,14 @@ func (s *Store) Failures(ctx context.Context) ([]store.Failure, error) {
 func (s *Store) Resume(ctx context.Context, projection, actor string) error {
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var at int64
-		err := tx.QueryRowContext(ctx, `DELETE FROM urdr_failures WHERE name = ? AND stopped RETURNING position`, projection).Scan(&at)
+		err := s.on(tx).QueryRowContext(ctx, `DELETE FROM urdr_failures WHERE name = ? AND stopped RETURNING position`, projection).Scan(&at)
 		if errors.Is(err, sql.ErrNoRows) {
 			return store.ErrNotStopped
 		}
 		if err != nil {
 			return err
 		}
-		if err := recordDone(ctx, tx, store.RequestResume, projection, uint64(at), actor); err != nil {
+		if err := recordDone(ctx, s.on(tx), store.RequestResume, projection, uint64(at), actor); err != nil {
 			return err
 		}
 		s.announce(ctx, store.NoticeResumed)
@@ -824,9 +861,9 @@ func (s *Store) Resume(ctx context.Context, projection, actor string) error {
 }
 
 // recordDone records a request that succeeded as it was made.
-func recordDone(ctx context.Context, tx *sql.Tx, kind store.RequestKind, name string, position uint64, actor string) error {
+func recordDone(ctx context.Context, q querier, kind store.RequestKind, name string, position uint64, actor string) error {
 	at := now()
-	_, err := tx.ExecContext(ctx, `INSERT INTO urdr_requests (kind, name, position, actor, requested_at, finished_at) VALUES (?, ?, ?, ?, ?, ?)`,
+	_, err := q.ExecContext(ctx, `INSERT INTO urdr_requests (kind, name, position, actor, requested_at, finished_at) VALUES (?, ?, ?, ?, ?, ?)`,
 		string(kind), name, int64(position), actor, at, at)
 	return err
 }
@@ -836,7 +873,7 @@ func (s *Store) SkipFailed(ctx context.Context, projection string, position uint
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var at uint64
 		var reason string
-		err := tx.QueryRowContext(ctx, `SELECT position, error FROM urdr_failures WHERE name = ? AND stopped`, projection).Scan(&at, &reason)
+		err := s.on(tx).QueryRowContext(ctx, `SELECT position, error FROM urdr_failures WHERE name = ? AND stopped`, projection).Scan(&at, &reason)
 		if errors.Is(err, sql.ErrNoRows) {
 			return store.ErrNotStopped
 		}
@@ -846,12 +883,12 @@ func (s *Store) SkipFailed(ctx context.Context, projection string, position uint
 		if position != 0 && position != at {
 			return store.ErrNotStopped
 		}
-		from, err := projectionPosition(ctx, tx, projection)
+		from, err := projectionPosition(ctx, s.on(tx), projection)
 		if err != nil {
 			return err
 		}
 		var next int64
-		err = tx.QueryRowContext(ctx, `SELECT position FROM urdr_events WHERE position > ? ORDER BY position LIMIT 1`, from).Scan(&next)
+		err = s.on(tx).QueryRowContext(ctx, `SELECT position FROM urdr_events WHERE position > ? ORDER BY position LIMIT 1`, from).Scan(&next)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && uint64(next) != at {
 			return store.ErrNotStopped
 		}
@@ -861,7 +898,7 @@ func (s *Store) SkipFailed(ctx context.Context, projection string, position uint
 		if err := s.Skip(ctx, tx, projection, at, reason); err != nil {
 			return err
 		}
-		if err := recordDone(ctx, tx, store.RequestSkipFailed, projection, at, actor); err != nil {
+		if err := recordDone(ctx, s.on(tx), store.RequestSkipFailed, projection, at, actor); err != nil {
 			return err
 		}
 		s.announce(ctx, store.NoticeAdvanced)
@@ -886,10 +923,10 @@ func (s *Store) Replay(ctx context.Context, types []string, reset func(context.C
 		}
 		var position uint64
 		for {
-			records, err := queryRecords(ctx, tx, `
+			records, err := queryRecords(ctx, s.on(tx), 0, `
 				SELECT `+recordColumns+` FROM urdr_events
 				WHERE stream_type IN (SELECT value FROM json_each(?)) AND position > ?
-				ORDER BY position LIMIT ?`, string(typeList), int64(position), replayBatch)
+				ORDER BY position`+limitTo(replayBatch), string(typeList), int64(position))
 			if err != nil {
 				return err
 			}
@@ -911,7 +948,7 @@ func (s *Store) Schedule(ctx context.Context, sc store.Scheduled) error {
 
 // ChangeTimer implements store.Store.
 func (s *Store) ChangeTimer(ctx context.Context, tx *sql.Tx, c store.TimerChange) error {
-	res, err := tx.ExecContext(ctx, `
+	res, err := s.on(tx).ExecContext(ctx, `
 		INSERT INTO urdr_timers (timer, position) VALUES (?, ?)
 		ON CONFLICT (timer) DO UPDATE SET position = excluded.position
 		WHERE urdr_timers.position < excluded.position`,
@@ -922,7 +959,7 @@ func (s *Store) ChangeTimer(ctx context.Context, tx *sql.Tx, c store.TimerChange
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_schedule WHERE timer = ?`, c.Timer); err != nil {
+	if _, err := s.on(tx).ExecContext(ctx, `DELETE FROM urdr_schedule WHERE timer = ?`, c.Timer); err != nil {
 		return err
 	}
 	if c.Schedule == nil {
@@ -934,7 +971,7 @@ func (s *Store) ChangeTimer(ctx context.Context, tx *sql.Tx, c store.TimerChange
 // schedule records a command under the timer, or under none when timer is
 // empty, and announces it.
 func (s *Store) schedule(ctx context.Context, tx *sql.Tx, sc store.Scheduled, timer string) error {
-	_, err := tx.ExecContext(ctx, `
+	_, err := s.on(tx).ExecContext(ctx, `
 		INSERT INTO urdr_schedule (key, command, data, due_at, trace_context, caused_by, correlation_id, actor, timer)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''))
 		ON CONFLICT (key) DO NOTHING`, sc.Key, sc.Command, sc.Data, micros(sc.Due), sc.TraceContext,
@@ -965,11 +1002,11 @@ func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Dur
 	}
 	err := s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		t := now()
-		rows, err := tx.QueryContext(ctx, `
+		rows, err := s.on(tx).QueryContext(ctx, `
 			UPDATE urdr_schedule SET retry_at = ?
-			WHERE key IN (SELECT key FROM urdr_schedule WHERE coalesce(retry_at, due_at) <= ? ORDER BY coalesce(retry_at, due_at) LIMIT ?)
+			WHERE key IN (SELECT key FROM urdr_schedule WHERE coalesce(retry_at, due_at) <= ? ORDER BY coalesce(retry_at, due_at)`+limitTo(limit)+`)
 			RETURNING key, coalesce(timer, ''), command, data, due_at, trace_context, caused_by, correlation_id, actor`,
-			t+claim.Microseconds(), t, limit)
+			t+claim.Microseconds(), t)
 		if err != nil {
 			return err
 		}
@@ -992,7 +1029,7 @@ func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Dur
 		}
 		slices.SortFunc(due, func(a, b store.Scheduled) int { return a.Due.Compare(b.Due) })
 		var earliest sql.NullInt64
-		if err := tx.QueryRowContext(ctx, `SELECT min(coalesce(retry_at, due_at)) FROM urdr_schedule WHERE coalesce(retry_at, due_at) > ?`,
+		if err := s.on(tx).QueryRowContext(ctx, `SELECT min(coalesce(retry_at, due_at)) FROM urdr_schedule WHERE coalesce(retry_at, due_at) > ?`,
 			t).Scan(&earliest); err != nil {
 			return err
 		}
@@ -1010,7 +1047,7 @@ func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Dur
 // Unschedule implements store.Store.
 func (s *Store) Unschedule(ctx context.Context, key string) error {
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `DELETE FROM urdr_schedule WHERE key = ?`, key)
+		_, err := s.on(tx).ExecContext(ctx, `DELETE FROM urdr_schedule WHERE key = ?`, key)
 		return err
 	})
 }
@@ -1051,7 +1088,7 @@ func (s *Store) Schedules(ctx context.Context, f store.ScheduleFilter) ([]store.
 // CancelScheduled implements store.Store.
 func (s *Store) CancelScheduled(ctx context.Context, key, actor string) error {
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `DELETE FROM urdr_schedule WHERE key = ?`, key)
+		res, err := s.on(tx).ExecContext(ctx, `DELETE FROM urdr_schedule WHERE key = ?`, key)
 		if err != nil {
 			return err
 		}
@@ -1060,7 +1097,7 @@ func (s *Store) CancelScheduled(ctx context.Context, key, actor string) error {
 		} else if n == 0 {
 			return store.ErrNotScheduled
 		}
-		return recordDone(ctx, tx, store.RequestUnschedule, key, 0, actor)
+		return recordDone(ctx, s.on(tx), store.RequestUnschedule, key, 0, actor)
 	})
 }
 
@@ -1069,14 +1106,14 @@ func (s *Store) CancelScheduled(ctx context.Context, key, actor string) error {
 func (s *Store) PutOff(ctx context.Context, key string) error {
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var attempts int
-		if err := tx.QueryRowContext(ctx, `SELECT attempts FROM urdr_schedule WHERE key = ?`, key).Scan(&attempts); err != nil {
+		if err := s.on(tx).QueryRowContext(ctx, `SELECT attempts FROM urdr_schedule WHERE key = ?`, key).Scan(&attempts); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
 			return err
 		}
 		delay := min(time.Second<<min(attempts, 12), time.Hour)
-		_, err := tx.ExecContext(ctx, `UPDATE urdr_schedule SET attempts = attempts + 1, retry_at = ? WHERE key = ?`,
+		_, err := s.on(tx).ExecContext(ctx, `UPDATE urdr_schedule SET attempts = attempts + 1, retry_at = ? WHERE key = ?`,
 			now()+delay.Microseconds(), key)
 		return err
 	})
@@ -1091,14 +1128,14 @@ func (s *Store) Seed(ctx context.Context, reactor string, current []string) erro
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var before []string
 		var stored string
-		err := tx.QueryRowContext(ctx, `SELECT partitions FROM urdr_reactors WHERE name = ?`, reactor).Scan(&stored)
+		err := s.on(tx).QueryRowContext(ctx, `SELECT partitions FROM urdr_reactors WHERE name = ?`, reactor).Scan(&stored)
 		if err == nil {
 			err = json.Unmarshal([]byte(stored), &before)
 		}
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			// Recorded before reactors' names were: every earlier name.
-			rows, err := tx.QueryContext(ctx, `
+			rows, err := s.on(tx).QueryContext(ctx, `
 				SELECT name FROM urdr_projections WHERE name = ?1 OR substr(name, 1, length(?1) + 1) = ?1 || '#'`, reactor)
 			if err != nil {
 				return err
@@ -1124,13 +1161,13 @@ func (s *Store) Seed(ctx context.Context, reactor string, current []string) erro
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_failures WHERE name IN (SELECT value FROM json_each(?))`, string(earlier)); err != nil {
+		if _, err := s.on(tx).ExecContext(ctx, `DELETE FROM urdr_failures WHERE name IN (SELECT value FROM json_each(?))`, string(earlier)); err != nil {
 			return err
 		}
 		// A current name goes on from the earliest of the names before,
 		// unless it is already further on (a stale position, from when the
 		// reactor last had these names, is moved up).
-		if _, err := tx.ExecContext(ctx, `
+		if _, err := s.on(tx).ExecContext(ctx, `
 			INSERT INTO urdr_projections (name, position)
 			SELECT c.value, e.position FROM json_each(?2) c
 			CROSS JOIN (SELECT min(position) AS position FROM urdr_projections WHERE name IN (SELECT value FROM json_each(?1))) e
@@ -1139,7 +1176,7 @@ func (s *Store) Seed(ctx context.Context, reactor string, current []string) erro
 			string(earlier), string(list)); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `
+		_, err = s.on(tx).ExecContext(ctx, `
 			INSERT INTO urdr_reactors (name, partitions) VALUES (?, ?)
 			ON CONFLICT (name) DO UPDATE SET partitions = excluded.partitions`, reactor, string(list))
 		return err
@@ -1151,7 +1188,7 @@ func (s *Store) Register(ctx context.Context, entries []store.RegistryEntry) err
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		at := now()
 		for _, e := range entries {
-			if _, err := tx.ExecContext(ctx, `
+			if _, err := s.on(tx).ExecContext(ctx, `
 				INSERT INTO urdr_registry (kind, name, digest, data, version, first_seen_at, last_seen_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
 				ON CONFLICT (kind, name, digest) DO UPDATE SET version = excluded.version, last_seen_at = excluded.last_seen_at`,
 				string(e.Kind), e.Name, e.Digest, e.Data, e.Version, at); err != nil {
@@ -1243,7 +1280,7 @@ func scanRequest(row interface{ Scan(...any) error }, at int64) (store.Request, 
 func (s *Store) Request(ctx context.Context, r store.Request) (uint64, error) {
 	var id uint64
 	err := s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		if err := tx.QueryRowContext(ctx, `INSERT INTO urdr_requests (kind, name, position, actor, requested_at) VALUES (?, ?, ?, ?, ?) RETURNING id`,
+		if err := s.on(tx).QueryRowContext(ctx, `INSERT INTO urdr_requests (kind, name, position, actor, requested_at) VALUES (?, ?, ?, ?, ?) RETURNING id`,
 			string(r.Kind), r.Name, int64(r.Position), r.Actor, now()).Scan(&id); err != nil {
 			return err
 		}
@@ -1262,14 +1299,14 @@ func (s *Store) ClaimRequests(ctx context.Context, names []string, limit int) ([
 			return err
 		}
 		at := now()
-		rows, err := tx.QueryContext(ctx, `
+		rows, err := s.on(tx).QueryContext(ctx, `
 			UPDATE urdr_requests SET claimed_until = ?1 + ?4, claims = claims + 1
 			WHERE id IN (
 				SELECT id FROM urdr_requests
 				WHERE finished_at IS NULL AND name IN (SELECT value FROM json_each(?5)) AND `+requestPending+`
-				ORDER BY id LIMIT ?6)
+				ORDER BY id`+limitTo(limit)+`)
 			RETURNING `+requestColumns, at, store.RequestExpiry.Microseconds(), store.RequestClaims,
-			store.RequestClaim.Microseconds(), string(names), limit)
+			store.RequestClaim.Microseconds(), string(names))
 		if err != nil {
 			return err
 		}
@@ -1283,7 +1320,7 @@ func (s *Store) ClaimRequests(ctx context.Context, names []string, limit int) ([
 // ExtendRequest implements store.Store.
 func (s *Store) ExtendRequest(ctx context.Context, id uint64) error {
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE urdr_requests SET claimed_until = ? WHERE id = ? AND finished_at IS NULL`,
+		_, err := s.on(tx).ExecContext(ctx, `UPDATE urdr_requests SET claimed_until = ? WHERE id = ? AND finished_at IS NULL`,
 			now()+store.RequestClaim.Microseconds(), int64(id))
 		return err
 	})
@@ -1294,7 +1331,7 @@ func (s *Store) FinishRequest(ctx context.Context, id uint64, failure string) er
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		// Over a cancel made while its claim had run out, since it ran
 		// anyway.
-		_, err := tx.ExecContext(ctx, `
+		_, err := s.on(tx).ExecContext(ctx, `
 			UPDATE urdr_requests SET finished_at = ?, canceled = 0, error = nullif(?, '')
 			WHERE id = ? AND (finished_at IS NULL OR canceled AND claimed_until IS NOT NULL)`,
 			now(), failure, int64(id))
@@ -1306,7 +1343,7 @@ func (s *Store) FinishRequest(ctx context.Context, id uint64, failure string) er
 func (s *Store) CancelRequest(ctx context.Context, id uint64) error {
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		at := now()
-		res, err := tx.ExecContext(ctx, `
+		res, err := s.on(tx).ExecContext(ctx, `
 			UPDATE urdr_requests SET finished_at = ?1, canceled = 1
 			WHERE id = ?4 AND finished_at IS NULL AND `+requestPending,
 			at, store.RequestExpiry.Microseconds(), store.RequestClaims, int64(id))
@@ -1345,7 +1382,7 @@ func (s *Store) Requests(ctx context.Context, f store.RequestFilter) ([]store.Re
 func (s *Store) PurgeRequests(ctx context.Context, age time.Duration) error {
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		at := now()
-		_, err := tx.ExecContext(ctx, `
+		_, err := s.on(tx).ExecContext(ctx, `
 			DELETE FROM urdr_requests
 			WHERE requested_at < ?1 - ?4 AND (finished_at IS NOT NULL OR `+requestExpired+`)`,
 			at, store.RequestExpiry.Microseconds(), store.RequestClaims, age.Microseconds())
@@ -1451,7 +1488,7 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 // announce tells this process's listeners what changed, once the
 // transaction in ctx (if any) has committed.
 func (s *Store) announce(ctx context.Context, n store.Notice) {
-	if st := stateFrom(ctx); st != nil {
+	if st := s.stateFrom(ctx); st != nil {
 		st.notices = append(st.notices, n)
 		return
 	}
@@ -1497,7 +1534,7 @@ func (l *listener) take() []store.Notice {
 // Purge implements store.Store.
 func (s *Store) Purge(ctx context.Context, retention time.Duration) error {
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `DELETE FROM urdr_commands WHERE recorded_at < ?`, now()-retention.Microseconds())
+		_, err := s.on(tx).ExecContext(ctx, `DELETE FROM urdr_commands WHERE recorded_at < ?`, now()-retention.Microseconds())
 		return err
 	})
 }
@@ -1507,31 +1544,40 @@ func (s *Store) Purge(ctx context.Context, retention time.Duration) error {
 // transaction rather than wait for it to end, since SQLite has one writer
 // at a time.
 type txState struct {
-	tx *sql.Tx
+	// store is the store whose transaction it is: another store's
+	// transaction in a context is not this one's.
+	store *Store
+	tx    *sql.Tx
 	// notices are announced once the transaction commits.
 	notices []store.Notice
 }
 
 type txKey struct{}
 
-func stateFrom(ctx context.Context) *txState {
+func (s *Store) stateFrom(ctx context.Context) *txState {
 	st, _ := ctx.Value(txKey{}).(*txState)
+	if st == nil || st.store != s {
+		return nil
+	}
 	return st
 }
 
 // reader returns what to read with: the transaction in ctx, which may hold
-// writes not yet committed, or the database.
+// writes not yet committed, or the database. The transaction's reads are
+// not prepared: an application may read through it from several
+// goroutines at once, and a prepared statement is one cursor on its
+// connection.
 func (s *Store) reader(ctx context.Context) querier {
-	if st := stateFrom(ctx); st != nil {
+	if st := s.stateFrom(ctx); st != nil {
 		return st.tx
 	}
-	return s.db
+	return s.on(nil)
 }
 
 // inTx runs fn in a transaction, or in a savepoint of the transaction in
 // ctx, and passes fn a context carrying it.
 func (s *Store) inTx(ctx context.Context, fn func(ctx context.Context, tx *sql.Tx) error) error {
-	if st := stateFrom(ctx); st != nil {
+	if st := s.stateFrom(ctx); st != nil {
 		name := "urdr_" + strconv.FormatInt(s.savepoints.Add(1), 10)
 		if _, err := st.tx.ExecContext(ctx, "SAVEPOINT "+name); err != nil {
 			return err
@@ -1548,7 +1594,7 @@ func (s *Store) inTx(ctx context.Context, fn func(ctx context.Context, tx *sql.T
 	if err != nil {
 		return err
 	}
-	st := &txState{tx: tx}
+	st := &txState{store: s, tx: tx}
 	if err := fn(context.WithValue(ctx, txKey{}, st), tx); err != nil {
 		_ = tx.Rollback()
 		return err

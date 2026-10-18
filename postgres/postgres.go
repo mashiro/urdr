@@ -108,10 +108,14 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 	if r.Newest {
 		order = "DESC"
 	}
+	columns := recordColumns
+	if r.DataOnly {
+		columns = `version, data`
+	}
 	// LIMIT NULL is no limit. The casts keep PostgreSQL from inferring
 	// integer, which holds only 32 bits, from the comparisons with 0.
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT `+recordColumns+` FROM urdr_events
+		SELECT `+columns+` FROM urdr_events
 		WHERE stream_type = $1 AND stream_id = $2 AND version > $3 AND ($4::bigint = 0 OR version < $4::bigint)
 		ORDER BY version `+order+` LIMIT NULLIF($5::bigint, 0)`, stream.Type, stream.ID, int64(r.After), int64(r.Before), max(r.Limit, 0))
 	if err != nil {
@@ -120,8 +124,13 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 	defer func() { _ = rows.Close() }()
 	var records []store.Record
 	for rows.Next() {
-		var rec store.Record
-		if err := scanRecord(rows, &rec); err != nil {
+		rec := store.Record{Stream: stream}
+		if r.DataOnly {
+			err = rows.Scan(&rec.Version, &rec.Data)
+		} else {
+			err = scanRecord(rows, &rec)
+		}
+		if err != nil {
 			return nil, err
 		}
 		records = append(records, rec)
@@ -170,6 +179,18 @@ func (s *Store) SaveSnapshot(ctx context.Context, stream store.StreamRef, stateV
 // Append implements store.Store.
 func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.Context, *sql.Tx, []store.Record) error) ([]store.Record, error) {
 	var records []store.Record
+	// The listeners are told of the events in the statement that checks
+	// for a deletion, saving one of its own; they hear of it once the
+	// transaction commits, and not at all if it rolls back.
+	deletedQuery := `SELECT EXISTS (SELECT FROM urdr_deleted WHERE stream_type = $1 AND stream_id = $2)`
+	deletedArgs := []any{nil, nil}
+	for _, w := range a.Writes {
+		if len(w.Events) > 0 {
+			deletedQuery += ` FROM (SELECT pg_notify($3, $4)) AS notified`
+			deletedArgs = append(deletedArgs, channel, payloadEvents)
+			break
+		}
+	}
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		records = nil
 		for _, w := range a.Writes {
@@ -177,9 +198,11 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 			if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))`, streamLock(w.Stream)); err != nil {
 				return err
 			}
+			// A statement of its own, after the lock: a statement sees
+			// what was committed when it began.
 			var deleted bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM urdr_deleted WHERE stream_type = $1 AND stream_id = $2)`,
-				w.Stream.Type, w.Stream.ID).Scan(&deleted); err != nil {
+			deletedArgs[0], deletedArgs[1] = w.Stream.Type, w.Stream.ID
+			if err := tx.QueryRowContext(ctx, deletedQuery, deletedArgs...).Scan(&deleted); err != nil {
 				return err
 			}
 			if deleted {
@@ -234,9 +257,6 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 		}
 		if len(records) > 0 {
 			if err := inline(ctx, tx, records); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, channel, payloadEvents); err != nil {
 				return err
 			}
 		}
@@ -437,11 +457,7 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 		if err := apply(ctx, tx, records); err != nil {
 			return err
 		}
-		if err := setFollower(ctx, tx, projection, txIDs[n-1], records[n-1].Position); err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, channel, payloadAdvanced)
-		return err
+		return setFollower(ctx, tx, projection, txIDs[n-1], records[n-1].Position, true)
 	})
 	return n, held, err
 }
@@ -467,16 +483,21 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 				return err
 			}
 			done += n
-			if err := inConnTx(ctx, conn, func(tx *sql.Tx) error {
-				if write != nil {
+			// Reactors are not awaited, so their advancing is not
+			// announced. With nothing else to write, the position needs no
+			// transaction: it is one statement.
+			txID, position := txIDs[done-1], records[done-1].Position
+			if write == nil {
+				err = setFollower(ctx, conn, reactor, txID, position, false)
+			} else {
+				err = inConnTx(ctx, conn, func(tx *sql.Tx) error {
 					if err := write(ctx, tx); err != nil {
 						return err
 					}
-				}
-				// Reactors are not awaited, so their advancing is not
-				// announced.
-				return setFollower(ctx, tx, reactor, txIDs[done-1], records[done-1].Position)
-			}); err != nil {
+					return setFollower(ctx, tx, reactor, txID, position, false)
+				})
+			}
+			if err != nil {
 				return err
 			}
 		}
@@ -583,10 +604,10 @@ func readFollower(ctx context.Context, q querier, name string, limit int) ([]sto
 // setFollower records a projection's or reactor's position, forgetting its
 // failure unless the event it failed on is still ahead, and announcing
 // NoticeResumed when that failure had stopped it, so that the processes
-// stopped on it go on.
-func setFollower(ctx context.Context, tx *sql.Tx, name, txID string, position uint64) error {
-	var stopped bool
-	if err := tx.QueryRowContext(ctx, `
+// stopped on it go on, and NoticeAdvanced when advanced is set. It is one
+// statement, so it needs no transaction of its own.
+func setFollower(ctx context.Context, q querier, name, txID string, position uint64, advanced bool) error {
+	_, err := q.ExecContext(ctx, `
 		WITH passed AS (
 			DELETE FROM urdr_failures f WHERE f.name = $1 AND NOT EXISTS (
 				SELECT FROM urdr_events e WHERE e.position = f.position AND (e.tx_id, e.position) > ($2::xid8, $3))
@@ -595,11 +616,12 @@ func setFollower(ctx context.Context, tx *sql.Tx, name, txID string, position ui
 			INSERT INTO urdr_projections (name, tx_id, position) VALUES ($1, $2::xid8, $3)
 			ON CONFLICT (name) DO UPDATE SET tx_id = excluded.tx_id, position = excluded.position
 		)
-		SELECT coalesce(bool_or(stopped), false) FROM passed`,
-		name, txID, int64(position)).Scan(&stopped); err != nil || !stopped {
-		return err
-	}
-	_, err := tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, channel, payloadResumed)
+		SELECT pg_notify($4, payload) FROM (
+			SELECT $5::text AS payload WHERE EXISTS (SELECT FROM passed WHERE stopped)
+			UNION ALL
+			SELECT $6::text WHERE $7::boolean
+		) AS notices`,
+		name, txID, int64(position), channel, payloadResumed, payloadAdvanced, advanced)
 	return err
 }
 
@@ -607,6 +629,7 @@ func setFollower(ctx context.Context, tx *sql.Tx, name, txID string, position ui
 type querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
 // readAfter reads up to limit events after (txID, position) in (tx_id,
@@ -902,7 +925,7 @@ func (s *Store) SkipFailed(ctx context.Context, projection string, position uint
 		if err := recordDone(ctx, tx, store.RequestSkipFailed, projection, at, actor); err != nil {
 			return err
 		}
-		if err := setFollower(ctx, tx, projection, txID, at); err != nil {
+		if err := setFollower(ctx, tx, projection, txID, at, false); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `SELECT pg_notify($1, $2), pg_notify($1, $3)`, channel, payloadAdvanced, payloadResumed)

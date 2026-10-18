@@ -119,8 +119,13 @@ type cause struct {
 }
 
 // write stores the reaction's timer changes and what it gave up on (under
-// the reactor's name, whatever its partition).
+// the reactor's name, whatever its partition). It is nil when there is
+// nothing to store, so that the store can record the reactor's position
+// alone.
 func (c *cause) write(s store.Store) func(context.Context, *sql.Tx) error {
+	if len(c.timers) == 0 && c.skipped == "" {
+		return nil
+	}
 	return func(ctx context.Context, tx *sql.Tx) error {
 		// In the timers' order, so that two transactions changing the same
 		// timers do not wait for each other.
