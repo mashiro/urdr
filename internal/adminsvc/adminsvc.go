@@ -291,8 +291,10 @@ func (s *Service) requestByID(ctx context.Context, id uint64) (store.Request, er
 
 var (
 	requestKinds = map[store.RequestKind]urdrv1.RequestKind{
-		store.RequestRebuild: urdrv1.RequestKind_REQUEST_KIND_REBUILD,
-		store.RequestRetry:   urdrv1.RequestKind_REQUEST_KIND_RETRY,
+		store.RequestRebuild:    urdrv1.RequestKind_REQUEST_KIND_REBUILD,
+		store.RequestRetry:      urdrv1.RequestKind_REQUEST_KIND_RETRY,
+		store.RequestResume:     urdrv1.RequestKind_REQUEST_KIND_RESUME,
+		store.RequestSkipFailed: urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED,
 	}
 	requestStates = map[store.RequestState]urdrv1.RequestState{
 		store.RequestPending:   urdrv1.RequestState_REQUEST_STATE_PENDING,

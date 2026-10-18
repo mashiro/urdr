@@ -34,7 +34,7 @@ func (c *cli) adminCommand() *ucli.Command {
 			&ucli.StringFlag{Name: "listen", Value: "127.0.0.1:8090", Usage: "serve at this `address`"},
 			&ucli.StringSliceFlag{Name: "allow-host",
 				Usage: "answer requests for this host `name` too, besides IP addresses and localhost; repeatable"},
-			&ucli.StringFlag{Name: "actor", Value: osUser(), Usage: "who the rebuilds and retries requested are recorded as requested by"},
+			&ucli.StringFlag{Name: "actor", Value: osUser(), Usage: "who the rebuilds, retries, resumes and skips are recorded as requested by"},
 			&ucli.BoolFlag{Name: "read-only", Usage: "refuse rebuilding, resuming, skipping, retrying and canceling"},
 		},
 	}

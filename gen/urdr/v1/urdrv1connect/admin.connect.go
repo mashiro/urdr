@@ -162,8 +162,8 @@ type AdminServiceClient interface {
 	// Requests that a skipped event be applied, or reacted to, again, by a
 	// process running the background projection or reactor.
 	RetrySkippedEvent(context.Context, *v1.RetrySkippedEventRequest) (*v1.RetrySkippedEventResponse, error)
-	// The requests RebuildProjection and RetrySkippedEvent made, newest
-	// first.
+	// The requests RebuildProjection and RetrySkippedEvent made, and the
+	// resumes and skips done, newest first.
 	ListRequests(context.Context, *v1.ListRequestsRequest) (*v1.ListRequestsResponse, error)
 	// A request, by its id.
 	GetRequest(context.Context, *v1.GetRequestRequest) (*v1.GetRequestResponse, error)
@@ -200,8 +200,8 @@ type AdminServiceHandler interface {
 	// Requests that a skipped event be applied, or reacted to, again, by a
 	// process running the background projection or reactor.
 	RetrySkippedEvent(context.Context, *v1.RetrySkippedEventRequest) (*v1.RetrySkippedEventResponse, error)
-	// The requests RebuildProjection and RetrySkippedEvent made, newest
-	// first.
+	// The requests RebuildProjection and RetrySkippedEvent made, and the
+	// resumes and skips done, newest first.
 	ListRequests(context.Context, *v1.ListRequestsRequest) (*v1.ListRequestsResponse, error)
 	// A request, by its id.
 	GetRequest(context.Context, *v1.GetRequestRequest) (*v1.GetRequestResponse, error)

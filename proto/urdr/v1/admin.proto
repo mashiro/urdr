@@ -27,8 +27,8 @@ service AdminService {
   // Requests that a skipped event be applied, or reacted to, again, by a
   // process running the background projection or reactor.
   rpc RetrySkippedEvent(RetrySkippedEventRequest) returns (RetrySkippedEventResponse);
-  // The requests RebuildProjection and RetrySkippedEvent made, newest
-  // first.
+  // The requests RebuildProjection and RetrySkippedEvent made, and the
+  // resumes and skips done, newest first.
   rpc ListRequests(ListRequestsRequest) returns (ListRequestsResponse);
   // A request, by its id.
   rpc GetRequest(GetRequestRequest) returns (GetRequestResponse);
@@ -229,16 +229,18 @@ message CancelRequestRequest {
 message CancelRequestResponse {}
 
 // Work requested of the processes running the application: the process
-// running the projection or reactor claims and runs it.
+// running the projection or reactor claims and runs it. A resume or a skip
+// is done at once, and recorded as a request that succeeded.
 message Request {
   uint64 id = 1;
   RequestKind kind = 2;
   // The projection's or reactor's name.
   string name = 3;
-  // The event a retry applies again.
+  // The event a retry applies again, a skip gave up on, or a resumed
+  // projection had stopped on.
   uint64 position = 4;
   // Who requested it, as the admin server's interceptors named them
-  // (urdr.WithActor).
+  // (urdr.WithActor), or urdr admin's --actor.
   string actor = 5;
   RequestState state = 6;
   // Why it failed.
@@ -254,6 +256,10 @@ enum RequestKind {
   REQUEST_KIND_REBUILD = 1;
   // RetrySkippedEvent.
   REQUEST_KIND_RETRY = 2;
+  // ResumeProjection, or urdr.Background.Resume.
+  REQUEST_KIND_RESUME = 3;
+  // SkipFailedEvent, or urdr.Background.SkipFailed.
+  REQUEST_KIND_SKIP_FAILED = 4;
 }
 
 enum RequestState {

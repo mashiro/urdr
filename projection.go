@@ -348,9 +348,10 @@ func (p *Background) apply(ctx context.Context, tx *sql.Tx, records []store.Reco
 // Resume restarts the projection after it stopped on an event, in every
 // process running it, e.g. once the code that failed is fixed or what it
 // needed is in place. It is FailedPrecondition when the projection has not
-// stopped.
+// stopped. The requests (AdminService.ListRequests) list it as done by
+// ctx's actor (WithActor).
 func (p *Background) Resume(ctx context.Context) error {
-	err := p.app.engine.Store.Resume(ctx, p.name)
+	err := p.app.engine.Store.Resume(ctx, p.name, ActorFrom(ctx))
 	switch {
 	case errors.Is(err, store.ErrNotStopped):
 		// Stopped here without its failure recorded (the database
@@ -386,7 +387,7 @@ func (p *Background) resumeHere() bool {
 // SkipFailed gives up on the event the projection stopped on: it records
 // it as skipped (Skipped lists it, Retry applies it later) and resumes
 // after it, in every process running it. It is FailedPrecondition when the
-// projection has not stopped.
+// projection has not stopped. The requests list it as Resume's are.
 func (p *Background) SkipFailed(ctx context.Context) error {
 	return p.skipFailed(ctx, 0)
 }
@@ -394,7 +395,7 @@ func (p *Background) SkipFailed(ctx context.Context) error {
 // skipFailed is SkipFailed for the event at the position, or for any when
 // it is 0.
 func (p *Background) skipFailed(ctx context.Context, position uint64) error {
-	err := p.app.engine.Store.SkipFailed(ctx, p.name, position)
+	err := p.app.engine.Store.SkipFailed(ctx, p.name, position, ActorFrom(ctx))
 	switch {
 	case errors.Is(err, store.ErrNotStopped) && position != 0:
 		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has not stopped on the event at %d", p.name, position)

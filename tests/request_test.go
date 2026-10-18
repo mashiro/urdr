@@ -303,3 +303,57 @@ func TestARequestWhoseProcessesStopExpires(t *testing.T) {
 		t.Errorf("CancelRequest = %v, want ErrNotPending", err)
 	}
 }
+
+func TestResumesAndSkipsAreInTheRequests(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	u := &unlucky{}
+	ledger := urdr.NewBackground(f.app, "ledger")
+	urdr.On(ledger, f.accounts, u.project)
+	f.migrate(t, ledgerTable)
+	run(t, f.app)
+	actor := func(next connect.ServerFunc) connect.ServerFunc {
+		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+			return next(urdr.WithActor(ctx, "ops"), spec, stream)
+		}
+	}
+	srv := httptest.NewServer(f.app.AdminHandler(urdr.Interceptors(actor)))
+	t.Cleanup(srv.Close)
+	client := urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
+
+	deposits(t, f, 1)
+	thirteen := deposits(t, f, 13)
+	last := deposits(t, f, 2)
+	eventually(t, "the projection stops", func() bool { return ledger.Err() != nil })
+	if _, err := client.ResumeProjection(ctx, urdrv1.ResumeProjectionRequest_builder{Name: "ledger"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the projection stops again", func() bool { return ledger.Err() != nil })
+	if _, err := client.SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: "ledger", Position: thirteen.Position}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Await(ctx, last.Position); err != nil {
+		t.Fatal(err)
+	}
+	_, err := client.ResumeProjection(ctx, urdrv1.ResumeProjectionRequest_builder{Name: "ledger"}.Build())
+	wantCode(t, err, connect.CodeFailedPrecondition)
+
+	list, err := client.ListRequests(ctx, urdrv1.ListRequestsRequest_builder{Name: "ledger"}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := list.GetRequests()
+	if len(rs) != 2 {
+		t.Fatalf("requests = %v, want the skip and the resume", rs)
+	}
+	for i, kind := range []urdrv1.RequestKind{urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED, urdrv1.RequestKind_REQUEST_KIND_RESUME} {
+		if r := rs[i]; r.GetKind() != kind || r.GetPosition() != thirteen.Position || r.GetActor() != "ops" ||
+			r.GetState() != urdrv1.RequestState_REQUEST_STATE_SUCCEEDED || r.GetFinishedAt() == nil {
+			t.Errorf("request %d = %v, want a %v of the event at %d by ops, succeeded", i, r, kind, thirteen.Position)
+		}
+	}
+	if open, err := client.ListRequests(ctx, urdrv1.ListRequestsRequest_builder{Open: true}.Build()); err != nil || len(open.GetRequests()) != 0 {
+		t.Errorf("open requests = %v, %v; want none", open.GetRequests(), err)
+	}
+}

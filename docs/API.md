@@ -558,8 +558,8 @@ totals := urdr.NewBackground(app, "cart_totals", urdr.WithReset(func(ctx context
 | --- | --- |
 | `Background.Rebuild(ctx)` | Empties the tables and starts over from the first event; `Await` waits for the tables to fill again |
 | `Inline.Rebuild(ctx)` | Empties the tables and applies every event again in one transaction, while commands wait |
-| `Background.Resume(ctx)` | Restarts a projection that stopped on an event, e.g. after fixing what it needed; `FailedPrecondition` when it has not stopped |
-| `Background.SkipFailed(ctx)` | Gives up on the event it stopped on, records it as skipped, and resumes; `FailedPrecondition` when it has not stopped |
+| `Background.Resume(ctx)` | Restarts a projection that stopped on an event, e.g. after fixing what it needed; `FailedPrecondition` when it has not stopped. The requests (§9) list it |
+| `Background.SkipFailed(ctx)` | Gives up on the event it stopped on, records it as skipped, and resumes; `FailedPrecondition` when it has not stopped. The requests (§9) list it |
 | `Background.Skipped(ctx)`, `Background.Retry(ctx, position)` | Lists skipped events; applies one again later |
 
 To keep serving the old tables while a projection's new version catches
@@ -929,8 +929,13 @@ expires; the actor `urdr.WithActor` names in the admin server's
 interceptors is recorded with it. A request whose process stops is
 claimed again once its claim runs out, a minute later; a retry whose
 event is no longer skipped then succeeds. A process runs one request at a
-time, so a request waits behind a long rebuild there. Finished requests
-are kept for 30 days.
+time, so a request waits behind a long rebuild there, and logs through
+`slog` when it begins and ends one. Resuming and skipping are done at once,
+by the caller, and recorded as requests that succeeded (`RESUME` and
+`SKIP_FAILED`, at the event the projection had stopped on, by the actor
+`urdr.ActorFrom(ctx)` names), whether through AdminService or
+`Background.Resume` and `SkipFailed`, so that the requests show who did
+what. Finished requests are kept for 30 days.
 
 ```go
 app.Serve(ctx, ":8080",
@@ -1017,8 +1022,9 @@ what it last ran stays. It
 reads the events of every stream type with the descriptors recorded, in
 JSON without upcasting (`AdminEvent.upcast` is false), and gives no JSON
 for an event those descriptors cannot decode. Rebuilds and retries are
-requests the application's processes run, recorded as requested by
-`--actor` (`admin.WithActor`; the user running the command by default).
+requests the application's processes run; they, and the resumes and
+skips it does itself, are recorded as requested by `--actor`
+(`admin.WithActor`; the user running the command by default).
 `--read-only` (`admin.WithReadOnly`) refuses rebuilding, resuming,
 skipping, retrying and canceling with PermissionDenied. It answers IP
 addresses and `localhost`; `--allow-host` (`admin.WithHosts`) names the
@@ -1355,8 +1361,9 @@ module.
   it had stopped the projection), on `Reset`, and for a reactor's earlier
   names on `Seed`; forget a stop on `Resume`, and on `SkipFailed`, which
   under the projection's lock records the event it stopped on as skipped
-  and passes it. Announce each forgotten stop, so that the processes
-  stopped on it go on.
+  and passes it, each recording in the same transaction a request that
+  succeeded. Announce each forgotten stop, so that the processes stopped
+  on it go on.
 - Record operators' requests, announcing each; claim pending ones for
   the names a process runs, exclusively and for a while, as scheduled
   commands are claimed; extend, finish and cancel them; report a request

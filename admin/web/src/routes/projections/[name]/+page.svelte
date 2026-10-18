@@ -219,7 +219,7 @@
 				</Card.Action>
 			{/if}
 		</Card.Header>
-		{#if rebuild.error || requested?.name === name || requests.value?.length}
+		{#if rebuild.error || requested?.name === name}
 			<Card.Content class="flex flex-col gap-4">
 				{#if rebuild.error}<Failure error={rebuild.error} title="Requesting the rebuild failed" />{/if}
 				{#if requested?.name === name}
@@ -228,11 +228,20 @@
 						{projection.background ? name : 'the application'} claims and runs it.
 					</p>
 				{/if}
-				{#if requests.value?.length}
-					<RequestTable requests={requests.value} compact />
-					<a class="link text-sm" href={links.requests(name)}>Every request for {name}</a>
-				{/if}
 			</Card.Content>
 		{/if}
 	</Card.Root>
+
+	{#if requests.value?.length}
+		<Card.Root>
+			<Card.Header>
+				<Card.Title>Requests</Card.Title>
+				<Card.Description>Its latest rebuilds, retries, resumes and skips.</Card.Description>
+			</Card.Header>
+			<Card.Content class="flex flex-col gap-4">
+				<RequestTable requests={requests.value} compact />
+				<a class="link text-sm" href={links.requests(name)}>Every request for {name}</a>
+			</Card.Content>
+		</Card.Root>
+	{/if}
 {/if}

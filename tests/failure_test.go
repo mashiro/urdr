@@ -296,8 +296,11 @@ func TestAFailureOnAnEventPassedIsNotRecorded(t *testing.T) {
 	if failures, err := s.Failures(ctx); err != nil || len(failures) != 0 {
 		t.Errorf("failures = %+v, %v after passing the event; want none", failures, err)
 	}
-	if err := s.Resume(ctx, "p"); !errors.Is(err, store.ErrNotStopped) {
+	if err := s.Resume(ctx, "p", "ops"); !errors.Is(err, store.ErrNotStopped) {
 		t.Errorf("Resume = %v, want ErrNotStopped", err)
+	}
+	if rs, err := s.Requests(ctx, store.RequestFilter{}); err != nil || len(rs) != 0 {
+		t.Errorf("requests = %+v, %v; want no resume recorded", rs, err)
 	}
 }
 
@@ -310,7 +313,7 @@ func TestTheStoreSkipsOnlyTheEventAProjectionStoppedOn(t *testing.T) {
 	first := deposits(t, f, 1)
 	second := deposits(t, f, 2)
 
-	if err := s.SkipFailed(ctx, "p", 0); !errors.Is(err, store.ErrNotStopped) {
+	if err := s.SkipFailed(ctx, "p", 0, "ops"); !errors.Is(err, store.ErrNotStopped) {
 		t.Errorf("SkipFailed without a failure = %v, want ErrNotStopped", err)
 	}
 	// A stop is recorded only on the next event the projection reads.
@@ -322,11 +325,19 @@ func TestTheStoreSkipsOnlyTheEventAProjectionStoppedOn(t *testing.T) {
 	if again := stopOn(ctx, t, s, "p", first.Position, "x"); again.Error != "x" || !again.Since.Equal(stopped.Since) {
 		t.Errorf("stopping again = %+v, want error x since %v", again, stopped.Since)
 	}
-	if err := s.SkipFailed(ctx, "p", second.Position); !errors.Is(err, store.ErrNotStopped) {
+	if err := s.SkipFailed(ctx, "p", second.Position, "ops"); !errors.Is(err, store.ErrNotStopped) {
 		t.Errorf("SkipFailed on another event = %v, want ErrNotStopped", err)
 	}
-	if err := s.SkipFailed(ctx, "p", 0); err != nil {
+	if rs, err := s.Requests(ctx, store.RequestFilter{}); err != nil || len(rs) != 0 {
+		t.Errorf("requests = %+v, %v; want no skip recorded", rs, err)
+	}
+	if err := s.SkipFailed(ctx, "p", 0, "ops"); err != nil {
 		t.Fatal(err)
+	}
+	rs, err := s.Requests(ctx, store.RequestFilter{})
+	if err != nil || len(rs) != 1 || rs[0].Kind != store.RequestSkipFailed || rs[0].Name != "p" || rs[0].Position != first.Position ||
+		rs[0].Actor != "ops" || rs[0].State != store.RequestSucceeded || rs[0].FinishedAt.IsZero() {
+		t.Errorf("requests = %+v, %v; want the skip by ops, succeeded", rs, err)
 	}
 	skipped, err := s.Skipped(ctx, "p")
 	if err != nil || len(skipped) != 1 || skipped[0].Position != first.Position || skipped[0].Error != "x" {

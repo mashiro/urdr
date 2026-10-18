@@ -105,6 +105,8 @@ func (a *App) serveRequests(ctx context.Context, c *runConfig) {
 // the claim runs out and another process runs the request.
 func (a *App) runRequest(ctx context.Context, r store.Request, do func(context.Context, store.Request) error) {
 	st := a.engine.Store
+	slog.InfoContext(ctx, "urdr: running a request", "request", r.ID, "kind", r.Kind, "name", r.Name, "position", r.Position, "actor", r.Actor)
+	began := time.Now()
 	running, stop := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() {
@@ -124,6 +126,8 @@ func (a *App) runRequest(ctx context.Context, r store.Request, do func(context.C
 	if err != nil {
 		failure = err.Error()
 		slog.ErrorContext(ctx, "urdr: a request failed", "request", r.ID, "kind", r.Kind, "name", r.Name, "err", err)
+	} else {
+		slog.InfoContext(ctx, "urdr: a request succeeded", "request", r.ID, "kind", r.Kind, "name", r.Name, "took", time.Since(began))
 	}
 	if err := st.FinishRequest(ctx, r.ID, failure); err != nil {
 		slog.WarnContext(ctx, "urdr: recording that a request finished failed", "request", r.ID, "err", err)
