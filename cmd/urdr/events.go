@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -45,10 +46,9 @@ func (c *cli) eventTypes(ctx context.Context, events []*urdrv1.Event) (*dynamicp
 	stream := grpcreflect.NewClient(c.client(true)).NewStream(ctx)
 	defer func() { _ = stream.Close() }()
 	// The server sends the file that has the name, with the files it
-	// imports that it has not sent on the stream yet, so the set ends up
-	// holding every import.
-	var set descriptorpb.FileDescriptorSet
-	have := map[string]bool{}
+	// imports that it has not sent on the stream yet.
+	received := map[string]*descriptorpb.FileDescriptorProto{}
+	var order []string
 	for _, name := range names {
 		files, err := stream.FileContainingSymbol(name)
 		if grpcreflect.IsReflectionStreamBroken(err) {
@@ -61,21 +61,71 @@ func (c *cli) eventTypes(ctx context.Context, events []*urdrv1.Event) (*dynamicp
 			continue
 		}
 		for _, f := range files {
-			if !have[f.GetName()] {
-				have[f.GetName()] = true
-				set.File = append(set.File, f)
+			if received[f.GetName()] == nil {
+				received[f.GetName()] = f
+				order = append(order, f.GetName())
 			}
 		}
 	}
-	if len(set.File) == 0 {
+	if len(order) == 0 {
 		return nil, errors.Join(errs...)
 	}
-	// A type whose imports are missing does not decode; the others do.
-	files, err := protodesc.FileOptions{AllowUnresolvable: true}.NewFiles(&set)
-	if err != nil {
-		return nil, errors.Join(append(errs, fmt.Errorf("the protos read over gRPC reflection: %w", err))...)
+	b := &fileBuilder{received: received, files: new(protoregistry.Files), failed: map[string]error{}}
+	for _, name := range order {
+		if err := b.build(name); err != nil {
+			errs = append(errs, fmt.Errorf("the protos read over gRPC reflection: %w", err))
+		}
 	}
-	return dynamicpb.NewTypes(files), errors.Join(errs...)
+	return dynamicpb.NewTypes(b.files), errors.Join(errs...)
+}
+
+// fileBuilder builds the files reflection sent, each after its imports,
+// so that a file that does not build (an import missing, say) fails alone
+// with the files importing it, and the others still decode.
+type fileBuilder struct {
+	received map[string]*descriptorpb.FileDescriptorProto
+	files    *protoregistry.Files
+	failed   map[string]error
+}
+
+func (b *fileBuilder) build(name string) error {
+	if _, err := b.files.FindFileByPath(name); err == nil {
+		return nil
+	}
+	if err, ok := b.failed[name]; ok {
+		return err
+	}
+	b.failed[name] = fmt.Errorf("%s imports itself", name) // until built
+	err := b.add(name)
+	if err != nil {
+		b.failed[name] = err
+	} else {
+		delete(b.failed, name)
+	}
+	return err
+}
+
+func (b *fileBuilder) add(name string) error {
+	f := b.received[name]
+	if f == nil {
+		// A file the server left out, such as a well-known type's, is
+		// the one compiled into this program, if it is.
+		fd, err := protoregistry.GlobalFiles.FindFileByPath(name)
+		if err != nil {
+			return fmt.Errorf("%s was not sent", name)
+		}
+		return b.files.RegisterFile(fd)
+	}
+	for _, dep := range f.GetDependency() {
+		if err := b.build(dep); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	fd, err := protodesc.NewFile(f, b.files)
+	if err != nil {
+		return err
+	}
+	return b.files.RegisterFile(fd)
 }
 
 // reflectionFailed says that reading over gRPC reflection failed, and what

@@ -375,6 +375,7 @@ func TestAWrongCommandLineExitsWithUsage(t *testing.T) {
 		{"retry", "mailer", "seven"},
 		{"-H", "Bad Name: v", "status"},
 		{"help", "read", "extra"},
+		{"status", "extra"},
 	} {
 		code, stdout, stderr := urdr(t, args...)
 		if code != 2 || stdout != "" || !strings.Contains(stderr, "usage: urdr") {

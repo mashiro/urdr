@@ -168,7 +168,10 @@ func (c *cli) runCommand(ctx context.Context, cmd command, args []string) error 
 		return c.parseError(err)
 	}
 	if len(args) != len(cmd.args) {
-		return c.usageError(fs, "want %s, got %d arguments", strings.Join(cmd.args, " "), len(args))
+		if len(cmd.args) == 0 {
+			return c.usageError(fs, "takes no arguments, got %s", plural(len(args), "argument"))
+		}
+		return c.usageError(fs, "want %s, got %s", strings.Join(cmd.args, " "), plural(len(args), "argument"))
 	}
 	if c.timeout > 0 {
 		var cancel context.CancelFunc
@@ -180,10 +183,18 @@ func (c *cli) runCommand(ctx context.Context, cmd command, args []string) error 
 	if errors.As(err, &bad) {
 		return c.usageError(fs, "%s", bad)
 	}
-	if c.timeout > 0 && connect.CodeOf(err) == connect.CodeDeadlineExceeded {
+	if connect.CodeOf(err) == connect.CodeDeadlineExceeded && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return fmt.Errorf("%w (gave up after -timeout %s; -timeout 0 waits as long as it takes)", err, c.timeout)
 	}
 	return err
+}
+
+// plural returns n and the noun, in the plural unless n is 1.
+func plural(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
 }
 
 // badArgument is an argument a command cannot use.
