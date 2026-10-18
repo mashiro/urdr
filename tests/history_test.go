@@ -23,20 +23,49 @@ func TestHistoryReadsAStreamsEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(all) != 3 || all[2].Version != 3 || all[2].Event.GetDeposited().GetAmount() != 3 ||
-		all[2].Metadata.Command != "urdrtest.v1.DepositRequest" {
-		t.Fatalf("history = %v", all)
+	if len(all.Events) != 3 || all.Events[2].Version != 3 || all.Events[2].Event.GetDeposited().GetAmount() != 3 ||
+		all.Events[2].Metadata.Command != "urdrtest.v1.DepositRequest" || all.More || all.Next != 3 {
+		t.Fatalf("history = %+v", all)
 	}
 	page, err := f.accounts.History(ctx, "1", 1, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page) != 1 || page[0].Version != 2 {
-		t.Errorf("the page after version 1 = %v, want version 2 alone", page)
+	if len(page.Events) != 1 || page.Events[0].Version != 2 || !page.More || page.Next != 2 {
+		t.Errorf("the page after version 1 = %+v, want version 2 alone, with more to come", page)
+	}
+	page, err = f.accounts.History(ctx, "1", page.Next, 1)
+	if err != nil || len(page.Events) != 1 || page.Events[0].Version != 3 || page.More || page.Next != 3 {
+		t.Errorf("the last page = %+v, %v; want version 3 alone, with no more", page, err)
+	}
+	// An exactly full page knows that nothing follows.
+	page, err = f.accounts.History(ctx, "1", 0, 3)
+	if err != nil || len(page.Events) != 3 || page.More {
+		t.Errorf("a full page = %+v, %v; want 3 events, with no more", page, err)
+	}
+	// Past the end, Next stays where it was, to find later events.
+	page, err = f.accounts.History(ctx, "1", 3, 2)
+	if err != nil || len(page.Events) != 0 || page.More || page.Next != 3 {
+		t.Errorf("the page after the end = %+v, %v; want none, next 3", page, err)
+	}
+	// ...and finds them with that Next once they are appended.
+	if _, err := f.deposit.Execute(ctx, depositReq("1", 4)); err != nil {
+		t.Fatal(err)
+	}
+	page, err = f.accounts.History(ctx, "1", page.Next, 2)
+	if err != nil || len(page.Events) != 1 || page.Events[0].Version != 4 || page.More || page.Next != 4 {
+		t.Errorf("the page appended since = %+v, %v; want version 4 alone", page, err)
+	}
+	// A limit of 0 or less, or one too large to read past, reads them all.
+	for _, limit := range []int{-1, math.MaxInt} {
+		page, err = f.accounts.History(ctx, "1", 0, limit)
+		if err != nil || len(page.Events) != 4 || page.More || page.Next != 4 {
+			t.Errorf("limit %d: %+v, %v; want all 4 events", limit, page, err)
+		}
 	}
 	none, err := f.accounts.History(ctx, "2", 0, 0)
-	if err != nil || len(none) != 0 {
-		t.Errorf("an empty stream's history = %v, %v", none, err)
+	if err != nil || len(none.Events) != 0 || none.More || none.Next != 0 {
+		t.Errorf("an empty stream's history = %+v, %v", none, err)
 	}
 }
 
@@ -75,30 +104,34 @@ func TestHistoryBeforePagesNewestFirstWhileNewEventsArrive(t *testing.T) {
 		}
 	}
 	page, err := f.accounts.HistoryBefore(ctx, "1", 0, 3)
-	if err != nil || len(page) != 3 || page[0].Version != 7 || page[2].Version != 5 {
-		t.Fatalf("latest: %v %v", page, err)
+	if err != nil || len(page.Events) != 3 || page.Events[0].Version != 7 || page.Events[2].Version != 5 || !page.More || page.Next != 5 {
+		t.Fatalf("latest: %+v %v", page, err)
 	}
-	if page[0].Event.GetDeposited().GetAmount() != 7 || page[0].Metadata.Command != "urdrtest.v1.DepositRequest" {
+	if page.Events[0].Event.GetDeposited().GetAmount() != 7 || page.Events[0].Metadata.Command != "urdrtest.v1.DepositRequest" {
 		t.Fatal("event or metadata lost")
 	}
 	if _, err := f.deposit.Execute(ctx, depositReq("1", 8)); err != nil {
 		t.Fatal(err)
 	}
-	page, err = f.accounts.HistoryBefore(ctx, "1", 5, 3)
-	if err != nil || len(page) != 3 || page[0].Version != 4 || page[2].Version != 2 {
-		t.Fatalf("older: %v %v", page, err)
+	page, err = f.accounts.HistoryBefore(ctx, "1", page.Next, 3)
+	if err != nil || len(page.Events) != 3 || page.Events[0].Version != 4 || page.Events[2].Version != 2 || !page.More || page.Next != 2 {
+		t.Fatalf("older: %+v %v", page, err)
 	}
-	page, err = f.accounts.HistoryBefore(ctx, "1", 2, 3)
-	if err != nil || len(page) != 1 || page[0].Version != 1 {
-		t.Fatalf("oldest: %v %v", page, err)
+	page, err = f.accounts.HistoryBefore(ctx, "1", page.Next, 3)
+	if err != nil || len(page.Events) != 1 || page.Events[0].Version != 1 || page.More || page.Next != 1 {
+		t.Fatalf("oldest: %+v %v", page, err)
+	}
+	page, err = f.accounts.HistoryBefore(ctx, "1", 4, 3)
+	if err != nil || len(page.Events) != 3 || page.More {
+		t.Fatalf("an exactly full oldest page: %+v %v; want no more", page, err)
 	}
 	page, err = f.accounts.HistoryBefore(ctx, "1", 1, 3)
-	if err != nil || len(page) != 0 {
-		t.Fatalf("before first: %v %v", page, err)
+	if err != nil || len(page.Events) != 0 || page.More || page.Next != 1 {
+		t.Fatalf("before first: %+v %v", page, err)
 	}
 	page, err = f.accounts.HistoryBefore(ctx, "missing", 0, 3)
-	if err != nil || len(page) != 0 {
-		t.Fatalf("missing: %v %v", page, err)
+	if err != nil || len(page.Events) != 0 || page.More || page.Next != 0 {
+		t.Fatalf("missing: %+v %v", page, err)
 	}
 	_, err = f.accounts.HistoryBefore(ctx, "1", math.MaxUint64, 3)
 	wantCode(t, err, connect.CodeInvalidArgument)
@@ -119,7 +152,7 @@ func TestHistoryTakesVersionsAbove32Bits(t *testing.T) {
 	}
 	const above = math.MaxInt32 + 1
 	page, err := f.accounts.HistoryBefore(ctx, "1", above, 3)
-	if err != nil || len(page) != 1 || page[0].Version != 1 {
+	if err != nil || len(page.Events) != 1 || page.Events[0].Version != 1 || page.More || page.Next != 1 {
 		t.Fatalf("before %d: %v %v", uint64(above), page, err)
 	}
 	_, _, err = f.accounts.StateAt(ctx, "1", above)
@@ -127,7 +160,7 @@ func TestHistoryTakesVersionsAbove32Bits(t *testing.T) {
 	// No stored version exceeds math.MaxInt64, so nothing comes after it.
 	for _, after := range []uint64{math.MaxInt64, math.MaxInt64 + 1, math.MaxUint64} {
 		page, err := f.accounts.History(ctx, "1", after, 2)
-		if err != nil || len(page) != 0 {
+		if err != nil || len(page.Events) != 0 || page.More {
 			t.Errorf("after %d: %v %v", after, page, err)
 		}
 	}

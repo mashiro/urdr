@@ -34,14 +34,14 @@ func TestADeletedStreamIsGoneForGood(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if history, err := f.accounts.History(ctx, "1", 0, 0); err != nil || len(history) != 0 {
-		t.Errorf("history = %v, %v; want none", history, err)
+	if history, err := f.accounts.History(ctx, "1", 0, 0); err != nil || len(history.Events) != 0 {
+		t.Errorf("history = %v, %v; want none", history.Events, err)
 	}
 	_, err := f.deposit.Execute(ctx, depositReq("1", 1))
 	wantCode(t, err, connect.CodeFailedPrecondition)
 	// Other streams are untouched.
-	if history, _ := f.accounts.History(ctx, "2", 0, 0); len(history) != 1 {
-		t.Errorf("account 2's history = %v, want its deposit", history)
+	if history, _ := f.accounts.History(ctx, "2", 0, 0); len(history.Events) != 1 {
+		t.Errorf("account 2's history = %v, want its deposit", history.Events)
 	}
 	var snapshots int
 	if err := f.db.QueryRow(`SELECT count(*) FROM urdr_snapshots WHERE stream_id = '1'`).Scan(&snapshots); err != nil {
