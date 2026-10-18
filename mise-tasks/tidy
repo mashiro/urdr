@@ -1,11 +1,6 @@
 #!/usr/bin/env bash
-#MISE description="Runs go mod tidy in every module and go work sync"
+#MISE description="Runs go mod tidy"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 cd "$root"
-# tidy ignores go.work, so the replace directives in each go.mod point it
-# at the other modules in this repository.
-for dir in $(go list -m -f '{{.Dir}}'); do
-    (cd "$dir" && GOWORK=off go mod tidy)
-done
-go work sync
+go mod tidy

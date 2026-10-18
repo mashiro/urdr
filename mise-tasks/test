@@ -1,19 +1,15 @@
 #!/usr/bin/env bash
-#MISE description="Runs the tests of every module (or the given packages) on the shared Postgres, then urdr's own tests on SQLite; go test's cache skips unchanged packages"
+#MISE description="Runs the tests (or the given packages) on the shared Postgres, then urdr's own tests on SQLite; go test's cache skips unchanged packages"
 #MISE depends=["db:up"]
-#USAGE arg "[packages]..." help="the packages to test, in the current module; every module by default"
+#USAGE arg "[packages]..." help="the packages to test; all of them by default"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 export URDR_TEST_DATABASE_URL="postgres://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable"
+cd "$root"
 if [ $# -gt 0 ]; then
     go test "$@"
 else
-    # Every module in go.work; go test does not cross module boundaries.
-    cd "$root"
-    for dir in $(go list -m -f '{{.Dir}}'); do
-        (cd "$dir" && go test ./...)
-    done
+    go test ./...
 fi
 # The same tests of the urdr package, on the SQLite adapter.
-cd "$root/tests"
-URDR_TEST_STORE=sqlite go test .
+URDR_TEST_STORE=sqlite go test ./tests
