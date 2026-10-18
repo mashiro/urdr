@@ -9,6 +9,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	"connectrpc.com/grpcreflect/v2"
 	"connectrpc.com/validate"
 
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
@@ -19,7 +20,7 @@ import (
 const shutdownGrace = 10 * time.Second
 
 // ServeOption is what Handler and Serve serve: a service, the events of
-// streams, a plain HTTP handler, or interceptors.
+// streams, reflection, a plain HTTP handler, or interceptors.
 type ServeOption func(*serveConfig)
 
 type serveConfig struct {
@@ -62,6 +63,21 @@ func ServeAdmin(streams ...Exposed) ServeOption {
 		c.register = append(c.register, func(app *App, s *connect.Server) {
 			urdrv1connect.RegisterAdminServiceHandler(s, NewAdminService(app, streams...))
 		})
+	}
+}
+
+// ServeReflection serves gRPC server reflection (grpc.reflection.v1 and
+// v1alpha): the services served, and the protos of every type compiled into
+// the program, so that grpcurl, buf curl and the urdr command can call the
+// services and decode their messages, the events in AdminService's and
+// EventService's responses among them, without a copy of the protos. Its
+// RPC streams both ways, so it needs HTTP/2, which Serve speaks
+// unencrypted. It goes through the interceptors like every RPC; serve it
+// only to those who may see every type, e.g. behind the interceptor that
+// lets operators alone into AdminService.
+func ServeReflection() ServeOption {
+	return func(c *serveConfig) {
+		c.register = append(c.register, func(_ *App, s *connect.Server) { grpcreflect.Register(s) })
 	}
 }
 

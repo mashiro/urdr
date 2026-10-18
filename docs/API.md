@@ -890,6 +890,26 @@ of the stream types it exposes. Mount it behind an interceptor that lets
 operators alone in. Positions and counts come from the database; what is
 in memory (a projection's error, resuming it) is the serving process's.
 
+The `urdr` command (`go install github.com/mashiro/urdr/cmd/urdr@latest`)
+calls it from a terminal, at `-addr` (or `$URDR_ADDR`), sending the
+headers `-H` names (e.g. the credentials the interceptor checks):
+
+```sh
+urdr status                          # every background projection and reactor
+urdr resume cart_totals              # also rebuild, skip, skipped, retry
+urdr read -after 10 cart 42          # a page of a stream's events, decoded
+urdr -json -H 'Authorization: Bearer ...' status
+```
+
+`urdr.ServeReflection()` serves gRPC server reflection: the services
+served and the protos of every type compiled into the program, so that
+`grpcurl`, `buf curl` and the `urdr` command can call the services and
+decode the events in responses without a copy of the protos; `urdr read`
+shows the events undecoded without it. Reflection streams both ways, so
+it needs HTTP/2 (`app.Serve` speaks it unencrypted). Its RPC goes through
+the interceptors like the others; serve it to those who may see every
+type, as `AdminService` is.
+
 ## 10. The application
 
 ```go
@@ -928,6 +948,7 @@ What `app.Serve` serves is named by options:
 | `urdr.Service(<pkg>connect.Register<Service>Handler, impl)` | The same, by hand (`impl` typed as the `<Service>Handler` interface) |
 | `urdr.ServeEvents(streams...)` | `EventService` for the streams (§7) |
 | `urdr.ServeAdmin(streams...)` | `AdminService` (§9); put it behind an interceptor that lets operators alone in |
+| `urdr.ServeReflection()` | gRPC server reflection (§9), for `grpcurl`, `buf curl` and the `urdr` command |
 | `urdr.HTTP(pattern, handler)` | A plain HTTP handler, e.g. a health check |
 | `urdr.Interceptors(...)` | Connect interceptors around every RPC, outermost first, inside the extensions' |
 | `urdr.WithoutValidation()` | Stops checking requests against their protovalidate rules |
@@ -1113,6 +1134,7 @@ the root, `postgres/v0.x.y`, `sqlite/v0.x.y` and `urdrotel/v0.x.y`.
 | | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `Run`, `Settle` |
 | | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |
 | | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
+| | `github.com/mashiro/urdr/cmd/urdr` | The `urdr` command, operating an application through `AdminService` (§9) |
 | | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
 | | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService`, `AdminService` and the options |
 | `github.com/mashiro/urdr/postgres` | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter (pgx) |

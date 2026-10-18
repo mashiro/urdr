@@ -189,8 +189,11 @@ Operators see how far each background projection and reactor is (events
 behind, and how old the oldest of them is), whether one stopped, what was
 skipped and how many scheduled commands are overdue, as metrics, from Go,
 and through a Connect admin service that also rebuilds, resumes and
-retries. A health check fails when the database is unreachable or a
-projection stopped.
+retries, and that the `urdr` command calls from a terminal. A health check
+fails when the database is unreachable or a projection stopped. An
+application can serve gRPC server reflection, so that generic tools such
+as `grpcurl` call its services, and the `urdr` command decodes the events
+it reads, without a copy of the protos.
 
 ## 9. Keeping scale-out possible
 

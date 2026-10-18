@@ -30,9 +30,9 @@ subscriptions over Connect, and telemetry.
 - **Subscriptions**: other services follow the events over a Connect
   streaming RPC, with a Go `subscriber` package doing the bookkeeping.
 - **Operations**: rebuilding, resuming and skipping projections, lag and
-  health, an admin service, snapshots, stream history and deletion, and
-  spans and metrics through OpenTelemetry, set up by the `urdrotel`
-  extension.
+  health, an admin service and the `urdr` command calling it, gRPC server
+  reflection, snapshots, stream history and deletion, and spans and
+  metrics through OpenTelemetry, set up by the `urdrotel` extension.
 - **PostgreSQL and SQLite** adapters behind one `store.Store` contract.
 - **Types over conventions**: generics carry the stream's state, event
   union, command and response, so most wiring mistakes are compile errors
@@ -177,6 +177,7 @@ has no database driver and no OpenTelemetry SDK.
 | | `urdrtest/` | Testing an application: `Decide`, `Run`, `Settle` |
 | | `subscriber/` | Following an application's events from Go |
 | | `cmd/protoc-gen-urdr/` | The protoc plugin writing command wiring and event wrapping methods |
+| | `cmd/urdr/` | The `urdr` command, operating an application through its admin service |
 | | `internal/engine/` | Command execution, following events, timers |
 | | `proto/urdr/v1/` | urdr's protos: options, `EventService`, `AdminService` |
 | | `gen/`, `internal/gen/` | Generated code (do not edit) |

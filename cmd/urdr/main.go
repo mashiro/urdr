@@ -1,0 +1,281 @@
+// Command urdr operates a running urdr application through its
+// AdminService (urdr.ServeAdmin): it shows how far the background
+// projections and reactors are, rebuilds, resumes and skips projections,
+// lists and retries skipped events, and reads streams. It decodes the
+// events it reads with the protos the application serves over gRPC
+// reflection (urdr.ServeReflection), and shows them undecoded without it.
+//
+// Usage:
+//
+//	urdr [flags] <command> [arguments]
+//
+// The commands are:
+//
+//	status                          how far each background projection and reactor is
+//	rebuild <projection>            empties a projection's tables and applies every event again
+//	resume <projection>             restarts a background projection that stopped on an event
+//	skip <projection>               gives up on the event a background projection stopped on, and resumes it
+//	skipped <name>                  lists the events a background projection or reactor gave up on
+//	retry <name> <position>         applies, or reacts to, a skipped event again
+//	read <stream type> <stream id>  a page of a stream's events, after -after (a version), at most -limit
+//
+// The flags, before or after the command and its arguments, are:
+//
+//	-addr url         the application's address; $URDR_ADDR, or http://localhost:8080
+//	-H 'Name: value'  a request header, e.g. credentials for the interceptor in front of AdminService; repeatable
+//	-json             prints the responses as JSON
+//
+// It speaks Connect over HTTP/1.1, and gRPC reflection over HTTP/2, without
+// TLS to an http:// address (as app.Serve serves) and with it to https://.
+package main
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"text/tabwriter"
+
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// cli holds the flags and where the output goes.
+type cli struct {
+	addr    string
+	headers headers
+	json    bool
+	after   uint64
+	limit   uint64
+
+	stdout, stderr io.Writer
+}
+
+// command is one of urdr's commands.
+type command struct {
+	name    string
+	args    []string // the arguments' names, e.g. "<projection>"
+	summary string
+	flags   func(*cli, *flag.FlagSet) // the command's own flags, or nil
+	run     func(c *cli, ctx context.Context, args []string) error
+}
+
+var commands = []command{
+	{name: "status", summary: "how far each background projection and reactor is", run: (*cli).status},
+	{name: "rebuild", args: []string{"<projection>"}, summary: "empties a projection's tables and applies every event again", run: (*cli).rebuild},
+	{name: "resume", args: []string{"<projection>"}, summary: "restarts a background projection that stopped on an event", run: (*cli).resume},
+	{name: "skip", args: []string{"<projection>"}, summary: "gives up on the event a background projection stopped on, and resumes it", run: (*cli).skip},
+	{name: "skipped", args: []string{"<name>"}, summary: "lists the events a background projection or reactor gave up on", run: (*cli).skipped},
+	{name: "retry", args: []string{"<name>", "<position>"}, summary: "applies, or reacts to, a skipped event again", run: (*cli).retry},
+	{name: "read", args: []string{"<stream type>", "<stream id>"}, summary: "a page of a stream's events", flags: (*cli).readFlags, run: (*cli).read},
+}
+
+// errUsage is a mistake in the command line, already reported.
+var errUsage = errors.New("usage")
+
+// run runs the command line args and returns the exit code: 0, 1 when the
+// command failed, or 2 when the command line is wrong.
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	c := &cli{addr: cmp.Or(os.Getenv("URDR_ADDR"), "http://localhost:8080"), stdout: stdout, stderr: stderr}
+	err := c.run(ctx, args)
+	switch {
+	case err == nil, errors.Is(err, flag.ErrHelp):
+		return 0
+	case errors.Is(err, errUsage):
+		return 2
+	default:
+		_, _ = fmt.Fprintf(stderr, "urdr: %v\n", err)
+		return 1
+	}
+}
+
+func (c *cli) run(ctx context.Context, args []string) error {
+	fs := c.flagSet("urdr")
+	fs.Usage = func() { c.usage(c.stderr) }
+	if err := fs.Parse(args); err != nil {
+		return c.parseError(err)
+	}
+	args = fs.Args()
+	if len(args) == 0 {
+		c.usage(c.stderr)
+		return errUsage
+	}
+	if args[0] == "help" {
+		c.usage(c.stdout)
+		return nil
+	}
+	for _, cmd := range commands {
+		if cmd.name == args[0] {
+			return c.runCommand(ctx, cmd, args[1:])
+		}
+	}
+	_, _ = fmt.Fprintf(c.stderr, "urdr: no command is named %q\n", args[0])
+	c.usage(c.stderr)
+	return errUsage
+}
+
+func (c *cli) runCommand(ctx context.Context, cmd command, args []string) error {
+	fs := c.flagSet("urdr " + cmd.name)
+	if cmd.flags != nil {
+		cmd.flags(c, fs)
+	}
+	fs.Usage = func() {
+		_, _ = fmt.Fprintf(c.stderr, "usage: urdr %s [flags]", cmd.name)
+		for _, a := range cmd.args {
+			_, _ = fmt.Fprintf(c.stderr, " %s", a)
+		}
+		_, _ = fmt.Fprintf(c.stderr, "\n\n%s\n\nflags:\n", cmd.summary)
+		fs.PrintDefaults()
+	}
+	args, err := parseInterleaved(fs, args)
+	if err != nil {
+		return c.parseError(err)
+	}
+	if len(args) != len(cmd.args) {
+		_, _ = fmt.Fprintf(c.stderr, "urdr %s: want %d arguments, got %d\n", cmd.name, len(cmd.args), len(args))
+		fs.Usage()
+		return errUsage
+	}
+	return cmd.run(c, ctx, args)
+}
+
+// parseInterleaved parses the flags among the arguments, before and after
+// the others, up to a "--", and returns the others.
+func parseInterleaved(fs *flag.FlagSet, args []string) ([]string, error) {
+	var others []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		rest := fs.Args()
+		if n := len(args) - len(rest); n > 0 && args[n-1] == "--" {
+			return append(others, rest...), nil
+		}
+		if len(rest) == 0 {
+			return others, nil
+		}
+		others = append(others, rest[0])
+		args = rest[1:]
+	}
+}
+
+// parseError turns the flag package's error, which it has reported, into
+// errUsage, or ErrHelp for -h.
+func (c *cli) parseError(err error) error {
+	if errors.Is(err, flag.ErrHelp) {
+		return err
+	}
+	return errUsage
+}
+
+// flagSet returns a flag set with the flags every command takes.
+func (c *cli) flagSet(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(c.stderr)
+	fs.StringVar(&c.addr, "addr", c.addr, "the application's `url` (or host:port); $URDR_ADDR")
+	fs.Var(&c.headers, "H", "a request header, as `'Name: value'`, e.g. credentials; repeatable")
+	fs.BoolVar(&c.json, "json", c.json, "print the responses as JSON")
+	return fs
+}
+
+func (c *cli) usage(w io.Writer) {
+	_, _ = fmt.Fprint(w, `urdr operates a running urdr application through its AdminService.
+
+usage: urdr [flags] <command> [arguments]
+
+commands:
+`)
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	for _, cmd := range commands {
+		_, _ = fmt.Fprintf(tw, "  %s\t%s\n", strings.Join(append([]string{cmd.name}, cmd.args...), " "), cmd.summary)
+	}
+	_ = tw.Flush()
+	_, _ = fmt.Fprint(w, `
+flags, before or after the command and its arguments:
+  -addr url         the application's address; $URDR_ADDR, or http://localhost:8080
+  -H 'Name: value'  a request header, e.g. credentials; repeatable
+  -json             print the responses as JSON
+
+"urdr <command> -h" shows a command's flags.
+`)
+}
+
+// headers is the -H flag: request headers sent with every call.
+type headers struct{ http.Header }
+
+func (h *headers) String() string { return "" }
+
+func (h *headers) Set(s string) error {
+	name, value, ok := strings.Cut(s, ":")
+	name = strings.TrimSpace(name)
+	if !ok || name == "" {
+		return fmt.Errorf("want 'Name: value', got %q", s)
+	}
+	if h.Header == nil {
+		h.Header = http.Header{}
+	}
+	h.Add(name, strings.TrimSpace(value))
+	return nil
+}
+
+// baseURL is -addr with a scheme.
+func (c *cli) baseURL() string {
+	addr := strings.TrimRight(c.addr, "/")
+	if !strings.Contains(addr, "://") {
+		addr = "http://" + addr
+	}
+	return addr
+}
+
+// client returns a Connect client of the application. Over HTTP/2 only
+// (for gRPC reflection, which streams both ways), it speaks HTTP/2 without
+// TLS to an http:// address, as app.Serve does; otherwise it speaks
+// HTTP/1.1 there, which every server and proxy does.
+func (c *cli) client(http2Only bool) *connect.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Protocols = new(http.Protocols)
+	t.Protocols.SetHTTP2(true)
+	if http2Only {
+		t.Protocols.SetUnencryptedHTTP2(true)
+	} else {
+		t.Protocols.SetHTTP1(true)
+	}
+	httpClient := &http.Client{Transport: withHeaders{t, c.headers.Header}}
+	return connect.NewClient(connecthttp.NewTransport(httpClient, c.baseURL()))
+}
+
+func (c *cli) admin() urdrv1connect.AdminServiceClient {
+	return urdrv1connect.NewAdminServiceClient(c.client(false))
+}
+
+// withHeaders adds the -H headers to every request.
+type withHeaders struct {
+	next    http.RoundTripper
+	headers http.Header
+}
+
+func (t withHeaders) RoundTrip(r *http.Request) (*http.Response, error) {
+	if len(t.headers) > 0 {
+		r = r.Clone(r.Context())
+		for name, values := range t.headers {
+			for _, v := range values {
+				r.Header.Add(name, v)
+			}
+		}
+	}
+	return t.next.RoundTrip(r)
+}
