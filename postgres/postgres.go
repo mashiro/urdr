@@ -322,9 +322,10 @@ func (s *Store) Outcome(ctx context.Context, key string, retention time.Duration
 	o := store.Outcome{Key: key}
 	var first store.StreamVersion
 	var others []byte
+	// Without the casts PostgreSQL infers integer, 32 bits, from $2 = 0.
 	err := s.db.QueryRowContext(ctx, `
 		SELECT stream_type, stream_id, command, version, position, rejection, others FROM urdr_commands
-		WHERE key = $1 AND ($2 = 0 OR recorded_at >= now() - $2 * interval '1 microsecond')`,
+		WHERE key = $1 AND ($2::bigint = 0 OR recorded_at >= now() - $2::bigint * interval '1 microsecond')`,
 		key, retention.Microseconds()).
 		Scan(&first.Stream.Type, &first.Stream.ID, &o.Command, &first.Version, &o.Position, &o.Rejection, &others)
 	if errors.Is(err, sql.ErrNoRows) {
