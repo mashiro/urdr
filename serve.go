@@ -3,7 +3,6 @@ package urdr
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -23,9 +22,31 @@ import (
 // ends, before closing their connections.
 const shutdownGrace = 10 * time.Second
 
-// ServeOption is what Handler and Serve serve: a service, the events of
-// streams, a plain HTTP handler, or interceptors.
-type ServeOption func(*serveConfig)
+// ServeOption is an option of Serve and Handler: a HandlerOption,
+// AdminServer or RunWith.
+type ServeOption interface{ applyServe(*serveConfig) }
+
+// AdminOption is an option of AdminServer and AdminHandler: a
+// HandlerOption, AdminStreams or AllowHosts.
+type AdminOption interface{ applyAdmin(*serveConfig) }
+
+// HandlerOption is what both the application's server and the admin server
+// serve: a service, the events of streams, a plain HTTP handler, or
+// interceptors. It is a ServeOption and an AdminOption.
+type HandlerOption func(*serveConfig)
+
+func (o HandlerOption) applyServe(c *serveConfig) { o(c) }
+func (o HandlerOption) applyAdmin(c *serveConfig) { o(c) }
+
+// serveOnly is a ServeOption that is not an AdminOption.
+type serveOnly func(*serveConfig)
+
+func (o serveOnly) applyServe(c *serveConfig) { o(c) }
+
+// adminOnly is an AdminOption that is not a ServeOption.
+type adminOnly func(*serveConfig)
+
+func (o adminOnly) applyAdmin(c *serveConfig) { o(c) }
 
 type serveConfig struct {
 	interceptors []connect.ServerInterceptor
@@ -33,15 +54,11 @@ type serveConfig struct {
 	register     []func(*App, *connect.Server)
 	routes       []route
 	run          []RunOption
-	// runWith is set by RunWith.
-	runWith bool
 	// admin is AdminServer's.
 	admin *adminServer
 	// streams are AdminStreams', and hosts AllowHosts'.
 	streams []Exposed
 	hosts   []string
-	// adminOnly names the options used that only the admin server takes.
-	adminOnly []string
 }
 
 type route struct {
@@ -52,35 +69,21 @@ type route struct {
 // adminServer is what AdminServer serves, and where.
 type adminServer struct {
 	addr string
-	opts []ServeOption
+	opts []AdminOption
 }
 
 func newServeConfig(opts []ServeOption) serveConfig {
 	c := serveConfig{validate: true}
 	for _, opt := range opts {
-		opt(&c)
+		opt.applyServe(&c)
 	}
 	return c
 }
 
-// publicConfig reads the options of Handler or Serve, which do not take
-// the admin server's.
-func publicConfig(opts []ServeOption) serveConfig {
-	c := newServeConfig(opts)
-	if len(c.adminOnly) > 0 {
-		panic(fmt.Sprintf("urdr: %s outside AdminServer; it configures the admin server", c.adminOnly[0]))
-	}
-	return c
-}
-
-// adminConfig reads the options of AdminServer or AdminHandler.
-func adminConfig(opts []ServeOption) serveConfig {
-	c := newServeConfig(opts)
-	if c.admin != nil {
-		panic("urdr: AdminServer inside AdminServer or AdminHandler")
-	}
-	if c.runWith {
-		panic("urdr: RunWith inside AdminServer or AdminHandler; pass it to Serve")
+func newAdminConfig(opts []AdminOption) serveConfig {
+	c := serveConfig{validate: true}
+	for _, opt := range opts {
+		opt.applyAdmin(&c)
 	}
 	return c
 }
@@ -89,14 +92,14 @@ func adminConfig(opts []ServeOption) serveConfig {
 // implementation, e.g.
 //
 //	urdr.Service(cartv1connect.RegisterCartServiceHandler, server)
-func Service[H any](register func(*connect.Server, H), impl H) ServeOption {
+func Service[H any](register func(*connect.Server, H), impl H) HandlerOption {
 	return func(c *serveConfig) {
 		c.register = append(c.register, func(_ *App, s *connect.Server) { register(s, impl) })
 	}
 }
 
 // ServeEvents serves the streams' events to other services (EventService).
-func ServeEvents(streams ...Exposed) ServeOption {
+func ServeEvents(streams ...Exposed) HandlerOption {
 	return func(c *serveConfig) {
 		c.register = append(c.register, func(app *App, s *connect.Server) {
 			urdrv1connect.RegisterEventServiceHandler(s, NewEventService(app, streams...))
@@ -110,63 +113,56 @@ func ServeEvents(streams ...Exposed) ServeOption {
 // interceptors and plain HTTP handlers. Interceptors and WithoutValidation
 // given to Serve do not apply there; the extensions' interceptors do.
 // Listen on a loopback or internal address only. Handler ignores it; serve
-// AdminHandler instead.
-func AdminServer(addr string, opts ...ServeOption) ServeOption {
-	return func(c *serveConfig) {
+// AdminHandler instead. It panics if addr is empty, and Serve panics if it
+// is given twice.
+func AdminServer(addr string, opts ...AdminOption) ServeOption {
+	if addr == "" {
+		panic("urdr: AdminServer without an address")
+	}
+	return serveOnly(func(c *serveConfig) {
 		if c.admin != nil {
 			panic("urdr: AdminServer given twice")
 		}
 		c.admin = &adminServer{addr: addr, opts: opts}
-	}
+	})
 }
 
 // AdminStreams lets AdminService read the streams' events (ReadStream).
-// Without it, AdminService reads none. It is an option of AdminServer and
-// AdminHandler alone.
-func AdminStreams(streams ...Exposed) ServeOption {
-	return func(c *serveConfig) {
-		c.streams = append(c.streams, streams...)
-		c.adminOnly = append(c.adminOnly, "AdminStreams")
-	}
+// Without it, AdminService reads none.
+func AdminStreams(streams ...Exposed) AdminOption {
+	return adminOnly(func(c *serveConfig) { c.streams = append(c.streams, streams...) })
 }
 
 // AllowHosts lets the admin server answer requests for the host names (the
 // Host header, without its port). It answers requests for IP addresses and
 // for localhost without it, and refuses other names, so that a page that
-// rebinds its own name to the admin server's address cannot call it. It is
-// an option of AdminServer and AdminHandler alone.
-func AllowHosts(names ...string) ServeOption {
-	return func(c *serveConfig) {
-		c.hosts = append(c.hosts, names...)
-		c.adminOnly = append(c.adminOnly, "AllowHosts")
-	}
+// rebinds its own name to the admin server's address cannot call it.
+func AllowHosts(names ...string) AdminOption {
+	return adminOnly(func(c *serveConfig) { c.hosts = append(c.hosts, names...) })
 }
 
 // Interceptors wraps every service's RPCs in the interceptors, outermost
 // first (e.g. authentication), inside the extensions' interceptors.
-func Interceptors(interceptors ...connect.ServerInterceptor) ServeOption {
+func Interceptors(interceptors ...connect.ServerInterceptor) HandlerOption {
 	return func(c *serveConfig) { c.interceptors = append(c.interceptors, interceptors...) }
 }
 
 // WithoutValidation stops checking requests against their protovalidate
 // rules, which Handler and Serve do by default inside the interceptors.
-func WithoutValidation() ServeOption {
+func WithoutValidation() HandlerOption {
 	return func(c *serveConfig) { c.validate = false }
 }
 
 // HTTP serves a plain HTTP handler beside the services, e.g. a health
 // check, on an http.ServeMux pattern.
-func HTTP(pattern string, h http.Handler) ServeOption {
+func HTTP(pattern string, h http.Handler) HandlerOption {
 	return func(c *serveConfig) { c.routes = append(c.routes, route{pattern, h}) }
 }
 
 // RunWith chooses what Serve's Run runs (Only, Except): everything, by
 // default. Handler ignores it.
 func RunWith(opts ...RunOption) ServeOption {
-	return func(c *serveConfig) {
-		c.run = append(c.run, opts...)
-		c.runWith = true
-	}
+	return serveOnly(func(c *serveConfig) { c.run = append(c.run, opts...) })
 }
 
 // Handler returns the HTTP handler serving what the options name. The
@@ -176,7 +172,7 @@ func RunWith(opts ...RunOption) ServeOption {
 // request is still traced, and before the implementation runs. It ignores
 // AdminServer and RunWith.
 func (a *App) Handler(opts ...ServeOption) http.Handler {
-	return a.handler(publicConfig(opts))
+	return a.handler(newServeConfig(opts))
 }
 
 // AdminHandler returns the HTTP handler AdminServer serves: AdminService,
@@ -184,8 +180,8 @@ func (a *App) Handler(opts ...ServeOption) http.Handler {
 // requests for the hosts AllowHosts allows (refusing an RPC with
 // PermissionDenied and anything else with 403 Forbidden). Serve it on an
 // http.Server of your own when not serving with Serve.
-func (a *App) AdminHandler(opts ...ServeOption) http.Handler {
-	c := adminConfig(opts)
+func (a *App) AdminHandler(opts ...AdminOption) http.Handler {
+	c := newAdminConfig(opts)
 	streams := c.streams
 	c.register = append([]func(*App, *connect.Server){func(app *App, s *connect.Server) {
 		urdrv1connect.RegisterAdminServiceHandler(s, newAdminService(app, streams...))
@@ -268,7 +264,7 @@ func newHTTPServer(h http.Handler) *http.Server {
 // serves what the options name (Handler) on the address, and the admin
 // server's (AdminHandler) on AdminServer's address, over HTTP/1.1 and
 // unencrypted HTTP/2 (Connect, gRPC and gRPC-Web all work), until ctx
-// ends. It listens on the addresses before starting anything, and returns
+// ends; an empty address is ":http", as for http.Server. It listens on the addresses before starting anything, and returns
 // the error if one cannot be listened on or an extension fails to start.
 // Once ctx ends, it stops accepting requests, waits up to 10 seconds for
 // those in flight (and closes the rest, e.g. Subscribe streams), stops
@@ -279,7 +275,10 @@ func newHTTPServer(h http.Handler) *http.Server {
 // other settings, serve Handler (and AdminHandler) with an http.Server
 // and run StartExtensions and Run beside it.
 func (a *App) Serve(ctx context.Context, addr string, opts ...ServeOption) error {
-	c := publicConfig(opts)
+	c := newServeConfig(opts)
+	if addr == "" {
+		addr = ":http"
+	}
 	servers := []*http.Server{newHTTPServer(a.handler(c))}
 	addrs := []string{addr}
 	if c.admin != nil {

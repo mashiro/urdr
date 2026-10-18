@@ -97,32 +97,60 @@ func TestAdminServiceReadsNoStreamWithoutAdminStreams(t *testing.T) {
 	wantCode(t, err, connect.CodeNotFound)
 }
 
-func TestAdminServerOptionsOutsideItPanic(t *testing.T) {
+func TestAdminServerMisusePanics(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	for name, call := range map[string]func(){
-		"AdminStreams in Handler":    func() { f.app.Handler(urdr.AdminStreams(f.accounts)) },
-		"AllowHosts in Handler":      func() { f.app.Handler(urdr.AllowHosts("admin.internal")) },
-		"AdminStreams in Serve":      func() { _ = f.app.Serve(context.Background(), freeAddr(t), urdr.AdminStreams(f.accounts)) },
-		"AdminServer in AdminServer": func() { f.app.AdminHandler(urdr.AdminServer(freeAddr(t))) },
-		"RunWith in AdminServer":     func() { f.app.AdminHandler(urdr.RunWith(urdr.Only())) },
-		"AdminServer twice":          func() { f.app.Handler(urdr.AdminServer(freeAddr(t)), urdr.AdminServer(freeAddr(t))) },
-		"AdminServer in Serve's admin": func() {
-			_ = f.app.Serve(context.Background(), freeAddr(t), urdr.AdminServer(freeAddr(t), urdr.AdminServer(freeAddr(t))))
-		},
-		"RunWith in Serve's admin server": func() {
-			_ = f.app.Serve(context.Background(), freeAddr(t), urdr.AdminServer(freeAddr(t), urdr.RunWith()))
-		},
+	// Serve is given a context that has ended, so that it returns at once
+	// if it does not panic.
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	for name, tc := range map[string]struct {
+		call func()
+		want string
+	}{
+		"without an address": {func() { urdr.AdminServer("") }, "without an address"},
+		"twice in Serve": {func() {
+			_ = f.app.Serve(ended, "127.0.0.1:0", urdr.AdminServer("127.0.0.1:0"), urdr.AdminServer("127.0.0.1:0"))
+		}, "given twice"},
+		"twice in Handler": {func() {
+			f.app.Handler(urdr.AdminServer("127.0.0.1:0"), urdr.AdminServer("127.0.0.1:0"))
+		}, "given twice"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			defer func() {
-				if recover() == nil {
-					t.Error("did not panic")
+				if msg, _ := recover().(string); !strings.Contains(msg, tc.want) {
+					t.Errorf("panic %q, want one saying %q", msg, tc.want)
 				}
 			}()
-			call()
+			tc.call()
 		})
 	}
+}
+
+// hostTransport sends every request for host.
+type hostTransport struct {
+	host string
+	next http.RoundTripper
+}
+
+func (h hostTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Host = h.host
+	return h.next.RoundTrip(r)
+}
+
+func TestAdminHandlerRefusesAnotherHostOverGRPC(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.migrate(t)
+	srv := httptest.NewUnstartedServer(f.app.AdminHandler())
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	client := &http.Client{Transport: hostTransport{"attacker.example", srv.Client().Transport}}
+	admin := urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(client, srv.URL, connecthttp.WithGRPC())))
+	_, err := admin.GetStatus(awaitCtx(t), &urdrv1.GetStatusRequest{})
+	wantCode(t, err, connect.CodePermissionDenied)
 }
 
 func TestAdminHandlerAnswersOnlyTheHostsItAllows(t *testing.T) {

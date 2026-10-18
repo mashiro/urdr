@@ -9,12 +9,12 @@ import (
 
 // ServeUserService serves UserService with the implementation, for urdr's
 // App.Serve and App.Handler.
-func ServeUserService(svc UserServiceHandler) urdr.ServeOption {
+func ServeUserService(svc UserServiceHandler) urdr.HandlerOption {
 	return urdr.Service(RegisterUserServiceHandler, svc)
 }
 
 // ServeOrderService serves OrderService with the implementation, for urdr's
 // App.Serve and App.Handler.
-func ServeOrderService(svc OrderServiceHandler) urdr.ServeOption {
+func ServeOrderService(svc OrderServiceHandler) urdr.HandlerOption {
 	return urdr.Service(RegisterOrderServiceHandler, svc)
 }

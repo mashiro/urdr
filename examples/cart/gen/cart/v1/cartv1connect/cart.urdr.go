@@ -9,6 +9,6 @@ import (
 
 // ServeCartService serves CartService with the implementation, for urdr's
 // App.Serve and App.Handler.
-func ServeCartService(svc CartServiceHandler) urdr.ServeOption {
+func ServeCartService(svc CartServiceHandler) urdr.HandlerOption {
 	return urdr.Service(RegisterCartServiceHandler, svc)
 }

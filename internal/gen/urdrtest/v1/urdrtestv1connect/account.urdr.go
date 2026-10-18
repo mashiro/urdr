@@ -9,6 +9,6 @@ import (
 
 // ServeAccountService serves AccountService with the implementation, for urdr's
 // App.Serve and App.Handler.
-func ServeAccountService(svc AccountServiceHandler) urdr.ServeOption {
+func ServeAccountService(svc AccountServiceHandler) urdr.HandlerOption {
 	return urdr.Service(RegisterAccountServiceHandler, svc)
 }
