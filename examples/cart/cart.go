@@ -122,9 +122,9 @@ var _ cartv1connect.CartServiceHandler = (*Server)(nil)
 // New wires the application on the pool, with the App's options (main's
 // extensions, say), and creates its tables. It returns the App and what it
 // serves: the CartService, the cart events for other services to follow,
-// and AdminService on 127.0.0.1:9090; app.Serve or app.Handler serves them
-// (Handler leaves out the admin server), checking each request against its
-// proto's rules.
+// and AdminService with gRPC reflection on 127.0.0.1:9090; app.Serve or
+// app.Handler serves them (Handler leaves out the admin server), checking
+// each request against its proto's rules.
 func New(ctx context.Context, pool *pgxpool.Pool, opts ...urdr.Option) (*urdr.App, []urdr.ServeOption, error) {
 	app := urdr.New(postgres.New(pool), opts...)
 	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
@@ -147,7 +147,7 @@ func New(ctx context.Context, pool *pgxpool.Pool, opts ...urdr.Option) (*urdr.Ap
 	return app, []urdr.ServeOption{
 		cartv1connect.ServeCartService(server),
 		urdr.ServeEvents(carts),
-		urdr.AdminServer("127.0.0.1:9090", urdr.AdminStreams(carts)),
+		urdr.AdminServer("127.0.0.1:9090", urdr.AdminStreams(carts), urdr.ServeReflection()),
 	}, nil
 }
 
