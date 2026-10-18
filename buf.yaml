@@ -1,10 +1,17 @@
 version: v2
 modules:
   - path: proto
+    # buf/validate is protovalidate's validate.proto, kept here so that
+    # neither urdr nor an application fetches it from the Buf Schema
+    # Registry (urdr proto writes it out).
+    lint:
+      use: [STANDARD]
+      ignore: [proto/buf]
+    breaking:
+      use: [FILE]
+      ignore: [proto/buf]
   - path: examples/cart/proto
   - path: testdata/proto
-deps:
-  - buf.build/bufbuild/protovalidate
 lint:
   use: [STANDARD]
 breaking:

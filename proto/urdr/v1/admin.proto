@@ -7,6 +7,8 @@ import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
 import "urdr/v1/urdr.proto";
 
+option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
+
 // Operates an application: its background work, its projections and its
 // streams. Serve it only to operators.
 service AdminService {

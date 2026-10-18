@@ -5,6 +5,8 @@ package urdr.v1;
 import "google/protobuf/any.proto";
 import "google/protobuf/timestamp.proto";
 
+option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
+
 // Follows the events of the stream types an application exposes, in the
 // order background projections see them.
 service EventService {

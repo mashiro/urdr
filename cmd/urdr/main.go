@@ -5,7 +5,9 @@
 // cancels scheduled commands, reads streams, events and a stream's state,
 // and watches the events appended, which the service decodes. urdr admin serves
 // AdminService itself from the application's database (admin.Standalone),
-// for the other commands to reach with --addr.
+// for the other commands to reach with --addr. urdr proto writes the protos
+// an application imports, so that its buf workspace needs no Buf Schema
+// Registry.
 //
 // Usage:
 //
@@ -26,6 +28,7 @@
 //	event <position>                an event
 //	state <stream-type> <stream-id> a stream's state at --version (the latest by default), as the application's admin server folds it
 //	watch [stream-type...]          the events of the stream types (all when none) among the --latest (10) latest, or after --after (a position), then each one appended, tab-separated, until interrupted or the server ends the watch (an error)
+//	proto <dir>                     writes urdr's protos (urdr/v1) and protovalidate's (buf/validate) into dir, for the application's buf workspace
 //	admin --db <url>                serves AdminService and the web console from the database (postgres://... or sqlite:<path>; $URDR_DATABASE_URL) at --listen (127.0.0.1:8090), answering for --allow-host names too (alone, when --listen is not loopback), recording requests as --actor (the OS user); --read-only refuses changes; --open opens a browser
 //
 // rebuild and retry request the work of a process running the projection
@@ -103,7 +106,7 @@ func (c *cli) command() *ucli.Command {
 	var cancel context.CancelFunc
 	return &ucli.Command{
 		Name:      "urdr",
-		Usage:     "operates a running urdr application through its AdminService",
+		Usage:     "operates a running urdr application through its AdminService, and writes the protos it imports",
 		Writer:    c.stdout,
 		ErrWriter: c.stderr,
 		Flags: []ucli.Flag{
@@ -178,6 +181,7 @@ func (c *cli) command() *ucli.Command {
 				},
 			},
 			c.adminCommand(),
+			c.protoCommand(),
 		},
 		Before: func(ctx context.Context, cmd *ucli.Command) (context.Context, error) {
 			c.headers = parseHeaders(cmd.StringSlice("header"))

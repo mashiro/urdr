@@ -334,9 +334,8 @@ message AddItemRequest {
 ```
 
 `connectrpc.com/validate` answers a request breaking a rule with
-`InvalidArgument` and the violations as error details. buf needs the
-rules' proto as a dependency (`deps: [buf.build/bufbuild/protovalidate]`
-in `buf.yaml`, then `buf dep update`). A command a reactor sends or
+`InvalidArgument` and the violations as error details. `urdr proto`
+writes the rules' proto with urdr's own (below). A command a reactor sends or
 schedules does not pass through RPC interceptors, so a rule it must keep
 belongs in the handler too.
 
@@ -420,21 +419,64 @@ must name distinct fields and cannot belong to the same `oneof`. Proto3
 `optional` fields are supported. Invalid mappings fail generation instead
 of silently overwriting one coordinate with the other.
 
-A command on two streams is bound with `NewCommand2` by hand. Run
-the plugin with buf next to `protoc-gen-go`:
+A command on two streams is bound with `NewCommand2` by hand.
+
+**Generating without the Buf Schema Registry**: the plugins and the `urdr`
+command are `tool`s of the application's `go.mod`, so they are the
+versions its code runs with, and `urdr proto <dir>` writes the protos the
+application imports (`urdr/v1/*.proto` and protovalidate's
+`buf/validate/validate.proto`, with its licence) into a directory buf
+lists as a module. Neither buf nor the plugins fetch anything then.
+
+```sh
+go get -tool google.golang.org/protobuf/cmd/protoc-gen-go connectrpc.com/connect/v2/cmd/protoc-gen-connect-go \
+  github.com/mashiro/urdr/cmd/protoc-gen-urdr github.com/mashiro/urdr/cmd/urdr
+go tool urdr proto third_party/proto  # again after upgrading urdr; commit what it writes
+buf generate
+```
 
 ```yaml
+# buf.yaml
+version: v2
+modules:
+  - path: proto
+  - path: third_party/proto # written by urdr proto
+    lint:
+      ignore: [third_party/proto]
+    breaking:
+      ignore: [third_party/proto]
+lint:
+  use: [STANDARD]
+breaking:
+  use: [FILE]
+```
+
+```yaml
+# buf.gen.yaml
+version: v2
+inputs:
+  - directory: proto
 plugins:
-  - remote: buf.build/protocolbuffers/go
+  - local: [go, tool, protoc-gen-go]
     out: .
     opt: [module=example.com/app, default_api_level=API_OPAQUE]
-  - remote: buf.build/connectrpc/go:v2.0.0
+  - local: [go, tool, protoc-gen-connect-go]
     out: .
     opt: [module=example.com/app]
-  - local: [go, run, github.com/mashiro/urdr/cmd/protoc-gen-urdr]
+  - local: [go, tool, protoc-gen-urdr]
     out: .
     opt: [module=example.com/app, default_api_level=API_OPAQUE] # it writes Opaque API code, and refuses the open API
 ```
+
+The application's protos name their `go_package`
+(`example.com/app/gen/cart/v1;cartv1`); urdr's name
+`github.com/mashiro/urdr/gen/urdr/v1` and protovalidate's
+`buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate`,
+so buf's managed mode, if the application turns it on, must leave the
+`go_package` of `urdr` and `buf/validate` alone (`disable` with their
+`path`). `urdr proto` replaces the files it writes and removes other
+`.proto` files from `urdr/v1`. Commit the directory: `buf breaking`
+against git builds the committed protos, which import it.
 
 ## 4. Projections
 
@@ -1420,7 +1462,8 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `Run`, `Settle` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
-| `github.com/mashiro/urdr/cmd/urdr` | The `urdr` command, operating an application through `AdminService`, and `urdr admin` serving it from the database (§9) |
+| `github.com/mashiro/urdr/cmd/urdr` | The `urdr` command, operating an application through `AdminService`, `urdr admin` serving it from the database (§9), and `urdr proto` writing the protos an application imports (§3) |
+| `github.com/mashiro/urdr/proto` | urdr's protos and protovalidate's, embedded for `urdr proto`: `Files` |
 | `github.com/mashiro/urdr/admin` | The web console: `Console`, `ConsoleHandler`; `AdminService` and the console from an application's database alone: `Standalone`, `Option`, `WithActor`, `WithAuth`, `Auth`, `BasicAuth`, `WithHosts`, `WithOnlyHosts`, `WithReadOnly` (§9) |
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
 | `github.com/mashiro/urdr/internal/adminsvc` | `AdminService` over a store, shared by the admin server and `admin.Standalone` |

@@ -3,7 +3,7 @@ managed:
   enabled: true
   disable:
     - file_option: go_package
-      module: buf.build/bufbuild/protovalidate
+      path: buf/validate
   override:
     - file_option: go_package_prefix
       value: github.com/mashiro/urdr/gen
@@ -13,6 +13,9 @@ managed:
     - file_option: go_package_prefix
       path: urdrtest
       value: github.com/mashiro/urdr/internal/gen
+inputs:
+  - directory: .
+    exclude_paths: [proto/buf]
 plugins:
   - local: [go, tool, protoc-gen-go]
     out: .

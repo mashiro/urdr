@@ -7,9 +7,9 @@ loading streams, optimistic concurrency, projections, reactions, timers,
 subscriptions over Connect, and telemetry.
 
 > **Status: in development.** There is no release and no published module
-> yet, and the API changes whenever a change makes it better. urdr's own
-> protos (`urdr/v1/options.proto` and the rest) will be published on the
-> Buf Schema Registry later.
+> yet, and the API changes whenever a change makes it better. An
+> application gets urdr's own protos (`urdr/v1/options.proto` and the rest)
+> from `urdr proto`, without the Buf Schema Registry (docs/API.md §3).
 
 ## What it does
 
@@ -131,8 +131,9 @@ whole example is [examples/cart](examples/cart).
 Code generation runs the Go and Connect plugins locally, avoiding remote
 plugin execution quotas. They are `tool`s of `go.mod`, so they
 are the versions of the protobuf and Connect modules the code runs with.
-The first run still needs network access to fetch Go modules and Buf
-schema dependencies; subsequent runs can reuse their caches.
+protovalidate's `validate.proto` is kept in `proto/buf/validate`, so buf
+fetches nothing; the first run still needs network access to fetch Go
+modules.
 
 The tools (Go, buf, golangci-lint) are pinned in [mise.toml](mise.toml);
 `mise install` installs them. The tests need Docker for PostgreSQL.
@@ -195,9 +196,10 @@ does not import them.
 | `cmd/protoc-gen-urdr/` | The protoc plugin writing command wiring and event wrapping methods |
 | `admin/` | The web console, and the admin service from an application's database alone (`urdr admin`) |
 | `admin/web/` | The console's source: SvelteKit and shadcn-svelte, built into `admin/dist` (committed, embedded) |
-| `cmd/urdr/` | The `urdr` command, operating an application through its admin service |
+| `cmd/urdr/` | The `urdr` command, operating an application through its admin service, and writing the protos an application imports |
 | `internal/engine/` | Command execution, following events, timers |
 | `proto/urdr/v1/` | urdr's protos: options, `EventService`, `AdminService` |
+| `proto/buf/validate/` | protovalidate's `validate.proto` (Apache-2.0), which urdr and applications import |
 | `gen/`, `internal/gen/`, `admin/web/src/gen/`, `admin/dist/` | Generated code (do not edit) |
 | `testdata/proto/` | Protos for urdr's own tests |
 | `tests/` | The `urdr` package's tests, on both adapters |
