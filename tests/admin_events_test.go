@@ -81,27 +81,30 @@ func TestAdminServiceReadsTheEventsAsJSON(t *testing.T) {
 	wantJSON(t, page.GetEvents()[0], `{"deposited": {"amount": "1"}}`)
 }
 
-func TestAdminServiceGivesNoJSONForACaseTheUnionDoesNotHave(t *testing.T) {
+func TestAdminServiceGivesNoJSONForFieldsTheUnionDoesNotHave(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
 	f.migrate(t)
 	client := adminClient(t, f)
-	last := deposits(t, f, 1)
-	// As if a newer process appended an event of case 99 (= 1).
-	unknown := fmt.Sprintf(`UPDATE urdr_events SET data = '\x980601'::bytea WHERE position = %d`, last.Position)
-	if os.Getenv("URDR_TEST_STORE") == "sqlite" {
-		unknown = fmt.Sprintf(`UPDATE urdr_events SET data = X'980601' WHERE position = %d`, last.Position)
-	}
-	if _, err := f.db.ExecContext(ctx, unknown); err != nil {
-		t.Fatal(err)
-	}
-	got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: last.Position}.Build())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if e := got.GetEvent(); e.GetJson() != "" || string(e.GetEvent().GetEvent().GetValue()) != "\x98\x06\x01" {
-		t.Errorf("event = %v, want no json and the event's bytes", e)
+	// As if a newer process appended events of a new case 99 (= 1), and of
+	// the deposited case with a new field 99 (= 1).
+	for _, data := range []string{"980601", "1203980601"} {
+		last := deposits(t, f, 1)
+		q := `UPDATE urdr_events SET data = '\x%s'::bytea WHERE position = %d`
+		if os.Getenv("URDR_TEST_STORE") == "sqlite" {
+			q = `UPDATE urdr_events SET data = X'%s' WHERE position = %d`
+		}
+		if _, err := f.db.ExecContext(ctx, fmt.Sprintf(q, data, last.Position)); err != nil {
+			t.Fatal(err)
+		}
+		got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: last.Position}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e := got.GetEvent(); e.GetJson() != "" || fmt.Sprintf("%x", e.GetEvent().GetEvent().GetValue()) != data {
+			t.Errorf("%s: event = %v, want no json and the event's bytes", data, e)
+		}
 	}
 }
 

@@ -2716,7 +2716,8 @@ type AdminEvent_builder struct {
 	Event *Event
 	// The event's union in proto3 JSON, e.g.
 	// {"itemAdded": {"sku": "a", "quantity": 1}}; empty when the service has
-	// no descriptor for it or its union has no such case.
+	// no descriptor for it, or the event has a case or a field the union
+	// does not have.
 	Json string
 	// Whether json is upcast: false when the service decodes the events with
 	// the descriptors the application recorded, which cannot upcast.

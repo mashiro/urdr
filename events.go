@@ -10,6 +10,9 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protopath"
+	"google.golang.org/protobuf/reflect/protorange"
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -177,8 +180,8 @@ func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventSe
 }
 
 // admin returns a stored event as AdminService returns it: with its
-// union, upcast, as JSON, unless it is of a case the union does not have
-// (an event a newer process appended), which JSON would show as empty.
+// union, upcast, as JSON, unless it has fields the union does not have (a
+// case or a field a newer process added), which JSON would leave out.
 func (x exposure) admin(r store.Record) (*urdrv1.AdminEvent, error) {
 	e, err := x.decode(r)
 	if err != nil {
@@ -189,7 +192,7 @@ func (x exposure) admin(r store.Record) (*urdrv1.AdminEvent, error) {
 		return nil, err
 	}
 	var json []byte
-	if len(e.ProtoReflect().GetUnknown()) == 0 {
+	if !hasUnknown(e) {
 		if json, err = (protojson.MarshalOptions{EmitDefaultValues: true}).Marshal(e); err != nil {
 			return nil, err
 		}
@@ -219,4 +222,18 @@ func metadataMessage(m store.Metadata) *urdrv1.Metadata {
 		CorrelationId: m.CorrelationID,
 		Actor:         m.Actor,
 	}.Build()
+}
+
+// hasUnknown reports whether m, or a message in it, has fields its
+// descriptor does not have.
+func hasUnknown(m proto.Message) bool {
+	var unknown bool
+	_ = protorange.Range(m.ProtoReflect(), func(v protopath.Values) error {
+		if m, ok := v.Index(-1).Value.Interface().(protoreflect.Message); ok && len(m.GetUnknown()) > 0 {
+			unknown = true
+			return protorange.Terminate
+		}
+		return nil
+	})
+	return unknown
 }
