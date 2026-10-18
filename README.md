@@ -30,8 +30,9 @@ subscriptions over Connect, and telemetry.
 - **Subscriptions**: other services follow the events over a Connect
   streaming RPC, with a Go `subscriber` package doing the bookkeeping.
 - **Operations**: rebuilding, resuming and skipping projections, lag and
-  health, an admin service and the `urdr` command calling it or serving it
-  from the database alone, gRPC server reflection, snapshots, stream
+  health, an admin service with a web console, and the `urdr` command
+  calling it or serving both from the database alone, gRPC server
+  reflection, snapshots, stream
   history and deletion, and spans and metrics through OpenTelemetry, set
   up by the `urdrotel` extension.
 - **PostgreSQL and SQLite** adapters behind one `store.Store` contract.
@@ -147,6 +148,8 @@ The tools (Go, buf, golangci-lint) are pinned in [mise.toml](mise.toml);
 | `mise run lint:breaking` | `buf breaking` against `HEAD` |
 | `mise run tidy` | `go mod tidy` |
 | `mise run lint:tidy` | Fails if `mise run tidy` would change a file |
+| `mise run console:build` | Generates the web console's AdminService client and builds the console into `admin/dist` (Node, `npm ci`) |
+| `mise run console:check` | Fails if building the console again changes `admin/dist` or its client, or if it does not type-check |
 | `mise run db:up`, `mise run db:down` | Starts or removes the test PostgreSQL (`127.0.0.1:55432`) |
 
 To run the example on that database:
@@ -163,7 +166,14 @@ curl -H 'Content-Type: application/json' \
 ```
 
 Without the `OTEL_*_EXPORTER=none` variables it sends traces, metrics and
-logs over OTLP to `OTEL_EXPORTER_OTLP_ENDPOINT`.
+logs over OTLP to `OTEL_EXPORTER_OTLP_ENDPOINT`. Its admin server serves
+the web console at http://127.0.0.1:9090/. `urdr admin` serves the same
+console from the database alone, while the example runs or not:
+
+```sh
+go run ./cmd/urdr admin --db 'postgres://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable'
+# open http://127.0.0.1:8090/
+```
 
 ## Repository layout
 
@@ -183,11 +193,12 @@ does not import them.
 | `sqlite/` | The SQLite adapter, with `sqlitetest` for tests |
 | `urdrotel/` | The OpenTelemetry extension |
 | `cmd/protoc-gen-urdr/` | The protoc plugin writing command wiring and event wrapping methods |
-| `admin/` | The admin service from an application's database alone (`urdr admin`) |
+| `admin/` | The web console, and the admin service from an application's database alone (`urdr admin`) |
+| `admin/web/` | The console's source: SvelteKit and shadcn-svelte, built into `admin/dist` (committed, embedded) |
 | `cmd/urdr/` | The `urdr` command, operating an application through its admin service |
 | `internal/engine/` | Command execution, following events, timers |
 | `proto/urdr/v1/` | urdr's protos: options, `EventService`, `AdminService` |
-| `gen/`, `internal/gen/` | Generated code (do not edit) |
+| `gen/`, `internal/gen/`, `admin/web/src/gen/`, `admin/dist/` | Generated code (do not edit) |
 | `testdata/proto/` | Protos for urdr's own tests |
 | `tests/` | The `urdr` package's tests, on both adapters |
 | `examples/cart/` | The example application, with its generated code |

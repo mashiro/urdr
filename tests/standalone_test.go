@@ -57,7 +57,7 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 	client := standaloneClient(t, f, admin.WithActor("ops"))
 
 	app := awaitRecorded(t, client)
-	if s := app.GetStreamTypes()[0]; s.GetName() != "account" || s.GetUnion() != "urdrtest.v1.AccountEvent" || !s.HasLastSeenAt() {
+	if s := app.GetStreamTypes()[0]; s.GetName() != "account" || s.GetUnion() != "urdrtest.v1.AccountEvent" || !s.HasLastSeenAt() || !s.GetReadable() {
 		t.Errorf("stream types = %v", app.GetStreamTypes())
 	}
 	if len(app.GetProjections()) != 2 || !app.GetProjections()[1].GetBackground() || !app.GetProjections()[1].GetRebuildable() {

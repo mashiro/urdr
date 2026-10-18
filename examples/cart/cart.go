@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/admin"
 	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
 	"github.com/mashiro/urdr/examples/cart/gen/cart/v1/cartv1connect"
 	"github.com/mashiro/urdr/postgres"
@@ -122,7 +123,8 @@ var _ cartv1connect.CartServiceHandler = (*Server)(nil)
 // New wires the application on the pool, with the App's options (main's
 // extensions, say), and creates its tables. It returns the App and what it
 // serves: the CartService, the cart events for other services to follow,
-// and AdminService with gRPC reflection on 127.0.0.1:9090; app.Serve or
+// and AdminService with gRPC reflection and the web console on
+// 127.0.0.1:9090; app.Serve or
 // app.Handler serves them (Handler leaves out the admin server), checking
 // each request against its proto's rules.
 func New(ctx context.Context, pool *pgxpool.Pool, opts ...urdr.Option) (*urdr.App, []urdr.ServeOption, error) {
@@ -147,7 +149,7 @@ func New(ctx context.Context, pool *pgxpool.Pool, opts ...urdr.Option) (*urdr.Ap
 	return app, []urdr.ServeOption{
 		cartv1connect.ServeCartService(server),
 		urdr.ServeEvents(carts),
-		urdr.AdminServer("127.0.0.1:9090", urdr.AdminStreams(carts), urdr.ServeReflection()),
+		urdr.AdminServer("127.0.0.1:9090", urdr.AdminStreams(carts), urdr.ServeReflection(), admin.Console("/")),
 	}, nil
 }
 

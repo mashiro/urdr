@@ -1,0 +1,218 @@
+<script lang="ts" module>
+	// eventCase is the union case an event's JSON holds, e.g. "itemAdded".
+	function eventCase(json: string): string | undefined {
+		try {
+			const v: unknown = JSON.parse(json);
+			return v && typeof v === 'object' ? Object.keys(v)[0] : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+</script>
+
+<script lang="ts">
+	import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
+	import SearchIcon from '@lucide/svelte/icons/search';
+	import { untrack } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
+	import Empty from '#lib/components/console/empty.svelte';
+	import EventDetail from '#lib/components/console/event-detail.svelte';
+	import Failure from '#lib/components/console/failure.svelte';
+	import PageHeader from '#lib/components/console/page-header.svelte';
+	import { Badge } from '#lib/components/ui/badge/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Label } from '#lib/components/ui/label/index.js';
+	import * as Select from '#lib/components/ui/select/index.js';
+	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
+	import * as Table from '#lib/components/ui/table/index.js';
+	import { admin, clock, count } from '#lib/api.js';
+	import { hashQuery, links } from '#lib/links.js';
+	import { live } from '#lib/live.svelte.js';
+	import type { AdminEvent } from '#gen/urdr/v1/admin_pb.js';
+
+	// page is how many events one read returns.
+	const pageSize = 50;
+
+	const readable = $derived(live.app?.streamTypes.filter((t) => t.readable) ?? []);
+	const query = $derived(hashQuery(page.url));
+	const type = $derived(query.get('type') ?? '');
+	const id = $derived(query.get('id') ?? '');
+	const oldest = $derived(query.get('order') === 'oldest');
+
+	// The form, filled from the URL whenever it changes.
+	let formType = $state('');
+	let formId = $state('');
+	let formNewest = $state(true);
+	$effect(() => {
+		const [t, i, o] = [type, id, oldest];
+		untrack(() => {
+			formType = t || readable[0]?.name || '';
+			formId = i;
+			formNewest = !o;
+		});
+	});
+	$effect(() => {
+		if (!formType && readable[0]) formType = readable[0].name;
+	});
+
+	function read(e: SubmitEvent) {
+		e.preventDefault();
+		if (formType && formId) void goto(links.streams(formType, formId, !formNewest));
+	}
+
+	let events = $state.raw<AdminEvent[]>([]);
+	let error = $state.raw<unknown>();
+	let loading = $state(false);
+	let more = $state(false);
+	let open = $state<bigint>();
+	let run = 0;
+
+	// load reads the next page of the stream, after the events read so far.
+	async function load(reset: boolean) {
+		const r = ++run;
+		const last = reset ? undefined : events.at(-1)?.event?.version;
+		if (reset) {
+			events = [];
+			open = undefined;
+		}
+		loading = true;
+		error = undefined;
+		try {
+			const res = await admin.readStream({
+				streamType: type,
+				streamId: id,
+				limit: pageSize,
+				newest: !oldest,
+				before: !oldest && last ? last : 0n,
+				after: oldest && last ? last : 0n
+			});
+			if (r !== run) return;
+			events = [...events, ...res.events];
+			more = res.events.length === pageSize && !(!oldest && res.events.at(-1)?.event?.version === 1n);
+		} catch (err) {
+			if (r === run) error = err;
+		} finally {
+			if (r === run) loading = false;
+		}
+	}
+
+	$effect(() => {
+		if (type && id) {
+			void oldest;
+			void load(true);
+		}
+	});
+
+	const first = $derived(events[0]?.event?.version);
+	const last = $derived(events.at(-1)?.event?.version);
+	const known = $derived(!type || readable.some((t) => t.name === type));
+</script>
+
+<PageHeader title="Streams" lead="Read the events of one stream. Select an event to show its JSON." />
+
+{#if live.app && !readable.length}
+	<Empty>No stream type can be read here: the admin server reads only the stream types AdminStreams names.</Empty>
+{:else}
+	<form class="flex flex-wrap items-end gap-4" onsubmit={read}>
+		<div class="flex w-44 flex-col gap-2">
+			<Label for="stream-type">Stream type</Label>
+			<Select.Root type="single" bind:value={formType}>
+				<Select.Trigger id="stream-type" class="w-full font-mono">{formType || 'Choose'}</Select.Trigger>
+				<Select.Content>
+					{#each readable as t (t.name)}
+						<Select.Item value={t.name} label={t.name} class="font-mono">{t.name}</Select.Item>
+					{/each}
+				</Select.Content>
+			</Select.Root>
+		</div>
+		<div class="flex min-w-60 flex-1 flex-col gap-2">
+			<Label for="stream-id">Stream id</Label>
+			<Input id="stream-id" class="font-mono" autocomplete="off" spellcheck={false} bind:value={formId} />
+		</div>
+		<div class="flex h-9 items-center gap-2">
+			<Checkbox id="newest" bind:checked={formNewest} />
+			<Label for="newest">Newest first</Label>
+		</div>
+		<Button type="submit" disabled={!formType || !formId}><SearchIcon />Read</Button>
+	</form>
+
+	{#if type && id}
+		{#if !known && live.app}
+			<Empty>No stream type <span class="font-mono">{type}</span> can be read here.</Empty>
+		{:else if error}
+			<Failure {error} title="Reading the stream failed" />
+		{:else if loading && !events.length}
+			<Skeleton class="h-40 rounded-lg" />
+		{:else if !events.length}
+			<Empty>The stream <span class="font-mono">{type} {id}</span> has no events.</Empty>
+		{:else}
+			<div class="overflow-x-auto rounded-lg border">
+				<Table.Root class="min-w-[760px]">
+					<Table.Header class="bg-muted">
+						<Table.Row>
+							<Table.Head class="w-8 ps-4"><span class="sr-only">Show</span></Table.Head>
+							<Table.Head class="text-end">Version</Table.Head>
+							<Table.Head class="text-end">Position</Table.Head>
+							<Table.Head>Recorded</Table.Head>
+							<Table.Head>Event</Table.Head>
+							<Table.Head>Command</Table.Head>
+							<Table.Head class="pe-4">Actor</Table.Head>
+						</Table.Row>
+					</Table.Header>
+					<Table.Body>
+						{#each events as a (a.event?.position)}
+							{@const e = a.event}
+							{#if e}
+								<Table.Row
+									data-state={open === e.position ? 'selected' : undefined}
+									class="cursor-pointer"
+									onclick={() => (open = open === e.position ? undefined : e.position)}
+								>
+									<Table.Cell class="ps-4">
+										<Button
+											variant="ghost"
+											size="icon-sm"
+											aria-expanded={open === e.position}
+											aria-label="Show the event"
+										>
+											<ChevronRightIcon class={open === e.position ? 'rotate-90 transition-transform' : 'transition-transform'} />
+										</Button>
+									</Table.Cell>
+									<Table.Cell class="text-end font-mono tabular-nums">{count(e.version)}</Table.Cell>
+									<Table.Cell class="text-end font-mono tabular-nums">{count(e.position)}</Table.Cell>
+									<Table.Cell>{clock(e.recordedAt)}</Table.Cell>
+									<Table.Cell>
+										<Badge variant="outline" class="font-mono">{eventCase(a.json) ?? 'unknown'}</Badge>
+									</Table.Cell>
+									<Table.Cell class="font-mono">{e.metadata?.command || '–'}</Table.Cell>
+									<Table.Cell class="pe-4">{e.metadata?.actor || '–'}</Table.Cell>
+								</Table.Row>
+								{#if open === e.position}
+									<Table.Row data-state="selected" class="hover:bg-muted">
+										<Table.Cell colspan={7} class="px-4 pt-0 pb-4 whitespace-normal">
+											<div class="bg-background rounded-lg border p-4"><EventDetail event={a} stream={false} /></div>
+										</Table.Cell>
+									</Table.Row>
+								{/if}
+							{/if}
+						{/each}
+					</Table.Body>
+				</Table.Root>
+			</div>
+			<div class="flex flex-wrap items-center justify-between gap-3">
+				<span class="text-muted-foreground">
+					Versions {count(first ?? 0n)} to {count(last ?? 0n)} of <span class="font-mono">{type} {id}</span>.
+				</span>
+				{#if more}
+					<Button variant="outline" size="sm" disabled={loading} onclick={() => load(false)}>
+						{oldest ? 'Newer events' : 'Older events'}
+					</Button>
+				{/if}
+			</div>
+		{/if}
+	{/if}
+{/if}
+

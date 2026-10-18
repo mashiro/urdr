@@ -72,6 +72,9 @@ message StreamType {
   // application read from its database (urdr admin); unset when the
   // application serving AdminService registered it.
   google.protobuf.Timestamp last_seen_at = 4;
+  // Whether ReadStream and GetEvent read its events: for an admin server,
+  // whether AdminStreams names it; for urdr admin, always.
+  bool readable = 5;
 }
 
 // A stream type's event union, with what decodes it.

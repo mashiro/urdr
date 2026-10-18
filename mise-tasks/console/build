@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+#MISE description="Generates the console's AdminService client and builds the console into admin/dist"
+set -euo pipefail
+root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+cd "$root/admin/web"
+[ -d node_modules ] || npm ci
+cd "$root"
+buf generate --template admin/web/buf.gen.yaml --path proto/urdr/v1
+cd "$root/admin/web"
+npm run build
