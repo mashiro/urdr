@@ -39,7 +39,7 @@ func EventOf(r store.Record, union string, data []byte) *urdrv1.Event {
 // case or a field its descriptor does not have (an event a newer process
 // appended), which JSON would leave out.
 func JSON(m proto.Message, resolver Resolver) (string, error) {
-	if hasUnknown(m) {
+	if hasUnknown(m, resolver) {
 		return "", nil
 	}
 	b, err := protojson.MarshalOptions{EmitDefaultValues: true, Resolver: resolver}.Marshal(m)
@@ -52,16 +52,20 @@ type Resolver interface {
 	protoregistry.ExtensionTypeResolver
 }
 
-// hasUnknown reports whether m, or a message in it, has fields its
-// descriptor does not have.
-func hasUnknown(m proto.Message) bool {
+// hasUnknown reports whether m, or a message in it (in an Any the
+// resolver finds too), has fields its descriptor does not have.
+func hasUnknown(m proto.Message, resolver Resolver) bool {
+	var opts protorange.Options
+	if resolver != nil {
+		opts.Resolver = resolver
+	}
 	var unknown bool
-	_ = protorange.Range(m.ProtoReflect(), func(v protopath.Values) error {
+	_ = opts.Range(m.ProtoReflect(), func(v protopath.Values) error {
 		if m, ok := v.Index(-1).Value.Interface().(protoreflect.Message); ok && len(m.GetUnknown()) > 0 {
 			unknown = true
 			return protorange.Terminate
 		}
 		return nil
-	})
+	}, nil)
 	return unknown
 }

@@ -978,12 +978,18 @@ migrated), at `--listen`
 `--addr`. It is `admin.Standalone(store, options...)`, an `http.Handler`
 for a server of your own. Everything it reports and does goes through the
 database as the admin server's does: it lists what the processes recorded
-running the application, each with when a process last recorded it
-(`last_seen_at`), and `Application.version` is the latest process's. A
-running process records it again every ten minutes, and a stream type,
-projection or reactor last recorded more than an hour before the latest
+running the application, and `Application.version` is the latest
+process's. A running process records it again every ten minutes. A
+stream type, projection or reactor comes with when a process last
+recorded it (`last_seen_at`), in the version first seen last of those
+recorded in the twenty minutes before that, so that while two versions
+run side by side it is the newer, and after a rollback the older once the
+newer stops. One last recorded more than an hour before the latest
 recording is left out, as one a deploy removed or renamed: status no
-longer lists it, and rebuilding it is NotFound. It
+longer lists it, rebuilding it is NotFound, and the events of a stream
+type left out are not read. A union is the version first seen last,
+which reads older events too, and stays. While the application is down,
+what it last ran stays. It
 reads the events of every stream type with the descriptors recorded, in
 JSON without upcasting (`AdminEvent.upcast` is false), and gives no JSON
 for an event those descriptors cannot decode. Rebuilds and retries are
@@ -1332,8 +1338,8 @@ module.
   no process claimed within `store.RequestExpiry` as expired, by the
   clock the adapter keeps; purge old finished ones.
 - Record the registry entries `Run` gives, a row for each kind, name and
-  digest, updating when one was last seen; return, for each kind and
-  name, the union first seen last and anything else seen last.
+  digest, updating when one was last seen; return them all, by kind, name
+  and when first seen.
 
 A stored command outcome's `Rejection` is a binary `google.rpc.Status`
 (code, message and `Any` details), or empty for success. Adapters preserve

@@ -58,7 +58,7 @@ func WithReadOnly() Option {
 
 // Standalone returns an HTTP handler serving urdr.v1.AdminService over
 // Connect for the application whose database the store opens, from what
-// its processes recorded there when they started running: it reports the
+// its processes record there while they run (see inUse): it reports the
 // status, reads the events of every stream type recorded (as stored, since
 // upcasting is the application's code), resumes and skips projections
 // itself, and records rebuilds and retries for a process running the
@@ -91,29 +91,16 @@ type standalone struct {
 var _ adminsvc.App = (*standalone)(nil)
 
 // Application implements adminsvc.App: what the application's processes
-// recorded, each in the version in use (store.Store.Registry), with the
-// version of urdr of the one recorded last. It leaves out the stream
-// types, projections and reactors last recorded more than ForgetAfter
-// before the latest recording, which no process runs any more.
+// recorded, each in the version in use, with when a process last recorded
+// it, and leaving out what no process runs any more (inUse).
 func (a *standalone) Application(ctx context.Context) (*urdrv1.Application, error) {
 	entries, err := a.store.Registry(ctx)
 	if err != nil {
 		return nil, engine.Failure(err)
 	}
+	entries, version := inUse(entries)
 	var b urdrv1.Application_builder
-	var last store.RegistryEntry
 	for _, e := range entries {
-		if e.LastSeenAt.After(last.LastSeenAt) {
-			last = e
-		}
-	}
-	for _, e := range entries {
-		// What no process records any more is gone. A union stays: the
-		// descriptor in use is the one first seen last, which still reads
-		// the events after a rollback to an older one.
-		if e.Kind != store.KindUnion && last.LastSeenAt.Sub(e.LastSeenAt) > adminsvc.ForgetAfter {
-			continue
-		}
 		seen := timestamppb.New(e.LastSeenAt)
 		switch e.Kind {
 		case store.KindStreamType:
@@ -145,7 +132,7 @@ func (a *standalone) Application(ctx context.Context) (*urdrv1.Application, erro
 			b.Reactors = append(b.Reactors, &m)
 		}
 	}
-	b.Version = last.Version
+	b.Version = version
 	return b.Build(), nil
 }
 

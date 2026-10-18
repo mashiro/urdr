@@ -1107,11 +1107,9 @@ func (s *Store) Register(ctx context.Context, entries []store.RegistryEntry) err
 // Registry implements store.Store.
 func (s *Store) Registry(ctx context.Context) ([]store.RegistryEntry, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT DISTINCT ON (kind, name) kind, name, digest, data, version, first_seen_at, last_seen_at
+		SELECT kind, name, digest, data, version, first_seen_at, last_seen_at
 		FROM urdr_registry
-		ORDER BY kind, name,
-			CASE WHEN kind = 'union' THEN first_seen_at ELSE last_seen_at END DESC,
-			CASE WHEN kind = 'union' THEN last_seen_at ELSE first_seen_at END DESC, digest`)
+		ORDER BY kind, name, first_seen_at, digest`)
 	if err != nil {
 		return nil, err
 	}

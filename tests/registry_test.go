@@ -115,47 +115,41 @@ func TestRunRecordsWhatTheAppRegistered(t *testing.T) {
 	}
 }
 
-func TestTheRegistryReturnsTheVersionInUse(t *testing.T) {
+func TestTheRegistryReturnsEveryEntry(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
 	f.migrate(t)
 	s := f.another()
-	entries := func(digest string) []store.RegistryEntry {
-		return []store.RegistryEntry{
-			{Kind: store.KindProjection, Name: "p", Digest: digest, Data: []byte(digest), Version: "v" + digest},
-			{Kind: store.KindUnion, Name: "u", Digest: digest, Data: []byte(digest), Version: "v" + digest},
-		}
-	}
-	inUse := func(want string) {
-		t.Helper()
-		got, err := s.Registry(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var digests []string
-		for _, e := range got {
-			digests = append(digests, string(e.Kind)+":"+e.Digest)
-		}
-		if w := []string{"projection:" + want[:1], "union:" + want[1:]}; !slices.Equal(digests, w) {
-			t.Errorf("registry = %v, want %v", digests, w)
-		}
-	}
 	register := func(digest string) {
 		t.Helper()
 		// Each after the clock moved on, which SQLite's times need.
 		time.Sleep(20 * time.Millisecond)
-		if err := s.Register(ctx, entries(digest)); err != nil {
+		err := s.Register(ctx, []store.RegistryEntry{
+			{Kind: store.KindProjection, Name: "p", Digest: digest, Data: []byte(digest), Version: "v" + digest},
+			{Kind: store.KindUnion, Name: "u", Digest: digest, Data: []byte(digest), Version: "v" + digest},
+		})
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
 	register("a")
-	inUse("aa")
 	register("b")
-	inUse("bb")
 	// An older version recorded again (a rollback, or an old process
-	// restarting) is the projection in use, while the union stays the
-	// newest, which reads older events too.
+	// restarting) is seen again, and first seen as before.
 	register("a")
-	inUse("ab")
+	got, err := s.Registry(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var digests []string
+	for _, e := range got {
+		digests = append(digests, string(e.Kind)+":"+e.Digest+":"+string(e.Data)+":"+e.Version)
+	}
+	if want := []string{"projection:a:a:va", "projection:b:b:vb", "union:a:a:va", "union:b:b:vb"}; !slices.Equal(digests, want) {
+		t.Fatalf("registry = %v, want %v", digests, want)
+	}
+	if a, b := got[0], got[1]; !a.FirstSeenAt.Before(b.FirstSeenAt) || !a.LastSeenAt.After(b.LastSeenAt) {
+		t.Errorf("a seen %v to %v, b %v to %v; want a first seen first and last seen last", a.FirstSeenAt, a.LastSeenAt, b.FirstSeenAt, b.LastSeenAt)
+	}
 }
