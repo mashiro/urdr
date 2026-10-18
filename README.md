@@ -127,7 +127,7 @@ whole example is [examples/cart](examples/cart).
 ## Developing urdr
 
 Code generation runs the Go and Connect plugins locally, avoiding remote
-plugin execution quotas. They are `tool`s of the root `go.mod`, so they
+plugin execution quotas. They are `tool`s of `go.mod`, so they
 are the versions of the protobuf and Connect modules the code runs with.
 The first run still needs network access to fetch Go modules and Buf
 schema dependencies; subsequent runs can reuse their caches.
@@ -138,13 +138,13 @@ The tools (Go, buf, golangci-lint) are pinned in [mise.toml](mise.toml);
 | Task | What it does |
 | --- | --- |
 | `mise run check` | Every check below, in parallel |
-| `mise run test [packages]` | Starts the test PostgreSQL if needed, runs the tests of every module on it, then the `tests` module again on SQLite |
+| `mise run test [packages]` | Starts the test PostgreSQL if needed, runs the tests on it, then `./tests` again on SQLite |
 | `mise run gen` | Generates the Go code from the protos (`buf generate`; the plugins run locally with `go tool`) |
 | `mise run gen:check` | Fails if the generated code is not what the protos generate |
-| `mise run lint:go` | golangci-lint on every module: vet, formatting, and exhaustive switches over event unions |
+| `mise run lint:go` | golangci-lint: vet, formatting, and exhaustive switches over event unions |
 | `mise run lint:proto` | `buf lint` and `buf format` |
 | `mise run lint:breaking` | `buf breaking` against `HEAD` |
-| `mise run tidy` | `go mod tidy` in every module and `go work sync` |
+| `mise run tidy` | `go mod tidy` |
 | `mise run lint:tidy` | Fails if `mise run tidy` would change a file |
 | `mise run db:up`, `mise run db:down` | Starts or removes the test PostgreSQL (`127.0.0.1:55432`) |
 
@@ -166,31 +166,27 @@ logs over OTLP to `OTEL_EXPORTER_OTLP_ENDPOINT`.
 
 ## Repository layout
 
-The repository holds several Go modules, listed in [go.work](go.work), so
-that an application depends only on the drivers it uses: the root module
-has no database driver and no OpenTelemetry SDK.
+The repository is one Go module, `github.com/mashiro/urdr`, tagged
+`v0.x.y`. An application gets only the dependencies of the packages it
+imports: the database drivers and the OpenTelemetry SDK come with
+`postgres`, `sqlite` and `urdrotel`, and stay out of an application that
+does not import them.
 
-| Module | Path | Contents |
-| --- | --- | --- |
-| `github.com/mashiro/urdr` | `*.go` | The `urdr` package: the API applications use |
-| | `store/` | The adapter contract |
-| | `urdrtest/` | Testing an application: `Decide`, `Run`, `Settle` |
-| | `subscriber/` | Following an application's events from Go |
-| | `cmd/protoc-gen-urdr/` | The protoc plugin writing command wiring and event wrapping methods |
-| | `cmd/urdr/` | The `urdr` command, operating an application through its admin service |
-| | `internal/engine/` | Command execution, following events, timers |
-| | `proto/urdr/v1/` | urdr's protos: options, `EventService`, `AdminService` |
-| | `gen/`, `internal/gen/` | Generated code (do not edit) |
-| | `testdata/proto/` | Protos for urdr's own tests |
-| `github.com/mashiro/urdr/postgres` | `postgres/` | The PostgreSQL adapter, with `pgtest` for tests |
-| `github.com/mashiro/urdr/sqlite` | `sqlite/` | The SQLite adapter, with `sqlitetest` for tests |
-| `github.com/mashiro/urdr/urdrotel` | `urdrotel/` | The OpenTelemetry extension |
-| `github.com/mashiro/urdr/tests` | `tests/` | The `urdr` package's tests, on both adapters; not published |
-| `github.com/mashiro/urdr/examples/cart` | `examples/cart/` | The example application, with its generated code; not published |
-| | `mise-tasks/` | The tasks above |
-
-The published modules are tagged together, at the same version: `v0.x.y`
-for the root and `postgres/v0.x.y`, `sqlite/v0.x.y`, `urdrotel/v0.x.y`
-for the others. Each module's `go.mod` has `replace` directives for the
-others in this repository, which `go mod tidy` needs and users' builds
-ignore.
+| Path | Contents |
+| --- | --- |
+| `*.go` | The `urdr` package: the API applications use |
+| `store/` | The adapter contract |
+| `urdrtest/` | Testing an application: `Decide`, `Run`, `Settle` |
+| `subscriber/` | Following an application's events from Go |
+| `postgres/` | The PostgreSQL adapter, with `pgtest` for tests |
+| `sqlite/` | The SQLite adapter, with `sqlitetest` for tests |
+| `urdrotel/` | The OpenTelemetry extension |
+| `cmd/protoc-gen-urdr/` | The protoc plugin writing command wiring and event wrapping methods |
+| `cmd/urdr/` | The `urdr` command, operating an application through its admin service |
+| `internal/engine/` | Command execution, following events, timers |
+| `proto/urdr/v1/` | urdr's protos: options, `EventService`, `AdminService` |
+| `gen/`, `internal/gen/` | Generated code (do not edit) |
+| `testdata/proto/` | Protos for urdr's own tests |
+| `tests/` | The `urdr` package's tests, on both adapters |
+| `examples/cart/` | The example application, with its generated code |
+| `mise-tasks/` | The tasks above |
