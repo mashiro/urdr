@@ -45,11 +45,6 @@ export class Action {
 	#tokenChanges = $state(0);
 	denied = $derived(refused(this.error) && this.#tokenChanges === auth.changes);
 
-	// reset forgets why it last failed.
-	reset() {
-		this.error = undefined;
-	}
-
 	async run<T>(call: () => Promise<T>): Promise<T | undefined> {
 		this.busy = true;
 		this.error = undefined;

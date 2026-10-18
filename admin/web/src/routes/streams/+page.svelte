@@ -30,6 +30,7 @@
 	import * as Table from '#lib/components/ui/table/index.js';
 	import { admin, clock, count } from '#lib/api.js';
 	import { hashQuery, links } from '#lib/links.js';
+	import { auth } from '#lib/auth.svelte.js';
 	import { live } from '#lib/live.svelte.js';
 	import type { AdminEvent } from '#gen/urdr/v1/admin_pb.js';
 
@@ -103,6 +104,7 @@
 	}
 
 	$effect(() => {
+		void auth.changes;
 		if (type && id) {
 			void oldest;
 			void load(true);

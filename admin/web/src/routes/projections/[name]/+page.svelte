@@ -4,7 +4,6 @@
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
 	import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
 	import SkipForwardIcon from '@lucide/svelte/icons/skip-forward';
-	import { untrack } from 'svelte';
 	import { page } from '$app/state';
 	import Confirm from '#lib/components/console/confirm.svelte';
 	import Empty from '#lib/components/console/empty.svelte';
@@ -44,37 +43,37 @@
 		void requests.run(async () => (await admin.listRequests({ name: n, limit: 5 })).requests, n);
 	});
 
-	const resume = new Action();
-	const skip = new Action();
-	const rebuild = new Action();
-	let requested = $state<bigint>();
+	// SvelteKit keeps the page for another projection, so the actions are
+	// new for each: what was done to the last one, and a reply that comes
+	// after leaving it, does not show for this one.
+	const actions = $derived.by(() => {
+		void name;
+		return { resume: new Action(), skip: new Action(), rebuild: new Action() };
+	});
+	const resume = $derived(actions.resume);
+	const skip = $derived(actions.skip);
+	const rebuild = $derived(actions.rebuild);
+	let requested = $state<{ name: string; id: bigint }>();
 	// The event the operator was shown when they chose to skip it, so that
 	// one it stopped on since is not skipped unseen.
 	let skipping = $state(0n);
-	// SvelteKit keeps the page for another projection: what was done to
-	// the last one does not show for it.
-	$effect(() => {
-		void name;
-		untrack(() => {
-			for (const a of [resume, skip, rebuild]) a.reset();
-			requested = undefined;
-		});
-	});
 
 	async function done() {
 		await live.refresh();
 	}
 	async function onResume() {
-		if ((await resume.run(() => admin.resumeProjection({ name }))) !== undefined) await done();
+		const n = name;
+		if ((await resume.run(() => admin.resumeProjection({ name: n }))) !== undefined) await done();
 	}
 	async function onSkip() {
-		const position = skipping;
-		if ((await skip.run(() => admin.skipFailedEvent({ name, position }))) !== undefined) await done();
+		const [n, position] = [name, skipping];
+		if ((await skip.run(() => admin.skipFailedEvent({ name: n, position }))) !== undefined) await done();
 	}
 	async function onRebuild() {
-		const res = await rebuild.run(() => admin.rebuildProjection({ name }));
+		const n = name;
+		const res = await rebuild.run(() => admin.rebuildProjection({ name: n }));
 		if (res) {
-			requested = res.requestId;
+			requested = { name: n, id: res.requestId };
 			await done();
 		}
 	}
@@ -220,12 +219,12 @@
 				</Card.Action>
 			{/if}
 		</Card.Header>
-		{#if rebuild.error || requested !== undefined || requests.value?.length}
+		{#if rebuild.error || requested?.name === name || requests.value?.length}
 			<Card.Content class="flex flex-col gap-4">
 				{#if rebuild.error}<Failure error={rebuild.error} title="Requesting the rebuild failed" />{/if}
-				{#if requested !== undefined}
+				{#if requested?.name === name}
 					<p>
-						Rebuild requested as request {count(requested)}. A process running
+						Rebuild requested as request {count(requested.id)}. A process running
 						{projection.background ? name : 'the application'} claims and runs it.
 					</p>
 				{/if}
