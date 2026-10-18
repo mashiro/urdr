@@ -390,12 +390,14 @@ type Request struct {
 
 // RequestFilter chooses requests: the one with the ID, or those of the
 // Name (any without it) made before the request with the id Before (any
-// without it), up to Limit (all without it).
+// without it), up to Limit (all without it); with Open, only those
+// pending or running.
 type RequestFilter struct {
 	ID     uint64
 	Name   string
 	Before uint64
 	Limit  int
+	Open   bool
 }
 
 // Scheduled is a command to run when due.

@@ -4,6 +4,7 @@ import { Code, ConnectError, createClient, type Client, type Interceptor } from 
 import { createConnectTransport } from '@connectrpc/connect-web';
 import { timestampDate, type Timestamp, type Duration } from '@bufbuild/protobuf/wkt';
 import { AdminService } from '#gen/urdr/v1/admin_pb.js';
+import { auth } from './auth.svelte.js';
 
 function meta(name: string): string {
 	return document.querySelector<HTMLMetaElement>(`meta[name="${name}"]`)?.content ?? '';
@@ -17,30 +18,8 @@ export const served = {
 	version: meta('urdr-version')
 };
 
-const tokenKey = 'urdr-console-token';
-
-// token is the access token the admin server's interceptors ask for, as
-// the operator entered it for this tab.
-export const token = {
-	get(): string {
-		try {
-			return sessionStorage.getItem(tokenKey) ?? '';
-		} catch {
-			return '';
-		}
-	},
-	set(value: string) {
-		try {
-			if (value) sessionStorage.setItem(tokenKey, value);
-			else sessionStorage.removeItem(tokenKey);
-		} catch {
-			// Storage refused: the token is not kept.
-		}
-	}
-};
-
 const bearer: Interceptor = (next) => (req) => {
-	const t = token.get();
+	const t = auth.token;
 	if (t) req.header.set('Authorization', `Bearer ${t}`);
 	return next(req);
 };

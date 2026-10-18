@@ -141,6 +141,13 @@ func TestARequestNoProcessRunsCanBeCanceled(t *testing.T) {
 	if rs := page.GetRequests(); len(rs) != 1 || rs[0].GetId() != first.GetRequestId() {
 		t.Errorf("next page = %v, want the first request", rs)
 	}
+	open, err := client.ListRequests(ctx, urdrv1.ListRequestsRequest_builder{Open: true}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rs := open.GetRequests(); len(rs) != 1 || rs[0].GetId() != second.GetRequestId() {
+		t.Errorf("open requests = %v, want the pending second request", rs)
+	}
 
 	// What cannot run is refused rather than requested.
 	_, err = client.RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "nothing"}.Build())
@@ -288,6 +295,9 @@ func TestARequestWhoseProcessesStopExpires(t *testing.T) {
 	}
 	if rs, err := s.Requests(ctx, store.RequestFilter{ID: id}); err != nil || len(rs) != 1 || rs[0].State != store.RequestExpired {
 		t.Errorf("request = %+v, %v; want it expired", rs, err)
+	}
+	if rs, err := s.Requests(ctx, store.RequestFilter{Open: true}); err != nil || len(rs) != 0 {
+		t.Errorf("open requests = %+v, %v; want none", rs, err)
 	}
 	if err := s.CancelRequest(ctx, id); !errors.Is(err, store.ErrNotPending) {
 		t.Errorf("CancelRequest = %v, want ErrNotPending", err)

@@ -1,6 +1,6 @@
 // live keeps what every page shows of the application up to date: its
 // status, polled while the tab is visible, and what it registered.
-import { RequestState, type Application, type GetStatusResponse, type Progress, type Request } from '#gen/urdr/v1/admin_pb.js';
+import { type Application, type GetStatusResponse, type Progress, type Request } from '#gen/urdr/v1/admin_pb.js';
 import { admin } from './api.js';
 
 // every is how often the status is polled, and slowest how far the
@@ -14,7 +14,7 @@ const appEvery = 60_000;
 class Live {
 	status = $state.raw<GetStatusResponse>();
 	app = $state.raw<Application>();
-	// The requests no process has finished yet.
+	// The requests pending or running.
 	active = $state.raw<Request[]>([]);
 	// Why the last poll failed, and when the next one is.
 	error = $state.raw<unknown>();
@@ -26,7 +26,9 @@ class Live {
 	#timer: ReturnType<typeof setTimeout> | undefined;
 	#delay = every;
 	#appRead = 0;
+	#appWanted = false;
 	#polling: Promise<void> | undefined;
+	#next: Promise<void> | undefined;
 
 	// start polls until the returned function is called.
 	start(): () => void {
@@ -44,33 +46,44 @@ class Live {
 	}
 
 	// refresh polls now, and schedules the next poll; a page calls it after
-	// it changes something.
+	// it changes something, with app to read the registrations again. A
+	// poll already under way may have read before the change, so another
+	// follows it.
 	refresh(app = false): Promise<void> {
-		if (app) this.#appRead = 0;
-		this.#polling ??= this.#poll().finally(() => (this.#polling = undefined));
+		if (app) this.#appWanted = true;
+		if (this.#polling) {
+			this.#next ??= this.#polling.then(() => {
+				this.#next = undefined;
+				return this.refresh();
+			});
+			return this.#next;
+		}
+		this.#polling = this.#poll().finally(() => (this.#polling = undefined));
 		return this.#polling;
 	}
 
 	async #poll() {
 		clearTimeout(this.#timer);
+		const readApp = this.#appWanted || Date.now() - this.#appRead >= appEvery;
+		this.#appWanted = false;
 		try {
-			const readApp = Date.now() - this.#appRead >= appEvery;
 			const [status, app, requests] = await Promise.all([
 				admin.getStatus({}),
 				readApp ? admin.getApplication({}) : undefined,
-				admin.listRequests({ limit: 50 })
+				admin.listRequests({ open: true })
 			]);
 			this.status = status;
 			if (app) {
 				this.app = app.application;
 				this.#appRead = Date.now();
 			}
-			this.active = requests.requests.filter((r) => r.state === RequestState.PENDING || r.state === RequestState.RUNNING);
+			this.active = requests.requests;
 			this.error = undefined;
 			this.retryAt = undefined;
 			this.updated = Date.now();
 			this.#delay = every;
 		} catch (err) {
+			if (readApp) this.#appWanted = true;
 			this.error = err;
 			this.#delay = Math.min(this.#delay * 2, slowest);
 			this.retryAt = Date.now() + this.#delay;

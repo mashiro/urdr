@@ -78,6 +78,21 @@ func consoleHandler(prefix, mode string) http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		// The prefix without its "/" is the console only when the router
+		// sends it here (ServeMux redirects it): its relative URLs need the
+		// "/", so redirect to it, relatively, for a proxy that strips a
+		// prefix of its own.
+		if r.URL.Path == "" {
+			to := path.Base(prefix) + "/"
+			if r.URL.RawQuery != "" {
+				to += "?" + r.URL.RawQuery
+			}
+			// Not http.Redirect, which would resolve it against the path
+			// left after the prefix.
+			h.Set("Location", to)
+			w.WriteHeader(http.StatusMovedPermanently)
+			return
+		}
 		name := strings.TrimPrefix(r.URL.Path, "/")
 		f, ok := files[name]
 		if name == "" || name == "index.html" {
@@ -131,6 +146,7 @@ var consoleTypes = map[string]string{
 	".js":    "text/javascript; charset=utf-8",
 	".css":   "text/css; charset=utf-8",
 	".json":  "application/json",
+	".svg":   "image/svg+xml",
 	".woff2": "font/woff2",
 }
 

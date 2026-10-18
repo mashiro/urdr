@@ -206,6 +206,8 @@ message ListRequestsRequest {
   uint64 before = 2;
   // How many requests to list at most; 0 for 100.
   uint32 limit = 3;
+  // Whether to list only the requests pending or running.
+  bool open = 4;
 }
 
 message ListRequestsResponse {

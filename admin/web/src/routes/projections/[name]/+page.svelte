@@ -31,20 +31,23 @@
 	const event = new Query<AdminEvent | undefined>();
 	$effect(() => {
 		const position = failing;
-		if (position) void event.run(async () => (await admin.getEvent({ position })).event);
+		if (position) void event.run(async () => (await admin.getEvent({ position })).event, position);
 	});
 
 	const requests = new Query<Request[]>();
 	$effect(() => {
 		void live.updated;
 		const n = name;
-		void requests.run(async () => (await admin.listRequests({ name: n, limit: 5 })).requests);
+		void requests.run(async () => (await admin.listRequests({ name: n, limit: 5 })).requests, n);
 	});
 
 	const resume = new Action();
 	const skip = new Action();
 	const rebuild = new Action();
 	let requested = $state<bigint>();
+	// The event the operator was shown when they chose to skip it, so that
+	// one it stopped on since is not skipped unseen.
+	let skipping = $state(0n);
 
 	async function done() {
 		await live.refresh();
@@ -53,7 +56,8 @@
 		if ((await resume.run(() => admin.resumeProjection({ name }))) !== undefined) await done();
 	}
 	async function onSkip() {
-		if ((await skip.run(() => admin.skipFailedEvent({ name, position: failing }))) !== undefined) await done();
+		const position = skipping;
+		if ((await skip.run(() => admin.skipFailedEvent({ name, position }))) !== undefined) await done();
 	}
 	async function onRebuild() {
 		const res = await rebuild.run(() => admin.rebuildProjection({ name }));
@@ -148,10 +152,13 @@
 							action="Skip"
 							variant="destructive"
 							disabled={skip.busy || skip.denied}
+							onopen={() => (skipping = failing)}
 							onconfirm={onSkip}
 						>
 							{#snippet trigger()}<SkipForwardIcon />Skip this event{/snippet}
-							{#snippet title()}Skip the event at position {count(failing)}?{/snippet}
+							{#snippet title()}
+								{skipping ? `Skip the event at position ${count(skipping)}?` : 'Skip the event it stopped on?'}
+							{/snippet}
 							<span class="font-mono">{name}</span> records it as skipped and goes on with the next event. You can retry
 							it later from Skipped events. If it has stopped on another event since, nothing is skipped.
 						</Confirm>

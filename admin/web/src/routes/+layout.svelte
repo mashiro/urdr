@@ -87,7 +87,7 @@
 				{/if}
 			</span>
 		</header>
-		<main class="flex flex-col gap-6 p-6">
+		<div class="flex flex-col gap-6 p-6">
 			{#if live.error}
 				<Failure error={live.error} title="AdminService did not answer" />
 			{/if}
@@ -102,6 +102,6 @@
 				</Alert.Root>
 			{/if}
 			{@render children()}
-		</main>
+		</div>
 	</Sidebar.Inset>
 </Sidebar.Provider>

@@ -13,7 +13,7 @@
 	const event = new Query<AdminEvent | undefined>();
 	$effect(() => {
 		const p = position;
-		if (p !== undefined) void event.run(async () => (await admin.getEvent({ position: p })).event);
+		if (p !== undefined) void event.run(async () => (await admin.getEvent({ position: p })).event, p);
 	});
 </script>
 

@@ -1253,7 +1253,8 @@ func (s *Store) Requests(ctx context.Context, f store.RequestFilter) ([]store.Re
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT `+requestColumns+` FROM urdr_requests
 		WHERE ($1::bigint = 0 OR id = $1::bigint) AND ($2 = '' OR name = $2) AND ($3::bigint = 0 OR id < $3::bigint)
-		ORDER BY id DESC LIMIT $4`, int64(f.ID), f.Name, int64(f.Before), limit)
+			AND (NOT $5 OR finished_at IS NULL AND NOT `+requestExpired+`)
+		ORDER BY id DESC LIMIT $4`, int64(f.ID), f.Name, int64(f.Before), limit, f.Open)
 	if err != nil {
 		return nil, err
 	}

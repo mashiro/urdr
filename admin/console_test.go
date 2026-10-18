@@ -80,6 +80,12 @@ func TestConsoleServesItsFilesAtThePrefix(t *testing.T) {
 	if res.StatusCode != http.StatusOK || body == "" || !strings.Contains(res.Header.Get("Cache-Control"), "immutable") {
 		t.Errorf("asset: %s, Cache-Control %q", res.Status, res.Header.Get("Cache-Control"))
 	}
+	if res, _ := get(t, srv.URL+"/ops/console/favicon.svg"); res.Header.Get("Content-Type") != "image/svg+xml" {
+		t.Errorf("favicon.svg Content-Type = %q", res.Header.Get("Content-Type"))
+	}
+	if res, _ := get(t, srv.URL+"/ops/console"); res.Request.URL.Path != "/ops/console/" {
+		t.Errorf("/ops/console went to %s, want /ops/console/", res.Request.URL.Path)
+	}
 	if res, _ := get(t, srv.URL+"/ops/console/_app/boot.js"); res.StatusCode != http.StatusOK || res.Header.Get("Cache-Control") != "no-cache" ||
 		res.Header.Get("Content-Type") != "text/javascript; charset=utf-8" {
 		t.Errorf("boot.js: %s, %q, %q", res.Status, res.Header.Get("Cache-Control"), res.Header.Get("Content-Type"))

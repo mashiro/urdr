@@ -16,6 +16,7 @@
 		variant = 'default',
 		triggerVariant = 'outline',
 		disabled = false,
+		onopen,
 		onconfirm,
 		trigger,
 		children
@@ -26,6 +27,7 @@
 		variant?: ButtonVariant;
 		triggerVariant?: ButtonVariant;
 		disabled?: boolean;
+		onopen?: () => void;
 		onconfirm: () => void;
 		trigger: Snippet;
 		children: Snippet;
@@ -35,10 +37,6 @@
 	let value = $state('');
 	const ready = $derived(typed === undefined || value === typed);
 
-	$effect(() => {
-		if (!open) value = '';
-	});
-
 	function confirm(e: SubmitEvent) {
 		e.preventDefault();
 		if (!ready) return;
@@ -47,7 +45,13 @@
 	}
 </script>
 
-<AlertDialog.Root bind:open>
+<AlertDialog.Root
+	bind:open
+	onOpenChange={(o) => {
+		value = '';
+		if (o) onopen?.();
+	}}
+>
 	<AlertDialog.Trigger class={buttonVariants({ variant: triggerVariant })} {disabled}>{@render trigger()}</AlertDialog.Trigger>
 	<AlertDialog.Content>
 		<form class="grid gap-4" onsubmit={confirm}>

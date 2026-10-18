@@ -56,7 +56,9 @@ with mise; they are scripts in `mise-tasks/`.
 ## Module
 
 The repository is one Go module, `github.com/mashiro/urdr`, tagged
-`v0.x.y`. Do not split it into several modules.
+`v0.x.y`. Do not split it into several modules. The one other `go.mod`,
+`admin/web/go.mod`, declares no Go code: it keeps the console's
+`node_modules` out of the module (see "Generated code").
 
 - An application gets only the dependencies of the packages it imports.
   Since Go 1.17's module graph pruning, a driver or the OpenTelemetry SDK

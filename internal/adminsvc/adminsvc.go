@@ -241,7 +241,7 @@ func (s *Service) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRequ
 	if limit == 0 {
 		limit = defaultRequests
 	}
-	rs, err := s.store.Requests(ctx, store.RequestFilter{Name: req.GetName(), Before: req.GetBefore(), Limit: limit})
+	rs, err := s.store.Requests(ctx, store.RequestFilter{Name: req.GetName(), Before: req.GetBefore(), Limit: limit, Open: req.GetOpen()})
 	if err != nil {
 		return nil, engine.Failure(err)
 	}

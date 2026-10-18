@@ -1848,6 +1848,7 @@ type ListRequestsRequest struct {
 	xxx_hidden_Name   string                 `protobuf:"bytes,1,opt,name=name,proto3"`
 	xxx_hidden_Before uint64                 `protobuf:"varint,2,opt,name=before,proto3"`
 	xxx_hidden_Limit  uint32                 `protobuf:"varint,3,opt,name=limit,proto3"`
+	xxx_hidden_Open   bool                   `protobuf:"varint,4,opt,name=open,proto3"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -1898,6 +1899,13 @@ func (x *ListRequestsRequest) GetLimit() uint32 {
 	return 0
 }
 
+func (x *ListRequestsRequest) GetOpen() bool {
+	if x != nil {
+		return x.xxx_hidden_Open
+	}
+	return false
+}
+
 func (x *ListRequestsRequest) SetName(v string) {
 	x.xxx_hidden_Name = v
 }
@@ -1910,6 +1918,10 @@ func (x *ListRequestsRequest) SetLimit(v uint32) {
 	x.xxx_hidden_Limit = v
 }
 
+func (x *ListRequestsRequest) SetOpen(v bool) {
+	x.xxx_hidden_Open = v
+}
+
 type ListRequestsRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -1920,6 +1932,8 @@ type ListRequestsRequest_builder struct {
 	Before uint64
 	// How many requests to list at most; 0 for 100.
 	Limit uint32
+	// Whether to list only the requests pending or running.
+	Open bool
 }
 
 func (b0 ListRequestsRequest_builder) Build() *ListRequestsRequest {
@@ -1929,6 +1943,7 @@ func (b0 ListRequestsRequest_builder) Build() *ListRequestsRequest {
 	x.xxx_hidden_Name = b.Name
 	x.xxx_hidden_Before = b.Before
 	x.xxx_hidden_Limit = b.Limit
+	x.xxx_hidden_Open = b.Open
 	return m0
 }
 
@@ -2921,11 +2936,12 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\bposition\x18\x02 \x01(\x04R\bposition\":\n" +
 	"\x19RetrySkippedEventResponse\x12\x1d\n" +
 	"\n" +
-	"request_id\x18\x01 \x01(\x04R\trequestId\"W\n" +
+	"request_id\x18\x01 \x01(\x04R\trequestId\"k\n" +
 	"\x13ListRequestsRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
 	"\x06before\x18\x02 \x01(\x04R\x06before\x12\x14\n" +
-	"\x05limit\x18\x03 \x01(\rR\x05limit\"D\n" +
+	"\x05limit\x18\x03 \x01(\rR\x05limit\x12\x12\n" +
+	"\x04open\x18\x04 \x01(\bR\x04open\"D\n" +
 	"\x14ListRequestsResponse\x12,\n" +
 	"\brequests\x18\x01 \x03(\v2\x10.urdr.v1.RequestR\brequests\"#\n" +
 	"\x11GetRequestRequest\x12\x0e\n" +

@@ -19,32 +19,35 @@
 	let error = $state.raw<unknown>();
 	let loaded = $state(false);
 	let loading = $state(false);
+	let older = $state(false);
 	let more = $state(false);
 	let run = 0;
 
 	// load reads the newest requests again, as many as are shown, or the
 	// page older than those shown.
-	async function load(older: boolean) {
+	async function load(which: 'newest' | 'older') {
 		const r = ++run;
-		const before = older ? (requests.at(-1)?.id ?? 0n) : 0n;
-		const limit = older ? pageSize : Math.max(pageSize, requests.length);
+		const next = which === 'older';
+		const before = next ? (requests.at(-1)?.id ?? 0n) : 0n;
+		const limit = next ? pageSize : Math.max(pageSize, requests.length);
 		loading = true;
+		older = next;
 		try {
 			const res = await admin.listRequests({ name, before, limit });
 			if (r !== run) return;
-			requests = older ? [...requests, ...res.requests] : res.requests;
+			requests = next ? [...requests, ...res.requests] : res.requests;
 			more = res.requests.length === limit;
 			error = undefined;
 			loaded = true;
 		} catch (err) {
 			if (r === run) error = err;
 		} finally {
-			if (r === run) loading = false;
+			if (r === run) loading = older = false;
 		}
 	}
 
 	// Read again from the newest when the filter changes, and whenever the
-	// status is polled.
+	// status is polled, unless an older page is being read.
 	let shownFor = '';
 	$effect(() => {
 		void live.updated;
@@ -54,8 +57,10 @@
 				shownFor = n;
 				requests = [];
 				loaded = false;
+			} else if (older) {
+				return;
 			}
-			void load(false);
+			void load('newest');
 		});
 	});
 </script>
@@ -75,10 +80,10 @@
 {:else if loaded && !requests.length}
 	<Empty>No rebuild or retry was requested{name ? ` of ${name}` : ''}.</Empty>
 {:else if requests.length}
-	<RequestTable {requests} oncancel={() => load(false)} />
+	<RequestTable {requests} oncancel={() => load('newest')} />
 	{#if more}
 		<div class="flex justify-end">
-			<Button variant="outline" size="sm" disabled={loading} onclick={() => load(true)}>Older requests</Button>
+			<Button variant="outline" size="sm" disabled={loading} onclick={() => load('older')}>Older requests</Button>
 		</div>
 	{/if}
 {/if}

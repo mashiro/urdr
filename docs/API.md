@@ -921,7 +921,8 @@ skipped unseen.
 id rather than wait: a process whose `Run` runs the background projection
 or reactor (any process running `Run`, for an inline projection) claims
 it, runs it with `Rebuild` or `Retry`, extending its claim while it runs,
-and records how it ended. `GetRequest` and `ListRequests` report it,
+and records how it ended. `GetRequest` and `ListRequests` report it
+(`open` lists only those pending or running),
 `CancelRequest` cancels one no process runs yet, and one no process
 claimed within a day, or whose processes stopped three times running it,
 expires; the actor `urdr.WithActor` names in the admin server's

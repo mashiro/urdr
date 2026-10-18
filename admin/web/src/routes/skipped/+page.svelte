@@ -49,7 +49,7 @@
 	function toggle(r: Row) {
 		const id = `${r.follower}@${r.position}`;
 		open = open === id ? undefined : id;
-		if (open) void event.run(async () => (await admin.getEvent({ position: r.position })).event);
+		if (open) void event.run(async () => (await admin.getEvent({ position: r.position })).event, r.position);
 	}
 
 	const retry = new Action();
