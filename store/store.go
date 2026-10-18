@@ -76,7 +76,8 @@ type Store interface {
 	// returns how many events it read, and whether committed events are
 	// held back until an older transaction ends (which Listen may not
 	// announce); an error from apply is returned as is, with nothing
-	// recorded.
+	// recorded. Recording the position forgets the projection's failure
+	// (ReportFailure) unless the event it failed on is still ahead.
 	Advance(ctx context.Context, projection string, limit int, apply func(context.Context, *sql.Tx, []Record) error) (n int, held bool, err error)
 
 	// React, exclusively for the reactor among the processes the adapter
@@ -90,6 +91,8 @@ type Store interface {
 	// of the last of them, and passes react the rest, until it is done with
 	// all of them. It returns how many events it read and how many react was
 	// done with (and recorded), and whether committed events are held back.
+	// Like Advance, recording a position forgets the reactor's failure
+	// unless the event it failed on is still ahead.
 	// An error from react or write is returned as is, with nothing recorded
 	// for the events not done.
 	React(ctx context.Context, reactor string, limit int, react ReactFunc) (read, done int, held bool, err error)
@@ -129,9 +132,33 @@ type Store interface {
 	Retry(ctx context.Context, name string, position uint64, apply func(context.Context, *sql.Tx, Record) error) error
 
 	// Reset, in one transaction and exclusively for the projection: runs
-	// reset and forgets the projection's position, so that it starts over
-	// from the first event.
+	// reset and forgets the projection's position, the events it skipped
+	// and its failure, so that it starts over from the first event, and
+	// announces NoticeResumed.
 	Reset(ctx context.Context, projection string, reset func(context.Context, *sql.Tx) error) error
+
+	// ReportFailure records that the projection or reactor partition f
+	// names fails on the event at f.Position (0 when it is not known): it
+	// stopped on it, or it retries it. A failure recorded at the same
+	// position keeps its Since, and a stopped one is not replaced by one
+	// that did not stop; nothing is recorded once the event is passed. It
+	// returns the failure recorded, or a zero Failure for none.
+	ReportFailure(ctx context.Context, f Failure) (Failure, error)
+
+	// Failures returns the failures recorded, by name.
+	Failures(ctx context.Context) ([]Failure, error)
+
+	// Resume forgets the named projection's stopped failure (ErrNotStopped
+	// when there is none) and announces NoticeResumed.
+	Resume(ctx context.Context, projection string) error
+
+	// SkipFailed, in one transaction and exclusively for the projection as
+	// Advance is: when the projection stopped on the event at the position
+	// (on any event when it is 0) and that event is the next it reads
+	// (ErrNotStopped otherwise), records the event as skipped with the
+	// failure's error, records the projection's position at it (forgetting
+	// the failure), and announces NoticeResumed.
+	SkipFailed(ctx context.Context, projection string, position uint64) error
 
 	// Replay, in one transaction that holds back appends until it ends:
 	// runs reset, then passes every event of the stream types to apply, in
@@ -164,8 +191,8 @@ type Store interface {
 	// further on. The earlier names keep their positions, so that a process still running
 	// with them (a rolling deploy) goes on from where it was. When the
 	// reactor has no names recorded, the earlier ones are its name and its
-	// name followed by "#", but not current. Seeding the names recorded
-	// does nothing.
+	// name followed by "#", but not current. It forgets the earlier names'
+	// failures. Seeding the names recorded does nothing.
 	Seed(ctx context.Context, reactor string, current []string) error
 
 	// Progress reports how far the named projection or reactor is.
@@ -201,7 +228,25 @@ const (
 	NoticeAdvanced
 	// NoticeScheduled: a command was scheduled.
 	NoticeScheduled
+	// NoticeResumed: a stopped projection's failure was forgotten (Resume,
+	// SkipFailed, Reset).
+	NoticeResumed
 )
+
+// Failure is a projection or reactor partition failing on an event.
+type Failure struct {
+	// Name is the projection's or the reactor partition's name.
+	Name string
+	// Position is the event's position, or 0 when it is not known.
+	Position uint64
+	Error    string
+	// Stopped is whether a projection stopped on the event and waits to be
+	// resumed, rather than retrying it.
+	Stopped bool
+	// Since is when it began failing at the position, and UpdatedAt when
+	// the failure was last reported.
+	Since, UpdatedAt time.Time
+}
 
 // Scheduled is a command to run when due.
 type Scheduled struct {
@@ -374,4 +419,7 @@ var (
 	ErrBehind = errors.New("urdr: a projection or reactor has not passed the stream's events")
 	// ErrNotSkipped is returned by Retry when the event was not skipped.
 	ErrNotSkipped = errors.New("urdr: the event was not skipped")
+	// ErrNotStopped is returned by Resume and SkipFailed when the
+	// projection has not stopped (on the event).
+	ErrNotStopped = errors.New("urdr: the projection has not stopped")
 )

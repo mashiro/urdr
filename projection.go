@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -178,10 +179,11 @@ type Background struct {
 	name     string
 	reset    func(ctx context.Context, tx *sql.Tx) error
 	handlers map[string][]recordHandler
-	// resume restarts the projection after it stopped.
+	// resume restarts the projection in this process after it stopped.
 	resume chan struct{}
 
-	mu  sync.Mutex
+	mu sync.Mutex
+	// err is why the projection stopped in this process.
 	err error
 	// failing is the position of the event the projection stopped on.
 	failing uint64
@@ -240,28 +242,86 @@ func (p *Background) Err() error {
 	return p.err
 }
 
-// run projects until ctx ends; a stopped projection waits for Resume.
+// run projects until ctx ends. A stopped projection records its failure
+// and waits until it is resumed, here or in another process.
 func (p *Background) run(ctx context.Context) {
+	rep := &reporter{store: p.app.engine.Store, name: p.name}
 	for {
+		var stopped store.Failure
 		p.app.engine.Project(ctx, p.name, p.apply, func(err error) {
+			p.mu.Lock()
+			failing := p.failing
+			p.mu.Unlock()
+			// Recorded before Err reports it, so that Status shows it then.
+			stopped = rep.report(ctx, failing, err, true)
 			p.mu.Lock()
 			defer p.mu.Unlock()
 			p.err = err
 			p.retrying = nil
 		}, func(err error) {
 			p.mu.Lock()
-			defer p.mu.Unlock()
 			p.retrying = err
+			failing := p.failing
+			p.mu.Unlock()
+			if err == nil {
+				rep.passed()
+			} else {
+				rep.report(ctx, failing, err, false)
+			}
 		})
 		p.mu.Lock()
 		p.retrying = nil // not retrying once it stopped, or ctx ended
 		p.mu.Unlock()
+		if !p.awaitResume(ctx, stopped) {
+			return
+		}
+		rep.passed()
+		p.mu.Lock()
+		p.err = nil
+		p.mu.Unlock()
+	}
+}
+
+// awaitResume waits until the projection's failure in the database is no
+// longer the one it stopped with (Resume, SkipFailed or Rebuild, in any
+// process), checking whenever that may have happened and every
+// reportEvery. It reports false if ctx ends first.
+func (p *Background) awaitResume(ctx context.Context, stopped store.Failure) bool {
+	tick := time.NewTicker(reportEvery)
+	defer tick.Stop()
+	for first := true; ; first = false {
+		resumed := p.app.engine.Resumed()
+		if !first && p.resumedFrom(ctx, stopped) {
+			return true
+		}
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-p.resume:
+			return true
+		case <-resumed:
+		case <-tick.C:
 		}
 	}
+}
+
+// resumedFrom reports whether the projection's failure in the database is
+// gone or another than stopped: a process that stops on the same event
+// again keeps the failure's Since, and one resumed in between does not.
+func (p *Background) resumedFrom(ctx context.Context, stopped store.Failure) bool {
+	failures, err := p.app.engine.Store.Failures(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.WarnContext(ctx, "urdr: reading a stopped projection's failure failed", "projection", p.name, "err", err)
+		}
+		return false
+	}
+	for _, f := range failures {
+		if f.Name == p.name {
+			return !f.Stopped || f.Position != stopped.Position || !f.Since.Equal(stopped.Since)
+		}
+	}
+	return true
 }
 
 func (p *Background) apply(ctx context.Context, tx *sql.Tx, records []store.Record) error {
@@ -276,10 +336,25 @@ func (p *Background) apply(ctx context.Context, tx *sql.Tx, records []store.Reco
 	return nil
 }
 
-// Resume restarts the projection in this process after it stopped on an
-// event, e.g. once the code that failed is fixed or what it needed is in
-// place. It does nothing while the projection runs.
-func (p *Background) Resume() {
+// Resume restarts the projection after it stopped on an event, in every
+// process running it, e.g. once the code that failed is fixed or what it
+// needed is in place. It is FailedPrecondition when the projection has not
+// stopped.
+func (p *Background) Resume(ctx context.Context) error {
+	err := p.app.engine.Store.Resume(ctx, p.name)
+	switch {
+	case errors.Is(err, store.ErrNotStopped):
+		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has not stopped", p.name)
+	case err != nil:
+		return engine.Failure(err)
+	}
+	p.resumeHere()
+	return nil
+}
+
+// resumeHere restarts the projection in this process at once, if it
+// stopped here, rather than when the notice arrives.
+func (p *Background) resumeHere() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.err == nil {
@@ -294,30 +369,33 @@ func (p *Background) Resume() {
 
 // SkipFailed gives up on the event the projection stopped on: it records
 // it as skipped (Skipped lists it, Retry applies it later) and resumes
-// after it. It is FailedPrecondition while the projection runs.
+// after it, in every process running it. It is FailedPrecondition when the
+// projection has not stopped.
 func (p *Background) SkipFailed(ctx context.Context) error {
-	p.mu.Lock()
-	stopped, failing := p.err, p.failing
-	p.mu.Unlock()
-	if stopped == nil {
+	return p.skipFailed(ctx, 0)
+}
+
+// skipFailed is SkipFailed for the event at the position, or for any when
+// it is 0.
+func (p *Background) skipFailed(ctx context.Context, position uint64) error {
+	err := p.app.engine.Store.SkipFailed(ctx, p.name, position)
+	switch {
+	case errors.Is(err, store.ErrNotStopped) && position != 0:
+		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has not stopped on the event at %d", p.name, position)
+	case errors.Is(err, store.ErrNotStopped):
 		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has not stopped", p.name)
-	}
-	_, _, err := p.app.engine.Store.Advance(ctx, p.name, 1, func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
-		if records[0].Position != failing {
-			return fmt.Errorf("projection %s is at position %d, not at %d where it stopped", p.name, records[0].Position, failing)
-		}
-		return p.app.engine.Store.Skip(ctx, tx, p.name, failing, stopped.Error())
-	})
-	if err != nil {
+	case err != nil:
 		return engine.Failure(err)
 	}
-	p.Resume()
+	p.app.engine.Advanced()
+	p.resumeHere()
 	return nil
 }
 
 // Rebuild empties the projection's tables with its WithReset and makes it
 // start over from the first event; queries see the tables fill up again,
-// and Await waits for them. It also resumes a stopped projection. Use it
+// and Await waits for them. It also resumes a stopped projection, in
+// every process running it. Use it
 // after changing what the projection writes. To keep serving the old
 // tables while new ones are built, register the new code as another
 // projection with tables of its own instead, and switch queries to it once
@@ -329,7 +407,7 @@ func (p *Background) Rebuild(ctx context.Context) error {
 	if err := p.app.engine.Store.Reset(ctx, p.name, p.reset); err != nil {
 		return engine.Failure(err)
 	}
-	p.Resume()
+	p.resumeHere()
 	return nil
 }
 

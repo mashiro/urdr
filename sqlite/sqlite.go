@@ -562,7 +562,12 @@ func projectionPosition(ctx context.Context, q querier, name string) (int64, err
 	return position, err
 }
 
+// setPosition records a projection's or reactor's position, forgetting its
+// failure at or before it.
 func setPosition(ctx context.Context, tx *sql.Tx, name string, position uint64) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_failures WHERE name = ? AND position <= ?`, name, int64(position)); err != nil {
+		return err
+	}
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO urdr_projections (name, position) VALUES (?, ?)
 		ON CONFLICT (name) DO UPDATE SET position = excluded.position`, name, int64(position))
@@ -663,13 +668,125 @@ func (s *Store) Reset(ctx context.Context, projection string, reset func(context
 		if err := reset(ctx, tx); err != nil {
 			return err
 		}
-		for _, q := range []string{`DELETE FROM urdr_projections WHERE name = ?`, `DELETE FROM urdr_skipped WHERE name = ?`} {
+		for _, q := range []string{`DELETE FROM urdr_projections WHERE name = ?`, `DELETE FROM urdr_skipped WHERE name = ?`,
+			`DELETE FROM urdr_failures WHERE name = ?`} {
 			if _, err := tx.ExecContext(ctx, q, projection); err != nil {
 				return err
 			}
 		}
 		s.announce(ctx, store.NoticeEvents)
+		s.announce(ctx, store.NoticeResumed)
 		return nil
+	})
+}
+
+// failureColumns are the columns scanFailure reads, in its order.
+const failureColumns = `name, position, error, stopped, since, updated_at`
+
+func scanFailure(row interface{ Scan(...any) error }, f *store.Failure) error {
+	var since, updated int64
+	err := row.Scan(&f.Name, &f.Position, &f.Error, &f.Stopped, &since, &updated)
+	f.Since, f.UpdatedAt = fromMicros(since), fromMicros(updated)
+	return err
+}
+
+// ReportFailure implements store.Store.
+func (s *Store) ReportFailure(ctx context.Context, f store.Failure) (store.Failure, error) {
+	var out store.Failure
+	err := s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		// Not once the projection or reactor has passed the event: another
+		// process may have applied it since this one failed on it.
+		at := now()
+		err := scanFailure(tx.QueryRowContext(ctx, `
+			INSERT INTO urdr_failures (name, position, error, stopped, since, updated_at)
+			SELECT ?1, ?2, ?3, ?4, ?5, ?5
+			WHERE ?2 = 0 OR ?2 > coalesce((SELECT position FROM urdr_projections WHERE name = ?1), 0)
+			ON CONFLICT (name) DO UPDATE SET
+				since = CASE WHEN urdr_failures.position = excluded.position THEN urdr_failures.since ELSE excluded.since END,
+				position = excluded.position, error = excluded.error, stopped = excluded.stopped, updated_at = excluded.updated_at
+			WHERE excluded.stopped OR NOT urdr_failures.stopped
+			RETURNING `+failureColumns, f.Name, int64(f.Position), f.Error, f.Stopped, at), &out)
+		if errors.Is(err, sql.ErrNoRows) {
+			// A stopped failure is kept, or the event was passed.
+			err = scanFailure(tx.QueryRowContext(ctx, `SELECT `+failureColumns+` FROM urdr_failures WHERE name = ?`, f.Name), &out)
+			if errors.Is(err, sql.ErrNoRows) {
+				out = store.Failure{}
+				return nil
+			}
+		}
+		return err
+	})
+	return out, err
+}
+
+// Failures implements store.Store.
+func (s *Store) Failures(ctx context.Context) ([]store.Failure, error) {
+	rows, err := s.reader(ctx).QueryContext(ctx, `SELECT `+failureColumns+` FROM urdr_failures ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var failures []store.Failure
+	for rows.Next() {
+		var f store.Failure
+		if err := scanFailure(rows, &f); err != nil {
+			return nil, err
+		}
+		failures = append(failures, f)
+	}
+	return failures, rows.Err()
+}
+
+// Resume implements store.Store.
+func (s *Store) Resume(ctx context.Context, projection string) error {
+	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM urdr_failures WHERE name = ? AND stopped`, projection)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return store.ErrNotStopped
+		}
+		s.announce(ctx, store.NoticeResumed)
+		return nil
+	})
+}
+
+// SkipFailed implements store.Store.
+func (s *Store) SkipFailed(ctx context.Context, projection string, position uint64) error {
+	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		var at uint64
+		var reason string
+		err := tx.QueryRowContext(ctx, `SELECT position, error FROM urdr_failures WHERE name = ? AND stopped`, projection).Scan(&at, &reason)
+		if errors.Is(err, sql.ErrNoRows) {
+			return store.ErrNotStopped
+		}
+		if err != nil {
+			return err
+		}
+		if position != 0 && position != at {
+			return store.ErrNotStopped
+		}
+		from, err := projectionPosition(ctx, tx, projection)
+		if err != nil {
+			return err
+		}
+		var next int64
+		err = tx.QueryRowContext(ctx, `SELECT position FROM urdr_events WHERE position > ? ORDER BY position LIMIT 1`, from).Scan(&next)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && uint64(next) != at {
+			return store.ErrNotStopped
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.Skip(ctx, tx, projection, at, reason); err != nil {
+			return err
+		}
+		s.announce(ctx, store.NoticeAdvanced)
+		s.announce(ctx, store.NoticeResumed)
+		return setPosition(ctx, tx, projection, at)
 	})
 }
 
@@ -851,6 +968,9 @@ func (s *Store) Seed(ctx context.Context, reactor string, current []string) erro
 		before = slices.DeleteFunc(before, func(name string) bool { return slices.Contains(current, name) })
 		earlier, err := json.Marshal(before)
 		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_failures WHERE name IN (SELECT value FROM json_each(?))`, string(earlier)); err != nil {
 			return err
 		}
 		// A current name goes on from the earliest of the names before,

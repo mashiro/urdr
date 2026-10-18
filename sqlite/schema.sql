@@ -56,6 +56,21 @@ CREATE TABLE IF NOT EXISTS urdr_skipped (
     PRIMARY KEY (name, position)
 );
 
+-- What a projection or reactor partition fails on: an event it stopped
+-- on (until resumed), or one it retries. Recording a position at or past
+-- the event forgets it.
+CREATE TABLE IF NOT EXISTS urdr_failures (
+    name TEXT PRIMARY KEY,
+    -- The event's position, or 0 when it is not known.
+    position INTEGER NOT NULL,
+    error TEXT NOT NULL,
+    stopped INTEGER NOT NULL,
+    -- Unix microseconds: when it began failing at the position, and when
+    -- it was last reported.
+    since INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS urdr_schedule (
     key TEXT PRIMARY KEY,
     command TEXT NOT NULL,

@@ -539,7 +539,11 @@ urdr.On(lines, carts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*car
 A background projection stops on an event its handler fails on, until
 `Resume`, `SkipFailed` or `Rebuild`; a failure that is the database's for a
 while (a lost connection, a deadlock, a serialization failure) is retried
-with backoff instead.
+with backoff instead. The failure is recorded in the database, as is a
+reactor's while it retries an event, and forgotten once the event is
+passed: `Status` shows it in every process, and `Resume`, `SkipFailed` or
+`Rebuild` called in any process resumes the projection in every process
+that stopped on it.
 
 A projection that may need rebuilding says how to empty its tables:
 
@@ -554,8 +558,8 @@ totals := urdr.NewBackground(app, "cart_totals", urdr.WithReset(func(ctx context
 | --- | --- |
 | `Background.Rebuild(ctx)` | Empties the tables and starts over from the first event; `Await` waits for the tables to fill again |
 | `Inline.Rebuild(ctx)` | Empties the tables and applies every event again in one transaction, while commands wait |
-| `Background.Resume()` | Restarts a projection that stopped on an event, e.g. after fixing what it needed |
-| `Background.SkipFailed(ctx)` | Gives up on the event it stopped on, records it as skipped, and resumes |
+| `Background.Resume(ctx)` | Restarts a projection that stopped on an event, e.g. after fixing what it needed; `FailedPrecondition` when it has not stopped |
+| `Background.SkipFailed(ctx)` | Gives up on the event it stopped on, records it as skipped, and resumes; `FailedPrecondition` when it has not stopped |
 | `Background.Skipped(ctx)`, `Background.Retry(ctx, position)` | Lists skipped events; applies one again later |
 
 To keep serving the old tables while a projection's new version catches
@@ -862,8 +866,9 @@ reactor) and `urdr.reactions.failed` (by reactor). Once `Run` has started,
 each background projection and reactor (by `urdr.projection` or
 `urdr.reactor`) also reports `urdr.lag.events` (events not passed yet),
 `urdr.lag` (seconds since the oldest of them was stored), `urdr.stopped`
-(1 when stopped, or retrying, in this process; `Progress.Stopped`, and
-`stopped` in the admin API, tells them apart) and `urdr.skipped`; and
+(1 when stopped, or retrying, in this process, so that each failure is
+reported by the process it happens in; `Progress.Stopped`, and `stopped`
+in the admin API, tells them apart) and `urdr.skipped`; and
 `urdr.scheduled.overdue` counts scheduled commands due and not yet run.
 They are read from the database when collected. urdr logs through `slog`;
 bridging `slog` to OpenTelemetry (as `urdrotel` does) puts the logs in the
@@ -873,22 +878,30 @@ choice; the example does it.
 ### Status and health
 
 ```go
-status, err := app.Status(ctx) // per background projection and reactor: Position, Behind, Lag, Skipped, Err; and Overdue
+status, err := app.Status(ctx) // per background projection and reactor: Position, Behind, Lag, Skipped, Err, Failing, Since, Stopped; and Overdue
 
-mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-	if err := app.Check(r.Context()); err != nil { // the database is unreachable, or a projection stopped
+mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+	if err := app.Check(r.Context()); err != nil { // the database is unreachable, or a projection stopped here
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 	}
 })
 ```
 
+`Status` reads everything from the database, so every process reports
+the same. `Check` and the `urdr.stopped` metric are the process's own: a
+projection stopped in one process fails only that process's check, and
+is reported once. Restarting a process does not resume a projection, so
+`Check` is for readiness, not liveness.
+
 `urdr.AdminServer(addr, ...)` serves `urdr.v1.AdminService` over Connect
 for operators, on an address of its own apart from the application's
 services: the status, rebuilding, resuming and skipping projections,
 listing and retrying skipped events, and reading the streams of the stream
-types `urdr.AdminStreams(carts)` names (none without it). Positions and
-counts come from the database; what is in memory (a projection's error,
-resuming it) is the serving process's.
+types `urdr.AdminStreams(carts)` names (none without it). What it reports
+and does goes through the database, so it acts on every process running
+the application. `SkipFailedEvent` takes the position `GetStatus` reported
+the projection failing on, so that an event it stopped on since is not
+skipped unseen.
 
 ```go
 app.Serve(ctx, ":8080",
@@ -999,7 +1012,8 @@ app.Serve(ctx, ":8080", services..., urdr.RunWith(urdr.Only())) // web only: no 
 Positions are the database's, so a projection or reactor one process does
 not run goes on in another, and two processes running the same one take
 turns; `Await` works in a process that does not run the projection, as do
-`Status` and `Check` (`Err` and `Stopped` are the running process's). What
+`Status` and `Check` (which reports the projections stopped in its own
+process). What
 no process runs falls behind, which `Status` shows.
 
 ### Extensions

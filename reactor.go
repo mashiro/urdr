@@ -35,8 +35,10 @@ type Reactor struct {
 	partitions int
 
 	mu sync.Mutex
-	// errs are the errors each partition is retrying.
-	errs []error
+	// errs are the errors each partition is retrying in this process, and
+	// failing the positions of the events they fail on.
+	errs    []error
+	failing []uint64
 
 	seedMu sync.Mutex
 	// seeded is whether the reactor has moved onto its partitions' names
@@ -81,6 +83,7 @@ func NewReactor(app *App, name string, opts ...ReactorOption) *Reactor {
 		panic(fmt.Sprintf("urdr: WithPartitions(%d): a reactor runs in at least one partition", r.partitions))
 	}
 	r.errs = make([]error, r.partitions)
+	r.failing = make([]uint64, r.partitions)
 	app.reactors = append(app.reactors, r)
 	return r
 }
@@ -207,7 +210,7 @@ func (r *Reactor) Retry(ctx context.Context, position uint64) error {
 	}
 }
 
-// Err returns an error the reactor is retrying, or nil.
+// Err returns an error the reactor is retrying in this process, or nil.
 func (r *Reactor) Err() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -280,6 +283,7 @@ func (r *Reactor) run(ctx context.Context, i int) {
 		return
 	}
 	name := r.partitionName(i)
+	rep := &reporter{store: r.app.engine.Store, name: name}
 	// A batch at a time: a partition passes the other partitions' events
 	// together, and records each of its own as it reacts to it.
 	r.app.engine.React(ctx, name, engine.BatchSize, func(ctx context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
@@ -289,6 +293,9 @@ func (r *Reactor) run(ctx context.Context, i int) {
 			}
 			c, err := r.react(ctx, rec)
 			if err != nil {
+				r.mu.Lock()
+				r.failing[i] = rec.Position
+				r.mu.Unlock()
 				return 0, nil, err
 			}
 			return j + 1, c.write(r.app.engine.Store), nil
@@ -296,8 +303,14 @@ func (r *Reactor) run(ctx context.Context, i int) {
 		return len(records), nil, nil
 	}, func(err error) {
 		r.mu.Lock()
-		defer r.mu.Unlock()
 		r.errs[i] = err
+		failing := r.failing[i]
+		r.mu.Unlock()
+		if err == nil {
+			rep.passed()
+		} else {
+			rep.report(ctx, failing, err, false)
+		}
 	})
 }
 
