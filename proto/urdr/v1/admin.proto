@@ -244,8 +244,9 @@ enum RequestState {
   REQUEST_STATE_SUCCEEDED = 3;
   REQUEST_STATE_FAILED = 4;
   REQUEST_STATE_CANCELED = 5;
-  // No process ran it within a day of the request: none runs the
-  // projection or reactor.
+  // No process ran it within a day of the request (none runs the
+  // projection or reactor), or the processes running it stopped three
+  // times before it finished.
   REQUEST_STATE_EXPIRED = 6;
 }
 

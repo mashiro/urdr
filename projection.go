@@ -479,13 +479,13 @@ func skipped(ctx context.Context, app *App, name string) ([]Skipped, error) {
 	return out, nil
 }
 
-// retry applies a skipped event with apply.
 // notSkipped is the NotFound error of Retry for an event that was not
 // skipped; it wraps store.ErrNotSkipped.
 func notSkipped(name string, position uint64) error {
 	return connect.NewError(connect.CodeNotFound, fmt.Sprintf("%s did not skip the event at %d", name, position)).WithCause(store.ErrNotSkipped)
 }
 
+// retry applies a skipped event with apply.
 func retry(ctx context.Context, app *App, name string, position uint64, apply func(context.Context, *sql.Tx, store.Record) error) error {
 	err := app.engine.Store.Retry(ctx, name, position, apply)
 	switch {

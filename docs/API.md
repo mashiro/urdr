@@ -917,12 +917,13 @@ or reactor (any process running `Run`, for an inline projection) claims
 it, runs it with `Rebuild` or `Retry`, extending its claim while it runs,
 and records how it ended. `GetRequest` and `ListRequests` report it,
 `CancelRequest` cancels one no process runs yet, and one no process
-claimed within a day expires; the actor `urdr.WithActor` names in the
-admin server's interceptors is recorded with it. A request whose process
-stops is claimed again once its claim runs out, a minute later; a retry
-whose event is no longer skipped then succeeds. A process runs one
-request at a time, so a request waits behind a long rebuild there. Finished requests are
-kept for 30 days.
+claimed within a day, or whose processes stopped three times running it,
+expires; the actor `urdr.WithActor` names in the admin server's
+interceptors is recorded with it. A request whose process stops is
+claimed again once its claim runs out, a minute later; a retry whose
+event is no longer skipped then succeeds. A process runs one request at a
+time, so a request waits behind a long rebuild there. Finished requests
+are kept for 30 days.
 
 ```go
 app.Serve(ctx, ":8080",

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http/httptest"
+	"os"
 	"testing"
 
 	"connectrpc.com/connect/v2"
@@ -255,5 +256,40 @@ func TestARetryWhoseHandlerFindsNothingFails(t *testing.T) {
 	}
 	if r := awaitRequest(t, client, retried.GetRequestId()); r.GetState() != urdrv1.RequestState_REQUEST_STATE_FAILED {
 		t.Errorf("request = %v, want it failed", r)
+	}
+}
+
+func TestARequestWhoseProcessesStopExpires(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	f.migrate(t)
+	s := f.another()
+	id, err := s.Request(ctx, store.Request{Kind: store.RequestRebuild, Name: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As if the process running it stopped: its claim runs out.
+	lapse := `UPDATE urdr_requests SET claimed_until = now() - interval '1 second'`
+	if os.Getenv("URDR_TEST_STORE") == "sqlite" {
+		lapse = `UPDATE urdr_requests SET claimed_until = 0`
+	}
+	for i := range store.RequestClaims {
+		claimed, err := s.ClaimRequests(ctx, []string{"p"}, 1)
+		if err != nil || len(claimed) != 1 || claimed[0].ID != id {
+			t.Fatalf("claim %d = %+v, %v; want the request", i+1, claimed, err)
+		}
+		if _, err := f.db.ExecContext(ctx, lapse); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if claimed, err := s.ClaimRequests(ctx, []string{"p"}, 1); err != nil || len(claimed) != 0 {
+		t.Errorf("claiming once more = %+v, %v; want nothing", claimed, err)
+	}
+	if rs, err := s.Requests(ctx, store.RequestFilter{ID: id}); err != nil || len(rs) != 1 || rs[0].State != store.RequestExpired {
+		t.Errorf("request = %+v, %v; want it expired", rs, err)
+	}
+	if err := s.CancelRequest(ctx, id); !errors.Is(err, store.ErrNotPending) {
+		t.Errorf("CancelRequest = %v, want ErrNotPending", err)
 	}
 }

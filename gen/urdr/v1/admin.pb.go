@@ -80,8 +80,9 @@ const (
 	RequestState_REQUEST_STATE_SUCCEEDED RequestState = 3
 	RequestState_REQUEST_STATE_FAILED    RequestState = 4
 	RequestState_REQUEST_STATE_CANCELED  RequestState = 5
-	// No process ran it within a day of the request: none runs the
-	// projection or reactor.
+	// No process ran it within a day of the request (none runs the
+	// projection or reactor), or the processes running it stopped three
+	// times before it finished.
 	RequestState_REQUEST_STATE_EXPIRED RequestState = 6
 )
 

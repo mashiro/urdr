@@ -230,8 +230,9 @@ type Store interface {
 
 	// ClaimRequests claims up to limit pending requests for the names,
 	// oldest first, for RequestClaim, so that no other process runs them
-	// too: one whose claim runs out is pending again, and one that no
-	// process claimed by RequestExpiry after it was made is expired.
+	// too: one whose claim runs out is pending again until it was claimed
+	// RequestClaims times, and one that no process claimed by
+	// RequestExpiry after it was made is expired.
 	ClaimRequests(ctx context.Context, names []string, limit int) ([]Request, error)
 
 	// ExtendRequest claims the running request for RequestClaim more.
@@ -243,7 +244,8 @@ type Store interface {
 	FinishRequest(ctx context.Context, id uint64, failure string) error
 
 	// CancelRequest cancels a pending request (ErrNotPending when it is
-	// not).
+	// not). A request whose claim ran out while its process still ran it
+	// is pending, and FinishRequest records how it ended over the cancel.
 	CancelRequest(ctx context.Context, id uint64) error
 
 	// Requests returns the requests the filter names, newest first.
@@ -348,7 +350,7 @@ const (
 	RequestFailed
 	RequestCanceled
 	// RequestExpired: no process claimed it by RequestExpiry after it was
-	// made.
+	// made, or the processes running it stopped RequestClaims times.
 	RequestExpired
 )
 
@@ -359,6 +361,10 @@ const (
 	// RequestExpiry is how long after it was made a request that no
 	// process claimed expires.
 	RequestExpiry = 24 * time.Hour
+	// RequestClaims is how many times a request is claimed: one whose
+	// last claim ran out without it finishing expires, so that work that
+	// stops its process is not run again forever.
+	RequestClaims = 3
 )
 
 // Request is work requested of the processes running the application, for

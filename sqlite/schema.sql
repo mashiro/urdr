@@ -106,6 +106,8 @@ CREATE TABLE IF NOT EXISTS urdr_requests (
     -- it claimed it, and when it finished.
     requested_at INTEGER NOT NULL,
     claimed_until INTEGER,
+    -- How many times a process claimed it.
+    claims INTEGER NOT NULL DEFAULT 0,
     finished_at INTEGER,
     canceled INTEGER NOT NULL DEFAULT 0,
     -- Why it failed; NULL when it succeeded or has not finished.

@@ -1045,7 +1045,14 @@ func (s *Store) Registry(ctx context.Context) ([]store.RegistryEntry, error) {
 }
 
 // requestColumns are the columns scanRequest reads, in its order.
-const requestColumns = `id, kind, name, position, actor, requested_at, claimed_until, finished_at, canceled, error`
+const requestColumns = `id, kind, name, position, actor, requested_at, claimed_until, claims, finished_at, canceled, error`
+
+// requestPending and requestExpired are whether an unfinished request is
+// pending or expired at ?1, with the expiry ?2 and claims ?3.
+const (
+	requestPending = `(claimed_until IS NULL AND requested_at > ?1 - ?2 OR claimed_until <= ?1 AND claims < ?3)`
+	requestExpired = `(claimed_until IS NULL AND requested_at <= ?1 - ?2 OR claimed_until <= ?1 AND claims >= ?3)`
+)
 
 // scanRequest reads a request, judging by the clock at whether it is
 // running or expired.
@@ -1053,9 +1060,10 @@ func scanRequest(row interface{ Scan(...any) error }, at int64) (store.Request, 
 	var r store.Request
 	var requested int64
 	var claimed, finished sql.NullInt64
+	var claims int
 	var canceled bool
 	var failure sql.NullString
-	if err := row.Scan(&r.ID, &r.Kind, &r.Name, &r.Position, &r.Actor, &requested, &claimed, &finished, &canceled, &failure); err != nil {
+	if err := row.Scan(&r.ID, &r.Kind, &r.Name, &r.Position, &r.Actor, &requested, &claimed, &claims, &finished, &canceled, &failure); err != nil {
 		return r, err
 	}
 	r.RequestedAt, r.Error = fromMicros(requested), failure.String
@@ -1071,7 +1079,7 @@ func scanRequest(row interface{ Scan(...any) error }, at int64) (store.Request, 
 		r.State = store.RequestSucceeded
 	case claimed.Valid && claimed.Int64 > at:
 		r.State = store.RequestRunning
-	case !claimed.Valid && requested <= at-store.RequestExpiry.Microseconds():
+	case !claimed.Valid && requested <= at-store.RequestExpiry.Microseconds(), claimed.Valid && claims >= store.RequestClaims:
 		r.State = store.RequestExpired
 	default:
 		r.State = store.RequestPending
@@ -1103,13 +1111,13 @@ func (s *Store) ClaimRequests(ctx context.Context, names []string, limit int) ([
 		}
 		at := now()
 		rows, err := tx.QueryContext(ctx, `
-			UPDATE urdr_requests SET claimed_until = ?1 + ?2
+			UPDATE urdr_requests SET claimed_until = ?1 + ?4, claims = claims + 1
 			WHERE id IN (
 				SELECT id FROM urdr_requests
-				WHERE finished_at IS NULL AND name IN (SELECT value FROM json_each(?3))
-					AND (claimed_until IS NULL AND requested_at > ?1 - ?4 OR claimed_until <= ?1)
-				ORDER BY id LIMIT ?5)
-			RETURNING `+requestColumns, at, store.RequestClaim.Microseconds(), string(names), store.RequestExpiry.Microseconds(), limit)
+				WHERE finished_at IS NULL AND name IN (SELECT value FROM json_each(?5)) AND `+requestPending+`
+				ORDER BY id LIMIT ?6)
+			RETURNING `+requestColumns, at, store.RequestExpiry.Microseconds(), store.RequestClaims,
+			store.RequestClaim.Microseconds(), string(names), limit)
 		if err != nil {
 			return err
 		}
@@ -1148,8 +1156,8 @@ func (s *Store) CancelRequest(ctx context.Context, id uint64) error {
 		at := now()
 		res, err := tx.ExecContext(ctx, `
 			UPDATE urdr_requests SET finished_at = ?1, canceled = 1
-			WHERE id = ?2 AND finished_at IS NULL AND (claimed_until IS NULL AND requested_at > ?1 - ?3 OR claimed_until <= ?1)`,
-			at, int64(id), store.RequestExpiry.Microseconds())
+			WHERE id = ?4 AND finished_at IS NULL AND `+requestPending,
+			at, store.RequestExpiry.Microseconds(), store.RequestClaims, int64(id))
 		if err != nil {
 			return err
 		}
@@ -1185,9 +1193,8 @@ func (s *Store) PurgeRequests(ctx context.Context, age time.Duration) error {
 		at := now()
 		_, err := tx.ExecContext(ctx, `
 			DELETE FROM urdr_requests
-			WHERE requested_at < ?1 - ?2
-				AND (finished_at IS NOT NULL OR claimed_until IS NULL AND requested_at <= ?1 - ?3)`,
-			at, age.Microseconds(), store.RequestExpiry.Microseconds())
+			WHERE requested_at < ?1 - ?4 AND (finished_at IS NOT NULL OR `+requestExpired+`)`,
+			at, store.RequestExpiry.Microseconds(), store.RequestClaims, age.Microseconds())
 		return err
 	})
 }
