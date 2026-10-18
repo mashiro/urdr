@@ -1,15 +1,3 @@
-<script lang="ts" module>
-	// eventCase is the union case an event's JSON holds, e.g. "itemAdded".
-	function eventCase(json: string): string | undefined {
-		try {
-			const v: unknown = JSON.parse(json);
-			return v && typeof v === 'object' ? Object.keys(v)[0] : undefined;
-		} catch {
-			return undefined;
-		}
-	}
-</script>
-
 <script lang="ts">
 	import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
 	import SearchIcon from '@lucide/svelte/icons/search';
@@ -28,7 +16,7 @@
 	import * as Select from '#lib/components/ui/select/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 	import * as Table from '#lib/components/ui/table/index.js';
-	import { admin, clock, count } from '#lib/api.js';
+	import { admin, clock, count, eventCase } from '#lib/api.js';
 	import { hashQuery, links } from '#lib/links.js';
 	import { auth } from '#lib/auth.svelte.js';
 	import { live } from '#lib/live.svelte.js';

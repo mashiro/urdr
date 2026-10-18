@@ -98,6 +98,16 @@ export function message(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);
 }
 
+// eventCase is the union case an event's JSON holds, e.g. "itemAdded".
+export function eventCase(json: string): string | undefined {
+	try {
+		const v: unknown = JSON.parse(json);
+		return v && typeof v === 'object' ? Object.keys(v)[0] : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 // pretty indents an event's JSON, or returns it as it is when it does not
 // parse.
 export function pretty(json: string): string {

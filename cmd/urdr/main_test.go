@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -182,6 +183,20 @@ func (f *fakeAdmin) ListScheduledCommands(ctx context.Context, req *urdrv1.ListS
 func (f *fakeAdmin) CancelScheduledCommand(ctx context.Context, req *urdrv1.CancelScheduledCommandRequest) (*urdrv1.CancelScheduledCommandResponse, error) {
 	f.record(ctx, "CancelScheduledCommand "+req.GetKey())
 	return &urdrv1.CancelScheduledCommandResponse{}, nil
+}
+
+func (f *fakeAdmin) WatchEvents(ctx context.Context, req *urdrv1.WatchEventsRequest, stream urdrv1connect.AdminServiceWatchEventsServerStream) error {
+	f.record(ctx, fmt.Sprintf("WatchEvents %v %d %d", req.GetStreamTypes(), req.GetAfter(), req.GetLatest()))
+	page, err := f.ReadStream(ctx, urdrv1.ReadStreamRequest_builder{StreamType: "account", StreamId: "42"}.Build())
+	if err != nil {
+		return err
+	}
+	for _, e := range page.GetEvents() {
+		if err := stream.Send(urdrv1.WatchEventsResponse_builder{Event: e}.Build()); err != nil {
+			return err
+		}
+	}
+	return stream.Send(urdrv1.WatchEventsResponse_builder{Checkpoint: 9}.Build())
 }
 
 // serve serves the fake AdminService over HTTP/1.1 and unencrypted
@@ -549,6 +564,32 @@ func TestScheduledListsAndUnscheduleCancels(t *testing.T) {
 		t.Fatalf("unschedule: exit code %d: %s", code, stderr)
 	}
 	if want := []string{"ListScheduledCommands urdrtest.v1.DepositRequest 5", "CancelScheduledCommand app/bonus-1"}; !slices.Equal(f.calls, want) {
+		t.Errorf("calls = %q, want %q", f.calls, want)
+	}
+}
+
+func TestWatchPrintsEachEventUntilTheServerEndsIt(t *testing.T) {
+	t.Parallel()
+	f := &fakeAdmin{}
+	addr := serve(t, f)
+	code, stdout, stderr := urdr(t, "--addr", addr, "watch", "--latest", "3", "account", "other")
+	if code != 1 || !strings.Contains(stderr, "the admin server ended the watch") {
+		t.Errorf("exit code %d, stderr %q; want 1 and that the server ended the watch", code, stderr)
+	}
+	want := []string{
+		"POSITION STREAM VERSION RECORDED_AT ACTOR EVENT",
+		`4 account-42 1 2026-10-18T01:02:03Z alice {"opened":{"email":"a@example.com"}}`,
+		`9 account-42 2 2026-10-18T01:02:03Z - {"deposited":{"amount":"5"}}`,
+	}
+	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	_, stdout, _ = urdr(t, "--addr", addr, "--json", "watch", "--after", "4")
+	if got := strings.Split(strings.TrimSpace(stdout), "\n"); len(got) != 2 || !strings.Contains(got[1], `"event":{"deposited":{"amount":"5"}}`) {
+		t.Errorf("--json printed %q, want a JSON line per event", stdout)
+	}
+	if want := []string{"WatchEvents [account other] 0 3", "ReadStream account 42", "WatchEvents [] 4 10", "ReadStream account 42"}; !slices.Equal(f.calls, want) {
 		t.Errorf("calls = %q, want %q", f.calls, want)
 	}
 }

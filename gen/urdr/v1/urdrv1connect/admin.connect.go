@@ -54,6 +54,8 @@ const (
 	AdminServiceReadStreamProcedure = "/urdr.v1.AdminService/ReadStream"
 	// AdminServiceGetEventProcedure is the procedure name of the AdminService's GetEvent RPC.
 	AdminServiceGetEventProcedure = "/urdr.v1.AdminService/GetEvent"
+	// AdminServiceWatchEventsProcedure is the procedure name of the AdminService's WatchEvents RPC.
+	AdminServiceWatchEventsProcedure = "/urdr.v1.AdminService/WatchEvents"
 	// AdminServiceListScheduledCommandsProcedure is the procedure name of the AdminService's
 	// ListScheduledCommands RPC.
 	AdminServiceListScheduledCommandsProcedure = "/urdr.v1.AdminService/ListScheduledCommands"
@@ -147,6 +149,13 @@ var (
 			Procedure:  AdminServiceGetEventProcedure,
 		}
 	})
+	adminServiceWatchEventsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeServer,
+			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("WatchEvents"),
+			Procedure:  AdminServiceWatchEventsProcedure,
+		}
+	})
 	adminServiceListScheduledCommandsSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -193,6 +202,10 @@ type AdminServiceClient interface {
 	ReadStream(context.Context, *v1.ReadStreamRequest) (*v1.ReadStreamResponse, error)
 	// An event, by its position.
 	GetEvent(context.Context, *v1.GetEventRequest) (*v1.GetEventResponse, error)
+	// The latest events of the stream types it can read, then each event
+	// appended after them, as it is appended, until the client goes or the
+	// server stops.
+	WatchEvents(context.Context, *v1.WatchEventsRequest) (AdminServiceWatchEventsClientStream, error)
 	// The commands scheduled to run later, the soonest first.
 	ListScheduledCommands(context.Context, *v1.ListScheduledCommandsRequest) (*v1.ListScheduledCommandsResponse, error)
 	// Deletes a scheduled command that has not run, so that it never runs.
@@ -203,6 +216,26 @@ type AdminServiceClient interface {
 // clients may share a single connect.Client.
 func NewAdminServiceClient(client *connect.Client) AdminServiceClient {
 	return &adminServiceClient{client: client}
+}
+
+// AdminServiceWatchEventsClientStream is the client stream for the AdminService's WatchEvents RPC.
+type AdminServiceWatchEventsClientStream struct {
+	stream connect.ClientStream
+}
+
+// Receive returns the next response message from the server.
+func (s AdminServiceWatchEventsClientStream) Receive() (*v1.WatchEventsResponse, error) {
+	var res v1.WatchEventsResponse
+	if err := s.stream.Receive(&res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// Close releases the stream's resources. It is idempotent and is typically deferred to clean up a
+// stream abandoned before io.EOF.
+func (s AdminServiceWatchEventsClientStream) Close() error {
+	return s.stream.Close()
 }
 
 // AdminServiceHandler is an implementation of the urdr.v1.AdminService service.
@@ -235,6 +268,10 @@ type AdminServiceHandler interface {
 	ReadStream(context.Context, *v1.ReadStreamRequest) (*v1.ReadStreamResponse, error)
 	// An event, by its position.
 	GetEvent(context.Context, *v1.GetEventRequest) (*v1.GetEventResponse, error)
+	// The latest events of the stream types it can read, then each event
+	// appended after them, as it is appended, until the client goes or the
+	// server stops.
+	WatchEvents(context.Context, *v1.WatchEventsRequest, AdminServiceWatchEventsServerStream) error
 	// The commands scheduled to run later, the soonest first.
 	ListScheduledCommands(context.Context, *v1.ListScheduledCommandsRequest) (*v1.ListScheduledCommandsResponse, error)
 	// Deletes a scheduled command that has not run, so that it never runs.
@@ -257,9 +294,25 @@ func RegisterAdminServiceHandler(server *connect.Server, svc AdminServiceHandler
 		connect.Method{Spec: adminServiceCancelRequestSpec(), Handler: adapter.cancelRequest},
 		connect.Method{Spec: adminServiceReadStreamSpec(), Handler: adapter.readStream},
 		connect.Method{Spec: adminServiceGetEventSpec(), Handler: adapter.getEvent},
+		connect.Method{Spec: adminServiceWatchEventsSpec(), Handler: adapter.watchEvents},
 		connect.Method{Spec: adminServiceListScheduledCommandsSpec(), Handler: adapter.listScheduledCommands},
 		connect.Method{Spec: adminServiceCancelScheduledCommandSpec(), Handler: adapter.cancelScheduledCommand},
 	)
+}
+
+// AdminServiceWatchEventsServerStream is the server stream for the AdminService's WatchEvents RPC.
+type AdminServiceWatchEventsServerStream struct {
+	stream connect.ServerStream
+}
+
+// SendHeaders flushes the response headers without a message. The first Send does this implicitly.
+func (s AdminServiceWatchEventsServerStream) SendHeaders() error {
+	return s.stream.SendHeaders()
+}
+
+// Send sends a response message to the client.
+func (s AdminServiceWatchEventsServerStream) Send(res *v1.WatchEventsResponse) error {
+	return s.stream.Send(res)
 }
 
 // UnimplementedAdminServiceHandler returns CodeUnimplemented from all methods.
@@ -311,6 +364,10 @@ func (UnimplementedAdminServiceHandler) ReadStream(context.Context, *v1.ReadStre
 
 func (UnimplementedAdminServiceHandler) GetEvent(context.Context, *v1.GetEventRequest) (*v1.GetEventResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.GetEvent is not implemented")
+}
+
+func (UnimplementedAdminServiceHandler) WatchEvents(context.Context, *v1.WatchEventsRequest, AdminServiceWatchEventsServerStream) error {
+	return connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.WatchEvents is not implemented")
 }
 
 func (UnimplementedAdminServiceHandler) ListScheduledCommands(context.Context, *v1.ListScheduledCommandsRequest) (*v1.ListScheduledCommandsResponse, error) {
@@ -419,6 +476,14 @@ func (c *adminServiceClient) GetEvent(ctx context.Context, req *v1.GetEventReque
 		return nil, err
 	}
 	return &res, nil
+}
+
+func (c *adminServiceClient) WatchEvents(ctx context.Context, req *v1.WatchEventsRequest) (AdminServiceWatchEventsClientStream, error) {
+	stream, err := c.client.CallServerStream(ctx, adminServiceWatchEventsSpec(), req)
+	if err != nil {
+		return AdminServiceWatchEventsClientStream{}, err
+	}
+	return AdminServiceWatchEventsClientStream{stream: stream}, nil
 }
 
 func (c *adminServiceClient) ListScheduledCommands(ctx context.Context, req *v1.ListScheduledCommandsRequest) (*v1.ListScheduledCommandsResponse, error) {
@@ -581,6 +646,14 @@ func (h adminServiceHandler) getEvent(ctx context.Context, _ connect.Spec, strea
 		return err
 	}
 	return stream.Send(res)
+}
+
+func (h adminServiceHandler) watchEvents(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.WatchEventsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	return h.svc.WatchEvents(ctx, &req, AdminServiceWatchEventsServerStream{stream: stream})
 }
 
 func (h adminServiceHandler) listScheduledCommands(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {

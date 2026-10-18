@@ -2,8 +2,8 @@
 // AdminService (urdr.AdminServer): it shows how far the background
 // projections and reactors are, rebuilds, resumes and skips projections,
 // lists and retries skipped events, lists the requests made, lists and
-// cancels scheduled commands, and reads streams and events, which the
-// service decodes. urdr admin serves
+// cancels scheduled commands, and reads streams and events, and watches
+// the events appended, which the service decodes. urdr admin serves
 // AdminService itself from the application's database (admin.Standalone),
 // for the other commands to reach with --addr.
 //
@@ -24,6 +24,7 @@
 //	unschedule <key>                deletes a scheduled command, by the key scheduled lists, so that it never runs
 //	read <stream-type> <stream-id>  a page of a stream's events, after --after and before --before (versions), at most --limit; --newest first
 //	event <position>                an event
+//	watch [stream-type...]          the events of the stream types (all when none) among the --latest (10) latest, or after --after (a position), then each one appended, tab-separated, until interrupted or the server ends the watch (an error)
 //	admin --db <url>                serves AdminService and the web console from the database (postgres://... or sqlite:<path>; $URDR_DATABASE_URL) at --listen (127.0.0.1:8090), answering for --allow-host names too (alone, when --listen is not loopback), recording requests as --actor (the OS user); --read-only refuses changes; --open opens a browser
 //
 // rebuild and retry request the work of a process running the projection
@@ -34,8 +35,8 @@
 //
 //	--addr url                  the admin server's address; $URDR_ADDR, or http://localhost:9090
 //	--header, -H 'Name: value'  a request header, e.g. credentials for the admin server's interceptor; repeatable; Host sets the host
-//	--json                      prints what status, skipped, requests, scheduled, read and event show as JSON
-//	--timeout d                 gives up on the command after d (1m by default; 0 never); admin serves until interrupted
+//	--json                      prints what status, skipped, requests, scheduled, read and event show as JSON, and watch's events as JSON lines
+//	--timeout d                 gives up on the command after d (1m by default; 0 never); admin and watch run until interrupted
 //
 // "urdr help" and "urdr <command> --help" show the usage.
 //
@@ -109,9 +110,9 @@ func (c *cli) command() *ucli.Command {
 				Usage: "the admin server's `url` (or host:port)"},
 			&ucli.StringSliceFlag{Name: "header", Aliases: []string{"H"}, Validator: validHeaders,
 				Usage: "a request header, e.g. credentials, as `'Name: value'`; repeatable; Host sets the request's host"},
-			&ucli.BoolFlag{Name: "json", Destination: &c.json, Usage: "print what status, skipped, requests, scheduled, read and event show as JSON"},
+			&ucli.BoolFlag{Name: "json", Destination: &c.json, Usage: "print what status, skipped, requests, scheduled, read and event show as JSON, and watch's events as JSON lines"},
 			&ucli.DurationFlag{Name: "timeout", Value: time.Minute, Destination: &c.timeout,
-				Usage: "give up on the command after this `duration`; 0 (or less) never; admin serves until interrupted"},
+				Usage: "give up on the command after this `duration`; 0 (or less) never; admin and watch run until interrupted"},
 		},
 		Commands: []*ucli.Command{
 			{Name: "status", Usage: "how far each background projection and reactor is", Action: c.status},
@@ -160,6 +161,14 @@ func (c *cli) command() *ucli.Command {
 			{
 				Name: "event", Usage: "an event", Action: c.event,
 				Arguments: []ucli.Argument{&ucli.Uint64Arg{Name: "position", Required: true}},
+			},
+			{
+				Name: "watch", Usage: "the latest events, then each one appended, until interrupted", Action: c.watch,
+				Arguments: []ucli.Argument{&ucli.StringArgs{Name: "stream-type", Max: -1, UsageText: "the stream types to show; all when none"}},
+				Flags: []ucli.Flag{
+					&ucli.Uint32Flag{Name: "latest", Value: 10, Usage: "first show the events of the stream types among the `n` latest of all"},
+					&ucli.Uint64Flag{Name: "after", Usage: "show the events after this `position` instead of the latest, as an earlier watch showed it"},
+				},
 			},
 			c.adminCommand(),
 		},

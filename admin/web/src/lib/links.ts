@@ -19,7 +19,8 @@ export const links = {
 		resolve('/streams') + query({ type, id, order: oldest ? 'oldest' : undefined }),
 	event: (position: bigint) => resolve('/events/[position]', { position: position.toString() }),
 	requests: (name?: string) => resolve('/requests') + query({ name }),
-	scheduled: (command?: string) => resolve('/scheduled') + query({ command })
+	scheduled: (command?: string) => resolve('/scheduled') + query({ command }),
+	live: (type?: string) => resolve('/live') + query({ type })
 };
 
 // hashQuery is the query of the console's URL, which the hash router keeps

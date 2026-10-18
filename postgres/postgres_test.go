@@ -393,3 +393,69 @@ func TestIsTransientIsTheDatabasesFailuresOnly(t *testing.T) {
 		}
 	}
 }
+
+// ReadLatest must leave out the events an open transaction holds back, so
+// that reading after the last of them still reads them once it commits.
+func TestReadLatestLeavesOutWhatAnOpenTransactionHoldsBack(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := postgres.New(pgtest.Pool(t))
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	db := s.DB()
+	insert := func(q interface {
+		QueryRowContext(context.Context, string, ...any) *sql.Row
+	}, id string) uint64 {
+		t.Helper()
+		var position uint64
+		if err := q.QueryRowContext(ctx, `
+			INSERT INTO urdr_events (stream_type, stream_id, version, event, data)
+			VALUES ('account', $1, 1, 'deposited', '') RETURNING position`, id).Scan(&position); err != nil {
+			t.Fatal(err)
+		}
+		return position
+	}
+	first := insert(db, "first")
+	late, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := insert(late, "late")
+	early := insert(db, "early")
+
+	latest, err := s.ReadLatest(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var after uint64
+	for _, r := range latest {
+		if r.Position != first {
+			t.Fatalf("ReadLatest = %v, want only the event at %d while %d is uncommitted", latest, first, held)
+		}
+		after = r.Position
+	}
+	if err := late.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	var read []uint64
+	for deadline := time.Now().Add(10 * time.Second); len(read) < 2; {
+		if time.Now().After(deadline) {
+			t.Fatalf("read %v after %d, want %d and %d", read, after, held, early)
+		}
+		records, _, err := s.ReadAfter(ctx, after, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range records {
+			if r.Position != first {
+				read = append(read, r.Position)
+			}
+			after = r.Position
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !slices.Equal(read, []uint64{held, early}) {
+		t.Errorf("read %v after the latest, want %d and %d", read, held, early)
+	}
+}

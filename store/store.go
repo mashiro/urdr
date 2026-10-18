@@ -112,6 +112,11 @@ type Store interface {
 	// (ErrUnknownPosition when no event has the position).
 	ReadAfter(ctx context.Context, position uint64, limit int) (records []Record, held bool, err error)
 
+	// ReadLatest reads the last limit events ReadAfter would read now, in
+	// its order, so that ReadAfter after the last of them reads every event
+	// after them.
+	ReadLatest(ctx context.Context, limit int) ([]Record, error)
+
 	// Skip records, in a projection's or reactor's Advance transaction, an
 	// event it gave up on.
 	Skip(ctx context.Context, tx *sql.Tx, name string, position uint64, reason string) error

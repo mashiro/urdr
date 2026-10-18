@@ -2,8 +2,16 @@ package main
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	ucli "github.com/urfave/cli/v3"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -79,4 +87,67 @@ func (c *cli) printEvents(key string, events []*urdrv1.AdminEvent, single bool) 
 	}
 	_, err = fmt.Fprintf(c.stdout, "%s\n", b)
 	return err
+}
+
+func (c *cli) watch(_ context.Context, cmd *ucli.Command) error {
+	// Watching ends when interrupted, not at --timeout.
+	ctx := c.ctx
+	c.timeoutCtx = nil
+	stream, err := c.admin().WatchEvents(ctx, urdrv1.WatchEventsRequest_builder{
+		StreamTypes: cmd.StringArgs("stream-type"),
+		After:       cmd.Uint64("after"),
+		Latest:      cmd.Uint32("latest"),
+	}.Build())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stream.Close() }()
+	// Tab-separated, since a table is aligned only once all of it is known.
+	line := func(cells ...any) error {
+		out := make([]string, len(cells))
+		for i, cell := range cells {
+			out[i] = cmp.Or(strings.Join(strings.Fields(fmt.Sprint(cell)), " "), "-")
+		}
+		_, err := fmt.Fprintln(c.stdout, strings.Join(out, "\t"))
+		return err
+	}
+	if !c.json {
+		if err := line("POSITION", "STREAM", "VERSION", "RECORDED_AT", "ACTOR", "EVENT"); err != nil {
+			return err
+		}
+	}
+	for {
+		res, err := stream.Receive()
+		switch {
+		case ctx.Err() != nil:
+			return nil
+		case errors.Is(err, io.EOF):
+			return errors.New("the admin server ended the watch")
+		case err != nil:
+			return err
+		}
+		ae := res.GetEvent()
+		if ae == nil {
+			continue
+		}
+		if c.json {
+			m, err := eventJSON(ae)
+			if err != nil {
+				return fmt.Errorf("printing the event as JSON: %w", err)
+			}
+			b, err := json.Marshal(m)
+			if err != nil {
+				return err
+			}
+			if _, err := fmt.Fprintf(c.stdout, "%s\n", b); err != nil {
+				return err
+			}
+			continue
+		}
+		e := ae.GetEvent()
+		if err := line(e.GetPosition(), e.GetStreamType()+"-"+e.GetStreamId(), e.GetVersion(), e.GetRecordedAt().AsTime().Format(time.RFC3339Nano),
+			e.GetMetadata().GetActor(), eventText(ae)); err != nil {
+			return err
+		}
+	}
 }

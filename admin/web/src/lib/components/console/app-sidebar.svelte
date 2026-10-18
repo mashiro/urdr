@@ -1,5 +1,6 @@
 <!-- The console's navigation. -->
 <script lang="ts">
+	import ActivityIcon from '@lucide/svelte/icons/activity';
 	import CalendarClockIcon from '@lucide/svelte/icons/calendar-clock';
 	import InboxIcon from '@lucide/svelte/icons/inbox';
 	import LayersIcon from '@lucide/svelte/icons/layers';
@@ -50,6 +51,7 @@
 				badge: s?.overdue ?? 0
 			},
 			readable && { label: 'Streams', icon: ListIcon, href: links.streams(), route: '/streams' },
+			readable && { label: 'Live events', icon: ActivityIcon, href: links.live(), route: '/live' },
 			{ label: 'Requests', icon: InboxIcon, href: links.requests(), route: '/requests', badge: live.active.length }
 		];
 		return all.filter((i) => i !== false);

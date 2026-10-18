@@ -660,6 +660,13 @@ func (s *Store) ReadAfter(ctx context.Context, position uint64, limit int) ([]st
 	return records, false, err
 }
 
+// ReadLatest implements store.Store.
+func (s *Store) ReadLatest(ctx context.Context, limit int) ([]store.Record, error) {
+	records, err := queryRecords(ctx, s.reader(ctx), `SELECT `+recordColumns+` FROM urdr_events ORDER BY position DESC LIMIT ?`, limit)
+	slices.Reverse(records)
+	return records, err
+}
+
 // Skip implements store.Store.
 func (s *Store) Skip(ctx context.Context, tx *sql.Tx, name string, position uint64, reason string) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO urdr_skipped (name, position, error, recorded_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,

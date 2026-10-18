@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -44,6 +45,10 @@ type App interface {
 	SkipFailed(ctx context.Context, projection string, position uint64) error
 	// Actor is who calls, for the requests they make.
 	Actor(ctx context.Context) string
+	// Tail sends every event after the position, then each new one, until
+	// ctx ends or send fails (ErrUnknownPosition when no event has the
+	// position), as engine.Engine.Tail does.
+	Tail(ctx context.Context, after uint64, send func(store.Record) error) error
 }
 
 // Events reads an application's stored events and scheduled commands.
@@ -62,13 +67,24 @@ type Events interface {
 type Service struct {
 	store store.Store
 	app   App
+	// stopped ends the watches when Stop is called.
+	stopped context.Context
+	stop    context.CancelFunc
 }
 
 var _ urdrv1connect.AdminServiceHandler = (*Service)(nil)
 
 // New returns a Service operating the application on the store.
 func New(s store.Store, app App) *Service {
-	return &Service{store: s, app: app}
+	stopped, stop := context.WithCancel(context.Background())
+	return &Service{store: s, app: app, stopped: stopped, stop: stop}
+}
+
+// Stop ends the watches (WatchEvents) running and those started later, as
+// a server shutting down does: an http.Server's Shutdown waits for them
+// otherwise, since it does not end the requests' contexts.
+func (s *Service) Stop() {
+	s.stop()
 }
 
 // GetApplication implements urdrv1connect.AdminServiceHandler.
@@ -433,6 +449,165 @@ func (s *Service) GetEvent(ctx context.Context, req *urdrv1.GetEventRequest) (*u
 		return nil, engine.Failure(err)
 	}
 	return urdrv1.GetEventResponse_builder{Event: e}.Build(), nil
+}
+
+// maxLatest is how many of the latest events WatchEvents looks at first at
+// most, checkpointEvery how many events it leaves out in a row before it
+// sends a checkpoint, and quietEvery how long it goes without sending
+// before it sends one.
+const (
+	maxLatest       = 1000
+	checkpointEvery = 100
+)
+
+var quietEvery = 30 * time.Second
+
+// WatchEvents implements urdrv1connect.AdminServiceHandler.
+func (s *Service) WatchEvents(ctx context.Context, req *urdrv1.WatchEventsRequest, stream urdrv1connect.AdminServiceWatchEventsServerStream) error {
+	if s.stopped.Err() != nil {
+		return connect.Errorf(connect.CodeUnavailable, "the server is stopping")
+	}
+	if req.GetLatest() > maxLatest {
+		return connect.Errorf(connect.CodeInvalidArgument, "latest is %d, more than %d", req.GetLatest(), maxLatest)
+	}
+	types := req.GetStreamTypes()
+	reader, err := s.watchReader(ctx, types)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(s.stopped, cancel)()
+
+	// What sends holds mu: the events, and the checkpoints sent while it is
+	// quiet. passed is the position of the last event sent or left out.
+	var mu sync.Mutex
+	var passed uint64
+	var left int
+	sentAt := time.Now()
+	checkpoint := func(position uint64) error {
+		left, sentAt = 0, time.Now()
+		return stream.Send(urdrv1.WatchEventsResponse_builder{Checkpoint: position}.Build())
+	}
+	// What reads the events is read again now and then, for the stream
+	// types a console reading the database learns of while it watches.
+	readAt := time.Now()
+	send := func(r store.Record) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if time.Since(readAt) > time.Minute {
+			if reader, err = s.watchReader(ctx, types); err != nil {
+				return err
+			}
+			readAt = time.Now()
+		}
+		if (len(types) == 0 || slices.Contains(types, r.Stream.Type)) && reader.Readable(r.Stream.Type) {
+			e, err := reader.Event(r)
+			if err != nil {
+				return engine.Failure(err)
+			}
+			left, sentAt = 0, time.Now()
+			if err := stream.Send(urdrv1.WatchEventsResponse_builder{Event: e}.Build()); err != nil {
+				return err
+			}
+			passed = r.Position
+			return nil
+		}
+		passed = r.Position
+		if left++; left == checkpointEvery {
+			return checkpoint(r.Position)
+		}
+		return nil
+	}
+
+	after := req.GetAfter()
+	if after != 0 {
+		if _, _, err := s.store.ReadAfter(ctx, after, 0); errors.Is(err, store.ErrUnknownPosition) {
+			return connect.Errorf(connect.CodeInvalidArgument, "no event at %d", after)
+		} else if err != nil {
+			return engine.Failure(err)
+		}
+	} else {
+		latest, err := s.store.ReadLatest(ctx, max(int(req.GetLatest()), 1))
+		if err != nil {
+			return engine.Failure(err)
+		}
+		if len(latest) > 0 {
+			after = latest[len(latest)-1].Position
+		}
+		if req.GetLatest() == 0 {
+			latest = nil
+		}
+		for _, r := range latest {
+			if err := send(r); err != nil {
+				return err
+			}
+		}
+	}
+	passed = after
+	// A checkpoint tells the client the watch has begun.
+	if err := checkpoint(after); err != nil {
+		return err
+	}
+
+	// A checkpoint goes out while it is quiet; one the client does not
+	// take ends the watch, as it has gone.
+	every := quietEvery
+	quieted := make(chan struct{})
+	defer func() {
+		cancel()
+		<-quieted
+	}()
+	go func() {
+		defer close(quieted)
+		t := time.NewTicker(every / 3)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+			mu.Lock()
+			var err error
+			if time.Since(sentAt) >= every {
+				err = checkpoint(passed)
+			}
+			mu.Unlock()
+			if err != nil {
+				cancel()
+				return
+			}
+		}
+	}()
+	err = s.app.Tail(ctx, after, send)
+	var ce *connect.Error
+	switch {
+	case errors.Is(err, store.ErrUnknownPosition):
+		return connect.Errorf(connect.CodeInvalidArgument, "no event at %d", after)
+	case ctx.Err() != nil:
+		// The client went, or the server stops.
+		return nil
+	case errors.As(err, &ce):
+		return err
+	default:
+		return engine.Failure(err)
+	}
+}
+
+// watchReader returns what reads the events, refusing a stream type it
+// cannot read.
+func (s *Service) watchReader(ctx context.Context, types []string) (Events, error) {
+	reader, err := s.app.Events(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, typ := range types {
+		if !reader.Readable(typ) {
+			return nil, notReadable(typ)
+		}
+	}
+	return reader, nil
 }
 
 func notReadable(streamType string) error {

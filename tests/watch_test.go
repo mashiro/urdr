@@ -1,0 +1,194 @@
+package urdr_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http/httptest"
+	"os"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect/v2"
+
+	"github.com/mashiro/urdr"
+	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+)
+
+// deposited deposits each amount into account 1 and returns the positions
+// of the events.
+func deposited(t *testing.T, f *fixture, amounts ...int64) []uint64 {
+	t.Helper()
+	var positions []uint64
+	for _, amount := range amounts {
+		positions = append(positions, deposits(t, f, amount).Position)
+	}
+	return positions
+}
+
+// watch starts a watch, ended with the test.
+func watch(t *testing.T, client urdrv1connect.AdminServiceClient, req *urdrv1.WatchEventsRequest) urdrv1connect.AdminServiceWatchEventsClientStream {
+	t.Helper()
+	ctx, cancel := context.WithCancel(awaitCtx(t))
+	t.Cleanup(cancel)
+	stream, err := client.WatchEvents(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stream.Close() })
+	return stream
+}
+
+// wantWatched receives the events, at the positions, skipping checkpoints
+// and the events before them: on PostgreSQL, a transaction in another
+// test's database holds events back from the latest a watch begins with,
+// and they come after it began.
+func wantWatched(t *testing.T, stream urdrv1connect.AdminServiceWatchEventsClientStream, positions ...uint64) *urdrv1.AdminEvent {
+	t.Helper()
+	var e *urdrv1.AdminEvent
+	for _, position := range positions {
+		for {
+			res, err := stream.Receive()
+			if err != nil {
+				t.Fatal(err)
+			}
+			e = res.GetEvent()
+			if got := e.GetEvent().GetPosition(); got > position {
+				t.Fatalf("got %v, want the event at %d first", res, position)
+			} else if e != nil && got == position {
+				break
+			}
+		}
+	}
+	return e
+}
+
+// wantCheckpoint receives a checkpoint, the watch beginning.
+func wantCheckpoint(t *testing.T, stream urdrv1connect.AdminServiceWatchEventsClientStream) uint64 {
+	t.Helper()
+	res, err := stream.Receive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.HasEvent() {
+		t.Fatalf("got %v, want a checkpoint", res)
+	}
+	return res.GetCheckpoint()
+}
+
+func TestWatchEventsSendsTheLatestEventsThenEachNewOne(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.migrate(t)
+	run(t, f.app)
+	p := deposited(t, f, 1, 2, 3)
+	srv := httptest.NewServer(f.app.AdminHandler(urdr.AdminStreams(f.accounts)))
+	t.Cleanup(srv.Close)
+	client := adminClientAt(srv.URL)
+
+	stream := watch(t, client, urdrv1.WatchEventsRequest_builder{Latest: 2, StreamTypes: []string{"account"}}.Build())
+	res, err := stream.Receive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.GetEvent().GetEvent().GetPosition(); got != p[1] && os.Getenv("URDR_TEST_STORE") == "sqlite" {
+		t.Errorf("the first of the latest 2 is at %d, want %d", got, p[1])
+	}
+	wantWatched(t, stream, p[2])
+	p = append(p, deposited(t, f, 4)...)
+	e := wantWatched(t, stream, p[3])
+	wantJSONText(t, e.GetJson(), `{"deposited": {"amount": "4"}}`)
+
+	// A watch picks up after the position it was last sent.
+	again := watch(t, client, urdrv1.WatchEventsRequest_builder{After: p[2]}.Build())
+	if got := wantCheckpoint(t, again); got != p[2] {
+		t.Errorf("the watch began after %d, want %d", got, p[2])
+	}
+	if e := wantWatched(t, again, p[3]); e.GetEvent().GetPosition() != p[3] {
+		t.Errorf("picked up at %v, want the event at %d", e, p[3])
+	}
+
+	// Without latest, it sends none of the events before it began.
+	bare := watch(t, client, &urdrv1.WatchEventsRequest{})
+	wantCheckpoint(t, bare)
+	p = append(p, deposited(t, f, 5)...)
+	wantWatched(t, bare, p[4])
+}
+
+func TestWatchEventsSendsOnlyTheStreamTypesItCanRead(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.migrate(t)
+	run(t, f.app)
+	p := deposited(t, f, 1, 2)
+	srv := httptest.NewServer(f.app.AdminHandler())
+	t.Cleanup(srv.Close)
+	client := adminClientAt(srv.URL)
+
+	stream := watch(t, client, urdrv1.WatchEventsRequest_builder{Latest: 5}.Build())
+	wantCheckpoint(t, stream)
+
+	for _, req := range []*urdrv1.WatchEventsRequest{
+		urdrv1.WatchEventsRequest_builder{StreamTypes: []string{"account"}}.Build(),
+		urdrv1.WatchEventsRequest_builder{Latest: 1001}.Build(),
+		urdrv1.WatchEventsRequest_builder{After: p[1] + 100}.Build(),
+	} {
+		_, err := watch(t, adminClientAt(srv.URL), req).Receive()
+		want := connect.CodeInvalidArgument
+		if len(req.GetStreamTypes()) > 0 {
+			want = connect.CodeNotFound
+		}
+		wantCode(t, err, want)
+	}
+}
+
+func TestStandaloneWatchesTheEventsOtherProcessesAppend(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.migrate(t)
+	run(t, f.app)
+	client := standaloneClient(t, f)
+	awaitRecorded(t, client)
+	p := deposited(t, f, 1)
+
+	stream := watch(t, client, urdrv1.WatchEventsRequest_builder{Latest: 1}.Build())
+	wantWatched(t, stream, p[0])
+	p = append(p, deposited(t, f, 2)...)
+	e := wantWatched(t, stream, p[1])
+	wantJSONText(t, e.GetJson(), `{"deposited": {"amount": "2"}}`)
+}
+
+func TestServeEndsTheWatchesWhenItStops(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.migrate(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	addr, adminAddr := freeAddr(t), freeAddr(t)
+	served := make(chan error, 1)
+	go func() {
+		served <- f.app.Serve(ctx, addr, urdr.AdminServer(adminAddr, urdr.AdminStreams(f.accounts)))
+	}()
+	awaitServing(t, adminAddr)
+	stream := watch(t, adminClientAt("http://"+adminAddr), &urdrv1.WatchEventsRequest{})
+	wantCheckpoint(t, stream)
+
+	cancel()
+	start := time.Now()
+	if _, err := stream.Receive(); !errors.Is(err, io.EOF) {
+		t.Errorf("the watch ended with %v, want io.EOF", err)
+	}
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Errorf("Serve: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Serve did not return after the context ended")
+	}
+	// Serve gives the requests in flight 10 seconds.
+	if took := time.Since(start); took > 8*time.Second {
+		t.Errorf("Serve took %s to stop with a watch open", took)
+	}
+}

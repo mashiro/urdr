@@ -79,7 +79,12 @@ func (c *cli) serveAdmin(_ context.Context, cmd *ucli.Command) error {
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Handler: admin.Standalone(s, opts...), Protocols: new(http.Protocols), ReadHeaderTimeout: 10 * time.Second}
+	// The requests end with ctx, so that the console's watches do not hold
+	// the shutdown up.
+	srv := &http.Server{
+		Handler: admin.Standalone(s, opts...), Protocols: new(http.Protocols), ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return ctx },
+	}
 	srv.Protocols.SetHTTP1(true)
 	srv.Protocols.SetUnencryptedHTTP2(true)
 	if loopback {
