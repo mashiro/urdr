@@ -286,6 +286,22 @@ by hand it is `urdr.WithNewID[*cartv1.CreateCartRequest](urdr.NewID)`; the
 plugin writes it from the option's `new_id` (below). A request naming an
 empty id without the option is `InvalidArgument`.
 
+**Authorization on every attempt.** `Load` and `Decide` do not run on a
+recorded outcome. Use an interceptor or
+`urdr.WithAuthorization(func(ctx context.Context, cmd *cartv1.AddItemRequest) *connect.Error { ... })`
+for permissions that must be checked on retries too. The check returns nil
+to allow the command, or the error to return: its code tells a denial
+(`PermissionDenied`) from an outage (`Unavailable`), so a check cannot
+leave the difference to urdr. It reads only; a rule depending on the state
+being changed still belongs in the decision. For `Execute` it runs
+before loading input or replaying an outcome, and its error is not stored
+as the command's outcome. `ScheduleAt` checks it before scheduling, and
+the scheduled command is checked again when it runs, with the original
+actor, so the policy can check whether that actor is still allowed to
+act. For `Send` and a scheduled execution it runs once, where `Load`
+runs: a denial is recorded like a rejection, so a retried reaction, or
+the same id scheduled again, gets the same outcome.
+
 A command without an RPC (one only a reactor sends, §6) needs no
 `Respond`; `Command.Execute` runs a command and returns its `Result`. A
 message type is bound to one command; binding it again panics.
@@ -829,7 +845,7 @@ Spans:
 
 | Span | Where it sits | Attributes |
 | --- | --- | --- |
-| `urdr.command <message>` | inside the request (or reaction) that ran it | `urdr.command`, `urdr.stream`, `urdr.outcome` (`accepted`, `rejected`, `replayed` for a command returning the outcome recorded for its id, or the failure's code), `urdr.version`, `urdr.position`, `urdr.attempts` |
+| `urdr.command <message>` | inside the request (or reaction) that ran it | `urdr.command`, `urdr.stream`, `urdr.outcome` (`accepted`, `rejected`, `denied` for a denial by `WithAuthorization`, `replayed` for a command returning the outcome recorded for its id, or the failure's code), `urdr.version`, `urdr.position`, `urdr.attempts` |
 | `urdr.react <reactor>` | a child of the command that appended the event | `urdr.reactor`, `urdr.stream`, `urdr.position` |
 | `urdr.scheduled <message>` | a child of the reaction that scheduled it | `urdr.command` |
 | `urdr.project <projection>` | one per event a background projection applies, a child of the command that appended it | `urdr.projection`, `urdr.stream`, `urdr.position` |
@@ -1071,6 +1087,7 @@ The example's tests (`examples/cart`) use all of them.
 | `OnEvent`/`ReactTo` handle another event than the getter's | compiler (`func(E) V`) |
 | Waiting on an inline projection | compiler (`Await` only on `Background`) |
 | The command id comes from another message's field | compiler (`WithCommandID(func(C) string)`) |
+| An authorization check leaves a denial and an outage alike | compiler (`WithAuthorization(func(context.Context, C) *connect.Error)`) |
 | `Execute`'s result read as another state type | compiler (`Result[S]`) |
 | A reaction handles another stream type's event | compiler (`Reaction[E]`) |
 | A command is sent or scheduled without the event causing it | compiler (`Cause`) |
@@ -1091,7 +1108,7 @@ the root, `postgres/v0.x.y`, `sqlite/v0.x.y` and `urdrotel/v0.x.y`.
 
 | Module | Package | Contents |
 | --- | --- | --- |
-| `github.com/mashiro/urdr` | `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope`, `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options; `EventService`, `AdminService`, `Exposed` |
+| `github.com/mashiro/urdr` | `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope`, `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options; `EventService`, `AdminService`, `Exposed` |
 | | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
 | | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `Run`, `Settle` |
 | | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |
