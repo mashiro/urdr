@@ -99,11 +99,12 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 	if r.Newest {
 		order = "DESC"
 	}
-	// LIMIT NULL is no limit.
+	// LIMIT NULL is no limit. The casts keep PostgreSQL from inferring
+	// integer, which holds only 32 bits, from the comparisons with 0.
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT `+recordColumns+` FROM urdr_events
-		WHERE stream_type = $1 AND stream_id = $2 AND version > $3 AND ($4 = 0 OR version < $4)
-		ORDER BY version `+order+` LIMIT NULLIF($5, 0)`, stream.Type, stream.ID, int64(r.After), int64(r.Before), max(r.Limit, 0))
+		WHERE stream_type = $1 AND stream_id = $2 AND version > $3 AND ($4::bigint = 0 OR version < $4::bigint)
+		ORDER BY version `+order+` LIMIT NULLIF($5::bigint, 0)`, stream.Type, stream.ID, int64(r.After), int64(r.Before), max(r.Limit, 0))
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +125,7 @@ func (s *Store) LoadSnapshot(ctx context.Context, stream store.StreamRef, stateV
 	var snap store.Snapshot
 	err := s.db.QueryRowContext(ctx, `
 		SELECT version, data FROM urdr_snapshots
-		WHERE stream_type = $1 AND stream_id = $2 AND state_version = $3 AND ($4 = 0 OR version <= $4)`,
+		WHERE stream_type = $1 AND stream_id = $2 AND state_version = $3 AND ($4::bigint = 0 OR version <= $4::bigint)`,
 		stream.Type, stream.ID, stateVersion, int64(upTo)).Scan(&snap.Version, &snap.Data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.Snapshot{}, false, nil

@@ -107,3 +107,21 @@ func TestHistoryBeforePagesNewestFirstWhileNewEventsArrive(t *testing.T) {
 		wantCode(t, err, connect.CodeInvalidArgument)
 	}
 }
+
+func TestHistoryTakesVersionsAbove32Bits(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.accounts.SnapshotEvery(1, "account-v1")
+	f.migrate(t)
+	ctx := t.Context()
+	if _, err := f.deposit.Execute(ctx, depositReq("1", 1)); err != nil {
+		t.Fatal(err)
+	}
+	const above = math.MaxInt32 + 1
+	page, err := f.accounts.HistoryBefore(ctx, "1", above, 3)
+	if err != nil || len(page) != 1 || page[0].Version != 1 {
+		t.Fatalf("before %d: %v %v", uint64(above), page, err)
+	}
+	_, _, err = f.accounts.StateAt(ctx, "1", above)
+	wantCode(t, err, connect.CodeNotFound)
+}
