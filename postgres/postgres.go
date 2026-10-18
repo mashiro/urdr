@@ -567,15 +567,25 @@ func readFollower(ctx context.Context, q querier, name string, limit int) ([]sto
 }
 
 // setFollower records a projection's or reactor's position, forgetting its
-// failure unless the event it failed on is still ahead.
+// failure unless the event it failed on is still ahead, and announcing
+// NoticeResumed when that failure had stopped it, so that the processes
+// stopped on it go on.
 func setFollower(ctx context.Context, tx *sql.Tx, name, txID string, position uint64) error {
-	_, err := tx.ExecContext(ctx, `
+	var stopped bool
+	if err := tx.QueryRowContext(ctx, `
 		WITH passed AS (
 			DELETE FROM urdr_failures f WHERE f.name = $1 AND NOT EXISTS (
-				SELECT FROM urdr_events e WHERE e.position = f.position AND (e.tx_id, e.position) > ($2::xid8, $3)))
-		INSERT INTO urdr_projections (name, tx_id, position) VALUES ($1, $2::xid8, $3)
-		ON CONFLICT (name) DO UPDATE SET tx_id = excluded.tx_id, position = excluded.position`,
-		name, txID, int64(position))
+				SELECT FROM urdr_events e WHERE e.position = f.position AND (e.tx_id, e.position) > ($2::xid8, $3))
+			RETURNING stopped
+		), recorded AS (
+			INSERT INTO urdr_projections (name, tx_id, position) VALUES ($1, $2::xid8, $3)
+			ON CONFLICT (name) DO UPDATE SET tx_id = excluded.tx_id, position = excluded.position
+		)
+		SELECT coalesce(bool_or(stopped), false) FROM passed`,
+		name, txID, int64(position)).Scan(&stopped); err != nil || !stopped {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, channel, payloadResumed)
 	return err
 }
 
@@ -729,28 +739,35 @@ func scanFailure(row interface{ Scan(...any) error }, f *store.Failure) error {
 	return row.Scan(&f.Name, &f.Position, &f.Error, &f.Stopped, &f.Since, &f.UpdatedAt)
 }
 
-// ReportFailure implements store.Store.
+// ReportFailure implements store.Store. It takes the follower's lock, so
+// that it sees the position of a process that passed the event meanwhile.
 func (s *Store) ReportFailure(ctx context.Context, f store.Failure) (store.Failure, error) {
 	var out store.Failure
-	// Not once the projection or reactor has passed the event: another
-	// process may have applied it since this one failed on it.
-	err := scanFailure(s.db.QueryRowContext(ctx, `
-		INSERT INTO urdr_failures (name, position, error, stopped)
-		SELECT $1, $2::bigint, $3, $4 WHERE $2::bigint = 0 OR NOT EXISTS (
-			SELECT FROM urdr_events e JOIN urdr_projections p ON p.name = $1
-			WHERE e.position = $2::bigint AND (p.tx_id, p.position) >= (e.tx_id, e.position))
-		ON CONFLICT (name) DO UPDATE SET
-			since = CASE WHEN urdr_failures.position = excluded.position THEN urdr_failures.since ELSE now() END,
-			position = excluded.position, error = excluded.error, stopped = excluded.stopped, updated_at = now()
-		WHERE excluded.stopped OR NOT urdr_failures.stopped
-		RETURNING `+failureColumns, f.Name, int64(f.Position), f.Error, f.Stopped), &out)
-	if errors.Is(err, sql.ErrNoRows) {
-		// A stopped failure is kept, or the event was passed.
-		err = scanFailure(s.db.QueryRowContext(ctx, `SELECT `+failureColumns+` FROM urdr_failures WHERE name = $1`, f.Name), &out)
-		if errors.Is(err, sql.ErrNoRows) {
-			return store.Failure{}, nil
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+followerLock+`)`, f.Name); err != nil {
+			return err
 		}
-	}
+		// Only for an event still ahead, and for a stop, the next one read.
+		err := scanFailure(tx.QueryRowContext(ctx, `
+			INSERT INTO urdr_failures (name, position, error, stopped)
+			SELECT $1, $2::bigint, $3, $4
+			FROM (SELECT coalesce((SELECT tx_id FROM urdr_projections WHERE name = $1), '0'::xid8) AS tx_id,
+			             coalesce((SELECT position FROM urdr_projections WHERE name = $1), 0) AS position) p
+			WHERE $2::bigint = 0 OR EXISTS (
+				SELECT FROM urdr_events e WHERE e.position = $2::bigint AND (e.tx_id, e.position) > (p.tx_id, p.position)
+				AND (NOT $4 OR NOT EXISTS (
+					SELECT FROM urdr_events o
+					WHERE (o.tx_id, o.position) > (p.tx_id, p.position) AND (o.tx_id, o.position) < (e.tx_id, e.position))))
+			ON CONFLICT (name) DO UPDATE SET
+				since = CASE WHEN urdr_failures.position = excluded.position THEN urdr_failures.since ELSE now() END,
+				position = excluded.position, error = excluded.error, stopped = excluded.stopped, updated_at = now()
+			WHERE excluded.stopped OR NOT urdr_failures.stopped
+			RETURNING `+failureColumns, f.Name, int64(f.Position), f.Error, f.Stopped), &out)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
 	return out, err
 }
 
@@ -807,17 +824,28 @@ func (s *Store) SkipFailed(ctx context.Context, projection string, position uint
 		if position != 0 && position != at {
 			return store.ErrNotStopped
 		}
-		records, txIDs, _, err := readFollower(ctx, tx, projection, 1)
+		// The event must be the next one: read without readFollower's
+		// horizon, since it committed before the projection read it, and a
+		// transaction older than it had ended by then.
+		var txID string
+		err = tx.QueryRowContext(ctx, `
+			SELECT e.tx_id::text FROM urdr_events e,
+			     (SELECT coalesce((SELECT tx_id FROM urdr_projections WHERE name = $1), '0'::xid8) AS tx_id,
+			             coalesce((SELECT position FROM urdr_projections WHERE name = $1), 0) AS position) p
+			WHERE e.position = $2 AND (e.tx_id, e.position) > (p.tx_id, p.position) AND NOT EXISTS (
+				SELECT FROM urdr_events o
+				WHERE (o.tx_id, o.position) > (p.tx_id, p.position) AND (o.tx_id, o.position) < (e.tx_id, e.position))`,
+			projection, int64(at)).Scan(&txID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return store.ErrNotStopped
+		}
 		if err != nil {
 			return err
-		}
-		if len(records) == 0 || records[0].Position != at {
-			return store.ErrNotStopped
 		}
 		if err := s.Skip(ctx, tx, projection, at, reason); err != nil {
 			return err
 		}
-		if err := setFollower(ctx, tx, projection, txIDs[0], at); err != nil {
+		if err := setFollower(ctx, tx, projection, txID, at); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `SELECT pg_notify($1, $2), pg_notify($1, $3)`, channel, payloadAdvanced, payloadResumed)

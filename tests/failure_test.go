@@ -6,7 +6,6 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"connectrpc.com/connect/v2"
 
@@ -94,11 +93,6 @@ func TestEveryProcessStoppedOnTheEventResumes(t *testing.T) {
 	last := deposits(t, f, 1, 13, 2)
 	eventually(t, "both processes stop", func() bool { return ledger.Err() != nil && otherLedger.Err() != nil })
 	stopped := projection(t, f.app, "ledger")
-	// The second to stop keeps the failure as the first recorded it.
-	time.Sleep(10 * time.Millisecond)
-	if p := projection(t, f.app, "ledger"); !p.Since.Equal(stopped.Since) {
-		t.Errorf("since = %v, then %v; want it kept", stopped.Since, p.Since)
-	}
 
 	if err := ledger.Resume(ctx); err != nil { // not fixed yet: both stop again
 		t.Fatal(err)
@@ -116,6 +110,32 @@ func TestEveryProcessStoppedOnTheEventResumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "both processes resume", func() bool { return ledger.Err() == nil && otherLedger.Err() == nil })
+}
+
+func TestAProcessStoppedOnAnEventAnotherPassesGoesOn(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	old := &unlucky{}
+	ledger := urdr.NewBackground(f.app, "ledger")
+	urdr.On(ledger, f.accounts, old.project)
+	f.migrate(t, ledgerTable)
+	run(t, f.app)
+
+	last := deposits(t, f, 1, 13, 2)
+	eventually(t, "the projection stops", func() bool { return ledger.Err() != nil })
+	// A process with the fix (a rolling deploy) applies the event.
+	fixed := &unlucky{}
+	fixed.fixed.Store(true)
+	other, otherLedger := ledgerApp(t, f, fixed)
+	run(t, other)
+	if err := otherLedger.Await(ctx, last.Position); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the stopped process goes on", func() bool { return ledger.Err() == nil })
+	if err := ledger.Await(ctx, last.Position); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestRebuildingAStoppedProjectionResumesItEverywhere(t *testing.T) {
@@ -251,9 +271,11 @@ func TestAFailureOnAnEventPassedIsNotRecorded(t *testing.T) {
 	if err != nil || !stopped.Stopped || stopped.Error != "b" || !stopped.Since.Equal(retrying.Since) {
 		t.Errorf("ReportFailure stopping = %+v, %v; want stopped, since kept", stopped, err)
 	}
-	kept, err := s.ReportFailure(ctx, store.Failure{Name: "p", Position: second.Position, Error: "c", Stopped: false})
-	if err != nil || !kept.Stopped || kept.Error != "b" {
-		t.Errorf("ReportFailure retrying = %+v, %v; want the stopped failure kept", kept, err)
+	if got, err := s.ReportFailure(ctx, store.Failure{Name: "p", Position: second.Position, Error: "c", Stopped: false}); err != nil || got.Name != "" {
+		t.Errorf("ReportFailure retrying = %+v, %v; want nothing recorded", got, err)
+	}
+	if failures, err := s.Failures(ctx); err != nil || len(failures) != 1 || !failures[0].Stopped || failures[0].Error != "b" {
+		t.Errorf("failures = %+v, %v; want the stopped failure kept", failures, err)
 	}
 
 	advance()
@@ -262,5 +284,60 @@ func TestAFailureOnAnEventPassedIsNotRecorded(t *testing.T) {
 	}
 	if err := s.Resume(ctx, "p"); !errors.Is(err, store.ErrNotStopped) {
 		t.Errorf("Resume = %v, want ErrNotStopped", err)
+	}
+}
+
+func TestTheStoreSkipsOnlyTheEventAProjectionStoppedOn(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	f.migrate(t)
+	s := f.another()
+	first := deposits(t, f, 1)
+	second := deposits(t, f, 2)
+
+	if err := s.SkipFailed(ctx, "p", 0); !errors.Is(err, store.ErrNotStopped) {
+		t.Errorf("SkipFailed without a failure = %v, want ErrNotStopped", err)
+	}
+	// A stop is recorded only on the next event the projection reads.
+	if got, err := s.ReportFailure(ctx, store.Failure{Name: "p", Position: second.Position, Error: "x", Stopped: true}); err != nil || got.Name != "" {
+		t.Errorf("ReportFailure stopping on a later event = %+v, %v; want nothing recorded", got, err)
+	}
+	if _, err := s.ReportFailure(ctx, store.Failure{Name: "p", Position: first.Position, Error: "x", Stopped: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SkipFailed(ctx, "p", second.Position); !errors.Is(err, store.ErrNotStopped) {
+		t.Errorf("SkipFailed on another event = %v, want ErrNotStopped", err)
+	}
+	if err := s.SkipFailed(ctx, "p", 0); err != nil {
+		t.Fatal(err)
+	}
+	skipped, err := s.Skipped(ctx, "p")
+	if err != nil || len(skipped) != 1 || skipped[0].Position != first.Position || skipped[0].Error != "x" {
+		t.Errorf("skipped = %+v, %v; want the first event with its failure's error", skipped, err)
+	}
+	if failures, err := s.Failures(ctx); err != nil || len(failures) != 0 {
+		t.Errorf("failures = %+v, %v after skipping; want none", failures, err)
+	}
+}
+
+func TestSeedingAReactorForgetsItsEarlierNamesFailures(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	f.migrate(t)
+	s := f.another()
+	res := deposits(t, f, 1)
+	if err := s.Seed(ctx, "r", []string{"r"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReportFailure(ctx, store.Failure{Name: "r", Position: res.Position, Error: "down"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Seed(ctx, "r", []string{"r#0/2", "r#1/2"}); err != nil {
+		t.Fatal(err)
+	}
+	if failures, err := s.Failures(ctx); err != nil || len(failures) != 0 {
+		t.Errorf("failures = %+v, %v after repartitioning; want none", failures, err)
 	}
 }

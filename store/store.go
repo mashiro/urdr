@@ -77,7 +77,8 @@ type Store interface {
 	// held back until an older transaction ends (which Listen may not
 	// announce); an error from apply is returned as is, with nothing
 	// recorded. Recording the position forgets the projection's failure
-	// (ReportFailure) unless the event it failed on is still ahead.
+	// (ReportFailure) unless the event it failed on is still ahead, and
+	// announces NoticeResumed when the failure had stopped it.
 	Advance(ctx context.Context, projection string, limit int, apply func(context.Context, *sql.Tx, []Record) error) (n int, held bool, err error)
 
 	// React, exclusively for the reactor among the processes the adapter
@@ -137,12 +138,14 @@ type Store interface {
 	// announces NoticeResumed.
 	Reset(ctx context.Context, projection string, reset func(context.Context, *sql.Tx) error) error
 
-	// ReportFailure records that the projection or reactor partition f
-	// names fails on the event at f.Position (0 when it is not known): it
-	// stopped on it, or it retries it. A failure recorded at the same
-	// position keeps its Since, and a stopped one is not replaced by one
-	// that did not stop; nothing is recorded once the event is passed. It
-	// returns the failure recorded, or a zero Failure for none.
+	// ReportFailure, exclusively for the projection or reactor partition f
+	// names as Advance is, records that it fails on the event at f.Position
+	// (0 when it is not known): it stopped on it, or it retries it. A
+	// failure recorded at the same position keeps its Since, and a stopped
+	// one is not replaced by one that did not stop. Nothing is recorded
+	// for an event it has passed, nor a stop on an event that is not the
+	// next it reads (it was reset, or passed it, meanwhile). It returns the
+	// failure recorded, or a zero Failure when it recorded none.
 	ReportFailure(ctx context.Context, f Failure) (Failure, error)
 
 	// Failures returns the failures recorded, by name.
@@ -157,7 +160,7 @@ type Store interface {
 	// (on any event when it is 0) and that event is the next it reads
 	// (ErrNotStopped otherwise), records the event as skipped with the
 	// failure's error, records the projection's position at it (forgetting
-	// the failure), and announces NoticeResumed.
+	// the failure), and announces NoticeAdvanced and NoticeResumed.
 	SkipFailed(ctx context.Context, projection string, position uint64) error
 
 	// Replay, in one transaction that holds back appends until it ends:
@@ -229,7 +232,7 @@ const (
 	// NoticeScheduled: a command was scheduled.
 	NoticeScheduled
 	// NoticeResumed: a stopped projection's failure was forgotten (Resume,
-	// SkipFailed, Reset).
+	// SkipFailed, Reset, or passing the event).
 	NoticeResumed
 )
 

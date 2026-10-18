@@ -248,12 +248,17 @@ func (p *Background) run(ctx context.Context) {
 	rep := &reporter{store: p.app.engine.Store, name: p.name}
 	for {
 		var stopped store.Failure
+		var recorded bool
+		var resumed <-chan struct{}
 		p.app.engine.Project(ctx, p.name, p.apply, func(err error) {
 			p.mu.Lock()
 			failing := p.failing
 			p.mu.Unlock()
+			// Taken first, so that a resume after the failure is recorded
+			// is not missed.
+			resumed = p.app.engine.Resumed()
 			// Recorded before Err reports it, so that Status shows it then.
-			stopped = rep.report(ctx, failing, err, true)
+			stopped, recorded = rep.report(ctx, failing, err, true)
 			p.mu.Lock()
 			defer p.mu.Unlock()
 			p.err = err
@@ -272,28 +277,32 @@ func (p *Background) run(ctx context.Context) {
 		p.mu.Lock()
 		p.retrying = nil // not retrying once it stopped, or ctx ended
 		p.mu.Unlock()
-		if !p.awaitResume(ctx, stopped) {
+		// Nothing recorded, though the database answered: another process
+		// passed the event, or reset the projection, meanwhile.
+		passed := recorded && stopped.Name == ""
+		if !passed && !p.awaitResume(ctx, stopped, resumed) {
 			return
 		}
 		rep.passed()
 		p.mu.Lock()
 		p.err = nil
+		select {
+		case <-p.resume: // resumed here too
+		default:
+		}
 		p.mu.Unlock()
 	}
 }
 
 // awaitResume waits until the projection's failure in the database is no
 // longer the one it stopped with (Resume, SkipFailed or Rebuild, in any
-// process), checking whenever that may have happened and every
-// reportEvery. It reports false if ctx ends first.
-func (p *Background) awaitResume(ctx context.Context, stopped store.Failure) bool {
+// process, or another process passing the event), checking whenever
+// resumed is closed or the next is, and every reportEvery. It reports
+// false if ctx ends first.
+func (p *Background) awaitResume(ctx context.Context, stopped store.Failure, resumed <-chan struct{}) bool {
 	tick := time.NewTicker(reportEvery)
 	defer tick.Stop()
-	for first := true; ; first = false {
-		resumed := p.app.engine.Resumed()
-		if !first && p.resumedFrom(ctx, stopped) {
-			return true
-		}
+	for {
 		select {
 		case <-ctx.Done():
 			return false
@@ -301,6 +310,10 @@ func (p *Background) awaitResume(ctx context.Context, stopped store.Failure) boo
 			return true
 		case <-resumed:
 		case <-tick.C:
+		}
+		resumed = p.app.engine.Resumed()
+		if p.resumedFrom(ctx, stopped) {
+			return true
 		}
 	}
 }
@@ -344,6 +357,11 @@ func (p *Background) Resume(ctx context.Context) error {
 	err := p.app.engine.Store.Resume(ctx, p.name)
 	switch {
 	case errors.Is(err, store.ErrNotStopped):
+		// Stopped here without its failure recorded (the database
+		// failing then): resumed here alone.
+		if p.resumeHere() {
+			return nil
+		}
 		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has not stopped", p.name)
 	case err != nil:
 		return engine.Failure(err)
@@ -353,18 +371,20 @@ func (p *Background) Resume(ctx context.Context) error {
 }
 
 // resumeHere restarts the projection in this process at once, if it
-// stopped here, rather than when the notice arrives.
-func (p *Background) resumeHere() {
+// stopped here, rather than when the notice arrives. It reports whether it
+// had stopped here.
+func (p *Background) resumeHere() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.err == nil {
-		return
+		return false
 	}
 	p.err = nil
 	select {
 	case p.resume <- struct{}{}:
 	default:
 	}
+	return true
 }
 
 // SkipFailed gives up on the event the projection stopped on: it records

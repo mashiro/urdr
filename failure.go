@@ -26,22 +26,22 @@ type reporter struct {
 }
 
 // report records the failure on the event at the position. It returns the
-// failure recorded, or a zero Failure when it recorded none: not due, the
-// event already passed, or the database failing (which it logs; the next
-// report tries again).
-func (r *reporter) report(ctx context.Context, position uint64, err error, stopped bool) store.Failure {
+// failure recorded (a zero Failure when the database recorded none, see
+// store.ReportFailure), and false when it did not write it: not due, or
+// the database failing (which it logs; the next report tries again).
+func (r *reporter) report(ctx context.Context, position uint64, err error, stopped bool) (store.Failure, bool) {
 	if !stopped && position == r.position && time.Since(r.at) < reportEvery {
-		return store.Failure{}
+		return store.Failure{}, false
 	}
 	f, werr := r.store.ReportFailure(ctx, store.Failure{Name: r.name, Position: position, Error: err.Error(), Stopped: stopped})
 	if werr != nil {
 		if ctx.Err() == nil {
 			slog.WarnContext(ctx, "urdr: recording a failure failed", "name", r.name, "err", werr)
 		}
-		return store.Failure{}
+		return store.Failure{}, false
 	}
 	r.position, r.at = position, time.Now()
-	return f
+	return f, true
 }
 
 // passed forgets the last report, once the follower moved on: a failure

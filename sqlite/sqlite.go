@@ -430,7 +430,7 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 			return err
 		}
 		s.announce(ctx, store.NoticeAdvanced)
-		return setPosition(ctx, tx, projection, records[n-1].Position)
+		return s.setPosition(ctx, tx, projection, records[n-1].Position)
 	})
 	return n, false, err
 }
@@ -478,7 +478,7 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 				return nil
 			}
 			from = int64(records[done+n-1].Position)
-			return setPosition(ctx, tx, reactor, records[done+n-1].Position)
+			return s.setPosition(ctx, tx, reactor, records[done+n-1].Position)
 		}); err != nil {
 			return read, done, false, err
 		}
@@ -563,10 +563,19 @@ func projectionPosition(ctx context.Context, q querier, name string) (int64, err
 }
 
 // setPosition records a projection's or reactor's position, forgetting its
-// failure at or before it.
-func setPosition(ctx context.Context, tx *sql.Tx, name string, position uint64) error {
+// failure at or before it, and announcing NoticeResumed when that failure
+// had stopped it, so that the processes stopped on it go on.
+func (s *Store) setPosition(ctx context.Context, tx *sql.Tx, name string, position uint64) error {
+	var stopped bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT coalesce(max(stopped), 0) FROM urdr_failures WHERE name = ? AND position <= ?`, name, int64(position)).Scan(&stopped); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_failures WHERE name = ? AND position <= ?`, name, int64(position)); err != nil {
 		return err
+	}
+	if stopped {
+		s.announce(ctx, store.NoticeResumed)
 	}
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO urdr_projections (name, position) VALUES (?, ?)
@@ -694,25 +703,24 @@ func scanFailure(row interface{ Scan(...any) error }, f *store.Failure) error {
 func (s *Store) ReportFailure(ctx context.Context, f store.Failure) (store.Failure, error) {
 	var out store.Failure
 	err := s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		// Not once the projection or reactor has passed the event: another
-		// process may have applied it since this one failed on it.
+		// Only for an event still ahead, and for a stop, the next one read:
+		// another process may have passed it, or reset the projection,
+		// since this one failed on it.
 		at := now()
 		err := scanFailure(tx.QueryRowContext(ctx, `
 			INSERT INTO urdr_failures (name, position, error, stopped, since, updated_at)
 			SELECT ?1, ?2, ?3, ?4, ?5, ?5
-			WHERE ?2 = 0 OR ?2 > coalesce((SELECT position FROM urdr_projections WHERE name = ?1), 0)
+			FROM (SELECT coalesce((SELECT position FROM urdr_projections WHERE name = ?1), 0) AS position) p
+			WHERE ?2 = 0 OR ?2 > p.position AND EXISTS (SELECT 1 FROM urdr_events WHERE position = ?2)
+				AND (NOT ?4 OR NOT EXISTS (SELECT 1 FROM urdr_events WHERE position > p.position AND position < ?2))
 			ON CONFLICT (name) DO UPDATE SET
 				since = CASE WHEN urdr_failures.position = excluded.position THEN urdr_failures.since ELSE excluded.since END,
 				position = excluded.position, error = excluded.error, stopped = excluded.stopped, updated_at = excluded.updated_at
 			WHERE excluded.stopped OR NOT urdr_failures.stopped
 			RETURNING `+failureColumns, f.Name, int64(f.Position), f.Error, f.Stopped, at), &out)
 		if errors.Is(err, sql.ErrNoRows) {
-			// A stopped failure is kept, or the event was passed.
-			err = scanFailure(tx.QueryRowContext(ctx, `SELECT `+failureColumns+` FROM urdr_failures WHERE name = ?`, f.Name), &out)
-			if errors.Is(err, sql.ErrNoRows) {
-				out = store.Failure{}
-				return nil
-			}
+			out = store.Failure{}
+			return nil
 		}
 		return err
 	})
@@ -786,7 +794,7 @@ func (s *Store) SkipFailed(ctx context.Context, projection string, position uint
 		}
 		s.announce(ctx, store.NoticeAdvanced)
 		s.announce(ctx, store.NoticeResumed)
-		return setPosition(ctx, tx, projection, at)
+		return s.setPosition(ctx, tx, projection, at)
 	})
 }
 

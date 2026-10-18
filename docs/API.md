@@ -890,8 +890,9 @@ mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 `Status` reads everything from the database, so every process reports
 the same. `Check` and the `urdr.stopped` metric are the process's own: a
 projection stopped in one process fails only that process's check, and
-is reported once. Restarting a process does not resume a projection, so
-`Check` is for readiness, not liveness.
+is reported once. A restarted process stops on the same event again, so
+`Check` is for readiness, not liveness: a liveness probe on it would
+restart the process over and over.
 
 `urdr.AdminServer(addr, ...)` serves `urdr.v1.AdminService` over Connect
 for operators, on an address of its own apart from the application's
@@ -1243,6 +1244,15 @@ module.
 - Tell apart, when announcing, appended events (which wake projections,
   reactors and subscriptions) from projections advancing (which wake only
   `Await`).
+- Record what a projection or reactor partition fails on, under its lock:
+  a retried event while it is still ahead, a stop only on the next event
+  it reads, keeping when it began failing there. Forget the failure in the
+  transaction that records a position past the event (announcing it when
+  it had stopped the projection), on `Reset`, and for a reactor's earlier
+  names on `Seed`; forget a stop on `Resume`, and on `SkipFailed`, which
+  under the projection's lock records the event it stopped on as skipped
+  and passes it. Announce each forgotten stop, so that the processes
+  stopped on it go on.
 
 A stored command outcome's `Rejection` is a binary `google.rpc.Status`
 (code, message and `Any` details), or empty for success. Adapters preserve
