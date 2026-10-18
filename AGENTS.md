@@ -21,9 +21,13 @@ Follow these unless the owner says otherwise:
   compatibility shims or deprecations. Update every caller and the docs in
   the same change.
 - **Proto-first.** Commands, events and queries are defined in `.proto`;
-  do not generate proto from Go types. urdr's own protos will be published
-  on the Buf Schema Registry later; do not build other ways of
-  distributing them.
+  do not generate proto from Go types. Generating needs no Buf Schema
+  Registry: the plugins are `go tool`s, protovalidate's `validate.proto`
+  is kept in `proto/buf/validate`, and `urdr proto` writes urdr's protos
+  and `validate.proto` for an application. Add no BSR dependency. When
+  `go.mod`'s `buf.build/gen/go/bufbuild/protovalidate` module changes,
+  replace `validate.proto` (and its `LICENSE`) with the one of the commit
+  in the module's version, from github.com/bufbuild/protovalidate.
 - **Single node is enough, scale-out stays possible.** Keep no state in a
   process that another process would need. Multi-node operation is not
   built, and nothing in the "Not in scope" list at the end of SPEC.md is

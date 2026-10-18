@@ -4,6 +4,8 @@ package urdr.v1;
 
 import "google/protobuf/descriptor.proto";
 
+option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
+
 extend google.protobuf.MethodOptions {
   // Marks an RPC as a command, for protoc-gen-urdr to bind.
   CommandOptions command = 50710;
