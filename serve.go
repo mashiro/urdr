@@ -3,8 +3,13 @@ package urdr
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
+	"strings"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -28,11 +33,56 @@ type serveConfig struct {
 	register     []func(*App, *connect.Server)
 	routes       []route
 	run          []RunOption
+	// runWith is set by RunWith.
+	runWith bool
+	// admin is AdminServer's.
+	admin *adminServer
+	// streams are AdminStreams', and hosts AllowHosts'.
+	streams []Exposed
+	hosts   []string
+	// adminOnly names the options used that only the admin server takes.
+	adminOnly []string
 }
 
 type route struct {
 	pattern string
 	handler http.Handler
+}
+
+// adminServer is what AdminServer serves, and where.
+type adminServer struct {
+	addr string
+	opts []ServeOption
+}
+
+func newServeConfig(opts []ServeOption) serveConfig {
+	c := serveConfig{validate: true}
+	for _, opt := range opts {
+		opt(&c)
+	}
+	return c
+}
+
+// publicConfig reads the options of Handler or Serve, which do not take
+// the admin server's.
+func publicConfig(opts []ServeOption) serveConfig {
+	c := newServeConfig(opts)
+	if len(c.adminOnly) > 0 {
+		panic(fmt.Sprintf("urdr: %s outside AdminServer; it configures the admin server", c.adminOnly[0]))
+	}
+	return c
+}
+
+// adminConfig reads the options of AdminServer or AdminHandler.
+func adminConfig(opts []ServeOption) serveConfig {
+	c := newServeConfig(opts)
+	if c.admin != nil {
+		panic("urdr: AdminServer inside AdminServer or AdminHandler")
+	}
+	if c.runWith {
+		panic("urdr: RunWith inside AdminServer or AdminHandler; pass it to Serve")
+	}
+	return c
 }
 
 // Service serves a Connect service: its generated Register function and its
@@ -54,14 +104,41 @@ func ServeEvents(streams ...Exposed) ServeOption {
 	}
 }
 
-// ServeAdmin serves the operations on projections and reactors
-// (AdminService), reading the streams' events for ReadStream. Serve it only
-// to operators, e.g. behind an interceptor that checks who calls.
-func ServeAdmin(streams ...Exposed) ServeOption {
+// AdminServer makes Serve serve the operations on projections and reactors
+// (AdminService) on a second address, apart from the application's
+// services, with what the options name beside it: AdminStreams, AllowHosts,
+// interceptors and plain HTTP handlers. Interceptors and WithoutValidation
+// given to Serve do not apply there; the extensions' interceptors do.
+// Listen on a loopback or internal address only. Handler ignores it; serve
+// AdminHandler instead.
+func AdminServer(addr string, opts ...ServeOption) ServeOption {
 	return func(c *serveConfig) {
-		c.register = append(c.register, func(app *App, s *connect.Server) {
-			urdrv1connect.RegisterAdminServiceHandler(s, NewAdminService(app, streams...))
-		})
+		if c.admin != nil {
+			panic("urdr: AdminServer given twice")
+		}
+		c.admin = &adminServer{addr: addr, opts: opts}
+	}
+}
+
+// AdminStreams lets AdminService read the streams' events (ReadStream).
+// Without it, AdminService reads none. It is an option of AdminServer and
+// AdminHandler alone.
+func AdminStreams(streams ...Exposed) ServeOption {
+	return func(c *serveConfig) {
+		c.streams = append(c.streams, streams...)
+		c.adminOnly = append(c.adminOnly, "AdminStreams")
+	}
+}
+
+// AllowHosts lets the admin server answer requests for the host names (the
+// Host header, without its port). It answers requests for IP addresses and
+// for localhost without it, and refuses other names, so that a page that
+// rebinds its own name to the admin server's address cannot call it. It is
+// an option of AdminServer and AdminHandler alone.
+func AllowHosts(names ...string) ServeOption {
+	return func(c *serveConfig) {
+		c.hosts = append(c.hosts, names...)
+		c.adminOnly = append(c.adminOnly, "AllowHosts")
 	}
 }
 
@@ -86,19 +163,37 @@ func HTTP(pattern string, h http.Handler) ServeOption {
 // RunWith chooses what Serve's Run runs (Only, Except): everything, by
 // default. Handler ignores it.
 func RunWith(opts ...RunOption) ServeOption {
-	return func(c *serveConfig) { c.run = append(c.run, opts...) }
+	return func(c *serveConfig) {
+		c.run = append(c.run, opts...)
+		c.runWith = true
+	}
 }
 
 // Handler returns the HTTP handler serving what the options name. The
 // extensions' interceptors (Extender.Interceptors) wrap the RPCs outside the
 // application's. Requests to a service are checked against the rules in
 // their proto (protovalidate) inside the interceptors, so a rejected
-// request is still traced, and before the implementation runs.
+// request is still traced, and before the implementation runs. It ignores
+// AdminServer and RunWith.
 func (a *App) Handler(opts ...ServeOption) http.Handler {
-	c := serveConfig{validate: true}
-	for _, opt := range opts {
-		opt(&c)
-	}
+	return a.handler(publicConfig(opts))
+}
+
+// AdminHandler returns the HTTP handler AdminServer serves: AdminService,
+// and what the options name, as Handler serves them. It answers only
+// requests for the hosts AllowHosts allows (refusing an RPC with
+// PermissionDenied and anything else with 403 Forbidden). Serve it on an
+// http.Server of your own when not serving with Serve.
+func (a *App) AdminHandler(opts ...ServeOption) http.Handler {
+	c := adminConfig(opts)
+	streams := c.streams
+	c.register = append([]func(*App, *connect.Server){func(app *App, s *connect.Server) {
+		urdrv1connect.RegisterAdminServiceHandler(s, newAdminService(app, streams...))
+	}}, c.register...)
+	return allowHosts(c.hosts, a.handler(c))
+}
+
+func (a *App) handler(c serveConfig) http.Handler {
 	var interceptors []connect.ServerInterceptor
 	interceptors = append(interceptors, a.interceptors...)
 	interceptors = append(interceptors, c.interceptors...)
@@ -117,20 +212,98 @@ func (a *App) Handler(opts ...ServeOption) http.Handler {
 	return mux
 }
 
+// allowHosts answers only the requests for an IP address, for localhost,
+// or for one of the names.
+func allowHosts(names []string, next http.Handler) http.Handler {
+	rpcErrors := connecthttp.NewErrorWriter()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hostAllowed(r.Host, names) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		err := connect.Errorf(connect.CodePermissionDenied, "urdr: the admin server does not answer for host %q; allow it with AllowHosts", r.Host)
+		if rpcErrors.IsSupported(r) {
+			_ = rpcErrors.Write(w, r, err)
+			return
+		}
+		http.Error(w, err.Message(), http.StatusForbidden)
+	})
+}
+
+// hostAllowed reports whether a Host header names an IP address,
+// localhost, or one of the names, with or without a port.
+func hostAllowed(host string, names []string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	} else {
+		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	}
+	if host == "" {
+		return false
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return true
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	for _, name := range names {
+		if strings.EqualFold(host, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// newHTTPServer returns a server for the handler over HTTP/1.1 and
+// unencrypted HTTP/2.
+func newHTTPServer(h http.Handler) *http.Server {
+	srv := &http.Server{Handler: h, Protocols: new(http.Protocols)}
+	srv.Protocols.SetHTTP1(true)
+	srv.Protocols.SetUnencryptedHTTP2(true)
+	return srv
+}
+
 // Serve starts the extensions (StartExtensions), runs the App (Run) and
-// serves what the options name (Handler) on the address, over HTTP/1.1 and
+// serves what the options name (Handler) on the address, and the admin
+// server's (AdminHandler) on AdminServer's address, over HTTP/1.1 and
 // unencrypted HTTP/2 (Connect, gRPC and gRPC-Web all work), until ctx
-// ends. It then stops accepting requests, waits up to 10 seconds for those
-// in flight (and closes the rest, e.g. Subscribe streams), stops Run, stops
-// the extensions, and returns nil. It returns the error if an extension
-// fails to start or the address cannot be listened on.
+// ends. It listens on the addresses before starting anything, and returns
+// the error if one cannot be listened on or an extension fails to start.
+// Once ctx ends, it stops accepting requests, waits up to 10 seconds for
+// those in flight (and closes the rest, e.g. Subscribe streams), stops
+// Run, stops the extensions, and returns nil; if a server fails, it stops
+// the other the same way and returns the error.
 //
 // It is for an application served on its own; to serve with TLS or with
-// other settings, serve Handler with an http.Server and run
-// StartExtensions and Run beside it.
+// other settings, serve Handler (and AdminHandler) with an http.Server
+// and run StartExtensions and Run beside it.
 func (a *App) Serve(ctx context.Context, addr string, opts ...ServeOption) error {
+	c := publicConfig(opts)
+	servers := []*http.Server{newHTTPServer(a.handler(c))}
+	addrs := []string{addr}
+	if c.admin != nil {
+		servers = append(servers, newHTTPServer(a.AdminHandler(c.admin.opts...)))
+		addrs = append(addrs, c.admin.addr)
+	}
+	var listeners []net.Listener
+	closeListeners := func() {
+		for _, l := range listeners {
+			_ = l.Close()
+		}
+	}
+	for _, addr := range addrs {
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			closeListeners()
+			return err
+		}
+		listeners = append(listeners, l)
+	}
+
 	stopExtensions, err := a.StartExtensions(ctx)
 	if err != nil {
+		closeListeners()
 		return err
 	}
 	defer func() {
@@ -140,14 +313,6 @@ func (a *App) Serve(ctx context.Context, addr string, opts ...ServeOption) error
 			slog.WarnContext(ctx, "urdr: stopping the extensions failed", "error", err)
 		}
 	}()
-
-	var c serveConfig
-	for _, opt := range opts {
-		opt(&c)
-	}
-	srv := &http.Server{Addr: addr, Handler: a.Handler(opts...), Protocols: new(http.Protocols)}
-	srv.Protocols.SetHTTP1(true)
-	srv.Protocols.SetUnencryptedHTTP2(true)
 
 	// Run outlives ctx until the requests in flight are done, since they
 	// may await background projections.
@@ -162,20 +327,37 @@ func (a *App) Serve(ctx context.Context, addr string, opts ...ServeOption) error
 		<-ran
 	}()
 
-	served := make(chan error, 1)
-	go func() { served <- srv.ListenAndServe() }()
+	served := make(chan error, len(servers))
+	for i, srv := range servers {
+		go func() { served <- srv.Serve(listeners[i]) }()
+	}
+	var failed error
 	select {
-	case err := <-served:
-		return err
+	case failed = <-served:
 	case <-ctx.Done():
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownGrace)
 	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		_ = srv.Close()
+	var wg sync.WaitGroup
+	for _, srv := range servers {
+		wg.Go(func() {
+			if err := srv.Shutdown(shutdownCtx); err != nil {
+				_ = srv.Close()
+			}
+		})
 	}
-	if err := <-served; !errors.Is(err, http.ErrServerClosed) {
-		return err
+	wg.Wait()
+	remaining := len(servers)
+	if failed != nil {
+		remaining--
 	}
-	return nil
+	for range remaining {
+		if err := <-served; failed == nil && !errors.Is(err, http.ErrServerClosed) {
+			failed = err
+		}
+	}
+	if errors.Is(failed, http.ErrServerClosed) {
+		return nil
+	}
+	return failed
 }

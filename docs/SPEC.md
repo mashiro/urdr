@@ -189,7 +189,9 @@ Operators see how far each background projection and reactor is (events
 behind, and how old the oldest of them is), whether one stopped, what was
 skipped and how many scheduled commands are overdue, as metrics, from Go,
 and through a Connect admin service that also rebuilds, resumes and
-retries. A health check fails when the database is unreachable or a
+retries. The admin service is served on an address of its own, apart from
+the application's services, so that a mistake in the application's
+access checks cannot expose it. A health check fails when the database is unreachable or a
 projection stopped.
 
 ## 9. Keeping scale-out possible

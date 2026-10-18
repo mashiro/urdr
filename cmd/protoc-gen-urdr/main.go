@@ -197,7 +197,7 @@ func generate(gen *protogen.Plugin, file *protogen.File) error {
 		s        *protogen.Service
 		commands []command
 	}
-	// urdr's own services are served by urdr (ServeEvents, ServeAdmin),
+	// urdr's own services are served by urdr (ServeEvents, AdminServer),
 	// whose package the Connect package would import back.
 	if len(file.Services) > 0 && file.Desc.Package() != "urdr.v1" {
 		genServe(gen, file)

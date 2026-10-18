@@ -113,7 +113,7 @@ func TestHandlerServesTheServicesThroughTheInterceptors(t *testing.T) {
 			return next(ctx, spec, stream)
 		}
 	}
-	srv := httptest.NewServer(f.app.Handler(urdr.ServeAdmin(f.accounts), urdr.Interceptors(count)))
+	srv := httptest.NewServer(f.app.AdminHandler(urdr.AdminStreams(f.accounts), urdr.Interceptors(count)))
 	t.Cleanup(srv.Close)
 	admin := urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
 	if _, err := admin.GetStatus(ctx, &urdrv1.GetStatusRequest{}); err != nil {

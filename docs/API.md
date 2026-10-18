@@ -882,13 +882,34 @@ mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 })
 ```
 
-`urdr.ServeAdmin(carts)` serves `urdr.v1.AdminService` over
-Connect for operators (`urdr.NewAdminService(app, carts)` is the
-implementation, for registering it by hand): the status, rebuilding, resuming and skipping
-projections, listing and retrying skipped events, and reading the streams
-of the stream types it exposes. Mount it behind an interceptor that lets
-operators alone in. Positions and counts come from the database; what is
-in memory (a projection's error, resuming it) is the serving process's.
+`urdr.AdminServer(addr, ...)` serves `urdr.v1.AdminService` over Connect
+for operators, on an address of its own apart from the application's
+services: the status, rebuilding, resuming and skipping projections,
+listing and retrying skipped events, and reading the streams of the stream
+types `urdr.AdminStreams(carts)` names (none without it). Positions and
+counts come from the database; what is in memory (a projection's error,
+resuming it) is the serving process's.
+
+```go
+app.Serve(ctx, ":8080",
+	cartv1connect.ServeCartService(server),
+	urdr.AdminServer("127.0.0.1:9090",
+		urdr.AdminStreams(carts),
+		urdr.Interceptors(operatorsOnly), // the admin server's own; Serve's do not apply here
+	),
+)
+```
+
+AdminService is served nowhere else, so a mistake in the application's
+interceptors cannot expose it. Listen on a loopback or internal address,
+never behind the public load balancer. The admin server answers requests
+for IP addresses and `localhost` (as `kubectl port-forward` sends), and
+for the names `urdr.AllowHosts("admin.internal")` adds; it refuses other
+host names, so that a page rebinding its name to the admin address (DNS
+rebinding) cannot call it. An interceptor that checks who calls is not
+required on a loopback address, and recommended wherever others can reach
+the port. `app.AdminHandler(options...)` is the admin server's handler,
+for tests or an `http.Server` of your own.
 
 ## 10. The application
 
@@ -927,24 +948,29 @@ What `app.Serve` serves is named by options:
 | `<pkg>connect.Serve<Service>(impl)` | A service; written by `protoc-gen-urdr` for every service (§3) |
 | `urdr.Service(<pkg>connect.Register<Service>Handler, impl)` | The same, by hand (`impl` typed as the `<Service>Handler` interface) |
 | `urdr.ServeEvents(streams...)` | `EventService` for the streams (§7) |
-| `urdr.ServeAdmin(streams...)` | `AdminService` (§9); put it behind an interceptor that lets operators alone in |
+| `urdr.AdminServer(addr, options...)` | `AdminService` (§9) on a second address, with the options given to it: `urdr.AdminStreams(streams...)` (the streams it reads), `urdr.AllowHosts(names...)`, `urdr.Interceptors`, `urdr.HTTP`; those two are the admin server's alone |
 | `urdr.HTTP(pattern, handler)` | A plain HTTP handler, e.g. a health check |
 | `urdr.Interceptors(...)` | Connect interceptors around every RPC, outermost first, inside the extensions' |
 | `urdr.WithoutValidation()` | Stops checking requests against their protovalidate rules |
 | `urdr.RunWith(urdr.Only(...))`, `urdr.RunWith(urdr.Except(...))` | What this process's `Run` runs (below); everything by default |
 
 `app.Handler(options...)` is the same as an `http.Handler`, for tests
-(`httptest.NewServer`) or an `http.Server` of your own.
+(`httptest.NewServer`) or an `http.Server` of your own; it leaves out the
+admin server, which `app.AdminHandler(options...)` serves. Giving
+`AdminStreams` or `AllowHosts` outside `AdminServer`, `AdminServer` twice
+or inside itself, or `RunWith` inside it panics.
 
 `app.DB()` is the store's database through `database/sql`, on the same
 pool, for queries' SQL. `app.Serve` runs the background work (`app.Run`:
 projections, reactors, scheduled commands; database outages are retried)
 and serves over HTTP/1.1 and unencrypted HTTP/2, so Connect,
-gRPC and gRPC-Web clients all work. When ctx ends it stops accepting
+gRPC and gRPC-Web clients all work. It listens on its address, and on
+`AdminServer`'s, before starting anything, so a taken address is an error
+before the extensions start. When ctx ends it stops accepting
 requests, gives those in flight 10 seconds (closing the rest, such as
 `Subscribe` streams), then stops `Run` and returns nil. To serve with TLS
-or other server settings, serve `app.Handler(...)` with an `http.Server`
-of your own, start the extensions with `stop, err := app.StartExtensions(ctx)`
+or other server settings, serve `app.Handler(...)` (and
+`app.AdminHandler(...)`) with an `http.Server` of your own, start the extensions with `stop, err := app.StartExtensions(ctx)`
 (and `stop(ctx)` at the end), and run `go app.Run(ctx)` beside it.
 
 **What a process runs.** `app.Run(ctx)` runs every background projection,
@@ -1108,7 +1134,7 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope`, `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options; `EventService`, `AdminService`, `Exposed` |
+| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope`, `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options; `EventService`, `Exposed` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `Run`, `Settle` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |
