@@ -142,6 +142,7 @@ The tools (Go, buf, golangci-lint) are pinned in [mise.toml](mise.toml);
 | --- | --- |
 | `mise run check` | Every check below, in parallel |
 | `mise run test [packages]` | Starts the test PostgreSQL if needed, runs the tests on it, then `./tests` again on SQLite |
+| `mise run bench [flags]` | Runs the benchmarks in `tests/bench_test.go` on the test PostgreSQL and on SQLite (not part of `check`); flags go to `go test`, e.g. `-bench=Execute -count=6` |
 | `mise run gen` | Generates the Go code from the protos (`buf generate`; the plugins run locally with `go tool`) |
 | `mise run gen:check` | Fails if the generated code is not what the protos generate |
 | `mise run lint:go` | golangci-lint: vet, formatting, and exhaustive switches over event unions |

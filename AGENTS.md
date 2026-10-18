@@ -47,6 +47,9 @@ with mise; they are scripts in `mise-tasks/`.
   `URDR_TEST_DATABASE_URL` pointing at it, then `./tests` again with
   `URDR_TEST_STORE=sqlite`. To run tests by hand, run `mise run db:up`
   and set `URDR_TEST_DATABASE_URL` as `mise-tasks/test` does.
+- `mise run bench [flags]`: runs the benchmarks of urdr's main paths
+  (`tests/bench_test.go`) on PostgreSQL and on SQLite, each as a
+  sub-benchmark. `test` and `check` do not run them.
 - `mise run build`: builds the `urdr` and `protoc-gen-urdr` commands into
   `bin/`; run `urdr` as `./bin/urdr`.
 - `mise run gen`: regenerates the Go code after a `.proto` change.
