@@ -185,8 +185,6 @@ type Background struct {
 	mu sync.Mutex
 	// err is why the projection stopped in this process.
 	err error
-	// failing is the position of the event the projection stopped on.
-	failing uint64
 	// retrying is the database's failure the projection is retrying.
 	retrying error
 }
@@ -250,10 +248,7 @@ func (p *Background) run(ctx context.Context) {
 		var stopped store.Failure
 		var recorded bool
 		var resumed <-chan struct{}
-		p.app.engine.Project(ctx, p.name, p.apply, func(err error) {
-			p.mu.Lock()
-			failing := p.failing
-			p.mu.Unlock()
+		p.app.engine.Project(ctx, p.name, p.apply, func(failing uint64, err error) {
 			// Taken first, so that a resume after the failure is recorded
 			// is not missed.
 			resumed = p.app.engine.Resumed()
@@ -263,10 +258,9 @@ func (p *Background) run(ctx context.Context) {
 			defer p.mu.Unlock()
 			p.err = err
 			p.retrying = nil
-		}, func(err error) {
+		}, func(failing uint64, err error) {
 			p.mu.Lock()
 			p.retrying = err
-			failing := p.failing
 			p.mu.Unlock()
 			if err == nil {
 				rep.passed()
@@ -345,10 +339,7 @@ func (p *Background) resumedFrom(ctx context.Context, stopped store.Failure) boo
 func (p *Background) apply(ctx context.Context, tx *sql.Tx, records []store.Record) error {
 	for i, r := range records {
 		if err := p.project(ctx, tx, r); err != nil {
-			p.mu.Lock()
-			p.failing = r.Position
-			p.mu.Unlock()
-			return engine.ApplyError{Index: i, Err: fmt.Errorf("projection %s at position %d (%s version %d): %w", p.name, r.Position, r.Stream, r.Version, err)}
+			return engine.ApplyError{Index: i, Position: r.Position, Err: fmt.Errorf("projection %s at position %d (%s version %d): %w", p.name, r.Position, r.Stream, r.Version, err)}
 		}
 	}
 	return nil

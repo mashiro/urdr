@@ -357,3 +357,34 @@ func TestSeedingAReactorForgetsItsEarlierNamesFailures(t *testing.T) {
 		t.Errorf("failures = %+v, %v after repartitioning; want none", failures, err)
 	}
 }
+
+func TestAStopIsRecordedOnTheEventItStoppedOn(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	// The event before the failing one fails once more, when the events
+	// before the failing one are applied again on their own.
+	var calls atomic.Int32
+	ledger := urdr.NewBackground(f.app, "ledger")
+	urdr.On(ledger, f.accounts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+		switch e.Event.GetDeposited().GetAmount() {
+		case 13:
+			return errors.New("unlucky")
+		case 7:
+			if calls.Add(1) == 2 {
+				return errors.New("once")
+			}
+		}
+		return projectLedger(ctx, tx, e)
+	})
+	f.migrate(t, ledgerTable)
+	first := deposits(t, f, 7)
+	failing := deposits(t, f, 13)
+	run(t, f.app)
+	eventually(t, "the projection stops on the failing event", func() bool {
+		p := projection(t, f.app, "ledger")
+		if p.Stopped && p.Failing == first.Position {
+			t.Fatalf("progress = %+v, want stopped on %d", p, failing.Position)
+		}
+		return p.Stopped && p.Failing == failing.Position
+	})
+}

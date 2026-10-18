@@ -35,10 +35,8 @@ type Reactor struct {
 	partitions int
 
 	mu sync.Mutex
-	// errs are the errors each partition is retrying in this process, and
-	// failing the positions of the events they fail on.
-	errs    []error
-	failing []uint64
+	// errs are the errors each partition is retrying in this process.
+	errs []error
 
 	seedMu sync.Mutex
 	// seeded is whether the reactor has moved onto its partitions' names
@@ -83,7 +81,6 @@ func NewReactor(app *App, name string, opts ...ReactorOption) *Reactor {
 		panic(fmt.Sprintf("urdr: WithPartitions(%d): a reactor runs in at least one partition", r.partitions))
 	}
 	r.errs = make([]error, r.partitions)
-	r.failing = make([]uint64, r.partitions)
 	app.reactors = append(app.reactors, r)
 	return r
 }
@@ -293,18 +290,14 @@ func (r *Reactor) run(ctx context.Context, i int) {
 			}
 			c, err := r.react(ctx, rec)
 			if err != nil {
-				r.mu.Lock()
-				r.failing[i] = rec.Position
-				r.mu.Unlock()
 				return 0, nil, err
 			}
 			return j + 1, c.write(r.app.engine.Store), nil
 		}
 		return len(records), nil, nil
-	}, func(err error) {
+	}, func(failing uint64, err error) {
 		r.mu.Lock()
 		r.errs[i] = err
-		failing := r.failing[i]
 		r.mu.Unlock()
 		if err == nil {
 			rep.passed()
@@ -345,7 +338,7 @@ func (r *Reactor) react(ctx context.Context, rec store.Record) (c *cause, err er
 			continue
 		}
 		if err != nil {
-			return nil, engine.ApplyError{Err: fmt.Errorf("reactor %s at position %d (%s version %d): %w", r.name, rec.Position, rec.Stream, rec.Version, err)}
+			return nil, engine.ApplyError{Position: rec.Position, Err: fmt.Errorf("reactor %s at position %d (%s version %d): %w", r.name, rec.Position, rec.Stream, rec.Version, err)}
 		}
 	}
 	return c, nil
