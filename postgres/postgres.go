@@ -1075,6 +1075,44 @@ func (s *Store) Seed(ctx context.Context, reactor string, current []string) erro
 	})
 }
 
+// Register implements store.Store.
+func (s *Store) Register(ctx context.Context, entries []store.RegistryEntry) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		for _, e := range entries {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO urdr_registry (kind, name, digest, data, version) VALUES ($1, $2, $3, $4, $5)
+				ON CONFLICT (kind, name, digest) DO UPDATE SET version = excluded.version, last_seen_at = now()`,
+				string(e.Kind), e.Name, e.Digest, e.Data, e.Version); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Registry implements store.Store.
+func (s *Store) Registry(ctx context.Context) ([]store.RegistryEntry, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT DISTINCT ON (kind, name) kind, name, digest, data, version, first_seen_at, last_seen_at
+		FROM urdr_registry
+		ORDER BY kind, name,
+			CASE WHEN kind = 'union' THEN first_seen_at ELSE last_seen_at END DESC,
+			CASE WHEN kind = 'union' THEN last_seen_at ELSE first_seen_at END DESC, digest`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var entries []store.RegistryEntry
+	for rows.Next() {
+		var e store.RegistryEntry
+		if err := rows.Scan(&e.Kind, &e.Name, &e.Digest, &e.Data, &e.Version, &e.FirstSeenAt, &e.LastSeenAt); err != nil {
+			return nil, err
+		}
+		entries = append(entries, e)
+	}
+	return entries, rows.Err()
+}
+
 // Progress implements store.Store.
 func (s *Store) Progress(ctx context.Context, name string) (store.Progress, error) {
 	var p store.Progress

@@ -1000,6 +1000,49 @@ func (s *Store) Seed(ctx context.Context, reactor string, current []string) erro
 	})
 }
 
+// Register implements store.Store.
+func (s *Store) Register(ctx context.Context, entries []store.RegistryEntry) error {
+	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		at := now()
+		for _, e := range entries {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO urdr_registry (kind, name, digest, data, version, first_seen_at, last_seen_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+				ON CONFLICT (kind, name, digest) DO UPDATE SET version = excluded.version, last_seen_at = excluded.last_seen_at`,
+				string(e.Kind), e.Name, e.Digest, e.Data, e.Version, at); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Registry implements store.Store.
+func (s *Store) Registry(ctx context.Context) ([]store.RegistryEntry, error) {
+	rows, err := s.reader(ctx).QueryContext(ctx, `
+		SELECT kind, name, digest, data, version, first_seen_at, last_seen_at FROM (
+			SELECT *, row_number() OVER (PARTITION BY kind, name ORDER BY
+				CASE WHEN kind = 'union' THEN first_seen_at ELSE last_seen_at END DESC,
+				CASE WHEN kind = 'union' THEN last_seen_at ELSE first_seen_at END DESC, digest) AS n
+			FROM urdr_registry)
+		WHERE n = 1
+		ORDER BY kind, name`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var entries []store.RegistryEntry
+	for rows.Next() {
+		var e store.RegistryEntry
+		var first, last int64
+		if err := rows.Scan(&e.Kind, &e.Name, &e.Digest, &e.Data, &e.Version, &first, &last); err != nil {
+			return nil, err
+		}
+		e.FirstSeenAt, e.LastSeenAt = fromMicros(first), fromMicros(last)
+		entries = append(entries, e)
+	}
+	return entries, rows.Err()
+}
+
 // Progress implements store.Store.
 func (s *Store) Progress(ctx context.Context, name string) (store.Progress, error) {
 	position, err := projectionPosition(ctx, s.reader(ctx), name)

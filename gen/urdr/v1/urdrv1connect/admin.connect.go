@@ -24,6 +24,9 @@ const (
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
+	// AdminServiceGetApplicationProcedure is the procedure name of the AdminService's GetApplication
+	// RPC.
+	AdminServiceGetApplicationProcedure = "/urdr.v1.AdminService/GetApplication"
 	// AdminServiceGetStatusProcedure is the procedure name of the AdminService's GetStatus RPC.
 	AdminServiceGetStatusProcedure = "/urdr.v1.AdminService/GetStatus"
 	// AdminServiceRebuildProjectionProcedure is the procedure name of the AdminService's
@@ -46,6 +49,13 @@ const (
 )
 
 var (
+	adminServiceGetApplicationSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("GetApplication"),
+			Procedure:  AdminServiceGetApplicationProcedure,
+		}
+	})
 	adminServiceGetStatusSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -99,6 +109,8 @@ var (
 
 // AdminServiceClient is a client for the urdr.v1.AdminService service.
 type AdminServiceClient interface {
+	// What the application registered.
+	GetApplication(context.Context, *v1.GetApplicationRequest) (*v1.GetApplicationResponse, error)
 	// How far each background projection and reactor is.
 	GetStatus(context.Context, *v1.GetStatusRequest) (*v1.GetStatusResponse, error)
 	// Empties a projection's tables and applies every event again.
@@ -123,6 +135,8 @@ func NewAdminServiceClient(client *connect.Client) AdminServiceClient {
 
 // AdminServiceHandler is an implementation of the urdr.v1.AdminService service.
 type AdminServiceHandler interface {
+	// What the application registered.
+	GetApplication(context.Context, *v1.GetApplicationRequest) (*v1.GetApplicationResponse, error)
 	// How far each background projection and reactor is.
 	GetStatus(context.Context, *v1.GetStatusRequest) (*v1.GetStatusResponse, error)
 	// Empties a projection's tables and applies every event again.
@@ -143,6 +157,7 @@ type AdminServiceHandler interface {
 func RegisterAdminServiceHandler(server *connect.Server, svc AdminServiceHandler) {
 	adapter := adminServiceHandler{svc: svc}
 	server.Register(
+		connect.Method{Spec: adminServiceGetApplicationSpec(), Handler: adapter.getApplication},
 		connect.Method{Spec: adminServiceGetStatusSpec(), Handler: adapter.getStatus},
 		connect.Method{Spec: adminServiceRebuildProjectionSpec(), Handler: adapter.rebuildProjection},
 		connect.Method{Spec: adminServiceResumeProjectionSpec(), Handler: adapter.resumeProjection},
@@ -155,6 +170,10 @@ func RegisterAdminServiceHandler(server *connect.Server, svc AdminServiceHandler
 
 // UnimplementedAdminServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedAdminServiceHandler struct{}
+
+func (UnimplementedAdminServiceHandler) GetApplication(context.Context, *v1.GetApplicationRequest) (*v1.GetApplicationResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.GetApplication is not implemented")
+}
 
 func (UnimplementedAdminServiceHandler) GetStatus(context.Context, *v1.GetStatusRequest) (*v1.GetStatusResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.GetStatus is not implemented")
@@ -186,6 +205,14 @@ func (UnimplementedAdminServiceHandler) ReadStream(context.Context, *v1.ReadStre
 
 type adminServiceClient struct {
 	client *connect.Client
+}
+
+func (c *adminServiceClient) GetApplication(ctx context.Context, req *v1.GetApplicationRequest) (*v1.GetApplicationResponse, error) {
+	var res v1.GetApplicationResponse
+	if err := c.client.CallUnary(ctx, adminServiceGetApplicationSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
 }
 
 func (c *adminServiceClient) GetStatus(ctx context.Context, req *v1.GetStatusRequest) (*v1.GetStatusResponse, error) {
@@ -245,6 +272,18 @@ func (c *adminServiceClient) ReadStream(ctx context.Context, req *v1.ReadStreamR
 }
 
 type adminServiceHandler struct{ svc AdminServiceHandler }
+
+func (h adminServiceHandler) getApplication(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetApplicationRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetApplication(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
 
 func (h adminServiceHandler) getStatus(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
 	var req v1.GetStatusRequest

@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package urdr.v1;
 
+import "google/protobuf/descriptor.proto";
 import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
 import "urdr/v1/urdr.proto";
@@ -9,6 +10,8 @@ import "urdr/v1/urdr.proto";
 // Operates an application: its background work, its projections and its
 // streams. Serve it only to operators.
 service AdminService {
+  // What the application registered.
+  rpc GetApplication(GetApplicationRequest) returns (GetApplicationResponse);
   // How far each background projection and reactor is.
   rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
   // Empties a projection's tables and applies every event again.
@@ -23,6 +26,58 @@ service AdminService {
   rpc RetrySkippedEvent(RetrySkippedEventRequest) returns (RetrySkippedEventResponse);
   // A page of a stream's events.
   rpc ReadStream(ReadStreamRequest) returns (ReadStreamResponse);
+}
+
+message GetApplicationRequest {}
+
+message GetApplicationResponse {
+  Application application = 1;
+}
+
+// What an application registered: its stream types, the event unions they
+// hold their events in, its projections and its reactors. Run records each
+// of them in the database, so that a console reading the database alone
+// can show them.
+message Application {
+  repeated StreamType stream_types = 1;
+  repeated EventUnion unions = 2;
+  repeated Projection projections = 3;
+  repeated Reactor reactors = 4;
+}
+
+// A stream type.
+message StreamType {
+  // The name, e.g. "cart".
+  string name = 1;
+  // The full name of its event union, e.g. "cart.v1.CartEvent".
+  string union = 2;
+  // The union's cases, in the order the oneof declares them.
+  repeated string cases = 3;
+}
+
+// A stream type's event union, with what decodes it.
+message EventUnion {
+  // The message's full name.
+  string name = 1;
+  // The file declaring it and every file it imports, each after the files
+  // it imports.
+  google.protobuf.FileDescriptorSet files = 2;
+}
+
+// A projection.
+message Projection {
+  string name = 1;
+  // Whether it runs in the background rather than inline.
+  bool background = 2;
+  // Whether it has WithReset, so that it can be rebuilt.
+  bool rebuildable = 3;
+}
+
+// A reactor.
+message Reactor {
+  string name = 1;
+  // How many partitions it runs in.
+  uint32 partitions = 2;
 }
 
 message GetStatusRequest {}

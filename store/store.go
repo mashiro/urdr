@@ -201,6 +201,19 @@ type Store interface {
 	// Progress reports how far the named projection or reactor is.
 	Progress(ctx context.Context, name string) (Progress, error)
 
+	// Register records the entries, in one transaction: an entry with the
+	// kind, name and digest of one already recorded updates its Version
+	// and LastSeenAt instead. Data, Digest and Version are the caller's;
+	// the times are the database's.
+	Register(ctx context.Context, entries []RegistryEntry) error
+
+	// Registry returns, by kind and name, the entry in use of each kind
+	// and name recorded: for a union, the one first seen last, since a
+	// newer descriptor still reads older events after a rollback; for the
+	// other kinds, the one seen last, since what runs now decides how a
+	// projection is rebuilt or a reactor partitioned.
+	Registry(ctx context.Context) ([]RegistryEntry, error)
+
 	// Overdue counts the scheduled commands that are due and not yet run.
 	Overdue(ctx context.Context) (int, error)
 
@@ -249,6 +262,36 @@ type Failure struct {
 	// Since is when it began failing at the position, and UpdatedAt when
 	// the failure was last reported.
 	Since, UpdatedAt time.Time
+}
+
+// Kind is what a RegistryEntry describes.
+type Kind string
+
+const (
+	KindStreamType Kind = "stream"
+	KindUnion      Kind = "union"
+	KindProjection Kind = "projection"
+	KindReactor    Kind = "reactor"
+)
+
+// RegistryEntry is one version of something an application registered, as
+// Run records it.
+type RegistryEntry struct {
+	Kind Kind
+	// Name is the stream type's, projection's or reactor's name, or the
+	// union's full name.
+	Name string
+	// Digest tells versions of the same name apart: the SHA-256 of Data,
+	// in hex.
+	Digest string
+	// Data is what describes it, in binary protobuf: a urdr.v1.StreamType,
+	// EventUnion, Projection or Reactor.
+	Data []byte
+	// Version is urdr's version in the application that recorded it.
+	Version string
+	// FirstSeenAt is when it was first recorded, and LastSeenAt when it
+	// was last.
+	FirstSeenAt, LastSeenAt time.Time
 }
 
 // Scheduled is a command to run when due.

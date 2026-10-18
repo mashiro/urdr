@@ -896,7 +896,9 @@ restart the process over and over.
 
 `urdr.AdminServer(addr, ...)` serves `urdr.v1.AdminService` over Connect
 for operators, on an address of its own apart from the application's
-services: the status, rebuilding, resuming and skipping projections,
+services: what the application registered (`GetApplication`: its stream
+types with their event unions' descriptors, projections and reactors),
+the status, rebuilding, resuming and skipping projections,
 listing and retrying skipped events, and reading the streams of the stream
 types `urdr.AdminStreams(carts)` names (none without it). What it reports
 and does goes through the database, so it acts on every process running
@@ -1042,7 +1044,12 @@ not run goes on in another, and two processes running the same one take
 turns; `Await` works in a process that does not run the projection, as do
 `Status` and `Check` (which reports the projections stopped in its own
 process). What
-no process runs falls behind, which `Status` shows.
+no process runs falls behind, which `Status` shows. When it starts, `Run`
+records what the application registered (what `GetApplication` reports)
+in the database, retrying while the database is down or not migrated, so
+that a console reading the database alone shows it; a version that
+changes is recorded beside the earlier ones, so that a rolling deploy
+does not flip between them.
 
 ### Extensions
 
@@ -1253,6 +1260,9 @@ module.
   under the projection's lock records the event it stopped on as skipped
   and passes it. Announce each forgotten stop, so that the processes
   stopped on it go on.
+- Record the registry entries `Run` gives, a row for each kind, name and
+  digest, updating when one was last seen; return, for each kind and
+  name, the union first seen last and anything else seen last.
 
 A stored command outcome's `Rejection` is a binary `google.rpc.Status`
 (code, message and `Any` details), or empty for success. Adapters preserve
