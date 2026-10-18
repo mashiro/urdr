@@ -21,9 +21,9 @@ type Store interface {
 	// queries.
 	DB() *sql.DB
 
-	// Load returns a stream's events after version after in version order,
-	// up to and including version upTo (to the last when upTo is 0).
-	Load(ctx context.Context, stream StreamRef, after, upTo uint64) ([]Record, error)
+	// Load returns a stream's events in the range, in version order, or
+	// newest first when r.Newest is set.
+	Load(ctx context.Context, stream StreamRef, r Range) ([]Record, error)
 
 	// LoadSnapshot returns a stream's snapshot written for the state
 	// version, if there is one at or before version upTo (any when upTo is
@@ -265,6 +265,21 @@ type Skipped struct {
 type Snapshot struct {
 	Version uint64
 	Data    []byte
+}
+
+// Range selects a stream's events by version.
+type Range struct {
+	// After and Before bound the versions, both exclusively; a 0 leaves
+	// that bound open. Versions are stored as signed 64-bit integers, so an
+	// After above math.MaxInt64 matches no event and a Before above it
+	// leaves that bound open too.
+	After, Before uint64
+	// Limit, when positive, is the most events returned: the oldest of the
+	// range, or the newest when Newest is set; zero or less is no limit. The
+	// database applies it, so a page does not load the whole stream.
+	Limit int
+	// Newest returns the events in descending version order.
+	Newest bool
 }
 
 // StreamRef names a stream.

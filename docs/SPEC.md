@@ -133,7 +133,9 @@ background work has caught up.
   long one delays background work (never skips it). On an event it cannot apply
   it stops and reports the error rather than skipping the event.
 - **Reading a stream**: its history (its events, a page at a time) and its
-  state at any version can be read directly, without a projection.
+  state at any version can be read directly, without a projection. Newest-first
+  history uses a version cursor and a database-enforced page limit; appends
+  do not shift older pages.
 - **Operating projections**: a projection given a way to empty its tables
   can be rebuilt (a background one starts over from the first event; an
   inline one is rebuilt in one transaction while commands wait). A stopped

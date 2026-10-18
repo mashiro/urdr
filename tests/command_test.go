@@ -340,6 +340,24 @@ func TestCommandIDsExpireAfterTheRetention(t *testing.T) {
 	}
 }
 
+// A retention longer than 32 bits of microseconds (about 36 minutes), as
+// a real one is, still keeps the command id.
+func TestCommandIDsAreKeptWithinALongRetention(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t, urdr.WithCommandIDRetention(24*time.Hour))
+	f.migrate(t)
+
+	for range 2 {
+		if _, err := f.deposit.Execute(ctx, withID(depositReq("1", 10), "k1")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := countEvents(t, f.db); got != 1 {
+		t.Errorf("events = %d, want 1 (the second run replays the first)", got)
+	}
+}
+
 func TestStreamTypesAreUnique(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

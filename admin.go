@@ -138,12 +138,12 @@ func (s *AdminService) ReadStream(ctx context.Context, req *urdrv1.ReadStreamReq
 	if !ok {
 		return nil, connect.Errorf(connect.CodeNotFound, "no stream type %q is exposed", req.GetStreamType())
 	}
-	limit := uint64(req.GetLimit())
+	limit := int(req.GetLimit())
 	if limit == 0 {
 		limit = defaultPage
 	}
 	ref := store.StreamRef{Type: x.typ, ID: req.GetStreamId()}
-	records, err := s.app.engine.Store.Load(ctx, ref, req.GetAfter(), req.GetAfter()+limit)
+	records, err := s.app.engine.Store.Load(ctx, ref, store.Range{After: req.GetAfter(), Limit: limit})
 	if err != nil {
 		return nil, engine.Failure(err)
 	}

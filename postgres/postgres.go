@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"slices"
 	"strconv"
@@ -94,22 +95,34 @@ func scanRecord(rows interface{ Scan(...any) error }, r *store.Record, before ..
 }
 
 // Load implements store.Store.
-func (s *Store) Load(ctx context.Context, stream store.StreamRef, after, upTo uint64) ([]store.Record, error) {
+func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range) ([]store.Record, error) {
+	if r.After > math.MaxInt64 {
+		return nil, nil
+	}
+	if r.Before > math.MaxInt64 {
+		r.Before = 0
+	}
+	order := "ASC"
+	if r.Newest {
+		order = "DESC"
+	}
+	// LIMIT NULL is no limit. The casts keep PostgreSQL from inferring
+	// integer, which holds only 32 bits, from the comparisons with 0.
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT `+recordColumns+` FROM urdr_events
-		WHERE stream_type = $1 AND stream_id = $2 AND version > $3 AND ($4 = 0 OR version <= $4)
-		ORDER BY version`, stream.Type, stream.ID, int64(after), int64(upTo))
+		WHERE stream_type = $1 AND stream_id = $2 AND version > $3 AND ($4::bigint = 0 OR version < $4::bigint)
+		ORDER BY version `+order+` LIMIT NULLIF($5::bigint, 0)`, stream.Type, stream.ID, int64(r.After), int64(r.Before), max(r.Limit, 0))
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	var records []store.Record
 	for rows.Next() {
-		var r store.Record
-		if err := scanRecord(rows, &r); err != nil {
+		var rec store.Record
+		if err := scanRecord(rows, &rec); err != nil {
 			return nil, err
 		}
-		records = append(records, r)
+		records = append(records, rec)
 	}
 	return records, rows.Err()
 }
@@ -119,7 +132,7 @@ func (s *Store) LoadSnapshot(ctx context.Context, stream store.StreamRef, stateV
 	var snap store.Snapshot
 	err := s.db.QueryRowContext(ctx, `
 		SELECT version, data FROM urdr_snapshots
-		WHERE stream_type = $1 AND stream_id = $2 AND state_version = $3 AND ($4 = 0 OR version <= $4)`,
+		WHERE stream_type = $1 AND stream_id = $2 AND state_version = $3 AND ($4::bigint = 0 OR version <= $4::bigint)`,
 		stream.Type, stream.ID, stateVersion, int64(upTo)).Scan(&snap.Version, &snap.Data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.Snapshot{}, false, nil
@@ -322,9 +335,10 @@ func (s *Store) Outcome(ctx context.Context, key string, retention time.Duration
 	o := store.Outcome{Key: key}
 	var first store.StreamVersion
 	var others []byte
+	// Without the casts PostgreSQL infers integer, 32 bits, from $2 = 0.
 	err := s.db.QueryRowContext(ctx, `
 		SELECT stream_type, stream_id, command, version, position, rejection, others FROM urdr_commands
-		WHERE key = $1 AND ($2 = 0 OR recorded_at >= now() - $2 * interval '1 microsecond')`,
+		WHERE key = $1 AND ($2::bigint = 0 OR recorded_at >= now() - $2::bigint * interval '1 microsecond')`,
 		key, retention.Microseconds()).
 		Scan(&first.Stream.Type, &first.Stream.ID, &o.Command, &first.Version, &o.Position, &o.Rejection, &others)
 	if errors.Is(err, sql.ErrNoRows) {

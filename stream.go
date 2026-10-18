@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"reflect"
 
 	"connectrpc.com/connect/v2"
@@ -164,7 +165,11 @@ func (s *Stream[S, E]) fold(ctx context.Context, id string, upTo uint64) (S, uin
 			}
 		}
 	}
-	records, err := st.Load(ctx, ref, version, upTo)
+	r := store.Range{After: version}
+	if upTo != 0 {
+		r.Before = upTo + 1
+	}
+	records, err := st.Load(ctx, ref, r)
 	if err != nil {
 		return state, 0, err
 	}
@@ -197,21 +202,33 @@ func (s *Stream[S, E]) snapshot(ctx context.Context, ref store.StreamRef, before
 // upcast: up to limit of them, or all when limit is 0. A stream with no
 // events has an empty history.
 func (s *Stream[S, E]) History(ctx context.Context, id string, after uint64, limit int) ([]Envelope[E], error) {
-	var upTo uint64
-	if limit > 0 {
-		upTo = after + uint64(limit)
+	return s.history(ctx, id, store.Range{After: after, Limit: limit})
+}
+
+// HistoryBefore returns up to limit events in newest-first order, upcast,
+// strictly before the version (0 starts at the newest event). Pass the last
+// returned event's Version as before to continue toward older events. New
+// appends do not shift these pages. limit must be positive.
+func (s *Stream[S, E]) HistoryBefore(ctx context.Context, id string, before uint64, limit int) ([]Envelope[E], error) {
+	if limit <= 0 || before > math.MaxInt64 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "history requires a positive limit and a version within the database range")
 	}
-	records, err := s.app.engine.Store.Load(ctx, s.ref(id), after, upTo)
+	return s.history(ctx, id, store.Range{Before: before, Limit: limit, Newest: true})
+}
+
+// history returns the stream's events in the range, upcast.
+func (s *Stream[S, E]) history(ctx context.Context, id string, r store.Range) ([]Envelope[E], error) {
+	records, err := s.app.engine.Store.Load(ctx, s.ref(id), r)
 	if err != nil {
 		return nil, engine.Failure(err)
 	}
 	history := make([]Envelope[E], len(records))
-	for i, r := range records {
-		e, err := s.decode(r)
+	for i, rec := range records {
+		event, err := s.decode(rec)
 		if err != nil {
 			return nil, engine.Failure(err)
 		}
-		history[i] = envelope(r, e)
+		history[i] = envelope(rec, event)
 	}
 	return history, nil
 }
