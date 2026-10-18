@@ -204,7 +204,9 @@ retries, that the `urdr` command calls from a terminal, and that a web
 console, served beside it, shows in a browser. Rebuilding
 and retrying need the application's code, so the admin service records
 them as requests in the database, which a process running the projection
-or reactor claims and runs: no process is reached directly. The admin
+or reactor claims and runs: no process is reached directly. Resumes and
+skips are done at once and recorded with the requests, so that the
+requests show who did what to a projection. The admin
 service is served on an address of its own, apart from the application's
 services, so that a mistake in the application's access checks cannot
 expose it. A readiness check fails when the database is unreachable or a

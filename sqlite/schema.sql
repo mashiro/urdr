@@ -95,11 +95,11 @@ CREATE TABLE IF NOT EXISTS urdr_registry (
 -- projection or reactor claims and runs it.
 CREATE TABLE IF NOT EXISTS urdr_requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    -- rebuild or retry.
+    -- rebuild or retry; resume or skip_failed, done when made.
     kind TEXT NOT NULL,
     -- The projection's or reactor's name.
     name TEXT NOT NULL,
-    -- The event to retry.
+    -- The event to retry, or the one the projection had stopped on.
     position INTEGER NOT NULL DEFAULT 0,
     actor TEXT NOT NULL DEFAULT '',
     -- Unix microseconds: when it was made, until when the process running

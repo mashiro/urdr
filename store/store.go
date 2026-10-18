@@ -156,16 +156,19 @@ type Store interface {
 	Failures(ctx context.Context) ([]Failure, error)
 
 	// Resume forgets the named projection's stopped failure (ErrNotStopped
-	// when there is none) and announces NoticeResumed.
-	Resume(ctx context.Context, projection string) error
+	// when there is none), records it in the same transaction as a
+	// RequestResume by the actor that succeeded, at the failure's
+	// position, and announces NoticeResumed.
+	Resume(ctx context.Context, projection, actor string) error
 
 	// SkipFailed, in one transaction and exclusively for the projection as
 	// Advance is: when the projection stopped on the event at the position
 	// (on any event when it is 0) and that event is the next it reads
 	// (ErrNotStopped otherwise), records the event as skipped with the
 	// failure's error, records the projection's position at it (forgetting
-	// the failure), and announces NoticeAdvanced and NoticeResumed.
-	SkipFailed(ctx context.Context, projection string, position uint64) error
+	// the failure), records a RequestSkipFailed of the event by the actor
+	// that succeeded, and announces NoticeAdvanced and NoticeResumed.
+	SkipFailed(ctx context.Context, projection string, position uint64, actor string) error
 
 	// Replay, in one transaction that holds back appends until it ends:
 	// runs reset, then passes every event of the stream types to apply, in
@@ -340,6 +343,12 @@ const (
 	// RequestRetry retries the event at Position that the background
 	// projection or reactor Name skipped.
 	RequestRetry RequestKind = "retry"
+	// RequestResume and RequestSkipFailed are no work: Resume and
+	// SkipFailed record them as they resume the background projection
+	// Name, which had stopped on the event at Position, so that the
+	// requests list them.
+	RequestResume     RequestKind = "resume"
+	RequestSkipFailed RequestKind = "skip_failed"
 )
 
 // RequestState is how far a Request is.
@@ -372,7 +381,9 @@ const (
 )
 
 // Request is work requested of the processes running the application, for
-// an operator: the one that runs Name runs it.
+// an operator: the one that runs Name runs it. A RequestResume or
+// RequestSkipFailed is a record of what was done at once, succeeded when
+// made.
 type Request struct {
 	ID       uint64
 	Kind     RequestKind

@@ -31,6 +31,10 @@ const (
 	RequestKind_REQUEST_KIND_REBUILD RequestKind = 1
 	// RetrySkippedEvent.
 	RequestKind_REQUEST_KIND_RETRY RequestKind = 2
+	// ResumeProjection, or urdr.Background.Resume.
+	RequestKind_REQUEST_KIND_RESUME RequestKind = 3
+	// SkipFailedEvent, or urdr.Background.SkipFailed.
+	RequestKind_REQUEST_KIND_SKIP_FAILED RequestKind = 4
 )
 
 // Enum value maps for RequestKind.
@@ -39,11 +43,15 @@ var (
 		0: "REQUEST_KIND_UNSPECIFIED",
 		1: "REQUEST_KIND_REBUILD",
 		2: "REQUEST_KIND_RETRY",
+		3: "REQUEST_KIND_RESUME",
+		4: "REQUEST_KIND_SKIP_FAILED",
 	}
 	RequestKind_value = map[string]int32{
 		"REQUEST_KIND_UNSPECIFIED": 0,
 		"REQUEST_KIND_REBUILD":     1,
 		"REQUEST_KIND_RETRY":       2,
+		"REQUEST_KIND_RESUME":      3,
+		"REQUEST_KIND_SKIP_FAILED": 4,
 	}
 )
 
@@ -2232,7 +2240,8 @@ func (b0 CancelRequestResponse_builder) Build() *CancelRequestResponse {
 }
 
 // Work requested of the processes running the application: the process
-// running the projection or reactor claims and runs it.
+// running the projection or reactor claims and runs it. A resume or a skip
+// is done at once, and recorded as a request that succeeded.
 type Request struct {
 	state                  protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Id          uint64                 `protobuf:"varint,1,opt,name=id,proto3"`
@@ -2401,10 +2410,11 @@ type Request_builder struct {
 	Kind RequestKind
 	// The projection's or reactor's name.
 	Name string
-	// The event a retry applies again.
+	// The event a retry applies again, a skip gave up on, or a resumed
+	// projection had stopped on.
 	Position uint64
 	// Who requested it, as the admin server's interceptors named them
-	// (urdr.WithActor).
+	// (urdr.WithActor), or urdr admin's --actor.
 	Actor string
 	State RequestState
 	// Why it failed.
@@ -2980,11 +2990,13 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"AdminEvent\x12$\n" +
 	"\x05event\x18\x01 \x01(\v2\x0e.urdr.v1.EventR\x05event\x12\x12\n" +
 	"\x04json\x18\x02 \x01(\tR\x04json\x12\x16\n" +
-	"\x06upcast\x18\x03 \x01(\bR\x06upcast*]\n" +
+	"\x06upcast\x18\x03 \x01(\bR\x06upcast*\x94\x01\n" +
 	"\vRequestKind\x12\x1c\n" +
 	"\x18REQUEST_KIND_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14REQUEST_KIND_REBUILD\x10\x01\x12\x16\n" +
-	"\x12REQUEST_KIND_RETRY\x10\x02*\xd1\x01\n" +
+	"\x12REQUEST_KIND_RETRY\x10\x02\x12\x17\n" +
+	"\x13REQUEST_KIND_RESUME\x10\x03\x12\x1c\n" +
+	"\x18REQUEST_KIND_SKIP_FAILED\x10\x04*\xd1\x01\n" +
 	"\fRequestState\x12\x1d\n" +
 	"\x19REQUEST_STATE_UNSPECIFIED\x10\x00\x12\x19\n" +
 	"\x15REQUEST_STATE_PENDING\x10\x01\x12\x19\n" +

@@ -34,8 +34,9 @@ type config struct {
 	readOnly bool
 }
 
-// WithActor sets who the rebuilds and retries requested are recorded as
-// requested by: a label the operator chooses, not a proof of who they are.
+// WithActor sets who the rebuilds, retries, resumes and skips are recorded
+// as requested by: a label the operator chooses, not a proof of who they
+// are.
 func WithActor(name string) Option {
 	return func(c *config) { c.actor = name }
 }
@@ -166,7 +167,7 @@ func (a *standalone) Events(ctx context.Context) (adminsvc.Events, error) {
 
 // Resume implements adminsvc.App.
 func (a *standalone) Resume(ctx context.Context, projection string) error {
-	err := a.store.Resume(ctx, projection)
+	err := a.store.Resume(ctx, projection, a.actor)
 	if errors.Is(err, store.ErrNotStopped) {
 		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has not stopped", projection)
 	}
@@ -178,7 +179,7 @@ func (a *standalone) Resume(ctx context.Context, projection string) error {
 
 // SkipFailed implements adminsvc.App.
 func (a *standalone) SkipFailed(ctx context.Context, projection string, position uint64) error {
-	err := a.store.SkipFailed(ctx, projection, position)
+	err := a.store.SkipFailed(ctx, projection, position, a.actor)
 	switch {
 	case errors.Is(err, store.ErrNotStopped) && position != 0:
 		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has not stopped on the event at %d", projection, position)

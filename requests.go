@@ -34,10 +34,15 @@ func (a *App) requestWork(c *runConfig) map[string]func(context.Context, store.R
 	for _, b := range a.background {
 		if c.runs(b) {
 			work[b.name] = func(ctx context.Context, r store.Request) error {
-				if r.Kind == store.RequestRebuild {
+				switch r.Kind {
+				case store.RequestRebuild:
 					return b.Rebuild(ctx)
+				case store.RequestRetry:
+					return retried(b.Retry(ctx, r.Position))
+				case store.RequestResume, store.RequestSkipFailed:
+					return connect.Errorf(connect.CodeFailedPrecondition, "a %s request is done when made, not run", r.Kind)
 				}
-				return retried(b.Retry(ctx, r.Position))
+				return connect.Errorf(connect.CodeFailedPrecondition, "a %s request is unknown", r.Kind)
 			}
 		}
 	}
@@ -105,6 +110,8 @@ func (a *App) serveRequests(ctx context.Context, c *runConfig) {
 // the claim runs out and another process runs the request.
 func (a *App) runRequest(ctx context.Context, r store.Request, do func(context.Context, store.Request) error) {
 	st := a.engine.Store
+	slog.InfoContext(ctx, "urdr: running a request", "request", r.ID, "kind", r.Kind, "name", r.Name, "position", r.Position, "actor", r.Actor)
+	began := time.Now()
 	running, stop := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() {
@@ -123,7 +130,9 @@ func (a *App) runRequest(ctx context.Context, r store.Request, do func(context.C
 	var failure string
 	if err != nil {
 		failure = err.Error()
-		slog.ErrorContext(ctx, "urdr: a request failed", "request", r.ID, "kind", r.Kind, "name", r.Name, "err", err)
+		slog.ErrorContext(ctx, "urdr: a request failed", "request", r.ID, "kind", r.Kind, "name", r.Name, "took", time.Since(began), "err", err)
+	} else {
+		slog.InfoContext(ctx, "urdr: a request succeeded", "request", r.ID, "kind", r.Kind, "name", r.Name, "took", time.Since(began))
 	}
 	if err := st.FinishRequest(ctx, r.ID, failure); err != nil {
 		slog.WarnContext(ctx, "urdr: recording that a request finished failed", "request", r.ID, "err", err)

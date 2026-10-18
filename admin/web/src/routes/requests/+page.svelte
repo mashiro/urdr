@@ -68,8 +68,8 @@
 <PageHeader
 	title="Requests"
 	lead={name
-		? `Rebuilds and retries of ${name}, newest first.`
-		: 'Rebuilds and retries, newest first. A process running the projection or reactor runs each one.'}
+		? `Rebuilds, retries, resumes and skips of ${name}, newest first.`
+		: 'Rebuilds and retries, which a process running the projection or reactor runs, and the resumes and skips done at once, newest first.'}
 >
 	{#if name}<Button variant="outline" size="sm" href={links.requests()}>Show every request</Button>{/if}
 </PageHeader>
@@ -78,7 +78,7 @@
 {#if !loaded && !error}
 	<Skeleton class="h-40 rounded-lg" />
 {:else if loaded && !requests.length}
-	<Empty>No rebuild or retry was requested{name ? ` of ${name}` : ''}.</Empty>
+	<Empty>Nothing was requested{name ? ` of ${name}` : ''}.</Empty>
 {:else if requests.length}
 	<RequestTable {requests} oncancel={() => load('newest')} />
 	{#if more}

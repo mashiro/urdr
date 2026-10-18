@@ -806,24 +806,33 @@ func (s *Store) Failures(ctx context.Context) ([]store.Failure, error) {
 }
 
 // Resume implements store.Store.
-func (s *Store) Resume(ctx context.Context, projection string) error {
+func (s *Store) Resume(ctx context.Context, projection, actor string) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `DELETE FROM urdr_failures WHERE name = $1 AND stopped`, projection)
+		var at int64
+		err := tx.QueryRowContext(ctx, `DELETE FROM urdr_failures WHERE name = $1 AND stopped RETURNING position`, projection).Scan(&at)
+		if errors.Is(err, sql.ErrNoRows) {
+			return store.ErrNotStopped
+		}
 		if err != nil {
 			return err
 		}
-		if n, err := res.RowsAffected(); err != nil {
+		if err := recordDone(ctx, tx, store.RequestResume, projection, uint64(at), actor); err != nil {
 			return err
-		} else if n == 0 {
-			return store.ErrNotStopped
 		}
 		_, err = tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, channel, payloadResumed)
 		return err
 	})
 }
 
+// recordDone records a request that succeeded as it was made.
+func recordDone(ctx context.Context, tx *sql.Tx, kind store.RequestKind, name string, position uint64, actor string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO urdr_requests (kind, name, position, actor, finished_at) VALUES ($1, $2, $3, $4, now())`,
+		string(kind), name, int64(position), actor)
+	return err
+}
+
 // SkipFailed implements store.Store.
-func (s *Store) SkipFailed(ctx context.Context, projection string, position uint64) error {
+func (s *Store) SkipFailed(ctx context.Context, projection string, position uint64, actor string) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+followerLock+`)`, projection); err != nil {
 			return err
@@ -860,6 +869,9 @@ func (s *Store) SkipFailed(ctx context.Context, projection string, position uint
 			return err
 		}
 		if err := s.Skip(ctx, tx, projection, at, reason); err != nil {
+			return err
+		}
+		if err := recordDone(ctx, tx, store.RequestSkipFailed, projection, at, actor); err != nil {
 			return err
 		}
 		if err := setFollower(ctx, tx, projection, txID, at); err != nil {

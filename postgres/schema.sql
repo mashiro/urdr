@@ -97,11 +97,11 @@ CREATE TABLE IF NOT EXISTS urdr_registry (
 -- projection or reactor claims and runs it.
 CREATE TABLE IF NOT EXISTS urdr_requests (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    -- rebuild or retry.
+    -- rebuild or retry; resume or skip_failed, done when made.
     kind text NOT NULL,
     -- The projection's or reactor's name.
     name text NOT NULL,
-    -- The event to retry.
+    -- The event to retry, or the one the projection had stopped on.
     position bigint NOT NULL DEFAULT 0,
     actor text NOT NULL DEFAULT '',
     requested_at timestamptz NOT NULL DEFAULT now(),

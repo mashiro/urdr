@@ -73,6 +73,7 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 	if p := status.GetProjections()[0]; p.GetName() != "ledger" || !p.GetStopped() || p.GetBehind() != 2 {
 		t.Errorf("status = %v, want the ledger stopped 2 behind", status)
 	}
+	failing := status.GetProjections()[0].GetFailing()
 
 	got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: last.Position}.Build())
 	if err != nil {
@@ -94,6 +95,14 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 
 	if _, err := client.SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: "ledger"}.Build()); err != nil {
 		t.Fatal(err)
+	}
+	list, err := client.ListRequests(ctx, urdrv1.ListRequestsRequest_builder{Name: "ledger"}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rs := list.GetRequests(); len(rs) != 1 || rs[0].GetKind() != urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED || rs[0].GetActor() != "ops" ||
+		failing == 0 || rs[0].GetPosition() != failing || rs[0].GetState() != urdrv1.RequestState_REQUEST_STATE_SUCCEEDED {
+		t.Errorf("requests = %v, want the skip by ops", rs)
 	}
 	// The app learns of a skip in another process from the database.
 	eventually(t, "the projection resumes", func() bool { return ledger.Err() == nil })

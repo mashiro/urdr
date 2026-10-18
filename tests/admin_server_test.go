@@ -60,12 +60,15 @@ func TestServeServesAdminServiceOnTheAdminAddressAlone(t *testing.T) {
 	wantCode(t, err, connect.CodeUnimplemented)
 
 	cancel()
+	// Within the 10 seconds Serve gives the servers: a connection that has
+	// sent no request yet (one the client's transport dialed and did not
+	// use) holds up net/http's Shutdown for 5.
 	select {
 	case err := <-served:
 		if err != nil {
 			t.Errorf("Serve: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("Serve did not return after the context ended")
 	}
 }

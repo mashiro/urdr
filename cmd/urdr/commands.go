@@ -226,7 +226,7 @@ func (c *cli) requests(ctx context.Context, cmd *ucli.Command) error {
 	w := c.table("ID", "KIND", "NAME", "POSITION", "STATE", "ACTOR", "REQUESTED_AT", "FINISHED_AT", "ERROR")
 	for _, r := range res.GetRequests() {
 		var position string
-		if r.GetKind() == urdrv1.RequestKind_REQUEST_KIND_RETRY {
+		if r.GetPosition() != 0 {
 			position = strconv.FormatUint(r.GetPosition(), 10)
 		}
 		kind := strings.ToLower(strings.TrimPrefix(r.GetKind().String(), "REQUEST_KIND_"))
