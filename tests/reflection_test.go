@@ -32,9 +32,10 @@ func TestServeReflectionDescribesTheServicesAndTheEvents(t *testing.T) {
 			return next(ctx, spec, stream)
 		}
 	}
-	// Reflection streams both ways, over unencrypted HTTP/2 as Serve serves.
-	srv := httptest.NewUnstartedServer(f.app.Handler(
-		urdr.ServeAdmin(f.accounts), urdr.ServeEvents(f.accounts), urdr.ServeReflection(), urdr.Interceptors(record)))
+	// Reflection streams both ways, over unencrypted HTTP/2 as the admin
+	// server serves.
+	srv := httptest.NewUnstartedServer(f.app.AdminHandler(
+		urdr.AdminStreams(f.accounts), urdr.ServeEvents(f.accounts), urdr.ServeReflection(), urdr.Interceptors(record)))
 	srv.Config.Protocols = new(http.Protocols)
 	srv.Config.Protocols.SetUnencryptedHTTP2(true)
 	srv.Start()

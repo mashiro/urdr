@@ -89,7 +89,7 @@ These rules are in docs/API.md; keep new API consistent with them:
   must name every case; the `exhaustive` linter checks it.
 - Options are functions named `With…` (`WithCommandID`, `WithSchema`,
   `WithPartitions`); options of `app.Serve` are named for what they serve
-  (`ServeEvents`, `ServeAdmin`, `Interceptors`).
+  (`ServeEvents`, `AdminServer`, `Interceptors`).
 - Applications' SQL goes through `database/sql`, so adapters are for SQL
   databases.
 - Misusing registration (registering after `Run`, binding a message twice,

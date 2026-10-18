@@ -9,11 +9,8 @@ import (
 	"testing"
 
 	"connectrpc.com/connect/v2"
-	"connectrpc.com/connect/v2/connecthttp"
 
 	"github.com/mashiro/urdr"
-	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 )
 
 // journal records what extensions do, in order.
@@ -96,12 +93,9 @@ func TestExtensionsInterceptorsWrapTheApplications(t *testing.T) {
 		func(x *urdr.Extender) { x.Interceptors(named("b")) },
 	))
 	f.migrate(t)
-	srv := httptest.NewServer(f.app.Handler(urdr.ServeAdmin(f.accounts), urdr.Interceptors(named("application"))))
+	srv := httptest.NewServer(f.app.Handler(urdr.ServeEvents(f.accounts), urdr.Interceptors(named("application"))))
 	t.Cleanup(srv.Close)
-	admin := urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
-	if _, err := admin.GetStatus(awaitCtx(t), &urdrv1.GetStatusRequest{}); err != nil {
-		t.Fatal(err)
-	}
+	subscribePastTheEnd(awaitCtx(t), t, srv)
 	if want := []string{"a", "b", "application"}; !slices.Equal(j.list(), want) {
 		t.Errorf("interceptors ran as %v, want %v", j.list(), want)
 	}

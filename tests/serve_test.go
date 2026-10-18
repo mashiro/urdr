@@ -20,6 +20,21 @@ import (
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 )
 
+// subscribePastTheEnd calls EventService.Subscribe on the server after a
+// position that does not exist, which the service refuses once the
+// interceptors have run.
+func subscribePastTheEnd(ctx context.Context, t *testing.T, srv *httptest.Server) {
+	t.Helper()
+	client := urdrv1connect.NewEventServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
+	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{After: 99}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stream.Close() }()
+	_, err = stream.Receive()
+	wantCode(t, err, connect.CodeInvalidArgument)
+}
+
 // freeAddr returns a local address nothing listens on.
 func freeAddr(t *testing.T) string {
 	t.Helper()
@@ -113,12 +128,9 @@ func TestHandlerServesTheServicesThroughTheInterceptors(t *testing.T) {
 			return next(ctx, spec, stream)
 		}
 	}
-	srv := httptest.NewServer(f.app.Handler(urdr.ServeAdmin(f.accounts), urdr.Interceptors(count)))
+	srv := httptest.NewServer(f.app.Handler(urdr.ServeEvents(f.accounts), urdr.Interceptors(count)))
 	t.Cleanup(srv.Close)
-	admin := urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
-	if _, err := admin.GetStatus(ctx, &urdrv1.GetStatusRequest{}); err != nil {
-		t.Fatal(err)
-	}
+	subscribePastTheEnd(ctx, t, srv)
 	if calls.Load() != 1 {
 		t.Errorf("the interceptor ran %d times, want 1", calls.Load())
 	}

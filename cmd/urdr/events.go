@@ -154,7 +154,7 @@ func (b *fileBuilder) add(name string) error {
 // it needs when it could not connect.
 func (c *cli) reflectionFailed(err error) error {
 	if code := connect.CodeOf(err); code == connect.CodeUnavailable || code == connect.CodeUnknown || code == connect.CodeInternal {
-		return fmt.Errorf("reading the protos over gRPC reflection, which needs HTTP/2 (to an http:// address, without TLS, as app.Serve serves it): %w", err)
+		return fmt.Errorf("reading the protos over gRPC reflection, which needs HTTP/2 (to an http:// address, without TLS, as the admin server serves it): %w", err)
 	}
 	return fmt.Errorf("reading the protos over gRPC reflection: %w", err)
 }

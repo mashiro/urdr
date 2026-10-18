@@ -1,5 +1,5 @@
 // Command urdr operates a running urdr application through its
-// AdminService (urdr.ServeAdmin): it shows how far the background
+// AdminService (urdr.AdminServer): it shows how far the background
 // projections and reactors are, rebuilds, resumes and skips projections,
 // lists and retries skipped events, and reads streams. It decodes the
 // events it reads with the protos the application serves over gRPC
@@ -22,15 +22,15 @@
 //
 // The flags, before or after the command and its arguments, are:
 //
-//	-addr url         the application's address; $URDR_ADDR, or http://localhost:8080
-//	-H 'Name: value'  a request header, e.g. credentials for the interceptor in front of AdminService; repeatable; Host sets the host
+//	-addr url         the admin server's address; $URDR_ADDR, or http://localhost:9090
+//	-H 'Name: value'  a request header, e.g. credentials for the admin server's interceptor; repeatable; Host sets the host
 //	-json             prints what status, skipped and read show as JSON
 //	-timeout d        gives up on the command after d (1m by default; 0 never)
 //
 // It calls AdminService over Connect, on HTTP/1.1 to an http:// address and
 // on HTTP/1.1 or HTTP/2 to https://, and reads gRPC reflection over HTTP/2,
-// without TLS to an http:// address (as app.Serve serves) and with it to
-// https://.
+// without TLS to an http:// address (as the admin server serves) and with
+// it to https://.
 package main
 
 import (
@@ -100,7 +100,7 @@ var errUsage = errors.New("usage")
 // run runs the command line args and returns the exit code: 0, 1 when the
 // command failed, or 2 when the command line is wrong.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	c := &cli{addr: cmp.Or(os.Getenv("URDR_ADDR"), "http://localhost:8080"), timeout: time.Minute, stdout: stdout, stderr: stderr, usageOut: stderr}
+	c := &cli{addr: cmp.Or(os.Getenv("URDR_ADDR"), "http://localhost:9090"), timeout: time.Minute, stdout: stdout, stderr: stderr, usageOut: stderr}
 	err := c.run(ctx, args)
 	switch {
 	case err == nil, errors.Is(err, flag.ErrHelp):
@@ -264,7 +264,7 @@ commands:
 	_ = tw.Flush()
 	_, _ = fmt.Fprint(w, `
 flags, before or after the command and its arguments:
-  -addr url         the application's address; $URDR_ADDR, or http://localhost:8080
+  -addr url         the admin server's address; $URDR_ADDR, or http://localhost:9090
   -H 'Name: value'  a request header, e.g. credentials; repeatable; Host sets the host
   -json             print what status, skipped and read show as JSON
   -timeout d        give up on the command after d (1m by default; 0 never)

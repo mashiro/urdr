@@ -1,7 +1,6 @@
 package urdr_test
 
 import (
-	"net/http"
 	"net/http/httptest"
 	"testing"
 
@@ -15,11 +14,7 @@ import (
 
 func adminClient(t *testing.T, f *fixture) urdrv1connect.AdminServiceClient {
 	t.Helper()
-	mux := http.NewServeMux()
-	server := connect.NewServer()
-	urdrv1connect.RegisterAdminServiceHandler(server, urdr.NewAdminService(f.app, f.accounts))
-	connecthttp.Mount(mux, server)
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewServer(f.app.AdminHandler(urdr.AdminStreams(f.accounts)))
 	t.Cleanup(srv.Close)
 	return urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
 }
