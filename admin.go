@@ -34,6 +34,11 @@ func newAdminService(app *App, streams ...Exposed) *adminService {
 	return &adminService{app: app, streams: exposed}
 }
 
+// GetApplication implements urdrv1connect.AdminServiceHandler.
+func (s *adminService) GetApplication(context.Context, *urdrv1.GetApplicationRequest) (*urdrv1.GetApplicationResponse, error) {
+	return urdrv1.GetApplicationResponse_builder{Application: s.app.application()}.Build(), nil
+}
+
 // GetStatus implements urdrv1connect.AdminServiceHandler.
 func (s *adminService) GetStatus(ctx context.Context, _ *urdrv1.GetStatusRequest) (*urdrv1.GetStatusResponse, error) {
 	st, err := s.app.Status(ctx)

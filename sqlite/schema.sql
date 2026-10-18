@@ -71,6 +71,25 @@ CREATE TABLE IF NOT EXISTS urdr_failures (
     updated_at INTEGER NOT NULL
 );
 
+-- What the applications registered, a row for each version of each item:
+-- Run records them, and a console reading the database shows them.
+CREATE TABLE IF NOT EXISTS urdr_registry (
+    -- stream, union, projection or reactor.
+    kind TEXT NOT NULL,
+    -- The item's name, or the union's full name.
+    name TEXT NOT NULL,
+    -- The SHA-256 of data, in hex.
+    digest TEXT NOT NULL,
+    -- The urdr.v1 message describing it, in binary protobuf.
+    data BLOB NOT NULL,
+    -- urdr's version in the application that last recorded it.
+    version TEXT NOT NULL,
+    -- Unix microseconds.
+    first_seen_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    PRIMARY KEY (kind, name, digest)
+);
+
 CREATE TABLE IF NOT EXISTS urdr_schedule (
     key TEXT PRIMARY KEY,
     command TEXT NOT NULL,

@@ -187,6 +187,11 @@ commands they send and the commands they schedule. An event sent to a
 subscriber is traced in the subscription's request, linked to the command
 that appended it.
 
+Each process records what the application registered (its stream types
+with their event unions' descriptors, projections and reactors) in the
+database when it starts running, so that a console reading the database
+alone shows them and decodes the events.
+
 Operators see how far each background projection and reactor is (events
 behind, and how old the oldest of them is), whether one stopped, what was
 skipped and how many scheduled commands are overdue, as metrics, from Go,

@@ -18,6 +18,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
@@ -26,9 +27,10 @@ import (
 // App holds an application's streams and projections. Register them before
 // calling Run and serving requests.
 type App struct {
-	engine      *engine.Engine
-	telemetry   telemetry
-	streams     map[string]bool
+	engine    *engine.Engine
+	telemetry telemetry
+	// streams are the stream types' event unions' oneofs, by name.
+	streams     map[string]protoreflect.OneofDescriptor
 	projections map[string]bool
 	inline      map[string][]recordHandler
 	inlines     []*Inline
@@ -71,7 +73,7 @@ func WithCommandIDRetention(d time.Duration) Option {
 func New(s store.Store, opts ...Option) *App {
 	a := &App{
 		engine:      engine.New(s),
-		streams:     map[string]bool{},
+		streams:     map[string]protoreflect.OneofDescriptor{},
 		projections: map[string]bool{},
 		inline:      map[string][]recordHandler{},
 	}
@@ -174,7 +176,9 @@ func (c *runConfig) runs(f Follower) bool {
 // commands (all of them, or what Only and Except say, so that a process
 // serving requests and one doing the background work can be separate),
 // and purges expired command ids when a retention is set, until ctx ends.
-// Database outages are retried, not returned.
+// When it starts, it records what the App registered in the database, for
+// a console reading the database alone. Database outages are retried, not
+// returned.
 func (a *App) Run(ctx context.Context, opts ...RunOption) {
 	a.running.Store(true)
 	var c runConfig
@@ -182,7 +186,7 @@ func (a *App) Run(ctx context.Context, opts ...RunOption) {
 		opt(&c)
 	}
 	a.checkPoolSize(ctx, &c)
-	var followers []func(context.Context)
+	followers := []func(context.Context){a.record}
 	for _, b := range a.background {
 		if c.runs(b) {
 			followers = append(followers, b.run)

@@ -1,0 +1,161 @@
+package urdr_test
+
+import (
+	"context"
+	"database/sql"
+	"slices"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protodesc"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/dynamicpb"
+
+	"github.com/mashiro/urdr"
+	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/store"
+)
+
+func TestRunRecordsWhatTheAppRegistered(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixtureOn(t, partitioned)
+	ledger := urdr.NewBackground(f.app, "ledger", urdr.WithReset(func(ctx context.Context, tx *sql.Tx) error { return nil }))
+	urdr.On(ledger, f.accounts, projectLedger)
+	bonus := urdr.NewReactor(f.app, "bonus", urdr.WithPartitions(2))
+	urdr.React(bonus, f.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error { return nil })
+	f.migrate(t, ledgerTable)
+	s := f.another()
+	run(t, f.app)
+
+	var entries []store.RegistryEntry
+	eventually(t, "Run records the registry", func() bool {
+		var err error
+		if entries, err = s.Registry(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return len(entries) > 0
+	})
+	type key struct {
+		kind store.Kind
+		name string
+	}
+	var keys []key
+	data := map[key][]byte{}
+	for _, e := range entries {
+		k := key{e.Kind, e.Name}
+		keys = append(keys, k)
+		data[k] = e.Data
+		if e.Digest == "" || e.FirstSeenAt.IsZero() || e.LastSeenAt.IsZero() {
+			t.Errorf("entry = %+v, want a digest and times", e)
+		}
+	}
+	want := []key{
+		{store.KindProjection, "balances"}, {store.KindProjection, "ledger"},
+		{store.KindReactor, "bonus"},
+		{store.KindStreamType, "account"},
+		{store.KindUnion, "urdrtest.v1.AccountEvent"},
+	}
+	if !slices.Equal(keys, want) {
+		t.Fatalf("entries = %v, want %v", keys, want)
+	}
+
+	var p urdrv1.Projection
+	if err := proto.Unmarshal(data[key{store.KindProjection, "ledger"}], &p); err != nil || !p.GetBackground() || !p.GetRebuildable() {
+		t.Errorf("ledger = %v, %v; want a background projection that can be rebuilt", &p, err)
+	}
+	var r urdrv1.Reactor
+	if err := proto.Unmarshal(data[key{store.KindReactor, "bonus"}], &r); err != nil || r.GetPartitions() != 2 {
+		t.Errorf("bonus = %v, %v; want 2 partitions", &r, err)
+	}
+	var st urdrv1.StreamType
+	if err := proto.Unmarshal(data[key{store.KindStreamType, "account"}], &st); err != nil ||
+		st.GetUnion() != "urdrtest.v1.AccountEvent" || !slices.Contains(st.GetCases(), "deposited") {
+		t.Errorf("account = %v, %v; want its union and cases", &st, err)
+	}
+
+	// The union's files decode its events without the application's code.
+	var u urdrv1.EventUnion
+	if err := proto.Unmarshal(data[key{store.KindUnion, "urdrtest.v1.AccountEvent"}], &u); err != nil {
+		t.Fatal(err)
+	}
+	files, err := protodesc.NewFiles(u.GetFiles())
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc, err := files.FindDescriptorByName(protoreflect.FullName(u.GetName()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 5}.Build()}.Build()
+	raw, err := proto.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded := dynamicpb.NewMessage(desc.(protoreflect.MessageDescriptor))
+	if err := proto.Unmarshal(raw, decoded); err != nil {
+		t.Fatal(err)
+	}
+	amount := decoded.Get(decoded.Descriptor().Fields().ByName("deposited")).Message()
+	if got := amount.Get(amount.Descriptor().Fields().ByName("amount")).Int(); got != 5 {
+		t.Errorf("decoded amount = %d, want 5", got)
+	}
+
+	// GetApplication reports the same.
+	res, err := adminClient(t, f).GetApplication(ctx, &urdrv1.GetApplicationRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := res.GetApplication()
+	if len(app.GetProjections()) != 2 || !proto.Equal(app.GetProjections()[1], &p) || !proto.Equal(app.GetReactors()[0], &r) ||
+		!proto.Equal(app.GetStreamTypes()[0], &st) || !proto.Equal(app.GetUnions()[0], &u) {
+		t.Errorf("GetApplication = %v, want what Run recorded", app)
+	}
+}
+
+func TestTheRegistryReturnsTheVersionInUse(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	f.migrate(t)
+	s := f.another()
+	entries := func(digest string) []store.RegistryEntry {
+		return []store.RegistryEntry{
+			{Kind: store.KindProjection, Name: "p", Digest: digest, Data: []byte(digest), Version: "v" + digest},
+			{Kind: store.KindUnion, Name: "u", Digest: digest, Data: []byte(digest), Version: "v" + digest},
+		}
+	}
+	inUse := func(want string) {
+		t.Helper()
+		got, err := s.Registry(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var digests []string
+		for _, e := range got {
+			digests = append(digests, string(e.Kind)+":"+e.Digest)
+		}
+		if w := []string{"projection:" + want[:1], "union:" + want[1:]}; !slices.Equal(digests, w) {
+			t.Errorf("registry = %v, want %v", digests, w)
+		}
+	}
+	register := func(digest string) {
+		t.Helper()
+		// Each after the clock moved on, which SQLite's times need.
+		time.Sleep(20 * time.Millisecond)
+		if err := s.Register(ctx, entries(digest)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	register("a")
+	inUse("aa")
+	register("b")
+	inUse("bb")
+	// An older version recorded again (a rollback, or an old process
+	// restarting) is the projection in use, while the union stays the
+	// newest, which reads older events too.
+	register("a")
+	inUse("ab")
+}

@@ -49,7 +49,7 @@ func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, 
 	if t := reflect.TypeFor[S](); t.Kind() == reflect.Pointer || t.Kind() == reflect.Interface {
 		panic(fmt.Sprintf("urdr: stream type %q has the state %v, whose zero value is nil; use a struct type", typ, t))
 	}
-	if app.streams[typ] {
+	if _, ok := app.streams[typ]; ok {
 		panic(fmt.Sprintf("urdr: stream type %q is already registered", typ))
 	}
 	var zero E
@@ -58,7 +58,7 @@ func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, 
 	if oneofs.Len() != 1 || oneofs.Get(0).IsSynthetic() || oneofs.Get(0).Fields().Len() != desc.Fields().Len() {
 		panic(fmt.Sprintf("urdr: %s must hold its events in one oneof and nothing else", desc.FullName()))
 	}
-	app.streams[typ] = true
+	app.streams[typ] = oneofs.Get(0)
 	return &Stream[S, E]{app: app, typ: typ, oneof: oneofs.Get(0)}
 }
 
