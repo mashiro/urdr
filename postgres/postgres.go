@@ -1118,7 +1118,7 @@ func (s *Store) Registry(ctx context.Context) ([]store.RegistryEntry, error) {
 // a request is running or expired is judged by the database's clock.
 var requestColumns = `id, kind, name, position, actor, requested_at, finished_at, canceled, error,
 	coalesce(claimed_until > now(), false),
-	requested_at <= now() - ` + strconv.FormatInt(store.RequestExpiry.Microseconds(), 10) + ` * interval '1 microsecond'`
+	claimed_until IS NULL AND requested_at <= now() - ` + strconv.FormatInt(store.RequestExpiry.Microseconds(), 10) + ` * interval '1 microsecond'`
 
 func scanRequest(row interface{ Scan(...any) error }) (store.Request, error) {
 	var r store.Request
@@ -1171,8 +1171,8 @@ func (s *Store) ClaimRequests(ctx context.Context, names []string, limit int) ([
 	rows, err := s.db.QueryContext(ctx, `
 		WITH pending AS (
 			SELECT id AS pending_id FROM urdr_requests
-			WHERE finished_at IS NULL AND name = ANY ($1::text[]) AND (claimed_until IS NULL OR claimed_until <= now())
-				AND requested_at > now() - $3 * interval '1 microsecond'
+			WHERE finished_at IS NULL AND name = ANY ($1::text[])
+				AND (claimed_until IS NULL AND requested_at > now() - $3 * interval '1 microsecond' OR claimed_until <= now())
 			ORDER BY id LIMIT $2 FOR UPDATE SKIP LOCKED
 		)
 		UPDATE urdr_requests r SET claimed_until = now() + $4 * interval '1 microsecond'
@@ -1193,7 +1193,10 @@ func (s *Store) ExtendRequest(ctx context.Context, id uint64) error {
 
 // FinishRequest implements store.Store.
 func (s *Store) FinishRequest(ctx context.Context, id uint64, failure string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE urdr_requests SET finished_at = now(), claimed_until = NULL, error = nullif($2, '') WHERE id = $1 AND finished_at IS NULL`,
+	// Over a cancel made while its claim had run out, since it ran anyway.
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE urdr_requests SET finished_at = now(), canceled = false, error = nullif($2, '')
+		WHERE id = $1 AND (finished_at IS NULL OR canceled AND claimed_until IS NOT NULL)`,
 		int64(id), failure)
 	return err
 }
@@ -1202,8 +1205,8 @@ func (s *Store) FinishRequest(ctx context.Context, id uint64, failure string) er
 func (s *Store) CancelRequest(ctx context.Context, id uint64) error {
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE urdr_requests SET finished_at = now(), canceled = true
-		WHERE id = $1 AND finished_at IS NULL AND (claimed_until IS NULL OR claimed_until <= now())
-			AND requested_at > now() - $2 * interval '1 microsecond'`, int64(id), store.RequestExpiry.Microseconds())
+		WHERE id = $1 AND finished_at IS NULL
+			AND (claimed_until IS NULL AND requested_at > now() - $2 * interval '1 microsecond' OR claimed_until <= now())`, int64(id), store.RequestExpiry.Microseconds())
 	if err != nil {
 		return err
 	}
@@ -1220,7 +1223,7 @@ func (s *Store) Requests(ctx context.Context, f store.RequestFilter) ([]store.Re
 	limit := sql.NullInt64{Int64: int64(f.Limit), Valid: f.Limit > 0}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT `+requestColumns+` FROM urdr_requests
-		WHERE ($1 = 0 OR id = $1) AND ($2 = '' OR name = $2) AND ($3 = 0 OR id < $3)
+		WHERE ($1::bigint = 0 OR id = $1::bigint) AND ($2 = '' OR name = $2) AND ($3::bigint = 0 OR id < $3::bigint)
 		ORDER BY id DESC LIMIT $4`, int64(f.ID), f.Name, int64(f.Before), limit)
 	if err != nil {
 		return nil, err
@@ -1233,7 +1236,7 @@ func (s *Store) PurgeRequests(ctx context.Context, age time.Duration) error {
 	_, err := s.db.ExecContext(ctx, `
 		DELETE FROM urdr_requests
 		WHERE requested_at < now() - $1 * interval '1 microsecond'
-			AND (finished_at IS NOT NULL OR (claimed_until IS NULL OR claimed_until <= now()) AND requested_at <= now() - $2 * interval '1 microsecond')`,
+			AND (finished_at IS NOT NULL OR claimed_until IS NULL AND requested_at <= now() - $2 * interval '1 microsecond')`,
 		age.Microseconds(), store.RequestExpiry.Microseconds())
 	return err
 }

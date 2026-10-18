@@ -199,7 +199,7 @@ func (r *Reactor) Retry(ctx context.Context, position uint64) error {
 	case err == nil:
 		return nil
 	case errors.Is(err, store.ErrNotSkipped):
-		return connect.Errorf(connect.CodeNotFound, "%s did not skip the event at %d", r.name, position)
+		return notSkipped(r.name, position)
 	case errors.As(err, new(engine.ApplyError)):
 		return connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
 	default:

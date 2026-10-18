@@ -112,6 +112,9 @@ func (c *cli) await(ctx context.Context, cmd *ucli.Command, id uint64) error {
 	}
 	for {
 		res, err := c.admin().GetRequest(ctx, urdrv1.GetRequestRequest_builder{Id: id}.Build())
+		if err != nil && ctx.Err() != nil {
+			return fmt.Errorf("request %d has not finished, and goes on: %w", id, ctx.Err())
+		}
 		if err != nil {
 			return fmt.Errorf("request %d: %w", id, err)
 		}

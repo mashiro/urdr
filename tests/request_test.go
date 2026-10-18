@@ -148,7 +148,7 @@ func TestARequestNoProcessRunsCanBeCanceled(t *testing.T) {
 	wantCode(t, err, connect.CodeFailedPrecondition)
 	_, err = client.RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{Name: "ledger", Position: 1}.Build())
 	wantCode(t, err, connect.CodeNotFound)
-	_, err = client.GetRequest(ctx, urdrv1.GetRequestRequest_builder{Id: 999}.Build())
+	_, err = client.GetRequest(ctx, urdrv1.GetRequestRequest_builder{Id: 1 << 40}.Build())
 	wantCode(t, err, connect.CodeNotFound)
 }
 
@@ -230,5 +230,30 @@ func TestTheStoreClaimsARequestOnce(t *testing.T) {
 	}
 	if rs, err := s.Requests(ctx, store.RequestFilter{}); err != nil || len(rs) != 1 || rs[0].Name != "q" || rs[0].State != store.RequestPending {
 		t.Errorf("requests after purging = %+v, %v; want q's, pending", rs, err)
+	}
+}
+
+func TestARetryWhoseHandlerFindsNothingFails(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	ledger := urdr.NewBackground(f.app, "ledger")
+	urdr.On(ledger, f.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error {
+		return connect.Errorf(connect.CodeNotFound, "no such row")
+	})
+	f.migrate(t)
+	run(t, f.app)
+	client := adminClient(t, f)
+	res := deposits(t, f, 1)
+	eventually(t, "the projection stops", func() bool { return ledger.Err() != nil })
+	if err := ledger.SkipFailed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	retried, err := client.RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{Name: "ledger", Position: res.Position}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := awaitRequest(t, client, retried.GetRequestId()); r.GetState() != urdrv1.RequestState_REQUEST_STATE_FAILED {
+		t.Errorf("request = %v, want it failed", r)
 	}
 }

@@ -1071,7 +1071,7 @@ func scanRequest(row interface{ Scan(...any) error }, at int64) (store.Request, 
 		r.State = store.RequestSucceeded
 	case claimed.Valid && claimed.Int64 > at:
 		r.State = store.RequestRunning
-	case requested <= at-store.RequestExpiry.Microseconds():
+	case !claimed.Valid && requested <= at-store.RequestExpiry.Microseconds():
 		r.State = store.RequestExpired
 	default:
 		r.State = store.RequestPending
@@ -1106,8 +1106,8 @@ func (s *Store) ClaimRequests(ctx context.Context, names []string, limit int) ([
 			UPDATE urdr_requests SET claimed_until = ?1 + ?2
 			WHERE id IN (
 				SELECT id FROM urdr_requests
-				WHERE finished_at IS NULL AND name IN (SELECT value FROM json_each(?3)) AND (claimed_until IS NULL OR claimed_until <= ?1)
-					AND requested_at > ?1 - ?4
+				WHERE finished_at IS NULL AND name IN (SELECT value FROM json_each(?3))
+					AND (claimed_until IS NULL AND requested_at > ?1 - ?4 OR claimed_until <= ?1)
 				ORDER BY id LIMIT ?5)
 			RETURNING `+requestColumns, at, store.RequestClaim.Microseconds(), string(names), store.RequestExpiry.Microseconds(), limit)
 		if err != nil {
@@ -1132,7 +1132,11 @@ func (s *Store) ExtendRequest(ctx context.Context, id uint64) error {
 // FinishRequest implements store.Store.
 func (s *Store) FinishRequest(ctx context.Context, id uint64, failure string) error {
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE urdr_requests SET finished_at = ?, claimed_until = NULL, error = nullif(?, '') WHERE id = ? AND finished_at IS NULL`,
+		// Over a cancel made while its claim had run out, since it ran
+		// anyway.
+		_, err := tx.ExecContext(ctx, `
+			UPDATE urdr_requests SET finished_at = ?, canceled = 0, error = nullif(?, '')
+			WHERE id = ? AND (finished_at IS NULL OR canceled AND claimed_until IS NOT NULL)`,
 			now(), failure, int64(id))
 		return err
 	})
@@ -1144,7 +1148,7 @@ func (s *Store) CancelRequest(ctx context.Context, id uint64) error {
 		at := now()
 		res, err := tx.ExecContext(ctx, `
 			UPDATE urdr_requests SET finished_at = ?1, canceled = 1
-			WHERE id = ?2 AND finished_at IS NULL AND (claimed_until IS NULL OR claimed_until <= ?1) AND requested_at > ?1 - ?3`,
+			WHERE id = ?2 AND finished_at IS NULL AND (claimed_until IS NULL AND requested_at > ?1 - ?3 OR claimed_until <= ?1)`,
 			at, int64(id), store.RequestExpiry.Microseconds())
 		if err != nil {
 			return err
@@ -1182,7 +1186,7 @@ func (s *Store) PurgeRequests(ctx context.Context, age time.Duration) error {
 		_, err := tx.ExecContext(ctx, `
 			DELETE FROM urdr_requests
 			WHERE requested_at < ?1 - ?2
-				AND (finished_at IS NOT NULL OR (claimed_until IS NULL OR claimed_until <= ?1) AND requested_at <= ?1 - ?3)`,
+				AND (finished_at IS NOT NULL OR claimed_until IS NULL AND requested_at <= ?1 - ?3)`,
 			at, age.Microseconds(), store.RequestExpiry.Microseconds())
 		return err
 	})

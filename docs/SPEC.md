@@ -222,6 +222,10 @@ Not built now; the design only keeps it open:
 - A due scheduled command is claimed by the process that runs it, so two
   processes do not both run it; a claim left by a process that stopped
   runs out after a minute.
+- An operator's request to rebuild a projection or retry a skipped event
+  is a row in the database, claimed the same way by a process running the
+  projection or reactor, which extends its claim while it runs; the admin
+  service never reaches a process directly.
 
 ## Not in scope
 

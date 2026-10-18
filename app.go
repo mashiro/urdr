@@ -177,7 +177,10 @@ func (c *runConfig) runs(f Follower) bool {
 // serving requests and one doing the background work can be separate),
 // and purges expired command ids when a retention is set, until ctx ends.
 // When it starts, it records what the App registered in the database, for
-// a console reading the database alone. Database outages are retried, not
+// a console reading the database alone. It runs the operators' requests
+// (AdminService's rebuilds and retries) for every inline projection and
+// for the background projections and reactors it runs, one at a time,
+// and purges old finished ones. Database outages are retried, not
 // returned.
 func (a *App) Run(ctx context.Context, opts ...RunOption) {
 	a.running.Store(true)

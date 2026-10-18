@@ -2,6 +2,7 @@ package urdr
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -57,7 +58,7 @@ func (a *App) requestWork(c *runConfig) map[string]func(context.Context, store.R
 // earlier run of the request (whose finish was not recorded) or another
 // retry applied it.
 func retried(err error) error {
-	if connect.CodeOf(err) == connect.CodeNotFound {
+	if errors.Is(err, store.ErrNotSkipped) {
 		return nil
 	}
 	return err

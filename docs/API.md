@@ -920,7 +920,8 @@ and records how it ended. `GetRequest` and `ListRequests` report it,
 claimed within a day expires; the actor `urdr.WithActor` names in the
 admin server's interceptors is recorded with it. A request whose process
 stops is claimed again once its claim runs out, a minute later; a retry
-whose event is no longer skipped then succeeds. Finished requests are
+whose event is no longer skipped then succeeds. A process runs one
+request at a time, so a request waits behind a long rebuild there. Finished requests are
 kept for 30 days.
 
 ```go

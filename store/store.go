@@ -237,8 +237,9 @@ type Store interface {
 	// ExtendRequest claims the running request for RequestClaim more.
 	ExtendRequest(ctx context.Context, id uint64) error
 
-	// FinishRequest records that the request succeeded, or failed with
-	// the error when it is not empty.
+	// FinishRequest records that the claimed request succeeded, or failed
+	// with the error when it is not empty, also when it was canceled
+	// while its claim had run out.
 	FinishRequest(ctx context.Context, id uint64, failure string) error
 
 	// CancelRequest cancels a pending request (ErrNotPending when it is
