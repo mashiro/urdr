@@ -30,10 +30,10 @@ func newApp(t *testing.T, opts ...urdrotel.Option) *urdr.App {
 	return app
 }
 
-// getStatus calls AdminService.GetStatus through the App's Handler.
+// getStatus calls AdminService.GetStatus through the App's AdminHandler.
 func getStatus(t *testing.T, app *urdr.App) {
 	t.Helper()
-	srv := httptest.NewServer(app.Handler(urdr.ServeAdmin()))
+	srv := httptest.NewServer(app.AdminHandler())
 	t.Cleanup(srv.Close)
 	admin := urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
 	if _, err := admin.GetStatus(t.Context(), &urdrv1.GetStatusRequest{}); err != nil {

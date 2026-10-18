@@ -13,32 +13,30 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// AdminService operates an application over Connect: its status, its
-// projections, skipped events and the streams of the stream types it
-// exposes. Mount it with urdrv1connect.RegisterAdminServiceHandler, only
-// behind an interceptor that lets operators alone in. What it does to a
-// projection's state in memory (resuming one, its error) is the serving
-// process's.
-type AdminService struct {
+// adminService operates an application over Connect (AdminServer): its
+// status, its projections, skipped events and the streams of the stream
+// types AdminStreams names. What it does to a projection's state in memory
+// (resuming one, its error) is the serving process's.
+type adminService struct {
 	app     *App
 	streams map[string]exposure
 }
 
-var _ urdrv1connect.AdminServiceHandler = (*AdminService)(nil)
+var _ urdrv1connect.AdminServiceHandler = (*adminService)(nil)
 
-// NewAdminService returns an AdminService that reads the streams of the
+// newAdminService returns an adminService that reads the streams of the
 // stream types it exposes.
-func NewAdminService(app *App, streams ...Exposed) *AdminService {
+func newAdminService(app *App, streams ...Exposed) *adminService {
 	exposed := map[string]exposure{}
 	for _, s := range streams {
 		x := s.exposed()
 		exposed[x.typ] = x
 	}
-	return &AdminService{app: app, streams: exposed}
+	return &adminService{app: app, streams: exposed}
 }
 
 // GetStatus implements urdrv1connect.AdminServiceHandler.
-func (s *AdminService) GetStatus(ctx context.Context, _ *urdrv1.GetStatusRequest) (*urdrv1.GetStatusResponse, error) {
+func (s *adminService) GetStatus(ctx context.Context, _ *urdrv1.GetStatusRequest) (*urdrv1.GetStatusResponse, error) {
 	st, err := s.app.Status(ctx)
 	if err != nil {
 		return nil, err
@@ -71,7 +69,7 @@ func progressMessages(ps []Progress) []*urdrv1.Progress {
 }
 
 // RebuildProjection implements urdrv1connect.AdminServiceHandler.
-func (s *AdminService) RebuildProjection(ctx context.Context, req *urdrv1.RebuildProjectionRequest) (*urdrv1.RebuildProjectionResponse, error) {
+func (s *adminService) RebuildProjection(ctx context.Context, req *urdrv1.RebuildProjectionRequest) (*urdrv1.RebuildProjectionResponse, error) {
 	for _, p := range s.app.inlines {
 		if p.name == req.GetName() {
 			return &urdrv1.RebuildProjectionResponse{}, p.Rebuild(ctx)
@@ -85,7 +83,7 @@ func (s *AdminService) RebuildProjection(ctx context.Context, req *urdrv1.Rebuil
 }
 
 // ResumeProjection implements urdrv1connect.AdminServiceHandler.
-func (s *AdminService) ResumeProjection(_ context.Context, req *urdrv1.ResumeProjectionRequest) (*urdrv1.ResumeProjectionResponse, error) {
+func (s *adminService) ResumeProjection(_ context.Context, req *urdrv1.ResumeProjectionRequest) (*urdrv1.ResumeProjectionResponse, error) {
 	b, err := s.background(req.GetName())
 	if err != nil {
 		return nil, err
@@ -95,7 +93,7 @@ func (s *AdminService) ResumeProjection(_ context.Context, req *urdrv1.ResumePro
 }
 
 // SkipFailedEvent implements urdrv1connect.AdminServiceHandler.
-func (s *AdminService) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFailedEventRequest) (*urdrv1.SkipFailedEventResponse, error) {
+func (s *adminService) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFailedEventRequest) (*urdrv1.SkipFailedEventResponse, error) {
 	b, err := s.background(req.GetName())
 	if err != nil {
 		return nil, err
@@ -104,7 +102,7 @@ func (s *AdminService) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFail
 }
 
 // ListSkippedEvents implements urdrv1connect.AdminServiceHandler.
-func (s *AdminService) ListSkippedEvents(ctx context.Context, req *urdrv1.ListSkippedEventsRequest) (*urdrv1.ListSkippedEventsResponse, error) {
+func (s *adminService) ListSkippedEvents(ctx context.Context, req *urdrv1.ListSkippedEventsRequest) (*urdrv1.ListSkippedEventsResponse, error) {
 	f, err := s.follower(req.GetName())
 	if err != nil {
 		return nil, err
@@ -121,7 +119,7 @@ func (s *AdminService) ListSkippedEvents(ctx context.Context, req *urdrv1.ListSk
 }
 
 // RetrySkippedEvent implements urdrv1connect.AdminServiceHandler.
-func (s *AdminService) RetrySkippedEvent(ctx context.Context, req *urdrv1.RetrySkippedEventRequest) (*urdrv1.RetrySkippedEventResponse, error) {
+func (s *adminService) RetrySkippedEvent(ctx context.Context, req *urdrv1.RetrySkippedEventRequest) (*urdrv1.RetrySkippedEventResponse, error) {
 	f, err := s.follower(req.GetName())
 	if err != nil {
 		return nil, err
@@ -133,7 +131,7 @@ func (s *AdminService) RetrySkippedEvent(ctx context.Context, req *urdrv1.RetryS
 const defaultPage = 100
 
 // ReadStream implements urdrv1connect.AdminServiceHandler.
-func (s *AdminService) ReadStream(ctx context.Context, req *urdrv1.ReadStreamRequest) (*urdrv1.ReadStreamResponse, error) {
+func (s *adminService) ReadStream(ctx context.Context, req *urdrv1.ReadStreamRequest) (*urdrv1.ReadStreamResponse, error) {
 	x, ok := s.streams[req.GetStreamType()]
 	if !ok {
 		return nil, connect.Errorf(connect.CodeNotFound, "no stream type %q is exposed", req.GetStreamType())
@@ -156,7 +154,7 @@ func (s *AdminService) ReadStream(ctx context.Context, req *urdrv1.ReadStreamReq
 	return urdrv1.ReadStreamResponse_builder{Events: events}.Build(), nil
 }
 
-func (s *AdminService) background(name string) (*Background, error) {
+func (s *adminService) background(name string) (*Background, error) {
 	for _, b := range s.app.background {
 		if b.name == name {
 			return b, nil
@@ -171,7 +169,7 @@ type follower interface {
 	Retry(ctx context.Context, position uint64) error
 }
 
-func (s *AdminService) follower(name string) (follower, error) {
+func (s *adminService) follower(name string) (follower, error) {
 	for _, r := range s.app.reactors {
 		if r.name == name {
 			return r, nil
