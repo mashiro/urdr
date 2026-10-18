@@ -420,8 +420,8 @@ func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Resul
 // correlation id of ctx. The authorization check (WithAuthorization)
 // runs on ctx before scheduling and again when the command runs, where a
 // denial is recorded as the id's outcome.
-// Unschedule cancels it. A command a reaction schedules uses Schedule,
-// whose ids come from the event.
+// Unschedule cancels it. A reaction sets a timer with Schedule instead,
+// which Cancel cancels.
 func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time, cmd C) error {
 	if id == "" {
 		return connect.NewError(connect.CodeInvalidArgument, "a scheduled command needs an id")
@@ -433,7 +433,7 @@ func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time,
 	if err != nil {
 		return engine.Failure(err)
 	}
-	err = c.app.engine.Store.Schedule(ctx, nil, store.Scheduled{
+	err = c.app.engine.Store.Schedule(ctx, store.Scheduled{
 		Key: appKey(id), Command: c.name, Data: data, Due: at, TraceContext: traceparent(ctx), Origin: originFrom(ctx),
 	})
 	if err != nil {
@@ -451,18 +451,45 @@ func (c *Command[S, C]) Unschedule(ctx context.Context, id string) error {
 	return nil
 }
 
-// Schedule makes Run send the command at a time, on behalf of a reaction:
-// the schedule is stored with the reaction's progress once the reaction
-// ends (not if it fails), and the command carries an id derived from the
-// reaction's event.
-func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, at time.Time, cmd C) error {
+// Schedule sets the reactor's timer named by id to send the command at a
+// time, on behalf of a reaction, in place of what the timer was set to
+// send if it has not sent it yet. The timer is one of the reactor's, with
+// the command's message type, whatever the reactor's partitions: the same
+// id names another timer for another reactor or command. The change is
+// stored with the reaction's progress once the reaction ends (not if it
+// fails), and the command carries an id derived from the reaction's event,
+// so a timer that sent its command, or was canceled, can be set again by a
+// later event's reaction. A change from an event at an earlier position
+// than the timer's last change, or the same event again, is ignored, so
+// reacting to events again does not undo later changes; within one
+// reaction the last change wins. A command the timer already started to
+// send is not stopped.
+func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at time.Time, cmd C) error {
+	if id == "" {
+		return connect.NewError(connect.CodeInvalidArgument, "a timer needs an id")
+	}
 	data, err := proto.Marshal(cmd)
 	if err != nil {
 		return err
 	}
 	rc := cause.reaction()
-	rc.scheduled = append(rc.scheduled, store.Scheduled{
+	rc.changeTimer(c.name, id, &store.Scheduled{
 		Key: rc.nextKey(), Command: c.name, Data: data, Due: at, TraceContext: traceparent(ctx), Origin: rc.origin,
 	})
+	return nil
+}
+
+// Cancel cancels the reactor's timer that Schedule set under id, on behalf
+// of a reaction, if it has not sent its command yet; it is not an error
+// when the timer is not set. As with Schedule, the cancellation is stored
+// with the reaction's progress, the last change in a reaction wins, and
+// one from an event at an earlier position than the timer's last change,
+// or the same event again, is ignored. A command the timer already started to send is not stopped,
+// and what it did is not undone, but it is not tried again if it fails.
+func (c *Command[S, C]) Cancel(_ context.Context, cause Cause, id string) error {
+	if id == "" {
+		return connect.NewError(connect.CodeInvalidArgument, "a timer needs an id")
+	}
+	cause.reaction().changeTimer(c.name, id, nil)
 	return nil
 }

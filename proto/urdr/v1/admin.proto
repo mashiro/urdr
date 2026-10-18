@@ -426,6 +426,11 @@ message ScheduledCommand {
   uint64 caused_by = 8;
   string correlation_id = 9;
   string actor = 10;
+  // The reactor's timer it is scheduled under: the reactor's name (with %
+  // and / in it written %25 and %2F), the command message's full name and
+  // the application's id, joined by /; empty for a command a request
+  // scheduled.
+  string timer = 11;
 }
 
 message CancelScheduledCommandRequest {

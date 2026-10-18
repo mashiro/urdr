@@ -179,6 +179,10 @@
 										{/if}
 									</div>
 									<dl class="grid flex-[1_1_280px] content-start grid-cols-[8rem_minmax(0,1fr)] gap-x-4 gap-y-2">
+										{#if c.timer}
+											<dt class="text-muted-foreground">Timer</dt>
+											<dd class="font-mono break-all">{c.timer}</dd>
+										{/if}
 										<dt class="text-muted-foreground">Due</dt>
 										<dd>{clock(c.dueAt)}</dd>
 										{#if putOff(c)}

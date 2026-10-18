@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -108,19 +110,22 @@ type cause struct {
 	issued   int
 	// origin is what the commands carry on to their events.
 	origin store.Origin
-	// scheduled are the commands the reaction scheduled, and skipped why it
-	// gave up on the event (empty if it did not): stored once the reaction
-	// ends, so that nothing is written while it runs.
-	scheduled []store.Scheduled
-	skipped   string
+	// timers are the reaction's last change to each of the reactor's
+	// timers it changed, by timer, and skipped why it gave up on the event
+	// (empty if it did not): stored once the reaction ends, so that nothing
+	// is written while it runs.
+	timers  map[string]store.TimerChange
+	skipped string
 }
 
-// write stores what the reaction scheduled and gave up on (under the
-// reactor's name, whatever its partition).
+// write stores the reaction's timer changes and what it gave up on (under
+// the reactor's name, whatever its partition).
 func (c *cause) write(s store.Store) func(context.Context, *sql.Tx) error {
 	return func(ctx context.Context, tx *sql.Tx) error {
-		for _, sc := range c.scheduled {
-			if err := s.Schedule(ctx, tx, sc); err != nil {
+		// In the timers' order, so that two transactions changing the same
+		// timers do not wait for each other.
+		for _, name := range slices.Sorted(maps.Keys(c.timers)) {
+			if err := s.ChangeTimer(ctx, tx, c.timers[name]); err != nil {
 				return err
 			}
 		}
@@ -135,6 +140,26 @@ func (c *cause) nextKey() string {
 	c.issued++
 	return reactionKey(c.reactor, c.position, c.issued)
 }
+
+// changeTimer changes the reactor's timer of the command named command
+// with the application's id, in place of the reaction's earlier change to
+// it; sc is nil to cancel it.
+func (c *cause) changeTimer(command, id string, sc *store.Scheduled) {
+	name := timerName(c.reactor, command, id)
+	if c.timers == nil {
+		c.timers = map[string]store.TimerChange{}
+	}
+	c.timers[name] = store.TimerChange{Timer: name, Position: c.position, Schedule: sc}
+}
+
+// timerName names a reactor's timer: the reactor's name, with % and /
+// escaped so that it holds no /, the command message's full name, which
+// holds none, and then the application's id.
+func timerName(reactor, command, id string) string {
+	return timerEscaper.Replace(reactor) + "/" + command + "/" + id
+}
+
+var timerEscaper = strings.NewReplacer("%", "%25", "/", "%2F")
 
 // React makes the reactor handle the stream type's events with fn.
 func React[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], fn func(ctx context.Context, r Reaction[E]) error) {
@@ -183,7 +208,9 @@ func (r *Reactor) Skipped(ctx context.Context) ([]Skipped, error) {
 // Retry reacts to an event the reactor gave up on, now, and forgets that it
 // did when the reaction succeeds; a reaction that skips it again records
 // the new error. It is NotFound when the event was not skipped. Commands
-// the reaction sent before keep their ids, so they do not run again. As in
+// the reaction sent before keep their ids, so they do not run again, and
+// its changes to a timer that the skipped reaction or a later event
+// changed are ignored. As in
 // Run, nothing is written while the reaction runs, and two retries of the
 // reactor do not run at once.
 func (r *Reactor) Retry(ctx context.Context, position uint64) error {

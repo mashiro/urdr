@@ -160,8 +160,12 @@ background work has caught up.
 - **Process managers** react to events by issuing commands, possibly after
   a timer (e.g. after an order is placed, reduce the stock). The commands
   carry ids derived from the triggering event, so a retried reaction does
-  not run a command twice. A request can set such a timer too, under a
-  command id of its own, and cancel it.
+  not run a command twice. A reactor names its timers with the
+  application's ids (an order's id), so a later event moves or cancels a
+  timer by that id, in the same transaction as the reactor's progress;
+  reacting to an earlier event again does not undo a later change. A
+  request can set such a timer too, under a command id of its own, and
+  cancel it.
 - **Subscriptions**: other services follow the events over a Connect
   streaming RPC, from a position they keep, optionally only some stream
   types or events. A Go package does a subscriber's bookkeeping (its

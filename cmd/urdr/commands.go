@@ -101,9 +101,9 @@ func (c *cli) scheduled(ctx context.Context, cmd *ucli.Command) error {
 	if c.json {
 		return c.printJSON(res, protojson.MarshalOptions{})
 	}
-	w := c.table("KEY", "COMMAND", "DUE_AT", "NEXT_AT", "ATTEMPTS", "ACTOR")
+	w := c.table("KEY", "TIMER", "COMMAND", "DUE_AT", "NEXT_AT", "ATTEMPTS", "ACTOR")
 	for _, sc := range res.GetCommands() {
-		row(w, sc.GetKey(), sc.GetCommand(), timeText(sc.GetDueAt()), timeText(sc.GetNextAt()), sc.GetAttempts(), sc.GetActor())
+		row(w, sc.GetKey(), sc.GetTimer(), sc.GetCommand(), timeText(sc.GetDueAt()), timeText(sc.GetNextAt()), sc.GetAttempts(), sc.GetActor())
 	}
 	return w.Flush()
 }

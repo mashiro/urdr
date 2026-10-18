@@ -3511,6 +3511,7 @@ type ScheduledCommand struct {
 	xxx_hidden_CausedBy      uint64                 `protobuf:"varint,8,opt,name=caused_by,json=causedBy,proto3"`
 	xxx_hidden_CorrelationId string                 `protobuf:"bytes,9,opt,name=correlation_id,json=correlationId,proto3"`
 	xxx_hidden_Actor         string                 `protobuf:"bytes,10,opt,name=actor,proto3"`
+	xxx_hidden_Timer         string                 `protobuf:"bytes,11,opt,name=timer,proto3"`
 	unknownFields            protoimpl.UnknownFields
 	sizeCache                protoimpl.SizeCache
 }
@@ -3610,6 +3611,13 @@ func (x *ScheduledCommand) GetActor() string {
 	return ""
 }
 
+func (x *ScheduledCommand) GetTimer() string {
+	if x != nil {
+		return x.xxx_hidden_Timer
+	}
+	return ""
+}
+
 func (x *ScheduledCommand) SetKey(v string) {
 	x.xxx_hidden_Key = v
 }
@@ -3648,6 +3656,10 @@ func (x *ScheduledCommand) SetCorrelationId(v string) {
 
 func (x *ScheduledCommand) SetActor(v string) {
 	x.xxx_hidden_Actor = v
+}
+
+func (x *ScheduledCommand) SetTimer(v string) {
+	x.xxx_hidden_Timer = v
 }
 
 func (x *ScheduledCommand) HasDueAt() bool {
@@ -3698,6 +3710,11 @@ type ScheduledCommand_builder struct {
 	CausedBy      uint64
 	CorrelationId string
 	Actor         string
+	// The reactor's timer it is scheduled under: the reactor's name (with %
+	// and / in it written %25 and %2F), the command message's full name and
+	// the application's id, joined by /; empty for a command a request
+	// scheduled.
+	Timer string
 }
 
 func (b0 ScheduledCommand_builder) Build() *ScheduledCommand {
@@ -3714,6 +3731,7 @@ func (b0 ScheduledCommand_builder) Build() *ScheduledCommand {
 	x.xxx_hidden_CausedBy = b.CausedBy
 	x.xxx_hidden_CorrelationId = b.CorrelationId
 	x.xxx_hidden_Actor = b.Actor
+	x.xxx_hidden_Timer = b.Timer
 	return m0
 }
 
@@ -3976,7 +3994,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\rafter_next_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\vafterNextAt\x12\x1b\n" +
 	"\tafter_key\x18\x04 \x01(\tR\bafterKey\"V\n" +
 	"\x1dListScheduledCommandsResponse\x125\n" +
-	"\bcommands\x18\x01 \x03(\v2\x19.urdr.v1.ScheduledCommandR\bcommands\"\xc4\x02\n" +
+	"\bcommands\x18\x01 \x03(\v2\x19.urdr.v1.ScheduledCommandR\bcommands\"\xda\x02\n" +
 	"\x10ScheduledCommand\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x18\n" +
 	"\acommand\x18\x02 \x01(\tR\acommand\x12\x12\n" +
@@ -3988,7 +4006,8 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\tcaused_by\x18\b \x01(\x04R\bcausedBy\x12%\n" +
 	"\x0ecorrelation_id\x18\t \x01(\tR\rcorrelationId\x12\x14\n" +
 	"\x05actor\x18\n" +
-	" \x01(\tR\x05actor\"1\n" +
+	" \x01(\tR\x05actor\x12\x14\n" +
+	"\x05timer\x18\v \x01(\tR\x05timer\"1\n" +
 	"\x1dCancelScheduledCommandRequest\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\" \n" +
 	"\x1eCancelScheduledCommandResponse*\xb1\x01\n" +

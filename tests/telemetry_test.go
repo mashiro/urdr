@@ -203,7 +203,7 @@ func TestAScheduledCommandContinuesTheTraceOfTheReactionThatScheduledIt(t *testi
 		if r.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
 			return nil
 		}
-		return tr.deposit.Schedule(ctx, r, time.Now(), depositReq(r.ID, 1))
+		return tr.deposit.Schedule(ctx, r, "now/"+r.ID, time.Now(), depositReq(r.ID, 1))
 	})
 	tr.migrate(t)
 	run(t, tr.app)

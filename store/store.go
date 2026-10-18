@@ -180,10 +180,18 @@ type Store interface {
 	// the order Advance reads them, a batch at a time.
 	Replay(ctx context.Context, types []string, reset func(context.Context, *sql.Tx) error, apply func(context.Context, *sql.Tx, []Record) error) error
 
-	// Schedule records a command to run when due, in the transaction (a
-	// reactor's) or in one of its own when tx is nil; a key already
-	// scheduled keeps its first schedule.
-	Schedule(ctx context.Context, tx *sql.Tx, s Scheduled) error
+	// Schedule records a command to run when due; a key already scheduled
+	// keeps its first schedule.
+	Schedule(ctx context.Context, s Scheduled) error
+
+	// ChangeTimer, in the transaction (a reactor's), schedules or cancels
+	// a reactor's timer: unless the timer's last recorded change is at
+	// c.Position or later, which leaves everything as it is, it deletes
+	// the command scheduled under c.Timer, if there is one, records c's
+	// position as the timer's last change, and schedules c.Schedule under
+	// the timer when it is not nil. The last change stays recorded once
+	// the command has run or was canceled.
+	ChangeTimer(ctx context.Context, tx *sql.Tx, c TimerChange) error
 
 	// Due returns up to limit scheduled commands that are due, claiming
 	// them for a while so that another process's Due does not return them
@@ -192,7 +200,8 @@ type Store interface {
 	// none).
 	Due(ctx context.Context, limit int) (due []Scheduled, next time.Duration, err error)
 
-	// Unschedule deletes a scheduled command.
+	// Unschedule deletes a scheduled command. The command that replaced a
+	// timer's has another key, from a later event, so it stays.
 	Unschedule(ctx context.Context, key string) error
 
 	// PutOff makes a scheduled command due again later, longer after each
@@ -434,6 +443,9 @@ type RequestFilter struct {
 type Scheduled struct {
 	// Key is the command's id.
 	Key string
+	// Timer names the reactor's timer the command is scheduled under, or is
+	// empty for a command a request scheduled. ChangeTimer sets it.
+	Timer string
 	// Command is the command message's full name.
 	Command string
 	Data    []byte
@@ -449,6 +461,20 @@ type Scheduled struct {
 	// put off after failing: Schedules sets them.
 	Next     time.Time
 	Attempts int
+}
+
+// TimerChange is a change to a reactor's timer, which ChangeTimer makes.
+type TimerChange struct {
+	// Timer names the timer: its reactor, its command and the
+	// application's id for it.
+	Timer string
+	// Position orders a timer's changes: the position of the event whose
+	// reaction made the change. A reaction makes at most one change to a
+	// timer, its last.
+	Position uint64
+	// Schedule is the command to schedule under the timer in place of the
+	// one there, or nil to cancel it.
+	Schedule *Scheduled
 }
 
 // ScheduleFilter chooses scheduled commands: those of the Command (any

@@ -125,6 +125,18 @@ func (s *Store) Migrate(ctx context.Context, also func(context.Context, *sql.Tx)
 				return err
 			}
 		}
+		var timers bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pragma_table_info('urdr_schedule') WHERE name = 'timer')`).Scan(&timers); err != nil {
+			return err
+		}
+		if !timers {
+			if _, err := tx.ExecContext(ctx, `ALTER TABLE urdr_schedule ADD COLUMN timer TEXT`); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS urdr_schedule_timer ON urdr_schedule (timer)`); err != nil {
+			return err
+		}
 		if also == nil {
 			return nil
 		}
@@ -893,15 +905,40 @@ func (s *Store) Replay(ctx context.Context, types []string, reset func(context.C
 }
 
 // Schedule implements store.Store.
-func (s *Store) Schedule(ctx context.Context, tx *sql.Tx, sc store.Scheduled) error {
-	if tx == nil {
-		return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error { return s.Schedule(ctx, tx, sc) })
+func (s *Store) Schedule(ctx context.Context, sc store.Scheduled) error {
+	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error { return s.schedule(ctx, tx, sc, "") })
+}
+
+// ChangeTimer implements store.Store.
+func (s *Store) ChangeTimer(ctx context.Context, tx *sql.Tx, c store.TimerChange) error {
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO urdr_timers (timer, position) VALUES (?, ?)
+		ON CONFLICT (timer) DO UPDATE SET position = excluded.position
+		WHERE urdr_timers.position < excluded.position`,
+		c.Timer, int64(c.Position))
+	if err != nil {
+		return err
 	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_schedule WHERE timer = ?`, c.Timer); err != nil {
+		return err
+	}
+	if c.Schedule == nil {
+		return nil
+	}
+	return s.schedule(ctx, tx, *c.Schedule, c.Timer)
+}
+
+// schedule records a command under the timer, or under none when timer is
+// empty, and announces it.
+func (s *Store) schedule(ctx context.Context, tx *sql.Tx, sc store.Scheduled, timer string) error {
 	_, err := tx.ExecContext(ctx, `
-		INSERT INTO urdr_schedule (key, command, data, due_at, trace_context, caused_by, correlation_id, actor)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO urdr_schedule (key, command, data, due_at, trace_context, caused_by, correlation_id, actor, timer)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''))
 		ON CONFLICT (key) DO NOTHING`, sc.Key, sc.Command, sc.Data, micros(sc.Due), sc.TraceContext,
-		int64(sc.Origin.CausedBy), sc.Origin.CorrelationID, sc.Origin.Actor)
+		int64(sc.Origin.CausedBy), sc.Origin.CorrelationID, sc.Origin.Actor, timer)
 	if err == nil {
 		s.announce(ctx, store.NoticeScheduled)
 	}
@@ -931,7 +968,7 @@ func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Dur
 		rows, err := tx.QueryContext(ctx, `
 			UPDATE urdr_schedule SET retry_at = ?
 			WHERE key IN (SELECT key FROM urdr_schedule WHERE coalesce(retry_at, due_at) <= ? ORDER BY coalesce(retry_at, due_at) LIMIT ?)
-			RETURNING key, command, data, due_at, trace_context, caused_by, correlation_id, actor`,
+			RETURNING key, coalesce(timer, ''), command, data, due_at, trace_context, caused_by, correlation_id, actor`,
 			t+claim.Microseconds(), t, limit)
 		if err != nil {
 			return err
@@ -940,7 +977,7 @@ func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Dur
 		for rows.Next() {
 			var sc store.Scheduled
 			var at int64
-			if err := rows.Scan(&sc.Key, &sc.Command, &sc.Data, &at, &sc.TraceContext,
+			if err := rows.Scan(&sc.Key, &sc.Timer, &sc.Command, &sc.Data, &at, &sc.TraceContext,
 				&sc.Origin.CausedBy, &sc.Origin.CorrelationID, &sc.Origin.Actor); err != nil {
 				return err
 			}
@@ -989,7 +1026,7 @@ func (s *Store) Schedules(ctx context.Context, f store.ScheduleFilter) ([]store.
 		after = f.After.Next.UnixMicro()
 	}
 	rows, err := s.reader(ctx).QueryContext(ctx, `
-		SELECT key, command, data, due_at, trace_context, caused_by, correlation_id, actor, coalesce(retry_at, due_at), attempts
+		SELECT key, coalesce(timer, ''), command, data, due_at, trace_context, caused_by, correlation_id, actor, coalesce(retry_at, due_at), attempts
 		FROM urdr_schedule
 		WHERE (?1 = '' OR command = ?1) AND (?3 = '' OR (coalesce(retry_at, due_at), key) > (?2, ?3))
 		ORDER BY coalesce(retry_at, due_at), key LIMIT ?4`, f.Command, after, f.After.Key, limit)
@@ -1001,7 +1038,7 @@ func (s *Store) Schedules(ctx context.Context, f store.ScheduleFilter) ([]store.
 	for rows.Next() {
 		var sc store.Scheduled
 		var due, next int64
-		if err := rows.Scan(&sc.Key, &sc.Command, &sc.Data, &due, &sc.TraceContext,
+		if err := rows.Scan(&sc.Key, &sc.Timer, &sc.Command, &sc.Data, &due, &sc.TraceContext,
 			&sc.Origin.CausedBy, &sc.Origin.CorrelationID, &sc.Origin.Actor, &next, &sc.Attempts); err != nil {
 			return nil, err
 		}

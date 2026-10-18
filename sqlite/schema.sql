@@ -128,10 +128,22 @@ CREATE TABLE IF NOT EXISTS urdr_schedule (
     trace_context TEXT NOT NULL DEFAULT '',
     caused_by INTEGER NOT NULL DEFAULT 0,
     correlation_id TEXT NOT NULL DEFAULT '',
-    actor TEXT NOT NULL DEFAULT ''
+    actor TEXT NOT NULL DEFAULT '',
+    -- The reactor's timer the command is scheduled under; NULL for one a
+    -- request scheduled. Migrate adds it to an older table, so the index
+    -- on it is made there.
+    timer TEXT
 );
 
 CREATE INDEX IF NOT EXISTS urdr_schedule_next ON urdr_schedule (coalesce(retry_at, due_at));
+
+-- The last change to each reactor's timer: the position of the event whose
+-- reaction made it. A change from that event or an earlier one is ignored,
+-- so that reacting to an event again does not undo a later one.
+CREATE TABLE IF NOT EXISTS urdr_timers (
+    timer TEXT PRIMARY KEY,
+    position INTEGER NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS urdr_snapshots (
     stream_type TEXT NOT NULL,
