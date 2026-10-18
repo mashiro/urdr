@@ -94,52 +94,27 @@ func scanRecord(rows interface{ Scan(...any) error }, r *store.Record, before ..
 }
 
 // Load implements store.Store.
-func (s *Store) Load(ctx context.Context, stream store.StreamRef, after, upTo uint64) ([]store.Record, error) {
+func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range) ([]store.Record, error) {
+	order := "ASC"
+	if r.Newest {
+		order = "DESC"
+	}
+	// LIMIT NULL is no limit.
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT `+recordColumns+` FROM urdr_events
-		WHERE stream_type = $1 AND stream_id = $2 AND version > $3 AND ($4 = 0 OR version <= $4)
-		ORDER BY version`, stream.Type, stream.ID, int64(after), int64(upTo))
+		WHERE stream_type = $1 AND stream_id = $2 AND version > $3 AND ($4 = 0 OR version < $4)
+		ORDER BY version `+order+` LIMIT NULLIF($5, 0)`, stream.Type, stream.ID, int64(r.After), int64(r.Before), max(r.Limit, 0))
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	var records []store.Record
 	for rows.Next() {
-		var r store.Record
-		if err := scanRecord(rows, &r); err != nil {
+		var rec store.Record
+		if err := scanRecord(rows, &rec); err != nil {
 			return nil, err
 		}
-		records = append(records, r)
-	}
-	return records, rows.Err()
-}
-
-// LoadBefore implements store.Store.
-func (s *Store) LoadBefore(ctx context.Context, stream store.StreamRef, before uint64, limit int) ([]store.Record, error) {
-	if limit <= 0 {
-		return nil, errors.New("urdr: history page size must be positive")
-	}
-	query := "SELECT " + recordColumns + " FROM urdr_events WHERE stream_type = $1 AND stream_id = $2"
-	args := []any{stream.Type, stream.ID}
-	if before != 0 {
-		query += " AND version < $3 ORDER BY version DESC LIMIT $4"
-		args = append(args, int64(before), limit)
-	} else {
-		query += " ORDER BY version DESC LIMIT $3"
-		args = append(args, limit)
-	}
-	rows, err := s.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var records []store.Record
-	for rows.Next() {
-		var r store.Record
-		if err := scanRecord(rows, &r); err != nil {
-			return nil, err
-		}
-		records = append(records, r)
+		records = append(records, rec)
 	}
 	return records, rows.Err()
 }

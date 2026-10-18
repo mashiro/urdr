@@ -141,27 +141,20 @@ func queryRecords(ctx context.Context, q querier, query string, args ...any) ([]
 }
 
 // Load implements store.Store.
-func (s *Store) Load(ctx context.Context, stream store.StreamRef, after, upTo uint64) ([]store.Record, error) {
+func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range) ([]store.Record, error) {
+	order := "ASC"
+	if r.Newest {
+		order = "DESC"
+	}
+	// LIMIT -1 is no limit.
+	limit := -1
+	if r.Limit > 0 {
+		limit = r.Limit
+	}
 	return queryRecords(ctx, s.reader(ctx), `
 		SELECT `+recordColumns+` FROM urdr_events
-		WHERE stream_type = ? AND stream_id = ? AND version > ? AND (? = 0 OR version <= ?)
-		ORDER BY version`, stream.Type, stream.ID, int64(after), int64(upTo), int64(upTo))
-}
-
-// LoadBefore implements store.Store.
-func (s *Store) LoadBefore(ctx context.Context, stream store.StreamRef, before uint64, limit int) ([]store.Record, error) {
-	if limit <= 0 {
-		return nil, errors.New("urdr: history page size must be positive")
-	}
-	query := "SELECT " + recordColumns + " FROM urdr_events WHERE stream_type = ? AND stream_id = ?"
-	args := []any{stream.Type, stream.ID}
-	if before != 0 {
-		query += " AND version < ?"
-		args = append(args, int64(before))
-	}
-	query += " ORDER BY version DESC LIMIT ?"
-	args = append(args, limit)
-	return queryRecords(ctx, s.reader(ctx), query, args...)
+		WHERE stream_type = ? AND stream_id = ? AND version > ? AND (? = 0 OR version < ?)
+		ORDER BY version `+order+` LIMIT ?`, stream.Type, stream.ID, int64(r.After), int64(r.Before), int64(r.Before), limit)
 }
 
 // LoadSnapshot implements store.Store.

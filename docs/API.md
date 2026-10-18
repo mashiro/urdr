@@ -1119,8 +1119,9 @@ module.
 - Create urdr's tables, safely when several processes start at once, and
   run the application's schema in the same transaction; give the database
   to the application through `database/sql`.
-- Load a stream's events after a version, in order; load and save snapshots
-  per state version.
+- Load a stream's events in a version range, oldest or newest first, up
+  to a limit the database applies; load and save snapshots per state
+  version.
 - Store the trace context a command and a schedule carry, and give it back
   with the events and the due commands.
 - In one transaction: check the expected version, append events (assigning
