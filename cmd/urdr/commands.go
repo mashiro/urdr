@@ -154,9 +154,15 @@ func shellQuote(s string) string {
 }
 
 // printJSON prints a response as JSON, with every field.
-func (c *cli) printJSON(m proto.Message, opts protojson.MarshalOptions) error {
+func (c *cli) printJSON(m proto.Message, opts protojson.MarshalOptions) (err error) {
 	opts.Multiline = true
 	opts.EmitUnpopulated = true
+	defer func() {
+		// protojson panics on a well-known type of an unexpected shape.
+		if r := recover(); r != nil {
+			err = fmt.Errorf("printing the response as JSON: %v", r)
+		}
+	}()
 	b, err := opts.Marshal(m)
 	if err != nil {
 		return err

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/grpcreflect/v2"
@@ -48,7 +50,7 @@ func (c *cli) eventTypes(ctx context.Context, events []*urdrv1.Event) (*dynamicp
 	// The server sends the file that has the name, with the files it
 	// imports that it has not sent on the stream yet.
 	received := map[string]*descriptorpb.FileDescriptorProto{}
-	var order []string
+	var roots []string // the files that have the names
 	for _, name := range names {
 		files, err := stream.FileContainingSymbol(name)
 		if grpcreflect.IsReflectionStreamBroken(err) {
@@ -60,18 +62,20 @@ func (c *cli) eventTypes(ctx context.Context, events []*urdrv1.Event) (*dynamicp
 			errs = append(errs, fmt.Errorf("reading the proto of %s over gRPC reflection: %w", name, err))
 			continue
 		}
-		for _, f := range files {
+		for i, f := range files {
+			if i == 0 && !slices.Contains(roots, f.GetName()) {
+				roots = append(roots, f.GetName())
+			}
 			if received[f.GetName()] == nil {
 				received[f.GetName()] = f
-				order = append(order, f.GetName())
 			}
 		}
 	}
-	if len(order) == 0 {
+	if len(roots) == 0 {
 		return nil, errors.Join(errs...)
 	}
 	b := &fileBuilder{received: received, files: new(protoregistry.Files), failed: map[string]error{}}
-	for _, name := range order {
+	for _, name := range roots {
 		if err := b.build(name); err != nil {
 			errs = append(errs, fmt.Errorf("the protos read over gRPC reflection: %w", err))
 		}
@@ -81,7 +85,10 @@ func (c *cli) eventTypes(ctx context.Context, events []*urdrv1.Event) (*dynamicp
 
 // fileBuilder builds the files reflection sent, each after its imports,
 // so that a file that does not build (an import missing, say) fails alone
-// with the files importing it, and the others still decode.
+// with the files importing it, and the others still decode. The
+// well-known types' files, and the files the server left out, are the
+// ones compiled into this program, as protojson expects the well-known
+// types to be.
 type fileBuilder struct {
 	received map[string]*descriptorpb.FileDescriptorProto
 	files    *protoregistry.Files
@@ -95,7 +102,7 @@ func (b *fileBuilder) build(name string) error {
 	if err, ok := b.failed[name]; ok {
 		return err
 	}
-	b.failed[name] = fmt.Errorf("%s imports itself", name) // until built
+	b.failed[name] = fmt.Errorf("%s imports itself through its imports", name) // until built
 	err := b.add(name)
 	if err != nil {
 		b.failed[name] = err
@@ -107,14 +114,20 @@ func (b *fileBuilder) build(name string) error {
 
 func (b *fileBuilder) add(name string) error {
 	f := b.received[name]
-	if f == nil {
-		// A file the server left out, such as a well-known type's, is
-		// the one compiled into this program, if it is.
+	if f == nil || strings.HasPrefix(name, "google/protobuf/") {
 		fd, err := protoregistry.GlobalFiles.FindFileByPath(name)
-		if err != nil {
+		if err != nil && f == nil {
 			return fmt.Errorf("%s was not sent", name)
 		}
-		return b.files.RegisterFile(fd)
+		if err == nil {
+			imports := fd.Imports()
+			for i := range imports.Len() {
+				if err := b.build(imports.Get(i).Path()); err != nil {
+					return fmt.Errorf("%s: %w", name, err)
+				}
+			}
+			return b.files.RegisterFile(fd)
+		}
 	}
 	for _, dep := range f.GetDependency() {
 		if err := b.build(dep); err != nil {
@@ -139,8 +152,14 @@ func (c *cli) reflectionFailed(err error) error {
 
 // decodeEvent returns an event's union as JSON, or its type and size when
 // types does not have it.
-func decodeEvent(types *dynamicpb.Types, e *urdrv1.Event) string {
+func decodeEvent(types *dynamicpb.Types, e *urdrv1.Event) (s string) {
 	a := e.GetEvent()
+	defer func() {
+		// protojson panics on a well-known type of an unexpected shape.
+		if recover() != nil {
+			s = undecoded(a)
+		}
+	}()
 	if types != nil {
 		if m, err := anypb.UnmarshalNew(a, proto.UnmarshalOptions{Resolver: types}); err == nil {
 			if b, err := (protojson.MarshalOptions{Resolver: types}).Marshal(m); err == nil {
@@ -148,6 +167,10 @@ func decodeEvent(types *dynamicpb.Types, e *urdrv1.Event) string {
 			}
 		}
 	}
+	return undecoded(a)
+}
+
+func undecoded(a *anypb.Any) string {
 	return fmt.Sprintf("%s (%d bytes)", a.GetTypeUrl(), len(a.GetValue()))
 }
 
