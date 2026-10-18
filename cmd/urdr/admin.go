@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
+	"os/exec"
 	"os/user"
+	"runtime"
 	"strings"
 	"time"
 
@@ -33,9 +36,10 @@ func (c *cli) adminCommand() *ucli.Command {
 				Usage: "the application's database: a `url` postgres://... or sqlite:<path>"},
 			&ucli.StringFlag{Name: "listen", Value: "127.0.0.1:8090", Usage: "serve at this `address`"},
 			&ucli.StringSliceFlag{Name: "allow-host",
-				Usage: "answer requests for this host `name` too, besides IP addresses and localhost; repeatable"},
+				Usage: "answer requests for this host `name` too, besides IP addresses and localhost (instead of them, when --listen is not a loopback address); repeatable"},
 			&ucli.StringFlag{Name: "actor", Value: osUser(), Usage: "who the rebuilds, retries, resumes and skips are recorded as requested by"},
 			&ucli.BoolFlag{Name: "read-only", Usage: "refuse rebuilding, resuming, skipping, retrying and canceling"},
+			&ucli.BoolFlag{Name: "open", Usage: "open the console in a browser, at a loopback --listen"},
 		},
 	}
 }
@@ -49,7 +53,19 @@ func (c *cli) serveAdmin(_ context.Context, cmd *ucli.Command) error {
 	if cmd.Bool("read-only") {
 		opts = append(opts, admin.WithReadOnly())
 	}
-	if hosts := cmd.StringSlice("allow-host"); len(hosts) > 0 {
+	// An address that is not loopback is shared, behind a proxy: it
+	// answers only the names the proxy sends, so that a browser does not
+	// reach it by its address, around the proxy.
+	hosts := cmd.StringSlice("allow-host")
+	loopback := loopbackAddress(cmd.String("listen"))
+	switch {
+	case !loopback && len(hosts) == 0:
+		return fmt.Errorf("--listen %s is not a loopback address, so only the host names --allow-host gives are answered: give the name the proxy in front of it sends", cmd.String("listen"))
+	case !loopback && cmd.Bool("open"):
+		return fmt.Errorf("--open opens the console at a loopback --listen; at %s it is reached through the proxy in front of it", cmd.String("listen"))
+	case !loopback:
+		opts = append(opts, admin.WithOnlyHosts(hosts...))
+	case len(hosts) > 0:
 		opts = append(opts, admin.WithHosts(hosts...))
 	}
 
@@ -66,9 +82,19 @@ func (c *cli) serveAdmin(_ context.Context, cmd *ucli.Command) error {
 	srv := &http.Server{Handler: admin.Standalone(s, opts...), Protocols: new(http.Protocols), ReadHeaderTimeout: 10 * time.Second}
 	srv.Protocols.SetHTTP1(true)
 	srv.Protocols.SetUnencryptedHTTP2(true)
-	_, _ = fmt.Fprintf(c.stderr, "urdr: serving the console and AdminService at http://%s\n", l.Addr())
+	if loopback {
+		_, _ = fmt.Fprintf(c.stderr, "urdr: serving the console and AdminService at http://%s\n", l.Addr())
+	} else {
+		_, _ = fmt.Fprintf(c.stderr, "urdr: serving the console and AdminService at %s, for the hosts %s\n", l.Addr(), strings.Join(hosts, ", "))
+	}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(l) }()
+	if cmd.Bool("open") {
+		url := "http://" + l.Addr().String() + "/"
+		if err := openBrowser(url); err != nil {
+			_, _ = fmt.Fprintf(c.stderr, "urdr: opening %s in a browser failed: %v\n", url, err)
+		}
+	}
 	select {
 	case err := <-served:
 		return err
@@ -112,6 +138,38 @@ func openStore(ctx context.Context, url string) (store.Store, func(), error) {
 		return nil, nil, fmt.Errorf("--db: not a migrated urdr database, or not reachable: %w", err)
 	}
 	return s, closeStore, nil
+}
+
+// loopbackAddress reports whether the address to listen at is on a
+// loopback interface alone: localhost or a loopback IP address.
+func loopbackAddress(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback()
+}
+
+// openBrowser opens the URL in the user's browser, without waiting for it.
+func openBrowser(url string) error {
+	var open *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		open = exec.Command("open", url)
+	case "windows":
+		open = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	default:
+		open = exec.Command("xdg-open", url)
+	}
+	if err := open.Start(); err != nil {
+		return err
+	}
+	go func() { _ = open.Wait() }()
+	return nil
 }
 
 // osUser is the name of the user running the command, or nothing.

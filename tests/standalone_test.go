@@ -196,6 +196,7 @@ func TestStandaloneAnswersOnlyTheHostsItAllows(t *testing.T) {
 	}{
 		{"by default", nil, []string{"localhost:8090", "127.0.0.1:8090", "[::1]:8090"}, []string{"attacker.example:8090", "admin.internal"}},
 		{"WithHosts", []admin.Option{admin.WithHosts("admin.internal")}, []string{"admin.internal", "Admin.Internal:8090", "localhost:8090", "10.0.0.5:8090", "[fd00::1]:8090"}, []string{"attacker.example:8090"}},
+		{"WithOnlyHosts", []admin.Option{admin.WithOnlyHosts("admin.internal")}, []string{"admin.internal:8090"}, []string{"localhost:8090", "127.0.0.1:8090", "10.0.0.5:8090", "[::1]:8090", "attacker.example:8090"}},
 	} {
 		srv := httptest.NewServer(admin.Standalone(f.another(), tc.opts...))
 		t.Cleanup(srv.Close)
@@ -224,6 +225,17 @@ func TestStandaloneAnswersOnlyTheHostsItAllows(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestStandalonePanicsWhenItWouldAnswerNoHost(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	defer func() {
+		if recover() == nil {
+			t.Error("Standalone(WithOnlyHosts()) did not panic")
+		}
+	}()
+	admin.Standalone(f.another(), admin.WithOnlyHosts())
 }
 
 func TestStandaloneForgetsWhatNoProcessRecordsAnyMore(t *testing.T) {
