@@ -14,10 +14,10 @@ managed:
       path: urdrtest
       value: github.com/mashiro/urdr/internal/gen
 plugins:
-  - local: [go, run, google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12]
+  - local: [go, tool, protoc-gen-go]
     out: .
     opt: [module=github.com/mashiro/urdr, default_api_level=API_OPAQUE]
-  - local: [go, run, connectrpc.com/connect/v2/cmd/protoc-gen-connect-go@v2.0.0]
+  - local: [go, tool, protoc-gen-connect-go]
     out: .
     opt: [module=github.com/mashiro/urdr]
   - local: [go, run, ./cmd/protoc-gen-urdr]
