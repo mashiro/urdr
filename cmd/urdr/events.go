@@ -51,10 +51,12 @@ func (c *cli) eventTypes(ctx context.Context, events []*urdrv1.Event) (*dynamicp
 	have := map[string]bool{}
 	for _, name := range names {
 		files, err := stream.FileContainingSymbol(name)
+		if grpcreflect.IsReflectionStreamBroken(err) {
+			// Build the types read so far.
+			errs = append(errs, c.reflectionFailed(err))
+			break
+		}
 		if err != nil {
-			if grpcreflect.IsReflectionStreamBroken(err) {
-				return nil, errors.Join(append(errs, c.reflectionFailed(err))...)
-			}
 			errs = append(errs, fmt.Errorf("reading the proto of %s over gRPC reflection: %w", name, err))
 			continue
 		}
@@ -65,7 +67,11 @@ func (c *cli) eventTypes(ctx context.Context, events []*urdrv1.Event) (*dynamicp
 			}
 		}
 	}
-	files, err := protodesc.NewFiles(&set)
+	if len(set.File) == 0 {
+		return nil, errors.Join(errs...)
+	}
+	// A type whose imports are missing does not decode; the others do.
+	files, err := protodesc.FileOptions{AllowUnresolvable: true}.NewFiles(&set)
 	if err != nil {
 		return nil, errors.Join(append(errs, fmt.Errorf("the protos read over gRPC reflection: %w", err))...)
 	}

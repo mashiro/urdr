@@ -133,10 +133,24 @@ func (c *cli) read(ctx context.Context, args []string) error {
 		return err
 	}
 	if len(events) > 0 && uint64(len(events)) == limit {
-		_, _ = fmt.Fprintf(c.stderr, "urdr: more events may follow: urdr read -after %d -limit %d -- %s %s\n",
-			events[len(events)-1].GetVersion(), limit, args[0], args[1])
+		next := fmt.Sprintf("urdr read -after %d -limit %d", events[len(events)-1].GetVersion(), limit)
+		if c.json {
+			next += " -json"
+		}
+		_, _ = fmt.Fprintf(c.stderr, "urdr: more events may follow: %s -- %s %s\n", next, shellQuote(args[0]), shellQuote(args[1]))
 	}
 	return nil
+}
+
+// shellQuote returns s as a shell word.
+func shellQuote(s string) string {
+	plain := func(r rune) bool {
+		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_.:/@+=,", r)
+	}
+	if s != "" && !strings.ContainsFunc(s, func(r rune) bool { return !plain(r) }) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // printJSON prints a response as JSON, with every field.

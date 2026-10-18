@@ -23,12 +23,14 @@
 // The flags, before or after the command and its arguments, are:
 //
 //	-addr url         the application's address; $URDR_ADDR, or http://localhost:8080
-//	-H 'Name: value'  a request header, e.g. credentials for the interceptor in front of AdminService; repeatable
+//	-H 'Name: value'  a request header, e.g. credentials for the interceptor in front of AdminService; repeatable; Host sets the host
 //	-json             prints what status, skipped and read show as JSON
 //	-timeout d        gives up on the command after d (1m by default; 0 never)
 //
-// It speaks Connect over HTTP/1.1, and gRPC reflection over HTTP/2, without
-// TLS to an http:// address (as app.Serve serves) and with it to https://.
+// It calls AdminService over Connect, on HTTP/1.1 to an http:// address and
+// on HTTP/1.1 or HTTP/2 to https://, and reads gRPC reflection over HTTP/2,
+// without TLS to an http:// address (as app.Serve serves) and with it to
+// https://.
 package main
 
 import (
@@ -68,6 +70,9 @@ type cli struct {
 	limit   uint64
 
 	stdout, stderr io.Writer
+	// usageOut is where a command's usage goes: stderr, or stdout for
+	// "urdr help <command>".
+	usageOut io.Writer
 }
 
 // command is one of urdr's commands.
@@ -95,7 +100,7 @@ var errUsage = errors.New("usage")
 // run runs the command line args and returns the exit code: 0, 1 when the
 // command failed, or 2 when the command line is wrong.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	c := &cli{addr: cmp.Or(os.Getenv("URDR_ADDR"), "http://localhost:8080"), timeout: time.Minute, stdout: stdout, stderr: stderr}
+	c := &cli{addr: cmp.Or(os.Getenv("URDR_ADDR"), "http://localhost:8080"), timeout: time.Minute, stdout: stdout, stderr: stderr, usageOut: stderr}
 	err := c.run(ctx, args)
 	switch {
 	case err == nil, errors.Is(err, flag.ErrHelp):
@@ -120,13 +125,18 @@ func (c *cli) run(ctx context.Context, args []string) error {
 		return errUsage
 	}
 	if args[0] == "help" {
-		if len(args) > 1 {
-			// The command's usage, as "urdr <command> -h" shows it.
-			args = []string{args[1], "-h"}
-		} else {
+		switch {
+		case len(args) > 2:
+			_, _ = fmt.Fprintf(c.stderr, "urdr help: want a command at most, got %q\n", args[1:])
+			c.usage(c.stderr)
+			return errUsage
+		case len(args) == 1 || args[1] == "help":
 			c.usage(c.stdout)
 			return nil
 		}
+		// The command's usage, as "urdr <command> -h" shows it.
+		args = []string{args[1], "-h"}
+		c.usageOut = c.stdout
 	}
 	for _, cmd := range commands {
 		if cmd.name == args[0] {
@@ -143,12 +153,14 @@ func (c *cli) runCommand(ctx context.Context, cmd command, args []string) error 
 	if cmd.flags != nil {
 		cmd.flags(c, fs)
 	}
+	fs.SetOutput(c.usageOut)
 	fs.Usage = func() {
-		_, _ = fmt.Fprintf(c.stderr, "usage: urdr %s [flags]", cmd.name)
+		w := fs.Output()
+		_, _ = fmt.Fprintf(w, "usage: urdr %s [flags]", cmd.name)
 		for _, a := range cmd.args {
-			_, _ = fmt.Fprintf(c.stderr, " %s", a)
+			_, _ = fmt.Fprintf(w, " %s", a)
 		}
-		_, _ = fmt.Fprintf(c.stderr, "\n\n%s\n\nflags:\n", cmd.summary)
+		_, _ = fmt.Fprintf(w, "\n\n%s\n\nflags:\n", cmd.summary)
 		fs.PrintDefaults()
 	}
 	args, err := parseInterleaved(fs, args)
@@ -156,7 +168,7 @@ func (c *cli) runCommand(ctx context.Context, cmd command, args []string) error 
 		return c.parseError(err)
 	}
 	if len(args) != len(cmd.args) {
-		return c.usageError(fs, "want %d arguments, got %d", len(cmd.args), len(args))
+		return c.usageError(fs, "want %s, got %d arguments", strings.Join(cmd.args, " "), len(args))
 	}
 	if c.timeout > 0 {
 		var cancel context.CancelFunc
@@ -167,6 +179,9 @@ func (c *cli) runCommand(ctx context.Context, cmd command, args []string) error 
 	var bad badArgument
 	if errors.As(err, &bad) {
 		return c.usageError(fs, "%s", bad)
+	}
+	if c.timeout > 0 && connect.CodeOf(err) == connect.CodeDeadlineExceeded {
+		return fmt.Errorf("%w (gave up after -timeout %s; -timeout 0 waits as long as it takes)", err, c.timeout)
 	}
 	return err
 }
@@ -218,9 +233,9 @@ func (c *cli) flagSet(name string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(c.stderr)
 	fs.StringVar(&c.addr, "addr", c.addr, "the application's `url` (or host:port); $URDR_ADDR")
-	fs.Var(&c.headers, "H", "a request header, as `'Name: value'`, e.g. credentials; repeatable")
+	fs.Var(&c.headers, "H", "a request header, e.g. credentials, as `'Name: value'`; repeatable; Host sets the request's host")
 	fs.BoolVar(&c.json, "json", c.json, "print what status, skipped and read show as JSON")
-	fs.DurationVar(&c.timeout, "timeout", c.timeout, "give up on the command after this `duration`; 0 never")
+	fs.DurationVar(&c.timeout, "timeout", c.timeout, "give up on the command after this `duration`; 0 (or less) never")
 	return fs
 }
 
@@ -239,7 +254,7 @@ commands:
 	_, _ = fmt.Fprint(w, `
 flags, before or after the command and its arguments:
   -addr url         the application's address; $URDR_ADDR, or http://localhost:8080
-  -H 'Name: value'  a request header, e.g. credentials; repeatable
+  -H 'Name: value'  a request header, e.g. credentials; repeatable; Host sets the host
   -json             print what status, skipped and read show as JSON
   -timeout d        give up on the command after d (1m by default; 0 never)
 
@@ -255,7 +270,7 @@ func (h *headers) String() string { return "" }
 func (h *headers) Set(s string) error {
 	name, value, ok := strings.Cut(s, ":")
 	name = strings.TrimSpace(name)
-	if !ok || name == "" {
+	if !ok || !isToken(name) {
 		return fmt.Errorf("want 'Name: value', got %q", s)
 	}
 	if h.Header == nil {
@@ -263,6 +278,13 @@ func (h *headers) Set(s string) error {
 	}
 	h.Add(name, strings.TrimSpace(value))
 	return nil
+}
+
+// isToken reports whether s can be a header's name (RFC 9110's token).
+func isToken(s string) bool {
+	return s != "" && !strings.ContainsFunc(s, func(r rune) bool {
+		return r <= ' ' || r >= 0x7f || strings.ContainsRune(`"(),/:;<=>?@[\]{}`, r)
+	})
 }
 
 // baseURL is -addr with a scheme.
@@ -285,7 +307,7 @@ func (c *cli) client(http2Only bool) *connect.Client {
 	t.Protocols.SetHTTP2(true)
 	if http2Only {
 		t.Protocols.SetUnencryptedHTTP2(true)
-		if strings.HasPrefix(c.baseURL(), "http://") {
+		if u := c.baseURL(); len(u) >= len("http://") && strings.EqualFold(u[:len("http://")], "http://") {
 			t.Proxy = nil
 		}
 	} else {

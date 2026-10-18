@@ -266,7 +266,7 @@ func TestACommandGivesUpAfterTheTimeout(t *testing.T) {
 		}
 	}()
 	code, _, stderr := urdr(t, "-addr", l.Addr().String(), "-timeout", "100ms", "status")
-	if code != 1 || !strings.Contains(stderr, "deadline_exceeded") {
+	if code != 1 || !strings.Contains(stderr, "deadline_exceeded") || !strings.Contains(stderr, "-timeout 100ms") {
 		t.Errorf("exit code %d, stderr %q", code, stderr)
 	}
 }
@@ -373,6 +373,8 @@ func TestAWrongCommandLineExitsWithUsage(t *testing.T) {
 		{"-H", "no colon", "status"},
 		{"read", "-limit", "4294967296", "account", "42"},
 		{"retry", "mailer", "seven"},
+		{"-H", "Bad Name: v", "status"},
+		{"help", "read", "extra"},
 	} {
 		code, stdout, stderr := urdr(t, args...)
 		if code != 2 || stdout != "" || !strings.Contains(stderr, "usage: urdr") {
@@ -382,8 +384,11 @@ func TestAWrongCommandLineExitsWithUsage(t *testing.T) {
 	if code, stdout, _ := urdr(t, "help"); code != 0 || !strings.Contains(stdout, "rebuild <projection>") {
 		t.Errorf("help: exit code %d, stdout %q", code, stdout)
 	}
-	if code, _, stderr := urdr(t, "help", "read"); code != 0 || !strings.Contains(stderr, "usage: urdr read [flags] <stream type> <stream id>") {
-		t.Errorf("help read: exit code %d, stderr %q", code, stderr)
+	if code, stdout, _ := urdr(t, "help", "read"); code != 0 || !strings.Contains(stdout, "usage: urdr read [flags] <stream type> <stream id>") {
+		t.Errorf("help read: exit code %d, stdout %q", code, stdout)
+	}
+	if code, stdout, _ := urdr(t, "help", "help"); code != 0 || !strings.Contains(stdout, "rebuild <projection>") {
+		t.Errorf("help help: exit code %d, stdout %q", code, stdout)
 	}
 }
 
@@ -412,5 +417,10 @@ func TestArgumentsAfterDashDashAreNotFlags(t *testing.T) {
 	}
 	if r := f.readReqs[0]; r.GetStreamId() != "-42" {
 		t.Errorf("stream id = %q, want -42", r.GetStreamId())
+	}
+
+	_, _, stderr = urdr(t, "read", "-addr", addr, "-limit", "2", "account", "it's 42")
+	if want := `urdr: more events may follow: urdr read -after 2 -limit 2 -- account 'it'\''s 42'` + "\n"; stderr != want {
+		t.Errorf("stderr = %q, want %q", stderr, want)
 	}
 }
