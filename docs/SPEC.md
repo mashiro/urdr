@@ -196,7 +196,10 @@ Operators see how far each background projection and reactor is (events
 behind, and how old the oldest of them is), whether one stopped, what was
 skipped and how many scheduled commands are overdue, as metrics, from Go,
 and through a Connect admin service that also rebuilds, resumes and
-retries, and that the `urdr` command calls from a terminal. The admin
+retries, and that the `urdr` command calls from a terminal. Rebuilding
+and retrying need the application's code, so the admin service records
+them as requests in the database, which a process running the projection
+or reactor claims and runs: no process is reached directly. The admin
 service is served on an address of its own, apart from the application's
 services, so that a mistake in the application's access checks cannot
 expose it. A readiness check fails when the database is unreachable or a
@@ -219,9 +222,14 @@ Not built now; the design only keeps it open:
 - A due scheduled command is claimed by the process that runs it, so two
   processes do not both run it; a claim left by a process that stopped
   runs out after a minute.
+- An operator's request to rebuild a projection or retry a skipped event
+  is a row in the database, claimed the same way by a process running the
+  projection or reactor, which extends its claim while it runs; the admin
+  service never reaches a process directly.
 
 ## Not in scope
 
-Multiple nodes, replication, partitioning, a control plane, a Kafka relay,
+Multiple nodes, replication, partitioning, a control plane (a list of the
+processes, or a way to command a process directly), a Kafka relay,
 and any mechanism whose only purpose is to enforce how applications are
 written.

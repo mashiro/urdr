@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -24,7 +25,7 @@ func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
 	if c.json {
 		return c.printJSON(res, protojson.MarshalOptions{})
 	}
-	w := c.table("KIND", "NAME", "POSITION", "BEHIND", "LAG", "SKIPPED", "STATE", "ERROR")
+	w := c.table("KIND", "NAME", "POSITION", "BEHIND", "LAG", "SKIPPED", "STATE", "FAILING", "ERROR")
 	for _, kind := range []struct {
 		name string
 		ps   []*urdrv1.Progress
@@ -37,8 +38,12 @@ func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
 			case p.GetError() != "":
 				state = "retrying"
 			}
+			failing := ""
+			if p.GetFailing() != 0 {
+				failing = strconv.FormatUint(p.GetFailing(), 10)
+			}
 			row(w, kind.name, p.GetName(), p.GetPosition(), p.GetBehind(),
-				p.GetLag().AsDuration().Round(time.Millisecond), p.GetSkipped(), state, p.GetError())
+				p.GetLag().AsDuration().Round(time.Millisecond), p.GetSkipped(), state, failing, p.GetError())
 		}
 	}
 	if err := w.Flush(); err != nil {
@@ -49,8 +54,11 @@ func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
 }
 
 func (c *cli) rebuild(ctx context.Context, cmd *ucli.Command) error {
-	_, err := c.admin().RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: cmd.StringArg("projection")}.Build())
-	return err
+	res, err := c.admin().RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: cmd.StringArg("projection")}.Build())
+	if err != nil {
+		return err
+	}
+	return c.await(ctx, cmd, res.GetRequestId())
 }
 
 func (c *cli) resume(ctx context.Context, cmd *ucli.Command) error {
@@ -59,7 +67,10 @@ func (c *cli) resume(ctx context.Context, cmd *ucli.Command) error {
 }
 
 func (c *cli) skip(ctx context.Context, cmd *ucli.Command) error {
-	_, err := c.admin().SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: cmd.StringArg("projection")}.Build())
+	_, err := c.admin().SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{
+		Name:     cmd.StringArg("projection"),
+		Position: cmd.Uint64("position"),
+	}.Build())
 	return err
 }
 
@@ -79,11 +90,52 @@ func (c *cli) skipped(ctx context.Context, cmd *ucli.Command) error {
 }
 
 func (c *cli) retry(ctx context.Context, cmd *ucli.Command) error {
-	_, err := c.admin().RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{
+	res, err := c.admin().RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{
 		Name:     cmd.StringArg("name"),
 		Position: cmd.Uint64Arg("position"),
 	}.Build())
-	return err
+	if err != nil {
+		return err
+	}
+	return c.await(ctx, cmd, res.GetRequestId())
+}
+
+// pollEvery is how often await asks how a request is.
+const pollEvery = 200 * time.Millisecond
+
+// await waits until the request finished, and fails unless it succeeded;
+// with --no-wait, it prints the request's id instead.
+func (c *cli) await(ctx context.Context, cmd *ucli.Command, id uint64) error {
+	if cmd.Bool("no-wait") {
+		_, err := fmt.Fprintln(c.stdout, id)
+		return err
+	}
+	for {
+		res, err := c.admin().GetRequest(ctx, urdrv1.GetRequestRequest_builder{Id: id}.Build())
+		if err != nil && ctx.Err() != nil {
+			return fmt.Errorf("request %d has not finished, and goes on: %w", id, ctx.Err())
+		}
+		if err != nil {
+			return fmt.Errorf("request %d: %w", id, err)
+		}
+		r := res.GetRequest()
+		switch r.GetState() {
+		case urdrv1.RequestState_REQUEST_STATE_SUCCEEDED:
+			return nil
+		case urdrv1.RequestState_REQUEST_STATE_FAILED:
+			return fmt.Errorf("request %d failed: %s", id, r.GetError())
+		case urdrv1.RequestState_REQUEST_STATE_CANCELED:
+			return fmt.Errorf("request %d was canceled", id)
+		case urdrv1.RequestState_REQUEST_STATE_EXPIRED:
+			return fmt.Errorf("request %d expired: no process running %s ran it", id, r.GetName())
+		case urdrv1.RequestState_REQUEST_STATE_UNSPECIFIED, urdrv1.RequestState_REQUEST_STATE_PENDING, urdrv1.RequestState_REQUEST_STATE_RUNNING:
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("request %d has not finished, and goes on: %w", id, ctx.Err())
+		case <-time.After(pollEvery):
+		}
+	}
 }
 
 // defaultPage is how many events read reads without --limit, or with

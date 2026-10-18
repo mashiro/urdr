@@ -87,14 +87,26 @@ func TestAdminServiceOperatesTheApplication(t *testing.T) {
 	if len(skipped.GetEvents()) != 1 {
 		t.Fatalf("skipped = %v", skipped)
 	}
+	failing, err := client.RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{
+		Name: "ledger", Position: skipped.GetEvents()[0].GetPosition()}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := awaitRequest(t, client, failing.GetRequestId()); r.GetState() != urdrv1.RequestState_REQUEST_STATE_FAILED || r.GetError() == "" {
+		t.Errorf("request = %v, want it failed on the event", r)
+	}
 	u.fixed.Store(true)
-	if _, err := client.RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{
-		Name: "ledger", Position: skipped.GetEvents()[0].GetPosition()}.Build()); err != nil {
+	retried, err := client.RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{
+		Name: "ledger", Position: skipped.GetEvents()[0].GetPosition()}.Build())
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "ledger"}.Build()); err != nil {
+	wantSucceeded(t, client, retried.GetRequestId())
+	rebuilt, err := client.RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "ledger"}.Build())
+	if err != nil {
 		t.Fatal(err)
 	}
+	wantSucceeded(t, client, rebuilt.GetRequestId())
 	if err := ledger.Await(ctx, last.Position); err != nil {
 		t.Fatal(err)
 	}

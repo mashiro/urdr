@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,8 +39,12 @@ type fakeAdmin struct {
 	unknown bool
 	// statusErr is GetStatus's error, if any.
 	statusErr error
+	// requestState is the state GetRequest reports, after one report of
+	// running; succeeded when unset.
+	requestState urdrv1.RequestState
 
 	mu          sync.Mutex
+	polled      map[uint64]bool
 	calls       []string
 	auth        []string
 	reflectAuth []string
@@ -62,7 +67,7 @@ func (f *fakeAdmin) GetStatus(ctx context.Context, _ *urdrv1.GetStatusRequest) (
 	}
 	return urdrv1.GetStatusResponse_builder{
 		Projections: []*urdrv1.Progress{
-			urdrv1.Progress_builder{Name: "ledger", Position: 12, Behind: 3, Lag: durationpb.New(1500 * time.Millisecond), Skipped: 1, Error: "no\ttable\n", Stopped: true}.Build(),
+			urdrv1.Progress_builder{Name: "ledger", Position: 12, Behind: 3, Lag: durationpb.New(1500 * time.Millisecond), Skipped: 1, Error: "no\ttable\n", Stopped: true, Failing: 13}.Build(),
 		},
 		Reactors: []*urdrv1.Progress{
 			urdrv1.Progress_builder{Name: "mailer", Position: 15, Lag: durationpb.New(0)}.Build(),
@@ -73,7 +78,24 @@ func (f *fakeAdmin) GetStatus(ctx context.Context, _ *urdrv1.GetStatusRequest) (
 
 func (f *fakeAdmin) RebuildProjection(ctx context.Context, req *urdrv1.RebuildProjectionRequest) (*urdrv1.RebuildProjectionResponse, error) {
 	f.record(ctx, "RebuildProjection "+req.GetName())
-	return &urdrv1.RebuildProjectionResponse{}, nil
+	return urdrv1.RebuildProjectionResponse_builder{RequestId: 1}.Build(), nil
+}
+
+func (f *fakeAdmin) GetRequest(ctx context.Context, req *urdrv1.GetRequestRequest) (*urdrv1.GetRequestResponse, error) {
+	f.record(ctx, "GetRequest "+strconv.FormatUint(req.GetId(), 10))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	state := urdrv1.RequestState_REQUEST_STATE_RUNNING
+	if f.polled[req.GetId()] {
+		state = cmp.Or(f.requestState, urdrv1.RequestState_REQUEST_STATE_SUCCEEDED)
+	}
+	if f.polled == nil {
+		f.polled = map[uint64]bool{}
+	}
+	f.polled[req.GetId()] = true
+	return urdrv1.GetRequestResponse_builder{Request: urdrv1.Request_builder{
+		Id: req.GetId(), Name: "ledger", State: state, Error: "no table",
+	}.Build()}.Build(), nil
 }
 
 func (f *fakeAdmin) ResumeProjection(ctx context.Context, req *urdrv1.ResumeProjectionRequest) (*urdrv1.ResumeProjectionResponse, error) {
@@ -82,7 +104,7 @@ func (f *fakeAdmin) ResumeProjection(ctx context.Context, req *urdrv1.ResumeProj
 }
 
 func (f *fakeAdmin) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFailedEventRequest) (*urdrv1.SkipFailedEventResponse, error) {
-	f.record(ctx, "SkipFailedEvent "+req.GetName())
+	f.record(ctx, "SkipFailedEvent "+req.GetName()+" "+strconv.FormatUint(req.GetPosition(), 10))
 	return &urdrv1.SkipFailedEventResponse{}, nil
 }
 
@@ -98,7 +120,7 @@ func (f *fakeAdmin) ListSkippedEvents(ctx context.Context, req *urdrv1.ListSkipp
 
 func (f *fakeAdmin) RetrySkippedEvent(ctx context.Context, req *urdrv1.RetrySkippedEventRequest) (*urdrv1.RetrySkippedEventResponse, error) {
 	f.record(ctx, "RetrySkippedEvent "+req.GetName()+" "+strconv.FormatUint(req.GetPosition(), 10))
-	return &urdrv1.RetrySkippedEventResponse{}, nil
+	return urdrv1.RetrySkippedEventResponse_builder{RequestId: 2}.Build(), nil
 }
 
 func (f *fakeAdmin) ReadStream(ctx context.Context, req *urdrv1.ReadStreamRequest) (*urdrv1.ReadStreamResponse, error) {
@@ -190,9 +212,9 @@ func TestStatusPrintsATable(t *testing.T) {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
 	want := []string{
-		"KIND NAME POSITION BEHIND LAG SKIPPED STATE ERROR",
-		"projection ledger 12 3 1.5s 1 stopped no table",
-		"reactor mailer 15 0 0s 0 - -",
+		"KIND NAME POSITION BEHIND LAG SKIPPED STATE FAILING ERROR",
+		"projection ledger 12 3 1.5s 1 stopped 13 no table",
+		"reactor mailer 15 0 0s 0 - - -",
 		"",
 		"scheduled commands overdue: 2",
 	}
@@ -236,6 +258,7 @@ func TestCommandsSendTheirRequestsWithTheHeaders(t *testing.T) {
 		{"rebuild", "ledger"},
 		{"resume", "ledger"},
 		{"skip", "ledger"},
+		{"skip", "--position", "13", "ledger"},
 		{"retry", "mailer", "7"},
 	} {
 		code, stdout, stderr := urdr(t, append([]string{"--addr", addr, "-H", "Authorization: Bearer secret"}, args...)...)
@@ -243,11 +266,14 @@ func TestCommandsSendTheirRequestsWithTheHeaders(t *testing.T) {
 			t.Errorf("%v: exit code %d, stdout %q, stderr %q", args, code, stdout, stderr)
 		}
 	}
-	want := []string{"RebuildProjection ledger", "ResumeProjection ledger", "SkipFailedEvent ledger", "RetrySkippedEvent mailer 7"}
+	want := []string{
+		"RebuildProjection ledger", "GetRequest 1", "GetRequest 1", "ResumeProjection ledger", "SkipFailedEvent ledger 0",
+		"SkipFailedEvent ledger 13", "RetrySkippedEvent mailer 7", "GetRequest 2", "GetRequest 2",
+	}
 	if strings.Join(f.calls, "; ") != strings.Join(want, "; ") {
 		t.Errorf("calls = %q, want %q", f.calls, want)
 	}
-	if want := slices.Repeat([]string{"Bearer secret"}, 4); !slices.Equal(f.auth, want) {
+	if want := slices.Repeat([]string{"Bearer secret"}, len(want)); !slices.Equal(f.auth, want) {
 		t.Errorf("Authorization = %q, want the -H header on every call", f.auth)
 	}
 }
@@ -458,5 +484,19 @@ func TestArgumentsAfterDashDashAreNotFlags(t *testing.T) {
 	_, _, stderr = urdr(t, "read", "--addr", addr, "--limit", "2", "account", "it's 42")
 	if want := `urdr: more events may follow: urdr read --after 2 --limit 2 -- account 'it'\''s 42'` + "\n"; stderr != want {
 		t.Errorf("stderr = %q, want %q", stderr, want)
+	}
+}
+
+func TestRebuildAndRetryWaitUntilTheRequestFinished(t *testing.T) {
+	t.Parallel()
+	f := &fakeAdmin{requestState: urdrv1.RequestState_REQUEST_STATE_FAILED}
+	addr := serve(t, f, false)
+	code, stdout, stderr := urdr(t, "--addr", addr, "retry", "mailer", "7")
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "request 2 failed: no table") {
+		t.Errorf("exit code %d, stdout %q, stderr %q; want the request's failure", code, stdout, stderr)
+	}
+	code, stdout, stderr = urdr(t, "--addr", addr, "rebuild", "--no-wait", "ledger")
+	if code != 0 || stdout != "1\n" || stderr != "" {
+		t.Errorf("--no-wait: exit code %d, stdout %q, stderr %q; want the request's id", code, stdout, stderr)
 	}
 }

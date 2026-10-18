@@ -36,8 +36,8 @@ type Engine struct {
 	commands map[string]func(ctx context.Context, s store.Scheduled) error
 	// wake announces appended events; advanced, projections that advanced
 	// or stopped; due, new scheduled commands; resumed, stopped projections'
-	// failures forgotten.
-	wake, advanced, due, resumed signal
+	// failures forgotten; requested, new requests.
+	wake, advanced, due, resumed, requested signal
 	// listening reports whether notifications are arriving in this process.
 	listening atomic.Bool
 }
@@ -52,8 +52,8 @@ func New(s store.Store) *Engine {
 }
 
 // Run listens for changes, runs the followers and, when schedules says
-// so, the scheduled commands, and purges expired command outcomes, until
-// ctx ends.
+// so, the scheduled commands, and purges expired command outcomes and old
+// requests, until ctx ends.
 func (e *Engine) Run(ctx context.Context, schedules bool, followers ...func(context.Context)) {
 	var wg sync.WaitGroup
 	wg.Go(func() { e.listen(ctx) })
@@ -63,9 +63,7 @@ func (e *Engine) Run(ctx context.Context, schedules bool, followers ...func(cont
 	if schedules {
 		wg.Go(func() { e.schedule(ctx) })
 	}
-	if e.Retention > 0 {
-		wg.Go(func() { e.purge(ctx) })
-	}
+	wg.Go(func() { e.purge(ctx) })
 	wg.Wait()
 }
 
@@ -79,6 +77,7 @@ func (e *Engine) listen(ctx context.Context) {
 				e.advanced.broadcast()
 				e.due.broadcast()
 				e.resumed.broadcast()
+				e.requested.broadcast()
 			case store.NoticeEvents:
 				e.wake.broadcast()
 			case store.NoticeAdvanced:
@@ -87,6 +86,8 @@ func (e *Engine) listen(ctx context.Context) {
 				e.due.broadcast()
 			case store.NoticeResumed:
 				e.resumed.broadcast()
+			case store.NoticeRequested:
+				e.requested.broadcast()
 			}
 		})
 		e.listening.Store(false)
@@ -99,17 +100,29 @@ func (e *Engine) listen(ctx context.Context) {
 		e.advanced.broadcast()
 		e.due.broadcast()
 		e.resumed.broadcast()
+		e.requested.broadcast()
 		if !Sleep(ctx, retryDelay) {
 			return
 		}
 	}
 }
 
+// RequestRetention is how long finished requests are kept.
+const RequestRetention = 30 * 24 * time.Hour
+
 func (e *Engine) purge(ctx context.Context) {
-	every := max(min(e.Retention, time.Hour), time.Minute)
+	every := time.Hour
+	if e.Retention > 0 {
+		every = max(min(e.Retention, every), time.Minute)
+	}
 	for {
-		if err := e.Store.Purge(ctx, e.Retention); err != nil && ctx.Err() == nil {
-			slog.WarnContext(ctx, "urdr: purging expired command ids failed", "err", err)
+		if e.Retention > 0 {
+			if err := e.Store.Purge(ctx, e.Retention); err != nil && ctx.Err() == nil {
+				slog.WarnContext(ctx, "urdr: purging expired command ids failed", "err", err)
+			}
+		}
+		if err := e.Store.PurgeRequests(ctx, RequestRetention); err != nil && ctx.Err() == nil {
+			slog.WarnContext(ctx, "urdr: purging old requests failed", "err", err)
 		}
 		if !Sleep(ctx, every) {
 			return
@@ -121,6 +134,12 @@ func (e *Engine) purge(ctx context.Context) {
 // have been forgotten (store.NoticeResumed).
 func (e *Engine) Resumed() <-chan struct{} {
 	return e.resumed.wait()
+}
+
+// Requested returns a channel closed when work may have been requested
+// (store.NoticeRequested).
+func (e *Engine) Requested() <-chan struct{} {
+	return e.requested.wait()
 }
 
 // Advanced wakes whatever waits for projections to advance in this process.

@@ -2,6 +2,8 @@ package urdr
 
 import (
 	"context"
+	"errors"
+	"slices"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -79,16 +81,26 @@ func progressMessages(ps []Progress) []*urdrv1.Progress {
 
 // RebuildProjection implements urdrv1connect.AdminServiceHandler.
 func (s *adminService) RebuildProjection(ctx context.Context, req *urdrv1.RebuildProjectionRequest) (*urdrv1.RebuildProjectionResponse, error) {
-	for _, p := range s.app.inlines {
-		if p.name == req.GetName() {
-			return &urdrv1.RebuildProjectionResponse{}, p.Rebuild(ctx)
+	name := req.GetName()
+	var reset bool
+	switch i := slices.IndexFunc(s.app.inlines, func(p *Inline) bool { return p.name == name }); {
+	case i >= 0:
+		reset = s.app.inlines[i].reset != nil
+	default:
+		b, err := s.background(name)
+		if err != nil {
+			return nil, err
 		}
+		reset = b.reset != nil
 	}
-	b, err := s.background(req.GetName())
+	if !reset {
+		return nil, errNoReset(name)
+	}
+	id, err := s.request(ctx, store.Request{Kind: store.RequestRebuild, Name: name})
 	if err != nil {
 		return nil, err
 	}
-	return &urdrv1.RebuildProjectionResponse{}, b.Rebuild(ctx)
+	return urdrv1.RebuildProjectionResponse_builder{RequestId: id}.Build(), nil
 }
 
 // ResumeProjection implements urdrv1connect.AdminServiceHandler.
@@ -132,7 +144,114 @@ func (s *adminService) RetrySkippedEvent(ctx context.Context, req *urdrv1.RetryS
 	if err != nil {
 		return nil, err
 	}
-	return &urdrv1.RetrySkippedEventResponse{}, f.Retry(ctx, req.GetPosition())
+	skipped, err := f.Skipped(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(skipped, func(sk Skipped) bool { return sk.Position == req.GetPosition() }) {
+		return nil, connect.Errorf(connect.CodeNotFound, "%s did not skip the event at %d", req.GetName(), req.GetPosition())
+	}
+	id, err := s.request(ctx, store.Request{Kind: store.RequestRetry, Name: req.GetName(), Position: req.GetPosition()})
+	if err != nil {
+		return nil, err
+	}
+	return urdrv1.RetrySkippedEventResponse_builder{RequestId: id}.Build(), nil
+}
+
+// request records a request by the actor in ctx.
+func (s *adminService) request(ctx context.Context, r store.Request) (uint64, error) {
+	r.Actor = ActorFrom(ctx)
+	id, err := s.app.engine.Store.Request(ctx, r)
+	if err != nil {
+		return 0, engine.Failure(err)
+	}
+	return id, nil
+}
+
+// defaultRequests is how many requests ListRequests lists without a limit.
+const defaultRequests = 100
+
+// ListRequests implements urdrv1connect.AdminServiceHandler.
+func (s *adminService) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRequest) (*urdrv1.ListRequestsResponse, error) {
+	limit := int(req.GetLimit())
+	if limit == 0 {
+		limit = defaultRequests
+	}
+	rs, err := s.app.engine.Store.Requests(ctx, store.RequestFilter{Name: req.GetName(), Before: req.GetBefore(), Limit: limit})
+	if err != nil {
+		return nil, engine.Failure(err)
+	}
+	out := make([]*urdrv1.Request, len(rs))
+	for i, r := range rs {
+		out[i] = requestMessage(r)
+	}
+	return urdrv1.ListRequestsResponse_builder{Requests: out}.Build(), nil
+}
+
+// GetRequest implements urdrv1connect.AdminServiceHandler.
+func (s *adminService) GetRequest(ctx context.Context, req *urdrv1.GetRequestRequest) (*urdrv1.GetRequestResponse, error) {
+	r, err := s.requestByID(ctx, req.GetId())
+	if err != nil {
+		return nil, err
+	}
+	return urdrv1.GetRequestResponse_builder{Request: requestMessage(r)}.Build(), nil
+}
+
+// CancelRequest implements urdrv1connect.AdminServiceHandler.
+func (s *adminService) CancelRequest(ctx context.Context, req *urdrv1.CancelRequestRequest) (*urdrv1.CancelRequestResponse, error) {
+	if _, err := s.requestByID(ctx, req.GetId()); err != nil {
+		return nil, err
+	}
+	switch err := s.app.engine.Store.CancelRequest(ctx, req.GetId()); {
+	case errors.Is(err, store.ErrNotPending):
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "request %d is not pending", req.GetId())
+	case err != nil:
+		return nil, engine.Failure(err)
+	}
+	return &urdrv1.CancelRequestResponse{}, nil
+}
+
+func (s *adminService) requestByID(ctx context.Context, id uint64) (store.Request, error) {
+	if id == 0 {
+		return store.Request{}, connect.Errorf(connect.CodeInvalidArgument, "a request's id is not 0")
+	}
+	rs, err := s.app.engine.Store.Requests(ctx, store.RequestFilter{ID: id})
+	if err != nil {
+		return store.Request{}, engine.Failure(err)
+	}
+	if len(rs) == 0 {
+		return store.Request{}, connect.Errorf(connect.CodeNotFound, "no request has the id %d", id)
+	}
+	return rs[0], nil
+}
+
+func requestMessage(r store.Request) *urdrv1.Request {
+	kinds := map[store.RequestKind]urdrv1.RequestKind{
+		store.RequestRebuild: urdrv1.RequestKind_REQUEST_KIND_REBUILD,
+		store.RequestRetry:   urdrv1.RequestKind_REQUEST_KIND_RETRY,
+	}
+	states := map[store.RequestState]urdrv1.RequestState{
+		store.RequestPending:   urdrv1.RequestState_REQUEST_STATE_PENDING,
+		store.RequestRunning:   urdrv1.RequestState_REQUEST_STATE_RUNNING,
+		store.RequestSucceeded: urdrv1.RequestState_REQUEST_STATE_SUCCEEDED,
+		store.RequestFailed:    urdrv1.RequestState_REQUEST_STATE_FAILED,
+		store.RequestCanceled:  urdrv1.RequestState_REQUEST_STATE_CANCELED,
+		store.RequestExpired:   urdrv1.RequestState_REQUEST_STATE_EXPIRED,
+	}
+	b := urdrv1.Request_builder{
+		Id:          r.ID,
+		Kind:        kinds[r.Kind],
+		Name:        r.Name,
+		Position:    r.Position,
+		Actor:       r.Actor,
+		State:       states[r.State],
+		Error:       r.Error,
+		RequestedAt: timestamppb.New(r.RequestedAt),
+	}
+	if !r.FinishedAt.IsZero() {
+		b.FinishedAt = timestamppb.New(r.FinishedAt)
+	}
+	return b.Build()
 }
 
 // defaultPage is how many events ReadStream reads without a limit.

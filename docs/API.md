@@ -565,7 +565,9 @@ totals := urdr.NewBackground(app, "cart_totals", urdr.WithReset(func(ctx context
 To keep serving the old tables while a projection's new version catches
 up, register the new version under another name with its own tables, and
 switch the queries to it once `app.Status` shows it caught up (§9); then
-drop the old one. `AdminService` (§9) exposes these calls over Connect.
+drop the old one. `AdminService` (§9) exposes these calls over Connect;
+there, rebuilding and retrying are requests that a process running the
+projection runs (§9).
 
 **A projection into something else** than the store's database (another
 database, a search index, a cache) is a reactor (§6) writing to it with an
@@ -908,6 +910,21 @@ deploy. `SkipFailedEvent` takes the position `GetStatus` reported
 the projection failing on, so that an event it stopped on since is not
 skipped unseen.
 
+`RebuildProjection` and `RetrySkippedEvent` need the application's code
+(its `WithReset`, its handlers), so they record a request and return its
+id rather than wait: a process whose `Run` runs the background projection
+or reactor (any process running `Run`, for an inline projection) claims
+it, runs it with `Rebuild` or `Retry`, extending its claim while it runs,
+and records how it ended. `GetRequest` and `ListRequests` report it,
+`CancelRequest` cancels one no process runs yet, and one no process
+claimed within a day, or whose processes stopped three times running it,
+expires; the actor `urdr.WithActor` names in the admin server's
+interceptors is recorded with it. A request whose process stops is
+claimed again once its claim runs out, a minute later; a retry whose
+event is no longer skipped then succeeds. A process runs one request at a
+time, so a request waits behind a long rebuild there. Finished requests
+are kept for 30 days.
+
 ```go
 app.Serve(ctx, ":8080",
 	cartv1connect.ServeCartService(server),
@@ -935,7 +952,9 @@ The `urdr` command (`go install github.com/mashiro/urdr/cmd/urdr@latest`)
 calls it from a terminal, at `--addr` (or `$URDR_ADDR`; `localhost:9090` by
 default), sending the headers `--header` (`-H`) names (e.g. the
 credentials the admin server's interceptor checks), and gives up after
-`--timeout` (a minute; `--timeout 0` for a long inline rebuild):
+`--timeout` (a minute; `--timeout 0` for a long rebuild). `rebuild` and
+`retry` wait until the request finished, or with `--no-wait` print its
+id:
 
 ```sh
 urdr status                          # every background projection and reactor
@@ -1086,7 +1105,8 @@ are stopped and `Serve` returns its error. Using an `Extender` after its
 extension returned panics.
 
 The pool must serve `Run` and requests together. `Run` holds one
-connection for listening, one per background projection, two per reactor
+connection for listening, two for running an operator's request (§9) and
+extending its claim, one per background projection, two per reactor
 (its connection, and the commands its reactions send) and one for
 scheduled commands, counting what it runs; size `MaxConns` above that with
 room for requests. `Run` logs a warning when the pool is smaller than what
@@ -1264,6 +1284,11 @@ module.
   under the projection's lock records the event it stopped on as skipped
   and passes it. Announce each forgotten stop, so that the processes
   stopped on it go on.
+- Record operators' requests, announcing each; claim pending ones for
+  the names a process runs, exclusively and for a while, as scheduled
+  commands are claimed; extend, finish and cancel them; report a request
+  no process claimed within `store.RequestExpiry` as expired, by the
+  clock the adapter keeps; purge old finished ones.
 - Record the registry entries `Run` gives, a row for each kind, name and
   digest, updating when one was last seen; return, for each kind and
   name, the union first seen last and anything else seen last.

@@ -177,7 +177,10 @@ func (c *runConfig) runs(f Follower) bool {
 // serving requests and one doing the background work can be separate),
 // and purges expired command ids when a retention is set, until ctx ends.
 // When it starts, it records what the App registered in the database, for
-// a console reading the database alone. Database outages are retried, not
+// a console reading the database alone. It runs the operators' requests
+// (AdminService's rebuilds and retries) for every inline projection and
+// for the background projections and reactors it runs, one at a time,
+// and purges old finished ones. Database outages are retried, not
 // returned.
 func (a *App) Run(ctx context.Context, opts ...RunOption) {
 	a.running.Store(true)
@@ -186,7 +189,7 @@ func (a *App) Run(ctx context.Context, opts ...RunOption) {
 		opt(&c)
 	}
 	a.checkPoolSize(ctx, &c)
-	followers := []func(context.Context){a.record}
+	followers := []func(context.Context){a.record, func(ctx context.Context) { a.serveRequests(ctx, &c) }}
 	for _, b := range a.background {
 		if c.runs(b) {
 			followers = append(followers, b.run)
@@ -201,15 +204,16 @@ func (a *App) Run(ctx context.Context, opts ...RunOption) {
 }
 
 // checkPoolSize warns when the store's connection pool cannot serve Run:
-// listening holds one connection, each background projection one, each
-// reactor one plus one for the commands its reactions send, and scheduled
-// commands one; requests need more on top.
+// listening holds one connection, running a request one and extending its
+// claim another, each background projection one, each reactor one plus
+// one for the commands its reactions send, and scheduled commands one;
+// requests need more on top.
 func (a *App) checkPoolSize(ctx context.Context, c *runConfig) {
 	sized, ok := a.engine.Store.(interface{ MaxConns() int })
 	if !ok {
 		return
 	}
-	need := 1
+	need := 3
 	if c.runs(Schedules) {
 		need++
 	}
