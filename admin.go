@@ -36,13 +36,19 @@ func (a *adminApp) Application(context.Context) (*urdrv1.Application, error) {
 	return a.app.application(), nil
 }
 
-// Readable implements adminsvc.App.
+// Events implements adminsvc.App: the App reads the events of the stream
+// types the admin server exposes, upcast, with their types.
+func (a *adminApp) Events(context.Context) (adminsvc.Events, error) {
+	return a, nil
+}
+
+// Readable implements adminsvc.Events.
 func (a *adminApp) Readable(streamType string) bool {
 	_, ok := a.streams[streamType]
 	return ok
 }
 
-// Event implements adminsvc.App.
+// Event implements adminsvc.Events.
 func (a *adminApp) Event(r store.Record) (*urdrv1.AdminEvent, error) {
 	return a.streams[r.Stream.Type].admin(r)
 }

@@ -6,8 +6,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/netip"
-	"strings"
 	"sync"
 	"time"
 
@@ -17,6 +15,7 @@ import (
 	"connectrpc.com/validate"
 
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/adminsvc"
 )
 
 // shutdownGrace is how long Serve waits for requests in flight once ctx
@@ -203,7 +202,10 @@ func (a *App) AdminHandler(opts ...AdminOption) http.Handler {
 	c.register = append([]func(*App, *connect.Server){func(app *App, s *connect.Server) {
 		urdrv1connect.RegisterAdminServiceHandler(s, newAdminService(app, streams...))
 	}}, c.register...)
-	return allowHosts(c.hosts, a.handler(c))
+	hosts := c.hosts
+	return adminsvc.AllowHosts(a.handler(c), func(host string) bool {
+		return adminsvc.Local(host) || adminsvc.Named(host, hosts)
+	}, "allow it with AllowHosts")
 }
 
 func (a *App) handler(c serveConfig) http.Handler {
@@ -223,49 +225,6 @@ func (a *App) handler(c serveConfig) http.Handler {
 		mux.Handle(r.pattern, r.handler)
 	}
 	return mux
-}
-
-// allowHosts answers only the requests for an IP address, for localhost,
-// or for one of the names.
-func allowHosts(names []string, next http.Handler) http.Handler {
-	rpcErrors := connecthttp.NewErrorWriter()
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if hostAllowed(r.Host, names) {
-			next.ServeHTTP(w, r)
-			return
-		}
-		err := connect.Errorf(connect.CodePermissionDenied, "urdr: the admin server does not answer for host %q; allow it with AllowHosts", r.Host)
-		if rpcErrors.IsSupported(r) {
-			_ = rpcErrors.Write(w, r, err)
-			return
-		}
-		http.Error(w, err.Message(), http.StatusForbidden)
-	})
-}
-
-// hostAllowed reports whether a Host header names an IP address,
-// localhost, or one of the names, with or without a port.
-func hostAllowed(host string, names []string) bool {
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	} else {
-		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
-	}
-	if host == "" {
-		return false
-	}
-	if _, err := netip.ParseAddr(host); err == nil {
-		return true
-	}
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	for _, name := range names {
-		if strings.EqualFold(host, name) {
-			return true
-		}
-	}
-	return false
 }
 
 // newHTTPServer returns a server for the handler over HTTP/1.1 and

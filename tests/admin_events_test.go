@@ -12,8 +12,9 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 )
 
-// wantJSON fails the test unless the event's json is want's JSON.
-func wantJSON(t *testing.T, e *urdrv1.AdminEvent, want string) {
+// wantJSON fails the test unless the event's json is want's JSON, upcast
+// or not.
+func wantJSON(t *testing.T, e *urdrv1.AdminEvent, want string, upcast bool) {
 	t.Helper()
 	var got, w any
 	if err := json.Unmarshal([]byte(e.GetJson()), &got); err != nil {
@@ -22,8 +23,8 @@ func wantJSON(t *testing.T, e *urdrv1.AdminEvent, want string) {
 	if err := json.Unmarshal([]byte(want), &w); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(got, w) || !e.GetUpcast() {
-		t.Errorf("event %v, want json %s, upcast", e, want)
+	if !reflect.DeepEqual(got, w) || e.GetUpcast() != upcast {
+		t.Errorf("event %v, want json %s, upcast %v", e, want, upcast)
 	}
 }
 
@@ -50,7 +51,7 @@ func TestAdminServiceReadsTheEventsAsJSON(t *testing.T) {
 	if e := got.GetEvent().GetEvent(); e.GetPosition() != last.Position || e.GetStreamId() != "1" || e.GetVersion() != 4 {
 		t.Errorf("event = %v", got)
 	}
-	wantJSON(t, got.GetEvent(), `{"deposited": {"amount": "4"}}`)
+	wantJSON(t, got.GetEvent(), `{"deposited": {"amount": "4"}}`, true)
 	_, err = client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: last.Position + 1}.Build())
 	wantCode(t, err, connect.CodeNotFound)
 
@@ -78,7 +79,7 @@ func TestAdminServiceReadsTheEventsAsJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantJSON(t, page.GetEvents()[0], `{"deposited": {"amount": "1"}}`)
+	wantJSON(t, page.GetEvents()[0], `{"deposited": {"amount": "1"}}`, true)
 }
 
 func TestAdminServiceGivesNoJSONForFieldsTheUnionDoesNotHave(t *testing.T) {

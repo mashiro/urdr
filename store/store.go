@@ -211,12 +211,12 @@ type Store interface {
 	// the times are the adapter's.
 	Register(ctx context.Context, entries []RegistryEntry) error
 
-	// Registry returns, by kind and name, the entry in use of each kind
-	// and name recorded: for a union, the one first seen last, since a
-	// newer descriptor still reads older events after a rollback; for the
-	// other kinds, the one seen last, since what runs now decides how a
-	// projection is rebuilt or a reactor partitioned.
+	// Registry returns every entry recorded, without its Data, by kind,
+	// name and when it was first seen.
 	Registry(ctx context.Context) ([]RegistryEntry, error)
+	// RegistryData sets the Data of the entries, recorded with their kinds,
+	// names and digests.
+	RegistryData(ctx context.Context, entries []RegistryEntry) error
 
 	// Overdue counts the scheduled commands that are due and not yet run.
 	Overdue(ctx context.Context) (int, error)

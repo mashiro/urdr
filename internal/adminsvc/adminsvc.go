@@ -22,15 +22,21 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
+// RecordEvery is how often a running process records again what its App
+// registered, and ForgetAfter how far behind the latest recording a
+// stream type, projection or reactor falls before a console reading the
+// database alone takes it as gone: no process runs it any more.
+const (
+	RecordEvery = 10 * time.Minute
+	ForgetAfter = time.Hour
+)
+
 // App is the application a Service operates.
 type App interface {
 	// Application is what the application registered.
 	Application(ctx context.Context) (*urdrv1.Application, error)
-	// Readable reports whether the stream type's events can be read.
-	Readable(streamType string) bool
-	// Event returns a stored event of a readable stream type as
-	// AdminService returns it.
-	Event(r store.Record) (*urdrv1.AdminEvent, error)
+	// Events returns what reads the events, as the application is now.
+	Events(ctx context.Context) (Events, error)
 	// Resume restarts the background projection after it stopped on an
 	// event, and SkipFailed gives up on the event it stopped on (at the
 	// position, or any when it is 0), as urdr.Background's do.
@@ -38,6 +44,15 @@ type App interface {
 	SkipFailed(ctx context.Context, projection string, position uint64) error
 	// Actor is who calls, for the requests they make.
 	Actor(ctx context.Context) string
+}
+
+// Events reads an application's stored events.
+type Events interface {
+	// Readable reports whether the stream type's events can be read.
+	Readable(streamType string) bool
+	// Event returns a stored event of a readable stream type as
+	// AdminService returns it.
+	Event(r store.Record) (*urdrv1.AdminEvent, error)
 }
 
 // Service implements urdrv1connect.AdminServiceHandler.
@@ -311,7 +326,11 @@ const defaultPage = 100
 
 // ReadStream implements urdrv1connect.AdminServiceHandler.
 func (s *Service) ReadStream(ctx context.Context, req *urdrv1.ReadStreamRequest) (*urdrv1.ReadStreamResponse, error) {
-	if !s.app.Readable(req.GetStreamType()) {
+	reader, err := s.app.Events(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !reader.Readable(req.GetStreamType()) {
 		return nil, notReadable(req.GetStreamType())
 	}
 	limit := int(req.GetLimit())
@@ -325,7 +344,7 @@ func (s *Service) ReadStream(ctx context.Context, req *urdrv1.ReadStreamRequest)
 	}
 	events := make([]*urdrv1.AdminEvent, len(records))
 	for i, r := range records {
-		if events[i], err = s.app.Event(r); err != nil {
+		if events[i], err = reader.Event(r); err != nil {
 			return nil, engine.Failure(err)
 		}
 	}
@@ -334,15 +353,19 @@ func (s *Service) ReadStream(ctx context.Context, req *urdrv1.ReadStreamRequest)
 
 // GetEvent implements urdrv1connect.AdminServiceHandler.
 func (s *Service) GetEvent(ctx context.Context, req *urdrv1.GetEventRequest) (*urdrv1.GetEventResponse, error) {
+	reader, err := s.app.Events(ctx)
+	if err != nil {
+		return nil, err
+	}
 	r, err := s.store.Event(ctx, req.GetPosition())
 	switch {
-	case errors.Is(err, store.ErrUnknownPosition) || err == nil && !s.app.Readable(r.Stream.Type):
+	case errors.Is(err, store.ErrUnknownPosition) || err == nil && !reader.Readable(r.Stream.Type):
 		// An event that cannot be read is not told apart from none.
 		return nil, connect.Errorf(connect.CodeNotFound, "no event that can be read is at %d", req.GetPosition())
 	case err != nil:
 		return nil, engine.Failure(err)
 	}
-	e, err := s.app.Event(r)
+	e, err := reader.Event(r)
 	if err != nil {
 		return nil, engine.Failure(err)
 	}

@@ -55,7 +55,8 @@ message Application {
   repeated EventUnion unions = 2;
   repeated Projection projections = 3;
   repeated Reactor reactors = 4;
-  // urdr's version in the application.
+  // urdr's version in the application: for one read from its database,
+  // in the process that last recorded what it registered.
   string version = 5;
 }
 
@@ -67,6 +68,10 @@ message StreamType {
   string union = 2;
   // The union's cases, in the order the oneof declares them.
   repeated string cases = 3;
+  // When a process running the application last recorded it, for an
+  // application read from its database (urdr admin); unset when the
+  // application serving AdminService registered it.
+  google.protobuf.Timestamp last_seen_at = 4;
 }
 
 // A stream type's event union, with what decodes it.
@@ -85,6 +90,10 @@ message Projection {
   bool background = 2;
   // Whether it has WithReset, so that it can be rebuilt.
   bool rebuildable = 3;
+  // When a process running the application last recorded it, for an
+  // application read from its database (urdr admin); unset when the
+  // application serving AdminService registered it.
+  google.protobuf.Timestamp last_seen_at = 4;
 }
 
 // A reactor.
@@ -92,6 +101,10 @@ message Reactor {
   string name = 1;
   // How many partitions it runs in.
   uint32 partitions = 2;
+  // When a process running the application last recorded it, for an
+  // application read from its database (urdr admin); unset when the
+  // application serving AdminService registered it.
+  google.protobuf.Timestamp last_seen_at = 3;
 }
 
 message GetStatusRequest {}

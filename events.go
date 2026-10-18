@@ -8,16 +8,11 @@ import (
 	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protopath"
-	"google.golang.org/protobuf/reflect/protorange"
-	"google.golang.org/protobuf/reflect/protoreflect"
-	"google.golang.org/protobuf/types/known/anypb"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/adminsvc"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
 )
@@ -180,8 +175,7 @@ func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventSe
 }
 
 // admin returns a stored event as AdminService returns it: with its
-// union, upcast, as JSON, unless it has fields the union does not have (a
-// case or a field a newer process added), which JSON would leave out.
+// union, upcast, as JSON.
 func (x exposure) admin(r store.Record) (*urdrv1.AdminEvent, error) {
 	e, err := x.decode(r)
 	if err != nil {
@@ -191,49 +185,15 @@ func (x exposure) admin(r store.Record) (*urdrv1.AdminEvent, error) {
 	if err != nil {
 		return nil, err
 	}
-	var json []byte
-	if !hasUnknown(e) {
-		if json, err = (protojson.MarshalOptions{EmitDefaultValues: true}).Marshal(e); err != nil {
-			return nil, err
-		}
+	json, err := adminsvc.JSON(e, nil)
+	if err != nil {
+		return nil, err
 	}
-	return urdrv1.AdminEvent_builder{Event: x.event(r, data), Json: string(json), Upcast: true}.Build(), nil
+	return urdrv1.AdminEvent_builder{Event: x.event(r, data), Json: json, Upcast: true}.Build(), nil
 }
 
 // event returns a stored event, encoded as subscribers get it, as the
 // urdr.v1.Event others get.
 func (x exposure) event(r store.Record, data []byte) *urdrv1.Event {
-	return urdrv1.Event_builder{
-		StreamType: r.Stream.Type,
-		StreamId:   r.Stream.ID,
-		Version:    r.Version,
-		Position:   r.Position,
-		RecordedAt: timestamppb.New(r.RecordedAt),
-		Event:      &anypb.Any{TypeUrl: "type.googleapis.com/" + x.union, Value: data},
-		Metadata:   metadataMessage(r.Metadata),
-	}.Build()
-}
-
-func metadataMessage(m store.Metadata) *urdrv1.Metadata {
-	return urdrv1.Metadata_builder{
-		Command:       m.Command,
-		RunId:         m.RunID,
-		CausedBy:      m.CausedBy,
-		CorrelationId: m.CorrelationID,
-		Actor:         m.Actor,
-	}.Build()
-}
-
-// hasUnknown reports whether m, or a message in it, has fields its
-// descriptor does not have.
-func hasUnknown(m proto.Message) bool {
-	var unknown bool
-	_ = protorange.Range(m.ProtoReflect(), func(v protopath.Values) error {
-		if m, ok := v.Index(-1).Value.Interface().(protoreflect.Message); ok && len(m.GetUnknown()) > 0 {
-			unknown = true
-			return protorange.Terminate
-		}
-		return nil
-	})
-	return unknown
+	return adminsvc.EventOf(r, x.union, data)
 }

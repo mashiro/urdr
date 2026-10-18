@@ -2,7 +2,9 @@
 // AdminService (urdr.AdminServer): it shows how far the background
 // projections and reactors are, rebuilds, resumes and skips projections,
 // lists and retries skipped events, lists the requests made, and reads
-// streams and events, which the service decodes.
+// streams and events, which the service decodes. urdr admin serves
+// AdminService itself from the application's database (admin.Standalone),
+// for the other commands to reach with --addr.
 //
 // Usage:
 //
@@ -19,6 +21,7 @@
 //	requests [name]                 lists the requests rebuild and retry made, newest first, before --before (an id), at most --limit
 //	read <stream-type> <stream-id>  a page of a stream's events, after --after and before --before (versions), at most --limit; --newest first
 //	event <position>                an event
+//	admin --db <url>                serves AdminService from the database (postgres://... or sqlite:<path>; $URDR_DATABASE_URL) at --listen (127.0.0.1:8090), answering for --allow-host names too, recording requests as --actor (the OS user); --read-only refuses changes
 //
 // rebuild and retry request the work of a process running the projection
 // or reactor and wait until it finished, or with --no-wait print the
@@ -29,7 +32,7 @@
 //	--addr url                  the admin server's address; $URDR_ADDR, or http://localhost:9090
 //	--header, -H 'Name: value'  a request header, e.g. credentials for the admin server's interceptor; repeatable; Host sets the host
 //	--json                      prints what status, skipped, requests, read and event show as JSON
-//	--timeout d                 gives up on the command after d (1m by default; 0 never)
+//	--timeout d                 gives up on the command after d (1m by default; 0 never); admin serves until interrupted
 //
 // "urdr help" and "urdr <command> --help" show the usage.
 //
@@ -69,6 +72,8 @@ type cli struct {
 	timeout time.Duration
 	// timeoutCtx is the command's context under --timeout, or nil.
 	timeoutCtx context.Context
+	// ctx is run's context, which --timeout does not end.
+	ctx context.Context
 
 	stdout, stderr io.Writer
 }
@@ -77,7 +82,7 @@ type cli struct {
 // it failed. urfave/cli exits the process itself, with its own code, on an
 // error that carries one (3 for an unknown help topic).
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	c := &cli{stdout: stdout, stderr: stderr}
+	c := &cli{ctx: ctx, stdout: stdout, stderr: stderr}
 	err := c.command().Run(ctx, append([]string{"urdr"}, args...))
 	if err == nil {
 		return 0
@@ -103,7 +108,7 @@ func (c *cli) command() *ucli.Command {
 				Usage: "a request header, e.g. credentials, as `'Name: value'`; repeatable; Host sets the request's host"},
 			&ucli.BoolFlag{Name: "json", Destination: &c.json, Usage: "print what status, skipped, requests, read and event show as JSON"},
 			&ucli.DurationFlag{Name: "timeout", Value: time.Minute, Destination: &c.timeout,
-				Usage: "give up on the command after this `duration`; 0 (or less) never"},
+				Usage: "give up on the command after this `duration`; 0 (or less) never; admin serves until interrupted"},
 		},
 		Commands: []*ucli.Command{
 			{Name: "status", Usage: "how far each background projection and reactor is", Action: c.status},
@@ -145,6 +150,7 @@ func (c *cli) command() *ucli.Command {
 				Name: "event", Usage: "an event", Action: c.event,
 				Arguments: []ucli.Argument{&ucli.Uint64Arg{Name: "position", Required: true}},
 			},
+			c.adminCommand(),
 		},
 		Before: func(ctx context.Context, cmd *ucli.Command) (context.Context, error) {
 			c.headers = parseHeaders(cmd.StringSlice("header"))

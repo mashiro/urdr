@@ -50,20 +50,46 @@ type Store struct {
 
 var _ store.Store = (*Store)(nil)
 
+// Option configures Open.
+type Option func(*options)
+
+type options struct {
+	existing bool
+}
+
+// WithExisting makes Open open the file only if it exists: a connection
+// fails rather than create it.
+func WithExisting() Option {
+	return func(o *options) { o.existing = true }
+}
+
 // Open opens (or creates) the SQLite database in the file, in WAL mode and
 // waiting for locks rather than failing.
-func Open(path string) (*Store, error) {
+func Open(path string, opts ...Option) (*Store, error) {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
 	q := url.Values{}
 	q.Add("_pragma", "journal_mode(WAL)")
 	q.Add("_pragma", "busy_timeout(10000)")
 	q.Add("_pragma", "foreign_keys(ON)")
 	q.Add("_pragma", "synchronous(NORMAL)")
 	q.Set("_txlock", "immediate")
-	db, err := sql.Open("sqlite", "file:"+path+"?"+q.Encode())
+	if o.existing {
+		q.Set("mode", "rw")
+	}
+	db, err := sql.Open("sqlite", fileURI(path)+"?"+q.Encode())
 	if err != nil {
 		return nil, err
 	}
 	return &Store{db: db, listeners: map[*listener]struct{}{}, locks: map[string]chan struct{}{}}, nil
+}
+
+// fileURI is the SQLite URI of the file at path: what SQLite would read
+// as the end of the path or an escape is escaped.
+func fileURI(path string) string {
+	return "file:" + strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(path)
 }
 
 // DB is the database, for the application's queries and migrations. Its
@@ -1033,13 +1059,9 @@ func (s *Store) Register(ctx context.Context, entries []store.RegistryEntry) err
 // Registry implements store.Store.
 func (s *Store) Registry(ctx context.Context) ([]store.RegistryEntry, error) {
 	rows, err := s.reader(ctx).QueryContext(ctx, `
-		SELECT kind, name, digest, data, version, first_seen_at, last_seen_at FROM (
-			SELECT *, row_number() OVER (PARTITION BY kind, name ORDER BY
-				CASE WHEN kind = 'union' THEN first_seen_at ELSE last_seen_at END DESC,
-				CASE WHEN kind = 'union' THEN last_seen_at ELSE first_seen_at END DESC, digest) AS n
-			FROM urdr_registry)
-		WHERE n = 1
-		ORDER BY kind, name`)
+		SELECT kind, name, digest, version, first_seen_at, last_seen_at
+		FROM urdr_registry
+		ORDER BY kind, name, first_seen_at, digest`)
 	if err != nil {
 		return nil, err
 	}
@@ -1048,13 +1070,24 @@ func (s *Store) Registry(ctx context.Context) ([]store.RegistryEntry, error) {
 	for rows.Next() {
 		var e store.RegistryEntry
 		var first, last int64
-		if err := rows.Scan(&e.Kind, &e.Name, &e.Digest, &e.Data, &e.Version, &first, &last); err != nil {
+		if err := rows.Scan(&e.Kind, &e.Name, &e.Digest, &e.Version, &first, &last); err != nil {
 			return nil, err
 		}
 		e.FirstSeenAt, e.LastSeenAt = fromMicros(first), fromMicros(last)
 		entries = append(entries, e)
 	}
 	return entries, rows.Err()
+}
+
+// RegistryData implements store.Store.
+func (s *Store) RegistryData(ctx context.Context, entries []store.RegistryEntry) error {
+	for i, e := range entries {
+		if err := s.reader(ctx).QueryRowContext(ctx, `SELECT data FROM urdr_registry WHERE kind = ?1 AND name = ?2 AND digest = ?3`,
+			string(e.Kind), e.Name, e.Digest).Scan(&entries[i].Data); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // requestColumns are the columns scanRequest reads, in its order.

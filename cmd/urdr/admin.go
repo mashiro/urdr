@@ -1,0 +1,123 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os/user"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	ucli "github.com/urfave/cli/v3"
+
+	"github.com/mashiro/urdr/admin"
+	"github.com/mashiro/urdr/postgres"
+	"github.com/mashiro/urdr/sqlite"
+	"github.com/mashiro/urdr/store"
+)
+
+// adminCommand is urdr admin: AdminService for the application whose
+// database --db names, served from the database alone.
+func (c *cli) adminCommand() *ucli.Command {
+	return &ucli.Command{
+		Name:  "admin",
+		Usage: "serves AdminService from the application's database, without the application",
+		Description: "It reads what the application's processes recorded in the database, and records rebuilds and retries for them to carry out.\n" +
+			"Other commands reach it with --addr. It serves until interrupted; --timeout does not apply.",
+		Action: c.serveAdmin,
+		Flags: []ucli.Flag{
+			&ucli.StringFlag{Name: "db", Required: true, Sources: ucli.EnvVars("URDR_DATABASE_URL"),
+				Usage: "the application's database: a `url` postgres://... or sqlite:<path>"},
+			&ucli.StringFlag{Name: "listen", Value: "127.0.0.1:8090", Usage: "serve at this `address`"},
+			&ucli.StringSliceFlag{Name: "allow-host",
+				Usage: "answer requests for this host `name` too, besides IP addresses and localhost; repeatable"},
+			&ucli.StringFlag{Name: "actor", Value: osUser(), Usage: "who the rebuilds and retries requested are recorded as requested by"},
+			&ucli.BoolFlag{Name: "read-only", Usage: "refuse rebuilding, resuming, skipping, retrying and canceling"},
+		},
+	}
+}
+
+func (c *cli) serveAdmin(_ context.Context, cmd *ucli.Command) error {
+	// The command's context ends at --timeout; serving ends when
+	// interrupted, and its errors are not --timeout's.
+	ctx := c.ctx
+	c.timeoutCtx = nil
+	opts := []admin.Option{admin.WithActor(cmd.String("actor"))}
+	if cmd.Bool("read-only") {
+		opts = append(opts, admin.WithReadOnly())
+	}
+	if hosts := cmd.StringSlice("allow-host"); len(hosts) > 0 {
+		opts = append(opts, admin.WithHosts(hosts...))
+	}
+
+	s, closeStore, err := openStore(ctx, cmd.String("db"))
+	if err != nil {
+		return err
+	}
+	defer closeStore()
+
+	l, err := net.Listen("tcp", cmd.String("listen"))
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{Handler: admin.Standalone(s, opts...), Protocols: new(http.Protocols), ReadHeaderTimeout: 10 * time.Second}
+	srv.Protocols.SetHTTP1(true)
+	srv.Protocols.SetUnencryptedHTTP2(true)
+	_, _ = fmt.Fprintf(c.stderr, "urdr: serving AdminService at http://%s\n", l.Addr())
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(l) }()
+	select {
+	case err := <-served:
+		return err
+	case <-ctx.Done():
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdown); err != nil {
+		return err
+	}
+	if err := <-served; !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// openStore opens the adapter for the database the URL names, without
+// creating or migrating it, and checks that it is an application's.
+func openStore(ctx context.Context, url string) (store.Store, func(), error) {
+	var s store.Store
+	var closeStore func()
+	switch {
+	case strings.HasPrefix(url, "postgres://"), strings.HasPrefix(url, "postgresql://"):
+		pool, err := pgxpool.New(ctx, url)
+		if err != nil {
+			return nil, nil, fmt.Errorf("--db: %w", err)
+		}
+		p := postgres.New(pool)
+		s, closeStore = p, func() { _ = p.DB().Close(); pool.Close() }
+	case strings.HasPrefix(url, "sqlite:"):
+		l, err := sqlite.Open(strings.TrimPrefix(url, "sqlite:"), sqlite.WithExisting())
+		if err != nil {
+			return nil, nil, fmt.Errorf("--db: %w", err)
+		}
+		s, closeStore = l, func() { _ = l.Close() }
+	default:
+		return nil, nil, fmt.Errorf("--db %q: want postgres://... or sqlite:<path>", url)
+	}
+	if _, err := s.Registry(ctx); err != nil {
+		closeStore()
+		return nil, nil, fmt.Errorf("--db: not a migrated urdr database, or not reachable: %w", err)
+	}
+	return s, closeStore, nil
+}
+
+// osUser is the name of the user running the command, or nothing.
+func osUser() string {
+	if u, err := user.Current(); err == nil {
+		return u.Username
+	}
+	return ""
+}

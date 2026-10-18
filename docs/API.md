@@ -970,6 +970,44 @@ urdr event 1234                      # the event at a position
 urdr --json -H 'Authorization: Bearer ...' status
 ```
 
+`urdr admin --db <url>` serves AdminService without the application, from
+its database (`postgres://...`, or `sqlite:<path>` for a file that
+exists; it neither creates nor migrates one, and refuses one not
+migrated), at `--listen`
+(`127.0.0.1:8090` by default) until interrupted, for the other commands'
+`--addr`. It is `admin.Standalone(store, options...)`, an `http.Handler`
+for a server of your own. Everything it reports and does goes through the
+database as the admin server's does: it lists what the processes recorded
+running the application, and `Application.version` is the latest
+process's. A running process records it again every ten minutes. A
+stream type, projection or reactor comes with when a process last
+recorded it (`last_seen_at`), in the version whose descriptor was first
+seen last of those recorded in the twenty minutes before that: while two
+versions run side by side it is usually the newer (not when the newer
+brings back an older descriptor), and after a rollback the older once
+the newer stops. One last recorded more than an hour before the latest
+recording is left out, as one a deploy removed or renamed: status no
+longer lists it, rebuilding it is NotFound, and the events of a stream
+type left out are not read. A union is the version first seen last,
+which reads older events too, and stays. While the application is down,
+what it last ran stays. It
+reads the events of every stream type with the descriptors recorded, in
+JSON without upcasting (`AdminEvent.upcast` is false), and gives no JSON
+for an event those descriptors cannot decode. Rebuilds and retries are
+requests the application's processes run, recorded as requested by
+`--actor` (`admin.WithActor`; the user running the command by default).
+`--read-only` (`admin.WithReadOnly`) refuses rebuilding, resuming,
+skipping, retrying and canceling with PermissionDenied. It answers IP
+addresses and `localhost`; `--allow-host` (`admin.WithHosts`) names the
+hosts it answers too. It has no access checks of its own, so it is for an
+operator's machine or an internal address, with credentials to the
+database that may do what it is asked to.
+
+```sh
+urdr admin --db postgres://ops@db.internal/cart --read-only
+urdr --addr localhost:8090 status
+```
+
 `urdr.ServeReflection()` serves gRPC server reflection: the services
 served and the protos of every type compiled into the program, so that
 `grpcurl` and `buf curl` can call the services without a copy of the
@@ -1071,9 +1109,10 @@ not run goes on in another, and two processes running the same one take
 turns; `Await` works in a process that does not run the projection, as do
 `Status` and `Check` (which reports the projections stopped in its own
 process). What
-no process runs falls behind, which `Status` shows. When it starts, `Run`
-records what the application registered (what `GetApplication` reports)
-in the database, retrying while the database is down or not migrated, so
+no process runs falls behind, which `Status` shows. When it starts, and
+every ten minutes while it runs, `Run` records what the application
+registered (what `GetApplication` reports) in the database, retrying
+while the database is down or not migrated, so
 that a console reading the database alone shows it; a version that
 changes is recorded beside the earlier ones, so that a rolling deploy
 does not flip between them. An event union's version covers its file and
@@ -1137,6 +1176,9 @@ process with its database in a file:
 store, err := sqlite.Open("cart.db") // WAL mode; no cgo (modernc.org/sqlite)
 app := urdr.New(store)               // app.DB() is the same file through database/sql
 ```
+
+`Open` creates the file if it is missing; with `sqlite.WithExisting()` its
+connections fail instead.
 
 Every SQLite transaction begins `IMMEDIATE`, so writes take turns: events
 are stored in the order of their positions, nothing is held back, and a
@@ -1229,9 +1271,10 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `Run`, `Settle` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
-| `github.com/mashiro/urdr/cmd/urdr` | The `urdr` command, operating an application through `AdminService` (§9) |
+| `github.com/mashiro/urdr/cmd/urdr` | The `urdr` command, operating an application through `AdminService`, and `urdr admin` serving it from the database (§9) |
+| `github.com/mashiro/urdr/admin` | `AdminService` from an application's database alone: `Standalone`, `Option`, `WithActor`, `WithHosts`, `WithReadOnly` (§9) |
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
-| `github.com/mashiro/urdr/internal/adminsvc` | `AdminService` over a store, shared by the admin server and a console |
+| `github.com/mashiro/urdr/internal/adminsvc` | `AdminService` over a store, shared by the admin server and `admin.Standalone` |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService`, `AdminService` and the options |
 | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter (pgx) |
 | `github.com/mashiro/urdr/postgres/pgtest` | An empty PostgreSQL database per test |
@@ -1297,8 +1340,9 @@ module.
   no process claimed within `store.RequestExpiry` as expired, by the
   clock the adapter keeps; purge old finished ones.
 - Record the registry entries `Run` gives, a row for each kind, name and
-  digest, updating when one was last seen; return, for each kind and
-  name, the union first seen last and anything else seen last.
+  digest, updating when one was last seen; return them all without their
+  data, by kind, name and when first seen, and the data of those asked
+  for.
 
 A stored command outcome's `Rejection` is a binary `google.rpc.Status`
 (code, message and `Any` details), or empty for success. Adapters preserve

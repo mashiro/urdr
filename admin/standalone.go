@@ -1,0 +1,265 @@
+// Package admin operates an urdr application from its database alone,
+// without the application's code: Standalone serves AdminService from what
+// the application recorded there. The urdr command's admin subcommand
+// serves it.
+package admin
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protodesc"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/dynamicpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/adminsvc"
+	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/store"
+)
+
+// Option configures Standalone.
+type Option func(*config)
+
+type config struct {
+	actor    string
+	hosts    []string
+	readOnly bool
+}
+
+// WithActor sets who the rebuilds and retries requested are recorded as
+// requested by: a label the operator chooses, not a proof of who they are.
+func WithActor(name string) Option {
+	return func(c *config) { c.actor = name }
+}
+
+// WithHosts makes Standalone answer requests for the host names too (the
+// Host header, without its port). It answers requests for IP addresses
+// and for localhost, as urdr.AdminServer does, and refuses other names, so
+// that a page that rebinds its name to the server's address (DNS
+// rebinding) cannot call it.
+func WithHosts(names ...string) Option {
+	return func(c *config) { c.hosts = append(c.hosts, names...) }
+}
+
+// WithReadOnly makes Standalone refuse what changes the application
+// (rebuilding, resuming, skipping, retrying and canceling) with
+// PermissionDenied.
+func WithReadOnly() Option {
+	return func(c *config) { c.readOnly = true }
+}
+
+// Standalone returns an HTTP handler serving urdr.v1.AdminService over
+// Connect for the application whose database the store opens, from what
+// its processes record there while they run (see inUse): it reports the
+// status, reads the events of every stream type recorded (as stored, since
+// upcasting is the application's code), resumes and skips projections
+// itself, and records rebuilds and retries for a process running the
+// projection or reactor to carry out. The store's database must be
+// migrated by the application.
+func Standalone(s store.Store, opts ...Option) http.Handler {
+	var c config
+	for _, opt := range opts {
+		opt(&c)
+	}
+	var interceptors []connect.ServerInterceptor
+	if c.readOnly {
+		interceptors = append(interceptors, readOnly)
+	}
+	srv := connect.NewServer(interceptors...)
+	urdrv1connect.RegisterAdminServiceHandler(srv, adminsvc.New(s, &standalone{store: s, actor: c.actor}))
+	mux := http.NewServeMux()
+	connecthttp.Mount(mux, srv)
+	return adminsvc.AllowHosts(mux, func(host string) bool {
+		return adminsvc.Local(host) || adminsvc.Named(host, c.hosts)
+	}, "allow it with WithHosts (urdr admin --allow-host)")
+}
+
+// standalone is the application an AdminService reads from its database.
+type standalone struct {
+	store store.Store
+	actor string
+}
+
+var _ adminsvc.App = (*standalone)(nil)
+
+// Application implements adminsvc.App: what the application's processes
+// recorded, each in the version in use, with when a process last recorded
+// it, and leaving out what no process runs any more (inUse).
+func (a *standalone) Application(ctx context.Context) (*urdrv1.Application, error) {
+	entries, err := a.store.Registry(ctx)
+	if err != nil {
+		return nil, engine.Failure(err)
+	}
+	entries, version := inUse(entries)
+	if err := a.store.RegistryData(ctx, entries); err != nil {
+		return nil, engine.Failure(err)
+	}
+	var b urdrv1.Application_builder
+	for _, e := range entries {
+		seen := timestamppb.New(e.LastSeenAt)
+		switch e.Kind {
+		case store.KindStreamType:
+			var m urdrv1.StreamType
+			if err := proto.Unmarshal(e.Data, &m); err != nil {
+				return nil, badEntry(e, err)
+			}
+			m.SetLastSeenAt(seen)
+			b.StreamTypes = append(b.StreamTypes, &m)
+		case store.KindUnion:
+			var m urdrv1.EventUnion
+			if err := proto.Unmarshal(e.Data, &m); err != nil {
+				return nil, badEntry(e, err)
+			}
+			b.Unions = append(b.Unions, &m)
+		case store.KindProjection:
+			var m urdrv1.Projection
+			if err := proto.Unmarshal(e.Data, &m); err != nil {
+				return nil, badEntry(e, err)
+			}
+			m.SetLastSeenAt(seen)
+			b.Projections = append(b.Projections, &m)
+		case store.KindReactor:
+			var m urdrv1.Reactor
+			if err := proto.Unmarshal(e.Data, &m); err != nil {
+				return nil, badEntry(e, err)
+			}
+			m.SetLastSeenAt(seen)
+			b.Reactors = append(b.Reactors, &m)
+		}
+	}
+	b.Version = version
+	return b.Build(), nil
+}
+
+func badEntry(e store.RegistryEntry, err error) error {
+	return connect.Errorf(connect.CodeInternal, "reading the recorded %s %s: %v", e.Kind, e.Name, err)
+}
+
+// Events implements adminsvc.App: the events of every stream type
+// recorded, decoded with the union's descriptors recorded.
+func (a *standalone) Events(ctx context.Context) (adminsvc.Events, error) {
+	app, err := a.Application(ctx)
+	if err != nil {
+		return nil, err
+	}
+	d := &decoder{streams: map[string]string{}, unions: map[string]*union{}}
+	for _, s := range app.GetStreamTypes() {
+		d.streams[s.GetName()] = s.GetUnion()
+	}
+	for _, u := range app.GetUnions() {
+		d.unions[u.GetName()] = newUnion(u)
+	}
+	return d, nil
+}
+
+// Resume implements adminsvc.App.
+func (a *standalone) Resume(ctx context.Context, projection string) error {
+	err := a.store.Resume(ctx, projection)
+	if errors.Is(err, store.ErrNotStopped) {
+		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has not stopped", projection)
+	}
+	if err != nil {
+		return engine.Failure(err)
+	}
+	return nil
+}
+
+// SkipFailed implements adminsvc.App.
+func (a *standalone) SkipFailed(ctx context.Context, projection string, position uint64) error {
+	err := a.store.SkipFailed(ctx, projection, position)
+	switch {
+	case errors.Is(err, store.ErrNotStopped) && position != 0:
+		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has not stopped on the event at %d", projection, position)
+	case errors.Is(err, store.ErrNotStopped):
+		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has not stopped", projection)
+	case err != nil:
+		return engine.Failure(err)
+	}
+	return nil
+}
+
+// Actor implements adminsvc.App: WithActor's name.
+func (a *standalone) Actor(context.Context) string {
+	return a.actor
+}
+
+// decoder reads events with the descriptors recorded.
+type decoder struct {
+	// streams are the stream types' unions' names, and unions the unions
+	// by name.
+	streams map[string]string
+	unions  map[string]*union
+}
+
+// union is an event union recorded, with what decodes it, or why it
+// cannot be decoded.
+type union struct {
+	desc  protoreflect.MessageDescriptor
+	types *dynamicpb.Types
+}
+
+// newUnion returns what decodes the union, or nothing when its
+// descriptors do not describe it.
+func newUnion(u *urdrv1.EventUnion) *union {
+	files, err := protodesc.NewFiles(u.GetFiles())
+	if err != nil {
+		return nil
+	}
+	d, err := files.FindDescriptorByName(protoreflect.FullName(u.GetName()))
+	if err != nil {
+		return nil
+	}
+	desc, ok := d.(protoreflect.MessageDescriptor)
+	if !ok {
+		return nil
+	}
+	return &union{desc: desc, types: dynamicpb.NewTypes(files)}
+}
+
+// Readable implements adminsvc.Events.
+func (d *decoder) Readable(streamType string) bool {
+	_, ok := d.streams[streamType]
+	return ok
+}
+
+// Event implements adminsvc.Events: the event as stored, as JSON unless
+// the union's descriptors recorded do not decode it.
+func (d *decoder) Event(r store.Record) (*urdrv1.AdminEvent, error) {
+	name := d.streams[r.Stream.Type]
+	e := urdrv1.AdminEvent_builder{Event: adminsvc.EventOf(r, name, r.Data)}
+	if u := d.unions[name]; u != nil {
+		m := dynamicpb.NewMessage(u.desc)
+		if err := (proto.UnmarshalOptions{Resolver: u.types}).Unmarshal(r.Data, m); err == nil {
+			// An Any of a type not recorded fails to marshal: no JSON.
+			e.Json, _ = adminsvc.JSON(m, u.types)
+		}
+	}
+	return e.Build(), nil
+}
+
+// readOnly refuses the RPCs that change the application.
+func readOnly(next connect.ServerFunc) connect.ServerFunc {
+	return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+		if slices.Contains(changes, spec.Procedure) {
+			return connect.Errorf(connect.CodePermissionDenied, "the admin server is read-only")
+		}
+		return next(ctx, spec, stream)
+	}
+}
+
+// changes are the procedures readOnly refuses.
+var changes = []string{
+	urdrv1connect.AdminServiceRebuildProjectionProcedure,
+	urdrv1connect.AdminServiceResumeProjectionProcedure,
+	urdrv1connect.AdminServiceSkipFailedEventProcedure,
+	urdrv1connect.AdminServiceRetrySkippedEventProcedure,
+	urdrv1connect.AdminServiceCancelRequestProcedure,
+}
