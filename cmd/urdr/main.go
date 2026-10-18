@@ -15,10 +15,14 @@
 //	status                          how far each background projection and reactor is
 //	rebuild <projection>            empties a projection's tables and applies every event again
 //	resume <projection>             restarts a background projection that stopped on an event
-//	skip <projection>               gives up on the event a background projection stopped on, and resumes it
+//	skip <projection>               gives up on the event a background projection stopped on (at --position, if given), and resumes it
 //	skipped <name>                  lists the events a background projection or reactor gave up on
 //	retry <name> <position>         applies, or reacts to, a skipped event again
 //	read <stream-type> <stream-id>  a page of a stream's events, after --after (a version), at most --limit
+//
+// rebuild and retry request the work of a process running the projection
+// or reactor and wait until it finished, or with --no-wait print the
+// request's id.
 //
 // The global options are:
 //
@@ -105,13 +109,22 @@ func (c *cli) command() *ucli.Command {
 		},
 		Commands: []*ucli.Command{
 			{Name: "status", Usage: "how far each background projection and reactor is", Action: c.status},
-			{Name: "rebuild", Usage: "empties a projection's tables and applies every event again", Arguments: args("projection"), Action: c.rebuild},
+			{
+				Name: "rebuild", Usage: "empties a projection's tables and applies every event again", Arguments: args("projection"), Action: c.rebuild,
+				Flags: []ucli.Flag{noWait()},
+			},
 			{Name: "resume", Usage: "restarts a background projection that stopped on an event", Arguments: args("projection"), Action: c.resume},
-			{Name: "skip", Usage: "gives up on the event a background projection stopped on, and resumes it", Arguments: args("projection"), Action: c.skip},
+			{
+				Name: "skip", Usage: "gives up on the event a background projection stopped on, and resumes it", Arguments: args("projection"), Action: c.skip,
+				Flags: []ucli.Flag{
+					&ucli.Uint64Flag{Name: "position", Usage: "skip only if it stopped on the event at this `position`, as status shows it (FAILING)"},
+				},
+			},
 			{Name: "skipped", Usage: "lists the events a background projection or reactor gave up on", Arguments: args("name"), Action: c.skipped},
 			{
 				Name: "retry", Usage: "applies, or reacts to, a skipped event again", Action: c.retry,
 				Arguments: append(args("name"), &ucli.Uint64Arg{Name: "position", Required: true}),
+				Flags:     []ucli.Flag{noWait()},
 			},
 			{
 				Name: "read", Usage: "a page of a stream's events", Arguments: args("stream-type", "stream-id"), Action: c.read,
@@ -136,6 +149,13 @@ func (c *cli) command() *ucli.Command {
 			return nil
 		},
 	}
+}
+
+// noWait returns the flag that makes rebuild and retry print the
+// request's id rather than wait for a process running the projection or
+// reactor to finish it.
+func noWait() ucli.Flag {
+	return &ucli.BoolFlag{Name: "no-wait", Usage: "print the request's id rather than wait until it finished"}
 }
 
 // args returns the required string arguments of the names.

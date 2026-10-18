@@ -92,6 +92,29 @@ CREATE TABLE IF NOT EXISTS urdr_registry (
     PRIMARY KEY (kind, name, digest)
 );
 
+-- Work requested of the processes running the application (rebuilding a
+-- projection, retrying a skipped event): the process that runs the named
+-- projection or reactor claims and runs it.
+CREATE TABLE IF NOT EXISTS urdr_requests (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    -- rebuild or retry.
+    kind text NOT NULL,
+    -- The projection's or reactor's name.
+    name text NOT NULL,
+    -- The event to retry.
+    position bigint NOT NULL DEFAULT 0,
+    actor text NOT NULL DEFAULT '',
+    requested_at timestamptz NOT NULL DEFAULT now(),
+    -- Until when the process running it claimed it.
+    claimed_until timestamptz,
+    finished_at timestamptz,
+    canceled boolean NOT NULL DEFAULT false,
+    -- Why it failed; NULL when it succeeded or has not finished.
+    error text
+);
+
+CREATE INDEX IF NOT EXISTS urdr_requests_pending ON urdr_requests (id) WHERE finished_at IS NULL;
+
 CREATE TABLE IF NOT EXISTS urdr_schedule (
     key text PRIMARY KEY,
     command text NOT NULL,

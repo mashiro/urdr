@@ -186,7 +186,7 @@ func (a *App) Run(ctx context.Context, opts ...RunOption) {
 		opt(&c)
 	}
 	a.checkPoolSize(ctx, &c)
-	followers := []func(context.Context){a.record}
+	followers := []func(context.Context){a.record, func(ctx context.Context) { a.serveRequests(ctx, &c) }}
 	for _, b := range a.background {
 		if c.runs(b) {
 			followers = append(followers, b.run)
@@ -201,15 +201,16 @@ func (a *App) Run(ctx context.Context, opts ...RunOption) {
 }
 
 // checkPoolSize warns when the store's connection pool cannot serve Run:
-// listening holds one connection, each background projection one, each
-// reactor one plus one for the commands its reactions send, and scheduled
-// commands one; requests need more on top.
+// listening holds one connection, running a request one and extending its
+// claim another, each background projection one, each reactor one plus
+// one for the commands its reactions send, and scheduled commands one;
+// requests need more on top.
 func (a *App) checkPoolSize(ctx context.Context, c *runConfig) {
 	sized, ok := a.engine.Store.(interface{ MaxConns() int })
 	if !ok {
 		return
 	}
-	need := 1
+	need := 3
 	if c.runs(Schedules) {
 		need++
 	}

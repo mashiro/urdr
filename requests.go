@@ -1,0 +1,130 @@
+package urdr
+
+import (
+	"context"
+	"log/slog"
+	"maps"
+	"slices"
+	"sync"
+	"time"
+
+	"connectrpc.com/connect/v2"
+
+	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/store"
+)
+
+// extendEvery is how often the process running a request extends its
+// claim, well within store.RequestClaim.
+const extendEvery = store.RequestClaim / 3
+
+// requestWork returns what this process runs requests for, by name: every
+// inline projection, and the background projections and reactors it runs.
+func (a *App) requestWork(c *runConfig) map[string]func(context.Context, store.Request) error {
+	work := map[string]func(context.Context, store.Request) error{}
+	for _, p := range a.inlines {
+		work[p.name] = func(ctx context.Context, r store.Request) error {
+			if r.Kind != store.RequestRebuild {
+				return connect.Errorf(connect.CodeFailedPrecondition, "an inline projection is only rebuilt")
+			}
+			return p.Rebuild(ctx)
+		}
+	}
+	for _, b := range a.background {
+		if c.runs(b) {
+			work[b.name] = func(ctx context.Context, r store.Request) error {
+				if r.Kind == store.RequestRebuild {
+					return b.Rebuild(ctx)
+				}
+				return retried(b.Retry(ctx, r.Position))
+			}
+		}
+	}
+	for _, rc := range a.reactors {
+		if c.runs(rc) {
+			work[rc.name] = func(ctx context.Context, r store.Request) error {
+				if r.Kind != store.RequestRetry {
+					return connect.Errorf(connect.CodeFailedPrecondition, "a reactor is not rebuilt")
+				}
+				return retried(rc.Retry(ctx, r.Position))
+			}
+		}
+	}
+	return work
+}
+
+// retried is Retry's error, nil when the event is no longer skipped: an
+// earlier run of the request (whose finish was not recorded) or another
+// retry applied it.
+func retried(err error) error {
+	if connect.CodeOf(err) == connect.CodeNotFound {
+		return nil
+	}
+	return err
+}
+
+// serveRequests claims and runs, one at a time, the requests for what this
+// process runs, until ctx ends.
+func (a *App) serveRequests(ctx context.Context, c *runConfig) {
+	work := a.requestWork(c)
+	names := slices.Sorted(maps.Keys(work))
+	if len(names) == 0 {
+		return
+	}
+	st := a.engine.Store
+	for {
+		requested := a.engine.Requested()
+		claimed, err := st.ClaimRequests(ctx, names, 1)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			slog.WarnContext(ctx, "urdr: claiming requests failed; retrying", "err", err)
+			if !engine.Sleep(ctx, time.Second) {
+				return
+			}
+			continue
+		}
+		if len(claimed) == 1 {
+			a.runRequest(ctx, claimed[0], work[claimed[0].Name])
+			continue
+		}
+		// A claim of a process that stopped runs out without a notice.
+		select {
+		case <-ctx.Done():
+			return
+		case <-requested:
+		case <-time.After(store.RequestClaim):
+		}
+	}
+}
+
+// runRequest runs a claimed request, extending its claim while it runs,
+// and records how it finished. When ctx ends first, it records nothing:
+// the claim runs out and another process runs the request.
+func (a *App) runRequest(ctx context.Context, r store.Request, do func(context.Context, store.Request) error) {
+	st := a.engine.Store
+	running, stop := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for engine.Sleep(running, extendEvery) {
+			if err := st.ExtendRequest(running, r.ID); err != nil && running.Err() == nil {
+				slog.WarnContext(ctx, "urdr: extending the claim on a request failed", "request", r.ID, "err", err)
+			}
+		}
+	})
+	err := do(ctx, r)
+	stop()
+	wg.Wait()
+	if ctx.Err() != nil {
+		return
+	}
+	var failure string
+	if err != nil {
+		failure = err.Error()
+		slog.ErrorContext(ctx, "urdr: a request failed", "request", r.ID, "kind", r.Kind, "name", r.Name, "err", err)
+	}
+	if err := st.FinishRequest(ctx, r.ID, failure); err != nil {
+		slog.WarnContext(ctx, "urdr: recording that a request finished failed", "request", r.ID, "err", err)
+	}
+}

@@ -223,6 +223,34 @@ type Store interface {
 
 	// Purge deletes outcomes older than the retention.
 	Purge(ctx context.Context, retention time.Duration) error
+
+	// Request records a request for the work r names (Kind, Name, Position
+	// and Actor), pending, returns its id, and announces NoticeRequested.
+	Request(ctx context.Context, r Request) (uint64, error)
+
+	// ClaimRequests claims up to limit pending requests for the names,
+	// oldest first, for RequestClaim, so that no other process runs them
+	// too: one whose claim runs out is pending again, and one that no
+	// process claimed by RequestExpiry after it was made is expired.
+	ClaimRequests(ctx context.Context, names []string, limit int) ([]Request, error)
+
+	// ExtendRequest claims the running request for RequestClaim more.
+	ExtendRequest(ctx context.Context, id uint64) error
+
+	// FinishRequest records that the request succeeded, or failed with
+	// the error when it is not empty.
+	FinishRequest(ctx context.Context, id uint64, failure string) error
+
+	// CancelRequest cancels a pending request (ErrNotPending when it is
+	// not).
+	CancelRequest(ctx context.Context, id uint64) error
+
+	// Requests returns the requests the filter names, newest first.
+	Requests(ctx context.Context, f RequestFilter) ([]Request, error)
+
+	// PurgeRequests deletes the requests that finished or expired, made
+	// longer ago than the age.
+	PurgeRequests(ctx context.Context, age time.Duration) error
 }
 
 // ReactFunc reacts to events read by React, returning how many of them it is
@@ -247,6 +275,8 @@ const (
 	// NoticeResumed: a stopped projection's failure was forgotten (Resume,
 	// SkipFailed, Reset, or passing the event).
 	NoticeResumed
+	// NoticeRequested: work was requested (Request).
+	NoticeRequested
 )
 
 // Failure is a projection or reactor partition failing on an event.
@@ -292,6 +322,69 @@ type RegistryEntry struct {
 	// FirstSeenAt is when it was first recorded, and LastSeenAt when it
 	// was last.
 	FirstSeenAt, LastSeenAt time.Time
+}
+
+// RequestKind is the work a Request asks for.
+type RequestKind string
+
+const (
+	// RequestRebuild rebuilds the projection Name.
+	RequestRebuild RequestKind = "rebuild"
+	// RequestRetry retries the event at Position that the background
+	// projection or reactor Name skipped.
+	RequestRetry RequestKind = "retry"
+)
+
+// RequestState is how far a Request is.
+type RequestState int
+
+const (
+	// RequestPending: no process runs it yet.
+	RequestPending RequestState = iota
+	// RequestRunning: a process claimed it and runs it.
+	RequestRunning
+	RequestSucceeded
+	RequestFailed
+	RequestCanceled
+	// RequestExpired: no process claimed it by RequestExpiry after it was
+	// made.
+	RequestExpired
+)
+
+const (
+	// RequestClaim is how long a claim on a request lasts unless the
+	// process running it extends it.
+	RequestClaim = time.Minute
+	// RequestExpiry is how long after it was made a request that no
+	// process claimed expires.
+	RequestExpiry = 24 * time.Hour
+)
+
+// Request is work requested of the processes running the application, for
+// an operator: the one that runs Name runs it.
+type Request struct {
+	ID       uint64
+	Kind     RequestKind
+	Name     string
+	Position uint64
+	// Actor is who requested it.
+	Actor string
+	State RequestState
+	// Error is why it failed.
+	Error string
+	// RequestedAt is when it was made, and FinishedAt when it succeeded,
+	// failed or was canceled.
+	RequestedAt, FinishedAt time.Time
+}
+
+// RequestFilter chooses requests: the one with the ID, or those of the
+// Name (any without it) made before the request with the id Before (any
+// without it), up to Limit (all without it).
+type RequestFilter struct {
+	ID     uint64
+	Name   string
+	Before uint64
+	Limit  int
 }
 
 // Scheduled is a command to run when due.
@@ -468,4 +561,7 @@ var (
 	// ErrNotStopped is returned by Resume and SkipFailed when the
 	// projection has not stopped (on the event).
 	ErrNotStopped = errors.New("urdr: the projection has not stopped")
+	// ErrNotPending is returned by CancelRequest when the request is not
+	// pending.
+	ErrNotPending = errors.New("urdr: the request is not pending")
 )
