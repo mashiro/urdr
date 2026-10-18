@@ -29,8 +29,10 @@ import (
 type Option func(*config)
 
 type config struct {
-	actor    string
-	hosts    []string
+	actor string
+	hosts []string
+	// named is whether only the hosts are answered (WithOnlyHosts).
+	named    bool
 	readOnly bool
 }
 
@@ -48,6 +50,20 @@ func WithActor(name string) Option {
 // rebinding) cannot call it.
 func WithHosts(names ...string) Option {
 	return func(c *config) { c.hosts = append(c.hosts, names...) }
+}
+
+// WithOnlyHosts makes Standalone answer requests for the host names alone,
+// not for IP addresses and localhost: for a server that others reach,
+// behind a proxy that authenticates them and sends one of the names, so
+// that a browser opening its address does not reach it around the proxy.
+// It is not an access check, since any client can send one of the names:
+// let the network admit only the proxy. Standalone panics when no option
+// names a host.
+func WithOnlyHosts(names ...string) Option {
+	return func(c *config) {
+		c.hosts = append(c.hosts, names...)
+		c.named = true
+	}
 }
 
 // WithReadOnly makes Standalone refuse what changes the application
@@ -71,6 +87,9 @@ func Standalone(s store.Store, opts ...Option) http.Handler {
 	for _, opt := range opts {
 		opt(&c)
 	}
+	if c.named && len(c.hosts) == 0 {
+		panic("admin: WithOnlyHosts names no host to answer")
+	}
 	var interceptors []connect.ServerInterceptor
 	if c.readOnly {
 		interceptors = append(interceptors, readOnly)
@@ -81,8 +100,8 @@ func Standalone(s store.Store, opts ...Option) http.Handler {
 	connecthttp.Mount(mux, srv)
 	mux.Handle("/", consoleHandler("/", "standalone"))
 	return adminsvc.AllowHosts(mux, func(host string) bool {
-		return adminsvc.Local(host) || adminsvc.Named(host, c.hosts)
-	}, "allow it with WithHosts (urdr admin --allow-host)")
+		return !c.named && adminsvc.Local(host) || adminsvc.Named(host, c.hosts)
+	}, "allow it with WithHosts or WithOnlyHosts (urdr admin --allow-host)")
 }
 
 // standalone is the application an AdminService reads from its database.

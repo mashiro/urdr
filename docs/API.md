@@ -1027,15 +1027,42 @@ requests the application's processes run; they, and the resumes and
 skips it does itself, are recorded as requested by `--actor`
 (`admin.WithActor`; the user running the command by default).
 `--read-only` (`admin.WithReadOnly`) refuses rebuilding, resuming,
-skipping, retrying and canceling with PermissionDenied. It answers IP
-addresses and `localhost`; `--allow-host` (`admin.WithHosts`) names the
-hosts it answers too. It has no access checks of its own, so it is for an
-operator's machine or an internal address, with credentials to the
-database that may do what it is asked to.
+skipping, retrying and canceling with PermissionDenied. `--open` opens
+the console in a browser. It answers IP addresses and `localhost`;
+`--allow-host` (`admin.WithHosts`) names the hosts it answers too.
 
 ```sh
-urdr admin --db postgres://ops@db.internal/cart --read-only
+urdr admin --db postgres://ops@db.internal/cart --read-only --open
 urdr --addr localhost:8090 status
+```
+
+`urdr admin` has no access checks of its own, and whoever reaches it acts
+with its credentials to the database: it reads the events of every stream
+type, which may hold personal data, and does what it is asked to. Run it
+on an operator's machine, at a loopback address, or share it behind a
+proxy that authenticates who calls (an identity-aware proxy,
+oauth2-proxy), with the network letting only the proxy reach it. When
+`--listen` is not a loopback address, it answers only the host names
+`--allow-host` gives (`admin.WithOnlyHosts`), not IP addresses or
+`localhost`, so that a browser opening its address does not reach it
+around the proxy; give the name the proxy sends. That is no access
+check, since any client can send the name: only the network keeps
+others out. `--open` is for a loopback `--listen`. Connect it to
+PostgreSQL as a role
+that reads urdr's tables and writes only those it changes, not the
+application's tables or the events:
+
+```sql
+CREATE ROLE urdr_admin LOGIN;
+GRANT SELECT ON urdr_events, urdr_projections, urdr_reactors, urdr_skipped,
+    urdr_failures, urdr_registry, urdr_requests, urdr_schedule TO urdr_admin;
+GRANT INSERT, UPDATE ON urdr_projections, urdr_requests TO urdr_admin; -- skipping, requests
+GRANT INSERT ON urdr_skipped TO urdr_admin;                            -- skipping
+GRANT DELETE ON urdr_failures TO urdr_admin;                           -- resuming, skipping
+```
+
+```sh
+urdr admin --db postgres://urdr_admin@db.internal/cart --listen :8090 --allow-host urdr-admin.internal
 ```
 
 `urdr.ServeReflection()` serves gRPC server reflection: the services
@@ -1302,7 +1329,7 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
 | `github.com/mashiro/urdr/cmd/urdr` | The `urdr` command, operating an application through `AdminService`, and `urdr admin` serving it from the database (§9) |
-| `github.com/mashiro/urdr/admin` | The web console: `Console`, `ConsoleHandler`; `AdminService` and the console from an application's database alone: `Standalone`, `Option`, `WithActor`, `WithHosts`, `WithReadOnly` (§9) |
+| `github.com/mashiro/urdr/admin` | The web console: `Console`, `ConsoleHandler`; `AdminService` and the console from an application's database alone: `Standalone`, `Option`, `WithActor`, `WithHosts`, `WithOnlyHosts`, `WithReadOnly` (§9) |
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
 | `github.com/mashiro/urdr/internal/adminsvc` | `AdminService` over a store, shared by the admin server and `admin.Standalone` |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService`, `AdminService` and the options |

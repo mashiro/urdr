@@ -6,8 +6,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mashiro/urdr/sqlite/sqlitetest"
 )
@@ -23,15 +26,19 @@ func sqliteDatabase(t *testing.T, name string) string {
 	return path
 }
 
-// startAdmin runs urdr admin with the arguments until the test ends, and
-// returns the address it serves at.
+// startAdmin runs urdr admin with the arguments (at --listen 127.0.0.1:0
+// unless they give one) until the test ends, and returns the address it
+// serves at.
 func startAdmin(t *testing.T, args ...string) string {
 	t.Helper()
+	if !slices.Contains(args, "--listen") {
+		args = append([]string{"--listen", "127.0.0.1:0"}, args...)
+	}
 	ctx, interrupt := context.WithCancel(t.Context())
 	r, w := io.Pipe()
 	exited := make(chan int, 1)
 	go func() {
-		code := run(ctx, append([]string{"admin", "--listen", "127.0.0.1:0"}, args...), io.Discard, w)
+		code := run(ctx, append([]string{"admin"}, args...), io.Discard, w)
 		_ = w.Close()
 		exited <- code
 	}()
@@ -50,6 +57,7 @@ func startAdmin(t *testing.T, args ...string) string {
 	if !ok {
 		t.Fatalf("stderr = %q, want the address served", line)
 	}
+	addr, _, _ = strings.Cut(addr, ", for the hosts ")
 	return addr
 }
 
@@ -73,6 +81,54 @@ func TestAdminAnswersTheHostsAllowedToo(t *testing.T) {
 		if (code == 0) != ok {
 			t.Errorf("Host %s: exit code %d, want success %v: %s", host, code, ok, stderr)
 		}
+	}
+}
+
+func TestAdminAnswersOnlyTheHostsAllowedOnAnAddressOthersReach(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the test listens on every interface and dials 0.0.0.0")
+	}
+	t.Parallel()
+	db := "sqlite:" + sqliteDatabase(t, "urdr.db")
+	code, _, stderr := urdr(t, "admin", "--db", db, "--listen", "0.0.0.0:0")
+	if code == 0 || !strings.Contains(stderr, "not a loopback address") {
+		t.Errorf("without --allow-host: exit code %d, stderr %q", code, stderr)
+	}
+	code, _, stderr = urdr(t, "admin", "--db", db, "--listen", "0.0.0.0:0", "--allow-host", "admin.internal", "--open")
+	if code == 0 || !strings.Contains(stderr, "--open opens the console at a loopback --listen") {
+		t.Errorf("with --open: exit code %d, stderr %q", code, stderr)
+	}
+
+	addr := startAdmin(t, "--db", db, "--listen", "0.0.0.0:0", "--allow-host", "admin.internal")
+	for host, ok := range map[string]bool{"admin.internal": true, "localhost": false, "127.0.0.1": false, "attacker.example": false} {
+		code, _, stderr := urdr(t, "--addr", addr, "-H", "Host: "+host, "status")
+		if (code == 0) != ok {
+			t.Errorf("Host %s: exit code %d, want success %v: %s", host, code, ok, stderr)
+		}
+	}
+}
+
+func TestAdminOpensTheConsoleInABrowser(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the test stands in for xdg-open")
+	}
+	dir := t.TempDir()
+	opened := filepath.Join(dir, "opened")
+	if err := os.WriteFile(filepath.Join(dir, "xdg-open"), []byte("#!/bin/sh\necho \"$1\" > "+opened+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	addr := startAdmin(t, "--db", "sqlite:"+sqliteDatabase(t, "urdr.db"), "--open")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		got, err := os.ReadFile(opened)
+		if err == nil && strings.TrimSpace(string(got)) == addr+"/" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("opened %q, %v; want %s/", got, err, addr)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
