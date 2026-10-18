@@ -8,7 +8,7 @@ import (
 )
 
 // ServeCartService serves CartService with the implementation, for urdr's
-// App.Serve and App.Handler.
+// App.Serve and App.Handler, or its admin server.
 func ServeCartService(svc CartServiceHandler) urdr.HandlerOption {
 	return urdr.Service(RegisterCartServiceHandler, svc)
 }

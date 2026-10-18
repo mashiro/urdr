@@ -361,7 +361,7 @@ func genServe(gen *protogen.Plugin, file *protogen.File) {
 	for _, s := range file.Services {
 		handler := s.GoName + "Handler"
 		g.P("// Serve", s.GoName, " serves ", s.GoName, " with the implementation, for urdr's")
-		g.P("// App.Serve and App.Handler.")
+		g.P("// App.Serve and App.Handler, or its admin server.")
 		g.P("func Serve", s.GoName, "(svc ", handler, ") ", urdrPkg.Ident("HandlerOption"), " {")
 		g.P("return ", urdrPkg.Ident("Service"), "(Register", handler, ", svc)")
 		g.P("}")

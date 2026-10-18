@@ -950,7 +950,7 @@ What `app.Serve` serves is named by options:
 | `<pkg>connect.Serve<Service>(impl)` | A service; written by `protoc-gen-urdr` for every service (§3) |
 | `urdr.Service(<pkg>connect.Register<Service>Handler, impl)` | The same, by hand (`impl` typed as the `<Service>Handler` interface) |
 | `urdr.ServeEvents(streams...)` | `EventService` for the streams (§7) |
-| `urdr.AdminServer(addr, options...)` | `AdminService` (§9) on a second address, with the options given to it: `urdr.AdminStreams(streams...)` (the streams it reads) and `urdr.AllowHosts(names...)`, which only the admin server takes, and the options in the rows below but `RunWith` |
+| `urdr.AdminServer(addr, options...)` | `AdminService` (§9) on a second address, with the options given to it: `urdr.AdminStreams(streams...)` (the streams it reads) and `urdr.AllowHosts(names...)`, which only the admin server takes, and every other option here but `RunWith` |
 | `urdr.HTTP(pattern, handler)` | A plain HTTP handler, e.g. a health check |
 | `urdr.Interceptors(...)` | Connect interceptors around every RPC, outermost first, inside the extensions' |
 | `urdr.WithoutValidation()` | Stops checking requests against their protovalidate rules |
@@ -965,7 +965,8 @@ both servers serve (a service, `ServeEvents`, `HTTP`, `Interceptors`,
 `WithoutValidation`) are `urdr.HandlerOption`s, which are both. So
 `AdminStreams` outside the admin server, or `RunWith` or `AdminServer`
 inside it, does not compile. `AdminServer` without an address, or given
-twice, panics.
+twice, panics; to serve the admin server only when an address is set,
+append `AdminServer` to the options only then.
 
 `app.DB()` is the store's database through `database/sql`, on the same
 pool, for queries' SQL. `app.Serve` runs the background work (`app.Run`:
@@ -976,10 +977,11 @@ gRPC and gRPC-Web clients all work. It listens on its address, and on
 before the extensions start; an empty address is `:http`. When ctx ends
 it stops accepting requests, gives those in flight 10 seconds (closing the
 rest, such as `Subscribe` streams), then stops `Run` and returns nil; if a
-server fails, it stops the other the same way and returns the error. To serve with TLS
-or other server settings, serve `app.Handler(...)` (and
-`app.AdminHandler(...)`) with an `http.Server` of your own, start the extensions with `stop, err := app.StartExtensions(ctx)`
-(and `stop(ctx)` at the end), and run `go app.Run(ctx)` beside it.
+server fails, it stops the other the same way and returns the error. To
+serve with TLS or other server settings, serve `app.Handler(...)` (and
+`app.AdminHandler(...)`) with an `http.Server` of your own, start the
+extensions with `stop, err := app.StartExtensions(ctx)` (and `stop(ctx)`
+at the end), and run `go app.Run(ctx)` beside it.
 
 **What a process runs.** `app.Run(ctx)` runs every background projection,
 every reactor and the scheduled commands. To serve requests in some

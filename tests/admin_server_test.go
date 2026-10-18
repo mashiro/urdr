@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -66,6 +67,40 @@ func TestServeServesAdminServiceOnTheAdminAddressAlone(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Serve did not return after the context ended")
+	}
+}
+
+func TestAdminServerRunsTheExtensionsInterceptorsAndItsOwn(t *testing.T) {
+	t.Parallel()
+	j := &journal{}
+	named := func(name string) connect.ServerInterceptor {
+		return func(next connect.ServerFunc) connect.ServerFunc {
+			return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+				j.add(name)
+				return next(ctx, spec, stream)
+			}
+		}
+	}
+	f := newFixture(t, urdr.WithExtensions(func(x *urdr.Extender) { x.Interceptors(named("extension")) }))
+	f.migrate(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	addr, adminAddr := freeAddr(t), freeAddr(t)
+	served := make(chan error, 1)
+	go func() {
+		served <- f.app.Serve(ctx, addr, urdr.Interceptors(named("public")),
+			urdr.AdminServer(adminAddr, urdr.Interceptors(named("admin"))))
+	}()
+	defer func() {
+		cancel()
+		<-served
+	}()
+	awaitServing(t, adminAddr)
+
+	if _, err := adminClientAt("http://"+adminAddr).GetStatus(awaitCtx(t), &urdrv1.GetStatusRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"extension", "admin"}; !slices.Equal(j.list(), want) {
+		t.Errorf("interceptors ran as %v, want %v", j.list(), want)
 	}
 }
 
@@ -151,6 +186,10 @@ func TestAdminHandlerRefusesAnotherHostOverGRPC(t *testing.T) {
 	admin := urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(client, srv.URL, connecthttp.WithGRPC())))
 	_, err := admin.GetStatus(awaitCtx(t), &urdrv1.GetStatusRequest{})
 	wantCode(t, err, connect.CodePermissionDenied)
+	// The gRPC error, not a 403 the client turns into PermissionDenied.
+	if !strings.Contains(err.Error(), "AllowHosts") {
+		t.Errorf("GetStatus: %v, want the admin server's own refusal", err)
+	}
 }
 
 func TestAdminHandlerAnswersOnlyTheHostsItAllows(t *testing.T) {

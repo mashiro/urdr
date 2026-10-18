@@ -110,11 +110,11 @@ func ServeEvents(streams ...Exposed) HandlerOption {
 // AdminServer makes Serve serve the operations on projections and reactors
 // (AdminService) on a second address, apart from the application's
 // services, with what the options name beside it: AdminStreams, AllowHosts,
-// interceptors and plain HTTP handlers. Interceptors and WithoutValidation
-// given to Serve do not apply there; the extensions' interceptors do.
-// Listen on a loopback or internal address only. Handler ignores it; serve
-// AdminHandler instead. It panics if addr is empty, and Serve panics if it
-// is given twice.
+// and HandlerOptions (services, interceptors, plain HTTP handlers).
+// Interceptors and WithoutValidation given to Serve do not apply there; the
+// extensions' interceptors do. Listen on a loopback or internal address
+// only. Handler ignores it; serve AdminHandler instead. It panics if addr
+// is empty, and Serve and Handler panic if it is given twice.
 func AdminServer(addr string, opts ...AdminOption) ServeOption {
 	if addr == "" {
 		panic("urdr: AdminServer without an address")
@@ -264,8 +264,9 @@ func newHTTPServer(h http.Handler) *http.Server {
 // serves what the options name (Handler) on the address, and the admin
 // server's (AdminHandler) on AdminServer's address, over HTTP/1.1 and
 // unencrypted HTTP/2 (Connect, gRPC and gRPC-Web all work), until ctx
-// ends; an empty address is ":http", as for http.Server. It listens on the addresses before starting anything, and returns
-// the error if one cannot be listened on or an extension fails to start.
+// ends; an empty address is ":http", as for http.Server. It listens on the
+// addresses before starting anything, and returns the error if one cannot
+// be listened on or an extension fails to start.
 // Once ctx ends, it stops accepting requests, waits up to 10 seconds for
 // those in flight (and closes the rest, e.g. Subscribe streams), stops
 // Run, stops the extensions, and returns nil; if a server fails, it stops

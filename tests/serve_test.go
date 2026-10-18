@@ -20,7 +20,6 @@ import (
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 )
 
-// freeAddr returns a local address nothing listens on.
 // subscribePastTheEnd calls EventService.Subscribe on the server after a
 // position that does not exist, which the service refuses once the
 // interceptors have run.
@@ -36,6 +35,7 @@ func subscribePastTheEnd(ctx context.Context, t *testing.T, srv *httptest.Server
 	wantCode(t, err, connect.CodeInvalidArgument)
 }
 
+// freeAddr returns a local address nothing listens on.
 func freeAddr(t *testing.T) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
