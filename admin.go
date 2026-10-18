@@ -2,8 +2,10 @@ package urdr
 
 import (
 	"context"
+	"slices"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
 
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/adminsvc"
@@ -56,6 +58,21 @@ func (a *adminApp) Readable(streamType string) bool {
 // Event implements adminsvc.Events.
 func (a *adminApp) Event(r store.Record) (*urdrv1.AdminEvent, error) {
 	return a.streams[r.Stream.Type].admin(r)
+}
+
+// Command implements adminsvc.Events: the commands the App binds that act
+// on streams of the types AdminStreams names alone.
+func (a *adminApp) Command(name string, data []byte) string {
+	c, ok := a.app.commands[name]
+	if !ok || slices.ContainsFunc(c.streamTypes, func(t string) bool { return !a.Readable(t) }) {
+		return ""
+	}
+	m := c.msg.New().Interface()
+	if err := proto.Unmarshal(data, m); err != nil {
+		return ""
+	}
+	json, _ := adminsvc.JSON(m, nil)
+	return json
 }
 
 // Resume implements adminsvc.App.

@@ -15,6 +15,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -36,8 +37,8 @@ type config struct {
 	readOnly bool
 }
 
-// WithActor sets who the rebuilds, retries, resumes and skips are recorded
-// as requested by: a label the operator chooses, not a proof of who they
+// WithActor sets who the rebuilds, retries, resumes, skips and
+// unschedulings are recorded as requested by: a label the operator chooses, not a proof of who they
 // are.
 func WithActor(name string) Option {
 	return func(c *config) { c.actor = name }
@@ -77,9 +78,10 @@ func WithReadOnly() Option {
 // Connect for the application whose database the store opens, from what
 // its processes record there while they run (see inUse): it reports the
 // status, reads the events of every stream type recorded (as stored, since
-// upcasting is the application's code), resumes and skips projections
-// itself, and records rebuilds and retries for a process running the
-// projection or reactor to carry out. It serves the web console at "/"
+// upcasting is the application's code) and the scheduled commands, resumes
+// and skips projections and cancels scheduled commands itself, and records
+// rebuilds and retries for a process running the projection or reactor to
+// carry out. It serves the web console at "/"
 // (ConsoleHandler). The store's database must be migrated by the
 // application.
 func Standalone(s store.Store, opts ...Option) http.Handler {
@@ -157,6 +159,12 @@ func (a *standalone) Application(ctx context.Context) (*urdrv1.Application, erro
 			}
 			m.SetLastSeenAt(seen)
 			b.Reactors = append(b.Reactors, &m)
+		case store.KindCommand:
+			var m urdrv1.CommandType
+			if err := proto.Unmarshal(e.Data, &m); err != nil {
+				return nil, badEntry(e, err)
+			}
+			b.Commands = append(b.Commands, &m)
 		}
 	}
 	b.Version = version
@@ -174,12 +182,15 @@ func (a *standalone) Events(ctx context.Context) (adminsvc.Events, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := &decoder{streams: map[string]string{}, unions: map[string]*union{}}
+	d := &decoder{streams: map[string]string{}, unions: map[string]*message{}, commands: map[string]*message{}}
 	for _, s := range app.GetStreamTypes() {
 		d.streams[s.GetName()] = s.GetUnion()
 	}
 	for _, u := range app.GetUnions() {
-		d.unions[u.GetName()] = newUnion(u)
+		d.unions[u.GetName()] = newMessage(u.GetName(), u.GetFiles())
+	}
+	for _, c := range app.GetCommands() {
+		d.commands[c.GetName()] = newMessage(c.GetName(), c.GetFiles())
 	}
 	return d, nil
 }
@@ -217,27 +228,28 @@ func (a *standalone) Actor(context.Context) string {
 
 // decoder reads events with the descriptors recorded.
 type decoder struct {
-	// streams are the stream types' unions' names, and unions the unions
-	// by name.
-	streams map[string]string
-	unions  map[string]*union
+	// streams are the stream types' unions' names, unions the unions by
+	// name, and commands the commands' messages by name.
+	streams  map[string]string
+	unions   map[string]*message
+	commands map[string]*message
 }
 
-// union is an event union recorded, with what decodes it, or why it
-// cannot be decoded.
-type union struct {
+// message is a message recorded (an event union, a command), with what
+// decodes it.
+type message struct {
 	desc  protoreflect.MessageDescriptor
 	types *dynamicpb.Types
 }
 
-// newUnion returns what decodes the union, or nothing when its
-// descriptors do not describe it.
-func newUnion(u *urdrv1.EventUnion) *union {
-	files, err := protodesc.NewFiles(u.GetFiles())
+// newMessage returns what decodes the message named, or nothing when the
+// files recorded do not describe it.
+func newMessage(name string, set *descriptorpb.FileDescriptorSet) *message {
+	files, err := protodesc.NewFiles(set)
 	if err != nil {
 		return nil
 	}
-	d, err := files.FindDescriptorByName(protoreflect.FullName(u.GetName()))
+	d, err := files.FindDescriptorByName(protoreflect.FullName(name))
 	if err != nil {
 		return nil
 	}
@@ -245,7 +257,7 @@ func newUnion(u *urdrv1.EventUnion) *union {
 	if !ok {
 		return nil
 	}
-	return &union{desc: desc, types: dynamicpb.NewTypes(files)}
+	return &message{desc: desc, types: dynamicpb.NewTypes(files)}
 }
 
 // Readable implements adminsvc.Events.
@@ -259,14 +271,29 @@ func (d *decoder) Readable(streamType string) bool {
 func (d *decoder) Event(r store.Record) (*urdrv1.AdminEvent, error) {
 	name := d.streams[r.Stream.Type]
 	e := urdrv1.AdminEvent_builder{Event: adminsvc.EventOf(r, name, r.Data)}
-	if u := d.unions[name]; u != nil {
-		m := dynamicpb.NewMessage(u.desc)
-		if err := (proto.UnmarshalOptions{Resolver: u.types}).Unmarshal(r.Data, m); err == nil {
-			// An Any of a type not recorded fails to marshal: no JSON.
-			e.Json, _ = adminsvc.JSON(m, u.types)
-		}
-	}
+	e.Json = d.unions[name].json(r.Data)
 	return e.Build(), nil
+}
+
+// Command implements adminsvc.Events: a command of a type recorded, as
+// JSON unless its descriptors recorded do not decode it.
+func (d *decoder) Command(name string, data []byte) string {
+	return d.commands[name].json(data)
+}
+
+// json returns the message's data in proto3 JSON, or nothing when m is nil
+// or does not decode it.
+func (m *message) json(data []byte) string {
+	if m == nil {
+		return ""
+	}
+	dm := dynamicpb.NewMessage(m.desc)
+	if err := (proto.UnmarshalOptions{Resolver: m.types}).Unmarshal(data, dm); err != nil {
+		return ""
+	}
+	// An Any of a type not recorded fails to marshal: no JSON.
+	json, _ := adminsvc.JSON(dm, m.types)
+	return json
 }
 
 // readOnly refuses the RPCs that change the application.
@@ -286,4 +313,5 @@ var changes = []string{
 	urdrv1connect.AdminServiceSkipFailedEventProcedure,
 	urdrv1connect.AdminServiceRetrySkippedEventProcedure,
 	urdrv1connect.AdminServiceCancelRequestProcedure,
+	urdrv1connect.AdminServiceCancelScheduledCommandProcedure,
 }

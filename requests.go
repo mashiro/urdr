@@ -39,7 +39,7 @@ func (a *App) requestWork(c *runConfig) map[string]func(context.Context, store.R
 					return b.Rebuild(ctx)
 				case store.RequestRetry:
 					return retried(b.Retry(ctx, r.Position))
-				case store.RequestResume, store.RequestSkipFailed:
+				case store.RequestResume, store.RequestSkipFailed, store.RequestUnschedule:
 					return connect.Errorf(connect.CodeFailedPrecondition, "a %s request is done when made, not run", r.Kind)
 				}
 				return connect.Errorf(connect.CodeFailedPrecondition, "a %s request is unknown", r.Kind)

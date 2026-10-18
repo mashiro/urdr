@@ -17,8 +17,9 @@ const alive = 2 * adminsvc.RecordEvery
 // time any version of it was recorded, and the version of urdr of the
 // entry recorded last.
 //
-// For a union it is the version first seen last, since a newer descriptor
-// still reads older events after a rollback. For the other kinds it is the
+// For a union or a command it is the version first seen last, since a newer
+// descriptor still reads older events or commands after a rollback, and
+// it stays. For the other kinds it is the
 // one first seen last of those still running (recorded within alive of
 // the last recording of the name), so that while two versions run side by
 // side, as in a rolling deploy, it is usually the newer (a descriptor
@@ -56,13 +57,15 @@ func pick(versions []store.RegistryEntry, latest time.Time) (store.RegistryEntry
 			seen = v.LastSeenAt
 		}
 	}
-	union := versions[0].Kind == store.KindUnion
-	if !union && latest.Sub(seen) > adminsvc.ForgetAfter {
+	// A command decodes the commands scheduled before too, and those
+	// scheduled before it was removed.
+	descriptor := versions[0].Kind == store.KindUnion || versions[0].Kind == store.KindCommand
+	if !descriptor && latest.Sub(seen) > adminsvc.ForgetAfter {
 		return store.RegistryEntry{}, false
 	}
 	var in store.RegistryEntry
 	for _, v := range versions {
-		if !union && seen.Sub(v.LastSeenAt) > alive {
+		if !descriptor && seen.Sub(v.LastSeenAt) > alive {
 			continue
 		}
 		if in.Digest == "" || v.FirstSeenAt.After(in.FirstSeenAt) {

@@ -1,8 +1,9 @@
 // Command urdr operates a running urdr application through its
 // AdminService (urdr.AdminServer): it shows how far the background
 // projections and reactors are, rebuilds, resumes and skips projections,
-// lists and retries skipped events, lists the requests made, and reads
-// streams and events, which the service decodes. urdr admin serves
+// lists and retries skipped events, lists the requests made, lists and
+// cancels scheduled commands, and reads streams and events, which the
+// service decodes. urdr admin serves
 // AdminService itself from the application's database (admin.Standalone),
 // for the other commands to reach with --addr.
 //
@@ -18,7 +19,9 @@
 //	skip <projection>               gives up on the event a background projection stopped on (at --position, if given), and resumes it
 //	skipped <name>                  lists the events a background projection or reactor gave up on
 //	retry <name> <position>         applies, or reacts to, a skipped event again
-//	requests [name]                 lists the requests rebuild and retry made, newest first, before --before (an id), at most --limit
+//	requests [name]                 lists the requests rebuild and retry made, and the resumes, skips and unschedules, newest first, before --before (an id), at most --limit
+//	scheduled [command]             lists the commands scheduled to run later (of the command message's full name, if given), the soonest first, at most --limit
+//	unschedule <key>                deletes a scheduled command, by the key scheduled lists, so that it never runs
 //	read <stream-type> <stream-id>  a page of a stream's events, after --after and before --before (versions), at most --limit; --newest first
 //	event <position>                an event
 //	admin --db <url>                serves AdminService and the web console from the database (postgres://... or sqlite:<path>; $URDR_DATABASE_URL) at --listen (127.0.0.1:8090), answering for --allow-host names too (alone, when --listen is not loopback), recording requests as --actor (the OS user); --read-only refuses changes; --open opens a browser
@@ -31,7 +34,7 @@
 //
 //	--addr url                  the admin server's address; $URDR_ADDR, or http://localhost:9090
 //	--header, -H 'Name: value'  a request header, e.g. credentials for the admin server's interceptor; repeatable; Host sets the host
-//	--json                      prints what status, skipped, requests, read and event show as JSON
+//	--json                      prints what status, skipped, requests, scheduled, read and event show as JSON
 //	--timeout d                 gives up on the command after d (1m by default; 0 never); admin serves until interrupted
 //
 // "urdr help" and "urdr <command> --help" show the usage.
@@ -106,7 +109,7 @@ func (c *cli) command() *ucli.Command {
 				Usage: "the admin server's `url` (or host:port)"},
 			&ucli.StringSliceFlag{Name: "header", Aliases: []string{"H"}, Validator: validHeaders,
 				Usage: "a request header, e.g. credentials, as `'Name: value'`; repeatable; Host sets the request's host"},
-			&ucli.BoolFlag{Name: "json", Destination: &c.json, Usage: "print what status, skipped, requests, read and event show as JSON"},
+			&ucli.BoolFlag{Name: "json", Destination: &c.json, Usage: "print what status, skipped, requests, scheduled, read and event show as JSON"},
 			&ucli.DurationFlag{Name: "timeout", Value: time.Minute, Destination: &c.timeout,
 				Usage: "give up on the command after this `duration`; 0 (or less) never; admin serves until interrupted"},
 		},
@@ -130,13 +133,21 @@ func (c *cli) command() *ucli.Command {
 				Flags:     []ucli.Flag{noWait()},
 			},
 			{
-				Name: "requests", Usage: "lists the requests rebuild and retry made, and the resumes and skips, newest first", Action: c.requests,
+				Name: "requests", Usage: "lists the requests rebuild and retry made, and the resumes, skips and unschedules, newest first", Action: c.requests,
 				Arguments: []ucli.Argument{&ucli.StringArg{Name: "name"}},
 				Flags: []ucli.Flag{
 					&ucli.Uint64Flag{Name: "before", Usage: "list the requests made before the one with this `id`"},
 					&ucli.Uint32Flag{Name: "limit", Value: defaultPage, Usage: "list at most `n` requests"},
 				},
 			},
+			{
+				Name: "scheduled", Usage: "lists the commands scheduled to run later, the soonest first", Action: c.scheduled,
+				Arguments: []ucli.Argument{&ucli.StringArg{Name: "command", UsageText: "the command message's full name"}},
+				Flags: []ucli.Flag{
+					&ucli.Uint32Flag{Name: "limit", Value: defaultPage, Usage: "list at most `n` commands"},
+				},
+			},
+			{Name: "unschedule", Usage: "deletes a scheduled command, so that it never runs", Arguments: args("key"), Action: c.unschedule},
 			{
 				Name: "read", Usage: "a page of a stream's events", Arguments: args("stream-type", "stream-id"), Action: c.read,
 				Flags: []ucli.Flag{

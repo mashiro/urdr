@@ -149,18 +149,20 @@ func TestStandaloneReadOnlyRefusesChanges(t *testing.T) {
 
 	// Every RPC is listed, so that a new one has to be classified.
 	changes := map[protoreflect.Name]bool{
-		"GetApplication":    false,
-		"GetStatus":         false,
-		"RebuildProjection": true,
-		"ResumeProjection":  true,
-		"SkipFailedEvent":   true,
-		"ListSkippedEvents": false,
-		"RetrySkippedEvent": true,
-		"ListRequests":      false,
-		"GetRequest":        false,
-		"CancelRequest":     true,
-		"ReadStream":        false,
-		"GetEvent":          false,
+		"GetApplication":         false,
+		"GetStatus":              false,
+		"RebuildProjection":      true,
+		"ResumeProjection":       true,
+		"SkipFailedEvent":        true,
+		"ListSkippedEvents":      false,
+		"RetrySkippedEvent":      true,
+		"ListRequests":           false,
+		"GetRequest":             false,
+		"CancelRequest":          true,
+		"ReadStream":             false,
+		"GetEvent":               false,
+		"ListScheduledCommands":  false,
+		"CancelScheduledCommand": true,
 	}
 	srv := httptest.NewServer(admin.Standalone(f.another(), admin.WithReadOnly()))
 	t.Cleanup(srv.Close)

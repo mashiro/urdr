@@ -42,7 +42,7 @@ func NewCommand2[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.Mess
 // outside its streams, as NewCommandWith is for NewCommand.
 func NewCommand2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.Message, C proto.Message, I any](a *Stream[A, EA], aID func(C) string, b *Stream[B, EB], bID func(C) string,
 	load Load[C, I], decide Decide2With[A, EA, B, EB, C, I], opts ...CommandOption[C]) *Command[Both[A, B], C] {
-	return newCommand(a.app, opts,
+	return newCommand(a.app, opts, []string{a.typ, b.typ},
 		func(m C) []store.StreamRef { return []store.StreamRef{a.ref(aID(m)), b.ref(bID(m))} },
 		func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (Both[A, B], []uint64, error) {
 			var both Both[A, B]

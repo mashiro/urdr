@@ -900,21 +900,27 @@ restart the process over and over.
 for operators, on an address of its own apart from the application's
 services: what the application registered (`GetApplication`: its stream
 types with their event unions' descriptors and whether `AdminStreams`
-names them (`readable`), projections and reactors),
-the status, rebuilding, resuming and skipping projections,
-listing and retrying skipped events, and reading the events of the stream
-types `urdr.AdminStreams(carts)` names (none without it): a page of a
-stream's (`ReadStream`, between versions `after` and `before`, the newest
-first with `newest`) or one event by its position (`GetEvent`). Each event
-comes with its union, upcast, in proto3 JSON (`AdminEvent.json`, e.g.
+names them (`readable`), projections, reactors, and the commands with
+their stream types and request messages' descriptors), the status,
+rebuilding, resuming and skipping projections, listing and retrying
+skipped events, and reading the events of the stream types
+`urdr.AdminStreams(carts)` names (none without it): a page of a stream's
+(`ReadStream`, between versions `after` and `before`, the newest first
+with `newest`) or one event by its position (`GetEvent`). Each event comes
+with its union, upcast, in proto3 JSON (`AdminEvent.json`, e.g.
 `{"itemAdded": {"sku": "a", "quantity": 1}}`), so that a client needs no
-copy of the protos. What it reports
-and does goes through the database, so it acts on every process running
-the application; `GetApplication` alone reports the serving process's
-own registrations, which differ from other processes' during a rolling
-deploy. `SkipFailedEvent` takes the position `GetStatus` reported
-the projection failing on, so that an event it stopped on since is not
-skipped unseen.
+copy of the protos. `ListScheduledCommands` lists the scheduled commands,
+the next to run first (`next_at`, which is when a failed one is tried
+again), each with its message in JSON when `AdminStreams` names every
+stream type the command acts on, and `CancelScheduledCommand` cancels one
+by its key (`app/` and the id `ScheduleAt` was given), as
+`Command.Unschedule` does with that id; a process sending it at that
+moment still finishes. What it reports and does goes through the database,
+so it acts on every process running the application; `GetApplication`
+alone reports the serving process's own registrations, which differ from
+other processes' during a rolling deploy. `SkipFailedEvent` takes the
+position `GetStatus` reported the projection failing on, so that an event
+it stopped on since is not skipped unseen.
 
 `RebuildProjection` and `RetrySkippedEvent` need the application's code
 (its `WithReset`, its handlers), so they record a request and return its
@@ -922,21 +928,23 @@ id rather than wait: a process whose `Run` runs the background projection
 or reactor (any process running `Run`, for an inline projection) claims
 it, runs it with `Rebuild` or `Retry`, extending its claim while it runs,
 and records how it ended. `GetRequest` and `ListRequests` report it
-(`open` lists only those pending or running),
-`CancelRequest` cancels one no process runs yet, and one no process
-claimed within a day, or whose processes stopped three times running it,
-expires; the actor `urdr.WithActor` names in the admin server's
-interceptors is recorded with it. A request whose process stops is
-claimed again once its claim runs out, a minute later; a retry whose
-event is no longer skipped then succeeds. A process runs one request at a
-time, so a request waits behind a long rebuild there, and logs through
-`slog` when it begins and ends one. Resuming and skipping are done at once,
-by the caller, and recorded as requests that succeeded (`RESUME` and
-`SKIP_FAILED`, at the event the projection had stopped on, by the actor
-`urdr.ActorFrom(ctx)` names), whether through AdminService or
-`Background.Resume` and `SkipFailed`, so that the requests show who did
-what (but for resuming a stop the database failed to record, which
-`Background.Resume` does in its own process alone). Finished requests are kept for 30 days.
+(`open` lists only those pending or running), `CancelRequest` cancels one
+no process runs yet, and one no process claimed within a day, or whose
+processes stopped three times running it, expires; the actor
+`urdr.WithActor` names in the admin server's interceptors is recorded with
+it. A request whose process stops is claimed again once its claim runs
+out, a minute later; a retry whose event is no longer skipped then
+succeeds. A process runs one request at a time, so a request waits behind
+a long rebuild there, and logs through `slog` when it begins and ends one.
+Resuming and skipping are done at once, by the caller, and recorded as
+requests that succeeded (`RESUME` and `SKIP_FAILED`, at the event the
+projection had stopped on, by the actor `urdr.ActorFrom(ctx)` names),
+whether through AdminService or `Background.Resume` and `SkipFailed`, and
+so is canceling a scheduled command through AdminService (`UNSCHEDULE`,
+named by its key; `Command.Unschedule` is the application's own and is not
+recorded), so that the requests show who did what (but for resuming a stop
+the database failed to record, which `Background.Resume` does in its own
+process alone). Finished requests are kept for 30 days.
 
 ```go
 app.Serve(ctx, ":8080",
@@ -964,8 +972,9 @@ an `http.Server` of your own.
 `admin.Console("/")` serves a web console on the admin server, beside the
 AdminService it calls: the status (polled every ten seconds while the tab
 is visible), each projection and reactor, the skipped events, a stream's
-events and the requests, with rebuilding (after typing the projection's
-name), resuming, skipping, retrying and canceling. Its pages are in the
+events, the scheduled commands and the requests, with rebuilding (after
+typing the projection's name), resuming, skipping, retrying, canceling
+and unscheduling. Its pages are in the
 URL's fragment (`#/projections/cart_totals`), so a path that is not one of
 its files is not found, and its files load by relative URLs, so it works
 under any prefix and behind a proxy that strips one. It loads nothing
@@ -987,7 +996,8 @@ default), sending the headers `--header` (`-H`) names (e.g. the
 credentials the admin server's interceptor checks), and gives up after
 `--timeout` (a minute; `--timeout 0` for a long rebuild). `rebuild` and
 `retry` wait until the request finished, or with `--no-wait` print its
-id; `requests` lists the requests. `read` and `event` show the events as
+id; `requests` lists the requests, `scheduled` the scheduled commands
+and `unschedule <key>` cancels one. `read` and `event` show the events as
 the service decoded them:
 
 ```sh
@@ -995,41 +1005,41 @@ urdr status                          # every background projection and reactor
 urdr resume cart_totals              # also rebuild, skip, skipped, retry
 urdr read --after 10 cart 42         # a page of a stream's events; --newest for the last first
 urdr event 1234                      # the event at a position
+urdr scheduled order.v1.CancelUnpaidRequest  # the scheduled commands, of one command (its request message) or all
 urdr --json -H 'Authorization: Bearer ...' status
 ```
 
 `urdr admin --db <url>` serves AdminService without the application, from
-its database (`postgres://...`, or `sqlite:<path>` for a file that
-exists; it neither creates nor migrates one, and refuses one not
-migrated), at `--listen`
-(`127.0.0.1:8090` by default) until interrupted, for the other commands'
-`--addr`, with the web console at `/`. It is
+its database (`postgres://...`, or `sqlite:<path>` for a file that exists;
+it neither creates nor migrates one, and refuses one not migrated), at
+`--listen` (`127.0.0.1:8090` by default) until interrupted, for the other
+commands' `--addr`, with the web console at `/`. It is
 `admin.Standalone(store, options...)`, an `http.Handler` for a server of
-your own. Everything it reports and does goes through the
-database as the admin server's does: it lists what the processes recorded
-running the application, and `Application.version` is the latest
-process's. A running process records it again every ten minutes. A
-stream type, projection or reactor comes with when a process last
-recorded it (`last_seen_at`), in the version whose descriptor was first
-seen last of those recorded in the twenty minutes before that: while two
-versions run side by side it is usually the newer (not when the newer
-brings back an older descriptor), and after a rollback the older once
-the newer stops. One last recorded more than an hour before the latest
-recording is left out, as one a deploy removed or renamed: status no
-longer lists it, rebuilding it is NotFound, and the events of a stream
-type left out are not read. A union is the version first seen last,
-which reads older events too, and stays. While the application is down,
-what it last ran stays. It
-reads the events of every stream type with the descriptors recorded, in
-JSON without upcasting (`AdminEvent.upcast` is false), and gives no JSON
-for an event those descriptors cannot decode. Rebuilds and retries are
-requests the application's processes run; they, and the resumes and
-skips it does itself, are recorded as requested by `--actor`
-(`admin.WithActor`; the user running the command by default).
-`--read-only` (`admin.WithReadOnly`) refuses rebuilding, resuming,
-skipping, retrying and canceling with PermissionDenied. `--open` opens
-the console in a browser. It answers IP addresses and `localhost`;
-`--allow-host` (`admin.WithHosts`) names the hosts it answers too.
+your own. Everything it reports and does goes through the database as the
+admin server's does: it lists what the processes recorded running the
+application, and `Application.version` is the latest process's. A running
+process records it again every ten minutes. A stream type, projection or
+reactor comes with when a process last recorded it (`last_seen_at`), in
+the version whose descriptor was first seen last of those recorded in the
+twenty minutes before that: while two versions run side by side it is
+usually the newer (not when the newer brings back an older descriptor),
+and after a rollback the older once the newer stops. One last recorded
+more than an hour before the latest recording is left out, as one a deploy
+removed or renamed: status no longer lists it, rebuilding it is NotFound,
+and the events of a stream type left out are not read. A union or a
+command is the version first seen last, which reads older events and
+commands too, and stays. While the application is down, what it last ran
+stays. It reads the events of every stream type with the descriptors
+recorded, in JSON without upcasting (`AdminEvent.upcast` is false), and
+gives no JSON for an event those descriptors cannot decode; so it shows
+the scheduled commands. Rebuilds and retries are requests the
+application's processes run; they, and the resumes and skips it does
+itself, are recorded as requested by `--actor` (`admin.WithActor`; the
+user running the command by default). `--read-only` (`admin.WithReadOnly`)
+refuses rebuilding, resuming, skipping, retrying and canceling requests
+and scheduled commands with PermissionDenied. `--open` opens the console
+in a browser. It answers IP addresses and `localhost`; `--allow-host`
+(`admin.WithHosts`) names the hosts it answers too.
 
 ```sh
 urdr admin --db postgres://ops@db.internal/cart --read-only --open
@@ -1045,10 +1055,9 @@ oauth2-proxy), with the network letting only the proxy reach it. When
 `--listen` is not a loopback address, it answers only the host names
 `--allow-host` gives (`admin.WithOnlyHosts`), not IP addresses or
 `localhost`, so that a browser opening its address does not reach it
-around the proxy; give the name the proxy sends. That is no access
-check, since any client can send the name: only the network keeps
-others out. `--open` is for a loopback `--listen`. Connect it to
-PostgreSQL as a role
+around the proxy; give the name the proxy sends. That is no access check,
+since any client can send the name: only the network keeps others out.
+`--open` is for a loopback `--listen`. Connect it to PostgreSQL as a role
 that reads urdr's tables and writes only those it changes, not the
 application's tables or the events:
 
@@ -1058,7 +1067,7 @@ GRANT SELECT ON urdr_events, urdr_projections, urdr_reactors, urdr_skipped,
     urdr_failures, urdr_registry, urdr_requests, urdr_schedule TO urdr_admin;
 GRANT INSERT, UPDATE ON urdr_projections, urdr_requests TO urdr_admin; -- skipping, requests
 GRANT INSERT ON urdr_skipped TO urdr_admin;                            -- skipping
-GRANT DELETE ON urdr_failures TO urdr_admin;                           -- resuming, skipping
+GRANT DELETE ON urdr_failures, urdr_schedule TO urdr_admin;            -- resuming, skipping, unscheduling
 ```
 
 ```sh
@@ -1378,7 +1387,9 @@ module.
   (a command a request schedules, in one of the adapter's own); return due
   commands and when the next one is due, by the database's clock,
   claiming the due ones for a while so two processes do not both run them;
-  put off a command that failed, longer each time.
+  put off a command that failed, longer each time. List them, the next to
+  run first, and cancel one by its key, recording a request that
+  succeeded in the same transaction when an operator cancels it.
 - Tell apart, when announcing, appended events (which wake projections,
   reactors and subscriptions) from projections advancing (which wake only
   `Await`).

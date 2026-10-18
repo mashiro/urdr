@@ -1,5 +1,6 @@
 <!-- The console's navigation. -->
 <script lang="ts">
+	import CalendarClockIcon from '@lucide/svelte/icons/calendar-clock';
 	import InboxIcon from '@lucide/svelte/icons/inbox';
 	import LayersIcon from '@lucide/svelte/icons/layers';
 	import LayoutDashboardIcon from '@lucide/svelte/icons/layout-dashboard';
@@ -41,6 +42,13 @@
 				badge: reactors.filter((p) => p.error).length
 			},
 			{ label: 'Skipped events', icon: SkipForwardIcon, href: links.skipped(), route: '/skipped', badge: skipped },
+			{
+				label: 'Scheduled',
+				icon: CalendarClockIcon,
+				href: links.scheduled(),
+				route: '/scheduled',
+				badge: s?.overdue ?? 0
+			},
 			readable && { label: 'Streams', icon: ListIcon, href: links.streams(), route: '/streams' },
 			{ label: 'Requests', icon: InboxIcon, href: links.requests(), route: '/requests', badge: live.active.length }
 		];

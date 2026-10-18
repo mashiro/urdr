@@ -46,13 +46,16 @@ type App interface {
 	Actor(ctx context.Context) string
 }
 
-// Events reads an application's stored events.
+// Events reads an application's stored events and scheduled commands.
 type Events interface {
 	// Readable reports whether the stream type's events can be read.
 	Readable(streamType string) bool
 	// Event returns a stored event of a readable stream type as
 	// AdminService returns it.
 	Event(r store.Record) (*urdrv1.AdminEvent, error)
+	// Command returns a scheduled command's data, a message of the type
+	// named, in proto3 JSON, or nothing when it cannot decode it.
+	Command(name string, data []byte) string
 }
 
 // Service implements urdrv1connect.AdminServiceHandler.
@@ -289,12 +292,70 @@ func (s *Service) requestByID(ctx context.Context, id uint64) (store.Request, er
 	return rs[0], nil
 }
 
+// defaultSchedules is how many scheduled commands ListScheduledCommands
+// lists without a limit.
+const defaultSchedules = 100
+
+// ListScheduledCommands implements urdrv1connect.AdminServiceHandler.
+func (s *Service) ListScheduledCommands(ctx context.Context, req *urdrv1.ListScheduledCommandsRequest) (*urdrv1.ListScheduledCommandsResponse, error) {
+	limit := int(req.GetLimit())
+	if limit == 0 {
+		limit = defaultSchedules
+	}
+	f := store.ScheduleFilter{Command: req.GetCommand(), Limit: limit}
+	if req.GetAfterKey() != "" {
+		if !req.HasAfterNextAt() {
+			return nil, connect.Errorf(connect.CodeInvalidArgument, "after_key needs after_next_at")
+		}
+		f.After = store.Scheduled{Key: req.GetAfterKey(), Next: req.GetAfterNextAt().AsTime()}
+	}
+	scheduled, err := s.store.Schedules(ctx, f)
+	if err != nil {
+		return nil, engine.Failure(err)
+	}
+	reader, err := s.app.Events(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*urdrv1.ScheduledCommand, len(scheduled))
+	for i, sc := range scheduled {
+		out[i] = urdrv1.ScheduledCommand_builder{
+			Key:           sc.Key,
+			Command:       sc.Command,
+			Json:          reader.Command(sc.Command, sc.Data),
+			Size:          uint32(len(sc.Data)),
+			DueAt:         timestamppb.New(sc.Due),
+			NextAt:        timestamppb.New(sc.Next),
+			Attempts:      uint32(sc.Attempts),
+			CausedBy:      sc.Origin.CausedBy,
+			CorrelationId: sc.Origin.CorrelationID,
+			Actor:         sc.Origin.Actor,
+		}.Build()
+	}
+	return urdrv1.ListScheduledCommandsResponse_builder{Commands: out}.Build(), nil
+}
+
+// CancelScheduledCommand implements urdrv1connect.AdminServiceHandler.
+func (s *Service) CancelScheduledCommand(ctx context.Context, req *urdrv1.CancelScheduledCommandRequest) (*urdrv1.CancelScheduledCommandResponse, error) {
+	if req.GetKey() == "" {
+		return nil, connect.Errorf(connect.CodeInvalidArgument, "a scheduled command's key is not empty")
+	}
+	switch err := s.store.CancelScheduled(ctx, req.GetKey(), s.app.Actor(ctx)); {
+	case errors.Is(err, store.ErrNotScheduled):
+		return nil, connect.Errorf(connect.CodeNotFound, "no command is scheduled with the key %q", req.GetKey())
+	case err != nil:
+		return nil, engine.Failure(err)
+	}
+	return &urdrv1.CancelScheduledCommandResponse{}, nil
+}
+
 var (
 	requestKinds = map[store.RequestKind]urdrv1.RequestKind{
 		store.RequestRebuild:    urdrv1.RequestKind_REQUEST_KIND_REBUILD,
 		store.RequestRetry:      urdrv1.RequestKind_REQUEST_KIND_RETRY,
 		store.RequestResume:     urdrv1.RequestKind_REQUEST_KIND_RESUME,
 		store.RequestSkipFailed: urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED,
+		store.RequestUnschedule: urdrv1.RequestKind_REQUEST_KIND_UNSCHEDULE,
 	}
 	requestStates = map[store.RequestState]urdrv1.RequestState{
 		store.RequestPending:   urdrv1.RequestState_REQUEST_STATE_PENDING,

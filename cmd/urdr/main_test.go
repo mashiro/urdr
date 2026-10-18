@@ -171,6 +171,19 @@ func (f *fakeAdmin) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRe
 	}}.Build(), nil
 }
 
+func (f *fakeAdmin) ListScheduledCommands(ctx context.Context, req *urdrv1.ListScheduledCommandsRequest) (*urdrv1.ListScheduledCommandsResponse, error) {
+	f.record(ctx, "ListScheduledCommands "+req.GetCommand()+" "+strconv.FormatUint(uint64(req.GetLimit()), 10))
+	at := timestamppb.New(time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC))
+	return urdrv1.ListScheduledCommandsResponse_builder{Commands: []*urdrv1.ScheduledCommand{
+		urdrv1.ScheduledCommand_builder{Key: "app/bonus-1", Command: "urdrtest.v1.DepositRequest", DueAt: at, NextAt: at, Actor: "ops"}.Build(),
+	}}.Build(), nil
+}
+
+func (f *fakeAdmin) CancelScheduledCommand(ctx context.Context, req *urdrv1.CancelScheduledCommandRequest) (*urdrv1.CancelScheduledCommandResponse, error) {
+	f.record(ctx, "CancelScheduledCommand "+req.GetKey())
+	return &urdrv1.CancelScheduledCommandResponse{}, nil
+}
+
 // serve serves the fake AdminService over HTTP/1.1 and unencrypted
 // HTTP/2, as the admin server does, and returns its URL.
 func serve(t *testing.T, f *fakeAdmin) string {
@@ -514,5 +527,28 @@ func TestRequestsListsTheRequests(t *testing.T) {
 	}
 	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestScheduledListsAndUnscheduleCancels(t *testing.T) {
+	t.Parallel()
+	f := &fakeAdmin{}
+	addr := serve(t, f)
+	code, stdout, stderr := urdr(t, "--addr", addr, "scheduled", "urdrtest.v1.DepositRequest", "--limit", "5")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	want := []string{
+		"KEY COMMAND DUE_AT NEXT_AT ATTEMPTS ACTOR",
+		"app/bonus-1 urdrtest.v1.DepositRequest 2026-10-18T01:02:03Z 2026-10-18T01:02:03Z 0 ops",
+	}
+	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if code, _, stderr := urdr(t, "--addr", addr, "unschedule", "app/bonus-1"); code != 0 {
+		t.Fatalf("unschedule: exit code %d: %s", code, stderr)
+	}
+	if want := []string{"ListScheduledCommands urdrtest.v1.DepositRequest 5", "CancelScheduledCommand app/bonus-1"}; !slices.Equal(f.calls, want) {
+		t.Errorf("calls = %q, want %q", f.calls, want)
 	}
 }

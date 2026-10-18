@@ -28,7 +28,7 @@ service AdminService {
   // process running the background projection or reactor.
   rpc RetrySkippedEvent(RetrySkippedEventRequest) returns (RetrySkippedEventResponse);
   // The requests RebuildProjection and RetrySkippedEvent made, and the
-  // resumes and skips done, newest first.
+  // resumes, skips and unschedules done, newest first.
   rpc ListRequests(ListRequestsRequest) returns (ListRequestsResponse);
   // A request, by its id.
   rpc GetRequest(GetRequestRequest) returns (GetRequestResponse);
@@ -38,6 +38,10 @@ service AdminService {
   rpc ReadStream(ReadStreamRequest) returns (ReadStreamResponse);
   // An event, by its position.
   rpc GetEvent(GetEventRequest) returns (GetEventResponse);
+  // The commands scheduled to run later, the soonest first.
+  rpc ListScheduledCommands(ListScheduledCommandsRequest) returns (ListScheduledCommandsResponse);
+  // Deletes a scheduled command that has not run, so that it never runs.
+  rpc CancelScheduledCommand(CancelScheduledCommandRequest) returns (CancelScheduledCommandResponse);
 }
 
 message GetApplicationRequest {}
@@ -47,9 +51,9 @@ message GetApplicationResponse {
 }
 
 // What an application registered: its stream types, the event unions they
-// hold their events in, its projections and its reactors. Run records each
-// of them in the database, so that a console reading the database alone
-// can show them.
+// hold their events in, its projections, its reactors and its commands.
+// Run records each of them in the database, so that a console reading the
+// database alone can show them.
 message Application {
   repeated StreamType stream_types = 1;
   repeated EventUnion unions = 2;
@@ -58,6 +62,7 @@ message Application {
   // urdr's version in the application: for one read from its database,
   // in the process that last recorded what it registered.
   string version = 5;
+  repeated CommandType commands = 6;
 }
 
 // A stream type.
@@ -84,6 +89,18 @@ message EventUnion {
   // The file declaring it and every file it imports, each after the files
   // it imports.
   google.protobuf.FileDescriptorSet files = 2;
+}
+
+// A command's message, with what decodes it, for the scheduled commands.
+message CommandType {
+  // The message's full name, e.g. "cart.v1.CheckOutRequest".
+  string name = 1;
+  // The types of the streams it acts on, e.g. "cart".
+  repeated string stream_types = 2;
+  // The file declaring it and the files declaring the types its fields
+  // use, each after the files it imports, and importing only those of
+  // them (not the files imported for their options alone).
+  google.protobuf.FileDescriptorSet files = 3;
 }
 
 // A projection.
@@ -234,7 +251,8 @@ message CancelRequestResponse {}
 message Request {
   uint64 id = 1;
   RequestKind kind = 2;
-  // The projection's or reactor's name.
+  // The projection's or reactor's name, or the key of the scheduled
+  // command an unschedule deleted.
   string name = 3;
   // The event a retry applies again, a skip gave up on, or a resumed
   // projection had stopped on.
@@ -260,6 +278,8 @@ enum RequestKind {
   REQUEST_KIND_RESUME = 3;
   // SkipFailedEvent, or urdr.Background.SkipFailed.
   REQUEST_KIND_SKIP_FAILED = 4;
+  // CancelScheduledCommand; its name is the command's key.
+  REQUEST_KIND_UNSCHEDULE = 5;
 }
 
 enum RequestState {
@@ -316,3 +336,51 @@ message AdminEvent {
   // the descriptors the application recorded, which cannot upcast.
   bool upcast = 3;
 }
+
+message ListScheduledCommandsRequest {
+  // Only the commands of this message, by its full name; any without it.
+  string command = 1;
+  // How many to list at most; 0 for 100.
+  uint32 limit = 2;
+  // The next_at and key of the last command of the page before; from the
+  // first without after_key.
+  google.protobuf.Timestamp after_next_at = 3;
+  string after_key = 4;
+}
+
+message ListScheduledCommandsResponse {
+  repeated ScheduledCommand commands = 1;
+}
+
+// A command scheduled to run later.
+message ScheduledCommand {
+  // Its command id, "app/" and the id ScheduleAt was given, or
+  // "reaction/" and what names the reaction's event.
+  string key = 1;
+  // The command message's full name.
+  string command = 2;
+  // The command in proto3 JSON; empty when the service has no descriptor
+  // for it, the command has a field the descriptor does not have, or the
+  // admin server's AdminStreams leaves out a stream type it acts on.
+  string json = 3;
+  // The command's size in binary protobuf.
+  uint32 size = 4;
+  // When it was scheduled to run, and when it runs next: later when it
+  // failed and was put off, or a process is running it.
+  google.protobuf.Timestamp due_at = 5;
+  google.protobuf.Timestamp next_at = 6;
+  // How many times it failed and was put off.
+  uint32 attempts = 7;
+  // What it carries on to its events: the position of the event whose
+  // reaction scheduled it (0 for a request), the correlation id and the
+  // actor.
+  uint64 caused_by = 8;
+  string correlation_id = 9;
+  string actor = 10;
+}
+
+message CancelScheduledCommandRequest {
+  string key = 1;
+}
+
+message CancelScheduledCommandResponse {}

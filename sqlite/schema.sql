@@ -74,9 +74,9 @@ CREATE TABLE IF NOT EXISTS urdr_failures (
 -- What the applications registered, a row for each version of each item:
 -- Run records them, and a console reading the database shows them.
 CREATE TABLE IF NOT EXISTS urdr_registry (
-    -- stream, union, projection or reactor.
+    -- stream, union, projection, reactor or command.
     kind TEXT NOT NULL,
-    -- The item's name, or the union's full name.
+    -- The item's name, or the union's or command's full name.
     name TEXT NOT NULL,
     -- The SHA-256 of data, in hex.
     digest TEXT NOT NULL,
@@ -95,9 +95,10 @@ CREATE TABLE IF NOT EXISTS urdr_registry (
 -- projection or reactor claims and runs it.
 CREATE TABLE IF NOT EXISTS urdr_requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    -- rebuild or retry; resume or skip_failed, done when made.
+    -- rebuild or retry; resume, skip_failed or unschedule, done when made.
     kind TEXT NOT NULL,
-    -- The projection's or reactor's name.
+    -- The projection's or reactor's name, or the key of the command
+    -- unscheduled.
     name TEXT NOT NULL,
     -- The event to retry, or the one the projection had stopped on.
     position INTEGER NOT NULL DEFAULT 0,
