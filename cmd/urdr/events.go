@@ -20,6 +20,13 @@ import (
 	"google.golang.org/protobuf/types/dynamicpb"
 	"google.golang.org/protobuf/types/known/anypb"
 
+	// The well-known types protojson writes in their own way, so that
+	// fileBuilder takes them from the program.
+	_ "google.golang.org/protobuf/types/known/emptypb"
+	_ "google.golang.org/protobuf/types/known/fieldmaskpb"
+	_ "google.golang.org/protobuf/types/known/structpb"
+	_ "google.golang.org/protobuf/types/known/wrapperspb"
+
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 )
 
@@ -88,7 +95,9 @@ func (c *cli) eventTypes(ctx context.Context, events []*urdrv1.Event) (*dynamicp
 // with the files importing it, and the others still decode. The
 // well-known types' files, and the files the server left out, are the
 // ones compiled into this program, as protojson expects the well-known
-// types to be.
+// types to be. (protojson knows them by name, so a file elsewhere can
+// still declare one of another shape; decodeEvent and printJSON recover
+// from protojson's panic on it.)
 type fileBuilder struct {
 	received map[string]*descriptorpb.FileDescriptorProto
 	files    *protoregistry.Files

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"io"
 	"strings"
 	"testing"
 
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
@@ -95,5 +97,49 @@ func TestAnImportCycleEnds(t *testing.T) {
 	}
 	if err := b.build("b.proto"); err == nil {
 		t.Error("building b.proto succeeded")
+	}
+}
+
+func TestAWellKnownTypeOfAnotherShapeIsShownUndecoded(t *testing.T) {
+	t.Parallel()
+	// google.protobuf.StringValue without its field, in a file of the
+	// server's own, which protojson panics on.
+	odd := &descriptorpb.FileDescriptorProto{
+		Name:        proto.String("odd/wkt.proto"),
+		Package:     proto.String("google.protobuf"),
+		Syntax:      proto.String("proto3"),
+		MessageType: []*descriptorpb.DescriptorProto{{Name: proto.String("StringValue")}},
+	}
+	ev := &descriptorpb.FileDescriptorProto{
+		Name:       proto.String("ev.proto"),
+		Package:    proto.String("ev"),
+		Syntax:     proto.String("proto3"),
+		Dependency: []string{"odd/wkt.proto"},
+		MessageType: []*descriptorpb.DescriptorProto{{
+			Name: proto.String("Happened"),
+			Field: []*descriptorpb.FieldDescriptorProto{{
+				Name:     proto.String("s"),
+				JsonName: proto.String("s"),
+				Number:   proto.Int32(1),
+				Label:    descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
+				Type:     descriptorpb.FieldDescriptorProto_TYPE_MESSAGE.Enum(),
+				TypeName: proto.String(".google.protobuf.StringValue"),
+			}},
+		}},
+	}
+	b := &fileBuilder{received: map[string]*descriptorpb.FileDescriptorProto{"odd/wkt.proto": odd, "ev.proto": ev},
+		files: new(protoregistry.Files), failed: map[string]error{}}
+	if err := b.build("ev.proto"); err != nil {
+		t.Fatal(err)
+	}
+	types := dynamicpb.NewTypes(b.files)
+	e := urdrv1.Event_builder{Event: &anypb.Any{TypeUrl: "type.googleapis.com/ev.Happened", Value: []byte{10, 0}}}.Build()
+	if got, want := decodeEvent(types, e), "type.googleapis.com/ev.Happened (2 bytes)"; got != want {
+		t.Errorf("decoded %q, want %q", got, want)
+	}
+	c := &cli{stdout: io.Discard}
+	res := urdrv1.ReadStreamResponse_builder{Events: []*urdrv1.Event{e}}.Build()
+	if err := c.printJSON(res, protojson.MarshalOptions{Resolver: types}); err == nil {
+		t.Error("printJSON succeeded")
 	}
 }
