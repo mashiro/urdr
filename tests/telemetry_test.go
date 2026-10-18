@@ -71,6 +71,28 @@ func attr(s sdktrace.ReadOnlySpan, key string) attribute.Value {
 	return attribute.Value{}
 }
 
+// commandCounts returns the urdr.commands counter by outcome.
+func commandCounts(t *testing.T, metrics *sdkmetric.ManualReader) map[string]int64 {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	if err := metrics.Collect(context.Background(), &rm); err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int64{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != "urdr.commands" {
+				continue
+			}
+			for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
+				outcome, _ := dp.Attributes.Value("urdr.outcome")
+				counts[outcome.AsString()] += dp.Value
+			}
+		}
+	}
+	return counts
+}
+
 func TestACommandIsTracedInsideTheRequest(t *testing.T) {
 	t.Parallel()
 	tr := newTraced(t)
@@ -100,22 +122,7 @@ func TestACommandIsTracedInsideTheRequest(t *testing.T) {
 		t.Errorf("outcome = %q, want rejected", got)
 	}
 
-	var rm metricdata.ResourceMetrics
-	if err := tr.metrics.Collect(context.Background(), &rm); err != nil {
-		t.Fatal(err)
-	}
-	counts := map[string]int64{}
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			if m.Name != "urdr.commands" {
-				continue
-			}
-			for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
-				outcome, _ := dp.Attributes.Value("urdr.outcome")
-				counts[outcome.AsString()] += dp.Value
-			}
-		}
-	}
+	counts := commandCounts(t, tr.metrics)
 	if counts["accepted"] != 1 || counts["rejected"] != 1 {
 		t.Errorf("urdr.commands = %v, want one accepted and one rejected", counts)
 	}
@@ -308,5 +315,37 @@ func TestHowFarProjectionsAreIsAMetric(t *testing.T) {
 	})
 	if gauges["urdr.lag.events"] != 2 {
 		t.Errorf("urdr.lag.events = %d, want 2", gauges["urdr.lag.events"])
+	}
+}
+
+func TestAnAuthorizationDenialIsTracedApartFromRejections(t *testing.T) {
+	t.Parallel()
+	spans := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
+	metrics := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(metrics))
+	_, another := testStore(t)
+	app := urdr.New(another(), urdr.WithExtensions(func(x *urdr.Extender) {
+		x.TracerProvider(tp)
+		x.MeterProvider(mp)
+	}))
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
+		urdr.WithAuthorization(func(context.Context, *testv1.OpenRequest) *connect.Error {
+			return connect.NewError(connect.CodePermissionDenied, "not allowed")
+		}))
+	if err := app.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_, err := open.Execute(t.Context(), openReq("1", "a@example.com"))
+	wantCode(t, err, connect.CodePermissionDenied)
+
+	tr := &traced{spans: spans}
+	if got := attr(tr.span(t, "urdr.command urdrtest.v1.OpenRequest"), "urdr.outcome").AsString(); got != "denied" {
+		t.Errorf("outcome = %q, want denied", got)
+	}
+	counts := commandCounts(t, metrics)
+	if counts["denied"] != 1 || counts["rejected"] != 0 {
+		t.Errorf("urdr.commands = %v, want one denied", counts)
 	}
 }

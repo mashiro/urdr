@@ -308,11 +308,19 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 	start := time.Now()
 	ctx, span := t.tracer.Start(ctx, "urdr.command "+c.name, trace.WithAttributes(
 		attribute.String("urdr.command", c.name), streamAttr(refs[0].String())))
-	replayed := false
+	replayed, denied := false, false
+	authorize := func(ctx context.Context) error {
+		err := c.authorized(ctx, cmd)
+		denied = err != nil
+		return err
+	}
 	defer func() {
 		result := outcome(err)
-		if replayed {
+		switch {
+		case replayed:
 			result = "replayed"
+		case denied && engine.IsDecision(connect.CodeOf(err)):
+			result = "denied"
 		}
 		span.SetAttributes(attribute.String("urdr.outcome", result))
 		if err != nil && !engine.IsDecision(connect.CodeOf(err)) {
@@ -330,7 +338,7 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		span.SetAttributes(attribute.String("urdr.stream.other", refs[1].String()))
 	}
 	if !authorizeOnce {
-		if err := c.authorized(ctx, cmd); err != nil {
+		if err := authorize(ctx); err != nil {
 			return Result[S]{}, err
 		}
 	}
@@ -348,7 +356,7 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		Metadata:     meta,
 		Prepare: func(ctx context.Context) (err error) {
 			if authorizeOnce {
-				if err := c.authorized(ctx, cmd); err != nil {
+				if err := authorize(ctx); err != nil {
 					return err
 				}
 			}
