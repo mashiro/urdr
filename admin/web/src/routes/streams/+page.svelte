@@ -61,10 +61,9 @@
 	function read(e: SubmitEvent) {
 		e.preventDefault();
 		if (!formType || !formId) return;
-		const to = links.streams(formType, formId, !formNewest);
 		// The same stream again: read it again, for events appended since.
-		if (to === page.url.hash) void load(true);
-		else void goto(to);
+		if (formType === type && formId === id && formNewest === !oldest) void load(true);
+		else void goto(links.streams(formType, formId, !formNewest));
 	}
 
 	let events = $state.raw<AdminEvent[]>([]);

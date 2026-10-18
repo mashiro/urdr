@@ -6,12 +6,14 @@
 	import * as Card from '#lib/components/ui/card/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 	import { admin, count, notFound } from '#lib/api.js';
+	import { auth } from '#lib/auth.svelte.js';
 	import { Query } from '#lib/query.svelte.js';
 	import type { AdminEvent } from '#gen/urdr/v1/admin_pb.js';
 
 	const position = $derived(/^\d+$/.test(page.params.position ?? '') ? BigInt(page.params.position ?? '') : undefined);
 	const event = new Query<AdminEvent | undefined>();
 	$effect(() => {
+		void auth.changes;
 		const p = position;
 		if (p !== undefined) void event.run(async () => (await admin.getEvent({ position: p })).event, p);
 	});

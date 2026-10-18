@@ -2,7 +2,7 @@
 	import '../app.css';
 	import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
 	import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
-	import type { Snippet } from 'svelte';
+	import { untrack, type Snippet } from 'svelte';
 	import { page } from '$app/state';
 	import * as Alert from '#lib/components/ui/alert/index.js';
 	import * as Breadcrumb from '#lib/components/ui/breadcrumb/index.js';
@@ -16,7 +16,7 @@
 
 	let { children }: { children: Snippet } = $props();
 
-	$effect(() => live.start());
+	$effect(() => untrack(() => live.start()));
 
 	type Crumb = { label: string; href?: string; mono?: boolean };
 

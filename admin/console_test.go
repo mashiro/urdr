@@ -86,6 +86,9 @@ func TestConsoleServesItsFilesAtThePrefix(t *testing.T) {
 	if res, _ := get(t, srv.URL+"/ops/console"); res.Request.URL.Path != "/ops/console/" {
 		t.Errorf("/ops/console went to %s, want /ops/console/", res.Request.URL.Path)
 	}
+	if res, _ := get(t, srv.URL+"/ops/consoleindex.html"); res.StatusCode != http.StatusNotFound {
+		t.Errorf("/ops/consoleindex.html: %s, want 404", res.Status)
+	}
 	if res, _ := get(t, srv.URL+"/ops/console/_app/boot.js"); res.StatusCode != http.StatusOK || res.Header.Get("Cache-Control") != "no-cache" ||
 		res.Header.Get("Content-Type") != "text/javascript; charset=utf-8" {
 		t.Errorf("boot.js: %s, %q, %q", res.Status, res.Header.Get("Cache-Control"), res.Header.Get("Content-Type"))

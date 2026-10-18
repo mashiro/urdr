@@ -4,6 +4,7 @@ import { Code, ConnectError, createClient, type Client, type Interceptor } from 
 import { createConnectTransport } from '@connectrpc/connect-web';
 import { timestampDate, type Timestamp, type Duration } from '@bufbuild/protobuf/wkt';
 import { AdminService } from '#gen/urdr/v1/admin_pb.js';
+import { untrack } from 'svelte';
 import { auth } from './auth.svelte.js';
 
 function meta(name: string): string {
@@ -18,8 +19,10 @@ export const served = {
 	version: meta('urdr-version')
 };
 
+// bearer sends the token. A page that should read again under a new token
+// says so (auth.changes); a call started in an effect does not depend on it.
 const bearer: Interceptor = (next) => (req) => {
-	const t = auth.token;
+	const t = untrack(() => auth.token);
 	if (t) req.header.set('Authorization', `Bearer ${t}`);
 	return next(req);
 };

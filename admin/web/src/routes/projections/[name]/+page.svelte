@@ -4,6 +4,7 @@
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
 	import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
 	import SkipForwardIcon from '@lucide/svelte/icons/skip-forward';
+	import { untrack } from 'svelte';
 	import { page } from '$app/state';
 	import Confirm from '#lib/components/console/confirm.svelte';
 	import Empty from '#lib/components/console/empty.svelte';
@@ -20,6 +21,7 @@
 	import { admin, ago, clock, count, lag, notFound } from '#lib/api.js';
 	import { links } from '#lib/links.js';
 	import { live } from '#lib/live.svelte.js';
+	import { auth } from '#lib/auth.svelte.js';
 	import { Action, Query } from '#lib/query.svelte.js';
 	import type { AdminEvent, Request } from '#gen/urdr/v1/admin_pb.js';
 
@@ -30,6 +32,7 @@
 
 	const event = new Query<AdminEvent | undefined>();
 	$effect(() => {
+		void auth.changes;
 		const position = failing;
 		if (position) void event.run(async () => (await admin.getEvent({ position })).event, position);
 	});
@@ -48,6 +51,15 @@
 	// The event the operator was shown when they chose to skip it, so that
 	// one it stopped on since is not skipped unseen.
 	let skipping = $state(0n);
+	// SvelteKit keeps the page for another projection: what was done to
+	// the last one does not show for it.
+	$effect(() => {
+		void name;
+		untrack(() => {
+			for (const a of [resume, skip, rebuild]) a.reset();
+			requested = undefined;
+		});
+	});
 
 	async function done() {
 		await live.refresh();

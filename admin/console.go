@@ -93,7 +93,13 @@ func consoleHandler(prefix, mode string) http.Handler {
 			w.WriteHeader(http.StatusMovedPermanently)
 			return
 		}
-		name := strings.TrimPrefix(r.URL.Path, "/")
+		// A router of one's own may send the prefix followed by more than
+		// a "/" here: no file of the console's.
+		name, ok := strings.CutPrefix(r.URL.Path, "/")
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
 		f, ok := files[name]
 		if name == "" || name == "index.html" {
 			f, ok = index, true
