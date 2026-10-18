@@ -970,6 +970,33 @@ urdr event 1234                      # the event at a position
 urdr --json -H 'Authorization: Bearer ...' status
 ```
 
+`urdr admin --db <url>` serves AdminService without the application, from
+its database (`postgres://...`, or `sqlite:<path>` for a file that
+exists; it neither creates nor migrates one), at `--listen`
+(`127.0.0.1:8090` by default) until interrupted, for the other commands'
+`--addr`. It is `admin.Standalone(store, options...)`, an `http.Handler`
+for a server of your own. Everything it reports and does goes through the
+database as the admin server's does: it lists what the processes recorded
+running the application, each with when a process last recorded it
+(`last_seen_at`), and `Application.version` is the latest process's. It
+reads the events of every stream type with the descriptors recorded, in
+JSON without upcasting (`AdminEvent.upcast` is false), and gives no JSON
+for an event those descriptors cannot decode. Rebuilds and retries are
+requests the application's processes run, recorded as requested by
+`--actor` (`admin.WithActor`; the user running the command by default).
+`--read-only` (`admin.WithReadOnly`) refuses rebuilding, resuming,
+skipping, retrying and canceling with PermissionDenied. It answers IP
+addresses and `localhost`; `--allow-host` (`admin.WithHosts`) names the
+hosts it answers instead, and is required when `--listen` is not a
+loopback address. It has no access checks of its own, so it is for an
+operator's machine or an internal address, with credentials to the
+database that may do what it is asked to.
+
+```sh
+urdr admin --db postgres://ops@db.internal/cart --read-only
+urdr --addr localhost:8090 status
+```
+
 `urdr.ServeReflection()` serves gRPC server reflection: the services
 served and the protos of every type compiled into the program, so that
 `grpcurl` and `buf curl` can call the services without a copy of the
@@ -1229,9 +1256,10 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `Run`, `Settle` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
-| `github.com/mashiro/urdr/cmd/urdr` | The `urdr` command, operating an application through `AdminService` (§9) |
+| `github.com/mashiro/urdr/cmd/urdr` | The `urdr` command, operating an application through `AdminService`, and `urdr admin` serving it from the database (§9) |
+| `github.com/mashiro/urdr/admin` | `AdminService` from an application's database alone: `Standalone`, `Option`, `WithActor`, `WithHosts`, `WithReadOnly` (§9) |
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
-| `github.com/mashiro/urdr/internal/adminsvc` | `AdminService` over a store, shared by the admin server and a console |
+| `github.com/mashiro/urdr/internal/adminsvc` | `AdminService` over a store, shared by the admin server and `admin.Standalone` |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService`, `AdminService` and the options |
 | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter (pgx) |
 | `github.com/mashiro/urdr/postgres/pgtest` | An empty PostgreSQL database per test |

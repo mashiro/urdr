@@ -205,7 +205,11 @@ services, so that a mistake in the application's access checks cannot
 expose it. A readiness check fails when the database is unreachable or a
 projection stopped in that process. The admin service returns the events
 it reads as JSON too, so that the `urdr` command and a console need no copy
-of the protos. An application can serve gRPC server reflection, so that
+of the protos. The admin service can also be served without the
+application, by `urdr admin` from the database alone: everything it
+reports and does goes through the database already, and it decodes the
+events with the descriptors the application's processes recorded there.
+An application can serve gRPC server reflection, so that
 generic tools such as `grpcurl` call its services without a copy of the
 protos.
 

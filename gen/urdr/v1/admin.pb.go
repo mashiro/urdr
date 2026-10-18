@@ -351,7 +351,8 @@ type Application_builder struct {
 	Unions      []*EventUnion
 	Projections []*Projection
 	Reactors    []*Reactor
-	// urdr's version in the application.
+	// urdr's version in the application: for one read from its database,
+	// in the process that last recorded what it registered.
 	Version string
 }
 
@@ -369,12 +370,13 @@ func (b0 Application_builder) Build() *Application {
 
 // A stream type.
 type StreamType struct {
-	state            protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Name  string                 `protobuf:"bytes,1,opt,name=name,proto3"`
-	xxx_hidden_Union string                 `protobuf:"bytes,2,opt,name=union,proto3"`
-	xxx_hidden_Cases []string               `protobuf:"bytes,3,rep,name=cases,proto3"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	state                 protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Name       string                 `protobuf:"bytes,1,opt,name=name,proto3"`
+	xxx_hidden_Union      string                 `protobuf:"bytes,2,opt,name=union,proto3"`
+	xxx_hidden_Cases      []string               `protobuf:"bytes,3,rep,name=cases,proto3"`
+	xxx_hidden_LastSeenAt *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=last_seen_at,json=lastSeenAt,proto3"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *StreamType) Reset() {
@@ -423,6 +425,13 @@ func (x *StreamType) GetCases() []string {
 	return nil
 }
 
+func (x *StreamType) GetLastSeenAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.xxx_hidden_LastSeenAt
+	}
+	return nil
+}
+
 func (x *StreamType) SetName(v string) {
 	x.xxx_hidden_Name = v
 }
@@ -435,6 +444,21 @@ func (x *StreamType) SetCases(v []string) {
 	x.xxx_hidden_Cases = v
 }
 
+func (x *StreamType) SetLastSeenAt(v *timestamppb.Timestamp) {
+	x.xxx_hidden_LastSeenAt = v
+}
+
+func (x *StreamType) HasLastSeenAt() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_LastSeenAt != nil
+}
+
+func (x *StreamType) ClearLastSeenAt() {
+	x.xxx_hidden_LastSeenAt = nil
+}
+
 type StreamType_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -444,6 +468,10 @@ type StreamType_builder struct {
 	Union string
 	// The union's cases, in the order the oneof declares them.
 	Cases []string
+	// When a process running the application last recorded it, for an
+	// application read from its database (urdr admin); unset when the
+	// application serving AdminService registered it.
+	LastSeenAt *timestamppb.Timestamp
 }
 
 func (b0 StreamType_builder) Build() *StreamType {
@@ -453,6 +481,7 @@ func (b0 StreamType_builder) Build() *StreamType {
 	x.xxx_hidden_Name = b.Name
 	x.xxx_hidden_Union = b.Union
 	x.xxx_hidden_Cases = b.Cases
+	x.xxx_hidden_LastSeenAt = b.LastSeenAt
 	return m0
 }
 
@@ -548,6 +577,7 @@ type Projection struct {
 	xxx_hidden_Name        string                 `protobuf:"bytes,1,opt,name=name,proto3"`
 	xxx_hidden_Background  bool                   `protobuf:"varint,2,opt,name=background,proto3"`
 	xxx_hidden_Rebuildable bool                   `protobuf:"varint,3,opt,name=rebuildable,proto3"`
+	xxx_hidden_LastSeenAt  *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=last_seen_at,json=lastSeenAt,proto3"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -598,6 +628,13 @@ func (x *Projection) GetRebuildable() bool {
 	return false
 }
 
+func (x *Projection) GetLastSeenAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.xxx_hidden_LastSeenAt
+	}
+	return nil
+}
+
 func (x *Projection) SetName(v string) {
 	x.xxx_hidden_Name = v
 }
@@ -610,6 +647,21 @@ func (x *Projection) SetRebuildable(v bool) {
 	x.xxx_hidden_Rebuildable = v
 }
 
+func (x *Projection) SetLastSeenAt(v *timestamppb.Timestamp) {
+	x.xxx_hidden_LastSeenAt = v
+}
+
+func (x *Projection) HasLastSeenAt() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_LastSeenAt != nil
+}
+
+func (x *Projection) ClearLastSeenAt() {
+	x.xxx_hidden_LastSeenAt = nil
+}
+
 type Projection_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -618,6 +670,10 @@ type Projection_builder struct {
 	Background bool
 	// Whether it has WithReset, so that it can be rebuilt.
 	Rebuildable bool
+	// When a process running the application last recorded it, for an
+	// application read from its database (urdr admin); unset when the
+	// application serving AdminService registered it.
+	LastSeenAt *timestamppb.Timestamp
 }
 
 func (b0 Projection_builder) Build() *Projection {
@@ -627,6 +683,7 @@ func (b0 Projection_builder) Build() *Projection {
 	x.xxx_hidden_Name = b.Name
 	x.xxx_hidden_Background = b.Background
 	x.xxx_hidden_Rebuildable = b.Rebuildable
+	x.xxx_hidden_LastSeenAt = b.LastSeenAt
 	return m0
 }
 
@@ -635,6 +692,7 @@ type Reactor struct {
 	state                 protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Name       string                 `protobuf:"bytes,1,opt,name=name,proto3"`
 	xxx_hidden_Partitions uint32                 `protobuf:"varint,2,opt,name=partitions,proto3"`
+	xxx_hidden_LastSeenAt *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=last_seen_at,json=lastSeenAt,proto3"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -678,6 +736,13 @@ func (x *Reactor) GetPartitions() uint32 {
 	return 0
 }
 
+func (x *Reactor) GetLastSeenAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.xxx_hidden_LastSeenAt
+	}
+	return nil
+}
+
 func (x *Reactor) SetName(v string) {
 	x.xxx_hidden_Name = v
 }
@@ -686,12 +751,31 @@ func (x *Reactor) SetPartitions(v uint32) {
 	x.xxx_hidden_Partitions = v
 }
 
+func (x *Reactor) SetLastSeenAt(v *timestamppb.Timestamp) {
+	x.xxx_hidden_LastSeenAt = v
+}
+
+func (x *Reactor) HasLastSeenAt() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_LastSeenAt != nil
+}
+
+func (x *Reactor) ClearLastSeenAt() {
+	x.xxx_hidden_LastSeenAt = nil
+}
+
 type Reactor_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	Name string
 	// How many partitions it runs in.
 	Partitions uint32
+	// When a process running the application last recorded it, for an
+	// application read from its database (urdr admin); unset when the
+	// application serving AdminService registered it.
+	LastSeenAt *timestamppb.Timestamp
 }
 
 func (b0 Reactor_builder) Build() *Reactor {
@@ -700,6 +784,7 @@ func (b0 Reactor_builder) Build() *Reactor {
 	_, _ = b, x
 	x.xxx_hidden_Name = b.Name
 	x.xxx_hidden_Partitions = b.Partitions
+	x.xxx_hidden_LastSeenAt = b.LastSeenAt
 	return m0
 }
 
@@ -2747,28 +2832,34 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x06unions\x18\x02 \x03(\v2\x13.urdr.v1.EventUnionR\x06unions\x125\n" +
 	"\vprojections\x18\x03 \x03(\v2\x13.urdr.v1.ProjectionR\vprojections\x12,\n" +
 	"\breactors\x18\x04 \x03(\v2\x10.urdr.v1.ReactorR\breactors\x12\x18\n" +
-	"\aversion\x18\x05 \x01(\tR\aversion\"L\n" +
+	"\aversion\x18\x05 \x01(\tR\aversion\"\x8a\x01\n" +
 	"\n" +
 	"StreamType\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
 	"\x05union\x18\x02 \x01(\tR\x05union\x12\x14\n" +
-	"\x05cases\x18\x03 \x03(\tR\x05cases\"Z\n" +
+	"\x05cases\x18\x03 \x03(\tR\x05cases\x12<\n" +
+	"\flast_seen_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"lastSeenAt\"Z\n" +
 	"\n" +
 	"EventUnion\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x128\n" +
-	"\x05files\x18\x02 \x01(\v2\".google.protobuf.FileDescriptorSetR\x05files\"b\n" +
+	"\x05files\x18\x02 \x01(\v2\".google.protobuf.FileDescriptorSetR\x05files\"\xa0\x01\n" +
 	"\n" +
 	"Projection\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1e\n" +
 	"\n" +
 	"background\x18\x02 \x01(\bR\n" +
 	"background\x12 \n" +
-	"\vrebuildable\x18\x03 \x01(\bR\vrebuildable\"=\n" +
+	"\vrebuildable\x18\x03 \x01(\bR\vrebuildable\x12<\n" +
+	"\flast_seen_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"lastSeenAt\"{\n" +
 	"\aReactor\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1e\n" +
 	"\n" +
 	"partitions\x18\x02 \x01(\rR\n" +
-	"partitions\"\x12\n" +
+	"partitions\x12<\n" +
+	"\flast_seen_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"lastSeenAt\"\x12\n" +
 	"\x10GetStatusRequest\"\x91\x01\n" +
 	"\x11GetStatusResponse\x123\n" +
 	"\vprojections\x18\x01 \x03(\v2\x11.urdr.v1.ProgressR\vprojections\x12-\n" +
@@ -2925,9 +3016,9 @@ var file_urdr_v1_admin_proto_goTypes = []any{
 	(*GetEventRequest)(nil),                // 32: urdr.v1.GetEventRequest
 	(*GetEventResponse)(nil),               // 33: urdr.v1.GetEventResponse
 	(*AdminEvent)(nil),                     // 34: urdr.v1.AdminEvent
-	(*descriptorpb.FileDescriptorSet)(nil), // 35: google.protobuf.FileDescriptorSet
-	(*durationpb.Duration)(nil),            // 36: google.protobuf.Duration
-	(*timestamppb.Timestamp)(nil),          // 37: google.protobuf.Timestamp
+	(*timestamppb.Timestamp)(nil),          // 35: google.protobuf.Timestamp
+	(*descriptorpb.FileDescriptorSet)(nil), // 36: google.protobuf.FileDescriptorSet
+	(*durationpb.Duration)(nil),            // 37: google.protobuf.Duration
 	(*Event)(nil),                          // 38: urdr.v1.Event
 }
 var file_urdr_v1_admin_proto_depIdxs = []int32{
@@ -2936,52 +3027,55 @@ var file_urdr_v1_admin_proto_depIdxs = []int32{
 	6,  // 2: urdr.v1.Application.unions:type_name -> urdr.v1.EventUnion
 	7,  // 3: urdr.v1.Application.projections:type_name -> urdr.v1.Projection
 	8,  // 4: urdr.v1.Application.reactors:type_name -> urdr.v1.Reactor
-	35, // 5: urdr.v1.EventUnion.files:type_name -> google.protobuf.FileDescriptorSet
-	11, // 6: urdr.v1.GetStatusResponse.projections:type_name -> urdr.v1.Progress
-	11, // 7: urdr.v1.GetStatusResponse.reactors:type_name -> urdr.v1.Progress
-	36, // 8: urdr.v1.Progress.lag:type_name -> google.protobuf.Duration
-	37, // 9: urdr.v1.Progress.since:type_name -> google.protobuf.Timestamp
-	37, // 10: urdr.v1.Progress.updated_at:type_name -> google.protobuf.Timestamp
-	20, // 11: urdr.v1.ListSkippedEventsResponse.events:type_name -> urdr.v1.SkippedEvent
-	37, // 12: urdr.v1.SkippedEvent.recorded_at:type_name -> google.protobuf.Timestamp
-	29, // 13: urdr.v1.ListRequestsResponse.requests:type_name -> urdr.v1.Request
-	29, // 14: urdr.v1.GetRequestResponse.request:type_name -> urdr.v1.Request
-	0,  // 15: urdr.v1.Request.kind:type_name -> urdr.v1.RequestKind
-	1,  // 16: urdr.v1.Request.state:type_name -> urdr.v1.RequestState
-	37, // 17: urdr.v1.Request.requested_at:type_name -> google.protobuf.Timestamp
-	37, // 18: urdr.v1.Request.finished_at:type_name -> google.protobuf.Timestamp
-	34, // 19: urdr.v1.ReadStreamResponse.events:type_name -> urdr.v1.AdminEvent
-	34, // 20: urdr.v1.GetEventResponse.event:type_name -> urdr.v1.AdminEvent
-	38, // 21: urdr.v1.AdminEvent.event:type_name -> urdr.v1.Event
-	2,  // 22: urdr.v1.AdminService.GetApplication:input_type -> urdr.v1.GetApplicationRequest
-	9,  // 23: urdr.v1.AdminService.GetStatus:input_type -> urdr.v1.GetStatusRequest
-	12, // 24: urdr.v1.AdminService.RebuildProjection:input_type -> urdr.v1.RebuildProjectionRequest
-	14, // 25: urdr.v1.AdminService.ResumeProjection:input_type -> urdr.v1.ResumeProjectionRequest
-	16, // 26: urdr.v1.AdminService.SkipFailedEvent:input_type -> urdr.v1.SkipFailedEventRequest
-	18, // 27: urdr.v1.AdminService.ListSkippedEvents:input_type -> urdr.v1.ListSkippedEventsRequest
-	21, // 28: urdr.v1.AdminService.RetrySkippedEvent:input_type -> urdr.v1.RetrySkippedEventRequest
-	23, // 29: urdr.v1.AdminService.ListRequests:input_type -> urdr.v1.ListRequestsRequest
-	25, // 30: urdr.v1.AdminService.GetRequest:input_type -> urdr.v1.GetRequestRequest
-	27, // 31: urdr.v1.AdminService.CancelRequest:input_type -> urdr.v1.CancelRequestRequest
-	30, // 32: urdr.v1.AdminService.ReadStream:input_type -> urdr.v1.ReadStreamRequest
-	32, // 33: urdr.v1.AdminService.GetEvent:input_type -> urdr.v1.GetEventRequest
-	3,  // 34: urdr.v1.AdminService.GetApplication:output_type -> urdr.v1.GetApplicationResponse
-	10, // 35: urdr.v1.AdminService.GetStatus:output_type -> urdr.v1.GetStatusResponse
-	13, // 36: urdr.v1.AdminService.RebuildProjection:output_type -> urdr.v1.RebuildProjectionResponse
-	15, // 37: urdr.v1.AdminService.ResumeProjection:output_type -> urdr.v1.ResumeProjectionResponse
-	17, // 38: urdr.v1.AdminService.SkipFailedEvent:output_type -> urdr.v1.SkipFailedEventResponse
-	19, // 39: urdr.v1.AdminService.ListSkippedEvents:output_type -> urdr.v1.ListSkippedEventsResponse
-	22, // 40: urdr.v1.AdminService.RetrySkippedEvent:output_type -> urdr.v1.RetrySkippedEventResponse
-	24, // 41: urdr.v1.AdminService.ListRequests:output_type -> urdr.v1.ListRequestsResponse
-	26, // 42: urdr.v1.AdminService.GetRequest:output_type -> urdr.v1.GetRequestResponse
-	28, // 43: urdr.v1.AdminService.CancelRequest:output_type -> urdr.v1.CancelRequestResponse
-	31, // 44: urdr.v1.AdminService.ReadStream:output_type -> urdr.v1.ReadStreamResponse
-	33, // 45: urdr.v1.AdminService.GetEvent:output_type -> urdr.v1.GetEventResponse
-	34, // [34:46] is the sub-list for method output_type
-	22, // [22:34] is the sub-list for method input_type
-	22, // [22:22] is the sub-list for extension type_name
-	22, // [22:22] is the sub-list for extension extendee
-	0,  // [0:22] is the sub-list for field type_name
+	35, // 5: urdr.v1.StreamType.last_seen_at:type_name -> google.protobuf.Timestamp
+	36, // 6: urdr.v1.EventUnion.files:type_name -> google.protobuf.FileDescriptorSet
+	35, // 7: urdr.v1.Projection.last_seen_at:type_name -> google.protobuf.Timestamp
+	35, // 8: urdr.v1.Reactor.last_seen_at:type_name -> google.protobuf.Timestamp
+	11, // 9: urdr.v1.GetStatusResponse.projections:type_name -> urdr.v1.Progress
+	11, // 10: urdr.v1.GetStatusResponse.reactors:type_name -> urdr.v1.Progress
+	37, // 11: urdr.v1.Progress.lag:type_name -> google.protobuf.Duration
+	35, // 12: urdr.v1.Progress.since:type_name -> google.protobuf.Timestamp
+	35, // 13: urdr.v1.Progress.updated_at:type_name -> google.protobuf.Timestamp
+	20, // 14: urdr.v1.ListSkippedEventsResponse.events:type_name -> urdr.v1.SkippedEvent
+	35, // 15: urdr.v1.SkippedEvent.recorded_at:type_name -> google.protobuf.Timestamp
+	29, // 16: urdr.v1.ListRequestsResponse.requests:type_name -> urdr.v1.Request
+	29, // 17: urdr.v1.GetRequestResponse.request:type_name -> urdr.v1.Request
+	0,  // 18: urdr.v1.Request.kind:type_name -> urdr.v1.RequestKind
+	1,  // 19: urdr.v1.Request.state:type_name -> urdr.v1.RequestState
+	35, // 20: urdr.v1.Request.requested_at:type_name -> google.protobuf.Timestamp
+	35, // 21: urdr.v1.Request.finished_at:type_name -> google.protobuf.Timestamp
+	34, // 22: urdr.v1.ReadStreamResponse.events:type_name -> urdr.v1.AdminEvent
+	34, // 23: urdr.v1.GetEventResponse.event:type_name -> urdr.v1.AdminEvent
+	38, // 24: urdr.v1.AdminEvent.event:type_name -> urdr.v1.Event
+	2,  // 25: urdr.v1.AdminService.GetApplication:input_type -> urdr.v1.GetApplicationRequest
+	9,  // 26: urdr.v1.AdminService.GetStatus:input_type -> urdr.v1.GetStatusRequest
+	12, // 27: urdr.v1.AdminService.RebuildProjection:input_type -> urdr.v1.RebuildProjectionRequest
+	14, // 28: urdr.v1.AdminService.ResumeProjection:input_type -> urdr.v1.ResumeProjectionRequest
+	16, // 29: urdr.v1.AdminService.SkipFailedEvent:input_type -> urdr.v1.SkipFailedEventRequest
+	18, // 30: urdr.v1.AdminService.ListSkippedEvents:input_type -> urdr.v1.ListSkippedEventsRequest
+	21, // 31: urdr.v1.AdminService.RetrySkippedEvent:input_type -> urdr.v1.RetrySkippedEventRequest
+	23, // 32: urdr.v1.AdminService.ListRequests:input_type -> urdr.v1.ListRequestsRequest
+	25, // 33: urdr.v1.AdminService.GetRequest:input_type -> urdr.v1.GetRequestRequest
+	27, // 34: urdr.v1.AdminService.CancelRequest:input_type -> urdr.v1.CancelRequestRequest
+	30, // 35: urdr.v1.AdminService.ReadStream:input_type -> urdr.v1.ReadStreamRequest
+	32, // 36: urdr.v1.AdminService.GetEvent:input_type -> urdr.v1.GetEventRequest
+	3,  // 37: urdr.v1.AdminService.GetApplication:output_type -> urdr.v1.GetApplicationResponse
+	10, // 38: urdr.v1.AdminService.GetStatus:output_type -> urdr.v1.GetStatusResponse
+	13, // 39: urdr.v1.AdminService.RebuildProjection:output_type -> urdr.v1.RebuildProjectionResponse
+	15, // 40: urdr.v1.AdminService.ResumeProjection:output_type -> urdr.v1.ResumeProjectionResponse
+	17, // 41: urdr.v1.AdminService.SkipFailedEvent:output_type -> urdr.v1.SkipFailedEventResponse
+	19, // 42: urdr.v1.AdminService.ListSkippedEvents:output_type -> urdr.v1.ListSkippedEventsResponse
+	22, // 43: urdr.v1.AdminService.RetrySkippedEvent:output_type -> urdr.v1.RetrySkippedEventResponse
+	24, // 44: urdr.v1.AdminService.ListRequests:output_type -> urdr.v1.ListRequestsResponse
+	26, // 45: urdr.v1.AdminService.GetRequest:output_type -> urdr.v1.GetRequestResponse
+	28, // 46: urdr.v1.AdminService.CancelRequest:output_type -> urdr.v1.CancelRequestResponse
+	31, // 47: urdr.v1.AdminService.ReadStream:output_type -> urdr.v1.ReadStreamResponse
+	33, // 48: urdr.v1.AdminService.GetEvent:output_type -> urdr.v1.GetEventResponse
+	37, // [37:49] is the sub-list for method output_type
+	25, // [25:37] is the sub-list for method input_type
+	25, // [25:25] is the sub-list for extension type_name
+	25, // [25:25] is the sub-list for extension extendee
+	0,  // [0:25] is the sub-list for field type_name
 }
 
 func init() { file_urdr_v1_admin_proto_init() }
