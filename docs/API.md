@@ -1059,25 +1059,44 @@ code, so `GetStreamState` is Unimplemented there. While a watch runs, it
 listens for appended events on one connection to the database for all of
 them. Rebuilds and retries are requests the application's processes run;
 they, and the resumes and skips it does itself, are recorded as requested
-by `--actor` (`admin.WithActor`; the user running the command by default).
-`--read-only` (`admin.WithReadOnly`) refuses rebuilding, resuming,
-skipping, retrying and canceling requests and scheduled commands with
-PermissionDenied. `--open` opens the console in a browser. It answers IP
-addresses and `localhost`; `--allow-host` (`admin.WithHosts`) names the
-hosts it answers too.
+by `--actor` (`admin.WithActor`; the user running the command by default),
+or by the user `--auth` authenticated. `--read-only`
+(`admin.WithReadOnly`) refuses rebuilding, resuming, skipping, retrying
+and canceling requests and scheduled commands with PermissionDenied.
+`--open` opens the console in a browser. It answers IP addresses and
+`localhost`; `--allow-host` (`admin.WithHosts`) names the hosts it answers
+too.
 
 ```sh
 urdr admin --db postgres://ops@db.internal/cart --read-only --open
 urdr --addr localhost:8090 status
 ```
 
-`urdr admin` has no access checks of its own, and whoever reaches it acts
-with its credentials to the database: it reads the events of every stream
-type, which may hold personal data, and does what it is asked to. Run it
-on an operator's machine, at a loopback address, or share it behind a
-proxy that authenticates who calls (an identity-aware proxy,
-oauth2-proxy), with the network letting only the proxy reach it. When
-`--listen` is not a loopback address, it answers only the host names
+`--auth` names how it authenticates who uses it (`admin.WithAuth`), and
+`basic` is the one way so far: HTTP Basic authentication
+(`admin.BasicAuth(operators, viewers)`), which the browser asks for when
+it opens the console and the other commands send with
+`-H 'Authorization: Basic ...'`, against the users of the htpasswd files
+`--operators` and `--viewers` name, with their passwords hashed by bcrypt
+(`htpasswd -B`), read when it starts. It serves nothing, the console
+neither, to a request without a user's password (Unauthenticated, 401).
+The operators may do everything; the viewers are refused what
+`--read-only` refuses. The user is recorded as who requested what, so
+`--actor` is not given with it. The password goes with every request:
+serve it at a loopback address or behind a proxy that terminates TLS.
+
+```sh
+htpasswd -B -c ops.htpasswd alice
+urdr admin --db postgres://urdr_admin@db.internal/cart --auth basic --operators ops.htpasswd --viewers viewers.htpasswd
+```
+
+Without `--auth`, `urdr admin` has no access checks of its own, and
+whoever reaches it acts with its credentials to the database: it reads the
+events of every stream type, which may hold personal data, and does what
+it is asked to. Run it on an operator's machine, at a loopback address, or
+share it behind a proxy that authenticates who calls (an identity-aware
+proxy, oauth2-proxy), with the network letting only the proxy reach it.
+When `--listen` is not a loopback address, it answers only the host names
 `--allow-host` gives (`admin.WithOnlyHosts`), not IP addresses or
 `localhost`, so that a browser opening its address does not reach it
 around the proxy; give the name the proxy sends. That is no access check,
@@ -1363,7 +1382,7 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
 | `github.com/mashiro/urdr/cmd/urdr` | The `urdr` command, operating an application through `AdminService`, and `urdr admin` serving it from the database (§9) |
-| `github.com/mashiro/urdr/admin` | The web console: `Console`, `ConsoleHandler`; `AdminService` and the console from an application's database alone: `Standalone`, `Option`, `WithActor`, `WithHosts`, `WithOnlyHosts`, `WithReadOnly` (§9) |
+| `github.com/mashiro/urdr/admin` | The web console: `Console`, `ConsoleHandler`; `AdminService` and the console from an application's database alone: `Standalone`, `Option`, `WithActor`, `WithAuth`, `Auth`, `BasicAuth`, `WithHosts`, `WithOnlyHosts`, `WithReadOnly` (§9) |
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
 | `github.com/mashiro/urdr/internal/adminsvc` | `AdminService` over a store, shared by the admin server and `admin.Standalone` |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService`, `AdminService` and the options |
