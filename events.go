@@ -8,6 +8,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -29,6 +30,8 @@ type exposure struct {
 	union string
 	// cases are the union's cases.
 	cases map[string]bool
+	// decode returns a stored event's union, upcast.
+	decode func(store.Record) (proto.Message, error)
 	// encode returns a stored event as subscribers get it, upcast, and its
 	// case.
 	encode func(store.Record) ([]byte, string, error)
@@ -41,9 +44,10 @@ func (s *Stream[S, E]) exposed() exposure {
 		cases[string(fields.Get(i).Name())] = true
 	}
 	return exposure{
-		typ:   s.typ,
-		union: string(s.oneof.Parent().FullName()),
-		cases: cases,
+		typ:    s.typ,
+		union:  string(s.oneof.Parent().FullName()),
+		cases:  cases,
+		decode: func(r store.Record) (proto.Message, error) { return s.decode(r) },
 		encode: func(r store.Record) ([]byte, string, error) {
 			e, err := s.decode(r)
 			if err != nil {
@@ -172,13 +176,22 @@ func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventSe
 	return stream.Send(urdrv1.SubscribeResponse_builder{Event: x.event(r, data)}.Build())
 }
 
-// message returns a stored event as the urdr.v1.Event others get.
-func (x exposure) message(r store.Record) (*urdrv1.Event, error) {
-	data, _, err := x.encode(r)
+// admin returns a stored event as AdminService returns it: with its
+// union, upcast, as JSON.
+func (x exposure) admin(r store.Record) (*urdrv1.AdminEvent, error) {
+	e, err := x.decode(r)
 	if err != nil {
 		return nil, err
 	}
-	return x.event(r, data), nil
+	data, err := proto.Marshal(e)
+	if err != nil {
+		return nil, err
+	}
+	json, err := protojson.MarshalOptions{UseProtoNames: true, EmitDefaultValues: true}.Marshal(e)
+	if err != nil {
+		return nil, err
+	}
+	return urdrv1.AdminEvent_builder{Event: x.event(r, data), Json: string(json), Upcast: true}.Build(), nil
 }
 
 // event returns a stored event, encoded as subscribers get it, as the

@@ -9,6 +9,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -182,4 +183,13 @@ func (s *signal) broadcast() {
 		close(s.ch)
 		s.ch = nil
 	}
+}
+
+// PartitionName is the name partition i of a reactor's n records its
+// position under: the reactor's own when it has one partition.
+func PartitionName(reactor string, i, n int) string {
+	if n == 1 {
+		return reactor
+	}
+	return fmt.Sprintf("%s#%d/%d", reactor, i, n)
 }

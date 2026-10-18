@@ -52,6 +52,8 @@ const (
 	AdminServiceCancelRequestProcedure = "/urdr.v1.AdminService/CancelRequest"
 	// AdminServiceReadStreamProcedure is the procedure name of the AdminService's ReadStream RPC.
 	AdminServiceReadStreamProcedure = "/urdr.v1.AdminService/ReadStream"
+	// AdminServiceGetEventProcedure is the procedure name of the AdminService's GetEvent RPC.
+	AdminServiceGetEventProcedure = "/urdr.v1.AdminService/GetEvent"
 )
 
 var (
@@ -132,6 +134,13 @@ var (
 			Procedure:  AdminServiceReadStreamProcedure,
 		}
 	})
+	adminServiceGetEventSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("GetEvent"),
+			Procedure:  AdminServiceGetEventProcedure,
+		}
+	})
 )
 
 // AdminServiceClient is a client for the urdr.v1.AdminService service.
@@ -162,6 +171,8 @@ type AdminServiceClient interface {
 	CancelRequest(context.Context, *v1.CancelRequestRequest) (*v1.CancelRequestResponse, error)
 	// A page of a stream's events.
 	ReadStream(context.Context, *v1.ReadStreamRequest) (*v1.ReadStreamResponse, error)
+	// An event, by its position.
+	GetEvent(context.Context, *v1.GetEventRequest) (*v1.GetEventResponse, error)
 }
 
 // NewAdminServiceClient constructs a client for the urdr.v1.AdminService service. Multiple service
@@ -198,6 +209,8 @@ type AdminServiceHandler interface {
 	CancelRequest(context.Context, *v1.CancelRequestRequest) (*v1.CancelRequestResponse, error)
 	// A page of a stream's events.
 	ReadStream(context.Context, *v1.ReadStreamRequest) (*v1.ReadStreamResponse, error)
+	// An event, by its position.
+	GetEvent(context.Context, *v1.GetEventRequest) (*v1.GetEventResponse, error)
 }
 
 // RegisterAdminServiceHandler registers svc as the urdr.v1.AdminService implementation on server.
@@ -215,6 +228,7 @@ func RegisterAdminServiceHandler(server *connect.Server, svc AdminServiceHandler
 		connect.Method{Spec: adminServiceGetRequestSpec(), Handler: adapter.getRequest},
 		connect.Method{Spec: adminServiceCancelRequestSpec(), Handler: adapter.cancelRequest},
 		connect.Method{Spec: adminServiceReadStreamSpec(), Handler: adapter.readStream},
+		connect.Method{Spec: adminServiceGetEventSpec(), Handler: adapter.getEvent},
 	)
 }
 
@@ -263,6 +277,10 @@ func (UnimplementedAdminServiceHandler) CancelRequest(context.Context, *v1.Cance
 
 func (UnimplementedAdminServiceHandler) ReadStream(context.Context, *v1.ReadStreamRequest) (*v1.ReadStreamResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.ReadStream is not implemented")
+}
+
+func (UnimplementedAdminServiceHandler) GetEvent(context.Context, *v1.GetEventRequest) (*v1.GetEventResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.GetEvent is not implemented")
 }
 
 type adminServiceClient struct {
@@ -352,6 +370,14 @@ func (c *adminServiceClient) CancelRequest(ctx context.Context, req *v1.CancelRe
 func (c *adminServiceClient) ReadStream(ctx context.Context, req *v1.ReadStreamRequest) (*v1.ReadStreamResponse, error) {
 	var res v1.ReadStreamResponse
 	if err := c.client.CallUnary(ctx, adminServiceReadStreamSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *adminServiceClient) GetEvent(ctx context.Context, req *v1.GetEventRequest) (*v1.GetEventResponse, error) {
+	var res v1.GetEventResponse
+	if err := c.client.CallUnary(ctx, adminServiceGetEventSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -485,6 +511,18 @@ func (h adminServiceHandler) readStream(ctx context.Context, _ connect.Spec, str
 		return err
 	}
 	res, err := h.svc.ReadStream(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h adminServiceHandler) getEvent(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetEventRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetEvent(ctx, &req)
 	if err != nil {
 		return err
 	}

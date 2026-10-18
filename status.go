@@ -9,8 +9,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
-	"github.com/mashiro/urdr/internal/engine"
-	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/internal/adminsvc"
 )
 
 // Status is how an application's background work is doing.
@@ -54,69 +53,30 @@ type Progress struct {
 // they fail, and how many scheduled commands are overdue, from the
 // database: the same in every process.
 func (a *App) Status(ctx context.Context) (Status, error) {
-	var s Status
-	list, err := a.engine.Store.Failures(ctx)
+	projections := make([]string, len(a.background))
+	for i, b := range a.background {
+		projections[i] = b.name
+	}
+	reactors := make([]adminsvc.Follower, len(a.reactors))
+	for i, r := range a.reactors {
+		reactors[i] = adminsvc.Follower{Name: r.name, Partitions: r.partitions}
+	}
+	st, err := adminsvc.ReadStatus(ctx, a.engine.Store, projections, reactors)
 	if err != nil {
-		return Status{}, engine.Failure(err)
+		return Status{}, err
 	}
-	failures := map[string]store.Failure{}
-	for _, f := range list {
-		failures[f.Name] = f
-	}
-	for _, b := range a.background {
-		p, err := a.progress(ctx, b.name, failures[b.name], b.name)
-		if err != nil {
-			return Status{}, err
-		}
-		s.Projections = append(s.Projections, p)
-	}
-	for _, r := range a.reactors {
-		for i, name := range r.followerNames() {
-			// What a reactor gave up on is recorded under its name, and
-			// counted on its first partition.
-			skippedAs := ""
-			if i == 0 {
-				skippedAs = r.name
-			}
-			p, err := a.progress(ctx, name, failures[name], skippedAs)
-			if err != nil {
-				return Status{}, err
-			}
-			s.Reactors = append(s.Reactors, p)
-		}
-	}
-	overdue, err := a.engine.Store.Overdue(ctx)
-	if err != nil {
-		return Status{}, engine.Failure(err)
-	}
-	s.Overdue = overdue
-	return s, nil
+	return Status{Projections: progresses(st.Projections), Reactors: progresses(st.Reactors), Overdue: st.Overdue}, nil
 }
 
-// progress reports how far the named projection or reactor partition is,
-// with its failure (none when f is zero) and the events skipped under
-// skippedAs (none when it is empty).
-func (a *App) progress(ctx context.Context, name string, f store.Failure, skippedAs string) (Progress, error) {
-	p, err := a.engine.Store.Progress(ctx, name)
-	if err != nil {
-		return Progress{}, engine.Failure(err)
-	}
-	var skipped int
-	if skippedAs != "" {
-		list, err := a.engine.Store.Skipped(ctx, skippedAs)
-		if err != nil {
-			return Progress{}, engine.Failure(err)
+func progresses(ps []adminsvc.Progress) []Progress {
+	out := make([]Progress, len(ps))
+	for i, p := range ps {
+		out[i] = Progress{Name: p.Name, Position: p.Position, Behind: p.Behind, Lag: p.Lag, Skipped: p.Skipped}
+		if f := p.Failure; f.Name != "" {
+			out[i].Err, out[i].Failing, out[i].Since, out[i].UpdatedAt, out[i].Stopped = errors.New(f.Error), f.Position, f.Since, f.UpdatedAt, f.Stopped
 		}
-		skipped = len(list)
 	}
-	out := Progress{Name: name, Position: p.Position, Behind: p.Behind, Skipped: skipped}
-	if f.Name != "" {
-		out.Err, out.Failing, out.Since, out.UpdatedAt, out.Stopped = errors.New(f.Error), f.Position, f.Since, f.UpdatedAt, f.Stopped
-	}
-	if !p.Oldest.IsZero() {
-		out.Lag = max(time.Since(p.Oldest), 0)
-	}
-	return out, nil
+	return out
 }
 
 // Check reports whether the application is healthy, for a readiness

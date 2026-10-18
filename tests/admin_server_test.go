@@ -128,7 +128,11 @@ func TestAdminServiceReadsNoStreamWithoutAdminStreams(t *testing.T) {
 	f.migrate(t)
 	srv := httptest.NewServer(f.app.AdminHandler())
 	t.Cleanup(srv.Close)
-	_, err := adminClientAt(srv.URL).ReadStream(awaitCtx(t), urdrv1.ReadStreamRequest_builder{StreamType: "account", StreamId: "a"}.Build())
+	client := adminClientAt(srv.URL)
+	last := deposits(t, f, 1)
+	_, err := client.ReadStream(awaitCtx(t), urdrv1.ReadStreamRequest_builder{StreamType: "account", StreamId: "1"}.Build())
+	wantCode(t, err, connect.CodeNotFound)
+	_, err = client.GetEvent(awaitCtx(t), urdrv1.GetEventRequest_builder{Position: last.Position}.Build())
 	wantCode(t, err, connect.CodeNotFound)
 }
 

@@ -25,6 +25,10 @@ type Store interface {
 	// newest first when r.Newest is set.
 	Load(ctx context.Context, stream StreamRef, r Range) ([]Record, error)
 
+	// Event returns the event at the position (ErrUnknownPosition when
+	// there is none, or its stream was deleted).
+	Event(ctx context.Context, position uint64) (Record, error)
+
 	// LoadSnapshot returns a stream's snapshot written for the state
 	// version, if there is one at or before version upTo (any when upTo is
 	// 0).
@@ -555,8 +559,8 @@ var (
 	// ErrDuplicateCommand is returned by Append and Reject when the
 	// command's key is already recorded.
 	ErrDuplicateCommand = errors.New("urdr: the command's key is already recorded")
-	// ErrUnknownPosition is returned by Reached when no event has the
-	// position.
+	// ErrUnknownPosition is returned by Reached, ReadAfter and Event when
+	// no event has the position.
 	ErrUnknownPosition = errors.New("urdr: no event has the position")
 	// ErrDeleted is returned by Append for a stream that was deleted.
 	ErrDeleted = errors.New("urdr: the stream was deleted")

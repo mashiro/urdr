@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	ucli "github.com/urfave/cli/v3"
 
@@ -145,45 +146,95 @@ const defaultPage = 100
 func (c *cli) read(ctx context.Context, cmd *ucli.Command) error {
 	streamType, streamID := cmd.StringArg("stream-type"), cmd.StringArg("stream-id")
 	limit := cmp.Or(cmd.Uint32("limit"), defaultPage)
+	newest := cmd.Bool("newest")
 	res, err := c.admin().ReadStream(ctx, urdrv1.ReadStreamRequest_builder{
 		StreamType: streamType,
 		StreamId:   streamID,
 		After:      cmd.Uint64("after"),
+		Before:     cmd.Uint64("before"),
+		Newest:     newest,
 		Limit:      limit,
 	}.Build())
 	if err != nil {
 		return err
 	}
 	events := res.GetEvents()
-	types, reflectErr := c.eventTypes(ctx, events)
-	if reflectErr != nil && c.json {
-		return fmt.Errorf("printing the events as JSON needs their protos (leave out --json to see them undecoded): %w", reflectErr)
-	}
-	if reflectErr != nil {
-		_, _ = fmt.Fprintf(c.stderr, "urdr: some events are shown undecoded: %v\n", reflectErr)
-	}
 	if c.json {
-		err = c.printJSON(res, protojson.MarshalOptions{Resolver: types})
+		err = c.printEvents("events", events, false)
 	} else {
-		w := c.table("VERSION", "POSITION", "RECORDED_AT", "COMMAND", "ACTOR", "EVENT")
-		for _, e := range events {
-			md := e.GetMetadata()
-			row(w, e.GetVersion(), e.GetPosition(), e.GetRecordedAt().AsTime().Format(time.RFC3339Nano),
-				md.GetCommand(), md.GetActor(), decodeEvent(types, e))
-		}
-		err = w.Flush()
+		err = c.eventTable(events)
 	}
 	if err != nil {
 		return err
 	}
 	if len(events) > 0 && len(events) == int(limit) {
-		next := fmt.Sprintf("urdr read --after %d --limit %d", events[len(events)-1].GetVersion(), limit)
+		last := events[len(events)-1].GetEvent().GetVersion()
+		next := fmt.Sprintf("urdr read --after %d --limit %d", last, limit)
+		if newest {
+			next = fmt.Sprintf("urdr read --newest --before %d --limit %d", last, limit)
+		}
 		if c.json {
 			next += " --json"
 		}
 		_, _ = fmt.Fprintf(c.stderr, "urdr: more events may follow: %s -- %s %s\n", next, shellQuote(streamType), shellQuote(streamID))
 	}
 	return nil
+}
+
+func (c *cli) event(ctx context.Context, cmd *ucli.Command) error {
+	res, err := c.admin().GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: cmd.Uint64Arg("position")}.Build())
+	if err != nil {
+		return err
+	}
+	if c.json {
+		return c.printEvents("event", []*urdrv1.AdminEvent{res.GetEvent()}, true)
+	}
+	return c.eventTable([]*urdrv1.AdminEvent{res.GetEvent()})
+}
+
+// eventTable prints the events as a table.
+func (c *cli) eventTable(events []*urdrv1.AdminEvent) error {
+	w := c.table("STREAM", "VERSION", "POSITION", "RECORDED_AT", "COMMAND", "ACTOR", "EVENT")
+	for _, ae := range events {
+		e := ae.GetEvent()
+		md := e.GetMetadata()
+		row(w, e.GetStreamType()+"-"+e.GetStreamId(), e.GetVersion(), e.GetPosition(), e.GetRecordedAt().AsTime().Format(time.RFC3339Nano),
+			md.GetCommand(), md.GetActor(), eventText(ae))
+	}
+	return w.Flush()
+}
+
+func (c *cli) requests(ctx context.Context, cmd *ucli.Command) error {
+	res, err := c.admin().ListRequests(ctx, urdrv1.ListRequestsRequest_builder{
+		Name:   cmd.StringArg("name"),
+		Before: cmd.Uint64("before"),
+		Limit:  cmd.Uint32("limit"),
+	}.Build())
+	if err != nil {
+		return err
+	}
+	if c.json {
+		return c.printJSON(res, protojson.MarshalOptions{})
+	}
+	w := c.table("ID", "KIND", "NAME", "POSITION", "STATE", "ACTOR", "REQUESTED_AT", "FINISHED_AT", "ERROR")
+	for _, r := range res.GetRequests() {
+		var position string
+		if r.GetKind() == urdrv1.RequestKind_REQUEST_KIND_RETRY {
+			position = strconv.FormatUint(r.GetPosition(), 10)
+		}
+		kind := strings.ToLower(strings.TrimPrefix(r.GetKind().String(), "REQUEST_KIND_"))
+		state := strings.ToLower(strings.TrimPrefix(r.GetState().String(), "REQUEST_STATE_"))
+		row(w, r.GetId(), kind, r.GetName(), position, state, r.GetActor(), timeText(r.GetRequestedAt()), timeText(r.GetFinishedAt()), r.GetError())
+	}
+	return w.Flush()
+}
+
+// timeText returns t in RFC 3339, or nothing when t is not set.
+func timeText(t *timestamppb.Timestamp) string {
+	if !t.IsValid() {
+		return ""
+	}
+	return t.AsTime().Format(time.RFC3339Nano)
 }
 
 // shellQuote returns s as a shell word.

@@ -1,0 +1,450 @@
+// Package adminsvc implements urdr.v1.AdminService on a store, once for
+// both of the ways it is served: by an application's admin server
+// (urdr.AdminServer), which knows the application's types, and by the urdr
+// command's admin console, which reads the database alone. What differs
+// between them comes in through App.
+package adminsvc
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/store"
+)
+
+// App is the application a Service operates.
+type App interface {
+	// Application is what the application registered.
+	Application(ctx context.Context) (*urdrv1.Application, error)
+	// Readable reports whether the stream type's events can be read.
+	Readable(streamType string) bool
+	// Event returns a stored event of a readable stream type as
+	// AdminService returns it.
+	Event(r store.Record) (*urdrv1.AdminEvent, error)
+	// Resume restarts the background projection after it stopped on an
+	// event, and SkipFailed gives up on the event it stopped on (at the
+	// position, or any when it is 0), as urdr.Background's do.
+	Resume(ctx context.Context, projection string) error
+	SkipFailed(ctx context.Context, projection string, position uint64) error
+	// Actor is who calls, for the requests they make.
+	Actor(ctx context.Context) string
+}
+
+// Service implements urdrv1connect.AdminServiceHandler.
+type Service struct {
+	store store.Store
+	app   App
+}
+
+var _ urdrv1connect.AdminServiceHandler = (*Service)(nil)
+
+// New returns a Service operating the application on the store.
+func New(s store.Store, app App) *Service {
+	return &Service{store: s, app: app}
+}
+
+// GetApplication implements urdrv1connect.AdminServiceHandler.
+func (s *Service) GetApplication(ctx context.Context, _ *urdrv1.GetApplicationRequest) (*urdrv1.GetApplicationResponse, error) {
+	app, err := s.app.Application(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return urdrv1.GetApplicationResponse_builder{Application: app}.Build(), nil
+}
+
+// GetStatus implements urdrv1connect.AdminServiceHandler.
+func (s *Service) GetStatus(ctx context.Context, _ *urdrv1.GetStatusRequest) (*urdrv1.GetStatusResponse, error) {
+	app, err := s.app.Application(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var projections []string
+	for _, p := range app.GetProjections() {
+		if p.GetBackground() {
+			projections = append(projections, p.GetName())
+		}
+	}
+	var reactors []Follower
+	for _, r := range app.GetReactors() {
+		reactors = append(reactors, Follower{Name: r.GetName(), Partitions: int(r.GetPartitions())})
+	}
+	st, err := ReadStatus(ctx, s.store, projections, reactors)
+	if err != nil {
+		return nil, err
+	}
+	return urdrv1.GetStatusResponse_builder{
+		Projections: progressMessages(st.Projections),
+		Reactors:    progressMessages(st.Reactors),
+		Overdue:     uint32(st.Overdue),
+	}.Build(), nil
+}
+
+func progressMessages(ps []Progress) []*urdrv1.Progress {
+	out := make([]*urdrv1.Progress, len(ps))
+	for i, p := range ps {
+		f := p.Failure
+		b := urdrv1.Progress_builder{
+			Name:     p.Name,
+			Position: p.Position,
+			Behind:   p.Behind,
+			Lag:      durationpb.New(p.Lag),
+			Skipped:  uint32(p.Skipped),
+			Error:    f.Error,
+			Stopped:  f.Stopped,
+			Failing:  f.Position,
+		}
+		if f.Name != "" {
+			b.Since, b.UpdatedAt = timestamppb.New(f.Since), timestamppb.New(f.UpdatedAt)
+		}
+		out[i] = b.Build()
+	}
+	return out
+}
+
+// RebuildProjection implements urdrv1connect.AdminServiceHandler.
+func (s *Service) RebuildProjection(ctx context.Context, req *urdrv1.RebuildProjectionRequest) (*urdrv1.RebuildProjectionResponse, error) {
+	app, err := s.app.Application(ctx)
+	if err != nil {
+		return nil, err
+	}
+	name := req.GetName()
+	i := slices.IndexFunc(app.GetProjections(), func(p *urdrv1.Projection) bool { return p.GetName() == name })
+	if i < 0 {
+		return nil, connect.Errorf(connect.CodeNotFound, "no projection is named %q", name)
+	}
+	if !app.GetProjections()[i].GetRebuildable() {
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "projection %s has no WithReset to rebuild with", name)
+	}
+	id, err := s.request(ctx, store.Request{Kind: store.RequestRebuild, Name: name})
+	if err != nil {
+		return nil, err
+	}
+	return urdrv1.RebuildProjectionResponse_builder{RequestId: id}.Build(), nil
+}
+
+// ResumeProjection implements urdrv1connect.AdminServiceHandler.
+func (s *Service) ResumeProjection(ctx context.Context, req *urdrv1.ResumeProjectionRequest) (*urdrv1.ResumeProjectionResponse, error) {
+	if err := s.background(ctx, req.GetName()); err != nil {
+		return nil, err
+	}
+	return &urdrv1.ResumeProjectionResponse{}, s.app.Resume(ctx, req.GetName())
+}
+
+// SkipFailedEvent implements urdrv1connect.AdminServiceHandler.
+func (s *Service) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFailedEventRequest) (*urdrv1.SkipFailedEventResponse, error) {
+	if err := s.background(ctx, req.GetName()); err != nil {
+		return nil, err
+	}
+	return &urdrv1.SkipFailedEventResponse{}, s.app.SkipFailed(ctx, req.GetName(), req.GetPosition())
+}
+
+// ListSkippedEvents implements urdrv1connect.AdminServiceHandler.
+func (s *Service) ListSkippedEvents(ctx context.Context, req *urdrv1.ListSkippedEventsRequest) (*urdrv1.ListSkippedEventsResponse, error) {
+	skipped, err := s.skipped(ctx, req.GetName())
+	if err != nil {
+		return nil, err
+	}
+	events := make([]*urdrv1.SkippedEvent, len(skipped))
+	for i, sk := range skipped {
+		events[i] = urdrv1.SkippedEvent_builder{Position: sk.Position, Error: sk.Error, RecordedAt: timestamppb.New(sk.RecordedAt)}.Build()
+	}
+	return urdrv1.ListSkippedEventsResponse_builder{Events: events}.Build(), nil
+}
+
+// RetrySkippedEvent implements urdrv1connect.AdminServiceHandler.
+func (s *Service) RetrySkippedEvent(ctx context.Context, req *urdrv1.RetrySkippedEventRequest) (*urdrv1.RetrySkippedEventResponse, error) {
+	skipped, err := s.skipped(ctx, req.GetName())
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(skipped, func(sk store.Skipped) bool { return sk.Position == req.GetPosition() }) {
+		return nil, connect.Errorf(connect.CodeNotFound, "%s did not skip the event at %d", req.GetName(), req.GetPosition())
+	}
+	id, err := s.request(ctx, store.Request{Kind: store.RequestRetry, Name: req.GetName(), Position: req.GetPosition()})
+	if err != nil {
+		return nil, err
+	}
+	return urdrv1.RetrySkippedEventResponse_builder{RequestId: id}.Build(), nil
+}
+
+// background checks that the application has the background projection.
+func (s *Service) background(ctx context.Context, name string) error {
+	app, err := s.app.Application(ctx)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(app.GetProjections(), func(p *urdrv1.Projection) bool { return p.GetBackground() && p.GetName() == name }) {
+		return connect.Errorf(connect.CodeNotFound, "no background projection is named %q", name)
+	}
+	return nil
+}
+
+// skipped returns what the background projection or reactor gave up on.
+func (s *Service) skipped(ctx context.Context, name string) ([]store.Skipped, error) {
+	app, err := s.app.Application(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(app.GetReactors(), func(r *urdrv1.Reactor) bool { return r.GetName() == name }) {
+		if err := s.background(ctx, name); err != nil {
+			return nil, connect.Errorf(connect.CodeNotFound, "no background projection or reactor is named %q", name)
+		}
+	}
+	skipped, err := s.store.Skipped(ctx, name)
+	if err != nil {
+		return nil, engine.Failure(err)
+	}
+	return skipped, nil
+}
+
+// request records a request by the caller.
+func (s *Service) request(ctx context.Context, r store.Request) (uint64, error) {
+	r.Actor = s.app.Actor(ctx)
+	id, err := s.store.Request(ctx, r)
+	if err != nil {
+		return 0, engine.Failure(err)
+	}
+	return id, nil
+}
+
+// defaultRequests is how many requests ListRequests lists without a limit.
+const defaultRequests = 100
+
+// ListRequests implements urdrv1connect.AdminServiceHandler.
+func (s *Service) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRequest) (*urdrv1.ListRequestsResponse, error) {
+	limit := int(req.GetLimit())
+	if limit == 0 {
+		limit = defaultRequests
+	}
+	rs, err := s.store.Requests(ctx, store.RequestFilter{Name: req.GetName(), Before: req.GetBefore(), Limit: limit})
+	if err != nil {
+		return nil, engine.Failure(err)
+	}
+	out := make([]*urdrv1.Request, len(rs))
+	for i, r := range rs {
+		out[i] = requestMessage(r)
+	}
+	return urdrv1.ListRequestsResponse_builder{Requests: out}.Build(), nil
+}
+
+// GetRequest implements urdrv1connect.AdminServiceHandler.
+func (s *Service) GetRequest(ctx context.Context, req *urdrv1.GetRequestRequest) (*urdrv1.GetRequestResponse, error) {
+	r, err := s.requestByID(ctx, req.GetId())
+	if err != nil {
+		return nil, err
+	}
+	return urdrv1.GetRequestResponse_builder{Request: requestMessage(r)}.Build(), nil
+}
+
+// CancelRequest implements urdrv1connect.AdminServiceHandler.
+func (s *Service) CancelRequest(ctx context.Context, req *urdrv1.CancelRequestRequest) (*urdrv1.CancelRequestResponse, error) {
+	if _, err := s.requestByID(ctx, req.GetId()); err != nil {
+		return nil, err
+	}
+	switch err := s.store.CancelRequest(ctx, req.GetId()); {
+	case errors.Is(err, store.ErrNotPending):
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "request %d is not pending", req.GetId())
+	case err != nil:
+		return nil, engine.Failure(err)
+	}
+	return &urdrv1.CancelRequestResponse{}, nil
+}
+
+func (s *Service) requestByID(ctx context.Context, id uint64) (store.Request, error) {
+	if id == 0 {
+		return store.Request{}, connect.Errorf(connect.CodeInvalidArgument, "a request's id is not 0")
+	}
+	rs, err := s.store.Requests(ctx, store.RequestFilter{ID: id})
+	if err != nil {
+		return store.Request{}, engine.Failure(err)
+	}
+	if len(rs) == 0 {
+		return store.Request{}, connect.Errorf(connect.CodeNotFound, "no request has the id %d", id)
+	}
+	return rs[0], nil
+}
+
+var (
+	requestKinds = map[store.RequestKind]urdrv1.RequestKind{
+		store.RequestRebuild: urdrv1.RequestKind_REQUEST_KIND_REBUILD,
+		store.RequestRetry:   urdrv1.RequestKind_REQUEST_KIND_RETRY,
+	}
+	requestStates = map[store.RequestState]urdrv1.RequestState{
+		store.RequestPending:   urdrv1.RequestState_REQUEST_STATE_PENDING,
+		store.RequestRunning:   urdrv1.RequestState_REQUEST_STATE_RUNNING,
+		store.RequestSucceeded: urdrv1.RequestState_REQUEST_STATE_SUCCEEDED,
+		store.RequestFailed:    urdrv1.RequestState_REQUEST_STATE_FAILED,
+		store.RequestCanceled:  urdrv1.RequestState_REQUEST_STATE_CANCELED,
+		store.RequestExpired:   urdrv1.RequestState_REQUEST_STATE_EXPIRED,
+	}
+)
+
+func requestMessage(r store.Request) *urdrv1.Request {
+	b := urdrv1.Request_builder{
+		Id:          r.ID,
+		Kind:        requestKinds[r.Kind],
+		Name:        r.Name,
+		Position:    r.Position,
+		Actor:       r.Actor,
+		State:       requestStates[r.State],
+		Error:       r.Error,
+		RequestedAt: timestamppb.New(r.RequestedAt),
+	}
+	if !r.FinishedAt.IsZero() {
+		b.FinishedAt = timestamppb.New(r.FinishedAt)
+	}
+	return b.Build()
+}
+
+// defaultPage is how many events ReadStream reads without a limit.
+const defaultPage = 100
+
+// ReadStream implements urdrv1connect.AdminServiceHandler.
+func (s *Service) ReadStream(ctx context.Context, req *urdrv1.ReadStreamRequest) (*urdrv1.ReadStreamResponse, error) {
+	if !s.app.Readable(req.GetStreamType()) {
+		return nil, notReadable(req.GetStreamType())
+	}
+	limit := int(req.GetLimit())
+	if limit == 0 {
+		limit = defaultPage
+	}
+	ref := store.StreamRef{Type: req.GetStreamType(), ID: req.GetStreamId()}
+	records, err := s.store.Load(ctx, ref, store.Range{After: req.GetAfter(), Before: req.GetBefore(), Newest: req.GetNewest(), Limit: limit})
+	if err != nil {
+		return nil, engine.Failure(err)
+	}
+	events := make([]*urdrv1.AdminEvent, len(records))
+	for i, r := range records {
+		if events[i], err = s.app.Event(r); err != nil {
+			return nil, engine.Failure(err)
+		}
+	}
+	return urdrv1.ReadStreamResponse_builder{Events: events}.Build(), nil
+}
+
+// GetEvent implements urdrv1connect.AdminServiceHandler.
+func (s *Service) GetEvent(ctx context.Context, req *urdrv1.GetEventRequest) (*urdrv1.GetEventResponse, error) {
+	r, err := s.store.Event(ctx, req.GetPosition())
+	switch {
+	case errors.Is(err, store.ErrUnknownPosition):
+		return nil, connect.Errorf(connect.CodeNotFound, "no event is at %d", req.GetPosition())
+	case err != nil:
+		return nil, engine.Failure(err)
+	case !s.app.Readable(r.Stream.Type):
+		return nil, notReadable(r.Stream.Type)
+	}
+	e, err := s.app.Event(r)
+	if err != nil {
+		return nil, engine.Failure(err)
+	}
+	return urdrv1.GetEventResponse_builder{Event: e}.Build(), nil
+}
+
+func notReadable(streamType string) error {
+	return connect.Errorf(connect.CodeNotFound, "no stream type %q can be read", streamType)
+}
+
+// Follower is a reactor, with the partitions it runs in.
+type Follower struct {
+	Name       string
+	Partitions int
+}
+
+// Status is how an application's background work is doing.
+type Status struct {
+	// Projections are the background projections and Reactors the
+	// reactors' partitions, in the order given.
+	Projections, Reactors []Progress
+	// Overdue counts the scheduled commands that are due and not yet run.
+	Overdue int
+}
+
+// Progress is how far a background projection or reactor partition is.
+type Progress struct {
+	Name     string
+	Position uint64
+	// Behind counts the events it has not passed yet, and Lag is how long
+	// ago the oldest of them was stored (0 when it is caught up).
+	Behind uint64
+	Lag    time.Duration
+	// Skipped counts the events it gave up on; a reactor's are all counted
+	// on its first partition.
+	Skipped int
+	// Failure is what it fails on; zero when it runs fine.
+	Failure store.Failure
+}
+
+// ReadStatus reads from the database how far the background projections
+// and the reactors' partitions are, how they fail, and how many scheduled
+// commands are overdue.
+func ReadStatus(ctx context.Context, s store.Store, projections []string, reactors []Follower) (Status, error) {
+	var out Status
+	list, err := s.Failures(ctx)
+	if err != nil {
+		return Status{}, engine.Failure(err)
+	}
+	failures := map[string]store.Failure{}
+	for _, f := range list {
+		failures[f.Name] = f
+	}
+	for _, name := range projections {
+		p, err := progress(ctx, s, name, failures[name], name)
+		if err != nil {
+			return Status{}, err
+		}
+		out.Projections = append(out.Projections, p)
+	}
+	for _, r := range reactors {
+		for i := range r.Partitions {
+			name := engine.PartitionName(r.Name, i, r.Partitions)
+			// What a reactor gave up on is recorded under its name, and
+			// counted on its first partition.
+			skippedAs := ""
+			if i == 0 {
+				skippedAs = r.Name
+			}
+			p, err := progress(ctx, s, name, failures[name], skippedAs)
+			if err != nil {
+				return Status{}, err
+			}
+			out.Reactors = append(out.Reactors, p)
+		}
+	}
+	if out.Overdue, err = s.Overdue(ctx); err != nil {
+		return Status{}, engine.Failure(err)
+	}
+	return out, nil
+}
+
+// progress reads how far the named projection or reactor partition is,
+// with its failure and the events skipped under skippedAs (none when it is
+// empty).
+func progress(ctx context.Context, s store.Store, name string, f store.Failure, skippedAs string) (Progress, error) {
+	p, err := s.Progress(ctx, name)
+	if err != nil {
+		return Progress{}, engine.Failure(fmt.Errorf("progress of %s: %w", name, err))
+	}
+	var skipped int
+	if skippedAs != "" {
+		list, err := s.Skipped(ctx, skippedAs)
+		if err != nil {
+			return Progress{}, engine.Failure(err)
+		}
+		skipped = len(list)
+	}
+	out := Progress{Name: name, Position: p.Position, Behind: p.Behind, Skipped: skipped, Failure: f}
+	if !p.Oldest.IsZero() {
+		out.Lag = max(time.Since(p.Oldest), 0)
+	}
+	return out, nil
+}
