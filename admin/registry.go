@@ -9,7 +9,7 @@ import (
 
 // alive is how long after a version was last recorded it may still be
 // running: a running process records it every adminsvc.RecordEvery, and
-// retries a recording that fails for up to as long again.
+// this allows for a recording retried for up to as long again.
 const alive = 2 * adminsvc.RecordEvery
 
 // inUse returns, by kind and name, the version in use of each kind and

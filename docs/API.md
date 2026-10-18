@@ -1177,8 +1177,8 @@ store, err := sqlite.Open("cart.db") // WAL mode; no cgo (modernc.org/sqlite)
 app := urdr.New(store)               // app.DB() is the same file through database/sql
 ```
 
-`Open` creates the file if it is missing; with `sqlite.WithExisting()` it
-fails instead.
+`Open` creates the file if it is missing; with `sqlite.WithExisting()` its
+connections fail instead.
 
 Every SQLite transaction begins `IMMEDIATE`, so writes take turns: events
 are stored in the order of their positions, nothing is held back, and a
