@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+#MISE description="Fails if building the console again changes admin/dist or its generated client, or if it does not type-check"
+set -euo pipefail
+root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+dir="$(mktemp -d)"
+trap 'rm -rf "$dir"' EXIT
+cd "$root/admin/web"
+[ -d node_modules ] || npm ci
+
+# Build a copy, so that the tests running in parallel embed admin/dist as
+# committed.
+mkdir -p "$dir/admin/web"
+tar -C "$root/admin/web" --exclude=./node_modules --exclude=./.svelte-kit --exclude=./src/gen -cf - . | tar -C "$dir/admin/web" -xf -
+ln -s "$root/admin/web/node_modules" "$dir/admin/web/node_modules"
+cd "$root"
+buf generate --template admin/web/buf.gen.yaml --path proto/urdr/v1 -o "$dir"
+diff -r "$dir/admin/web/src/gen" "$root/admin/web/src/gen"
+cd "$dir/admin/web"
+npm run --silent check
+npm run --silent build >/dev/null
+diff -r "$dir/admin/dist" "$root/admin/dist"
+
+# The module's zip cannot hold two names that differ only in case.
+cd "$root"
+clash="$(find admin -path admin/web/node_modules -prune -o -path admin/web/.svelte-kit -prune -o -print | tr '[:upper:]' '[:lower:]' | sort | uniq -d)"
+if [ -n "$clash" ]; then
+    echo "file names that differ only in case: $clash" >&2
+    exit 1
+fi

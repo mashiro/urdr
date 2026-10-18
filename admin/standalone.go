@@ -62,8 +62,9 @@ func WithReadOnly() Option {
 // status, reads the events of every stream type recorded (as stored, since
 // upcasting is the application's code), resumes and skips projections
 // itself, and records rebuilds and retries for a process running the
-// projection or reactor to carry out. The store's database must be
-// migrated by the application.
+// projection or reactor to carry out. It serves the web console at "/"
+// (ConsoleHandler). The store's database must be migrated by the
+// application.
 func Standalone(s store.Store, opts ...Option) http.Handler {
 	var c config
 	for _, opt := range opts {
@@ -77,6 +78,7 @@ func Standalone(s store.Store, opts ...Option) http.Handler {
 	urdrv1connect.RegisterAdminServiceHandler(srv, adminsvc.New(s, &standalone{store: s, actor: c.actor}))
 	mux := http.NewServeMux()
 	connecthttp.Mount(mux, srv)
+	mux.Handle("/", consoleHandler("/", "standalone"))
 	return adminsvc.AllowHosts(mux, func(host string) bool {
 		return adminsvc.Local(host) || adminsvc.Named(host, c.hosts)
 	}, "allow it with WithHosts (urdr admin --allow-host)")
@@ -92,7 +94,8 @@ var _ adminsvc.App = (*standalone)(nil)
 
 // Application implements adminsvc.App: what the application's processes
 // recorded, each in the version in use, with when a process last recorded
-// it, and leaving out what no process runs any more (inUse).
+// it, and leaving out what no process runs any more (inUse). Every stream
+// type is readable.
 func (a *standalone) Application(ctx context.Context) (*urdrv1.Application, error) {
 	entries, err := a.store.Registry(ctx)
 	if err != nil {
@@ -112,6 +115,7 @@ func (a *standalone) Application(ctx context.Context) (*urdrv1.Application, erro
 				return nil, badEntry(e, err)
 			}
 			m.SetLastSeenAt(seen)
+			m.SetReadable(true)
 			b.StreamTypes = append(b.StreamTypes, &m)
 		case store.KindUnion:
 			var m urdrv1.EventUnion

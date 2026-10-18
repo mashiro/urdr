@@ -375,6 +375,7 @@ type StreamType struct {
 	xxx_hidden_Union      string                 `protobuf:"bytes,2,opt,name=union,proto3"`
 	xxx_hidden_Cases      []string               `protobuf:"bytes,3,rep,name=cases,proto3"`
 	xxx_hidden_LastSeenAt *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=last_seen_at,json=lastSeenAt,proto3"`
+	xxx_hidden_Readable   bool                   `protobuf:"varint,5,opt,name=readable,proto3"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -432,6 +433,13 @@ func (x *StreamType) GetLastSeenAt() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *StreamType) GetReadable() bool {
+	if x != nil {
+		return x.xxx_hidden_Readable
+	}
+	return false
+}
+
 func (x *StreamType) SetName(v string) {
 	x.xxx_hidden_Name = v
 }
@@ -446,6 +454,10 @@ func (x *StreamType) SetCases(v []string) {
 
 func (x *StreamType) SetLastSeenAt(v *timestamppb.Timestamp) {
 	x.xxx_hidden_LastSeenAt = v
+}
+
+func (x *StreamType) SetReadable(v bool) {
+	x.xxx_hidden_Readable = v
 }
 
 func (x *StreamType) HasLastSeenAt() bool {
@@ -472,6 +484,9 @@ type StreamType_builder struct {
 	// application read from its database (urdr admin); unset when the
 	// application serving AdminService registered it.
 	LastSeenAt *timestamppb.Timestamp
+	// Whether ReadStream and GetEvent read its events: for an admin server,
+	// whether AdminStreams names it; for urdr admin, always.
+	Readable bool
 }
 
 func (b0 StreamType_builder) Build() *StreamType {
@@ -482,6 +497,7 @@ func (b0 StreamType_builder) Build() *StreamType {
 	x.xxx_hidden_Union = b.Union
 	x.xxx_hidden_Cases = b.Cases
 	x.xxx_hidden_LastSeenAt = b.LastSeenAt
+	x.xxx_hidden_Readable = b.Readable
 	return m0
 }
 
@@ -1832,6 +1848,7 @@ type ListRequestsRequest struct {
 	xxx_hidden_Name   string                 `protobuf:"bytes,1,opt,name=name,proto3"`
 	xxx_hidden_Before uint64                 `protobuf:"varint,2,opt,name=before,proto3"`
 	xxx_hidden_Limit  uint32                 `protobuf:"varint,3,opt,name=limit,proto3"`
+	xxx_hidden_Open   bool                   `protobuf:"varint,4,opt,name=open,proto3"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -1882,6 +1899,13 @@ func (x *ListRequestsRequest) GetLimit() uint32 {
 	return 0
 }
 
+func (x *ListRequestsRequest) GetOpen() bool {
+	if x != nil {
+		return x.xxx_hidden_Open
+	}
+	return false
+}
+
 func (x *ListRequestsRequest) SetName(v string) {
 	x.xxx_hidden_Name = v
 }
@@ -1894,6 +1918,10 @@ func (x *ListRequestsRequest) SetLimit(v uint32) {
 	x.xxx_hidden_Limit = v
 }
 
+func (x *ListRequestsRequest) SetOpen(v bool) {
+	x.xxx_hidden_Open = v
+}
+
 type ListRequestsRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -1904,6 +1932,8 @@ type ListRequestsRequest_builder struct {
 	Before uint64
 	// How many requests to list at most; 0 for 100.
 	Limit uint32
+	// Whether to list only the requests pending or running.
+	Open bool
 }
 
 func (b0 ListRequestsRequest_builder) Build() *ListRequestsRequest {
@@ -1913,6 +1943,7 @@ func (b0 ListRequestsRequest_builder) Build() *ListRequestsRequest {
 	x.xxx_hidden_Name = b.Name
 	x.xxx_hidden_Before = b.Before
 	x.xxx_hidden_Limit = b.Limit
+	x.xxx_hidden_Open = b.Open
 	return m0
 }
 
@@ -2832,14 +2863,15 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x06unions\x18\x02 \x03(\v2\x13.urdr.v1.EventUnionR\x06unions\x125\n" +
 	"\vprojections\x18\x03 \x03(\v2\x13.urdr.v1.ProjectionR\vprojections\x12,\n" +
 	"\breactors\x18\x04 \x03(\v2\x10.urdr.v1.ReactorR\breactors\x12\x18\n" +
-	"\aversion\x18\x05 \x01(\tR\aversion\"\x8a\x01\n" +
+	"\aversion\x18\x05 \x01(\tR\aversion\"\xa6\x01\n" +
 	"\n" +
 	"StreamType\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
 	"\x05union\x18\x02 \x01(\tR\x05union\x12\x14\n" +
 	"\x05cases\x18\x03 \x03(\tR\x05cases\x12<\n" +
 	"\flast_seen_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"lastSeenAt\"Z\n" +
+	"lastSeenAt\x12\x1a\n" +
+	"\breadable\x18\x05 \x01(\bR\breadable\"Z\n" +
 	"\n" +
 	"EventUnion\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x128\n" +
@@ -2904,11 +2936,12 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\bposition\x18\x02 \x01(\x04R\bposition\":\n" +
 	"\x19RetrySkippedEventResponse\x12\x1d\n" +
 	"\n" +
-	"request_id\x18\x01 \x01(\x04R\trequestId\"W\n" +
+	"request_id\x18\x01 \x01(\x04R\trequestId\"k\n" +
 	"\x13ListRequestsRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
 	"\x06before\x18\x02 \x01(\x04R\x06before\x12\x14\n" +
-	"\x05limit\x18\x03 \x01(\rR\x05limit\"D\n" +
+	"\x05limit\x18\x03 \x01(\rR\x05limit\x12\x12\n" +
+	"\x04open\x18\x04 \x01(\bR\x04open\"D\n" +
 	"\x14ListRequestsResponse\x12,\n" +
 	"\brequests\x18\x01 \x03(\v2\x10.urdr.v1.RequestR\brequests\"#\n" +
 	"\x11GetRequestRequest\x12\x0e\n" +

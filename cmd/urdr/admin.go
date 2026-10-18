@@ -24,7 +24,7 @@ import (
 func (c *cli) adminCommand() *ucli.Command {
 	return &ucli.Command{
 		Name:  "admin",
-		Usage: "serves AdminService from the application's database, without the application",
+		Usage: "serves AdminService and the web console from the application's database, without the application",
 		Description: "It reads what the application's processes recorded in the database, and records rebuilds and retries for them to carry out.\n" +
 			"Other commands reach it with --addr. It serves until interrupted; --timeout does not apply.",
 		Action: c.serveAdmin,
@@ -66,7 +66,7 @@ func (c *cli) serveAdmin(_ context.Context, cmd *ucli.Command) error {
 	srv := &http.Server{Handler: admin.Standalone(s, opts...), Protocols: new(http.Protocols), ReadHeaderTimeout: 10 * time.Second}
 	srv.Protocols.SetHTTP1(true)
 	srv.Protocols.SetUnencryptedHTTP2(true)
-	_, _ = fmt.Fprintf(c.stderr, "urdr: serving AdminService at http://%s\n", l.Addr())
+	_, _ = fmt.Fprintf(c.stderr, "urdr: serving the console and AdminService at http://%s\n", l.Addr())
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(l) }()
 	select {

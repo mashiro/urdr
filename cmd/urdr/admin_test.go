@@ -46,7 +46,7 @@ func startAdmin(t *testing.T, args ...string) string {
 		t.Fatal(err)
 	}
 	go func() { _, _ = io.Copy(io.Discard, r) }()
-	addr, ok := strings.CutPrefix(strings.TrimSpace(line), "urdr: serving AdminService at ")
+	addr, ok := strings.CutPrefix(strings.TrimSpace(line), "urdr: serving the console and AdminService at ")
 	if !ok {
 		t.Fatalf("stderr = %q, want the address served", line)
 	}

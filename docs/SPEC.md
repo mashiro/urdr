@@ -200,7 +200,8 @@ Operators see how far each background projection and reactor is (events
 behind, and how old the oldest of them is), whether one stopped, what was
 skipped and how many scheduled commands are overdue, as metrics, from Go,
 and through a Connect admin service that also rebuilds, resumes and
-retries, and that the `urdr` command calls from a terminal. Rebuilding
+retries, that the `urdr` command calls from a terminal, and that a web
+console, served beside it, shows in a browser. Rebuilding
 and retrying need the application's code, so the admin service records
 them as requests in the database, which a process running the projection
 or reactor claims and runs: no process is reached directly. The admin

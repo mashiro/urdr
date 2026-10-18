@@ -21,7 +21,7 @@
 //	requests [name]                 lists the requests rebuild and retry made, newest first, before --before (an id), at most --limit
 //	read <stream-type> <stream-id>  a page of a stream's events, after --after and before --before (versions), at most --limit; --newest first
 //	event <position>                an event
-//	admin --db <url>                serves AdminService from the database (postgres://... or sqlite:<path>; $URDR_DATABASE_URL) at --listen (127.0.0.1:8090), answering for --allow-host names too, recording requests as --actor (the OS user); --read-only refuses changes
+//	admin --db <url>                serves AdminService and the web console from the database (postgres://... or sqlite:<path>; $URDR_DATABASE_URL) at --listen (127.0.0.1:8090), answering for --allow-host names too, recording requests as --actor (the OS user); --read-only refuses changes
 //
 // rebuild and retry request the work of a process running the projection
 // or reactor and wait until it finished, or with --no-wait print the

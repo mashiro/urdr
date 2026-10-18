@@ -31,9 +31,14 @@ func newAdminService(app *App, streams ...Exposed) *adminsvc.Service {
 	return adminsvc.New(app.engine.Store, &adminApp{app: app, streams: exposed})
 }
 
-// Application implements adminsvc.App.
+// Application implements adminsvc.App, with the stream types AdminStreams
+// names readable.
 func (a *adminApp) Application(context.Context) (*urdrv1.Application, error) {
-	return a.app.application(), nil
+	app := a.app.application()
+	for _, s := range app.GetStreamTypes() {
+		s.SetReadable(a.Readable(s.GetName()))
+	}
+	return app, nil
 }
 
 // Events implements adminsvc.App: the App reads the events of the stream

@@ -899,7 +899,8 @@ restart the process over and over.
 `urdr.AdminServer(addr, ...)` serves `urdr.v1.AdminService` over Connect
 for operators, on an address of its own apart from the application's
 services: what the application registered (`GetApplication`: its stream
-types with their event unions' descriptors, projections and reactors),
+types with their event unions' descriptors and whether `AdminStreams`
+names them (`readable`), projections and reactors),
 the status, rebuilding, resuming and skipping projections,
 listing and retrying skipped events, and reading the events of the stream
 types `urdr.AdminStreams(carts)` names (none without it): a page of a
@@ -920,7 +921,8 @@ skipped unseen.
 id rather than wait: a process whose `Run` runs the background projection
 or reactor (any process running `Run`, for an inline projection) claims
 it, runs it with `Rebuild` or `Retry`, extending its claim while it runs,
-and records how it ended. `GetRequest` and `ListRequests` report it,
+and records how it ended. `GetRequest` and `ListRequests` report it
+(`open` lists only those pending or running),
 `CancelRequest` cancels one no process runs yet, and one no process
 claimed within a day, or whose processes stopped three times running it,
 expires; the actor `urdr.WithActor` names in the admin server's
@@ -953,6 +955,26 @@ tricked into sending, reaches a loopback address.
 `app.AdminHandler(options...)` is the admin server's handler, for tests or
 an `http.Server` of your own.
 
+`admin.Console("/")` serves a web console on the admin server, beside the
+AdminService it calls: the status (polled every ten seconds while the tab
+is visible), each projection and reactor, the skipped events, a stream's
+events and the requests, with rebuilding (after typing the projection's
+name), resuming, skipping, retrying and canceling. Its pages are in the
+URL's fragment (`#/projections/cart_totals`), so a path that is not one of
+its files is not found, and its files load by relative URLs, so it works
+under any prefix and behind a proxy that strips one. It loads nothing
+from elsewhere and calls only its own origin (a strict
+Content-Security-Policy). `admin.ConsoleHandler("/admin/")` is its
+handler at another prefix, for a router of your own; it panics on a
+prefix that is not a clean path ending in `/`. It finds AdminService at
+the root of its origin. When the admin server's interceptors want a
+token, the operator enters it in the console, which keeps it for the tab
+and sends it as `Authorization: Bearer`.
+
+```go
+urdr.AdminServer("127.0.0.1:9090", urdr.AdminStreams(carts), admin.Console("/"))
+```
+
 The `urdr` command (`go install github.com/mashiro/urdr/cmd/urdr@latest`)
 calls it from a terminal, at `--addr` (or `$URDR_ADDR`; `localhost:9090` by
 default), sending the headers `--header` (`-H`) names (e.g. the
@@ -975,8 +997,9 @@ its database (`postgres://...`, or `sqlite:<path>` for a file that
 exists; it neither creates nor migrates one, and refuses one not
 migrated), at `--listen`
 (`127.0.0.1:8090` by default) until interrupted, for the other commands'
-`--addr`. It is `admin.Standalone(store, options...)`, an `http.Handler`
-for a server of your own. Everything it reports and does goes through the
+`--addr`, with the web console at `/`. It is
+`admin.Standalone(store, options...)`, an `http.Handler` for a server of
+your own. Everything it reports and does goes through the
 database as the admin server's does: it lists what the processes recorded
 running the application, and `Application.version` is the latest
 process's. A running process records it again every ten minutes. A
@@ -1272,7 +1295,7 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
 | `github.com/mashiro/urdr/cmd/urdr` | The `urdr` command, operating an application through `AdminService`, and `urdr admin` serving it from the database (§9) |
-| `github.com/mashiro/urdr/admin` | `AdminService` from an application's database alone: `Standalone`, `Option`, `WithActor`, `WithHosts`, `WithReadOnly` (§9) |
+| `github.com/mashiro/urdr/admin` | The web console: `Console`, `ConsoleHandler`; `AdminService` and the console from an application's database alone: `Standalone`, `Option`, `WithActor`, `WithHosts`, `WithReadOnly` (§9) |
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
 | `github.com/mashiro/urdr/internal/adminsvc` | `AdminService` over a store, shared by the admin server and `admin.Standalone` |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService`, `AdminService` and the options |

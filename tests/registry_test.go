@@ -3,6 +3,7 @@ package urdr_test
 import (
 	"context"
 	"database/sql"
+	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
@@ -106,15 +107,34 @@ func TestRunRecordsWhatTheAppRegistered(t *testing.T) {
 		t.Errorf("decoded amount = %d, want 5", got)
 	}
 
-	// GetApplication reports the same.
+	// GetApplication reports the same, with the stream types AdminStreams
+	// names readable, which is not recorded.
 	res, err := adminClient(t, f).GetApplication(ctx, &urdrv1.GetApplicationRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	app := res.GetApplication()
+	if st.GetReadable() {
+		t.Error("account was recorded readable")
+	}
+	st.SetReadable(true)
 	if len(app.GetProjections()) != 2 || !proto.Equal(app.GetProjections()[1], &p) || !proto.Equal(app.GetReactors()[0], &r) ||
 		!proto.Equal(app.GetStreamTypes()[0], &st) || !proto.Equal(app.GetUnions()[0], &u) {
 		t.Errorf("GetApplication = %v, want what Run recorded", app)
+	}
+}
+
+func TestGetApplicationReadsOnlyTheStreamTypesAdminStreamsNames(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	srv := httptest.NewServer(f.app.AdminHandler())
+	t.Cleanup(srv.Close)
+	res, err := adminClientAt(srv.URL).GetApplication(awaitCtx(t), &urdrv1.GetApplicationRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := res.GetApplication().GetStreamTypes(); len(s) != 1 || s[0].GetName() != "account" || s[0].GetReadable() {
+		t.Errorf("stream types = %v, want account, not readable", s)
 	}
 }
 

@@ -7,9 +7,7 @@ import (
 	"encoding/hex"
 	"log/slog"
 	"maps"
-	"runtime/debug"
 	"slices"
-	"sync"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -59,7 +57,7 @@ func (a *App) application() *urdrv1.Application {
 	slices.SortFunc(reactors, func(x, y *urdrv1.Reactor) int { return cmp.Compare(x.GetName(), y.GetName()) })
 
 	return urdrv1.Application_builder{
-		StreamTypes: streams, Unions: unions, Projections: projections, Reactors: reactors, Version: urdrVersion(),
+		StreamTypes: streams, Unions: unions, Projections: projections, Reactors: reactors, Version: adminsvc.Version(),
 	}.Build()
 }
 
@@ -94,7 +92,7 @@ func (a *App) registryEntries() []store.RegistryEntry {
 			panic("urdr: marshaling what the App registered: " + err.Error())
 		}
 		sum := sha256.Sum256(data)
-		entries = append(entries, store.RegistryEntry{Kind: kind, Name: name, Digest: hex.EncodeToString(sum[:]), Data: data, Version: urdrVersion()})
+		entries = append(entries, store.RegistryEntry{Kind: kind, Name: name, Digest: hex.EncodeToString(sum[:]), Data: data, Version: adminsvc.Version()})
 	}
 	for _, s := range app.GetStreamTypes() {
 		add(store.KindStreamType, s.GetName(), s)
@@ -133,25 +131,3 @@ func (a *App) record(ctx context.Context) {
 		}
 	}
 }
-
-// urdrVersion is the version of urdr the application is built with, as
-// its build information says.
-var urdrVersion = sync.OnceValue(func() string {
-	const module = "github.com/mashiro/urdr"
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return ""
-	}
-	if info.Main.Path == module {
-		return info.Main.Version
-	}
-	for _, d := range info.Deps {
-		if d.Path == module {
-			if d.Replace != nil {
-				return d.Replace.Version
-			}
-			return d.Version
-		}
-	}
-	return ""
-})

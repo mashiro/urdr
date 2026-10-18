@@ -1,0 +1,63 @@
+<!-- An event's content and metadata. -->
+<script lang="ts">
+	import { clock, count, pretty, served } from '#lib/api.js';
+	import { links } from '#lib/links.js';
+	import type { AdminEvent } from '#gen/urdr/v1/admin_pb.js';
+
+	let { event, stream = true }: { event: AdminEvent; stream?: boolean } = $props();
+	const e = $derived(event.event);
+	const m = $derived(e?.metadata);
+</script>
+
+{#if e}
+	<div class="flex flex-wrap gap-6">
+		<div class="flex min-w-0 flex-[1_1_320px] flex-col gap-2">
+			{#if event.json}
+				<pre class="bg-muted overflow-x-auto rounded-md px-4 py-3 font-mono text-[13px] leading-5">{pretty(event.json)}</pre>
+				{#if !event.upcast && served.mode === 'standalone'}
+					<p class="text-muted-foreground text-xs">As stored: urdr admin reads events with the types the application recorded, and cannot upcast them.</p>
+				{/if}
+			{:else}
+				<p class="bg-muted text-muted-foreground rounded-md px-4 py-3">
+					This server cannot show the event as JSON: it has no descriptor for it, or the event has a case or a field
+					the union it knows does not have (a newer process stored it).
+					<span class="mt-2 block font-mono text-xs break-all">{e.event?.typeUrl} · {count(e.event?.value.length ?? 0)} bytes</span>
+				</p>
+			{/if}
+		</div>
+		<dl class="grid flex-[1_1_280px] content-start grid-cols-[8rem_minmax(0,1fr)] gap-x-4 gap-y-2">
+			{#if stream}
+				<dt class="text-muted-foreground">Stream</dt>
+				<dd class="font-mono break-all">
+					<a class="link" href={links.streams(e.streamType, e.streamId)}>{e.streamType} {e.streamId}</a>
+				</dd>
+			{/if}
+			<dt class="text-muted-foreground">Version</dt>
+			<dd class="font-mono">{count(e.version)}</dd>
+			<dt class="text-muted-foreground">Position</dt>
+			<dd class="font-mono"><a class="link" href={links.event(e.position)}>{count(e.position)}</a></dd>
+			<dt class="text-muted-foreground">Recorded</dt>
+			<dd>{clock(e.recordedAt)}</dd>
+			{#if m?.command}
+				<dt class="text-muted-foreground">Command</dt>
+				<dd class="font-mono break-all">{m.command}</dd>
+			{/if}
+			{#if m?.actor}
+				<dt class="text-muted-foreground">Actor</dt>
+				<dd class="break-all">{m.actor}</dd>
+			{/if}
+			{#if m?.causedBy}
+				<dt class="text-muted-foreground">Caused by</dt>
+				<dd class="font-mono"><a class="link" href={links.event(m.causedBy)}>event {count(m.causedBy)}</a></dd>
+			{/if}
+			{#if m?.runId}
+				<dt class="text-muted-foreground">Run id</dt>
+				<dd class="font-mono break-all">{m.runId}</dd>
+			{/if}
+			{#if m?.correlationId}
+				<dt class="text-muted-foreground">Correlation</dt>
+				<dd class="font-mono break-all">{m.correlationId}</dd>
+			{/if}
+		</dl>
+	</div>
+{/if}
