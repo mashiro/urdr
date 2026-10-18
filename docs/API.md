@@ -582,10 +582,18 @@ needs no projection:
 
 ```go
 history, err := carts.History(ctx, "42", 0, 50)  // events after version 0, at most 50 (0: all), upcast
+latest, err := carts.HistoryBefore(ctx, "42", 0, 50) // newest first, database-limited
 state, version, err := carts.StateAt(ctx, "42", 7) // the state at version 7 (0: now); NotFound past the end
 ```
 
-Each entry of the history is an `Envelope`, with its metadata.
+Each entry of the history is an `Envelope`, with its metadata and upcast event.
+`HistoryBefore` reads in descending version order, strictly before its cursor
+(`0` starts at the newest event). Pass the last returned entry's `Version`
+to read the next older page; concurrent appends do not shift that page.
+An empty page means no older events remain. Its limit must be positive and
+its cursor must fit in a signed 64-bit integer, otherwise it returns
+`InvalidArgument`. The adapters apply the limit in SQL instead of loading
+the whole stream.
 
 **Deleting a stream** for good (to drop what is no longer needed, or to
 forget a person): first have a command append the event that makes the
@@ -1083,7 +1091,7 @@ the root, `postgres/v0.x.y`, `sqlite/v0.x.y` and `urdrotel/v0.x.y`.
 
 | Module | Package | Contents |
 | --- | --- | --- |
-| `github.com/mashiro/urdr` | `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `StateAt`, `Delete`), `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope`, `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options; `EventService`, `AdminService`, `Exposed` |
+| `github.com/mashiro/urdr` | `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope`, `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options; `EventService`, `AdminService`, `Exposed` |
 | | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
 | | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `Run`, `Settle` |
 | | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |
@@ -1111,8 +1119,9 @@ module.
 - Create urdr's tables, safely when several processes start at once, and
   run the application's schema in the same transaction; give the database
   to the application through `database/sql`.
-- Load a stream's events after a version, in order; load and save snapshots
-  per state version.
+- Load a stream's events in a version range, oldest or newest first, up
+  to a limit the database applies; load and save snapshots per state
+  version.
 - Store the trace context a command and a schedule carry, and give it back
   with the events and the due commands.
 - In one transaction: check the expected version, append events (assigning
