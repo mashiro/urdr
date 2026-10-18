@@ -204,7 +204,7 @@ type Store interface {
 	// Register records the entries, in one transaction: an entry with the
 	// kind, name and digest of one already recorded updates its Version
 	// and LastSeenAt instead. Data, Digest and Version are the caller's;
-	// the times are the database's.
+	// the times are the adapter's.
 	Register(ctx context.Context, entries []RegistryEntry) error
 
 	// Registry returns, by kind and name, the entry in use of each kind

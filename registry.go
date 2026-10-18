@@ -57,7 +57,9 @@ func (a *App) application() *urdrv1.Application {
 	}
 	slices.SortFunc(reactors, func(x, y *urdrv1.Reactor) int { return cmp.Compare(x.GetName(), y.GetName()) })
 
-	return urdrv1.Application_builder{StreamTypes: streams, Unions: unions, Projections: projections, Reactors: reactors}.Build()
+	return urdrv1.Application_builder{
+		StreamTypes: streams, Unions: unions, Projections: projections, Reactors: reactors, Version: urdrVersion(),
+	}.Build()
 }
 
 // fileSet returns the file and every file it imports, each after the files

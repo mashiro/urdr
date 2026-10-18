@@ -144,6 +144,7 @@ type Application struct {
 	xxx_hidden_Unions      *[]*EventUnion         `protobuf:"bytes,2,rep,name=unions,proto3"`
 	xxx_hidden_Projections *[]*Projection         `protobuf:"bytes,3,rep,name=projections,proto3"`
 	xxx_hidden_Reactors    *[]*Reactor            `protobuf:"bytes,4,rep,name=reactors,proto3"`
+	xxx_hidden_Version     string                 `protobuf:"bytes,5,opt,name=version,proto3"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -209,6 +210,13 @@ func (x *Application) GetReactors() []*Reactor {
 	return nil
 }
 
+func (x *Application) GetVersion() string {
+	if x != nil {
+		return x.xxx_hidden_Version
+	}
+	return ""
+}
+
 func (x *Application) SetStreamTypes(v []*StreamType) {
 	x.xxx_hidden_StreamTypes = &v
 }
@@ -225,6 +233,10 @@ func (x *Application) SetReactors(v []*Reactor) {
 	x.xxx_hidden_Reactors = &v
 }
 
+func (x *Application) SetVersion(v string) {
+	x.xxx_hidden_Version = v
+}
+
 type Application_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -232,6 +244,8 @@ type Application_builder struct {
 	Unions      []*EventUnion
 	Projections []*Projection
 	Reactors    []*Reactor
+	// urdr's version in the application.
+	Version string
 }
 
 func (b0 Application_builder) Build() *Application {
@@ -242,6 +256,7 @@ func (b0 Application_builder) Build() *Application {
 	x.xxx_hidden_Unions = &b.Unions
 	x.xxx_hidden_Projections = &b.Projections
 	x.xxx_hidden_Reactors = &b.Reactors
+	x.xxx_hidden_Version = b.Version
 	return m0
 }
 
@@ -1757,12 +1772,13 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x13urdr/v1/admin.proto\x12\aurdr.v1\x1a google/protobuf/descriptor.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x12urdr/v1/urdr.proto\"\x17\n" +
 	"\x15GetApplicationRequest\"P\n" +
 	"\x16GetApplicationResponse\x126\n" +
-	"\vapplication\x18\x01 \x01(\v2\x14.urdr.v1.ApplicationR\vapplication\"\xd7\x01\n" +
+	"\vapplication\x18\x01 \x01(\v2\x14.urdr.v1.ApplicationR\vapplication\"\xf1\x01\n" +
 	"\vApplication\x126\n" +
 	"\fstream_types\x18\x01 \x03(\v2\x13.urdr.v1.StreamTypeR\vstreamTypes\x12+\n" +
 	"\x06unions\x18\x02 \x03(\v2\x13.urdr.v1.EventUnionR\x06unions\x125\n" +
 	"\vprojections\x18\x03 \x03(\v2\x13.urdr.v1.ProjectionR\vprojections\x12,\n" +
-	"\breactors\x18\x04 \x03(\v2\x10.urdr.v1.ReactorR\breactors\"L\n" +
+	"\breactors\x18\x04 \x03(\v2\x10.urdr.v1.ReactorR\breactors\x12\x18\n" +
+	"\aversion\x18\x05 \x01(\tR\aversion\"L\n" +
 	"\n" +
 	"StreamType\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +

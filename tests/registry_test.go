@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"slices"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
@@ -142,6 +143,8 @@ func TestTheRegistryReturnsTheVersionInUse(t *testing.T) {
 	}
 	register := func(digest string) {
 		t.Helper()
+		// Each after the clock moved on, which SQLite's times need.
+		time.Sleep(20 * time.Millisecond)
 		if err := s.Register(ctx, entries(digest)); err != nil {
 			t.Fatal(err)
 		}

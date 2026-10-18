@@ -43,6 +43,8 @@ message Application {
   repeated EventUnion unions = 2;
   repeated Projection projections = 3;
   repeated Reactor reactors = 4;
+  // urdr's version in the application.
+  string version = 5;
 }
 
 // A stream type.

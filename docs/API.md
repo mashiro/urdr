@@ -902,7 +902,9 @@ the status, rebuilding, resuming and skipping projections,
 listing and retrying skipped events, and reading the streams of the stream
 types `urdr.AdminStreams(carts)` names (none without it). What it reports
 and does goes through the database, so it acts on every process running
-the application. `SkipFailedEvent` takes the position `GetStatus` reported
+the application; `GetApplication` alone reports the serving process's
+own registrations, which differ from other processes' during a rolling
+deploy. `SkipFailedEvent` takes the position `GetStatus` reported
 the projection failing on, so that an event it stopped on since is not
 skipped unseen.
 
@@ -1049,7 +1051,9 @@ records what the application registered (what `GetApplication` reports)
 in the database, retrying while the database is down or not migrated, so
 that a console reading the database alone shows it; a version that
 changes is recorded beside the earlier ones, so that a rolling deploy
-does not flip between them.
+does not flip between them. An event union's version covers its file and
+every file it imports, so upgrading a dependency such as protobuf-go
+records a new one, which is then the one in use.
 
 ### Extensions
 
