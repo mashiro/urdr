@@ -147,6 +147,7 @@ The tools (Go, buf, golangci-lint) are pinned in [mise.toml](mise.toml);
 | `mise run lint:go` | golangci-lint: vet, formatting, and exhaustive switches over event unions |
 | `mise run lint:proto` | `buf lint` and `buf format` |
 | `mise run lint:breaking` | `buf breaking` against `HEAD` |
+| `mise run build` | Builds the `urdr` and `protoc-gen-urdr` commands into `bin/` |
 | `mise run tidy` | `go mod tidy` |
 | `mise run lint:tidy` | Fails if `mise run tidy` would change a file |
 | `mise run console:build` | Generates the web console's AdminService client and builds the console into `admin/dist` (Node, `npm ci`) |
@@ -172,7 +173,8 @@ the web console at http://127.0.0.1:9090/. `urdr admin` serves the same
 console from the database alone, while the example runs or not:
 
 ```sh
-go run ./cmd/urdr admin --db 'postgres://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable'
+mise run build
+./bin/urdr admin --db 'postgres://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable'
 # open http://127.0.0.1:8090/
 ```
 
