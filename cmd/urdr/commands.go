@@ -3,10 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
-	"flag"
 	"fmt"
-	"math"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -14,10 +11,12 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	ucli "github.com/urfave/cli/v3"
+
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 )
 
-func (c *cli) status(ctx context.Context, _ []string) error {
+func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
 	res, err := c.admin().GetStatus(ctx, &urdrv1.GetStatusRequest{})
 	if err != nil {
 		return err
@@ -49,23 +48,23 @@ func (c *cli) status(ctx context.Context, _ []string) error {
 	return err
 }
 
-func (c *cli) rebuild(ctx context.Context, args []string) error {
-	_, err := c.admin().RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: args[0]}.Build())
+func (c *cli) rebuild(ctx context.Context, cmd *ucli.Command) error {
+	_, err := c.admin().RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: cmd.StringArg("projection")}.Build())
 	return err
 }
 
-func (c *cli) resume(ctx context.Context, args []string) error {
-	_, err := c.admin().ResumeProjection(ctx, urdrv1.ResumeProjectionRequest_builder{Name: args[0]}.Build())
+func (c *cli) resume(ctx context.Context, cmd *ucli.Command) error {
+	_, err := c.admin().ResumeProjection(ctx, urdrv1.ResumeProjectionRequest_builder{Name: cmd.StringArg("projection")}.Build())
 	return err
 }
 
-func (c *cli) skip(ctx context.Context, args []string) error {
-	_, err := c.admin().SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: args[0]}.Build())
+func (c *cli) skip(ctx context.Context, cmd *ucli.Command) error {
+	_, err := c.admin().SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: cmd.StringArg("projection")}.Build())
 	return err
 }
 
-func (c *cli) skipped(ctx context.Context, args []string) error {
-	res, err := c.admin().ListSkippedEvents(ctx, urdrv1.ListSkippedEventsRequest_builder{Name: args[0]}.Build())
+func (c *cli) skipped(ctx context.Context, cmd *ucli.Command) error {
+	res, err := c.admin().ListSkippedEvents(ctx, urdrv1.ListSkippedEventsRequest_builder{Name: cmd.StringArg("name")}.Build())
 	if err != nil {
 		return err
 	}
@@ -79,33 +78,26 @@ func (c *cli) skipped(ctx context.Context, args []string) error {
 	return w.Flush()
 }
 
-func (c *cli) retry(ctx context.Context, args []string) error {
-	position, err := strconv.ParseUint(args[1], 10, 64)
-	if err != nil {
-		return badArgument(fmt.Sprintf("the position %q is not a number", args[1]))
-	}
-	_, err = c.admin().RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{Name: args[0], Position: position}.Build())
+func (c *cli) retry(ctx context.Context, cmd *ucli.Command) error {
+	_, err := c.admin().RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{
+		Name:     cmd.StringArg("name"),
+		Position: cmd.Uint64Arg("position"),
+	}.Build())
 	return err
 }
 
-// defaultPage is how many events read reads without -limit.
+// defaultPage is how many events read reads without --limit, or with
+// --limit 0.
 const defaultPage = 100
 
-func (c *cli) readFlags(fs *flag.FlagSet) {
-	fs.Uint64Var(&c.after, "after", 0, "read the events after this `version`; 0 from the first")
-	fs.Uint64Var(&c.limit, "limit", 0, fmt.Sprintf("read at most `n` events; 0 for %d", defaultPage))
-}
-
-func (c *cli) read(ctx context.Context, args []string) error {
-	if c.limit > math.MaxUint32 {
-		return badArgument(fmt.Sprintf("the limit %d is above %d", c.limit, uint32(math.MaxUint32)))
-	}
-	limit := cmp.Or(c.limit, defaultPage)
+func (c *cli) read(ctx context.Context, cmd *ucli.Command) error {
+	streamType, streamID := cmd.StringArg("stream-type"), cmd.StringArg("stream-id")
+	limit := cmp.Or(cmd.Uint32("limit"), defaultPage)
 	res, err := c.admin().ReadStream(ctx, urdrv1.ReadStreamRequest_builder{
-		StreamType: args[0],
-		StreamId:   args[1],
-		After:      c.after,
-		Limit:      uint32(limit),
+		StreamType: streamType,
+		StreamId:   streamID,
+		After:      cmd.Uint64("after"),
+		Limit:      limit,
 	}.Build())
 	if err != nil {
 		return err
@@ -113,7 +105,7 @@ func (c *cli) read(ctx context.Context, args []string) error {
 	events := res.GetEvents()
 	types, reflectErr := c.eventTypes(ctx, events)
 	if reflectErr != nil && c.json {
-		return fmt.Errorf("printing the events as JSON needs their protos (leave out -json to see them undecoded): %w", reflectErr)
+		return fmt.Errorf("printing the events as JSON needs their protos (leave out --json to see them undecoded): %w", reflectErr)
 	}
 	if reflectErr != nil {
 		_, _ = fmt.Fprintf(c.stderr, "urdr: some events are shown undecoded: %v\n", reflectErr)
@@ -132,12 +124,12 @@ func (c *cli) read(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(events) > 0 && uint64(len(events)) == limit {
-		next := fmt.Sprintf("urdr read -after %d -limit %d", events[len(events)-1].GetVersion(), limit)
+	if len(events) > 0 && len(events) == int(limit) {
+		next := fmt.Sprintf("urdr read --after %d --limit %d", events[len(events)-1].GetVersion(), limit)
 		if c.json {
-			next += " -json"
+			next += " --json"
 		}
-		_, _ = fmt.Fprintf(c.stderr, "urdr: more events may follow: %s -- %s %s\n", next, shellQuote(args[0]), shellQuote(args[1]))
+		_, _ = fmt.Fprintf(c.stderr, "urdr: more events may follow: %s -- %s %s\n", next, shellQuote(streamType), shellQuote(streamID))
 	}
 	return nil
 }
