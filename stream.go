@@ -165,7 +165,7 @@ func (s *Stream[S, E]) fold(ctx context.Context, id string, upTo uint64) (S, uin
 			}
 		}
 	}
-	r := store.Range{After: version}
+	r := store.Range{After: version, DataOnly: true}
 	if upTo != 0 {
 		r.Before = upTo + 1
 	}

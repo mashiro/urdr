@@ -288,10 +288,11 @@ type Store interface {
 }
 
 // ReactFunc reacts to events read by React, returning how many of them it is
-// done with and what to write for them.
+// done with and what to write for them, or nil when there is nothing.
 type ReactFunc func(ctx context.Context, records []Record) (done int, write func(context.Context, *sql.Tx) error, err error)
 
-// RetryFunc reacts again to an event, returning what to write for it.
+// RetryFunc reacts again to an event, returning what to write for it, or
+// nil when there is nothing.
 type RetryFunc func(ctx context.Context, r Record) (write func(context.Context, *sql.Tx) error, err error)
 
 // Notice is what Listen announces.
@@ -547,6 +548,9 @@ type Range struct {
 	Limit int
 	// Newest returns the events in descending version order.
 	Newest bool
+	// DataOnly reads only each event's Version and Data, which is all that
+	// building a state needs, and leaves the other fields zero but Stream.
+	DataOnly bool
 }
 
 // StreamRef names a stream.

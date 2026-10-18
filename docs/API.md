@@ -1490,8 +1490,9 @@ module.
   run the application's schema in the same transaction; give the database
   to the application through `database/sql`.
 - Load a stream's events in a version range, oldest or newest first, up
-  to a limit the database applies, and one event by its position; load
-  and save snapshots per state version.
+  to a limit the database applies, with every field or only the version
+  and data that folding a state reads, and one event by its position;
+  load and save snapshots per state version.
 - Store the trace context a command and a schedule carry, and give it back
   with the events and the due commands.
 - In one transaction: check the expected version, append events (assigning
