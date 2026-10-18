@@ -914,23 +914,23 @@ tricked into sending, reaches a loopback address.
 an `http.Server` of your own.
 
 The `urdr` command (`go install github.com/mashiro/urdr/cmd/urdr@latest`)
-calls it from a terminal, at `-addr` (or `$URDR_ADDR`; `localhost:9090` by
-default), sending the headers `-H` names (e.g. the credentials the admin
-server's interceptor checks), and gives up after `-timeout` (a minute;
-`-timeout 0` for a long inline rebuild):
+calls it from a terminal, at `--addr` (or `$URDR_ADDR`; `localhost:9090` by
+default), sending the headers `--header` (`-H`) names (e.g. the
+credentials the admin server's interceptor checks), and gives up after
+`--timeout` (a minute; `--timeout 0` for a long inline rebuild):
 
 ```sh
 urdr status                          # every background projection and reactor
 urdr resume cart_totals              # also rebuild, skip, skipped, retry
-urdr read -after 10 cart 42          # a page of a stream's events, decoded
-urdr -json -H 'Authorization: Bearer ...' status
+urdr read --after 10 cart 42         # a page of a stream's events, decoded
+urdr --json -H 'Authorization: Bearer ...' status
 ```
 
 `urdr.ServeReflection()` serves gRPC server reflection: the services
 served and the protos of every type compiled into the program, so that
 `grpcurl`, `buf curl` and the `urdr` command can call the services and
 decode the events in responses without a copy of the protos; without it,
-`urdr read` shows the events undecoded (and `-json` fails). Reflection
+`urdr read` shows the events undecoded (and `--json` fails). Reflection
 streams both ways, so it needs HTTP/2 (`app.Serve` and the admin server
 speak it unencrypted). Its RPC goes through the interceptors like the
 others; serve it to those who may see every type, on the admin server:

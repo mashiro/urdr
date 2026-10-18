@@ -4,11 +4,11 @@
 // lists and retries skipped events, and reads streams. It decodes the
 // events it reads with the protos the application serves over gRPC
 // reflection (urdr.ServeReflection), and shows them undecoded without it
-// (except with -json, which needs them decoded).
+// (except with --json, which needs them decoded).
 //
 // Usage:
 //
-//	urdr [flags] <command> [arguments]
+//	urdr [global options] <command> [command options] [arguments]
 //
 // The commands are:
 //
@@ -18,14 +18,16 @@
 //	skip <projection>               gives up on the event a background projection stopped on, and resumes it
 //	skipped <name>                  lists the events a background projection or reactor gave up on
 //	retry <name> <position>         applies, or reacts to, a skipped event again
-//	read <stream type> <stream id>  a page of a stream's events, after -after (a version), at most -limit
+//	read <stream-type> <stream-id>  a page of a stream's events, after --after (a version), at most --limit
 //
-// The flags, before or after the command and its arguments, are:
+// The global options are:
 //
-//	-addr url         the admin server's address; $URDR_ADDR, or http://localhost:9090
-//	-H 'Name: value'  a request header, e.g. credentials for the admin server's interceptor; repeatable; Host sets the host
-//	-json             prints what status, skipped and read show as JSON
-//	-timeout d        gives up on the command after d (1m by default; 0 never)
+//	--addr url                  the admin server's address; $URDR_ADDR, or http://localhost:9090
+//	--header, -H 'Name: value'  a request header, e.g. credentials for the admin server's interceptor; repeatable; Host sets the host
+//	--json                      prints what status, skipped and read show as JSON
+//	--timeout d                 gives up on the command after d (1m by default; 0 never)
+//
+// "urdr help" and "urdr <command> --help" show the usage.
 //
 // It calls AdminService over Connect, on HTTP/1.1 to an http:// address and
 // on HTTP/1.1 or HTTP/2 to https://, and reads gRPC reflection over HTTP/2,
@@ -34,22 +36,18 @@
 package main
 
 import (
-	"cmp"
 	"context"
-	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/signal"
-	"slices"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	ucli "github.com/urfave/cli/v3"
 
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 )
@@ -60,235 +58,109 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// cli holds the flags and where the output goes.
+// cli holds the flags every command takes and where the output goes.
 type cli struct {
 	addr    string
-	headers headers
+	headers http.Header
 	json    bool
 	timeout time.Duration
-	after   uint64
-	limit   uint64
 
 	stdout, stderr io.Writer
-	// usageOut is where a command's usage goes: stderr, or stdout for
-	// "urdr help <command>".
-	usageOut io.Writer
 }
 
-// command is one of urdr's commands.
-type command struct {
-	name    string
-	args    []string // the arguments' names, e.g. "<projection>"
-	summary string
-	flags   func(*cli, *flag.FlagSet) // the command's own flags, or nil
-	run     func(c *cli, ctx context.Context, args []string) error
-}
-
-var commands = []command{
-	{name: "status", summary: "how far each background projection and reactor is", run: (*cli).status},
-	{name: "rebuild", args: []string{"<projection>"}, summary: "empties a projection's tables and applies every event again", run: (*cli).rebuild},
-	{name: "resume", args: []string{"<projection>"}, summary: "restarts a background projection that stopped on an event", run: (*cli).resume},
-	{name: "skip", args: []string{"<projection>"}, summary: "gives up on the event a background projection stopped on, and resumes it", run: (*cli).skip},
-	{name: "skipped", args: []string{"<name>"}, summary: "lists the events a background projection or reactor gave up on", run: (*cli).skipped},
-	{name: "retry", args: []string{"<name>", "<position>"}, summary: "applies, or reacts to, a skipped event again", run: (*cli).retry},
-	{name: "read", args: []string{"<stream type>", "<stream id>"}, summary: "a page of a stream's events", flags: (*cli).readFlags, run: (*cli).read},
-}
-
-// errUsage is a mistake in the command line, already reported.
-var errUsage = errors.New("usage")
-
-// run runs the command line args and returns the exit code: 0, 1 when the
-// command failed, or 2 when the command line is wrong.
+// run runs the command line args and returns the exit code: 0, or 1 when
+// it failed.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	c := &cli{addr: cmp.Or(os.Getenv("URDR_ADDR"), "http://localhost:9090"), timeout: time.Minute, stdout: stdout, stderr: stderr, usageOut: stderr}
-	err := c.run(ctx, args)
-	switch {
-	case err == nil, errors.Is(err, flag.ErrHelp):
+	c := &cli{stdout: stdout, stderr: stderr}
+	err := c.command().Run(ctx, append([]string{"urdr"}, args...))
+	if err == nil {
 		return 0
-	case errors.Is(err, errUsage):
-		return 2
-	default:
-		_, _ = fmt.Fprintf(stderr, "urdr: %v\n", err)
-		return 1
 	}
+	if connect.CodeOf(err) == connect.CodeDeadlineExceeded && c.timeout > 0 {
+		err = fmt.Errorf("%w (gave up after --timeout %s; --timeout 0 waits as long as it takes)", err, c.timeout)
+	}
+	_, _ = fmt.Fprintf(stderr, "urdr: %v\n", err)
+	return 1
 }
 
-func (c *cli) run(ctx context.Context, args []string) error {
-	fs := c.flagSet("urdr")
-	fs.Usage = func() { c.usage(c.stderr) }
-	if err := fs.Parse(args); err != nil {
-		return c.parseError(err)
-	}
-	args = fs.Args()
-	if len(args) == 0 {
-		c.usage(c.stderr)
-		return errUsage
-	}
-	if args[0] == "help" {
-		switch {
-		case len(args) > 2:
-			_, _ = fmt.Fprintf(c.stderr, "urdr help: want a command at most, got %q\n", args[1:])
-			c.usage(c.stderr)
-			return errUsage
-		case len(args) == 1 || args[1] == "help":
-			c.usage(c.stdout)
+func (c *cli) command() *ucli.Command {
+	var cancel context.CancelFunc
+	return &ucli.Command{
+		Name:      "urdr",
+		Usage:     "operates a running urdr application through its AdminService",
+		Writer:    c.stdout,
+		ErrWriter: c.stderr,
+		Flags: []ucli.Flag{
+			&ucli.StringFlag{Name: "addr", Value: "http://localhost:9090", Sources: ucli.EnvVars("URDR_ADDR"), Destination: &c.addr,
+				Usage: "the admin server's `url` (or host:port)"},
+			&ucli.StringSliceFlag{Name: "header", Aliases: []string{"H"}, Validator: validHeaders,
+				Usage: "a request header, e.g. credentials, as `'Name: value'`; repeatable; Host sets the request's host"},
+			&ucli.BoolFlag{Name: "json", Destination: &c.json, Usage: "print what status, skipped and read show as JSON"},
+			&ucli.DurationFlag{Name: "timeout", Value: time.Minute, Destination: &c.timeout,
+				Usage: "give up on the command after this `duration`; 0 (or less) never"},
+		},
+		Commands: []*ucli.Command{
+			{Name: "status", Usage: "how far each background projection and reactor is", Action: c.status},
+			{Name: "rebuild", Usage: "empties a projection's tables and applies every event again", Arguments: args("projection"), Action: c.rebuild},
+			{Name: "resume", Usage: "restarts a background projection that stopped on an event", Arguments: args("projection"), Action: c.resume},
+			{Name: "skip", Usage: "gives up on the event a background projection stopped on, and resumes it", Arguments: args("projection"), Action: c.skip},
+			{Name: "skipped", Usage: "lists the events a background projection or reactor gave up on", Arguments: args("name"), Action: c.skipped},
+			{
+				Name: "retry", Usage: "applies, or reacts to, a skipped event again", Action: c.retry,
+				Arguments: append(args("name"), &ucli.Uint64Arg{Name: "position", Required: true}),
+			},
+			{
+				Name: "read", Usage: "a page of a stream's events", Arguments: args("stream-type", "stream-id"), Action: c.read,
+				Flags: []ucli.Flag{
+					&ucli.Uint64Flag{Name: "after", Usage: "read the events after this `version`; 0 from the first"},
+					&ucli.Uint32Flag{Name: "limit", Value: defaultPage, Usage: "read at most `n` events"},
+				},
+			},
+		},
+		Before: func(ctx context.Context, cmd *ucli.Command) (context.Context, error) {
+			c.headers = parseHeaders(cmd.StringSlice("header"))
+			if c.timeout > 0 {
+				ctx, cancel = context.WithTimeout(ctx, c.timeout)
+			}
+			return ctx, nil
+		},
+		After: func(context.Context, *ucli.Command) error {
+			if cancel != nil {
+				cancel()
+			}
 			return nil
+		},
+	}
+}
+
+// args returns the required string arguments of the names.
+func args(names ...string) []ucli.Argument {
+	out := make([]ucli.Argument, len(names))
+	for i, name := range names {
+		out[i] = &ucli.StringArg{Name: name, Required: true}
+	}
+	return out
+}
+
+// validHeaders checks the --header flag's 'Name: value' headers.
+func validHeaders(values []string) error {
+	for _, s := range values {
+		name, _, ok := strings.Cut(s, ":")
+		if !ok || !isToken(strings.TrimSpace(name)) {
+			return fmt.Errorf("want 'Name: value', got %q", s)
 		}
-		// The command's usage, as "urdr <command> -h" shows it.
-		args = []string{args[1], "-h"}
-		c.usageOut = c.stdout
 	}
-	for _, cmd := range commands {
-		if cmd.name == args[0] {
-			return c.runCommand(ctx, cmd, args[1:])
-		}
-	}
-	_, _ = fmt.Fprintf(c.stderr, "urdr: no command is named %q\n", args[0])
-	c.usage(c.stderr)
-	return errUsage
-}
-
-func (c *cli) runCommand(ctx context.Context, cmd command, args []string) error {
-	fs := c.flagSet("urdr " + cmd.name)
-	if cmd.flags != nil {
-		cmd.flags(c, fs)
-	}
-	fs.SetOutput(c.usageOut)
-	fs.Usage = func() {
-		w := fs.Output()
-		_, _ = fmt.Fprintf(w, "usage: urdr %s [flags]", cmd.name)
-		for _, a := range cmd.args {
-			_, _ = fmt.Fprintf(w, " %s", a)
-		}
-		_, _ = fmt.Fprintf(w, "\n\n%s\n\nflags:\n", cmd.summary)
-		fs.PrintDefaults()
-	}
-	args, err := parseInterleaved(fs, args)
-	if err != nil {
-		return c.parseError(err)
-	}
-	if len(args) != len(cmd.args) {
-		if len(cmd.args) == 0 {
-			return c.usageError(fs, "takes no arguments, got %s", plural(len(args), "argument"))
-		}
-		return c.usageError(fs, "want %s, got %s", strings.Join(cmd.args, " "), plural(len(args), "argument"))
-	}
-	if c.timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, c.timeout)
-		defer cancel()
-	}
-	err = cmd.run(c, ctx, args)
-	var bad badArgument
-	if errors.As(err, &bad) {
-		return c.usageError(fs, "%s", bad)
-	}
-	if connect.CodeOf(err) == connect.CodeDeadlineExceeded && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return fmt.Errorf("%w (gave up after -timeout %s; -timeout 0 waits as long as it takes)", err, c.timeout)
-	}
-	return err
-}
-
-// plural returns n and the noun, in the plural unless n is 1.
-func plural(n int, noun string) string {
-	if n == 1 {
-		return "1 " + noun
-	}
-	return fmt.Sprintf("%d %ss", n, noun)
-}
-
-// badArgument is an argument a command cannot use.
-type badArgument string
-
-func (b badArgument) Error() string { return string(b) }
-
-// usageError reports a mistake in a command's command line, with its usage.
-func (c *cli) usageError(fs *flag.FlagSet, format string, a ...any) error {
-	_, _ = fmt.Fprintf(c.stderr, "%s: %s\n", fs.Name(), fmt.Sprintf(format, a...))
-	fs.Usage()
-	return errUsage
-}
-
-// parseInterleaved parses the flags among the arguments, before and after
-// the others, up to the first "--", and returns the others.
-func parseInterleaved(fs *flag.FlagSet, args []string) ([]string, error) {
-	var after []string
-	if i := slices.Index(args, "--"); i >= 0 {
-		args, after = args[:i], args[i+1:]
-	}
-	var others []string
-	for {
-		if err := fs.Parse(args); err != nil {
-			return nil, err
-		}
-		rest := fs.Args()
-		if len(rest) == 0 {
-			return append(others, after...), nil
-		}
-		others = append(others, rest[0])
-		args = rest[1:]
-	}
-}
-
-// parseError turns the flag package's error, which it has reported, into
-// errUsage, or ErrHelp for -h.
-func (c *cli) parseError(err error) error {
-	if errors.Is(err, flag.ErrHelp) {
-		return err
-	}
-	return errUsage
-}
-
-// flagSet returns a flag set with the flags every command takes.
-func (c *cli) flagSet(name string) *flag.FlagSet {
-	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	fs.SetOutput(c.stderr)
-	fs.StringVar(&c.addr, "addr", c.addr, "the admin server's `url` (or host:port); $URDR_ADDR")
-	fs.Var(&c.headers, "H", "a request header, e.g. credentials, as `'Name: value'`; repeatable; Host sets the request's host")
-	fs.BoolVar(&c.json, "json", c.json, "print what status, skipped and read show as JSON")
-	fs.DurationVar(&c.timeout, "timeout", c.timeout, "give up on the command after this `duration`; 0 (or less) never")
-	return fs
-}
-
-func (c *cli) usage(w io.Writer) {
-	_, _ = fmt.Fprint(w, `urdr operates a running urdr application through its AdminService.
-
-usage: urdr [flags] <command> [arguments]
-
-commands:
-`)
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	for _, cmd := range commands {
-		_, _ = fmt.Fprintf(tw, "  %s\t%s\n", strings.Join(append([]string{cmd.name}, cmd.args...), " "), cmd.summary)
-	}
-	_ = tw.Flush()
-	_, _ = fmt.Fprint(w, `
-flags, before or after the command and its arguments:
-  -addr url         the admin server's address; $URDR_ADDR, or http://localhost:9090
-  -H 'Name: value'  a request header, e.g. credentials; repeatable; Host sets the host
-  -json             print what status, skipped and read show as JSON
-  -timeout d        give up on the command after d (1m by default; 0 never)
-
-"urdr <command> -h" shows a command's flags.
-`)
-}
-
-// headers is the -H flag: request headers sent with every call.
-type headers struct{ http.Header }
-
-func (h *headers) String() string { return "" }
-
-func (h *headers) Set(s string) error {
-	name, value, ok := strings.Cut(s, ":")
-	name = strings.TrimSpace(name)
-	if !ok || !isToken(name) {
-		return fmt.Errorf("want 'Name: value', got %q", s)
-	}
-	if h.Header == nil {
-		h.Header = http.Header{}
-	}
-	h.Add(name, strings.TrimSpace(value))
 	return nil
+}
+
+// parseHeaders returns the --header flag's headers.
+func parseHeaders(values []string) http.Header {
+	h := http.Header{}
+	for _, s := range values {
+		name, value, _ := strings.Cut(s, ":")
+		h.Add(strings.TrimSpace(name), strings.TrimSpace(value))
+	}
+	return h
 }
 
 // isToken reports whether s can be a header's name (RFC 9110's token).
@@ -298,7 +170,7 @@ func isToken(s string) bool {
 	})
 }
 
-// baseURL is -addr with a scheme.
+// baseURL is --addr with a scheme.
 func (c *cli) baseURL() string {
 	addr := strings.TrimRight(c.addr, "/")
 	if !strings.Contains(addr, "://") {
@@ -324,7 +196,7 @@ func (c *cli) client(http2Only bool) *connect.Client {
 	} else {
 		t.Protocols.SetHTTP1(true)
 	}
-	httpClient := &http.Client{Transport: withHeaders{t, c.headers.Header}}
+	httpClient := &http.Client{Transport: withHeaders{t, c.headers}}
 	return connect.NewClient(connecthttp.NewTransport(httpClient, c.baseURL()))
 }
 

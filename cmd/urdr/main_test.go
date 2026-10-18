@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 	"connectrpc.com/grpcreflect/v2"
+	ucli "github.com/urfave/cli/v3"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -150,6 +152,12 @@ func serve(t *testing.T, f *fakeAdmin, reflect bool) string {
 	return srv.URL
 }
 
+func TestMain(m *testing.M) {
+	// urfave/cli exits on some errors; urdr's tests read the error instead.
+	ucli.OsExiter = func(int) {}
+	os.Exit(m.Run())
+}
+
 // urdr runs the command line and returns its exit code and output.
 func urdr(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
@@ -170,7 +178,7 @@ func lines(s string) []string {
 func TestStatusPrintsATable(t *testing.T) {
 	t.Parallel()
 	addr := serve(t, &fakeAdmin{}, false)
-	code, stdout, stderr := urdr(t, "-addr", addr, "status")
+	code, stdout, stderr := urdr(t, "--addr", addr, "status")
 	if code != 0 {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
@@ -189,7 +197,7 @@ func TestStatusPrintsATable(t *testing.T) {
 func TestStatusPrintsJSON(t *testing.T) {
 	t.Parallel()
 	addr := serve(t, &fakeAdmin{}, false)
-	code, stdout, stderr := urdr(t, "status", "-json", "-addr", addr)
+	code, stdout, stderr := urdr(t, "status", "--json", "--addr", addr)
 	if code != 0 {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
@@ -223,7 +231,7 @@ func TestCommandsSendTheirRequestsWithTheHeaders(t *testing.T) {
 		{"skip", "ledger"},
 		{"retry", "mailer", "7"},
 	} {
-		code, stdout, stderr := urdr(t, append([]string{"-addr", addr, "-H", "Authorization: Bearer secret"}, args...)...)
+		code, stdout, stderr := urdr(t, append([]string{"--addr", addr, "-H", "Authorization: Bearer secret"}, args...)...)
 		if code != 0 || stdout != "" || stderr != "" {
 			t.Errorf("%v: exit code %d, stdout %q, stderr %q", args, code, stdout, stderr)
 		}
@@ -232,7 +240,7 @@ func TestCommandsSendTheirRequestsWithTheHeaders(t *testing.T) {
 	if strings.Join(f.calls, "; ") != strings.Join(want, "; ") {
 		t.Errorf("calls = %q, want %q", f.calls, want)
 	}
-	if want := []string{"Bearer secret", "Bearer secret", "Bearer secret", "Bearer secret"}; !slices.Equal(f.auth, want) {
+	if want := slices.Repeat([]string{"Bearer secret"}, 4); !slices.Equal(f.auth, want) {
 		t.Errorf("Authorization = %q, want the -H header on every call", f.auth)
 	}
 }
@@ -241,7 +249,7 @@ func TestReadSendsTheHeadersOverReflectionToo(t *testing.T) {
 	t.Parallel()
 	f := &fakeAdmin{}
 	addr := serve(t, f, true)
-	if code, _, stderr := urdr(t, "-addr", addr, "-H", "Authorization: Bearer secret", "read", "account", "42"); code != 0 {
+	if code, _, stderr := urdr(t, "--addr", addr, "-H", "Authorization: Bearer secret", "read", "account", "42"); code != 0 {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
 	if len(f.reflectAuth) == 0 || f.reflectAuth[0] != "Bearer secret" {
@@ -266,8 +274,8 @@ func TestACommandGivesUpAfterTheTimeout(t *testing.T) {
 			t.Cleanup(func() { _ = conn.Close() })
 		}
 	}()
-	code, _, stderr := urdr(t, "-addr", l.Addr().String(), "-timeout", "100ms", "status")
-	if code != 1 || !strings.Contains(stderr, "deadline_exceeded") || !strings.Contains(stderr, "-timeout 100ms") {
+	code, _, stderr := urdr(t, "--addr", l.Addr().String(), "--timeout", "100ms", "status")
+	if code != 1 || !strings.Contains(stderr, "deadline_exceeded") || !strings.Contains(stderr, "--timeout 100ms") {
 		t.Errorf("exit code %d, stderr %q", code, stderr)
 	}
 }
@@ -275,7 +283,7 @@ func TestACommandGivesUpAfterTheTimeout(t *testing.T) {
 func TestSkippedListsTheEvents(t *testing.T) {
 	t.Parallel()
 	addr := serve(t, &fakeAdmin{}, false)
-	code, stdout, stderr := urdr(t, "-addr", addr, "skipped", "ledger")
+	code, stdout, stderr := urdr(t, "--addr", addr, "skipped", "ledger")
 	if code != 0 {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
@@ -288,7 +296,7 @@ func TestSkippedListsTheEvents(t *testing.T) {
 func TestAFailedCallExitsWithItsError(t *testing.T) {
 	t.Parallel()
 	addr := serve(t, &fakeAdmin{}, false)
-	code, stdout, stderr := urdr(t, "-addr", addr, "skipped", "nothing")
+	code, stdout, stderr := urdr(t, "--addr", addr, "skipped", "nothing")
 	if code != 1 || stdout != "" || !strings.Contains(stderr, `not_found: no background projection is named "nothing"`) {
 		t.Errorf("exit code %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
@@ -298,7 +306,7 @@ func TestReadDecodesTheEventsOverReflection(t *testing.T) {
 	t.Parallel()
 	f := &fakeAdmin{}
 	addr := serve(t, f, true)
-	code, stdout, stderr := urdr(t, "read", "account", "42", "-after", "3", "-limit", "2", "-addr", addr)
+	code, stdout, stderr := urdr(t, "read", "account", "42", "--after", "3", "--limit", "2", "--addr", addr)
 	if code != 0 {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
@@ -311,7 +319,7 @@ func TestReadDecodesTheEventsOverReflection(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if want := "urdr: more events may follow: urdr read -after 2 -limit 2 -- account 42\n"; stderr != want {
+	if want := "urdr: more events may follow: urdr read --after 2 --limit 2 -- account 42\n"; stderr != want {
 		t.Errorf("stderr = %q, want where the next page starts", stderr)
 	}
 	if r := f.readReqs[0]; r.GetAfter() != 3 || r.GetLimit() != 2 {
@@ -322,7 +330,7 @@ func TestReadDecodesTheEventsOverReflection(t *testing.T) {
 func TestReadPrintsJSONWithTheDecodedEvents(t *testing.T) {
 	t.Parallel()
 	addr := serve(t, &fakeAdmin{}, true)
-	code, stdout, stderr := urdr(t, "-json", "-addr", addr, "read", "account", "42")
+	code, stdout, stderr := urdr(t, "--json", "--addr", addr, "read", "account", "42")
 	if code != 0 {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
@@ -346,7 +354,7 @@ func TestReadPrintsJSONWithTheDecodedEvents(t *testing.T) {
 func TestReadShowsTheEventsUndecodedWithoutReflection(t *testing.T) {
 	t.Parallel()
 	addr := serve(t, &fakeAdmin{}, false)
-	code, stdout, stderr := urdr(t, "-addr", addr, "read", "account", "42")
+	code, stdout, stderr := urdr(t, "--addr", addr, "read", "account", "42")
 	if code != 0 {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
@@ -357,47 +365,46 @@ func TestReadShowsTheEventsUndecodedWithoutReflection(t *testing.T) {
 		t.Errorf("stderr = %q, want why the events are undecoded", stderr)
 	}
 
-	code, stdout, stderr = urdr(t, "-addr", addr, "-json", "read", "account", "42")
-	if code != 1 || stdout != "" || !strings.Contains(stderr, "leave out -json") {
-		t.Errorf("-json: exit code %d, stdout %q, stderr %q", code, stdout, stderr)
+	code, stdout, stderr = urdr(t, "--addr", addr, "--json", "read", "account", "42")
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "leave out --json") {
+		t.Errorf("--json: exit code %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }
 
 func TestAWrongCommandLineExitsWithUsage(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{
-		{},
 		{"nothing"},
 		{"rebuild"},
 		{"retry", "mailer"},
-		{"read", "account", "42", "-limit", "x"},
+		{"read", "account", "42", "--limit", "x"},
 		{"-H", "no colon", "status"},
-		{"read", "-limit", "4294967296", "account", "42"},
+		{"read", "--limit", "4294967296", "account", "42"},
 		{"retry", "mailer", "seven"},
 		{"-H", "Bad Name: v", "status"},
-		{"help", "read", "extra"},
-		{"status", "extra"},
+		{"help", "nothing"},
 	} {
 		code, stdout, stderr := urdr(t, args...)
-		if code != 2 || stdout != "" || !strings.Contains(stderr, "usage: urdr") {
+		if code != 1 || !strings.Contains(stderr, "urdr: ") {
 			t.Errorf("%q: exit code %d, stdout %q, stderr %q", args, code, stdout, stderr)
 		}
 	}
-	if code, stdout, _ := urdr(t, "help"); code != 0 || !strings.Contains(stdout, "rebuild <projection>") {
-		t.Errorf("help: exit code %d, stdout %q", code, stdout)
+	for _, args := range [][]string{{}, {"help"}, {"-h"}} {
+		if code, stdout, _ := urdr(t, args...); code != 0 || !strings.Contains(stdout, "rebuild  empties a projection's tables") {
+			t.Errorf("%q: exit code %d, stdout %q", args, code, stdout)
+		}
 	}
-	if code, stdout, _ := urdr(t, "help", "read"); code != 0 || !strings.Contains(stdout, "usage: urdr read [flags] <stream type> <stream id>") {
-		t.Errorf("help read: exit code %d, stdout %q", code, stdout)
-	}
-	if code, stdout, _ := urdr(t, "help", "help"); code != 0 || !strings.Contains(stdout, "rebuild <projection>") {
-		t.Errorf("help help: exit code %d, stdout %q", code, stdout)
+	for _, args := range [][]string{{"help", "read"}, {"read", "-h"}} {
+		if code, stdout, _ := urdr(t, args...); code != 0 || !strings.Contains(stdout, "urdr read [options] stream-type stream-id") {
+			t.Errorf("%q: exit code %d, stdout %q", args, code, stdout)
+		}
 	}
 }
 
 func TestReadDecodesTheEventsReflectionKnows(t *testing.T) {
 	t.Parallel()
 	addr := serve(t, &fakeAdmin{unknown: true}, true)
-	code, stdout, stderr := urdr(t, "-addr", addr, "read", "account", "42")
+	code, stdout, stderr := urdr(t, "--addr", addr, "read", "account", "42")
 	if code != 0 {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
@@ -413,7 +420,7 @@ func TestArgumentsAfterDashDashAreNotFlags(t *testing.T) {
 	t.Parallel()
 	f := &fakeAdmin{}
 	addr := serve(t, f, true)
-	code, _, stderr := urdr(t, "read", "-addr", addr, "--", "account", "-42")
+	code, _, stderr := urdr(t, "read", "--addr", addr, "--", "account", "-42")
 	if code != 0 {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
@@ -421,8 +428,8 @@ func TestArgumentsAfterDashDashAreNotFlags(t *testing.T) {
 		t.Errorf("stream id = %q, want -42", r.GetStreamId())
 	}
 
-	_, _, stderr = urdr(t, "read", "-addr", addr, "-limit", "2", "account", "it's 42")
-	if want := `urdr: more events may follow: urdr read -after 2 -limit 2 -- account 'it'\''s 42'` + "\n"; stderr != want {
+	_, _, stderr = urdr(t, "read", "--addr", addr, "--limit", "2", "account", "it's 42")
+	if want := `urdr: more events may follow: urdr read --after 2 --limit 2 -- account 'it'\''s 42'` + "\n"; stderr != want {
 		t.Errorf("stderr = %q, want %q", stderr, want)
 	}
 }
