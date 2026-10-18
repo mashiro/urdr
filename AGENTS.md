@@ -39,39 +39,32 @@ with mise; they are scripts in `mise-tasks/`.
 - `mise run check`: everything (lint, generated-code check, breaking-change
   check, tests). Run it before calling a change done.
 - `mise run test [packages]`: starts the shared PostgreSQL container
-  (Docker, `127.0.0.1:55432`) if needed, runs `go test` in every module
-  with `URDR_TEST_DATABASE_URL` pointing at it, then the `tests` module
-  again with `URDR_TEST_STORE=sqlite`. To run tests by hand, run
-  `mise run db:up` and set `URDR_TEST_DATABASE_URL` as
-  `mise-tasks/test` does; `go test ./...` covers only the module of the
-  current directory.
+  (Docker, `127.0.0.1:55432`) if needed, runs `go test ./...` with
+  `URDR_TEST_DATABASE_URL` pointing at it, then `./tests` again with
+  `URDR_TEST_STORE=sqlite`. To run tests by hand, run `mise run db:up`
+  and set `URDR_TEST_DATABASE_URL` as `mise-tasks/test` does.
 - `mise run gen`: regenerates the Go code after a `.proto` change.
   `mise run gen:check` fails if the committed code differs.
 - `mise run lint:go`, `mise run lint:proto`, `mise run lint:breaking`,
   `mise run lint:tidy`.
-- `mise run tidy`: `go mod tidy` in every module and `go work sync`,
-  after a dependency changes.
+- `mise run tidy`: `go mod tidy`, after a dependency changes.
 
-## Modules
+## Module
 
-The repository is one `go.work` workspace of several modules (listed in
-`go.work`), so that an application's `go.mod` carries only the drivers it
-uses: the root module never depends on a database driver or the
-OpenTelemetry SDK; `tests/` and `examples/cart` are not published.
+The repository is one Go module, `github.com/mashiro/urdr`, tagged
+`v0.x.y`. Do not split it into several modules.
 
-- A published module requires nothing from the other published modules,
-  not even in tests, so that `go get` of it resolves without the
-  `replace`s and brings in nothing it does not use. A test that needs a
-  database goes in `tests/`, which has both adapters, and
-  `cmd/protoc-gen-urdr`'s tests use `testdata/proto`.
-- Each module's `go.mod` has a `replace` for the others it uses, pointing
-  into this repository; `go mod tidy` ignores `go.work`, so the replaces
-  are what make it work. Users' builds ignore them.
-- A new dependency of a package goes in that package's module; run
-  `mise run tidy` afterwards.
-- The published modules are tagged together at one version: `v0.x.y` on
-  the root, then `<dir>/v0.x.y` on each other published module after its
-  `require github.com/mashiro/urdr` is set to that version.
+- An application gets only the dependencies of the packages it imports.
+  Since Go 1.17's module graph pruning, a driver or the OpenTelemetry SDK
+  that only `postgres`, `sqlite` or `urdrotel` imports is not in the
+  `go.mod` or `go.sum` of an application that does not import that
+  package, and it is not downloaded or linked. It is still in the module
+  graph (`go list -m all`), so it can raise the version of a module the
+  application also uses. Keep heavy dependencies in the packages that
+  need them, never in `urdr` itself or `store`.
+- The `urdr` package's tests are in `tests/`, which runs them on both
+  adapters; `cmd/protoc-gen-urdr`'s tests use `testdata/proto`.
+- After a dependency changes, run `mise run tidy`.
 
 ## Generated code
 
