@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Builds the urdr and protoc-gen-urdr commands into bin/"
+set -euo pipefail
+root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+cd "$root"
+go build -o bin/ ./cmd/...

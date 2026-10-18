@@ -5,6 +5,7 @@
 .vscode/
 
 # Build output
+/bin/
 /cart
 /protoc-gen-urdr
 /urdr
