@@ -35,8 +35,9 @@ type Engine struct {
 	// commands runs scheduled commands by message name.
 	commands map[string]func(ctx context.Context, s store.Scheduled) error
 	// wake announces appended events; advanced, projections that advanced
-	// or stopped; due, new scheduled commands.
-	wake, advanced, due signal
+	// or stopped; due, new scheduled commands; resumed, stopped projections'
+	// failures forgotten.
+	wake, advanced, due, resumed signal
 	// listening reports whether notifications are arriving in this process.
 	listening atomic.Bool
 }
@@ -77,12 +78,15 @@ func (e *Engine) listen(ctx context.Context) {
 				e.wake.broadcast()
 				e.advanced.broadcast()
 				e.due.broadcast()
+				e.resumed.broadcast()
 			case store.NoticeEvents:
 				e.wake.broadcast()
 			case store.NoticeAdvanced:
 				e.advanced.broadcast()
 			case store.NoticeScheduled:
 				e.due.broadcast()
+			case store.NoticeResumed:
+				e.resumed.broadcast()
 			}
 		})
 		e.listening.Store(false)
@@ -94,6 +98,7 @@ func (e *Engine) listen(ctx context.Context) {
 		e.wake.broadcast()
 		e.advanced.broadcast()
 		e.due.broadcast()
+		e.resumed.broadcast()
 		if !Sleep(ctx, retryDelay) {
 			return
 		}
@@ -110,6 +115,12 @@ func (e *Engine) purge(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// Resumed returns a channel closed when a stopped projection's failure may
+// have been forgotten (store.NoticeResumed).
+func (e *Engine) Resumed() <-chan struct{} {
+	return e.resumed.wait()
 }
 
 // Advanced wakes whatever waits for projections to advance in this process.

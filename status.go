@@ -2,6 +2,7 @@ package urdr
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -9,6 +10,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/store"
 )
 
 // Status is how an application's background work is doing.
@@ -34,30 +36,38 @@ type Progress struct {
 	// Skipped counts the events it gave up on; a reactor's are all counted
 	// on its first partition.
 	Skipped int
-	// Err is, in this process, why a projection stopped or the error it or
-	// a reactor is retrying; nil when it is running fine.
-	Err error
-	// Stopped is whether a projection has stopped in this process (Err
-	// says why), rather than retrying.
+	// Err is why a projection stopped, or the error it or a reactor is
+	// retrying, as the process running it recorded it; nil when it runs
+	// fine. Failing is the position of the event it fails on (0 when it is
+	// not known), Since when it began failing there and UpdatedAt when it
+	// was last recorded.
+	Err       error
+	Failing   uint64
+	Since     time.Time
+	UpdatedAt time.Time
+	// Stopped is whether a projection stopped on the event and waits for
+	// Resume, SkipFailed or Rebuild, rather than retrying it.
 	Stopped bool
 }
 
-// Status reports how far each background projection and reactor is, and
-// how many scheduled commands are overdue. Positions and counts are the
-// database's, shared by every process; Err is this process's.
+// Status reports how far each background projection and reactor is, how
+// they fail, and how many scheduled commands are overdue, from the
+// database: the same in every process.
 func (a *App) Status(ctx context.Context) (Status, error) {
 	var s Status
+	list, err := a.engine.Store.Failures(ctx)
+	if err != nil {
+		return Status{}, engine.Failure(err)
+	}
+	failures := map[string]store.Failure{}
+	for _, f := range list {
+		failures[f.Name] = f
+	}
 	for _, b := range a.background {
-		failing := b.Err()
-		stopped := failing != nil
-		if !stopped {
-			failing = b.retryingErr()
-		}
-		p, err := a.progress(ctx, b.name, failing, b.name)
+		p, err := a.progress(ctx, b.name, failures[b.name], b.name)
 		if err != nil {
 			return Status{}, err
 		}
-		p.Stopped = stopped
 		s.Projections = append(s.Projections, p)
 	}
 	for _, r := range a.reactors {
@@ -68,7 +78,7 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 			if i == 0 {
 				skippedAs = r.name
 			}
-			p, err := a.progress(ctx, name, r.partitionErr(i), skippedAs)
+			p, err := a.progress(ctx, name, failures[name], skippedAs)
 			if err != nil {
 				return Status{}, err
 			}
@@ -84,8 +94,9 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 }
 
 // progress reports how far the named projection or reactor partition is,
-// with the events skipped under skippedAs (none when it is empty).
-func (a *App) progress(ctx context.Context, name string, failing error, skippedAs string) (Progress, error) {
+// with its failure (none when f is zero) and the events skipped under
+// skippedAs (none when it is empty).
+func (a *App) progress(ctx context.Context, name string, f store.Failure, skippedAs string) (Progress, error) {
 	p, err := a.engine.Store.Progress(ctx, name)
 	if err != nil {
 		return Progress{}, engine.Failure(err)
@@ -98,18 +109,22 @@ func (a *App) progress(ctx context.Context, name string, failing error, skippedA
 		}
 		skipped = len(list)
 	}
-	out := Progress{Name: name, Position: p.Position, Behind: p.Behind, Skipped: skipped, Err: failing}
+	out := Progress{Name: name, Position: p.Position, Behind: p.Behind, Skipped: skipped}
+	if f.Name != "" {
+		out.Err, out.Failing, out.Since, out.UpdatedAt, out.Stopped = errors.New(f.Error), f.Position, f.Since, f.UpdatedAt, f.Stopped
+	}
 	if !p.Oldest.IsZero() {
 		out.Lag = max(time.Since(p.Oldest), 0)
 	}
 	return out, nil
 }
 
-// Check reports whether the application is healthy, for a health or
-// readiness endpoint: it fails when the database cannot be reached or a
-// background projection has stopped in this process. A reactor retrying
-// an event is not a failure, since it waits for something outside;
-// Status shows it.
+// Check reports whether the application is healthy, for a readiness
+// endpoint: it fails when the database cannot be reached or a background
+// projection has stopped in this process. A reactor retrying an event is
+// not a failure, since it waits for something outside; Status shows it.
+// Restarting the process does not resume a projection, so Check is not
+// for a liveness probe.
 func (a *App) Check(ctx context.Context) error {
 	if _, err := a.engine.Store.Overdue(ctx); err != nil {
 		return connect.NewError(connect.CodeUnavailable, "the database cannot be reached").WithCause(err)
@@ -120,6 +135,22 @@ func (a *App) Check(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// failingHere reports, by name, which background projections and reactor
+// partitions have stopped or are retrying in this process: urdr.stopped
+// is this process's, so that each process reports only its own.
+func (a *App) failingHere() map[string]bool {
+	here := map[string]bool{}
+	for _, b := range a.background {
+		here[b.name] = b.Err() != nil || b.retryingErr() != nil
+	}
+	for _, r := range a.reactors {
+		for i, name := range r.followerNames() {
+			here[name] = r.partitionErr(i) != nil
+		}
+	}
+	return here
 }
 
 // statusTimeout bounds how long reporting the status metrics may take.
@@ -148,13 +179,14 @@ func (a *App) observeStatus(meter metric.Meter) {
 		if err != nil {
 			return err
 		}
+		here := a.failingHere()
 		report := func(kind string, ps []Progress) {
 			for _, p := range ps {
 				attrs := metric.WithAttributes(attribute.String("urdr."+kind, p.Name))
 				o.ObserveInt64(behind, int64(p.Behind), attrs)
 				o.ObserveFloat64(lag, p.Lag.Seconds(), attrs)
 				var s int64
-				if p.Err != nil {
+				if here[p.Name] {
 					s = 1
 				}
 				o.ObserveInt64(stopped, s, attrs)

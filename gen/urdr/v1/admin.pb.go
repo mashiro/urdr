@@ -157,16 +157,19 @@ func (b0 GetStatusResponse_builder) Build() *GetStatusResponse {
 
 // How far a background projection or a reactor is.
 type Progress struct {
-	state               protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Name     string                 `protobuf:"bytes,1,opt,name=name,proto3"`
-	xxx_hidden_Position uint64                 `protobuf:"varint,2,opt,name=position,proto3"`
-	xxx_hidden_Behind   uint64                 `protobuf:"varint,3,opt,name=behind,proto3"`
-	xxx_hidden_Lag      *durationpb.Duration   `protobuf:"bytes,4,opt,name=lag,proto3"`
-	xxx_hidden_Skipped  uint32                 `protobuf:"varint,5,opt,name=skipped,proto3"`
-	xxx_hidden_Error    string                 `protobuf:"bytes,6,opt,name=error,proto3"`
-	xxx_hidden_Stopped  bool                   `protobuf:"varint,7,opt,name=stopped,proto3"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	state                protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Name      string                 `protobuf:"bytes,1,opt,name=name,proto3"`
+	xxx_hidden_Position  uint64                 `protobuf:"varint,2,opt,name=position,proto3"`
+	xxx_hidden_Behind    uint64                 `protobuf:"varint,3,opt,name=behind,proto3"`
+	xxx_hidden_Lag       *durationpb.Duration   `protobuf:"bytes,4,opt,name=lag,proto3"`
+	xxx_hidden_Skipped   uint32                 `protobuf:"varint,5,opt,name=skipped,proto3"`
+	xxx_hidden_Error     string                 `protobuf:"bytes,6,opt,name=error,proto3"`
+	xxx_hidden_Stopped   bool                   `protobuf:"varint,7,opt,name=stopped,proto3"`
+	xxx_hidden_Failing   uint64                 `protobuf:"varint,8,opt,name=failing,proto3"`
+	xxx_hidden_Since     *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=since,proto3"`
+	xxx_hidden_UpdatedAt *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=updated_at,json=updatedAt,proto3"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *Progress) Reset() {
@@ -243,6 +246,27 @@ func (x *Progress) GetStopped() bool {
 	return false
 }
 
+func (x *Progress) GetFailing() uint64 {
+	if x != nil {
+		return x.xxx_hidden_Failing
+	}
+	return 0
+}
+
+func (x *Progress) GetSince() *timestamppb.Timestamp {
+	if x != nil {
+		return x.xxx_hidden_Since
+	}
+	return nil
+}
+
+func (x *Progress) GetUpdatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.xxx_hidden_UpdatedAt
+	}
+	return nil
+}
+
 func (x *Progress) SetName(v string) {
 	x.xxx_hidden_Name = v
 }
@@ -271,6 +295,18 @@ func (x *Progress) SetStopped(v bool) {
 	x.xxx_hidden_Stopped = v
 }
 
+func (x *Progress) SetFailing(v uint64) {
+	x.xxx_hidden_Failing = v
+}
+
+func (x *Progress) SetSince(v *timestamppb.Timestamp) {
+	x.xxx_hidden_Since = v
+}
+
+func (x *Progress) SetUpdatedAt(v *timestamppb.Timestamp) {
+	x.xxx_hidden_UpdatedAt = v
+}
+
 func (x *Progress) HasLag() bool {
 	if x == nil {
 		return false
@@ -278,8 +314,30 @@ func (x *Progress) HasLag() bool {
 	return x.xxx_hidden_Lag != nil
 }
 
+func (x *Progress) HasSince() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_Since != nil
+}
+
+func (x *Progress) HasUpdatedAt() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_UpdatedAt != nil
+}
+
 func (x *Progress) ClearLag() {
 	x.xxx_hidden_Lag = nil
+}
+
+func (x *Progress) ClearSince() {
+	x.xxx_hidden_Since = nil
+}
+
+func (x *Progress) ClearUpdatedAt() {
+	x.xxx_hidden_UpdatedAt = nil
 }
 
 type Progress_builder struct {
@@ -294,13 +352,19 @@ type Progress_builder struct {
 	Lag    *durationpb.Duration
 	// The events it gave up on.
 	Skipped uint32
-	// Why it stopped, or the error it is retrying, in the serving process;
-	// empty when it runs fine.
+	// Why it stopped, or the error it is retrying, as the process running it
+	// recorded it; empty when it runs fine.
 	Error string
-	// Whether a background projection has stopped in the serving process
-	// (error says why) and waits for ResumeProjection, SkipFailedEvent or
-	// RebuildProjection, rather than retrying by itself.
+	// Whether a background projection has stopped (error says why) and waits
+	// for ResumeProjection, SkipFailedEvent or RebuildProjection, rather than
+	// retrying by itself.
 	Stopped bool
+	// The position of the event it fails on (0 when it is not known), when it
+	// began failing there, and when that was last recorded; unset when it
+	// runs fine.
+	Failing   uint64
+	Since     *timestamppb.Timestamp
+	UpdatedAt *timestamppb.Timestamp
 }
 
 func (b0 Progress_builder) Build() *Progress {
@@ -314,6 +378,9 @@ func (b0 Progress_builder) Build() *Progress {
 	x.xxx_hidden_Skipped = b.Skipped
 	x.xxx_hidden_Error = b.Error
 	x.xxx_hidden_Stopped = b.Stopped
+	x.xxx_hidden_Failing = b.Failing
+	x.xxx_hidden_Since = b.Since
+	x.xxx_hidden_UpdatedAt = b.UpdatedAt
 	return m0
 }
 
@@ -519,10 +586,11 @@ func (b0 ResumeProjectionResponse_builder) Build() *ResumeProjectionResponse {
 }
 
 type SkipFailedEventRequest struct {
-	state           protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Name string                 `protobuf:"bytes,1,opt,name=name,proto3"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Name     string                 `protobuf:"bytes,1,opt,name=name,proto3"`
+	xxx_hidden_Position uint64                 `protobuf:"varint,2,opt,name=position,proto3"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *SkipFailedEventRequest) Reset() {
@@ -557,14 +625,29 @@ func (x *SkipFailedEventRequest) GetName() string {
 	return ""
 }
 
+func (x *SkipFailedEventRequest) GetPosition() uint64 {
+	if x != nil {
+		return x.xxx_hidden_Position
+	}
+	return 0
+}
+
 func (x *SkipFailedEventRequest) SetName(v string) {
 	x.xxx_hidden_Name = v
+}
+
+func (x *SkipFailedEventRequest) SetPosition(v uint64) {
+	x.xxx_hidden_Position = v
 }
 
 type SkipFailedEventRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	Name string
+	// The event it stopped on, as GetStatus reports it (failing), so that an
+	// event it stopped on since is not skipped unseen; 0 for whichever it
+	// stopped on.
+	Position uint64
 }
 
 func (b0 SkipFailedEventRequest_builder) Build() *SkipFailedEventRequest {
@@ -572,6 +655,7 @@ func (b0 SkipFailedEventRequest_builder) Build() *SkipFailedEventRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Name = b.Name
+	x.xxx_hidden_Position = b.Position
 	return m0
 }
 
@@ -1116,7 +1200,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x11GetStatusResponse\x123\n" +
 	"\vprojections\x18\x01 \x03(\v2\x11.urdr.v1.ProgressR\vprojections\x12-\n" +
 	"\breactors\x18\x02 \x03(\v2\x11.urdr.v1.ProgressR\breactors\x12\x18\n" +
-	"\aoverdue\x18\x03 \x01(\rR\aoverdue\"\xc9\x01\n" +
+	"\aoverdue\x18\x03 \x01(\rR\aoverdue\"\xd0\x02\n" +
 	"\bProgress\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
 	"\bposition\x18\x02 \x01(\x04R\bposition\x12\x16\n" +
@@ -1124,15 +1208,21 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x03lag\x18\x04 \x01(\v2\x19.google.protobuf.DurationR\x03lag\x12\x18\n" +
 	"\askipped\x18\x05 \x01(\rR\askipped\x12\x14\n" +
 	"\x05error\x18\x06 \x01(\tR\x05error\x12\x18\n" +
-	"\astopped\x18\a \x01(\bR\astopped\".\n" +
+	"\astopped\x18\a \x01(\bR\astopped\x12\x18\n" +
+	"\afailing\x18\b \x01(\x04R\afailing\x120\n" +
+	"\x05since\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\x05since\x129\n" +
+	"\n" +
+	"updated_at\x18\n" +
+	" \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\".\n" +
 	"\x18RebuildProjectionRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\"\x1b\n" +
 	"\x19RebuildProjectionResponse\"-\n" +
 	"\x17ResumeProjectionRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\"\x1a\n" +
-	"\x18ResumeProjectionResponse\",\n" +
+	"\x18ResumeProjectionResponse\"H\n" +
 	"\x16SkipFailedEventRequest\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\"\x19\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
+	"\bposition\x18\x02 \x01(\x04R\bposition\"\x19\n" +
 	"\x17SkipFailedEventResponse\".\n" +
 	"\x18ListSkippedEventsRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\"J\n" +
@@ -1193,28 +1283,30 @@ var file_urdr_v1_admin_proto_depIdxs = []int32{
 	2,  // 0: urdr.v1.GetStatusResponse.projections:type_name -> urdr.v1.Progress
 	2,  // 1: urdr.v1.GetStatusResponse.reactors:type_name -> urdr.v1.Progress
 	16, // 2: urdr.v1.Progress.lag:type_name -> google.protobuf.Duration
-	11, // 3: urdr.v1.ListSkippedEventsResponse.events:type_name -> urdr.v1.SkippedEvent
-	17, // 4: urdr.v1.SkippedEvent.recorded_at:type_name -> google.protobuf.Timestamp
-	18, // 5: urdr.v1.ReadStreamResponse.events:type_name -> urdr.v1.Event
-	0,  // 6: urdr.v1.AdminService.GetStatus:input_type -> urdr.v1.GetStatusRequest
-	3,  // 7: urdr.v1.AdminService.RebuildProjection:input_type -> urdr.v1.RebuildProjectionRequest
-	5,  // 8: urdr.v1.AdminService.ResumeProjection:input_type -> urdr.v1.ResumeProjectionRequest
-	7,  // 9: urdr.v1.AdminService.SkipFailedEvent:input_type -> urdr.v1.SkipFailedEventRequest
-	9,  // 10: urdr.v1.AdminService.ListSkippedEvents:input_type -> urdr.v1.ListSkippedEventsRequest
-	12, // 11: urdr.v1.AdminService.RetrySkippedEvent:input_type -> urdr.v1.RetrySkippedEventRequest
-	14, // 12: urdr.v1.AdminService.ReadStream:input_type -> urdr.v1.ReadStreamRequest
-	1,  // 13: urdr.v1.AdminService.GetStatus:output_type -> urdr.v1.GetStatusResponse
-	4,  // 14: urdr.v1.AdminService.RebuildProjection:output_type -> urdr.v1.RebuildProjectionResponse
-	6,  // 15: urdr.v1.AdminService.ResumeProjection:output_type -> urdr.v1.ResumeProjectionResponse
-	8,  // 16: urdr.v1.AdminService.SkipFailedEvent:output_type -> urdr.v1.SkipFailedEventResponse
-	10, // 17: urdr.v1.AdminService.ListSkippedEvents:output_type -> urdr.v1.ListSkippedEventsResponse
-	13, // 18: urdr.v1.AdminService.RetrySkippedEvent:output_type -> urdr.v1.RetrySkippedEventResponse
-	15, // 19: urdr.v1.AdminService.ReadStream:output_type -> urdr.v1.ReadStreamResponse
-	13, // [13:20] is the sub-list for method output_type
-	6,  // [6:13] is the sub-list for method input_type
-	6,  // [6:6] is the sub-list for extension type_name
-	6,  // [6:6] is the sub-list for extension extendee
-	0,  // [0:6] is the sub-list for field type_name
+	17, // 3: urdr.v1.Progress.since:type_name -> google.protobuf.Timestamp
+	17, // 4: urdr.v1.Progress.updated_at:type_name -> google.protobuf.Timestamp
+	11, // 5: urdr.v1.ListSkippedEventsResponse.events:type_name -> urdr.v1.SkippedEvent
+	17, // 6: urdr.v1.SkippedEvent.recorded_at:type_name -> google.protobuf.Timestamp
+	18, // 7: urdr.v1.ReadStreamResponse.events:type_name -> urdr.v1.Event
+	0,  // 8: urdr.v1.AdminService.GetStatus:input_type -> urdr.v1.GetStatusRequest
+	3,  // 9: urdr.v1.AdminService.RebuildProjection:input_type -> urdr.v1.RebuildProjectionRequest
+	5,  // 10: urdr.v1.AdminService.ResumeProjection:input_type -> urdr.v1.ResumeProjectionRequest
+	7,  // 11: urdr.v1.AdminService.SkipFailedEvent:input_type -> urdr.v1.SkipFailedEventRequest
+	9,  // 12: urdr.v1.AdminService.ListSkippedEvents:input_type -> urdr.v1.ListSkippedEventsRequest
+	12, // 13: urdr.v1.AdminService.RetrySkippedEvent:input_type -> urdr.v1.RetrySkippedEventRequest
+	14, // 14: urdr.v1.AdminService.ReadStream:input_type -> urdr.v1.ReadStreamRequest
+	1,  // 15: urdr.v1.AdminService.GetStatus:output_type -> urdr.v1.GetStatusResponse
+	4,  // 16: urdr.v1.AdminService.RebuildProjection:output_type -> urdr.v1.RebuildProjectionResponse
+	6,  // 17: urdr.v1.AdminService.ResumeProjection:output_type -> urdr.v1.ResumeProjectionResponse
+	8,  // 18: urdr.v1.AdminService.SkipFailedEvent:output_type -> urdr.v1.SkipFailedEventResponse
+	10, // 19: urdr.v1.AdminService.ListSkippedEvents:output_type -> urdr.v1.ListSkippedEventsResponse
+	13, // 20: urdr.v1.AdminService.RetrySkippedEvent:output_type -> urdr.v1.RetrySkippedEventResponse
+	15, // 21: urdr.v1.AdminService.ReadStream:output_type -> urdr.v1.ReadStreamResponse
+	15, // [15:22] is the sub-list for method output_type
+	8,  // [8:15] is the sub-list for method input_type
+	8,  // [8:8] is the sub-list for extension type_name
+	8,  // [8:8] is the sub-list for extension extendee
+	0,  // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_urdr_v1_admin_proto_init() }

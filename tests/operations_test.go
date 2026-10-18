@@ -52,13 +52,18 @@ func TestAStoppedProjectionResumes(t *testing.T) {
 	f.migrate(t, ledgerTable)
 	run(t, f.app)
 
+	wantCode(t, ledger.Resume(awaitCtx(t)), connect.CodeFailedPrecondition) // not stopped
 	last := deposits(t, f, 1, 13, 2)
 	eventually(t, "the projection stops", func() bool { return ledger.Err() != nil })
-	ledger.Resume() // not fixed yet: it stops again
+	if err := ledger.Resume(awaitCtx(t)); err != nil { // not fixed yet: it stops again
+		t.Fatal(err)
+	}
 	eventually(t, "the projection stops again", func() bool { return ledger.Err() != nil })
 
 	u.fixed.Store(true)
-	ledger.Resume()
+	if err := ledger.Resume(awaitCtx(t)); err != nil {
+		t.Fatal(err)
+	}
 	if err := ledger.Await(awaitCtx(t), last.Position); err != nil {
 		t.Fatal(err)
 	}

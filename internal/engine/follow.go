@@ -30,7 +30,9 @@ const (
 // its batch, as opposed to the database failing.
 type ApplyError struct {
 	Index int
-	Err   error
+	// Position is the failing event's.
+	Position uint64
+	Err      error
 }
 
 func (e ApplyError) Error() string { return e.Err.Error() }
@@ -40,10 +42,11 @@ func (e ApplyError) Unwrap() error { return e.Err }
 type Apply func(ctx context.Context, tx *sql.Tx, records []store.Record) error
 
 // Project runs a background projection until ctx ends or it fails on an
-// event: then it applies the events before that one and calls stop. A
-// failure that is the database's for a while (Store.IsTransient) is retried
-// with backoff instead; setErr is given the error being retried, then nil.
-func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop, setErr func(error)) {
+// event: then it applies the events before that one and calls stop with
+// the event's position. A failure that is the database's for a while
+// (Store.IsTransient) is retried with backoff instead; setErr is given the
+// error being retried and its event's position, then nil.
+func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop, setErr func(uint64, error)) {
 	var backoff time.Duration
 	step := func() (bool, bool, error) {
 		n, held, err := e.Store.Advance(ctx, name, BatchSize, apply)
@@ -51,7 +54,7 @@ func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop, se
 	}
 	e.follow(ctx, name, step, func(ae ApplyError) bool {
 		if e.Store.IsTransient(ae.Err) {
-			setErr(ae.Err)
+			setErr(ae.Position, ae.Err)
 			backoff = min(max(backoff*2, minRetry), maxRetry)
 			slog.WarnContext(ctx, "urdr: a projection failed on the database; retrying", "projection", name, "in", backoff, "err", ae.Err)
 			return Sleep(ctx, backoff)
@@ -63,12 +66,12 @@ func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop, se
 			}
 		}
 		slog.ErrorContext(ctx, "urdr: a projection stopped on an event it cannot apply", "projection", name, "err", ae.Err)
-		stop(ae.Err)
+		stop(ae.Position, ae.Err)
 		e.advanced.broadcast()
 		return false
 	}, func() {
 		backoff = 0
-		setErr(nil)
+		setErr(0, nil)
 	})
 }
 
@@ -76,21 +79,21 @@ func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop, se
 // react is done with some of them (a side effect cannot roll back with a
 // failing batch, so it reacts to one event at a time), and a failing
 // reaction is retried with backoff. setErr is given the error being
-// retried, then nil.
-func (e *Engine) React(ctx context.Context, name string, limit int, react store.ReactFunc, setErr func(error)) {
+// retried and its event's position, then nil.
+func (e *Engine) React(ctx context.Context, name string, limit int, react store.ReactFunc, setErr func(uint64, error)) {
 	var backoff time.Duration
 	step := func() (bool, bool, error) {
 		read, done, held, err := e.Store.React(ctx, name, limit, react)
 		return read == limit || done < read, held, err
 	}
 	e.follow(ctx, name, step, func(ae ApplyError) bool {
-		setErr(ae.Err)
+		setErr(ae.Position, ae.Err)
 		backoff = min(max(backoff*2, minRetry), maxRetry)
 		slog.WarnContext(ctx, "urdr: a reaction failed; retrying", "reactor", name, "in", backoff, "err", ae.Err)
 		return Sleep(ctx, backoff)
 	}, func() {
 		backoff = 0
-		setErr(nil)
+		setErr(0, nil)
 	})
 }
 

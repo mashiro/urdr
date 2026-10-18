@@ -15,8 +15,7 @@ import (
 
 // adminService operates an application over Connect (AdminServer): its
 // status, its projections, skipped events and the streams of the stream
-// types AdminStreams names. What it does to a projection's state in memory
-// (resuming one, its error) is the serving process's.
+// types AdminStreams names.
 type adminService struct {
 	app     *App
 	streams map[string]exposure
@@ -55,7 +54,7 @@ func progressMessages(ps []Progress) []*urdrv1.Progress {
 		if p.Err != nil {
 			msg = p.Err.Error()
 		}
-		out[i] = urdrv1.Progress_builder{
+		b := urdrv1.Progress_builder{
 			Name:     p.Name,
 			Position: p.Position,
 			Behind:   p.Behind,
@@ -63,7 +62,12 @@ func progressMessages(ps []Progress) []*urdrv1.Progress {
 			Skipped:  uint32(p.Skipped),
 			Error:    msg,
 			Stopped:  p.Stopped,
-		}.Build()
+			Failing:  p.Failing,
+		}
+		if p.Err != nil {
+			b.Since, b.UpdatedAt = timestamppb.New(p.Since), timestamppb.New(p.UpdatedAt)
+		}
+		out[i] = b.Build()
 	}
 	return out
 }
@@ -83,13 +87,12 @@ func (s *adminService) RebuildProjection(ctx context.Context, req *urdrv1.Rebuil
 }
 
 // ResumeProjection implements urdrv1connect.AdminServiceHandler.
-func (s *adminService) ResumeProjection(_ context.Context, req *urdrv1.ResumeProjectionRequest) (*urdrv1.ResumeProjectionResponse, error) {
+func (s *adminService) ResumeProjection(ctx context.Context, req *urdrv1.ResumeProjectionRequest) (*urdrv1.ResumeProjectionResponse, error) {
 	b, err := s.background(req.GetName())
 	if err != nil {
 		return nil, err
 	}
-	b.Resume()
-	return &urdrv1.ResumeProjectionResponse{}, nil
+	return &urdrv1.ResumeProjectionResponse{}, b.Resume(ctx)
 }
 
 // SkipFailedEvent implements urdrv1connect.AdminServiceHandler.
@@ -98,7 +101,7 @@ func (s *adminService) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFail
 	if err != nil {
 		return nil, err
 	}
-	return &urdrv1.SkipFailedEventResponse{}, b.SkipFailed(ctx)
+	return &urdrv1.SkipFailedEventResponse{}, b.skipFailed(ctx, req.GetPosition())
 }
 
 // ListSkippedEvents implements urdrv1connect.AdminServiceHandler.

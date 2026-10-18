@@ -141,7 +141,9 @@ background work has caught up.
   inline one is rebuilt in one transaction while commands wait). A stopped
   background projection can be resumed, or made to skip the event it
   stopped on; skipped events (also a reactor's) are listed and can be
-  retried.
+  retried. What a projection stopped on, and what a reactor is retrying,
+  is recorded in the database, so any process sees it and resuming in one
+  resumes it in all.
 - **Queries** read the tables. A query may pass the global position from a
   command's response to wait until a background projection has reached it,
   so a client can read its own writes from a lagging table when it needs
@@ -192,10 +194,11 @@ and through a Connect admin service that also rebuilds, resumes and
 retries, and that the `urdr` command calls from a terminal. The admin
 service is served on an address of its own, apart from the application's
 services, so that a mistake in the application's access checks cannot
-expose it. A health check fails when the database is unreachable or a
-projection stopped. An application can serve gRPC server reflection, so
-that generic tools such as `grpcurl` call its services, and the `urdr`
-command decodes the events it reads, without a copy of the protos.
+expose it. A readiness check fails when the database is unreachable or a
+projection stopped in that process. An application can serve gRPC server
+reflection, so that generic tools such as `grpcurl` call its services,
+and the `urdr` command decodes the events it reads, without a copy of the
+protos.
 
 ## 9. Keeping scale-out possible
 

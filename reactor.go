@@ -35,7 +35,7 @@ type Reactor struct {
 	partitions int
 
 	mu sync.Mutex
-	// errs are the errors each partition is retrying.
+	// errs are the errors each partition is retrying in this process.
 	errs []error
 
 	seedMu sync.Mutex
@@ -207,7 +207,7 @@ func (r *Reactor) Retry(ctx context.Context, position uint64) error {
 	}
 }
 
-// Err returns an error the reactor is retrying, or nil.
+// Err returns an error the reactor is retrying in this process, or nil.
 func (r *Reactor) Err() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -280,6 +280,7 @@ func (r *Reactor) run(ctx context.Context, i int) {
 		return
 	}
 	name := r.partitionName(i)
+	rep := &reporter{store: r.app.engine.Store, name: name}
 	// A batch at a time: a partition passes the other partitions' events
 	// together, and records each of its own as it reacts to it.
 	r.app.engine.React(ctx, name, engine.BatchSize, func(ctx context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
@@ -294,10 +295,15 @@ func (r *Reactor) run(ctx context.Context, i int) {
 			return j + 1, c.write(r.app.engine.Store), nil
 		}
 		return len(records), nil, nil
-	}, func(err error) {
+	}, func(failing uint64, err error) {
 		r.mu.Lock()
-		defer r.mu.Unlock()
 		r.errs[i] = err
+		r.mu.Unlock()
+		if err == nil {
+			rep.passed()
+		} else {
+			rep.report(ctx, failing, err, false)
+		}
 	})
 }
 
@@ -332,7 +338,7 @@ func (r *Reactor) react(ctx context.Context, rec store.Record) (c *cause, err er
 			continue
 		}
 		if err != nil {
-			return nil, engine.ApplyError{Err: fmt.Errorf("reactor %s at position %d (%s version %d): %w", r.name, rec.Position, rec.Stream, rec.Version, err)}
+			return nil, engine.ApplyError{Position: rec.Position, Err: fmt.Errorf("reactor %s at position %d (%s version %d): %w", r.name, rec.Position, rec.Stream, rec.Version, err)}
 		}
 	}
 	return c, nil

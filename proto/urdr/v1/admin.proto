@@ -7,7 +7,7 @@ import "google/protobuf/timestamp.proto";
 import "urdr/v1/urdr.proto";
 
 // Operates an application: its background work, its projections and its
-// streams. Mount it only behind an interceptor that lets operators alone in.
+// streams. Serve it only to operators.
 service AdminService {
   // How far each background projection and reactor is.
   rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
@@ -45,13 +45,19 @@ message Progress {
   google.protobuf.Duration lag = 4;
   // The events it gave up on.
   uint32 skipped = 5;
-  // Why it stopped, or the error it is retrying, in the serving process;
-  // empty when it runs fine.
+  // Why it stopped, or the error it is retrying, as the process running it
+  // recorded it; empty when it runs fine.
   string error = 6;
-  // Whether a background projection has stopped in the serving process
-  // (error says why) and waits for ResumeProjection, SkipFailedEvent or
-  // RebuildProjection, rather than retrying by itself.
+  // Whether a background projection has stopped (error says why) and waits
+  // for ResumeProjection, SkipFailedEvent or RebuildProjection, rather than
+  // retrying by itself.
   bool stopped = 7;
+  // The position of the event it fails on (0 when it is not known), when it
+  // began failing there, and when that was last recorded; unset when it
+  // runs fine.
+  uint64 failing = 8;
+  google.protobuf.Timestamp since = 9;
+  google.protobuf.Timestamp updated_at = 10;
 }
 
 message RebuildProjectionRequest {
@@ -69,6 +75,10 @@ message ResumeProjectionResponse {}
 
 message SkipFailedEventRequest {
   string name = 1;
+  // The event it stopped on, as GetStatus reports it (failing), so that an
+  // event it stopped on since is not skipped unseen; 0 for whichever it
+  // stopped on.
+  uint64 position = 2;
 }
 
 message SkipFailedEventResponse {}
