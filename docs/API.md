@@ -288,14 +288,19 @@ empty id without the option is `InvalidArgument`.
 
 **Authorization on every attempt.** `Load` and `Decide` do not run on a
 recorded outcome. Use an interceptor or
-`urdr.WithAuthorization(func(ctx context.Context, cmd *cartv1.AddItemRequest) error { ... })`
-for permissions that must be checked on retries too. The option runs before
-loading input or replaying an outcome, for `Execute`, `Send`, and scheduled
-execution. It reads only; a rule depending on the state being changed still
-belongs in the decision. A `*connect.Error` keeps its code, other errors
-become `Unavailable`, and cancellation keeps its context code. Failures are
-not stored as command outcomes. Scheduled commands carry the original actor,
-so the policy can check whether that actor is still allowed to act.
+`urdr.WithAuthorization(func(ctx context.Context, cmd *cartv1.AddItemRequest) *connect.Error { ... })`
+for permissions that must be checked on retries too. The check returns nil
+to allow the command, or the error to return: its code tells a denial
+(`PermissionDenied`) from an outage (`Unavailable`), so a check cannot
+leave the difference to urdr. It reads only; a rule depending on the state
+being changed still belongs in the decision. For `Execute` and scheduled
+execution it runs before loading input or replaying an outcome, and its
+error is not stored as the command's outcome. `ScheduleAt` checks it
+before scheduling, and the scheduled command is checked again when it
+runs, with the original actor, so the policy can check whether that actor
+is still allowed to act. For `Send` it runs once, where `Load` runs: a
+denial is recorded like a rejection, so a retried reaction gets the same
+outcome.
 
 A command without an RPC (one only a reactor sends, §6) needs no
 `Respond`; `Command.Execute` runs a command and returns its `Result`. A
@@ -1074,6 +1079,7 @@ The example's tests (`examples/cart`) use all of them.
 | `OnEvent`/`ReactTo` handle another event than the getter's | compiler (`func(E) V`) |
 | Waiting on an inline projection | compiler (`Await` only on `Background`) |
 | The command id comes from another message's field | compiler (`WithCommandID(func(C) string)`) |
+| An authorization check leaves a denial and an outage alike | compiler (`WithAuthorization(func(context.Context, C) *connect.Error)`) |
 | `Execute`'s result read as another state type | compiler (`Result[S]`) |
 | A reaction handles another stream type's event | compiler (`Reaction[E]`) |
 | A command is sent or scheduled without the event causing it | compiler (`Cause`) |

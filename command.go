@@ -40,7 +40,7 @@ type Command[S any, C proto.Message] struct {
 	app       *App
 	name      string
 	commandID func(C) string
-	authorize func(context.Context, C) error
+	authorize func(context.Context, C) *connect.Error
 	// newID makes a stream id for a message naming none, or is nil.
 	newID func() string
 	// streams returns the streams a message names.
@@ -80,7 +80,7 @@ type CommandOption[C proto.Message] func(*commandOptions[C])
 
 type commandOptions[C proto.Message] struct {
 	commandID func(C) string
-	authorize func(context.Context, C) error
+	authorize func(context.Context, C) *connect.Error
 	newID     func() string
 }
 
@@ -91,16 +91,18 @@ func WithCommandID[C proto.Message](field func(C) string) CommandOption[C] {
 	return func(o *commandOptions[C]) { o.commandID = field }
 }
 
-// WithAuthorization checks the caller before every execution, including a
-// replay, Send and a scheduled execution. Unlike Load and Decide, it also
-// runs when the command already has a recorded outcome. It reads only;
-// state-dependent business rules still belong in Decide.
+// WithAuthorization checks the caller before the command runs: check
+// returns nil to allow it, or the error to return, whose code tells a
+// denial (PermissionDenied, a decision) from an outage (Unavailable). It
+// reads only; state-dependent business rules still belong in Decide.
 //
-// A *connect.Error keeps its code. Other errors are Unavailable (context
-// cancellation keeps its code). An authorization failure is not recorded
-// as the command's outcome, so a later authorized attempt may run.
-// Authentication and the authorization policy remain the application's.
-func WithAuthorization[C proto.Message](check func(context.Context, C) error) CommandOption[C] {
+// For Execute and a scheduled execution it runs on every attempt, also
+// before a recorded outcome is replayed, and its error is not recorded as
+// the command's outcome, so a later authorized attempt may run. ScheduleAt
+// checks it before scheduling, too. For Send it runs once, as Load does:
+// a denial is recorded and a retried reaction gets it again. Authentication
+// and the authorization policy remain the application's.
+func WithAuthorization[C proto.Message](check func(context.Context, C) *connect.Error) CommandOption[C] {
 	if check == nil {
 		panic("urdr: WithAuthorization requires a check")
 	}
@@ -237,7 +239,7 @@ func newCommand[S any, C proto.Message](app *App, opts []CommandOption[C], strea
 			fail(span, err)
 			return engine.Failure(err)
 		}
-		_, err := c.execute(withOrigin(ctx, s.Origin), m, s.Key)
+		_, err := c.execute(withOrigin(ctx, s.Origin), m, s.Key, false)
 		if err != nil && !engine.IsDecision(connect.CodeOf(err)) {
 			fail(span, err)
 		}
@@ -274,7 +276,7 @@ func (c *Command[S, C]) Execute(ctx context.Context, cmd C) (Result[S], error) {
 			key = appKey(id)
 		}
 	}
-	return c.execute(ctx, cmd, key)
+	return c.execute(ctx, cmd, key, false)
 }
 
 // Command ids live in two namespaces, so an application's ids can never
@@ -286,7 +288,10 @@ func reactionKey(reactor string, position uint64, n int) string {
 }
 
 // execute runs the command under a command id (none when key is empty).
-func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string) (_ Result[S], err error) {
+// With authorizeOnce, the authorization check runs only when there is no
+// recorded outcome, as Load does, and a denial is recorded; otherwise it
+// runs before a recorded outcome is replayed, and a denial is not recorded.
+func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authorizeOnce bool) (_ Result[S], err error) {
 	refs := c.streams(cmd)
 	generated := false
 	for i, ref := range refs {
@@ -324,15 +329,9 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string) (_ Resul
 	if len(refs) == 2 {
 		span.SetAttributes(attribute.String("urdr.stream.other", refs[1].String()))
 	}
-	if c.authorize != nil {
-		if err := c.authorize(ctx, cmd); err != nil {
-			if ce := new(connect.Error); errors.As(err, &ce) {
-				return Result[S]{}, err
-			}
-			if _, ok := engine.ContextCode(err); ok {
-				return Result[S]{}, engine.Failure(err)
-			}
-			return Result[S]{}, connect.NewError(connect.CodeUnavailable, "the command could not be authorized").WithCause(err)
+	if !authorizeOnce {
+		if err := c.authorized(ctx, cmd); err != nil {
+			return Result[S]{}, err
 		}
 	}
 	meta := store.Metadata{Command: c.name, RunID: newRunID(), Origin: originFrom(ctx)}
@@ -348,6 +347,11 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string) (_ Resul
 		TraceContext: traceparent(ctx),
 		Metadata:     meta,
 		Prepare: func(ctx context.Context) (err error) {
+			if authorizeOnce {
+				if err := c.authorized(ctx, cmd); err != nil {
+					return err
+				}
+			}
 			in, err = c.load(ctx, cmd)
 			return err
 		},
@@ -371,6 +375,17 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string) (_ Resul
 	return Result[S]{Type: refs[0].Type, ID: refs[0].ID, Version: res.Versions[0], Versions: res.Versions, Position: res.Position, State: res.State}, nil
 }
 
+// authorized runs the command's authorization check, if it has one.
+func (c *Command[S, C]) authorized(ctx context.Context, cmd C) error {
+	if c.authorize == nil {
+		return nil
+	}
+	if ce := c.authorize(ctx, cmd); ce != nil {
+		return ce
+	}
+	return nil
+}
+
 // Send runs the command on behalf of a reaction, with an id derived from
 // the reaction's event: a retried reaction gets the first outcome. A
 // rejection is the command's decision, returned as rejected with err nil,
@@ -378,7 +393,7 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string) (_ Resul
 // a cancellation, which the reaction returns to be retried.
 func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Result[S], rejected *connect.Error, err error) {
 	rc := cause.reaction()
-	res, err = c.execute(withOrigin(ctx, rc.origin), cmd, rc.nextKey())
+	res, err = c.execute(withOrigin(ctx, rc.origin), cmd, rc.nextKey(), true)
 	if ce := new(connect.Error); errors.As(err, &ce) && engine.IsDecision(ce.Code()) {
 		return res, ce, nil
 	}
@@ -390,11 +405,16 @@ func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Resul
 // schedule and then the command's outcome are recorded, so that the same
 // id scheduled again keeps the first schedule, and an id whose command
 // already ran does not run it again. The events carry the actor and the
-// correlation id of ctx. Unschedule cancels it. A command a reaction
-// schedules uses Schedule, whose ids come from the event.
+// correlation id of ctx. The authorization check (WithAuthorization)
+// runs on ctx before scheduling and again when the command runs.
+// Unschedule cancels it. A command a reaction schedules uses Schedule,
+// whose ids come from the event.
 func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time, cmd C) error {
 	if id == "" {
 		return connect.NewError(connect.CodeInvalidArgument, "a scheduled command needs an id")
+	}
+	if err := c.authorized(ctx, cmd); err != nil {
+		return err
 	}
 	data, err := proto.Marshal(cmd)
 	if err != nil {

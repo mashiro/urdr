@@ -2,8 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"errors"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,7 +20,7 @@ func TestAuthorizationRunsBeforeEveryReplay(t *testing.T) {
 	calls := 0
 	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
 		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId),
-		urdr.WithAuthorization(func(ctx context.Context, _ *testv1.OpenRequest) error {
+		urdr.WithAuthorization(func(ctx context.Context, _ *testv1.OpenRequest) *connect.Error {
 			calls++
 			if urdr.ActorFrom(ctx) != "owner" {
 				return connect.NewError(connect.CodePermissionDenied, "not the owner")
@@ -59,9 +57,9 @@ func TestAuthorizationFailureIsNotRecorded(t *testing.T) {
 	failed := true
 	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
 		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId),
-		urdr.WithAuthorization(func(context.Context, *testv1.OpenRequest) error {
+		urdr.WithAuthorization(func(context.Context, *testv1.OpenRequest) *connect.Error {
 			if failed {
-				return errors.New("private policy service failure")
+				return connect.NewError(connect.CodeUnavailable, "the policy service is down")
 			}
 			return nil
 		}))
@@ -71,9 +69,6 @@ func TestAuthorizationFailureIsNotRecorded(t *testing.T) {
 	req := withID(openReq("1", "owner@example.com"), "open")
 	_, err := open.Execute(t.Context(), req)
 	wantCode(t, err, connect.CodeUnavailable)
-	if strings.Contains(err.Error(), "private policy service failure") {
-		t.Fatal("private error exposed")
-	}
 	failed = false
 	if _, err := open.Execute(t.Context(), req); err != nil {
 		t.Fatal(err)
@@ -87,23 +82,28 @@ func TestScheduledExecutionChecksAuthorization(t *testing.T) {
 	app := urdr.New(st)
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	var calls atomic.Int32
+	var revoked atomic.Bool
 	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
-		urdr.WithAuthorization(func(ctx context.Context, _ *testv1.OpenRequest) error {
+		urdr.WithAuthorization(func(ctx context.Context, _ *testv1.OpenRequest) *connect.Error {
 			calls.Add(1)
-			if urdr.ActorFrom(ctx) != "revoked" {
+			if urdr.ActorFrom(ctx) != "scheduler" {
 				t.Error("scheduled authorization lost the actor")
 			}
-			return connect.NewError(connect.CodePermissionDenied, "access revoked")
+			if revoked.Load() {
+				return connect.NewError(connect.CodePermissionDenied, "access revoked")
+			}
+			return nil
 		}))
 	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := open.ScheduleAt(urdr.WithActor(t.Context(), "revoked"), "denied", time.Now(), openReq("1", "owner@example.com")); err != nil {
+	if err := open.ScheduleAt(urdr.WithActor(t.Context(), "scheduler"), "denied", time.Now(), openReq("1", "owner@example.com")); err != nil {
 		t.Fatal(err)
 	}
+	revoked.Store(true)
 	urdrtest.Run(t, app)
 	urdrtest.Settle(t, app)
-	if calls.Load() != 1 {
+	if calls.Load() != 2 {
 		t.Fatalf("authorization calls = %d", calls.Load())
 	}
 	events, err := accounts.History(t.Context(), "1", 0, 0)
@@ -112,5 +112,76 @@ func TestScheduledExecutionChecksAuthorization(t *testing.T) {
 	}
 	if _, ok, err := st.Outcome(t.Context(), "app/denied", 0); err != nil || ok {
 		t.Fatalf("denial recorded: %v, %v", ok, err)
+	}
+}
+
+func TestScheduleAtChecksAuthorization(t *testing.T) {
+	t.Parallel()
+	_, another := testStore(t)
+	st := another()
+	app := urdr.New(st)
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
+		urdr.WithAuthorization(func(context.Context, *testv1.OpenRequest) *connect.Error {
+			return connect.NewError(connect.CodePermissionDenied, "not allowed")
+		}))
+	if err := app.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	err := open.ScheduleAt(t.Context(), "denied", time.Now(), openReq("1", "owner@example.com"))
+	wantCode(t, err, connect.CodePermissionDenied)
+	due, _, err := st.Due(t.Context(), 10)
+	if err != nil || len(due) != 0 {
+		t.Fatalf("scheduled despite the denial: %v, %v", due, err)
+	}
+}
+
+// A reaction retried after a denied Send gets the same denial, even when
+// the policy has changed since, as it would a rejection by the decision.
+func TestARetriedReactionGetsTheFirstAuthorizationDenial(t *testing.T) {
+	t.Parallel()
+	_, another := testStore(t)
+	app := urdr.New(another())
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount)
+	var checks atomic.Int32
+	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
+		urdr.WithAuthorization(func(context.Context, *testv1.DepositRequest) *connect.Error {
+			if checks.Add(1) == 1 {
+				return connect.NewError(connect.CodePermissionDenied, "not yet")
+			}
+			return nil
+		}))
+	var attempts, rejections atomic.Int32
+	urdr.React(urdr.NewReactor(app, "bonus"), accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
+		if re.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
+			return nil
+		}
+		_, rejected, err := deposit.Send(ctx, re, depositReq(re.ID, 100))
+		if err != nil {
+			return err
+		}
+		if rejected != nil {
+			rejections.Add(1)
+		}
+		if attempts.Add(1) == 1 {
+			return connect.NewError(connect.CodeUnavailable, "a later step failed")
+		}
+		return nil
+	})
+	if err := app.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Run(t, app)
+	if _, err := open.Execute(t.Context(), openReq("1", "owner@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, app)
+	if attempts.Load() != 2 || rejections.Load() != 2 || checks.Load() != 1 {
+		t.Fatalf("attempts=%d rejections=%d checks=%d", attempts.Load(), rejections.Load(), checks.Load())
+	}
+	events, err := accounts.History(t.Context(), "1", 0, 0)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("events = %v, %v; want only the opening", events, err)
 	}
 }

@@ -21,7 +21,7 @@ func TestGeneratedCommandChecksAuthorizationOnReplay(t *testing.T) {
 	app := urdr.New(postgres.New(pgtest.Pool(t)))
 	carts := urdr.NewStream[cart.Cart, *cartv1.CartEvent](app, "cart")
 	add := cartv1.NewCartServiceAddItemCommand(carts, cart.Cart.AddItem,
-		urdr.WithAuthorization(func(ctx context.Context, _ *cartv1.AddItemRequest) error {
+		urdr.WithAuthorization(func(ctx context.Context, _ *cartv1.AddItemRequest) *connect.Error {
 			if urdr.ActorFrom(ctx) != "owner" {
 				return connect.NewError(connect.CodePermissionDenied, "not the owner")
 			}
