@@ -32,8 +32,9 @@ type ServeOption interface{ applyServe(*serveConfig) }
 type AdminOption interface{ applyAdmin(*serveConfig) }
 
 // HandlerOption is what both the application's server and the admin server
-// serve: a service, the events of streams, a plain HTTP handler, or
-// interceptors. It is a ServeOption and an AdminOption.
+// serve: a service, the events of streams, gRPC reflection, a plain HTTP
+// handler, interceptors, or WithoutValidation. It is a ServeOption and an
+// AdminOption.
 type HandlerOption func(*serveConfig)
 
 func (o HandlerOption) applyServe(c *serveConfig) { o(c) }

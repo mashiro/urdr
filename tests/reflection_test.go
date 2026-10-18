@@ -3,7 +3,6 @@ package urdr_test
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"sync"
 	"testing"
@@ -32,17 +31,25 @@ func TestServeReflectionDescribesTheServicesAndTheEvents(t *testing.T) {
 			return next(ctx, spec, stream)
 		}
 	}
-	// Reflection streams both ways, over unencrypted HTTP/2 as the admin
-	// server serves.
-	srv := httptest.NewUnstartedServer(f.app.AdminHandler(
-		urdr.AdminStreams(f.accounts), urdr.ServeEvents(f.accounts), urdr.ServeReflection(), urdr.Interceptors(record)))
-	srv.Config.Protocols = new(http.Protocols)
-	srv.Config.Protocols.SetUnencryptedHTTP2(true)
-	srv.Start()
-	t.Cleanup(srv.Close)
+	serveCtx, cancel := context.WithCancel(context.Background())
+	addr, adminAddr := freeAddr(t), freeAddr(t)
+	served := make(chan error, 1)
+	go func() {
+		served <- f.app.Serve(serveCtx, addr, urdr.AdminServer(adminAddr,
+			urdr.AdminStreams(f.accounts), urdr.ServeEvents(f.accounts), urdr.ServeReflection(), urdr.Interceptors(record)))
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-served; err != nil {
+			t.Errorf("Serve: %v", err)
+		}
+	})
+	awaitServing(t, adminAddr)
+	// Reflection streams both ways, over the unencrypted HTTP/2 the admin
+	// server speaks.
 	transport := &http.Transport{Protocols: new(http.Protocols)}
 	transport.Protocols.SetUnencryptedHTTP2(true)
-	client := grpcreflect.NewClient(connect.NewClient(connecthttp.NewTransport(&http.Client{Transport: transport}, srv.URL)))
+	client := grpcreflect.NewClient(connect.NewClient(connecthttp.NewTransport(&http.Client{Transport: transport}, "http://"+adminAddr)))
 	stream := client.NewStream(ctx)
 
 	services, err := stream.ListServices()

@@ -121,7 +121,8 @@ func (f *fakeAdmin) ReadStream(ctx context.Context, req *urdrv1.ReadStreamReques
 }
 
 // serve serves the fake AdminService, and gRPC reflection if reflect, over
-// HTTP/1.1 and unencrypted HTTP/2 as app.Serve does, and returns its URL.
+// HTTP/1.1 and unencrypted HTTP/2 as the admin server does, and returns
+// its URL.
 func serve(t *testing.T, f *fakeAdmin, reflect bool) string {
 	t.Helper()
 	server := connect.NewServer(func(next connect.ServerFunc) connect.ServerFunc {

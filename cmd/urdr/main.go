@@ -243,7 +243,7 @@ func (c *cli) parseError(err error) error {
 func (c *cli) flagSet(name string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(c.stderr)
-	fs.StringVar(&c.addr, "addr", c.addr, "the application's `url` (or host:port); $URDR_ADDR")
+	fs.StringVar(&c.addr, "addr", c.addr, "the admin server's `url` (or host:port); $URDR_ADDR")
 	fs.Var(&c.headers, "H", "a request header, e.g. credentials, as `'Name: value'`; repeatable; Host sets the request's host")
 	fs.BoolVar(&c.json, "json", c.json, "print what status, skipped and read show as JSON")
 	fs.DurationVar(&c.timeout, "timeout", c.timeout, "give up on the command after this `duration`; 0 (or less) never")
@@ -307,11 +307,11 @@ func (c *cli) baseURL() string {
 	return addr
 }
 
-// client returns a Connect client of the application. Over HTTP/2 only
+// client returns a Connect client of the admin server. Over HTTP/2 only
 // (for gRPC reflection, which streams both ways), it speaks HTTP/2 without
-// TLS to an http:// address, as app.Serve does, and not through a proxy,
-// which would not speak it; otherwise it speaks HTTP/1.1 there, which
-// every server and proxy does.
+// TLS to an http:// address, as the admin server does, and not through a
+// proxy, which would not speak it; otherwise it speaks HTTP/1.1 there,
+// which every server and proxy does.
 func (c *cli) client(http2Only bool) *connect.Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.Protocols = new(http.Protocols)

@@ -988,10 +988,10 @@ What `app.Serve` serves is named by options:
 admin server, which `app.AdminHandler(options...)` serves. The options'
 types say where each goes: `Serve` and `Handler` take `urdr.ServeOption`s,
 `AdminServer` and `AdminHandler` take `urdr.AdminOption`s, and the options
-both servers serve (a service, `ServeEvents`, `HTTP`, `Interceptors`,
-`WithoutValidation`) are `urdr.HandlerOption`s, which are both. So
-`AdminStreams` outside the admin server, or `RunWith` or `AdminServer`
-inside it, does not compile. `AdminServer` without an address, or given
+both servers serve (a service, `ServeEvents`, `ServeReflection`, `HTTP`,
+`Interceptors`, `WithoutValidation`) are `urdr.HandlerOption`s, which are
+both. So `AdminStreams` outside the admin server, or `RunWith` or
+`AdminServer` inside it, does not compile. `AdminServer` without an address, or given
 twice, panics; to serve the admin server only when an address is set,
 append `AdminServer` to the options only then.
 
