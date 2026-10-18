@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"sync"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
@@ -83,7 +84,9 @@ func WithReadOnly() Option {
 // rebuilds and retries for a process running the projection or reactor to
 // carry out. It serves the web console at "/"
 // (ConsoleHandler). The store's database must be migrated by the
-// application.
+// application. A WatchEvents stream ends when its request's context does,
+// which an http.Server's Shutdown does not end: give the server a
+// BaseContext that ends when it shuts down, or Close it after a while.
 func Standalone(s store.Store, opts ...Option) http.Handler {
 	var c config
 	for _, opt := range opts {
@@ -97,7 +100,7 @@ func Standalone(s store.Store, opts ...Option) http.Handler {
 		interceptors = append(interceptors, readOnly)
 	}
 	srv := connect.NewServer(interceptors...)
-	urdrv1connect.RegisterAdminServiceHandler(srv, adminsvc.New(s, &standalone{store: s, actor: c.actor}))
+	urdrv1connect.RegisterAdminServiceHandler(srv, adminsvc.New(s, &standalone{store: s, actor: c.actor, engine: engine.New(s)}))
 	mux := http.NewServeMux()
 	connecthttp.Mount(mux, srv)
 	mux.Handle("/", consoleHandler("/", "standalone"))
@@ -110,9 +113,51 @@ func Standalone(s store.Store, opts ...Option) http.Handler {
 type standalone struct {
 	store store.Store
 	actor string
+	// engine tails the events, listening while a watch runs (listen).
+	engine *engine.Engine
+
+	mu       sync.Mutex
+	watches  int
+	unlisten context.CancelFunc
+	listened chan struct{}
 }
 
 var _ adminsvc.App = (*standalone)(nil)
+
+// Tail implements adminsvc.App, listening for appended events while it
+// runs.
+func (a *standalone) Tail(ctx context.Context, after uint64, send func(store.Record) error) error {
+	defer a.listen()()
+	return a.engine.Tail(ctx, after, send)
+}
+
+// listen has the engine listen until the returned function is called, on
+// one listening connection for every watch at once.
+func (a *standalone) listen() (done func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.watches++; a.watches == 1 {
+		if a.listened != nil {
+			// The last listening must end before another begins, or its end
+			// would leave the engine thinking no notices arrive.
+			<-a.listened
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		listened := make(chan struct{})
+		a.unlisten, a.listened = cancel, listened
+		go func() {
+			defer close(listened)
+			a.engine.Listen(ctx)
+		}()
+	}
+	return sync.OnceFunc(func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.watches--; a.watches == 0 {
+			a.unlisten()
+		}
+	})
+}
 
 // Application implements adminsvc.App: what the application's processes
 // recorded, each in the version in use, with when a process last recorded

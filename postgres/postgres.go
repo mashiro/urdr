@@ -676,6 +676,34 @@ func (s *Store) ReadAfter(ctx context.Context, position uint64, limit int) ([]st
 	return records, held, err
 }
 
+// ReadLatest implements store.Store.
+func (s *Store) ReadLatest(ctx context.Context, limit int) ([]store.Record, error) {
+	var horizon string
+	if err := s.db.QueryRowContext(ctx, `SELECT pg_snapshot_xmin(pg_current_snapshot())::text`).Scan(&horizon); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT tx_id::text, `+recordColumns+` FROM urdr_events
+		WHERE tx_id < $1::xid8
+		ORDER BY tx_id DESC, position DESC
+		LIMIT $2`, horizon, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var records []store.Record
+	for rows.Next() {
+		var r store.Record
+		var txID string
+		if err := scanRecord(rows, &r, &txID); err != nil {
+			return nil, err
+		}
+		records = append(records, r)
+	}
+	slices.Reverse(records)
+	return records, rows.Err()
+}
+
 // Skip implements store.Store.
 func (s *Store) Skip(ctx context.Context, tx *sql.Tx, name string, position uint64, reason string) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO urdr_skipped (name, position, error) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,

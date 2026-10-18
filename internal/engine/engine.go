@@ -57,7 +57,7 @@ func New(s store.Store) *Engine {
 // requests, until ctx ends.
 func (e *Engine) Run(ctx context.Context, schedules bool, followers ...func(context.Context)) {
 	var wg sync.WaitGroup
-	wg.Go(func() { e.listen(ctx) })
+	wg.Go(func() { e.Listen(ctx) })
 	for _, f := range followers {
 		wg.Go(func() { f(ctx) })
 	}
@@ -68,7 +68,10 @@ func (e *Engine) Run(ctx context.Context, schedules bool, followers ...func(cont
 	wg.Wait()
 }
 
-func (e *Engine) listen(ctx context.Context) {
+// Listen wakes what waits on the store's notices, retrying while
+// listening fails, until ctx ends. Run listens; a process that only tails
+// events listens itself.
+func (e *Engine) Listen(ctx context.Context) {
 	for {
 		err := e.Store.Listen(ctx, func(n store.Notice) {
 			e.listening.Store(true)

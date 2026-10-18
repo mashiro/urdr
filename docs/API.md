@@ -906,8 +906,14 @@ rebuilding, resuming and skipping projections, listing and retrying
 skipped events, and reading the events of the stream types
 `urdr.AdminStreams(carts)` names (none without it): a page of a stream's
 (`ReadStream`, between versions `after` and `before`, the newest first
-with `newest`) or one event by its position (`GetEvent`). Each event comes
-with its union, upcast, in proto3 JSON (`AdminEvent.json`, e.g.
+with `newest`) or one event by its position (`GetEvent`), or watching them
+as they are appended (`WatchEvents`, a server stream of the events of the
+stream types asked for among the `latest` latest of all, then of each new
+one, in the order a projection reads them, with a checkpoint to pick up
+after when it begins, after 100 events in a row it leaves out and every 30
+seconds without events, so that a proxy keeps the stream open; an event
+that does not decode comes without JSON). Each event comes with its union,
+upcast, in proto3 JSON (`AdminEvent.json`, e.g.
 `{"itemAdded": {"sku": "a", "quantity": 1}}`), so that a client needs no
 copy of the protos. `ListScheduledCommands` lists the scheduled commands,
 the next to run first (`next_at`, which is when a failed one is tried
@@ -963,42 +969,47 @@ for IP addresses and `localhost` (as `kubectl port-forward` sends), and
 for the names `urdr.AllowHosts("admin.internal")` adds; it refuses other
 host names, so that a page rebinding its name to the admin address (DNS
 rebinding) cannot call it. An interceptor that checks who calls is
-optional, and recommended unless only trusted processes share the host
-(or pod): any process there, or a request the application itself is
-tricked into sending, reaches a loopback address.
-`app.AdminHandler(options...)` is the admin server's handler, for tests or
-an `http.Server` of your own.
+optional, and recommended unless only trusted processes share the host (or
+pod): any process there, or a request the application itself is tricked
+into sending, reaches a loopback address. `app.AdminHandler(options...)`
+is the admin server's handler, for tests or an `http.Server` of your own.
+`Serve` ends the `WatchEvents` streams when it stops; an `http.Server`'s
+`Shutdown` waits for them, so give it a `BaseContext` that ends when it
+stops, or `Close` it after a while.
 
 `admin.Console("/")` serves a web console on the admin server, beside the
 AdminService it calls: the status (polled every ten seconds while the tab
 is visible), each projection and reactor, the skipped events, a stream's
-events, the scheduled commands and the requests, with rebuilding (after
-typing the projection's name), resuming, skipping, retrying, canceling
-and unscheduling. Its pages are in the
-URL's fragment (`#/projections/cart_totals`), so a path that is not one of
-its files is not found, and its files load by relative URLs, so it works
-under any prefix and behind a proxy that strips one. It loads nothing
-from elsewhere and calls only its own origin (a strict
-Content-Security-Policy). `admin.ConsoleHandler("/admin/")` is its
-handler at another prefix, for a router of your own; it panics on a
-prefix that is not a clean path ending in `/`. It finds AdminService at
-the root of its origin. When the admin server's interceptors want a
-token, the operator enters it in the console, which keeps it for the tab
-and sends it as `Authorization: Bearer`.
+events, the events as they are appended (`#/live`), the scheduled commands
+and the requests, with rebuilding (after typing the projection's name),
+resuming, skipping, retrying, canceling and unscheduling. Its pages are in
+the URL's fragment (`#/projections/cart_totals`), so a path that is not
+one of its files is not found, and its files load by relative URLs, so it
+works under any prefix and behind a proxy that strips one. It loads
+nothing from elsewhere and calls only its own origin (a strict
+Content-Security-Policy). `admin.ConsoleHandler("/admin/")` is its handler
+at another prefix, for a router of your own; it panics on a prefix that is
+not a clean path ending in `/`. It finds AdminService at the root of its
+origin. When the admin server's interceptors want a token, the operator
+enters it in the console, which keeps it for the tab and sends it as
+`Authorization: Bearer`.
 
 ```go
 urdr.AdminServer("127.0.0.1:9090", urdr.AdminStreams(carts), admin.Console("/"))
 ```
 
 The `urdr` command (`go install github.com/mashiro/urdr/cmd/urdr@latest`)
-calls it from a terminal, at `--addr` (or `$URDR_ADDR`; `localhost:9090` by
-default), sending the headers `--header` (`-H`) names (e.g. the
+calls it from a terminal, at `--addr` (or `$URDR_ADDR`; `localhost:9090`
+by default), sending the headers `--header` (`-H`) names (e.g. the
 credentials the admin server's interceptor checks), and gives up after
-`--timeout` (a minute; `--timeout 0` for a long rebuild). `rebuild` and
-`retry` wait until the request finished, or with `--no-wait` print its
-id; `requests` lists the requests, `scheduled` the scheduled commands
-and `unschedule <key>` cancels one. `read` and `event` show the events as
-the service decoded them:
+`--timeout` (a minute; `--timeout 0` for a long rebuild; `watch` and
+`admin` run until interrupted). `rebuild` and `retry` wait until the
+request finished, or with `--no-wait` print its id; `requests` lists the
+requests, `scheduled` the scheduled commands and `unschedule <key>`
+cancels one. `watch` shows the events among the `--latest` latest and then
+each one appended, tab-separated, until interrupted, or fails when the
+server ends the watch (as it does when it stops). `read` and `event` show
+the events as the service decoded them:
 
 ```sh
 urdr status                          # every background projection and reactor
@@ -1006,6 +1017,7 @@ urdr resume cart_totals              # also rebuild, skip, skipped, retry
 urdr read --after 10 cart 42         # a page of a stream's events; --newest for the last first
 urdr event 1234                      # the event at a position
 urdr scheduled order.v1.CancelUnpaidRequest  # the scheduled commands, of one command (its request message) or all
+urdr watch cart                      # the events as they are appended, of some stream types or all; --json for JSON lines
 urdr --json -H 'Authorization: Bearer ...' status
 ```
 
@@ -1015,31 +1027,34 @@ it neither creates nor migrates one, and refuses one not migrated), at
 `--listen` (`127.0.0.1:8090` by default) until interrupted, for the other
 commands' `--addr`, with the web console at `/`. It is
 `admin.Standalone(store, options...)`, an `http.Handler` for a server of
-your own. Everything it reports and does goes through the database as the
-admin server's does: it lists what the processes recorded running the
-application, and `Application.version` is the latest process's. A running
-process records it again every ten minutes. A stream type, projection or
-reactor comes with when a process last recorded it (`last_seen_at`), in
-the version whose descriptor was first seen last of those recorded in the
-twenty minutes before that: while two versions run side by side it is
-usually the newer (not when the newer brings back an older descriptor),
-and after a rollback the older once the newer stops. One last recorded
-more than an hour before the latest recording is left out, as one a deploy
-removed or renamed: status no longer lists it, rebuilding it is NotFound,
-and the events of a stream type left out are not read. A union or a
-command is the version first seen last, which reads older events and
-commands too, and stays. While the application is down, what it last ran
-stays. It reads the events of every stream type with the descriptors
-recorded, in JSON without upcasting (`AdminEvent.upcast` is false), and
-gives no JSON for an event those descriptors cannot decode; so it shows
-the scheduled commands. Rebuilds and retries are requests the
-application's processes run; they, and the resumes and skips it does
-itself, are recorded as requested by `--actor` (`admin.WithActor`; the
-user running the command by default). `--read-only` (`admin.WithReadOnly`)
-refuses rebuilding, resuming, skipping, retrying and canceling requests
-and scheduled commands with PermissionDenied. `--open` opens the console
-in a browser. It answers IP addresses and `localhost`; `--allow-host`
-(`admin.WithHosts`) names the hosts it answers too.
+your own (whose `BaseContext` ends the `WatchEvents` streams, as for
+`AdminHandler`). Everything it reports and does goes through the database
+as the admin server's does: it lists what the processes recorded running
+the application, and `Application.version` is the latest process's. A
+running process records it again every ten minutes. A stream type,
+projection or reactor comes with when a process last recorded it
+(`last_seen_at`), in the version whose descriptor was first seen last of
+those recorded in the twenty minutes before that: while two versions run
+side by side it is usually the newer (not when the newer brings back an
+older descriptor), and after a rollback the older once the newer stops.
+One last recorded more than an hour before the latest recording is left
+out, as one a deploy removed or renamed: status no longer lists it,
+rebuilding it is NotFound, and the events of a stream type left out are
+not read. A union or a command is the version first seen last, which reads
+older events and commands too, and stays. While the application is down,
+what it last ran stays. It reads the events of every stream type with the
+descriptors recorded, in JSON without upcasting (`AdminEvent.upcast` is
+false), and gives no JSON for an event those descriptors cannot decode; so
+it shows the scheduled commands. While a watch runs, it listens for
+appended events on one connection to the database for all of them.
+Rebuilds and retries are requests the application's processes run; they,
+and the resumes and skips it does itself, are recorded as requested by
+`--actor` (`admin.WithActor`; the user running the command by default).
+`--read-only` (`admin.WithReadOnly`) refuses rebuilding, resuming,
+skipping, retrying and canceling requests and scheduled commands with
+PermissionDenied. `--open` opens the console in a browser. It answers IP
+addresses and `localhost`; `--allow-host` (`admin.WithHosts`) names the
+hosts it answers too.
 
 ```sh
 urdr admin --db postgres://ops@db.internal/cart --read-only --open
@@ -1374,6 +1389,8 @@ module.
   distinct error so the command can be re-decided, and a unique violation
   is recognised so it maps to `AlreadyExists`.
 - Look up a command id's recorded result.
+- Read the latest events in the order a projection reads them, so that
+  reading after the last of them misses none.
 - Read events after a projection's position without ever skipping one
   that commits late, and report events held back by an older transaction.
   (PostgreSQL: events are read in transaction-id order, only from

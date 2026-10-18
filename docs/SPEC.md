@@ -200,25 +200,25 @@ Operators see how far each background projection and reactor is (events
 behind, and how old the oldest of them is), whether one stopped, what was
 skipped and how many scheduled commands are overdue, as metrics, from Go,
 and through a Connect admin service that also rebuilds, resumes and
-retries, lists and cancels scheduled commands, that the `urdr` command calls from a terminal, and that a web
-console, served beside it, shows in a browser. Rebuilding
-and retrying need the application's code, so the admin service records
-them as requests in the database, which a process running the projection
-or reactor claims and runs: no process is reached directly. Resumes and
+retries, lists and cancels scheduled commands, and sends the events as
+they are appended, that the `urdr` command calls from a terminal, and that
+a web console, served beside it, shows in a browser. Rebuilding and
+retrying need the application's code, so the admin service records them as
+requests in the database, which a process running the projection or
+reactor claims and runs: no process is reached directly. Resumes and
 skips, and canceling a scheduled command, are done at once and recorded
 with the requests, so that the requests show who did what. The admin
 service is served on an address of its own, apart from the application's
 services, so that a mistake in the application's access checks cannot
 expose it. A readiness check fails when the database is unreachable or a
 projection stopped in that process. The admin service returns the events
-it reads as JSON too, so that the `urdr` command and a console need no copy
-of the protos. The admin service can also be served without the
+it reads as JSON too, so that the `urdr` command and a console need no
+copy of the protos. The admin service can also be served without the
 application, by `urdr admin` from the database alone: everything it
 reports and does goes through the database already, and it decodes the
-events with the descriptors the application's processes recorded there.
-An application can serve gRPC server reflection, so that
-generic tools such as `grpcurl` call its services without a copy of the
-protos.
+events with the descriptors the application's processes recorded there. An
+application can serve gRPC server reflection, so that generic tools such
+as `grpcurl` call its services without a copy of the protos.
 
 ## 9. Keeping scale-out possible
 

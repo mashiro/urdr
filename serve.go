@@ -195,17 +195,27 @@ func (a *App) Handler(opts ...ServeOption) http.Handler {
 // and what the options name, as Handler serves them. It answers only
 // requests for the hosts AllowHosts allows (refusing an RPC with
 // PermissionDenied and anything else with 403 Forbidden). Serve it on an
-// http.Server of your own when not serving with Serve.
+// http.Server of your own when not serving with Serve. A WatchEvents
+// stream ends when its request's context does, which an http.Server's
+// Shutdown does not end: give the server a BaseContext that ends when it
+// shuts down, or Close it after a while.
 func (a *App) AdminHandler(opts ...AdminOption) http.Handler {
+	h, _ := a.adminHandler(opts)
+	return h
+}
+
+// adminHandler returns AdminHandler's handler, and what ends its
+// WatchEvents streams.
+func (a *App) adminHandler(opts []AdminOption) (http.Handler, func()) {
 	c := newAdminConfig(opts)
-	streams := c.streams
-	c.register = append([]func(*App, *connect.Server){func(app *App, s *connect.Server) {
-		urdrv1connect.RegisterAdminServiceHandler(s, newAdminService(app, streams...))
+	service := newAdminService(a, c.streams...)
+	c.register = append([]func(*App, *connect.Server){func(_ *App, s *connect.Server) {
+		urdrv1connect.RegisterAdminServiceHandler(s, service)
 	}}, c.register...)
 	hosts := c.hosts
 	return adminsvc.AllowHosts(a.handler(c), func(host string) bool {
 		return adminsvc.Local(host) || adminsvc.Named(host, hosts)
-	}, "allow it with AllowHosts")
+	}, "allow it with AllowHosts"), service.Stop
 }
 
 func (a *App) handler(c serveConfig) http.Handler {
@@ -259,7 +269,11 @@ func (a *App) Serve(ctx context.Context, addr string, opts ...ServeOption) error
 	servers := []*http.Server{newHTTPServer(a.handler(c))}
 	addrs := []string{addr}
 	if c.admin != nil {
-		servers = append(servers, newHTTPServer(a.AdminHandler(c.admin.opts...)))
+		h, stop := a.adminHandler(c.admin.opts)
+		srv := newHTTPServer(h)
+		// The console's watches would hold the shutdown up.
+		srv.RegisterOnShutdown(stop)
+		servers = append(servers, srv)
 		addrs = append(addrs, c.admin.addr)
 	}
 	var listeners []net.Listener

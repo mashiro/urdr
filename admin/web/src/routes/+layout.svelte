@@ -46,6 +46,8 @@
 				return [{ label: 'Requests' }];
 			case '/scheduled':
 				return [{ label: 'Scheduled commands' }];
+			case '/live':
+				return [{ label: 'Live events' }];
 			default:
 				return [{ label: 'Overview' }];
 		}

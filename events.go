@@ -175,21 +175,22 @@ func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventSe
 }
 
 // admin returns a stored event as AdminService returns it: with its
-// union, upcast, as JSON.
-func (x exposure) admin(r store.Record) (*urdrv1.AdminEvent, error) {
+// union, upcast, as JSON, or as stored and without JSON when it does not
+// decode, so that one bad event does not hide the others.
+func (x exposure) admin(r store.Record) *urdrv1.AdminEvent {
 	e, err := x.decode(r)
 	if err != nil {
-		return nil, err
+		return urdrv1.AdminEvent_builder{Event: x.event(r, r.Data)}.Build()
 	}
 	data, err := proto.Marshal(e)
 	if err != nil {
-		return nil, err
+		return urdrv1.AdminEvent_builder{Event: x.event(r, r.Data)}.Build()
 	}
 	json, err := adminsvc.JSON(e, nil)
 	if err != nil {
-		return nil, err
+		return urdrv1.AdminEvent_builder{Event: x.event(r, data), Upcast: true}.Build()
 	}
-	return urdrv1.AdminEvent_builder{Event: x.event(r, data), Json: json, Upcast: true}.Build(), nil
+	return urdrv1.AdminEvent_builder{Event: x.event(r, data), Json: json, Upcast: true}.Build()
 }
 
 // event returns a stored event, encoded as subscribers get it, as the

@@ -57,7 +57,7 @@ func (a *adminApp) Readable(streamType string) bool {
 
 // Event implements adminsvc.Events.
 func (a *adminApp) Event(r store.Record) (*urdrv1.AdminEvent, error) {
-	return a.streams[r.Stream.Type].admin(r)
+	return a.streams[r.Stream.Type].admin(r), nil
 }
 
 // Command implements adminsvc.Events: the commands the App binds that act
@@ -97,6 +97,12 @@ func (a *adminApp) SkipFailed(ctx context.Context, projection string, position u
 // with WithActor.
 func (a *adminApp) Actor(ctx context.Context) string {
 	return ActorFrom(ctx)
+}
+
+// Tail implements adminsvc.App with the App's engine, which Run keeps
+// listening.
+func (a *adminApp) Tail(ctx context.Context, after uint64, send func(store.Record) error) error {
+	return a.app.engine.Tail(ctx, after, send)
 }
 
 func (a *adminApp) background(name string) (*Background, error) {

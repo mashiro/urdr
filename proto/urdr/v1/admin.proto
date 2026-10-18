@@ -38,6 +38,10 @@ service AdminService {
   rpc ReadStream(ReadStreamRequest) returns (ReadStreamResponse);
   // An event, by its position.
   rpc GetEvent(GetEventRequest) returns (GetEventResponse);
+  // The latest events of the stream types it can read, then each event
+  // appended after them, as it is appended, until the client goes or the
+  // server stops.
+  rpc WatchEvents(WatchEventsRequest) returns (stream WatchEventsResponse);
   // The commands scheduled to run later, the soonest first.
   rpc ListScheduledCommands(ListScheduledCommandsRequest) returns (ListScheduledCommandsResponse);
   // Deletes a scheduled command that has not run, so that it never runs.
@@ -324,13 +328,39 @@ message GetEventResponse {
   AdminEvent event = 1;
 }
 
+message WatchEventsRequest {
+  // The stream types to send the events of; every one it can read when
+  // empty.
+  repeated string stream_types = 1;
+  // Where to pick up: the position of the last event or checkpoint an
+  // earlier watch sent. 0 begins at the latest events.
+  uint64 after = 2;
+  // With after 0, how many of the latest events of every stream type to
+  // look at first, sending those of the stream types asked for; at most
+  // 1000, and none when 0.
+  uint32 latest = 3;
+}
+
+message WatchEventsResponse {
+  // The next event; unset in a checkpoint.
+  AdminEvent event = 1;
+  // Set, without an event, when the watch begins (after the latest
+  // events), after passing 100 events in a row it leaves out, and every 30
+  // seconds without events, so that a proxy does not take the watch for
+  // idle: the position to pick up after. Events come in the order a
+  // projection reads them (transaction order on PostgreSQL), which is not
+  // always that of their positions, so a watch picks up after the last
+  // position it was sent, not the greatest.
+  uint64 checkpoint = 2;
+}
+
 // An event as AdminService returns it.
 message AdminEvent {
   Event event = 1;
   // The event's union in proto3 JSON, e.g.
   // {"itemAdded": {"sku": "a", "quantity": 1}}; empty when the service has
-  // no descriptor for it, or the event has a case or a field the union
-  // does not have.
+  // no descriptor for it, the event has a case or a field the union does
+  // not have, or it does not decode.
   string json = 2;
   // Whether json is upcast: false when the service decodes the events with
   // the descriptors the application recorded, which cannot upcast.
