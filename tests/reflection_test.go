@@ -43,10 +43,10 @@ func TestServeReflectionDescribesTheServicesAndTheEvents(t *testing.T) {
 	transport.Protocols.SetUnencryptedHTTP2(true)
 	client := grpcreflect.NewClient(connect.NewClient(connecthttp.NewTransport(&http.Client{Transport: transport}, srv.URL)))
 	stream := client.NewStream(ctx)
-	defer func() { _ = stream.Close() }()
 
 	services, err := stream.ListServices()
 	if err != nil {
+		_ = stream.Close()
 		t.Fatal(err)
 	}
 	for _, want := range []protoreflect.FullName{urdrv1connect.AdminServiceName, urdrv1connect.EventServiceName, grpcreflect.ReflectV1ServiceName} {
@@ -57,10 +57,11 @@ func TestServeReflectionDescribesTheServicesAndTheEvents(t *testing.T) {
 	// The events an AdminService or EventService response carries in an Any.
 	files, err := stream.FileContainingSymbol("urdrtest.v1.AccountEvent")
 	if err != nil {
+		_ = stream.Close()
 		t.Fatal(err)
 	}
-	if files[0].GetName() != "urdrtest/v1/account.proto" {
-		t.Errorf("the event's file is %q", files[0].GetName())
+	if len(files) == 0 || files[0].GetName() != "urdrtest/v1/account.proto" {
+		t.Errorf("the event's files are %v", files)
 	}
 	if err := stream.Close(); err != nil {
 		t.Fatal(err)

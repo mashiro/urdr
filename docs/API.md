@@ -892,7 +892,9 @@ in memory (a projection's error, resuming it) is the serving process's.
 
 The `urdr` command (`go install github.com/mashiro/urdr/cmd/urdr@latest`)
 calls it from a terminal, at `-addr` (or `$URDR_ADDR`), sending the
-headers `-H` names (e.g. the credentials the interceptor checks):
+headers `-H` names (e.g. the credentials the interceptor checks), and
+gives up after `-timeout` (a minute; `-timeout 0` for a long inline
+rebuild):
 
 ```sh
 urdr status                          # every background projection and reactor
@@ -904,11 +906,11 @@ urdr -json -H 'Authorization: Bearer ...' status
 `urdr.ServeReflection()` serves gRPC server reflection: the services
 served and the protos of every type compiled into the program, so that
 `grpcurl`, `buf curl` and the `urdr` command can call the services and
-decode the events in responses without a copy of the protos; `urdr read`
-shows the events undecoded without it. Reflection streams both ways, so
-it needs HTTP/2 (`app.Serve` speaks it unencrypted). Its RPC goes through
-the interceptors like the others; serve it to those who may see every
-type, as `AdminService` is.
+decode the events in responses without a copy of the protos; without it,
+`urdr read` shows the events undecoded (and `-json` fails). Reflection
+streams both ways, so it needs HTTP/2 (`app.Serve` speaks it
+unencrypted). Its RPC goes through the interceptors like the others;
+serve it to those who may see every type, as `AdminService` is.
 
 ## 10. The application
 

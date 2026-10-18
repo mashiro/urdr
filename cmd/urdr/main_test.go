@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,10 +31,14 @@ import (
 type fakeAdmin struct {
 	urdrv1connect.UnimplementedAdminServiceHandler
 
-	mu       sync.Mutex
-	calls    []string
-	auth     []string
-	readReqs []*urdrv1.ReadStreamRequest
+	// unknown adds an event of a type reflection does not know to a page.
+	unknown bool
+
+	mu          sync.Mutex
+	calls       []string
+	auth        []string
+	reflectAuth []string
+	readReqs    []*urdrv1.ReadStreamRequest
 }
 
 func (f *fakeAdmin) record(ctx context.Context, call string) {
@@ -101,19 +107,33 @@ func (f *fakeAdmin) ReadStream(ctx context.Context, req *urdrv1.ReadStreamReques
 		return nil, err
 	}
 	at := timestamppb.New(time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC))
-	return urdrv1.ReadStreamResponse_builder{Events: []*urdrv1.Event{
+	events := []*urdrv1.Event{
 		urdrv1.Event_builder{StreamType: "account", StreamId: req.GetStreamId(), Version: 1, Position: 4, RecordedAt: at, Event: opened,
 			Metadata: urdrv1.Metadata_builder{Command: "urdrtest.v1.OpenRequest", Actor: "alice"}.Build()}.Build(),
 		urdrv1.Event_builder{StreamType: "account", StreamId: req.GetStreamId(), Version: 2, Position: 9, RecordedAt: at, Event: deposited,
 			Metadata: urdrv1.Metadata_builder{Command: "urdrtest.v1.DepositRequest"}.Build()}.Build(),
-	}}.Build(), nil
+	}
+	if f.unknown {
+		events = append(events, urdrv1.Event_builder{StreamType: "account", StreamId: req.GetStreamId(), Version: 3, Position: 11, RecordedAt: at,
+			Event: &anypb.Any{TypeUrl: "type.googleapis.com/nothing.v1.Nothing", Value: []byte{8, 1}}}.Build())
+	}
+	return urdrv1.ReadStreamResponse_builder{Events: events}.Build(), nil
 }
 
 // serve serves the fake AdminService, and gRPC reflection if reflect, over
 // HTTP/1.1 and unencrypted HTTP/2 as app.Serve does, and returns its URL.
 func serve(t *testing.T, f *fakeAdmin, reflect bool) string {
 	t.Helper()
-	server := connect.NewServer()
+	server := connect.NewServer(func(next connect.ServerFunc) connect.ServerFunc {
+		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+			if info, ok := connect.CallInfoForServerContext(ctx); ok && strings.HasPrefix(spec.Procedure, "/grpc.reflection.") {
+				f.mu.Lock()
+				f.reflectAuth = append(f.reflectAuth, info.RequestHeader().Get("Authorization"))
+				f.mu.Unlock()
+			}
+			return next(ctx, spec, stream)
+		}
+	})
 	urdrv1connect.RegisterAdminServiceHandler(server, f)
 	if reflect {
 		grpcreflect.Register(server)
@@ -211,10 +231,43 @@ func TestCommandsSendTheirRequestsWithTheHeaders(t *testing.T) {
 	if strings.Join(f.calls, "; ") != strings.Join(want, "; ") {
 		t.Errorf("calls = %q, want %q", f.calls, want)
 	}
-	for _, a := range f.auth {
-		if a != "Bearer secret" {
-			t.Errorf("Authorization = %q, want the -H header", a)
+	if want := []string{"Bearer secret", "Bearer secret", "Bearer secret", "Bearer secret"}; !slices.Equal(f.auth, want) {
+		t.Errorf("Authorization = %q, want the -H header on every call", f.auth)
+	}
+}
+
+func TestReadSendsTheHeadersOverReflectionToo(t *testing.T) {
+	t.Parallel()
+	f := &fakeAdmin{}
+	addr := serve(t, f, true)
+	if code, _, stderr := urdr(t, "-addr", addr, "-H", "Authorization: Bearer secret", "read", "account", "42"); code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	if len(f.reflectAuth) == 0 || f.reflectAuth[0] != "Bearer secret" {
+		t.Errorf("Authorization over reflection = %q, want the -H header", f.reflectAuth)
+	}
+}
+
+func TestACommandGivesUpAfterTheTimeout(t *testing.T) {
+	t.Parallel()
+	// A server that takes connections and never answers.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { _ = conn.Close() })
 		}
+	}()
+	code, _, stderr := urdr(t, "-addr", l.Addr().String(), "-timeout", "100ms", "status")
+	if code != 1 || !strings.Contains(stderr, "deadline_exceeded") {
+		t.Errorf("exit code %d, stderr %q", code, stderr)
 	}
 }
 
@@ -257,7 +310,7 @@ func TestReadDecodesTheEventsOverReflection(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if !strings.Contains(stderr, "read -after 2") {
+	if want := "urdr: more events may follow: urdr read -after 2 -limit 2 -- account 42\n"; stderr != want {
 		t.Errorf("stderr = %q, want where the next page starts", stderr)
 	}
 	if r := f.readReqs[0]; r.GetAfter() != 3 || r.GetLimit() != 2 {
@@ -299,7 +352,7 @@ func TestReadShowsTheEventsUndecodedWithoutReflection(t *testing.T) {
 	if !strings.Contains(stdout, "urdrtest.v1.AccountEvent (") || strings.Contains(stdout, "opened") {
 		t.Errorf("stdout = %s, want the events undecoded", stdout)
 	}
-	if !strings.Contains(stderr, "gRPC reflection failed: unimplemented") {
+	if !strings.Contains(stderr, "over gRPC reflection: unimplemented") {
 		t.Errorf("stderr = %q, want why the events are undecoded", stderr)
 	}
 
@@ -318,6 +371,8 @@ func TestAWrongCommandLineExitsWithUsage(t *testing.T) {
 		{"retry", "mailer"},
 		{"read", "account", "42", "-limit", "x"},
 		{"-H", "no colon", "status"},
+		{"read", "-limit", "4294967296", "account", "42"},
+		{"retry", "mailer", "seven"},
 	} {
 		code, stdout, stderr := urdr(t, args...)
 		if code != 2 || stdout != "" || !strings.Contains(stderr, "usage: urdr") {
@@ -327,13 +382,23 @@ func TestAWrongCommandLineExitsWithUsage(t *testing.T) {
 	if code, stdout, _ := urdr(t, "help"); code != 0 || !strings.Contains(stdout, "rebuild <projection>") {
 		t.Errorf("help: exit code %d, stdout %q", code, stdout)
 	}
+	if code, _, stderr := urdr(t, "help", "read"); code != 0 || !strings.Contains(stderr, "usage: urdr read [flags] <stream type> <stream id>") {
+		t.Errorf("help read: exit code %d, stderr %q", code, stderr)
+	}
 }
 
-func TestRetryNeedsAPositionThatIsANumber(t *testing.T) {
+func TestReadDecodesTheEventsReflectionKnows(t *testing.T) {
 	t.Parallel()
-	code, _, stderr := urdr(t, "-addr", "http://127.0.0.1:1", "retry", "mailer", "seven")
-	if code != 1 || !strings.Contains(stderr, `the position "seven" is not a number`) {
-		t.Errorf("exit code %d, stderr %q", code, stderr)
+	addr := serve(t, &fakeAdmin{unknown: true}, true)
+	code, stdout, stderr := urdr(t, "-addr", addr, "read", "account", "42")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	if !strings.Contains(stdout, `{"opened":{"email":"a@example.com"}}`) || !strings.Contains(stdout, "type.googleapis.com/nothing.v1.Nothing (2 bytes)") {
+		t.Errorf("stdout = %s, want the known events decoded and the other not", stdout)
+	}
+	if !strings.Contains(stderr, "nothing.v1.Nothing") {
+		t.Errorf("stderr = %q, want the type reflection does not know", stderr)
 	}
 }
 

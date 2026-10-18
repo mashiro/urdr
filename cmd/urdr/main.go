@@ -3,7 +3,8 @@
 // projections and reactors are, rebuilds, resumes and skips projections,
 // lists and retries skipped events, and reads streams. It decodes the
 // events it reads with the protos the application serves over gRPC
-// reflection (urdr.ServeReflection), and shows them undecoded without it.
+// reflection (urdr.ServeReflection), and shows them undecoded without it
+// (except with -json, which needs them decoded).
 //
 // Usage:
 //
@@ -23,7 +24,8 @@
 //
 //	-addr url         the application's address; $URDR_ADDR, or http://localhost:8080
 //	-H 'Name: value'  a request header, e.g. credentials for the interceptor in front of AdminService; repeatable
-//	-json             prints the responses as JSON
+//	-json             prints what status, skipped and read show as JSON
+//	-timeout d        gives up on the command after d (1m by default; 0 never)
 //
 // It speaks Connect over HTTP/1.1, and gRPC reflection over HTTP/2, without
 // TLS to an http:// address (as app.Serve serves) and with it to https://.
@@ -39,8 +41,10 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
@@ -59,6 +63,7 @@ type cli struct {
 	addr    string
 	headers headers
 	json    bool
+	timeout time.Duration
 	after   uint64
 	limit   uint64
 
@@ -90,7 +95,7 @@ var errUsage = errors.New("usage")
 // run runs the command line args and returns the exit code: 0, 1 when the
 // command failed, or 2 when the command line is wrong.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	c := &cli{addr: cmp.Or(os.Getenv("URDR_ADDR"), "http://localhost:8080"), stdout: stdout, stderr: stderr}
+	c := &cli{addr: cmp.Or(os.Getenv("URDR_ADDR"), "http://localhost:8080"), timeout: time.Minute, stdout: stdout, stderr: stderr}
 	err := c.run(ctx, args)
 	switch {
 	case err == nil, errors.Is(err, flag.ErrHelp):
@@ -115,8 +120,13 @@ func (c *cli) run(ctx context.Context, args []string) error {
 		return errUsage
 	}
 	if args[0] == "help" {
-		c.usage(c.stdout)
-		return nil
+		if len(args) > 1 {
+			// The command's usage, as "urdr <command> -h" shows it.
+			args = []string{args[1], "-h"}
+		} else {
+			c.usage(c.stdout)
+			return nil
+		}
 	}
 	for _, cmd := range commands {
 		if cmd.name == args[0] {
@@ -146,27 +156,48 @@ func (c *cli) runCommand(ctx context.Context, cmd command, args []string) error 
 		return c.parseError(err)
 	}
 	if len(args) != len(cmd.args) {
-		_, _ = fmt.Fprintf(c.stderr, "urdr %s: want %d arguments, got %d\n", cmd.name, len(cmd.args), len(args))
-		fs.Usage()
-		return errUsage
+		return c.usageError(fs, "want %d arguments, got %d", len(cmd.args), len(args))
 	}
-	return cmd.run(c, ctx, args)
+	if c.timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.timeout)
+		defer cancel()
+	}
+	err = cmd.run(c, ctx, args)
+	var bad badArgument
+	if errors.As(err, &bad) {
+		return c.usageError(fs, "%s", bad)
+	}
+	return err
+}
+
+// badArgument is an argument a command cannot use.
+type badArgument string
+
+func (b badArgument) Error() string { return string(b) }
+
+// usageError reports a mistake in a command's command line, with its usage.
+func (c *cli) usageError(fs *flag.FlagSet, format string, a ...any) error {
+	_, _ = fmt.Fprintf(c.stderr, "%s: %s\n", fs.Name(), fmt.Sprintf(format, a...))
+	fs.Usage()
+	return errUsage
 }
 
 // parseInterleaved parses the flags among the arguments, before and after
-// the others, up to a "--", and returns the others.
+// the others, up to the first "--", and returns the others.
 func parseInterleaved(fs *flag.FlagSet, args []string) ([]string, error) {
+	var after []string
+	if i := slices.Index(args, "--"); i >= 0 {
+		args, after = args[:i], args[i+1:]
+	}
 	var others []string
 	for {
 		if err := fs.Parse(args); err != nil {
 			return nil, err
 		}
 		rest := fs.Args()
-		if n := len(args) - len(rest); n > 0 && args[n-1] == "--" {
-			return append(others, rest...), nil
-		}
 		if len(rest) == 0 {
-			return others, nil
+			return append(others, after...), nil
 		}
 		others = append(others, rest[0])
 		args = rest[1:]
@@ -188,7 +219,8 @@ func (c *cli) flagSet(name string) *flag.FlagSet {
 	fs.SetOutput(c.stderr)
 	fs.StringVar(&c.addr, "addr", c.addr, "the application's `url` (or host:port); $URDR_ADDR")
 	fs.Var(&c.headers, "H", "a request header, as `'Name: value'`, e.g. credentials; repeatable")
-	fs.BoolVar(&c.json, "json", c.json, "print the responses as JSON")
+	fs.BoolVar(&c.json, "json", c.json, "print what status, skipped and read show as JSON")
+	fs.DurationVar(&c.timeout, "timeout", c.timeout, "give up on the command after this `duration`; 0 never")
 	return fs
 }
 
@@ -208,7 +240,8 @@ commands:
 flags, before or after the command and its arguments:
   -addr url         the application's address; $URDR_ADDR, or http://localhost:8080
   -H 'Name: value'  a request header, e.g. credentials; repeatable
-  -json             print the responses as JSON
+  -json             print what status, skipped and read show as JSON
+  -timeout d        give up on the command after d (1m by default; 0 never)
 
 "urdr <command> -h" shows a command's flags.
 `)
@@ -243,14 +276,18 @@ func (c *cli) baseURL() string {
 
 // client returns a Connect client of the application. Over HTTP/2 only
 // (for gRPC reflection, which streams both ways), it speaks HTTP/2 without
-// TLS to an http:// address, as app.Serve does; otherwise it speaks
-// HTTP/1.1 there, which every server and proxy does.
+// TLS to an http:// address, as app.Serve does, and not through a proxy,
+// which would not speak it; otherwise it speaks HTTP/1.1 there, which
+// every server and proxy does.
 func (c *cli) client(http2Only bool) *connect.Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.Protocols = new(http.Protocols)
 	t.Protocols.SetHTTP2(true)
 	if http2Only {
 		t.Protocols.SetUnencryptedHTTP2(true)
+		if strings.HasPrefix(c.baseURL(), "http://") {
+			t.Proxy = nil
+		}
 	} else {
 		t.Protocols.SetHTTP1(true)
 	}
@@ -262,7 +299,8 @@ func (c *cli) admin() urdrv1connect.AdminServiceClient {
 	return urdrv1connect.NewAdminServiceClient(c.client(false))
 }
 
-// withHeaders adds the -H headers to every request.
+// withHeaders adds the -H headers to every request; a Host header sets
+// the request's host.
 type withHeaders struct {
 	next    http.RoundTripper
 	headers http.Header
@@ -272,6 +310,10 @@ func (t withHeaders) RoundTrip(r *http.Request) (*http.Response, error) {
 	if len(t.headers) > 0 {
 		r = r.Clone(r.Context())
 		for name, values := range t.headers {
+			if name == "Host" {
+				r.Host = values[len(values)-1]
+				continue
+			}
 			for _, v := range values {
 				r.Header.Add(name, v)
 			}

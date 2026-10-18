@@ -11,7 +11,6 @@
 examples/cart/cmd/cart/cart
 cmd/protoc-gen-urdr/protoc-gen-urdr
 cmd/urdr/urdr
-/urdr
 *.test
 *.out
 

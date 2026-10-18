@@ -82,14 +82,13 @@ func (c *cli) skipped(ctx context.Context, args []string) error {
 func (c *cli) retry(ctx context.Context, args []string) error {
 	position, err := strconv.ParseUint(args[1], 10, 64)
 	if err != nil {
-		return fmt.Errorf("the position %q is not a number", args[1])
+		return badArgument(fmt.Sprintf("the position %q is not a number", args[1]))
 	}
 	_, err = c.admin().RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{Name: args[0], Position: position}.Build())
 	return err
 }
 
-// defaultPage is how many events AdminService.ReadStream reads without a
-// limit.
+// defaultPage is how many events read reads without -limit.
 const defaultPage = 100
 
 func (c *cli) readFlags(fs *flag.FlagSet) {
@@ -99,38 +98,43 @@ func (c *cli) readFlags(fs *flag.FlagSet) {
 
 func (c *cli) read(ctx context.Context, args []string) error {
 	if c.limit > math.MaxUint32 {
-		return fmt.Errorf("the limit %d is above %d", c.limit, uint32(math.MaxUint32))
+		return badArgument(fmt.Sprintf("the limit %d is above %d", c.limit, uint32(math.MaxUint32)))
 	}
+	limit := cmp.Or(c.limit, defaultPage)
 	res, err := c.admin().ReadStream(ctx, urdrv1.ReadStreamRequest_builder{
 		StreamType: args[0],
 		StreamId:   args[1],
 		After:      c.after,
-		Limit:      uint32(c.limit),
+		Limit:      uint32(limit),
 	}.Build())
 	if err != nil {
 		return err
 	}
-	types, reflectErr := c.eventTypes(ctx, res.GetEvents())
-	if c.json {
-		if reflectErr != nil {
-			return fmt.Errorf("printing the events as JSON needs their protos, which reading over gRPC reflection failed for (leave out -json to see them undecoded): %w", reflectErr)
-		}
-		return c.printJSON(res, protojson.MarshalOptions{Resolver: types})
+	events := res.GetEvents()
+	types, reflectErr := c.eventTypes(ctx, events)
+	if reflectErr != nil && c.json {
+		return fmt.Errorf("printing the events as JSON needs their protos (leave out -json to see them undecoded): %w", reflectErr)
 	}
 	if reflectErr != nil {
-		_, _ = fmt.Fprintf(c.stderr, "urdr: the events are shown undecoded: reading their protos over gRPC reflection failed: %v\n", reflectErr)
+		_, _ = fmt.Fprintf(c.stderr, "urdr: some events are shown undecoded: %v\n", reflectErr)
 	}
-	w := c.table("VERSION", "POSITION", "RECORDED_AT", "COMMAND", "ACTOR", "EVENT")
-	for _, e := range res.GetEvents() {
-		md := e.GetMetadata()
-		row(w, e.GetVersion(), e.GetPosition(), e.GetRecordedAt().AsTime().Format(time.RFC3339Nano),
-			md.GetCommand(), md.GetActor(), decodeEvent(types, e))
+	if c.json {
+		err = c.printJSON(res, protojson.MarshalOptions{Resolver: types})
+	} else {
+		w := c.table("VERSION", "POSITION", "RECORDED_AT", "COMMAND", "ACTOR", "EVENT")
+		for _, e := range events {
+			md := e.GetMetadata()
+			row(w, e.GetVersion(), e.GetPosition(), e.GetRecordedAt().AsTime().Format(time.RFC3339Nano),
+				md.GetCommand(), md.GetActor(), decodeEvent(types, e))
+		}
+		err = w.Flush()
 	}
-	if err := w.Flush(); err != nil {
+	if err != nil {
 		return err
 	}
-	if events := res.GetEvents(); len(events) > 0 && uint64(len(events)) == cmp.Or(c.limit, defaultPage) {
-		_, _ = fmt.Fprintf(c.stderr, "urdr: more events may follow: read -after %d\n", events[len(events)-1].GetVersion())
+	if len(events) > 0 && uint64(len(events)) == limit {
+		_, _ = fmt.Fprintf(c.stderr, "urdr: more events may follow: urdr read -after %d -limit %d -- %s %s\n",
+			events[len(events)-1].GetVersion(), limit, args[0], args[1])
 	}
 	return nil
 }
