@@ -169,10 +169,17 @@ func (c *cli) read(ctx context.Context, cmd *ucli.Command) error {
 	}
 	if len(events) > 0 && len(events) == int(limit) {
 		last := events[len(events)-1].GetEvent().GetVersion()
-		next := fmt.Sprintf("urdr read --after %d --limit %d", last, limit)
-		if newest {
-			next = fmt.Sprintf("urdr read --newest --before %d --limit %d", last, limit)
+		next := fmt.Sprintf("urdr read --after %d", last)
+		if before := cmd.Uint64("before"); before != 0 {
+			next += fmt.Sprintf(" --before %d", before)
 		}
+		if newest {
+			next = fmt.Sprintf("urdr read --newest --before %d", last)
+			if after := cmd.Uint64("after"); after != 0 {
+				next += fmt.Sprintf(" --after %d", after)
+			}
+		}
+		next += fmt.Sprintf(" --limit %d", limit)
 		if c.json {
 			next += " --json"
 		}

@@ -1,8 +1,8 @@
 // Package adminsvc implements urdr.v1.AdminService on a store, once for
 // both of the ways it is served: by an application's admin server
-// (urdr.AdminServer), which knows the application's types, and by the urdr
-// command's admin console, which reads the database alone. What differs
-// between them comes in through App.
+// (urdr.AdminServer), which knows the application's types, and by a
+// console reading the database alone. What differs between them comes in
+// through App.
 package adminsvc
 
 import (
@@ -336,12 +336,11 @@ func (s *Service) ReadStream(ctx context.Context, req *urdrv1.ReadStreamRequest)
 func (s *Service) GetEvent(ctx context.Context, req *urdrv1.GetEventRequest) (*urdrv1.GetEventResponse, error) {
 	r, err := s.store.Event(ctx, req.GetPosition())
 	switch {
-	case errors.Is(err, store.ErrUnknownPosition):
-		return nil, connect.Errorf(connect.CodeNotFound, "no event is at %d", req.GetPosition())
+	case errors.Is(err, store.ErrUnknownPosition) || err == nil && !s.app.Readable(r.Stream.Type):
+		// An event that cannot be read is not told apart from none.
+		return nil, connect.Errorf(connect.CodeNotFound, "no event that can be read is at %d", req.GetPosition())
 	case err != nil:
 		return nil, engine.Failure(err)
-	case !s.app.Readable(r.Stream.Type):
-		return nil, notReadable(r.Stream.Type)
 	}
 	e, err := s.app.Event(r)
 	if err != nil {

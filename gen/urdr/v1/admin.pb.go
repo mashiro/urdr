@@ -820,6 +820,7 @@ func (x *GetStatusResponse) SetOverdue(v uint32) {
 type GetStatusResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
+	// The background projections and the reactors, by name.
 	Projections []*Progress
 	Reactors    []*Progress
 	// Scheduled commands that are due and not yet run.
@@ -2713,13 +2714,12 @@ type AdminEvent_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	Event *Event
-	// The event's union as JSON with the proto field names, e.g.
-	// {"item_added": {"sku": "a", "quantity": 1}}; empty when the service
-	// has no descriptor for it.
+	// The event's union in proto3 JSON, e.g.
+	// {"itemAdded": {"sku": "a", "quantity": 1}}; empty when the service has
+	// no descriptor for it or its union has no such case.
 	Json string
 	// Whether json is upcast: false when the service decodes the events with
-	// the descriptors the application recorded (urdr admin), which cannot
-	// upcast.
+	// the descriptors the application recorded, which cannot upcast.
 	Upcast bool
 }
 

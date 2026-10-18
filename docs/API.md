@@ -905,9 +905,9 @@ listing and retrying skipped events, and reading the events of the stream
 types `urdr.AdminStreams(carts)` names (none without it): a page of a
 stream's (`ReadStream`, between versions `after` and `before`, the newest
 first with `newest`) or one event by its position (`GetEvent`). Each event
-comes with its union, upcast, as JSON with the proto field names
-(`AdminEvent.json`, e.g. `{"item_added": {"sku": "a", "quantity": 1}}`), so
-that a client needs no copy of the protos. What it reports
+comes with its union, upcast, in proto3 JSON (`AdminEvent.json`, e.g.
+`{"itemAdded": {"sku": "a", "quantity": 1}}`), so that a client needs no
+copy of the protos. What it reports
 and does goes through the database, so it acts on every process running
 the application; `GetApplication` alone reports the serving process's
 own registrations, which differ from other processes' during a rolling

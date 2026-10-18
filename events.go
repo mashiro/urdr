@@ -177,7 +177,8 @@ func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventSe
 }
 
 // admin returns a stored event as AdminService returns it: with its
-// union, upcast, as JSON.
+// union, upcast, as JSON, unless it is of a case the union does not have
+// (an event a newer process appended), which JSON would show as empty.
 func (x exposure) admin(r store.Record) (*urdrv1.AdminEvent, error) {
 	e, err := x.decode(r)
 	if err != nil {
@@ -187,9 +188,11 @@ func (x exposure) admin(r store.Record) (*urdrv1.AdminEvent, error) {
 	if err != nil {
 		return nil, err
 	}
-	json, err := protojson.MarshalOptions{UseProtoNames: true, EmitDefaultValues: true}.Marshal(e)
-	if err != nil {
-		return nil, err
+	var json []byte
+	if len(e.ProtoReflect().GetUnknown()) == 0 {
+		if json, err = (protojson.MarshalOptions{EmitDefaultValues: true}).Marshal(e); err != nil {
+			return nil, err
+		}
 	}
 	return urdrv1.AdminEvent_builder{Event: x.event(r, data), Json: string(json), Upcast: true}.Build(), nil
 }

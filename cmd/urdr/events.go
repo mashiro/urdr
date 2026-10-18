@@ -36,7 +36,9 @@ func compact(b []byte) string {
 func eventJSON(e *urdrv1.AdminEvent) (map[string]any, error) {
 	e = proto.CloneOf(e)
 	a := e.GetEvent().GetEvent()
-	e.GetEvent().ClearEvent()
+	if e.HasEvent() {
+		e.GetEvent().ClearEvent()
+	}
 	b, err := protojson.MarshalOptions{EmitUnpopulated: true}.Marshal(e)
 	if err != nil {
 		return nil, err

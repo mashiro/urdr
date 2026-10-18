@@ -2,6 +2,8 @@ package urdr_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
 	"reflect"
 	"testing"
 
@@ -77,4 +79,42 @@ func TestAdminServiceReadsTheEventsAsJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantJSON(t, page.GetEvents()[0], `{"deposited": {"amount": "1"}}`)
+}
+
+func TestAdminServiceGivesNoJSONForACaseTheUnionDoesNotHave(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	f.migrate(t)
+	client := adminClient(t, f)
+	last := deposits(t, f, 1)
+	// As if a newer process appended an event of case 99 (= 1).
+	unknown := fmt.Sprintf(`UPDATE urdr_events SET data = '\x980601'::bytea WHERE position = %d`, last.Position)
+	if os.Getenv("URDR_TEST_STORE") == "sqlite" {
+		unknown = fmt.Sprintf(`UPDATE urdr_events SET data = X'980601' WHERE position = %d`, last.Position)
+	}
+	if _, err := f.db.ExecContext(ctx, unknown); err != nil {
+		t.Fatal(err)
+	}
+	got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: last.Position}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := got.GetEvent(); e.GetJson() != "" || string(e.GetEvent().GetEvent().GetValue()) != "\x98\x06\x01" {
+		t.Errorf("event = %v, want no json and the event's bytes", e)
+	}
+}
+
+func TestAdminServiceReadsNoEventOfADeletedStream(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	f.migrate(t)
+	client := adminClient(t, f)
+	last := deposits(t, f, 1)
+	if err := f.accounts.Delete(ctx, "1"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: last.Position}.Build())
+	wantCode(t, err, connect.CodeNotFound)
 }

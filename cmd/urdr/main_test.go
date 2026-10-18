@@ -444,6 +444,15 @@ func TestReadPrintsTheEventsTheServiceDecoded(t *testing.T) {
 	if r := f.readReqs[1]; !r.GetNewest() || r.GetBefore() != 9 {
 		t.Errorf("request = %v, want the newest before 9", r)
 	}
+	// The next page keeps the range's other end.
+	code, _, stderr = urdr(t, "read", "--after", "1", "--before", "9", "--limit", "3", "--addr", addr, "account", "42")
+	if code != 0 || !strings.Contains(stderr, "urdr read --after 3 --before 9 --limit 3") {
+		t.Errorf("--before: exit code %d, stderr %q", code, stderr)
+	}
+	code, _, stderr = urdr(t, "read", "--newest", "--after", "1", "--before", "9", "--limit", "3", "--addr", addr, "account", "42")
+	if code != 0 || !strings.Contains(stderr, "urdr read --newest --before 3 --after 1 --limit 3") {
+		t.Errorf("--newest --after: exit code %d, stderr %q", code, stderr)
+	}
 }
 
 func TestReadPrintsJSONWithTheEventsDecoded(t *testing.T) {

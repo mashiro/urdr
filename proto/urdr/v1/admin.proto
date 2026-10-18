@@ -97,6 +97,7 @@ message Reactor {
 message GetStatusRequest {}
 
 message GetStatusResponse {
+  // The background projections and the reactors, by name.
   repeated Progress projections = 1;
   repeated Progress reactors = 2;
   // Scheduled commands that are due and not yet run.
@@ -282,12 +283,11 @@ message GetEventResponse {
 // An event as AdminService returns it.
 message AdminEvent {
   Event event = 1;
-  // The event's union as JSON with the proto field names, e.g.
-  // {"item_added": {"sku": "a", "quantity": 1}}; empty when the service
-  // has no descriptor for it.
+  // The event's union in proto3 JSON, e.g.
+  // {"itemAdded": {"sku": "a", "quantity": 1}}; empty when the service has
+  // no descriptor for it or its union has no such case.
   string json = 2;
   // Whether json is upcast: false when the service decodes the events with
-  // the descriptors the application recorded (urdr admin), which cannot
-  // upcast.
+  // the descriptors the application recorded, which cannot upcast.
   bool upcast = 3;
 }
