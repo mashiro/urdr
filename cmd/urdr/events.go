@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -150,4 +151,28 @@ func (c *cli) watch(_ context.Context, cmd *ucli.Command) error {
 			return err
 		}
 	}
+}
+
+func (c *cli) state(ctx context.Context, cmd *ucli.Command) error {
+	streamType, streamID := cmd.StringArg("stream-type"), cmd.StringArg("stream-id")
+	res, err := c.admin().GetStreamState(ctx, urdrv1.GetStreamStateRequest_builder{
+		StreamType: streamType, StreamId: streamID, Version: cmd.Uint64("version"),
+	}.Build())
+	if err != nil {
+		return err
+	}
+	if c.json {
+		b, err := json.MarshalIndent(map[string]any{"version": strconv.FormatUint(res.GetVersion(), 10), "state": json.RawMessage(res.GetJson())}, "", "  ")
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(c.stdout, "%s\n", b)
+		return err
+	}
+	var state bytes.Buffer
+	if err := json.Indent(&state, []byte(res.GetJson()), "", "  "); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(c.stdout, "%s-%s at version %d:\n%s\n", streamType, streamID, res.GetVersion(), state.String())
+	return err
 }

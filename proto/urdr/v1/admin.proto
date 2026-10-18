@@ -38,6 +38,10 @@ service AdminService {
   rpc ReadStream(ReadStreamRequest) returns (ReadStreamResponse);
   // An event, by its position.
   rpc GetEvent(GetEventRequest) returns (GetEventResponse);
+  // A stream's state at a version, as the application folds its events.
+  // Only the application's admin server can, which has the code; urdr
+  // admin answers Unimplemented.
+  rpc GetStreamState(GetStreamStateRequest) returns (GetStreamStateResponse);
   // The latest events of the stream types it can read, then each event
   // appended after them, as it is appended, until the client goes or the
   // server stops.
@@ -326,6 +330,21 @@ message GetEventRequest {
 
 message GetEventResponse {
   AdminEvent event = 1;
+}
+
+message GetStreamStateRequest {
+  string stream_type = 1;
+  string stream_id = 2;
+  // The version to fold the events up to; 0 for the latest.
+  uint64 version = 3;
+}
+
+message GetStreamStateResponse {
+  // The state in JSON: as the stream type encodes its snapshots when that
+  // is JSON, or else as encoding/json writes it (its exported fields).
+  string json = 1;
+  // The version the state is at.
+  uint64 version = 2;
 }
 
 message WatchEventsRequest {
