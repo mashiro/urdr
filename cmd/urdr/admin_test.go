@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/mashiro/urdr/sqlite/sqlitetest"
 )
@@ -70,6 +73,42 @@ func TestAdminServesTheDatabaseUntilInterrupted(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "scheduled commands overdue: 0") {
 		t.Errorf("status stdout = %q", stdout)
+	}
+}
+
+func TestAdminAuthenticatesTheUsersOfTheHtpasswdFiles(t *testing.T) {
+	t.Parallel()
+	db := "sqlite:" + sqliteDatabase(t, "urdr.db")
+	hash, err := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := filepath.Join(t.TempDir(), "ops.htpasswd")
+	if err := os.WriteFile(ops, []byte("alice:"+string(hash)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--operators", ops}, "give --auth basic"},
+		{[]string{"--auth", "basic", "--operators", ops, "--actor", "ops"}, "--actor is not used with --auth basic"},
+		{[]string{"--auth", "oidc", "--actor", "ops"}, "--auth oidc: want basic"},
+		{[]string{"--auth", "basic"}, "no user"},
+	} {
+		code, _, stderr := urdr(t, append([]string{"admin", "--db", db, "--listen", "127.0.0.1:0"}, tc.args...)...)
+		if code == 0 || !strings.Contains(stderr, tc.want) {
+			t.Errorf("%q: exit code %d, stderr %q, want %q", tc.args, code, stderr, tc.want)
+		}
+	}
+
+	addr := startAdmin(t, "--db", db, "--auth", "basic", "--operators", ops)
+	basic := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("alice:secret"))
+	if code, _, stderr := urdr(t, "--addr", addr, "-H", basic, "status"); code != 0 {
+		t.Errorf("status as alice: exit code %d: %s", code, stderr)
+	}
+	if code, _, _ := urdr(t, "--addr", addr, "status"); code == 0 {
+		t.Error("status without a password succeeded")
 	}
 }
 

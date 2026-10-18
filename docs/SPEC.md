@@ -218,9 +218,10 @@ without the application, by `urdr admin` from the database alone:
 everything it reports and does goes through the database already, and it
 decodes the events with the descriptors the application's processes
 recorded there; a stream's state, which only the application's code folds,
-is the one thing it cannot show. An application can serve gRPC server
-reflection, so that generic tools such as `grpcurl` call its services
-without a copy of the protos.
+is the one thing it cannot show. It can authenticate who uses it,
+recording them as who requested what and letting some only read. An
+application can serve gRPC server reflection, so that generic tools such
+as `grpcurl` call its services without a copy of the protos.
 
 ## 9. Keeping scale-out possible
 

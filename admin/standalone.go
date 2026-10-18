@@ -32,6 +32,7 @@ type Option func(*config)
 
 type config struct {
 	actor string
+	auth  Auth
 	hosts []string
 	// named is whether only the hosts are answered (WithOnlyHosts).
 	named    bool
@@ -39,10 +40,24 @@ type config struct {
 }
 
 // WithActor sets who the rebuilds, retries, resumes, skips and
-// unschedulings are recorded as requested by: a label the operator chooses, not a proof of who they
-// are.
+// unschedulings are recorded as requested by: a label the operator
+// chooses, not a proof of who they are.
 func WithActor(name string) Option {
 	return func(c *config) { c.actor = name }
+}
+
+// WithAuth makes Standalone serve only the requests the auth
+// authenticates, the console's files too, and refuse the others. The
+// user it authenticates is who the rebuilds, retries, resumes, skips and
+// unschedulings are recorded as requested by, and a user who is not an
+// operator is refused what changes the application, as WithReadOnly
+// refuses it. WithAuth panics on the zero Auth, and Standalone panics
+// when WithActor is given too.
+func WithAuth(a Auth) Option {
+	if a.authenticate == nil {
+		panic("admin: WithAuth given the zero Auth: make it with BasicAuth")
+	}
+	return func(c *config) { c.auth = a }
 }
 
 // WithHosts makes Standalone answer requests for the host names too (the
@@ -70,7 +85,7 @@ func WithOnlyHosts(names ...string) Option {
 
 // WithReadOnly makes Standalone refuse what changes the application
 // (rebuilding, resuming, skipping, retrying and canceling) with
-// PermissionDenied.
+// PermissionDenied, to every user.
 func WithReadOnly() Option {
 	return func(c *config) { c.readOnly = true }
 }
@@ -95,16 +110,19 @@ func Standalone(s store.Store, opts ...Option) http.Handler {
 	if c.named && len(c.hosts) == 0 {
 		panic("admin: WithOnlyHosts names no host to answer")
 	}
-	var interceptors []connect.ServerInterceptor
-	if c.readOnly {
-		interceptors = append(interceptors, readOnly)
+	if c.auth.authenticate != nil && c.actor != "" {
+		panic("admin: WithActor given with WithAuth, whose users are the actors")
 	}
-	srv := connect.NewServer(interceptors...)
+	srv := connect.NewServer(c.refuse)
 	urdrv1connect.RegisterAdminServiceHandler(srv, adminsvc.New(s, &standalone{store: s, actor: c.actor, engine: engine.New(s)}))
 	mux := http.NewServeMux()
 	connecthttp.Mount(mux, srv)
 	mux.Handle("/", consoleHandler("/", "standalone"))
-	return adminsvc.AllowHosts(mux, func(host string) bool {
+	var h http.Handler = mux
+	if c.auth.authenticate != nil {
+		h = authenticated(mux, c.auth)
+	}
+	return adminsvc.AllowHosts(h, func(host string) bool {
 		return !c.named && adminsvc.Local(host) || adminsvc.Named(host, c.hosts)
 	}, "allow it with WithHosts or WithOnlyHosts (urdr admin --allow-host)")
 }
@@ -249,7 +267,7 @@ func (a *standalone) Events(ctx context.Context) (adminsvc.Events, error) {
 
 // Resume implements adminsvc.App.
 func (a *standalone) Resume(ctx context.Context, projection string) error {
-	err := a.store.Resume(ctx, projection, a.actor)
+	err := a.store.Resume(ctx, projection, a.Actor(ctx))
 	if errors.Is(err, store.ErrNotStopped) {
 		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has not stopped", projection)
 	}
@@ -261,7 +279,7 @@ func (a *standalone) Resume(ctx context.Context, projection string) error {
 
 // SkipFailed implements adminsvc.App.
 func (a *standalone) SkipFailed(ctx context.Context, projection string, position uint64) error {
-	err := a.store.SkipFailed(ctx, projection, position, a.actor)
+	err := a.store.SkipFailed(ctx, projection, position, a.Actor(ctx))
 	switch {
 	case errors.Is(err, store.ErrNotStopped) && position != 0:
 		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has not stopped on the event at %d", projection, position)
@@ -273,8 +291,12 @@ func (a *standalone) SkipFailed(ctx context.Context, projection string, position
 	return nil
 }
 
-// Actor implements adminsvc.App: WithActor's name.
-func (a *standalone) Actor(context.Context) string {
+// Actor implements adminsvc.App: the user WithAuth authenticated, or
+// WithActor's name.
+func (a *standalone) Actor(ctx context.Context) string {
+	if u, ok := userFrom(ctx); ok {
+		return u.name
+	}
 	return a.actor
 }
 
@@ -348,17 +370,23 @@ func (m *message) json(data []byte) string {
 	return json
 }
 
-// readOnly refuses the RPCs that change the application.
-func readOnly(next connect.ServerFunc) connect.ServerFunc {
+// refuse refuses the RPCs that change the application, with
+// WithReadOnly, and to a user WithAuth does not name an operator.
+func (c *config) refuse(next connect.ServerFunc) connect.ServerFunc {
 	return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
 		if slices.Contains(changes, spec.Procedure) {
-			return connect.Errorf(connect.CodePermissionDenied, "the admin server is read-only")
+			if c.readOnly {
+				return connect.Errorf(connect.CodePermissionDenied, "the admin server is read-only")
+			}
+			if u, ok := userFrom(ctx); ok && !u.operator {
+				return connect.Errorf(connect.CodePermissionDenied, "%s may only read: they are not an operator", u.name)
+			}
 		}
 		return next(ctx, spec, stream)
 	}
 }
 
-// changes are the procedures readOnly refuses.
+// changes are the procedures refuse refuses.
 var changes = []string{
 	urdrv1connect.AdminServiceRebuildProjectionProcedure,
 	urdrv1connect.AdminServiceResumeProjectionProcedure,

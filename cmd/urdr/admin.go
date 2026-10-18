@@ -37,8 +37,11 @@ func (c *cli) adminCommand() *ucli.Command {
 			&ucli.StringFlag{Name: "listen", Value: "127.0.0.1:8090", Usage: "serve at this `address`"},
 			&ucli.StringSliceFlag{Name: "allow-host",
 				Usage: "answer requests for this host `name` too, besides IP addresses and localhost (instead of them, when --listen is not a loopback address); repeatable"},
-			&ucli.StringFlag{Name: "actor", Value: osUser(), Usage: "who the rebuilds, retries, resumes and skips are recorded as requested by"},
+			&ucli.StringFlag{Name: "actor", Value: osUser(), Usage: "who the rebuilds, retries, resumes and skips are recorded as requested by, without --auth"},
 			&ucli.BoolFlag{Name: "read-only", Usage: "refuse rebuilding, resuming, skipping, retrying and canceling"},
+			&ucli.StringFlag{Name: "auth", Usage: "authenticate who uses it by this `method`, and record them as who requested what: basic (HTTP Basic authentication, with --operators and --viewers)"},
+			&ucli.StringFlag{Name: "operators", Usage: "with --auth basic, the htpasswd `file` (bcrypt, htpasswd -B) of the users who may operate"},
+			&ucli.StringFlag{Name: "viewers", Usage: "with --auth basic, the htpasswd `file` (bcrypt, htpasswd -B) of the users who may only read"},
 			&ucli.BoolFlag{Name: "open", Usage: "open the console in a browser, at a loopback --listen"},
 		},
 	}
@@ -49,7 +52,23 @@ func (c *cli) serveAdmin(_ context.Context, cmd *ucli.Command) error {
 	// interrupted, and its errors are not --timeout's.
 	ctx := c.ctx
 	c.timeoutCtx = nil
-	opts := []admin.Option{admin.WithActor(cmd.String("actor"))}
+	var opts []admin.Option
+	switch method := cmd.String("auth"); {
+	case method == "" && (cmd.IsSet("operators") || cmd.IsSet("viewers")):
+		return errors.New("--operators and --viewers are the users of --auth basic: give --auth basic")
+	case method == "":
+		opts = append(opts, admin.WithActor(cmd.String("actor")))
+	case method != "basic":
+		return fmt.Errorf("--auth %s: want basic", method)
+	case cmd.IsSet("actor"):
+		return fmt.Errorf("--actor is not used with --auth %s, which records the users it authenticates", method)
+	default:
+		auth, err := admin.BasicAuth(cmd.String("operators"), cmd.String("viewers"))
+		if err != nil {
+			return err
+		}
+		opts = append(opts, admin.WithAuth(auth))
+	}
 	if cmd.Bool("read-only") {
 		opts = append(opts, admin.WithReadOnly())
 	}
