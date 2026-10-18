@@ -1,7 +1,8 @@
 // Command cart serves the example application, and its events for other
 // services to follow, on DATABASE_URL, at ADDR (":8080" by default), and
-// AdminService at 127.0.0.1:9090. It sends traces, metrics and logs over
-// OTLP as the OTEL_* environment variables say (urdrotel).
+// AdminService, with gRPC reflection, at 127.0.0.1:9090. It sends traces,
+// metrics and logs over OTLP as the OTEL_* environment variables say
+// (urdrotel).
 package main
 
 import (

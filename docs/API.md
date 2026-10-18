@@ -913,6 +913,32 @@ tricked into sending, reaches a loopback address.
 `app.AdminHandler(options...)` is the admin server's handler, for tests or
 an `http.Server` of your own.
 
+The `urdr` command (`go install github.com/mashiro/urdr/cmd/urdr@latest`)
+calls it from a terminal, at `-addr` (or `$URDR_ADDR`; `localhost:9090` by
+default), sending the headers `-H` names (e.g. the credentials the admin
+server's interceptor checks), and gives up after `-timeout` (a minute;
+`-timeout 0` for a long inline rebuild):
+
+```sh
+urdr status                          # every background projection and reactor
+urdr resume cart_totals              # also rebuild, skip, skipped, retry
+urdr read -after 10 cart 42          # a page of a stream's events, decoded
+urdr -json -H 'Authorization: Bearer ...' status
+```
+
+`urdr.ServeReflection()` serves gRPC server reflection: the services
+served and the protos of every type compiled into the program, so that
+`grpcurl`, `buf curl` and the `urdr` command can call the services and
+decode the events in responses without a copy of the protos; without it,
+`urdr read` shows the events undecoded (and `-json` fails). Reflection
+streams both ways, so it needs HTTP/2 (`app.Serve` and the admin server
+speak it unencrypted). Its RPC goes through the interceptors like the
+others; serve it to those who may see every type, on the admin server:
+
+```go
+urdr.AdminServer("127.0.0.1:9090", urdr.AdminStreams(carts), urdr.ServeReflection())
+```
+
 ## 10. The application
 
 ```go
@@ -951,6 +977,7 @@ What `app.Serve` serves is named by options:
 | `urdr.Service(<pkg>connect.Register<Service>Handler, impl)` | The same, by hand (`impl` typed as the `<Service>Handler` interface) |
 | `urdr.ServeEvents(streams...)` | `EventService` for the streams (§7) |
 | `urdr.AdminServer(addr, options...)` | `AdminService` (§9) on a second address, with the options given to it: `urdr.AdminStreams(streams...)` (the streams it reads) and `urdr.AllowHosts(names...)`, which only the admin server takes, and every other option here but `RunWith` |
+| `urdr.ServeReflection()` | gRPC server reflection (§9), for `grpcurl`, `buf curl` and the `urdr` command; usually given to `AdminServer` |
 | `urdr.HTTP(pattern, handler)` | A plain HTTP handler, e.g. a health check |
 | `urdr.Interceptors(...)` | Connect interceptors around every RPC, outermost first, inside the extensions' |
 | `urdr.WithoutValidation()` | Stops checking requests against their protovalidate rules |
@@ -961,10 +988,10 @@ What `app.Serve` serves is named by options:
 admin server, which `app.AdminHandler(options...)` serves. The options'
 types say where each goes: `Serve` and `Handler` take `urdr.ServeOption`s,
 `AdminServer` and `AdminHandler` take `urdr.AdminOption`s, and the options
-both servers serve (a service, `ServeEvents`, `HTTP`, `Interceptors`,
-`WithoutValidation`) are `urdr.HandlerOption`s, which are both. So
-`AdminStreams` outside the admin server, or `RunWith` or `AdminServer`
-inside it, does not compile. `AdminServer` without an address, or given
+both servers serve (a service, `ServeEvents`, `ServeReflection`, `HTTP`,
+`Interceptors`, `WithoutValidation`) are `urdr.HandlerOption`s, which are
+both. So `AdminStreams` outside the admin server, or `RunWith` or
+`AdminServer` inside it, does not compile. `AdminServer` without an address, or given
 twice, panics; to serve the admin server only when an address is set,
 append `AdminServer` to the options only then.
 
@@ -1150,6 +1177,7 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `Run`, `Settle` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
+| `github.com/mashiro/urdr/cmd/urdr` | The `urdr` command, operating an application through `AdminService` (§9) |
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService`, `AdminService` and the options |
 | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter (pgx) |

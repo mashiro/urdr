@@ -1,0 +1,428 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+	"connectrpc.com/grpcreflect/v2"
+	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	urdrtestv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+)
+
+// fakeAdmin answers AdminService's RPCs with fixed responses and records
+// the requests.
+type fakeAdmin struct {
+	urdrv1connect.UnimplementedAdminServiceHandler
+
+	// unknown adds an event of a type reflection does not know to a page.
+	unknown bool
+
+	mu          sync.Mutex
+	calls       []string
+	auth        []string
+	reflectAuth []string
+	readReqs    []*urdrv1.ReadStreamRequest
+}
+
+func (f *fakeAdmin) record(ctx context.Context, call string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, call)
+	if info, ok := connect.CallInfoForServerContext(ctx); ok {
+		f.auth = append(f.auth, info.RequestHeader().Get("Authorization"))
+	}
+}
+
+func (f *fakeAdmin) GetStatus(ctx context.Context, _ *urdrv1.GetStatusRequest) (*urdrv1.GetStatusResponse, error) {
+	f.record(ctx, "GetStatus")
+	return urdrv1.GetStatusResponse_builder{
+		Projections: []*urdrv1.Progress{
+			urdrv1.Progress_builder{Name: "ledger", Position: 12, Behind: 3, Lag: durationpb.New(1500 * time.Millisecond), Skipped: 1, Error: "no\ttable\n", Stopped: true}.Build(),
+		},
+		Reactors: []*urdrv1.Progress{
+			urdrv1.Progress_builder{Name: "mailer", Position: 15, Lag: durationpb.New(0)}.Build(),
+		},
+		Overdue: 2,
+	}.Build(), nil
+}
+
+func (f *fakeAdmin) RebuildProjection(ctx context.Context, req *urdrv1.RebuildProjectionRequest) (*urdrv1.RebuildProjectionResponse, error) {
+	f.record(ctx, "RebuildProjection "+req.GetName())
+	return &urdrv1.RebuildProjectionResponse{}, nil
+}
+
+func (f *fakeAdmin) ResumeProjection(ctx context.Context, req *urdrv1.ResumeProjectionRequest) (*urdrv1.ResumeProjectionResponse, error) {
+	f.record(ctx, "ResumeProjection "+req.GetName())
+	return &urdrv1.ResumeProjectionResponse{}, nil
+}
+
+func (f *fakeAdmin) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFailedEventRequest) (*urdrv1.SkipFailedEventResponse, error) {
+	f.record(ctx, "SkipFailedEvent "+req.GetName())
+	return &urdrv1.SkipFailedEventResponse{}, nil
+}
+
+func (f *fakeAdmin) ListSkippedEvents(ctx context.Context, req *urdrv1.ListSkippedEventsRequest) (*urdrv1.ListSkippedEventsResponse, error) {
+	f.record(ctx, "ListSkippedEvents "+req.GetName())
+	if req.GetName() != "ledger" {
+		return nil, connect.Errorf(connect.CodeNotFound, "no background projection is named %q", req.GetName())
+	}
+	return urdrv1.ListSkippedEventsResponse_builder{Events: []*urdrv1.SkippedEvent{
+		urdrv1.SkippedEvent_builder{Position: 7, Error: "bad amount", RecordedAt: timestamppb.New(time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC))}.Build(),
+	}}.Build(), nil
+}
+
+func (f *fakeAdmin) RetrySkippedEvent(ctx context.Context, req *urdrv1.RetrySkippedEventRequest) (*urdrv1.RetrySkippedEventResponse, error) {
+	f.record(ctx, "RetrySkippedEvent "+req.GetName()+" "+strconv.FormatUint(req.GetPosition(), 10))
+	return &urdrv1.RetrySkippedEventResponse{}, nil
+}
+
+func (f *fakeAdmin) ReadStream(ctx context.Context, req *urdrv1.ReadStreamRequest) (*urdrv1.ReadStreamResponse, error) {
+	f.record(ctx, "ReadStream "+req.GetStreamType()+" "+req.GetStreamId())
+	f.mu.Lock()
+	f.readReqs = append(f.readReqs, req)
+	f.mu.Unlock()
+	opened, err := anypb.New(urdrtestv1.AccountEvent_builder{Opened: urdrtestv1.Opened_builder{Email: "a@example.com"}.Build()}.Build())
+	if err != nil {
+		return nil, err
+	}
+	deposited, err := anypb.New(urdrtestv1.AccountEvent_builder{Deposited: urdrtestv1.Deposited_builder{Amount: 5}.Build()}.Build())
+	if err != nil {
+		return nil, err
+	}
+	at := timestamppb.New(time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC))
+	events := []*urdrv1.Event{
+		urdrv1.Event_builder{StreamType: "account", StreamId: req.GetStreamId(), Version: 1, Position: 4, RecordedAt: at, Event: opened,
+			Metadata: urdrv1.Metadata_builder{Command: "urdrtest.v1.OpenRequest", Actor: "alice"}.Build()}.Build(),
+		urdrv1.Event_builder{StreamType: "account", StreamId: req.GetStreamId(), Version: 2, Position: 9, RecordedAt: at, Event: deposited,
+			Metadata: urdrv1.Metadata_builder{Command: "urdrtest.v1.DepositRequest"}.Build()}.Build(),
+	}
+	if f.unknown {
+		events = append(events, urdrv1.Event_builder{StreamType: "account", StreamId: req.GetStreamId(), Version: 3, Position: 11, RecordedAt: at,
+			Event: &anypb.Any{TypeUrl: "type.googleapis.com/nothing.v1.Nothing", Value: []byte{8, 1}}}.Build())
+	}
+	return urdrv1.ReadStreamResponse_builder{Events: events}.Build(), nil
+}
+
+// serve serves the fake AdminService, and gRPC reflection if reflect, over
+// HTTP/1.1 and unencrypted HTTP/2 as the admin server does, and returns
+// its URL.
+func serve(t *testing.T, f *fakeAdmin, reflect bool) string {
+	t.Helper()
+	server := connect.NewServer(func(next connect.ServerFunc) connect.ServerFunc {
+		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+			if info, ok := connect.CallInfoForServerContext(ctx); ok && strings.HasPrefix(spec.Procedure, "/grpc.reflection.") {
+				f.mu.Lock()
+				f.reflectAuth = append(f.reflectAuth, info.RequestHeader().Get("Authorization"))
+				f.mu.Unlock()
+			}
+			return next(ctx, spec, stream)
+		}
+	})
+	urdrv1connect.RegisterAdminServiceHandler(server, f)
+	if reflect {
+		grpcreflect.Register(server)
+	}
+	mux := http.NewServeMux()
+	connecthttp.Mount(mux, server)
+	srv := httptest.NewUnstartedServer(mux)
+	srv.Config.Protocols = new(http.Protocols)
+	srv.Config.Protocols.SetHTTP1(true)
+	srv.Config.Protocols.SetUnencryptedHTTP2(true)
+	srv.Start()
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// urdr runs the command line and returns its exit code and output.
+func urdr(t *testing.T, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	code = run(t.Context(), args, &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
+// lines returns the lines of s with their runs of spaces made single.
+func lines(s string) []string {
+	var out []string
+	for l := range strings.Lines(s) {
+		out = append(out, strings.Join(strings.Fields(l), " "))
+	}
+	return out
+}
+
+func TestStatusPrintsATable(t *testing.T) {
+	t.Parallel()
+	addr := serve(t, &fakeAdmin{}, false)
+	code, stdout, stderr := urdr(t, "-addr", addr, "status")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	want := []string{
+		"KIND NAME POSITION BEHIND LAG SKIPPED STATE ERROR",
+		"projection ledger 12 3 1.5s 1 stopped no table",
+		"reactor mailer 15 0 0s 0 - -",
+		"",
+		"scheduled commands overdue: 2",
+	}
+	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestStatusPrintsJSON(t *testing.T) {
+	t.Parallel()
+	addr := serve(t, &fakeAdmin{}, false)
+	code, stdout, stderr := urdr(t, "status", "-json", "-addr", addr)
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	var got struct {
+		Projections []struct {
+			Name    string
+			Stopped bool
+		}
+		Reactors []struct {
+			Name    string
+			Stopped *bool
+		}
+		Overdue int
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("%v in %s", err, stdout)
+	}
+	if len(got.Projections) != 1 || got.Projections[0].Name != "ledger" || !got.Projections[0].Stopped ||
+		len(got.Reactors) != 1 || got.Reactors[0].Stopped == nil || got.Overdue != 2 {
+		t.Errorf("stdout = %s", stdout)
+	}
+}
+
+func TestCommandsSendTheirRequestsWithTheHeaders(t *testing.T) {
+	t.Parallel()
+	f := &fakeAdmin{}
+	addr := serve(t, f, false)
+	for _, args := range [][]string{
+		{"rebuild", "ledger"},
+		{"resume", "ledger"},
+		{"skip", "ledger"},
+		{"retry", "mailer", "7"},
+	} {
+		code, stdout, stderr := urdr(t, append([]string{"-addr", addr, "-H", "Authorization: Bearer secret"}, args...)...)
+		if code != 0 || stdout != "" || stderr != "" {
+			t.Errorf("%v: exit code %d, stdout %q, stderr %q", args, code, stdout, stderr)
+		}
+	}
+	want := []string{"RebuildProjection ledger", "ResumeProjection ledger", "SkipFailedEvent ledger", "RetrySkippedEvent mailer 7"}
+	if strings.Join(f.calls, "; ") != strings.Join(want, "; ") {
+		t.Errorf("calls = %q, want %q", f.calls, want)
+	}
+	if want := []string{"Bearer secret", "Bearer secret", "Bearer secret", "Bearer secret"}; !slices.Equal(f.auth, want) {
+		t.Errorf("Authorization = %q, want the -H header on every call", f.auth)
+	}
+}
+
+func TestReadSendsTheHeadersOverReflectionToo(t *testing.T) {
+	t.Parallel()
+	f := &fakeAdmin{}
+	addr := serve(t, f, true)
+	if code, _, stderr := urdr(t, "-addr", addr, "-H", "Authorization: Bearer secret", "read", "account", "42"); code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	if len(f.reflectAuth) == 0 || f.reflectAuth[0] != "Bearer secret" {
+		t.Errorf("Authorization over reflection = %q, want the -H header", f.reflectAuth)
+	}
+}
+
+func TestACommandGivesUpAfterTheTimeout(t *testing.T) {
+	t.Parallel()
+	// A server that takes connections and never answers.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+		}
+	}()
+	code, _, stderr := urdr(t, "-addr", l.Addr().String(), "-timeout", "100ms", "status")
+	if code != 1 || !strings.Contains(stderr, "deadline_exceeded") || !strings.Contains(stderr, "-timeout 100ms") {
+		t.Errorf("exit code %d, stderr %q", code, stderr)
+	}
+}
+
+func TestSkippedListsTheEvents(t *testing.T) {
+	t.Parallel()
+	addr := serve(t, &fakeAdmin{}, false)
+	code, stdout, stderr := urdr(t, "-addr", addr, "skipped", "ledger")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	want := "POSITION RECORDED_AT ERROR\n7 2026-10-18T01:02:03Z bad amount"
+	if got := strings.Join(lines(stdout), "\n"); got != want {
+		t.Errorf("stdout =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestAFailedCallExitsWithItsError(t *testing.T) {
+	t.Parallel()
+	addr := serve(t, &fakeAdmin{}, false)
+	code, stdout, stderr := urdr(t, "-addr", addr, "skipped", "nothing")
+	if code != 1 || stdout != "" || !strings.Contains(stderr, `not_found: no background projection is named "nothing"`) {
+		t.Errorf("exit code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestReadDecodesTheEventsOverReflection(t *testing.T) {
+	t.Parallel()
+	f := &fakeAdmin{}
+	addr := serve(t, f, true)
+	code, stdout, stderr := urdr(t, "read", "account", "42", "-after", "3", "-limit", "2", "-addr", addr)
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	got := lines(stdout)
+	want := []string{
+		"VERSION POSITION RECORDED_AT COMMAND ACTOR EVENT",
+		`1 4 2026-10-18T01:02:03Z urdrtest.v1.OpenRequest alice {"opened":{"email":"a@example.com"}}`,
+		`2 9 2026-10-18T01:02:03Z urdrtest.v1.DepositRequest - {"deposited":{"amount":"5"}}`,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if want := "urdr: more events may follow: urdr read -after 2 -limit 2 -- account 42\n"; stderr != want {
+		t.Errorf("stderr = %q, want where the next page starts", stderr)
+	}
+	if r := f.readReqs[0]; r.GetAfter() != 3 || r.GetLimit() != 2 {
+		t.Errorf("request = %v", r)
+	}
+}
+
+func TestReadPrintsJSONWithTheDecodedEvents(t *testing.T) {
+	t.Parallel()
+	addr := serve(t, &fakeAdmin{}, true)
+	code, stdout, stderr := urdr(t, "-json", "-addr", addr, "read", "account", "42")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	var got struct {
+		Events []struct {
+			Version string
+			Event   map[string]any
+		}
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("%v in %s", err, stdout)
+	}
+	if len(got.Events) != 2 || got.Events[0].Event["@type"] != "type.googleapis.com/urdrtest.v1.AccountEvent" || got.Events[0].Event["opened"] == nil {
+		t.Errorf("stdout = %s", stdout)
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q, want nothing for a page that is not full", stderr)
+	}
+}
+
+func TestReadShowsTheEventsUndecodedWithoutReflection(t *testing.T) {
+	t.Parallel()
+	addr := serve(t, &fakeAdmin{}, false)
+	code, stdout, stderr := urdr(t, "-addr", addr, "read", "account", "42")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	if !strings.Contains(stdout, "urdrtest.v1.AccountEvent (") || strings.Contains(stdout, "opened") {
+		t.Errorf("stdout = %s, want the events undecoded", stdout)
+	}
+	if !strings.Contains(stderr, "over gRPC reflection: unimplemented") {
+		t.Errorf("stderr = %q, want why the events are undecoded", stderr)
+	}
+
+	code, stdout, stderr = urdr(t, "-addr", addr, "-json", "read", "account", "42")
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "leave out -json") {
+		t.Errorf("-json: exit code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestAWrongCommandLineExitsWithUsage(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{
+		{},
+		{"nothing"},
+		{"rebuild"},
+		{"retry", "mailer"},
+		{"read", "account", "42", "-limit", "x"},
+		{"-H", "no colon", "status"},
+		{"read", "-limit", "4294967296", "account", "42"},
+		{"retry", "mailer", "seven"},
+		{"-H", "Bad Name: v", "status"},
+		{"help", "read", "extra"},
+		{"status", "extra"},
+	} {
+		code, stdout, stderr := urdr(t, args...)
+		if code != 2 || stdout != "" || !strings.Contains(stderr, "usage: urdr") {
+			t.Errorf("%q: exit code %d, stdout %q, stderr %q", args, code, stdout, stderr)
+		}
+	}
+	if code, stdout, _ := urdr(t, "help"); code != 0 || !strings.Contains(stdout, "rebuild <projection>") {
+		t.Errorf("help: exit code %d, stdout %q", code, stdout)
+	}
+	if code, stdout, _ := urdr(t, "help", "read"); code != 0 || !strings.Contains(stdout, "usage: urdr read [flags] <stream type> <stream id>") {
+		t.Errorf("help read: exit code %d, stdout %q", code, stdout)
+	}
+	if code, stdout, _ := urdr(t, "help", "help"); code != 0 || !strings.Contains(stdout, "rebuild <projection>") {
+		t.Errorf("help help: exit code %d, stdout %q", code, stdout)
+	}
+}
+
+func TestReadDecodesTheEventsReflectionKnows(t *testing.T) {
+	t.Parallel()
+	addr := serve(t, &fakeAdmin{unknown: true}, true)
+	code, stdout, stderr := urdr(t, "-addr", addr, "read", "account", "42")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	if !strings.Contains(stdout, `{"opened":{"email":"a@example.com"}}`) || !strings.Contains(stdout, "type.googleapis.com/nothing.v1.Nothing (2 bytes)") {
+		t.Errorf("stdout = %s, want the known events decoded and the other not", stdout)
+	}
+	if !strings.Contains(stderr, "nothing.v1.Nothing") {
+		t.Errorf("stderr = %q, want the type reflection does not know", stderr)
+	}
+}
+
+func TestArgumentsAfterDashDashAreNotFlags(t *testing.T) {
+	t.Parallel()
+	f := &fakeAdmin{}
+	addr := serve(t, f, true)
+	code, _, stderr := urdr(t, "read", "-addr", addr, "--", "account", "-42")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	if r := f.readReqs[0]; r.GetStreamId() != "-42" {
+		t.Errorf("stream id = %q, want -42", r.GetStreamId())
+	}
+
+	_, _, stderr = urdr(t, "read", "-addr", addr, "-limit", "2", "account", "it's 42")
+	if want := `urdr: more events may follow: urdr read -after 2 -limit 2 -- account 'it'\''s 42'` + "\n"; stderr != want {
+		t.Errorf("stderr = %q, want %q", stderr, want)
+	}
+}

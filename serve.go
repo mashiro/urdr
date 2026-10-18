@@ -13,6 +13,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	"connectrpc.com/grpcreflect/v2"
 	"connectrpc.com/validate"
 
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
@@ -31,8 +32,9 @@ type ServeOption interface{ applyServe(*serveConfig) }
 type AdminOption interface{ applyAdmin(*serveConfig) }
 
 // HandlerOption is what both the application's server and the admin server
-// serve: a service, the events of streams, a plain HTTP handler, or
-// interceptors. It is a ServeOption and an AdminOption.
+// serve: a service, the events of streams, gRPC reflection, a plain HTTP
+// handler, interceptors, or WithoutValidation. It is a ServeOption and an
+// AdminOption.
 type HandlerOption func(*serveConfig)
 
 func (o HandlerOption) applyServe(c *serveConfig) { o(c) }
@@ -139,6 +141,21 @@ func AdminStreams(streams ...Exposed) AdminOption {
 // rebinds its own name to the admin server's address cannot call it.
 func AllowHosts(names ...string) AdminOption {
 	return adminOnly(func(c *serveConfig) { c.hosts = append(c.hosts, names...) })
+}
+
+// ServeReflection serves gRPC server reflection (grpc.reflection.v1 and
+// v1alpha): the services served, and the protos of every type compiled into
+// the program, so that grpcurl, buf curl and the urdr command can call the
+// services and decode their messages, the events in AdminService's and
+// EventService's responses among them, without a copy of the protos. Its
+// RPC streams both ways, so it needs HTTP/2, which Serve speaks
+// unencrypted, as does AdminServer. It goes through the interceptors like
+// every RPC; serve it only to those who may see every type, e.g. inside
+// AdminServer.
+func ServeReflection() HandlerOption {
+	return func(c *serveConfig) {
+		c.register = append(c.register, func(_ *App, s *connect.Server) { grpcreflect.Register(s) })
+	}
 }
 
 // Interceptors wraps every service's RPCs in the interceptors, outermost
