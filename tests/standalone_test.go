@@ -1,13 +1,19 @@
 package urdr_test
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/admin"
@@ -128,12 +134,44 @@ func TestStandaloneReadOnlyRefusesChanges(t *testing.T) {
 	client := standaloneClient(t, f, admin.WithReadOnly())
 	awaitRecorded(t, client)
 
-	_, err := client.RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "ledger"}.Build())
-	wantCode(t, err, connect.CodePermissionDenied)
-	_, err = client.ResumeProjection(ctx, urdrv1.ResumeProjectionRequest_builder{Name: "ledger"}.Build())
-	wantCode(t, err, connect.CodePermissionDenied)
 	if _, err := client.GetStatus(ctx, &urdrv1.GetStatusRequest{}); err != nil {
 		t.Errorf("GetStatus = %v", err)
+	}
+
+	// Every RPC is listed, so that a new one has to be classified.
+	changes := map[protoreflect.Name]bool{
+		"GetApplication":    false,
+		"GetStatus":         false,
+		"RebuildProjection": true,
+		"ResumeProjection":  true,
+		"SkipFailedEvent":   true,
+		"ListSkippedEvents": false,
+		"RetrySkippedEvent": true,
+		"ListRequests":      false,
+		"GetRequest":        false,
+		"CancelRequest":     true,
+		"ReadStream":        false,
+		"GetEvent":          false,
+	}
+	srv := httptest.NewServer(admin.Standalone(f.another(), admin.WithReadOnly()))
+	t.Cleanup(srv.Close)
+	methods := urdrv1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods()
+	for i := range methods.Len() {
+		m := methods.Get(i)
+		change, ok := changes[m.Name()]
+		if !ok {
+			t.Errorf("%s is not classified as a change or not", m.Name())
+			continue
+		}
+		res, err := srv.Client().Post(srv.URL+"/urdr.v1.AdminService/"+string(m.Name()), "application/json", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if refused := strings.Contains(string(body), "the admin server is read-only"); refused != change {
+			t.Errorf("%s: refused %v, want %v (status %d: %s)", m.Name(), refused, change, res.StatusCode, body)
+		}
 	}
 }
 
@@ -148,7 +186,7 @@ func TestStandaloneAnswersOnlyTheHostsItAllows(t *testing.T) {
 		refused []string
 	}{
 		{"by default", nil, []string{"localhost:8090", "127.0.0.1:8090", "[::1]:8090"}, []string{"attacker.example:8090", "admin.internal"}},
-		{"WithHosts", []admin.Option{admin.WithHosts("admin.internal")}, []string{"admin.internal", "Admin.Internal:8090"}, []string{"localhost:8090", "127.0.0.1:8090"}},
+		{"WithHosts", []admin.Option{admin.WithHosts("admin.internal")}, []string{"admin.internal", "Admin.Internal:8090", "localhost:8090", "10.0.0.5:8090", "[fd00::1]:8090"}, []string{"attacker.example:8090"}},
 	} {
 		srv := httptest.NewServer(admin.Standalone(f.another(), tc.opts...))
 		t.Cleanup(srv.Close)
@@ -177,4 +215,48 @@ func TestStandaloneAnswersOnlyTheHostsItAllows(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestStandaloneForgetsWhatNoProcessRecordsAnyMore(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	urdr.NewBackground(f.app, "ledger", urdr.WithReset(resetLedger))
+	f.migrate(t, ledgerTable)
+	run(t, f.app)
+	client := standaloneClient(t, f)
+	awaitRecorded(t, client)
+
+	// As if a deploy renamed old_ledger two hours ago, and a process
+	// running recent_ledger stopped half an hour ago.
+	for name, ago := range map[string]time.Duration{"old_ledger": 2 * time.Hour, "recent_ledger": 30 * time.Minute} {
+		data, err := proto.Marshal(urdrv1.Projection_builder{Name: name, Background: true, Rebuildable: true}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		insert := `INSERT INTO urdr_registry (kind, name, digest, data, version, first_seen_at, last_seen_at)
+			VALUES ('projection', $1, 'old', $2, '', now() - $3 * interval '1 second', now() - $3 * interval '1 second')`
+		args := []any{name, data, int64(ago / time.Second)}
+		if os.Getenv("URDR_TEST_STORE") == "sqlite" {
+			insert = `INSERT INTO urdr_registry (kind, name, digest, data, version, first_seen_at, last_seen_at) VALUES ('projection', ?1, 'old', ?2, '', ?3, ?3)`
+			args = []any{name, data, time.Now().Add(-ago).UnixMicro()}
+		}
+		if _, err := f.db.ExecContext(ctx, insert, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	status, err := client.GetStatus(ctx, &urdrv1.GetStatusRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, p := range status.GetProjections() {
+		names = append(names, p.GetName())
+	}
+	if slices.Sort(names); !slices.Equal(names, []string{"ledger", "recent_ledger"}) {
+		t.Errorf("projections in status = %v, want ledger and recent_ledger", names)
+	}
+	_, err = client.RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "old_ledger"}.Build())
+	wantCode(t, err, connect.CodeNotFound)
 }

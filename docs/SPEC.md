@@ -189,8 +189,11 @@ that appended it.
 
 Each process records what the application registered (its stream types
 with their event unions' descriptors, projections and reactors) in the
-database when it starts running, so that a console reading the database
-alone shows them and decodes the events.
+database when it starts running, and every ten minutes while it runs, so
+that a console reading the database alone shows them and decodes the
+events. What is last recorded more than an hour before the latest
+recording is taken as gone, as after a deploy renamed it; while the
+application is down, what it last ran stays.
 
 Operators see how far each background projection and reactor is (events
 behind, and how old the oldest of them is), whether one stopped, what was

@@ -18,6 +18,7 @@ import (
 	"google.golang.org/protobuf/types/descriptorpb"
 
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/internal/adminsvc"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
 )
@@ -110,17 +111,24 @@ func (a *App) registryEntries() []store.RegistryEntry {
 	return entries
 }
 
-// record records what the App registered in the database, retrying while
-// the database fails (it may not be migrated yet).
+// record records what the App registered in the database, and again
+// every adminsvc.RecordEvery until ctx ends, so that what no process runs
+// any more falls behind and is forgotten. It retries while the database
+// fails (it may not be migrated yet).
 func (a *App) record(ctx context.Context) {
 	entries := a.registryEntries()
-	for backoff := time.Second; ; backoff = min(backoff*2, time.Minute) {
-		err := a.engine.Store.Register(ctx, entries)
-		if err == nil || ctx.Err() != nil {
-			return
+	for {
+		for backoff := time.Second; ; backoff = min(backoff*2, time.Minute) {
+			err := a.engine.Store.Register(ctx, entries)
+			if err == nil || ctx.Err() != nil {
+				break
+			}
+			slog.WarnContext(ctx, "urdr: recording what the application registered failed; retrying", "in", backoff, "err", err)
+			if !engine.Sleep(ctx, backoff) {
+				return
+			}
 		}
-		slog.WarnContext(ctx, "urdr: recording what the application registered failed; retrying", "in", backoff, "err", err)
-		if !engine.Sleep(ctx, backoff) {
+		if !engine.Sleep(ctx, adminsvc.RecordEvery) {
 			return
 		}
 	}

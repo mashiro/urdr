@@ -12,27 +12,35 @@ import (
 	"github.com/mashiro/urdr/sqlite/sqlitetest"
 )
 
-// sqliteDatabase returns the path of a migrated SQLite database.
-func sqliteDatabase(t *testing.T) string {
+// sqliteDatabase returns the path of a migrated SQLite database with the
+// name in a temporary directory.
+func sqliteDatabase(t *testing.T, name string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "urdr.db")
+	path := filepath.Join(t.TempDir(), name)
 	if err := sqlitetest.Open(t, path).Migrate(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	return path
 }
 
-func TestAdminServesTheDatabaseUntilInterrupted(t *testing.T) {
-	t.Parallel()
-	path := sqliteDatabase(t)
+// startAdmin runs urdr admin with the arguments until the test ends, and
+// returns the address it serves at.
+func startAdmin(t *testing.T, args ...string) string {
+	t.Helper()
 	ctx, interrupt := context.WithCancel(t.Context())
 	r, w := io.Pipe()
 	exited := make(chan int, 1)
 	go func() {
-		code := run(ctx, []string{"admin", "--db", "sqlite:" + path, "--listen", "127.0.0.1:0"}, io.Discard, w)
+		code := run(ctx, append([]string{"admin", "--listen", "127.0.0.1:0"}, args...), io.Discard, w)
 		_ = w.Close()
 		exited <- code
 	}()
+	t.Cleanup(func() {
+		interrupt()
+		if code := <-exited; code != 0 {
+			t.Errorf("admin exit code = %d, want 0", code)
+		}
+	})
 	line, err := bufio.NewReader(r).ReadString('\n')
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +50,12 @@ func TestAdminServesTheDatabaseUntilInterrupted(t *testing.T) {
 	if !ok {
 		t.Fatalf("stderr = %q, want the address served", line)
 	}
+	return addr
+}
 
+func TestAdminServesTheDatabaseUntilInterrupted(t *testing.T) {
+	t.Parallel()
+	addr := startAdmin(t, "--db", "sqlite:"+sqliteDatabase(t, "urdr.db"))
 	code, stdout, stderr := urdr(t, "--addr", addr, "status")
 	if code != 0 {
 		t.Fatalf("status: exit code %d: %s", code, stderr)
@@ -50,30 +63,58 @@ func TestAdminServesTheDatabaseUntilInterrupted(t *testing.T) {
 	if !strings.Contains(stdout, "scheduled commands overdue: 0") {
 		t.Errorf("status stdout = %q", stdout)
 	}
+}
 
-	interrupt()
-	if code := <-exited; code != 0 {
-		t.Errorf("admin exit code = %d, want 0", code)
+func TestAdminAnswersTheHostsAllowedToo(t *testing.T) {
+	t.Parallel()
+	addr := startAdmin(t, "--db", "sqlite:"+sqliteDatabase(t, "urdr.db"), "--allow-host", "admin.internal")
+	for host, ok := range map[string]bool{"admin.internal": true, "localhost": true, "attacker.example": false} {
+		code, _, stderr := urdr(t, "--addr", addr, "-H", "Host: "+host, "status")
+		if (code == 0) != ok {
+			t.Errorf("Host %s: exit code %d, want success %v: %s", host, code, ok, stderr)
+		}
 	}
 }
 
-func TestAdminWantsTheHostsOfAnAddressNotLoopback(t *testing.T) {
+func TestAdminOpensAPathSQLiteWouldReadAsAURI(t *testing.T) {
 	t.Parallel()
-	code, _, stderr := urdr(t, "admin", "--db", "sqlite:"+sqliteDatabase(t), "--listen", "0.0.0.0:0")
-	if code == 0 || !strings.Contains(stderr, "--allow-host") {
-		t.Errorf("exit code %d, stderr %q; want an error naming --allow-host", code, stderr)
+	path := sqliteDatabase(t, "a#b?c%20d.db")
+	addr := startAdmin(t, "--db", "sqlite:"+path)
+	if code, _, stderr := urdr(t, "--addr", addr, "status"); code != 0 {
+		t.Fatalf("status: exit code %d: %s", code, stderr)
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), "a#b?c%20d.db") {
+			t.Errorf("file %s was created", e.Name())
+		}
 	}
 }
 
 func TestAdminCreatesNoDatabase(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "missing.db")
-	code, _, stderr := urdr(t, "admin", "--db", "sqlite:"+path, "--listen", "127.0.0.1:0")
+	dir := t.TempDir()
+	code, _, stderr := urdr(t, "admin", "--db", "sqlite:"+filepath.Join(dir, "a%20b#c.db"), "--listen", "127.0.0.1:0")
 	if code == 0 {
 		t.Errorf("exit code 0, want an error; stderr %q", stderr)
 	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Errorf("the database file exists: %v", err)
+	if entries, _ := os.ReadDir(dir); len(entries) > 0 {
+		t.Errorf("files were created: %v", entries)
+	}
+}
+
+func TestAdminRefusesADatabaseNotMigrated(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "empty.db")
+	if err := sqlitetest.Open(t, path).DB().PingContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := urdr(t, "admin", "--db", "sqlite:"+path, "--listen", "127.0.0.1:0")
+	if code == 0 || !strings.Contains(stderr, "not a migrated urdr database") {
+		t.Errorf("exit code %d, stderr %q", code, stderr)
 	}
 }
 

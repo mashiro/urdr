@@ -31,7 +31,6 @@ type Option func(*config)
 type config struct {
 	actor    string
 	hosts    []string
-	limited  bool
 	readOnly bool
 }
 
@@ -41,17 +40,13 @@ func WithActor(name string) Option {
 	return func(c *config) { c.actor = name }
 }
 
-// WithHosts makes Standalone answer requests for the host names alone
-// (the Host header, without its port; IP addresses too, written as the
-// header writes them). Without it, Standalone answers requests for IP
-// addresses and for localhost, as urdr.AdminServer does; either way it
-// refuses other names, so that a page that rebinds its name to the
-// server's address (DNS rebinding) cannot call it.
+// WithHosts makes Standalone answer requests for the host names too (the
+// Host header, without its port). It answers requests for IP addresses
+// and for localhost, as urdr.AdminServer does, and refuses other names, so
+// that a page that rebinds its name to the server's address (DNS
+// rebinding) cannot call it.
 func WithHosts(names ...string) Option {
-	return func(c *config) {
-		c.hosts = append(c.hosts, names...)
-		c.limited = true
-	}
+	return func(c *config) { c.hosts = append(c.hosts, names...) }
 }
 
 // WithReadOnly makes Standalone refuse what changes the application
@@ -83,10 +78,7 @@ func Standalone(s store.Store, opts ...Option) http.Handler {
 	mux := http.NewServeMux()
 	connecthttp.Mount(mux, srv)
 	return adminsvc.AllowHosts(mux, func(host string) bool {
-		if c.limited {
-			return adminsvc.Named(host, c.hosts)
-		}
-		return adminsvc.Local(host)
+		return adminsvc.Local(host) || adminsvc.Named(host, c.hosts)
 	}, "allow it with WithHosts (urdr admin --allow-host)")
 }
 
@@ -100,7 +92,9 @@ var _ adminsvc.App = (*standalone)(nil)
 
 // Application implements adminsvc.App: what the application's processes
 // recorded, each in the version in use (store.Store.Registry), with the
-// version of urdr of the one recorded last.
+// version of urdr of the one recorded last. It leaves out the stream
+// types, projections and reactors last recorded more than ForgetAfter
+// before the latest recording, which no process runs any more.
 func (a *standalone) Application(ctx context.Context) (*urdrv1.Application, error) {
 	entries, err := a.store.Registry(ctx)
 	if err != nil {
@@ -111,6 +105,14 @@ func (a *standalone) Application(ctx context.Context) (*urdrv1.Application, erro
 	for _, e := range entries {
 		if e.LastSeenAt.After(last.LastSeenAt) {
 			last = e
+		}
+	}
+	for _, e := range entries {
+		// What no process records any more is gone. A union stays: the
+		// descriptor in use is the one first seen last, which still reads
+		// the events after a rollback to an older one.
+		if e.Kind != store.KindUnion && last.LastSeenAt.Sub(e.LastSeenAt) > adminsvc.ForgetAfter {
+			continue
 		}
 		seen := timestamppb.New(e.LastSeenAt)
 		switch e.Kind {

@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/netip"
-	"os"
 	"os/user"
 	"strings"
 	"time"
@@ -35,7 +33,7 @@ func (c *cli) adminCommand() *ucli.Command {
 				Usage: "the application's database: a `url` postgres://... or sqlite:<path>"},
 			&ucli.StringFlag{Name: "listen", Value: "127.0.0.1:8090", Usage: "serve at this `address`"},
 			&ucli.StringSliceFlag{Name: "allow-host",
-				Usage: "answer requests for this host `name` too; repeatable; required when --listen is not a loopback address"},
+				Usage: "answer requests for this host `name` too, besides IP addresses and localhost; repeatable"},
 			&ucli.StringFlag{Name: "actor", Value: osUser(), Usage: "who the rebuilds and retries requested are recorded as requested by"},
 			&ucli.BoolFlag{Name: "read-only", Usage: "refuse rebuilding, resuming, skipping, retrying and canceling"},
 		},
@@ -44,22 +42,15 @@ func (c *cli) adminCommand() *ucli.Command {
 
 func (c *cli) serveAdmin(_ context.Context, cmd *ucli.Command) error {
 	// The command's context ends at --timeout; serving ends when
-	// interrupted.
+	// interrupted, and its errors are not --timeout's.
 	ctx := c.ctx
+	c.timeoutCtx = nil
 	opts := []admin.Option{admin.WithActor(cmd.String("actor"))}
 	if cmd.Bool("read-only") {
 		opts = append(opts, admin.WithReadOnly())
 	}
-	listen := cmd.String("listen")
-	hosts := cmd.StringSlice("allow-host")
-	switch {
-	case !loopback(listen) && len(hosts) == 0:
-		return fmt.Errorf("--listen %s is not a loopback address: name the hosts it answers for with --allow-host", listen)
-	case !loopback(listen):
+	if hosts := cmd.StringSlice("allow-host"); len(hosts) > 0 {
 		opts = append(opts, admin.WithHosts(hosts...))
-	case len(hosts) > 0:
-		// A loopback address answers for localhost and itself too.
-		opts = append(opts, admin.WithHosts(append([]string{"localhost", "127.0.0.1", "::1"}, hosts...)...))
 	}
 
 	s, closeStore, err := openStore(ctx, cmd.String("db"))
@@ -68,7 +59,7 @@ func (c *cli) serveAdmin(_ context.Context, cmd *ucli.Command) error {
 	}
 	defer closeStore()
 
-	l, err := net.Listen("tcp", listen)
+	l, err := net.Listen("tcp", cmd.String("listen"))
 	if err != nil {
 		return err
 	}
@@ -95,41 +86,32 @@ func (c *cli) serveAdmin(_ context.Context, cmd *ucli.Command) error {
 }
 
 // openStore opens the adapter for the database the URL names, without
-// creating or migrating it.
+// creating or migrating it, and checks that it is an application's.
 func openStore(ctx context.Context, url string) (store.Store, func(), error) {
+	var s store.Store
+	var closeStore func()
 	switch {
 	case strings.HasPrefix(url, "postgres://"), strings.HasPrefix(url, "postgresql://"):
 		pool, err := pgxpool.New(ctx, url)
 		if err != nil {
 			return nil, nil, fmt.Errorf("--db: %w", err)
 		}
-		return postgres.New(pool), pool.Close, nil
+		p := postgres.New(pool)
+		s, closeStore = p, func() { _ = p.DB().Close(); pool.Close() }
 	case strings.HasPrefix(url, "sqlite:"):
-		path := strings.TrimPrefix(url, "sqlite:")
-		if _, err := os.Stat(path); err != nil {
-			return nil, nil, fmt.Errorf("--db: %w", err)
-		}
-		s, err := sqlite.Open(path)
+		l, err := sqlite.Open(strings.TrimPrefix(url, "sqlite:"), sqlite.WithExisting())
 		if err != nil {
 			return nil, nil, fmt.Errorf("--db: %w", err)
 		}
-		return s, func() { _ = s.Close() }, nil
+		s, closeStore = l, func() { _ = l.Close() }
+	default:
+		return nil, nil, fmt.Errorf("--db %q: want postgres://... or sqlite:<path>", url)
 	}
-	return nil, nil, fmt.Errorf("--db %q: want postgres://... or sqlite:<path>", url)
-}
-
-// loopback reports whether the listen address is on a loopback interface
-// alone.
-func loopback(listen string) bool {
-	host, _, err := net.SplitHostPort(listen)
-	if err != nil {
-		return false
+	if _, err := s.Registry(ctx); err != nil {
+		closeStore()
+		return nil, nil, fmt.Errorf("--db: not a migrated urdr database, or not reachable: %w", err)
 	}
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	addr, err := netip.ParseAddr(host)
-	return err == nil && addr.IsLoopback()
+	return s, closeStore, nil
 }
 
 // osUser is the name of the user running the command, or nothing.

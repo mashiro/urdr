@@ -22,6 +22,15 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
+// RecordEvery is how often a running process records again what its App
+// registered, and ForgetAfter how far behind the latest recording a
+// stream type, projection or reactor falls before a console reading the
+// database alone takes it as gone: no process runs it any more.
+const (
+	RecordEvery = 10 * time.Minute
+	ForgetAfter = time.Hour
+)
+
 // App is the application a Service operates.
 type App interface {
 	// Application is what the application registered.
