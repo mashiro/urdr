@@ -293,14 +293,14 @@ for permissions that must be checked on retries too. The check returns nil
 to allow the command, or the error to return: its code tells a denial
 (`PermissionDenied`) from an outage (`Unavailable`), so a check cannot
 leave the difference to urdr. It reads only; a rule depending on the state
-being changed still belongs in the decision. For `Execute` and scheduled
-execution it runs before loading input or replaying an outcome, and its
-error is not stored as the command's outcome. `ScheduleAt` checks it
-before scheduling, and the scheduled command is checked again when it
-runs, with the original actor, so the policy can check whether that actor
-is still allowed to act. For `Send` it runs once, where `Load` runs: a
-denial is recorded like a rejection, so a retried reaction gets the same
-outcome.
+being changed still belongs in the decision. For `Execute` it runs
+before loading input or replaying an outcome, and its error is not stored
+as the command's outcome. `ScheduleAt` checks it before scheduling, and
+the scheduled command is checked again when it runs, with the original
+actor, so the policy can check whether that actor is still allowed to
+act. For `Send` and a scheduled execution it runs once, where `Load`
+runs: a denial is recorded like a rejection, so a retried reaction, or
+the same id scheduled again, gets the same outcome.
 
 A command without an RPC (one only a reactor sends, §6) needs no
 `Respond`; `Command.Execute` runs a command and returns its `Result`. A

@@ -96,11 +96,12 @@ func WithCommandID[C proto.Message](field func(C) string) CommandOption[C] {
 // denial (PermissionDenied, a decision) from an outage (Unavailable). It
 // reads only; state-dependent business rules still belong in Decide.
 //
-// For Execute and a scheduled execution it runs on every attempt, also
-// before a recorded outcome is replayed, and its error is not recorded as
-// the command's outcome, so a later authorized attempt may run. ScheduleAt
-// checks it before scheduling, too. For Send it runs once, as Load does:
-// a denial is recorded and a retried reaction gets it again. Authentication
+// For Execute it runs on every attempt, also before a recorded outcome is
+// replayed, and its error is not recorded as the command's outcome, so a
+// later authorized attempt may run. ScheduleAt checks it before
+// scheduling, too. For Send and a scheduled execution it runs once, as
+// Load does: a denial is recorded, so a retried reaction or the same id
+// scheduled again gets it instead of running the command. Authentication
 // and the authorization policy remain the application's.
 func WithAuthorization[C proto.Message](check func(context.Context, C) *connect.Error) CommandOption[C] {
 	if check == nil {
@@ -239,7 +240,7 @@ func newCommand[S any, C proto.Message](app *App, opts []CommandOption[C], strea
 			fail(span, err)
 			return engine.Failure(err)
 		}
-		_, err := c.execute(withOrigin(ctx, s.Origin), m, s.Key, false)
+		_, err := c.execute(withOrigin(ctx, s.Origin), m, s.Key, true)
 		if err != nil && !engine.IsDecision(connect.CodeOf(err)) {
 			fail(span, err)
 		}
@@ -414,7 +415,8 @@ func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Resul
 // id scheduled again keeps the first schedule, and an id whose command
 // already ran does not run it again. The events carry the actor and the
 // correlation id of ctx. The authorization check (WithAuthorization)
-// runs on ctx before scheduling and again when the command runs.
+// runs on ctx before scheduling and again when the command runs, where a
+// denial is recorded as the id's outcome.
 // Unschedule cancels it. A command a reaction schedules uses Schedule,
 // whose ids come from the event.
 func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time, cmd C) error {

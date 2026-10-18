@@ -110,8 +110,23 @@ func TestScheduledExecutionChecksAuthorization(t *testing.T) {
 	if err != nil || len(events) != 0 {
 		t.Fatalf("unauthorized scheduled events: %v, %v", events, err)
 	}
-	if _, ok, err := st.Outcome(t.Context(), "app/denied", 0); err != nil || ok {
-		t.Fatalf("denial recorded: %v, %v", ok, err)
+	if _, ok, err := st.Outcome(t.Context(), "app/denied", 0); err != nil || !ok {
+		t.Fatalf("denial not recorded: %v, %v", ok, err)
+	}
+
+	// The same id scheduled again gets the recorded denial, even though
+	// the actor is allowed again, as an id whose command ran would.
+	revoked.Store(false)
+	if err := open.ScheduleAt(urdr.WithActor(t.Context(), "scheduler"), "denied", time.Now(), openReq("1", "owner@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, app)
+	if calls.Load() != 3 {
+		t.Fatalf("authorization calls = %d, want 3: the replay is not checked again", calls.Load())
+	}
+	events, err = accounts.History(t.Context(), "1", 0, 0)
+	if err != nil || len(events) != 0 {
+		t.Fatalf("a denied id ran again: %v, %v", events, err)
 	}
 }
 
