@@ -198,39 +198,64 @@ func (s *Stream[S, E]) snapshot(ctx context.Context, ref store.StreamRef, before
 	}
 }
 
-// History returns a stream's events after version after, in order and
-// upcast: up to limit of them, or all when limit is 0. A stream with no
-// events has an empty history.
-func (s *Stream[S, E]) History(ctx context.Context, id string, after uint64, limit int) ([]Envelope[E], error) {
-	return s.history(ctx, id, store.Range{After: after, Limit: limit})
+// HistoryPage is a page of a stream's events, from History or
+// HistoryBefore.
+type HistoryPage[E proto.Message] struct {
+	// Events are the page's events, upcast, in the order read.
+	Events []Envelope[E]
+	// Next is the version to pass to the same method for the next page: the
+	// last event's version, or the version given when the page is empty.
+	Next uint64
+	// More is whether the stream had events past the page when it was read.
+	More bool
 }
 
-// HistoryBefore returns up to limit events in newest-first order, upcast,
-// strictly before the version (0 starts at the newest event). Pass the last
-// returned event's Version as before to continue toward older events. New
-// appends do not shift these pages. limit must be positive.
-func (s *Stream[S, E]) HistoryBefore(ctx context.Context, id string, before uint64, limit int) ([]Envelope[E], error) {
+// History returns a page of a stream's events after version after, in
+// order: up to limit of them, or all when limit is 0 or less. A stream with
+// no events has an empty page. Pass the page's Next as after to read the
+// next one; it also finds the events appended since.
+func (s *Stream[S, E]) History(ctx context.Context, id string, after uint64, limit int) (HistoryPage[E], error) {
+	return s.history(ctx, id, after, store.Range{After: after, Limit: max(limit, 0)})
+}
+
+// HistoryBefore returns a page of up to limit events in newest-first order,
+// strictly before the version (0 starts at the newest event). Pass the
+// page's Next as before to read the next older page, until More is false;
+// new appends do not shift these pages. limit must be positive.
+func (s *Stream[S, E]) HistoryBefore(ctx context.Context, id string, before uint64, limit int) (HistoryPage[E], error) {
 	if limit <= 0 || before > math.MaxInt64 {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "history requires a positive limit and a version within the database range")
+		return HistoryPage[E]{}, connect.NewError(connect.CodeInvalidArgument, "history requires a positive limit and a version within the database range")
 	}
-	return s.history(ctx, id, store.Range{Before: before, Limit: limit, Newest: true})
+	return s.history(ctx, id, before, store.Range{Before: before, Limit: limit, Newest: true})
 }
 
-// history returns the stream's events in the range, upcast.
-func (s *Stream[S, E]) history(ctx context.Context, id string, r store.Range) ([]Envelope[E], error) {
+// history returns the page of the stream's events in the range, reading one
+// more event than the limit to know whether more remain.
+func (s *Stream[S, E]) history(ctx context.Context, id string, from uint64, r store.Range) (HistoryPage[E], error) {
+	limit := r.Limit
+	if limit > 0 && limit < math.MaxInt {
+		r.Limit++
+	}
 	records, err := s.app.engine.Store.Load(ctx, s.ref(id), r)
 	if err != nil {
-		return nil, engine.Failure(err)
+		return HistoryPage[E]{}, engine.Failure(err)
 	}
-	history := make([]Envelope[E], len(records))
+	page := HistoryPage[E]{Next: from}
+	if limit > 0 && len(records) > limit {
+		records, page.More = records[:limit], true
+	}
+	page.Events = make([]Envelope[E], len(records))
 	for i, rec := range records {
 		event, err := s.decode(rec)
 		if err != nil {
-			return nil, engine.Failure(err)
+			return HistoryPage[E]{}, engine.Failure(err)
 		}
-		history[i] = envelope(rec, event)
+		page.Events[i] = envelope(rec, event)
 	}
-	return history, nil
+	if n := len(page.Events); n > 0 {
+		page.Next = page.Events[n-1].Version
+	}
+	return page, nil
 }
 
 // StateAt returns a stream's state at a version, or its current state when
