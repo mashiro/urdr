@@ -124,6 +124,13 @@ type standalone struct {
 
 var _ adminsvc.App = (*standalone)(nil)
 
+// State implements adminsvc.App: folding a stream's events is the
+// application's code, which a console reading the database alone does not
+// have.
+func (a *standalone) State(context.Context, string, string, uint64) (string, uint64, error) {
+	return "", 0, connect.Errorf(connect.CodeUnimplemented, "urdr admin reads the database alone: a stream's state is the application's code, which its admin server has")
+}
+
 // Tail implements adminsvc.App, listening for appended events while it
 // runs.
 func (a *standalone) Tail(ctx context.Context, after uint64, send func(store.Record) error) error {

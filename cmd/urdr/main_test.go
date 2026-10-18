@@ -199,6 +199,11 @@ func (f *fakeAdmin) WatchEvents(ctx context.Context, req *urdrv1.WatchEventsRequ
 	return stream.Send(urdrv1.WatchEventsResponse_builder{Checkpoint: 9}.Build())
 }
 
+func (f *fakeAdmin) GetStreamState(ctx context.Context, req *urdrv1.GetStreamStateRequest) (*urdrv1.GetStreamStateResponse, error) {
+	f.record(ctx, fmt.Sprintf("GetStreamState %s %s %d", req.GetStreamType(), req.GetStreamId(), req.GetVersion()))
+	return urdrv1.GetStreamStateResponse_builder{Json: `{"Open":true,"Balance":5}`, Version: 2}.Build(), nil
+}
+
 // serve serves the fake AdminService over HTTP/1.1 and unencrypted
 // HTTP/2, as the admin server does, and returns its URL.
 func serve(t *testing.T, f *fakeAdmin) string {
@@ -590,6 +595,32 @@ func TestWatchPrintsEachEventUntilTheServerEndsIt(t *testing.T) {
 		t.Errorf("--json printed %q, want a JSON line per event", stdout)
 	}
 	if want := []string{"WatchEvents [account other] 0 3", "ReadStream account 42", "WatchEvents [] 4 10", "ReadStream account 42"}; !slices.Equal(f.calls, want) {
+		t.Errorf("calls = %q, want %q", f.calls, want)
+	}
+}
+
+func TestStatePrintsTheStateAtAVersion(t *testing.T) {
+	t.Parallel()
+	f := &fakeAdmin{}
+	addr := serve(t, f)
+	code, stdout, stderr := urdr(t, "--addr", addr, "state", "account", "42", "--version", "2")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	want := "account-42 at version 2:\n{\n  \"Open\": true,\n  \"Balance\": 5\n}\n"
+	if stdout != want {
+		t.Errorf("stdout = %q, want %q", stdout, want)
+	}
+	_, stdout, _ = urdr(t, "--addr", addr, "--json", "state", "account", "42")
+	var got struct {
+		Version string
+		State   map[string]any
+	}
+	// A uint64 as protojson writes it, as the other commands print it.
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil || got.Version != "2" || got.State["Balance"] != 5.0 {
+		t.Errorf("--json printed %q (%v)", stdout, err)
+	}
+	if want := []string{"GetStreamState account 42 2", "GetStreamState account 42 0"}; !slices.Equal(f.calls, want) {
 		t.Errorf("calls = %q, want %q", f.calls, want)
 	}
 }

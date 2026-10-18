@@ -2,6 +2,7 @@ package urdr
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -33,6 +34,9 @@ type exposure struct {
 	// encode returns a stored event as subscribers get it, upcast, and its
 	// case.
 	encode func(store.Record) ([]byte, string, error)
+	// state returns a stream's state at a version (the latest when 0) in
+	// JSON, and the version it is at.
+	state func(ctx context.Context, id string, version uint64) (string, uint64, error)
 }
 
 func (s *Stream[S, E]) exposed() exposure {
@@ -57,6 +61,25 @@ func (s *Stream[S, E]) exposed() exposure {
 			}
 			data, err := proto.Marshal(e)
 			return data, c, err
+		},
+		state: func(ctx context.Context, id string, version uint64) (string, uint64, error) {
+			state, at, err := s.StateAt(ctx, id, version)
+			if err != nil {
+				return "", 0, err
+			}
+			if at == 0 {
+				return "", 0, connect.Errorf(connect.CodeNotFound, "%s has no events", s.ref(id))
+			}
+			// The snapshots' encoding, when it is JSON, shows what
+			// encoding/json cannot, such as a proto message's fields.
+			data, err := s.encodeState(state)
+			if err != nil || !json.Valid(data) {
+				data, err = json.Marshal(state)
+			}
+			if err != nil {
+				return "", 0, connect.Errorf(connect.CodeFailedPrecondition, "%s's state does not encode as JSON: %v", s.ref(id), err)
+			}
+			return string(data), at, nil
 		},
 	}
 }

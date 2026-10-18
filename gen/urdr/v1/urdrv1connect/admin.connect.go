@@ -54,6 +54,9 @@ const (
 	AdminServiceReadStreamProcedure = "/urdr.v1.AdminService/ReadStream"
 	// AdminServiceGetEventProcedure is the procedure name of the AdminService's GetEvent RPC.
 	AdminServiceGetEventProcedure = "/urdr.v1.AdminService/GetEvent"
+	// AdminServiceGetStreamStateProcedure is the procedure name of the AdminService's GetStreamState
+	// RPC.
+	AdminServiceGetStreamStateProcedure = "/urdr.v1.AdminService/GetStreamState"
 	// AdminServiceWatchEventsProcedure is the procedure name of the AdminService's WatchEvents RPC.
 	AdminServiceWatchEventsProcedure = "/urdr.v1.AdminService/WatchEvents"
 	// AdminServiceListScheduledCommandsProcedure is the procedure name of the AdminService's
@@ -149,6 +152,13 @@ var (
 			Procedure:  AdminServiceGetEventProcedure,
 		}
 	})
+	adminServiceGetStreamStateSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("GetStreamState"),
+			Procedure:  AdminServiceGetStreamStateProcedure,
+		}
+	})
 	adminServiceWatchEventsSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeServer,
@@ -202,6 +212,10 @@ type AdminServiceClient interface {
 	ReadStream(context.Context, *v1.ReadStreamRequest) (*v1.ReadStreamResponse, error)
 	// An event, by its position.
 	GetEvent(context.Context, *v1.GetEventRequest) (*v1.GetEventResponse, error)
+	// A stream's state at a version, as the application folds its events.
+	// Only the application's admin server can, which has the code; urdr
+	// admin answers Unimplemented.
+	GetStreamState(context.Context, *v1.GetStreamStateRequest) (*v1.GetStreamStateResponse, error)
 	// The latest events of the stream types it can read, then each event
 	// appended after them, as it is appended, until the client goes or the
 	// server stops.
@@ -268,6 +282,10 @@ type AdminServiceHandler interface {
 	ReadStream(context.Context, *v1.ReadStreamRequest) (*v1.ReadStreamResponse, error)
 	// An event, by its position.
 	GetEvent(context.Context, *v1.GetEventRequest) (*v1.GetEventResponse, error)
+	// A stream's state at a version, as the application folds its events.
+	// Only the application's admin server can, which has the code; urdr
+	// admin answers Unimplemented.
+	GetStreamState(context.Context, *v1.GetStreamStateRequest) (*v1.GetStreamStateResponse, error)
 	// The latest events of the stream types it can read, then each event
 	// appended after them, as it is appended, until the client goes or the
 	// server stops.
@@ -294,6 +312,7 @@ func RegisterAdminServiceHandler(server *connect.Server, svc AdminServiceHandler
 		connect.Method{Spec: adminServiceCancelRequestSpec(), Handler: adapter.cancelRequest},
 		connect.Method{Spec: adminServiceReadStreamSpec(), Handler: adapter.readStream},
 		connect.Method{Spec: adminServiceGetEventSpec(), Handler: adapter.getEvent},
+		connect.Method{Spec: adminServiceGetStreamStateSpec(), Handler: adapter.getStreamState},
 		connect.Method{Spec: adminServiceWatchEventsSpec(), Handler: adapter.watchEvents},
 		connect.Method{Spec: adminServiceListScheduledCommandsSpec(), Handler: adapter.listScheduledCommands},
 		connect.Method{Spec: adminServiceCancelScheduledCommandSpec(), Handler: adapter.cancelScheduledCommand},
@@ -364,6 +383,10 @@ func (UnimplementedAdminServiceHandler) ReadStream(context.Context, *v1.ReadStre
 
 func (UnimplementedAdminServiceHandler) GetEvent(context.Context, *v1.GetEventRequest) (*v1.GetEventResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.GetEvent is not implemented")
+}
+
+func (UnimplementedAdminServiceHandler) GetStreamState(context.Context, *v1.GetStreamStateRequest) (*v1.GetStreamStateResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.GetStreamState is not implemented")
 }
 
 func (UnimplementedAdminServiceHandler) WatchEvents(context.Context, *v1.WatchEventsRequest, AdminServiceWatchEventsServerStream) error {
@@ -473,6 +496,14 @@ func (c *adminServiceClient) ReadStream(ctx context.Context, req *v1.ReadStreamR
 func (c *adminServiceClient) GetEvent(ctx context.Context, req *v1.GetEventRequest) (*v1.GetEventResponse, error) {
 	var res v1.GetEventResponse
 	if err := c.client.CallUnary(ctx, adminServiceGetEventSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *adminServiceClient) GetStreamState(ctx context.Context, req *v1.GetStreamStateRequest) (*v1.GetStreamStateResponse, error) {
+	var res v1.GetStreamStateResponse
+	if err := c.client.CallUnary(ctx, adminServiceGetStreamStateSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -642,6 +673,18 @@ func (h adminServiceHandler) getEvent(ctx context.Context, _ connect.Spec, strea
 		return err
 	}
 	res, err := h.svc.GetEvent(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h adminServiceHandler) getStreamState(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetStreamStateRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetStreamState(ctx, &req)
 	if err != nil {
 		return err
 	}

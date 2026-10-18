@@ -45,6 +45,9 @@ type App interface {
 	SkipFailed(ctx context.Context, projection string, position uint64) error
 	// Actor is who calls, for the requests they make.
 	Actor(ctx context.Context) string
+	// State is a stream's state at the version (the latest when 0) in JSON,
+	// and the version it is at.
+	State(ctx context.Context, streamType, id string, version uint64) (json string, at uint64, err error)
 	// Tail sends every event after the position, then each new one, until
 	// ctx ends or send fails (ErrUnknownPosition when no event has the
 	// position), as engine.Engine.Tail does.
@@ -449,6 +452,18 @@ func (s *Service) GetEvent(ctx context.Context, req *urdrv1.GetEventRequest) (*u
 		return nil, engine.Failure(err)
 	}
 	return urdrv1.GetEventResponse_builder{Event: e}.Build(), nil
+}
+
+// GetStreamState implements urdrv1connect.AdminServiceHandler.
+func (s *Service) GetStreamState(ctx context.Context, req *urdrv1.GetStreamStateRequest) (*urdrv1.GetStreamStateResponse, error) {
+	if req.GetStreamId() == "" {
+		return nil, connect.Errorf(connect.CodeInvalidArgument, "no stream id")
+	}
+	json, at, err := s.app.State(ctx, req.GetStreamType(), req.GetStreamId(), req.GetVersion())
+	if err != nil {
+		return nil, err
+	}
+	return urdrv1.GetStreamStateResponse_builder{Json: json, Version: at}.Build(), nil
 }
 
 // maxLatest is how many of the latest events WatchEvents looks at first at

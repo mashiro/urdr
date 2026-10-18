@@ -99,6 +99,15 @@ func (a *adminApp) Actor(ctx context.Context) string {
 	return ActorFrom(ctx)
 }
 
+// State implements adminsvc.App for the stream types AdminStreams names.
+func (a *adminApp) State(ctx context.Context, streamType, id string, version uint64) (string, uint64, error) {
+	x, ok := a.streams[streamType]
+	if !ok {
+		return "", 0, connect.Errorf(connect.CodeNotFound, "no stream type %q can be read", streamType)
+	}
+	return x.state(ctx, id, version)
+}
+
 // Tail implements adminsvc.App with the App's engine, which Run keeps
 // listening.
 func (a *adminApp) Tail(ctx context.Context, after uint64, send func(store.Record) error) error {

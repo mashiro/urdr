@@ -915,18 +915,24 @@ seconds without events, so that a proxy keeps the stream open; an event
 that does not decode comes without JSON). Each event comes with its union,
 upcast, in proto3 JSON (`AdminEvent.json`, e.g.
 `{"itemAdded": {"sku": "a", "quantity": 1}}`), so that a client needs no
-copy of the protos. `ListScheduledCommands` lists the scheduled commands,
-the next to run first (`next_at`, which is when a failed one is tried
-again), each with its message in JSON when `AdminStreams` names every
-stream type the command acts on, and `CancelScheduledCommand` cancels one
-by its key (`app/` and the id `ScheduleAt` was given), as
-`Command.Unschedule` does with that id; a process sending it at that
-moment still finishes. What it reports and does goes through the database,
-so it acts on every process running the application; `GetApplication`
-alone reports the serving process's own registrations, which differ from
-other processes' during a rolling deploy. `SkipFailedEvent` takes the
-position `GetStatus` reported the projection failing on, so that an event
-it stopped on since is not skipped unseen.
+copy of the protos. `GetStreamState` folds the events of a stream, of a
+type `AdminStreams` names, up to a version (the latest with 0) as
+`Stream.StateAt` does and returns the state in JSON, as `SnapshotWith`
+encodes it when that is JSON and as `encoding/json` writes it otherwise
+(its exported fields, so a proto message in it shows as `{}`), with the
+version it is at; a stream without events or a version past its last is
+NotFound. `ListScheduledCommands` lists the scheduled commands, the next
+to run first (`next_at`, which is when a failed one is tried again), each
+with its message in JSON when `AdminStreams` names every stream type the
+command acts on, and `CancelScheduledCommand` cancels one by its key
+(`app/` and the id `ScheduleAt` was given), as `Command.Unschedule` does
+with that id; a process sending it at that moment still finishes. What it
+reports and does goes through the database, so it acts on every process
+running the application; `GetApplication` alone reports the serving
+process's own registrations, which differ from other processes' during a
+rolling deploy. `SkipFailedEvent` takes the position `GetStatus` reported
+the projection failing on, so that an event it stopped on since is not
+skipped unseen.
 
 `RebuildProjection` and `RetrySkippedEvent` need the application's code
 (its `WithReset`, its handlers), so they record a request and return its
@@ -980,12 +986,13 @@ stops, or `Close` it after a while.
 `admin.Console("/")` serves a web console on the admin server, beside the
 AdminService it calls: the status (polled every ten seconds while the tab
 is visible), each projection and reactor, the skipped events, a stream's
-events, the events as they are appended (`#/live`), the scheduled commands
-and the requests, with rebuilding (after typing the projection's name),
-resuming, skipping, retrying, canceling and unscheduling. Its pages are in
-the URL's fragment (`#/projections/cart_totals`), so a path that is not
-one of its files is not found, and its files load by relative URLs, so it
-works under any prefix and behind a proxy that strips one. It loads
+events (and, on the admin server, the stream's state at an event's
+version), the events as they are appended (`#/live`), the scheduled
+commands and the requests, with rebuilding (after typing the projection's
+name), resuming, skipping, retrying, canceling and unscheduling. Its pages
+are in the URL's fragment (`#/projections/cart_totals`), so a path that is
+not one of its files is not found, and its files load by relative URLs, so
+it works under any prefix and behind a proxy that strips one. It loads
 nothing from elsewhere and calls only its own origin (a strict
 Content-Security-Policy). `admin.ConsoleHandler("/admin/")` is its handler
 at another prefix, for a router of your own; it panics on a prefix that is
@@ -1008,7 +1015,8 @@ request finished, or with `--no-wait` print its id; `requests` lists the
 requests, `scheduled` the scheduled commands and `unschedule <key>`
 cancels one. `watch` shows the events among the `--latest` latest and then
 each one appended, tab-separated, until interrupted, or fails when the
-server ends the watch (as it does when it stops). `read` and `event` show
+server ends the watch (as it does when it stops). `state` shows a
+stream's state, at `--version` or the latest. `read` and `event` show
 the events as the service decoded them:
 
 ```sh
@@ -1016,6 +1024,7 @@ urdr status                          # every background projection and reactor
 urdr resume cart_totals              # also rebuild, skip, skipped, retry
 urdr read --after 10 cart 42         # a page of a stream's events; --newest for the last first
 urdr event 1234                      # the event at a position
+urdr state --version 3 cart 42       # the stream's state at a version
 urdr scheduled order.v1.CancelUnpaidRequest  # the scheduled commands, of one command (its request message) or all
 urdr watch cart                      # the events as they are appended, of some stream types or all; --json for JSON lines
 urdr --json -H 'Authorization: Bearer ...' status
@@ -1045,11 +1054,12 @@ older events and commands too, and stays. While the application is down,
 what it last ran stays. It reads the events of every stream type with the
 descriptors recorded, in JSON without upcasting (`AdminEvent.upcast` is
 false), and gives no JSON for an event those descriptors cannot decode; so
-it shows the scheduled commands. While a watch runs, it listens for
-appended events on one connection to the database for all of them.
-Rebuilds and retries are requests the application's processes run; they,
-and the resumes and skips it does itself, are recorded as requested by
-`--actor` (`admin.WithActor`; the user running the command by default).
+it shows the scheduled commands. A stream's state is the application's
+code, so `GetStreamState` is Unimplemented there. While a watch runs, it
+listens for appended events on one connection to the database for all of
+them. Rebuilds and retries are requests the application's processes run;
+they, and the resumes and skips it does itself, are recorded as requested
+by `--actor` (`admin.WithActor`; the user running the command by default).
 `--read-only` (`admin.WithReadOnly`) refuses rebuilding, resuming,
 skipping, retrying and canceling requests and scheduled commands with
 PermissionDenied. `--open` opens the console in a browser. It answers IP

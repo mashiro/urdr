@@ -128,8 +128,9 @@ func AdminServer(addr string, opts ...AdminOption) ServeOption {
 	})
 }
 
-// AdminStreams lets AdminService read the streams' events (ReadStream).
-// Without it, AdminService reads none.
+// AdminStreams lets AdminService read the streams' events (ReadStream,
+// GetEvent, WatchEvents), fold their state (GetStreamState) and show the
+// scheduled commands on them in JSON. Without it, AdminService reads none.
 func AdminStreams(streams ...Exposed) AdminOption {
 	return adminOnly(func(c *serveConfig) { c.streams = append(c.streams, streams...) })
 }
