@@ -935,7 +935,8 @@ by the caller, and recorded as requests that succeeded (`RESUME` and
 `SKIP_FAILED`, at the event the projection had stopped on, by the actor
 `urdr.ActorFrom(ctx)` names), whether through AdminService or
 `Background.Resume` and `SkipFailed`, so that the requests show who did
-what. Finished requests are kept for 30 days.
+what (but for resuming a stop the database failed to record, which
+`Background.Resume` does in its own process alone). Finished requests are kept for 30 days.
 
 ```go
 app.Serve(ctx, ":8080",

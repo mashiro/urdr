@@ -34,10 +34,15 @@ func (a *App) requestWork(c *runConfig) map[string]func(context.Context, store.R
 	for _, b := range a.background {
 		if c.runs(b) {
 			work[b.name] = func(ctx context.Context, r store.Request) error {
-				if r.Kind == store.RequestRebuild {
+				switch r.Kind {
+				case store.RequestRebuild:
 					return b.Rebuild(ctx)
+				case store.RequestRetry:
+					return retried(b.Retry(ctx, r.Position))
+				case store.RequestResume, store.RequestSkipFailed:
+					return connect.Errorf(connect.CodeFailedPrecondition, "a %s request is done when made, not run", r.Kind)
 				}
-				return retried(b.Retry(ctx, r.Position))
+				return connect.Errorf(connect.CodeFailedPrecondition, "a %s request is unknown", r.Kind)
 			}
 		}
 	}
@@ -125,7 +130,7 @@ func (a *App) runRequest(ctx context.Context, r store.Request, do func(context.C
 	var failure string
 	if err != nil {
 		failure = err.Error()
-		slog.ErrorContext(ctx, "urdr: a request failed", "request", r.ID, "kind", r.Kind, "name", r.Name, "err", err)
+		slog.ErrorContext(ctx, "urdr: a request failed", "request", r.ID, "kind", r.Kind, "name", r.Name, "took", time.Since(began), "err", err)
 	} else {
 		slog.InfoContext(ctx, "urdr: a request succeeded", "request", r.ID, "kind", r.Kind, "name", r.Name, "took", time.Since(began))
 	}

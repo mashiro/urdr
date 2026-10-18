@@ -130,7 +130,7 @@ func (c *cli) command() *ucli.Command {
 				Flags:     []ucli.Flag{noWait()},
 			},
 			{
-				Name: "requests", Usage: "lists the requests rebuild and retry made, newest first", Action: c.requests,
+				Name: "requests", Usage: "lists the requests rebuild and retry made, and the resumes and skips, newest first", Action: c.requests,
 				Arguments: []ucli.Argument{&ucli.StringArg{Name: "name"}},
 				Flags: []ucli.Flag{
 					&ucli.Uint64Flag{Name: "before", Usage: "list the requests made before the one with this `id`"},
