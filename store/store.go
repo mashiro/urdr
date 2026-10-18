@@ -270,11 +270,13 @@ type Snapshot struct {
 // Range selects a stream's events by version.
 type Range struct {
 	// After and Before bound the versions, both exclusively; a 0 leaves
-	// that bound open.
+	// that bound open. Versions are stored as signed 64-bit integers, so an
+	// After above math.MaxInt64 matches no event and a Before above it
+	// leaves that bound open too.
 	After, Before uint64
 	// Limit, when positive, is the most events returned: the oldest of the
-	// range, or the newest when Newest is set. The database applies it, so
-	// a page does not load the whole stream.
+	// range, or the newest when Newest is set; zero or less is no limit. The
+	// database applies it, so a page does not load the whole stream.
 	Limit int
 	// Newest returns the events in descending version order.
 	Newest bool

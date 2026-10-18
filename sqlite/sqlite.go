@@ -15,6 +15,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/url"
 	"slices"
 	"strconv"
@@ -142,6 +143,12 @@ func queryRecords(ctx context.Context, q querier, query string, args ...any) ([]
 
 // Load implements store.Store.
 func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range) ([]store.Record, error) {
+	if r.After > math.MaxInt64 {
+		return nil, nil
+	}
+	if r.Before > math.MaxInt64 {
+		r.Before = 0
+	}
 	order := "ASC"
 	if r.Newest {
 		order = "DESC"

@@ -124,4 +124,11 @@ func TestHistoryTakesVersionsAbove32Bits(t *testing.T) {
 	}
 	_, _, err = f.accounts.StateAt(ctx, "1", above)
 	wantCode(t, err, connect.CodeNotFound)
+	// No stored version exceeds math.MaxInt64, so nothing comes after it.
+	for _, after := range []uint64{math.MaxInt64, math.MaxInt64 + 1, math.MaxUint64} {
+		page, err := f.accounts.History(ctx, "1", after, 2)
+		if err != nil || len(page) != 0 {
+			t.Errorf("after %d: %v %v", after, page, err)
+		}
+	}
 }
