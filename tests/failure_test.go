@@ -239,6 +239,21 @@ func TestAReactorsFailureIsRecordedUntilItPasses(t *testing.T) {
 	eventually(t, "the failure is forgotten", func() bool { return reactor().Err == nil })
 }
 
+// stopOn records that projection stopped on the event at position,
+// waiting while running transactions hold the event back.
+func stopOn(ctx context.Context, t *testing.T, s store.Store, projection string, position uint64, reason string) store.Failure {
+	t.Helper()
+	var stopped store.Failure
+	eventually(t, "the stop is recorded", func() bool {
+		var err error
+		if stopped, err = s.ReportFailure(ctx, store.Failure{Name: projection, Position: position, Error: reason, Stopped: true}); err != nil {
+			t.Fatal(err)
+		}
+		return stopped.Name != ""
+	})
+	return stopped
+}
+
 func TestAFailureOnAnEventPassedIsNotRecorded(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
@@ -267,9 +282,8 @@ func TestAFailureOnAnEventPassedIsNotRecorded(t *testing.T) {
 	if err != nil || retrying.Stopped || retrying.Since.IsZero() {
 		t.Fatalf("ReportFailure = %+v, %v", retrying, err)
 	}
-	stopped, err := s.ReportFailure(ctx, store.Failure{Name: "p", Position: second.Position, Error: "b", Stopped: true})
-	if err != nil || !stopped.Stopped || stopped.Error != "b" || !stopped.Since.Equal(retrying.Since) {
-		t.Errorf("ReportFailure stopping = %+v, %v; want stopped, since kept", stopped, err)
+	if stopped := stopOn(ctx, t, s, "p", second.Position, "b"); !stopped.Stopped || stopped.Error != "b" || !stopped.Since.Equal(retrying.Since) {
+		t.Errorf("ReportFailure stopping = %+v; want stopped, since kept", stopped)
 	}
 	if got, err := s.ReportFailure(ctx, store.Failure{Name: "p", Position: second.Position, Error: "c", Stopped: false}); err != nil || got.Name != "" {
 		t.Errorf("ReportFailure retrying = %+v, %v; want nothing recorded", got, err)
@@ -303,8 +317,10 @@ func TestTheStoreSkipsOnlyTheEventAProjectionStoppedOn(t *testing.T) {
 	if got, err := s.ReportFailure(ctx, store.Failure{Name: "p", Position: second.Position, Error: "x", Stopped: true}); err != nil || got.Name != "" {
 		t.Errorf("ReportFailure stopping on a later event = %+v, %v; want nothing recorded", got, err)
 	}
-	if _, err := s.ReportFailure(ctx, store.Failure{Name: "p", Position: first.Position, Error: "x", Stopped: true}); err != nil {
-		t.Fatal(err)
+	stopped := stopOn(ctx, t, s, "p", first.Position, "w")
+	// Stopping again on the event keeps when it began failing there.
+	if again := stopOn(ctx, t, s, "p", first.Position, "x"); again.Error != "x" || !again.Since.Equal(stopped.Since) {
+		t.Errorf("stopping again = %+v, want error x since %v", again, stopped.Since)
 	}
 	if err := s.SkipFailed(ctx, "p", second.Position); !errors.Is(err, store.ErrNotStopped) {
 		t.Errorf("SkipFailed on another event = %v, want ErrNotStopped", err)

@@ -279,8 +279,13 @@ func (p *Background) run(ctx context.Context) {
 		p.mu.Unlock()
 		// Nothing recorded, though the database answered: another process
 		// passed the event, or reset the projection, meanwhile.
-		passed := recorded && stopped.Name == ""
-		if !passed && !p.awaitResume(ctx, stopped, resumed) {
+		// It goes on after a pause, so that a failure the database keeps
+		// refusing does not spin.
+		if passed := recorded && stopped.Name == ""; passed {
+			if !engine.Sleep(ctx, restartAfter) {
+				return
+			}
+		} else if !p.awaitResume(ctx, stopped, resumed) {
 			return
 		}
 		rep.passed()

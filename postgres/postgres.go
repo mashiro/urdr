@@ -747,7 +747,9 @@ func (s *Store) ReportFailure(ctx context.Context, f store.Failure) (store.Failu
 		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+followerLock+`)`, f.Name); err != nil {
 			return err
 		}
-		// Only for an event still ahead, and for a stop, the next one read.
+		// Only for an event still ahead, and for a stop, the next one read:
+		// below the horizon, so that no transaction still running can
+		// commit an event before it.
 		err := scanFailure(tx.QueryRowContext(ctx, `
 			INSERT INTO urdr_failures (name, position, error, stopped)
 			SELECT $1, $2::bigint, $3, $4
@@ -755,7 +757,7 @@ func (s *Store) ReportFailure(ctx context.Context, f store.Failure) (store.Failu
 			             coalesce((SELECT position FROM urdr_projections WHERE name = $1), 0) AS position) p
 			WHERE $2::bigint = 0 OR EXISTS (
 				SELECT FROM urdr_events e WHERE e.position = $2::bigint AND (e.tx_id, e.position) > (p.tx_id, p.position)
-				AND (NOT $4 OR NOT EXISTS (
+				AND (NOT $4 OR e.tx_id < pg_snapshot_xmin(pg_current_snapshot()) AND NOT EXISTS (
 					SELECT FROM urdr_events o
 					WHERE (o.tx_id, o.position) > (p.tx_id, p.position) AND (o.tx_id, o.position) < (e.tx_id, e.position))))
 			ON CONFLICT (name) DO UPDATE SET
@@ -824,15 +826,16 @@ func (s *Store) SkipFailed(ctx context.Context, projection string, position uint
 		if position != 0 && position != at {
 			return store.ErrNotStopped
 		}
-		// The event must be the next one: read without readFollower's
-		// horizon, since it committed before the projection read it, and a
-		// transaction older than it had ended by then.
+		// The event must be the next one, below the horizon as readFollower
+		// reads, so that no transaction still running can commit an event
+		// before it.
 		var txID string
 		err = tx.QueryRowContext(ctx, `
 			SELECT e.tx_id::text FROM urdr_events e,
 			     (SELECT coalesce((SELECT tx_id FROM urdr_projections WHERE name = $1), '0'::xid8) AS tx_id,
 			             coalesce((SELECT position FROM urdr_projections WHERE name = $1), 0) AS position) p
-			WHERE e.position = $2 AND (e.tx_id, e.position) > (p.tx_id, p.position) AND NOT EXISTS (
+			WHERE e.position = $2 AND (e.tx_id, e.position) > (p.tx_id, p.position)
+			AND e.tx_id < pg_snapshot_xmin(pg_current_snapshot()) AND NOT EXISTS (
 				SELECT FROM urdr_events o
 				WHERE (o.tx_id, o.position) > (p.tx_id, p.position) AND (o.tx_id, o.position) < (e.tx_id, e.position))`,
 			projection, int64(at)).Scan(&txID)

@@ -13,6 +13,11 @@ import (
 // checks whether it was resumed when nothing announces it.
 const reportEvery = time.Minute
 
+// restartAfter is how long a projection waits before it goes on when the
+// database refused to record its stop, because another process passed the
+// event or reset the projection meanwhile.
+const restartAfter = time.Second
+
 // reporter records a projection's or reactor partition's failures in the
 // database (store.ReportFailure), for one goroutine: when the event it
 // fails on changes or it stops, and otherwise at most once every
