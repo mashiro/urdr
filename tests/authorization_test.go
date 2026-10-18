@@ -107,8 +107,8 @@ func TestScheduledExecutionChecksAuthorization(t *testing.T) {
 		t.Fatalf("authorization calls = %d", calls.Load())
 	}
 	events, err := accounts.History(t.Context(), "1", 0, 0)
-	if err != nil || len(events) != 0 {
-		t.Fatalf("unauthorized scheduled events: %v, %v", events, err)
+	if err != nil || len(events.Events) != 0 {
+		t.Fatalf("unauthorized scheduled events: %v, %v", events.Events, err)
 	}
 	if _, ok, err := st.Outcome(t.Context(), "app/denied", 0); err != nil || !ok {
 		t.Fatalf("denial not recorded: %v, %v", ok, err)
@@ -125,8 +125,8 @@ func TestScheduledExecutionChecksAuthorization(t *testing.T) {
 		t.Fatalf("authorization calls = %d, want 3: the replay is not checked again", calls.Load())
 	}
 	events, err = accounts.History(t.Context(), "1", 0, 0)
-	if err != nil || len(events) != 0 {
-		t.Fatalf("a denied id ran again: %v, %v", events, err)
+	if err != nil || len(events.Events) != 0 {
+		t.Fatalf("a denied id ran again: %v, %v", events.Events, err)
 	}
 }
 
@@ -196,7 +196,7 @@ func TestARetriedReactionGetsTheFirstAuthorizationDenial(t *testing.T) {
 		t.Fatalf("attempts=%d rejections=%d checks=%d", attempts.Load(), rejections.Load(), checks.Load())
 	}
 	events, err := accounts.History(t.Context(), "1", 0, 0)
-	if err != nil || len(events) != 1 {
-		t.Fatalf("events = %v, %v; want only the opening", events, err)
+	if err != nil || len(events.Events) != 1 {
+		t.Fatalf("events = %v, %v; want only the opening", events.Events, err)
 	}
 }

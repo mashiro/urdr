@@ -57,8 +57,8 @@ func TestARequestSchedulesACommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(history) != 1 || history[0].Metadata.Actor != "user:7" || history[0].Metadata.CausedBy != 0 {
-		t.Errorf("history = %+v, want one event by user:7 caused by no event", history)
+	if len(history.Events) != 1 || history.Events[0].Metadata.Actor != "user:7" || history.Events[0].Metadata.CausedBy != 0 {
+		t.Errorf("history = %+v, want one event by user:7 caused by no event", history.Events)
 	}
 }
 

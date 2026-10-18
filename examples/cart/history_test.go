@@ -28,11 +28,11 @@ func TestHistoryBeforePagesTheLatestEvents(t *testing.T) {
 		}
 	}
 	latest, err := carts.HistoryBefore(t.Context(), "1", 0, 2)
-	if err != nil || len(latest) != 2 || latest[0].Version != 3 || latest[1].Version != 2 {
-		t.Fatalf("latest page = %v, %v", latest, err)
+	if err != nil || len(latest.Events) != 2 || latest.Events[0].Version != 3 || latest.Events[1].Version != 2 || !latest.More {
+		t.Fatalf("latest page = %+v, %v", latest, err)
 	}
-	older, err := carts.HistoryBefore(t.Context(), "1", latest[1].Version, 2)
-	if err != nil || len(older) != 1 || older[0].Version != 1 {
-		t.Fatalf("older page = %v, %v", older, err)
+	older, err := carts.HistoryBefore(t.Context(), "1", latest.Next, 2)
+	if err != nil || len(older.Events) != 1 || older.Events[0].Version != 1 || older.More {
+		t.Fatalf("older page = %+v, %v", older, err)
 	}
 }
