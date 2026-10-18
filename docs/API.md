@@ -662,10 +662,13 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
 			_, _, err := s.cancelOrder.Send(ctx, r, orderv1.CancelOrderRequest_builder{OrderId: r.ID}.Build())
 			return err
 		}
-		// ...and one after a timer.
-		return s.cancelUnpaid.Schedule(ctx, r, r.RecordedAt.Add(30*time.Minute),
+		// ...and one after a timer, named after the order...
+		return s.cancelUnpaid.Schedule(ctx, r, "unpaid/"+r.ID, r.RecordedAt.Add(30*time.Minute),
 			orderv1.CancelUnpaidRequest_builder{OrderId: r.ID}.Build())
-	case orderv1.OrderEvent_Paid_case, orderv1.OrderEvent_Cancelled_case:
+	case orderv1.OrderEvent_Paid_case:
+		// ...which paying cancels.
+		return s.cancelUnpaid.Cancel(ctx, r, "unpaid/"+r.ID)
+	case orderv1.OrderEvent_Cancelled_case:
 	}
 	return nil
 })
@@ -679,19 +682,44 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
 - `Send` and `Schedule` take the reaction as their `urdr.Cause`: the
   commands get ids derived from the event (reactor, position, and their
   order in the reaction), so a retried reaction does not run them twice.
-  Issue them in the same order on every try.
+  Issue them in the same order on every try. `Cancel` takes it too, to
+  store the cancellation with the reaction.
 - `Send` returns a rejection as a value (`rejected`, with `err` nil): it is
   the command's decision, which retrying would not change, so the reaction
   decides what it means. Returning it as an error would retry the event
   forever and hold up the reactor's later events.
-- `Schedule` stores the timer with the reactor's progress once the reaction
-  ends (not when it fails); `Run` sends the command when it is due. A decision (accepted or rejected) clears it; an
-  outage, a lost race or a command not bound in this process puts it off,
-  from a second doubling up to an hour, without holding up the commands due
-  after it. The handler decides at that time whether the command still
-  applies (an order paid meanwhile rejects the cancellation).
+- `Schedule` sets one of the reactor's timers, named by the application's
+  id (`"unpaid/"+r.ID`), to send the command at a time; `Run` sends it
+  when it is due. A decision (accepted or rejected) clears it; an outage,
+  a lost race or a command not bound in this process puts it off, from a
+  second doubling up to an hour, without holding up the commands due after
+  it. The handler decides at that time whether the command still applies
+  (an order paid meanwhile rejects the cancellation).
+- **A timer is set, moved and canceled by its id.** It belongs to the
+  reactor (whatever its partitions) and the command's message type: the
+  same id is another timer for another reactor or command. `Schedule`
+  under an id whose command has not been sent replaces it (a new time, a
+  new message), and `Cancel(ctx, r, id)` cancels it; canceling a timer
+  that is not set does nothing. Both are stored with the reactor's
+  progress once the reaction ends (not when it fails), and within one
+  reaction the last change to a timer wins. The command a timer sends
+  carries an id derived from the event that set it, not the timer's id, so
+  a later event can set a timer again after it sent its command or was
+  canceled. Each change is recorded with its event's position: a change
+  from an event at an earlier position than the timer's last change, or
+  from that event again (a retried skipped event, a reactor going back
+  over events after its partitions change), is ignored, so reacting again
+  does not bring back a canceled timer or undo a later one. The reaction
+  is not told: of two events that change one timer, the one at the later
+  position wins, whichever the reactor reacts to last (events of streams
+  in different partitions, or on PostgreSQL appended at the same time).
+  A command that
+  started to be sent when its timer is replaced or canceled still
+  finishes, and what it did is not undone, but it is not tried again if it
+  fails; finishing does not touch the timer's new command. The last change
+  to each timer stays recorded (`urdr_timers`, a row per timer name).
 - **A request schedules a command too**, with an id of its own instead of
-  a reaction's `Cause`: `cancelUnpaid.ScheduleAt(ctx, "cancel-"+orderID, due, req)`
+  a reaction's `Cause` (a namespace apart from reactors' timers): `cancelUnpaid.ScheduleAt(ctx, "cancel-"+orderID, due, req)`
   stores the timer at once (not in a reaction's transaction), and
   `cancelUnpaid.Unschedule(ctx, "cancel-"+orderID)` cancels it while it has
   not run. The id is a command id (`WithCommandID`'s namespace): the same id
@@ -924,9 +952,13 @@ version it is at; a stream without events or a version past its last is
 NotFound. `ListScheduledCommands` lists the scheduled commands, the next
 to run first (`next_at`, which is when a failed one is tried again), each
 with its message in JSON when `AdminStreams` names every stream type the
-command acts on, and `CancelScheduledCommand` cancels one by its key
-(`app/` and the id `ScheduleAt` was given), as `Command.Unschedule` does
-with that id; a process sending it at that moment still finishes. What it
+command acts on and, for a reactor's, its `timer` (the reactor, the
+command and the id `Schedule` was given), and `CancelScheduledCommand`
+cancels one by its key: `app/` and the id `ScheduleAt` was given, as
+`Command.Unschedule` does with that id, or a timer's `reaction/` command
+id, which cancels the timer as `Command.Cancel` does except that it
+records no change to it; a process sending it at that moment still
+finishes. What it
 reports and does goes through the database, so it acts on every process
 running the application; `GetApplication` alone reports the serving
 process's own registrations, which differ from other processes' during a
@@ -1376,7 +1408,7 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope`, `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`; `EventService`, `Exposed` |
+| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope`, `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`; `EventService`, `Exposed` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `Run`, `Settle` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |
@@ -1429,8 +1461,10 @@ module.
 - Store a projection's position in the same transaction as its writes.
 - Read events after any event's position in the same order, for
   subscriptions.
-- Record skipped events and scheduled commands in a reactor's transaction
-  (a command a request schedules, in one of the adapter's own); return due
+- Record skipped events and changes to timers in a reactor's transaction,
+  ignoring a timer's change no later than its last one, which stays
+  recorded after the timer's command ran or was canceled (a command a
+  request schedules, in one of the adapter's own); return due
   commands and when the next one is due, by the database's clock,
   claiming the due ones for a while so two processes do not both run them;
   put off a command that failed, longer each time. List them, the next to

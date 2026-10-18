@@ -44,7 +44,7 @@ func TestEventsRecordWhereTheyCameFrom(t *testing.T) {
 			if _, _, err := f.deposit.Send(ctx, r, depositReq(r.ID, 100)); err != nil {
 				return err
 			}
-			return f.withdraw.Schedule(ctx, r, time.Now(), withdrawReq(r.ID, 1))
+			return f.withdraw.Schedule(ctx, r, "now/"+r.ID, time.Now(), withdrawReq(r.ID, 1))
 		case testv1.AccountEvent_Deposited_case, testv1.AccountEvent_Withdrawn_case,
 			testv1.AccountEvent_MoneyIn_case:
 		}

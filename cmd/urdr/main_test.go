@@ -559,8 +559,8 @@ func TestScheduledListsAndUnscheduleCancels(t *testing.T) {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
 	want := []string{
-		"KEY COMMAND DUE_AT NEXT_AT ATTEMPTS ACTOR",
-		"app/bonus-1 urdrtest.v1.DepositRequest 2026-10-18T01:02:03Z 2026-10-18T01:02:03Z 0 ops",
+		"KEY TIMER COMMAND DUE_AT NEXT_AT ATTEMPTS ACTOR",
+		"app/bonus-1 - urdrtest.v1.DepositRequest 2026-10-18T01:02:03Z 2026-10-18T01:02:03Z 0 ops",
 	}
 	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

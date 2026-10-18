@@ -25,13 +25,13 @@ func TestTheStoreListsAndCancelsScheduledCommands(t *testing.T) {
 	s := f.another()
 	at := time.Now().Add(time.Hour).Truncate(time.Millisecond)
 	for i, key := range []string{"b", "a", "c"} {
-		err := s.Schedule(ctx, nil, store.Scheduled{Key: key, Command: "x.v1.Do", Data: []byte(key), Due: at.Add(time.Duration(i%2) * time.Minute),
+		err := s.Schedule(ctx, store.Scheduled{Key: key, Command: "x.v1.Do", Data: []byte(key), Due: at.Add(time.Duration(i%2) * time.Minute),
 			Origin: store.Origin{CausedBy: 7, CorrelationID: "corr", Actor: "app"}})
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := s.Schedule(ctx, nil, store.Scheduled{Key: "d", Command: "x.v1.Other", Data: []byte{}, Due: at}); err != nil {
+	if err := s.Schedule(ctx, store.Scheduled{Key: "d", Command: "x.v1.Other", Data: []byte{}, Due: at}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.PutOff(ctx, "c"); err != nil {

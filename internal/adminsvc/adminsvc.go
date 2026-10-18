@@ -340,6 +340,7 @@ func (s *Service) ListScheduledCommands(ctx context.Context, req *urdrv1.ListSch
 	for i, sc := range scheduled {
 		out[i] = urdrv1.ScheduledCommand_builder{
 			Key:           sc.Key,
+			Timer:         sc.Timer,
 			Command:       sc.Command,
 			Json:          reader.Command(sc.Command, sc.Data),
 			Size:          uint32(len(sc.Data)),

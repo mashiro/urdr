@@ -131,10 +131,19 @@ CREATE TABLE IF NOT EXISTS urdr_schedule (
     -- What the command carries on to its events.
     caused_by bigint NOT NULL DEFAULT 0,
     correlation_id text NOT NULL DEFAULT '',
-    actor text NOT NULL DEFAULT ''
+    actor text NOT NULL DEFAULT '',
+    timer text
 );
 
 CREATE INDEX IF NOT EXISTS urdr_schedule_next ON urdr_schedule ((coalesce(retry_at, due_at)));
+
+-- The last change to each reactor's timer: the position of the event whose
+-- reaction made it. A change from that event or an earlier one is ignored,
+-- so that reacting to an event again does not undo a later one.
+CREATE TABLE IF NOT EXISTS urdr_timers (
+    timer text PRIMARY KEY,
+    position bigint NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS urdr_snapshots (
     stream_type text NOT NULL,
@@ -174,4 +183,8 @@ ALTER TABLE urdr_commands
 ALTER TABLE urdr_schedule
     ADD COLUMN IF NOT EXISTS caused_by bigint NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS correlation_id text NOT NULL DEFAULT '',
-    ADD COLUMN IF NOT EXISTS actor text NOT NULL DEFAULT '';
+    ADD COLUMN IF NOT EXISTS actor text NOT NULL DEFAULT '',
+    -- The reactor's timer the command is scheduled under; NULL for one a
+    -- request scheduled.
+    ADD COLUMN IF NOT EXISTS timer text;
+CREATE UNIQUE INDEX IF NOT EXISTS urdr_schedule_timer ON urdr_schedule (timer);

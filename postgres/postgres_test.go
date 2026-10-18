@@ -188,18 +188,11 @@ func TestAPutOffCommandWaitsAndDoesNotHoldUpTheOthers(t *testing.T) {
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	tx, err := s.DB().BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	past := time.Now().Add(-time.Hour)
 	for _, key := range []string{"failing", "fine"} {
-		if err := s.Schedule(ctx, tx, store.Scheduled{Key: key, Command: "c", Data: []byte{}, Due: past}); err != nil {
+		if err := s.Schedule(ctx, store.Scheduled{Key: key, Command: "c", Data: []byte{}, Due: past}); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
 	}
 	if err := s.PutOff(ctx, "failing"); err != nil {
 		t.Fatal(err)
@@ -223,14 +216,7 @@ func TestDueClaimsWhatItReturns(t *testing.T) {
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	tx, err := s.DB().BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Schedule(ctx, tx, store.Scheduled{Key: "k", Command: "c", Data: []byte{}, Due: time.Now().Add(-time.Hour)}); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
+	if err := s.Schedule(ctx, store.Scheduled{Key: "k", Command: "c", Data: []byte{}, Due: time.Now().Add(-time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 	first, _, err := s.Due(ctx, 10)
@@ -295,14 +281,7 @@ func TestPutOffCapsTheDelay(t *testing.T) {
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	tx, err := s.DB().BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Schedule(ctx, tx, store.Scheduled{Key: "k", Command: "c", Data: []byte{}, Due: time.Now().Add(-time.Hour)}); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
+	if err := s.Schedule(ctx, store.Scheduled{Key: "k", Command: "c", Data: []byte{}, Due: time.Now().Add(-time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.DB().ExecContext(ctx, `UPDATE urdr_schedule SET attempts = 100 WHERE key = 'k'`); err != nil {

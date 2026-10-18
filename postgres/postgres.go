@@ -961,15 +961,42 @@ func (s *Store) Replay(ctx context.Context, types []string, reset func(context.C
 }
 
 // Schedule implements store.Store.
-func (s *Store) Schedule(ctx context.Context, tx *sql.Tx, sc store.Scheduled) error {
-	if tx == nil {
-		return s.inTx(ctx, func(tx *sql.Tx) error { return s.Schedule(ctx, tx, sc) })
+func (s *Store) Schedule(ctx context.Context, sc store.Scheduled) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error { return schedule(ctx, tx, sc, "") })
+}
+
+// ChangeTimer implements store.Store.
+func (s *Store) ChangeTimer(ctx context.Context, tx *sql.Tx, c store.TimerChange) error {
+	// The row lock the upsert takes makes concurrent changes to the timer
+	// take turns.
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO urdr_timers (timer, position) VALUES ($1, $2)
+		ON CONFLICT (timer) DO UPDATE SET position = excluded.position
+		WHERE urdr_timers.position < excluded.position`,
+		c.Timer, int64(c.Position))
+	if err != nil {
+		return err
 	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_schedule WHERE timer = $1`, c.Timer); err != nil {
+		return err
+	}
+	if c.Schedule == nil {
+		return nil
+	}
+	return schedule(ctx, tx, *c.Schedule, c.Timer)
+}
+
+// schedule records a command under the timer, or under none when timer is
+// empty, and announces it.
+func schedule(ctx context.Context, tx *sql.Tx, sc store.Scheduled, timer string) error {
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO urdr_schedule (key, command, data, due_at, trace_context, caused_by, correlation_id, actor)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		INSERT INTO urdr_schedule (key, command, data, due_at, trace_context, caused_by, correlation_id, actor, timer)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, ''))
 		ON CONFLICT (key) DO NOTHING`, sc.Key, sc.Command, sc.Data, sc.Due, sc.TraceContext,
-		int64(sc.Origin.CausedBy), sc.Origin.CorrelationID, sc.Origin.Actor); err != nil {
+		int64(sc.Origin.CausedBy), sc.Origin.CorrelationID, sc.Origin.Actor, timer); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, channel, payloadSchedule)
@@ -996,7 +1023,7 @@ func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Dur
 			)
 			UPDATE urdr_schedule s SET retry_at = now() + $2 * interval '1 microsecond'
 			FROM due WHERE s.key = due.key
-			RETURNING s.key, s.command, s.data, s.due_at, s.trace_context, s.caused_by, s.correlation_id, s.actor`,
+			RETURNING s.key, coalesce(s.timer, ''), s.command, s.data, s.due_at, s.trace_context, s.caused_by, s.correlation_id, s.actor`,
 			limit, claim.Microseconds())
 		if err != nil {
 			return err
@@ -1004,7 +1031,7 @@ func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Dur
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var sc store.Scheduled
-			if err := rows.Scan(&sc.Key, &sc.Command, &sc.Data, &sc.Due, &sc.TraceContext,
+			if err := rows.Scan(&sc.Key, &sc.Timer, &sc.Command, &sc.Data, &sc.Due, &sc.TraceContext,
 				&sc.Origin.CausedBy, &sc.Origin.CorrelationID, &sc.Origin.Actor); err != nil {
 				return err
 			}
@@ -1058,7 +1085,7 @@ func (s *Store) Unschedule(ctx context.Context, key string) error {
 func (s *Store) Schedules(ctx context.Context, f store.ScheduleFilter) ([]store.Scheduled, error) {
 	limit := sql.NullInt64{Int64: int64(f.Limit), Valid: f.Limit > 0}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT key, command, data, due_at, trace_context, caused_by, correlation_id, actor, coalesce(retry_at, due_at), attempts
+		SELECT key, coalesce(timer, ''), command, data, due_at, trace_context, caused_by, correlation_id, actor, coalesce(retry_at, due_at), attempts
 		FROM urdr_schedule
 		WHERE ($1 = '' OR command = $1) AND ($3 = '' OR (coalesce(retry_at, due_at), key) > ($2::timestamptz, $3))
 		ORDER BY coalesce(retry_at, due_at), key LIMIT $4`, f.Command, f.After.Next, f.After.Key, limit)
@@ -1069,7 +1096,7 @@ func (s *Store) Schedules(ctx context.Context, f store.ScheduleFilter) ([]store.
 	var out []store.Scheduled
 	for rows.Next() {
 		var sc store.Scheduled
-		if err := rows.Scan(&sc.Key, &sc.Command, &sc.Data, &sc.Due, &sc.TraceContext,
+		if err := rows.Scan(&sc.Key, &sc.Timer, &sc.Command, &sc.Data, &sc.Due, &sc.TraceContext,
 			&sc.Origin.CausedBy, &sc.Origin.CorrelationID, &sc.Origin.Actor, &sc.Next, &sc.Attempts); err != nil {
 			return nil, err
 		}

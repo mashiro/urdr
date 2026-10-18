@@ -142,7 +142,7 @@ func TestScheduledCommandRunsWhenDue(t *testing.T) {
 	urdr.React(timer, f.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
 		switch r.Event.WhichEvent() {
 		case testv1.AccountEvent_Opened_case:
-			if err := f.deposit.Schedule(ctx, r, r.RecordedAt.Add(delay), depositReq(r.ID, 1)); err != nil {
+			if err := f.deposit.Schedule(ctx, r, "welcome/"+r.ID, r.RecordedAt.Add(delay), depositReq(r.ID, 1)); err != nil {
 				return err
 			}
 			// The schedule rolls back with the failed reaction.
@@ -283,7 +283,7 @@ func TestAScheduledCommandThatIsRejectedIsCleared(t *testing.T) {
 		if re.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
 			return nil
 		}
-		return f.withdraw.Schedule(ctx, re, re.RecordedAt, withdrawReq(re.ID, 100))
+		return f.withdraw.Schedule(ctx, re, "late/"+re.ID, re.RecordedAt, withdrawReq(re.ID, 100))
 	})
 	f.migrate(t)
 	run(t, f.app)
@@ -357,7 +357,7 @@ func TestASlowReactionHoldsUpNothingElse(t *testing.T) {
 		if r.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
 			return nil
 		}
-		if err := f.deposit.Schedule(ctx, r, time.Now().Add(time.Hour), depositReq(r.ID, 1)); err != nil {
+		if err := f.deposit.Schedule(ctx, r, "later/"+r.ID, time.Now().Add(time.Hour), depositReq(r.ID, 1)); err != nil {
 			return err
 		}
 		started.Store(true)
@@ -405,7 +405,7 @@ func TestASlowRetriedReactionHoldsUpNothingElse(t *testing.T) {
 		if !retrying.Load() {
 			return urdr.Skip(errors.New("later"))
 		}
-		if err := f.deposit.Schedule(ctx, r, time.Now().Add(time.Hour), depositReq(r.ID, 1)); err != nil {
+		if err := f.deposit.Schedule(ctx, r, "later/"+r.ID, time.Now().Add(time.Hour), depositReq(r.ID, 1)); err != nil {
 			return err
 		}
 		close(started)
