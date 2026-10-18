@@ -901,8 +901,13 @@ for operators, on an address of its own apart from the application's
 services: what the application registered (`GetApplication`: its stream
 types with their event unions' descriptors, projections and reactors),
 the status, rebuilding, resuming and skipping projections,
-listing and retrying skipped events, and reading the streams of the stream
-types `urdr.AdminStreams(carts)` names (none without it). What it reports
+listing and retrying skipped events, and reading the events of the stream
+types `urdr.AdminStreams(carts)` names (none without it): a page of a
+stream's (`ReadStream`, between versions `after` and `before`, the newest
+first with `newest`) or one event by its position (`GetEvent`). Each event
+comes with its union, upcast, in proto3 JSON (`AdminEvent.json`, e.g.
+`{"itemAdded": {"sku": "a", "quantity": 1}}`), so that a client needs no
+copy of the protos. What it reports
 and does goes through the database, so it acts on every process running
 the application; `GetApplication` alone reports the serving process's
 own registrations, which differ from other processes' during a rolling
@@ -954,20 +959,21 @@ default), sending the headers `--header` (`-H`) names (e.g. the
 credentials the admin server's interceptor checks), and gives up after
 `--timeout` (a minute; `--timeout 0` for a long rebuild). `rebuild` and
 `retry` wait until the request finished, or with `--no-wait` print its
-id:
+id; `requests` lists the requests. `read` and `event` show the events as
+the service decoded them:
 
 ```sh
 urdr status                          # every background projection and reactor
 urdr resume cart_totals              # also rebuild, skip, skipped, retry
-urdr read --after 10 cart 42         # a page of a stream's events, decoded
+urdr read --after 10 cart 42         # a page of a stream's events; --newest for the last first
+urdr event 1234                      # the event at a position
 urdr --json -H 'Authorization: Bearer ...' status
 ```
 
 `urdr.ServeReflection()` serves gRPC server reflection: the services
 served and the protos of every type compiled into the program, so that
-`grpcurl`, `buf curl` and the `urdr` command can call the services and
-decode the events in responses without a copy of the protos; without it,
-`urdr read` shows the events undecoded (and `--json` fails). Reflection
+`grpcurl` and `buf curl` can call the services without a copy of the
+protos. Reflection
 streams both ways, so it needs HTTP/2 (`app.Serve` and the admin server
 speak it unencrypted). Its RPC goes through the interceptors like the
 others; serve it to those who may see every type, on the admin server:
@@ -1014,7 +1020,7 @@ What `app.Serve` serves is named by options:
 | `urdr.Service(<pkg>connect.Register<Service>Handler, impl)` | The same, by hand (`impl` typed as the `<Service>Handler` interface) |
 | `urdr.ServeEvents(streams...)` | `EventService` for the streams (§7) |
 | `urdr.AdminServer(addr, options...)` | `AdminService` (§9) on a second address, with the options given to it: `urdr.AdminStreams(streams...)` (the streams it reads) and `urdr.AllowHosts(names...)`, which only the admin server takes, and every other option here but `RunWith` |
-| `urdr.ServeReflection()` | gRPC server reflection (§9), for `grpcurl`, `buf curl` and the `urdr` command; usually given to `AdminServer` |
+| `urdr.ServeReflection()` | gRPC server reflection (§9), for `grpcurl` and `buf curl`; usually given to `AdminServer` |
 | `urdr.HTTP(pattern, handler)` | A plain HTTP handler, e.g. a health check |
 | `urdr.Interceptors(...)` | Connect interceptors around every RPC, outermost first, inside the extensions' |
 | `urdr.WithoutValidation()` | Stops checking requests against their protovalidate rules |
@@ -1225,6 +1231,7 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
 | `github.com/mashiro/urdr/cmd/urdr` | The `urdr` command, operating an application through `AdminService` (§9) |
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
+| `github.com/mashiro/urdr/internal/adminsvc` | `AdminService` over a store, shared by the admin server and a console |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService`, `AdminService` and the options |
 | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter (pgx) |
 | `github.com/mashiro/urdr/postgres/pgtest` | An empty PostgreSQL database per test |
@@ -1248,8 +1255,8 @@ module.
   run the application's schema in the same transaction; give the database
   to the application through `database/sql`.
 - Load a stream's events in a version range, oldest or newest first, up
-  to a limit the database applies; load and save snapshots per state
-  version.
+  to a limit the database applies, and one event by its position; load
+  and save snapshots per state version.
 - Store the trace context a command and a schedule carry, and give it back
   with the events and the due commands.
 - In one transaction: check the expected version, append events (assigning

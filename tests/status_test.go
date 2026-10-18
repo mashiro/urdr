@@ -118,7 +118,7 @@ func TestAdminServiceOperatesTheApplication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page.GetEvents()) != 1 || page.GetEvents()[0].GetVersion() != 2 {
+	if len(page.GetEvents()) != 1 || page.GetEvents()[0].GetEvent().GetVersion() != 2 {
 		t.Errorf("page = %v, want version 2", page)
 	}
 	_, err = client.ResumeProjection(ctx, urdrv1.ResumeProjectionRequest_builder{Name: "nothing"}.Build())

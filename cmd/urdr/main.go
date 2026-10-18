@@ -1,10 +1,8 @@
 // Command urdr operates a running urdr application through its
 // AdminService (urdr.AdminServer): it shows how far the background
 // projections and reactors are, rebuilds, resumes and skips projections,
-// lists and retries skipped events, and reads streams. It decodes the
-// events it reads with the protos the application serves over gRPC
-// reflection (urdr.ServeReflection), and shows them undecoded without it
-// (except with --json, which needs them decoded).
+// lists and retries skipped events, lists the requests made, and reads
+// streams and events, which the service decodes.
 //
 // Usage:
 //
@@ -18,7 +16,9 @@
 //	skip <projection>               gives up on the event a background projection stopped on (at --position, if given), and resumes it
 //	skipped <name>                  lists the events a background projection or reactor gave up on
 //	retry <name> <position>         applies, or reacts to, a skipped event again
-//	read <stream-type> <stream-id>  a page of a stream's events, after --after (a version), at most --limit
+//	requests [name]                 lists the requests rebuild and retry made, newest first, before --before (an id), at most --limit
+//	read <stream-type> <stream-id>  a page of a stream's events, after --after and before --before (versions), at most --limit; --newest first
+//	event <position>                an event
 //
 // rebuild and retry request the work of a process running the projection
 // or reactor and wait until it finished, or with --no-wait print the
@@ -28,15 +28,13 @@
 //
 //	--addr url                  the admin server's address; $URDR_ADDR, or http://localhost:9090
 //	--header, -H 'Name: value'  a request header, e.g. credentials for the admin server's interceptor; repeatable; Host sets the host
-//	--json                      prints what status, skipped and read show as JSON
+//	--json                      prints what status, skipped, requests, read and event show as JSON
 //	--timeout d                 gives up on the command after d (1m by default; 0 never)
 //
 // "urdr help" and "urdr <command> --help" show the usage.
 //
 // It calls AdminService over Connect, on HTTP/1.1 to an http:// address and
-// on HTTP/1.1 or HTTP/2 to https://, and reads gRPC reflection over HTTP/2,
-// without TLS to an http:// address (as the admin server serves) and with
-// it to https://.
+// on HTTP/1.1 or HTTP/2 to https://.
 package main
 
 import (
@@ -103,7 +101,7 @@ func (c *cli) command() *ucli.Command {
 				Usage: "the admin server's `url` (or host:port)"},
 			&ucli.StringSliceFlag{Name: "header", Aliases: []string{"H"}, Validator: validHeaders,
 				Usage: "a request header, e.g. credentials, as `'Name: value'`; repeatable; Host sets the request's host"},
-			&ucli.BoolFlag{Name: "json", Destination: &c.json, Usage: "print what status, skipped and read show as JSON"},
+			&ucli.BoolFlag{Name: "json", Destination: &c.json, Usage: "print what status, skipped, requests, read and event show as JSON"},
 			&ucli.DurationFlag{Name: "timeout", Value: time.Minute, Destination: &c.timeout,
 				Usage: "give up on the command after this `duration`; 0 (or less) never"},
 		},
@@ -127,11 +125,25 @@ func (c *cli) command() *ucli.Command {
 				Flags:     []ucli.Flag{noWait()},
 			},
 			{
+				Name: "requests", Usage: "lists the requests rebuild and retry made, newest first", Action: c.requests,
+				Arguments: []ucli.Argument{&ucli.StringArg{Name: "name"}},
+				Flags: []ucli.Flag{
+					&ucli.Uint64Flag{Name: "before", Usage: "list the requests made before the one with this `id`"},
+					&ucli.Uint32Flag{Name: "limit", Value: defaultPage, Usage: "list at most `n` requests"},
+				},
+			},
+			{
 				Name: "read", Usage: "a page of a stream's events", Arguments: args("stream-type", "stream-id"), Action: c.read,
 				Flags: []ucli.Flag{
 					&ucli.Uint64Flag{Name: "after", Usage: "read the events after this `version`; 0 from the first"},
+					&ucli.Uint64Flag{Name: "before", Usage: "read the events before this `version`; 0 up to the last"},
+					&ucli.BoolFlag{Name: "newest", Usage: "read the newest events of the range first"},
 					&ucli.Uint32Flag{Name: "limit", Value: defaultPage, Usage: "read at most `n` events"},
 				},
+			},
+			{
+				Name: "event", Usage: "an event", Action: c.event,
+				Arguments: []ucli.Argument{&ucli.Uint64Arg{Name: "position", Required: true}},
 			},
 		},
 		Before: func(ctx context.Context, cmd *ucli.Command) (context.Context, error) {
@@ -204,29 +216,10 @@ func (c *cli) baseURL() string {
 	return addr
 }
 
-// client returns a Connect client of the admin server. Over HTTP/2 only
-// (for gRPC reflection, which streams both ways), it speaks HTTP/2 without
-// TLS to an http:// address, as the admin server does, and not through a
-// proxy, which would not speak it; otherwise it speaks HTTP/1.1 there,
-// which every server and proxy does.
-func (c *cli) client(http2Only bool) *connect.Client {
-	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.Protocols = new(http.Protocols)
-	t.Protocols.SetHTTP2(true)
-	if http2Only {
-		t.Protocols.SetUnencryptedHTTP2(true)
-		if u := c.baseURL(); len(u) >= len("http://") && strings.EqualFold(u[:len("http://")], "http://") {
-			t.Proxy = nil
-		}
-	} else {
-		t.Protocols.SetHTTP1(true)
-	}
-	httpClient := &http.Client{Transport: withHeaders{t, c.headers}}
-	return connect.NewClient(connecthttp.NewTransport(httpClient, c.baseURL()))
-}
-
+// admin returns a client of the admin server's AdminService.
 func (c *cli) admin() urdrv1connect.AdminServiceClient {
-	return urdrv1connect.NewAdminServiceClient(c.client(false))
+	httpClient := &http.Client{Transport: withHeaders{http.DefaultTransport, c.headers}}
+	return urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(httpClient, c.baseURL())))
 }
 
 // withHeaders adds the -H headers to every request; a Host header sets

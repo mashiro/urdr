@@ -36,6 +36,8 @@ service AdminService {
   rpc CancelRequest(CancelRequestRequest) returns (CancelRequestResponse);
   // A page of a stream's events.
   rpc ReadStream(ReadStreamRequest) returns (ReadStreamResponse);
+  // An event, by its position.
+  rpc GetEvent(GetEventRequest) returns (GetEventResponse);
 }
 
 message GetApplicationRequest {}
@@ -95,6 +97,7 @@ message Reactor {
 message GetStatusRequest {}
 
 message GetStatusResponse {
+  // The background projections and the reactors, by name.
   repeated Progress projections = 1;
   repeated Progress reactors = 2;
   // Scheduled commands that are due and not yet run.
@@ -258,8 +261,34 @@ message ReadStreamRequest {
   uint64 after = 3;
   // How many events to read at most; 0 for 100.
   uint32 limit = 4;
+  // The version before which to read; 0 up to the last event.
+  uint64 before = 5;
+  // Whether to read the newest events of the range first, rather than the
+  // oldest.
+  bool newest = 6;
 }
 
 message ReadStreamResponse {
-  repeated Event events = 1;
+  repeated AdminEvent events = 1;
+}
+
+message GetEventRequest {
+  uint64 position = 1;
+}
+
+message GetEventResponse {
+  AdminEvent event = 1;
+}
+
+// An event as AdminService returns it.
+message AdminEvent {
+  Event event = 1;
+  // The event's union in proto3 JSON, e.g.
+  // {"itemAdded": {"sku": "a", "quantity": 1}}; empty when the service has
+  // no descriptor for it, or the event has a case or a field the union
+  // does not have.
+  string json = 2;
+  // Whether json is upcast: false when the service decodes the events with
+  // the descriptors the application recorded, which cannot upcast.
+  bool upcast = 3;
 }

@@ -224,10 +224,7 @@ func (r *Reactor) partitionErr(i int) error {
 // partitionName is the name a partition records its position under: the
 // reactor's own when it is not partitioned.
 func (r *Reactor) partitionName(i int) string {
-	if r.partitions == 1 {
-		return r.name
-	}
-	return fmt.Sprintf("%s#%d/%d", r.name, i, r.partitions)
+	return engine.PartitionName(r.name, i, r.partitions)
 }
 
 // followerNames are the names the reactor records its positions under.

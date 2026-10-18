@@ -165,6 +165,19 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 		ORDER BY version `+order+` LIMIT ?`, stream.Type, stream.ID, int64(r.After), int64(r.Before), int64(r.Before), limit)
 }
 
+// Event implements store.Store.
+func (s *Store) Event(ctx context.Context, position uint64) (store.Record, error) {
+	var rec store.Record
+	if position > math.MaxInt64 {
+		return rec, store.ErrUnknownPosition
+	}
+	err := scanRecord(s.reader(ctx).QueryRowContext(ctx, `SELECT `+recordColumns+` FROM urdr_events WHERE position = ?`, int64(position)), &rec)
+	if errors.Is(err, sql.ErrNoRows) {
+		return store.Record{}, store.ErrUnknownPosition
+	}
+	return rec, err
+}
+
 // LoadSnapshot implements store.Store.
 func (s *Store) LoadSnapshot(ctx context.Context, stream store.StreamRef, stateVersion string, upTo uint64) (store.Snapshot, bool, error) {
 	var snap store.Snapshot

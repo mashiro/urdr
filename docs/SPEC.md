@@ -203,9 +203,10 @@ or reactor claims and runs: no process is reached directly. The admin
 service is served on an address of its own, apart from the application's
 services, so that a mistake in the application's access checks cannot
 expose it. A readiness check fails when the database is unreachable or a
-projection stopped in that process. An application can serve gRPC server
-reflection, so that generic tools such as `grpcurl` call its services,
-and the `urdr` command decodes the events it reads, without a copy of the
+projection stopped in that process. The admin service returns the events
+it reads as JSON too, so that the `urdr` command and a console need no copy
+of the protos. An application can serve gRPC server reflection, so that
+generic tools such as `grpcurl` call its services without a copy of the
 protos.
 
 ## 9. Keeping scale-out possible

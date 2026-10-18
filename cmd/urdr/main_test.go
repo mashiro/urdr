@@ -20,7 +20,6 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
-	"connectrpc.com/grpcreflect/v2"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -43,12 +42,11 @@ type fakeAdmin struct {
 	// running; succeeded when unset.
 	requestState urdrv1.RequestState
 
-	mu          sync.Mutex
-	polled      map[uint64]bool
-	calls       []string
-	auth        []string
-	reflectAuth []string
-	readReqs    []*urdrv1.ReadStreamRequest
+	mu       sync.Mutex
+	polled   map[uint64]bool
+	calls    []string
+	auth     []string
+	readReqs []*urdrv1.ReadStreamRequest
 }
 
 func (f *fakeAdmin) record(ctx context.Context, call string) {
@@ -137,38 +135,48 @@ func (f *fakeAdmin) ReadStream(ctx context.Context, req *urdrv1.ReadStreamReques
 		return nil, err
 	}
 	at := timestamppb.New(time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC))
-	events := []*urdrv1.Event{
-		urdrv1.Event_builder{StreamType: "account", StreamId: req.GetStreamId(), Version: 1, Position: 4, RecordedAt: at, Event: opened,
-			Metadata: urdrv1.Metadata_builder{Command: "urdrtest.v1.OpenRequest", Actor: "alice"}.Build()}.Build(),
-		urdrv1.Event_builder{StreamType: "account", StreamId: req.GetStreamId(), Version: 2, Position: 9, RecordedAt: at, Event: deposited,
-			Metadata: urdrv1.Metadata_builder{Command: "urdrtest.v1.DepositRequest"}.Build()}.Build(),
+	events := []*urdrv1.AdminEvent{
+		urdrv1.AdminEvent_builder{Json: `{"opened": {"email": "a@example.com"}}`, Upcast: true, Event: urdrv1.Event_builder{
+			StreamType: "account", StreamId: req.GetStreamId(), Version: 1, Position: 4, RecordedAt: at, Event: opened,
+			Metadata: urdrv1.Metadata_builder{Command: "urdrtest.v1.OpenRequest", Actor: "alice"}.Build()}.Build()}.Build(),
+		urdrv1.AdminEvent_builder{Json: `{"deposited":  {"amount": "5"}}`, Upcast: true, Event: urdrv1.Event_builder{
+			StreamType: "account", StreamId: req.GetStreamId(), Version: 2, Position: 9, RecordedAt: at, Event: deposited,
+			Metadata: urdrv1.Metadata_builder{Command: "urdrtest.v1.DepositRequest"}.Build()}.Build()}.Build(),
 	}
 	if f.unknown {
-		events = append(events, urdrv1.Event_builder{StreamType: "account", StreamId: req.GetStreamId(), Version: 3, Position: 11, RecordedAt: at,
-			Event: &anypb.Any{TypeUrl: "type.googleapis.com/nothing.v1.Nothing", Value: []byte{8, 1}}}.Build())
+		events = append(events, urdrv1.AdminEvent_builder{Event: urdrv1.Event_builder{
+			StreamType: "account", StreamId: req.GetStreamId(), Version: 3, Position: 11, RecordedAt: at,
+			Event: &anypb.Any{TypeUrl: "type.googleapis.com/nothing.v1.Nothing", Value: []byte{8, 1}}}.Build()}.Build())
 	}
 	return urdrv1.ReadStreamResponse_builder{Events: events}.Build(), nil
 }
 
-// serve serves the fake AdminService, and gRPC reflection if reflect, over
-// HTTP/1.1 and unencrypted HTTP/2 as the admin server does, and returns
-// its URL.
-func serve(t *testing.T, f *fakeAdmin, reflect bool) string {
-	t.Helper()
-	server := connect.NewServer(func(next connect.ServerFunc) connect.ServerFunc {
-		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
-			if info, ok := connect.CallInfoForServerContext(ctx); ok && strings.HasPrefix(spec.Procedure, "/grpc.reflection.") {
-				f.mu.Lock()
-				f.reflectAuth = append(f.reflectAuth, info.RequestHeader().Get("Authorization"))
-				f.mu.Unlock()
-			}
-			return next(ctx, spec, stream)
-		}
-	})
-	urdrv1connect.RegisterAdminServiceHandler(server, f)
-	if reflect {
-		grpcreflect.Register(server)
+func (f *fakeAdmin) GetEvent(ctx context.Context, req *urdrv1.GetEventRequest) (*urdrv1.GetEventResponse, error) {
+	f.record(ctx, "GetEvent "+strconv.FormatUint(req.GetPosition(), 10))
+	res, err := f.ReadStream(ctx, urdrv1.ReadStreamRequest_builder{StreamType: "account", StreamId: "42"}.Build())
+	if err != nil {
+		return nil, err
 	}
+	return urdrv1.GetEventResponse_builder{Event: res.GetEvents()[0]}.Build(), nil
+}
+
+func (f *fakeAdmin) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRequest) (*urdrv1.ListRequestsResponse, error) {
+	f.record(ctx, "ListRequests "+req.GetName())
+	at := timestamppb.New(time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC))
+	return urdrv1.ListRequestsResponse_builder{Requests: []*urdrv1.Request{
+		urdrv1.Request_builder{Id: 2, Kind: urdrv1.RequestKind_REQUEST_KIND_RETRY, Name: "mailer", Position: 7,
+			State: urdrv1.RequestState_REQUEST_STATE_PENDING, Actor: "ops", RequestedAt: at}.Build(),
+		urdrv1.Request_builder{Id: 1, Kind: urdrv1.RequestKind_REQUEST_KIND_REBUILD, Name: "ledger",
+			State: urdrv1.RequestState_REQUEST_STATE_FAILED, Error: "no table", RequestedAt: at, FinishedAt: at}.Build(),
+	}}.Build(), nil
+}
+
+// serve serves the fake AdminService over HTTP/1.1 and unencrypted
+// HTTP/2, as the admin server does, and returns its URL.
+func serve(t *testing.T, f *fakeAdmin) string {
+	t.Helper()
+	server := connect.NewServer()
+	urdrv1connect.RegisterAdminServiceHandler(server, f)
 	mux := http.NewServeMux()
 	connecthttp.Mount(mux, server)
 	srv := httptest.NewUnstartedServer(mux)
@@ -206,7 +214,7 @@ func lines(s string) []string {
 
 func TestStatusPrintsATable(t *testing.T) {
 	t.Parallel()
-	addr := serve(t, &fakeAdmin{}, false)
+	addr := serve(t, &fakeAdmin{})
 	code, stdout, stderr := urdr(t, "--addr", addr, "status")
 	if code != 0 {
 		t.Fatalf("exit code %d: %s", code, stderr)
@@ -225,7 +233,7 @@ func TestStatusPrintsATable(t *testing.T) {
 
 func TestStatusPrintsJSON(t *testing.T) {
 	t.Parallel()
-	addr := serve(t, &fakeAdmin{}, false)
+	addr := serve(t, &fakeAdmin{})
 	code, stdout, stderr := urdr(t, "status", "--json", "--addr", addr)
 	if code != 0 {
 		t.Fatalf("exit code %d: %s", code, stderr)
@@ -253,7 +261,7 @@ func TestStatusPrintsJSON(t *testing.T) {
 func TestCommandsSendTheirRequestsWithTheHeaders(t *testing.T) {
 	t.Parallel()
 	f := &fakeAdmin{}
-	addr := serve(t, f, false)
+	addr := serve(t, f)
 	for _, args := range [][]string{
 		{"rebuild", "ledger"},
 		{"resume", "ledger"},
@@ -275,18 +283,6 @@ func TestCommandsSendTheirRequestsWithTheHeaders(t *testing.T) {
 	}
 	if want := slices.Repeat([]string{"Bearer secret"}, len(want)); !slices.Equal(f.auth, want) {
 		t.Errorf("Authorization = %q, want the -H header on every call", f.auth)
-	}
-}
-
-func TestReadSendsTheHeadersOverReflectionToo(t *testing.T) {
-	t.Parallel()
-	f := &fakeAdmin{}
-	addr := serve(t, f, true)
-	if code, _, stderr := urdr(t, "--addr", addr, "-H", "Authorization: Bearer secret", "read", "account", "42"); code != 0 {
-		t.Fatalf("exit code %d: %s", code, stderr)
-	}
-	if len(f.reflectAuth) == 0 || f.reflectAuth[0] != "Bearer secret" {
-		t.Errorf("Authorization over reflection = %q, want the -H header", f.reflectAuth)
 	}
 }
 
@@ -315,7 +311,7 @@ func TestACommandGivesUpAfterTheTimeout(t *testing.T) {
 
 func TestAServersDeadlineIsNotTheTimeouts(t *testing.T) {
 	t.Parallel()
-	addr := serve(t, &fakeAdmin{statusErr: connect.Errorf(connect.CodeDeadlineExceeded, "the query timed out")}, false)
+	addr := serve(t, &fakeAdmin{statusErr: connect.Errorf(connect.CodeDeadlineExceeded, "the query timed out")})
 	code, _, stderr := urdr(t, "--addr", addr, "status")
 	if code != 1 || !strings.Contains(stderr, "the query timed out") || strings.Contains(stderr, "--timeout") {
 		t.Errorf("exit code %d, stderr %q", code, stderr)
@@ -324,7 +320,7 @@ func TestAServersDeadlineIsNotTheTimeouts(t *testing.T) {
 
 func TestSkippedListsTheEvents(t *testing.T) {
 	t.Parallel()
-	addr := serve(t, &fakeAdmin{}, false)
+	addr := serve(t, &fakeAdmin{})
 	code, stdout, stderr := urdr(t, "--addr", addr, "skipped", "ledger")
 	if code != 0 {
 		t.Fatalf("exit code %d: %s", code, stderr)
@@ -337,79 +333,10 @@ func TestSkippedListsTheEvents(t *testing.T) {
 
 func TestAFailedCallExitsWithItsError(t *testing.T) {
 	t.Parallel()
-	addr := serve(t, &fakeAdmin{}, false)
+	addr := serve(t, &fakeAdmin{})
 	code, stdout, stderr := urdr(t, "--addr", addr, "skipped", "nothing")
 	if code != 1 || stdout != "" || !strings.Contains(stderr, `not_found: no background projection is named "nothing"`) {
 		t.Errorf("exit code %d, stdout %q, stderr %q", code, stdout, stderr)
-	}
-}
-
-func TestReadDecodesTheEventsOverReflection(t *testing.T) {
-	t.Parallel()
-	f := &fakeAdmin{}
-	addr := serve(t, f, true)
-	code, stdout, stderr := urdr(t, "read", "account", "42", "--after", "3", "--limit", "2", "--addr", addr)
-	if code != 0 {
-		t.Fatalf("exit code %d: %s", code, stderr)
-	}
-	got := lines(stdout)
-	want := []string{
-		"VERSION POSITION RECORDED_AT COMMAND ACTOR EVENT",
-		`1 4 2026-10-18T01:02:03Z urdrtest.v1.OpenRequest alice {"opened":{"email":"a@example.com"}}`,
-		`2 9 2026-10-18T01:02:03Z urdrtest.v1.DepositRequest - {"deposited":{"amount":"5"}}`,
-	}
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
-	if want := "urdr: more events may follow: urdr read --after 2 --limit 2 -- account 42\n"; stderr != want {
-		t.Errorf("stderr = %q, want where the next page starts", stderr)
-	}
-	if r := f.readReqs[0]; r.GetAfter() != 3 || r.GetLimit() != 2 {
-		t.Errorf("request = %v", r)
-	}
-}
-
-func TestReadPrintsJSONWithTheDecodedEvents(t *testing.T) {
-	t.Parallel()
-	addr := serve(t, &fakeAdmin{}, true)
-	code, stdout, stderr := urdr(t, "--json", "--addr", addr, "read", "account", "42")
-	if code != 0 {
-		t.Fatalf("exit code %d: %s", code, stderr)
-	}
-	var got struct {
-		Events []struct {
-			Version string
-			Event   map[string]any
-		}
-	}
-	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
-		t.Fatalf("%v in %s", err, stdout)
-	}
-	if len(got.Events) != 2 || got.Events[0].Event["@type"] != "type.googleapis.com/urdrtest.v1.AccountEvent" || got.Events[0].Event["opened"] == nil {
-		t.Errorf("stdout = %s", stdout)
-	}
-	if stderr != "" {
-		t.Errorf("stderr = %q, want nothing for a page that is not full", stderr)
-	}
-}
-
-func TestReadShowsTheEventsUndecodedWithoutReflection(t *testing.T) {
-	t.Parallel()
-	addr := serve(t, &fakeAdmin{}, false)
-	code, stdout, stderr := urdr(t, "--addr", addr, "read", "account", "42")
-	if code != 0 {
-		t.Fatalf("exit code %d: %s", code, stderr)
-	}
-	if !strings.Contains(stdout, "urdrtest.v1.AccountEvent (") || strings.Contains(stdout, "opened") {
-		t.Errorf("stdout = %s, want the events undecoded", stdout)
-	}
-	if !strings.Contains(stderr, "over gRPC reflection: unimplemented") {
-		t.Errorf("stderr = %q, want why the events are undecoded", stderr)
-	}
-
-	code, stdout, stderr = urdr(t, "--addr", addr, "--json", "read", "account", "42")
-	if code != 1 || stdout != "" || !strings.Contains(stderr, "leave out --json") {
-		t.Errorf("--json: exit code %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }
 
@@ -430,7 +357,7 @@ func TestAWrongCommandLineExitsWithUsage(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{{}, {"help"}, {"-h"}} {
-		if code, stdout, _ := urdr(t, args...); code != 0 || !strings.Contains(stdout, "rebuild  empties a projection's tables") {
+		if code, stdout, _ := urdr(t, args...); code != 0 || !slices.Contains(lines(stdout), "rebuild empties a projection's tables and applies every event again") {
 			t.Errorf("%q: exit code %d, stdout %q", args, code, stdout)
 		}
 	}
@@ -454,25 +381,10 @@ func TestAnUnknownCommandExitsWithUrfaveCLIsCode(t *testing.T) {
 	}
 }
 
-func TestReadDecodesTheEventsReflectionKnows(t *testing.T) {
-	t.Parallel()
-	addr := serve(t, &fakeAdmin{unknown: true}, true)
-	code, stdout, stderr := urdr(t, "--addr", addr, "read", "account", "42")
-	if code != 0 {
-		t.Fatalf("exit code %d: %s", code, stderr)
-	}
-	if !strings.Contains(stdout, `{"opened":{"email":"a@example.com"}}`) || !strings.Contains(stdout, "type.googleapis.com/nothing.v1.Nothing (2 bytes)") {
-		t.Errorf("stdout = %s, want the known events decoded and the other not", stdout)
-	}
-	if !strings.Contains(stderr, "nothing.v1.Nothing") {
-		t.Errorf("stderr = %q, want the type reflection does not know", stderr)
-	}
-}
-
 func TestArgumentsAfterDashDashAreNotFlags(t *testing.T) {
 	t.Parallel()
 	f := &fakeAdmin{}
-	addr := serve(t, f, true)
+	addr := serve(t, f)
 	code, _, stderr := urdr(t, "read", "--addr", addr, "--", "account", "-42")
 	if code != 0 {
 		t.Fatalf("exit code %d: %s", code, stderr)
@@ -490,7 +402,7 @@ func TestArgumentsAfterDashDashAreNotFlags(t *testing.T) {
 func TestRebuildAndRetryWaitUntilTheRequestFinished(t *testing.T) {
 	t.Parallel()
 	f := &fakeAdmin{requestState: urdrv1.RequestState_REQUEST_STATE_FAILED}
-	addr := serve(t, f, false)
+	addr := serve(t, f)
 	code, stdout, stderr := urdr(t, "--addr", addr, "retry", "mailer", "7")
 	if code != 1 || stdout != "" || !strings.Contains(stderr, "request 2 failed: no table") {
 		t.Errorf("exit code %d, stdout %q, stderr %q; want the request's failure", code, stdout, stderr)
@@ -498,5 +410,109 @@ func TestRebuildAndRetryWaitUntilTheRequestFinished(t *testing.T) {
 	code, stdout, stderr = urdr(t, "--addr", addr, "rebuild", "--no-wait", "ledger")
 	if code != 0 || stdout != "1\n" || stderr != "" {
 		t.Errorf("--no-wait: exit code %d, stdout %q, stderr %q; want the request's id", code, stdout, stderr)
+	}
+}
+
+func TestReadPrintsTheEventsTheServiceDecoded(t *testing.T) {
+	t.Parallel()
+	f := &fakeAdmin{unknown: true}
+	addr := serve(t, f)
+	code, stdout, stderr := urdr(t, "read", "account", "42", "--after", "3", "--limit", "3", "--addr", addr)
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	want := []string{
+		"STREAM VERSION POSITION RECORDED_AT COMMAND ACTOR EVENT",
+		`account-42 1 4 2026-10-18T01:02:03Z urdrtest.v1.OpenRequest alice {"opened":{"email":"a@example.com"}}`,
+		`account-42 2 9 2026-10-18T01:02:03Z urdrtest.v1.DepositRequest - {"deposited":{"amount":"5"}}`,
+		`account-42 3 11 2026-10-18T01:02:03Z - - type.googleapis.com/nothing.v1.Nothing (2 bytes)`,
+	}
+	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if want := "urdr: more events may follow: urdr read --after 3 --limit 3 -- account 42\n"; stderr != want {
+		t.Errorf("stderr = %q, want where the next page starts", stderr)
+	}
+	if r := f.readReqs[0]; r.GetAfter() != 3 || r.GetLimit() != 3 {
+		t.Errorf("request = %v", r)
+	}
+
+	code, _, stderr = urdr(t, "read", "--newest", "--before", "9", "--limit", "3", "--addr", addr, "account", "42")
+	if code != 0 || !strings.Contains(stderr, "urdr read --newest --before 3 --limit 3") {
+		t.Errorf("--newest: exit code %d, stderr %q", code, stderr)
+	}
+	if r := f.readReqs[1]; !r.GetNewest() || r.GetBefore() != 9 {
+		t.Errorf("request = %v, want the newest before 9", r)
+	}
+	// The next page keeps the range's other end.
+	code, _, stderr = urdr(t, "read", "--after", "1", "--before", "9", "--limit", "3", "--addr", addr, "account", "42")
+	if code != 0 || !strings.Contains(stderr, "urdr read --after 3 --before 9 --limit 3") {
+		t.Errorf("--before: exit code %d, stderr %q", code, stderr)
+	}
+	code, _, stderr = urdr(t, "read", "--newest", "--after", "1", "--before", "9", "--limit", "3", "--addr", addr, "account", "42")
+	if code != 0 || !strings.Contains(stderr, "urdr read --newest --before 3 --after 1 --limit 3") {
+		t.Errorf("--newest --after: exit code %d, stderr %q", code, stderr)
+	}
+}
+
+func TestReadPrintsJSONWithTheEventsDecoded(t *testing.T) {
+	t.Parallel()
+	addr := serve(t, &fakeAdmin{unknown: true})
+	code, stdout, stderr := urdr(t, "--json", "--addr", addr, "read", "account", "42")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	var got struct {
+		Events []struct {
+			Event struct {
+				Version string
+				Event   map[string]any
+			}
+			Upcast bool
+		}
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("%v in %s", err, stdout)
+	}
+	if len(got.Events) != 3 || got.Events[0].Event.Event["opened"] == nil || !got.Events[0].Upcast || got.Events[1].Event.Version != "2" ||
+		got.Events[2].Event.Event["@type"] != "type.googleapis.com/nothing.v1.Nothing" {
+		t.Errorf("stdout = %s", stdout)
+	}
+}
+
+func TestEventPrintsOneEvent(t *testing.T) {
+	t.Parallel()
+	f := &fakeAdmin{}
+	addr := serve(t, f)
+	code, stdout, stderr := urdr(t, "--addr", addr, "event", "4")
+	if code != 0 || !strings.Contains(strings.Join(lines(stdout), ""), `account-42 1 4 2026-10-18T01:02:03Z urdrtest.v1.OpenRequest alice {"opened":{"email":"a@example.com"}}`) {
+		t.Errorf("exit code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	code, stdout, stderr = urdr(t, "--addr", addr, "--json", "event", "4")
+	var got struct {
+		Event struct{ Event struct{ Position string } }
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); code != 0 || err != nil || got.Event.Event.Position != "4" {
+		t.Errorf("--json: exit code %d, %v, stdout %q, stderr %q", code, err, stdout, stderr)
+	}
+	if f.calls[0] != "GetEvent 4" {
+		t.Errorf("calls = %q", f.calls)
+	}
+}
+
+func TestRequestsListsTheRequests(t *testing.T) {
+	t.Parallel()
+	addr := serve(t, &fakeAdmin{})
+	code, stdout, stderr := urdr(t, "--addr", addr, "requests")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	want := []string{
+		"ID KIND NAME POSITION STATE ACTOR REQUESTED_AT FINISHED_AT ERROR",
+		"2 retry mailer 7 pending ops 2026-10-18T01:02:03Z - -",
+		"1 rebuild ledger - failed - 2026-10-18T01:02:03Z 2026-10-18T01:02:03Z no table",
+	}
+	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
