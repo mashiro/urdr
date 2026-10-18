@@ -90,6 +90,29 @@ func (c *cli) skipped(ctx context.Context, cmd *ucli.Command) error {
 	return w.Flush()
 }
 
+func (c *cli) scheduled(ctx context.Context, cmd *ucli.Command) error {
+	res, err := c.admin().ListScheduledCommands(ctx, urdrv1.ListScheduledCommandsRequest_builder{
+		Command: cmd.StringArg("command"),
+		Limit:   cmd.Uint32("limit"),
+	}.Build())
+	if err != nil {
+		return err
+	}
+	if c.json {
+		return c.printJSON(res, protojson.MarshalOptions{})
+	}
+	w := c.table("KEY", "COMMAND", "DUE_AT", "NEXT_AT", "ATTEMPTS", "ACTOR")
+	for _, sc := range res.GetCommands() {
+		row(w, sc.GetKey(), sc.GetCommand(), timeText(sc.GetDueAt()), timeText(sc.GetNextAt()), sc.GetAttempts(), sc.GetActor())
+	}
+	return w.Flush()
+}
+
+func (c *cli) unschedule(ctx context.Context, cmd *ucli.Command) error {
+	_, err := c.admin().CancelScheduledCommand(ctx, urdrv1.CancelScheduledCommandRequest_builder{Key: cmd.StringArg("key")}.Build())
+	return err
+}
+
 func (c *cli) retry(ctx context.Context, cmd *ucli.Command) error {
 	res, err := c.admin().RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{
 		Name:     cmd.StringArg("name"),

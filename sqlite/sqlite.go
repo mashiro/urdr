@@ -971,6 +971,55 @@ func (s *Store) Unschedule(ctx context.Context, key string) error {
 	})
 }
 
+// Schedules implements store.Store.
+func (s *Store) Schedules(ctx context.Context, f store.ScheduleFilter) ([]store.Scheduled, error) {
+	limit := -1
+	if f.Limit > 0 {
+		limit = f.Limit
+	}
+	var after int64
+	if !f.After.Next.IsZero() {
+		after = f.After.Next.UnixMicro()
+	}
+	rows, err := s.reader(ctx).QueryContext(ctx, `
+		SELECT key, command, data, due_at, trace_context, caused_by, correlation_id, actor, coalesce(retry_at, due_at), attempts
+		FROM urdr_schedule
+		WHERE (?1 = '' OR command = ?1) AND (?3 = '' OR (coalesce(retry_at, due_at), key) > (?2, ?3))
+		ORDER BY coalesce(retry_at, due_at), key LIMIT ?4`, f.Command, after, f.After.Key, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []store.Scheduled
+	for rows.Next() {
+		var sc store.Scheduled
+		var due, next int64
+		if err := rows.Scan(&sc.Key, &sc.Command, &sc.Data, &due, &sc.TraceContext,
+			&sc.Origin.CausedBy, &sc.Origin.CorrelationID, &sc.Origin.Actor, &next, &sc.Attempts); err != nil {
+			return nil, err
+		}
+		sc.Due, sc.Next = fromMicros(due), fromMicros(next)
+		out = append(out, sc)
+	}
+	return out, rows.Err()
+}
+
+// CancelScheduled implements store.Store.
+func (s *Store) CancelScheduled(ctx context.Context, key, actor string) error {
+	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM urdr_schedule WHERE key = ?`, key)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return store.ErrNotScheduled
+		}
+		return recordDone(ctx, tx, store.RequestUnschedule, key, 0, actor)
+	})
+}
+
 // PutOff implements store.Store. The delay doubles from a second up to an
 // hour.
 func (s *Store) PutOff(ctx context.Context, key string) error {

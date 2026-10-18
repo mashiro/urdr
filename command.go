@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -137,7 +138,7 @@ func NewCommand[S State[S, E], E, C proto.Message](stream *Stream[S, E], id func
 // outside its stream: load loads it once per run of the command, before the
 // handler is decided, and the handler gets it as its last argument.
 func NewCommandWith[S State[S, E], E, C proto.Message, I any](stream *Stream[S, E], id func(C) string, load Load[C, I], decide DecideWith[S, E, C, I], opts ...CommandOption[C]) *Command[S, C] {
-	return newCommand(stream.app, opts, func(m C) []store.StreamRef { return []store.StreamRef{stream.ref(id(m))} },
+	return newCommand(stream.app, opts, []string{stream.typ}, func(m C) []store.StreamRef { return []store.StreamRef{stream.ref(id(m))} },
 		func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, error) {
 			state, version, err := stream.foldAt(ctx, refs[0].ID, at(upTo, 0))
 			return state, []uint64{version}, err
@@ -203,8 +204,9 @@ func apply[S State[S, E], E proto.Message](stream *Stream[S, E], state S, events
 	return out, state, nil
 }
 
-// newCommand binds a command message type C, whose streams' state is S.
-func newCommand[S any, C proto.Message](app *App, opts []CommandOption[C], streams func(C) []store.StreamRef,
+// newCommand binds a command message type C, whose streams, of the types,
+// have the state S.
+func newCommand[S any, C proto.Message](app *App, opts []CommandOption[C], types []string, streams func(C) []store.StreamRef,
 	fold func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, error),
 	load func(ctx context.Context, cmd C) (any, error),
 	decide func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error),
@@ -249,6 +251,7 @@ func newCommand[S any, C proto.Message](app *App, opts []CommandOption[C], strea
 	if !ok {
 		panic(fmt.Sprintf("urdr: %s is already bound to a command", c.name))
 	}
+	c.app.commands[c.name] = boundCommand{msg: msg, streamTypes: slices.Compact(types)}
 	return c
 }
 

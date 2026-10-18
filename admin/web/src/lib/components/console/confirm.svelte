@@ -5,7 +5,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import * as AlertDialog from '#lib/components/ui/alert-dialog/index.js';
-	import { Button, buttonVariants, type ButtonVariant } from '#lib/components/ui/button/index.js';
+	import { Button, buttonVariants, type ButtonSize, type ButtonVariant } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Label } from '#lib/components/ui/label/index.js';
 
@@ -15,6 +15,7 @@
 		typed,
 		variant = 'default',
 		triggerVariant = 'outline',
+		triggerSize = 'default',
 		disabled = false,
 		onopen,
 		onconfirm,
@@ -26,6 +27,7 @@
 		typed?: string;
 		variant?: ButtonVariant;
 		triggerVariant?: ButtonVariant;
+		triggerSize?: ButtonSize;
 		disabled?: boolean;
 		onopen?: () => void;
 		onconfirm: () => void;
@@ -52,7 +54,7 @@
 		if (o) onopen?.();
 	}}
 >
-	<AlertDialog.Trigger class={buttonVariants({ variant: triggerVariant })} {disabled}>{@render trigger()}</AlertDialog.Trigger>
+	<AlertDialog.Trigger class={buttonVariants({ variant: triggerVariant, size: triggerSize })} {disabled}>{@render trigger()}</AlertDialog.Trigger>
 	<AlertDialog.Content>
 		<form class="grid gap-4" onsubmit={confirm}>
 			<AlertDialog.Header>

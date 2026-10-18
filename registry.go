@@ -56,9 +56,67 @@ func (a *App) application() *urdrv1.Application {
 	}
 	slices.SortFunc(reactors, func(x, y *urdrv1.Reactor) int { return cmp.Compare(x.GetName(), y.GetName()) })
 
+	var commands []*urdrv1.CommandType
+	for _, name := range slices.Sorted(maps.Keys(a.commands)) {
+		c := a.commands[name]
+		commands = append(commands, urdrv1.CommandType_builder{
+			Name: name, StreamTypes: c.streamTypes, Files: typeSet(c.msg.Descriptor()),
+		}.Build())
+	}
+
 	return urdrv1.Application_builder{
-		StreamTypes: streams, Unions: unions, Projections: projections, Reactors: reactors, Version: adminsvc.Version(),
+		StreamTypes: streams, Unions: unions, Projections: projections, Reactors: reactors, Commands: commands,
+		Version: adminsvc.Version(),
 	}.Build()
+}
+
+// typeSet returns the files that declare the message and the types its
+// fields use, each after the files it imports and importing only those:
+// not, as fileSet's do, files imported for their options alone, such as
+// protovalidate's, which outweigh a command's own. It is fileSet when the
+// files left do not describe the message (a type used through a public
+// import).
+func typeSet(msg protoreflect.MessageDescriptor) *descriptorpb.FileDescriptorSet {
+	used := map[string]bool{}
+	seen := map[protoreflect.FullName]bool{}
+	var visit func(protoreflect.MessageDescriptor)
+	visit = func(m protoreflect.MessageDescriptor) {
+		if seen[m.FullName()] {
+			return
+		}
+		seen[m.FullName()] = true
+		used[m.ParentFile().Path()] = true
+		fields := m.Fields()
+		for i := range fields.Len() {
+			if f := fields.Get(i); f.Message() != nil {
+				visit(f.Message())
+			} else if f.Enum() != nil {
+				used[f.Enum().ParentFile().Path()] = true
+			}
+		}
+	}
+	visit(msg)
+	all := fileSet(msg.ParentFile())
+	set := &descriptorpb.FileDescriptorSet{}
+	for _, f := range all.GetFile() {
+		if !used[f.GetName()] {
+			continue
+		}
+		var deps []string
+		for _, d := range f.GetDependency() {
+			if used[d] {
+				deps = append(deps, d)
+			}
+		}
+		f.Dependency, f.PublicDependency, f.WeakDependency = deps, nil, nil
+		set.File = append(set.File, f)
+	}
+	if files, err := protodesc.NewFiles(set); err == nil {
+		if _, err := files.FindDescriptorByName(msg.FullName()); err == nil {
+			return set
+		}
+	}
+	return fileSet(msg.ParentFile())
 }
 
 // fileSet returns the file and every file it imports, each after the files
@@ -105,6 +163,9 @@ func (a *App) registryEntries() []store.RegistryEntry {
 	}
 	for _, r := range app.GetReactors() {
 		add(store.KindReactor, r.GetName(), r)
+	}
+	for _, c := range app.GetCommands() {
+		add(store.KindCommand, c.GetName(), c)
 	}
 	return entries
 }

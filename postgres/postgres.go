@@ -1026,6 +1026,46 @@ func (s *Store) Unschedule(ctx context.Context, key string) error {
 	return err
 }
 
+// Schedules implements store.Store.
+func (s *Store) Schedules(ctx context.Context, f store.ScheduleFilter) ([]store.Scheduled, error) {
+	limit := sql.NullInt64{Int64: int64(f.Limit), Valid: f.Limit > 0}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT key, command, data, due_at, trace_context, caused_by, correlation_id, actor, coalesce(retry_at, due_at), attempts
+		FROM urdr_schedule
+		WHERE ($1 = '' OR command = $1) AND ($3 = '' OR (coalesce(retry_at, due_at), key) > ($2::timestamptz, $3))
+		ORDER BY coalesce(retry_at, due_at), key LIMIT $4`, f.Command, f.After.Next, f.After.Key, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []store.Scheduled
+	for rows.Next() {
+		var sc store.Scheduled
+		if err := rows.Scan(&sc.Key, &sc.Command, &sc.Data, &sc.Due, &sc.TraceContext,
+			&sc.Origin.CausedBy, &sc.Origin.CorrelationID, &sc.Origin.Actor, &sc.Next, &sc.Attempts); err != nil {
+			return nil, err
+		}
+		out = append(out, sc)
+	}
+	return out, rows.Err()
+}
+
+// CancelScheduled implements store.Store.
+func (s *Store) CancelScheduled(ctx context.Context, key, actor string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM urdr_schedule WHERE key = $1`, key)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return store.ErrNotScheduled
+		}
+		return recordDone(ctx, tx, store.RequestUnschedule, key, 0, actor)
+	})
+}
+
 // Reached implements store.Store.
 func (s *Store) Reached(ctx context.Context, projection string, position uint64) (bool, error) {
 	var reached sql.NullBool

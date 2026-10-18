@@ -194,6 +194,16 @@ type Store interface {
 	// time it is put off.
 	PutOff(ctx context.Context, key string) error
 
+	// Schedules returns the scheduled commands the filter names, with Next
+	// and Attempts, the soonest first.
+	Schedules(ctx context.Context, f ScheduleFilter) ([]Scheduled, error)
+
+	// CancelScheduled deletes the scheduled command with the key
+	// (ErrNotScheduled when there is none) and records, in the same
+	// transaction, a RequestUnschedule of it by the actor that succeeded,
+	// named by the key.
+	CancelScheduled(ctx context.Context, key, actor string) error
+
 	// Seed, in one transaction, moves a reactor onto the names it records
 	// its positions under now (current: its own name, or its partitions'
 	// names) from the ones it last had, which it records: each current name
@@ -312,6 +322,7 @@ const (
 	KindUnion      Kind = "union"
 	KindProjection Kind = "projection"
 	KindReactor    Kind = "reactor"
+	KindCommand    Kind = "command"
 )
 
 // RegistryEntry is one version of something an application registered, as
@@ -319,13 +330,13 @@ const (
 type RegistryEntry struct {
 	Kind Kind
 	// Name is the stream type's, projection's or reactor's name, or the
-	// union's full name.
+	// union's or command's full name.
 	Name string
 	// Digest tells versions of the same name apart: the SHA-256 of Data,
 	// in hex.
 	Digest string
 	// Data is what describes it, in binary protobuf: a urdr.v1.StreamType,
-	// EventUnion, Projection or Reactor.
+	// EventUnion, Projection, Reactor or CommandType.
 	Data []byte
 	// Version is urdr's version in the application that recorded it.
 	Version string
@@ -349,6 +360,9 @@ const (
 	// requests list them.
 	RequestResume     RequestKind = "resume"
 	RequestSkipFailed RequestKind = "skip_failed"
+	// RequestUnschedule is no work either: CancelScheduled records it as
+	// it deletes the scheduled command whose key is Name.
+	RequestUnschedule RequestKind = "unschedule"
 )
 
 // RequestState is how far a Request is.
@@ -425,6 +439,20 @@ type Scheduled struct {
 	// Origin is what the command carries on to its events: the scheduling
 	// reaction's event, its correlation id and its actor.
 	Origin Origin
+	// Next is when it is due next (Due, or later when it was put off or a
+	// process claimed it to run it), and Attempts how many times it was
+	// put off after failing: Schedules sets them.
+	Next     time.Time
+	Attempts int
+}
+
+// ScheduleFilter chooses scheduled commands: those of the Command (any
+// without it), due after the one with the Next and Key of After (from the
+// first without After.Key), up to Limit (all without it).
+type ScheduleFilter struct {
+	Command string
+	After   Scheduled
+	Limit   int
 }
 
 // Origin is what a command carries on to the events it appends, besides
@@ -588,4 +616,7 @@ var (
 	// ErrNotPending is returned by CancelRequest when the request is not
 	// pending.
 	ErrNotPending = errors.New("urdr: the request is not pending")
+	// ErrNotScheduled is returned by CancelScheduled when no command is
+	// scheduled with the key.
+	ErrNotScheduled = errors.New("urdr: no command is scheduled with the key")
 )

@@ -36,7 +36,9 @@
 		>
 			{#if skipped}<a class="link" href={links.skipped()}>{count(skipped)}</a>{:else}0{/if}
 		</Stat>
-		<Stat label="Overdue scheduled commands" note="due and not yet run">{count(status.overdue)}</Stat>
+		<Stat label="Overdue scheduled commands" note="due and not yet run">
+			{#if status.overdue}<a class="link" href={links.scheduled()}>{count(status.overdue)}</a>{:else}0{/if}
+		</Stat>
 	</section>
 
 	<Section title="Background projections">

@@ -54,6 +54,12 @@ const (
 	AdminServiceReadStreamProcedure = "/urdr.v1.AdminService/ReadStream"
 	// AdminServiceGetEventProcedure is the procedure name of the AdminService's GetEvent RPC.
 	AdminServiceGetEventProcedure = "/urdr.v1.AdminService/GetEvent"
+	// AdminServiceListScheduledCommandsProcedure is the procedure name of the AdminService's
+	// ListScheduledCommands RPC.
+	AdminServiceListScheduledCommandsProcedure = "/urdr.v1.AdminService/ListScheduledCommands"
+	// AdminServiceCancelScheduledCommandProcedure is the procedure name of the AdminService's
+	// CancelScheduledCommand RPC.
+	AdminServiceCancelScheduledCommandProcedure = "/urdr.v1.AdminService/CancelScheduledCommand"
 )
 
 var (
@@ -141,6 +147,20 @@ var (
 			Procedure:  AdminServiceGetEventProcedure,
 		}
 	})
+	adminServiceListScheduledCommandsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("ListScheduledCommands"),
+			Procedure:  AdminServiceListScheduledCommandsProcedure,
+		}
+	})
+	adminServiceCancelScheduledCommandSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("CancelScheduledCommand"),
+			Procedure:  AdminServiceCancelScheduledCommandProcedure,
+		}
+	})
 )
 
 // AdminServiceClient is a client for the urdr.v1.AdminService service.
@@ -163,7 +183,7 @@ type AdminServiceClient interface {
 	// process running the background projection or reactor.
 	RetrySkippedEvent(context.Context, *v1.RetrySkippedEventRequest) (*v1.RetrySkippedEventResponse, error)
 	// The requests RebuildProjection and RetrySkippedEvent made, and the
-	// resumes and skips done, newest first.
+	// resumes, skips and unschedules done, newest first.
 	ListRequests(context.Context, *v1.ListRequestsRequest) (*v1.ListRequestsResponse, error)
 	// A request, by its id.
 	GetRequest(context.Context, *v1.GetRequestRequest) (*v1.GetRequestResponse, error)
@@ -173,6 +193,10 @@ type AdminServiceClient interface {
 	ReadStream(context.Context, *v1.ReadStreamRequest) (*v1.ReadStreamResponse, error)
 	// An event, by its position.
 	GetEvent(context.Context, *v1.GetEventRequest) (*v1.GetEventResponse, error)
+	// The commands scheduled to run later, the soonest first.
+	ListScheduledCommands(context.Context, *v1.ListScheduledCommandsRequest) (*v1.ListScheduledCommandsResponse, error)
+	// Deletes a scheduled command that has not run, so that it never runs.
+	CancelScheduledCommand(context.Context, *v1.CancelScheduledCommandRequest) (*v1.CancelScheduledCommandResponse, error)
 }
 
 // NewAdminServiceClient constructs a client for the urdr.v1.AdminService service. Multiple service
@@ -201,7 +225,7 @@ type AdminServiceHandler interface {
 	// process running the background projection or reactor.
 	RetrySkippedEvent(context.Context, *v1.RetrySkippedEventRequest) (*v1.RetrySkippedEventResponse, error)
 	// The requests RebuildProjection and RetrySkippedEvent made, and the
-	// resumes and skips done, newest first.
+	// resumes, skips and unschedules done, newest first.
 	ListRequests(context.Context, *v1.ListRequestsRequest) (*v1.ListRequestsResponse, error)
 	// A request, by its id.
 	GetRequest(context.Context, *v1.GetRequestRequest) (*v1.GetRequestResponse, error)
@@ -211,6 +235,10 @@ type AdminServiceHandler interface {
 	ReadStream(context.Context, *v1.ReadStreamRequest) (*v1.ReadStreamResponse, error)
 	// An event, by its position.
 	GetEvent(context.Context, *v1.GetEventRequest) (*v1.GetEventResponse, error)
+	// The commands scheduled to run later, the soonest first.
+	ListScheduledCommands(context.Context, *v1.ListScheduledCommandsRequest) (*v1.ListScheduledCommandsResponse, error)
+	// Deletes a scheduled command that has not run, so that it never runs.
+	CancelScheduledCommand(context.Context, *v1.CancelScheduledCommandRequest) (*v1.CancelScheduledCommandResponse, error)
 }
 
 // RegisterAdminServiceHandler registers svc as the urdr.v1.AdminService implementation on server.
@@ -229,6 +257,8 @@ func RegisterAdminServiceHandler(server *connect.Server, svc AdminServiceHandler
 		connect.Method{Spec: adminServiceCancelRequestSpec(), Handler: adapter.cancelRequest},
 		connect.Method{Spec: adminServiceReadStreamSpec(), Handler: adapter.readStream},
 		connect.Method{Spec: adminServiceGetEventSpec(), Handler: adapter.getEvent},
+		connect.Method{Spec: adminServiceListScheduledCommandsSpec(), Handler: adapter.listScheduledCommands},
+		connect.Method{Spec: adminServiceCancelScheduledCommandSpec(), Handler: adapter.cancelScheduledCommand},
 	)
 }
 
@@ -281,6 +311,14 @@ func (UnimplementedAdminServiceHandler) ReadStream(context.Context, *v1.ReadStre
 
 func (UnimplementedAdminServiceHandler) GetEvent(context.Context, *v1.GetEventRequest) (*v1.GetEventResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.GetEvent is not implemented")
+}
+
+func (UnimplementedAdminServiceHandler) ListScheduledCommands(context.Context, *v1.ListScheduledCommandsRequest) (*v1.ListScheduledCommandsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.ListScheduledCommands is not implemented")
+}
+
+func (UnimplementedAdminServiceHandler) CancelScheduledCommand(context.Context, *v1.CancelScheduledCommandRequest) (*v1.CancelScheduledCommandResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.CancelScheduledCommand is not implemented")
 }
 
 type adminServiceClient struct {
@@ -378,6 +416,22 @@ func (c *adminServiceClient) ReadStream(ctx context.Context, req *v1.ReadStreamR
 func (c *adminServiceClient) GetEvent(ctx context.Context, req *v1.GetEventRequest) (*v1.GetEventResponse, error) {
 	var res v1.GetEventResponse
 	if err := c.client.CallUnary(ctx, adminServiceGetEventSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *adminServiceClient) ListScheduledCommands(ctx context.Context, req *v1.ListScheduledCommandsRequest) (*v1.ListScheduledCommandsResponse, error) {
+	var res v1.ListScheduledCommandsResponse
+	if err := c.client.CallUnary(ctx, adminServiceListScheduledCommandsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *adminServiceClient) CancelScheduledCommand(ctx context.Context, req *v1.CancelScheduledCommandRequest) (*v1.CancelScheduledCommandResponse, error) {
+	var res v1.CancelScheduledCommandResponse
+	if err := c.client.CallUnary(ctx, adminServiceCancelScheduledCommandSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -523,6 +577,30 @@ func (h adminServiceHandler) getEvent(ctx context.Context, _ connect.Spec, strea
 		return err
 	}
 	res, err := h.svc.GetEvent(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h adminServiceHandler) listScheduledCommands(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListScheduledCommandsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListScheduledCommands(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h adminServiceHandler) cancelScheduledCommand(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.CancelScheduledCommandRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.CancelScheduledCommand(ctx, &req)
 	if err != nil {
 		return err
 	}

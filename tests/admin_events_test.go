@@ -16,15 +16,25 @@ import (
 // or not.
 func wantJSON(t *testing.T, e *urdrv1.AdminEvent, want string, upcast bool) {
 	t.Helper()
-	var got, w any
-	if err := json.Unmarshal([]byte(e.GetJson()), &got); err != nil {
-		t.Fatalf("json %q: %v", e.GetJson(), err)
+	wantJSONText(t, e.GetJson(), want)
+	if e.GetUpcast() != upcast {
+		t.Errorf("event %v, want upcast %v", e, upcast)
+	}
+}
+
+// wantJSONText fails the test unless the JSON is the same as want, parsed:
+// protojson varies its spacing on purpose.
+func wantJSONText(t *testing.T, got, want string) {
+	t.Helper()
+	var g, w any
+	if err := json.Unmarshal([]byte(got), &g); err != nil {
+		t.Fatalf("json %q: %v", got, err)
 	}
 	if err := json.Unmarshal([]byte(want), &w); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(got, w) || e.GetUpcast() != upcast {
-		t.Errorf("event %v, want json %s, upcast %v", e, want, upcast)
+	if !reflect.DeepEqual(g, w) {
+		t.Errorf("json %s, want %s", got, want)
 	}
 }
 

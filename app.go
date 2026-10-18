@@ -30,7 +30,9 @@ type App struct {
 	engine    *engine.Engine
 	telemetry telemetry
 	// streams are the stream types' event unions' oneofs, by name.
-	streams     map[string]protoreflect.OneofDescriptor
+	streams map[string]protoreflect.OneofDescriptor
+	// commands are the commands bound, by their messages' full names.
+	commands    map[string]boundCommand
 	projections map[string]bool
 	inline      map[string][]recordHandler
 	inlines     []*Inline
@@ -74,6 +76,7 @@ func New(s store.Store, opts ...Option) *App {
 	a := &App{
 		engine:      engine.New(s),
 		streams:     map[string]protoreflect.OneofDescriptor{},
+		commands:    map[string]boundCommand{},
 		projections: map[string]bool{},
 		inline:      map[string][]recordHandler{},
 	}
@@ -87,6 +90,13 @@ func New(s store.Store, opts ...Option) *App {
 	a.telemetry = newTelemetry(a.tracerProvider, a.meterProvider)
 	a.observeStatus(a.telemetry.meter)
 	return a
+}
+
+// boundCommand is a command bound: its message type and the types of the
+// streams it acts on.
+type boundCommand struct {
+	msg         protoreflect.MessageType
+	streamTypes []string
 }
 
 // schema is a projection's WithSchema.

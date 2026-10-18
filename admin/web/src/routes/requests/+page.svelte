@@ -69,7 +69,7 @@
 	title="Requests"
 	lead={name
 		? `Rebuilds, retries, resumes and skips of ${name}, newest first.`
-		: 'Rebuilds and retries, which a process running the projection or reactor runs, and the resumes and skips done at once, newest first.'}
+		: 'Rebuilds and retries, which a process running the projection or reactor runs, and the resumes, skips and unschedulings done at once, newest first.'}
 >
 	{#if name}<Button variant="outline" size="sm" href={links.requests()}>Show every request</Button>{/if}
 </PageHeader>

@@ -44,6 +44,8 @@
 				return [{ label: 'Streams', href: links.streams() }, { label: `Event ${p.position ?? ''}`, mono: true }];
 			case '/requests':
 				return [{ label: 'Requests' }];
+			case '/scheduled':
+				return [{ label: 'Scheduled commands' }];
 			default:
 				return [{ label: 'Overview' }];
 		}

@@ -57,6 +57,8 @@ func TestRunRecordsWhatTheAppRegistered(t *testing.T) {
 		}
 	}
 	want := []key{
+		{store.KindCommand, "urdrtest.v1.DepositRequest"}, {store.KindCommand, "urdrtest.v1.OpenRequest"},
+		{store.KindCommand, "urdrtest.v1.WithdrawRequest"},
 		{store.KindProjection, "balances"}, {store.KindProjection, "ledger"},
 		{store.KindReactor, "bonus"},
 		{store.KindStreamType, "account"},
@@ -107,6 +109,22 @@ func TestRunRecordsWhatTheAppRegistered(t *testing.T) {
 		t.Errorf("decoded amount = %d, want 5", got)
 	}
 
+	// A command's files are those its fields' types need, without the
+	// options' files.
+	var c urdrv1.CommandType
+	if err := proto.Unmarshal(data[key{store.KindCommand, "urdrtest.v1.DepositRequest"}], &c); err != nil {
+		t.Fatal(err)
+	}
+	if fs := c.GetFiles().GetFile(); len(fs) != 1 || fs[0].GetName() != "urdrtest/v1/account.proto" || len(fs[0].GetDependency()) != 0 ||
+		!slices.Equal(c.GetStreamTypes(), []string{"account"}) {
+		t.Errorf("DepositRequest = %v, want its stream type and its own file alone", &c)
+	}
+	if files, err := protodesc.NewFiles(c.GetFiles()); err != nil {
+		t.Error(err)
+	} else if _, err := files.FindDescriptorByName("urdrtest.v1.DepositRequest"); err != nil {
+		t.Error(err)
+	}
+
 	// GetApplication reports the same, with the stream types AdminStreams
 	// names readable, which is not recorded.
 	res, err := adminClient(t, f).GetApplication(ctx, &urdrv1.GetApplicationRequest{})
@@ -119,7 +137,7 @@ func TestRunRecordsWhatTheAppRegistered(t *testing.T) {
 	}
 	st.SetReadable(true)
 	if len(app.GetProjections()) != 2 || !proto.Equal(app.GetProjections()[1], &p) || !proto.Equal(app.GetReactors()[0], &r) ||
-		!proto.Equal(app.GetStreamTypes()[0], &st) || !proto.Equal(app.GetUnions()[0], &u) {
+		!proto.Equal(app.GetStreamTypes()[0], &st) || !proto.Equal(app.GetUnions()[0], &u) || !proto.Equal(app.GetCommands()[0], &c) {
 		t.Errorf("GetApplication = %v, want what Run recorded", app)
 	}
 }
