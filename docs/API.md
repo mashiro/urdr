@@ -787,7 +787,10 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
   not run. The id is a command id (`WithCommandID`'s namespace): the same id
   scheduled again keeps the first schedule, and the command runs under it,
   so an id whose command already ran replays its outcome instead of running
-  again. The events carry ctx's actor and correlation id, with no
+  again. A run that started before `Unschedule` still finishes, and a
+  failing one is not tried again; when the id is scheduled again meanwhile,
+  the old run ending, failing or not, leaves the new schedule as it is.
+  The events carry ctx's actor and correlation id, with no
   `CausedBy`. A recurring job is a command that schedules its next run.
 - `urdr.Skip(err)` gives up on an event for that handler: the reactor
   records it in `urdr_skipped`, runs the event's other handlers, and moves
@@ -1564,7 +1567,10 @@ module.
   request schedules, in one of the adapter's own); return due
   commands and when the next one is due, by the database's clock,
   claiming the due ones for a while so two processes do not both run them;
-  put off a command that failed, longer each time. List them, the next to
+  put off a command that failed, longer each time, and delete one that
+  ran, either only while the claim that returned it stands, so that a run
+  ending after its command was canceled, scheduled again under its key or
+  claimed again changes nothing. List them, the next to
   run first, and cancel one by its key, recording a request that
   succeeded in the same transaction when an operator cancels it.
 - Tell apart, when announcing, appended events (which wake projections,

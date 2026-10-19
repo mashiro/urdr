@@ -385,11 +385,12 @@ func TestAnOldRunLeavesTheTimersNewCommandAlone(t *testing.T) {
 	later := time.Now().Add(-time.Second).Truncate(time.Microsecond)
 	changeTimer(t, s, store.TimerChange{Timer: "r/x.v1.Do/t", Position: 2, Schedule: sched("new", later)})
 
-	// The old run fails and is put off, then succeeds and is cleared.
-	if err := s.PutOff(ctx, "old"); err != nil {
+	// Whether the old run fails and is put off or succeeds and is
+	// cleared, it leaves the new command alone.
+	if err := s.PutOff(ctx, due[0]); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Unschedule(ctx, "old"); err != nil {
+	if err := s.Done(ctx, due[0]); err != nil {
 		t.Fatal(err)
 	}
 	got := timers(t, s)["r/x.v1.Do/t"]
@@ -402,7 +403,7 @@ func TestAnOldRunLeavesTheTimersNewCommandAlone(t *testing.T) {
 		t.Fatalf("due = %+v, %v; want the new command", due, err)
 	}
 	changeTimer(t, s, store.TimerChange{Timer: "r/x.v1.Do/t", Position: 3})
-	if err := s.PutOff(ctx, "new"); err != nil {
+	if err := s.PutOff(ctx, due[0]); err != nil {
 		t.Fatal(err)
 	}
 	if got := scheduled(t, f); got != 0 {

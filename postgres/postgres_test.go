@@ -189,12 +189,17 @@ func TestAPutOffCommandWaitsAndDoesNotHoldUpTheOthers(t *testing.T) {
 		t.Fatal(err)
 	}
 	past := time.Now().Add(-time.Hour)
-	for _, key := range []string{"failing", "fine"} {
-		if err := s.Schedule(ctx, store.Scheduled{Key: key, Command: "c", Data: []byte{}, Due: past}); err != nil {
-			t.Fatal(err)
-		}
+	if err := s.Schedule(ctx, store.Scheduled{Key: "failing", Command: "c", Data: []byte{}, Due: past}); err != nil {
+		t.Fatal(err)
 	}
-	if err := s.PutOff(ctx, "failing"); err != nil {
+	failing, _, err := s.Due(ctx, 10)
+	if err != nil || len(failing) != 1 {
+		t.Fatalf("due = %v, %v; want the failing command", failing, err)
+	}
+	if err := s.Schedule(ctx, store.Scheduled{Key: "fine", Command: "c", Data: []byte{}, Due: past}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutOff(ctx, failing[0]); err != nil {
 		t.Fatal(err)
 	}
 	due, next, err := s.Due(ctx, 10)
@@ -287,7 +292,11 @@ func TestPutOffCapsTheDelay(t *testing.T) {
 	if _, err := s.DB().ExecContext(ctx, `UPDATE urdr_schedule SET attempts = 100 WHERE key = 'k'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutOff(ctx, "k"); err != nil {
+	due, _, err := s.Due(ctx, 10)
+	if err != nil || len(due) != 1 {
+		t.Fatalf("due = %v, %v; want the command", due, err)
+	}
+	if err := s.PutOff(ctx, due[0]); err != nil {
 		t.Fatal(err)
 	}
 	_, next, err := s.Due(ctx, 10)

@@ -1185,7 +1185,7 @@ func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Dur
 			)
 			UPDATE urdr_schedule s SET retry_at = now() + $2 * interval '1 microsecond'
 			FROM due WHERE s.key = due.key
-			RETURNING s.key, coalesce(s.timer, ''), s.command, s.data, s.due_at, s.trace_context, s.caused_by, s.correlation_id, s.actor`,
+			RETURNING s.key, coalesce(s.timer, ''), s.command, s.data, s.due_at, s.trace_context, s.caused_by, s.correlation_id, s.actor, s.retry_at`,
 			limit, claim.Microseconds())
 		if err != nil {
 			return err
@@ -1194,7 +1194,7 @@ func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Dur
 		for rows.Next() {
 			var sc store.Scheduled
 			if err := rows.Scan(&sc.Key, &sc.Timer, &sc.Command, &sc.Data, &sc.Due, &sc.TraceContext,
-				&sc.Origin.CausedBy, &sc.Origin.CorrelationID, &sc.Origin.Actor); err != nil {
+				&sc.Origin.CausedBy, &sc.Origin.CorrelationID, &sc.Origin.Actor, &sc.Claim); err != nil {
 				return err
 			}
 			due = append(due, sc)
@@ -1224,11 +1224,17 @@ func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Dur
 
 // PutOff implements store.Store. The delay doubles from a second up to an
 // hour.
-func (s *Store) PutOff(ctx context.Context, key string) error {
+func (s *Store) PutOff(ctx context.Context, sc store.Scheduled) error {
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE urdr_schedule SET attempts = attempts + 1,
 		retry_at = now() + least(interval '1 second' * power(2, least(attempts, 12)), interval '1 hour')
-		WHERE key = $1`, key)
+		WHERE key = $1 AND retry_at = $2`, sc.Key, sc.Claim)
+	return err
+}
+
+// Done implements store.Store.
+func (s *Store) Done(ctx context.Context, sc store.Scheduled) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM urdr_schedule WHERE key = $1 AND retry_at = $2`, sc.Key, sc.Claim)
 	return err
 }
 

@@ -446,7 +446,9 @@ func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time,
 }
 
 // Unschedule cancels what ScheduleAt scheduled under the id, if it has
-// not run yet; it is not an error when nothing is scheduled.
+// not run yet; it is not an error when nothing is scheduled. A run already
+// started finishes and is not tried again if it fails; it leaves alone
+// what ScheduleAt schedules under the id after Unschedule.
 func (c *Command[S, C]) Unschedule(ctx context.Context, id string) error {
 	if err := c.app.engine.Store.Unschedule(ctx, appKey(id)); err != nil {
 		return engine.Failure(err)
