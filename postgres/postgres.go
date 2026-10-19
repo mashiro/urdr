@@ -11,6 +11,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"iter"
 	"math"
@@ -70,6 +71,9 @@ func (s *Store) Migrate(ctx context.Context, also func(context.Context, *sql.Tx)
 		if _, err := tx.ExecContext(ctx, schema); err != nil {
 			return err
 		}
+		if err := checkTxIDs(ctx, tx); err != nil {
+			return err
+		}
 		var oldOutcomes bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'urdr_commands' AND column_name = 'code')`).Scan(&oldOutcomes); err != nil {
 			return err
@@ -84,6 +88,33 @@ func (s *Store) Migrate(ctx context.Context, also func(context.Context, *sql.Tx)
 		}
 		return also(ctx, tx)
 	})
+}
+
+// ErrTxIDsBehind is returned by Migrate when the database's transaction ids
+// have not reached the ones its events and positions recorded, as after a
+// logical dump (pg_dump) was restored into another cluster: readers order
+// events by transaction id, so they would never read the events appended
+// from then on. Restore a physical backup instead, or move the cluster's
+// transaction id epoch past the recorded ones (pg_resetwal --epoch) before
+// the application starts.
+var ErrTxIDsBehind = errors.New("postgres: the database's transaction ids are behind the ones its events recorded")
+
+// checkTxIDs returns ErrTxIDsBehind when an event, a deleted event's place
+// or a position recorded a transaction id that the database has not
+// reached: every committed one this statement sees is below its
+// snapshot's xmax.
+func checkTxIDs(ctx context.Context, tx *sql.Tx) error {
+	var latest sql.NullString
+	var behind bool
+	err := tx.QueryRowContext(ctx, `
+		SELECT latest::text, coalesce(latest >= pg_snapshot_xmax(pg_current_snapshot()), false) FROM (SELECT greatest(
+			(SELECT tx_id FROM urdr_events ORDER BY tx_id DESC LIMIT 1),
+			(SELECT tx_id FROM urdr_gone ORDER BY tx_id DESC LIMIT 1),
+			(SELECT tx_id FROM urdr_projections ORDER BY tx_id DESC LIMIT 1)) AS latest) l`).Scan(&latest, &behind)
+	if err != nil || !behind {
+		return err
+	}
+	return fmt.Errorf("%w (%s is recorded): see Backing up and restoring in urdr's docs/OPERATIONS.md", ErrTxIDsBehind, latest.String)
 }
 
 // recordColumns are the columns scanRecord reads, in its order.

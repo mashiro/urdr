@@ -447,3 +447,32 @@ func TestReadLatestLeavesOutWhatAnOpenTransactionHoldsBack(t *testing.T) {
 		t.Errorf("read %v after the latest, want %d and %d", read, held, early)
 	}
 }
+
+// Migrate refuses a database whose events or positions recorded
+// transaction ids it has not reached, as a logical dump restored into
+// another cluster has.
+func TestMigrateRefusesTransactionIDsAhead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, table := range []string{"urdr_events", "urdr_gone", "urdr_projections"} {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			s := postgres.New(pgtest.Pool(t))
+			if err := s.Migrate(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			ahead := `(pg_current_xact_id()::text::bigint + 1000000)::text::xid8`
+			q := map[string]string{
+				"urdr_events":      `INSERT INTO urdr_events (tx_id, stream_type, stream_id, version, event, data) VALUES (` + ahead + `, 'a', '1', 1, 'e', '')`,
+				"urdr_gone":        `INSERT INTO urdr_gone (position, tx_id) VALUES (1, ` + ahead + `)`,
+				"urdr_projections": `INSERT INTO urdr_projections (name, tx_id, position) VALUES ('p', ` + ahead + `, 1)`,
+			}[table]
+			if _, err := s.DB().ExecContext(ctx, q); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Migrate(ctx, nil); !errors.Is(err, postgres.ErrTxIDsBehind) {
+				t.Errorf("Migrate = %v, want ErrTxIDsBehind", err)
+			}
+		})
+	}
+}
