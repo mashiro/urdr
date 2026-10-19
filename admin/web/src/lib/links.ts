@@ -21,7 +21,7 @@ export const links = {
 	streamList: (type: string, prefix?: string) => resolve('/streams') + query({ type, prefix }),
 	event: (position: bigint) => resolve('/events/[position]', { position: position.toString() }),
 	requests: (name?: string) => resolve('/requests') + query({ name }),
-	scheduled: (command?: string) => resolve('/scheduled') + query({ command }),
+	scheduled: (command?: string, reactor?: string) => resolve('/scheduled') + query({ command, reactor }),
 	live: (type?: string) => resolve('/live') + query({ type })
 };
 

@@ -188,6 +188,11 @@
 		{/if}
 	{:else if projection.background && live.status}
 		<p class="text-muted-foreground">No process has recorded how far it is yet.</p>
+	{:else if !projection.background}
+		<p class="text-muted-foreground">
+			An inline projection is applied in the transaction of each command that appends its events, so it has no position
+			of its own: it is never behind, and when it fails the command fails and none of its events is stored, so it skips no event.
+		</p>
 	{/if}
 
 	<Card.Root>

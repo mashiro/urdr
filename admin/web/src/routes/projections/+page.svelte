@@ -14,7 +14,10 @@
 	const standalone = served.mode === 'standalone';
 </script>
 
-<PageHeader title="Projections" lead="The application's projections, inline and background." />
+<PageHeader
+	title="Projections"
+	lead="The application's projections. An inline one is applied in the transaction of each command that appends its events; a background one follows the events after they are stored."
+/>
 
 {#if !live.app}
 	<Skeleton class="h-40 rounded-lg" />
@@ -41,14 +44,20 @@
 					<Table.Row>
 						<Table.Cell class="ps-4 font-mono"><a class="link" href={links.projection(p.name)}>{p.name}</a></Table.Cell>
 						<Table.Cell><Badge variant="secondary">{p.background ? 'Background' : 'Inline'}</Badge></Table.Cell>
-						<Table.Cell>
-							{#if s}<ProgressState progress={s} />{:else}<span class="text-muted-foreground">–</span>{/if}
-						</Table.Cell>
-						<Table.Cell class="text-end font-mono tabular-nums">{s ? count(s.position) : '–'}</Table.Cell>
-						<Table.Cell class="text-end font-mono tabular-nums">{s ? count(s.behind) : '–'}</Table.Cell>
-						<Table.Cell class="text-end font-mono tabular-nums">{s ? count(s.skipped) : '–'}</Table.Cell>
+						{#if s}
+							<Table.Cell><ProgressState progress={s} /></Table.Cell>
+							<Table.Cell class="text-end font-mono tabular-nums">{count(s.position)}</Table.Cell>
+							<Table.Cell class="text-end font-mono tabular-nums">{count(s.behind)}</Table.Cell>
+							<Table.Cell class="text-end font-mono tabular-nums">{count(s.skipped)}</Table.Cell>
+						{:else if !p.background}
+							<Table.Cell colspan={4} class="text-muted-foreground">
+								Applied with each command, so never behind and never skipping
+							</Table.Cell>
+						{:else}
+							<Table.Cell colspan={4} class="text-muted-foreground">No process has recorded how far it is yet</Table.Cell>
+						{/if}
 						<Table.Cell class={standalone ? '' : 'pe-4'}>
-							{#if p.rebuildable}Can be rebuilt{:else}<span class="text-muted-foreground">No WithReset</span>{/if}
+							{#if p.rebuildable}Can be rebuilt{:else}<span class="text-muted-foreground">Cannot: no WithReset</span>{/if}
 						</Table.Cell>
 						{#if standalone}<Table.Cell class="pe-4">{ago(p.lastSeenAt, live.now)}</Table.Cell>{/if}
 					</Table.Row>
@@ -57,7 +66,8 @@
 		</Table.Root>
 	</div>
 	<p class="text-muted-foreground text-xs">
-		An inline projection is applied in the same transaction as the command that appends the events, so it is never
-		behind.
+		Rebuilding a projection empties its tables and applies every event again, as when its code changed what it writes.
+		Only a projection registered with WithReset, which says how to empty its tables, can be rebuilt; do it from its
+		page.
 	</p>
 {/if}

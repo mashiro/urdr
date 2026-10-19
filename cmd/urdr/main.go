@@ -150,6 +150,7 @@ func (c *cli) command() *ucli.Command {
 				Name: "scheduled", Usage: "lists the commands scheduled to run later, the soonest first", Action: c.scheduled,
 				Arguments: []ucli.Argument{&ucli.StringArg{Name: "command", UsageText: "the command message's full name"}},
 				Flags: []ucli.Flag{
+					&ucli.StringFlag{Name: "reactor", Usage: "list only the commands the `reactor`'s timers scheduled"},
 					&ucli.Uint32Flag{Name: "limit", Value: defaultPage, Usage: "list at most `n` commands"},
 				},
 			},

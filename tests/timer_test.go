@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http/httptest"
-	"strconv"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -436,11 +436,13 @@ func TestATimerNeedsAnID(t *testing.T) {
 	}
 }
 
-func TestAdminServiceShowsATimersName(t *testing.T) {
+func TestAdminServiceListsAReactorsTimers(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
 	reminder(f, urdr.NewReactor(f.app, "reminder"))
+	// A name with what timer names escape, which begins as the other's.
+	reminder(f, urdr.NewReactor(f.app, "reminder/x%"))
 	f.migrate(t)
 	run(t, f.app)
 	srv := httptest.NewServer(f.app.AdminHandler(urdr.AdminStreams(f.accounts)))
@@ -449,17 +451,33 @@ func TestAdminServiceShowsATimersName(t *testing.T) {
 	if err := f.deposit.ScheduleAt(ctx, "bonus-1", time.Now().Add(time.Hour), depositReq("a", 1)); err != nil {
 		t.Fatal(err)
 	}
-	set := depositsToA(t, f, 5)
-	eventually(t, "the timer is set", func() bool { return scheduled(t, f) == 2 })
-	res, err := client.ListScheduledCommands(ctx, &urdrv1.ListScheduledCommandsRequest{})
-	if err != nil {
-		t.Fatal(err)
+	depositsToA(t, f, 5)
+	eventually(t, "the timers are set", func() bool { return scheduled(t, f) == 3 })
+
+	list := func(reactor string) []string {
+		t.Helper()
+		res, err := client.ListScheduledCommands(ctx, urdrv1.ListScheduledCommandsRequest_builder{Reactor: reactor}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, c := range res.GetCommands() {
+			out = append(out, c.GetReactor()+" "+c.GetTimerId())
+		}
+		slices.Sort(out)
+		return out
 	}
-	timers := map[string]string{}
-	for _, c := range res.GetCommands() {
-		timers[c.GetKey()] = c.GetTimer()
-	}
-	if len(timers) != 2 || timers["app/bonus-1"] != "" || timers["reaction/reminder/"+strconv.FormatUint(set.Position, 10)+"/1"] != remindA {
-		t.Errorf("timers by key = %v, want none for app/bonus-1 and %s for the reaction's", timers, remindA)
+	for _, tc := range []struct {
+		reactor string
+		want    []string
+	}{
+		{"", []string{" ", "reminder remind/a", "reminder/x% remind/a"}},
+		{"reminder", []string{"reminder remind/a"}},
+		{"reminder/x%", []string{"reminder/x% remind/a"}},
+		{"remind", nil},
+	} {
+		if got := list(tc.reactor); !slices.Equal(got, tc.want) {
+			t.Errorf("reactor %q: timers %q, want %q", tc.reactor, got, tc.want)
+		}
 	}
 }

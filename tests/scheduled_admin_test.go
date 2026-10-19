@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -85,6 +86,57 @@ func TestTheStoreListsAndCancelsScheduledCommands(t *testing.T) {
 	if err != nil || len(rs) != 1 || rs[0].Kind != store.RequestUnschedule || rs[0].Name != "b" || rs[0].Actor != "ops" ||
 		rs[0].State != store.RequestSucceeded {
 		t.Errorf("requests = %+v, %v; want the unschedule of b by ops", rs, err)
+	}
+}
+
+func TestTheStoreListsAReactorsTimersByPage(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	f.migrate(t)
+	s := f.another()
+	at := time.Now().Add(time.Hour).Truncate(time.Millisecond)
+	for i, sc := range []store.Scheduled{
+		{Key: "a", Timer: store.TimerName("mailer", "x.v1.Do", "1"), Command: "x.v1.Do"},
+		{Key: "b", Timer: store.TimerName("mailer", "x.v1.Other", "1"), Command: "x.v1.Other"},
+		{Key: "c", Timer: store.TimerName("mailer", "x.v1.Do", "2"), Command: "x.v1.Do"},
+		{Key: "d", Timer: store.TimerName("mailer2", "x.v1.Do", "1"), Command: "x.v1.Do"},
+		{Key: "e", Command: "x.v1.Do"},
+		{Key: "f", Timer: store.TimerName("mailer", "x.v1.Do", "3"), Command: "x.v1.Do"},
+	} {
+		sc.Data, sc.Due = []byte{}, at.Add(time.Duration(i)*time.Minute)
+		if sc.Timer == "" {
+			if err := s.Schedule(ctx, sc); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		changeTimer(t, s, store.TimerChange{Timer: sc.Timer, Position: 1, Schedule: &sc})
+	}
+	keys := func(f store.ScheduleFilter) ([]string, []store.Scheduled) {
+		t.Helper()
+		got, err := s.Schedules(ctx, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, sc := range got {
+			out = append(out, sc.Key)
+		}
+		return out, got
+	}
+	if got, _ := keys(store.ScheduleFilter{Reactor: "mailer", Command: "x.v1.Do"}); !slices.Equal(got, []string{"a", "c", "f"}) {
+		t.Errorf("x.v1.Do of mailer = %v, want a, c, f", got)
+	}
+	got, page := keys(store.ScheduleFilter{Reactor: "mailer", Command: "x.v1.Do", Limit: 2})
+	if !slices.Equal(got, []string{"a", "c"}) {
+		t.Fatalf("first page = %v, want a, c", got)
+	}
+	if got, _ := keys(store.ScheduleFilter{Reactor: "mailer", Command: "x.v1.Do", Limit: 2, After: page[1]}); !slices.Equal(got, []string{"f"}) {
+		t.Errorf("second page = %v, want f", got)
+	}
+	if got, _ := keys(store.ScheduleFilter{Reactor: "mailer", Limit: 1, After: page[0]}); !slices.Equal(got, []string{"b"}) {
+		t.Errorf("mailer after a = %v, want b", got)
 	}
 }
 

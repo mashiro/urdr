@@ -1023,12 +1023,14 @@ and the state before that version's event (`previous_json`, the initial
 state for version 1), so that a client shows what each event changed.
 Both are in JSON, as `SnapshotWith` encodes them when that is JSON for
 both, and as `encoding/json` writes them otherwise (their exported
-fields, so a proto message in them shows as `{}`); a stream without events or a version past its
-last is NotFound. `ListScheduledCommands` lists the scheduled commands, the next
-to run first (`next_at`, which is when a failed one is tried again), each
-with its message in JSON when `AdminStreams` names every stream type the
-command acts on and, for a reactor's, its `timer` (the reactor, the
-command and the id `Schedule` was given), and `CancelScheduledCommand`
+fields, so a proto message in them shows as `{}`); a stream without
+events or a version past its last is NotFound. `ListScheduledCommands`
+lists the scheduled commands (those of a `command`, or those a
+`reactor`'s timers scheduled), the next to run first (`next_at`, which
+is when a failed one is tried again), each with its message in JSON when
+`AdminStreams` names every stream type the command acts on and, for a
+timer's, the `reactor` and the `timer_id` `Schedule` was given, and
+`CancelScheduledCommand`
 cancels one by its key: `app/` and the id `ScheduleAt` was given, as
 `Command.Unschedule` does with that id, or a timer's `reaction/` command
 id, which cancels the timer as `Command.Cancel` does except that it
@@ -1139,7 +1141,7 @@ urdr streams --prefix 4 cart         # the cart streams whose ids begin with 4
 urdr read --after 10 cart 42         # a page of a stream's events; --newest for the last first
 urdr event 1234                      # the event at a position
 urdr state --version 3 cart 42       # the stream's state at a version
-urdr scheduled order.v1.CancelUnpaidRequest  # the scheduled commands, of one command (its request message) or all
+urdr scheduled order.v1.CancelUnpaidRequest  # the scheduled commands, of one command (its request message) or all; --reactor for a reactor's timers
 urdr watch cart                      # the events as they are appended, of some stream types or all; --json for JSON lines
 urdr --json -H 'Authorization: Bearer ...' status
 ```
@@ -1495,7 +1497,7 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 | Package | Contents |
 | --- | --- |
 | `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope`, `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`; `EventService`, `Exposed` |
-| `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges, and `Collect` |
+| `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges, `Collect`, and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `Run`, `Settle` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |

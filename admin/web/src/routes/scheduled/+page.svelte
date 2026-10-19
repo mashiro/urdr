@@ -19,6 +19,7 @@
 
 	const pageSize = 50;
 	const command = $derived(hashQuery(page.url).get('command') ?? '');
+	const reactor = $derived(hashQuery(page.url).get('reactor') ?? '');
 
 	let commands = $state.raw<ScheduledCommand[]>([]);
 	let error = $state.raw<unknown>();
@@ -40,6 +41,7 @@
 		try {
 			const res = await admin.listScheduledCommands({
 				command,
+				reactor,
 				limit,
 				afterKey: last?.key ?? '',
 				afterNextAt: last?.nextAt
@@ -63,7 +65,7 @@
 	let shownFor: string | undefined;
 	$effect(() => {
 		void live.updated;
-		const c = command;
+		const c = JSON.stringify([command, reactor]);
 		untrack(() => {
 			if (c !== shownFor) {
 				shownFor = c;
@@ -91,9 +93,11 @@
 
 <PageHeader
 	title="Scheduled commands"
-	lead="Commands scheduled to run later, the soonest first. A process running the application sends each when it is due; unschedule one so that it never runs."
+	lead={reactor
+		? `The commands the timers of ${reactor} scheduled, the soonest first. A process running the application sends each when it is due; unschedule one so that it never runs.`
+		: "Commands scheduled to run later, the soonest first: by a reactor's timer (Schedule), or by ScheduleAt. A process running the application sends each when it is due; unschedule one so that it never runs."}
 >
-	{#if command}<Button variant="outline" size="sm" href={links.scheduled()}>Show every command</Button>{/if}
+	{#if command || reactor}<Button variant="outline" size="sm" href={links.scheduled()}>Show every command</Button>{/if}
 </PageHeader>
 
 {#if cancel.error}<Failure error={cancel.error} title="Unscheduling failed" />{/if}
@@ -101,7 +105,10 @@
 {#if !loaded && !error}
 	<Skeleton class="h-40 rounded-lg" />
 {:else if loaded && !commands.length}
-	<Empty>No command{command ? ` ${command}` : ''} is scheduled.</Empty>
+	<Empty>
+		No command{command ? ` ${command}` : ''} is scheduled{#if reactor}{' '}by the timers of
+			<a class="link font-mono" href={links.reactor(reactor)}>{reactor}</a>{/if}.
+	</Empty>
 {:else if commands.length}
 	<div class="overflow-x-auto rounded-lg border">
 		<Table.Root class="min-w-[900px]">
@@ -109,10 +116,11 @@
 				<Table.Row>
 					<Table.Head class="w-8 ps-4"><span class="sr-only">Show</span></Table.Head>
 					<Table.Head>Key</Table.Head>
+					<Table.Head>Scheduled by</Table.Head>
 					<Table.Head>Command</Table.Head>
 					<Table.Head>Due</Table.Head>
 					<Table.Head>State</Table.Head>
-					<Table.Head>By</Table.Head>
+					<Table.Head>Actor</Table.Head>
 					<Table.Head class="pe-4"><span class="sr-only">Actions</span></Table.Head>
 				</Table.Row>
 			</Table.Header>
@@ -131,8 +139,16 @@
 							</Button>
 						</Table.Cell>
 						<Table.Cell class="max-w-[18rem] truncate font-mono" title={c.key}>{c.key}</Table.Cell>
+						<Table.Cell class="max-w-[16rem] truncate">
+							{#if c.reactor}
+								<a class="link font-mono" href={links.reactor(c.reactor)}>{c.reactor}</a>
+								<span class="text-muted-foreground ms-1 font-mono text-xs" title="The timer's id">{c.timerId}</span>
+							{:else}
+								<span class="text-muted-foreground">ScheduleAt</span>
+							{/if}
+						</Table.Cell>
 						<Table.Cell class="font-mono">
-							<a class="link" href={links.scheduled(c.command)}>{c.command}</a>
+							<a class="link" href={links.scheduled(c.command, reactor || undefined)}>{c.command}</a>
 						</Table.Cell>
 						<Table.Cell>{clock(c.dueAt)}</Table.Cell>
 						<Table.Cell>
@@ -164,7 +180,7 @@
 					</Table.Row>
 					{#if open === c.key}
 						<Table.Row data-state="selected" class="hover:bg-muted">
-							<Table.Cell colspan={7} class="px-4 pt-0 pb-4 whitespace-normal">
+							<Table.Cell colspan={8} class="px-4 pt-0 pb-4 whitespace-normal">
 								<div class="bg-background flex flex-wrap gap-6 rounded-lg border p-4">
 									<div class="flex min-w-0 flex-[1_1_320px] flex-col gap-2">
 										{#if c.json}
@@ -179,9 +195,13 @@
 										{/if}
 									</div>
 									<dl class="grid flex-[1_1_280px] content-start grid-cols-[8rem_minmax(0,1fr)] gap-x-4 gap-y-2">
-										{#if c.timer}
-											<dt class="text-muted-foreground">Timer</dt>
-											<dd class="font-mono break-all">{c.timer}</dd>
+										{#if c.reactor}
+											<dt class="text-muted-foreground">Reactor</dt>
+											<dd class="font-mono break-all">
+												<a class="link" href={links.reactor(c.reactor)}>{c.reactor}</a>
+											</dd>
+											<dt class="text-muted-foreground">Timer id</dt>
+											<dd class="font-mono break-all">{c.timerId}</dd>
 										{/if}
 										<dt class="text-muted-foreground">Due</dt>
 										<dd>{clock(c.dueAt)}</dd>

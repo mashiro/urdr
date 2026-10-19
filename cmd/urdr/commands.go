@@ -93,6 +93,7 @@ func (c *cli) skipped(ctx context.Context, cmd *ucli.Command) error {
 func (c *cli) scheduled(ctx context.Context, cmd *ucli.Command) error {
 	res, err := c.admin().ListScheduledCommands(ctx, urdrv1.ListScheduledCommandsRequest_builder{
 		Command: cmd.StringArg("command"),
+		Reactor: cmd.String("reactor"),
 		Limit:   cmd.Uint32("limit"),
 	}.Build())
 	if err != nil {
@@ -101,9 +102,9 @@ func (c *cli) scheduled(ctx context.Context, cmd *ucli.Command) error {
 	if c.json {
 		return c.printJSON(res, protojson.MarshalOptions{})
 	}
-	w := c.table("KEY", "TIMER", "COMMAND", "DUE_AT", "NEXT_AT", "ATTEMPTS", "ACTOR")
+	w := c.table("KEY", "REACTOR", "TIMER_ID", "COMMAND", "DUE_AT", "NEXT_AT", "ATTEMPTS", "ACTOR")
 	for _, sc := range res.GetCommands() {
-		row(w, sc.GetKey(), sc.GetTimer(), sc.GetCommand(), timeText(sc.GetDueAt()), timeText(sc.GetNextAt()), sc.GetAttempts(), sc.GetActor())
+		row(w, sc.GetKey(), sc.GetReactor(), sc.GetTimerId(), sc.GetCommand(), timeText(sc.GetDueAt()), timeText(sc.GetNextAt()), sc.GetAttempts(), sc.GetActor())
 	}
 	return w.Flush()
 }

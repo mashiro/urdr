@@ -352,7 +352,7 @@ func (s *Service) ListScheduledCommands(ctx context.Context, req *urdrv1.ListSch
 	if limit == 0 {
 		limit = defaultSchedules
 	}
-	f := store.ScheduleFilter{Command: req.GetCommand(), Limit: limit}
+	f := store.ScheduleFilter{Command: req.GetCommand(), Reactor: req.GetReactor(), Limit: limit}
 	if req.GetAfterKey() != "" {
 		if !req.HasAfterNextAt() {
 			return nil, connect.Errorf(connect.CodeInvalidArgument, "after_key needs after_next_at")
@@ -369,9 +369,11 @@ func (s *Service) ListScheduledCommands(ctx context.Context, req *urdrv1.ListSch
 	}
 	out := make([]*urdrv1.ScheduledCommand, len(scheduled))
 	for i, sc := range scheduled {
+		reactor, _, timerID, _ := store.ParseTimer(sc.Timer)
 		out[i] = urdrv1.ScheduledCommand_builder{
 			Key:           sc.Key,
-			Timer:         sc.Timer,
+			Reactor:       reactor,
+			TimerId:       timerID,
 			Command:       sc.Command,
 			Json:          reader.Command(sc.Command, sc.Data),
 			Size:          uint32(len(sc.Data)),
