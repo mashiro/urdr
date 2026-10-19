@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+#MISE description="Kills the application again and again while it runs commands, reactions and timers, on the shared Postgres and on SQLite, then checks that nothing was lost or done twice; test and check do not run it"
+#MISE depends=["db:up"]
+#USAGE arg "[rounds]" help="how many times to kill it on each database" default="50"
+set -euo pipefail
+root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+export URDR_TEST_DATABASE_URL="postgres://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable"
+export URDR_TEST_CRASH_ROUNDS="${1:-50}"
+cd "$root"
+status=0
+go test -run '^TestCrashesUnderLoad$' -count=1 -v -timeout 0 ./tests || status=$?
+URDR_TEST_STORE=sqlite go test -run '^TestCrashesUnderLoad$' -count=1 -v -timeout 0 ./tests || status=$?
+exit "$status"

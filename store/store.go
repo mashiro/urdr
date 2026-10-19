@@ -219,18 +219,24 @@ type Store interface {
 
 	// Due returns up to limit scheduled commands that are due, claiming
 	// them for a while so that another process's Due does not return them
-	// too (one not unscheduled or put off in that time is due again), and
-	// how long until the earliest later one is (negative when there is
-	// none).
+	// too (one not done or put off in that time is due again), with their
+	// Claim, and how long until the earliest later one is (negative when
+	// there is none).
 	Due(ctx context.Context, limit int) (due []Scheduled, next time.Duration, err error)
 
-	// Unschedule deletes a scheduled command. The command that replaced a
-	// timer's has another key, from a later event, so it stays.
-	Unschedule(ctx context.Context, key string) error
+	// Done deletes a scheduled command that Due returned, once it ran,
+	// while Due's claim on it stands (s.Key and s.Claim): a command
+	// canceled meanwhile, scheduled again under the key, or claimed again
+	// after the claim ran out, is left as it is.
+	Done(ctx context.Context, s Scheduled) error
 
-	// PutOff makes a scheduled command due again later, longer after each
-	// time it is put off.
-	PutOff(ctx context.Context, key string) error
+	// PutOff makes a scheduled command that Due returned due again later,
+	// longer after each time it is put off, while Due's claim on it stands,
+	// as Done does.
+	PutOff(ctx context.Context, s Scheduled) error
+
+	// Unschedule deletes a scheduled command, whether or not it is claimed.
+	Unschedule(ctx context.Context, key string) error
 
 	// Schedules returns the scheduled commands the filter names, with Next
 	// and Attempts, the soonest first.
@@ -488,6 +494,9 @@ type Scheduled struct {
 	// put off after failing: Schedules sets them.
 	Next     time.Time
 	Attempts int
+	// Claim is until when Due claimed the command to run it, which Done
+	// and PutOff check: Due sets it.
+	Claim time.Time
 }
 
 // TimerName names a reactor's timer: TimerPrefix of the reactor, the

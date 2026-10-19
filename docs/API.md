@@ -737,6 +737,15 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
   `fn` gets the reaction and the event (`*orderv1.Placed`). A reactor's
   handlers for a stream type run in the order they were registered, so the
   commands they send keep their order across retries.
+- **A side effect outside the database** can happen again for the same
+  event: after a retry, or a process stopping before the reaction's
+  progress is stored. `r.IdempotencyKey("confirmation-mail")` gives the
+  effect a key to pass to a service that drops repeats (an
+  `Idempotency-Key` header): the same whenever the event is handled, and
+  different for another event or another effect name. It is derived from
+  the event's run, stream and version, not its position, which a restored
+  database gives to new events. [OPERATIONS.md](OPERATIONS.md) §3 lists
+  when an effect can repeat.
 - `Send` and `Schedule` take the reaction as their `urdr.Cause`: the
   commands get ids derived from the event (reactor, position, and their
   order in the reaction), so a retried reaction does not run them twice.
@@ -787,7 +796,10 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
   not run. The id is a command id (`WithCommandID`'s namespace): the same id
   scheduled again keeps the first schedule, and the command runs under it,
   so an id whose command already ran replays its outcome instead of running
-  again. The events carry ctx's actor and correlation id, with no
+  again. A run that started before `Unschedule` still finishes, and a
+  failing one is not tried again; when the id is scheduled again meanwhile,
+  the old run ending, failing or not, leaves the new schedule as it is.
+  The events carry ctx's actor and correlation id, with no
   `CausedBy`. A recurring job is a command that schedules its next run.
 - `urdr.Skip(err)` gives up on an event for that handler: the reactor
   records it in `urdr_skipped`, runs the event's other handlers, and moves
@@ -870,7 +882,12 @@ the others by; a handler of several stream types takes the
 
 `checkpoint` is the subscriber's own `subscriber.Checkpoint` (`Load` and
 `Save` a position), e.g. a row in its database. `Run` returns when ctx ends,
-or when the server refuses the subscription as invalid.
+or when the server refuses the subscription as invalid, as it does when
+the position is unknown (on PostgreSQL, no event has it; on SQLite, it is
+past the last one handed out), after a restore from an earlier backup
+([OPERATIONS.md](OPERATIONS.md) §4). `subscriber.IdempotencyKey(e,
+"effect")` gives a handler's side effect the key the application's own
+reactions get for the event (§6).
 
 Authorize subscribers with Connect interceptors. A relay to Kafka or similar
 is built on this RPC; urdr does not ship one.
@@ -1496,10 +1513,10 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope`, `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`; `EventService`, `Exposed` |
+| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`; `EventService`, `Exposed` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges, `Collect`, and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `Run`, `Settle` |
-| `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |
+| `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode`, `IdempotencyKey` |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
 | `github.com/mashiro/urdr/cmd/urdr` | The `urdr` command, operating an application through `AdminService`, `urdr admin` serving it from the database (§9), and `urdr proto` writing the protos an application imports (§3) |
 | `github.com/mashiro/urdr/proto` | urdr's protos and protovalidate's, embedded for `urdr proto`: `Files` |
@@ -1507,7 +1524,7 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
 | `github.com/mashiro/urdr/internal/adminsvc` | `AdminService` over a store, shared by the admin server and `admin.Standalone` |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService`, `AdminService` and the options |
-| `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter (pgx) |
+| `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter (pgx); `ErrTxIDsBehind` |
 | `github.com/mashiro/urdr/postgres/pgtest` | An empty PostgreSQL database per test |
 | `github.com/mashiro/urdr/sqlite` | The SQLite adapter (modernc.org/sqlite) |
 | `github.com/mashiro/urdr/sqlite/sqlitetest` | An empty SQLite database per test |
@@ -1564,7 +1581,10 @@ module.
   request schedules, in one of the adapter's own); return due
   commands and when the next one is due, by the database's clock,
   claiming the due ones for a while so two processes do not both run them;
-  put off a command that failed, longer each time. List them, the next to
+  put off a command that failed, longer each time, and delete one that
+  ran, either only while the claim that returned it stands, so that a run
+  ending after its command was canceled, scheduled again under its key or
+  claimed again changes nothing. List them, the next to
   run first, and cancel one by its key, recording a request that
   succeeded in the same transaction when an operator cancels it.
 - Tell apart, when announcing, appended events (which wake projections,

@@ -43,7 +43,9 @@ func (e *Engine) schedule(ctx context.Context) {
 		for _, s := range due {
 			e.fire(ctx, s)
 		}
-		if len(due) == BatchSize {
+		// Running them changed when they are next due (put off, or claimed
+		// still when a run was cut short): next is out of date.
+		if len(due) > 0 {
 			continue
 		}
 		wait := maxScheduleWait
@@ -65,6 +67,8 @@ func (e *Engine) schedule(ctx context.Context) {
 // fire runs a due command. A decision, accepted or rejected, clears it; an
 // outage, a lost race, or a command not bound in this process puts it off,
 // longer each time, so it does not hold up the commands due after it.
+// Either is done under the claim Due made, so that it leaves alone what
+// replaced the command while it ran.
 func (e *Engine) fire(ctx context.Context, s store.Scheduled) {
 	run, ok := e.commands[s.Command]
 	var err error
@@ -78,7 +82,7 @@ func (e *Engine) fire(ctx context.Context, s store.Scheduled) {
 	}
 	if err != nil && !IsDecision(connect.CodeOf(err)) || !ok {
 		slog.WarnContext(ctx, "urdr: a scheduled command failed; putting it off", "command", s.Command, "key", s.Key, "err", err)
-		if err := e.Store.PutOff(ctx, s.Key); err != nil {
+		if err := e.Store.PutOff(ctx, s); err != nil {
 			slog.WarnContext(ctx, "urdr: putting off a scheduled command failed", "key", s.Key, "err", err)
 		}
 		return
@@ -86,7 +90,7 @@ func (e *Engine) fire(ctx context.Context, s store.Scheduled) {
 	if err != nil {
 		slog.InfoContext(ctx, "urdr: a scheduled command was rejected", "command", s.Command, "key", s.Key, "err", err)
 	}
-	if err := e.Store.Unschedule(ctx, s.Key); err != nil && ctx.Err() == nil {
+	if err := e.Store.Done(ctx, s); err != nil && ctx.Err() == nil {
 		slog.WarnContext(ctx, "urdr: clearing a scheduled command failed", "key", s.Key, "err", err)
 	}
 }

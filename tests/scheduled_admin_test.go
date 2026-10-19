@@ -35,7 +35,7 @@ func TestTheStoreListsAndCancelsScheduledCommands(t *testing.T) {
 	if err := s.Schedule(ctx, store.Scheduled{Key: "d", Command: "x.v1.Other", Data: []byte{}, Due: at}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutOff(ctx, "c"); err != nil {
+	if err := s.PutOff(ctx, claimNow(t, s, "c")); err != nil {
 		t.Fatal(err)
 	}
 	keys := func(f store.ScheduleFilter) []string {
