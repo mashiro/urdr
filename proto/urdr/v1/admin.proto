@@ -434,6 +434,8 @@ message ListScheduledCommandsRequest {
   // first without after_key.
   google.protobuf.Timestamp after_next_at = 3;
   string after_key = 4;
+  // Only the commands the reactor's timers scheduled; any without it.
+  string reactor = 5;
 }
 
 message ListScheduledCommandsResponse {
@@ -465,11 +467,12 @@ message ScheduledCommand {
   uint64 caused_by = 8;
   string correlation_id = 9;
   string actor = 10;
-  // The reactor's timer it is scheduled under: the reactor's name (with %
-  // and / in it written %25 and %2F), the command message's full name and
-  // the application's id, joined by /; empty for a command a request
-  // scheduled.
-  string timer = 11;
+  reserved 11;
+  reserved "timer";
+  // The reactor whose timer it is scheduled under, and the id Schedule gave
+  // the timer; both empty for a command ScheduleAt scheduled.
+  string reactor = 12;
+  string timer_id = 13;
 }
 
 message CancelScheduledCommandRequest {

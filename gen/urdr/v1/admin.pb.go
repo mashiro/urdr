@@ -3626,6 +3626,7 @@ type ListScheduledCommandsRequest struct {
 	xxx_hidden_Limit       uint32                 `protobuf:"varint,2,opt,name=limit,proto3"`
 	xxx_hidden_AfterNextAt *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=after_next_at,json=afterNextAt,proto3"`
 	xxx_hidden_AfterKey    string                 `protobuf:"bytes,4,opt,name=after_key,json=afterKey,proto3"`
+	xxx_hidden_Reactor     string                 `protobuf:"bytes,5,opt,name=reactor,proto3"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -3683,6 +3684,13 @@ func (x *ListScheduledCommandsRequest) GetAfterKey() string {
 	return ""
 }
 
+func (x *ListScheduledCommandsRequest) GetReactor() string {
+	if x != nil {
+		return x.xxx_hidden_Reactor
+	}
+	return ""
+}
+
 func (x *ListScheduledCommandsRequest) SetCommand(v string) {
 	x.xxx_hidden_Command = v
 }
@@ -3697,6 +3705,10 @@ func (x *ListScheduledCommandsRequest) SetAfterNextAt(v *timestamppb.Timestamp) 
 
 func (x *ListScheduledCommandsRequest) SetAfterKey(v string) {
 	x.xxx_hidden_AfterKey = v
+}
+
+func (x *ListScheduledCommandsRequest) SetReactor(v string) {
+	x.xxx_hidden_Reactor = v
 }
 
 func (x *ListScheduledCommandsRequest) HasAfterNextAt() bool {
@@ -3721,6 +3733,8 @@ type ListScheduledCommandsRequest_builder struct {
 	// first without after_key.
 	AfterNextAt *timestamppb.Timestamp
 	AfterKey    string
+	// Only the commands the reactor's timers scheduled; any without it.
+	Reactor string
 }
 
 func (b0 ListScheduledCommandsRequest_builder) Build() *ListScheduledCommandsRequest {
@@ -3731,6 +3745,7 @@ func (b0 ListScheduledCommandsRequest_builder) Build() *ListScheduledCommandsReq
 	x.xxx_hidden_Limit = b.Limit
 	x.xxx_hidden_AfterNextAt = b.AfterNextAt
 	x.xxx_hidden_AfterKey = b.AfterKey
+	x.xxx_hidden_Reactor = b.Reactor
 	return m0
 }
 
@@ -3806,7 +3821,8 @@ type ScheduledCommand struct {
 	xxx_hidden_CausedBy      uint64                 `protobuf:"varint,8,opt,name=caused_by,json=causedBy,proto3"`
 	xxx_hidden_CorrelationId string                 `protobuf:"bytes,9,opt,name=correlation_id,json=correlationId,proto3"`
 	xxx_hidden_Actor         string                 `protobuf:"bytes,10,opt,name=actor,proto3"`
-	xxx_hidden_Timer         string                 `protobuf:"bytes,11,opt,name=timer,proto3"`
+	xxx_hidden_Reactor       string                 `protobuf:"bytes,12,opt,name=reactor,proto3"`
+	xxx_hidden_TimerId       string                 `protobuf:"bytes,13,opt,name=timer_id,json=timerId,proto3"`
 	unknownFields            protoimpl.UnknownFields
 	sizeCache                protoimpl.SizeCache
 }
@@ -3906,9 +3922,16 @@ func (x *ScheduledCommand) GetActor() string {
 	return ""
 }
 
-func (x *ScheduledCommand) GetTimer() string {
+func (x *ScheduledCommand) GetReactor() string {
 	if x != nil {
-		return x.xxx_hidden_Timer
+		return x.xxx_hidden_Reactor
+	}
+	return ""
+}
+
+func (x *ScheduledCommand) GetTimerId() string {
+	if x != nil {
+		return x.xxx_hidden_TimerId
 	}
 	return ""
 }
@@ -3953,8 +3976,12 @@ func (x *ScheduledCommand) SetActor(v string) {
 	x.xxx_hidden_Actor = v
 }
 
-func (x *ScheduledCommand) SetTimer(v string) {
-	x.xxx_hidden_Timer = v
+func (x *ScheduledCommand) SetReactor(v string) {
+	x.xxx_hidden_Reactor = v
+}
+
+func (x *ScheduledCommand) SetTimerId(v string) {
+	x.xxx_hidden_TimerId = v
 }
 
 func (x *ScheduledCommand) HasDueAt() bool {
@@ -4005,11 +4032,10 @@ type ScheduledCommand_builder struct {
 	CausedBy      uint64
 	CorrelationId string
 	Actor         string
-	// The reactor's timer it is scheduled under: the reactor's name (with %
-	// and / in it written %25 and %2F), the command message's full name and
-	// the application's id, joined by /; empty for a command a request
-	// scheduled.
-	Timer string
+	// The reactor whose timer it is scheduled under, and the id Schedule gave
+	// the timer; both empty for a command ScheduleAt scheduled.
+	Reactor string
+	TimerId string
 }
 
 func (b0 ScheduledCommand_builder) Build() *ScheduledCommand {
@@ -4026,7 +4052,8 @@ func (b0 ScheduledCommand_builder) Build() *ScheduledCommand {
 	x.xxx_hidden_CausedBy = b.CausedBy
 	x.xxx_hidden_CorrelationId = b.CorrelationId
 	x.xxx_hidden_Actor = b.Actor
-	x.xxx_hidden_Timer = b.Timer
+	x.xxx_hidden_Reactor = b.Reactor
+	x.xxx_hidden_TimerId = b.TimerId
 	return m0
 }
 
@@ -4298,14 +4325,15 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"AdminEvent\x12$\n" +
 	"\x05event\x18\x01 \x01(\v2\x0e.urdr.v1.EventR\x05event\x12\x12\n" +
 	"\x04json\x18\x02 \x01(\tR\x04json\x12\x16\n" +
-	"\x06upcast\x18\x03 \x01(\bR\x06upcast\"\xab\x01\n" +
+	"\x06upcast\x18\x03 \x01(\bR\x06upcast\"\xc5\x01\n" +
 	"\x1cListScheduledCommandsRequest\x12\x18\n" +
 	"\acommand\x18\x01 \x01(\tR\acommand\x12\x14\n" +
 	"\x05limit\x18\x02 \x01(\rR\x05limit\x12>\n" +
 	"\rafter_next_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\vafterNextAt\x12\x1b\n" +
-	"\tafter_key\x18\x04 \x01(\tR\bafterKey\"V\n" +
+	"\tafter_key\x18\x04 \x01(\tR\bafterKey\x12\x18\n" +
+	"\areactor\x18\x05 \x01(\tR\areactor\"V\n" +
 	"\x1dListScheduledCommandsResponse\x125\n" +
-	"\bcommands\x18\x01 \x03(\v2\x19.urdr.v1.ScheduledCommandR\bcommands\"\xda\x02\n" +
+	"\bcommands\x18\x01 \x03(\v2\x19.urdr.v1.ScheduledCommandR\bcommands\"\x86\x03\n" +
 	"\x10ScheduledCommand\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x18\n" +
 	"\acommand\x18\x02 \x01(\tR\acommand\x12\x12\n" +
@@ -4317,8 +4345,9 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\tcaused_by\x18\b \x01(\x04R\bcausedBy\x12%\n" +
 	"\x0ecorrelation_id\x18\t \x01(\tR\rcorrelationId\x12\x14\n" +
 	"\x05actor\x18\n" +
-	" \x01(\tR\x05actor\x12\x14\n" +
-	"\x05timer\x18\v \x01(\tR\x05timer\"1\n" +
+	" \x01(\tR\x05actor\x12\x18\n" +
+	"\areactor\x18\f \x01(\tR\areactor\x12\x19\n" +
+	"\btimer_id\x18\r \x01(\tR\atimerIdJ\x04\b\v\x10\fR\x05timer\"1\n" +
 	"\x1dCancelScheduledCommandRequest\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\" \n" +
 	"\x1eCancelScheduledCommandResponse*\xb1\x01\n" +

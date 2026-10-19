@@ -150,21 +150,12 @@ func (c *cause) nextKey() string {
 // with the application's id, in place of the reaction's earlier change to
 // it; sc is nil to cancel it.
 func (c *cause) changeTimer(command, id string, sc *store.Scheduled) {
-	name := timerName(c.reactor, command, id)
+	name := store.TimerName(c.reactor, command, id)
 	if c.timers == nil {
 		c.timers = map[string]store.TimerChange{}
 	}
 	c.timers[name] = store.TimerChange{Timer: name, Position: c.position, Schedule: sc}
 }
-
-// timerName names a reactor's timer: the reactor's name, with % and /
-// escaped so that it holds no /, the command message's full name, which
-// holds none, and then the application's id.
-func timerName(reactor, command, id string) string {
-	return timerEscaper.Replace(reactor) + "/" + command + "/" + id
-}
-
-var timerEscaper = strings.NewReplacer("%", "%25", "/", "%2F")
 
 // React makes the reactor handle the stream type's events with fn.
 func React[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], fn func(ctx context.Context, r Reaction[E]) error) {

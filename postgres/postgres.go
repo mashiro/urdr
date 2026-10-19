@@ -1250,7 +1250,8 @@ func (s *Store) Schedules(ctx context.Context, f store.ScheduleFilter) ([]store.
 		SELECT key, coalesce(timer, ''), command, data, due_at, trace_context, caused_by, correlation_id, actor, coalesce(retry_at, due_at), attempts
 		FROM urdr_schedule
 		WHERE ($1 = '' OR command = $1) AND ($3 = '' OR (coalesce(retry_at, due_at), key) > ($2::timestamptz, $3))
-		ORDER BY coalesce(retry_at, due_at), key LIMIT $4`, f.Command, f.After.Next, f.After.Key, limit)
+		AND ($5 = '' OR starts_with(timer, $5))
+		ORDER BY coalesce(retry_at, due_at), key LIMIT $4`, f.Command, f.After.Next, f.After.Key, limit, reactorTimers(f.Reactor))
 	if err != nil {
 		return nil, err
 	}
@@ -1265,6 +1266,15 @@ func (s *Store) Schedules(ctx context.Context, f store.ScheduleFilter) ([]store.
 		out = append(out, sc)
 	}
 	return out, rows.Err()
+}
+
+// reactorTimers is what the names of the reactor's timers begin with, or
+// empty for no reactor.
+func reactorTimers(reactor string) string {
+	if reactor == "" {
+		return ""
+	}
+	return store.TimerPrefix(reactor)
 }
 
 // CancelScheduled implements store.Store.

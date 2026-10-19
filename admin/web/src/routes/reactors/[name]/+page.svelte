@@ -10,15 +10,27 @@
 	import * as Alert from '#lib/components/ui/alert/index.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
+	import * as Table from '#lib/components/ui/table/index.js';
 	import { admin, ago, clock, count } from '#lib/api.js';
 	import { links } from '#lib/links.js';
 	import { byHealth, live, partitions } from '#lib/live.svelte.js';
-	import { Action } from '#lib/query.svelte.js';
+	import { Action, Query } from '#lib/query.svelte.js';
+	import type { ScheduledCommand } from '#gen/urdr/v1/admin_pb.js';
 
 	const name = $derived(page.params.name ?? '');
 	const reactor = $derived(live.app?.reactors.find((r) => r.name === name));
 	const ps = $derived(partitions(live.status?.reactors, name).sort(byHealth));
 	const skipped = $derived(ps.reduce((n, p) => n + p.skipped, 0));
+
+	// timersShown is how many of the commands its timers scheduled the page
+	// shows, the soonest first.
+	const timersShown = 10;
+	const timers = new Query<ScheduledCommand[]>();
+	$effect(() => {
+		void live.updated;
+		const n = name;
+		void timers.run(async () => (await admin.listScheduledCommands({ reactor: n, limit: timersShown })).commands, n);
+	});
 
 	// SvelteKit keeps the page for another reactor, so the action is new for
 	// each: a skip of the last one's partition does not show for this one.
@@ -97,5 +109,42 @@
 		{:else}
 			<Empty>No process has recorded how far it is yet.</Empty>
 		{/if}
+	</Section>
+
+	<Section title="Timers">
+		<p class="text-muted-foreground">
+			The commands its reactions scheduled with Schedule, the soonest first. A process running the application sends
+			each when it is due; a later reaction can move or cancel it by its id. Commands it scheduled with ScheduleAt are
+			not timers, and are listed only under Scheduled commands.
+		</p>
+		{#if timers.error}
+			<Failure error={timers.error} title="Listing its timers failed" />
+		{:else if !timers.value}
+			<Skeleton class="h-20 rounded-lg" />
+		{:else if !timers.value.length}
+			<Empty>No timer of <span class="font-mono">{name}</span> is set.</Empty>
+		{:else}
+			<div class="overflow-x-auto rounded-lg border">
+				<Table.Root>
+					<Table.Header class="bg-muted">
+						<Table.Row>
+							<Table.Head class="ps-4">Timer id</Table.Head>
+							<Table.Head>Command</Table.Head>
+							<Table.Head class="pe-4">Due</Table.Head>
+						</Table.Row>
+					</Table.Header>
+					<Table.Body>
+						{#each timers.value as c (c.key)}
+							<Table.Row>
+								<Table.Cell class="max-w-[18rem] truncate ps-4 font-mono" title={c.timerId}>{c.timerId}</Table.Cell>
+								<Table.Cell class="font-mono">{c.command}</Table.Cell>
+								<Table.Cell class="pe-4">{clock(c.dueAt)}</Table.Cell>
+							</Table.Row>
+						{/each}
+					</Table.Body>
+				</Table.Root>
+			</div>
+		{/if}
+		<a class="link text-sm" href={links.scheduled(undefined, name)}>Its timers in Scheduled commands</a>
 	</Section>
 {/if}

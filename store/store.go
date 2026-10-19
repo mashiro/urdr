@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"iter"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -489,6 +490,33 @@ type Scheduled struct {
 	Attempts int
 }
 
+// TimerName names a reactor's timer: TimerPrefix of the reactor, the
+// command message's full name, which holds no /, and then the
+// application's id, joined by /.
+func TimerName(reactor, command, id string) string {
+	return TimerPrefix(reactor) + command + "/" + id
+}
+
+// TimerPrefix begins the names of a reactor's timers: its name, with % and
+// / written %25 and %2F so that it holds no /, and a /.
+func TimerPrefix(reactor string) string {
+	return timerEscaper.Replace(reactor) + "/"
+}
+
+// ParseTimer returns the reactor, command and application's id that
+// TimerName joined into the name, and whether it is one.
+func ParseTimer(name string) (reactor, command, id string, ok bool) {
+	escaped, rest, ok1 := strings.Cut(name, "/")
+	command, id, ok2 := strings.Cut(rest, "/")
+	if !ok1 || !ok2 {
+		return "", "", "", false
+	}
+	reactor = strings.NewReplacer("%2F", "/", "%25", "%").Replace(escaped)
+	return reactor, command, id, true
+}
+
+var timerEscaper = strings.NewReplacer("%", "%25", "/", "%2F")
+
 // TimerChange is a change to a reactor's timer, which ChangeTimer makes.
 type TimerChange struct {
 	// Timer names the timer: its reactor, its command and the
@@ -504,10 +532,12 @@ type TimerChange struct {
 }
 
 // ScheduleFilter chooses scheduled commands: those of the Command (any
-// without it), due after the one with the Next and Key of After (from the
-// first without After.Key), up to Limit (all without it).
+// without it) scheduled under the Reactor's timers (any without it), due
+// after the one with the Next and Key of After (from the first without
+// After.Key), up to Limit (all without it).
 type ScheduleFilter struct {
 	Command string
+	Reactor string
 	After   Scheduled
 	Limit   int
 }
