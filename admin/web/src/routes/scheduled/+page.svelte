@@ -120,7 +120,7 @@
 					<Table.Head>Command</Table.Head>
 					<Table.Head>Due</Table.Head>
 					<Table.Head>State</Table.Head>
-					<Table.Head>By</Table.Head>
+					<Table.Head>Actor</Table.Head>
 					<Table.Head class="pe-4"><span class="sr-only">Actions</span></Table.Head>
 				</Table.Row>
 			</Table.Header>

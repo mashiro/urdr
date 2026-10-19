@@ -114,8 +114,8 @@
 	<Section title="Timers">
 		<p class="text-muted-foreground">
 			The commands its reactions scheduled with Schedule, the soonest first. A process running the application sends
-			each when it is due; a later reaction can move or cancel it by its id. Commands it scheduled with ScheduleAt are
-			not timers, and are listed only under Scheduled commands.
+			each when it is due; a later reaction can move or cancel it by its id. Commands scheduled with ScheduleAt belong
+			to no reactor, and are listed only under Scheduled commands.
 		</p>
 		{#if timers.error}
 			<Failure error={timers.error} title="Listing its timers failed" />
@@ -130,7 +130,8 @@
 						<Table.Row>
 							<Table.Head class="ps-4">Timer id</Table.Head>
 							<Table.Head>Command</Table.Head>
-							<Table.Head class="pe-4">Due</Table.Head>
+							<Table.Head>Due</Table.Head>
+							<Table.Head class="pe-4">State</Table.Head>
 						</Table.Row>
 					</Table.Header>
 					<Table.Body>
@@ -138,12 +139,26 @@
 							<Table.Row>
 								<Table.Cell class="max-w-[18rem] truncate ps-4 font-mono" title={c.timerId}>{c.timerId}</Table.Cell>
 								<Table.Cell class="font-mono">{c.command}</Table.Cell>
-								<Table.Cell class="pe-4">{clock(c.dueAt)}</Table.Cell>
+								<Table.Cell>{clock(c.dueAt)}</Table.Cell>
+								<Table.Cell class="pe-4">
+									{#if c.attempts > 0}
+										<Badge variant="outline" class="text-warning">Failed {count(c.attempts)}×</Badge>
+										<span class="text-muted-foreground ms-1 text-xs">next {clock(c.nextAt)}</span>
+									{:else if c.dueAt && Number(c.dueAt.seconds) * 1000 <= live.now}
+										<Badge variant="outline" class="text-warning">Overdue</Badge>
+										<span class="text-muted-foreground ms-1 text-xs">{ago(c.dueAt, live.now)}</span>
+									{:else}
+										<span class="text-muted-foreground">Waiting</span>
+									{/if}
+								</Table.Cell>
 							</Table.Row>
 						{/each}
 					</Table.Body>
 				</Table.Root>
 			</div>
+		{/if}
+		{#if timers.value?.length === timersShown}
+			<p class="text-muted-foreground text-sm">The {timersShown} to be sent soonest are shown.</p>
 		{/if}
 		<a class="link text-sm" href={links.scheduled(undefined, name)}>Its timers in Scheduled commands</a>
 	</Section>

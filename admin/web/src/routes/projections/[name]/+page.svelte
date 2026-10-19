@@ -191,7 +191,7 @@
 	{:else if !projection.background}
 		<p class="text-muted-foreground">
 			An inline projection is applied in the transaction of each command that appends its events, so it has no position
-			of its own: it is never behind, and when it fails the command fails and nothing is stored, so it skips no event.
+			of its own: it is never behind, and when it fails the command fails and none of its events is stored, so it skips no event.
 		</p>
 	{/if}
 
