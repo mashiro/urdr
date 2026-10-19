@@ -135,7 +135,7 @@ protovalidate's `validate.proto` is kept in `proto/buf/validate`, so buf
 fetches nothing; the first run still needs network access to fetch Go
 modules.
 
-The tools (Go, buf, golangci-lint) are pinned in [mise.toml](mise.toml);
+The tools (Go, buf, golangci-lint, k6) are pinned in [mise.toml](mise.toml);
 `mise install` installs them. The tests need Docker for PostgreSQL.
 
 | Task | What it does |
@@ -143,6 +143,7 @@ The tools (Go, buf, golangci-lint) are pinned in [mise.toml](mise.toml);
 | `mise run check` | Every check below, in parallel |
 | `mise run test [packages]` | Starts the test PostgreSQL if needed, runs the tests on it, then `./tests` again on SQLite |
 | `mise run bench [flags]` | Runs the benchmarks in `tests/bench_test.go` on the test PostgreSQL and on SQLite (not part of `check`); flags go to `go test`, e.g. `-bench=Execute -count=6` |
+| `mise run load [postgres\|sqlite] [flags]` | Starts the example on a fresh test PostgreSQL database and on SQLite (or the one named) and load-tests it over HTTP with k6 (`tests/load/cart.js`; not part of `check`); flags go to `k6 run`, e.g. `-e VUS=1,16 -e DURATION=1m` |
 | `mise run gen` | Generates the Go code from the protos (`buf generate`; the plugins run locally with `go tool`) |
 | `mise run gen:check` | Fails if the generated code is not what the protos generate |
 | `mise run lint:go` | golangci-lint: vet, formatting, and exhaustive switches over event unions |
@@ -168,6 +169,7 @@ curl -H 'Content-Type: application/json' \
   http://localhost:8080/cart.v1.CartService/AddItem
 ```
 
+`DATABASE_URL='sqlite:cart.db'` runs it on a SQLite file instead.
 Without the `OTEL_*_EXPORTER=none` variables it sends traces, metrics and
 logs over OTLP to `OTEL_EXPORTER_OTLP_ENDPOINT`. Its admin server serves
 the web console at http://127.0.0.1:9090/. `urdr admin` serves the same
@@ -205,6 +207,6 @@ does not import them.
 | `proto/buf/validate/` | protovalidate's `validate.proto` (Apache-2.0), which urdr and applications import |
 | `gen/`, `internal/gen/`, `admin/web/src/gen/`, `admin/dist/` | Generated code (do not edit) |
 | `testdata/proto/` | Protos for urdr's own tests |
-| `tests/` | The `urdr` package's tests, on both adapters |
+| `tests/` | The `urdr` package's tests and benchmarks, on both adapters; `tests/load/`, the k6 load test of the example |
 | `examples/cart/` | The example application, with its generated code |
 | `mise-tasks/` | The tasks above |

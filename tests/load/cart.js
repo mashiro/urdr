@@ -1,0 +1,130 @@
+// A k6 load test of the cart example (examples/cart) over Connect's JSON
+// protocol: mise run load starts the server and runs it.
+//
+// Each virtual user fills a cart of its own: it creates the cart (a new
+// stream), adds items to it (an existing stream) and reads it back from the
+// inline projection (GetCart) and from the background one (GetTotals,
+// waiting for the command's position), then starts another cart after
+// ITEMS items. The concurrency levels in VUS run one after another, for
+// DURATION each; the summary gives each operation's throughput and
+// latency at each level.
+//
+// Environment (k6 -e NAME=value):
+//
+//	BASE_URL  the server (http://127.0.0.1:8080)
+//	VUS       the concurrency levels, comma-separated (1,8,32)
+//	DURATION  how long each level runs, in seconds or minutes (20s)
+//	ITEMS     the items added to a cart before the next one (10)
+
+import http from "k6/http";
+import { check } from "k6";
+
+const baseURL = __ENV.BASE_URL || "http://127.0.0.1:8080";
+const levels = (__ENV.VUS || "1,8,32").split(",").map(Number);
+const duration = __ENV.DURATION || "20s";
+const items = Number(__ENV.ITEMS || 10);
+const ops = ["CreateCart", "AddItem", "GetCart", "GetTotals"];
+
+// seconds parses a duration such as 20s or 2m.
+function seconds(d) {
+  const m = /^(\d+)(s|m)$/.exec(d);
+  if (!m) throw new Error(`DURATION ${d}: want a number of seconds (20s) or minutes (2m)`);
+  return Number(m[1]) * (m[2] === "m" ? 60 : 1);
+}
+
+const runFor = seconds(duration);
+const gracefulStop = 5;
+
+// One scenario for each level, each starting when the one before has
+// stopped. The empty thresholds make k6 keep each operation's metrics at
+// each level for the summary.
+const scenarios = {};
+const thresholds = { checks: ["rate>0.99"] };
+levels.forEach((vus, i) => {
+  const name = `vus_${vus}`;
+  scenarios[name] = {
+    executor: "constant-vus",
+    vus,
+    duration,
+    gracefulStop: `${gracefulStop}s`,
+    startTime: `${i * (runFor + gracefulStop)}s`,
+  };
+  for (const op of ops) {
+    thresholds[`http_req_duration{scenario:${name},op:${op}}`] = [];
+    thresholds[`checks{scenario:${name},check:${op}}`] = [];
+  }
+});
+
+export const options = {
+  scenarios,
+  thresholds,
+  summaryTrendStats: ["med", "p(95)", "p(99)", "count"],
+};
+
+const params = {
+  headers: { "Content-Type": "application/json", "Connect-Protocol-Version": "1" },
+};
+
+// call calls one of CartService's methods and returns the response, or
+// null when the call failed its check.
+function call(op, req, ok) {
+  const res = http.post(`${baseURL}/cart.v1.CartService/${op}`, JSON.stringify(req), {
+    ...params,
+    tags: { op },
+  });
+  const body = res.status === 200 ? res.json() : null;
+  const passed = check(res, { [op]: () => body !== null && (!ok || ok(body)) });
+  return passed ? body : null;
+}
+
+// The cart this virtual user is filling, and how many items it has.
+let cart = null;
+let added = 0;
+
+export default function () {
+  if (cart === null || added >= items) {
+    const created = call("CreateCart", {}, (b) => b.cartId);
+    if (created === null) return;
+    cart = created.cartId;
+    added = 0;
+  }
+  const sku = `sku-${added % 3}`;
+  const result = call("AddItem", { cartId: cart, sku, quantity: 1 });
+  if (result === null) return;
+  added++;
+  // The inline projection is written with the event, so it includes it at
+  // once; GetTotals waits for the background projection to reach it.
+  call("GetCart", { cartId: cart }, (b) => Object.values(b.lines || {}).reduce((a, q) => a + q, 0) === added);
+  call("GetTotals", { cartId: cart, after: result.position }, (b) => (b.items || 0) === added);
+}
+
+// handleSummary prints a table of each operation at each level: requests
+// per second over the level's duration, latency percentiles, and the
+// requests that failed their check (an error, or a wrong response).
+export function handleSummary(data) {
+  const m = data.metrics;
+  const ms = (v) => `${v.toFixed(2)}ms`;
+  const rows = [["vus", "op", "req/s", "p50", "p95", "p99", "failed"]];
+  for (const vus of levels) {
+    for (const op of ops) {
+      const tags = `{scenario:vus_${vus},op:${op}}`;
+      const d = m[`http_req_duration${tags}`];
+      if (!d || d.values.count === 0) continue;
+      const failed = m[`checks{scenario:vus_${vus},check:${op}}`].values.fails;
+      rows.push([
+        String(vus),
+        op,
+        (d.values.count / runFor).toFixed(1),
+        ms(d.values.med),
+        ms(d.values["p(95)"]),
+        ms(d.values["p(99)"]),
+        String(failed),
+      ]);
+    }
+  }
+  const widths = rows[0].map((_, i) => Math.max(...rows.map((r) => r[i].length)));
+  const lines = rows.map((r) => r.map((c, i) => (i < 2 ? c.padEnd(widths[i]) : c.padStart(widths[i]))).join("  "));
+  const c = m.checks.values;
+  lines.push("", `checks: ${c.passes} passed, ${c.fails} failed`);
+  return { stdout: `\n${lines.join("\n")}\n\n` };
+}

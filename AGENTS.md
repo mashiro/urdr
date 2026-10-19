@@ -37,7 +37,7 @@ Follow these unless the owner says otherwise:
 
 ## Commands
 
-The tools are pinned in `mise.toml` (Go, buf, golangci-lint). Run tasks
+The tools are pinned in `mise.toml` (Go, buf, golangci-lint, k6). Run tasks
 with mise; they are scripts in `mise-tasks/`.
 
 - `mise run check`: everything (lint, generated-code check, breaking-change
@@ -50,6 +50,11 @@ with mise; they are scripts in `mise-tasks/`.
 - `mise run bench [flags]`: runs the benchmarks of urdr's main paths
   (`tests/bench_test.go`) on PostgreSQL and on SQLite, each as a
   sub-benchmark. `test` and `check` do not run them.
+- `mise run load [postgres|sqlite] [k6 flags]`: builds and starts
+  `examples/cart` on a fresh PostgreSQL database and on a SQLite file (or
+  on the one named), and drives it over HTTP with the k6 script
+  `tests/load/cart.js`, printing each operation's req/s and latency
+  percentiles at each concurrency level. `test` and `check` do not run it.
 - `mise run build`: builds the `urdr` and `protoc-gen-urdr` commands into
   `bin/`; run `urdr` as `./bin/urdr`.
 - `mise run gen`: regenerates the Go code after a `.proto` change.

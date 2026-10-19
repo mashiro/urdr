@@ -8,13 +8,11 @@ import (
 	"database/sql"
 	"errors"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/admin"
 	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
 	"github.com/mashiro/urdr/examples/cart/gen/cart/v1/cartv1connect"
-	"github.com/mashiro/urdr/postgres"
+	"github.com/mashiro/urdr/store"
 )
 
 // Cart is a cart's state.
@@ -120,15 +118,15 @@ type Server struct {
 
 var _ cartv1connect.CartServiceHandler = (*Server)(nil)
 
-// New wires the application on the pool, with the App's options (main's
-// extensions, say), and creates its tables. It returns the App and what it
-// serves: the CartService, the cart events for other services to follow,
-// and AdminService with gRPC reflection and the web console on
-// 127.0.0.1:9090; app.Serve or
-// app.Handler serves them (Handler leaves out the admin server), checking
-// each request against its proto's rules.
-func New(ctx context.Context, pool *pgxpool.Pool, opts ...urdr.Option) (*urdr.App, []urdr.ServeOption, error) {
-	app := urdr.New(postgres.New(pool), opts...)
+// New wires the application on the store (PostgreSQL or SQLite), with the
+// App's options (main's extensions, say), and creates its tables. It
+// returns the App and what it serves: the CartService, the cart events for
+// other services to follow, and AdminService with gRPC reflection and the
+// web console on 127.0.0.1:9090; app.Serve or app.Handler serves them
+// (Handler leaves out the admin server), checking each request against its
+// proto's rules.
+func New(ctx context.Context, s store.Store, opts ...urdr.Option) (*urdr.App, []urdr.ServeOption, error) {
+	app := urdr.New(s, opts...)
 	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
 	urdr.On(urdr.NewInline(app, "cart_lines", urdr.WithSchema(linesSchema)), carts, projectLines)
 	totals := urdr.NewBackground(app, "cart_totals", urdr.WithSchema(totalsSchema))
