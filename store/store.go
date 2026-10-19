@@ -515,6 +515,7 @@ type ScheduleFilter struct {
 // StreamFilter chooses the streams of the Type whose ids begin with
 // Prefix (any without it), after the one whose id is After (from the first
 // without it), up to Limit (all without it).
+// Prefix and After are UTF-8, as stream ids are.
 type StreamFilter struct {
 	Type   string
 	Prefix string
