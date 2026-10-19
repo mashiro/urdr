@@ -105,9 +105,10 @@ type Store interface {
 	// for the events not done.
 	React(ctx context.Context, reactor string, limit int, react ReactFunc) (read, done int, held bool, err error)
 
-	// Reached reports whether the projection has passed the event at the
-	// position (ErrUnknownPosition when there is no such event).
-	Reached(ctx context.Context, projection string, position uint64) (bool, error)
+	// Reached reports whether the projection or reactor partition has
+	// passed the event at the position (ErrUnknownPosition when there is
+	// no such event).
+	Reached(ctx context.Context, name string, position uint64) (bool, error)
 
 	// ReadAfter reads up to limit events after the event at the position
 	// (from the first when it is 0), in the order Advance reads them, and

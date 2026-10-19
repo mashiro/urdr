@@ -501,9 +501,12 @@ func notSkipped(name string, position uint64) error {
 }
 
 // retryFailed is the error of Retry for a handler failing on the event
-// again: Unavailable when the handler says it is temporary, otherwise
-// FailedPrecondition.
+// again: Canceled or DeadlineExceeded when its context ended, Unavailable
+// when the handler says it is temporary, otherwise FailedPrecondition.
 func retryFailed(err error) error {
+	if _, ok := engine.ContextCode(err); ok {
+		return engine.Failure(err)
+	}
 	code := connect.CodeFailedPrecondition
 	if connect.CodeOf(err) == connect.CodeUnavailable {
 		code = connect.CodeUnavailable
