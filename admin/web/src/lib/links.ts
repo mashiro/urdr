@@ -1,4 +1,4 @@
-// links are the console's own URLs, after the # of the hash router.
+// links are the console's own URLs, under the path it is served at.
 import { resolve } from '$app/paths';
 
 const query = (params: Record<string, string | undefined>) => {
@@ -24,10 +24,3 @@ export const links = {
 	scheduled: (command?: string, reactor?: string) => resolve('/scheduled') + query({ command, reactor }),
 	live: (type?: string) => resolve('/live') + query({ type })
 };
-
-// hashQuery is the query of the console's URL, which the hash router keeps
-// after the route in the #.
-export function hashQuery(url: { hash: string }): URLSearchParams {
-	const i = url.hash.indexOf('?');
-	return new URLSearchParams(i < 0 ? '' : url.hash.slice(i + 1));
-}

@@ -1117,19 +1117,23 @@ AdminService it calls: the status (polled every ten seconds while the tab
 is visible), each projection and reactor, the skipped events, the streams
 of a type, a stream's events (and, on the admin server, what an event
 changed in the stream's state, field by field, and the state after it),
-the events as they are appended (`#/live`), the scheduled
+the events as they are appended (`/live`), the scheduled
 commands and the requests, with rebuilding (after typing the projection's
 name), resuming, skipping, retrying, canceling and unscheduling. Its pages
-are in the URL's fragment (`#/projections/cart_totals`), so a path that is
-not one of its files is not found, and its files load by relative URLs, so
-it works under any prefix and behind a proxy that strips one. It loads
-nothing from elsewhere and calls only its own origin (a strict
-Content-Security-Policy). `admin.ConsoleHandler("/admin/")` is its handler
-at another prefix, for a router of your own; it panics on a prefix that is
-not a clean path ending in `/`. It finds AdminService at the root of its
-origin. When the admin server's interceptors want a token, the operator
-enters it in the console, which keeps it for the tab and sends it as
-`Authorization: Bearer`.
+are paths under its prefix (`/projections/cart_totals`): a path that is
+not one of its files is answered with index.html, and the console
+shows the page there or says there is none, while a missing file under
+`_app/`, where its scripts and styles are, or a path more than 16
+directories deep is not found. Its files load by URLs relative to the
+page, so it works under any prefix and behind a proxy that strips one,
+but not behind one that decodes `%2F` in a projection's or reactor's
+name. It loads nothing from elsewhere and calls only its own origin (a
+strict Content-Security-Policy). `admin.ConsoleHandler("/admin/")` is its
+handler at another prefix, for a router of your own; it panics on a
+prefix that is not a clean path ending in `/`. It finds AdminService at
+the root of its origin. When the admin server's interceptors want a
+token, the operator enters it in the console, which keeps it for the tab
+and sends it as `Authorization: Bearer`.
 
 ```go
 urdr.AdminServer("127.0.0.1:9090", urdr.AdminStreams(carts), admin.Console("/"))

@@ -8,12 +8,12 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 	import { admin } from '#lib/api.js';
-	import { hashQuery, links } from '#lib/links.js';
+	import { links } from '#lib/links.js';
 	import { live } from '#lib/live.svelte.js';
 	import type { Request } from '#gen/urdr/v1/admin_pb.js';
 
 	const pageSize = 50;
-	const name = $derived(hashQuery(page.url).get('name') ?? '');
+	const name = $derived(page.url.searchParams.get('name') ?? '');
 
 	let requests = $state.raw<Request[]>([]);
 	let error = $state.raw<unknown>();

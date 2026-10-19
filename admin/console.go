@@ -2,6 +2,7 @@ package admin
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -37,9 +38,12 @@ func Console(prefix string) urdr.HandlerOption {
 // ConsoleHandler returns the handler serving the web console at the
 // prefix, a path ending in "/", for an admin server's own router. The
 // console calls the AdminService at the root of the same origin. It
-// panics when the prefix is not such a path. A path that is not one of the
-// console's files is not found: the console's pages are in the URL's
-// fragment (#/projections), so it needs no fallback to index.html.
+// panics when the prefix is not such a path. The console's pages are paths
+// under the prefix (/admin/projections/cart_totals): a path that is not
+// one of the console's files is served index.html, and the console shows
+// the page, or that there is none. A path under _app/, where the console's
+// scripts and styles are, or more than 16 directories deep is not found
+// when it is no file.
 func ConsoleHandler(prefix string) http.Handler {
 	return consoleHandler(prefix, "embedded")
 }
@@ -63,11 +67,24 @@ func consoleHandler(prefix, mode string) http.Handler {
 	if up := strings.Count(prefix, "/") - 1; up > 0 {
 		api = strings.Repeat("../", up)
 	}
-	index := files["index.html"]
-	index.data = bytes.Replace(index.data, []byte(`<meta name="urdr-api" content="" />`), meta("urdr-api", api), 1)
-	index.data = bytes.Replace(index.data, []byte(`<meta name="urdr-version" content="" />`), meta("urdr-version", adminsvc.Version()), 1)
-	index.data = bytes.Replace(index.data, []byte(`<meta name="urdr-mode" content="" />`), meta("urdr-mode", mode), 1)
-	index.etag = etag(index.data)
+	built := files["index.html"].data
+	// index is index.html for a page up directories below the prefix: its
+	// URLs, relative to the prefix, go up to it first. The API's address
+	// is relative to the prefix wherever the page is.
+	index := func(up int) consoleFile {
+		data := built
+		if up > 0 {
+			data = bytes.ReplaceAll(data, []byte(`="./`), []byte(`="`+strings.Repeat("../", up)))
+		}
+		data = bytes.Replace(data, []byte(`<meta name="urdr-api" content="" />`), meta("urdr-api", api), 1)
+		data = bytes.Replace(data, []byte(`<meta name="urdr-version" content="" />`), meta("urdr-version", adminsvc.Version()), 1)
+		data = bytes.Replace(data, []byte(`<meta name="urdr-mode" content="" />`), meta("urdr-mode", mode), 1)
+		return consoleFile{data: data, etag: etag(data), contentType: consoleTypes[".html"]}
+	}
+	pages := make([]consoleFile, maxPageDepth+1)
+	for up := range pages {
+		pages[up] = index(up)
+	}
 
 	return http.StripPrefix(strings.TrimSuffix(prefix, "/"), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -100,13 +117,24 @@ func consoleHandler(prefix, mode string) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		f, ok := files[name]
-		if name == "" || name == "index.html" {
-			f, ok = index, true
-		}
-		if !ok {
-			http.NotFound(w, r)
+		// index.html is the overview's page, at the prefix.
+		if name == "index.html" {
+			h.Set("Location", "./")
+			w.WriteHeader(http.StatusMovedPermanently)
 			return
+		}
+		f, ok := files[name]
+		if !ok {
+			// One of the console's pages, as many directories below the
+			// prefix as the browser counts: an escaped "/" (%2F) in a
+			// projection's name is not one. None is under _app/ or deeper
+			// than maxPageDepth.
+			up := strings.Count(cmp.Or(r.URL.RawPath, r.URL.Path), "/") - 1
+			if name == "_app" || strings.HasPrefix(name, "_app/") || up > maxPageDepth {
+				http.NotFound(w, r)
+				return
+			}
+			f = pages[up]
 		}
 		// The hashed files never change; the others (index.html, the boot
 		// script that names the hashed ones) are checked each time.
@@ -120,6 +148,12 @@ func consoleHandler(prefix, mode string) http.Handler {
 		http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(f.data))
 	}))
 }
+
+// maxPageDepth is how many directories below the prefix a page of the
+// console's may be. Its deepest are one (/projections/cart_totals); a
+// deeper path is not found rather than answered with a page that grows
+// with it.
+const maxPageDepth = 16
 
 // consolePrefix reports whether the prefix is a clean path ending in "/",
 // of letters, digits and "-._~".

@@ -18,7 +18,7 @@
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 	import * as Table from '#lib/components/ui/table/index.js';
 	import { admin, ago, clock, count, eventCase } from '#lib/api.js';
-	import { hashQuery, links } from '#lib/links.js';
+	import { links } from '#lib/links.js';
 	import { auth } from '#lib/auth.svelte.js';
 	import { live } from '#lib/live.svelte.js';
 	import type { AdminEvent, StreamSummary } from '#gen/urdr/v1/admin_pb.js';
@@ -27,7 +27,7 @@
 	const pageSize = 50;
 
 	const readable = $derived(live.app?.streamTypes.filter((t) => t.readable) ?? []);
-	const query = $derived(hashQuery(page.url));
+	const query = $derived(page.url.searchParams);
 	const type = $derived(query.get('type') ?? '');
 	const id = $derived(query.get('id') ?? '');
 	const oldest = $derived(query.get('order') === 'oldest');

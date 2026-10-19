@@ -10,14 +10,14 @@
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 	import * as Table from '#lib/components/ui/table/index.js';
 	import { admin, clock, count, notFound } from '#lib/api.js';
-	import { hashQuery, links } from '#lib/links.js';
+	import { links } from '#lib/links.js';
 	import { live, reactorOf } from '#lib/live.svelte.js';
 	import { Action, Query } from '#lib/query.svelte.js';
 	import type { AdminEvent, SkippedEvent } from '#gen/urdr/v1/admin_pb.js';
 
 	type Row = SkippedEvent & { follower: string };
 
-	const only = $derived(hashQuery(page.url).get('name') ?? '');
+	const only = $derived(page.url.searchParams.get('name') ?? '');
 	// The followers that skipped events: background projections, and
 	// reactors by name (their partitions count the skipped on the first).
 	const followers = $derived.by(() => {
