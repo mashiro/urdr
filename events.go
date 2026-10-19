@@ -35,8 +35,9 @@ type exposure struct {
 	// case.
 	encode func(store.Record) ([]byte, string, error)
 	// state returns a stream's state at a version (the latest when 0) in
-	// JSON, and the version it is at.
-	state func(ctx context.Context, id string, version uint64) (string, uint64, error)
+	// JSON, the state before that version's event (the initial state for
+	// version 1), and the version it is at.
+	state func(ctx context.Context, id string, version uint64) (json, previous string, at uint64, err error)
 }
 
 func (s *Stream[S, E]) exposed() exposure {
@@ -62,26 +63,45 @@ func (s *Stream[S, E]) exposed() exposure {
 			data, err := proto.Marshal(e)
 			return data, c, err
 		},
-		state: func(ctx context.Context, id string, version uint64) (string, uint64, error) {
+		state: func(ctx context.Context, id string, version uint64) (string, string, uint64, error) {
 			state, at, err := s.StateAt(ctx, id, version)
 			if err != nil {
-				return "", 0, err
+				return "", "", 0, err
 			}
 			if at == 0 {
-				return "", 0, connect.Errorf(connect.CodeNotFound, "%s has no events", s.ref(id))
+				return "", "", 0, connect.Errorf(connect.CodeNotFound, "%s has no events", s.ref(id))
 			}
-			// The snapshots' encoding, when it is JSON, shows what
-			// encoding/json cannot, such as a proto message's fields.
-			data, err := s.encodeState(state)
-			if err != nil || !json.Valid(data) {
-				data, err = json.Marshal(state)
+			var before S
+			if at > 1 {
+				if before, _, err = s.StateAt(ctx, id, at-1); err != nil {
+					return "", "", 0, err
+				}
 			}
+			after, err := s.stateJSON(id, state)
 			if err != nil {
-				return "", 0, connect.Errorf(connect.CodeFailedPrecondition, "%s's state does not encode as JSON: %v", s.ref(id), err)
+				return "", "", 0, err
 			}
-			return string(data), at, nil
+			previous, err := s.stateJSON(id, before)
+			if err != nil {
+				return "", "", 0, err
+			}
+			return after, previous, at, nil
 		},
 	}
+}
+
+// stateJSON returns a stream's state in JSON: the snapshots' encoding when
+// it is JSON, which shows what encoding/json cannot, such as a proto
+// message's fields, and encoding/json's otherwise.
+func (s *Stream[S, E]) stateJSON(id string, state S) (string, error) {
+	data, err := s.encodeState(state)
+	if err != nil || !json.Valid(data) {
+		data, err = json.Marshal(state)
+	}
+	if err != nil {
+		return "", connect.Errorf(connect.CodeFailedPrecondition, "%s's state does not encode as JSON: %v", s.ref(id), err)
+	}
+	return string(data), nil
 }
 
 // EventService lets other services follow the events of the stream types it

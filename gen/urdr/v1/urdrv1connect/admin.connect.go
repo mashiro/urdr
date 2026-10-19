@@ -225,7 +225,8 @@ type AdminServiceClient interface {
 	ReadStream(context.Context, *v1.ReadStreamRequest) (*v1.ReadStreamResponse, error)
 	// An event, by its position.
 	GetEvent(context.Context, *v1.GetEventRequest) (*v1.GetEventResponse, error)
-	// A stream's state at a version, as the application folds its events.
+	// A stream's state at a version, as the application folds its events,
+	// and the state before that version's event.
 	// Only the application's admin server can, which has the code; urdr
 	// admin answers Unimplemented.
 	GetStreamState(context.Context, *v1.GetStreamStateRequest) (*v1.GetStreamStateResponse, error)
@@ -299,7 +300,8 @@ type AdminServiceHandler interface {
 	ReadStream(context.Context, *v1.ReadStreamRequest) (*v1.ReadStreamResponse, error)
 	// An event, by its position.
 	GetEvent(context.Context, *v1.GetEventRequest) (*v1.GetEventResponse, error)
-	// A stream's state at a version, as the application folds its events.
+	// A stream's state at a version, as the application folds its events,
+	// and the state before that version's event.
 	// Only the application's admin server can, which has the code; urdr
 	// admin answers Unimplemented.
 	GetStreamState(context.Context, *v1.GetStreamStateRequest) (*v1.GetStreamStateResponse, error)

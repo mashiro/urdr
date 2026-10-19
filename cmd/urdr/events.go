@@ -162,7 +162,11 @@ func (c *cli) state(ctx context.Context, cmd *ucli.Command) error {
 		return err
 	}
 	if c.json {
-		b, err := json.MarshalIndent(map[string]any{"version": strconv.FormatUint(res.GetVersion(), 10), "state": json.RawMessage(res.GetJson())}, "", "  ")
+		out := map[string]any{"version": strconv.FormatUint(res.GetVersion(), 10), "state": json.RawMessage(res.GetJson())}
+		if res.GetPreviousJson() != "" {
+			out["previous"] = json.RawMessage(res.GetPreviousJson())
+		}
+		b, err := json.MarshalIndent(out, "", "  ")
 		if err != nil {
 			return err
 		}

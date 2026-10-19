@@ -3245,11 +3245,12 @@ func (b0 GetStreamStateRequest_builder) Build() *GetStreamStateRequest {
 }
 
 type GetStreamStateResponse struct {
-	state              protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Json    string                 `protobuf:"bytes,1,opt,name=json,proto3"`
-	xxx_hidden_Version uint64                 `protobuf:"varint,2,opt,name=version,proto3"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	state                   protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Json         string                 `protobuf:"bytes,1,opt,name=json,proto3"`
+	xxx_hidden_Version      uint64                 `protobuf:"varint,2,opt,name=version,proto3"`
+	xxx_hidden_PreviousJson string                 `protobuf:"bytes,3,opt,name=previous_json,json=previousJson,proto3"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *GetStreamStateResponse) Reset() {
@@ -3291,12 +3292,23 @@ func (x *GetStreamStateResponse) GetVersion() uint64 {
 	return 0
 }
 
+func (x *GetStreamStateResponse) GetPreviousJson() string {
+	if x != nil {
+		return x.xxx_hidden_PreviousJson
+	}
+	return ""
+}
+
 func (x *GetStreamStateResponse) SetJson(v string) {
 	x.xxx_hidden_Json = v
 }
 
 func (x *GetStreamStateResponse) SetVersion(v uint64) {
 	x.xxx_hidden_Version = v
+}
+
+func (x *GetStreamStateResponse) SetPreviousJson(v string) {
+	x.xxx_hidden_PreviousJson = v
 }
 
 type GetStreamStateResponse_builder struct {
@@ -3307,6 +3319,9 @@ type GetStreamStateResponse_builder struct {
 	Json string
 	// The version the state is at.
 	Version uint64
+	// The state before the event at that version, in JSON as json is: the
+	// initial state for version 1.
+	PreviousJson string
 }
 
 func (b0 GetStreamStateResponse_builder) Build() *GetStreamStateResponse {
@@ -3315,6 +3330,7 @@ func (b0 GetStreamStateResponse_builder) Build() *GetStreamStateResponse {
 	_, _ = b, x
 	x.xxx_hidden_Json = b.Json
 	x.xxx_hidden_Version = b.Version
+	x.xxx_hidden_PreviousJson = b.PreviousJson
 	return m0
 }
 
@@ -4263,10 +4279,11 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1b\n" +
 	"\tstream_id\x18\x02 \x01(\tR\bstreamId\x12\x18\n" +
-	"\aversion\x18\x03 \x01(\x04R\aversion\"F\n" +
+	"\aversion\x18\x03 \x01(\x04R\aversion\"k\n" +
 	"\x16GetStreamStateResponse\x12\x12\n" +
 	"\x04json\x18\x01 \x01(\tR\x04json\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\x04R\aversion\"e\n" +
+	"\aversion\x18\x02 \x01(\x04R\aversion\x12#\n" +
+	"\rprevious_json\x18\x03 \x01(\tR\fpreviousJson\"e\n" +
 	"\x12WatchEventsRequest\x12!\n" +
 	"\fstream_types\x18\x01 \x03(\tR\vstreamTypes\x12\x14\n" +
 	"\x05after\x18\x02 \x01(\x04R\x05after\x12\x16\n" +

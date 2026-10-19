@@ -24,19 +24,24 @@ func TestGetStreamStateFoldsTheEventsUpToAVersion(t *testing.T) {
 	client := adminClientAt(srv.URL)
 
 	for _, tc := range []struct {
-		version, want uint64
-		balance       int64
-	}{{0, 3, 6}, {2, 2, 3}, {1, 1, 1}} {
+		version, want     uint64
+		balance, previous int64
+	}{{0, 3, 6, 3}, {2, 2, 3, 1}, {1, 1, 1, 0}} {
 		res, err := client.GetStreamState(ctx, urdrv1.GetStreamStateRequest_builder{StreamType: "account", StreamId: "1", Version: tc.version}.Build())
 		if err != nil {
 			t.Fatal(err)
 		}
-		var state Account
+		var state, previous Account
 		if err := json.Unmarshal([]byte(res.GetJson()), &state); err != nil {
 			t.Fatalf("json %q: %v", res.GetJson(), err)
 		}
-		if res.GetVersion() != tc.want || state.Balance != tc.balance {
-			t.Errorf("at %d: version %d, balance %d; want %d and %d", tc.version, res.GetVersion(), state.Balance, tc.want, tc.balance)
+		// Before the first event, the state is the initial one.
+		if err := json.Unmarshal([]byte(res.GetPreviousJson()), &previous); err != nil {
+			t.Fatalf("previous json %q: %v", res.GetPreviousJson(), err)
+		}
+		if res.GetVersion() != tc.want || state.Balance != tc.balance || previous.Balance != tc.previous {
+			t.Errorf("at %d: version %d, balance %d, before %d; want %d, %d and %d",
+				tc.version, res.GetVersion(), state.Balance, previous.Balance, tc.want, tc.balance, tc.previous)
 		}
 	}
 
@@ -72,13 +77,13 @@ func TestGetStreamStateEncodesTheStateAsItsSnapshotsWhenTheyAreJSON(t *testing.T
 	t.Parallel()
 	ctx := awaitCtx(t)
 	for _, tc := range []struct {
-		name    string
-		marshal func(Account) ([]byte, error)
-		want    string
+		name           string
+		marshal        func(Account) ([]byte, error)
+		want, previous string
 	}{
-		{"JSON", func(a Account) ([]byte, error) { return fmt.Appendf(nil, `{"balance": %d}`, a.Balance), nil }, `{"balance": 6}`},
+		{"JSON", func(a Account) ([]byte, error) { return fmt.Appendf(nil, `{"balance": %d}`, a.Balance), nil }, `{"balance": 6}`, `{"balance": 3}`},
 		// As encoding/json writes it.
-		{"not JSON", func(a Account) ([]byte, error) { return []byte{0x08, byte(a.Balance)}, nil }, ""},
+		{"not JSON", func(a Account) ([]byte, error) { return []byte{0x08, byte(a.Balance)}, nil }, "", ""},
 	} {
 		f := newFixture(t)
 		f.accounts.SnapshotWith(tc.marshal, func([]byte) (Account, error) { return Account{}, errors.New("unused") })
@@ -92,6 +97,7 @@ func TestGetStreamStateEncodesTheStateAsItsSnapshotsWhenTheyAreJSON(t *testing.T
 		}
 		if tc.want != "" {
 			wantJSONText(t, res.GetJson(), tc.want)
+			wantJSONText(t, res.GetPreviousJson(), tc.previous)
 			continue
 		}
 		var state Account
