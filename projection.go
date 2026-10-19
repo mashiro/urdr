@@ -433,7 +433,12 @@ func (p *Background) Skipped(ctx context.Context) ([]Skipped, error) {
 // Retry applies an event the projection gave up on, now, and forgets that
 // it did when it succeeds. It is NotFound when the event was not skipped.
 func (p *Background) Retry(ctx context.Context, position uint64) error {
-	return retry(ctx, p.app, p.name, position, p.project)
+	return retry(ctx, p.app, p.name, position, func(ctx context.Context, tx *sql.Tx, r store.Record) error {
+		if err := p.project(ctx, tx, r); err != nil {
+			return engine.ApplyError{Position: r.Position, Err: err}
+		}
+		return nil
+	})
 }
 
 // project applies one event, in the trace of the command that appended it.
@@ -506,7 +511,8 @@ func retryFailed(err error) error {
 	return connect.NewError(code, err.Error()).WithCause(err)
 }
 
-// retry applies a skipped event with apply.
+// retry applies a skipped event with apply, which returns the handler's
+// error as an engine.ApplyError.
 func retry(ctx context.Context, app *App, name string, position uint64, apply func(context.Context, *sql.Tx, store.Record) error) error {
 	err := app.engine.Store.Retry(ctx, name, position, apply)
 	switch {
@@ -518,9 +524,6 @@ func retry(ctx context.Context, app *App, name string, position uint64, apply fu
 	case errors.As(err, new(engine.ApplyError)):
 		return retryFailed(err)
 	default:
-		if _, ok := errors.AsType[*connect.Error](err); ok {
-			return err
-		}
-		return connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
+		return engine.Failure(err)
 	}
 }

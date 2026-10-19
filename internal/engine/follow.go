@@ -103,17 +103,18 @@ func (e *Engine) React(ctx context.Context, name string, limit int, react store.
 }
 
 // backOff waits for d before the named projection or reactor partition
-// tries the event at the position again, or until its failure on it is
-// skipped, reporting false if ctx ends first. A notice (store.NoticeResumed,
-// or any change on a store that cannot tell which) only makes it read its
-// failure: one that is still there keeps it waiting.
+// tries the event at the position again, or until it has passed the event
+// (it was skipped), reporting false if ctx ends first. A notice
+// (store.NoticeResumed, or any change on a store that cannot tell which)
+// only makes it check: while it has not passed the event, it keeps
+// waiting.
 func (e *Engine) backOff(ctx context.Context, name string, position uint64, d time.Duration) bool {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	for {
 		resumed := e.Resumed()
-		if !e.failing(ctx, name, position) {
-			return ctx.Err() == nil
+		if passed, err := e.Store.Reached(ctx, name, position); err == nil && passed {
+			return true
 		}
 		select {
 		case <-ctx.Done():
@@ -123,22 +124,6 @@ func (e *Engine) backOff(ctx context.Context, name string, position uint64, d ti
 		case <-resumed:
 		}
 	}
-}
-
-// failing reports whether the database still records the named
-// projection or reactor partition failing on the event at the position;
-// when reading it fails, it reports true, so that the backoff goes on.
-func (e *Engine) failing(ctx context.Context, name string, position uint64) bool {
-	failures, err := e.Store.Failures(ctx)
-	if err != nil {
-		return true
-	}
-	for _, f := range failures {
-		if f.Name == name {
-			return f.Position == position
-		}
-	}
-	return false
 }
 
 // follow advances the named projection or reactor with step until ctx

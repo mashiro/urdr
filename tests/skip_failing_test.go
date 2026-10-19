@@ -236,6 +236,38 @@ func TestAFailingReactionBacksOffWhileOtherCommandsCommit(t *testing.T) {
 	}
 }
 
+// unrecorded is a store that cannot record failures, as one whose
+// database has turned read-only.
+type unrecorded struct{ store.Store }
+
+func (unrecorded) ReportFailure(context.Context, store.Failure) (store.Failure, error) {
+	return store.Failure{}, errors.New("the database is read-only")
+}
+
+func TestAFailingReactionBacksOffWhenItsFailureCannotBeRecorded(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	_, another := testStore(t)
+	app := urdr.New(unrecorded{another()})
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
+	s := &stuckReactor{}
+	s.stuck.Store(true)
+	urdr.React(urdr.NewReactor(app, "mail"), accounts, s.react)
+	if err := app.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	run(t, app)
+
+	if _, err := deposit.Execute(ctx, depositReq("stuck", 1)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Second)
+	if n := s.tries.Load(); n > 5 {
+		t.Errorf("the reaction was tried %d times in 1 s, want it to back off", n)
+	}
+}
+
 func TestSkipFailedEventSkipsTheEventAReactorPartitionFailsOn(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
