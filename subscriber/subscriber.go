@@ -14,6 +14,7 @@ import (
 
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/idempotency"
 )
 
 // Checkpoint keeps a subscriber's place: the position to resume after.
@@ -145,6 +146,16 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	case <-t.C:
 		return true
 	}
+}
+
+// IdempotencyKey returns a key for one side effect of handling the event,
+// for an external service that drops a request whose key it has seen: the
+// same each time the event is handled, and different for another event or
+// another effect (a name the application gives each kind). It is the key
+// urdr.Envelope's IdempotencyKey gives the event in the application that
+// appended it.
+func IdempotencyKey(e *urdrv1.Event, effect string) string {
+	return idempotency.Key(e.GetMetadata().GetRunId(), e.GetStreamType(), e.GetStreamId(), e.GetVersion(), effect)
 }
 
 // Decode returns an event's union, e.g. Decode[*cartv1.CartEvent](e).

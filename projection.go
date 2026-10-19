@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/internal/idempotency"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -34,6 +35,19 @@ type Envelope[E proto.Message] struct {
 	// Metadata is where the event came from.
 	Metadata Metadata
 	Event    E
+}
+
+// IdempotencyKey returns a key for one side effect of handling the event,
+// such as a reaction's email, for an external service that drops a request
+// whose key it has seen: the same each time the event is handled, in any
+// process, after a crash or a retry, and different for another event or
+// another effect (a name the application gives each kind, e.g.
+// "confirmation-mail"). It is a UUID derived from the effect and the
+// event's run, stream and version, not its position, which a database
+// restored from a backup can give a new event; subscriber.IdempotencyKey
+// gives the same key for the event an EventService sends.
+func (e Envelope[E]) IdempotencyKey(effect string) string {
+	return idempotency.Key(e.Metadata.RunID, e.Type, e.ID, e.Version, effect)
 }
 
 func envelope[E proto.Message](r store.Record, e E) Envelope[E] {
