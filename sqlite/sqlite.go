@@ -267,6 +267,35 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 	}
 }
 
+// Streams implements store.Store.
+func (s *Store) Streams(ctx context.Context, f store.StreamFilter) ([]store.StreamInfo, error) {
+	limit := -1
+	if f.Limit > 0 {
+		limit = f.Limit
+	}
+	// The ids compare as bytes, so the ones with the prefix are a range of
+	// the index, from the prefix on.
+	rows, err := s.reader(ctx).QueryContext(ctx, `
+		SELECT stream_id, max(version), max(recorded_at) FROM urdr_events
+		WHERE stream_type = ?1 AND stream_id >= ?2 AND substr(stream_id, 1, length(?2)) = ?2 AND (?3 = '' OR stream_id > ?3)
+		GROUP BY stream_id ORDER BY stream_id LIMIT ?4`, f.Type, f.Prefix, f.After, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []store.StreamInfo
+	for rows.Next() {
+		info := store.StreamInfo{Stream: store.StreamRef{Type: f.Type}}
+		var at int64
+		if err := rows.Scan(&info.Stream.ID, &info.Version, &at); err != nil {
+			return nil, err
+		}
+		info.UpdatedAt = fromMicros(at)
+		out = append(out, info)
+	}
+	return out, rows.Err()
+}
+
 // Event implements store.Store.
 func (s *Store) Event(ctx context.Context, position uint64) (store.Record, error) {
 	var rec store.Record

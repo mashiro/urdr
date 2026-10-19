@@ -180,6 +180,31 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 	}
 }
 
+// Streams implements store.Store. The ids are compared with starts_with
+// rather than as a range, which the database's collation may not keep
+// together, so a prefix reads the type's streams in order until the page
+// is full.
+func (s *Store) Streams(ctx context.Context, f store.StreamFilter) ([]store.StreamInfo, error) {
+	limit := sql.NullInt64{Int64: int64(f.Limit), Valid: f.Limit > 0}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT stream_id, max(version), max(recorded_at) FROM urdr_events
+		WHERE stream_type = $1 AND starts_with(stream_id, $2) AND ($3 = '' OR stream_id > $3)
+		GROUP BY stream_id ORDER BY stream_id LIMIT $4`, f.Type, f.Prefix, f.After, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []store.StreamInfo
+	for rows.Next() {
+		info := store.StreamInfo{Stream: store.StreamRef{Type: f.Type}}
+		if err := rows.Scan(&info.Stream.ID, &info.Version, &info.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, info)
+	}
+	return out, rows.Err()
+}
+
 // Event implements store.Store.
 func (s *Store) Event(ctx context.Context, position uint64) (store.Record, error) {
 	var rec store.Record

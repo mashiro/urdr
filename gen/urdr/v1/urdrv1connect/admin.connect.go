@@ -50,6 +50,8 @@ const (
 	AdminServiceGetRequestProcedure = "/urdr.v1.AdminService/GetRequest"
 	// AdminServiceCancelRequestProcedure is the procedure name of the AdminService's CancelRequest RPC.
 	AdminServiceCancelRequestProcedure = "/urdr.v1.AdminService/CancelRequest"
+	// AdminServiceListStreamsProcedure is the procedure name of the AdminService's ListStreams RPC.
+	AdminServiceListStreamsProcedure = "/urdr.v1.AdminService/ListStreams"
 	// AdminServiceReadStreamProcedure is the procedure name of the AdminService's ReadStream RPC.
 	AdminServiceReadStreamProcedure = "/urdr.v1.AdminService/ReadStream"
 	// AdminServiceGetEventProcedure is the procedure name of the AdminService's GetEvent RPC.
@@ -138,6 +140,13 @@ var (
 			Procedure:  AdminServiceCancelRequestProcedure,
 		}
 	})
+	adminServiceListStreamsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("ListStreams"),
+			Procedure:  AdminServiceListStreamsProcedure,
+		}
+	})
 	adminServiceReadStreamSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -209,6 +218,9 @@ type AdminServiceClient interface {
 	GetRequest(context.Context, *v1.GetRequestRequest) (*v1.GetRequestResponse, error)
 	// Cancels a request no process runs yet.
 	CancelRequest(context.Context, *v1.CancelRequestRequest) (*v1.CancelRequestResponse, error)
+	// The streams of a type that have events, in the database's order of
+	// their ids.
+	ListStreams(context.Context, *v1.ListStreamsRequest) (*v1.ListStreamsResponse, error)
 	// A page of a stream's events.
 	ReadStream(context.Context, *v1.ReadStreamRequest) (*v1.ReadStreamResponse, error)
 	// An event, by its position.
@@ -280,6 +292,9 @@ type AdminServiceHandler interface {
 	GetRequest(context.Context, *v1.GetRequestRequest) (*v1.GetRequestResponse, error)
 	// Cancels a request no process runs yet.
 	CancelRequest(context.Context, *v1.CancelRequestRequest) (*v1.CancelRequestResponse, error)
+	// The streams of a type that have events, in the database's order of
+	// their ids.
+	ListStreams(context.Context, *v1.ListStreamsRequest) (*v1.ListStreamsResponse, error)
 	// A page of a stream's events.
 	ReadStream(context.Context, *v1.ReadStreamRequest) (*v1.ReadStreamResponse, error)
 	// An event, by its position.
@@ -312,6 +327,7 @@ func RegisterAdminServiceHandler(server *connect.Server, svc AdminServiceHandler
 		connect.Method{Spec: adminServiceListRequestsSpec(), Handler: adapter.listRequests},
 		connect.Method{Spec: adminServiceGetRequestSpec(), Handler: adapter.getRequest},
 		connect.Method{Spec: adminServiceCancelRequestSpec(), Handler: adapter.cancelRequest},
+		connect.Method{Spec: adminServiceListStreamsSpec(), Handler: adapter.listStreams},
 		connect.Method{Spec: adminServiceReadStreamSpec(), Handler: adapter.readStream},
 		connect.Method{Spec: adminServiceGetEventSpec(), Handler: adapter.getEvent},
 		connect.Method{Spec: adminServiceGetStreamStateSpec(), Handler: adapter.getStreamState},
@@ -377,6 +393,10 @@ func (UnimplementedAdminServiceHandler) GetRequest(context.Context, *v1.GetReque
 
 func (UnimplementedAdminServiceHandler) CancelRequest(context.Context, *v1.CancelRequestRequest) (*v1.CancelRequestResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.CancelRequest is not implemented")
+}
+
+func (UnimplementedAdminServiceHandler) ListStreams(context.Context, *v1.ListStreamsRequest) (*v1.ListStreamsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.ListStreams is not implemented")
 }
 
 func (UnimplementedAdminServiceHandler) ReadStream(context.Context, *v1.ReadStreamRequest) (*v1.ReadStreamResponse, error) {
@@ -482,6 +502,14 @@ func (c *adminServiceClient) GetRequest(ctx context.Context, req *v1.GetRequestR
 func (c *adminServiceClient) CancelRequest(ctx context.Context, req *v1.CancelRequestRequest) (*v1.CancelRequestResponse, error) {
 	var res v1.CancelRequestResponse
 	if err := c.client.CallUnary(ctx, adminServiceCancelRequestSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *adminServiceClient) ListStreams(ctx context.Context, req *v1.ListStreamsRequest) (*v1.ListStreamsResponse, error) {
+	var res v1.ListStreamsResponse
+	if err := c.client.CallUnary(ctx, adminServiceListStreamsSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -651,6 +679,18 @@ func (h adminServiceHandler) cancelRequest(ctx context.Context, _ connect.Spec, 
 		return err
 	}
 	res, err := h.svc.CancelRequest(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h adminServiceHandler) listStreams(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListStreamsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListStreams(ctx, &req)
 	if err != nil {
 		return err
 	}

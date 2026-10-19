@@ -212,8 +212,9 @@ Operators see how far each background projection and reactor is (events
 behind, and how old the oldest of them is), whether one stopped, what was
 skipped and how many scheduled commands are overdue, as metrics, from Go,
 and through a Connect admin service that also rebuilds, resumes and
-retries, lists and cancels scheduled commands, sends the events as they
-are appended and shows a stream's state at a version, that the `urdr`
+retries, lists and cancels scheduled commands, lists the streams of a
+type by the beginning of their ids, sends the events as they are
+appended and shows a stream's state at a version, that the `urdr`
 command calls from a terminal, and that a web console, served beside it,
 shows in a browser. Rebuilding and retrying need the application's code,
 so the admin service records them as requests in the database, which a

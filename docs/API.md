@@ -1001,7 +1001,11 @@ names them (`readable`), projections, reactors, and the commands with
 their stream types and request messages' descriptors), the status,
 rebuilding, resuming and skipping projections, listing and retrying
 skipped events, and reading the events of the stream types
-`urdr.AdminStreams(carts)` names (none without it): a page of a stream's
+`urdr.AdminStreams(carts)` names (none without it): the streams of a type
+that have events (`ListStreams`, those whose ids begin with `id_prefix`,
+in the database's order of the ids from after `after_id`, each with its
+last event's version and when that was stored; finding a stream by what
+its events say is a projection's job), a page of a stream's
 (`ReadStream`, between versions `after` and `before`, the newest first
 with `newest`) or one event by its position (`GetEvent`), or watching them
 as they are appended (`WatchEvents`, a server stream of the events of the
@@ -1089,9 +1093,9 @@ stops, or `Close` it after a while.
 
 `admin.Console("/")` serves a web console on the admin server, beside the
 AdminService it calls: the status (polled every ten seconds while the tab
-is visible), each projection and reactor, the skipped events, a stream's
-events (and, on the admin server, the stream's state at an event's
-version), the events as they are appended (`#/live`), the scheduled
+is visible), each projection and reactor, the skipped events, the streams
+of a type, a stream's events (and, on the admin server, the stream's
+state at an event's version), the events as they are appended (`#/live`), the scheduled
 commands and the requests, with rebuilding (after typing the projection's
 name), resuming, skipping, retrying, canceling and unscheduling. Its pages
 are in the URL's fragment (`#/projections/cart_totals`), so a path that is
@@ -1117,7 +1121,8 @@ credentials the admin server's interceptor checks), and gives up after
 `admin` run until interrupted). `rebuild` and `retry` wait until the
 request finished, or with `--no-wait` print its id; `requests` lists the
 requests, `scheduled` the scheduled commands and `unschedule <key>`
-cancels one. `watch` shows the events among the `--latest` latest and then
+cancels one. `streams` lists the streams of a type, those whose ids begin
+with `--prefix`. `watch` shows the events among the `--latest` latest and then
 each one appended, tab-separated, until interrupted, or fails when the
 server ends the watch (as it does when it stops). `state` shows a
 stream's state, at `--version` or the latest. `read` and `event` show
@@ -1126,6 +1131,7 @@ the events as the service decoded them:
 ```sh
 urdr status                          # every background projection and reactor
 urdr resume cart_totals              # also rebuild, skip, skipped, retry
+urdr streams --prefix 4 cart         # the cart streams whose ids begin with 4
 urdr read --after 10 cart 42         # a page of a stream's events; --newest for the last first
 urdr event 1234                      # the event at a position
 urdr state --version 3 cart 42       # the stream's state at a version

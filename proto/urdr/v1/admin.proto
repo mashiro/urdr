@@ -37,6 +37,9 @@ service AdminService {
   rpc GetRequest(GetRequestRequest) returns (GetRequestResponse);
   // Cancels a request no process runs yet.
   rpc CancelRequest(CancelRequestRequest) returns (CancelRequestResponse);
+  // The streams of a type that have events, in the database's order of
+  // their ids.
+  rpc ListStreams(ListStreamsRequest) returns (ListStreamsResponse);
   // A page of a stream's events.
   rpc ReadStream(ReadStreamRequest) returns (ReadStreamResponse);
   // An event, by its position.
@@ -308,6 +311,32 @@ enum RequestState {
   // projection or reactor), or the processes running it stopped three
   // times before it finished.
   REQUEST_STATE_EXPIRED = 6;
+}
+
+message ListStreamsRequest {
+  // The stream type, e.g. "cart".
+  string stream_type = 1;
+  // Only the streams whose ids begin with this; all without it.
+  string id_prefix = 2;
+  // The id of the last stream of the page before; from the first without
+  // it.
+  string after_id = 3;
+  // How many to list at most; 0 for 100.
+  uint32 limit = 4;
+}
+
+message ListStreamsResponse {
+  repeated StreamSummary streams = 1;
+}
+
+// A stream that has events.
+message StreamSummary {
+  string stream_type = 1;
+  string stream_id = 2;
+  // Its last event's version, which is how many events it has.
+  uint64 version = 3;
+  // When its last event was stored.
+  google.protobuf.Timestamp updated_at = 4;
 }
 
 message ReadStreamRequest {

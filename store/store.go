@@ -32,6 +32,11 @@ type Store interface {
 	// there is none, or its stream was deleted).
 	Event(ctx context.Context, position uint64) (Record, error)
 
+	// Streams lists the streams that have events, in the database's order
+	// of their ids, with each one's latest version and when its last event
+	// was stored.
+	Streams(ctx context.Context, f StreamFilter) ([]StreamInfo, error)
+
 	// LoadSnapshot returns a stream's snapshot written for the state
 	// version, if there is one at or before version upTo (any when upTo is
 	// 0).
@@ -503,6 +508,26 @@ type ScheduleFilter struct {
 	Command string
 	After   Scheduled
 	Limit   int
+}
+
+// StreamFilter chooses the streams of the Type whose ids begin with
+// Prefix (any without it), after the one whose id is After (from the first
+// without it), up to Limit (all without it).
+type StreamFilter struct {
+	Type   string
+	Prefix string
+	After  string
+	Limit  int
+}
+
+// StreamInfo is a stream that has events.
+type StreamInfo struct {
+	Stream StreamRef
+	// Version is its last event's version, which is how many events it
+	// has.
+	Version uint64
+	// UpdatedAt is when its last event was stored.
+	UpdatedAt time.Time
 }
 
 // Origin is what a command carries on to the events it appends, besides

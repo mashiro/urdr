@@ -166,6 +166,45 @@ func (c *cli) await(ctx context.Context, cmd *ucli.Command, id uint64) error {
 // --limit 0.
 const defaultPage = 100
 
+func (c *cli) streams(ctx context.Context, cmd *ucli.Command) error {
+	streamType, prefix := cmd.StringArg("stream-type"), cmd.String("prefix")
+	limit := cmp.Or(cmd.Uint32("limit"), defaultPage)
+	res, err := c.admin().ListStreams(ctx, urdrv1.ListStreamsRequest_builder{
+		StreamType: streamType,
+		IdPrefix:   prefix,
+		AfterId:    cmd.String("after"),
+		Limit:      limit,
+	}.Build())
+	if err != nil {
+		return err
+	}
+	streams := res.GetStreams()
+	if c.json {
+		err = c.printJSON(res, protojson.MarshalOptions{})
+	} else {
+		w := c.table("STREAM_ID", "VERSION", "UPDATED_AT")
+		for _, st := range streams {
+			row(w, st.GetStreamId(), st.GetVersion(), timeText(st.GetUpdatedAt()))
+		}
+		err = w.Flush()
+	}
+	if err != nil {
+		return err
+	}
+	if len(streams) > 0 && len(streams) == int(limit) {
+		next := "urdr streams"
+		if prefix != "" {
+			next += " --prefix " + shellQuote(prefix)
+		}
+		next += fmt.Sprintf(" --after %s --limit %d", shellQuote(streams[len(streams)-1].GetStreamId()), limit)
+		if c.json {
+			next += " --json"
+		}
+		_, _ = fmt.Fprintf(c.stderr, "urdr: more streams may follow: %s -- %s\n", next, shellQuote(streamType))
+	}
+	return nil
+}
+
 func (c *cli) read(ctx context.Context, cmd *ucli.Command) error {
 	streamType, streamID := cmd.StringArg("stream-type"), cmd.StringArg("stream-id")
 	limit := cmp.Or(cmd.Uint32("limit"), defaultPage)

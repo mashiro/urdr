@@ -180,6 +180,15 @@ func (f *fakeAdmin) ListScheduledCommands(ctx context.Context, req *urdrv1.ListS
 	}}.Build(), nil
 }
 
+func (f *fakeAdmin) ListStreams(ctx context.Context, req *urdrv1.ListStreamsRequest) (*urdrv1.ListStreamsResponse, error) {
+	f.record(ctx, fmt.Sprintf("ListStreams %s %q %q %d", req.GetStreamType(), req.GetIdPrefix(), req.GetAfterId(), req.GetLimit()))
+	at := timestamppb.New(time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC))
+	return urdrv1.ListStreamsResponse_builder{Streams: []*urdrv1.StreamSummary{
+		urdrv1.StreamSummary_builder{StreamType: req.GetStreamType(), StreamId: "41", Version: 3, UpdatedAt: at}.Build(),
+		urdrv1.StreamSummary_builder{StreamType: req.GetStreamType(), StreamId: "42 b", Version: 1, UpdatedAt: at}.Build(),
+	}}.Build(), nil
+}
+
 func (f *fakeAdmin) CancelScheduledCommand(ctx context.Context, req *urdrv1.CancelScheduledCommandRequest) (*urdrv1.CancelScheduledCommandResponse, error) {
 	f.record(ctx, "CancelScheduledCommand "+req.GetKey())
 	return &urdrv1.CancelScheduledCommandResponse{}, nil
@@ -547,6 +556,34 @@ func TestRequestsListsTheRequests(t *testing.T) {
 	}
 	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestStreamsListsTheStreamsOfAType(t *testing.T) {
+	t.Parallel()
+	f := &fakeAdmin{}
+	addr := serve(t, f)
+	code, stdout, stderr := urdr(t, "--addr", addr, "streams", "--prefix", "4", "--limit", "2", "account")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	want := []string{
+		"STREAM_ID VERSION UPDATED_AT",
+		"41 3 2026-10-18T01:02:03Z",
+		"42 b 1 2026-10-18T01:02:03Z",
+	}
+	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if want := "urdr: more streams may follow: urdr streams --prefix 4 --after '42 b' --limit 2 -- account\n"; stderr != want {
+		t.Errorf("stderr = %q, want where the next page starts", stderr)
+	}
+	// A page shorter than the limit is the last.
+	if code, _, stderr := urdr(t, "--addr", addr, "streams", "--after", "40", "account"); code != 0 || stderr != "" {
+		t.Errorf("exit code %d, stderr %q", code, stderr)
+	}
+	if want := []string{`ListStreams account "4" "" 2`, `ListStreams account "" "40" 100`}; !slices.Equal(f.calls, want) {
+		t.Errorf("calls = %q, want %q", f.calls, want)
 	}
 }
 
