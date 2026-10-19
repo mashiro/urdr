@@ -17,6 +17,8 @@ export const links = {
 	skipped: (name?: string) => resolve('/skipped') + query({ name }),
 	streams: (type?: string, id?: string, oldest?: boolean) =>
 		resolve('/streams') + query({ type, id, order: oldest ? 'oldest' : undefined }),
+	// streamList is the list of a type's streams whose ids begin with prefix.
+	streamList: (type: string, prefix?: string) => resolve('/streams') + query({ type, prefix }),
 	event: (position: bigint) => resolve('/events/[position]', { position: position.toString() }),
 	requests: (name?: string) => resolve('/requests') + query({ name }),
 	scheduled: (command?: string) => resolve('/scheduled') + query({ command }),

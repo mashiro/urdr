@@ -437,6 +437,40 @@ func requestMessage(r store.Request) *urdrv1.Request {
 // defaultPage is how many events ReadStream reads without a limit.
 const defaultPage = 100
 
+// ListStreams implements urdrv1connect.AdminServiceHandler.
+func (s *Service) ListStreams(ctx context.Context, req *urdrv1.ListStreamsRequest) (*urdrv1.ListStreamsResponse, error) {
+	reader, err := s.app.Events(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !reader.Readable(req.GetStreamType()) {
+		return nil, notReadable(req.GetStreamType())
+	}
+	limit := int(req.GetLimit())
+	if limit == 0 {
+		limit = defaultPage
+	}
+	streams, err := s.store.Streams(ctx, store.StreamFilter{
+		Type:   req.GetStreamType(),
+		Prefix: req.GetIdPrefix(),
+		After:  req.GetAfterId(),
+		Limit:  limit,
+	})
+	if err != nil {
+		return nil, engine.Failure(err)
+	}
+	out := make([]*urdrv1.StreamSummary, len(streams))
+	for i, st := range streams {
+		out[i] = urdrv1.StreamSummary_builder{
+			StreamType: st.Stream.Type,
+			StreamId:   st.Stream.ID,
+			Version:    st.Version,
+			UpdatedAt:  timestamppb.New(st.UpdatedAt),
+		}.Build()
+	}
+	return urdrv1.ListStreamsResponse_builder{Streams: out}.Build(), nil
+}
+
 // ReadStream implements urdrv1connect.AdminServiceHandler.
 func (s *Service) ReadStream(ctx context.Context, req *urdrv1.ReadStreamRequest) (*urdrv1.ReadStreamResponse, error) {
 	reader, err := s.app.Events(ctx)

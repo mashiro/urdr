@@ -1,4 +1,5 @@
 <script lang="ts">
+	import BookOpenIcon from '@lucide/svelte/icons/book-open';
 	import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
 	import SearchIcon from '@lucide/svelte/icons/search';
 	import { untrack } from 'svelte';
@@ -16,13 +17,13 @@
 	import * as Select from '#lib/components/ui/select/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 	import * as Table from '#lib/components/ui/table/index.js';
-	import { admin, clock, count, eventCase } from '#lib/api.js';
+	import { admin, ago, clock, count, eventCase } from '#lib/api.js';
 	import { hashQuery, links } from '#lib/links.js';
 	import { auth } from '#lib/auth.svelte.js';
 	import { live } from '#lib/live.svelte.js';
-	import type { AdminEvent } from '#gen/urdr/v1/admin_pb.js';
+	import type { AdminEvent, StreamSummary } from '#gen/urdr/v1/admin_pb.js';
 
-	// page is how many events one read returns.
+	// pageSize is how many events, or streams, one read returns.
 	const pageSize = 50;
 
 	const readable = $derived(live.app?.streamTypes.filter((t) => t.readable) ?? []);
@@ -30,13 +31,17 @@
 	const type = $derived(query.get('type') ?? '');
 	const id = $derived(query.get('id') ?? '');
 	const oldest = $derived(query.get('order') === 'oldest');
+	const prefix = $derived(query.get('prefix') ?? '');
+	// listType is the type whose streams are listed while no stream is open.
+	const listType = $derived(type || readable[0]?.name || '');
+	const listable = $derived(readable.some((t) => t.name === listType));
 
 	// The form, filled from the URL whenever it changes.
 	let formType = $state('');
 	let formId = $state('');
 	let formNewest = $state(true);
 	$effect(() => {
-		const [t, i, o] = [type, id, oldest];
+		const [t, i, o] = [type, id || prefix, oldest];
 		untrack(() => {
 			formType = t || readable[0]?.name || '';
 			formId = i;
@@ -54,6 +59,55 @@
 		if (formType === type && formId === id && formNewest === !oldest) void load(true);
 		else void goto(links.streams(formType, formId, !formNewest));
 	}
+
+	// find lists the streams whose ids begin with what the form has.
+	function find() {
+		if (!formType) return;
+		if (!id && formType === listType && formId === prefix) void loadList(true);
+		else void goto(links.streamList(formType, formId));
+	}
+
+	// chooseType lists the streams of the type chosen, unless a stream is
+	// open.
+	function chooseType(t: string) {
+		if (!id && t !== listType) void goto(links.streamList(t, formId));
+	}
+
+	let streams = $state.raw<StreamSummary[]>([]);
+	let listError = $state.raw<unknown>();
+	let listLoading = $state(false);
+	let listMore = $state(false);
+	let listRun = 0;
+
+	// loadList reads the next page of the list, after the streams read so
+	// far.
+	async function loadList(reset: boolean) {
+		const r = ++listRun;
+		const after = reset ? '' : (streams.at(-1)?.streamId ?? '');
+		if (reset) streams = [];
+		listLoading = true;
+		listError = undefined;
+		try {
+			const res = await admin.listStreams({ streamType: listType, idPrefix: prefix, afterId: after, limit: pageSize });
+			if (r !== listRun) return;
+			streams = [...streams, ...res.streams];
+			listMore = res.streams.length === pageSize;
+		} catch (err) {
+			if (r === listRun) listError = err;
+		} finally {
+			if (r === listRun) listLoading = false;
+		}
+	}
+
+	$effect(() => {
+		void auth.changes;
+		// listable and listType keep their values when the registrations are
+		// read again, so that this does not run again then.
+		if (!id && listable) {
+			void [listType, prefix];
+			void loadList(true);
+		}
+	});
 
 	let events = $state.raw<AdminEvent[]>([]);
 	let error = $state.raw<unknown>();
@@ -104,7 +158,12 @@
 	const known = $derived(!type || readable.some((t) => t.name === type));
 </script>
 
-<PageHeader title="Streams" lead="Read the events of one stream. Select an event to show its JSON." />
+<PageHeader
+	title="Streams"
+	lead="Find streams by the beginning of their ids, and read their events. Select an event to show its JSON."
+>
+	{#if type && id}<Button variant="outline" size="sm" href={links.streamList(type)}>All {type} streams</Button>{/if}
+</PageHeader>
 
 {#if live.app && !readable.length}
 	<Empty>No stream type can be read here: the admin server reads only the stream types AdminStreams names.</Empty>
@@ -112,7 +171,7 @@
 	<form class="flex flex-wrap items-end gap-4" onsubmit={read}>
 		<div class="flex w-44 flex-col gap-2">
 			<Label for="stream-type">Stream type</Label>
-			<Select.Root type="single" bind:value={formType}>
+			<Select.Root type="single" bind:value={formType} onValueChange={chooseType}>
 				<Select.Trigger id="stream-type" class="w-full font-mono">{formType || 'Choose'}</Select.Trigger>
 				<Select.Content>
 					{#each readable as t (t.name)}
@@ -129,7 +188,8 @@
 			<Checkbox id="newest" bind:checked={formNewest} />
 			<Label for="newest">Newest first</Label>
 		</div>
-		<Button type="submit" disabled={!formType || !formId}><SearchIcon />Read</Button>
+		<Button type="submit" disabled={!formType || !formId}><BookOpenIcon />Read</Button>
+		<Button type="button" variant="outline" disabled={!formType} onclick={find}><SearchIcon />Find streams</Button>
 	</form>
 
 	{#if type && id}
@@ -203,6 +263,54 @@
 					<Button variant="outline" size="sm" disabled={loading} onclick={() => load(false)}>
 						{oldest ? 'Newer events' : 'Older events'}
 					</Button>
+				{/if}
+			</div>
+		{/if}
+	{:else if listType}
+		{#if !listable && live.app}
+			<Empty>No stream type <span class="font-mono">{listType}</span> can be read here.</Empty>
+		{:else if listError}
+			<Failure error={listError} title="Listing the streams failed" />
+		{:else if !live.app || (listLoading && !streams.length)}
+			<Skeleton class="h-40 rounded-lg" />
+		{:else if !streams.length}
+			<Empty>
+				No <span class="font-mono">{listType}</span> stream{#if prefix}{' '}whose id begins with
+					<span class="font-mono">{prefix}</span>{/if} has events.
+			</Empty>
+		{:else}
+			<div class="overflow-x-auto rounded-lg border">
+				<Table.Root class="min-w-[560px]">
+					<Table.Header class="bg-muted">
+						<Table.Row>
+							<Table.Head class="ps-4">Stream id</Table.Head>
+							<Table.Head class="text-end">Events</Table.Head>
+							<Table.Head class="pe-4">Last event</Table.Head>
+						</Table.Row>
+					</Table.Header>
+					<Table.Body>
+						{#each streams as st (st.streamId)}
+							<Table.Row>
+								<Table.Cell class="max-w-[24rem] truncate ps-4 font-mono" title={st.streamId}>
+									<a class="link" href={links.streams(st.streamType, st.streamId)}>{st.streamId}</a>
+								</Table.Cell>
+								<Table.Cell class="text-end font-mono tabular-nums">{count(st.version)}</Table.Cell>
+								<Table.Cell class="pe-4">
+									{clock(st.updatedAt)}
+									<span class="text-muted-foreground ms-1 text-xs">{ago(st.updatedAt, live.now)}</span>
+								</Table.Cell>
+							</Table.Row>
+						{/each}
+					</Table.Body>
+				</Table.Root>
+			</div>
+			<div class="flex flex-wrap items-center justify-between gap-3">
+				<span class="text-muted-foreground">
+					{count(streams.length)} <span class="font-mono">{listType}</span> streams{#if prefix}{' '}whose ids begin with
+						<span class="font-mono">{prefix}</span>{/if}, in the byte order of their ids.
+				</span>
+				{#if listMore}
+					<Button variant="outline" size="sm" disabled={listLoading} onclick={() => loadList(false)}>Later streams</Button>
 				{/if}
 			</div>
 		{/if}

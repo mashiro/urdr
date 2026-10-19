@@ -267,6 +267,53 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 	}
 }
 
+// Streams implements store.Store. It reads the first event of each stream
+// from urdr_events_streams, in the ids' byte order (SQLite compares text
+// as bytes), and its last by the stream's versions.
+func (s *Store) Streams(ctx context.Context, f store.StreamFilter) ([]store.StreamInfo, error) {
+	q := `
+		SELECT e.stream_id, l.version, l.recorded_at FROM urdr_events e
+		JOIN urdr_events l ON l.stream_type = e.stream_type AND l.stream_id = e.stream_id
+			AND l.version = (SELECT max(version) FROM urdr_events
+				WHERE stream_type = e.stream_type AND stream_id = e.stream_id)
+		WHERE e.stream_type = ? AND e.version = 1`
+	args := []any{f.Type}
+	from, inclusive, to := f.Bounds()
+	if from != "" {
+		args = append(args, from)
+		if inclusive {
+			q += ` AND e.stream_id >= ?`
+		} else {
+			q += ` AND e.stream_id > ?`
+		}
+	}
+	if to != "" {
+		args = append(args, to)
+		q += ` AND e.stream_id < ?`
+	}
+	q += ` ORDER BY e.stream_id`
+	if f.Limit > 0 {
+		args = append(args, f.Limit)
+		q += ` LIMIT ?`
+	}
+	rows, err := s.reader(ctx).QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []store.StreamInfo
+	for rows.Next() {
+		info := store.StreamInfo{Stream: store.StreamRef{Type: f.Type}}
+		var at int64
+		if err := rows.Scan(&info.Stream.ID, &info.Version, &at); err != nil {
+			return nil, err
+		}
+		info.UpdatedAt = fromMicros(at)
+		out = append(out, info)
+	}
+	return out, rows.Err()
+}
+
 // Event implements store.Store.
 func (s *Store) Event(ctx context.Context, position uint64) (store.Record, error) {
 	var rec store.Record

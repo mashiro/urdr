@@ -92,6 +92,15 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 	}
 	_, err = client.ReadStream(ctx, urdrv1.ReadStreamRequest_builder{StreamType: "secret", StreamId: "1"}.Build())
 	wantCode(t, err, connect.CodeNotFound)
+	streams, err := client.ListStreams(ctx, urdrv1.ListStreamsRequest_builder{StreamType: "account"}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := streams.GetStreams(); len(st) != 1 || st[0].GetStreamId() != "1" || st[0].GetVersion() != last.Version {
+		t.Errorf("streams = %v, want account 1 at version %d", streams, last.Version)
+	}
+	_, err = client.ListStreams(ctx, urdrv1.ListStreamsRequest_builder{StreamType: "secret"}.Build())
+	wantCode(t, err, connect.CodeNotFound)
 
 	if _, err := client.SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: "ledger"}.Build()); err != nil {
 		t.Fatal(err)
@@ -159,6 +168,7 @@ func TestStandaloneReadOnlyRefusesChanges(t *testing.T) {
 		"ListRequests":           false,
 		"GetRequest":             false,
 		"CancelRequest":          true,
+		"ListStreams":            false,
 		"ReadStream":             false,
 		"GetEvent":               false,
 		"GetStreamState":         false,

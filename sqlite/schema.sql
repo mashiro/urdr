@@ -19,6 +19,10 @@ CREATE TABLE IF NOT EXISTS urdr_events (
     UNIQUE (stream_type, stream_id, version)
 );
 
+-- A row for each stream, its first event, for listing the streams of a
+-- type.
+CREATE INDEX IF NOT EXISTS urdr_events_streams ON urdr_events (stream_type, stream_id) WHERE version = 1;
+
 CREATE TABLE IF NOT EXISTS urdr_commands (
     key TEXT PRIMARY KEY,
     stream_type TEXT NOT NULL,

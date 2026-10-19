@@ -180,6 +180,54 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 	}
 }
 
+// Streams implements store.Store. It reads the first event of each stream
+// from urdr_events_streams, in the ids' byte order (COLLATE "C"), and its
+// last by the stream's versions.
+func (s *Store) Streams(ctx context.Context, f store.StreamFilter) ([]store.StreamInfo, error) {
+	// Only the conditions the filter has, so that a cached generic plan
+	// keeps them as index conditions.
+	q := `
+		SELECT e.stream_id, l.version, l.recorded_at FROM urdr_events e
+		CROSS JOIN LATERAL (
+			SELECT version, recorded_at FROM urdr_events
+			WHERE stream_type = e.stream_type AND stream_id = e.stream_id
+			ORDER BY version DESC LIMIT 1) l
+		WHERE e.stream_type = $1 AND e.version = 1`
+	args := []any{f.Type}
+	from, inclusive, to := f.Bounds()
+	if from != "" {
+		args = append(args, from)
+		op := ">"
+		if inclusive {
+			op = ">="
+		}
+		q += ` AND e.stream_id COLLATE "C" ` + op + ` $` + strconv.Itoa(len(args))
+	}
+	if to != "" {
+		args = append(args, to)
+		q += ` AND e.stream_id COLLATE "C" < $` + strconv.Itoa(len(args))
+	}
+	q += ` ORDER BY e.stream_id COLLATE "C"`
+	if f.Limit > 0 {
+		args = append(args, f.Limit)
+		q += ` LIMIT $` + strconv.Itoa(len(args))
+	}
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []store.StreamInfo
+	for rows.Next() {
+		info := store.StreamInfo{Stream: store.StreamRef{Type: f.Type}}
+		if err := rows.Scan(&info.Stream.ID, &info.Version, &info.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, info)
+	}
+	return out, rows.Err()
+}
+
 // Event implements store.Store.
 func (s *Store) Event(ctx context.Context, position uint64) (store.Record, error) {
 	var rec store.Record

@@ -36,9 +36,14 @@
 			case '/streams': {
 				const q = hashQuery(page.url);
 				const type = q.get('type');
-				return type
-					? [{ label: 'Streams', href: links.streams() }, { label: `${type} ${q.get('id') ?? ''}`, mono: true }]
-					: [{ label: 'Streams' }];
+				const id = q.get('id');
+				if (type && id)
+					return [
+						{ label: 'Streams', href: links.streams() },
+						{ label: type, href: links.streamList(type), mono: true },
+						{ label: id, mono: true }
+					];
+				return type ? [{ label: 'Streams', href: links.streams() }, { label: type, mono: true }] : [{ label: 'Streams' }];
 			}
 			case '/events/[position]':
 				return [{ label: 'Streams', href: links.streams() }, { label: `Event ${p.position ?? ''}`, mono: true }];
@@ -75,7 +80,7 @@
 						{#if i}<Breadcrumb.Separator><ChevronRightIcon /></Breadcrumb.Separator>{/if}
 						<Breadcrumb.Item>
 							{#if c.href}
-								<Breadcrumb.Link href={c.href}>{c.label}</Breadcrumb.Link>
+								<Breadcrumb.Link href={c.href} class={c.mono ? 'font-mono' : ''}>{c.label}</Breadcrumb.Link>
 							{:else}
 								<Breadcrumb.Page class={c.mono ? 'font-mono' : ''}>{c.label}</Breadcrumb.Page>
 							{/if}
