@@ -194,7 +194,8 @@ type AdminServiceClient interface {
 	RebuildProjection(context.Context, *v1.RebuildProjectionRequest) (*v1.RebuildProjectionResponse, error)
 	// Restarts a background projection that stopped on an event.
 	ResumeProjection(context.Context, *v1.ResumeProjectionRequest) (*v1.ResumeProjectionResponse, error)
-	// Gives up on the event a background projection stopped on, and resumes.
+	// Gives up on the event a background projection or a reactor partition
+	// fails on, stopped on it or retrying it, and goes on after it.
 	SkipFailedEvent(context.Context, *v1.SkipFailedEventRequest) (*v1.SkipFailedEventResponse, error)
 	// The events a background projection or reactor gave up on.
 	ListSkippedEvents(context.Context, *v1.ListSkippedEventsRequest) (*v1.ListSkippedEventsResponse, error)
@@ -264,7 +265,8 @@ type AdminServiceHandler interface {
 	RebuildProjection(context.Context, *v1.RebuildProjectionRequest) (*v1.RebuildProjectionResponse, error)
 	// Restarts a background projection that stopped on an event.
 	ResumeProjection(context.Context, *v1.ResumeProjectionRequest) (*v1.ResumeProjectionResponse, error)
-	// Gives up on the event a background projection stopped on, and resumes.
+	// Gives up on the event a background projection or a reactor partition
+	// fails on, stopped on it or retrying it, and goes on after it.
 	SkipFailedEvent(context.Context, *v1.SkipFailedEventRequest) (*v1.SkipFailedEventResponse, error)
 	// The events a background projection or reactor gave up on.
 	ListSkippedEvents(context.Context, *v1.ListSkippedEventsRequest) (*v1.ListSkippedEventsResponse, error)

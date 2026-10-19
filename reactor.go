@@ -233,10 +233,46 @@ func (r *Reactor) Retry(ctx context.Context, position uint64) error {
 	case errors.Is(err, store.ErrNotSkipped):
 		return notSkipped(r.name, position)
 	case errors.As(err, new(engine.ApplyError)):
-		return connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
+		return retryFailed(err)
 	default:
 		return engine.Failure(err)
 	}
+}
+
+// SkipFailed gives up on the event at the position, which the reactor (one
+// of its partitions) keeps failing on: it records it as skipped (Skipped
+// lists it, Retry reacts to it later) and goes on after it, in every
+// process running the reactor, without waiting for the next retry. Nothing
+// the failed reaction tried is stored (its timers), and the commands it
+// sent stay sent. With position 0 it skips the event the reactor fails on,
+// when one partition does. It is FailedPrecondition when the reactor does
+// not fail on the event. The requests (AdminService.ListRequests) list it
+// as done by ctx's actor (WithActor), under the partition's name.
+func (r *Reactor) SkipFailed(ctx context.Context, position uint64) error {
+	st := r.app.engine.Store
+	failures, err := st.Failures(ctx)
+	if err != nil {
+		return engine.Failure(err)
+	}
+	names := r.followerNames()
+	var failing []store.Failure
+	for _, f := range failures {
+		if slices.Contains(names, f.Name) && (position == 0 || f.Position == position) {
+			failing = append(failing, f)
+		}
+	}
+	switch len(failing) {
+	case 0:
+		return skipFailedErr(store.ErrNotFailing, "reactor "+r.name, position)
+	case 1:
+	default:
+		return connect.Errorf(connect.CodeFailedPrecondition, "reactor %s fails on events in %d partitions; name the event's position", r.name, len(failing))
+	}
+	f := failing[0]
+	if err := st.SkipReaction(ctx, r.name, f.Name, f.Position, ActorFrom(ctx)); err != nil {
+		return skipFailedErr(err, "reactor "+f.Name, position)
+	}
+	return nil
 }
 
 // Err returns an error the reactor is retrying in this process, or nil.

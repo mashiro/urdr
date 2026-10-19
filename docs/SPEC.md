@@ -74,9 +74,13 @@ background work has caught up.
   structured error details. Concurrent retries return that same outcome
   even if a later decision would reject it. Ids are kept forever by
   default; an application may set a retention period.
-- **Errors** map to Connect codes: a rejection by the handler →
-  `FailedPrecondition` (or `InvalidArgument` for malformed input); a
-  conflict → `Aborted`; a unique-value collision (§5) → `AlreadyExists`.
+- **Errors** map to Connect codes: a rejection by the handler is a Connect
+  error with its code (e.g. `FailedPrecondition`; `InvalidArgument` for
+  malformed input); a conflict → `Aborted`; a unique-value collision (§5)
+  → `AlreadyExists`. Any other error from the handler is a failure, not a
+  decision (`Internal`): it is not recorded under the command id, so an
+  outage the handler ran into is not stored as a rejection, and the
+  command may be sent again.
 - **Authentication / authorization** is the application's, through Connect
   interceptors or a command authorization option. For requests it runs on
   every attempt, including replays, and when scheduling, and a failed
@@ -131,7 +135,10 @@ background work has caught up.
   and its position update are one transaction. On PostgreSQL this means
   waiting for every older write transaction on the server to end, so a
   long one delays background work (never skips it). On an event it cannot apply
-  it stops and reports the error rather than skipping the event.
+  it stops and reports the error rather than skipping the event; an error
+  that is temporary (the database's, or one the handler marks as
+  unavailable) is retried with backoff, so it goes on by itself once the
+  cause is gone.
 - **Reading a stream**: its history (its events, a page at a time) and its
   state at any version can be read directly, without a projection. Newest-first
   history uses a version cursor and a database-enforced page limit; appends
@@ -139,11 +146,12 @@ background work has caught up.
 - **Operating projections**: a projection given a way to empty its tables
   can be rebuilt (a background one starts over from the first event; an
   inline one is rebuilt in one transaction while commands wait). A stopped
-  background projection can be resumed, or made to skip the event it
-  stopped on; skipped events (also a reactor's) are listed and can be
-  retried. What a projection stopped on, and what a reactor is retrying,
-  is recorded in the database, so any process sees it and resuming in one
-  resumes it in all.
+  background projection can be resumed. A background projection can be
+  made to skip the event it stopped on or keeps retrying, and so can a
+  reactor partition the event it keeps retrying; skipped events are listed
+  and can be retried. What a projection or reactor fails on is recorded in
+  the database, so any process sees it, and resuming or skipping in one
+  goes on in all.
 - **Queries** read the tables. A query may pass the global position from a
   command's response to wait until a background projection has reached it,
   so a client can read its own writes from a lagging table when it needs

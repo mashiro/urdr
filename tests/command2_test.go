@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"testing"
 
@@ -14,7 +13,7 @@ import (
 
 func transfer(s urdr.Both[Account, Account], _ context.Context, cmd *testv1.TransferRequest) ([]*testv1.AccountEvent, []*testv1.AccountEvent, error) {
 	if cmd.GetAmount() > s.A.Balance {
-		return nil, nil, errors.New("insufficient balance")
+		return nil, nil, connect.Errorf(connect.CodeFailedPrecondition, "insufficient balance")
 	}
 	return urdr.Events(testv1.AccountEvent_builder{Withdrawn: testv1.Withdrawn_builder{Amount: cmd.GetAmount()}.Build()}.Build()),
 		urdr.Events(testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: cmd.GetAmount()}.Build()}.Build()),

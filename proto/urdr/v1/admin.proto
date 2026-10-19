@@ -22,7 +22,8 @@ service AdminService {
   rpc RebuildProjection(RebuildProjectionRequest) returns (RebuildProjectionResponse);
   // Restarts a background projection that stopped on an event.
   rpc ResumeProjection(ResumeProjectionRequest) returns (ResumeProjectionResponse);
-  // Gives up on the event a background projection stopped on, and resumes.
+  // Gives up on the event a background projection or a reactor partition
+  // fails on, stopped on it or retrying it, and goes on after it.
   rpc SkipFailedEvent(SkipFailedEventRequest) returns (SkipFailedEventResponse);
   // The events a background projection or reactor gave up on.
   rpc ListSkippedEvents(ListSkippedEventsRequest) returns (ListSkippedEventsResponse);
@@ -190,10 +191,12 @@ message ResumeProjectionRequest {
 message ResumeProjectionResponse {}
 
 message SkipFailedEventRequest {
+  // A background projection's name, or a reactor partition's as GetStatus
+  // names it.
   string name = 1;
-  // The event it stopped on, as GetStatus reports it (failing), so that an
-  // event it stopped on since is not skipped unseen; 0 for whichever it
-  // stopped on.
+  // The event it fails on, as GetStatus reports it (failing), so that an
+  // event it fails on since is not skipped unseen; 0 for whichever it
+  // fails on.
   uint64 position = 2;
 }
 

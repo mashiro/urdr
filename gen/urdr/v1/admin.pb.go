@@ -1571,10 +1571,12 @@ func (x *SkipFailedEventRequest) SetPosition(v uint64) {
 type SkipFailedEventRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
+	// A background projection's name, or a reactor partition's as GetStatus
+	// names it.
 	Name string
-	// The event it stopped on, as GetStatus reports it (failing), so that an
-	// event it stopped on since is not skipped unseen; 0 for whichever it
-	// stopped on.
+	// The event it fails on, as GetStatus reports it (failing), so that an
+	// event it fails on since is not skipped unseen; 0 for whichever it
+	// fails on.
 	Position uint64
 }
 

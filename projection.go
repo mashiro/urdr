@@ -185,7 +185,8 @@ type Background struct {
 	mu sync.Mutex
 	// err is why the projection stopped in this process.
 	err error
-	// retrying is the database's failure the projection is retrying.
+	// retrying is the failure the projection is retrying: the database's,
+	// or its handler's Unavailable.
 	retrying error
 }
 
@@ -225,8 +226,8 @@ func (p *Background) Await(ctx context.Context, position uint64) error {
 	}
 }
 
-// retryingErr returns the database's failure the projection is retrying in
-// this process, or nil.
+// retryingErr returns the failure the projection is retrying in this
+// process, or nil.
 func (p *Background) retryingErr() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -384,10 +385,11 @@ func (p *Background) resumeHere() bool {
 	return true
 }
 
-// SkipFailed gives up on the event the projection stopped on: it records
-// it as skipped (Skipped lists it, Retry applies it later) and resumes
-// after it, in every process running it. It is FailedPrecondition when the
-// projection has not stopped. The requests list it as Resume's are.
+// SkipFailed gives up on the event the projection fails on, stopped on it
+// or retrying it: it records it as skipped (Skipped lists it, Retry
+// applies it later) and goes on after it, in every process running it. It
+// is FailedPrecondition when the projection does not fail on an event.
+// The requests list it as Resume's are.
 func (p *Background) SkipFailed(ctx context.Context) error {
 	return p.skipFailed(ctx, 0)
 }
@@ -396,13 +398,8 @@ func (p *Background) SkipFailed(ctx context.Context) error {
 // it is 0.
 func (p *Background) skipFailed(ctx context.Context, position uint64) error {
 	err := p.app.engine.Store.SkipFailed(ctx, p.name, position, ActorFrom(ctx))
-	switch {
-	case errors.Is(err, store.ErrNotStopped) && position != 0:
-		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has not stopped on the event at %d", p.name, position)
-	case errors.Is(err, store.ErrNotStopped):
-		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has not stopped", p.name)
-	case err != nil:
-		return engine.Failure(err)
+	if err != nil {
+		return skipFailedErr(err, "projection "+p.name, position)
 	}
 	p.app.engine.Advanced()
 	p.resumeHere()
@@ -436,7 +433,12 @@ func (p *Background) Skipped(ctx context.Context) ([]Skipped, error) {
 // Retry applies an event the projection gave up on, now, and forgets that
 // it did when it succeeds. It is NotFound when the event was not skipped.
 func (p *Background) Retry(ctx context.Context, position uint64) error {
-	return retry(ctx, p.app, p.name, position, p.project)
+	return retry(ctx, p.app, p.name, position, func(ctx context.Context, tx *sql.Tx, r store.Record) error {
+		if err := p.project(ctx, tx, r); err != nil {
+			return engine.ApplyError{Position: r.Position, Err: err}
+		}
+		return nil
+	})
 }
 
 // project applies one event, in the trace of the command that appended it.
@@ -480,13 +482,40 @@ func skipped(ctx context.Context, app *App, name string) ([]Skipped, error) {
 	return out, nil
 }
 
+// skipFailedErr is the error of skipping what the named projection or
+// reactor partition fails on, at the position or any when it is 0.
+func skipFailedErr(err error, name string, position uint64) error {
+	switch {
+	case errors.Is(err, store.ErrNotFailing) && position != 0:
+		return connect.Errorf(connect.CodeFailedPrecondition, "%s does not fail on the event at %d", name, position).WithCause(err)
+	case errors.Is(err, store.ErrNotFailing):
+		return connect.Errorf(connect.CodeFailedPrecondition, "%s does not fail on an event", name).WithCause(err)
+	}
+	return engine.Failure(err)
+}
+
 // notSkipped is the NotFound error of Retry for an event that was not
 // skipped; it wraps store.ErrNotSkipped.
 func notSkipped(name string, position uint64) error {
 	return connect.NewError(connect.CodeNotFound, fmt.Sprintf("%s did not skip the event at %d", name, position)).WithCause(store.ErrNotSkipped)
 }
 
-// retry applies a skipped event with apply.
+// retryFailed is the error of Retry for a handler failing on the event
+// again: Canceled or DeadlineExceeded when its context ended, Unavailable
+// when the handler says it is temporary, otherwise FailedPrecondition.
+func retryFailed(err error) error {
+	if _, ok := engine.ContextCode(err); ok {
+		return engine.Failure(err)
+	}
+	code := connect.CodeFailedPrecondition
+	if connect.CodeOf(err) == connect.CodeUnavailable {
+		code = connect.CodeUnavailable
+	}
+	return connect.NewError(code, err.Error()).WithCause(err)
+}
+
+// retry applies a skipped event with apply, which returns the handler's
+// error as an engine.ApplyError.
 func retry(ctx context.Context, app *App, name string, position uint64, apply func(context.Context, *sql.Tx, store.Record) error) error {
 	err := app.engine.Store.Retry(ctx, name, position, apply)
 	switch {
@@ -496,11 +525,8 @@ func retry(ctx context.Context, app *App, name string, position uint64, apply fu
 	case errors.Is(err, store.ErrNotSkipped):
 		return notSkipped(name, position)
 	case errors.As(err, new(engine.ApplyError)):
-		return connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
+		return retryFailed(err)
 	default:
-		if _, ok := errors.AsType[*connect.Error](err); ok {
-			return err
-		}
-		return connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
+		return engine.Failure(err)
 	}
 }

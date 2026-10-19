@@ -105,7 +105,7 @@ func (c Cart) AddItem(ctx context.Context, cmd *cartv1.AddItemRequest) ([]*cartv
 func (c Cart) RemoveItem(ctx context.Context, cmd *cartv1.RemoveItemRequest) ([]*cartv1.CartEvent, error) {
 	quantity, ok := c.Lines[cmd.GetSku()]
 	if !ok {
-		return nil, errors.New("item not in cart") // → FailedPrecondition
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "item not in cart")
 	}
 	return urdr.Events(cartv1.ItemRemoved_builder{Sku: cmd.GetSku(), Quantity: quantity}.CartEvent()), nil
 }
@@ -145,11 +145,16 @@ A method expression such as `Cart.AddItem` has exactly the `Decide` shape
 (receiver first), so handlers are passed without wrappers, and every type
 parameter is inferred.
 
-Errors from a handler: a `*connect.Error` passes through with its code; any
-other error becomes `FailedPrecondition` with the error's text as the
-message the client sees. Failures urdr hits itself (the database) reach the
-client as `Internal` without their details, which stay the error's cause. Returning no events is a valid
-no-op that still succeeds.
+Errors from a handler: a rejection is a `*connect.Error`, which passes
+through with its code and message, and is the command's decision, recorded
+under its id (§3) unless its code says otherwise (`Internal`, `Unknown`,
+`Aborted`, `Unavailable`, `Canceled`, `DeadlineExceeded`). Any other error
+is not a decision: it reaches the client as `Internal` without its text,
+which stays the error's cause for logs and traces, nothing is recorded, and
+the command may be sent again. So an outage a handler runs into (which
+belongs in a `Load`, below) is never stored as a rejection. Failures urdr
+hits itself (the database) reach the client as `Internal` too. Returning no
+events is a valid no-op that still succeeds.
 
 **A decision that needs something from outside the stream** (a coupon
 from a table, a limit from another service, a row of a projection's table,
@@ -255,7 +260,7 @@ or to neither:
 ```go
 func transfer(s urdr.Both[Account, Account], ctx context.Context, cmd *bankv1.TransferRequest) ([]*bankv1.AccountEvent, []*bankv1.AccountEvent, error) {
 	if cmd.GetAmount() > s.A.Balance {
-		return nil, nil, errors.New("insufficient balance")
+		return nil, nil, connect.Errorf(connect.CodeFailedPrecondition, "insufficient balance")
 	}
 	return urdr.Events(withdrawn(cmd.GetAmount())), urdr.Events(deposited(cmd.GetAmount())), nil
 }
@@ -579,13 +584,17 @@ urdr.On(lines, carts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*car
 ### Operating projections
 
 A background projection stops on an event its handler fails on, until
-`Resume`, `SkipFailed` or `Rebuild`; a failure that is the database's for a
-while (a lost connection, a deadlock, a serialization failure) is retried
-with backoff instead. The failure is recorded in the database, as is a
-reactor's while it retries an event, and forgotten once the event is
-passed: `Status` shows it in every process, and `Resume`, `SkipFailed` or
-`Rebuild` called in any process resumes the projection in every process
-that stopped on it.
+`Resume`, `SkipFailed` or `Rebuild`. A failure that is the database's for a
+while (a lost connection, a deadlock, a serialization failure), or that the
+handler returns as `Unavailable` (`connect.NewError(connect.CodeUnavailable,
+...)`, for something else it needs being down), is retried with backoff
+instead, from 100 ms doubling up to a minute, after the events before it
+are applied; it goes on by itself once the cause is gone. The failure is
+recorded in the database, as is a reactor's while it retries an event, and
+forgotten once the event is passed: `Status` shows it in every process, and
+`Resume`, `SkipFailed` or `Rebuild` called in any process resumes the
+projection in every process that stopped on it. `SkipFailed` also gives up
+on an event the projection keeps retrying.
 
 A projection that may need rebuilding says how to empty its tables:
 
@@ -601,7 +610,7 @@ totals := urdr.NewBackground(app, "cart_totals", urdr.WithReset(func(ctx context
 | `Background.Rebuild(ctx)` | Empties the tables and starts over from the first event; `Await` waits for the tables to fill again |
 | `Inline.Rebuild(ctx)` | Empties the tables and applies every event again in one transaction, while commands wait |
 | `Background.Resume(ctx)` | Restarts a projection that stopped on an event, e.g. after fixing what it needed; `FailedPrecondition` when it has not stopped. The requests (§9) list it |
-| `Background.SkipFailed(ctx)` | Gives up on the event it stopped on, records it as skipped, and resumes; `FailedPrecondition` when it has not stopped. The requests (§9) list it |
+| `Background.SkipFailed(ctx)` | Gives up on the event it fails on, stopped on it or retrying it, records it as skipped, and goes on; `FailedPrecondition` when it does not fail on an event. The requests (§9) list it |
 | `Background.Skipped(ctx)`, `Background.Retry(ctx, position)` | Lists skipped events; applies one again later |
 
 To keep serving the old tables while a projection's new version catches
@@ -736,7 +745,11 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
 - `Send` returns a rejection as a value (`rejected`, with `err` nil): it is
   the command's decision, which retrying would not change, so the reaction
   decides what it means. Returning it as an error would retry the event
-  forever and hold up the reactor's later events.
+  forever and hold up the reactor's later events. An error from the
+  command's handler that is not a `*connect.Error` is not a decision: it
+  comes back as `err` (`Internal`), so the reaction is retried until the
+  handler is fixed or the event is skipped (`SkipFailed`), and a timer's
+  command is put off as for an outage.
 - `Schedule` sets one of the reactor's timers, named by the application's
   id (`"unpaid/"+r.ID`), to send the command at a time; `Run` sends it
   when it is due. A decision (accepted or rejected) clears it; an outage,
@@ -781,6 +794,13 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
   on. `Err()` returns the error being retried. `Skipped(ctx)` lists what
   the reactor gave up on, and `Retry(ctx, position)` reacts to one again
   once the cause is fixed (commands it sent before keep their ids).
+- `SkipFailed(ctx, position)` is the operator's way to give up on an event
+  a reaction keeps failing on (one the handler did not `Skip`): it records
+  it as skipped, as `urdr.Skip` does, and the partition goes on after it at
+  once, in every process. What the failed reaction scheduled is not
+  stored; the commands it sent stay sent. With position 0 it skips the
+  event the reactor fails on when one partition does. AdminService's
+  `SkipFailedEvent` does it for a partition by its name (§9).
 - A reaction holds a database connection while it runs, and the commands
   it sends take another: size the pool for it (§10). Nothing is written in
   that connection until the reaction ends, so a slow external call holds
@@ -1011,9 +1031,11 @@ finishes. What it
 reports and does goes through the database, so it acts on every process
 running the application; `GetApplication` alone reports the serving
 process's own registrations, which differ from other processes' during a
-rolling deploy. `SkipFailedEvent` takes the position `GetStatus` reported
-the projection failing on, so that an event it stopped on since is not
-skipped unseen.
+rolling deploy. `SkipFailedEvent` gives up on the event a background
+projection, or a reactor partition (named as `GetStatus` names it), fails
+on, whether it stopped on it or retries it; it takes the position
+`GetStatus` reported it failing on, so that an event it fails on since is
+not skipped unseen.
 
 `RebuildProjection` and `RetrySkippedEvent` need the application's code
 (its `WithReset`, its handlers), so they record a request and return its
@@ -1031,8 +1053,9 @@ succeeds. A process runs one request at a time, so a request waits behind
 a long rebuild there, and logs through `slog` when it begins and ends one.
 Resuming and skipping are done at once, by the caller, and recorded as
 requests that succeeded (`RESUME` and `SKIP_FAILED`, at the event the
-projection had stopped on, by the actor `urdr.ActorFrom(ctx)` names),
-whether through AdminService or `Background.Resume` and `SkipFailed`, and
+projection or reactor partition failed on, by the actor `urdr.ActorFrom(ctx)` names),
+whether through AdminService or `Background.Resume`, `Background.SkipFailed`
+and `Reactor.SkipFailed`, and
 so is canceling a scheduled command through AdminService (`UNSCHEDULE`,
 named by its key; `Command.Unschedule` is the application's own and is not
 recorded), so that the requests show who did what (but for resuming a stop
@@ -1378,8 +1401,11 @@ reaction runs outside any transaction, as on PostgreSQL, so a slow one
 does not hold the one write lock; its commands commit on their own, and
 what it scheduled or skipped commits with the reactor's progress after it.
 Changes another process makes to the file are noticed
-by polling, so one process per file is the intended use. Projections'
-SQL is the application's, in SQLite's dialect.
+by polling, so one process per file is the intended use. A reactor's lock
+is the process's: `urdr admin` on the file skipping an event the
+application is retrying at that moment can find the retry succeed as it
+skips, and then the event is listed as skipped although it was reacted
+to. Projections' SQL is the application's, in SQLite's dialect.
 
 Options on `urdr.New`, each with a default:
 
@@ -1400,9 +1426,10 @@ urdrtest.Decide(t, Cart.AddItem, nil, addReq("apple", 0)).
 	ThenRejected(connect.CodeInvalidArgument)
 ```
 
-The rejection is what a client would get (an error that is not a
-`*connect.Error` is `FailedPrecondition`, and an event a command could not
-store, such as one with no event set, is `Internal`), and `Decision.State`
+The rejection has the code a client would get (an error that is not a
+`*connect.Error` is `Internal`, with its text kept for the test to show,
+as is an event a command could not store, such as one with no event set),
+and `Decision.State`
 is the state after the events. A stream with `Upcast` passes its upcaster
 too, so that given events in an older shape build the state they do at
 runtime: `urdrtest.Decide(t, Cart.AddItem, given, req, urdrtest.Upcast(upcastCart))`. `urdrtest.Decide2` does the same for a command on two
@@ -1531,11 +1558,13 @@ module.
   it reads, keeping when it began failing there. Forget the failure in the
   transaction that records a position past the event (announcing it when
   it had stopped the projection), on `Reset`, and for a reactor's earlier
-  names on `Seed`; forget a stop on `Resume`, and on `SkipFailed`, which
-  under the projection's lock records the event it stopped on as skipped
-  and passes it, each recording in the same transaction a request that
-  succeeded. Announce each forgotten stop, so that the processes stopped
-  on it go on.
+  names on `Seed`; forget a stop on `Resume`, and a failure on
+  `SkipFailed` (a projection's, on the next event it reads) and
+  `SkipReaction` (a reactor partition's, on an event it has not passed),
+  which under the follower's lock record the event as skipped and pass it,
+  each recording in the same transaction a request that succeeded.
+  Announce each forgotten stop or skip, so that the processes stopped on
+  it, or waiting to retry it, go on.
 - Record operators' requests, announcing each; claim pending ones for
   the names a process runs, exclusively and for a while, as scheduled
   commands are claimed; extend, finish and cancel them; report a request

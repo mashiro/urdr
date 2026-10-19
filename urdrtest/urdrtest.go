@@ -38,11 +38,12 @@ type Decision[S any, E proto.Message] struct {
 
 // Decide runs a command handler on the state the given events build (each
 // applied in order, as stored events are), and returns what it decided.
-// The handler's errors become what a client would get: a *connect.Error
-// keeps its code, and any other error is FailedPrecondition. An event a
-// command could not store (one with no event set) is Internal, as it is at
-// runtime. Pass Upcast with the stream's upcaster for given events in an
-// older shape.
+// The handler's errors get the code a client would: a *connect.Error
+// keeps its code, and any other error is Internal, not a decision, with
+// its message kept for the test to show. An event a command could not
+// store (one with no event set) is Internal too, as it is at runtime.
+// Pass Upcast with the stream's upcaster for given events in an older
+// shape.
 func Decide[S urdr.State[S, E], E, C proto.Message](t testing.TB, decide urdr.Decide[S, E, C], given []E, cmd C, opts ...Option) Decision[S, E] {
 	t.Helper()
 	return DecideWith(t, func(state S, ctx context.Context, cmd C, _ struct{}) ([]E, error) {
@@ -121,19 +122,20 @@ func check[E proto.Message](events []E) error {
 			continue // not an event union; NewStream refuses it anyway
 		}
 		if _, err := engine.EncodeEvent(oneofs.Get(0), e); err != nil {
-			return engine.InternalError{Err: err}
+			return err
 		}
 	}
 	return nil
 }
 
-// rejection is a handler's error as a client would get it, with a bug's
-// message kept for the test to show.
+// rejection is a handler's error with the code a client would get, and
+// the message of an error that is not a *connect.Error kept for the test
+// to show.
 func rejection(err error) *connect.Error {
-	if ie := (engine.InternalError{}); errors.As(err, &ie) {
-		return connect.NewError(connect.CodeInternal, ie.Err.Error()).WithCause(ie.Err)
+	if ce := new(connect.Error); errors.As(err, &ce) {
+		return ce
 	}
-	return engine.Rejection(err)
+	return connect.NewError(engine.Failure(err).Code(), err.Error()).WithCause(err)
 }
 
 // Then fails the test unless the handler accepted the command and decided

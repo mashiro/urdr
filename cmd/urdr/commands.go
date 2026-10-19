@@ -69,7 +69,7 @@ func (c *cli) resume(ctx context.Context, cmd *ucli.Command) error {
 
 func (c *cli) skip(ctx context.Context, cmd *ucli.Command) error {
 	_, err := c.admin().SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{
-		Name:     cmd.StringArg("projection"),
+		Name:     cmd.StringArg("name"),
 		Position: cmd.Uint64("position"),
 	}.Build())
 	return err

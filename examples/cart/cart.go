@@ -8,6 +8,8 @@ import (
 	"database/sql"
 	"errors"
 
+	"connectrpc.com/connect/v2"
+
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/admin"
 	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
@@ -40,7 +42,7 @@ func (c Cart) Apply(e *cartv1.CartEvent) Cart {
 // Create creates the cart; creating one again is refused.
 func (c Cart) Create(_ context.Context, _ *cartv1.CreateCartRequest) ([]*cartv1.CartEvent, error) {
 	if c.Created {
-		return nil, errors.New("the cart exists")
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "the cart exists")
 	}
 	return urdr.Events(cartv1.Created_builder{}.CartEvent()), nil
 }
@@ -52,7 +54,7 @@ func (c Cart) AddItem(_ context.Context, cmd *cartv1.AddItemRequest) ([]*cartv1.
 func (c Cart) RemoveItem(_ context.Context, cmd *cartv1.RemoveItemRequest) ([]*cartv1.CartEvent, error) {
 	quantity, ok := c.Lines[cmd.GetSku()]
 	if !ok {
-		return nil, errors.New("item not in cart")
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "item not in cart")
 	}
 	return urdr.Events(cartv1.ItemRemoved_builder{Sku: cmd.GetSku(), Quantity: quantity}.CartEvent()), nil
 }

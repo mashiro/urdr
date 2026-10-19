@@ -932,15 +932,15 @@ func (s *Store) SkipFailed(ctx context.Context, projection string, position uint
 		}
 		var at uint64
 		var reason string
-		err := tx.QueryRowContext(ctx, `SELECT position, error FROM urdr_failures WHERE name = $1 AND stopped`, projection).Scan(&at, &reason)
+		err := tx.QueryRowContext(ctx, `SELECT position, error FROM urdr_failures WHERE name = $1`, projection).Scan(&at, &reason)
 		if errors.Is(err, sql.ErrNoRows) {
-			return store.ErrNotStopped
+			return store.ErrNotFailing
 		}
 		if err != nil {
 			return err
 		}
 		if position != 0 && position != at {
-			return store.ErrNotStopped
+			return store.ErrNotFailing
 		}
 		// The event must be the next one, below the horizon as readFollower
 		// reads, so that no transaction still running can commit an event
@@ -956,7 +956,7 @@ func (s *Store) SkipFailed(ctx context.Context, projection string, position uint
 				WHERE (o.tx_id, o.position) > (p.tx_id, p.position) AND (o.tx_id, o.position) < (e.tx_id, e.position))`,
 			projection, int64(at)).Scan(&txID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return store.ErrNotStopped
+			return store.ErrNotFailing
 		}
 		if err != nil {
 			return err
@@ -971,6 +971,55 @@ func (s *Store) SkipFailed(ctx context.Context, projection string, position uint
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `SELECT pg_notify($1, $2), pg_notify($1, $3)`, channel, payloadAdvanced, payloadResumed)
+		return err
+	})
+}
+
+// SkipReaction implements store.Store.
+func (s *Store) SkipReaction(ctx context.Context, reactor, partition string, position uint64, actor string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		// Waits for a reaction in progress (React holds the lock while it
+		// reacts), which may pass the event.
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+followerLock+`)`, partition); err != nil {
+			return err
+		}
+		var at uint64
+		var reason string
+		err := tx.QueryRowContext(ctx, `SELECT position, error FROM urdr_failures WHERE name = $1`, partition).Scan(&at, &reason)
+		if errors.Is(err, sql.ErrNoRows) {
+			return store.ErrNotFailing
+		}
+		if err != nil {
+			return err
+		}
+		if position != 0 && position != at {
+			return store.ErrNotFailing
+		}
+		// The partition read the event to fail on it, so every event before
+		// it is committed; those it has not recorded are other partitions'.
+		var txID string
+		err = tx.QueryRowContext(ctx, `
+			SELECT e.tx_id::text FROM urdr_events e
+			WHERE e.position = $2 AND (e.tx_id, e.position) > (
+				coalesce((SELECT tx_id FROM urdr_projections WHERE name = $1), '0'::xid8),
+				coalesce((SELECT position FROM urdr_projections WHERE name = $1), 0))`,
+			partition, int64(at)).Scan(&txID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return store.ErrNotFailing
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.Skip(ctx, tx, reactor, at, reason); err != nil {
+			return err
+		}
+		if err := recordDone(ctx, tx, store.RequestSkipFailed, partition, at, actor); err != nil {
+			return err
+		}
+		if err := setFollower(ctx, tx, partition, txID, at, false); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, channel, payloadResumed)
 		return err
 	})
 }

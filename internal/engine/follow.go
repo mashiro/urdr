@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"time"
 
+	"connectrpc.com/connect/v2"
+
 	"github.com/mashiro/urdr/store"
 )
 
@@ -44,8 +46,10 @@ type Apply func(ctx context.Context, tx *sql.Tx, records []store.Record) error
 // Project runs a background projection until ctx ends or it fails on an
 // event: then it applies the events before that one and calls stop with
 // the event's position. A failure that is the database's for a while
-// (Store.IsTransient) is retried with backoff instead; setErr is given the
-// error being retried and its event's position, then nil.
+// (Store.IsTransient), or that the handler says is temporary
+// (Unavailable), is retried with backoff instead, after the events before
+// it are applied; setErr is given the error being retried and its event's
+// position, then nil.
 func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop, setErr func(uint64, error)) {
 	var backoff time.Duration
 	step := func() (bool, bool, error) {
@@ -53,17 +57,18 @@ func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop, se
 		return n == BatchSize, held, err
 	}
 	e.follow(ctx, name, step, func(ae ApplyError) bool {
-		if e.Store.IsTransient(ae.Err) {
-			setErr(ae.Position, ae.Err)
-			backoff = min(max(backoff*2, minRetry), maxRetry)
-			slog.WarnContext(ctx, "urdr: a projection failed on the database; retrying", "projection", name, "in", backoff, "err", ae.Err)
-			return Sleep(ctx, backoff)
-		}
-		// The batch rolled back; apply the events before the failing one.
+		// The batch rolled back; apply the events before the failing one,
+		// so that it is the next one (which SkipFailed skips).
 		if ae.Index > 0 {
-			if _, _, err := e.Store.Advance(ctx, name, ae.Index, apply); err != nil && ctx.Err() == nil {
+			if _, _, err := e.Store.Advance(ctx, name, ae.Index, apply); err != nil && ctx.Err() == nil && !e.Store.IsTransient(err) {
 				slog.WarnContext(ctx, "urdr: applying the events before a failing one failed", "projection", name, "err", err)
 			}
+		}
+		if e.Store.IsTransient(ae.Err) || connect.CodeOf(ae.Err) == connect.CodeUnavailable {
+			setErr(ae.Position, ae.Err)
+			backoff = min(max(backoff*2, minRetry), maxRetry)
+			slog.WarnContext(ctx, "urdr: a projection failed for a while; retrying", "projection", name, "in", backoff, "err", ae.Err)
+			return e.backOff(ctx, name, ae.Position, backoff)
 		}
 		slog.ErrorContext(ctx, "urdr: a projection stopped on an event it cannot apply", "projection", name, "err", ae.Err)
 		stop(ae.Position, ae.Err)
@@ -90,11 +95,35 @@ func (e *Engine) React(ctx context.Context, name string, limit int, react store.
 		setErr(ae.Position, ae.Err)
 		backoff = min(max(backoff*2, minRetry), maxRetry)
 		slog.WarnContext(ctx, "urdr: a reaction failed; retrying", "reactor", name, "in", backoff, "err", ae.Err)
-		return Sleep(ctx, backoff)
+		return e.backOff(ctx, name, ae.Position, backoff)
 	}, func() {
 		backoff = 0
 		setErr(0, nil)
 	})
+}
+
+// backOff waits for d before the named projection or reactor partition
+// tries the event at the position again, or until it has passed the event
+// (it was skipped), reporting false if ctx ends first. A notice
+// (store.NoticeResumed, or any change on a store that cannot tell which)
+// only makes it check: while it has not passed the event, it keeps
+// waiting.
+func (e *Engine) backOff(ctx context.Context, name string, position uint64, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	for {
+		resumed := e.Resumed()
+		if passed, err := e.Store.Reached(ctx, name, position); err == nil && passed {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-t.C:
+			return true
+		case <-resumed:
+		}
+	}
 }
 
 // follow advances the named projection or reactor with step until ctx

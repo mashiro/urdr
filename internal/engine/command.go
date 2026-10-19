@@ -39,8 +39,8 @@ type Command[S any] struct {
 	// stream's version.
 	Fold func(ctx context.Context, streams []store.StreamRef, upTo []uint64) (S, []uint64, error)
 	// Decide runs the handler on the state, returning the encoded events
-	// for each stream and the state after them. An InternalError is a bug,
-	// not a decision.
+	// for each stream and the state after them. Its error is a decision
+	// only when it is a *connect.Error with a decision's code (IsDecision).
 	Decide func(ctx context.Context, state S) ([][]store.NewEvent, S, error)
 	// Inline applies the inline projections.
 	Inline func(ctx context.Context, tx *sql.Tx, records []store.Record) error
@@ -133,9 +133,6 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 // decided returns a Prepare or Decide error as the client sees it,
 // recording it under the command's key when it is a decision.
 func decided[S any](ctx context.Context, e *Engine, c Command[S], err error) (Result[S], error) {
-	if ie := (InternalError{}); errors.As(err, &ie) {
-		return Result[S]{}, Failure(ie.Err)
-	}
 	rej := Rejection(err)
 	if !IsDecision(rej.Code()) {
 		// An outage or a cancellation: the command may run again.
@@ -236,16 +233,14 @@ func replay[S any](ctx context.Context, c Command[S], o store.Outcome) (Result[S
 }
 
 // Rejection is a handler's error as the client sees it: a *connect.Error
-// keeps its code, a context's end is Canceled or DeadlineExceeded, and any
-// other error is FailedPrecondition.
+// keeps its code, and any other error is a failure (Failure), not a
+// decision: a bug, or an outage the handler ran into, which a command run
+// again may not meet.
 func Rejection(err error) *connect.Error {
 	if ce := new(connect.Error); errors.As(err, &ce) {
 		return ce
 	}
-	if code, ok := ContextCode(err); ok {
-		return connect.NewError(code, err.Error()).WithCause(err)
-	}
-	return connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
+	return Failure(err)
 }
 
 // IsDecision reports whether an error code is a command's decision, recorded
@@ -269,15 +264,11 @@ func ContextCode(err error) (connect.Code, bool) {
 	return 0, false
 }
 
-// InternalError marks an error from deciding that is a bug, not a decision.
-type InternalError struct{ Err error }
-
-func (e InternalError) Error() string { return e.Err.Error() }
-
-// Failure is an error from storing or loading as the client sees it:
-// Canceled or DeadlineExceeded when the context ended, else Internal. The
-// error itself stays a cause, for logs and traces, and is not sent.
-func Failure(err error) error {
+// Failure is an error from storing or loading, or one a handler returned
+// that is not a *connect.Error, as the client sees it: Canceled or
+// DeadlineExceeded when the context ended, else Internal. The error itself
+// stays a cause, for logs and traces, and is not sent.
+func Failure(err error) *connect.Error {
 	if code, ok := ContextCode(err); ok {
 		return connect.NewError(code, code.String()).WithCause(err)
 	}

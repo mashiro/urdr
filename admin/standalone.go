@@ -281,10 +281,10 @@ func (a *standalone) Resume(ctx context.Context, projection string) error {
 func (a *standalone) SkipFailed(ctx context.Context, projection string, position uint64) error {
 	err := a.store.SkipFailed(ctx, projection, position, a.Actor(ctx))
 	switch {
-	case errors.Is(err, store.ErrNotStopped) && position != 0:
-		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has not stopped on the event at %d", projection, position)
-	case errors.Is(err, store.ErrNotStopped):
-		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has not stopped", projection)
+	case errors.Is(err, store.ErrNotFailing) && position != 0:
+		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s does not fail on the event at %d", projection, position)
+	case errors.Is(err, store.ErrNotFailing):
+		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s does not fail on an event", projection)
 	case err != nil:
 		return engine.Failure(err)
 	}

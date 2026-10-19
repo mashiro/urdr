@@ -135,7 +135,8 @@ func (e *Engine) purge(ctx context.Context) {
 }
 
 // Resumed returns a channel closed when a stopped projection's failure may
-// have been forgotten (store.NoticeResumed).
+// have been forgotten, or a failure being retried skipped
+// (store.NoticeResumed).
 func (e *Engine) Resumed() <-chan struct{} {
 	return e.resumed.wait()
 }

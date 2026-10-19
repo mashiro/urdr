@@ -120,7 +120,7 @@
 						Since {clock(progress.since)} ({ago(progress.since, live.now)}).
 						{progress.stopped
 							? 'Fix the cause and resume, or skip the event.'
-							: 'It tries the event again by itself.'}
+							: 'It tries the event again by itself, until it succeeds or you skip the event.'}
 					</p>
 					<pre
 						class="bg-muted text-foreground w-full overflow-x-auto rounded-md px-4 py-3 font-mono text-[13px] whitespace-pre-wrap">{progress.error}</pre>
@@ -156,9 +156,11 @@
 						<Skeleton class="h-32" />
 					{/if}
 				</Card.Content>
-				{#if progress.stopped}
+				{#if progress.stopped || progress.error}
 					<Card.Footer class="flex flex-wrap items-center gap-2">
-						<Button onclick={onResume} disabled={resume.busy || resume.denied}><PlayIcon />Resume</Button>
+						{#if progress.stopped}
+							<Button onclick={onResume} disabled={resume.busy || resume.denied}><PlayIcon />Resume</Button>
+						{/if}
 						<Confirm
 							action="Skip"
 							variant="destructive"
@@ -168,13 +170,15 @@
 						>
 							{#snippet trigger()}<SkipForwardIcon />Skip this event{/snippet}
 							{#snippet title()}
-								{skipping ? `Skip the event at position ${count(skipping)}?` : 'Skip the event it stopped on?'}
+								{skipping ? `Skip the event at position ${count(skipping)}?` : 'Skip the event it fails on?'}
 							{/snippet}
 							<span class="font-mono">{name}</span> records it as skipped and goes on with the next event. You can retry
-							it later from Skipped events. If it has stopped on another event since, nothing is skipped.
+							it later from Skipped events. If it fails on another event since, nothing is skipped.
 						</Confirm>
 						<span class="text-muted-foreground ms-2 text-xs">
-							Resume tries the event again. Skip records it as skipped and goes on.
+							{progress.stopped
+								? 'Resume tries the event again. Skip records it as skipped and goes on.'
+								: 'Skip records it as skipped and goes on.'}
 						</span>
 					</Card.Footer>
 				{/if}

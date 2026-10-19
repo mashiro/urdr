@@ -39,7 +39,7 @@ type App interface {
 	// Events returns what reads the events, as the application is now.
 	Events(ctx context.Context) (Events, error)
 	// Resume restarts the background projection after it stopped on an
-	// event, and SkipFailed gives up on the event it stopped on (at the
+	// event, and SkipFailed gives up on the event it fails on (at the
 	// position, or any when it is 0), as urdr.Background's do.
 	Resume(ctx context.Context, projection string) error
 	SkipFailed(ctx context.Context, projection string, position uint64) error
@@ -177,12 +177,39 @@ func (s *Service) ResumeProjection(ctx context.Context, req *urdrv1.ResumeProjec
 	return &urdrv1.ResumeProjectionResponse{}, s.app.Resume(ctx, req.GetName())
 }
 
-// SkipFailedEvent implements urdrv1connect.AdminServiceHandler.
+// SkipFailedEvent implements urdrv1connect.AdminServiceHandler: for a
+// background projection through the App, and for a reactor partition on
+// the store, which needs none of the application's code.
 func (s *Service) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFailedEventRequest) (*urdrv1.SkipFailedEventResponse, error) {
-	if err := s.background(ctx, req.GetName()); err != nil {
+	app, err := s.app.Application(ctx)
+	if err != nil {
 		return nil, err
 	}
-	return &urdrv1.SkipFailedEventResponse{}, s.app.SkipFailed(ctx, req.GetName(), req.GetPosition())
+	name, position := req.GetName(), req.GetPosition()
+	for _, r := range app.GetReactors() {
+		for i := range max(int(r.GetPartitions()), 1) {
+			if engine.PartitionName(r.GetName(), i, max(int(r.GetPartitions()), 1)) != name {
+				continue
+			}
+			err := s.store.SkipReaction(ctx, r.GetName(), name, position, s.app.Actor(ctx))
+			switch {
+			case errors.Is(err, store.ErrNotFailing) && position != 0:
+				return nil, connect.Errorf(connect.CodeFailedPrecondition, "reactor %s does not fail on the event at %d", name, position)
+			case errors.Is(err, store.ErrNotFailing):
+				return nil, connect.Errorf(connect.CodeFailedPrecondition, "reactor %s does not fail on an event", name)
+			case err != nil:
+				return nil, engine.Failure(err)
+			}
+			return &urdrv1.SkipFailedEventResponse{}, nil
+		}
+	}
+	if err := s.background(ctx, name); err != nil {
+		if connect.CodeOf(err) != connect.CodeNotFound {
+			return nil, err
+		}
+		return nil, connect.Errorf(connect.CodeNotFound, "no background projection or reactor partition is named %q", name)
+	}
+	return &urdrv1.SkipFailedEventResponse{}, s.app.SkipFailed(ctx, name, position)
 }
 
 // ListSkippedEvents implements urdrv1connect.AdminServiceHandler.
@@ -234,6 +261,9 @@ func (s *Service) skipped(ctx context.Context, name string) ([]store.Skipped, er
 	}
 	if !slices.ContainsFunc(app.GetReactors(), func(r *urdrv1.Reactor) bool { return r.GetName() == name }) {
 		if err := s.background(ctx, name); err != nil {
+			if connect.CodeOf(err) != connect.CodeNotFound {
+				return nil, err
+			}
 			return nil, connect.Errorf(connect.CodeNotFound, "no background projection or reactor is named %q", name)
 		}
 	}

@@ -304,7 +304,7 @@ func TestAFailureOnAnEventPassedIsNotRecorded(t *testing.T) {
 	}
 }
 
-func TestTheStoreSkipsOnlyTheEventAProjectionStoppedOn(t *testing.T) {
+func TestTheStoreSkipsOnlyTheEventAProjectionFailsOn(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -313,8 +313,8 @@ func TestTheStoreSkipsOnlyTheEventAProjectionStoppedOn(t *testing.T) {
 	first := deposits(t, f, 1)
 	second := deposits(t, f, 2)
 
-	if err := s.SkipFailed(ctx, "p", 0, "ops"); !errors.Is(err, store.ErrNotStopped) {
-		t.Errorf("SkipFailed without a failure = %v, want ErrNotStopped", err)
+	if err := s.SkipFailed(ctx, "p", 0, "ops"); !errors.Is(err, store.ErrNotFailing) {
+		t.Errorf("SkipFailed without a failure = %v, want ErrNotFailing", err)
 	}
 	// A stop is recorded only on the next event the projection reads.
 	if got, err := s.ReportFailure(ctx, store.Failure{Name: "p", Position: second.Position, Error: "x", Stopped: true}); err != nil || got.Name != "" {
@@ -325,8 +325,8 @@ func TestTheStoreSkipsOnlyTheEventAProjectionStoppedOn(t *testing.T) {
 	if again := stopOn(ctx, t, s, "p", first.Position, "x"); again.Error != "x" || !again.Since.Equal(stopped.Since) {
 		t.Errorf("stopping again = %+v, want error x since %v", again, stopped.Since)
 	}
-	if err := s.SkipFailed(ctx, "p", second.Position, "ops"); !errors.Is(err, store.ErrNotStopped) {
-		t.Errorf("SkipFailed on another event = %v, want ErrNotStopped", err)
+	if err := s.SkipFailed(ctx, "p", second.Position, "ops"); !errors.Is(err, store.ErrNotFailing) {
+		t.Errorf("SkipFailed on another event = %v, want ErrNotFailing", err)
 	}
 	if rs, err := s.Requests(ctx, store.RequestFilter{}); err != nil || len(rs) != 0 {
 		t.Errorf("requests = %+v, %v; want no skip recorded", rs, err)
