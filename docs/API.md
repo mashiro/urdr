@@ -1003,8 +1003,8 @@ rebuilding, resuming and skipping projections, listing and retrying
 skipped events, and reading the events of the stream types
 `urdr.AdminStreams(carts)` names (none without it): the streams of a type
 that have events (`ListStreams`, those whose ids begin with `id_prefix`,
-in the database's order of the ids from after `after_id`, each with its
-last event's version and when that was stored; finding a stream by what
+in the byte order of the ids from after `after_id`, each with its last
+event's version and when that was stored; finding a stream by what
 its events say is a projection's job), a page of a stream's
 (`ReadStream`, between versions `after` and `before`, the newest first
 with `newest`) or one event by its position (`GetEvent`), or watching them
@@ -1528,6 +1528,11 @@ module.
   ranged over (so a long stream is folded without holding it in memory;
   `store.Collect` gathers one into a slice), and one event by its
   position; load and save snapshots per state version.
+- List the streams of a type that have events, in the byte order of their
+  ids, those whose ids begin with a prefix and come after an id, with each
+  one's last version and when its last event was stored, reading a row
+  for each stream listed rather than its events (`StreamFilter.Bounds`
+  gives the range of ids).
 - Store the trace context a command and a schedule carry, and give it back
   with the events and the due commands.
 - In one transaction: check the expected version, append events (assigning

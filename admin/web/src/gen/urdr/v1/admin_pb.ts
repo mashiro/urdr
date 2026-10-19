@@ -1589,8 +1589,8 @@ export const AdminService: GenService<{
     output: typeof CancelRequestResponseSchema;
   },
   /**
-   * The streams of a type that have events, in the database's order of
-   * their ids.
+   * The streams of a type that have events, in the byte order of their
+   * ids.
    *
    * @generated from rpc urdr.v1.AdminService.ListStreams
    */

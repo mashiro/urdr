@@ -9,6 +9,7 @@ import (
 	"errors"
 	"iter"
 	"time"
+	"unicode/utf8"
 )
 
 // Store is what a database adapter implements.
@@ -32,9 +33,10 @@ type Store interface {
 	// there is none, or its stream was deleted).
 	Event(ctx context.Context, position uint64) (Record, error)
 
-	// Streams lists the streams that have events, in the database's order
-	// of their ids, with each one's latest version and when its last event
-	// was stored.
+	// Streams lists the streams that have events, in the byte order of
+	// their ids (UTF-8), with each one's latest version and when its last
+	// event was stored. It reads one row for each stream listed, not their
+	// events.
 	Streams(ctx context.Context, f StreamFilter) ([]StreamInfo, error)
 
 	// LoadSnapshot returns a stream's snapshot written for the state
@@ -518,6 +520,38 @@ type StreamFilter struct {
 	Prefix string
 	After  string
 	Limit  int
+}
+
+// Bounds returns the ids the filter chooses as a range in byte order: from
+// from, which is included when inclusive, up to to, which is not; an empty
+// from with inclusive, or an empty to, leaves that end open.
+func (f StreamFilter) Bounds() (from string, inclusive bool, to string) {
+	from, inclusive = f.Prefix, true
+	if f.After != "" && f.After >= f.Prefix {
+		from, inclusive = f.After, false
+	}
+	return from, inclusive, successor(f.Prefix)
+}
+
+// successor returns the least string greater than every string that begins
+// with prefix, in byte order, or empty when there is none (or prefix is
+// empty). It changes whole runes, so that it stays valid UTF-8, which
+// orders as the runes' code points do.
+func successor(prefix string) string {
+	rs := []rune(prefix)
+	for i := len(rs) - 1; i >= 0; i-- {
+		switch rs[i] {
+		case utf8.MaxRune:
+			continue
+		case 0xD7FF:
+			// The surrogates are not runes UTF-8 can hold.
+			rs[i] = 0xE000
+		default:
+			rs[i]++
+		}
+		return string(rs[:i+1])
+	}
+	return ""
 }
 
 // StreamInfo is a stream that has events.

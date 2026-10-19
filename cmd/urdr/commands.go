@@ -162,8 +162,8 @@ func (c *cli) await(ctx context.Context, cmd *ucli.Command, id uint64) error {
 	}
 }
 
-// defaultPage is how many events read reads without --limit, or with
-// --limit 0.
+// defaultPage is how many events read reads, or streams streams lists,
+// without --limit or with --limit 0.
 const defaultPage = 100
 
 func (c *cli) streams(ctx context.Context, cmd *ucli.Command) error {

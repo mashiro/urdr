@@ -271,7 +271,7 @@
 			<Empty>No stream type <span class="font-mono">{listType}</span> can be read here.</Empty>
 		{:else if listError}
 			<Failure error={listError} title="Listing the streams failed" />
-		{:else if listLoading && !streams.length}
+		{:else if !live.app || (listLoading && !streams.length)}
 			<Skeleton class="h-40 rounded-lg" />
 		{:else if !streams.length}
 			<Empty>
@@ -307,7 +307,7 @@
 			<div class="flex flex-wrap items-center justify-between gap-3">
 				<span class="text-muted-foreground">
 					{count(streams.length)} <span class="font-mono">{listType}</span> streams{#if prefix}{' '}whose ids begin with
-						<span class="font-mono">{prefix}</span>{/if}, in the order of their ids.
+						<span class="font-mono">{prefix}</span>{/if}, in the byte order of their ids.
 				</span>
 				{#if listMore}
 					<Button variant="outline" size="sm" disabled={listLoading} onclick={() => loadList(false)}>Later streams</Button>

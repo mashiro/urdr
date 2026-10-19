@@ -155,7 +155,7 @@ func (c *cli) command() *ucli.Command {
 			},
 			{Name: "unschedule", Usage: "deletes a scheduled command, so that it never runs", Arguments: args("key"), Action: c.unschedule},
 			{
-				Name: "streams", Usage: "the streams of a type that have events, in the database's order of their ids", Arguments: args("stream-type"), Action: c.streams,
+				Name: "streams", Usage: "the streams of a type that have events, in the byte order of their ids", Arguments: args("stream-type"), Action: c.streams,
 				Flags: []ucli.Flag{
 					&ucli.StringFlag{Name: "prefix", Usage: "list only the streams whose ids begin with `text`"},
 					&ucli.StringFlag{Name: "after", Usage: "list the streams after the one with this `id`"},

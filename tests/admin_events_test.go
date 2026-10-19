@@ -152,7 +152,7 @@ func TestAdminServiceListsTheStreamsOfAType(t *testing.T) {
 	f.migrate(t)
 	client := adminClient(t, f)
 	start := time.Now().Add(-time.Second)
-	for _, id := range []string{"b1", "a10", "a1", "a2", "a1"} {
+	for _, id := range []string{"b1", "a10", "a1", "a2", "a1", "B2", "a%", "a_", "aé", "aéz", "a\U0010FFFF"} {
 		if _, err := f.deposit.Execute(ctx, depositReq(id, 1)); err != nil {
 			t.Fatal(err)
 		}
@@ -167,15 +167,27 @@ func TestAdminServiceListsTheStreamsOfAType(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	all, err := client.ListStreams(ctx, urdrv1.ListStreamsRequest_builder{StreamType: "account"}.Build())
+	list := func(req *urdrv1.ListStreamsRequest_builder) []string {
+		t.Helper()
+		req.StreamType = "account"
+		res, err := client.ListStreams(ctx, req.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return streamIDs(res)
+	}
+	// In the ids' byte order, whatever the database's collation.
+	all := []string{"B2", "a%", "a1", "a10", "a_", "aé", "aéz", "a\U0010FFFF", "b1"}
+	if got := list(&urdrv1.ListStreamsRequest_builder{}); !reflect.DeepEqual(got, all) {
+		t.Fatalf("streams %q, want %q", got, all)
+	}
+	res, err := client.ListStreams(ctx, urdrv1.ListStreamsRequest_builder{StreamType: "account", IdPrefix: "a1", Limit: 1}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := streamIDs(all), []string{"a1", "a10", "b1"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("streams %q, want %q", got, want)
-	}
-	a1 := all.GetStreams()[0]
-	if a1.GetStreamType() != "account" || a1.GetVersion() != 2 || a1.GetUpdatedAt().AsTime().Before(start) || time.Since(a1.GetUpdatedAt().AsTime()) > time.Minute {
+	a1 := res.GetStreams()[0]
+	if a1.GetStreamType() != "account" || a1.GetStreamId() != "a1" || a1.GetVersion() != 2 ||
+		a1.GetUpdatedAt().AsTime().Before(start) || time.Since(a1.GetUpdatedAt().AsTime()) > time.Minute {
 		t.Errorf("stream a1 = %v, want version 2 updated just now", a1)
 	}
 
@@ -185,20 +197,34 @@ func TestAdminServiceListsTheStreamsOfAType(t *testing.T) {
 		want []string
 	}{
 		{"prefix", &urdrv1.ListStreamsRequest_builder{IdPrefix: "a1"}, []string{"a1", "a10"}},
+		{"multibyte prefix", &urdrv1.ListStreamsRequest_builder{IdPrefix: "aé"}, []string{"aé", "aéz"}},
+		{"% in the prefix", &urdrv1.ListStreamsRequest_builder{IdPrefix: "a%"}, []string{"a%"}},
+		{"_ in the prefix", &urdrv1.ListStreamsRequest_builder{IdPrefix: "a_"}, []string{"a_"}},
+		{"the last rune", &urdrv1.ListStreamsRequest_builder{IdPrefix: "a\U0010FFFF"}, []string{"a\U0010FFFF"}},
 		{"no match", &urdrv1.ListStreamsRequest_builder{IdPrefix: "c"}, nil},
-		{"limit", &urdrv1.ListStreamsRequest_builder{Limit: 1}, []string{"a1"}},
+		{"limit", &urdrv1.ListStreamsRequest_builder{Limit: 1}, []string{"B2"}},
 		{"after", &urdrv1.ListStreamsRequest_builder{AfterId: "a1", Limit: 1}, []string{"a10"}},
-		{"after with prefix", &urdrv1.ListStreamsRequest_builder{IdPrefix: "a", AfterId: "a10"}, nil},
-		{"after one not stored", &urdrv1.ListStreamsRequest_builder{AfterId: "a5"}, []string{"b1"}},
+		{"after one not stored", &urdrv1.ListStreamsRequest_builder{AfterId: "a5"}, []string{"a_", "aé", "aéz", "a\U0010FFFF", "b1"}},
+		{"after one before the prefix", &urdrv1.ListStreamsRequest_builder{IdPrefix: "a1", AfterId: "B2"}, []string{"a1", "a10"}},
+		{"after the prefix's last", &urdrv1.ListStreamsRequest_builder{IdPrefix: "a1", AfterId: "a10"}, nil},
 	} {
-		tt.req.StreamType = "account"
-		res, err := client.ListStreams(ctx, tt.req.Build())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := streamIDs(res); !reflect.DeepEqual(got, tt.want) {
+		if got := list(tt.req); !reflect.DeepEqual(got, tt.want) {
 			t.Errorf("%s: streams %q, want %q", tt.name, got, tt.want)
 		}
+	}
+
+	// Page by page, as the console and urdr streams read them.
+	var paged []string
+	for after := ""; ; {
+		page := list(&urdrv1.ListStreamsRequest_builder{IdPrefix: "a", AfterId: after, Limit: 2})
+		paged = append(paged, page...)
+		if len(page) < 2 {
+			break
+		}
+		after = page[len(page)-1]
+	}
+	if want := all[1:8]; !reflect.DeepEqual(paged, want) {
+		t.Errorf("pages %q, want %q", paged, want)
 	}
 
 	_, err = client.ListStreams(ctx, urdrv1.ListStreamsRequest_builder{StreamType: "other"}.Build())

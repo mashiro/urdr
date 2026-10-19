@@ -267,18 +267,36 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 	}
 }
 
-// Streams implements store.Store.
+// Streams implements store.Store. It reads the first event of each stream
+// from urdr_events_streams, in the ids' byte order (SQLite compares text
+// as bytes), and its last by the stream's versions.
 func (s *Store) Streams(ctx context.Context, f store.StreamFilter) ([]store.StreamInfo, error) {
-	limit := -1
-	if f.Limit > 0 {
-		limit = f.Limit
+	q := `
+		SELECT e.stream_id, l.version, l.recorded_at FROM urdr_events e
+		JOIN urdr_events l ON l.stream_type = e.stream_type AND l.stream_id = e.stream_id
+			AND l.version = (SELECT max(version) FROM urdr_events
+				WHERE stream_type = e.stream_type AND stream_id = e.stream_id)
+		WHERE e.stream_type = ? AND e.version = 1`
+	args := []any{f.Type}
+	from, inclusive, to := f.Bounds()
+	if from != "" {
+		args = append(args, from)
+		if inclusive {
+			q += ` AND e.stream_id >= ?`
+		} else {
+			q += ` AND e.stream_id > ?`
+		}
 	}
-	// The ids compare as bytes, so the ones with the prefix are a range of
-	// the index, from the prefix on.
-	rows, err := s.reader(ctx).QueryContext(ctx, `
-		SELECT stream_id, max(version), max(recorded_at) FROM urdr_events
-		WHERE stream_type = ?1 AND stream_id >= ?2 AND substr(stream_id, 1, length(?2)) = ?2 AND (?3 = '' OR stream_id > ?3)
-		GROUP BY stream_id ORDER BY stream_id LIMIT ?4`, f.Type, f.Prefix, f.After, limit)
+	if to != "" {
+		args = append(args, to)
+		q += ` AND e.stream_id < ?`
+	}
+	q += ` ORDER BY e.stream_id`
+	if f.Limit > 0 {
+		args = append(args, f.Limit)
+		q += ` LIMIT ?`
+	}
+	rows, err := s.reader(ctx).QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}

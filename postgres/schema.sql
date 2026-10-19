@@ -25,6 +25,10 @@ CREATE TABLE IF NOT EXISTS urdr_events (
 
 CREATE INDEX IF NOT EXISTS urdr_events_order ON urdr_events (tx_id, position);
 
+-- A row for each stream, its first event, in the ids' byte order, for
+-- listing the streams of a type.
+CREATE INDEX IF NOT EXISTS urdr_events_streams ON urdr_events (stream_type, stream_id COLLATE "C") WHERE version = 1;
+
 CREATE TABLE IF NOT EXISTS urdr_commands (
     key text PRIMARY KEY,
     stream_type text NOT NULL,
