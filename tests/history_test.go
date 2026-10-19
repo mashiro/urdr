@@ -181,11 +181,11 @@ func TestLoadingDataOnlyReadsTheVersionsAndData(t *testing.T) {
 	}
 	st := f.another()
 	ref := store.StreamRef{Type: "account", ID: "1"}
-	all, err := st.Load(ctx, ref, store.Range{After: 1})
+	all, err := store.Collect(st.Load(ctx, ref, store.Range{After: 1}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	bare, err := st.Load(ctx, ref, store.Range{After: 1, DataOnly: true})
+	bare, err := store.Collect(st.Load(ctx, ref, store.Range{After: 1, DataOnly: true}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,5 +198,47 @@ func TestLoadingDataOnlyReadsTheVersionsAndData(t *testing.T) {
 			r.Position != 0 || r.Case != "" || r.Metadata != (store.Metadata{}) || !r.RecordedAt.IsZero() {
 			t.Errorf("data-only record %d = %+v, want only %+v", i, r, want)
 		}
+	}
+}
+
+func TestLoadingStopsReadingWhenTheLoopEnds(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	f.migrate(t)
+	for _, amount := range []int64{1, 2, 3} {
+		if _, err := f.deposit.Execute(ctx, depositReq("1", amount)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := f.another()
+	ref := store.StreamRef{Type: "account", ID: "1"}
+	// More loops than the pool has connections: one not given back when
+	// its loop breaks would leave the last ones waiting for a connection.
+	for i := range 20 {
+		var versions []uint64
+		for r, err := range st.Load(ctx, ref, store.Range{}) {
+			if err != nil {
+				t.Fatalf("loop %d: %v", i, err)
+			}
+			versions = append(versions, r.Version)
+			break
+		}
+		if len(versions) != 1 || versions[0] != 1 {
+			t.Fatalf("loop %d read versions %v, want 1 alone", i, versions)
+		}
+	}
+	// A failure is the last pair.
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	n := 0
+	for r, err := range st.Load(canceled, ref, store.Range{}) {
+		n++
+		if err == nil || r.Version != 0 {
+			t.Errorf("pair %d = %+v, %v; want a zero record and the failure", n, r, err)
+		}
+	}
+	if n != 1 {
+		t.Errorf("a canceled load gave %d pairs, want 1", n)
 	}
 }

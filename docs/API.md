@@ -1458,7 +1458,7 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 | Package | Contents |
 | --- | --- |
 | `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope`, `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`; `EventService`, `Exposed` |
-| `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges |
+| `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges, and `Collect` |
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `Run`, `Settle` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode` |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
@@ -1491,8 +1491,10 @@ module.
   to the application through `database/sql`.
 - Load a stream's events in a version range, oldest or newest first, up
   to a limit the database applies, with every field or only the version
-  and data that folding a state reads, and one event by its position;
-  load and save snapshots per state version.
+  and data that folding a state reads, as a sequence read while it is
+  ranged over (so a long stream is folded without holding it in memory;
+  `store.Collect` gathers one into a slice), and one event by its
+  position; load and save snapshots per state version.
 - Store the trace context a command and a schedule carry, and give it back
   with the events and the due commands.
 - In one transaction: check the expected version, append events (assigning

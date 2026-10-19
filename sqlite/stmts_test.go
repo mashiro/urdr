@@ -124,7 +124,7 @@ func TestATransactionsReadsCanRunAtOnce(t *testing.T) {
 		for range 8 {
 			wg.Go(func() {
 				for range 20 {
-					records, err := s.Load(ctx, ref, store.Range{})
+					records, err := store.Collect(s.Load(ctx, ref, store.Range{}))
 					if err == nil && len(records) != 20 {
 						err = fmt.Errorf("loaded %d events, want 20", len(records))
 					}

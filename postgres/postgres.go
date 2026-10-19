@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"iter"
 	"math"
 	"net"
 	"slices"
@@ -89,53 +90,94 @@ func (s *Store) Migrate(ctx context.Context, also func(context.Context, *sql.Tx)
 const recordColumns = `position, stream_type, stream_id, version, recorded_at, data, event, trace_context,
 	command, run_id, caused_by, correlation_id, actor`
 
-// scanRecord reads a row of recordColumns, after any columns in before.
-func scanRecord(rows interface{ Scan(...any) error }, r *store.Record, before ...any) error {
-	m := &r.Metadata
-	return rows.Scan(append(before, &r.Position, &r.Stream.Type, &r.Stream.ID, &r.Version, &r.RecordedAt, &r.Data, &r.Case,
-		&r.TraceContext, &m.Command, &m.RunID, &m.CausedBy, &m.CorrelationID, &m.Actor)...)
+// scanRecord reads a row of recordColumns.
+func scanRecord(rows interface{ Scan(...any) error }, r *store.Record) error {
+	sc := newRecordScanner()
+	err := sc.scan(rows)
+	*r = sc.rec
+	return err
+}
+
+// recordScanner scans rows of recordColumns, after any columns in before,
+// into one record. Made once for the rows of a query, it hands Scan the
+// same pointers for each row rather than new ones that escape to the heap,
+// and reads the integers as int64s, which database/sql would otherwise
+// convert to uint64 through a string.
+type recordScanner struct {
+	rec                         store.Record
+	position, version, causedBy int64
+	args                        []any
+}
+
+func newRecordScanner(before ...any) *recordScanner {
+	sc := &recordScanner{}
+	r, m := &sc.rec, &sc.rec.Metadata
+	sc.args = append(before, &sc.position, &r.Stream.Type, &r.Stream.ID, &sc.version, &r.RecordedAt, &r.Data, &r.Case,
+		&r.TraceContext, &m.Command, &m.RunID, &sc.causedBy, &m.CorrelationID, &m.Actor)
+	return sc
+}
+
+// scan reads the row into the scanner's record.
+func (sc *recordScanner) scan(rows interface{ Scan(...any) error }) error {
+	if err := rows.Scan(sc.args...); err != nil {
+		return err
+	}
+	sc.rec.Position, sc.rec.Version, sc.rec.Metadata.CausedBy = uint64(sc.position), uint64(sc.version), uint64(sc.causedBy)
+	return nil
 }
 
 // Load implements store.Store.
-func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range) ([]store.Record, error) {
-	if r.After > math.MaxInt64 {
-		return nil, nil
-	}
-	if r.Before > math.MaxInt64 {
-		r.Before = 0
-	}
-	order := "ASC"
-	if r.Newest {
-		order = "DESC"
-	}
-	columns := recordColumns
-	if r.DataOnly {
-		columns = `version, data`
-	}
-	// LIMIT NULL is no limit. The casts keep PostgreSQL from inferring
-	// integer, which holds only 32 bits, from the comparisons with 0.
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT `+columns+` FROM urdr_events
-		WHERE stream_type = $1 AND stream_id = $2 AND version > $3 AND ($4::bigint = 0 OR version < $4::bigint)
-		ORDER BY version `+order+` LIMIT NULLIF($5::bigint, 0)`, stream.Type, stream.ID, int64(r.After), int64(r.Before), max(r.Limit, 0))
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var records []store.Record
-	for rows.Next() {
-		rec := store.Record{Stream: stream}
+func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range) iter.Seq2[store.Record, error] {
+	return func(yield func(store.Record, error) bool) {
+		if r.After > math.MaxInt64 {
+			return
+		}
+		if r.Before > math.MaxInt64 {
+			r.Before = 0
+		}
+		order := "ASC"
+		if r.Newest {
+			order = "DESC"
+		}
+		columns := recordColumns
 		if r.DataOnly {
-			err = rows.Scan(&rec.Version, &rec.Data)
-		} else {
-			err = scanRecord(rows, &rec)
+			columns = `version, data`
 		}
+		// LIMIT NULL is no limit. The casts keep PostgreSQL from inferring
+		// integer, which holds only 32 bits, from the comparisons with 0.
+		rows, err := s.db.QueryContext(ctx, `
+			SELECT `+columns+` FROM urdr_events
+			WHERE stream_type = $1 AND stream_id = $2 AND version > $3 AND ($4::bigint = 0 OR version < $4::bigint)
+			ORDER BY version `+order+` LIMIT NULLIF($5::bigint, 0)`, stream.Type, stream.ID, int64(r.After), int64(r.Before), max(r.Limit, 0))
 		if err != nil {
-			return nil, err
+			yield(store.Record{}, err)
+			return
 		}
-		records = append(records, rec)
+		defer func() { _ = rows.Close() }()
+		var sc *recordScanner
+		for rows.Next() {
+			if sc == nil {
+				sc = newRecordScanner()
+				if r.DataOnly {
+					sc.args = []any{&sc.version, &sc.rec.Data}
+				}
+			}
+			if err := sc.scan(rows); err != nil {
+				yield(store.Record{}, err)
+				return
+			}
+			rec := sc.rec
+			if r.DataOnly {
+				rec = store.Record{Stream: stream, Version: uint64(sc.version), Data: sc.rec.Data}
+			}
+			if !yield(rec, nil) {
+				return
+			}
+		}
+		if err := rows.Err(); err != nil {
+			yield(store.Record{}, err)
+		}
 	}
-	return records, rows.Err()
 }
 
 // Event implements store.Store.
@@ -657,14 +699,14 @@ func readAfter(ctx context.Context, q querier, txID string, position int64, limi
 	defer func() { _ = rows.Close() }()
 	var records []store.Record
 	var txIDs []string
+	sc := newRecordScanner(&txID)
 	for rows.Next() {
-		var r store.Record
-		if err := scanRecord(rows, &r, &txID); err != nil {
+		if err := sc.scan(rows); err != nil {
 			return nil, nil, false, err
 		}
-		records = append(records, r)
+		records = append(records, sc.rec)
 		txIDs = append(txIDs, txID)
-		position = int64(r.Position)
+		position = int64(sc.rec.Position)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, nil, false, err
@@ -715,13 +757,13 @@ func (s *Store) ReadLatest(ctx context.Context, limit int) ([]store.Record, erro
 	}
 	defer func() { _ = rows.Close() }()
 	var records []store.Record
+	var txID string
+	sc := newRecordScanner(&txID)
 	for rows.Next() {
-		var r store.Record
-		var txID string
-		if err := scanRecord(rows, &r, &txID); err != nil {
+		if err := sc.scan(rows); err != nil {
 			return nil, err
 		}
-		records = append(records, r)
+		records = append(records, sc.rec)
 	}
 	slices.Reverse(records)
 	return records, rows.Err()
@@ -958,14 +1000,14 @@ func (s *Store) Replay(ctx context.Context, types []string, reset func(context.C
 				return err
 			}
 			var records []store.Record
+			sc := newRecordScanner(&txID)
 			for rows.Next() {
-				var r store.Record
-				if err := scanRecord(rows, &r, &txID); err != nil {
+				if err := sc.scan(rows); err != nil {
 					_ = rows.Close()
 					return err
 				}
-				records = append(records, r)
-				position = int64(r.Position)
+				records = append(records, sc.rec)
+				position = int64(sc.rec.Position)
 			}
 			if err := rows.Close(); err != nil {
 				return err

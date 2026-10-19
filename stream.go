@@ -169,11 +169,12 @@ func (s *Stream[S, E]) fold(ctx context.Context, id string, upTo uint64) (S, uin
 	if upTo != 0 {
 		r.Before = upTo + 1
 	}
-	records, err := st.Load(ctx, ref, r)
-	if err != nil {
-		return state, 0, err
-	}
-	for _, r := range records {
+	// Each event is applied as it is read, so a long stream is not held in
+	// memory.
+	for r, err := range st.Load(ctx, ref, r) {
+		if err != nil {
+			return state, 0, err
+		}
 		e, err := s.decode(r)
 		if err != nil {
 			return state, 0, err
@@ -236,7 +237,7 @@ func (s *Stream[S, E]) history(ctx context.Context, id string, from uint64, r st
 	if limit > 0 && limit < math.MaxInt {
 		r.Limit++
 	}
-	records, err := s.app.engine.Store.Load(ctx, s.ref(id), r)
+	records, err := store.Collect(s.app.engine.Store.Load(ctx, s.ref(id), r))
 	if err != nil {
 		return HistoryPage[E]{}, engine.Failure(err)
 	}
