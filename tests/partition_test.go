@@ -54,9 +54,8 @@ func TestAPartitionedReactorIsHeldUpOnlyInTheFailingPartition(t *testing.T) {
 		defer mu.Unlock()
 		return len(seen) > accounts/2
 	})
-	if mail.Err() == nil {
-		t.Error("Err() = nil, want the stuck partition's error")
-	}
+	// The stuck partition may not have reached its event yet.
+	eventually(t, "the stuck partition fails", func() bool { return mail.Err() != nil })
 	mu.Lock()
 	for id, amounts := range seen {
 		if len(amounts) == 3 && (amounts[0] != 1 || amounts[1] != 2 || amounts[2] != 3) {

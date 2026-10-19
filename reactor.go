@@ -325,14 +325,15 @@ func (r *Reactor) run(ctx context.Context, i int) {
 		}
 		return len(records), nil, nil
 	}, func(failing uint64, err error) {
-		r.mu.Lock()
-		r.errs[i] = err
-		r.mu.Unlock()
+		// Recorded before Err reports it, so that Status shows it then.
 		if err == nil {
 			rep.passed()
 		} else {
 			rep.report(ctx, failing, err, false)
 		}
+		r.mu.Lock()
+		r.errs[i] = err
+		r.mu.Unlock()
 	})
 }
 
