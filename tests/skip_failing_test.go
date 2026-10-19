@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 
@@ -135,12 +137,15 @@ func TestARetryingProjectionSkipsTheEventItFailsOn(t *testing.T) {
 // stuck holds, recording the accounts it reacted to.
 type stuckReactor struct {
 	stuck atomic.Bool
+	// tries counts the reactions that failed.
+	tries atomic.Int32
 	mu    sync.Mutex
 	seen  []string
 }
 
 func (s *stuckReactor) react(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
 	if r.ID == "stuck" && s.stuck.Load() {
+		s.tries.Add(1)
 		return errors.New("the mail server rejects it")
 	}
 	s.mu.Lock()
@@ -201,6 +206,33 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 	}
 	if !s.reacted("stuck") {
 		t.Error("the retry did not react to the skipped event")
+	}
+}
+
+func TestAFailingReactionBacksOffWhileOtherCommandsCommit(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	s := &stuckReactor{}
+	s.stuck.Store(true)
+	urdr.React(urdr.NewReactor(f.app, "mail"), f.accounts, s.react)
+	f.migrate(t)
+	run(t, f.app)
+
+	if _, err := f.deposit.Execute(ctx, depositReq("stuck", 1)); err != nil {
+		t.Fatal(err)
+	}
+	// Commits elsewhere wake the reactor (on SQLite, any commit does), but
+	// do not cut its backoff short: tries at 0, 0.1, 0.3, 0.7 and 1.5 s.
+	deadline := time.Now().Add(2 * time.Second)
+	for i := 0; time.Now().Before(deadline); i++ {
+		if _, err := f.deposit.Execute(ctx, depositReq(fmt.Sprintf("other-%d", i), 1)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := s.tries.Load(); n > 6 {
+		t.Errorf("the reaction was tried %d times in 2 s, want it to back off", n)
 	}
 }
 

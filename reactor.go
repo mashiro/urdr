@@ -233,7 +233,7 @@ func (r *Reactor) Retry(ctx context.Context, position uint64) error {
 	case errors.Is(err, store.ErrNotSkipped):
 		return notSkipped(r.name, position)
 	case errors.As(err, new(engine.ApplyError)):
-		return connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
+		return retryFailed(err)
 	default:
 		return engine.Failure(err)
 	}

@@ -745,7 +745,11 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
 - `Send` returns a rejection as a value (`rejected`, with `err` nil): it is
   the command's decision, which retrying would not change, so the reaction
   decides what it means. Returning it as an error would retry the event
-  forever and hold up the reactor's later events.
+  forever and hold up the reactor's later events. An error from the
+  command's handler that is not a `*connect.Error` is not a decision: it
+  comes back as `err` (`Internal`), so the reaction is retried until the
+  handler is fixed or the event is skipped (`SkipFailed`), and a timer's
+  command is put off as for an outage.
 - `Schedule` sets one of the reactor's timers, named by the application's
   id (`"unpaid/"+r.ID`), to send the command at a time; `Run` sends it
   when it is due. A decision (accepted or rejected) clears it; an outage,
@@ -1397,8 +1401,11 @@ reaction runs outside any transaction, as on PostgreSQL, so a slow one
 does not hold the one write lock; its commands commit on their own, and
 what it scheduled or skipped commits with the reactor's progress after it.
 Changes another process makes to the file are noticed
-by polling, so one process per file is the intended use. Projections'
-SQL is the application's, in SQLite's dialect.
+by polling, so one process per file is the intended use. A reactor's lock
+is the process's: `urdr admin` on the file skipping an event the
+application is retrying at that moment can find the retry succeed as it
+skips, and then the event is listed as skipped although it was reacted
+to. Projections' SQL is the application's, in SQLite's dialect.
 
 Options on `urdr.New`, each with a default:
 

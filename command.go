@@ -19,8 +19,10 @@ import (
 
 // Decide is a command handler: it decides events from the state and the
 // command, and does not call external services (it may run more than once;
-// what it needs from outside, a Load loads once). A *connect.Error keeps
-// its code; any other error is FailedPrecondition.
+// what it needs from outside, a Load loads once). A rejection is a
+// *connect.Error, which keeps its code; any other error is Internal, a
+// failure rather than a decision, and is not recorded under the command's
+// id.
 type Decide[S State[S, E], E, C proto.Message] func(state S, ctx context.Context, cmd C) ([]E, error)
 
 // Load loads what a command's decision needs from outside its streams (an
@@ -401,8 +403,9 @@ func (c *Command[S, C]) authorized(ctx context.Context, cmd C) error {
 // Send runs the command on behalf of a reaction, with an id derived from
 // the reaction's event: a retried reaction gets the first outcome. A
 // rejection is the command's decision, returned as rejected with err nil,
-// so the reaction decides what it means; err is an outage, a lost race or
-// a cancellation, which the reaction returns to be retried.
+// so the reaction decides what it means; err is an outage, a lost race, a
+// cancellation or an error from the command's handler that is not a
+// *connect.Error (Internal), which the reaction returns to be retried.
 func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Result[S], rejected *connect.Error, err error) {
 	rc := cause.reaction()
 	res, err = c.execute(withOrigin(ctx, rc.origin), cmd, rc.nextKey(), true)

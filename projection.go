@@ -185,7 +185,8 @@ type Background struct {
 	mu sync.Mutex
 	// err is why the projection stopped in this process.
 	err error
-	// retrying is the database's failure the projection is retrying.
+	// retrying is the failure the projection is retrying: the database's,
+	// or its handler's Unavailable.
 	retrying error
 }
 
@@ -225,8 +226,8 @@ func (p *Background) Await(ctx context.Context, position uint64) error {
 	}
 }
 
-// retryingErr returns the database's failure the projection is retrying in
-// this process, or nil.
+// retryingErr returns the failure the projection is retrying in this
+// process, or nil.
 func (p *Background) retryingErr() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -494,6 +495,17 @@ func notSkipped(name string, position uint64) error {
 	return connect.NewError(connect.CodeNotFound, fmt.Sprintf("%s did not skip the event at %d", name, position)).WithCause(store.ErrNotSkipped)
 }
 
+// retryFailed is the error of Retry for a handler failing on the event
+// again: Unavailable when the handler says it is temporary, otherwise
+// FailedPrecondition.
+func retryFailed(err error) error {
+	code := connect.CodeFailedPrecondition
+	if connect.CodeOf(err) == connect.CodeUnavailable {
+		code = connect.CodeUnavailable
+	}
+	return connect.NewError(code, err.Error()).WithCause(err)
+}
+
 // retry applies a skipped event with apply.
 func retry(ctx context.Context, app *App, name string, position uint64, apply func(context.Context, *sql.Tx, store.Record) error) error {
 	err := app.engine.Store.Retry(ctx, name, position, apply)
@@ -504,7 +516,7 @@ func retry(ctx context.Context, app *App, name string, position uint64, apply fu
 	case errors.Is(err, store.ErrNotSkipped):
 		return notSkipped(name, position)
 	case errors.As(err, new(engine.ApplyError)):
-		return connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
+		return retryFailed(err)
 	default:
 		if _, ok := errors.AsType[*connect.Error](err); ok {
 			return err

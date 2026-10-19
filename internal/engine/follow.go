@@ -68,7 +68,7 @@ func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop, se
 			setErr(ae.Position, ae.Err)
 			backoff = min(max(backoff*2, minRetry), maxRetry)
 			slog.WarnContext(ctx, "urdr: a projection failed for a while; retrying", "projection", name, "in", backoff, "err", ae.Err)
-			return e.backOff(ctx, backoff)
+			return e.backOff(ctx, name, ae.Position, backoff)
 		}
 		slog.ErrorContext(ctx, "urdr: a projection stopped on an event it cannot apply", "projection", name, "err", ae.Err)
 		stop(ae.Position, ae.Err)
@@ -95,27 +95,50 @@ func (e *Engine) React(ctx context.Context, name string, limit int, react store.
 		setErr(ae.Position, ae.Err)
 		backoff = min(max(backoff*2, minRetry), maxRetry)
 		slog.WarnContext(ctx, "urdr: a reaction failed; retrying", "reactor", name, "in", backoff, "err", ae.Err)
-		return e.backOff(ctx, backoff)
+		return e.backOff(ctx, name, ae.Position, backoff)
 	}, func() {
 		backoff = 0
 		setErr(0, nil)
 	})
 }
 
-// backOff waits for d before a failing event is tried again, or until a
-// failure may have been skipped (store.NoticeResumed), reporting false if
-// ctx ends first.
-func (e *Engine) backOff(ctx context.Context, d time.Duration) bool {
-	resumed := e.Resumed()
+// backOff waits for d before the named projection or reactor partition
+// tries the event at the position again, or until its failure on it is
+// skipped, reporting false if ctx ends first. A notice (store.NoticeResumed,
+// or any change on a store that cannot tell which) only makes it read its
+// failure: one that is still there keeps it waiting.
+func (e *Engine) backOff(ctx context.Context, name string, position uint64, d time.Duration) bool {
 	t := time.NewTimer(d)
 	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-	case <-resumed:
+	for {
+		resumed := e.Resumed()
+		if !e.failing(ctx, name, position) {
+			return ctx.Err() == nil
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-t.C:
+			return true
+		case <-resumed:
+		}
 	}
-	return true
+}
+
+// failing reports whether the database still records the named
+// projection or reactor partition failing on the event at the position;
+// when reading it fails, it reports true, so that the backoff goes on.
+func (e *Engine) failing(ctx context.Context, name string, position uint64) bool {
+	failures, err := e.Store.Failures(ctx)
+	if err != nil {
+		return true
+	}
+	for _, f := range failures {
+		if f.Name == name {
+			return f.Position == position
+		}
+	}
+	return false
 }
 
 // follow advances the named projection or reactor with step until ctx

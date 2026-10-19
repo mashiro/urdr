@@ -204,6 +204,9 @@ func (s *Service) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFailedEve
 		}
 	}
 	if err := s.background(ctx, name); err != nil {
+		if connect.CodeOf(err) != connect.CodeNotFound {
+			return nil, err
+		}
 		return nil, connect.Errorf(connect.CodeNotFound, "no background projection or reactor partition is named %q", name)
 	}
 	return &urdrv1.SkipFailedEventResponse{}, s.app.SkipFailed(ctx, name, position)
@@ -258,6 +261,9 @@ func (s *Service) skipped(ctx context.Context, name string) ([]store.Skipped, er
 	}
 	if !slices.ContainsFunc(app.GetReactors(), func(r *urdrv1.Reactor) bool { return r.GetName() == name }) {
 		if err := s.background(ctx, name); err != nil {
+			if connect.CodeOf(err) != connect.CodeNotFound {
+				return nil, err
+			}
 			return nil, connect.Errorf(connect.CodeNotFound, "no background projection or reactor is named %q", name)
 		}
 	}

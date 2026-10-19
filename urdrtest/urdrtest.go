@@ -41,8 +41,9 @@ type Decision[S any, E proto.Message] struct {
 // The handler's errors get the code a client would: a *connect.Error
 // keeps its code, and any other error is Internal, not a decision, with
 // its message kept for the test to show. An event a command could not
-// store (one with no event set) is Internal too, as it is at runtime. Pass Upcast with the stream's upcaster for given events in an
-// older shape.
+// store (one with no event set) is Internal too, as it is at runtime.
+// Pass Upcast with the stream's upcaster for given events in an older
+// shape.
 func Decide[S urdr.State[S, E], E, C proto.Message](t testing.TB, decide urdr.Decide[S, E, C], given []E, cmd C, opts ...Option) Decision[S, E] {
 	t.Helper()
 	return DecideWith(t, func(state S, ctx context.Context, cmd C, _ struct{}) ([]E, error) {
