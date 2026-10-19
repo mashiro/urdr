@@ -23,6 +23,10 @@ type stmts struct {
 	// prepared.
 	m      map[string]*sql.Stmt
 	closed bool
+	// preparing counts the statements being prepared, which close waits
+	// for: one still preparing would open a connection after the store
+	// closed.
+	preparing sync.WaitGroup
 }
 
 // get returns the statement prepared for query, or nil when it is not
@@ -39,7 +43,7 @@ func (c *stmts) get(query string) *sql.Stmt {
 		return st
 	}
 	c.m[query] = nil
-	go c.prepare(query)
+	c.preparing.Go(func() { c.prepare(query) })
 	return nil
 }
 
@@ -60,8 +64,12 @@ func (c *stmts) prepare(query string) {
 
 func (c *stmts) close() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.closed = true
+	c.mu.Unlock()
+	// Unlocked, as a statement being prepared takes the lock when done.
+	c.preparing.Wait()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	for _, st := range c.m {
 		if st != nil {
 			_ = st.Close()
