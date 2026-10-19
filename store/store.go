@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"iter"
 	"time"
 )
 
@@ -22,8 +23,10 @@ type Store interface {
 	DB() *sql.DB
 
 	// Load returns a stream's events in the range, in version order, or
-	// newest first when r.Newest is set.
-	Load(ctx context.Context, stream StreamRef, r Range) ([]Record, error)
+	// newest first when r.Newest is set. It reads them while the sequence
+	// is ranged over, holding a connection until the loop ends; a failure
+	// is the sequence's last pair, with a zero Record.
+	Load(ctx context.Context, stream StreamRef, r Range) iter.Seq2[Record, error]
 
 	// Event returns the event at the position (ErrUnknownPosition when
 	// there is none, or its stream was deleted).
@@ -533,6 +536,18 @@ type Skipped struct {
 type Snapshot struct {
 	Version uint64
 	Data    []byte
+}
+
+// Collect reads a sequence of records, as Load returns, into a slice.
+func Collect(records iter.Seq2[Record, error]) ([]Record, error) {
+	var rs []Record
+	for r, err := range records {
+		if err != nil {
+			return nil, err
+		}
+		rs = append(rs, r)
+	}
+	return rs, nil
 }
 
 // Range selects a stream's events by version.

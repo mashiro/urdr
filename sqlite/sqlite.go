@@ -16,6 +16,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"iter"
 	"math"
 	"net/url"
 	"slices"
@@ -151,12 +152,38 @@ const recordColumns = `position, stream_type, stream_id, version, recorded_at, d
 	command, run_id, caused_by, correlation_id, actor`
 
 func scanRecord(rows interface{ Scan(...any) error }, r *store.Record) error {
-	m := &r.Metadata
-	var at int64
-	err := rows.Scan(&r.Position, &r.Stream.Type, &r.Stream.ID, &r.Version, &at, &r.Data, &r.Case,
-		&r.TraceContext, &m.Command, &m.RunID, &m.CausedBy, &m.CorrelationID, &m.Actor)
-	r.RecordedAt = fromMicros(at)
+	sc := newRecordScanner()
+	err := sc.scan(rows)
+	*r = sc.rec
 	return err
+}
+
+// recordScanner scans rows of recordColumns into one record. Made once for
+// the rows of a query, it hands Scan the same pointers for each row rather
+// than new ones that escape to the heap, and reads the integers as int64s,
+// which database/sql would otherwise convert to uint64 through a string.
+type recordScanner struct {
+	rec                             store.Record
+	position, version, at, causedBy int64
+	args                            []any
+}
+
+func newRecordScanner() *recordScanner {
+	sc := &recordScanner{}
+	r, m := &sc.rec, &sc.rec.Metadata
+	sc.args = []any{&sc.position, &r.Stream.Type, &r.Stream.ID, &sc.version, &sc.at, &r.Data, &r.Case,
+		&r.TraceContext, &m.Command, &m.RunID, &sc.causedBy, &m.CorrelationID, &m.Actor}
+	return sc
+}
+
+// scan reads the row into the scanner's record.
+func (sc *recordScanner) scan(rows interface{ Scan(...any) error }) error {
+	if err := rows.Scan(sc.args...); err != nil {
+		return err
+	}
+	sc.rec.Position, sc.rec.Version, sc.rec.Metadata.CausedBy = uint64(sc.position), uint64(sc.version), uint64(sc.causedBy)
+	sc.rec.RecordedAt = fromMicros(sc.at)
+	return nil
 }
 
 // querier runs statements: the store's database or a transaction, prepared
@@ -176,52 +203,68 @@ func queryRecords(ctx context.Context, q querier, limit int, query string, args 
 	}
 	defer func() { _ = rows.Close() }()
 	var records []store.Record
+	sc := newRecordScanner()
 	for (limit <= 0 || len(records) < limit) && rows.Next() {
-		var r store.Record
-		if err := scanRecord(rows, &r); err != nil {
+		if err := sc.scan(rows); err != nil {
 			return nil, err
 		}
-		records = append(records, r)
+		records = append(records, sc.rec)
 	}
 	return records, rows.Err()
 }
 
 // Load implements store.Store.
-func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range) ([]store.Record, error) {
-	if r.After > math.MaxInt64 {
-		return nil, nil
-	}
-	if r.Before > math.MaxInt64 {
-		r.Before = 0
-	}
-	order := "ASC"
-	if r.Newest {
-		order = "DESC"
-	}
-	// The limit is applied while reading, which stops SQLite walking the
-	// index, rather than in the statement: a limit the caller chooses
-	// would make a statement for each, each prepared and kept.
-	where := ` FROM urdr_events
-		WHERE stream_type = ? AND stream_id = ? AND version > ? AND (? = 0 OR version < ?)
-		ORDER BY version ` + order
-	args := []any{stream.Type, stream.ID, int64(r.After), int64(r.Before), int64(r.Before)}
-	if !r.DataOnly {
-		return queryRecords(ctx, s.reader(ctx), r.Limit, `SELECT `+recordColumns+where, args...)
-	}
-	rows, err := s.reader(ctx).QueryContext(ctx, `SELECT version, data`+where, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var records []store.Record
-	for (r.Limit <= 0 || len(records) < r.Limit) && rows.Next() {
-		rec := store.Record{Stream: stream}
-		if err := rows.Scan(&rec.Version, &rec.Data); err != nil {
-			return nil, err
+func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range) iter.Seq2[store.Record, error] {
+	return func(yield func(store.Record, error) bool) {
+		if r.After > math.MaxInt64 {
+			return
 		}
-		records = append(records, rec)
+		if r.Before > math.MaxInt64 {
+			r.Before = 0
+		}
+		order := "ASC"
+		if r.Newest {
+			order = "DESC"
+		}
+		columns := recordColumns
+		if r.DataOnly {
+			columns = `version, data`
+		}
+		// The limit is applied while reading, which stops SQLite walking the
+		// index, rather than in the statement: a limit the caller chooses
+		// would make a statement for each, each prepared and kept.
+		rows, err := s.reader(ctx).QueryContext(ctx, `SELECT `+columns+` FROM urdr_events
+			WHERE stream_type = ? AND stream_id = ? AND version > ? AND (? = 0 OR version < ?)
+			ORDER BY version `+order, stream.Type, stream.ID, int64(r.After), int64(r.Before), int64(r.Before))
+		if err != nil {
+			yield(store.Record{}, err)
+			return
+		}
+		defer func() { _ = rows.Close() }()
+		var sc *recordScanner
+		for n := 0; (r.Limit <= 0 || n < r.Limit) && rows.Next(); n++ {
+			if sc == nil {
+				sc = newRecordScanner()
+				if r.DataOnly {
+					sc.args = []any{&sc.version, &sc.rec.Data}
+				}
+			}
+			if err := sc.scan(rows); err != nil {
+				yield(store.Record{}, err)
+				return
+			}
+			rec := sc.rec
+			if r.DataOnly {
+				rec = store.Record{Stream: stream, Version: uint64(sc.version), Data: sc.rec.Data}
+			}
+			if !yield(rec, nil) {
+				return
+			}
+		}
+		if err := rows.Err(); err != nil {
+			yield(store.Record{}, err)
+		}
 	}
-	return records, rows.Err()
 }
 
 // Event implements store.Store.

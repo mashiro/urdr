@@ -421,7 +421,7 @@ func (s *Service) ReadStream(ctx context.Context, req *urdrv1.ReadStreamRequest)
 		limit = defaultPage
 	}
 	ref := store.StreamRef{Type: req.GetStreamType(), ID: req.GetStreamId()}
-	records, err := s.store.Load(ctx, ref, store.Range{After: req.GetAfter(), Before: req.GetBefore(), Newest: req.GetNewest(), Limit: limit})
+	records, err := store.Collect(s.store.Load(ctx, ref, store.Range{After: req.GetAfter(), Before: req.GetBefore(), Newest: req.GetNewest(), Limit: limit}))
 	if err != nil {
 		return nil, engine.Failure(err)
 	}
