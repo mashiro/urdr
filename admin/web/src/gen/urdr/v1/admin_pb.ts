@@ -1064,7 +1064,8 @@ export const GetStreamStateRequestSchema: GenMessage<GetStreamStateRequest> = /*
 export type GetStreamStateResponse = Message<"urdr.v1.GetStreamStateResponse"> & {
   /**
    * The state in JSON: as the stream type encodes its snapshots when that
-   * is JSON, or else as encoding/json writes it (its exported fields).
+   * is JSON for both this state and the previous one, or else as
+   * encoding/json writes them (their exported fields).
    *
    * @generated from field: string json = 1;
    */

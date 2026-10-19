@@ -1018,12 +1018,12 @@ upcast, in proto3 JSON (`AdminEvent.json`, e.g.
 `{"itemAdded": {"sku": "a", "quantity": 1}}`), so that a client needs no
 copy of the protos. `GetStreamState` folds the events of a stream, of a
 type `AdminStreams` names, up to a version (the latest with 0) as
-`Stream.StateAt` does and returns the state in JSON, as `SnapshotWith`
-encodes it when that is JSON and as `encoding/json` writes it otherwise
-(its exported fields, so a proto message in it shows as `{}`), with the
-version it is at and the state before that version's event
-(`previous_json`, the initial state for version 1), so that a client shows
-what each event changed; a stream without events or a version past its
+`Stream.StateAt` does and returns the state with the version it is at
+and the state before that version's event (`previous_json`, the initial
+state for version 1), so that a client shows what each event changed.
+Both are in JSON, as `SnapshotWith` encodes them when that is JSON for
+both, and as `encoding/json` writes them otherwise (their exported
+fields, so a proto message in them shows as `{}`); a stream without events or a version past its
 last is NotFound. `ListScheduledCommands` lists the scheduled commands, the next
 to run first (`next_at`, which is when a failed one is tried again), each
 with its message in JSON when `AdminStreams` names every stream type the

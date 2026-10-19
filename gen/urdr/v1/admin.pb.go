@@ -3315,7 +3315,8 @@ type GetStreamStateResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	// The state in JSON: as the stream type encodes its snapshots when that
-	// is JSON, or else as encoding/json writes it (its exported fields).
+	// is JSON for both this state and the previous one, or else as
+	// encoding/json writes them (their exported fields).
 	Json string
 	// The version the state is at.
 	Version uint64
