@@ -43,7 +43,9 @@ func (e *Engine) schedule(ctx context.Context) {
 		for _, s := range due {
 			e.fire(ctx, s)
 		}
-		if len(due) == BatchSize {
+		// Running them changed when they are next due (put off, or claimed
+		// still when a run was cut short): next is out of date.
+		if len(due) > 0 {
 			continue
 		}
 		wait := maxScheduleWait
