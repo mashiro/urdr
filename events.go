@@ -77,31 +77,41 @@ func (s *Stream[S, E]) exposed() exposure {
 					return "", "", 0, err
 				}
 			}
-			after, err := s.stateJSON(id, state)
+			out, err := s.statesJSON(id, state, before)
 			if err != nil {
 				return "", "", 0, err
 			}
-			previous, err := s.stateJSON(id, before)
-			if err != nil {
-				return "", "", 0, err
-			}
-			return after, previous, at, nil
+			return out[0], out[1], at, nil
 		},
 	}
 }
 
-// stateJSON returns a stream's state in JSON: the snapshots' encoding when
-// it is JSON, which shows what encoding/json cannot, such as a proto
-// message's fields, and encoding/json's otherwise.
-func (s *Stream[S, E]) stateJSON(id string, state S) (string, error) {
-	data, err := s.encodeState(state)
-	if err != nil || !json.Valid(data) {
-		data, err = json.Marshal(state)
+// statesJSON returns a stream's states in JSON, each the same way, so that
+// they compare: the snapshots' encoding when it is JSON for every one,
+// which shows what encoding/json cannot, such as a proto message's fields,
+// and encoding/json's otherwise.
+func (s *Stream[S, E]) statesJSON(id string, states ...S) ([]string, error) {
+	out := make([]string, len(states))
+	for i, state := range states {
+		data, err := s.encodeState(state)
+		if err != nil || !json.Valid(data) {
+			out = nil
+			break
+		}
+		out[i] = string(data)
 	}
-	if err != nil {
-		return "", connect.Errorf(connect.CodeFailedPrecondition, "%s's state does not encode as JSON: %v", s.ref(id), err)
+	if out != nil {
+		return out, nil
 	}
-	return string(data), nil
+	out = make([]string, len(states))
+	for i, state := range states {
+		data, err := json.Marshal(state)
+		if err != nil {
+			return nil, connect.Errorf(connect.CodeFailedPrecondition, "%s's state does not encode as JSON: %v", s.ref(id), err)
+		}
+		out[i] = string(data)
+	}
+	return out, nil
 }
 
 // EventService lets other services follow the events of the stream types it

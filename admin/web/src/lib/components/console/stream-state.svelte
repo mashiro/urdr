@@ -36,7 +36,7 @@ application's admin server can. -->
 	{#if folded === undefined}
 		<div>
 			<Button variant="outline" size="sm" disabled={loading} onclick={load}>
-				<BoxIcon />{loading ? 'Reading the state' : `Show the state at version ${count(version)}`}
+				<BoxIcon />{loading ? 'Reading the state' : `Show what version ${count(version)} changed`}
 			</Button>
 		</div>
 	{:else}
@@ -58,12 +58,12 @@ application's admin server can. -->
 						</Table.Row>
 					</Table.Header>
 					<Table.Body>
-						{#each changes as c (c.path)}
+						{#each changes as c, n (n)}
 							<Table.Row>
 								<Table.Cell class="ps-4 align-top font-mono">{c.path || 'The state'}</Table.Cell>
 								{#each [c.before, c.after] as v, i (i)}
 									<Table.Cell class="max-w-[24rem] align-top font-mono break-all whitespace-normal {i ? 'pe-4' : ''}">
-										{#if v === undefined}<span class="text-muted-foreground">none</span>{:else}{v}{/if}
+										{#if v === undefined}<span class="text-muted-foreground">absent</span>{:else}{v}{/if}
 									</Table.Cell>
 								{/each}
 							</Table.Row>
