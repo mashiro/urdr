@@ -2,8 +2,9 @@
 
 Guidance for coding agents working on urdr. Read [README.md](README.md)
 first; [docs/SPEC.md](docs/SPEC.md) says what urdr does and why, and
-[docs/API.md](docs/API.md) is the developer API. The code and those two
-documents must agree.
+[docs/API.md](docs/API.md) is the developer API, and
+[docs/OPERATIONS.md](docs/OPERATIONS.md) says what failures leave behind
+and how to back up and restore. The code and those documents must agree.
 
 ## Decisions the owner made
 
@@ -55,6 +56,11 @@ with mise; they are scripts in `mise-tasks/`.
   on the one named), and drives it over HTTP with the k6 script
   `tests/load/cart.js`, printing each operation's req/s and latency
   percentiles at each concurrency level. `test` and `check` do not run it.
+- `mise run crash [rounds]`: kills a child process running commands,
+  reactions and timers again and again, on PostgreSQL and on SQLite, and
+  checks what the database holds afterwards (`tests/crash_load_test.go`).
+  `test` and `check` do not run it; the crash tests at fixed points
+  (`tests/crash_test.go`) are part of `test`.
 - `mise run build`: builds the `urdr` and `protoc-gen-urdr` commands into
   `bin/`; run `urdr` as `./bin/urdr`.
 - `mise run gen`: regenerates the Go code after a `.proto` change.
@@ -128,9 +134,10 @@ These rules are in docs/API.md; keep new API consistent with them:
 
 - An API change updates, in the same commit or series: the code, its
   tests, docs/API.md (and the package table in §12 for new names),
-  docs/SPEC.md when behaviour changes, `cmd/protoc-gen-urdr` when the
-  generated code is affected, and `examples/cart` so that it still uses
-  the API as documented.
+  docs/SPEC.md when behaviour changes, docs/OPERATIONS.md when what a
+  failure leaves behind or what a backup must hold changes,
+  `cmd/protoc-gen-urdr` when the generated code is affected, and
+  `examples/cart` so that it still uses the API as documented.
 - Behaviour that touches the database is tested on both adapters: the
   `urdr` package's tests, in `tests/`, run on PostgreSQL and on SQLite
   (see `testStore` in `tests/account_test.go`), and each adapter has its

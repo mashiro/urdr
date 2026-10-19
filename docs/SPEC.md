@@ -162,9 +162,13 @@ background work has caught up.
 - **Reactors** run in the background like background projections, and do
   side effects (e.g. send a confirmation email when an order is placed).
   Delivery is at least once with retries, so a reactor must tolerate a
-  repeat; its position is recorded only after it succeeds. A reactor can
-  run in partitions by stream, so that streams are reacted to at the same
-  time and a failing reaction holds up only its own partition.
+  repeat; its position is recorded only after it succeeds. A reaction
+  can ask for an idempotency key for each of its side effects, to give
+  the external service: the same on every repeat, and derived from the
+  event's identity, not its position, so that it stays unique after a
+  restore. A reactor can run in partitions by stream, so that streams are
+  reacted to at the same time and a failing reaction holds up only its
+  own partition.
 - **Process managers** react to events by issuing commands, possibly after
   a timer (e.g. after an order is placed, reduce the stock). The commands
   carry ids derived from the triggering event, so a retried reaction does
@@ -255,6 +259,20 @@ Not built now; the design only keeps it open:
   is a row in the database, claimed the same way by a process running the
   projection or reactor, which extends its claim while it runs; the admin
   service never reaches a process directly.
+
+## 10. Failures and backups
+
+Everything urdr stores, it stores in one transaction with what depends on
+it, so a process stopping at any point leaves each command and
+projection batch done or not done at all, and a reaction whose progress
+was not stored to be reacted to again, its side effects outside the
+database with it; the application goes on from there when it runs
+again. A failure to decide (an outage, a lost race) is never recorded as
+a command's outcome. A backup is one consistent copy of the whole
+database, urdr's tables and the application's together; on PostgreSQL, a
+logical dump restored into another cluster needs its transaction ids
+moved past the dump's, which the adapter checks for when it migrates.
+[OPERATIONS.md](OPERATIONS.md) details all of it.
 
 ## Not in scope
 

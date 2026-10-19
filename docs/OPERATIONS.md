@@ -1,0 +1,306 @@
+# urdr — Failures and recovery
+
+What a process stopping, a database or service outage, or a restore from a
+backup leaves behind, what urdr does about it, and what the application
+and its operators do. [SPEC.md](SPEC.md) says what urdr guarantees and
+[API.md](API.md) how an application uses it; this document follows those
+guarantees through failures. The tests named here run on PostgreSQL and
+on SQLite, except where they are about one of them.
+
+## 1. A process stopping
+
+A process can stop at any point: killed, out of memory, the machine
+losing power. Everything urdr stores, it stores in one database
+transaction with what depends on it, so a transaction either happened
+with all of it or did not happen. What matters is which side of a commit
+the process stopped on.
+
+| Where the process stopped | What the database holds | What happens next |
+| --- | --- | --- |
+| A command, before its transaction commits (deciding, or inside the transaction, inline projections included) | Nothing of it: no events on any of its streams, no outcome under its id, no row of an inline projection | The client got no response and sends the command again with its id; it runs once |
+| A command, after its transaction commits and before the client got the response | Its events, its outcome under its id and the inline projections' rows, together | Sent again with its id, it returns the recorded outcome (the same versions, position and state, or the same rejection) and does not run again |
+| A background projection, applying a batch | Its tables and its position change in one transaction: both or neither | It applies the batch again from its last position |
+| A reaction, after its side effects and before its progress is stored | The commands it sent (each in its own transaction), not its timers, nor its position | The reactor reacts to the event again: its side effects outside the database are repeated (§3), the commands it sends replay their outcomes, and its timer changes are stored once |
+| A reaction's progress, inside its transaction | Nothing of that transaction: the timer changes and the position go together | As above |
+| A timer's (or a scheduled) command, after its transaction commits and before it is cleared | The command's events and outcome; the scheduled command, claimed by the stopped process | The claim runs out after a minute; then the command runs again under its id, replays its outcome, and is cleared. If the timer was moved or canceled meanwhile, the old command is gone and only the new one runs |
+| A subscriber, after handling an event and before saving its position | The subscriber's own store decides | It handles the event again |
+
+A timer's command that is running when its timer is moved or canceled
+finishes; what it did is not undone. When it ends, whether it succeeded
+or failed, urdr clears or puts off only the command it claimed, so the
+command that replaced it, or a command a request scheduled again under
+the same id, is left as it is, and a canceled command that failed is not
+tried again.
+
+Tests: `tests/crash_test.go` kills a child process (SIGKILL) at the
+points of a command, a reaction and a timer's command, and checks the
+database and what a new process does;
+`mise run crash` kills it again and again at random moments while it runs
+commands, reactions and timers, then sends every command again and checks
+that each ran once, that the inline projection matches the events, and
+that every event was reacted to. `tests/timer_run_test.go` replaces and
+cancels timers while their commands run.
+
+### The client's side
+
+A client that sends a command with an id (`WithCommandID`) and gets no
+response, or an error that is not a decision (below), sends it again with
+the same id until it gets an answer: the command runs at most once, and
+the answer is the first run's. A command without an id is not
+deduplicated: sending it again may run it twice. Ids are kept forever by
+default; `WithCommandIDRetention` keeps them for a while, and a client must
+stop retrying well within that time.
+
+### How durable a commit is
+
+On PostgreSQL a commit is durable as the server's `synchronous_commit`
+says (`on` by default: it survives the server crashing).
+
+The SQLite adapter runs in WAL mode with `synchronous=NORMAL`: a commit
+survives the process stopping, but the operating system crashing or the
+machine losing power can lose the last commits, whose clients may have
+been told they succeeded. The database stays consistent; it is as if
+those commands had never run.
+
+## 2. Outages and decisions
+
+urdr tells a command's decision from a failure to decide. A decision is
+recorded under the command's id and returned to every retry; a failure is
+not recorded, so the command runs again when sent again.
+
+| What happened | The client gets | Recorded under the id |
+| --- | --- | --- |
+| The handler or `Load` returned a `*connect.Error` with a decision's code (`InvalidArgument`, `FailedPrecondition`, `PermissionDenied`, `NotFound`, `AlreadyExists`, …) | That error | Yes |
+| A unique value an inline projection keeps is taken | `AlreadyExists` | Yes |
+| A stream of the command was deleted | `FailedPrecondition` | Yes |
+| The handler returned any other error, or a `*connect.Error` with `Unavailable`, `Internal`, `Unknown`, `Aborted`, `Canceled` or `DeadlineExceeded` | `Internal`, or that code | No |
+| `Load` returned an error that is not a `*connect.Error` | `Unavailable` | No |
+| The database failed: a lost connection, a timeout, a busy SQLite file | `Internal` (or `Canceled`, `DeadlineExceeded` when the request's context ended) | No |
+| The database failed after the transaction committed (the result was lost on the way back) | `Internal` | Yes, by the commit: a retry replays it |
+| The command lost the race for its stream too many times in a row | `Aborted` | No |
+| A rejection could not be recorded (the database failed) | `Internal` | No: a retry decides again, on the state then |
+| The authorization check (`WithAuthorization`) denied or failed, for a request | Its error | No (for a command a reaction sends or a timer runs, a denial is recorded) |
+
+So a handler or `Load` returns a `*connect.Error` only for what is a
+decision about the command, and anything else for what may pass. On
+PostgreSQL a cut connection rolls the transaction back; on SQLite a
+command waits up to ten seconds for another connection's write lock,
+whatever its context's deadline, before failing.
+
+The same split holds in the background: a command a reaction sends
+(`Send`) returns a decision as `rejected` and a failure as `err`, which the
+reaction returns to be retried; a scheduled command that fails is put off
+(from a second, doubling up to an hour) and runs again under its id; a
+background projection's handler returning `Unavailable`, or the database
+failing, is retried with backoff, and any other error stops the
+projection until an operator resumes or skips (API.md §4).
+
+Tests: `tests/outage_test.go` fails the database before and after a
+commit, fails recording a rejection, cuts a PostgreSQL connection inside a
+command's transaction and holds SQLite's write lock, fails `Load` and
+handlers in requests, and fails `Load` in reactions and scheduled
+commands.
+
+## 3. Side effects outside the database
+
+What a reaction does outside urdr's database (sending a mail, charging a
+card, calling another service) cannot commit with the reaction's
+progress. urdr reacts to each event at least once, so such an effect can
+happen more than once for one event:
+
+- the process stops, or the database fails, after the effect and before
+  the reaction's progress is stored (§1);
+- the reaction fails after the effect (a later call in it fails) and is
+  retried;
+- an operator retries an event the reactor skipped (`Retry`, `urdr
+  retry`);
+- the reactor's partitions change (`WithPartitions`: some events are
+  reacted to again), two versions of the application run side by side in
+  a rolling deploy with different partitions, or the reactor is renamed
+  (a new name starts from the first event);
+- a process loses its database connection while it reacts, so that
+  another process takes the reactor over and reacts to the same events.
+
+The same holds for a subscriber (`subscriber.Run`) and for a background
+projection that writes anywhere but its transaction.
+
+What does not repeat: commands a reaction sends or schedules carry ids
+derived from the event, so they run once however often the reaction runs;
+a handler (`Decide`) does nothing but decide; and timers are changed with
+the reaction's progress.
+
+### Idempotency keys
+
+An external service that takes an idempotency key drops a request whose
+key it has seen. `Envelope.IdempotencyKey(effect)` (and so a `Reaction`'s)
+gives a key for one effect of handling an event: the same each time the
+event is handled, in any process and after any of the repeats above, and
+different for another event or another effect. `effect` names the kind of
+effect, so that one event's mail and its payment get different keys:
+
+```go
+urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
+	func(ctx context.Context, r urdr.Reaction[*orderv1.OrderEvent], placed *orderv1.Placed) error {
+		return mailer.Send(ctx, mail.Message{
+			To:             placed.GetEmail(),
+			IdempotencyKey: r.IdempotencyKey("order-confirmation"),
+		})
+	})
+```
+
+A subscriber gets the same key for the same event with
+`subscriber.IdempotencyKey(e, effect)`.
+
+The key is a UUID derived from the effect and the event's identity: the
+run of the command that appended it, its stream and its version. It does
+not use the event's position: after a restore from a backup (§4), new
+events take the positions of the events lost since, but they come from
+new runs, so their keys differ from those of the effects already done.
+
+A service keeps the keys it has seen for a while (a day, say). A reaction
+retried after that, or an event retried long after it was skipped, can
+repeat the effect. For a service that takes no key, the application can
+record the keys it has acted on in a table of its own, check it before
+the effect and write it after: that narrows the window to the effect
+itself, but cannot close it.
+
+## 4. Backing up and restoring
+
+### What a backup holds
+
+urdr's guarantees rest on its tables agreeing with each other and with the
+application's tables, so a backup holds all of them as of one moment, in
+one consistent copy of the database. Never back up or restore some tables
+apart from the others.
+
+| Table | What it keeps | Lost or out of step, then |
+| --- | --- | --- |
+| `urdr_events` | The events | Everything else is derived from them |
+| `urdr_commands` | Command ids' outcomes | Commands sent again run again; reactions' and timers' commands too |
+| `urdr_projections` | The positions of background projections and of reactors (and their partitions) | Projections apply events again onto their tables; reactors react to every event again, repeating their side effects |
+| `urdr_reactors` | The names a reactor records its positions under | Repartitioning starts from the wrong place |
+| `urdr_schedule` | Scheduled commands and timers' commands | They never run |
+| `urdr_timers` | Each timer's last change | Reacting to events again brings back canceled timers |
+| `urdr_skipped`, `urdr_failures` | What projections and reactors gave up on or fail on | Skipped events are no longer listed to retry |
+| `urdr_deleted`, `urdr_gone` (PostgreSQL) | Deleted streams, and where their events were in the order | A deleted stream's id can be appended to again |
+| `urdr_snapshots` | Snapshots | Nothing: states are folded from the events again |
+| `urdr_requests`, `urdr_registry` | Operators' requests, what the application registered | The console's history; the registry is recorded again when the application runs |
+| The application's tables | Inline and background projections' read models, anything else | An inline projection out of step with the events, or a background one with its position |
+
+### SQLite
+
+- **Online**, while the application runs: `VACUUM INTO` writes a copy of
+  the whole database as one read transaction sees it, without stopping
+  writers (WAL mode):
+
+  ```sh
+  sqlite3 app.db "VACUUM INTO '/backups/app-$(date +%Y%m%dT%H%M%S).db'"
+  ```
+
+  The application can run the same statement on its own `*sql.DB`.
+  (`sqlite3 app.db ".backup ..."` works too, but starts over when another
+  connection writes meanwhile, so it may not finish under load.) Litestream and
+  similar tools copy the WAL continuously.
+- **Offline**: stop the application and copy `app.db` together with its
+  `-wal` file, if there is one.
+- Do not copy `app.db` alone while the application runs: commits still in
+  the WAL file would be missing.
+- **Restoring**: stop the application, remove `app.db` and its `-wal` and
+  `-shm` files, put the copy in its place, and start the application.
+
+`tests/backup_test.go` copies a database with `VACUUM INTO` while commands
+run and checks that the copy holds each command's events, outcome and
+inline rows together or none of them, and that the application goes on
+from it.
+
+### PostgreSQL
+
+- **Physical backups** are the way: `pg_basebackup` with WAL archiving
+  (and point-in-time recovery), or a managed service's snapshots. A
+  restored physical backup is the cluster as it was, transaction ids
+  included.
+- **Logical dumps** (`pg_dump`) of the whole database are consistent too,
+  but restoring one into another cluster needs one more step, as does
+  moving the database to another cluster with logical replication. urdr orders
+  events by the id of the transaction that appended them, and a new
+  cluster's transaction ids start below the ones the dump recorded, so
+  the events appended after the restore would sort before the old ones
+  and no projection, reactor or subscriber would ever read them. `Migrate`
+  refuses such a database with `postgres.ErrTxIDsBehind`, naming the
+  largest id recorded. Before starting the application, move the cluster's
+  transaction id epoch past that id (this is cluster-wide, and needs the
+  server stopped and access to its data directory, which managed services
+  do not give):
+
+  ```sh
+  largest=...  # the largest id recorded, which the error names
+  echo $(( largest / 4294967296 + 1 ))  # the epoch past it
+  pg_ctl stop -D "$PGDATA"
+  pg_resetwal --epoch=<that number> -D "$PGDATA"
+  pg_ctl start -D "$PGDATA"
+  ```
+
+  Restoring a dump into the cluster it came from, or into one that has run
+  more transactions since, needs nothing more.
+
+### Restoring an earlier state
+
+Whatever happened after the backup is gone: events, outcomes, timers.
+What has left the database since may disagree with it:
+
+- **Clients** that were told a command succeeded after the backup may send
+  it again with its id: it runs again, which is what they want.
+- **Side effects** done for the lost events (mails) stay done. The events
+  that take their place have other idempotency keys (§3), so their effects
+  are not dropped as repeats.
+- **Positions** handed out after the backup would be given again to new
+  events. Before the application starts, move the counter past every
+  position handed out before the restore, e.g. by a million, so that no
+  position anyone saw names another event:
+
+  ```sql
+  -- PostgreSQL
+  SELECT setval(pg_get_serial_sequence('urdr_events', 'position'),
+    nextval(pg_get_serial_sequence('urdr_events', 'position')) + 1000000);
+  -- SQLite
+  UPDATE sqlite_sequence SET seq = seq + 1000000 WHERE name = 'urdr_events';
+  ```
+
+  A subscriber whose saved position was a lost event's: on PostgreSQL it
+  gets `InvalidArgument` (`subscriber.Run` returns it), since no event has
+  the position; set its position back to one it handled that the restored
+  database has, since it tolerates repeats. SQLite accepts any position up
+  to the last one handed out: with the counter moved, the subscriber goes
+  on from its position and gets every new event, and nothing tells it that
+  it was ahead. Without the counter moved, new events take the lost
+  positions, and a subscriber past them goes on from its position once it
+  is handed out again, missing the new events before it.
+
+### Checking a restored database
+
+1. Start the application. `Migrate` succeeds (on PostgreSQL, after the
+   transaction id check above).
+2. `urdr status` (or the console): every background projection and
+   reactor catches up, none stops, and the overdue scheduled commands run.
+   `urdr skipped <name>` and `urdr scheduled` list what was skipped and
+   what is scheduled as of the backup.
+3. These queries return no rows:
+
+   ```sql
+   -- An accepted outcome without its event (unless one of its streams
+   -- was deleted: deleting a stream keeps the outcomes).
+   SELECT key FROM urdr_commands c WHERE rejection IS NULL AND position > 0
+     AND NOT EXISTS (SELECT 1 FROM urdr_events e WHERE e.position = c.position);
+   -- A projection or reactor past the last event (unless the last events'
+   -- streams were deleted; on PostgreSQL, urdr_gone keeps their positions).
+   SELECT name FROM urdr_projections WHERE position > (SELECT coalesce(max(position), 0) FROM urdr_events);
+   -- A timer's command whose timer's last change is missing.
+   SELECT key FROM urdr_schedule s WHERE timer IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM urdr_timers t WHERE t.timer = s.timer);
+   ```
+
+4. Send again a command whose id is in the backup: it is replayed, with
+   no new event.
+5. Check the application's inline projections against the events, as the
+   application knows how (rebuilding a copy, or comparing totals); a
+   projection that can be rebuilt (`WithReset`) can simply be rebuilt.

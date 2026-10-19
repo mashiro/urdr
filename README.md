@@ -123,6 +123,9 @@ whole example is [examples/cart](examples/cart).
   scope.
 - [docs/API.md](docs/API.md): the developer API, section by section, from
   the proto to testing and the adapter contract.
+- [docs/OPERATIONS.md](docs/OPERATIONS.md): what a crash or an outage
+  leaves behind and what urdr does about it, side effects outside the
+  database, and backing up and restoring.
 - [examples/cart](examples/cart): a shopping cart using the API, with its
   tests.
 
@@ -144,6 +147,7 @@ The tools (Go, buf, golangci-lint, k6) are pinned in [mise.toml](mise.toml);
 | `mise run test [packages]` | Starts the test PostgreSQL if needed, runs the tests on it, then `./tests` again on SQLite |
 | `mise run bench [flags]` | Runs the benchmarks in `tests/bench_test.go` on the test PostgreSQL and on SQLite (not part of `check`); flags go to `go test`, e.g. `-bench=Execute -count=6` |
 | `mise run load [postgres\|sqlite] [flags]` | Starts the example on a fresh test PostgreSQL database and on SQLite (or the one named) and load-tests it over HTTP with k6 (`tests/load/cart.js`; not part of `check`); flags go to `k6 run`, e.g. `-e VUS=1,16 -e DURATION=1m` |
+| `mise run crash [rounds]` | Kills the application again and again (50 times by default) while it runs commands, reactions and timers, on the test PostgreSQL and on SQLite, then checks that nothing was lost or done twice (`tests/crash_load_test.go`; not part of `check`) |
 | `mise run gen` | Generates the Go code from the protos (`buf generate`; the plugins run locally with `go tool`) |
 | `mise run gen:check` | Fails if the generated code is not what the protos generate |
 | `mise run lint:go` | golangci-lint: vet, formatting, and exhaustive switches over event unions |
