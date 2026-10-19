@@ -11,7 +11,7 @@
 	import AppSidebar from '#lib/components/console/app-sidebar.svelte';
 	import Failure from '#lib/components/console/failure.svelte';
 	import { minor, served } from '#lib/api.js';
-	import { hashQuery, links } from '#lib/links.js';
+	import { links } from '#lib/links.js';
 	import { every, live } from '#lib/live.svelte.js';
 
 	let { children }: { children: Snippet } = $props();
@@ -22,6 +22,7 @@
 
 	const crumbs = $derived.by((): Crumb[] => {
 		const p = page.params;
+		if (page.error) return [{ label: page.status === 404 ? 'Not found' : 'Error' }];
 		switch (page.route.id) {
 			case '/projections':
 				return [{ label: 'Projections' }];
@@ -34,7 +35,7 @@
 			case '/skipped':
 				return [{ label: 'Skipped events' }];
 			case '/streams': {
-				const q = hashQuery(page.url);
+				const q = page.url.searchParams;
 				const type = q.get('type');
 				const id = q.get('id');
 				if (type && id)

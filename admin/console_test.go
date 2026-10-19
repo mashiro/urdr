@@ -86,6 +86,9 @@ func TestConsoleServesItsFilesAtThePrefix(t *testing.T) {
 	if res, _ := get(t, srv.URL+"/ops/console"); res.Request.URL.Path != "/ops/console/" {
 		t.Errorf("/ops/console went to %s, want /ops/console/", res.Request.URL.Path)
 	}
+	if res, _ := get(t, srv.URL+"/ops/console/_app/missing.js"); res.StatusCode != http.StatusNotFound {
+		t.Errorf("/ops/console/_app/missing.js: %s, want 404", res.Status)
+	}
 	if res, _ := get(t, srv.URL+"/ops/consoleindex.html"); res.StatusCode != http.StatusNotFound {
 		t.Errorf("/ops/consoleindex.html: %s, want 404", res.Status)
 	}
@@ -95,11 +98,89 @@ func TestConsoleServesItsFilesAtThePrefix(t *testing.T) {
 	}
 }
 
-func TestConsoleFindsNoOtherPath(t *testing.T) {
+func TestConsoleServesItsPagesAtPathsUnderThePrefix(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(admin.ConsoleHandler("/ops/console/"))
+	t.Cleanup(srv.Close)
+	_, top := get(t, srv.URL+"/ops/console/")
+
+	// Each page's URLs go up to the prefix; the API's address stays
+	// relative to the prefix.
+	for path, up := range map[string]string{
+		"/ops/console/projections":             "./",
+		"/ops/console/projections/":            "../",
+		"/ops/console/projections/cart_totals": "../",
+		"/ops/console/projections/a%2Fb":       "../",
+		"/ops/console/streams?type=cart":       "./",
+		"/ops/console/a/b/c":                   "../../",
+	} {
+		res, index := get(t, srv.URL+path)
+		if res.StatusCode != http.StatusOK || res.Header.Get("Content-Type") != "text/html; charset=utf-8" || res.Header.Get("Cache-Control") != "no-cache" {
+			t.Errorf("GET %s: %s %q %q", path, res.Status, res.Header.Get("Content-Type"), res.Header.Get("Cache-Control"))
+			continue
+		}
+		if want := strings.ReplaceAll(top, `="./`, `="`+up); index != want {
+			t.Errorf("GET %s:\n%s\nwant\n%s", path, index, want)
+		}
+		if !strings.Contains(index, `<meta name="urdr-api" content="../../" />`) {
+			t.Errorf("GET %s: the API's address is not relative to the prefix: %s", path, index)
+		}
+	}
+	if res, _ := get(t, srv.URL+"/ops/console/index.html"); res.Request.URL.Path != "/ops/console/" {
+		t.Errorf("/ops/console/index.html went to %s, want /ops/console/", res.Request.URL.Path)
+	}
+	if res, _ := get(t, srv.URL+"/ops/console/"+strings.Repeat("a/", 17)); res.StatusCode != http.StatusNotFound {
+		t.Errorf("a page 17 directories deep: %s, want 404", res.Status)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodHead, srv.URL+"/ops/console/projections/cart_totals", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = head.Body.Close()
+	if head.StatusCode != http.StatusOK || head.Header.Get("Content-Type") != "text/html; charset=utf-8" {
+		t.Errorf("HEAD a page: %s %q", head.Status, head.Header.Get("Content-Type"))
+	}
+	// A browser may leave a character such as "|" unescaped, beside an
+	// escaped "/" (Go's client would escape it).
+	rec := httptest.NewRecorder()
+	admin.ConsoleHandler("/ops/console/").ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ops/console/projections/a%2Fb|c", nil))
+	if want := strings.ReplaceAll(top, `="./`, `="../`); rec.Body.String() != want {
+		t.Errorf("GET /ops/console/projections/a%%2Fb|c:\n%s\nwant\n%s", rec.Body, want)
+	}
+	res, index := get(t, srv.URL+"/ops/console/a/b")
+	again, _ := get(t, srv.URL+"/ops/console/a/b", "If-None-Match", res.Header.Get("ETag"))
+	if again.StatusCode != http.StatusNotModified {
+		t.Errorf("a page again: %s, want 304", again.Status)
+	}
+	if other, _ := get(t, srv.URL+"/ops/console/a/b/c"); other.Header.Get("ETag") == res.Header.Get("ETag") {
+		t.Errorf("pages at different depths have the same ETag %s: %s", res.Header.Get("ETag"), index)
+	}
+}
+
+func TestConsoleServesItsPagesUnderTheRoot(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(admin.ConsoleHandler("/"))
 	t.Cleanup(srv.Close)
-	for _, path := range []string{"/projections", "/_app/", "/_app/immutable", "/../index.html", "/favicon.ico"} {
+	res, index := get(t, srv.URL+"/reactors/r")
+	if res.StatusCode != http.StatusOK || !strings.Contains(index, `<script src="../_app/boot.js">`) || !strings.Contains(index, `<meta name="urdr-api" content="./" />`) {
+		t.Errorf("GET /reactors/r: %s\n%s", res.Status, index)
+	}
+	// The router's base path is the directory above boot.js, wherever
+	// the console is served.
+	if res, boot := get(t, srv.URL+"/_app/boot.js"); res.StatusCode != http.StatusOK || !strings.Contains(boot, `base: new URL('..', document.currentScript.src).pathname.slice(0, -1)`) {
+		t.Errorf("boot.js: %s\n%s", res.Status, boot)
+	}
+}
+
+func TestConsoleFindsNoOtherFile(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(admin.ConsoleHandler("/"))
+	t.Cleanup(srv.Close)
+	for _, path := range []string{"/_app", "/_app/", "/_app/immutable", "/_app/immutable/missing.js", "/_app/x/y"} {
 		if res, _ := get(t, srv.URL+path); res.StatusCode != http.StatusNotFound {
 			t.Errorf("GET %s: %s, want 404", path, res.Status)
 		}

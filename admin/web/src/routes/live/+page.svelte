@@ -18,7 +18,7 @@
 	import * as Table from '#lib/components/ui/table/index.js';
 	import { admin, clock, count, denied, eventCase, message, notFound } from '#lib/api.js';
 	import { auth } from '#lib/auth.svelte.js';
-	import { hashQuery, links } from '#lib/links.js';
+	import { links } from '#lib/links.js';
 	import { live } from '#lib/live.svelte.js';
 	import type { AdminEvent } from '#gen/urdr/v1/admin_pb.js';
 
@@ -29,7 +29,7 @@
 	const every = 'every';
 
 	const readable = $derived(live.app?.streamTypes.filter((t) => t.readable) ?? []);
-	const type = $derived(hashQuery(page.url).get('type') ?? '');
+	const type = $derived(page.url.searchParams.get('type') ?? '');
 
 	let events = $state.raw<AdminEvent[]>([]);
 	let open = $state<bigint>();

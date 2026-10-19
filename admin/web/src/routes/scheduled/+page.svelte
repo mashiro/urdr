@@ -12,14 +12,14 @@
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 	import * as Table from '#lib/components/ui/table/index.js';
 	import { admin, ago, clock, count, pretty, served } from '#lib/api.js';
-	import { hashQuery, links } from '#lib/links.js';
+	import { links } from '#lib/links.js';
 	import { live } from '#lib/live.svelte.js';
 	import { Action } from '#lib/query.svelte.js';
 	import type { ScheduledCommand } from '#gen/urdr/v1/admin_pb.js';
 
 	const pageSize = 50;
-	const command = $derived(hashQuery(page.url).get('command') ?? '');
-	const reactor = $derived(hashQuery(page.url).get('reactor') ?? '');
+	const command = $derived(page.url.searchParams.get('command') ?? '');
+	const reactor = $derived(page.url.searchParams.get('reactor') ?? '');
 
 	let commands = $state.raw<ScheduledCommand[]>([]);
 	let error = $state.raw<unknown>();

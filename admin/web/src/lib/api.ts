@@ -5,6 +5,7 @@ import { createConnectTransport } from '@connectrpc/connect-web';
 import { timestampDate, type Timestamp, type Duration } from '@bufbuild/protobuf/wkt';
 import { AdminService } from '#gen/urdr/v1/admin_pb.js';
 import { untrack } from 'svelte';
+import { resolve } from '$app/paths';
 import { auth } from './auth.svelte.js';
 
 function meta(name: string): string {
@@ -27,13 +28,13 @@ const bearer: Interceptor = (next) => (req) => {
 	return next(req);
 };
 
-// admin calls the AdminService beside the console, on the same origin.
-// Binary, since an event's Any may hold a type only the server's
-// descriptors know.
+// admin calls the AdminService beside the console, on the same origin, at
+// the address index.html gives relative to the console's root. Binary,
+// since an event's Any may hold a type only the server's descriptors know.
 export const admin: Client<typeof AdminService> = createClient(
 	AdminService,
 	createConnectTransport({
-		baseUrl: new URL(meta('urdr-api') || './', location.href).href,
+		baseUrl: new URL(meta('urdr-api') || './', new URL(resolve('/'), location.href)).href,
 		useBinaryFormat: true,
 		interceptors: [bearer]
 	})

@@ -7,9 +7,10 @@ export default defineConfig({
 	plugins: [
 		tailwindcss(),
 		sveltekit({
-			// Written to admin/dist, which the admin package embeds.
-			adapter: adapter({ pages: '../dist', assets: '../dist', fallback: undefined }),
-			router: { type: 'hash' },
+			// Written to admin/dist, which the admin package embeds. The
+			// console is a single-page app: its Go handler serves index.html
+			// for each of its pages.
+			adapter: adapter({ pages: '../dist', assets: '../dist', fallback: 'index.html' }),
 			// A fixed name, so that building again changes nothing.
 			version: { name: 'console', pollInterval: 0 },
 			output: { bundleStrategy: 'single' }
