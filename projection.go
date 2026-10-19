@@ -384,10 +384,11 @@ func (p *Background) resumeHere() bool {
 	return true
 }
 
-// SkipFailed gives up on the event the projection stopped on: it records
-// it as skipped (Skipped lists it, Retry applies it later) and resumes
-// after it, in every process running it. It is FailedPrecondition when the
-// projection has not stopped. The requests list it as Resume's are.
+// SkipFailed gives up on the event the projection fails on, stopped on it
+// or retrying it: it records it as skipped (Skipped lists it, Retry
+// applies it later) and goes on after it, in every process running it. It
+// is FailedPrecondition when the projection does not fail on an event.
+// The requests list it as Resume's are.
 func (p *Background) SkipFailed(ctx context.Context) error {
 	return p.skipFailed(ctx, 0)
 }
@@ -396,13 +397,8 @@ func (p *Background) SkipFailed(ctx context.Context) error {
 // it is 0.
 func (p *Background) skipFailed(ctx context.Context, position uint64) error {
 	err := p.app.engine.Store.SkipFailed(ctx, p.name, position, ActorFrom(ctx))
-	switch {
-	case errors.Is(err, store.ErrNotStopped) && position != 0:
-		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has not stopped on the event at %d", p.name, position)
-	case errors.Is(err, store.ErrNotStopped):
-		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has not stopped", p.name)
-	case err != nil:
-		return engine.Failure(err)
+	if err != nil {
+		return skipFailedErr(err, "projection "+p.name, position)
 	}
 	p.app.engine.Advanced()
 	p.resumeHere()
@@ -478,6 +474,18 @@ func skipped(ctx context.Context, app *App, name string) ([]Skipped, error) {
 		out[i] = Skipped(r)
 	}
 	return out, nil
+}
+
+// skipFailedErr is the error of skipping what the named projection or
+// reactor partition fails on, at the position or any when it is 0.
+func skipFailedErr(err error, name string, position uint64) error {
+	switch {
+	case errors.Is(err, store.ErrNotFailing) && position != 0:
+		return connect.Errorf(connect.CodeFailedPrecondition, "%s does not fail on the event at %d", name, position).WithCause(err)
+	case errors.Is(err, store.ErrNotFailing):
+		return connect.Errorf(connect.CodeFailedPrecondition, "%s does not fail on an event", name).WithCause(err)
+	}
+	return engine.Failure(err)
 }
 
 // notSkipped is the NotFound error of Retry for an event that was not

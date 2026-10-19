@@ -490,14 +490,17 @@ export const ResumeProjectionResponseSchema: GenMessage<ResumeProjectionResponse
  */
 export type SkipFailedEventRequest = Message<"urdr.v1.SkipFailedEventRequest"> & {
   /**
+   * A background projection's name, or a reactor partition's as GetStatus
+   * names it.
+   *
    * @generated from field: string name = 1;
    */
   name: string;
 
   /**
-   * The event it stopped on, as GetStatus reports it (failing), so that an
-   * event it stopped on since is not skipped unseen; 0 for whichever it
-   * stopped on.
+   * The event it fails on, as GetStatus reports it (failing), so that an
+   * event it fails on since is not skipped unseen; 0 for whichever it
+   * fails on.
    *
    * @generated from field: uint64 position = 2;
    */
@@ -1427,7 +1430,8 @@ export const AdminService: GenService<{
     output: typeof ResumeProjectionResponseSchema;
   },
   /**
-   * Gives up on the event a background projection stopped on, and resumes.
+   * Gives up on the event a background projection or a reactor partition
+   * fails on, stopped on it or retrying it, and goes on after it.
    *
    * @generated from rpc urdr.v1.AdminService.SkipFailedEvent
    */

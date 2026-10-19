@@ -170,13 +170,25 @@ type Store interface {
 	Resume(ctx context.Context, projection, actor string) error
 
 	// SkipFailed, in one transaction and exclusively for the projection as
-	// Advance is: when the projection stopped on the event at the position
-	// (on any event when it is 0) and that event is the next it reads
-	// (ErrNotStopped otherwise), records the event as skipped with the
-	// failure's error, records the projection's position at it (forgetting
-	// the failure), records a RequestSkipFailed of the event by the actor
-	// that succeeded, and announces NoticeAdvanced and NoticeResumed.
+	// Advance is: when the projection fails on the event at the position
+	// (on any event when it is 0), stopped on it or retrying it, and that
+	// event is the next it reads (ErrNotFailing otherwise), records the
+	// event as skipped with the failure's error, records the projection's
+	// position at it (forgetting the failure), records a RequestSkipFailed
+	// of the event by the actor that succeeded, and announces
+	// NoticeAdvanced and NoticeResumed.
 	SkipFailed(ctx context.Context, projection string, position uint64, actor string) error
+
+	// SkipReaction, in one transaction and exclusively for the partition
+	// as React is: when the reactor partition is retrying the event at the
+	// position (any event when it is 0) and has not passed it
+	// (ErrNotFailing otherwise), records the event as skipped under the
+	// reactor's name with the failure's error, records the partition's
+	// position at it (forgetting the failure, and passing the other
+	// partitions' events before it, which the partition had not recorded
+	// yet), records a RequestSkipFailed of the event under the partition's
+	// name by the actor that succeeded, and announces NoticeResumed.
+	SkipReaction(ctx context.Context, reactor, partition string, position uint64, actor string) error
 
 	// Replay, in one transaction that holds back appends until it ends:
 	// runs reset, then passes every event of the stream types to apply, in
@@ -311,7 +323,9 @@ const (
 	// NoticeScheduled: a command was scheduled.
 	NoticeScheduled
 	// NoticeResumed: a stopped projection's failure was forgotten (Resume,
-	// SkipFailed, Reset, or passing the event).
+	// SkipFailed, Reset, or passing the event), or a projection or reactor
+	// partition that was retrying an event was made to skip it
+	// (SkipFailed, SkipReaction).
 	NoticeResumed
 	// NoticeRequested: work was requested (Request).
 	NoticeRequested
@@ -660,9 +674,12 @@ var (
 	ErrBehind = errors.New("urdr: a projection or reactor has not passed the stream's events")
 	// ErrNotSkipped is returned by Retry when the event was not skipped.
 	ErrNotSkipped = errors.New("urdr: the event was not skipped")
-	// ErrNotStopped is returned by Resume and SkipFailed when the
-	// projection has not stopped (on the event).
+	// ErrNotStopped is returned by Resume when the projection has not
+	// stopped.
 	ErrNotStopped = errors.New("urdr: the projection has not stopped")
+	// ErrNotFailing is returned by SkipFailed and SkipReaction when the
+	// projection or reactor partition does not fail on the event.
+	ErrNotFailing = errors.New("urdr: it does not fail on the event")
 	// ErrNotPending is returned by CancelRequest when the request is not
 	// pending.
 	ErrNotPending = errors.New("urdr: the request is not pending")

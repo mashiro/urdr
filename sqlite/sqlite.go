@@ -916,15 +916,15 @@ func (s *Store) SkipFailed(ctx context.Context, projection string, position uint
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var at uint64
 		var reason string
-		err := s.on(tx).QueryRowContext(ctx, `SELECT position, error FROM urdr_failures WHERE name = ? AND stopped`, projection).Scan(&at, &reason)
+		err := s.on(tx).QueryRowContext(ctx, `SELECT position, error FROM urdr_failures WHERE name = ?`, projection).Scan(&at, &reason)
 		if errors.Is(err, sql.ErrNoRows) {
-			return store.ErrNotStopped
+			return store.ErrNotFailing
 		}
 		if err != nil {
 			return err
 		}
 		if position != 0 && position != at {
-			return store.ErrNotStopped
+			return store.ErrNotFailing
 		}
 		from, err := projectionPosition(ctx, s.on(tx), projection)
 		if err != nil {
@@ -933,7 +933,7 @@ func (s *Store) SkipFailed(ctx context.Context, projection string, position uint
 		var next int64
 		err = s.on(tx).QueryRowContext(ctx, `SELECT position FROM urdr_events WHERE position > ? ORDER BY position LIMIT 1`, from).Scan(&next)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && uint64(next) != at {
-			return store.ErrNotStopped
+			return store.ErrNotFailing
 		}
 		if err != nil {
 			return err
@@ -947,6 +947,49 @@ func (s *Store) SkipFailed(ctx context.Context, projection string, position uint
 		s.announce(ctx, store.NoticeAdvanced)
 		s.announce(ctx, store.NoticeResumed)
 		return s.setPosition(ctx, tx, projection, at)
+	})
+}
+
+// SkipReaction implements store.Store.
+func (s *Store) SkipReaction(ctx context.Context, reactor, partition string, position uint64, actor string) error {
+	// Waits for a reaction in progress, which may pass the event.
+	unlock, err := s.lock(ctx, partition)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		var at uint64
+		var reason string
+		err := s.on(tx).QueryRowContext(ctx, `SELECT position, error FROM urdr_failures WHERE name = ?`, partition).Scan(&at, &reason)
+		if errors.Is(err, sql.ErrNoRows) {
+			return store.ErrNotFailing
+		}
+		if err != nil {
+			return err
+		}
+		if position != 0 && position != at {
+			return store.ErrNotFailing
+		}
+		from, err := projectionPosition(ctx, s.on(tx), partition)
+		if err != nil {
+			return err
+		}
+		var exists bool
+		if err := s.on(tx).QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM urdr_events WHERE position = ?)`, int64(at)).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists || int64(at) <= from {
+			return store.ErrNotFailing
+		}
+		if err := s.Skip(ctx, tx, reactor, at, reason); err != nil {
+			return err
+		}
+		if err := recordDone(ctx, s.on(tx), store.RequestSkipFailed, partition, at, actor); err != nil {
+			return err
+		}
+		s.announce(ctx, store.NoticeResumed)
+		return s.setPosition(ctx, tx, partition, at)
 	})
 }
 

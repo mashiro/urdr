@@ -45,7 +45,7 @@ func (a Account) Apply(e *testv1.AccountEvent) Account {
 
 func (a Account) OpenAccount(_ context.Context, cmd *testv1.OpenRequest) ([]*testv1.AccountEvent, error) {
 	if a.Open {
-		return nil, errors.New("already open")
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "already open")
 	}
 	return urdr.Events(testv1.AccountEvent_builder{
 		Opened: testv1.Opened_builder{Email: cmd.GetEmail()}.Build(),
@@ -63,7 +63,7 @@ func (a Account) Deposit(_ context.Context, cmd *testv1.DepositRequest) ([]*test
 
 func (a Account) Withdraw(_ context.Context, cmd *testv1.WithdrawRequest) ([]*testv1.AccountEvent, error) {
 	if cmd.GetAmount() > a.Balance {
-		return nil, errors.New("insufficient balance")
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "insufficient balance")
 	}
 	return urdr.Events(testv1.AccountEvent_builder{
 		Withdrawn: testv1.Withdrawn_builder{Amount: cmd.GetAmount()}.Build(),

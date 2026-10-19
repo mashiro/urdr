@@ -1,9 +1,10 @@
 // Command urdr operates a running urdr application through its
 // AdminService (urdr.AdminServer): it shows how far the background
-// projections and reactors are, rebuilds, resumes and skips projections,
-// lists and retries skipped events, lists the requests made, lists and
-// cancels scheduled commands, reads streams, events and a stream's state,
-// and watches the events appended, which the service decodes. urdr admin serves
+// projections and reactors are, rebuilds and resumes projections, skips
+// the events projections and reactors fail on, lists and retries skipped
+// events, lists the requests made, lists and cancels scheduled commands,
+// reads streams, events and a stream's state, and watches the events
+// appended, which the service decodes. urdr admin serves
 // AdminService itself from the application's database (admin.Standalone),
 // for the other commands to reach with --addr. urdr proto writes the protos
 // an application imports, so that its buf workspace needs no Buf Schema
@@ -18,7 +19,7 @@
 //	status                          how far each background projection and reactor is
 //	rebuild <projection>            empties a projection's tables and applies every event again
 //	resume <projection>             restarts a background projection that stopped on an event
-//	skip <projection>               gives up on the event a background projection stopped on (at --position, if given), and resumes it
+//	skip <name>                     gives up on the event a background projection or reactor partition fails on (at --position, if given), and goes on after it
 //	skipped <name>                  lists the events a background projection or reactor gave up on
 //	retry <name> <position>         applies, or reacts to, a skipped event again
 //	requests [name]                 lists the requests rebuild and retry made, and the resumes, skips and unschedules, newest first, before --before (an id), at most --limit
@@ -126,9 +127,9 @@ func (c *cli) command() *ucli.Command {
 			},
 			{Name: "resume", Usage: "restarts a background projection that stopped on an event", Arguments: args("projection"), Action: c.resume},
 			{
-				Name: "skip", Usage: "gives up on the event a background projection stopped on, and resumes it", Arguments: args("projection"), Action: c.skip,
+				Name: "skip", Usage: "gives up on the event a background projection or reactor partition fails on, and goes on after it", Arguments: args("name"), Action: c.skip,
 				Flags: []ucli.Flag{
-					&ucli.Uint64Flag{Name: "position", Usage: "skip only if it stopped on the event at this `position`, as status shows it (FAILING)"},
+					&ucli.Uint64Flag{Name: "position", Usage: "skip only if it fails on the event at this `position`, as status shows it (FAILING)"},
 				},
 			},
 			{Name: "skipped", Usage: "lists the events a background projection or reactor gave up on", Arguments: args("name"), Action: c.skipped},

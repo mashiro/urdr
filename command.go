@@ -197,7 +197,7 @@ func apply[S State[S, E], E proto.Message](stream *Stream[S, E], state S, events
 	for i, e := range events {
 		var err error
 		if out[i], err = stream.encode(e); err != nil {
-			return nil, state, engine.InternalError{Err: err}
+			return nil, state, err
 		}
 		state = state.Apply(stream.current(e))
 	}

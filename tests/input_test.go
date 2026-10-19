@@ -19,7 +19,7 @@ type limit struct{ Max int64 }
 
 func depositUpTo(a Account, _ context.Context, cmd *testv1.LimitedDepositRequest, in limit) ([]*testv1.AccountEvent, error) {
 	if a.Balance+cmd.GetAmount() > in.Max {
-		return nil, errors.New("over the limit")
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "over the limit")
 	}
 	return urdr.Events(testv1.Deposited_builder{Amount: cmd.GetAmount()}.AccountEvent()), nil
 }
@@ -158,7 +158,7 @@ func TestACommandOnTwoStreamsTakesAnInputToo(t *testing.T) {
 		func(ctx context.Context, cmd *testv1.TransferRequest) (int64, error) { return 1, nil },
 		func(s urdr.Both[Account, Account], ctx context.Context, cmd *testv1.TransferRequest, fee int64) ([]*testv1.AccountEvent, []*testv1.AccountEvent, error) {
 			if cmd.GetAmount()+fee > s.A.Balance {
-				return nil, nil, errors.New("insufficient balance")
+				return nil, nil, connect.Errorf(connect.CodeFailedPrecondition, "insufficient balance")
 			}
 			return urdr.Events(testv1.Withdrawn_builder{Amount: cmd.GetAmount() + fee}.AccountEvent()),
 				urdr.Events(testv1.Deposited_builder{Amount: cmd.GetAmount()}.AccountEvent()), nil
