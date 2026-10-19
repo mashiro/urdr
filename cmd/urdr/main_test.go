@@ -210,7 +210,7 @@ func (f *fakeAdmin) WatchEvents(ctx context.Context, req *urdrv1.WatchEventsRequ
 
 func (f *fakeAdmin) GetStreamState(ctx context.Context, req *urdrv1.GetStreamStateRequest) (*urdrv1.GetStreamStateResponse, error) {
 	f.record(ctx, fmt.Sprintf("GetStreamState %s %s %d", req.GetStreamType(), req.GetStreamId(), req.GetVersion()))
-	return urdrv1.GetStreamStateResponse_builder{Json: `{"Open":true,"Balance":5}`, Version: 2}.Build(), nil
+	return urdrv1.GetStreamStateResponse_builder{Json: `{"Open":true,"Balance":5}`, PreviousJson: `{"Open":true,"Balance":2}`, Version: 2}.Build(), nil
 }
 
 // serve serves the fake AdminService over HTTP/1.1 and unencrypted
@@ -650,11 +650,12 @@ func TestStatePrintsTheStateAtAVersion(t *testing.T) {
 	}
 	_, stdout, _ = urdr(t, "--addr", addr, "--json", "state", "account", "42")
 	var got struct {
-		Version string
-		State   map[string]any
+		Version  string
+		State    map[string]any
+		Previous map[string]any
 	}
 	// A uint64 as protojson writes it, as the other commands print it.
-	if err := json.Unmarshal([]byte(stdout), &got); err != nil || got.Version != "2" || got.State["Balance"] != 5.0 {
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil || got.Version != "2" || got.State["Balance"] != 5.0 || got.Previous["Balance"] != 2.0 {
 		t.Errorf("--json printed %q (%v)", stdout, err)
 	}
 	if want := []string{"GetStreamState account 42 2", "GetStreamState account 42 0"}; !slices.Equal(f.calls, want) {

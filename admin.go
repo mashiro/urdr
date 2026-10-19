@@ -100,10 +100,10 @@ func (a *adminApp) Actor(ctx context.Context) string {
 }
 
 // State implements adminsvc.App for the stream types AdminStreams names.
-func (a *adminApp) State(ctx context.Context, streamType, id string, version uint64) (string, uint64, error) {
+func (a *adminApp) State(ctx context.Context, streamType, id string, version uint64) (string, string, uint64, error) {
 	x, ok := a.streams[streamType]
 	if !ok {
-		return "", 0, connect.Errorf(connect.CodeNotFound, "no stream type %q can be read", streamType)
+		return "", "", 0, connect.Errorf(connect.CodeNotFound, "no stream type %q can be read", streamType)
 	}
 	return x.state(ctx, id, version)
 }

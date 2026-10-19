@@ -145,8 +145,8 @@ var _ adminsvc.App = (*standalone)(nil)
 // State implements adminsvc.App: folding a stream's events is the
 // application's code, which a console reading the database alone does not
 // have.
-func (a *standalone) State(context.Context, string, string, uint64) (string, uint64, error) {
-	return "", 0, connect.Errorf(connect.CodeUnimplemented, "urdr admin reads the database alone: a stream's state is the application's code, which its admin server has")
+func (a *standalone) State(context.Context, string, string, uint64) (string, string, uint64, error) {
+	return "", "", 0, connect.Errorf(connect.CodeUnimplemented, "urdr admin reads the database alone: a stream's state is the application's code, which its admin server has")
 }
 
 // Tail implements adminsvc.App, listening for appended events while it
