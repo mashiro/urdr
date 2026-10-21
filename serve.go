@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -32,7 +33,7 @@ type AdminOption interface{ applyAdmin(*serveConfig) }
 
 // HandlerOption is what both the application's server and the admin server
 // serve: a service, the events of streams, gRPC reflection, a plain HTTP
-// handler, interceptors, or WithoutValidation. It is a ServeOption and an
+// handler, interceptors, middleware, or WithoutValidation. It is a ServeOption and an
 // AdminOption.
 type HandlerOption func(*serveConfig)
 
@@ -54,6 +55,7 @@ type serveConfig struct {
 	validate     bool
 	register     []func(*App, *connect.Server)
 	routes       []route
+	middleware   []func(http.Handler) http.Handler
 	run          []RunOption
 	// admin is AdminServer's.
 	admin *adminServer
@@ -176,6 +178,18 @@ func HTTP(pattern string, h http.Handler) HandlerOption {
 	return func(c *serveConfig) { c.routes = append(c.routes, route{pattern, h}) }
 }
 
+// Middleware wraps everything the server serves (its services and plain
+// HTTP handlers) in the middleware, the first given outermost: e.g.
+// authentication that sends a browser to sign in, as admin.Authenticate
+// does. On the admin server it runs after the host check (AllowHosts). It
+// panics on a nil middleware.
+func Middleware(m func(http.Handler) http.Handler) HandlerOption {
+	if m == nil {
+		panic("urdr: Middleware given nil")
+	}
+	return func(c *serveConfig) { c.middleware = append(c.middleware, m) }
+}
+
 // RunWith chooses what Serve's Run runs (Only, Except): everything, by
 // default. Handler ignores it.
 func RunWith(opts ...RunOption) ServeOption {
@@ -235,7 +249,11 @@ func (a *App) handler(c serveConfig) http.Handler {
 	for _, r := range c.routes {
 		mux.Handle(r.pattern, r.handler)
 	}
-	return mux
+	var h http.Handler = mux
+	for _, m := range slices.Backward(c.middleware) {
+		h = m(h)
+	}
+	return h
 }
 
 // newHTTPServer returns a server for the handler over HTTP/1.1 and

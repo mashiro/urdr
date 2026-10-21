@@ -10,15 +10,21 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 
+	"connectrpc.com/connect/v2"
 	"golang.org/x/crypto/bcrypt"
+
+	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 )
 
-// Auth is how Standalone authenticates the requests it serves, for
-// WithAuth: BasicAuth. The zero Auth authenticates nothing, and WithAuth
-// panics on it.
+// Auth is how an admin server authenticates the requests it serves,
+// Standalone's (WithAuth) or an application's (Authenticate): BasicAuth or
+// OIDCAuth. The zero Auth authenticates nothing, and WithAuth and
+// Authenticate panic on it.
 type Auth struct {
 	// authenticate returns who a request comes from, or answers the
 	// request itself and returns false.
@@ -42,16 +48,52 @@ func userFrom(ctx context.Context) (user, bool) {
 	return u, ok
 }
 
+// Authenticate makes an application's admin server (urdr.AdminServer)
+// serve only the requests the auth authenticates, the console's files too,
+// and refuse the others, as WithAuth makes Standalone:
+//
+//	urdr.AdminServer("127.0.0.1:9090", urdr.AdminStreams(carts), admin.Console("/"), admin.Authenticate(auth))
+//
+// The user it authenticates is who acts (urdr.WithActor) in the admin
+// server's interceptors and in what AdminService records, and a user who is
+// not an operator is refused AdminService's changes (rebuilding, resuming,
+// skipping, retrying and canceling) with PermissionDenied; the other
+// services the admin server serves are theirs to check (urdr.ActorFrom).
+// It panics on the zero Auth.
+func Authenticate(a Auth) urdr.AdminOption {
+	if a.authenticate == nil {
+		panic("admin: Authenticate given the zero Auth: make it with BasicAuth or OIDCAuth")
+	}
+	return urdr.Middleware(func(next http.Handler) http.Handler { return authenticated(next, a) })
+}
+
 // authenticated serves next to the requests the auth authenticates, with
-// who they come from in their context.
+// who they come from in their context, as the actor too, and refuses the
+// RPCs that change the application to a user who is not an operator.
 func authenticated(next http.Handler, a Auth) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, ok := a.authenticate(w, r)
 		if !ok {
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey{}, u)))
+		if !u.operator && slices.Contains(changes, r.URL.Path) {
+			refuse(w, r, connect.Errorf(connect.CodePermissionDenied, "%s may only read: they are not an operator", u.name))
+			return
+		}
+		ctx := urdr.WithActor(context.WithValue(r.Context(), userKey{}, u), u.name)
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// changes are the procedures that change the application: refused with
+// WithReadOnly, and to a user who is not an operator.
+var changes = []string{
+	urdrv1connect.AdminServiceRebuildProjectionProcedure,
+	urdrv1connect.AdminServiceResumeProjectionProcedure,
+	urdrv1connect.AdminServiceSkipFailedEventProcedure,
+	urdrv1connect.AdminServiceRetrySkippedEventProcedure,
+	urdrv1connect.AdminServiceCancelRequestProcedure,
+	urdrv1connect.AdminServiceCancelScheduledCommandProcedure,
 }
 
 // BasicAuth authenticates with HTTP Basic authentication the users of two

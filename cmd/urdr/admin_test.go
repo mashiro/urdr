@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/mashiro/urdr/internal/oidctest"
 	"github.com/mashiro/urdr/sqlite/sqlitetest"
 )
 
@@ -93,8 +94,14 @@ func TestAdminAuthenticatesTheUsersOfTheHtpasswdFiles(t *testing.T) {
 	}{
 		{[]string{"--operators", ops}, "give --auth basic"},
 		{[]string{"--auth", "basic", "--operators", ops, "--actor", "ops"}, "--actor is not used with --auth basic"},
-		{[]string{"--auth", "oidc", "--actor", "ops"}, "--auth oidc: want basic"},
+		{[]string{"--auth", "ldap", "--actor", "ops"}, "--auth ldap: want basic or oidc"},
 		{[]string{"--auth", "basic"}, "no user"},
+		{[]string{"--oidc-issuer", "https://idp.example.com"}, "give --auth oidc"},
+		{[]string{"--oidc-client-secret", "secret"}, "give --auth oidc"},
+		{[]string{"--auth", "basic", "--operators", ops, "--oidc-operators", "roles=ops"}, "give --auth oidc"},
+		{[]string{"--auth", "oidc", "--operators", ops}, "give --auth basic"},
+		{[]string{"--auth", "oidc", "--actor", "ops"}, "--actor is not used with --auth oidc"},
+		{[]string{"--auth", "oidc"}, "no issuer"},
 	} {
 		code, _, stderr := urdr(t, append([]string{"admin", "--db", db, "--listen", "127.0.0.1:0"}, tc.args...)...)
 		if code == 0 || !strings.Contains(stderr, tc.want) {
@@ -110,6 +117,47 @@ func TestAdminAuthenticatesTheUsersOfTheHtpasswdFiles(t *testing.T) {
 	if code, _, _ := urdr(t, "--addr", addr, "status"); code == 0 {
 		t.Error("status without a password succeeded")
 	}
+}
+
+func TestAdminAuthenticatesWithOIDC(t *testing.T) {
+	t.Parallel()
+	idp := oidctest.New(t)
+	addr := startAdmin(t, "--db", "sqlite:"+sqliteDatabase(t, "urdr.db"), "--auth", "oidc",
+		"--oidc-issuer", idp.URL, "--oidc-client-id", idp.ClientID, "--oidc-client-secret", idp.ClientSecret,
+		"--oidc-redirect-url", "https://urdr-admin.example.com/oidc/callback", "--oidc-scope", "groups",
+		"--oidc-operators", "groups=ops", "--oidc-viewers", "groups=dev")
+	for groups, ok := range map[string]bool{"ops": true, "dev": true, "sales": false} {
+		token := idp.IDToken(t, map[string]any{"sub": "1", "groups": []string{groups}})
+		if code, _, stderr := urdr(t, "--addr", addr, "-H", "Authorization: Bearer "+token, "status"); (code == 0) != ok {
+			t.Errorf("status in the group %s: exit code %d, want success %v: %s", groups, code, ok, stderr)
+		}
+	}
+	if code, _, _ := urdr(t, "--addr", addr, "status"); code == 0 {
+		t.Error("status without an ID token succeeded")
+	}
+}
+
+// Not parallel: it sets the environment.
+func TestAdminTakesTheOIDCClientSecretFromTheEnvironment(t *testing.T) {
+	idp := oidctest.New(t)
+	t.Setenv("URDR_OIDC_CLIENT_SECRET", idp.ClientSecret)
+	db := "sqlite:" + sqliteDatabase(t, "urdr.db")
+	// Whatever --auth is: the secret may be exported for every run, but not
+	// given as a flag.
+	startAdmin(t, "--db", db)
+	if code, _, stderr := urdr(t, "admin", "--db", db, "--listen", "127.0.0.1:0", "--oidc-client-secret", "another"); code == 0 || !strings.Contains(stderr, "give --auth oidc") {
+		t.Errorf("--oidc-client-secret without --auth oidc: exit code %d, stderr %q", code, stderr)
+	}
+	addr := startAdmin(t, "--db", db, "--auth", "oidc",
+		"--oidc-issuer", idp.URL, "--oidc-client-id", idp.ClientID,
+		"--oidc-redirect-url", "https://urdr-admin.example.com/oidc/callback", "--oidc-operators", "groups=ops")
+	token := idp.IDToken(t, map[string]any{"sub": "1", "groups": []string{"ops"}})
+	if code, _, stderr := urdr(t, "--addr", addr, "-H", "Authorization: Bearer "+token, "status"); code != 0 {
+		t.Errorf("status: exit code %d: %s", code, stderr)
+	}
+	// Set but empty, as a deployment leaves a secret it has none of.
+	t.Setenv("URDR_OIDC_CLIENT_SECRET", "")
+	startAdmin(t, "--db", db)
 }
 
 func TestAdminAnswersTheHostsAllowedToo(t *testing.T) {

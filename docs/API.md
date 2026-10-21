@@ -1139,6 +1139,28 @@ and sends it as `Authorization: Bearer`.
 urdr.AdminServer("127.0.0.1:9090", urdr.AdminStreams(carts), admin.Console("/"))
 ```
 
+`admin.Authenticate(auth)` makes the admin server serve only the users
+the `admin.Auth` authenticates, the console's files too, as `urdr admin
+--auth` does (below): `admin.BasicAuth(operators, viewers)` or
+`admin.OIDCAuth(ctx, admin.OIDC{...})`. The user is who acts
+(`urdr.ActorFrom`) in the admin server's interceptors and in the requests
+it records, and one who is not an operator is refused rebuilding,
+resuming, skipping, retrying and canceling with PermissionDenied. It is
+an `urdr.AdminOption`, so that the application's own server does not
+take it, made of `urdr.Middleware`, which wraps everything a server
+serves in HTTP middleware; on the admin server, after its host check.
+
+```go
+auth, err := admin.OIDCAuth(ctx, admin.OIDC{
+	Issuer: "https://login.example.com", ClientID: "urdr-admin", ClientSecret: secret,
+	RedirectURL: "https://urdr-admin.example.com/oidc/callback",
+	Operators:   []string{"roles=urdr-operator"},
+	Viewers:     []string{"roles=urdr-viewer"},
+})
+urdr.AdminServer(":9090", urdr.AdminStreams(carts), admin.Console("/"), admin.Authenticate(auth),
+	urdr.AllowHosts("urdr-admin.example.com"))
+```
+
 The `urdr` command (`go install github.com/mashiro/urdr/cmd/urdr@latest`)
 calls it from a terminal, at `--addr` (or `$URDR_ADDR`; `localhost:9090`
 by default), sending the headers `--header` (`-H`) names (e.g. the
@@ -1209,8 +1231,8 @@ urdr admin --db postgres://ops@db.internal/cart --read-only --open
 urdr --addr localhost:8090 status
 ```
 
-`--auth` names how it authenticates who uses it (`admin.WithAuth`), and
-`basic` is the one way so far: HTTP Basic authentication
+`--auth` names how it authenticates who uses it (`admin.WithAuth`):
+`basic` or `oidc`. `basic` is HTTP Basic authentication
 (`admin.BasicAuth(operators, viewers)`), which the browser asks for when
 it opens the console and the other commands send with
 `-H 'Authorization: Basic ...'`, against the users of the htpasswd files
@@ -1225,6 +1247,51 @@ serve it at a loopback address or behind a proxy that terminates TLS.
 ```sh
 htpasswd -B -c ops.htpasswd alice
 urdr admin --db postgres://urdr_admin@db.internal/cart --auth basic --operators ops.htpasswd --viewers viewers.htpasswd
+```
+
+`oidc` signs users in with an OpenID Connect provider
+(`admin.OIDCAuth(ctx, admin.OIDC{...})`), so that who may use it is
+managed there. `--oidc-issuer`, `--oidc-client-id`,
+`--oidc-client-secret` (or `$URDR_OIDC_CLIENT_SECRET`) and
+`--oidc-redirect-url` name the provider and the client registered there
+for it, whose redirect URL is a path of its own on it
+(`https://urdr-admin.example.com/oidc/callback`, with no query; neither
+it nor the paths it ends with from a `/` on, which a proxy stripping a
+prefix sends, may be one of the console's pages); `--oidc-scope` asks for a scope besides `openid`, `email` and
+`profile`. `--oidc-operators` and `--oidc-viewers` are rules
+`claim=value`, each matched by an ID token whose claim is the value or,
+for an array, holds it: an app role in Entra ID (`roles=urdr-operator`), a
+group in Okta or Keycloak (`groups=ops`, with the scope or mapper that
+puts the groups in the ID token), a Google Workspace domain
+(`hd=example.com`). A user matched by both operates; one matched by none
+is refused with 403 Forbidden once signed in, since anyone with an account
+at the provider can sign in. The user is named by the ID token's `email`,
+or its `preferred_username`, or its `sub`; an `email` the token says is
+not verified (`email_verified` false) names no one and matches no rule. A
+browser without a sign-in is sent to the redirect URL, which sends it to
+the provider, and back to the page it opened, also through a proxy that
+strips a prefix: the sign-in begins and ends on the redirect URL's host,
+where the cookies are, whatever host the browser opened the console on
+(`127.0.0.1` for `localhost`, as `--open` opens). The sign-in is kept
+for 8 hours in a cookie signed with a key derived from the client secret,
+so that every process serving the admin server with that provider, client
+and rules accepts it, and another admin server, on another port of the
+same host too, does not; the rules apply again at the next sign-in, so
+one the provider no longer matches is refused within 8 hours, and
+changing the rules ends every sign-in. Whoever has the client secret can
+make a sign-in, so keep the client to the admin servers. The cookies are sent over HTTPS
+alone when the redirect URL is `https`. An RPC without a sign-in is
+Unauthenticated, unless it sends an ID token the provider issued to the
+client, as the other commands do with
+`-H 'Authorization: Bearer <ID token>'`. It reads the provider's
+discovery document when it starts.
+
+```sh
+export URDR_OIDC_CLIENT_SECRET=...
+urdr admin --db postgres://urdr_admin@db.internal/cart --listen :8090 --allow-host urdr-admin.example.com \
+  --auth oidc --oidc-issuer https://login.microsoftonline.com/<tenant>/v2.0 --oidc-client-id <client id> \
+  --oidc-redirect-url https://urdr-admin.example.com/oidc/callback \
+  --oidc-operators roles=urdr-operator --oidc-viewers roles=urdr-viewer
 ```
 
 Without `--auth`, `urdr admin` has no access checks of its own, and
@@ -1308,6 +1375,7 @@ What `app.Serve` serves is named by options:
 | `urdr.ServeReflection()` | gRPC server reflection (§9), for `grpcurl` and `buf curl`; usually given to `AdminServer` |
 | `urdr.HTTP(pattern, handler)` | A plain HTTP handler, e.g. a health check |
 | `urdr.Interceptors(...)` | Connect interceptors around every RPC, outermost first, inside the extensions' |
+| `urdr.Middleware(func(http.Handler) http.Handler)` | HTTP middleware around everything the server serves, the first given outermost; on the admin server, after its host check (e.g. `admin.Authenticate`) |
 | `urdr.WithoutValidation()` | Stops checking requests against their protovalidate rules |
 | `urdr.RunWith(urdr.Only(...))`, `urdr.RunWith(urdr.Except(...))` | What this process's `Run` runs (below); everything by default |
 
@@ -1317,7 +1385,7 @@ admin server, which `app.AdminHandler(options...)` serves. The options'
 types say where each goes: `Serve` and `Handler` take `urdr.ServeOption`s,
 `AdminServer` and `AdminHandler` take `urdr.AdminOption`s, and the options
 both servers serve (a service, `ServeEvents`, `ServeReflection`, `HTTP`,
-`Interceptors`, `WithoutValidation`) are `urdr.HandlerOption`s, which are
+`Interceptors`, `Middleware`, `WithoutValidation`) are `urdr.HandlerOption`s, which are
 both. So `AdminStreams` outside the admin server, or `RunWith` or
 `AdminServer` inside it, does not compile. `AdminServer` without an address, or given
 twice, panics; to serve the admin server only when an address is set,
@@ -1502,7 +1570,7 @@ The example's tests (`examples/cart`) use all of them.
 | A subscription exposes something that is not a stream type | compiler (`Exposed`) |
 | An upcaster turns events into another stream type's | compiler (`Upcast(func(E) E)`) |
 | A handler is given another `Load`'s input | compiler (`Load[C, I]`, `DecideWith[S, E, C, I]`) |
-| An admin server option given to the application's server, or `RunWith` or `AdminServer` to the admin server | compiler (`ServeOption`, `AdminOption`) |
+| An admin server option given to the application's server (`AdminStreams`, `AllowHosts`, `admin.Authenticate`), or `RunWith` or `AdminServer` to the admin server | compiler (`ServeOption`, `AdminOption`) |
 | An event left out of a `switch` | `exhaustive` linter |
 
 Not checkable by types: that a handler calls no external service (a `Load`
@@ -1524,7 +1592,7 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
 | `github.com/mashiro/urdr/cmd/urdr` | The `urdr` command, operating an application through `AdminService`, `urdr admin` serving it from the database (§9), and `urdr proto` writing the protos an application imports (§3) |
 | `github.com/mashiro/urdr/proto` | urdr's protos and protovalidate's, embedded for `urdr proto`: `Files` |
-| `github.com/mashiro/urdr/admin` | The web console: `Console`, `ConsoleHandler`; `AdminService` and the console from an application's database alone: `Standalone`, `Option`, `WithActor`, `WithAuth`, `Auth`, `BasicAuth`, `WithHosts`, `WithOnlyHosts`, `WithReadOnly` (§9) |
+| `github.com/mashiro/urdr/admin` | The web console: `Console`, `ConsoleHandler`; `AdminService` and the console from an application's database alone: `Standalone`, `Option`, `WithActor`, `WithAuth`, `WithHosts`, `WithOnlyHosts`, `WithReadOnly`; authentication on either: `Auth`, `BasicAuth`, `OIDCAuth`, `OIDC`, `Authenticate` (§9) |
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
 | `github.com/mashiro/urdr/internal/adminsvc` | `AdminService` over a store, shared by the admin server and `admin.Standalone` |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService`, `AdminService` and the options |

@@ -55,7 +55,7 @@ func WithActor(name string) Option {
 // when WithActor is given too.
 func WithAuth(a Auth) Option {
 	if a.authenticate == nil {
-		panic("admin: WithAuth given the zero Auth: make it with BasicAuth")
+		panic("admin: WithAuth given the zero Auth: make it with BasicAuth or OIDCAuth")
 	}
 	return func(c *config) { c.auth = a }
 }
@@ -370,28 +370,13 @@ func (m *message) json(data []byte) string {
 	return json
 }
 
-// refuse refuses the RPCs that change the application, with
-// WithReadOnly, and to a user WithAuth does not name an operator.
+// refuse refuses the RPCs that change the application with WithReadOnly.
+// authenticated refuses them to a user who is not an operator.
 func (c *config) refuse(next connect.ServerFunc) connect.ServerFunc {
 	return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
-		if slices.Contains(changes, spec.Procedure) {
-			if c.readOnly {
-				return connect.Errorf(connect.CodePermissionDenied, "the admin server is read-only")
-			}
-			if u, ok := userFrom(ctx); ok && !u.operator {
-				return connect.Errorf(connect.CodePermissionDenied, "%s may only read: they are not an operator", u.name)
-			}
+		if c.readOnly && slices.Contains(changes, spec.Procedure) {
+			return connect.Errorf(connect.CodePermissionDenied, "the admin server is read-only")
 		}
 		return next(ctx, spec, stream)
 	}
-}
-
-// changes are the procedures refuse refuses.
-var changes = []string{
-	urdrv1connect.AdminServiceRebuildProjectionProcedure,
-	urdrv1connect.AdminServiceResumeProjectionProcedure,
-	urdrv1connect.AdminServiceSkipFailedEventProcedure,
-	urdrv1connect.AdminServiceRetrySkippedEventProcedure,
-	urdrv1connect.AdminServiceCancelRequestProcedure,
-	urdrv1connect.AdminServiceCancelScheduledCommandProcedure,
 }
