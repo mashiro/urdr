@@ -7,9 +7,11 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"os/exec"
 	"os/user"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,9 +41,16 @@ func (c *cli) adminCommand() *ucli.Command {
 				Usage: "answer requests for this host `name` too, besides IP addresses and localhost (instead of them, when --listen is not a loopback address); repeatable"},
 			&ucli.StringFlag{Name: "actor", Value: osUser(), Usage: "who the rebuilds, retries, resumes and skips are recorded as requested by, without --auth"},
 			&ucli.BoolFlag{Name: "read-only", Usage: "refuse rebuilding, resuming, skipping, retrying and canceling"},
-			&ucli.StringFlag{Name: "auth", Usage: "authenticate who uses it by this `method`, and record them as who requested what: basic (HTTP Basic authentication, with --operators and --viewers)"},
+			&ucli.StringFlag{Name: "auth", Usage: "authenticate who uses it by this `method`, and record them as who requested what: basic (HTTP Basic authentication, with --operators and --viewers) or oidc (OpenID Connect, with the --oidc- flags)"},
 			&ucli.StringFlag{Name: "operators", Usage: "with --auth basic, the htpasswd `file` (bcrypt, htpasswd -B) of the users who may operate"},
 			&ucli.StringFlag{Name: "viewers", Usage: "with --auth basic, the htpasswd `file` (bcrypt, htpasswd -B) of the users who may only read"},
+			&ucli.StringFlag{Name: "oidc-issuer", Usage: "with --auth oidc, the identity provider's issuer `url`"},
+			&ucli.StringFlag{Name: "oidc-client-id", Usage: "with --auth oidc, the `id` of the client registered for it"},
+			&ucli.StringFlag{Name: "oidc-client-secret", Sources: ucli.EnvVars("URDR_OIDC_CLIENT_SECRET"), Usage: "with --auth oidc, the client's `secret`"},
+			&ucli.StringFlag{Name: "oidc-redirect-url", Usage: "with --auth oidc, the client's redirect `url`, a path of its own on this server (e.g. https://urdr-admin.example.com/oidc/callback)"},
+			&ucli.StringSliceFlag{Name: "oidc-scope", Usage: "with --auth oidc, a `scope` to ask for besides openid, email and profile; repeatable"},
+			&ucli.StringSliceFlag{Name: "oidc-operators", Usage: "with --auth oidc, the ID tokens of the users who may operate: a `claim=value` rule, matched when the claim is the value or holds it; repeatable"},
+			&ucli.StringSliceFlag{Name: "oidc-viewers", Usage: "with --auth oidc, the ID tokens of the users who may only read: a `claim=value` rule, as --oidc-operators; repeatable"},
 			&ucli.BoolFlag{Name: "open", Usage: "open the console in a browser, at a loopback --listen"},
 		},
 	}
@@ -53,17 +62,39 @@ func (c *cli) serveAdmin(_ context.Context, cmd *ucli.Command) error {
 	ctx := c.ctx
 	c.timeoutCtx = nil
 	var opts []admin.Option
-	switch method := cmd.String("auth"); {
-	case method == "" && (cmd.IsSet("operators") || cmd.IsSet("viewers")):
+	method := cmd.String("auth")
+	basic := cmd.IsSet("operators") || cmd.IsSet("viewers")
+	// The client secret may be in the environment whatever --auth is, but
+	// not given as a flag.
+	env, inEnv := os.LookupEnv("URDR_OIDC_CLIENT_SECRET")
+	oidc := slices.ContainsFunc(oidcFlags, cmd.IsSet) || cmd.IsSet("oidc-client-secret") && (!inEnv || cmd.String("oidc-client-secret") != env)
+	switch {
+	case basic && method != "basic":
 		return errors.New("--operators and --viewers are the users of --auth basic: give --auth basic")
+	case oidc && method != "oidc":
+		return errors.New("the --oidc- flags are for --auth oidc: give --auth oidc")
 	case method == "":
 		opts = append(opts, admin.WithActor(cmd.String("actor")))
-	case method != "basic":
-		return fmt.Errorf("--auth %s: want basic", method)
+	case method != "basic" && method != "oidc":
+		return fmt.Errorf("--auth %s: want basic or oidc", method)
 	case cmd.IsSet("actor"):
 		return fmt.Errorf("--actor is not used with --auth %s, which records the users it authenticates", method)
-	default:
+	case method == "basic":
 		auth, err := admin.BasicAuth(cmd.String("operators"), cmd.String("viewers"))
+		if err != nil {
+			return err
+		}
+		opts = append(opts, admin.WithAuth(auth))
+	default:
+		auth, err := admin.OIDCAuth(ctx, admin.OIDC{
+			Issuer:       cmd.String("oidc-issuer"),
+			ClientID:     cmd.String("oidc-client-id"),
+			ClientSecret: cmd.String("oidc-client-secret"),
+			RedirectURL:  cmd.String("oidc-redirect-url"),
+			Scopes:       cmd.StringSlice("oidc-scope"),
+			Operators:    cmd.StringSlice("oidc-operators"),
+			Viewers:      cmd.StringSlice("oidc-viewers"),
+		})
 		if err != nil {
 			return err
 		}
@@ -134,6 +165,9 @@ func (c *cli) serveAdmin(_ context.Context, cmd *ucli.Command) error {
 	}
 	return nil
 }
+
+// oidcFlags are the flags of --auth oidc but the client secret.
+var oidcFlags = []string{"oidc-issuer", "oidc-client-id", "oidc-redirect-url", "oidc-scope", "oidc-operators", "oidc-viewers"}
 
 // openStore opens the adapter for the database the URL names, without
 // creating or migrating it, and checks that it is an application's.

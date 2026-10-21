@@ -236,8 +236,10 @@ without the application, by `urdr admin` from the database alone:
 everything it reports and does goes through the database already, and it
 decodes the events with the descriptors the application's processes
 recorded there; a stream's state, which only the application's code folds,
-is the one thing it cannot show. It can authenticate who uses it,
-recording them as who requested what and letting some only read. An
+is the one thing it cannot show. It and the application's admin server
+can authenticate who uses them, with HTTP Basic or an OpenID Connect
+provider whose roles, groups or domains say who operates and who only
+reads, recording them as who requested what. An
 application can serve gRPC server reflection, so that generic tools such
 as `grpcurl` call its services without a copy of the protos.
 

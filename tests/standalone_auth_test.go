@@ -182,3 +182,51 @@ func TestStandalonePanicsOnAuthItCannotUse(t *testing.T) {
 		}()
 	}
 }
+
+func TestAdminServerAuthenticatesWithBasicAuth(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	u := &unlucky{}
+	ledger := urdr.NewBackground(f.app, "ledger", urdr.WithReset(resetLedger))
+	urdr.On(ledger, f.accounts, u.project)
+	f.migrate(t, ledgerTable)
+	run(t, f.app)
+	auth, err := admin.BasicAuth(htpasswd(t, "alice"), htpasswd(t, "bob"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(f.app.AdminHandler(admin.Console("/"), admin.Authenticate(auth)))
+	t.Cleanup(srv.Close)
+	as := func(name, password string) urdrv1connect.AdminServiceClient {
+		c := &http.Client{Transport: basicTransport{name, password}}
+		return urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(c, srv.URL)))
+	}
+
+	_, err = adminClientAt(srv.URL).GetStatus(ctx, &urdrv1.GetStatusRequest{})
+	wantCode(t, err, connect.CodeUnauthenticated)
+	res, err := srv.Client().Get(srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Errorf("the console answered %s, want 401", res.Status)
+	}
+	if _, err := as("bob", "bob-password").GetStatus(ctx, &urdrv1.GetStatusRequest{}); err != nil {
+		t.Errorf("bob's GetStatus = %v", err)
+	}
+	_, err = as("bob", "bob-password").RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "ledger"}.Build())
+	wantCode(t, err, connect.CodePermissionDenied)
+	rebuilt, err := as("alice", "alice-password").RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "ledger"}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := as("bob", "bob-password").GetRequest(ctx, urdrv1.GetRequestRequest_builder{Id: rebuilt.GetRequestId()}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.GetRequest().GetActor() != "alice" {
+		t.Errorf("request = %v, want it requested by alice", r.GetRequest())
+	}
+}
