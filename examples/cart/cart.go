@@ -62,14 +62,14 @@ func (c Cart) RemoveItem(_ context.Context, cmd *cartv1.RemoveItemRequest) ([]*c
 // The projections' tables, which app.Migrate creates.
 const (
 	linesSchema = `
-CREATE TABLE IF NOT EXISTS cart_lines (
+CREATE TABLE cart_lines (
     cart_id text NOT NULL,
     sku text NOT NULL,
     quantity integer NOT NULL,
     PRIMARY KEY (cart_id, sku)
 )`
 	totalsSchema = `
-CREATE TABLE IF NOT EXISTS cart_totals (
+CREATE TABLE cart_totals (
     cart_id text PRIMARY KEY,
     items integer NOT NULL
 )`
@@ -130,8 +130,8 @@ var _ cartv1connect.CartServiceHandler = (*Server)(nil)
 func New(ctx context.Context, s store.Store, opts ...urdr.Option) (*urdr.App, []urdr.ServeOption, error) {
 	app := urdr.New(s, opts...)
 	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
-	urdr.On(urdr.NewInline(app, "cart_lines", urdr.WithSchema(linesSchema)), carts, projectLines)
-	totals := urdr.NewBackground(app, "cart_totals", urdr.WithSchema(totalsSchema))
+	urdr.On(urdr.NewInline(app, "cart_lines", urdr.WithSchema(linesSchema, "cart_lines")), carts, projectLines)
+	totals := urdr.NewBackground(app, "cart_totals", urdr.WithSchema(totalsSchema, "cart_totals"))
 	urdr.On(totals, carts, projectTotals)
 
 	if err := app.Migrate(ctx); err != nil {

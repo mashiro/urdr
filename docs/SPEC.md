@@ -122,9 +122,17 @@ background work has caught up.
 ## 5. Projections and queries
 
 - The developer writes the read-model tables' DDL and SQL; the framework
-  passes the transaction, owns only its own tables (events, projection
-  positions, command ids, snapshots), and runs a projection's DDL, when
-  given, when it creates its own.
+  passes the transaction and owns only its own tables (events, projection
+  positions, command ids, snapshots).
+- **Changing a read model**: a projection names the version of its tables.
+  When the application starts with a projection that is new, or whose
+  version is higher than the one recorded, its tables are created again
+  from its DDL (or emptied, when the developer's migrations create them)
+  and every event is applied to them: an inline projection's at once, a
+  background one's in the background. Changing the DDL without a new
+  version, or starting with an older version than the one recorded, fails
+  the start. A process still running an older version during a deploy
+  leaves the rebuilt background projection to the newer ones.
 - **In the command's transaction**: if the projection fails, the command
   fails. A `UNIQUE` constraint on such a table is how a value is kept unique
   across streams (e.g. two users signing up with the same email at the same

@@ -213,7 +213,7 @@ func BenchmarkExecuteAndAwait(b *testing.B) {
 	onStores(b, func(b *testing.B, newDB newDB) {
 		var ledger *urdr.Background
 		bn := newBench(b, newDB(b)(), func(bn *bench) {
-			ledger = urdr.NewBackground(bn.app, "ledger", urdr.WithSchema(ledgerTable))
+			ledger = urdr.NewBackground(bn.app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
 			urdr.On(ledger, bn.accounts, projectLedger)
 		})
 		urdrtest.Run(b, bn.app)
@@ -276,7 +276,7 @@ func BenchmarkCatchUp(b *testing.B) {
 	onStores(b, func(b *testing.B, newDB newDB) {
 		b.Run("projection", func(b *testing.B) {
 			app, accounts, last := catchUp(b, newDB)
-			ledger := urdr.NewBackground(app, "ledger", urdr.WithSchema(ledgerTable))
+			ledger := urdr.NewBackground(app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
 			urdr.On(ledger, accounts, projectLedger)
 			b.StopTimer()
 			if err := app.Migrate(b.Context()); err != nil {

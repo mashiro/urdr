@@ -10,6 +10,7 @@ package urdr
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync/atomic"
@@ -38,9 +39,9 @@ type App struct {
 	inlines     []*Inline
 	background  []*Background
 	reactors    []*Reactor
-	// schemas are the projections' WithSchema, in the order they were
-	// registered.
-	schemas []schema
+	// versioned are the projections with WithSchema or WithVersion, in
+	// the order they were registered.
+	versioned []versioned
 
 	extensions []Extension
 	// What the extensions set: the providers, the interceptors around
@@ -99,30 +100,46 @@ type boundCommand struct {
 	streamTypes []string
 }
 
-// schema is a projection's WithSchema.
-type schema struct {
-	projection string
-	ddl        string
+// versioned is a projection whose tables' version is recorded.
+type versioned interface {
+	projectionTables() *tables
+	// build creates the tables in this process's version and applies
+	// every event to them, unless another process did meanwhile.
+	build(ctx context.Context) error
 }
 
-func (a *App) addSchema(projection, ddl string) {
-	if ddl != "" {
-		a.schemas = append(a.schemas, schema{projection, ddl})
-	}
-}
-
-// Migrate creates urdr's own tables, then runs the projections' WithSchema in
-// the order they were registered, all in one transaction. Tables without a
-// projection's WithSchema are the application's to create.
+// Migrate creates urdr's own tables, then the tables of the projections
+// that are new or whose WithVersion was raised, in the order they were
+// registered: it drops and creates them (WithSchema), or empties them
+// (WithReset), and applies every event to them, an inline projection's in
+// Migrate, a background one's from Run. It fails, before building any,
+// when the database holds a later version of a projection's tables than
+// the application, or the same version with another WithSchema. Tables
+// without a projection's WithSchema are the application's to create.
 func (a *App) Migrate(ctx context.Context) error {
-	return a.engine.Store.Migrate(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		for _, s := range a.schemas {
-			if _, err := tx.ExecContext(ctx, s.ddl); err != nil {
-				return fmt.Errorf("schema of projection %s: %w", s.projection, err)
+	var stale []versioned
+	err := a.engine.Store.Migrate(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		stale = stale[:0]
+		for _, p := range a.versioned {
+			ok, err := p.projectionTables().stale(ctx, tx)
+			if err != nil {
+				return fmt.Errorf("projection %s: %w", p.projectionTables().name, err)
+			}
+			if ok {
+				stale = append(stale, p)
 			}
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	for _, p := range stale {
+		if err := p.build(ctx); err != nil && !errors.Is(err, errBuilt) {
+			return fmt.Errorf("projection %s: %w", p.projectionTables().name, err)
+		}
+	}
+	return nil
 }
 
 // DB is the store's database through database/sql, for the queries.

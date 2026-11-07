@@ -23,6 +23,7 @@ the process stopped on.
 | A reaction, after its side effects and before its progress is stored | The commands it sent (each in its own transaction), not its timers, nor its position | The reactor reacts to the event again: its side effects outside the database are repeated (§3), the commands it sends replay their outcomes, and its timer changes are stored once |
 | A reaction's progress, inside its transaction | Nothing of that transaction: the timer changes and the position go together | As above |
 | A timer's (or a scheduled) command, after its transaction commits and before it is cleared | The command's events and outcome; the scheduled command, claimed by the stopped process | The claim runs out after a minute; then the command runs again under its id, replays its outcome, and is cleared. If the timer was moved or canceled meanwhile, the old command is gone and only the new one runs |
+| `Migrate`, building a projection's new version of its tables | The tables, the version recorded, and a background projection's position change in one transaction (an inline projection's events applied too): the old version or the new | The next start builds it again |
 | A subscriber, after handling an event and before saving its position | The subscriber's own store decides | It handles the event again |
 
 A timer's command that is running when its timer is moved or canceled
@@ -181,6 +182,7 @@ apart from the others.
 | `urdr_reactors` | The names a reactor records its positions under | Repartitioning starts from the wrong place |
 | `urdr_schedule` | Scheduled commands and timers' commands | They never run |
 | `urdr_timers` | Each timer's last change | Reacting to events again brings back canceled timers |
+| `urdr_projection_versions` | The version of each projection's tables (`WithVersion`, and its `WithSchema`'s digest) | The next start builds every projection's tables again |
 | `urdr_skipped`, `urdr_failures` | What projections and reactors gave up on or fail on | Skipped events are no longer listed to retry |
 | `urdr_deleted`, `urdr_gone` (PostgreSQL) | Deleted streams, and where their events were in the order | A deleted stream's id can be appended to again |
 | `urdr_snapshots` | Snapshots | Nothing: states are folded from the events again |
@@ -303,4 +305,4 @@ What has left the database since may disagree with it:
    no new event.
 5. Check the application's inline projections against the events, as the
    application knows how (rebuilding a copy, or comparing totals); a
-   projection that can be rebuilt (`WithReset`) can simply be rebuilt.
+   projection that can be rebuilt (`WithSchema` or `WithReset`) can simply be rebuilt.

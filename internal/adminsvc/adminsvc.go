@@ -161,7 +161,7 @@ func (s *Service) RebuildProjection(ctx context.Context, req *urdrv1.RebuildProj
 		return nil, connect.Errorf(connect.CodeNotFound, "no projection is named %q", name)
 	}
 	if !app.GetProjections()[i].GetRebuildable() {
-		return nil, connect.Errorf(connect.CodeFailedPrecondition, "projection %s has no WithReset to rebuild with", name)
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "projection %s has no WithSchema or WithReset to rebuild with", name)
 	}
 	id, err := s.request(ctx, store.Request{Kind: store.RequestRebuild, Name: name})
 	if err != nil {

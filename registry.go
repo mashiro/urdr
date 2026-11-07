@@ -43,10 +43,10 @@ func (a *App) application() *urdrv1.Application {
 
 	var projections []*urdrv1.Projection
 	for _, p := range a.inlines {
-		projections = append(projections, urdrv1.Projection_builder{Name: p.name, Rebuildable: p.reset != nil}.Build())
+		projections = append(projections, urdrv1.Projection_builder{Name: p.name, Rebuildable: p.tables.reset != nil}.Build())
 	}
 	for _, p := range a.background {
-		projections = append(projections, urdrv1.Projection_builder{Name: p.name, Background: true, Rebuildable: p.reset != nil}.Build())
+		projections = append(projections, urdrv1.Projection_builder{Name: p.name, Background: true, Rebuildable: p.tables.reset != nil}.Build())
 	}
 	slices.SortFunc(projections, func(x, y *urdrv1.Projection) int { return cmp.Compare(x.GetName(), y.GetName()) })
 

@@ -233,7 +233,7 @@ export type Projection = Message<"urdr.v1.Projection"> & {
   background: boolean;
 
   /**
-   * Whether it has WithReset, so that it can be rebuilt.
+   * Whether it has WithSchema or WithReset, so that it can be rebuilt.
    *
    * @generated from field: bool rebuildable = 3;
    */

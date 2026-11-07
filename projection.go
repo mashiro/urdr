@@ -2,10 +2,13 @@ package urdr
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -96,35 +99,210 @@ func OnEvent[S State[S, E], E, V proto.Message](p Projection, stream *Stream[S, 
 type ProjectionOption func(*projectionOptions)
 
 type projectionOptions struct {
-	reset  func(ctx context.Context, tx *sql.Tx) error
-	schema string
+	reset     func(ctx context.Context, tx *sql.Tx) error
+	schema    string
+	tables    []string
+	version   int64
+	versioned bool
 }
 
-// WithSchema gives a projection the SQL that creates its tables, which
-// App.Migrate runs after creating urdr's own, in the same transaction. It
-// runs on every Migrate, so it must be safe to repeat (CREATE TABLE IF NOT
-// EXISTS ...); it may hold several statements.
-func WithSchema(ddl string) ProjectionOption {
-	return func(o *projectionOptions) { o.schema = ddl }
+// WithSchema gives a projection the SQL that creates its tables, and the
+// tables' names. App.Migrate creates them when the projection is new, and
+// again when its WithVersion is raised, each time dropping the tables
+// named first (in the reverse of their order, so that a table referring
+// to another is named after it), so the SQL creates them from nothing
+// (CREATE TABLE ...). Rebuild drops and creates them the same way. The SQL
+// may hold several statements, such as the tables' indexes. Changing it
+// without raising WithVersion makes App.Migrate fail.
+func WithSchema(ddl string, tables ...string) ProjectionOption {
+	return func(o *projectionOptions) { o.schema, o.tables = ddl, tables }
 }
 
 // WithReset gives a projection a way to empty its tables (e.g. with
-// TRUNCATE), which Rebuild runs before applying every event again.
+// TRUNCATE), which Rebuild and a raised WithVersion run before applying
+// every event again, for tables the application's own migrations create
+// rather than WithSchema.
 func WithReset(reset func(ctx context.Context, tx *sql.Tx) error) ProjectionOption {
 	return func(o *projectionOptions) { o.reset = reset }
 }
 
-func projectionOpts(opts []ProjectionOption) projectionOptions {
+// WithVersion sets the version of what a projection's tables hold (0 by
+// default). Raise it when the projection's WithSchema or its handlers
+// change: App.Migrate then empties the tables (creating them again with
+// WithSchema, or running WithReset) and applies every event again, inline
+// in Migrate, or from the first event in the background. A version lower
+// than the one the database recorded makes App.Migrate fail, and a
+// process running another version than the one recorded leaves the
+// background projection to the processes running that one.
+func WithVersion(n int) ProjectionOption {
+	return func(o *projectionOptions) { o.version, o.versioned = int64(n), true }
+}
+
+func projectionOpts(name string, opts []ProjectionOption) projectionOptions {
 	var o projectionOptions
 	for _, opt := range opts {
 		opt(&o)
 	}
+	switch {
+	case o.version < 0:
+		panic(fmt.Sprintf("urdr: projection %s: WithVersion(%d) is negative", name, o.version))
+	case o.schema != "" && len(o.tables) == 0:
+		panic(fmt.Sprintf("urdr: projection %s: WithSchema names no table", name))
+	case o.schema == "" && len(o.tables) > 0:
+		panic(fmt.Sprintf("urdr: projection %s: WithSchema has no SQL", name))
+	case o.schema != "" && o.reset != nil:
+		panic(fmt.Sprintf("urdr: projection %s: WithSchema already empties its tables; WithReset is for tables made elsewhere", name))
+	case o.versioned && o.schema == "" && o.reset == nil:
+		panic(fmt.Sprintf("urdr: projection %s: WithVersion needs WithSchema or WithReset to empty its tables", name))
+	}
+	for _, t := range o.tables {
+		if strings.TrimSpace(t) == "" {
+			panic(fmt.Sprintf("urdr: projection %s: WithSchema names an empty table", name))
+		}
+	}
 	return o
 }
 
-// errNoReset is Rebuild's error for a projection without WithReset.
+// tables is how a projection's tables are emptied, and, for one with
+// WithSchema or WithVersion, which version of them it writes.
+type tables struct {
+	app  *App
+	name string
+	// reset empties the tables: drops and creates them (WithSchema), or
+	// WithReset; nil when the projection cannot be rebuilt.
+	reset func(ctx context.Context, tx *sql.Tx) error
+	// versioned is whether the version is recorded and checked.
+	versioned bool
+	version   store.ProjectionVersion
+}
+
+func newTables(app *App, name string, o projectionOptions) *tables {
+	t := &tables{app: app, name: name, reset: o.reset, versioned: o.schema != "" || o.versioned,
+		version: store.ProjectionVersion{Version: o.version}}
+	if o.schema != "" {
+		h := sha256.New()
+		h.Write([]byte(o.schema))
+		for _, name := range o.tables {
+			h.Write([]byte{0})
+			h.Write([]byte(name))
+		}
+		t.version.Digest = hex.EncodeToString(h.Sum(nil))
+		t.reset = func(ctx context.Context, tx *sql.Tx) error {
+			for i := len(o.tables) - 1; i >= 0; i-- {
+				if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS `+o.tables[i]); err != nil {
+					return fmt.Errorf("dropping %s: %w", o.tables[i], err)
+				}
+			}
+			if _, err := tx.ExecContext(ctx, o.schema); err != nil {
+				return fmt.Errorf("schema: %w", err)
+			}
+			return nil
+		}
+	}
+	return t
+}
+
+// errBuilt is what build's reset returns when another process built the
+// version meanwhile, so that nothing is changed.
+var errBuilt = errors.New("built")
+
+// check compares the version the database recorded with this process's.
+func (t *tables) check(recorded store.ProjectionVersion) error {
+	switch {
+	case recorded.Version > t.version.Version:
+		return fmt.Errorf("the database holds version %d of its tables, newer than this application's %d; to go back to earlier code, give it a higher WithVersion",
+			recorded.Version, t.version.Version)
+	case recorded.Version == t.version.Version && recorded.Digest != t.version.Digest:
+		return fmt.Errorf("its WithSchema changed but its WithVersion (%d) did not; raise WithVersion to create its tables again",
+			t.version.Version)
+	}
+	return nil
+}
+
+// stale reports, in Migrate's transaction, whether the tables need
+// building: the projection is new, or the database holds an earlier
+// version. It fails for a later version, or a changed schema.
+func (t *tables) stale(ctx context.Context, tx *sql.Tx) (bool, error) {
+	recorded, ok, err := t.app.engine.Store.ProjectionVersion(ctx, tx, t.name)
+	if err != nil || !ok {
+		return !ok, err
+	}
+	if err := t.check(recorded); err != nil {
+		return false, err
+	}
+	return recorded.Version < t.version.Version, nil
+}
+
+// build is reset for building the version: it empties the tables and
+// records the version, unless another process recorded it meanwhile
+// (errBuilt).
+func (t *tables) build(ctx context.Context, tx *sql.Tx) error {
+	recorded, ok, err := t.app.engine.Store.ProjectionVersion(ctx, tx, t.name)
+	if err != nil {
+		return err
+	}
+	if ok {
+		if err := t.check(recorded); err != nil {
+			return err
+		}
+		if recorded == t.version {
+			return errBuilt
+		}
+	}
+	if err := t.reset(ctx, tx); err != nil {
+		return err
+	}
+	return t.app.engine.Store.SetProjectionVersion(ctx, tx, t.name, t.version)
+}
+
+// current returns an outdated error, in a transaction, unless the
+// database holds this process's version of the tables.
+func (t *tables) current(ctx context.Context, tx *sql.Tx) error {
+	if !t.versioned {
+		return nil
+	}
+	recorded, ok, err := t.app.engine.Store.ProjectionVersion(ctx, tx, t.name)
+	switch {
+	case err != nil:
+		return err
+	case !ok || recorded != t.version:
+		return outdated{name: t.name, missing: !ok, recorded: recorded.Version, version: t.version.Version}
+	}
+	return nil
+}
+
+// outdated is current's error for a process running another version of
+// the projection than the one in the database.
+type outdated struct {
+	name string
+	// missing is whether the database holds no version of the tables.
+	missing           bool
+	recorded, version int64
+}
+
+func (e outdated) Error() string {
+	switch {
+	case e.missing:
+		return fmt.Sprintf("projection %s: its tables were not created: run App.Migrate", e.name)
+	case e.recorded == e.version:
+		return fmt.Sprintf("projection %s: the database holds another schema of its version %d than this process's; leaving it to the processes running that one", e.name, e.version)
+	}
+	return fmt.Sprintf("projection %s: the database holds version %d of its tables, not this process's %d; leaving it to the processes running that one", e.name, e.recorded, e.version)
+}
+
+// rebuildFailure is Rebuild's error: FailedPrecondition when the database
+// holds another version of the tables than this process's.
+func rebuildFailure(err error) error {
+	if errors.As(err, new(outdated)) {
+		return connect.NewError(connect.CodeFailedPrecondition, err.Error()).WithCause(err)
+	}
+	return engine.Failure(err)
+}
+
+// errNoReset is Rebuild's error for a projection without WithReset or
+// WithSchema.
 func errNoReset(name string) error {
-	return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has no WithReset to rebuild with", name)
+	return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has no WithSchema or WithReset to rebuild with", name)
 }
 
 // Inline is a projection applied in the command's transaction: its tables
@@ -132,17 +310,18 @@ func errNoReset(name string) error {
 type Inline struct {
 	app      *App
 	name     string
-	reset    func(ctx context.Context, tx *sql.Tx) error
+	tables   *tables
 	handlers map[string][]recordHandler
 }
 
 // NewInline registers an inline projection.
 func NewInline(app *App, name string, opts ...ProjectionOption) *Inline {
 	app.addProjection(name)
-	o := projectionOpts(opts)
-	app.addSchema(name, o.schema)
-	p := &Inline{app: app, name: name, reset: o.reset, handlers: map[string][]recordHandler{}}
+	p := &Inline{app: app, name: name, tables: newTables(app, name, projectionOpts(name, opts)), handlers: map[string][]recordHandler{}}
 	app.inlines = append(app.inlines, p)
+	if p.tables.versioned {
+		app.versioned = append(app.versioned, p)
+	}
 	return p
 }
 
@@ -158,19 +337,43 @@ func (p *Inline) on(streamType string, h recordHandler) {
 	p.app.inline[streamType] = append(p.app.inline[streamType], wrapped)
 }
 
-// Rebuild empties the projection's tables with its WithReset and applies
-// every event of its stream types again, in one transaction: commands wait
-// until it ends, and queries read the old tables until then. Use it after
-// changing what the projection writes.
+// Rebuild empties the projection's tables (WithSchema or WithReset) and
+// applies every event of its stream types again, in one transaction:
+// commands wait until it ends, and so do queries of its tables on
+// PostgreSQL, where emptying them locks them (SQLite's read the old tables
+// until then).
+// Use it after changing what the projection writes.
 func (p *Inline) Rebuild(ctx context.Context) error {
-	if p.reset == nil {
+	if p.tables.reset == nil {
 		return errNoReset(p.name)
 	}
+	if err := p.replay(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if err := p.tables.current(ctx, tx); err != nil {
+			return err
+		}
+		return p.tables.reset(ctx, tx)
+	}); err != nil {
+		return rebuildFailure(err)
+	}
+	return nil
+}
+
+// build creates the projection's tables in the version this process runs
+// and applies every event to them, unless another process did meanwhile.
+func (p *Inline) build(ctx context.Context) error {
+	return p.replay(ctx, p.tables.build)
+}
+
+func (p *Inline) projectionTables() *tables { return p.tables }
+
+// replay runs reset and applies every event of the projection's stream
+// types, in one transaction.
+func (p *Inline) replay(ctx context.Context, reset func(context.Context, *sql.Tx) error) error {
 	types := make([]string, 0, len(p.handlers))
 	for typ := range p.handlers {
 		types = append(types, typ)
 	}
-	err := p.app.engine.Store.Replay(ctx, types, p.reset, func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+	return p.app.engine.Store.Replay(ctx, p.name, types, reset, func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
 		for _, r := range records {
 			for _, h := range p.handlers[r.Stream.Type] {
 				if err := h(ctx, tx, r); err != nil {
@@ -180,10 +383,6 @@ func (p *Inline) Rebuild(ctx context.Context) error {
 		}
 		return nil
 	})
-	if err != nil {
-		return engine.Failure(err)
-	}
-	return nil
 }
 
 // Background is a projection applied by Run after the command, in global
@@ -191,7 +390,7 @@ func (p *Inline) Rebuild(ctx context.Context) error {
 type Background struct {
 	app      *App
 	name     string
-	reset    func(ctx context.Context, tx *sql.Tx) error
+	tables   *tables
 	handlers map[string][]recordHandler
 	// resume restarts the projection in this process after it stopped.
 	resume chan struct{}
@@ -209,11 +408,12 @@ func (*Background) follower() {}
 // NewBackground registers a background projection.
 func NewBackground(app *App, name string, opts ...ProjectionOption) *Background {
 	app.addProjection(name)
-	o := projectionOpts(opts)
-	app.addSchema(name, o.schema)
-	b := &Background{app: app, name: name, reset: o.reset, handlers: map[string][]recordHandler{},
+	b := &Background{app: app, name: name, tables: newTables(app, name, projectionOpts(name, opts)), handlers: map[string][]recordHandler{},
 		resume: make(chan struct{}, 1)}
 	app.background = append(app.background, b)
+	if b.tables.versioned {
+		app.versioned = append(app.versioned, b)
+	}
 	return b
 }
 
@@ -352,6 +552,9 @@ func (p *Background) resumedFrom(ctx context.Context, stopped store.Failure) boo
 }
 
 func (p *Background) apply(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+	if err := p.tables.current(ctx, tx); err != nil {
+		return err
+	}
 	for i, r := range records {
 		if err := p.project(ctx, tx, r); err != nil {
 			return engine.ApplyError{Index: i, Position: r.Position, Err: fmt.Errorf("projection %s at position %d (%s version %d): %w", p.name, r.Position, r.Stream, r.Version, err)}
@@ -420,24 +623,43 @@ func (p *Background) skipFailed(ctx context.Context, position uint64) error {
 	return nil
 }
 
-// Rebuild empties the projection's tables with its WithReset and makes it
-// start over from the first event; queries see the tables fill up again,
-// and Await waits for them. It also resumes a stopped projection, in
-// every process running it. Use it
-// after changing what the projection writes. To keep serving the old
-// tables while new ones are built, register the new code as another
-// projection with tables of its own instead, and switch queries to it once
-// it has caught up (Status).
+// Rebuild empties the projection's tables (WithSchema or WithReset) and
+// makes it start over from the first event; queries see the tables fill
+// up again, and Await waits for them. It also resumes a stopped
+// projection, in every process running it. Use it after changing what the
+// projection writes; WithVersion does it when the application next
+// migrates. To keep serving the old tables while new ones are built,
+// register the new code as another projection with tables of its own
+// instead, and switch queries to it once it has caught up (Status).
 func (p *Background) Rebuild(ctx context.Context) error {
-	if p.reset == nil {
+	if p.tables.reset == nil {
 		return errNoReset(p.name)
 	}
-	if err := p.app.engine.Store.Reset(ctx, p.name, p.reset); err != nil {
-		return engine.Failure(err)
+	err := p.app.engine.Store.Reset(ctx, p.name, func(ctx context.Context, tx *sql.Tx) error {
+		if err := p.tables.current(ctx, tx); err != nil {
+			return err
+		}
+		return p.tables.reset(ctx, tx)
+	})
+	if err != nil {
+		return rebuildFailure(err)
 	}
 	p.resumeHere()
 	return nil
 }
+
+// build creates the projection's tables in the version this process runs
+// and makes it start over from the first event, unless another process
+// did meanwhile.
+func (p *Background) build(ctx context.Context) error {
+	if err := p.app.engine.Store.Reset(ctx, p.name, p.tables.build); err != nil {
+		return err
+	}
+	p.resumeHere()
+	return nil
+}
+
+func (p *Background) projectionTables() *tables { return p.tables }
 
 // Skipped returns the events the projection gave up on (SkipFailed).
 func (p *Background) Skipped(ctx context.Context) ([]Skipped, error) {
@@ -448,6 +670,11 @@ func (p *Background) Skipped(ctx context.Context) ([]Skipped, error) {
 // it did when it succeeds. It is NotFound when the event was not skipped.
 func (p *Background) Retry(ctx context.Context, position uint64) error {
 	return retry(ctx, p.app, p.name, position, func(ctx context.Context, tx *sql.Tx, r store.Record) error {
+		if err := p.tables.current(ctx, tx); errors.As(err, new(outdated)) {
+			return engine.ApplyError{Position: r.Position, Err: err}
+		} else if err != nil {
+			return err
+		}
 		if err := p.project(ctx, tx, r); err != nil {
 			return engine.ApplyError{Position: r.Position, Err: err}
 		}
