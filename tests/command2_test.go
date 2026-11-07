@@ -132,13 +132,18 @@ func TestACommandOnTwoStreamsSeesTheirIDs(t *testing.T) {
 			seen = append(seen, s.AID, s.BID)
 			return transfer(s, ctx, cmd)
 		},
+		urdr.WithCommandID((*testv1.TransferRequest).GetCommandId),
 		urdr.WithNewID[*testv1.TransferRequest](urdr.NewID))
 	f.migrate(t)
-	if _, err := f.deposit.Execute(ctx, depositReq("a", 10)); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{"a", "c"} {
+		if _, err := f.deposit.Execute(ctx, depositReq(id, 10)); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	if _, err := move.Execute(ctx, transferReq("a", "", 7)); err != nil {
+	req := withID(transferReq("a", "", 7), "move-1")
+	res, err := move.Execute(ctx, req)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(seen) != 2 || seen[0] != "a" || seen[1] == "" {
@@ -147,6 +152,35 @@ func TestACommandOnTwoStreamsSeesTheirIDs(t *testing.T) {
 	if got := f.balance(t, seen[1]); got != 7 {
 		t.Errorf("balance of the new account %s = %d, want 7: the handler saw another id than the command used", seen[1], got)
 	}
+	if len(res.IDs) != 2 || res.IDs[0] != "a" || res.IDs[1] != seen[1] {
+		t.Errorf("result ids = %q, want a and %s", res.IDs, seen[1])
+	}
+
+	// Sent again, it names the stream it made the first time.
+	again, err := move.Execute(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.State.AID != "a" || again.State.BID != seen[1] || len(again.IDs) != 2 || again.IDs[1] != seen[1] || again.Position != res.Position {
+		t.Errorf("replayed %+v, want the first result on a and %s", again, seen[1])
+	}
+	// The id still names the command on a: from another account, it is
+	// another command, although the second stream's id is made up again.
+	_, err = move.Execute(ctx, withID(transferReq("c", "", 7), "move-1"))
+	wantCode(t, err, connect.CodeInvalidArgument)
+	if got := f.balance(t, "c"); got != 10 {
+		t.Errorf("balance of c = %d, want 10", got)
+	}
+	// With the first stream's id made up, the second must be the same.
+	res, err = move.Execute(ctx, withID(transferReq("", "c", 0), "move-2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := move.Execute(ctx, withID(transferReq("", "c", 0), "move-2")); err != nil || again.IDs[0] != res.IDs[0] {
+		t.Errorf("sent again: %v, %v; want the first stream %s", again.IDs, err, res.IDs[0])
+	}
+	_, err = move.Execute(ctx, withID(transferReq("", "a", 0), "move-2"))
+	wantCode(t, err, connect.CodeInvalidArgument)
 }
 
 func TestDecide2GivesTheStreamsIDs(t *testing.T) {

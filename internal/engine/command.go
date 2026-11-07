@@ -26,10 +26,10 @@ type Command[S any] struct {
 	// Key is the command's id, or empty: a command run again with the same
 	// key gets the first outcome.
 	Key string
-	// Generated reports that a stream's id was made up for this run: a
-	// recorded outcome of the command's key then names the streams, which
-	// the result reports.
-	Generated bool
+	// Generated reports, for each stream, that its id was made up for this
+	// run: a repeated command id then names the stream it made the first
+	// time, while the other streams must be the ones the command names.
+	Generated []bool
 	// Prepare, when not nil, runs once before the command is decided, after
 	// a recorded outcome is ruled out: it loads what the decision needs
 	// from outside. Its error ends the command as a Decide error does.
@@ -240,7 +240,7 @@ func replay[S any](ctx context.Context, c Command[S], o store.Outcome) (Result[S
 		streams[i] = o.Streams[i].Stream
 		// A generated id differs on every run: the recorded one is the
 		// command's.
-		same = c.Generated || streams[i] == c.Streams[i]
+		same = (i < len(c.Generated) && c.Generated[i]) || streams[i] == c.Streams[i]
 	}
 	if !same {
 		return Result[S]{}, connect.NewError(connect.CodeInvalidArgument,

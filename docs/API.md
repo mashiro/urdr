@@ -286,8 +286,8 @@ move := urdr.NewCommand2(accounts, (*bankv1.TransferRequest).GetFromId,
 
 It is an ordinary `*urdr.Command` (its state is `urdr.Both[A, B]`), so
 `Respond`, `Send`, `Schedule` and `CommandID` work as for any command; its
-`Result` names the first stream, with both streams' versions in `Versions`
-(in the command's order). The handler's `Both` also holds the streams'
+`Result` names the first stream, with both streams' ids and versions in
+`IDs` and `Versions` (in the command's order). The handler's `Both` also holds the streams'
 ids (`AID`, `BID`), so that one stream's events can name the other, also
 when `WithNewID` (below) made its id: a checkout placing an order from a
 cart records the new order's id in the cart's event.
