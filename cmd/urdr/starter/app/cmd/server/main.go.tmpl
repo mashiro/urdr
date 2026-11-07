@@ -16,7 +16,6 @@ import (
 	"log"
 	"log/slog"
 	"maps"
-	"net/url"
 	"os"
 	"os/signal"
 	"slices"
@@ -70,11 +69,11 @@ func run(ctx context.Context) error {
 			urdr.AdminStreams(server.Tasks), urdr.ServeReflection(), admin.Console("/")),
 	}
 	if origins := os.Getenv("CORS_ORIGINS"); origins != "" {
-		list, err := parseOrigins(origins)
+		cors, err := corsOrigins(origins)
 		if err != nil {
 			return err
 		}
-		serve = append(serve, urdr.CORS(list...))
+		serve = append(serve, cors)
 	}
 	addr := cmp.Or(os.Getenv("ADDR"), ":8080")
 	slog.InfoContext(ctx, "serving", "addr", addr)
@@ -100,19 +99,23 @@ func parseUsers(s string) (map[string]string, error) {
 	return users, nil
 }
 
-// parseOrigins reads CORS_ORIGINS: origins (scheme://host[:port]),
-// separated by commas.
-func parseOrigins(s string) ([]string, error) {
+// corsOrigins returns urdr.CORS for CORS_ORIGINS: origins
+// (scheme://host[:port], or * alone for any), separated by commas. What
+// CORS panics on, a mistake in the variable, comes back as an error.
+func corsOrigins(s string) (opt urdr.ServeOption, err error) {
 	var origins []string
 	for o := range strings.SplitSeq(s, ",") {
-		o = strings.TrimSpace(o)
-		u, err := url.Parse(o)
-		if o == "" || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Path != "" || u.RawQuery != "" {
-			return nil, fmt.Errorf("CORS_ORIGINS %q: want origins such as https://app.example.com, separated by commas", s)
-		}
-		origins = append(origins, o)
+		origins = append(origins, strings.TrimSpace(o))
 	}
-	return origins, nil
+	if len(origins) > 1 && slices.Contains(origins, "*") {
+		return nil, fmt.Errorf("CORS_ORIGINS %q: * allows any origin alone", s)
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("CORS_ORIGINS %q: %v", s, r)
+		}
+	}()
+	return urdr.CORS(origins...), nil
 }
 
 // openStore opens the adapter for the database dsn names: PostgreSQL

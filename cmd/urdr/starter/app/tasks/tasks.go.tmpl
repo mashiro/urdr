@@ -75,7 +75,8 @@ func owned[C interface {
 		case errors.Is(err, sql.ErrNoRows):
 			return notFound()
 		case err != nil:
-			return connect.NewError(connect.CodeUnavailable, err.Error()).WithCause(err)
+			slog.ErrorContext(ctx, "tasks: reading a task's owner failed", "err", err)
+			return connect.NewError(connect.CodeUnavailable, "the tasks cannot be read now")
 		case owner != urdr.ActorFrom(ctx):
 			return notFound()
 		}
@@ -83,7 +84,9 @@ func owned[C interface {
 	})
 }
 
-// Create creates the task, owned by the request's user.
+// Create creates the task, owned by the request's user. A task id the
+// request names that another user's task has is refused as one that
+// exists: ids are UUIDs, which nobody guesses.
 func (t Task) Create(ctx context.Context, cmd *tasksv1.CreateTaskRequest) ([]*tasksv1.TaskEvent, error) {
 	if t.Created {
 		return nil, connect.Errorf(connect.CodeAlreadyExists, "the task exists")
