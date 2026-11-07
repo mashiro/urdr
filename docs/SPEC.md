@@ -206,7 +206,9 @@ background work has caught up.
   other services, so the domain's events can change without them; the
   translation runs as events are sent and stores nothing, it may leave an
   event out, and the metadata naming the domain's command and actor is
-  left out with it. A Go package does a subscriber's bookkeeping (its
+  left out with it. Each exposed stream type can let only some
+  subscribers in, checked when a subscription starts; one asking for
+  every stream type gets those it is let in to. A Go package does a subscriber's bookkeeping (its
   position, resubscribing, retrying its handler). A relay to Kafka or similar can
   be built on it; the framework does not ship one.
 
