@@ -360,7 +360,13 @@ service CartService {
   rpc AddItem(AddItemRequest) returns (AddItemResponse) {
     option (urdr.v1.command) = {stream_id: "cart_id", command_id: "command_id"};
   }
-  rpc GetCart(GetCartRequest) returns (GetCartResponse);
+  rpc GetCart(GetCartRequest) returns (GetCartResponse) {
+    option (urdr.v1.query) = {stream_id: "cart_id"}; // from the cart's state
+  }
+  rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse) {
+    option (urdr.v1.query) = {after: "after"}; // from a background projection, after a command
+  }
+  rpc ListCarts(ListCartsRequest) returns (ListCartsResponse); // written by hand
 }
 ```
 
@@ -385,14 +391,24 @@ whose methods serve the command RPCs, with `Bind<Service>Commands` filling
 it from the commands when every one has a `Respond<Service><RPC>`. For every
 service, with commands or not, it also writes `Serve<Service>(impl)` in the
 service's Connect package (`cartv1connect.ServeCartService`), which
-`app.Serve` takes (§10). The service
-embeds it and implements only the queries:
+`app.Serve` takes (§10).
+
+For a query RPC (§5), the option names either the request's field naming
+the stream whose state answers it (`stream_id`), or the request's
+`uint64` field with the position to wait for (`after`). It writes
+`New<Service><RPC>Query(stream, read)`, a `urdr.StateQuery` setting the
+stream's version in the response's `uint64` field `version` when it has
+one (or the field the option's `version` names), or
+`New<Service><RPC>Query(projection, query)`, a `urdr.AwaitQuery`; and
+`<Service>Queries`, whose methods serve the query RPCs, with
+`Bind<Service>Queries` filling it from the queries. The service embeds
+both structs and implements only the RPCs left:
 
 ```go
 type cartServer struct {
 	cartv1.CartServiceCommands
-	totals *urdr.Background
-	db     *sql.DB
+	cartv1.CartServiceQueries
+	db *sql.DB
 }
 
 server := &cartServer{
@@ -402,8 +418,15 @@ server := &cartServer{
 		cartv1.NewCartServiceApplyCouponCommandWith(carts, loadCoupon(db), Cart.ApplyCoupon),
 		cartv1.NewCartServiceRemoveItemCommand(carts, Cart.RemoveItem),
 	),
-	totals: totals,
-	db:     db,
+	CartServiceQueries: cartv1.BindCartServiceQueries(
+		cartv1.NewCartServiceGetCartQuery(carts, Cart.Get),
+		cartv1.NewCartServiceGetTotalsQuery(totals, getTotals(db)),
+	),
+	db: db,
+}
+
+func (s *cartServer) ListCarts(ctx context.Context, req *cartv1.ListCartsRequest) (*cartv1.ListCartsResponse, error) {
+	// urdr.Paginate over cart_lines (§5)
 }
 ```
 
@@ -661,25 +684,84 @@ recorded.
 
 ## 5. Queries
 
-Plain Connect handlers reading the developer's tables. An inline
-projection's table is current as soon as the command returns. To read a
-background projection after the client's own command, the client passes the
-command's position (from its response) in a field of the query's request and
-the handler waits for it; `Await` exists only on `*urdr.Background`, so
-waiting on an inline projection does not compile:
+Queries are Connect handlers. urdr makes the usual ones from a function,
+and `protoc-gen-urdr` writes their wiring (below).
+
+**From a stream's state**: a query about one stream (a cart's page) needs
+no projection. `urdr.StateQuery` answers from the stream's state, read
+from its events (or its snapshot) as a command reads it, so it includes
+every command that returned; the answer is a method of the state type
+taking the request, as a command's handler is:
 
 ```go
-func (s *cartServer) GetTotals(ctx context.Context, req *cartv1.GetTotalsRequest) (*cartv1.GetTotalsResponse, error) {
-	if err := s.totals.Await(ctx, req.GetAfter()); err != nil { // no-op for 0
-		return nil, err
-	}
-	row := s.db.QueryRowContext(ctx, `SELECT items FROM cart_totals WHERE cart_id = $1`, req.GetCartId())
-	// ...
+func (c Cart) Get(_ context.Context, req *cartv1.GetCartRequest) (*cartv1.GetCartResponse, error) {
+	return cartv1.GetCartResponse_builder{Lines: c.Lines}.Build(), nil
 }
+
+getCart := urdr.StateQuery(carts, (*cartv1.GetCartRequest).GetCartId, Cart.Get,
+	urdr.WithResponseVersion((*cartv1.GetCartResponse).SetVersion)) // optional: the version read
 ```
 
-`Await` honours the context's deadline, and a position with no event is
-`InvalidArgument`.
+A request naming no stream is `InvalidArgument`, and a stream with no
+events (or deleted) `NotFound`, without calling the method; the method
+returns an error of its own for what the state says (`NotFound` for a
+closed cart, `PermissionDenied` for another user's); answering no response is `Internal`.
+
+**From a projection's tables**: a query reads the developer's tables
+through `app.DB()`. An inline projection's table is current as soon as the
+command returns. To read a background projection after the client's own
+command, the client passes the command's position (from its response) in
+a field of the query's request, and `urdr.AwaitQuery` waits until the
+projection has applied that event before running the query (`0` waits for
+nothing):
+
+```go
+getTotals := urdr.AwaitQuery(totals, (*cartv1.GetTotalsRequest).GetAfter,
+	func(ctx context.Context, req *cartv1.GetTotalsRequest) (*cartv1.GetTotalsResponse, error) {
+		row := db.QueryRowContext(ctx, `SELECT items FROM cart_totals WHERE cart_id = $1`, req.GetCartId())
+		// ...
+	})
+```
+
+It is `totals.Await(ctx, req.GetAfter())` before the query, which a
+handler written by hand calls itself. `Await` exists only on
+`*urdr.Background`, so waiting on an inline projection does not compile;
+it honours the context's deadline, and a position with no event is
+`InvalidArgument`. For both kinds of query, an error that is not a
+`*connect.Error` is `Internal`, as for a command.
+
+**Lists, a page at a time**: `urdr.Paginate` reads one page of a list
+ordered by a key that tells its items apart (keyset pagination), from the
+request's page token and page size (`page_token`, `page_size` and
+`next_page_token`, as Google's AIP-158 names them). The function given
+reads up to `limit` items after a key (nil for the first page); the next
+page's token holds the last item's key, encoded as JSON:
+
+```go
+page, err := urdr.Paginate(ctx, req.GetPageToken(), req.GetPageSize(),
+	func(ctx context.Context, after *string, limit int) ([]*cartv1.CartSummary, error) {
+		var from string
+		if after != nil {
+			from = *after
+		}
+		rows, err := db.QueryContext(ctx, `
+			SELECT cart_id, count(*), sum(quantity) FROM cart_lines WHERE cart_id > $1
+			GROUP BY cart_id ORDER BY cart_id LIMIT $2`, from, limit)
+		// ... scan the rows
+	},
+	(*cartv1.CartSummary).GetCartId)
+// page.Items, and page.Next for next_page_token ("" after the last page)
+```
+
+For an order by several columns (newest first, then by id), the key is a
+struct of them, with exported fields; a key type that JSON would not carry
+whole (an unexported or omitted field, two fields of one JSON name, a
+pointer, a map, a type encoding itself that does not decode itself)
+panics, and a key holding a string that is not valid UTF-8 is `Internal`. A page
+size of 0 is the default, 50, and a size above 1000 is 1000
+(`urdr.WithPageSize(size, most)` sets both); a negative size, or a token
+that is not a key of the key's type, is `InvalidArgument`. Items added
+or removed between pages do not shift the pages after them.
 
 **Reading a stream itself**, for an audit view, support or debugging,
 needs no projection:
@@ -1665,6 +1747,8 @@ The example's tests (`examples/cart`) use all of them.
 | A translation turns events into something that is not a message, or reads another stream type's | compiler (`Expose(*Stream[S, E], func(Envelope[E]) (P, bool))`) |
 | An admin server reads a translation instead of the stream type | compiler (`Readable`) |
 | An upcaster turns events into another stream type's | compiler (`Upcast(func(E) E)`) |
+| A query reads another stream type's state, or answers another RPC | compiler (`StateQuery`'s `Read[S, Q, R]`) |
+| A page's token holds another key than the next page reads | compiler (`Paginate[T, K]`: `fetch` takes `*K`, `key` returns `K`) |
 | A handler is given another `Load`'s input | compiler (`Load[C, I]`, `DecideWith[S, E, C, I]`) |
 | An admin server option given to the application's server (`AdminStreams`, `AllowHosts`, `admin.Authenticate`), or `RunWith` or `AdminServer` to the admin server | compiler (`ServeOption`, `AdminOption`) |
 | An event left out of a `switch` | `exhaustive` linter |
@@ -1681,7 +1765,7 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose` |
+| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges, `Collect`, and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `Run`, `Settle` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode`, `IdempotencyKey` |

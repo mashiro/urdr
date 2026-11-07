@@ -2,9 +2,9 @@
 // protocol: mise run load starts the server and runs it.
 //
 // Each virtual user fills a cart of its own: it creates the cart (a new
-// stream), adds items to it (an existing stream) and reads it back from the
-// inline projection (GetCart) and from the background one (GetTotals,
-// waiting for the command's position), then starts another cart after
+// stream), adds items to it (an existing stream) and reads it back from its
+// state (GetCart) and from the background projection (GetTotals, waiting
+// for the command's position), then starts another cart after
 // ITEMS items. The concurrency levels in VUS run one after another, for
 // DURATION each; the summary gives each operation's throughput and
 // latency at each level.

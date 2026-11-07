@@ -31,6 +31,21 @@
 // Serve<Service>(implementation) in the service's Connect package
 // (<package>connect, as protoc-gen-connect-go names it), for App.Serve.
 //
+// A query RPC is marked with the request's field naming the stream whose
+// state answers it, or with its field holding the position to wait for:
+//
+//	rpc GetCart(GetCartRequest) returns (GetCartResponse) {
+//	  option (urdr.v1.query) = {stream_id: "cart_id"};
+//	}
+//	rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse) {
+//	  option (urdr.v1.query) = {after: "after"};
+//	}
+//
+// For each, it writes New<Service><RPC>Query (urdr.StateQuery, setting the
+// response's version field when it has one, or urdr.AwaitQuery), and for
+// the service <Service>Queries, a struct of handlers whose methods serve
+// the query RPCs, with Bind<Service>Queries filling it.
+//
 // Use it with buf as a local plugin, next to protoc-gen-go:
 //
 //   - local: ["go", "run", "github.com/mashiro/urdr/cmd/protoc-gen-urdr"]
@@ -129,6 +144,72 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 	return commands, nil
 }
 
+// query is a query RPC and its options.
+type query struct {
+	service *protogen.Service
+	method  *protogen.Method
+	// streamID is the request's field naming the stream, for a query on
+	// its state; after the request's position field, for a query on a
+	// background projection.
+	streamID, after *protogen.Field
+	// version is the response's field for the stream's version, if it has
+	// one.
+	version *protogen.Field
+}
+
+func queriesOf(s *protogen.Service) ([]query, error) {
+	var queries []query
+	for _, m := range s.Methods {
+		opts, ok := m.Desc.Options().(*descriptorpb.MethodOptions)
+		if !ok || !proto.HasExtension(opts, urdrv1.E_Query) {
+			continue
+		}
+		if proto.HasExtension(opts, urdrv1.E_Command) {
+			return nil, fmt.Errorf("%s: an RPC is a command or a query, not both", m.Desc.FullName())
+		}
+		o := proto.GetExtension(opts, urdrv1.E_Query).(*urdrv1.QueryOptions)
+		if m.Desc.IsStreamingClient() || m.Desc.IsStreamingServer() {
+			return nil, fmt.Errorf("%s: a query is a unary RPC", m.Desc.FullName())
+		}
+		q := query{service: s, method: m}
+		var err error
+		switch {
+		case o.GetStreamId() != "" && o.GetAfter() != "":
+			return nil, fmt.Errorf("%s: a query names stream_id or after, not both", m.Desc.FullName())
+		case o.GetStreamId() != "":
+			if q.streamID, err = stringField(m.Input, o.GetStreamId()); err != nil {
+				return nil, fmt.Errorf("%s: stream_id: %w", m.Desc.FullName(), err)
+			}
+			if q.version, err = responseField(m.Output, o.GetVersion(), "version"); err != nil {
+				return nil, fmt.Errorf("%s: version: %w", m.Desc.FullName(), err)
+			}
+		case o.GetAfter() != "":
+			if o.GetVersion() != "" {
+				return nil, fmt.Errorf("%s: version is for a query on a stream's state (stream_id)", m.Desc.FullName())
+			}
+			if q.after, err = uint64Field(m.Input, o.GetAfter()); err != nil {
+				return nil, fmt.Errorf("%s: after: %w", m.Desc.FullName(), err)
+			}
+		default:
+			return nil, fmt.Errorf("%s: a query names stream_id or after", m.Desc.FullName())
+		}
+		queries = append(queries, q)
+	}
+	return queries, nil
+}
+
+func uint64Field(msg *protogen.Message, name string) (*protogen.Field, error) {
+	for _, f := range msg.Fields {
+		if string(f.Desc.Name()) == name {
+			if f.Desc.Kind() != protoreflect.Uint64Kind || f.Desc.IsList() {
+				return nil, fmt.Errorf("%s.%s is not a uint64", msg.Desc.FullName(), name)
+			}
+			return f, nil
+		}
+	}
+	return nil, fmt.Errorf("%s has no field %q", msg.Desc.FullName(), name)
+}
+
 func stringField(msg *protogen.Message, name string) (*protogen.Field, error) {
 	for _, f := range msg.Fields {
 		if string(f.Desc.Name()) == name {
@@ -196,6 +277,7 @@ func generate(gen *protogen.Plugin, file *protogen.File) error {
 	type service struct {
 		s        *protogen.Service
 		commands []command
+		queries  []query
 	}
 	// urdr's own services are served by urdr (ServeEvents, AdminServer),
 	// whose package the Connect package would import back.
@@ -208,8 +290,33 @@ func generate(gen *protogen.Plugin, file *protogen.File) error {
 		if err != nil {
 			return err
 		}
-		if len(commands) > 0 {
-			services = append(services, service{s, commands})
+		queries, err := queriesOf(s)
+		if err != nil {
+			return err
+		}
+		if len(commands) > 0 || len(queries) > 0 {
+			// <RPC>Handler names a field of the structs serving the
+			// commands and queries, beside their methods.
+			var bound []*protogen.Method
+			for _, c := range commands {
+				bound = append(bound, c.method)
+			}
+			for _, q := range queries {
+				bound = append(bound, q.method)
+			}
+			names := map[string]bool{}
+			for _, m := range bound {
+				names[m.GoName] = true
+			}
+			for _, m := range bound {
+				if names[m.GoName+"Handler"] {
+					return fmt.Errorf("%s: an RPC named %sHandler takes the name of the field serving %s; rename one of them",
+						s.Desc.FullName(), m.GoName, m.GoName)
+				}
+			}
+		}
+		if len(commands) > 0 || len(queries) > 0 {
+			services = append(services, service{s, commands, queries})
 		}
 	}
 	unions, err := unionsOf(file)
@@ -230,10 +337,18 @@ func generate(gen *protogen.Plugin, file *protogen.File) error {
 	g.P("package ", file.GoPackageName)
 	g.P()
 	for _, sv := range services {
-		for _, c := range sv.commands {
-			genCommand(g, c)
+		if len(sv.commands) > 0 {
+			for _, c := range sv.commands {
+				genCommand(g, c)
+			}
+			genCommands(g, sv.s, sv.commands)
 		}
-		genCommands(g, sv.s, sv.commands)
+		if len(sv.queries) > 0 {
+			for _, q := range sv.queries {
+				genQuery(g, q)
+			}
+			genQueries(g, sv.s, sv.queries)
+		}
 	}
 	for _, u := range unions {
 		genUnion(g, file, u)
@@ -391,22 +506,22 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 	if c.newID {
 		given = append(given, g.QualifiedGoIdent(urdrPkg.Ident("WithNewID"))+"[*"+req+"]("+g.QualifiedGoIdent(urdrPkg.Ident("NewID"))+")")
 	}
-	opts := "opts"
+	opts := "urdrOpts"
 	if len(given) > 0 {
-		opts = "append([]" + option + "[*" + req + "]{" + strings.Join(given, ", ") + "}, opts...)"
+		opts = "append([]" + option + "[*" + req + "]{" + strings.Join(given, ", ") + "}, urdrOpts...)"
 	}
 	g.P("// New", c.service.GoName, m.GoName, "Command binds ", m.Input.GoIdent.GoName, " to the stream and the handler: the stream id is")
-	g.P(idDoc, ". opts are the command's other options.")
-	g.P("func New", c.service.GoName, m.GoName, "Command[S ", state, "[S, E], E ", msg, "](stream *", urdrPkg.Ident("Stream"), "[S, E], decide ",
-		urdrPkg.Ident("Decide"), "[S, E, *", req, "], opts ...", option, "[*", req, "]) *", urdrPkg.Ident("Command"), "[S, *", req, "] {")
-	g.P("return ", urdrPkg.Ident("NewCommand"), "(stream, (*", req, ").", streamGetter, ", decide, ", opts, "...)")
+	g.P(idDoc, ". urdrOpts are the command's other options.")
+	g.P("func New", c.service.GoName, m.GoName, "Command[S ", state, "[S, E], E ", msg, "](urdrStream *", urdrPkg.Ident("Stream"), "[S, E], urdrDecide ",
+		urdrPkg.Ident("Decide"), "[S, E, *", req, "], urdrOpts ...", option, "[*", req, "]) *", urdrPkg.Ident("Command"), "[S, *", req, "] {")
+	g.P("return ", urdrPkg.Ident("NewCommand"), "(urdrStream, (*", req, ").", streamGetter, ", urdrDecide, ", opts, "...)")
 	g.P("}")
 	g.P()
 	g.P("// New", c.service.GoName, m.GoName, "CommandWith is New", c.service.GoName, m.GoName, "Command for a handler with an input, which load loads")
 	g.P("// once per run of the command (urdr.NewCommandWith).")
-	g.P("func New", c.service.GoName, m.GoName, "CommandWith[S ", state, "[S, E], E ", msg, ", I any](stream *", urdrPkg.Ident("Stream"), "[S, E], load ",
-		urdrPkg.Ident("Load"), "[*", req, ", I], decide ", urdrPkg.Ident("DecideWith"), "[S, E, *", req, ", I], opts ...", option, "[*", req, "]) *", urdrPkg.Ident("Command"), "[S, *", req, "] {")
-	g.P("return ", urdrPkg.Ident("NewCommandWith"), "(stream, (*", req, ").", streamGetter, ", load, decide, ", opts, "...)")
+	g.P("func New", c.service.GoName, m.GoName, "CommandWith[S ", state, "[S, E], E ", msg, ", I any](urdrStream *", urdrPkg.Ident("Stream"), "[S, E], urdrLoad ",
+		urdrPkg.Ident("Load"), "[*", req, ", I], urdrDecide ", urdrPkg.Ident("DecideWith"), "[S, E, *", req, ", I], urdrOpts ...", option, "[*", req, "]) *", urdrPkg.Ident("Command"), "[S, *", req, "] {")
+	g.P("return ", urdrPkg.Ident("NewCommandWith"), "(urdrStream, (*", req, ").", streamGetter, ", urdrLoad, urdrDecide, ", opts, "...)")
 	g.P("}")
 	g.P()
 	if c.version == nil || c.position == nil {
@@ -418,18 +533,18 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 	} else {
 		g.P("// and the position of its last event.")
 	}
-	g.P("func Respond", c.service.GoName, m.GoName, "[S any](c *", urdrPkg.Ident("Command"), "[S, *", req, "]) ", urdrPkg.Ident("Handler"), "[*", req, ", *", resp, "] {")
-	g.P("return ", urdrPkg.Ident("Respond"), "(c, func(r ", urdrPkg.Ident("Result"), "[S]) *", resp, " {")
-	g.P("res := new(", resp, ")")
+	g.P("func Respond", c.service.GoName, m.GoName, "[S any](urdrCommand *", urdrPkg.Ident("Command"), "[S, *", req, "]) ", urdrPkg.Ident("Handler"), "[*", req, ", *", resp, "] {")
+	g.P("return ", urdrPkg.Ident("Respond"), "(urdrCommand, func(urdrResult ", urdrPkg.Ident("Result"), "[S]) *", resp, " {")
+	g.P("urdrResponse := new(", resp, ")")
 	if c.id != nil {
 		idSetter, _ := c.id.MethodName("Set")
-		g.P("res.", idSetter, "(r.ID)")
+		g.P("urdrResponse.", idSetter, "(urdrResult.ID)")
 	}
 	versionSetter, _ := c.version.MethodName("Set")
-	g.P("res.", versionSetter, "(r.Version)")
+	g.P("urdrResponse.", versionSetter, "(urdrResult.Version)")
 	positionSetter, _ := c.position.MethodName("Set")
-	g.P("res.", positionSetter, "(r.Position)")
-	g.P("return res")
+	g.P("urdrResponse.", positionSetter, "(urdrResult.Position)")
+	g.P("return urdrResponse")
 	g.P("})")
 	g.P("}")
 	g.P()
@@ -486,6 +601,77 @@ func genBind(g *protogen.GeneratedFile, s *protogen.Service, commands []command)
 	g.P("}")
 	g.P("}")
 	g.P()
+}
+
+func genQuery(g *protogen.GeneratedFile, q query) {
+	m := q.method
+	req, resp := g.QualifiedGoIdent(m.Input.GoIdent), g.QualifiedGoIdent(m.Output.GoIdent)
+	handler := g.QualifiedGoIdent(urdrPkg.Ident("Handler")) + "[*" + req + ", *" + resp + "]"
+	name := "New" + q.service.GoName + m.GoName + "Query"
+	if q.after != nil {
+		getter, _ := q.after.MethodName("Get")
+		g.P("// ", name, " answers ", m.GoName, " with the query once the background projection")
+		g.P("// has applied the event at the position in its ", q.after.Desc.Name(), " (urdr.AwaitQuery).")
+		g.P("func ", name, "(urdrProjection *", urdrPkg.Ident("Background"), ", urdrQuery ", handler, ") ", handler, " {")
+		g.P("return ", urdrPkg.Ident("AwaitQuery"), "(urdrProjection, (*", req, ").", getter, ", urdrQuery)")
+		g.P("}")
+		g.P()
+		return
+	}
+	getter, _ := q.streamID.MethodName("Get")
+	opts := ""
+	g.P("// ", name, " answers ", m.GoName, " from the state of the stream its ", q.streamID.Desc.Name(), " names, with")
+	if q.version != nil {
+		setter, _ := q.version.MethodName("Set")
+		opts = ", " + g.QualifiedGoIdent(urdrPkg.Ident("WithResponseVersion")) + "((*" + resp + ")." + setter + ")"
+		g.P("// read, and the stream's version in its ", q.version.Desc.Name(), " (urdr.StateQuery).")
+	} else {
+		g.P("// read (urdr.StateQuery).")
+	}
+	g.P("func ", name, "[S ", urdrPkg.Ident("State"), "[S, E], E ", protoPkg.Ident("Message"), "](urdrStream *", urdrPkg.Ident("Stream"), "[S, E], urdrRead ",
+		urdrPkg.Ident("Read"), "[S, *", req, ", *", resp, "]) ", handler, " {")
+	g.P("return ", urdrPkg.Ident("StateQuery"), "(urdrStream, (*", req, ").", getter, ", urdrRead", opts, ")")
+	g.P("}")
+	g.P()
+}
+
+func genQueries(g *protogen.GeneratedFile, s *protogen.Service, queries []query) {
+	name := s.GoName + "Queries"
+	g.P("// ", name, " serves the query RPCs of ", s.GoName, " marked (urdr.v1.query) with")
+	g.P("// their handlers (from New<Service><RPC>Query). Embed it in the service's")
+	g.P("// implementation, which adds the other RPCs.")
+	g.P("type ", name, " struct {")
+	for _, q := range queries {
+		m := q.method
+		g.P(m.GoName, "Handler ", urdrPkg.Ident("Handler"), "[*", m.Input.GoIdent, ", *", m.Output.GoIdent, "]")
+	}
+	g.P("}")
+	g.P()
+	var params, fields []string
+	for _, q := range queries {
+		m := q.method
+		param := lowerInitial(m.GoName) + "Query"
+		params = append(params, fmt.Sprintf("%s %s[*%s, *%s]", param, g.QualifiedGoIdent(urdrPkg.Ident("Handler")),
+			g.QualifiedGoIdent(m.Input.GoIdent), g.QualifiedGoIdent(m.Output.GoIdent)))
+		fields = append(fields, fmt.Sprintf("%sHandler: %s,", m.GoName, param))
+	}
+	g.P("// Bind", name, " serves the query RPCs of ", s.GoName, " with the queries.")
+	g.P("func Bind", name, "(", strings.Join(params, ", "), ") ", name, " {")
+	g.P("return ", name, "{")
+	for _, f := range fields {
+		g.P(f)
+	}
+	g.P("}")
+	g.P("}")
+	g.P()
+	for _, q := range queries {
+		m := q.method
+		g.P("// ", m.GoName, " serves the ", m.GoName, " RPC.")
+		g.P("func (q ", name, ") ", m.GoName, "(ctx ", contextPkg.Ident("Context"), ", req *", m.Input.GoIdent, ") (*", m.Output.GoIdent, ", error) {")
+		g.P("return q.", m.GoName, "Handler(ctx, req)")
+		g.P("}")
+		g.P()
+	}
 }
 
 // lowerInitial lowercases a Go name's first word, an initialism whole:

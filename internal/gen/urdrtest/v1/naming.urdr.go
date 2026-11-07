@@ -10,25 +10,25 @@ import (
 )
 
 // NewUserServiceCreateCommand binds UserServiceCreateRequest to the stream and the handler: the stream id is
-// its reset and its command id is its string. opts are the command's other options.
-func NewUserServiceCreateCommand[S urdr.State[S, E], E proto.Message](stream *urdr.Stream[S, E], decide urdr.Decide[S, E, *UserServiceCreateRequest], opts ...urdr.CommandOption[*UserServiceCreateRequest]) *urdr.Command[S, *UserServiceCreateRequest] {
-	return urdr.NewCommand(stream, (*UserServiceCreateRequest).GetReset, decide, append([]urdr.CommandOption[*UserServiceCreateRequest]{urdr.WithCommandID((*UserServiceCreateRequest).GetString)}, opts...)...)
+// its reset and its command id is its string. urdrOpts are the command's other options.
+func NewUserServiceCreateCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *UserServiceCreateRequest], urdrOpts ...urdr.CommandOption[*UserServiceCreateRequest]) *urdr.Command[S, *UserServiceCreateRequest] {
+	return urdr.NewCommand(urdrStream, (*UserServiceCreateRequest).GetReset, urdrDecide, append([]urdr.CommandOption[*UserServiceCreateRequest]{urdr.WithCommandID((*UserServiceCreateRequest).GetString)}, urdrOpts...)...)
 }
 
 // NewUserServiceCreateCommandWith is NewUserServiceCreateCommand for a handler with an input, which load loads
 // once per run of the command (urdr.NewCommandWith).
-func NewUserServiceCreateCommandWith[S urdr.State[S, E], E proto.Message, I any](stream *urdr.Stream[S, E], load urdr.Load[*UserServiceCreateRequest, I], decide urdr.DecideWith[S, E, *UserServiceCreateRequest, I], opts ...urdr.CommandOption[*UserServiceCreateRequest]) *urdr.Command[S, *UserServiceCreateRequest] {
-	return urdr.NewCommandWith(stream, (*UserServiceCreateRequest).GetReset, load, decide, append([]urdr.CommandOption[*UserServiceCreateRequest]{urdr.WithCommandID((*UserServiceCreateRequest).GetString)}, opts...)...)
+func NewUserServiceCreateCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*UserServiceCreateRequest, I], urdrDecide urdr.DecideWith[S, E, *UserServiceCreateRequest, I], urdrOpts ...urdr.CommandOption[*UserServiceCreateRequest]) *urdr.Command[S, *UserServiceCreateRequest] {
+	return urdr.NewCommandWith(urdrStream, (*UserServiceCreateRequest).GetReset, urdrLoad, urdrDecide, append([]urdr.CommandOption[*UserServiceCreateRequest]{urdr.WithCommandID((*UserServiceCreateRequest).GetString)}, urdrOpts...)...)
 }
 
 // RespondUserServiceCreate makes the command the Create RPC, answering with the stream's version
 // and the position of its last event.
-func RespondUserServiceCreate[S any](c *urdr.Command[S, *UserServiceCreateRequest]) urdr.Handler[*UserServiceCreateRequest, *UserServiceCreateResponse] {
-	return urdr.Respond(c, func(r urdr.Result[S]) *UserServiceCreateResponse {
-		res := new(UserServiceCreateResponse)
-		res.SetReset(r.Version)
-		res.SetString(r.Position)
-		return res
+func RespondUserServiceCreate[S any](urdrCommand *urdr.Command[S, *UserServiceCreateRequest]) urdr.Handler[*UserServiceCreateRequest, *UserServiceCreateResponse] {
+	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[S]) *UserServiceCreateResponse {
+		urdrResponse := new(UserServiceCreateResponse)
+		urdrResponse.SetReset(urdrResult.Version)
+		urdrResponse.SetString(urdrResult.Position)
+		return urdrResponse
 	})
 }
 
@@ -53,25 +53,25 @@ func (c UserServiceCommands) Create(ctx context.Context, req *UserServiceCreateR
 }
 
 // NewOrderServiceCreateCommand binds OrderServiceCreateRequest to the stream and the handler: the stream id is
-// its order_id. opts are the command's other options.
-func NewOrderServiceCreateCommand[S urdr.State[S, E], E proto.Message](stream *urdr.Stream[S, E], decide urdr.Decide[S, E, *OrderServiceCreateRequest], opts ...urdr.CommandOption[*OrderServiceCreateRequest]) *urdr.Command[S, *OrderServiceCreateRequest] {
-	return urdr.NewCommand(stream, (*OrderServiceCreateRequest).GetOrderId, decide, opts...)
+// its order_id. urdrOpts are the command's other options.
+func NewOrderServiceCreateCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *OrderServiceCreateRequest], urdrOpts ...urdr.CommandOption[*OrderServiceCreateRequest]) *urdr.Command[S, *OrderServiceCreateRequest] {
+	return urdr.NewCommand(urdrStream, (*OrderServiceCreateRequest).GetOrderId, urdrDecide, urdrOpts...)
 }
 
 // NewOrderServiceCreateCommandWith is NewOrderServiceCreateCommand for a handler with an input, which load loads
 // once per run of the command (urdr.NewCommandWith).
-func NewOrderServiceCreateCommandWith[S urdr.State[S, E], E proto.Message, I any](stream *urdr.Stream[S, E], load urdr.Load[*OrderServiceCreateRequest, I], decide urdr.DecideWith[S, E, *OrderServiceCreateRequest, I], opts ...urdr.CommandOption[*OrderServiceCreateRequest]) *urdr.Command[S, *OrderServiceCreateRequest] {
-	return urdr.NewCommandWith(stream, (*OrderServiceCreateRequest).GetOrderId, load, decide, opts...)
+func NewOrderServiceCreateCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*OrderServiceCreateRequest, I], urdrDecide urdr.DecideWith[S, E, *OrderServiceCreateRequest, I], urdrOpts ...urdr.CommandOption[*OrderServiceCreateRequest]) *urdr.Command[S, *OrderServiceCreateRequest] {
+	return urdr.NewCommandWith(urdrStream, (*OrderServiceCreateRequest).GetOrderId, urdrLoad, urdrDecide, urdrOpts...)
 }
 
 // RespondOrderServiceCreate makes the command the Create RPC, answering with the stream's version
 // and the position of its last event.
-func RespondOrderServiceCreate[S any](c *urdr.Command[S, *OrderServiceCreateRequest]) urdr.Handler[*OrderServiceCreateRequest, *OrderServiceCreateResponse] {
-	return urdr.Respond(c, func(r urdr.Result[S]) *OrderServiceCreateResponse {
-		res := new(OrderServiceCreateResponse)
-		res.SetVersion(r.Version)
-		res.SetPosition(r.Position)
-		return res
+func RespondOrderServiceCreate[S any](urdrCommand *urdr.Command[S, *OrderServiceCreateRequest]) urdr.Handler[*OrderServiceCreateRequest, *OrderServiceCreateResponse] {
+	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[S]) *OrderServiceCreateResponse {
+		urdrResponse := new(OrderServiceCreateResponse)
+		urdrResponse.SetVersion(urdrResult.Version)
+		urdrResponse.SetPosition(urdrResult.Position)
+		return urdrResponse
 	})
 }
 

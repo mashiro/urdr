@@ -971,10 +971,11 @@ func (b0 GetCartRequest_builder) Build() *GetCartRequest {
 }
 
 type GetCartResponse struct {
-	state            protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Lines map[string]int32       `protobuf:"bytes,1,rep,name=lines,proto3" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Lines   map[string]int32       `protobuf:"bytes,1,rep,name=lines,proto3" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	xxx_hidden_Version uint64                 `protobuf:"varint,2,opt,name=version,proto3"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *GetCartResponse) Reset() {
@@ -1009,14 +1010,27 @@ func (x *GetCartResponse) GetLines() map[string]int32 {
 	return nil
 }
 
+func (x *GetCartResponse) GetVersion() uint64 {
+	if x != nil {
+		return x.xxx_hidden_Version
+	}
+	return 0
+}
+
 func (x *GetCartResponse) SetLines(v map[string]int32) {
 	x.xxx_hidden_Lines = v
+}
+
+func (x *GetCartResponse) SetVersion(v uint64) {
+	x.xxx_hidden_Version = v
 }
 
 type GetCartResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	Lines map[string]int32
+	// The cart's version the lines are at.
+	Version uint64
 }
 
 func (b0 GetCartResponse_builder) Build() *GetCartResponse {
@@ -1024,6 +1038,7 @@ func (b0 GetCartResponse_builder) Build() *GetCartResponse {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Lines = b.Lines
+	x.xxx_hidden_Version = b.Version
 	return m0
 }
 
@@ -1157,6 +1172,239 @@ func (b0 GetTotalsResponse_builder) Build() *GetTotalsResponse {
 	return m0
 }
 
+type ListCartsRequest struct {
+	state                protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_PageSize  int32                  `protobuf:"varint,1,opt,name=page_size,json=pageSize,proto3"`
+	xxx_hidden_PageToken string                 `protobuf:"bytes,2,opt,name=page_token,json=pageToken,proto3"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *ListCartsRequest) Reset() {
+	*x = ListCartsRequest{}
+	mi := &file_cart_v1_cart_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListCartsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListCartsRequest) ProtoMessage() {}
+
+func (x *ListCartsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_cart_v1_cart_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *ListCartsRequest) GetPageSize() int32 {
+	if x != nil {
+		return x.xxx_hidden_PageSize
+	}
+	return 0
+}
+
+func (x *ListCartsRequest) GetPageToken() string {
+	if x != nil {
+		return x.xxx_hidden_PageToken
+	}
+	return ""
+}
+
+func (x *ListCartsRequest) SetPageSize(v int32) {
+	x.xxx_hidden_PageSize = v
+}
+
+func (x *ListCartsRequest) SetPageToken(v string) {
+	x.xxx_hidden_PageToken = v
+}
+
+type ListCartsRequest_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	// 0 for the default page size.
+	PageSize int32
+	// The previous page's next_page_token; empty for the first page.
+	PageToken string
+}
+
+func (b0 ListCartsRequest_builder) Build() *ListCartsRequest {
+	m0 := &ListCartsRequest{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_PageSize = b.PageSize
+	x.xxx_hidden_PageToken = b.PageToken
+	return m0
+}
+
+type ListCartsResponse struct {
+	state                    protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Carts         *[]*CartSummary        `protobuf:"bytes,1,rep,name=carts,proto3"`
+	xxx_hidden_NextPageToken string                 `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
+}
+
+func (x *ListCartsResponse) Reset() {
+	*x = ListCartsResponse{}
+	mi := &file_cart_v1_cart_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListCartsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListCartsResponse) ProtoMessage() {}
+
+func (x *ListCartsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_cart_v1_cart_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *ListCartsResponse) GetCarts() []*CartSummary {
+	if x != nil {
+		if x.xxx_hidden_Carts != nil {
+			return *x.xxx_hidden_Carts
+		}
+	}
+	return nil
+}
+
+func (x *ListCartsResponse) GetNextPageToken() string {
+	if x != nil {
+		return x.xxx_hidden_NextPageToken
+	}
+	return ""
+}
+
+func (x *ListCartsResponse) SetCarts(v []*CartSummary) {
+	x.xxx_hidden_Carts = &v
+}
+
+func (x *ListCartsResponse) SetNextPageToken(v string) {
+	x.xxx_hidden_NextPageToken = v
+}
+
+type ListCartsResponse_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	Carts []*CartSummary
+	// The token of the next page; empty after the last page.
+	NextPageToken string
+}
+
+func (b0 ListCartsResponse_builder) Build() *ListCartsResponse {
+	m0 := &ListCartsResponse{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_Carts = &b.Carts
+	x.xxx_hidden_NextPageToken = b.NextPageToken
+	return m0
+}
+
+type CartSummary struct {
+	state             protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_CartId string                 `protobuf:"bytes,1,opt,name=cart_id,json=cartId,proto3"`
+	xxx_hidden_Lines  int32                  `protobuf:"varint,2,opt,name=lines,proto3"`
+	xxx_hidden_Items  int32                  `protobuf:"varint,3,opt,name=items,proto3"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *CartSummary) Reset() {
+	*x = CartSummary{}
+	mi := &file_cart_v1_cart_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CartSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CartSummary) ProtoMessage() {}
+
+func (x *CartSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_cart_v1_cart_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *CartSummary) GetCartId() string {
+	if x != nil {
+		return x.xxx_hidden_CartId
+	}
+	return ""
+}
+
+func (x *CartSummary) GetLines() int32 {
+	if x != nil {
+		return x.xxx_hidden_Lines
+	}
+	return 0
+}
+
+func (x *CartSummary) GetItems() int32 {
+	if x != nil {
+		return x.xxx_hidden_Items
+	}
+	return 0
+}
+
+func (x *CartSummary) SetCartId(v string) {
+	x.xxx_hidden_CartId = v
+}
+
+func (x *CartSummary) SetLines(v int32) {
+	x.xxx_hidden_Lines = v
+}
+
+func (x *CartSummary) SetItems(v int32) {
+	x.xxx_hidden_Items = v
+}
+
+type CartSummary_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	CartId string
+	// How many different items, and how many in all.
+	Lines int32
+	Items int32
+}
+
+func (b0 CartSummary_builder) Build() *CartSummary {
+	m0 := &CartSummary{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_CartId = b.CartId
+	x.xxx_hidden_Lines = b.Lines
+	x.xxx_hidden_Items = b.Items
+	return m0
+}
+
 var File_cart_v1_cart_proto protoreflect.FileDescriptor
 
 const file_cart_v1_cart_proto_rawDesc = "" +
@@ -1199,11 +1447,12 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\bquantity\x18\x02 \x01(\x05R\bquantity\";\n" +
 	"\vItemRemoved\x12\x10\n" +
 	"\x03sku\x18\x01 \x01(\tR\x03sku\x12\x1a\n" +
-	"\bquantity\x18\x02 \x01(\x05R\bquantity\")\n" +
-	"\x0eGetCartRequest\x12\x17\n" +
-	"\acart_id\x18\x01 \x01(\tR\x06cartId\"\x86\x01\n" +
+	"\bquantity\x18\x02 \x01(\x05R\bquantity\"2\n" +
+	"\x0eGetCartRequest\x12 \n" +
+	"\acart_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x06cartId\"\xa0\x01\n" +
 	"\x0fGetCartResponse\x129\n" +
-	"\x05lines\x18\x01 \x03(\v2#.cart.v1.GetCartResponse.LinesEntryR\x05lines\x1a8\n" +
+	"\x05lines\x18\x01 \x03(\v2#.cart.v1.GetCartResponse.LinesEntryR\x05lines\x12\x18\n" +
+	"\aversion\x18\x02 \x01(\x04R\aversion\x1a8\n" +
 	"\n" +
 	"LinesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
@@ -1212,7 +1461,18 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\acart_id\x18\x01 \x01(\tR\x06cartId\x12\x14\n" +
 	"\x05after\x18\x02 \x01(\x04R\x05after\")\n" +
 	"\x11GetTotalsResponse\x12\x14\n" +
-	"\x05items\x18\x01 \x01(\x05R\x05items2\xae\x03\n" +
+	"\x05items\x18\x01 \x01(\x05R\x05items\"W\n" +
+	"\x10ListCartsRequest\x12$\n" +
+	"\tpage_size\x18\x01 \x01(\x05B\a\xbaH\x04\x1a\x02(\x00R\bpageSize\x12\x1d\n" +
+	"\n" +
+	"page_token\x18\x02 \x01(\tR\tpageToken\"g\n" +
+	"\x11ListCartsResponse\x12*\n" +
+	"\x05carts\x18\x01 \x03(\v2\x14.cart.v1.CartSummaryR\x05carts\x12&\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"R\n" +
+	"\vCartSummary\x12\x17\n" +
+	"\acart_id\x18\x01 \x01(\tR\x06cartId\x12\x14\n" +
+	"\x05lines\x18\x02 \x01(\x05R\x05lines\x12\x14\n" +
+	"\x05items\x18\x03 \x01(\x05R\x05items2\x8e\x04\n" +
 	"\vCartService\x12b\n" +
 	"\n" +
 	"CreateCart\x12\x1a.cart.v1.CreateCartRequest\x1a\x1b.cart.v1.CreateCartResponse\"\x1b\xb2\xe1\x18\x17\n" +
@@ -1224,12 +1484,14 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\n" +
 	"RemoveItem\x12\x1a.cart.v1.RemoveItemRequest\x1a\x1b.cart.v1.RemoveItemResponse\"\x19\xb2\xe1\x18\x15\n" +
 	"\acart_id\x12\n" +
-	"command_id\x12<\n" +
-	"\aGetCart\x12\x17.cart.v1.GetCartRequest\x1a\x18.cart.v1.GetCartResponse\x12B\n" +
-	"\tGetTotals\x12\x19.cart.v1.GetTotalsRequest\x1a\x1a.cart.v1.GetTotalsResponseB\x8f\x01\n" +
+	"command_id\x12K\n" +
+	"\aGetCart\x12\x17.cart.v1.GetCartRequest\x1a\x18.cart.v1.GetCartResponse\"\r\xc2\xe1\x18\t\n" +
+	"\acart_id\x12O\n" +
+	"\tGetTotals\x12\x19.cart.v1.GetTotalsRequest\x1a\x1a.cart.v1.GetTotalsResponse\"\v\xc2\xe1\x18\a\x12\x05after\x12B\n" +
+	"\tListCarts\x12\x19.cart.v1.ListCartsRequest\x1a\x1a.cart.v1.ListCartsResponseB\x8f\x01\n" +
 	"\vcom.cart.v1B\tCartProtoP\x01Z8github.com/mashiro/urdr/examples/cart/gen/cart/v1;cartv1\xa2\x02\x03CXX\xaa\x02\aCart.V1\xca\x02\aCart\\V1\xe2\x02\x13Cart\\V1\\GPBMetadata\xea\x02\bCart::V1b\x06proto3"
 
-var file_cart_v1_cart_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
+var file_cart_v1_cart_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
 var file_cart_v1_cart_proto_goTypes = []any{
 	(*CreateCartRequest)(nil),  // 0: cart.v1.CreateCartRequest
 	(*CreateCartResponse)(nil), // 1: cart.v1.CreateCartResponse
@@ -1245,28 +1507,34 @@ var file_cart_v1_cart_proto_goTypes = []any{
 	(*GetCartResponse)(nil),    // 11: cart.v1.GetCartResponse
 	(*GetTotalsRequest)(nil),   // 12: cart.v1.GetTotalsRequest
 	(*GetTotalsResponse)(nil),  // 13: cart.v1.GetTotalsResponse
-	nil,                        // 14: cart.v1.GetCartResponse.LinesEntry
+	(*ListCartsRequest)(nil),   // 14: cart.v1.ListCartsRequest
+	(*ListCartsResponse)(nil),  // 15: cart.v1.ListCartsResponse
+	(*CartSummary)(nil),        // 16: cart.v1.CartSummary
+	nil,                        // 17: cart.v1.GetCartResponse.LinesEntry
 }
 var file_cart_v1_cart_proto_depIdxs = []int32{
 	8,  // 0: cart.v1.CartEvent.item_added:type_name -> cart.v1.ItemAdded
 	9,  // 1: cart.v1.CartEvent.item_removed:type_name -> cart.v1.ItemRemoved
 	7,  // 2: cart.v1.CartEvent.created:type_name -> cart.v1.Created
-	14, // 3: cart.v1.GetCartResponse.lines:type_name -> cart.v1.GetCartResponse.LinesEntry
-	0,  // 4: cart.v1.CartService.CreateCart:input_type -> cart.v1.CreateCartRequest
-	2,  // 5: cart.v1.CartService.AddItem:input_type -> cart.v1.AddItemRequest
-	3,  // 6: cart.v1.CartService.RemoveItem:input_type -> cart.v1.RemoveItemRequest
-	10, // 7: cart.v1.CartService.GetCart:input_type -> cart.v1.GetCartRequest
-	12, // 8: cart.v1.CartService.GetTotals:input_type -> cart.v1.GetTotalsRequest
-	1,  // 9: cart.v1.CartService.CreateCart:output_type -> cart.v1.CreateCartResponse
-	4,  // 10: cart.v1.CartService.AddItem:output_type -> cart.v1.AddItemResponse
-	5,  // 11: cart.v1.CartService.RemoveItem:output_type -> cart.v1.RemoveItemResponse
-	11, // 12: cart.v1.CartService.GetCart:output_type -> cart.v1.GetCartResponse
-	13, // 13: cart.v1.CartService.GetTotals:output_type -> cart.v1.GetTotalsResponse
-	9,  // [9:14] is the sub-list for method output_type
-	4,  // [4:9] is the sub-list for method input_type
-	4,  // [4:4] is the sub-list for extension type_name
-	4,  // [4:4] is the sub-list for extension extendee
-	0,  // [0:4] is the sub-list for field type_name
+	17, // 3: cart.v1.GetCartResponse.lines:type_name -> cart.v1.GetCartResponse.LinesEntry
+	16, // 4: cart.v1.ListCartsResponse.carts:type_name -> cart.v1.CartSummary
+	0,  // 5: cart.v1.CartService.CreateCart:input_type -> cart.v1.CreateCartRequest
+	2,  // 6: cart.v1.CartService.AddItem:input_type -> cart.v1.AddItemRequest
+	3,  // 7: cart.v1.CartService.RemoveItem:input_type -> cart.v1.RemoveItemRequest
+	10, // 8: cart.v1.CartService.GetCart:input_type -> cart.v1.GetCartRequest
+	12, // 9: cart.v1.CartService.GetTotals:input_type -> cart.v1.GetTotalsRequest
+	14, // 10: cart.v1.CartService.ListCarts:input_type -> cart.v1.ListCartsRequest
+	1,  // 11: cart.v1.CartService.CreateCart:output_type -> cart.v1.CreateCartResponse
+	4,  // 12: cart.v1.CartService.AddItem:output_type -> cart.v1.AddItemResponse
+	5,  // 13: cart.v1.CartService.RemoveItem:output_type -> cart.v1.RemoveItemResponse
+	11, // 14: cart.v1.CartService.GetCart:output_type -> cart.v1.GetCartResponse
+	13, // 15: cart.v1.CartService.GetTotals:output_type -> cart.v1.GetTotalsResponse
+	15, // 16: cart.v1.CartService.ListCarts:output_type -> cart.v1.ListCartsResponse
+	11, // [11:17] is the sub-list for method output_type
+	5,  // [5:11] is the sub-list for method input_type
+	5,  // [5:5] is the sub-list for extension type_name
+	5,  // [5:5] is the sub-list for extension extendee
+	0,  // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_cart_v1_cart_proto_init() }
@@ -1285,7 +1553,7 @@ func file_cart_v1_cart_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_cart_v1_cart_proto_rawDesc), len(file_cart_v1_cart_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   15,
+			NumMessages:   18,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

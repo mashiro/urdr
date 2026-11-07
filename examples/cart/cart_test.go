@@ -3,6 +3,7 @@ package cart_test
 import (
 	"context"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,13 +63,17 @@ func TestCart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The lines are projected inline: current as soon as the command returns.
+	// The cart is read from its state: current as soon as the command returns.
 	got, err := c.GetCart(ctx, cartv1.GetCartRequest_builder{CartId: "42"}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lines := got.GetLines(); len(lines) != 2 || lines["apple"] != 2 || lines["pear"] != 1 {
-		t.Errorf("lines = %v, want apple 2 and pear 1", lines)
+	if lines := got.GetLines(); len(lines) != 2 || lines["apple"] != 2 || lines["pear"] != 1 || got.GetVersion() != added.GetVersion() {
+		t.Errorf("cart = %v, want apple 2 and pear 1 at version %d", got, added.GetVersion())
+	}
+	_, err = c.GetCart(ctx, cartv1.GetCartRequest_builder{CartId: "43"}.Build())
+	if connect.CodeOf(err) != connect.CodeNotFound {
+		t.Errorf("reading a cart with no events: %v, want not_found", err)
 	}
 
 	// The totals are projected in the background: read after the command.
@@ -165,5 +170,39 @@ func TestCartTotalsSettle(t *testing.T) {
 	}
 	if items := totals.GetItems(); items != 4 {
 		t.Errorf("items = %d, want 4", items)
+	}
+}
+
+func TestListCartsPageByPage(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	c := client(t)
+	for _, id := range []string{"c", "a", "b"} {
+		if _, err := c.AddItem(ctx, addItem(id, "apple", 2)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.AddItem(ctx, addItem("a", "pear", 1)); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	token := ""
+	for {
+		page, err := c.ListCarts(ctx, cartv1.ListCartsRequest_builder{PageSize: 2, PageToken: token}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, cart := range page.GetCarts() {
+			ids = append(ids, cart.GetCartId())
+			if cart.GetCartId() == "a" && (cart.GetLines() != 2 || cart.GetItems() != 3) {
+				t.Errorf("cart a = %v, want 2 lines of 3 items", cart)
+			}
+		}
+		if token = page.GetNextPageToken(); token == "" {
+			break
+		}
+	}
+	if strings.Join(ids, ",") != "a,b,c" {
+		t.Errorf("carts = %v, want a, b and c", ids)
 	}
 }

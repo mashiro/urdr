@@ -26,8 +26,18 @@ service CartService {
       command_id: "command_id"
     };
   }
-  rpc GetCart(GetCartRequest) returns (GetCartResponse);
-  rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
+  // Reads the cart's state: current once a command on it returned.
+  rpc GetCart(GetCartRequest) returns (GetCartResponse) {
+    option (urdr.v1.query) = {stream_id: "cart_id"};
+  }
+  // Reads the totals the background projection keeps, after a command's
+  // event when the request names its position.
+  rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse) {
+    option (urdr.v1.query) = {after: "after"};
+  }
+  // Lists the carts holding items, a page at a time, from the lines the
+  // inline projection keeps.
+  rpc ListCarts(ListCartsRequest) returns (ListCartsResponse);
 }
 
 // Creates a cart: with the given id, or a new one when it is empty.
@@ -96,11 +106,13 @@ message ItemRemoved {
 }
 
 message GetCartRequest {
-  string cart_id = 1;
+  string cart_id = 1 [(buf.validate.field).string.min_len = 1];
 }
 
 message GetCartResponse {
   map<string, int32> lines = 1;
+  // The cart's version the lines are at.
+  uint64 version = 2;
 }
 
 message GetTotalsRequest {
@@ -112,4 +124,24 @@ message GetTotalsRequest {
 
 message GetTotalsResponse {
   int32 items = 1;
+}
+
+message ListCartsRequest {
+  // 0 for the default page size.
+  int32 page_size = 1 [(buf.validate.field).int32.gte = 0];
+  // The previous page's next_page_token; empty for the first page.
+  string page_token = 2;
+}
+
+message ListCartsResponse {
+  repeated CartSummary carts = 1;
+  // The token of the next page; empty after the last page.
+  string next_page_token = 2;
+}
+
+message CartSummary {
+  string cart_id = 1;
+  // How many different items, and how many in all.
+  int32 lines = 2;
+  int32 items = 3;
 }
