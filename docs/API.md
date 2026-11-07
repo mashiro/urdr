@@ -946,8 +946,8 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
 `urdr.NewEventService` serves `urdr.v1.EventService`, a Connect streaming RPC
 sending the events of the stream types it exposes, in the order background
 projections see them. A subscriber keeps the position of the last event it
-handled and subscribes after it to resume; each event's union arrives as a
-`google.protobuf.Any`.
+handled and subscribes after it to resume; each event's union (or its
+translation, below) arrives as a `google.protobuf.Any`.
 
 That order is the order in which the events' transactions began, so
 positions are not increasing in it: with concurrent commands, position 7
@@ -972,10 +972,11 @@ for {
 
 A subscription can ask for only some stream types (`stream_types`, e.g.
 `"cart"`) or some events (`events`, as `"<stream type>.<case>"` after
-upcasting, e.g. `"cart.item_added"`). After passing a hundred events in a
+upcasting, or of the translation, e.g. `"cart.item_added"`). After passing a hundred events in a
 row that it leaves out, it sends a `checkpoint` (a position, with no event)
 to resume after, so a subscriber of rare events does not pass over the same
-ones again. Each event carries its metadata (§4). A subscriber can resume
+ones again. Each event carries its metadata (§4), less what a translation
+leaves out (below). A subscriber can resume
 after an event whose stream was deleted since.
 
 From Go, the `subscriber` package does the bookkeeping: it loads and saves
@@ -1001,6 +1002,68 @@ past the last one handed out), after a restore from an earlier backup
 ([OPERATIONS.md](OPERATIONS.md) §4). `subscriber.IdempotencyKey(e,
 "effect")` gives a handler's side effect the key the application's own
 reactions get for the event (§6).
+
+**Exposing a translation** keeps the stream type's own union inside the
+application: `urdr.Expose` sends each event translated into another union,
+the events other services may rely on, so a case added, split or upcast in
+the domain's union reaches them only as the translation decides.
+
+```proto
+// What other services get of a cart.
+message PublicCartEvent {
+  oneof event {
+    LineAdded line_added = 1;
+    LineRemoved line_removed = 2;
+  }
+}
+message LineAdded   { string sku = 1; int32 quantity = 2; }
+message LineRemoved { string sku = 1; }
+```
+
+```go
+func publicCart(e urdr.Envelope[*cartv1.CartEvent]) (*cartv1.PublicCartEvent, bool) {
+	switch e.Event.WhichEvent() {
+	case cartv1.CartEvent_ItemAdded_case:
+		ev := e.Event.GetItemAdded()
+		return cartv1.PublicCartEvent_builder{
+			LineAdded: cartv1.LineAdded_builder{Sku: ev.GetSku(), Quantity: ev.GetQuantity()}.Build(),
+		}.Build(), true
+	case cartv1.CartEvent_ItemRemoved_case:
+		return cartv1.PublicCartEvent_builder{
+			LineRemoved: cartv1.LineRemoved_builder{Sku: e.Event.GetItemRemoved().GetSku()}.Build(),
+		}.Build(), true
+	case cartv1.CartEvent_Created_case: // not for other services
+	}
+	return nil, false
+}
+
+app.Serve(ctx, ":8080", /* ... */, urdr.ServeEvents(urdr.Expose(carts, publicCart)))
+```
+
+Subscribers then get a `PublicCartEvent` (`subscriber.Of(func(ctx
+context.Context, e *urdrv1.Event, event *cartv1.PublicCartEvent) error
+{...})`) and ask for its cases (`"cart.line_added"`); the stream type's own
+cases are not theirs to name. The translation takes the event after
+upcasting, with its envelope, and returns `false` to leave an event out:
+the event is not sent and counts towards a checkpoint, and a stream's
+versions have gaps where events are left out. Each event sent keeps its
+stream, version, position, run, correlation id and the position that
+caused it; its metadata leaves out the command and the actor, which name
+the domain's messages and people, and the translation puts in its union
+what of the envelope's `Metadata` it means to share.
+
+The translation runs for each of the stream type's events a subscription
+reads, in every subscription and again after a resubscription, and
+nothing it returns is stored, so it gives the same message for the same
+envelope and reads nothing else. A nil message, or one with no case set,
+returned with `true` ends the subscription with `Internal`. A translation
+that needs more than the event (a total from the stream's state) is a
+reactor's work: it sends a command to a stream type of its own, which is
+exposed instead. Several stream types can be translated into one union,
+and `subscriber.Of` for it then gets the events of each.
+
+A stream type is exposed once per `EventService`, as it is or translated;
+naming it twice panics, so a server sends one contract per stream type.
 
 Authorize subscribers with Connect interceptors. A relay to Kafka or similar
 is built on this RPC; urdr does not ship one.
@@ -1681,6 +1744,8 @@ The example's tests (`examples/cart`) use all of them.
 | A reaction handles another stream type's event | compiler (`Reaction[E]`) |
 | A command is sent or scheduled without the event causing it | compiler (`Cause`) |
 | A subscription exposes something that is not a stream type | compiler (`Exposed`) |
+| A translation turns events into something that is not a message, or reads another stream type's | compiler (`Expose(*Stream[S, E], func(Envelope[E]) (P, bool))`) |
+| An admin server reads a translation instead of the stream type | compiler (`Readable`) |
 | An upcaster turns events into another stream type's | compiler (`Upcast(func(E) E)`) |
 | A query reads another stream type's state, or answers another RPC | compiler (`StateQuery`'s `Read[S, Q, R]`) |
 | A page's token holds another key than the next page reads | compiler (`Paginate[T, K]`: `fetch` takes `*K`, `key` returns `K`) |
@@ -1700,7 +1765,7 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`; `EventService`, `Exposed` |
+| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges, `Collect`, and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `Run`, `Settle` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode`, `IdempotencyKey` |
