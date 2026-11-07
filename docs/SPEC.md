@@ -247,7 +247,9 @@ are done at once and recorded with the requests, so that the requests show
 who did what. The admin service is served on an address of its own, apart
 from the application's services, so that a mistake in the application's
 access checks cannot expose it. A readiness check fails when the database
-is unreachable or a projection stopped in that process. The admin service
+is unreachable or a projection stopped in that process; the application's
+server answers it at `/readyz` without credentials, for a load balancer
+or an orchestrator. The admin service
 returns the events it reads as JSON too, so that the `urdr` command and a
 console need no copy of the protos. The admin service can also be served
 without the application, by `urdr admin` from the database alone:
