@@ -148,7 +148,8 @@ export const EventSchema: GenMessage<Event> = /*@__PURE__*/
  */
 export type Metadata = Message<"urdr.v1.Metadata"> & {
   /**
-   * The full name of the command message that appended the event.
+   * The full name of the command message that appended the event; empty in
+   * an event the application translates for other services.
    *
    * @generated from field: string command = 1;
    */
@@ -178,7 +179,8 @@ export type Metadata = Message<"urdr.v1.Metadata"> & {
   correlationId: string;
 
   /**
-   * Who acted, as the application names them, or empty.
+   * Who acted, as the application names them, or empty; always empty in an
+   * event the application translates for other services.
    *
    * @generated from field: string actor = 5;
    */

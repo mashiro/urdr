@@ -58,7 +58,8 @@ message Event {
 // Where an event came from: the command that appended it, what caused that
 // command, and who acted.
 message Metadata {
-  // The full name of the command message that appended the event.
+  // The full name of the command message that appended the event; empty in
+  // an event the application translates for other services.
   string command = 1;
   // The run of the command that appended the event: events appended
   // together share it.
@@ -68,6 +69,7 @@ message Metadata {
   uint64 caused_by = 3;
   // Shared by everything that follows from one request.
   string correlation_id = 4;
-  // Who acted, as the application names them, or empty.
+  // Who acted, as the application names them, or empty; always empty in an
+  // event the application translates for other services.
   string actor = 5;
 }

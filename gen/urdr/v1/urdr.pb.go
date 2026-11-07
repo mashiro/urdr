@@ -477,7 +477,8 @@ func (x *Metadata) SetActor(v string) {
 type Metadata_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	// The full name of the command message that appended the event.
+	// The full name of the command message that appended the event; empty in
+	// an event the application translates for other services.
 	Command string
 	// The run of the command that appended the event: events appended
 	// together share it.
@@ -487,7 +488,8 @@ type Metadata_builder struct {
 	CausedBy uint64
 	// Shared by everything that follows from one request.
 	CorrelationId string
-	// Who acted, as the application names them, or empty.
+	// Who acted, as the application names them, or empty; always empty in an
+	// event the application translates for other services.
 	Actor string
 }
 
