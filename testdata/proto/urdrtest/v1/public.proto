@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package urdrtest.v1;
+
+// What other services get of an account (urdr.Expose): its opening without
+// the owner's email, and its balance's changes, whichever event made them.
+message PublicAccountEvent {
+  oneof event {
+    AccountOpened opened = 1;
+    BalanceChanged balance_changed = 2;
+  }
+}
+
+message AccountOpened {}
+
+message BalanceChanged {
+  // The change in cents: positive for money in, negative for money out.
+  int64 cents = 1;
+}
