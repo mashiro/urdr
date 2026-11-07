@@ -320,6 +320,23 @@ Only decisions are recorded: an outage, a lost race or a cancellation (`Internal
 with the same id. Ids an application gives and ids urdr derives for
 reactions (§6) are kept apart, so neither can take the other's.
 
+**Expected versions**: `urdr.WithExpectedVersion` names the request field
+holding the stream version the client expects, typically the version it
+read (`GetCart`'s, §5) or that a command returned. When the stream is at
+another version, someone else changed it since the client looked, and the
+command is `Aborted` without running, so an edit form does not overwrite a
+change its user has not seen; the client reads the stream again and
+decides. A version of 0 expects none, so the field is optional. For a
+command on two streams it is the first stream's version. `Aborted` is not
+recorded under the command id, so the request can be sent again with the
+version the client then reads.
+
+```go
+urdr.NewCommand(carts, (*cartv1.RemoveItemRequest).GetCartId, Cart.RemoveItem,
+	urdr.WithCommandID((*cartv1.RemoveItemRequest).GetCommandId),
+	urdr.WithExpectedVersion((*cartv1.RemoveItemRequest).GetExpectedVersion))
+```
+
 ### Validating requests
 
 A request's shape (a required id, a positive quantity) is checked by
@@ -360,6 +377,9 @@ service CartService {
   rpc AddItem(AddItemRequest) returns (AddItemResponse) {
     option (urdr.v1.command) = {stream_id: "cart_id", command_id: "command_id"};
   }
+  rpc RemoveItem(RemoveItemRequest) returns (RemoveItemResponse) {
+    option (urdr.v1.command) = {stream_id: "cart_id", command_id: "command_id", expected_version: "expected_version"};
+  }
   rpc GetCart(GetCartRequest) returns (GetCartResponse) {
     option (urdr.v1.query) = {stream_id: "cart_id"}; // from the cart's state
   }
@@ -378,10 +398,11 @@ accessors and builder fields follow protoc-gen-go's Opaque naming rules.
 
 It writes `New<Service><RPC>Command(stream, handler, opts...)` and
 `New<Service><RPC>CommandWith(stream, load, handler, opts...)` (for a handler with
-an input, §2), with `WithCommandID` from the option's `command_id` and,
-when the option says `new_id`, `WithNewID(urdr.NewID)`, so a request
-naming no stream id creates a stream; `opts` are the command's other
-options. It writes `Respond<Service><RPC>(command)`,
+an input, §2), with `WithCommandID` from the option's `command_id`,
+`WithExpectedVersion` from its `expected_version` (a `uint64` field of the
+request) and, when the option says `new_id`, `WithNewID(urdr.NewID)`, so a
+request naming no stream id creates a stream; `opts` are the command's
+other options. It writes `Respond<Service><RPC>(command)`,
 answering with the stream's version and the command's position, when the
 response has `uint64` fields for them (named `version` and `position`, or
 as the option's `version` and `position` say), and with the stream's id
@@ -1739,6 +1760,7 @@ The example's tests (`examples/cart`) use all of them.
 | `OnEvent`/`ReactTo` handle another event than the getter's | compiler (`func(E) V`) |
 | Waiting on an inline projection | compiler (`Await` only on `Background`) |
 | The command id comes from another message's field | compiler (`WithCommandID(func(C) string)`) |
+| The expected version comes from another message's field, or is not a `uint64` | compiler (`WithExpectedVersion(func(C) uint64)`) |
 | An authorization check leaves a denial and an outage alike | compiler (`WithAuthorization(func(context.Context, C) *connect.Error)`) |
 | `Execute`'s result read as another state type | compiler (`Result[S]`) |
 | A reaction handles another stream type's event | compiler (`Reaction[E]`) |
@@ -1765,7 +1787,7 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose` |
+| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges, `Collect`, and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `Run`, `Settle` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode`, `IdempotencyKey` |

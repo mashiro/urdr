@@ -46,6 +46,9 @@ type Command[S any, C proto.Message] struct {
 	authorize func(context.Context, C) *connect.Error
 	// newID makes a stream id for a message naming none, or is nil.
 	newID func() string
+	// expected is the version a message expects its first stream at, or
+	// is nil.
+	expected func(C) uint64
 	// streams returns the streams a message names.
 	streams func(C) []store.StreamRef
 	// fold builds the streams' state, each up to its version in upTo (all
@@ -85,6 +88,7 @@ type commandOptions[C proto.Message] struct {
 	commandID func(C) string
 	authorize func(context.Context, C) *connect.Error
 	newID     func() string
+	expected  func(C) uint64
 }
 
 // WithCommandID names the message field holding the command's id: a command
@@ -120,6 +124,23 @@ func WithAuthorization[C proto.Message](check func(context.Context, C) *connect.
 // run creates a stream.
 func WithNewID[C proto.Message](newID func() string) CommandOption[C] {
 	return func(o *commandOptions[C]) { o.newID = newID }
+}
+
+// WithExpectedVersion names the message field holding the version the
+// client expects the stream at, e.g. the version it read (StateQuery's
+// WithResponseVersion) or a command returned (Result.Version): when the
+// stream is at another version, someone else changed it meanwhile, and the
+// command is Aborted without running, so that an edit does not overwrite
+// one the client has not seen. A version of 0 expects none. For a command
+// on two streams, it is the first stream's version. A command sent again
+// with its command id (WithCommandID) after it ran gets its outcome, as
+// any command does; an Aborted one is not recorded, so it can be sent
+// again with the version it reads then.
+func WithExpectedVersion[C proto.Message](field func(C) uint64) CommandOption[C] {
+	if field == nil {
+		panic("urdr: WithExpectedVersion requires a field")
+	}
+	return func(o *commandOptions[C]) { o.expected = field }
 }
 
 // NewID returns a new stream id: a UUIDv7, which sorts by creation time.
@@ -224,6 +245,7 @@ func newCommand[S any, C proto.Message](app *App, opts []CommandOption[C], types
 		app:       app,
 		name:      string(msg.Descriptor().FullName()),
 		newID:     o.newID,
+		expected:  o.expected,
 		authorize: o.authorize,
 		streams:   streams,
 		fold:      fold,
@@ -352,9 +374,14 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 	if meta.CorrelationID == "" {
 		meta.CorrelationID = meta.RunID
 	}
+	var expected uint64
+	if c.expected != nil {
+		expected = c.expected(cmd)
+	}
 	var in any
 	res, err := engine.Execute(ctx, c.app.engine, engine.Command[S]{
 		Streams:      refs,
+		Expected:     expected,
 		Name:         c.name,
 		Key:          key,
 		Generated:    generated,

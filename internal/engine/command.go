@@ -34,6 +34,9 @@ type Command[S any] struct {
 	// a recorded outcome is ruled out: it loads what the decision needs
 	// from outside. Its error ends the command as a Decide error does.
 	Prepare func(ctx context.Context) error
+	// Expected is the version the first stream must be at for the command
+	// to run, or 0 for any: at another version, the command is Aborted.
+	Expected uint64
 	// Fold builds the streams' state, each up to and including its version
 	// in upTo (every event when upTo is nil), returning the state and each
 	// stream's version.
@@ -93,6 +96,11 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 		state, versions, err := c.Fold(ctx, c.Streams, nil)
 		if err != nil {
 			return Result[S]{}, Failure(err)
+		}
+		if c.Expected != 0 && versions[0] != c.Expected {
+			// Not a decision: sent again at the version it then reads, the
+			// command may run.
+			return Result[S]{}, connect.Errorf(connect.CodeAborted, "%s is at version %d, not %d", c.Streams[0], versions[0], c.Expected)
 		}
 		events, next, err := c.Decide(ctx, state)
 		if err != nil {

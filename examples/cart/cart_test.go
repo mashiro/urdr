@@ -85,7 +85,13 @@ func TestCart(t *testing.T) {
 		t.Errorf("items = %d, want 3", items)
 	}
 
-	removed, err := c.RemoveItem(ctx, cartv1.RemoveItemRequest_builder{CartId: "42", Sku: "apple"}.Build())
+	// Removing an item from the cart as it was before the pear was added: someone
+	// changed it since, so it is not removed.
+	_, err = c.RemoveItem(ctx, cartv1.RemoveItemRequest_builder{CartId: "42", Sku: "apple", ExpectedVersion: got.GetVersion() - 1}.Build())
+	if connect.CodeOf(err) != connect.CodeAborted {
+		t.Errorf("removing from an older version: %v, want aborted", err)
+	}
+	removed, err := c.RemoveItem(ctx, cartv1.RemoveItemRequest_builder{CartId: "42", Sku: "apple", ExpectedVersion: got.GetVersion()}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}

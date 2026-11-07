@@ -65,7 +65,10 @@ background work has caught up.
 - **Concurrent commands on one stream**: optimistic concurrency. The append
   checks the stream's version; a command that lost the race is decided
   again on the new state. After a limited number of lost races in a row it
-  fails with a conflict error.
+  fails with a conflict error. A command may also name the version the
+  client expects the stream at (the one it read): at another version it
+  fails with the same conflict error without being decided, so that a
+  user's edit does not silently overwrite a change they have not seen.
 - **Repeated commands**: the client may give a command an id (a field of
   the command message the application names), recorded in the same transaction as the
   append; whether a command needs deduplication depends on the use case, so

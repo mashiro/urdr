@@ -23,15 +23,16 @@ const (
 
 // How protoc-gen-urdr binds a command RPC.
 type CommandOptions struct {
-	state                protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_StreamId  string                 `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3"`
-	xxx_hidden_CommandId string                 `protobuf:"bytes,2,opt,name=command_id,json=commandId,proto3"`
-	xxx_hidden_Version   string                 `protobuf:"bytes,3,opt,name=version,proto3"`
-	xxx_hidden_Position  string                 `protobuf:"bytes,4,opt,name=position,proto3"`
-	xxx_hidden_Id        string                 `protobuf:"bytes,5,opt,name=id,proto3"`
-	xxx_hidden_NewId     bool                   `protobuf:"varint,6,opt,name=new_id,json=newId,proto3"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	state                      protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_StreamId        string                 `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3"`
+	xxx_hidden_CommandId       string                 `protobuf:"bytes,2,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_Version         string                 `protobuf:"bytes,3,opt,name=version,proto3"`
+	xxx_hidden_Position        string                 `protobuf:"bytes,4,opt,name=position,proto3"`
+	xxx_hidden_Id              string                 `protobuf:"bytes,5,opt,name=id,proto3"`
+	xxx_hidden_NewId           bool                   `protobuf:"varint,6,opt,name=new_id,json=newId,proto3"`
+	xxx_hidden_ExpectedVersion string                 `protobuf:"bytes,7,opt,name=expected_version,json=expectedVersion,proto3"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *CommandOptions) Reset() {
@@ -101,6 +102,13 @@ func (x *CommandOptions) GetNewId() bool {
 	return false
 }
 
+func (x *CommandOptions) GetExpectedVersion() string {
+	if x != nil {
+		return x.xxx_hidden_ExpectedVersion
+	}
+	return ""
+}
+
 func (x *CommandOptions) SetStreamId(v string) {
 	x.xxx_hidden_StreamId = v
 }
@@ -125,6 +133,10 @@ func (x *CommandOptions) SetNewId(v bool) {
 	x.xxx_hidden_NewId = v
 }
 
+func (x *CommandOptions) SetExpectedVersion(v string) {
+	x.xxx_hidden_ExpectedVersion = v
+}
+
 type CommandOptions_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -145,6 +157,10 @@ type CommandOptions_builder struct {
 	// Whether a request naming no stream id (an empty one) creates a stream
 	// with a new id (urdr.WithNewID with urdr.NewID).
 	NewId bool
+	// The request's uint64 field holding the version the client expects the
+	// stream at, if it has one (urdr.WithExpectedVersion): at another version
+	// the command is Aborted; 0 expects none.
+	ExpectedVersion string
 }
 
 func (b0 CommandOptions_builder) Build() *CommandOptions {
@@ -157,6 +173,7 @@ func (b0 CommandOptions_builder) Build() *CommandOptions {
 	x.xxx_hidden_Position = b.Position
 	x.xxx_hidden_Id = b.Id
 	x.xxx_hidden_NewId = b.NewId
+	x.xxx_hidden_ExpectedVersion = b.ExpectedVersion
 	return m0
 }
 
@@ -307,7 +324,7 @@ var File_urdr_v1_options_proto protoreflect.FileDescriptor
 
 const file_urdr_v1_options_proto_rawDesc = "" +
 	"\n" +
-	"\x15urdr/v1/options.proto\x12\aurdr.v1\x1a google/protobuf/descriptor.proto\"\xa9\x01\n" +
+	"\x15urdr/v1/options.proto\x12\aurdr.v1\x1a google/protobuf/descriptor.proto\"\xd4\x01\n" +
 	"\x0eCommandOptions\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x1d\n" +
 	"\n" +
@@ -315,7 +332,8 @@ const file_urdr_v1_options_proto_rawDesc = "" +
 	"\aversion\x18\x03 \x01(\tR\aversion\x12\x1a\n" +
 	"\bposition\x18\x04 \x01(\tR\bposition\x12\x0e\n" +
 	"\x02id\x18\x05 \x01(\tR\x02id\x12\x15\n" +
-	"\x06new_id\x18\x06 \x01(\bR\x05newId\"[\n" +
+	"\x06new_id\x18\x06 \x01(\bR\x05newId\x12)\n" +
+	"\x10expected_version\x18\a \x01(\tR\x0fexpectedVersion\"[\n" +
 	"\fQueryOptions\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x14\n" +
 	"\x05after\x18\x02 \x01(\tR\x05after\x12\x18\n" +

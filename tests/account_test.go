@@ -118,8 +118,9 @@ func newFixtureOn(t *testing.T, pgOpts []pgtest.Option, opts ...urdr.Option) *fi
 		open: testv1.NewAccountServiceOpenCommand(accounts, Account.OpenAccount),
 		deposit: urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
 			urdr.WithCommandID((*testv1.DepositRequest).GetCommandId)),
-		withdraw: urdr.NewCommand(accounts, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw,
-			urdr.WithCommandID((*testv1.WithdrawRequest).GetCommandId)),
+		// From protoc-gen-urdr: with its command id and the version it
+		// expects.
+		withdraw: testv1.NewAccountServiceWithdrawCommand(accounts, Account.Withdraw),
 	}
 }
 

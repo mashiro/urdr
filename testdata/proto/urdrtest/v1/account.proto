@@ -23,6 +23,7 @@ service AccountService {
     option (urdr.v1.command) = {
       stream_id: "account_id"
       command_id: "command_id"
+      expected_version: "expected_version"
     };
   }
   rpc GetAccount(GetAccountRequest) returns (GetAccountResponse) {
@@ -63,6 +64,8 @@ message WithdrawRequest {
   string account_id = 1;
   int64 amount = 2;
   string command_id = 3;
+  // The account's version the withdrawal was decided on, or 0.
+  uint64 expected_version = 4;
 }
 
 message WithdrawResponse {
