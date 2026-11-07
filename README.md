@@ -158,7 +158,7 @@ The tools (Go, buf, golangci-lint, k6) are pinned in [mise.toml](mise.toml);
 | `mise run lint:tidy` | Fails if `mise run tidy` would change a file |
 | `mise run console:build` | Generates the web console's AdminService client and builds the console into `admin/dist` (Node, `npm ci`) |
 | `mise run console:check` | Fails if building the console again changes `admin/dist` or its client, or if it does not type-check |
-| `mise run db:up`, `mise run db:down` | Starts or removes the test PostgreSQL (`127.0.0.1:55432`) |
+| `mise run db:up`, `mise run db:down` | Starts or removes the test PostgreSQL (`127.0.0.1:55432`, without fsync) |
 
 To run the example on that database:
 
