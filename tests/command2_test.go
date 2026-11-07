@@ -9,6 +9,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 func transfer(s urdr.Both[Account, Account], _ context.Context, cmd *testv1.TransferRequest) ([]*testv1.AccountEvent, []*testv1.AccountEvent, error) {
@@ -118,5 +119,46 @@ func TestConcurrentCommandsOnTwoStreamsAreDecidedAgain(t *testing.T) {
 	wg.Wait()
 	if sum := f.balance(t, "a") + f.balance(t, "b"); sum != 200 {
 		t.Errorf("the balances sum to %d, want 200", sum)
+	}
+}
+
+func TestACommandOnTwoStreamsSeesTheirIDs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	var seen []string
+	move := urdr.NewCommand2(f.accounts, (*testv1.TransferRequest).GetFromId, f.accounts, (*testv1.TransferRequest).GetToId,
+		func(s urdr.Both[Account, Account], ctx context.Context, cmd *testv1.TransferRequest) ([]*testv1.AccountEvent, []*testv1.AccountEvent, error) {
+			seen = append(seen, s.AID, s.BID)
+			return transfer(s, ctx, cmd)
+		},
+		urdr.WithNewID[*testv1.TransferRequest](urdr.NewID))
+	f.migrate(t)
+	if _, err := f.deposit.Execute(ctx, depositReq("a", 10)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := move.Execute(ctx, transferReq("a", "", 7)); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 2 || seen[0] != "a" || seen[1] == "" {
+		t.Fatalf("the handler saw ids %q, want a and the id made for the second stream", seen)
+	}
+	if got := f.balance(t, seen[1]); got != 7 {
+		t.Errorf("balance of the new account %s = %d, want 7: the handler saw another id than the command used", seen[1], got)
+	}
+}
+
+func TestDecide2GivesTheStreamsIDs(t *testing.T) {
+	t.Parallel()
+	d := urdrtest.Decide2(t, func(s urdr.Both[Account, Account], ctx context.Context, cmd *testv1.TransferRequest) ([]*testv1.AccountEvent, []*testv1.AccountEvent, error) {
+		if s.AID != "a" || s.BID != "b" {
+			return nil, nil, connect.Errorf(connect.CodeInvalidArgument, "ids %q and %q", s.AID, s.BID)
+		}
+		return transfer(s, ctx, cmd)
+	}, urdr.Events(testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 10}.Build()}.Build()), nil,
+		transferReq("a", "b", 3), urdrtest.WithIDs("a", "b"))
+	if d.State.AID != "a" || d.State.BID != "b" || d.State.B.Balance != 3 {
+		t.Errorf("state = %+v", d.State)
 	}
 }
