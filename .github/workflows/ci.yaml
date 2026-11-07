@@ -21,6 +21,10 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/go-build
             ~/.npm
-          key: ${{ runner.os }}-${{ hashFiles('go.sum', 'admin/web/package-lock.json') }}
+          key: ${{ runner.os }}-${{ hashFiles('mise.toml', 'go.mod', 'go.sum', 'admin/web/package-lock.json') }}
       # The tests start PostgreSQL with Docker (mise run db:up).
       - run: mise run check
+        env:
+          # The restored build cache holds test results, which do not
+          # depend on the PostgreSQL server; run every test again.
+          GOFLAGS: -count=1
