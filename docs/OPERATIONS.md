@@ -116,7 +116,7 @@ happen more than once for one event:
 - the reaction fails after the effect (a later call in it fails) and is
   retried;
 - an operator retries an event the reactor skipped (`Retry`, `urdr
-  retry`);
+  retry`), or gave up on (`WithGiveUpAfter`) after an effect that took;
 - the reactor's partitions change (`WithPartitions`: some events are
   reacted to again), two versions of the application run side by side in
   a rolling deploy with different partitions, or the reactor is renamed

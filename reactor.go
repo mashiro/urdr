@@ -35,6 +35,9 @@ type Reactor struct {
 	// partitions is how many partitions the reactor runs in: 1 unless
 	// WithPartitions says otherwise.
 	partitions int
+	// giveUpAfter is how long a partition retries an event before it
+	// gives up on it (WithGiveUpAfter); 0 retries for ever.
+	giveUpAfter time.Duration
 
 	mu sync.Mutex
 	// errs are the errors each partition is retrying in this process.
@@ -63,6 +66,27 @@ type ReactorOption func(*Reactor)
 func WithPartitions(n int) ReactorOption {
 	return func(r *Reactor) { r.partitions = n }
 }
+
+// WithGiveUpAfter makes the reactor give up on an event that its reactions
+// have failed on for d, as SkipFailed does: at the first failure after d
+// since the partition began failing on the event (as the database
+// recorded it, so a restart does not start over), it records the event as
+// skipped (Skipped lists it, Retry reacts to it again) and goes on after
+// it. The request (AdminService.ListRequests) is recorded as done by the
+// actor "urdr". Choose d above the outages the reactions should outlast:
+// an event given up on is reacted to again only when retried. Without it,
+// a reactor retries an event until its reaction succeeds or an operator
+// skips it. It panics when d is not positive.
+func WithGiveUpAfter(d time.Duration) ReactorOption {
+	if d <= 0 {
+		panic(fmt.Sprintf("urdr: WithGiveUpAfter(%v): give up after a positive duration", d))
+	}
+	return func(r *Reactor) { r.giveUpAfter = d }
+}
+
+// giveUpActor is the actor recorded for an event a reactor gave up on
+// (WithGiveUpAfter).
+const giveUpActor = "urdr"
 
 type reactionHandler func(ctx context.Context, r store.Record, c *cause) error
 
@@ -337,6 +361,10 @@ func (r *Reactor) run(ctx context.Context, i int) {
 	}
 	name := r.partitionName(i)
 	rep := &reporter{store: r.app.engine.Store, name: name}
+	// since is when the partition began failing on the event at sinceAt,
+	// as recorded, or zero.
+	var since time.Time
+	var sinceAt uint64
 	// A batch at a time: a partition passes the other partitions' events
 	// together, and records each of its own as it reacts to it.
 	r.app.engine.React(ctx, name, engine.BatchSize, func(ctx context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
@@ -355,13 +383,29 @@ func (r *Reactor) run(ctx context.Context, i int) {
 		// Recorded before Err reports it, so that Status shows it then.
 		if err == nil {
 			rep.passed()
-		} else {
-			rep.report(ctx, failing, err, false)
+			since = time.Time{}
+		} else if f, ok := rep.report(ctx, failing, err, false); ok {
+			since, sinceAt = f.Since, failing
 		}
 		r.mu.Lock()
 		r.errs[i] = err
 		r.mu.Unlock()
+		if err != nil && r.giveUpAfter > 0 && sinceAt == failing && !since.IsZero() && time.Since(since) >= r.giveUpAfter {
+			r.giveUp(ctx, name, failing, err)
+		}
 	})
+}
+
+// giveUp records the event the partition fails on as skipped, and the
+// partition at it, once WithGiveUpAfter's time has passed.
+func (r *Reactor) giveUp(ctx context.Context, partition string, position uint64, err error) {
+	slog.ErrorContext(ctx, "urdr: a reactor gave up on an event it kept failing on", "reactor", partition,
+		"position", position, "after", r.giveUpAfter, "err", err)
+	serr := r.app.engine.Store.SkipReaction(ctx, r.name, partition, position, giveUpActor)
+	// Another process, or an operator, may have skipped it or passed it.
+	if serr != nil && !errors.Is(serr, store.ErrNotFailing) && ctx.Err() == nil {
+		slog.WarnContext(ctx, "urdr: giving up on an event failed; retrying it", "reactor", partition, "position", position, "err", serr)
+	}
 }
 
 // react runs the handlers of one event, in the trace of the command that
