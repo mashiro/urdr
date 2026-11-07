@@ -19,6 +19,7 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 // traced is a fixture whose spans and metrics are recorded.
@@ -378,5 +379,45 @@ func TestAStaleVersionIsTracedAsStale(t *testing.T) {
 	}
 	if counts := commandCounts(t, metrics); counts["stale"] != 1 {
 		t.Errorf("urdr.commands = %v, want one stale", counts)
+	}
+}
+
+// A stale scheduled command whose rejection could not be recorded is
+// traced as the failure it is, and as stale once the retry records it.
+func TestAStaleRejectionNotRecordedIsTracedAsAFailure(t *testing.T) {
+	t.Parallel()
+	spans := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
+	metrics := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(metrics))
+	_, another := testStore(t)
+	fs := &faultyStore{Store: another()}
+	app := urdr.New(fs, urdr.WithExtensions(func(x *urdr.Extender) {
+		x.TracerProvider(tp)
+		x.MeterProvider(mp)
+	}))
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	withdraw := testv1.NewAccountServiceWithdrawCommand(accounts, Account.Withdraw)
+	if err := app.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	fs.failNext(faultReject, 1)
+	if err := withdraw.ScheduleAt(t.Context(), "w", time.Now(), expecting(withdrawReq("1", 1), 3)); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Run(t, app)
+	urdrtest.Settle(t, app)
+
+	var failed bool
+	for _, s := range spans.Ended() {
+		if s.Name() == "urdr.command urdrtest.v1.WithdrawRequest" && attr(s, "urdr.outcome").AsString() == "internal" {
+			failed = s.Status().Code == codes.Error
+		}
+	}
+	if !failed {
+		t.Error("no internal span marked as an error for the rejection not recorded")
+	}
+	if counts := commandCounts(t, metrics); counts["internal"] != 1 || counts["stale"] != 1 {
+		t.Errorf("urdr.commands = %v, want one internal and one stale", counts)
 	}
 }
