@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log"
+	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -220,6 +223,101 @@ func TestAScheduledCommandContinuesTheTraceOfTheReactionThatScheduledIt(t *testi
 	if fired.Parent().SpanID() != reaction.SpanContext().SpanID() || fired.SpanContext().TraceID() != request.SpanContext().TraceID() {
 		t.Error("the scheduled command does not continue the reaction's trace")
 	}
+}
+
+// logged keeps the records of one message and the trace their context
+// carried.
+type logged struct {
+	slog.Handler
+	msg   string
+	mu    sync.Mutex
+	trace []trace.SpanContext
+}
+
+func (l *logged) Enabled(context.Context, slog.Level) bool { return true }
+
+func (l *logged) Handle(ctx context.Context, r slog.Record) error {
+	if r.Message == l.msg {
+		l.mu.Lock()
+		l.trace = append(l.trace, trace.SpanContextFromContext(ctx))
+		l.mu.Unlock()
+	}
+	return nil
+}
+
+func (l *logged) WithAttrs([]slog.Attr) slog.Handler { return l }
+func (l *logged) WithGroup(string) slog.Handler      { return l }
+
+// Not parallel: it replaces slog's default logger.
+func TestWhatAScheduledCommandLogsIsInItsTrace(t *testing.T) {
+	tr := newTraced(t)
+	rejected := &logged{msg: "urdr: a scheduled command was rejected"}
+	// SetDefault also points the log package at the handler; put both
+	// back.
+	logger, writer, flags := slog.Default(), log.Writer(), log.Flags()
+	defer func() {
+		slog.SetDefault(logger)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+	}()
+	slog.SetDefault(slog.New(rejected))
+	urdr.React(urdr.NewReactor(tr.app, "later"), tr.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+		if r.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
+			return nil
+		}
+		// Deposit refuses an amount that is not positive.
+		return tr.deposit.Schedule(ctx, r, "now/"+r.ID, time.Now(), depositReq(r.ID, 0))
+	})
+	tr.migrate(t)
+	run(t, tr.app)
+	if _, err := tr.open.Execute(t.Context(), openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+
+	fired := tr.span(t, "urdr.scheduled urdrtest.v1.DepositRequest")
+	eventually(t, "the rejection logged", func() bool {
+		rejected.mu.Lock()
+		defer rejected.mu.Unlock()
+		return len(rejected.trace) > 0
+	})
+	rejected.mu.Lock()
+	defer rejected.mu.Unlock()
+	if got := rejected.trace[0]; got.SpanID() != fired.SpanContext().SpanID() {
+		t.Errorf("the rejection was logged in span %v, want the scheduled command's %v", got.SpanID(), fired.SpanContext().SpanID())
+	}
+}
+
+func TestCommandDurationsAreMeasuredInSeconds(t *testing.T) {
+	t.Parallel()
+	tr := newTraced(t)
+	tr.migrate(t)
+	if _, err := tr.open.Execute(t.Context(), openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	var rm metricdata.ResourceMetrics
+	if err := tr.metrics.Collect(t.Context(), &rm); err != nil {
+		t.Fatal(err)
+	}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != "urdr.command.duration" {
+				continue
+			}
+			for _, dp := range m.Data.(metricdata.Histogram[float64]).DataPoints {
+				// The SDK's default boundaries, 0, 5, 10, ..., suit
+				// milliseconds; in seconds every command would fall in the
+				// first bucket.
+				if len(dp.Bounds) == 0 || dp.Bounds[0] > 0.001 || dp.Bounds[len(dp.Bounds)-1] > 60 {
+					t.Errorf("urdr.command.duration has the bucket boundaries %v, want ones for seconds", dp.Bounds)
+				}
+				if dp.Count != 1 || dp.Sum <= 0 || dp.Sum > 10 {
+					t.Errorf("urdr.command.duration counted %d commands taking %vs, want one taking a few milliseconds", dp.Count, dp.Sum)
+				}
+			}
+			return
+		}
+	}
+	t.Error("no urdr.command.duration")
 }
 
 func TestARepeatedCommandIsTracedAsReplayed(t *testing.T) {

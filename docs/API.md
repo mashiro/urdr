@@ -1248,7 +1248,7 @@ trace, however long the timers wait. urdr stores each command's W3C trace contex
 reaction's with what it schedules, to carry the trace across.
 
 Metrics: `urdr.commands` (by `urdr.command` and `urdr.outcome`),
-`urdr.command.duration` (seconds), `urdr.events.applied` (by projection or
+`urdr.command.duration` (seconds, in buckets from 0.5 ms to 10 s), `urdr.events.applied` (by projection or
 reactor) and `urdr.reactions.failed` (by reactor). Once `Run` has started,
 each background projection and reactor (by `urdr.projection` or
 `urdr.reactor`) also reports `urdr.lag.events` (events not passed yet),
@@ -1259,7 +1259,8 @@ in the admin API, tells them apart) and `urdr.skipped`; and
 `urdr.scheduled.overdue` counts scheduled commands due and not yet run.
 They are read from the database when collected. urdr logs through `slog`;
 bridging `slog` to OpenTelemetry (as `urdrotel` does) puts the logs in the
-traces they belong to. Instrumenting pgx (`otelpgx`) is the application's
+traces they belong to: what it logs of a scheduled command's outcome is in
+the `urdr.scheduled` span's. Instrumenting pgx (`otelpgx`) is the application's
 choice; the example does it.
 
 ### Status and health

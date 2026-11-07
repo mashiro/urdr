@@ -16,8 +16,10 @@ import (
 const maxScheduleWait = time.Minute
 
 // Register lets scheduled commands of the named message type run through
-// run. It reports false when the type is already registered.
-func (e *Engine) Register(name string, run func(ctx context.Context, s store.Scheduled) error) bool {
+// run, which returns the context it ran the command in (with its span),
+// for what is logged about the outcome. It reports false when the type is
+// already registered.
+func (e *Engine) Register(name string, run func(ctx context.Context, s store.Scheduled) (context.Context, error)) bool {
 	if _, ok := e.commands[name]; ok {
 		return false
 	}
@@ -71,9 +73,10 @@ func (e *Engine) schedule(ctx context.Context) {
 // replaced the command while it ran.
 func (e *Engine) fire(ctx context.Context, s store.Scheduled) {
 	run, ok := e.commands[s.Command]
-	var err error
+	// The logs go out in the context the command ran in, under its trace.
+	logCtx, err := ctx, error(nil)
 	if ok {
-		err = run(ctx, s)
+		logCtx, err = run(ctx, s)
 	} else {
 		err = fmt.Errorf("%s is not bound to a command in this process", s.Command)
 	}
@@ -81,16 +84,16 @@ func (e *Engine) fire(ctx context.Context, s store.Scheduled) {
 		return
 	}
 	if err != nil && !IsDecision(connect.CodeOf(err)) || !ok {
-		slog.WarnContext(ctx, "urdr: a scheduled command failed; putting it off", "command", s.Command, "key", s.Key, "err", err)
+		slog.WarnContext(logCtx, "urdr: a scheduled command failed; putting it off", "command", s.Command, "key", s.Key, "err", err)
 		if err := e.Store.PutOff(ctx, s); err != nil {
-			slog.WarnContext(ctx, "urdr: putting off a scheduled command failed", "key", s.Key, "err", err)
+			slog.WarnContext(logCtx, "urdr: putting off a scheduled command failed", "key", s.Key, "err", err)
 		}
 		return
 	}
 	if err != nil {
-		slog.InfoContext(ctx, "urdr: a scheduled command was rejected", "command", s.Command, "key", s.Key, "err", err)
+		slog.InfoContext(logCtx, "urdr: a scheduled command was rejected", "command", s.Command, "key", s.Key, "err", err)
 	}
 	if err := e.Store.Done(ctx, s); err != nil && ctx.Err() == nil {
-		slog.WarnContext(ctx, "urdr: clearing a scheduled command failed", "key", s.Key, "err", err)
+		slog.WarnContext(logCtx, "urdr: clearing a scheduled command failed", "key", s.Key, "err", err)
 	}
 }
