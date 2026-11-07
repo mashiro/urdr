@@ -732,6 +732,20 @@ type Progress struct {
 // commands are overdue.
 func ReadStatus(ctx context.Context, s store.Store, projections []string, reactors []Follower) (Status, error) {
 	var out Status
+	// Overdue is counted before and after the followers' progress, and
+	// the larger count reported. A due command runs and leaves the
+	// schedule after its events are stored, so the count before misses no
+	// command whose events the progress misses; a reactor schedules in the
+	// transaction that passes the event it reacts to, so the count after
+	// misses no command scheduled by a reaction the progress shows. A
+	// running command whose schedule is cancelled or replaced leaves it
+	// before its events are stored, which neither count sees; nor does
+	// one scheduled and run while the progress is read. urdrtest.Settle
+	// reads Status twice for those.
+	before, err := s.Overdue(ctx)
+	if err != nil {
+		return Status{}, engine.Failure(err)
+	}
 	list, err := s.Failures(ctx)
 	if err != nil {
 		return Status{}, engine.Failure(err)
@@ -763,9 +777,11 @@ func ReadStatus(ctx context.Context, s store.Store, projections []string, reacto
 			out.Reactors = append(out.Reactors, p)
 		}
 	}
-	if out.Overdue, err = s.Overdue(ctx); err != nil {
+	after, err := s.Overdue(ctx)
+	if err != nil {
 		return Status{}, engine.Failure(err)
 	}
+	out.Overdue = max(before, after)
 	return out, nil
 }
 
