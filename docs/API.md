@@ -286,8 +286,11 @@ move := urdr.NewCommand2(accounts, (*bankv1.TransferRequest).GetFromId,
 
 It is an ordinary `*urdr.Command` (its state is `urdr.Both[A, B]`), so
 `Respond`, `Send`, `Schedule` and `CommandID` work as for any command; its
-`Result` names the first stream, with both streams' versions in `Versions`
-(in the command's order).
+`Result` names the first stream, with both streams' ids and versions in
+`IDs` and `Versions` (in the command's order). The handler's `Both` also holds the streams'
+ids (`AID`, `BID`), so that one stream's events can name the other, also
+when `WithNewID` (below) made its id: a checkout placing an order from a
+cart records the new order's id in the cart's event.
 The two streams may be of different types. For what may lag, a reactor
 sending a command to each stream is still the simpler choice.
 
@@ -493,7 +496,22 @@ must name distinct fields and cannot belong to the same `oneof`. Proto3
 `optional` fields are supported. Invalid mappings fail generation instead
 of silently overwriting one coordinate with the other.
 
-A command on two streams is bound with `NewCommand2` by hand.
+A command on two streams names the request's field for the second
+stream's id in `second_stream_id`; the plugin then writes
+`New<Service><RPC>Command(streamA, streamB, handler, opts...)` (and
+`CommandWith`), binding it with `NewCommand2` (or `NewCommand2With`) and
+the other options as above: `new_id` makes the id of each stream the
+request names none for, and `expected_version` and the response's
+version and id are the first stream's. A response string field named as
+the second stream's request field (`cart_id` below) gets the second
+stream's id (`Result.IDs[1]`), so a client learns an id `new_id` made.
+The two request fields cannot belong to the same `oneof`.
+
+```proto
+rpc Checkout(CheckoutRequest) returns (CheckoutResponse) {
+  option (urdr.v1.command) = {stream_id: "order_id", second_stream_id: "cart_id", command_id: "command_id", new_id: true};
+}
+```
 
 **Generating without the Buf Schema Registry**: the plugins and the `urdr`
 command are `tool`s of the application's `go.mod`, so they are the
@@ -1769,7 +1787,7 @@ handler as a request whose middleware set the actor (`urdr.WithActor`), for
 a handler deciding by `urdr.ActorFrom`. A stream with `Upcast` passes its upcaster
 too, so that given events in an older shape build the state they do at
 runtime: `urdrtest.Decide(t, Cart.AddItem, given, req, urdrtest.Upcast(upcastCart))`. `urdrtest.Decide2` does the same for a command on two
-streams. A handler with an input (§2) is tested with the input as given,
+streams, with `urdrtest.WithIDs(a, b)` giving the ids its `Both` holds. A handler with an input (§2) is tested with the input as given,
 so the test needs nothing its `Load` would read:
 `urdrtest.DecideWith(t, Cart.ApplyCoupon, given, req, Coupon{PercentOff: 10})`, and
 `urdrtest.Decide2With` for two streams.
@@ -1792,6 +1810,7 @@ The example's tests (`examples/cart`) use all of them.
 | A handler returns another stream type's event | compiler (`[]E`) |
 | `Apply` or a projection handles another stream type's event | compiler (`Which…()` case type) |
 | A handler is bound to a stream of another state type | compiler (`Decide[S, E, C]`, `Decide2`) |
+| A two-stream RPC (`second_stream_id`) answered from a command on one stream | compiler (`Respond<Service><RPC>` takes `*Command[Both[A, B], C]`) |
 | An RPC passes a request of another command type | compiler (`Handler[C, R]`) |
 | An RPC returns another RPC's response | compiler (`Handler[C, R]`) |
 | The stream id comes from another message's field | compiler (`func(C) string`) |
@@ -1827,7 +1846,7 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 | --- | --- |
 | `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges, `Collect`, and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
-| `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `WithActor`, `Run`, `Settle` |
+| `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `WithActor`, `WithIDs`, `Run`, `Settle` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode`, `IdempotencyKey` |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
 | `github.com/mashiro/urdr/cmd/urdr` | The `urdr` command, operating an application through `AdminService`, `urdr admin` serving it from the database (§9), `urdr proto` writing the protos an application imports (§3), and `urdr new` starting an application (above §1) |

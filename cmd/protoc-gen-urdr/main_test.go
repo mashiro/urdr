@@ -98,7 +98,8 @@ func TestGeneratesTheTestProto(t *testing.T) {
 	}
 	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
 	for _, want := range []string{
-		"func BindAccountServiceCommands[s1, s2, s3 any](",
+		"func BindAccountServiceCommands[s1, s2, s3, s4a, s4b any](",
+		"func RespondAccountServiceTransfer[A, B any](urdrCommand *urdr.Command[urdr.Both[A, B], *TransferRequest])",
 		"func RespondAccountServiceDeposit[S any](",
 		"func NewAccountServiceDepositCommandWith[S urdr.State[S, E], E proto.Message, I any](",
 		"urdrOpts ...urdr.CommandOption[*DepositRequest]",
@@ -109,6 +110,11 @@ func TestGeneratesTheTestProto(t *testing.T) {
 		"func (x *Withdrawn) AccountEvent() *AccountEvent {",
 		// Withdraw names the version it expects (expected_version).
 		"urdr.WithExpectedVersion((*WithdrawRequest).GetExpectedVersion)",
+		// Transfer decides on two streams (second_stream_id).
+		"func NewAccountServiceTransferCommand[A urdr.State[A, EA], EA proto.Message, B urdr.State[B, EB], EB proto.Message](" +
+			"urdrStreamA *urdr.Stream[A, EA], urdrStreamB *urdr.Stream[B, EB], urdrDecide urdr.Decide2[A, EA, B, EB, *TransferRequest]",
+		"return urdr.NewCommand2(urdrStreamA, (*TransferRequest).GetFromId, urdrStreamB, (*TransferRequest).GetToId, urdrDecide,",
+		"return urdr.NewCommand2With(urdrStreamA, (*TransferRequest).GetFromId, urdrStreamB, (*TransferRequest).GetToId, urdrLoad, urdrDecide,",
 	} {
 		if !strings.Contains(code, want) {
 			t.Errorf("the generated code has no %q", want)
@@ -256,7 +262,7 @@ func TestBindNamesItsParameters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "func BindAccountServiceCommands[s1, s2, s3 any](httpOpenCommand *urdr.Command[s1, *S1], "
+	want := "func BindAccountServiceCommands[s1, s2, s3, s4a, s4b any](httpOpenCommand *urdr.Command[s1, *S1], "
 	if code := out["internal/gen/urdrtest/v1/account.urdr.go"]; !strings.Contains(code, want) {
 		t.Errorf("the generated code has no %q", want)
 	}
@@ -452,5 +458,51 @@ func TestAnUnmarkedRPCNamedAfterAHandlerIsLeftAlone(t *testing.T) {
 	})
 	if err != nil {
 		t.Error(err)
+	}
+}
+
+func TestTheSecondStreamIDIsAnotherStringField(t *testing.T) {
+	for name, tc := range map[string]struct {
+		field, want string
+	}{
+		"not a string": {"amount", "is not a string"},
+		"missing":      {"other_id", `no field "other_id"`},
+		"the first":    {"from_id", "names the stream_id field again"},
+		"same oneof":   {"to_id", "in the same oneof"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
+				commandOption(f, "Transfer").SetSecondStreamId(tc.field)
+				if name == "same oneof" {
+					request := message(f, "TransferRequest")
+					request.OneofDecl = []*descriptorpb.OneofDescriptorProto{{Name: proto.String("accounts")}}
+					for _, field := range request.Field {
+						if n := field.GetName(); n == "from_id" || n == "to_id" {
+							field.OneofIndex = proto.Int32(0)
+						}
+					}
+				}
+			})
+			if err == nil || !strings.Contains(err.Error(), "second_stream_id") || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want one about second_stream_id saying %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestTheSecondStreamsIDIsAnswered(t *testing.T) {
+	out, err := run(t, func(*descriptorpb.FileDescriptorProto) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := out["internal/gen/urdrtest/v1/account.urdr.go"]; !strings.Contains(code, "urdrResponse.SetToId(urdrResult.IDs[1])") {
+		t.Error("Transfer does not answer with the second stream's id in to_id")
+	}
+	// The id option may not take the second stream's field.
+	_, err = run(t, func(f *descriptorpb.FileDescriptorProto) {
+		commandOption(f, "Transfer").SetId("to_id")
+	})
+	if err == nil || !strings.Contains(err.Error(), "distinct fields") {
+		t.Errorf("err = %v, want one about the id fields being distinct", err)
 	}
 }

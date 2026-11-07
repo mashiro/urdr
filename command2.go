@@ -8,10 +8,15 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// Both is the state of a command on two streams: each stream's state.
+// Both is the state of a command on two streams: each stream's state and
+// id, in the command's order. AID and BID are the ids the command names,
+// or the ones WithNewID made for it, so that a handler creating a stream
+// can refer to it in the other stream's events.
 type Both[A, B any] struct {
-	A A
-	B B
+	A   A
+	B   B
+	AID string
+	BID string
 }
 
 // Decide2 is the handler of a command on two streams: it decides events for
@@ -45,7 +50,7 @@ func NewCommand2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.
 	return newCommand(a.app, opts, []string{a.typ, b.typ},
 		func(m C) []store.StreamRef { return []store.StreamRef{a.ref(aID(m)), b.ref(bID(m))} },
 		func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (Both[A, B], []uint64, error) {
-			var both Both[A, B]
+			both := Both[A, B]{AID: refs[0].ID, BID: refs[1].ID}
 			var va, vb uint64
 			var err error
 			if both.A, va, err = a.foldAt(ctx, refs[0].ID, at(upTo, 0)); err != nil {
@@ -70,7 +75,7 @@ func NewCommand2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.
 			if err != nil {
 				return nil, state, err
 			}
-			return [][]store.NewEvent{outA, outB}, Both[A, B]{A: sa, B: sb}, nil
+			return [][]store.NewEvent{outA, outB}, Both[A, B]{A: sa, B: sb, AID: state.AID, BID: state.BID}, nil
 		},
 		func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state Both[A, B]) {
 			a.snapshot(ctx, refs[0], before[0], after[0], state.A)

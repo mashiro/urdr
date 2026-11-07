@@ -80,6 +80,7 @@ type Option func(*settings)
 type settings struct {
 	upcasts []func(proto.Message) (proto.Message, bool)
 	actor   string
+	ids     [2]string
 }
 
 // context is the context the handler runs in: the test's, with the actor
@@ -95,6 +96,13 @@ func (o *settings) context(t testing.TB) context.Context {
 // whose middleware set it with urdr.WithActor does.
 func WithActor(actor string) Option {
 	return func(o *settings) { o.actor = actor }
+}
+
+// WithIDs gives Decide2 and Decide2With the streams' ids, which the
+// handler reads from its state (Both's AID and BID): the ids the command
+// names, or the ones WithNewID would make for it.
+func WithIDs(a, b string) Option {
+	return func(o *settings) { o.ids = [2]string{a, b} }
 }
 
 func options(opts []Option) *settings {
@@ -212,7 +220,7 @@ func Decide2With[A urdr.State[A, EA], EA proto.Message, B urdr.State[B, EB], EB 
 	decide urdr.Decide2With[A, EA, B, EB, C, I], givenA []EA, givenB []EB, cmd C, in I, opts ...Option) Decision2[A, EA, B, EB] {
 	t.Helper()
 	o := options(opts)
-	var state urdr.Both[A, B]
+	state := urdr.Both[A, B]{AID: o.ids[0], BID: o.ids[1]}
 	for _, e := range givenA {
 		state.A = state.A.Apply(current(o, e))
 	}

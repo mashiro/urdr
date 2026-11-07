@@ -69,6 +69,9 @@ type Result[S any] struct {
 	// the first stream's for a command on two streams.
 	Type string
 	ID   string
+	// IDs is each stream's id, in the command's order: one for a command on
+	// one stream, two for one on two, with the ids WithNewID made.
+	IDs []string
 	// Version is the stream's version after the command.
 	Version uint64
 	// Versions is each stream's version after the command, in the
@@ -324,7 +327,7 @@ func reactionKey(reactor string, position uint64, n int) string {
 // runs before a recorded outcome is replayed, and a denial is not recorded.
 func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authorizeOnce bool) (_ Result[S], err error) {
 	refs := c.streams(cmd)
-	generated := false
+	generated := make([]bool, len(refs))
 	for i, ref := range refs {
 		if ref.ID != "" {
 			continue
@@ -333,7 +336,7 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 			return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names no %s id", ref.Type)
 		}
 		refs[i].ID = c.newID()
-		generated = true
+		generated[i] = true
 	}
 	t := c.app.telemetry
 	start := time.Now()
@@ -413,13 +416,20 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		return Result[S]{}, err
 	}
 	refs = res.Streams
-	if generated {
+	if generated[0] {
 		span.SetAttributes(streamAttr(refs[0].String()))
+	}
+	if len(refs) == 2 && generated[1] {
+		span.SetAttributes(attribute.String("urdr.stream.other", refs[1].String()))
 	}
 	span.SetAttributes(attribute.Int64("urdr.version", int64(res.Versions[0])), attribute.Int64("urdr.position", int64(res.Position)),
 		attribute.Int("urdr.attempts", res.Attempts))
 	c.snapshot(ctx, refs, res.Before, res.Versions, res.State)
-	return Result[S]{Type: refs[0].Type, ID: refs[0].ID, Version: res.Versions[0], Versions: res.Versions, Position: res.Position, State: res.State}, nil
+	ids := make([]string, len(refs))
+	for i, r := range refs {
+		ids[i] = r.ID
+	}
+	return Result[S]{Type: refs[0].Type, ID: refs[0].ID, IDs: ids, Version: res.Versions[0], Versions: res.Versions, Position: res.Position, State: res.State}, nil
 }
 
 // authorized runs the command's authorization check, if it has one.
