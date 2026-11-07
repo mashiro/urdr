@@ -12,7 +12,8 @@ time, a reactor, a bearer-token check setting the actor, handler tests
 and a test over HTTP on SQLite, and a server set up from environment
 variables (the database, the users, CORS's origins, the admin server).
 It writes the buf workspace that §3 describes, with urdr's protos in
-`third_party/proto`, `mise.toml` pinning Go and buf, and a README saying
+`third_party/proto`, `mise.toml` pinning Go, buf and golangci-lint, a
+`.golangci.yml` turning on the `exhaustive` linter (§11), and a README saying
 how to generate the code (`go get tool`, `buf generate`) and run it. Its
 go.mod requires the urdr the command was built from, when that is a
 release. [examples/starter](../examples/starter) is what it writes, with

@@ -89,7 +89,7 @@ func TestNewWritesAnApplication(t *testing.T) {
 	}
 	files := readTree(t, dir)
 	for _, path := range []string{
-		"go.mod", "mise.toml", "buf.yaml", ".gitignore", "buf.gen.yaml", "README.md",
+		"go.mod", "mise.toml", "buf.yaml", ".gitignore", ".golangci.yml", "buf.gen.yaml", "README.md",
 		"proto/tasks/v1/tasks.proto", "tasks/tasks.go", "tasks/auth.go", "tasks/tasks_test.go", "cmd/server/main.go",
 		"third_party/proto/urdr/v1/options.proto", "third_party/proto/buf/validate/validate.proto",
 	} {
@@ -101,12 +101,12 @@ func TestNewWritesAnApplication(t *testing.T) {
 	if !strings.HasPrefix(files["go.mod"], "module todo\n") || !strings.Contains(files["tasks/tasks.go"], `"todo/gen/tasks/v1"`) {
 		t.Errorf("go.mod = %q, want module todo", files["go.mod"])
 	}
-	// mise.toml pins the Go and buf urdr is built with.
+	// mise.toml pins the Go, buf and golangci-lint urdr is built with.
 	repo, err := os.ReadFile(filepath.Join("..", "..", "mise.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tool := range []string{"go", "buf"} {
+	for _, tool := range []string{"go", "buf", "golangci-lint"} {
 		pin := regexp.MustCompile(`(?m)^` + tool + ` = ".*"$`)
 		if got, want := pin.FindString(files["mise.toml"]), pin.FindString(string(repo)); got == "" || got != want {
 			t.Errorf("mise.toml pins %q, want %q as urdr's", got, want)
@@ -129,8 +129,9 @@ func TestNewWritesAnApplication(t *testing.T) {
 	}
 }
 
-// What urdr new writes builds, on this urdr, and passes its tests and
-// go vet. It needs buf, and fetches the application's dependencies.
+// What urdr new writes builds, on this urdr, and passes its tests, go vet
+// and, when golangci-lint is installed, its lint. It needs buf, and
+// fetches the application's dependencies.
 func TestANewApplicationBuildsAndPassesItsTests(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds an application")
@@ -147,14 +148,18 @@ func TestANewApplicationBuildsAndPassesItsTests(t *testing.T) {
 	if code, stdout, stderr := urdr(t, "new", dir, "--module", "example.com/app"); code != 0 {
 		t.Fatalf("exit %d: %s%s", code, stdout, stderr)
 	}
-	for _, args := range [][]string{
+	steps := [][]string{
 		{"go", "mod", "edit", "-replace", urdrModule + "=" + root},
 		{"go", "get", "tool"},
 		{"buf", "generate"},
 		{"go", "mod", "tidy"},
 		{"go", "vet", "./..."},
 		{"go", "test", "./..."},
-	} {
+	}
+	if _, err := exec.LookPath("golangci-lint"); err == nil {
+		steps = append(steps, []string{"golangci-lint", "run", "./..."})
+	}
+	for _, args := range steps {
 		cmd := exec.CommandContext(t.Context(), args[0], args[1:]...)
 		cmd.Dir = dir
 		if out, err := cmd.CombinedOutput(); err != nil {
