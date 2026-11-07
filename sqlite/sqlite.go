@@ -1046,9 +1046,28 @@ func (s *Store) SkipReaction(ctx context.Context, reactor, partition string, pos
 // replayBatch is how many events Replay reads at a time.
 const replayBatch = 1000
 
+// ProjectionVersion implements store.Store.
+func (s *Store) ProjectionVersion(ctx context.Context, tx *sql.Tx, projection string) (store.ProjectionVersion, bool, error) {
+	var v store.ProjectionVersion
+	err := s.on(tx).QueryRowContext(ctx, `SELECT version, digest FROM urdr_projection_versions WHERE name = ?1`, projection).Scan(&v.Version, &v.Digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return store.ProjectionVersion{}, false, nil
+	}
+	return v, err == nil, err
+}
+
+// SetProjectionVersion implements store.Store.
+func (s *Store) SetProjectionVersion(ctx context.Context, tx *sql.Tx, projection string, v store.ProjectionVersion) error {
+	_, err := s.on(tx).ExecContext(ctx, `
+		INSERT INTO urdr_projection_versions (name, version, digest) VALUES (?1, ?2, ?3)
+		ON CONFLICT (name) DO UPDATE SET version = excluded.version, digest = excluded.digest`,
+		projection, v.Version, v.Digest)
+	return err
+}
+
 // Replay implements store.Store. Its transaction is a write transaction, so
 // appends wait for it.
-func (s *Store) Replay(ctx context.Context, types []string, reset func(context.Context, *sql.Tx) error, apply func(context.Context, *sql.Tx, []store.Record) error) error {
+func (s *Store) Replay(ctx context.Context, _ string, types []string, reset func(context.Context, *sql.Tx) error, apply func(context.Context, *sql.Tx, []store.Record) error) error {
 	typeList, err := json.Marshal(types)
 	if err != nil {
 		return err

@@ -530,19 +530,48 @@ urdr.On(lines, carts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*car
   (the order in which their transactions began, §7).
 - A unique-constraint violation in an inline projection fails the command
   with `AlreadyExists`; that is how a value is kept unique across streams.
-- A projection creates its tables with `urdr.WithSchema`: `app.Migrate(ctx)`
-  runs it after creating urdr's own tables, in the same transaction, on
-  every start, so it must be safe to repeat (`CREATE TABLE IF NOT EXISTS`).
-  A projection without it has its tables created by the developer's own
-  migrations.
+- A projection creates its tables with `urdr.WithSchema`, which takes the
+  SQL and the names of the tables it creates, and says what version of
+  the tables the projection writes with `urdr.WithVersion` (0 by default):
 
   ```go
   lines := urdr.NewInline(app, "cart_lines", urdr.WithSchema(`
-  CREATE TABLE IF NOT EXISTS cart_lines (
+  CREATE TABLE cart_lines (
       cart_id text NOT NULL, sku text NOT NULL, quantity integer NOT NULL,
       PRIMARY KEY (cart_id, sku)
-  )`))
+  )`, "cart_lines"), urdr.WithVersion(2))
   ```
+
+  `app.Migrate(ctx)` creates urdr's own tables, then builds each
+  projection's tables when the projection is new or its version is higher
+  than the one the database recorded: it drops the tables named (in the
+  reverse of their order, so that a table referring to another is named
+  after it), runs the SQL, and applies every event to them, an inline
+  projection's in `Migrate` (commands wait, and on PostgreSQL so do
+  queries of its tables), a background one's from the first event once
+  `Run` runs it (queries see the tables fill up, and `Await` waits for
+  them). So the SQL runs on empty ground (`CREATE
+  TABLE`, no `IF NOT EXISTS`), and may hold several statements, such as
+  indexes. Otherwise `Migrate` leaves the tables as they are. Raise the
+  version whenever the SQL or what the handlers write changes; changing
+  the SQL without it makes `Migrate` fail, as does a version lower than
+  the database's (to go back to earlier code, give it a higher version).
+  An inline projection added to an application with events gets them all
+  this way too.
+
+  A projection whose tables the developer's own migrations create has no
+  `WithSchema`; with `WithReset` (below), `WithVersion` empties its tables
+  and applies every event again the same way, so those migrations run
+  before `app.Migrate`.
+
+  While a deploy runs an older process beside a newer one, the older
+  process leaves a background projection whose tables the newer one
+  built to the processes running that version (logging why), refuses to
+  rebuild it or retry its skipped events, and leaves operators' requests
+  to do so (§9) to those processes; its inline projections keep writing with its code until
+  it stops, as any code does during a change of schema. To serve the old
+  tables until the new ones have caught up, register the new version
+  under another name instead (below).
 - `urdr.Envelope[E]`:
 
   ```go
@@ -596,7 +625,9 @@ forgotten once the event is passed: `Status` shows it in every process, and
 projection in every process that stopped on it. `SkipFailed` also gives up
 on an event the projection keeps retrying.
 
-A projection that may need rebuilding says how to empty its tables:
+A projection with `WithSchema` can be rebuilt, which drops and creates its
+tables again. One whose tables the developer's migrations create says how
+to empty them:
 
 ```go
 totals := urdr.NewBackground(app, "cart_totals", urdr.WithReset(func(ctx context.Context, tx *sql.Tx) error {
@@ -607,8 +638,8 @@ totals := urdr.NewBackground(app, "cart_totals", urdr.WithReset(func(ctx context
 
 | Call | What it does |
 | --- | --- |
-| `Background.Rebuild(ctx)` | Empties the tables and starts over from the first event; `Await` waits for the tables to fill again |
-| `Inline.Rebuild(ctx)` | Empties the tables and applies every event again in one transaction, while commands wait |
+| `Background.Rebuild(ctx)` | Empties the tables and starts over from the first event; `Await` waits for the tables to fill again. `FailedPrecondition` in a process running another version than the database's |
+| `Inline.Rebuild(ctx)` | Empties the tables and applies every event again in one transaction, while commands wait (and on PostgreSQL, queries of its tables) |
 | `Background.Resume(ctx)` | Restarts a projection that stopped on an event, e.g. after fixing what it needed; `FailedPrecondition` when it has not stopped. The requests (§9) list it |
 | `Background.SkipFailed(ctx)` | Gives up on the event it fails on, stopped on it or retrying it, records it as skipped, and goes on; `FailedPrecondition` when it does not fail on an event. The requests (§9) list it |
 | `Background.Skipped(ctx)`, `Background.Retry(ctx, position)` | Lists skipped events; applies one again later |
@@ -1063,7 +1094,7 @@ on, whether it stopped on it or retries it; it takes the position
 not skipped unseen.
 
 `RebuildProjection` and `RetrySkippedEvent` need the application's code
-(its `WithReset`, its handlers), so they record a request and return its
+(its `WithSchema` or `WithReset`, its handlers), so they record a request and return its
 id rather than wait: a process whose `Run` runs the background projection
 or reactor (any process running `Run`, for an inline projection) claims
 it, runs it with `Rebuild` or `Retry`, extending its claim while it runs,
@@ -1346,11 +1377,11 @@ func main() {
 		urdr.WithExtensions(urdrotel.New(urdrotel.WithServiceName("cart"))), // OpenTelemetry (§9)
 	)
 	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
-	urdr.On(urdr.NewInline(app, "cart_lines", urdr.WithSchema(linesSchema)), carts, projectCartLines)
-	totals := urdr.NewBackground(app, "cart_totals", urdr.WithSchema(totalsSchema))
+	urdr.On(urdr.NewInline(app, "cart_lines", urdr.WithSchema(linesSchema, "cart_lines")), carts, projectCartLines)
+	totals := urdr.NewBackground(app, "cart_totals", urdr.WithSchema(totalsSchema, "cart_totals"))
 	urdr.On(totals, carts, projectCartTotals)
 
-	if err := app.Migrate(ctx); err != nil { /* ... */ } // urdr's tables, then the projections' WithSchema
+	if err := app.Migrate(ctx); err != nil { /* ... */ } // urdr's tables, then the projections' new versions
 
 	err = app.Serve(ctx, ":8080",
 		cartv1connect.ServeCartService(&cartServer{ /* commands */ totals: totals, db: app.DB()}),
@@ -1585,7 +1616,7 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`; `EventService`, `Exposed` |
+| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`; `EventService`, `Exposed` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges, `Collect`, and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `Run`, `Settle` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode`, `IdempotencyKey` |
@@ -1615,8 +1646,9 @@ public package so that adapters for other databases can live outside this
 module.
 
 - Create urdr's tables, safely when several processes start at once, and
-  run the application's schema in the same transaction; give the database
-  to the application through `database/sql`.
+  pass the same transaction to the application; give the database to the
+  application through `database/sql`. Read and record, in a transaction
+  given, the version of a projection's tables.
 - Load a stream's events in a version range, oldest or newest first, up
   to a limit the database applies, with every field or only the version
   and data that folding a state reads, as a sequence read while it is

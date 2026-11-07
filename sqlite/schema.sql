@@ -44,6 +44,14 @@ CREATE TABLE IF NOT EXISTS urdr_projections (
     position INTEGER NOT NULL
 );
 
+-- The version of each projection's tables (WithVersion, and the digest of
+-- its WithSchema), recorded when they were created.
+CREATE TABLE IF NOT EXISTS urdr_projection_versions (
+    name TEXT PRIMARY KEY,
+    version INTEGER NOT NULL,
+    digest TEXT NOT NULL
+);
+
 -- The names each reactor last recorded its positions under (its own, or
 -- its partitions'), as a JSON array, so that repartitioning knows where it
 -- was.

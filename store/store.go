@@ -199,10 +199,20 @@ type Store interface {
 	// name by the actor that succeeded, and announces NoticeResumed.
 	SkipReaction(ctx context.Context, reactor, partition string, position uint64, actor string) error
 
-	// Replay, in one transaction that holds back appends until it ends:
-	// runs reset, then passes every event of the stream types to apply, in
-	// the order Advance reads them, a batch at a time.
-	Replay(ctx context.Context, types []string, reset func(context.Context, *sql.Tx) error, apply func(context.Context, *sql.Tx, []Record) error) error
+	// ProjectionVersion returns, in the transaction, the version of the
+	// projection's tables that SetProjectionVersion recorded, and whether
+	// one is recorded.
+	ProjectionVersion(ctx context.Context, tx *sql.Tx, projection string) (ProjectionVersion, bool, error)
+
+	// SetProjectionVersion records, in the transaction, the version of the
+	// projection's tables.
+	SetProjectionVersion(ctx context.Context, tx *sql.Tx, projection string, v ProjectionVersion) error
+
+	// Replay, in one transaction that holds back appends until it ends
+	// and exclusively for the projection as Reset is: runs reset, then
+	// passes every event of the stream types to apply, in the order
+	// Advance reads them, a batch at a time.
+	Replay(ctx context.Context, projection string, types []string, reset func(context.Context, *sql.Tx) error, apply func(context.Context, *sql.Tx, []Record) error) error
 
 	// Schedule records a command to run when due; a key already scheduled
 	// keeps its first schedule.
@@ -345,6 +355,14 @@ const (
 	// NoticeRequested: work was requested (Request).
 	NoticeRequested
 )
+
+// ProjectionVersion is the version of a projection's tables: what they
+// hold (the application's WithVersion) and how they were created (the
+// digest of its WithSchema, or empty).
+type ProjectionVersion struct {
+	Version int64
+	Digest  string
+}
 
 // Failure is a projection or reactor partition failing on an event.
 type Failure struct {

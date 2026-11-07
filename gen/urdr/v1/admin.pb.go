@@ -814,7 +814,7 @@ type Projection_builder struct {
 	Name string
 	// Whether it runs in the background rather than inline.
 	Background bool
-	// Whether it has WithReset, so that it can be rebuilt.
+	// Whether it has WithSchema or WithReset, so that it can be rebuilt.
 	Rebuildable bool
 	// When a process running the application last recorded it, for an
 	// application read from its database (urdr admin); unset when the

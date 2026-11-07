@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
@@ -355,5 +356,45 @@ func TestResumesAndSkipsAreInTheRequests(t *testing.T) {
 	}
 	if open, err := client.ListRequests(ctx, urdrv1.ListRequestsRequest_builder{Open: true}.Build()); err != nil || len(open.GetRequests()) != 0 {
 		t.Errorf("open requests = %v, %v; want none", open.GetRequests(), err)
+	}
+}
+
+func TestAnOlderProcessLeavesARequestToTheCurrentVersion(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	f.migrate(t)
+	old, _ := depositsApp(t, f, newBackground, false)
+	if err := old.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	run(t, old)
+	// The next version's process serves the admin server and runs nothing.
+	app, _ := depositsApp(t, f, newBackground, true)
+	if err := app.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	run(t, app, urdr.Only())
+	srv := httptest.NewServer(app.AdminHandler())
+	t.Cleanup(srv.Close)
+	client := urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
+	res, err := client.RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "deposits"}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := func() urdrv1.RequestState {
+		r, err := client.GetRequest(ctx, urdrv1.GetRequestRequest_builder{Id: res.GetRequestId()}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.GetRequest().GetState()
+	}
+	// The older process claims it, and leaves it unfinished.
+	eventually(t, "the older process claims the request", func() bool { return state() != urdrv1.RequestState_REQUEST_STATE_PENDING })
+	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	<-short.Done()
+	if s := state(); s != urdrv1.RequestState_REQUEST_STATE_RUNNING {
+		t.Errorf("request is %v, want it left running until its claim runs out", s)
 	}
 }

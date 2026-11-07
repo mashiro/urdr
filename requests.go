@@ -127,6 +127,15 @@ func (a *App) runRequest(ctx context.Context, r store.Request, do func(context.C
 	if ctx.Err() != nil {
 		return
 	}
+	if errors.As(err, new(outdated)) {
+		// This process runs another version of the projection than the
+		// database's, as an older one does during a deploy: the request is
+		// left to the processes running that version once the claim runs
+		// out, after which this one waits as long again.
+		slog.WarnContext(ctx, "urdr: leaving a request to the processes running the projection's version", "request", r.ID, "err", err)
+		engine.Sleep(ctx, 2*store.RequestClaim)
+		return
+	}
 	var failure string
 	if err != nil {
 		failure = err.Error()
