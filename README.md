@@ -128,6 +128,18 @@ err := app.Serve(ctx, ":8080", cartv1connect.ServeCartService(server), urdr.Serv
 gRPC-Web, checking each request against its protovalidate rules. The
 whole example is [examples/cart](examples/cart).
 
+## Starting an application
+
+```sh
+go run github.com/mashiro/urdr/cmd/urdr@latest new myservice --module example.com/myservice
+```
+
+writes a small web service to grow from: tasks that belong to their
+users, with commands, queries, a projection, a reactor, authentication,
+tests and a server, and the buf workspace that generates its code. Its
+README says what to run next. [examples/starter](examples/starter) is
+what it writes.
+
 ## Documentation
 
 - [docs/SPEC.md](docs/SPEC.md): what urdr does and why, and what is out of
@@ -139,6 +151,7 @@ whole example is [examples/cart](examples/cart).
   database, and backing up and restoring.
 - [examples/cart](examples/cart): a shopping cart using the API, with its
   tests.
+- [examples/starter](examples/starter): the application `urdr new` writes.
 
 ## Developing urdr
 
@@ -159,8 +172,8 @@ The tools (Go, buf, golangci-lint, k6) are pinned in [mise.toml](mise.toml);
 | `mise run bench [flags]` | Runs the benchmarks in `tests/bench_test.go` on the test PostgreSQL and on SQLite (not part of `check`); flags go to `go test`, e.g. `-bench=Execute -count=6` |
 | `mise run load [postgres\|sqlite] [flags]` | Starts the example on a fresh test PostgreSQL database and on SQLite (or the one named) and load-tests it over HTTP with k6 (`tests/load/cart.js`; not part of `check`); flags go to `k6 run`, e.g. `-e VUS=1,16 -e DURATION=1m` |
 | `mise run crash [rounds]` | Kills the application again and again (50 times by default) while it runs commands, reactions and timers, on the test PostgreSQL and on SQLite, then checks that nothing was lost or done twice (`tests/crash_load_test.go`; not part of `check`) |
-| `mise run gen` | Generates the Go code from the protos (`buf generate`; the plugins run locally with `go tool`) |
-| `mise run gen:check` | Fails if the generated code is not what the protos generate |
+| `mise run gen` | Writes `examples/starter` from `urdr new`'s templates, and generates the Go code from the protos (`buf generate`; the plugins run locally with `go tool`) |
+| `mise run gen:check` | Fails if the generated code is not what the protos generate, or `examples/starter` not what `urdr new` writes |
 | `mise run lint:go` | golangci-lint: vet, formatting, and exhaustive switches over event unions |
 | `mise run lint:proto` | `buf lint` and `buf format` |
 | `mise run lint:breaking` | `buf breaking` against `HEAD` |

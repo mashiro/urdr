@@ -1,0 +1,12 @@
+module {{.Module}}
+
+go 1.27.2
+{{if .Version}}
+require github.com/mashiro/urdr {{.Version}}
+{{end}}
+tool (
+	connectrpc.com/connect/v2/cmd/protoc-gen-connect-go
+	github.com/mashiro/urdr/cmd/protoc-gen-urdr
+	github.com/mashiro/urdr/cmd/urdr
+	google.golang.org/protobuf/cmd/protoc-gen-go
+)

@@ -1,0 +1,12 @@
+version: v2
+modules:
+  - path: proto
+  - path: third_party/proto # written by urdr proto
+    lint:
+      ignore: [third_party/proto]
+    breaking:
+      ignore: [third_party/proto]
+lint:
+  use: [STANDARD]
+breaking:
+  use: [FILE]

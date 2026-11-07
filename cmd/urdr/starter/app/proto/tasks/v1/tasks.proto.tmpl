@@ -1,0 +1,134 @@
+syntax = "proto3";
+
+package tasks.v1;
+
+import "buf/validate/validate.proto";
+import "urdr/v1/options.proto";
+
+option go_package = "{{.Module}}/gen/tasks/v1;tasksv1";
+
+// Tasks, each owned by the user who created it.
+service TaskService {
+  rpc CreateTask(CreateTaskRequest) returns (CreateTaskResponse) {
+    option (urdr.v1.command) = {
+      stream_id: "task_id"
+      command_id: "command_id"
+      new_id: true
+    };
+  }
+  rpc RenameTask(RenameTaskRequest) returns (RenameTaskResponse) {
+    option (urdr.v1.command) = {
+      stream_id: "task_id"
+      command_id: "command_id"
+      expected_version: "expected_version"
+    };
+  }
+  rpc CompleteTask(CompleteTaskRequest) returns (CompleteTaskResponse) {
+    option (urdr.v1.command) = {
+      stream_id: "task_id"
+      command_id: "command_id"
+      expected_version: "expected_version"
+    };
+  }
+  // Reads a task from its events: current once a command on it returned.
+  rpc GetTask(GetTaskRequest) returns (GetTaskResponse) {
+    option (urdr.v1.query) = {stream_id: "task_id"};
+  }
+  // Lists the caller's tasks, a page at a time, from the table the inline
+  // projection keeps.
+  rpc ListTasks(ListTasksRequest) returns (ListTasksResponse);
+}
+
+message CreateTaskRequest {
+  // Empty for a new id.
+  string task_id = 1;
+  string title = 2 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 200
+  }];
+  // Optional; a request sent again with the same id gets the first outcome.
+  string command_id = 3;
+}
+
+message CreateTaskResponse {
+  string task_id = 1;
+  uint64 version = 2;
+  uint64 position = 3;
+}
+
+message RenameTaskRequest {
+  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string title = 2 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 200
+  }];
+  string command_id = 3;
+  // Optional; the task's version the client saw: the task is not renamed
+  // when someone changed it since.
+  uint64 expected_version = 4;
+}
+
+message RenameTaskResponse {
+  uint64 version = 1;
+  uint64 position = 2;
+}
+
+message CompleteTaskRequest {
+  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string command_id = 2;
+  uint64 expected_version = 3;
+}
+
+message CompleteTaskResponse {
+  uint64 version = 1;
+  uint64 position = 2;
+}
+
+message GetTaskRequest {
+  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+}
+
+message GetTaskResponse {
+  Task task = 1;
+  // The version to send back as a command's expected_version.
+  uint64 version = 2;
+}
+
+message Task {
+  string task_id = 1;
+  string title = 2;
+  string owner = 3;
+  bool done = 4;
+}
+
+message ListTasksRequest {
+  int32 page_size = 1 [(buf.validate.field).int32.gte = 0];
+  string page_token = 2;
+}
+
+message ListTasksResponse {
+  repeated Task tasks = 1;
+  string next_page_token = 2;
+}
+
+// A task's events.
+message TaskEvent {
+  option (urdr.v1.events) = true;
+
+  oneof event {
+    Created created = 1;
+    Renamed renamed = 2;
+    Completed completed = 3;
+  }
+}
+
+message Created {
+  string title = 1;
+  string owner = 2;
+}
+
+message Renamed {
+  string title = 1;
+}
+
+message Completed {}

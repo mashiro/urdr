@@ -11,6 +11,9 @@ managed:
       path: cart
       value: github.com/mashiro/urdr/examples/cart/gen
     - file_option: go_package_prefix
+      path: tasks
+      value: github.com/mashiro/urdr/examples/starter/gen
+    - file_option: go_package_prefix
       path: urdrtest
       value: github.com/mashiro/urdr/internal/gen
 inputs:

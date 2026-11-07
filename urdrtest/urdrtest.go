@@ -61,7 +61,7 @@ func DecideWith[S urdr.State[S, E], E, C proto.Message, I any](t testing.TB, dec
 	for _, e := range given {
 		state = state.Apply(current(o, e))
 	}
-	events, err := decide(state, t.Context(), cmd, in)
+	events, err := decide(state, o.context(t), cmd, in)
 	if err == nil {
 		err = check(events)
 	}
@@ -79,6 +79,22 @@ type Option func(*settings)
 
 type settings struct {
 	upcasts []func(proto.Message) (proto.Message, bool)
+	actor   string
+}
+
+// context is the context the handler runs in: the test's, with the actor
+// WithActor gives.
+func (o *settings) context(t testing.TB) context.Context {
+	if o.actor == "" {
+		return t.Context()
+	}
+	return urdr.WithActor(t.Context(), o.actor)
+}
+
+// WithActor runs the handler as the actor (urdr.ActorFrom), as a request
+// whose middleware set it with urdr.WithActor does.
+func WithActor(actor string) Option {
+	return func(o *settings) { o.actor = actor }
 }
 
 func options(opts []Option) *settings {
@@ -203,7 +219,7 @@ func Decide2With[A urdr.State[A, EA], EA proto.Message, B urdr.State[B, EB], EB 
 	for _, e := range givenB {
 		state.B = state.B.Apply(current(o, e))
 	}
-	ea, eb, err := decide(state, t.Context(), cmd, in)
+	ea, eb, err := decide(state, o.context(t), cmd, in)
 	if err == nil {
 		err = errors.Join(check(ea), check(eb))
 	}

@@ -3,6 +3,21 @@
 The Go API an application developer uses, designed from [SPEC.md](SPEC.md).
 The example application in [examples/cart](../examples/cart) uses all of it.
 
+**Starting an application**: `urdr new <dir>` (`go run
+github.com/mashiro/urdr/cmd/urdr@latest new <dir>`) writes a Go module
+(`--module`, the directory's name by default) with a service of tasks
+that each belong to their user: commands with ids and expected versions,
+a query from a task's state, a list from an inline projection a page at a
+time, a reactor, a bearer-token check setting the actor, handler tests
+and a test over HTTP on SQLite, and a server set up from environment
+variables (the database, the users, CORS's origins, the admin server).
+It writes the buf workspace that §3 describes, with urdr's protos in
+`third_party/proto`, `mise.toml` pinning Go and buf, and a README saying
+how to generate the code (`go get tool`, `buf generate`) and run it. Its
+go.mod requires the urdr the command was built from, when that is a
+release. [examples/starter](../examples/starter) is what it writes, with
+the generated code.
+
 Design rules, following SPEC.md's "choose the better implementation":
 
 - **Types guard everything generics can carry**: no reflection, no naming
@@ -1744,7 +1759,9 @@ The rejection has the code a client would get (an error that is not a
 `*connect.Error` is `Internal`, with its text kept for the test to show,
 as is an event a command could not store, such as one with no event set),
 and `Decision.State`
-is the state after the events. A stream with `Upcast` passes its upcaster
+is the state after the events. `urdrtest.WithActor("alice")` runs the
+handler as a request whose middleware set the actor (`urdr.WithActor`), for
+a handler deciding by `urdr.ActorFrom`. A stream with `Upcast` passes its upcaster
 too, so that given events in an older shape build the state they do at
 runtime: `urdrtest.Decide(t, Cart.AddItem, given, req, urdrtest.Upcast(upcastCart))`. `urdrtest.Decide2` does the same for a command on two
 streams. A handler with an input (§2) is tested with the input as given,
@@ -1805,10 +1822,10 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 | --- | --- |
 | `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges, `Collect`, and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
-| `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `Run`, `Settle` |
+| `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `WithActor`, `Run`, `Settle` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode`, `IdempotencyKey` |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
-| `github.com/mashiro/urdr/cmd/urdr` | The `urdr` command, operating an application through `AdminService`, `urdr admin` serving it from the database (§9), and `urdr proto` writing the protos an application imports (§3) |
+| `github.com/mashiro/urdr/cmd/urdr` | The `urdr` command, operating an application through `AdminService`, `urdr admin` serving it from the database (§9), `urdr proto` writing the protos an application imports (§3), and `urdr new` starting an application (above §1) |
 | `github.com/mashiro/urdr/proto` | urdr's protos and protovalidate's, embedded for `urdr proto`: `Files` |
 | `github.com/mashiro/urdr/admin` | The web console: `Console`, `ConsoleHandler`; `AdminService` and the console from an application's database alone: `Standalone`, `Option`, `WithActor`, `WithAuth`, `WithHosts`, `WithOnlyHosts`, `WithReadOnly`; authentication on either: `Auth`, `BasicAuth`, `OIDCAuth`, `OIDC`, `Authenticate` (§9) |
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
