@@ -1130,8 +1130,29 @@ and `subscriber.Of` for it then gets the events of each.
 A stream type is exposed once per `EventService`, as it is or translated;
 naming it twice panics, so a server sends one contract per stream type.
 
-Authorize subscribers with Connect interceptors. A relay to Kafka or similar
-is built on this RPC; urdr does not ship one.
+`urdr.Authorized` lets only some subscribers have a stream type's events,
+as it is or translated:
+
+```go
+urdr.ServeEvents(urdr.Authorized(urdr.Expose(carts, publicCart), func(ctx context.Context) *connect.Error {
+	if !isService(urdr.ActorFrom(ctx)) {
+		return connect.NewError(connect.CodePermissionDenied, "for the shop's services")
+	}
+	return nil
+}))
+```
+
+The check runs once, when a subscription starts, with its request's
+context (the actor the authentication middleware set). A subscription
+naming a stream type it is not let in to, or one of its events, ends with
+the check's error; one naming no stream type gets those it is let in to,
+and ends with the first error, in the stream types' order, when that is
+none. Only `PermissionDenied` and `Unauthenticated` leave a stream type
+out: any other error (an outage) ends the subscription, so that a
+subscriber does not pass over the events for good. Wrapping in
+`Authorized` again adds a check, which runs first.
+
+A relay to Kafka or similar is built on this RPC; urdr does not ship one.
 
 ## 8. Changing events and snapshots
 
@@ -1823,7 +1844,7 @@ The example's tests (`examples/cart`) use all of them.
 | `Execute`'s result read as another state type | compiler (`Result[S]`) |
 | A reaction handles another stream type's event | compiler (`Reaction[E]`) |
 | A command is sent or scheduled without the event causing it | compiler (`Cause`) |
-| A subscription exposes something that is not a stream type | compiler (`Exposed`) |
+| A subscription exposes something that is not a stream type, or authorizes with a check leaving a denial and an outage alike | compiler (`Exposed`, `Authorized(Exposed, func(context.Context) *connect.Error)`) |
 | A translation turns events into something that is not a message, or reads another stream type's | compiler (`Expose(*Stream[S, E], func(Envelope[E]) (P, bool))`) |
 | An admin server reads a translation instead of the stream type | compiler (`Readable`) |
 | An upcaster turns events into another stream type's | compiler (`Upcast(func(E) E)`) |
@@ -1845,7 +1866,7 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose` |
+| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose`, `Authorized` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges, `Collect`, and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `WithActor`, `WithIDs`, `Run`, `Settle` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode`, `IdempotencyKey` |

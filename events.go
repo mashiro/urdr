@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"connectrpc.com/connect/v2"
@@ -39,6 +41,17 @@ type publication struct {
 	// translated is whether encode translates the stream type's union
 	// (Expose), so that what the domain names stays inside.
 	translated bool
+	// authorize lets a subscriber have the events, or not (nil lets
+	// everyone have them).
+	authorize func(context.Context) *connect.Error
+}
+
+// allows returns why the subscriber may not have the events, or nil.
+func (x publication) allows(ctx context.Context) *connect.Error {
+	if x.authorize == nil {
+		return nil
+	}
+	return x.authorize(ctx)
 }
 
 func (s *Stream[S, E]) published() publication {
@@ -102,7 +115,37 @@ func Expose[S State[S, E], E, P proto.Message](s *Stream[S, E], translate func(E
 	}}
 }
 
-// exposedAs is a stream type Expose translates.
+// Authorized makes an EventService send the events of x only to the
+// subscribers check lets in: it returns nil to let one in, and the error
+// the subscription ends with otherwise (e.g. PermissionDenied), checked
+// once, when the subscription starts, with its request's context (the
+// actor of WithActor). A subscription naming x's stream type that check
+// does not let in ends with its error; one naming no stream type gets the
+// stream types it is let in to (whose checks return nil, PermissionDenied
+// or Unauthenticated), and ends with the first error when that is none,
+// or with any other error a check returns, such as an outage's. Authorized wraps a stream type, as it is or translated
+// (Expose), or another Authorized, whose check runs after this one. It
+// panics on a nil check.
+func Authorized(x Exposed, check func(ctx context.Context) *connect.Error) Exposed {
+	if check == nil {
+		panic("urdr: Authorized given a nil check")
+	}
+	p := x.published()
+	if inner := p.authorize; inner != nil {
+		p.authorize = func(ctx context.Context) *connect.Error {
+			if err := check(ctx); err != nil {
+				return err
+			}
+			return inner(ctx)
+		}
+	} else {
+		p.authorize = check
+	}
+	return exposedAs{p}
+}
+
+// exposedAs is a stream type as Expose or Authorized make an EventService
+// send it.
 type exposedAs struct{ p publication }
 
 func (x exposedAs) published() publication { return x.p }
@@ -201,7 +244,7 @@ func (s *Stream[S, E]) statesJSON(id string, states ...S) ([]string, error) {
 
 // EventService lets other services follow the events of the stream types it
 // exposes. Mount it with urdrv1connect.NewEventServiceHandler; authorize
-// subscribers with Connect interceptors.
+// subscribers of a stream type with Authorized.
 type EventService struct {
 	app *App
 	// streams maps each exposed stream type to how its events are sent.
@@ -230,7 +273,7 @@ const checkpointEvery = 100
 
 // Subscribe implements urdrv1connect.EventServiceHandler.
 func (s *EventService) Subscribe(ctx context.Context, req *urdrv1.SubscribeRequest, stream urdrv1connect.EventServiceSubscribeServerStream) error {
-	f, err := s.filter(req)
+	f, err := s.filter(ctx, req)
 	if err != nil {
 		return err
 	}
@@ -271,16 +314,22 @@ type filter struct {
 	events  map[string]bool
 }
 
-func (s *EventService) filter(req *urdrv1.SubscribeRequest) (filter, error) {
-	f := filter{streams: s.streams, events: map[string]bool{}}
-	if types := req.GetStreamTypes(); len(types) > 0 {
-		f.streams = map[string]publication{}
-		for _, typ := range types {
-			x, ok := s.streams[typ]
-			if !ok {
-				return filter{}, connect.Errorf(connect.CodeInvalidArgument, "no stream type %q is exposed", typ)
-			}
-			f.streams[typ] = x
+func (s *EventService) filter(ctx context.Context, req *urdrv1.SubscribeRequest) (filter, error) {
+	f := filter{streams: map[string]publication{}, events: map[string]bool{}}
+	// Each stream type's check runs once.
+	checked := map[string]*connect.Error{}
+	allows := func(typ string) *connect.Error {
+		err, ok := checked[typ]
+		if !ok {
+			err = s.streams[typ].allows(ctx)
+			checked[typ] = err
+		}
+		return err
+	}
+	types := req.GetStreamTypes()
+	for _, typ := range types {
+		if _, ok := s.streams[typ]; !ok {
+			return filter{}, connect.Errorf(connect.CodeInvalidArgument, "no stream type %q is exposed", typ)
 		}
 	}
 	for _, name := range req.GetEvents() {
@@ -288,10 +337,45 @@ func (s *EventService) filter(req *urdrv1.SubscribeRequest) (filter, error) {
 		if x, ok := s.streams[typ]; !ok || !x.cases[c] {
 			return filter{}, connect.Errorf(connect.CodeInvalidArgument, "no exposed event is named %q", name)
 		}
-		if _, ok := f.streams[typ]; !ok {
+		if len(types) > 0 && !slices.Contains(types, typ) {
 			return filter{}, connect.Errorf(connect.CodeInvalidArgument, "%q is not of the stream types asked for", name)
 		}
 		f.events[name] = true
+		// An event named is of a stream type asked for.
+		if len(types) == 0 {
+			if err := allows(typ); err != nil {
+				return filter{}, err
+			}
+		}
+	}
+	if len(types) > 0 {
+		for _, typ := range types {
+			if err := allows(typ); err != nil {
+				return filter{}, err
+			}
+			f.streams[typ] = s.streams[typ]
+		}
+		return f, nil
+	}
+	// Every stream type the subscriber is let in to, in a fixed order so
+	// that the error is the same each time. A check failing otherwise than
+	// by denying (an outage) ends the subscription, rather than leave out
+	// events the subscriber would pass over for good.
+	var denied *connect.Error
+	for _, typ := range slices.Sorted(maps.Keys(s.streams)) {
+		if err := allows(typ); err != nil {
+			if code := err.Code(); code != connect.CodePermissionDenied && code != connect.CodeUnauthenticated {
+				return filter{}, err
+			}
+			if denied == nil {
+				denied = err
+			}
+			continue
+		}
+		f.streams[typ] = s.streams[typ]
+	}
+	if len(f.streams) == 0 && denied != nil {
+		return filter{}, denied
 	}
 	return f, nil
 }
