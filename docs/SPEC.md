@@ -164,8 +164,9 @@ background work has caught up.
   inline one is rebuilt in one transaction while commands wait). A stopped
   background projection can be resumed. A background projection can be
   made to skip the event it stopped on or keeps retrying, and so can a
-  reactor partition the event it keeps retrying; skipped events are listed
-  and can be retried. What a projection or reactor fails on is recorded in
+  reactor partition the event it keeps retrying, or a reactor can give up
+  by itself on an event it has failed on for a set time; skipped events
+  are listed and can be retried. What a projection or reactor fails on is recorded in
   the database, so any process sees it, and resuming or skipping in one
   goes on in all.
 - **Queries** read the tables, or one stream's current state, which needs

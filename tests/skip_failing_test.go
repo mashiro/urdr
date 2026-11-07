@@ -209,6 +209,53 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 	}
 }
 
+func TestAReactorGivesUpOnAnEventAfterAWhile(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	s := &stuckReactor{}
+	s.stuck.Store(true)
+	mail := urdr.NewReactor(f.app, "mail", urdr.WithGiveUpAfter(300*time.Millisecond))
+	urdr.React(mail, f.accounts, s.react)
+	f.migrate(t)
+	run(t, f.app)
+
+	start := time.Now() // before the reaction can first fail
+	stuck, err := f.deposit.Execute(ctx, depositReq("stuck", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.deposit.Execute(ctx, depositReq("next", 1)); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the next event is reacted to", func() bool { return s.reacted("next") })
+	if since := time.Since(start); since < 300*time.Millisecond {
+		t.Errorf("gave up after %v, want 300ms", since)
+	}
+	skipped, err := mail.Skipped(ctx)
+	if err != nil || len(skipped) != 1 || skipped[0].Position != stuck.Position || skipped[0].Error == "" {
+		t.Fatalf("skipped = %+v, %v; want the stuck event with its error", skipped, err)
+	}
+	rs, err := f.another().Requests(ctx, store.RequestFilter{})
+	if err != nil || len(rs) != 1 || rs[0].Kind != store.RequestSkipFailed || rs[0].Actor != "urdr" || rs[0].Position != stuck.Position {
+		t.Errorf("requests = %+v, %v; want the skip by urdr", rs, err)
+	}
+	if mail.Err() != nil {
+		t.Errorf("Err = %v, want nil once it went on", mail.Err())
+	}
+
+	s.stuck.Store(false)
+	if err := mail.Retry(ctx, stuck.Position); err != nil {
+		t.Fatal(err)
+	}
+	if !s.reacted("stuck") {
+		t.Error("the retry did not react to the event given up on")
+	}
+	if v := panics(func() { urdr.WithGiveUpAfter(0) }); v == nil {
+		t.Error("WithGiveUpAfter(0) did not panic")
+	}
+}
+
 func TestAFailingReactionBacksOffWhileOtherCommandsCommit(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
