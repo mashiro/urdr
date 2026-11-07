@@ -1197,13 +1197,13 @@ choice; the example does it.
 
 ```go
 status, err := app.Status(ctx) // per background projection and reactor: Position, Behind, Lag, Skipped, Err, Failing, Since, Stopped; and Overdue
-
-mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-	if err := app.Check(r.Context()); err != nil { // the database is unreachable, or a projection stopped here
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
-	}
-})
+err = app.Check(ctx)           // the database is unreachable, or a projection stopped here
 ```
+
+`app.Serve` and `app.Handler` answer `GET /readyz` with `Check`: `200
+ready`, or `503 not ready` without the reason, which the public should
+not read (`Status`, the logs and the metrics tell it). It answers before
+`urdr.Middleware`, so a probe needs no credentials.
 
 `Status` reads everything from the database, so every process reports
 the same. `Check` and the `urdr.stopped` metric are the process's own: a
@@ -1575,11 +1575,16 @@ What `app.Serve` serves is named by options:
 | `urdr.ServeEvents(streams...)` | `EventService` for the streams (§7) |
 | `urdr.AdminServer(addr, options...)` | `AdminService` (§9) on a second address, with the options given to it: `urdr.AdminStreams(streams...)` (the streams it reads) and `urdr.AllowHosts(names...)`, which only the admin server takes, and every other option here but `RunWith` |
 | `urdr.ServeReflection()` | gRPC server reflection (§9), for `grpcurl` and `buf curl`; usually given to `AdminServer` |
-| `urdr.HTTP(pattern, handler)` | A plain HTTP handler, e.g. a health check |
+| `urdr.HTTP(pattern, handler)` | A plain HTTP handler beside the services |
+| `urdr.CORS(origins...)` | Lets pages from the origins call the services from a browser (connect-web): answers preflight requests, before the middleware, with the methods and headers Connect and gRPC-Web use and `Authorization`, and adds the CORS headers to responses. `"https://*.example.com"` matches subdomains; `"*"` allows any origin, without cookies, which the listed origins may send. Not on the admin server |
 | `urdr.Interceptors(...)` | Connect interceptors around every RPC, outermost first, inside the extensions' |
 | `urdr.Middleware(func(http.Handler) http.Handler)` | HTTP middleware around everything the server serves, the first given outermost; on the admin server, after its host check (e.g. `admin.Authenticate`) |
 | `urdr.WithoutValidation()` | Stops checking requests against their protovalidate rules |
 | `urdr.RunWith(urdr.Only(...))`, `urdr.RunWith(urdr.Except(...))` | What this process's `Run` runs (below); everything by default |
+
+The application's server, not the admin server, also answers
+`GET /readyz` (below) unless the application serves `/readyz` itself
+with `urdr.HTTP`.
 
 `app.Handler(options...)` is the same as an `http.Handler`, for tests
 (`httptest.NewServer`) or an `http.Server` of your own; it leaves out the
@@ -1588,7 +1593,7 @@ types say where each goes: `Serve` and `Handler` take `urdr.ServeOption`s,
 `AdminServer` and `AdminHandler` take `urdr.AdminOption`s, and the options
 both servers serve (a service, `ServeEvents`, `ServeReflection`, `HTTP`,
 `Interceptors`, `Middleware`, `WithoutValidation`) are `urdr.HandlerOption`s, which are
-both. So `AdminStreams` outside the admin server, or `RunWith` or
+both. So `AdminStreams` outside the admin server, or `RunWith`, `CORS` or
 `AdminServer` inside it, does not compile. `AdminServer` without an address, or given
 twice, panics; to serve the admin server only when an address is set,
 append `AdminServer` to the options only then.
@@ -1777,7 +1782,7 @@ The example's tests (`examples/cart`) use all of them.
 | A query reads another stream type's state, or answers another RPC | compiler (`StateQuery`'s `Read[S, Q, R]`) |
 | A page's token holds another key than the next page reads | compiler (`Paginate[T, K]`: `fetch` takes `*K`, `key` returns `K`) |
 | A handler is given another `Load`'s input | compiler (`Load[C, I]`, `DecideWith[S, E, C, I]`) |
-| An admin server option given to the application's server (`AdminStreams`, `AllowHosts`, `admin.Authenticate`), or `RunWith` or `AdminServer` to the admin server | compiler (`ServeOption`, `AdminOption`) |
+| An admin server option given to the application's server (`AdminStreams`, `AllowHosts`, `admin.Authenticate`), or `RunWith`, `CORS` or `AdminServer` to the admin server | compiler (`ServeOption`, `AdminOption`) |
 | An event left out of a `switch` | `exhaustive` linter |
 
 Not checkable by types: that a handler calls no external service (a `Load`
