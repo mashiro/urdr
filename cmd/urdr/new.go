@@ -80,13 +80,17 @@ README.md says more.
 	}
 }
 
-// newApplication writes the starter into dir, which must not exist or be
-// empty, and urdr's protos into its third_party/proto.
+// newApplication writes the starter into dir, which must not exist or
+// hold nothing but .git, and urdr's protos into its third_party/proto.
 func newApplication(dir string, data starterData) error {
-	if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 {
-		return fmt.Errorf("%s is not empty", dir)
-	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
+	}
+	for _, e := range entries {
+		if e.Name() != ".git" {
+			return fmt.Errorf("%s is not empty", dir)
+		}
 	}
 	for _, root := range []string{"starter/project", "starter/app"} {
 		if err := writeStarter(dir, root, data); err != nil {
@@ -116,6 +120,9 @@ func writeStarter(dir, root string, data starterData) error {
 			return err
 		}
 		rel := strings.TrimSuffix(strings.TrimPrefix(name, root+"/"), ".tmpl")
+		if rel == "gitignore" { // embed leaves out files named with a dot
+			rel = ".gitignore"
+		}
 		file := filepath.Join(dir, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 			return err
@@ -124,16 +131,21 @@ func writeStarter(dir, root string, data starterData) error {
 	})
 }
 
-// urdrVersion is the version of urdr this command was built from, as a
-// module of the build, or empty when it was built from a checkout of
-// urdr.
+// urdrVersion is the version of urdr this command was built from, when
+// it was built as a module (go install or go run with @version, or as a
+// tool of an application), or empty when it was built from a checkout of
+// urdr, whose commit may not be published.
 func urdrVersion() string {
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
 		return ""
 	}
+	for _, s := range info.Settings {
+		if s.Key == "vcs.revision" && info.Main.Path == urdrModule {
+			return ""
+		}
+	}
 	for _, m := range append([]*debug.Module{&info.Main}, info.Deps...) {
-		// A build in a checkout has a version ending in +dirty, or none.
 		if m.Path == urdrModule && m.Replace == nil && strings.HasPrefix(m.Version, "v") && !strings.Contains(m.Version, "+") {
 			return m.Version
 		}

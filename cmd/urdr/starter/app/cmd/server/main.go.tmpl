@@ -15,8 +15,11 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"maps"
+	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -67,9 +70,9 @@ func run(ctx context.Context) error {
 			urdr.AdminStreams(server.Tasks), urdr.ServeReflection(), admin.Console("/")),
 	}
 	if origins := os.Getenv("CORS_ORIGINS"); origins != "" {
-		var list []string
-		for origin := range strings.SplitSeq(origins, ",") {
-			list = append(list, strings.TrimSpace(origin))
+		list, err := parseOrigins(origins)
+		if err != nil {
+			return err
 		}
 		serve = append(serve, urdr.CORS(list...))
 	}
@@ -89,29 +92,57 @@ func parseUsers(s string) (map[string]string, error) {
 		if !ok || user == "" || token == "" {
 			return nil, fmt.Errorf("USERS %q: want user:token pairs separated by commas", s)
 		}
+		if _, ok := users[user]; ok || slices.Contains(slices.Collect(maps.Values(users)), token) {
+			return nil, fmt.Errorf("USERS %q: a user or a token appears twice", s)
+		}
 		users[user] = token
 	}
 	return users, nil
 }
 
-// openStore opens the adapter for the database the URL names: PostgreSQL
+// parseOrigins reads CORS_ORIGINS: origins (scheme://host[:port]),
+// separated by commas.
+func parseOrigins(s string) ([]string, error) {
+	var origins []string
+	for o := range strings.SplitSeq(s, ",") {
+		o = strings.TrimSpace(o)
+		u, err := url.Parse(o)
+		if o == "" || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Path != "" || u.RawQuery != "" {
+			return nil, fmt.Errorf("CORS_ORIGINS %q: want origins such as https://app.example.com, separated by commas", s)
+		}
+		origins = append(origins, o)
+	}
+	return origins, nil
+}
+
+// openStore opens the adapter for the database dsn names: PostgreSQL
 // for postgres://..., or a SQLite file, created if missing, for
 // sqlite:<path>.
-func openStore(ctx context.Context, url string) (store.Store, func(), error) {
+func openStore(ctx context.Context, dsn string) (store.Store, func(), error) {
 	switch {
-	case strings.HasPrefix(url, "postgres://"), strings.HasPrefix(url, "postgresql://"):
-		pool, err := pgxpool.New(ctx, url)
+	case strings.HasPrefix(dsn, "postgres://"), strings.HasPrefix(dsn, "postgresql://"):
+		cfg, err := pgxpool.ParseConfig(dsn)
+		if err != nil {
+			return nil, nil, err
+		}
+		// The background work holds connections of its own (app.Run), so the
+		// pool needs more than pgxpool's default of one per CPU; the URL's
+		// pool_max_conns sets it.
+		if !strings.Contains(dsn, "pool_max_conns") {
+			cfg.MaxConns = 20
+		}
+		pool, err := pgxpool.NewWithConfig(ctx, cfg)
 		if err != nil {
 			return nil, nil, err
 		}
 		return postgres.New(pool), pool.Close, nil
-	case strings.HasPrefix(url, "sqlite:"):
-		s, err := sqlite.Open(strings.TrimPrefix(url, "sqlite:"))
+	case strings.HasPrefix(dsn, "sqlite:"):
+		s, err := sqlite.Open(strings.TrimPrefix(dsn, "sqlite:"))
 		if err != nil {
 			return nil, nil, err
 		}
 		return s, func() { _ = s.Close() }, nil
 	default:
-		return nil, nil, fmt.Errorf("DATABASE_URL %q: want postgres://... or sqlite:<path>", url)
+		return nil, nil, fmt.Errorf("DATABASE_URL %q: want postgres://... or sqlite:<path>", dsn)
 	}
 }

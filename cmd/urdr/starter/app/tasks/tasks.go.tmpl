@@ -7,9 +7,12 @@ package tasks
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 
 	"connectrpc.com/connect/v2"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/store"
@@ -41,17 +44,43 @@ func (t Task) Apply(e *tasksv1.TaskEvent) Task {
 	return t
 }
 
-// errNotFound answers for a task that does not exist and for another
-// user's, so that nobody learns which other tasks exist.
-var errNotFound = connect.Errorf(connect.CodeNotFound, "no such task")
+// notFound answers for a task that does not exist and for another user's,
+// so that nobody learns which other tasks exist.
+func notFound() *connect.Error {
+	return connect.NewError(connect.CodeNotFound, "no such task")
+}
 
-// mine returns errNotFound unless the task exists and belongs to the
+// mine returns notFound unless the task exists and belongs to the
 // request's user.
 func (t Task) mine(ctx context.Context) error {
 	if !t.Created || t.Owner != urdr.ActorFrom(ctx) {
-		return errNotFound
+		return notFound()
 	}
 	return nil
+}
+
+// owned is the authorization check of the commands on a task: the task
+// must be the request's user's, as the tasks table says, or it is not
+// found. It runs before the stream's version is compared with the
+// request's expected version and before a recorded outcome is replayed,
+// so that neither tells anything about another user's task.
+func owned[C interface {
+	proto.Message
+	GetTaskId() string
+}](db *sql.DB) urdr.CommandOption[C] {
+	return urdr.WithAuthorization(func(ctx context.Context, req C) *connect.Error {
+		var owner string
+		err := db.QueryRowContext(ctx, `SELECT owner FROM tasks WHERE task_id = $1`, req.GetTaskId()).Scan(&owner)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return notFound()
+		case err != nil:
+			return connect.NewError(connect.CodeUnavailable, err.Error()).WithCause(err)
+		case owner != urdr.ActorFrom(ctx):
+			return notFound()
+		}
+		return nil
+	})
 }
 
 // Create creates the task, owned by the request's user.
@@ -155,17 +184,18 @@ func New(ctx context.Context, s store.Store, opts ...urdr.Option) (*urdr.App, *S
 	if err := app.Migrate(ctx); err != nil {
 		return nil, nil, err
 	}
+	db := app.DB()
 	server := &Server{
 		TaskServiceCommands: tasksv1.BindTaskServiceCommands(
 			tasksv1.NewTaskServiceCreateTaskCommand(tasks, Task.Create),
-			tasksv1.NewTaskServiceRenameTaskCommand(tasks, Task.Rename),
-			tasksv1.NewTaskServiceCompleteTaskCommand(tasks, Task.Complete),
+			tasksv1.NewTaskServiceRenameTaskCommand(tasks, Task.Rename, owned[*tasksv1.RenameTaskRequest](db)),
+			tasksv1.NewTaskServiceCompleteTaskCommand(tasks, Task.Complete, owned[*tasksv1.CompleteTaskRequest](db)),
 		),
 		TaskServiceQueries: tasksv1.BindTaskServiceQueries(
 			tasksv1.NewTaskServiceGetTaskQuery(tasks, Task.Get),
 		),
 		Tasks: tasks,
-		db:    app.DB(),
+		db:    db,
 	}
 	return app, server, nil
 }

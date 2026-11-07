@@ -40,14 +40,22 @@ service TaskService {
 }
 
 message CreateTaskRequest {
-  // Empty for a new id.
-  string task_id = 1;
+  // Empty for a new id; a UUID otherwise.
+  string task_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
   string title = 2 [(buf.validate.field).string = {
     min_len: 1
     max_len: 200
   }];
-  // Optional; a request sent again with the same id gets the first outcome.
-  string command_id = 3;
+  // Optional: a new UUID for each request, which a request sent again
+  // keeps, to get the first outcome. Ids are not per user, so a client
+  // never reuses one for another request.
+  string command_id = 3 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
 }
 
 message CreateTaskResponse {
@@ -62,7 +70,11 @@ message RenameTaskRequest {
     min_len: 1
     max_len: 200
   }];
-  string command_id = 3;
+  // As CreateTaskRequest's.
+  string command_id = 3 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
   // Optional; the task's version the client saw: the task is not renamed
   // when someone changed it since.
   uint64 expected_version = 4;
@@ -75,7 +87,12 @@ message RenameTaskResponse {
 
 message CompleteTaskRequest {
   string task_id = 1 [(buf.validate.field).string.min_len = 1];
-  string command_id = 2;
+  // As CreateTaskRequest's.
+  string command_id = 2 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // As RenameTaskRequest's.
   uint64 expected_version = 3;
 }
 

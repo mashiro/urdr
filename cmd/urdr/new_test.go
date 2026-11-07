@@ -89,7 +89,7 @@ func TestNewWritesAnApplication(t *testing.T) {
 	}
 	files := readTree(t, dir)
 	for _, path := range []string{
-		"go.mod", "mise.toml", "buf.yaml", "buf.gen.yaml", "README.md",
+		"go.mod", "mise.toml", "buf.yaml", ".gitignore", "buf.gen.yaml", "README.md",
 		"proto/tasks/v1/tasks.proto", "tasks/tasks.go", "tasks/auth.go", "tasks/tasks_test.go", "cmd/server/main.go",
 		"third_party/proto/urdr/v1/options.proto", "third_party/proto/buf/validate/validate.proto",
 	} {
@@ -113,7 +113,14 @@ func TestNewWritesAnApplication(t *testing.T) {
 		}
 	}
 
-	// A directory with files in it is refused.
+	// A directory holding only .git is fine; one with files in it is refused.
+	repo2 := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(filepath.Join(repo2, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := urdr(t, "new", repo2); code != 0 {
+		t.Errorf("urdr new into a directory holding .git: exit %d, %s", code, stderr)
+	}
 	if code, _, stderr := urdr(t, "new", dir, "--module", "example.com/todo"); code == 0 || !strings.Contains(stderr, "not empty") {
 		t.Errorf("urdr new into a directory with files: exit %d, %s", code, stderr)
 	}

@@ -113,6 +113,12 @@ func TestTasks(t *testing.T) {
 		t.Errorf("completing from a stale screen: %v, want aborted", err)
 	}
 
+	// Another user learns nothing of the task, whatever version they name.
+	_, err = bob.CompleteTask(ctx, tasksv1.CompleteTaskRequest_builder{TaskId: id, ExpectedVersion: 99}.Build())
+	if connect.CodeOf(err) != connect.CodeNotFound {
+		t.Errorf("bob completing alice's task: %v, want not_found", err)
+	}
+
 	list, err := alice.ListTasks(ctx, tasksv1.ListTasksRequest_builder{}.Build())
 	if err != nil {
 		t.Fatal(err)

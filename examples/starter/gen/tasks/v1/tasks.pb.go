@@ -92,10 +92,12 @@ func (x *CreateTaskRequest) SetCommandId(v string) {
 type CreateTaskRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	// Empty for a new id.
+	// Empty for a new id; a UUID otherwise.
 	TaskId string
 	Title  string
-	// Optional; a request sent again with the same id gets the first outcome.
+	// Optional: a new UUID for each request, which a request sent again
+	// keeps, to get the first outcome. Ids are not per user, so a client
+	// never reuses one for another request.
 	CommandId string
 }
 
@@ -276,8 +278,9 @@ func (x *RenameTaskRequest) SetExpectedVersion(v uint64) {
 type RenameTaskRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	TaskId    string
-	Title     string
+	TaskId string
+	Title  string
+	// As CreateTaskRequest's.
 	CommandId string
 	// Optional; the task's version the client saw: the task is not renamed
 	// when someone changed it since.
@@ -436,8 +439,10 @@ func (x *CompleteTaskRequest) SetExpectedVersion(v uint64) {
 type CompleteTaskRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	TaskId          string
-	CommandId       string
+	TaskId string
+	// As CreateTaskRequest's.
+	CommandId string
+	// As RenameTaskRequest's.
 	ExpectedVersion uint64
 }
 
@@ -1296,31 +1301,31 @@ var File_tasks_v1_tasks_proto protoreflect.FileDescriptor
 
 const file_tasks_v1_tasks_proto_rawDesc = "" +
 	"\n" +
-	"\x14tasks/v1/tasks.proto\x12\btasks.v1\x1a\x1bbuf/validate/validate.proto\x1a\x15urdr/v1/options.proto\"m\n" +
-	"\x11CreateTaskRequest\x12\x17\n" +
-	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12 \n" +
+	"\x14tasks/v1/tasks.proto\x12\btasks.v1\x1a\x1bbuf/validate/validate.proto\x1a\x15urdr/v1/options.proto\"\x87\x01\n" +
+	"\x11CreateTaskRequest\x12$\n" +
+	"\atask_id\x18\x01 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\x06taskId\x12 \n" +
 	"\x05title\x18\x02 \x01(\tB\n" +
-	"\xbaH\ar\x05\x10\x01\x18\xc8\x01R\x05title\x12\x1d\n" +
+	"\xbaH\ar\x05\x10\x01\x18\xc8\x01R\x05title\x12*\n" +
 	"\n" +
-	"command_id\x18\x03 \x01(\tR\tcommandId\"c\n" +
+	"command_id\x18\x03 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\tcommandId\"c\n" +
 	"\x12CreateTaskResponse\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x04R\aversion\x12\x1a\n" +
-	"\bposition\x18\x03 \x01(\x04R\bposition\"\xa1\x01\n" +
+	"\bposition\x18\x03 \x01(\x04R\bposition\"\xae\x01\n" +
 	"\x11RenameTaskRequest\x12 \n" +
 	"\atask_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x06taskId\x12 \n" +
 	"\x05title\x18\x02 \x01(\tB\n" +
-	"\xbaH\ar\x05\x10\x01\x18\xc8\x01R\x05title\x12\x1d\n" +
+	"\xbaH\ar\x05\x10\x01\x18\xc8\x01R\x05title\x12*\n" +
 	"\n" +
-	"command_id\x18\x03 \x01(\tR\tcommandId\x12)\n" +
+	"command_id\x18\x03 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\tcommandId\x12)\n" +
 	"\x10expected_version\x18\x04 \x01(\x04R\x0fexpectedVersion\"J\n" +
 	"\x12RenameTaskResponse\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x1a\n" +
-	"\bposition\x18\x02 \x01(\x04R\bposition\"\x81\x01\n" +
+	"\bposition\x18\x02 \x01(\x04R\bposition\"\x8e\x01\n" +
 	"\x13CompleteTaskRequest\x12 \n" +
-	"\atask_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x06taskId\x12\x1d\n" +
+	"\atask_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x06taskId\x12*\n" +
 	"\n" +
-	"command_id\x18\x02 \x01(\tR\tcommandId\x12)\n" +
+	"command_id\x18\x02 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\tcommandId\x12)\n" +
 	"\x10expected_version\x18\x03 \x01(\x04R\x0fexpectedVersion\"L\n" +
 	"\x14CompleteTaskResponse\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x1a\n" +
