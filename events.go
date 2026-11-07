@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
@@ -18,51 +20,122 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// Exposed is a stream type an EventService sends: a *Stream.
+// Exposed is what an EventService sends of a stream type: a *Stream, whose
+// subscribers get its event union, upcast, or Expose's translation of one.
 type Exposed interface {
-	exposed() exposure
+	published() publication
 }
 
-// exposure is how an EventService sends a stream type's events.
-type exposure struct {
-	typ   string
+// publication is how an EventService sends a stream type's events.
+type publication struct {
+	typ string
+	// union is the full name of the message subscribers get.
 	union string
 	// cases are the union's cases.
 	cases map[string]bool
+	// encode returns a stored event as subscribers get it and its case, or
+	// false when it is not sent.
+	encode func(store.Record) (data []byte, c string, ok bool, err error)
+}
+
+func (s *Stream[S, E]) published() publication {
+	return publication{
+		typ:   s.typ,
+		union: string(s.oneof.Parent().FullName()),
+		cases: casesOf(s.oneof),
+		encode: func(r store.Record) ([]byte, string, bool, error) {
+			e, err := s.decode(r)
+			if err != nil {
+				return nil, "", false, err
+			}
+			data, err := proto.Marshal(e)
+			return data, caseOf(e, s.oneof), true, err
+		},
+	}
+}
+
+// Expose makes an EventService send a stream type's events translated into
+// P, a union of the events other services may rely on: translate turns
+// each event, upcast, into one of P's cases, or reports false to leave the
+// event out. Subscribers get P, and ask for its cases by name, so the
+// stream type's own union can change without changing what they see.
+//
+// An event keeps its stream, version and position, so a subscriber
+// resumes after one as after any other, and a stream's versions have gaps
+// where events are left out. translate runs whenever an event is sent, so
+// it gives the same message for the same envelope and reads nothing else.
+// It panics if P is not a message whose fields are all in one oneof.
+func Expose[S State[S, E], E, P proto.Message](s *Stream[S, E], translate func(Envelope[E]) (P, bool)) Exposed {
+	var zero P
+	oneof := unionOf(zero.ProtoReflect().Descriptor())
+	return exposedAs{publication{
+		typ:   s.typ,
+		union: string(oneof.Parent().FullName()),
+		cases: casesOf(oneof),
+		encode: func(r store.Record) ([]byte, string, bool, error) {
+			e, err := s.decode(r)
+			if err != nil {
+				return nil, "", false, err
+			}
+			p, ok := translate(envelope(r, e))
+			if !ok {
+				return nil, "", false, nil
+			}
+			if !p.ProtoReflect().IsValid() {
+				return nil, "", false, fmt.Errorf("urdr: translating %s version %d gave a nil %s", r.Stream, r.Version, oneof.Parent().FullName())
+			}
+			data, err := proto.Marshal(p)
+			return data, caseOf(p, oneof), true, err
+		},
+	}}
+}
+
+// exposedAs is a stream type Expose translates.
+type exposedAs struct{ p publication }
+
+func (x exposedAs) published() publication { return x.p }
+
+// casesOf returns the names of a union's cases.
+func casesOf(oneof protoreflect.OneofDescriptor) map[string]bool {
+	cases := map[string]bool{}
+	fields := oneof.Fields()
+	for i := range fields.Len() {
+		cases[string(fields.Get(i).Name())] = true
+	}
+	return cases
+}
+
+// caseOf returns the name of the case a union holds, or "" for none.
+func caseOf(m proto.Message, oneof protoreflect.OneofDescriptor) string {
+	if f := m.ProtoReflect().WhichOneof(oneof); f != nil {
+		return string(f.Name())
+	}
+	return ""
+}
+
+// Readable is a stream type whose streams an admin server reads: a
+// *Stream.
+type Readable interface {
+	readable() exposure
+}
+
+// exposure is how an admin server reads a stream type's events and state.
+type exposure struct {
+	typ   string
+	union string
 	// decode returns a stored event's union, upcast.
 	decode func(store.Record) (proto.Message, error)
-	// encode returns a stored event as subscribers get it, upcast, and its
-	// case.
-	encode func(store.Record) ([]byte, string, error)
 	// state returns a stream's state at a version (the latest when 0) in
 	// JSON, the state before that version's event (the initial state for
 	// version 1), and the version it is at.
 	state func(ctx context.Context, id string, version uint64) (json, previous string, at uint64, err error)
 }
 
-func (s *Stream[S, E]) exposed() exposure {
-	cases := map[string]bool{}
-	fields := s.oneof.Fields()
-	for i := range fields.Len() {
-		cases[string(fields.Get(i).Name())] = true
-	}
+func (s *Stream[S, E]) readable() exposure {
 	return exposure{
 		typ:    s.typ,
 		union:  string(s.oneof.Parent().FullName()),
-		cases:  cases,
 		decode: func(r store.Record) (proto.Message, error) { return s.decode(r) },
-		encode: func(r store.Record) ([]byte, string, error) {
-			e, err := s.decode(r)
-			if err != nil {
-				return nil, "", err
-			}
-			var c string
-			if f := e.ProtoReflect().WhichOneof(s.oneof); f != nil {
-				c = string(f.Name())
-			}
-			data, err := proto.Marshal(e)
-			return data, c, err
-		},
 		state: func(ctx context.Context, id string, version uint64) (string, string, uint64, error) {
 			state, at, err := s.StateAt(ctx, id, version)
 			if err != nil {
@@ -120,16 +193,20 @@ func (s *Stream[S, E]) statesJSON(id string, states ...S) ([]string, error) {
 type EventService struct {
 	app *App
 	// streams maps each exposed stream type to how its events are sent.
-	streams map[string]exposure
+	streams map[string]publication
 }
 
 var _ urdrv1connect.EventServiceHandler = (*EventService)(nil)
 
-// NewEventService returns an EventService exposing the stream types.
+// NewEventService returns an EventService exposing the stream types. It
+// panics if a stream type is exposed twice.
 func NewEventService(app *App, streams ...Exposed) *EventService {
-	exposed := map[string]exposure{}
+	exposed := map[string]publication{}
 	for _, s := range streams {
-		x := s.exposed()
+		x := s.published()
+		if _, ok := exposed[x.typ]; ok {
+			panic(fmt.Sprintf("urdr: stream type %q is exposed twice", x.typ))
+		}
 		exposed[x.typ] = x
 	}
 	return &EventService{app: app, streams: exposed}
@@ -150,11 +227,11 @@ func (s *EventService) Subscribe(ctx context.Context, req *urdrv1.SubscribeReque
 	err = s.app.engine.Tail(ctx, after, func(r store.Record) error {
 		x, ok := f.streams[r.Stream.Type]
 		if ok {
-			data, c, err := x.encode(r)
+			data, c, sent, err := x.encode(r)
 			if err != nil {
 				return engine.Failure(err)
 			}
-			if len(f.events) == 0 || f.events[r.Stream.Type+"."+c] {
+			if sent && (len(f.events) == 0 || f.events[r.Stream.Type+"."+c]) {
 				left = 0
 				return s.deliver(ctx, stream, x, r, data)
 			}
@@ -178,14 +255,14 @@ func (s *EventService) Subscribe(ctx context.Context, req *urdrv1.SubscribeReque
 // filter is what a subscription sends: the stream types, and the events
 // as "<stream type>.<case>" (all of them when empty).
 type filter struct {
-	streams map[string]exposure
+	streams map[string]publication
 	events  map[string]bool
 }
 
 func (s *EventService) filter(req *urdrv1.SubscribeRequest) (filter, error) {
 	f := filter{streams: s.streams, events: map[string]bool{}}
 	if types := req.GetStreamTypes(); len(types) > 0 {
-		f.streams = map[string]exposure{}
+		f.streams = map[string]publication{}
 		for _, typ := range types {
 			x, ok := s.streams[typ]
 			if !ok {
@@ -211,7 +288,7 @@ func (s *EventService) filter(req *urdrv1.SubscribeRequest) (filter, error) {
 // that links to the command that appended the event: the delivery belongs to
 // the subscriber's request, and the link leads back to where the event came
 // from.
-func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventServiceSubscribeServerStream, x exposure, r store.Record, data []byte) (err error) {
+func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventServiceSubscribeServerStream, x publication, r store.Record, data []byte) (err error) {
 	var links []trace.Link
 	if sc := remote(r.TraceContext); sc.IsValid() {
 		links = append(links, trace.Link{SpanContext: sc})
@@ -224,7 +301,7 @@ func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventSe
 		}
 		span.End()
 	}()
-	return stream.Send(urdrv1.SubscribeResponse_builder{Event: x.event(r, data)}.Build())
+	return stream.Send(urdrv1.SubscribeResponse_builder{Event: adminsvc.EventOf(r, x.union, data)}.Build())
 }
 
 // admin returns a stored event as AdminService returns it: with its
@@ -246,8 +323,8 @@ func (x exposure) admin(r store.Record) *urdrv1.AdminEvent {
 	return urdrv1.AdminEvent_builder{Event: x.event(r, data), Json: json, Upcast: true}.Build()
 }
 
-// event returns a stored event, encoded as subscribers get it, as the
-// urdr.v1.Event others get.
+// event returns a stored event, with its union encoded as data, as the
+// urdr.v1.Event the admin server returns.
 func (x exposure) event(r store.Record, data []byte) *urdrv1.Event {
 	return adminsvc.EventOf(r, x.union, data)
 }

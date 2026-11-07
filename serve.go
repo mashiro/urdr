@@ -60,7 +60,7 @@ type serveConfig struct {
 	// admin is AdminServer's.
 	admin *adminServer
 	// streams are AdminStreams', and hosts AllowHosts'.
-	streams []Exposed
+	streams []Readable
 	hosts   []string
 }
 
@@ -133,7 +133,7 @@ func AdminServer(addr string, opts ...AdminOption) ServeOption {
 // AdminStreams lets AdminService read the streams' events (ReadStream,
 // GetEvent, WatchEvents), fold their state (GetStreamState) and show the
 // scheduled commands on them in JSON. Without it, AdminService reads none.
-func AdminStreams(streams ...Exposed) AdminOption {
+func AdminStreams(streams ...Readable) AdminOption {
 	return adminOnly(func(c *serveConfig) { c.streams = append(c.streams, streams...) })
 }
 
