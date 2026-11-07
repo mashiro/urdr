@@ -7,13 +7,16 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	connectcors "connectrpc.com/cors"
 	"connectrpc.com/grpcreflect/v2"
 	"connectrpc.com/validate"
+	"github.com/rs/cors"
 
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/adminsvc"
@@ -24,7 +27,7 @@ import (
 const shutdownGrace = 10 * time.Second
 
 // ServeOption is an option of Serve and Handler: a HandlerOption,
-// AdminServer or RunWith.
+// AdminServer, CORS or RunWith.
 type ServeOption interface{ applyServe(*serveConfig) }
 
 // AdminOption is an option of AdminServer and AdminHandler: a
@@ -57,6 +60,11 @@ type serveConfig struct {
 	routes       []route
 	middleware   []func(http.Handler) http.Handler
 	run          []RunOption
+	// readyz is whether the server answers GET /readyz (the application's,
+	// not the admin server).
+	readyz bool
+	// cors is CORS's, or nil.
+	cors *cors.Cors
 	// admin is AdminServer's.
 	admin *adminServer
 	// streams are AdminStreams', and hosts AllowHosts'.
@@ -76,7 +84,7 @@ type adminServer struct {
 }
 
 func newServeConfig(opts []ServeOption) serveConfig {
-	c := serveConfig{validate: true}
+	c := serveConfig{validate: true, readyz: true}
 	for _, opt := range opts {
 		opt.applyServe(&c)
 	}
@@ -172,8 +180,9 @@ func WithoutValidation() HandlerOption {
 	return func(c *serveConfig) { c.validate = false }
 }
 
-// HTTP serves a plain HTTP handler beside the services, e.g. a health
-// check, on an http.ServeMux pattern.
+// HTTP serves a plain HTTP handler beside the services, e.g. a webhook, on
+// an http.ServeMux pattern. One for /readyz replaces the application's
+// server's own (Handler).
 func HTTP(pattern string, h http.Handler) HandlerOption {
 	return func(c *serveConfig) { c.routes = append(c.routes, route{pattern, h}) }
 }
@@ -190,6 +199,32 @@ func Middleware(m func(http.Handler) http.Handler) HandlerOption {
 	return func(c *serveConfig) { c.middleware = append(c.middleware, m) }
 }
 
+// CORS lets web pages from the origins call the services from a browser
+// (e.g. with connect-web), answering their preflight requests and adding
+// the CORS headers to the responses: the methods and headers the Connect
+// and gRPC-Web protocols use, and Authorization. An origin is a scheme,
+// host and port, e.g. "https://app.example.com"; one wildcard may stand
+// for a part of it ("https://*.example.com"), and "*" allows every origin.
+// The pages may send cookies (credentials) unless "*" is among the
+// origins. It answers before Middleware, so that a preflight request needs
+// no authentication. It panics when no origin is given.
+func CORS(origins ...string) ServeOption {
+	if len(origins) == 0 {
+		panic("urdr: CORS requires an origin")
+	}
+	opts := cors.Options{
+		AllowedOrigins:   origins,
+		AllowedMethods:   connectcors.AllowedMethods(),
+		AllowedHeaders:   append(connectcors.AllowedHeaders(), "Authorization"),
+		ExposedHeaders:   connectcors.ExposedHeaders(),
+		AllowCredentials: !slices.Contains(origins, "*"),
+		// How long a browser may keep a preflight's answer: two hours,
+		// what Chromium allows at most.
+		MaxAge: int((2 * time.Hour).Seconds()),
+	}
+	return serveOnly(func(c *serveConfig) { c.cors = cors.New(opts) })
+}
+
 // RunWith chooses what Serve's Run runs (Only, Except): everything, by
 // default. Handler ignores it.
 func RunWith(opts ...RunOption) ServeOption {
@@ -200,8 +235,10 @@ func RunWith(opts ...RunOption) ServeOption {
 // extensions' interceptors (Extender.Interceptors) wrap the RPCs outside the
 // application's. Requests to a service are checked against the rules in
 // their proto (protovalidate) inside the interceptors, so a rejected
-// request is still traced, and before the implementation runs. It ignores
-// AdminServer and RunWith.
+// request is still traced, and before the implementation runs. It answers
+// GET /readyz with Check: 200 when the process is ready, 503 when it is
+// not, before the middleware, so that a probe needs no credentials. It
+// ignores AdminServer and RunWith.
 func (a *App) Handler(opts ...ServeOption) http.Handler {
 	return a.handler(newServeConfig(opts))
 }
@@ -253,7 +290,44 @@ func (a *App) handler(c serveConfig) http.Handler {
 	for _, m := range slices.Backward(c.middleware) {
 		h = m(h)
 	}
+	if c.readyz && !slices.ContainsFunc(c.routes, servesReadyz) {
+		h = a.readyz(h)
+	}
+	if c.cors != nil {
+		h = c.cors.Handler(h)
+	}
 	return h
+}
+
+// servesReadyz reports whether the application serves /readyz itself, in
+// place of urdr's.
+func servesReadyz(r route) bool {
+	_, path, _ := strings.Cut(r.pattern, " ")
+	if !strings.Contains(r.pattern, " ") {
+		path = r.pattern
+	}
+	return strings.TrimSpace(path) == "/readyz"
+}
+
+// readyz answers GET (and HEAD) /readyz with App.Check, before the
+// middleware, so that a probe needs no authentication: 200 when the
+// process is ready, 503 when it is not, without the reason, which may
+// say more than the public should read (Status and the logs tell it).
+func (a *App) readyz(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/readyz" || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		if err := a.Check(r.Context()); err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("not ready\n"))
+			return
+		}
+		_, _ = w.Write([]byte("ready\n"))
+	})
 }
 
 // newHTTPServer returns a server for the handler over HTTP/1.1 and
