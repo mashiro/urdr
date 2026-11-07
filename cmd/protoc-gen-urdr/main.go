@@ -13,12 +13,18 @@
 //     the id fields the option names (and urdr.WithNewID when the option
 //     says new_id, and urdr.WithExpectedVersion with the request's field the
 //     option's expected_version names), and New<Service><RPC>CommandWith for a handler with an input
-//     (urdr.NewCommandWith); both take the command's other options;
+//     (urdr.NewCommandWith); both take the command's other options. With
+//     the option's second_stream_id, the request's field naming a second
+//     stream, they take two streams and a handler deciding on both
+//     (urdr.NewCommand2, urdr.NewCommand2With);
 //   - Respond<Service><RPC>, when the response has uint64 fields for the stream's
 //     version and the command's position (named version and position, or
 //     as the option's version and position say): the RPC, answering with
 //     them, and with the stream's id when the response has a string field
 //     named as the request's stream id field (or as the option's id says);
+//     for a command on two streams, they are the first stream's, and a
+//     response string field named as the second stream's request field
+//     gets the second stream's id;
 //
 // and <Service>Commands, a struct of handlers whose methods serve the
 // command RPCs, to embed in the service's implementation beside its
@@ -98,13 +104,18 @@ type command struct {
 	method    *protogen.Method
 	streamID  *protogen.Field
 	commandID *protogen.Field
+	// second is the request's field naming a second stream, for a command
+	// on two streams, if it has one.
+	second *protogen.Field
 	// expected is the request's field for the version the client expects
 	// the stream at, if it has one.
 	expected *protogen.Field
 	// version and position are the response's fields, if it has both.
 	version, position *protogen.Field
-	// id is the response's field for the stream id, if it has one.
-	id *protogen.Field
+	// id is the response's field for the stream id, if it has one;
+	// secondID the one for the second stream's id, named as the request's
+	// field naming it.
+	id, secondID *protogen.Field
 	// newID is whether a request naming no stream id creates a stream.
 	newID bool
 }
@@ -124,6 +135,17 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 		var err error
 		if c.streamID, err = stringField(m.Input, o.GetStreamId()); err != nil {
 			return nil, fmt.Errorf("%s: stream_id: %w", m.Desc.FullName(), err)
+		}
+		if o.GetSecondStreamId() != "" {
+			if c.second, err = stringField(m.Input, o.GetSecondStreamId()); err != nil {
+				return nil, fmt.Errorf("%s: second_stream_id: %w", m.Desc.FullName(), err)
+			}
+			if c.second == c.streamID {
+				return nil, fmt.Errorf("%s: second_stream_id names the stream_id field again", m.Desc.FullName())
+			}
+			if c.second.Oneof != nil && c.second.Oneof == c.streamID.Oneof {
+				return nil, fmt.Errorf("%s: stream_id and second_stream_id are in the same oneof", m.Desc.FullName())
+			}
 		}
 		if o.GetCommandId() != "" {
 			if c.commandID, err = stringField(m.Input, o.GetCommandId()); err != nil {
@@ -147,6 +169,18 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 		}
 		if c.id, err = responseIDField(m.Output, o.GetId(), string(c.streamID.Desc.Name())); err != nil {
 			return nil, fmt.Errorf("%s: id: %w", m.Desc.FullName(), err)
+		}
+		if c.second != nil {
+			// The second stream's id is answered in the response's field
+			// named as the request's; the id option may not name it.
+			if c.secondID, err = responseIDField(m.Output, "", string(c.second.Desc.Name())); err != nil {
+				return nil, err
+			}
+			if c.secondID != nil && c.id != nil && (c.secondID == c.id ||
+				(c.secondID.Oneof != nil && c.secondID.Oneof == c.id.Oneof)) {
+				return nil, fmt.Errorf("%s: id and the second stream's id (%s) must be distinct fields outside the same oneof",
+					m.Desc.FullName(), c.second.Desc.Name())
+			}
 		}
 		commands = append(commands, c)
 	}
@@ -494,20 +528,26 @@ func genServe(gen *protogen.Plugin, file *protogen.File) {
 }
 
 func genCommand(g *protogen.GeneratedFile, c command) {
-	m := c.method
-	req, resp := g.QualifiedGoIdent(m.Input.GoIdent), g.QualifiedGoIdent(m.Output.GoIdent)
-	state := g.QualifiedGoIdent(urdrPkg.Ident("State"))
-	msg := g.QualifiedGoIdent(protoPkg.Ident("Message"))
+	req := g.QualifiedGoIdent(c.method.Input.GoIdent)
 	option := g.QualifiedGoIdent(urdrPkg.Ident("CommandOption"))
 	parts := []string{"its " + string(c.streamID.Desc.Name())}
-	if c.newID {
+	if c.second != nil {
+		parts[0] = "its " + string(c.streamID.Desc.Name()) + ", the second's its " + string(c.second.Desc.Name())
+		if c.newID {
+			parts[0] += " (new ones when they are empty)"
+		}
+	} else if c.newID {
 		parts[0] += " (a new one when it is empty)"
 	}
 	if c.commandID != nil {
 		parts = append(parts, "its command id is its "+string(c.commandID.Desc.Name()))
 	}
 	if c.expected != nil {
-		parts = append(parts, "the version it expects the stream at is its "+string(c.expected.Desc.Name()))
+		stream := "stream"
+		if c.second != nil {
+			stream = "first stream"
+		}
+		parts = append(parts, "the version it expects the "+stream+" at is its "+string(c.expected.Desc.Name()))
 	}
 	idDoc := "// " + strings.Join(parts[:len(parts)-1], ", ")
 	if len(parts) > 1 {
@@ -531,6 +571,21 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 	if len(given) > 0 {
 		opts = "append([]" + option + "[*" + req + "]{" + strings.Join(given, ", ") + "}, urdrOpts...)"
 	}
+	if c.second != nil {
+		genCommand2(g, c, idDoc, streamGetter, opts)
+	} else {
+		genCommand1(g, c, idDoc, streamGetter, opts)
+	}
+	genRespond(g, c)
+}
+
+// genCommand1 writes the constructors of a command on one stream.
+func genCommand1(g *protogen.GeneratedFile, c command, idDoc, streamGetter, opts string) {
+	m := c.method
+	req := g.QualifiedGoIdent(m.Input.GoIdent)
+	state := g.QualifiedGoIdent(urdrPkg.Ident("State"))
+	msg := g.QualifiedGoIdent(protoPkg.Ident("Message"))
+	option := g.QualifiedGoIdent(urdrPkg.Ident("CommandOption"))
 	g.P("// New", c.service.GoName, m.GoName, "Command binds ", m.Input.GoIdent.GoName, " to the stream and the handler: the stream id is")
 	g.P(idDoc, ". urdrOpts are the command's other options.")
 	g.P("func New", c.service.GoName, m.GoName, "Command[S ", state, "[S, E], E ", msg, "](urdrStream *", urdrPkg.Ident("Stream"), "[S, E], urdrDecide ",
@@ -545,21 +600,79 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 	g.P("return ", urdrPkg.Ident("NewCommandWith"), "(urdrStream, (*", req, ").", streamGetter, ", urdrLoad, urdrDecide, ", opts, "...)")
 	g.P("}")
 	g.P()
+}
+
+// genCommand2 writes the constructors of a command on two streams
+// (second_stream_id).
+func genCommand2(g *protogen.GeneratedFile, c command, idDoc, streamGetter, opts string) {
+	m := c.method
+	req := g.QualifiedGoIdent(m.Input.GoIdent)
+	state := g.QualifiedGoIdent(urdrPkg.Ident("State"))
+	msg := g.QualifiedGoIdent(protoPkg.Ident("Message"))
+	option := g.QualifiedGoIdent(urdrPkg.Ident("CommandOption"))
+	stream := g.QualifiedGoIdent(urdrPkg.Ident("Stream"))
+	secondGetter, _ := c.second.MethodName("Get")
+	types := "A " + state + "[A, EA], EA " + msg + ", B " + state + "[B, EB], EB " + msg
+	streams := "urdrStreamA *" + stream + "[A, EA], urdrStreamB *" + stream + "[B, EB]"
+	result := g.QualifiedGoIdent(urdrPkg.Ident("Command")) + "[" + g.QualifiedGoIdent(urdrPkg.Ident("Both")) + "[A, B], *" + req + "]"
+	g.P("// New", c.service.GoName, m.GoName, "Command binds ", m.Input.GoIdent.GoName, " to two streams and the handler, deciding on")
+	g.P("// both in one transaction (urdr.NewCommand2): the first stream's id is")
+	g.P(idDoc, ". urdrOpts are the command's other options.")
+	g.P("func New", c.service.GoName, m.GoName, "Command[", types, "](", streams, ", urdrDecide ",
+		urdrPkg.Ident("Decide2"), "[A, EA, B, EB, *", req, "], urdrOpts ...", option, "[*", req, "]) *", result, " {")
+	g.P("return ", urdrPkg.Ident("NewCommand2"), "(urdrStreamA, (*", req, ").", streamGetter, ", urdrStreamB, (*", req, ").", secondGetter,
+		", urdrDecide, ", opts, "...)")
+	g.P("}")
+	g.P()
+	g.P("// New", c.service.GoName, m.GoName, "CommandWith is New", c.service.GoName, m.GoName, "Command for a handler with an input, which load loads")
+	g.P("// once per run of the command (urdr.NewCommand2With).")
+	g.P("func New", c.service.GoName, m.GoName, "CommandWith[", types, ", I any](", streams, ", urdrLoad ",
+		urdrPkg.Ident("Load"), "[*", req, ", I], urdrDecide ", urdrPkg.Ident("Decide2With"), "[A, EA, B, EB, *", req, ", I], urdrOpts ...", option, "[*", req, "]) *", result, " {")
+	g.P("return ", urdrPkg.Ident("NewCommand2With"), "(urdrStreamA, (*", req, ").", streamGetter, ", urdrStreamB, (*", req, ").", secondGetter,
+		", urdrLoad, urdrDecide, ", opts, "...)")
+	g.P("}")
+	g.P()
+}
+
+// genRespond writes Respond<Service><RPC>, when the response has fields for
+// the stream's version and the command's position.
+func genRespond(g *protogen.GeneratedFile, c command) {
+	m := c.method
+	req, resp := g.QualifiedGoIdent(m.Input.GoIdent), g.QualifiedGoIdent(m.Output.GoIdent)
 	if c.version == nil || c.position == nil {
 		return
 	}
-	g.P("// Respond", c.service.GoName, m.GoName, " makes the command the ", m.GoName, " RPC, answering with the stream's version")
-	if c.id != nil {
+	stream := "stream's"
+	if c.second != nil {
+		stream = "first stream's"
+	}
+	g.P("// Respond", c.service.GoName, m.GoName, " makes the command the ", m.GoName, " RPC, answering with the ", stream, " version")
+	switch {
+	case c.id != nil && c.secondID != nil:
+		g.P("// and id, the second stream's id, and the position of its last event.")
+	case c.id != nil:
 		g.P("// and id, and the position of its last event.")
-	} else {
+	case c.secondID != nil:
+		g.P("// and the second stream's id, and the position of its last event.")
+	default:
 		g.P("// and the position of its last event.")
 	}
-	g.P("func Respond", c.service.GoName, m.GoName, "[S any](urdrCommand *", urdrPkg.Ident("Command"), "[S, *", req, "]) ", urdrPkg.Ident("Handler"), "[*", req, ", *", resp, "] {")
-	g.P("return ", urdrPkg.Ident("Respond"), "(urdrCommand, func(urdrResult ", urdrPkg.Ident("Result"), "[S]) *", resp, " {")
+	// A command on two streams is a Command[Both[A, B], ...], whose Result
+	// holds both streams' ids.
+	types, state := "S any", "S"
+	if c.second != nil {
+		types, state = "A, B any", g.QualifiedGoIdent(urdrPkg.Ident("Both"))+"[A, B]"
+	}
+	g.P("func Respond", c.service.GoName, m.GoName, "[", types, "](urdrCommand *", urdrPkg.Ident("Command"), "[", state, ", *", req, "]) ", urdrPkg.Ident("Handler"), "[*", req, ", *", resp, "] {")
+	g.P("return ", urdrPkg.Ident("Respond"), "(urdrCommand, func(urdrResult ", urdrPkg.Ident("Result"), "[", state, "]) *", resp, " {")
 	g.P("urdrResponse := new(", resp, ")")
 	if c.id != nil {
 		idSetter, _ := c.id.MethodName("Set")
 		g.P("urdrResponse.", idSetter, "(urdrResult.ID)")
+	}
+	if c.secondID != nil {
+		secondSetter, _ := c.secondID.MethodName("Set")
+		g.P("urdrResponse.", secondSetter, "(urdrResult.IDs[1])")
 	}
 	versionSetter, _ := c.version.MethodName("Set")
 	g.P("urdrResponse.", versionSetter, "(urdrResult.Version)")
@@ -608,8 +721,14 @@ func genBind(g *protogen.GeneratedFile, s *protogen.Service, commands []command)
 		m := c.method
 		// Lowercase type parameters, which no message's Go name can take.
 		param := lowerInitial(m.GoName) + "Command"
-		types = append(types, fmt.Sprintf("s%d", i+1))
-		params = append(params, fmt.Sprintf("%s *%s[s%d, *%s]", param, g.QualifiedGoIdent(urdrPkg.Ident("Command")), i+1, g.QualifiedGoIdent(m.Input.GoIdent)))
+		state := fmt.Sprintf("s%d", i+1)
+		if c.second != nil {
+			types = append(types, state+"a", state+"b")
+			state = fmt.Sprintf("%s[%sa, %sb]", g.QualifiedGoIdent(urdrPkg.Ident("Both")), state, state)
+		} else {
+			types = append(types, state)
+		}
+		params = append(params, fmt.Sprintf("%s *%s[%s, *%s]", param, g.QualifiedGoIdent(urdrPkg.Ident("Command")), state, g.QualifiedGoIdent(m.Input.GoIdent)))
 		fields = append(fields, fmt.Sprintf("%sHandler: Respond%s(%s),", m.GoName, s.GoName+m.GoName, param))
 	}
 	g.P("// Bind", name, " serves the command RPCs of ", s.GoName, " with the commands,")

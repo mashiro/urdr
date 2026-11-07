@@ -26,6 +26,16 @@ service AccountService {
       expected_version: "expected_version"
     };
   }
+  // Moves money between two accounts in one transaction; to an account
+  // with a new id when to_id is empty.
+  rpc Transfer(TransferRequest) returns (TransferResponse) {
+    option (urdr.v1.command) = {
+      stream_id: "from_id"
+      second_stream_id: "to_id"
+      command_id: "command_id"
+      new_id: true
+    };
+  }
   rpc GetAccount(GetAccountRequest) returns (GetAccountResponse) {
     option (urdr.v1.query) = {stream_id: "account_id"};
   }
@@ -116,6 +126,13 @@ message TransferRequest {
   string to_id = 2;
   int64 amount = 3;
   string command_id = 4;
+}
+
+message TransferResponse {
+  uint64 version = 1;
+  uint64 position = 2;
+  string from_id = 3;
+  string to_id = 4;
 }
 
 // Deposits up to a limit loaded from outside the stream.

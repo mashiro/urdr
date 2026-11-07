@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/options.proto.
  */
 export const file_urdr_v1_options: GenFile = /*@__PURE__*/
-  fileDesc("ChV1cmRyL3YxL29wdGlvbnMucHJvdG8SB3VyZHIudjEikAEKDkNvbW1hbmRPcHRpb25zEhEKCXN0cmVhbV9pZBgBIAEoCRISCgpjb21tYW5kX2lkGAIgASgJEg8KB3ZlcnNpb24YAyABKAkSEAoIcG9zaXRpb24YBCABKAkSCgoCaWQYBSABKAkSDgoGbmV3X2lkGAYgASgIEhgKEGV4cGVjdGVkX3ZlcnNpb24YByABKAkiQQoMUXVlcnlPcHRpb25zEhEKCXN0cmVhbV9pZBgBIAEoCRINCgVhZnRlchgCIAEoCRIPCgd2ZXJzaW9uGAMgASgJOlMKB2NvbW1hbmQSHi5nb29nbGUucHJvdG9idWYuTWV0aG9kT3B0aW9ucxiWjAMgASgLMhcudXJkci52MS5Db21tYW5kT3B0aW9uc1IHY29tbWFuZDpNCgVxdWVyeRIeLmdvb2dsZS5wcm90b2J1Zi5NZXRob2RPcHRpb25zGJiMAyABKAsyFS51cmRyLnYxLlF1ZXJ5T3B0aW9uc1IFcXVlcnk6OQoGZXZlbnRzEh8uZ29vZ2xlLnByb3RvYnVmLk1lc3NhZ2VPcHRpb25zGJeMAyABKAhSBmV2ZW50c0IsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw", [file_google_protobuf_descriptor]);
+  fileDesc("ChV1cmRyL3YxL29wdGlvbnMucHJvdG8SB3VyZHIudjEiqgEKDkNvbW1hbmRPcHRpb25zEhEKCXN0cmVhbV9pZBgBIAEoCRISCgpjb21tYW5kX2lkGAIgASgJEg8KB3ZlcnNpb24YAyABKAkSEAoIcG9zaXRpb24YBCABKAkSCgoCaWQYBSABKAkSDgoGbmV3X2lkGAYgASgIEhgKEGV4cGVjdGVkX3ZlcnNpb24YByABKAkSGAoQc2Vjb25kX3N0cmVhbV9pZBgIIAEoCSJBCgxRdWVyeU9wdGlvbnMSEQoJc3RyZWFtX2lkGAEgASgJEg0KBWFmdGVyGAIgASgJEg8KB3ZlcnNpb24YAyABKAk6UwoHY29tbWFuZBIeLmdvb2dsZS5wcm90b2J1Zi5NZXRob2RPcHRpb25zGJaMAyABKAsyFy51cmRyLnYxLkNvbW1hbmRPcHRpb25zUgdjb21tYW5kOk0KBXF1ZXJ5Eh4uZ29vZ2xlLnByb3RvYnVmLk1ldGhvZE9wdGlvbnMYmIwDIAEoCzIVLnVyZHIudjEuUXVlcnlPcHRpb25zUgVxdWVyeTo5CgZldmVudHMSHy5nb29nbGUucHJvdG9idWYuTWVzc2FnZU9wdGlvbnMYl4wDIAEoCFIGZXZlbnRzQixaKmdpdGh1Yi5jb20vbWFzaGlyby91cmRyL2dlbi91cmRyL3YxO3VyZHJ2MWIGcHJvdG8z", [file_google_protobuf_descriptor]);
 
 /**
  * How protoc-gen-urdr binds a command RPC.
@@ -76,6 +76,19 @@ export type CommandOptions = Message<"urdr.v1.CommandOptions"> & {
    * @generated from field: string expected_version = 7;
    */
   expectedVersion: string;
+
+  /**
+   * The request's string field naming a second stream, for a command
+   * deciding on two streams in one transaction (urdr.NewCommand2), e.g.
+   * "cart_id" for a checkout placing an order (stream_id) from a cart. With
+   * new_id, a request naming no id for either stream creates it.
+   * expected_version is the first stream's; the response's version and id
+   * are the first stream's too, and the response's string field named as
+   * this one, if it has one, gets the second stream's id.
+   *
+   * @generated from field: string second_stream_id = 8;
+   */
+  secondStreamId: string;
 };
 
 /**

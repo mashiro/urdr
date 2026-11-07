@@ -45,6 +45,14 @@ message CommandOptions {
   // scheduled one is rejected with FailedPrecondition; 0 sets no
   // expectation.
   string expected_version = 7;
+  // The request's string field naming a second stream, for a command
+  // deciding on two streams in one transaction (urdr.NewCommand2), e.g.
+  // "cart_id" for a checkout placing an order (stream_id) from a cart. With
+  // new_id, a request naming no id for either stream creates it.
+  // expected_version is the first stream's; the response's version and id
+  // are the first stream's too, and the response's string field named as
+  // this one, if it has one, gets the second stream's id.
+  string second_stream_id = 8;
 }
 
 // How protoc-gen-urdr binds a query RPC: answering from the state of a

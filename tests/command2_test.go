@@ -25,9 +25,11 @@ func transferReq(from, to string, amount int64) *testv1.TransferRequest {
 	return testv1.TransferRequest_builder{FromId: from, ToId: to, Amount: amount}.Build()
 }
 
+// newTransfer binds Transfer as protoc-gen-urdr writes it from the
+// option's second_stream_id: with its command id, and a new id for an
+// account the request names none for.
 func newTransfer(f *fixture) *urdr.Command[urdr.Both[Account, Account], *testv1.TransferRequest] {
-	return urdr.NewCommand2(f.accounts, (*testv1.TransferRequest).GetFromId, f.accounts, (*testv1.TransferRequest).GetToId, transfer,
-		urdr.WithCommandID((*testv1.TransferRequest).GetCommandId))
+	return testv1.NewAccountServiceTransferCommand(f.accounts, f.accounts, transfer)
 }
 
 func TestACommandOnTwoStreamsAppendsToBothOrNeither(t *testing.T) {
@@ -127,13 +129,11 @@ func TestACommandOnTwoStreamsSeesTheirIDs(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	var seen []string
-	move := urdr.NewCommand2(f.accounts, (*testv1.TransferRequest).GetFromId, f.accounts, (*testv1.TransferRequest).GetToId,
+	move := testv1.NewAccountServiceTransferCommand(f.accounts, f.accounts,
 		func(s urdr.Both[Account, Account], ctx context.Context, cmd *testv1.TransferRequest) ([]*testv1.AccountEvent, []*testv1.AccountEvent, error) {
 			seen = append(seen, s.AID, s.BID)
 			return transfer(s, ctx, cmd)
-		},
-		urdr.WithCommandID((*testv1.TransferRequest).GetCommandId),
-		urdr.WithNewID[*testv1.TransferRequest](urdr.NewID))
+		})
 	f.migrate(t)
 	for _, id := range []string{"a", "c"} {
 		if _, err := f.deposit.Execute(ctx, depositReq(id, 10)); err != nil {
@@ -163,6 +163,15 @@ func TestACommandOnTwoStreamsSeesTheirIDs(t *testing.T) {
 	}
 	if again.State.AID != "a" || again.State.BID != seen[1] || len(again.IDs) != 2 || again.IDs[1] != seen[1] || again.Position != res.Position {
 		t.Errorf("replayed %+v, want the first result on a and %s", again, seen[1])
+	}
+	// The generated RPC answers with both ids, in the fields named as the
+	// request's.
+	resp, err := testv1.RespondAccountServiceTransfer(move)(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.GetFromId() != "a" || resp.GetToId() != seen[1] || resp.GetPosition() != res.Position {
+		t.Errorf("response %v, want from a to %s at %d", resp, seen[1], res.Position)
 	}
 	// The id still names the command on a: from another account, it is
 	// another command, although the second stream's id is made up again.

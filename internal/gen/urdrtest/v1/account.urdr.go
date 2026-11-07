@@ -79,6 +79,32 @@ func RespondAccountServiceWithdraw[S any](urdrCommand *urdr.Command[S, *Withdraw
 	})
 }
 
+// NewAccountServiceTransferCommand binds TransferRequest to two streams and the handler, deciding on
+// both in one transaction (urdr.NewCommand2): the first stream's id is
+// its from_id, the second's its to_id (new ones when they are empty) and its command id is its command_id. urdrOpts are the command's other options.
+func NewAccountServiceTransferCommand[A urdr.State[A, EA], EA proto.Message, B urdr.State[B, EB], EB proto.Message](urdrStreamA *urdr.Stream[A, EA], urdrStreamB *urdr.Stream[B, EB], urdrDecide urdr.Decide2[A, EA, B, EB, *TransferRequest], urdrOpts ...urdr.CommandOption[*TransferRequest]) *urdr.Command[urdr.Both[A, B], *TransferRequest] {
+	return urdr.NewCommand2(urdrStreamA, (*TransferRequest).GetFromId, urdrStreamB, (*TransferRequest).GetToId, urdrDecide, append([]urdr.CommandOption[*TransferRequest]{urdr.WithCommandID((*TransferRequest).GetCommandId), urdr.WithNewID[*TransferRequest](urdr.NewID)}, urdrOpts...)...)
+}
+
+// NewAccountServiceTransferCommandWith is NewAccountServiceTransferCommand for a handler with an input, which load loads
+// once per run of the command (urdr.NewCommand2With).
+func NewAccountServiceTransferCommandWith[A urdr.State[A, EA], EA proto.Message, B urdr.State[B, EB], EB proto.Message, I any](urdrStreamA *urdr.Stream[A, EA], urdrStreamB *urdr.Stream[B, EB], urdrLoad urdr.Load[*TransferRequest, I], urdrDecide urdr.Decide2With[A, EA, B, EB, *TransferRequest, I], urdrOpts ...urdr.CommandOption[*TransferRequest]) *urdr.Command[urdr.Both[A, B], *TransferRequest] {
+	return urdr.NewCommand2With(urdrStreamA, (*TransferRequest).GetFromId, urdrStreamB, (*TransferRequest).GetToId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*TransferRequest]{urdr.WithCommandID((*TransferRequest).GetCommandId), urdr.WithNewID[*TransferRequest](urdr.NewID)}, urdrOpts...)...)
+}
+
+// RespondAccountServiceTransfer makes the command the Transfer RPC, answering with the first stream's version
+// and id, the second stream's id, and the position of its last event.
+func RespondAccountServiceTransfer[A, B any](urdrCommand *urdr.Command[urdr.Both[A, B], *TransferRequest]) urdr.Handler[*TransferRequest, *TransferResponse] {
+	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[urdr.Both[A, B]]) *TransferResponse {
+		urdrResponse := new(TransferResponse)
+		urdrResponse.SetFromId(urdrResult.ID)
+		urdrResponse.SetToId(urdrResult.IDs[1])
+		urdrResponse.SetVersion(urdrResult.Version)
+		urdrResponse.SetPosition(urdrResult.Position)
+		return urdrResponse
+	})
+}
+
 // AccountServiceCommands serves the command RPCs of AccountService with their handlers
 // (from Respond<Service><RPC>, or urdr.Respond). Embed it in the service's
 // implementation, which adds the queries.
@@ -86,15 +112,17 @@ type AccountServiceCommands struct {
 	OpenHandler     urdr.Handler[*OpenRequest, *OpenResponse]
 	DepositHandler  urdr.Handler[*DepositRequest, *DepositResponse]
 	WithdrawHandler urdr.Handler[*WithdrawRequest, *WithdrawResponse]
+	TransferHandler urdr.Handler[*TransferRequest, *TransferResponse]
 }
 
 // BindAccountServiceCommands serves the command RPCs of AccountService with the commands,
 // each answering with Respond<Service><RPC>.
-func BindAccountServiceCommands[s1, s2, s3 any](openCommand *urdr.Command[s1, *OpenRequest], depositCommand *urdr.Command[s2, *DepositRequest], withdrawCommand *urdr.Command[s3, *WithdrawRequest]) AccountServiceCommands {
+func BindAccountServiceCommands[s1, s2, s3, s4a, s4b any](openCommand *urdr.Command[s1, *OpenRequest], depositCommand *urdr.Command[s2, *DepositRequest], withdrawCommand *urdr.Command[s3, *WithdrawRequest], transferCommand *urdr.Command[urdr.Both[s4a, s4b], *TransferRequest]) AccountServiceCommands {
 	return AccountServiceCommands{
 		OpenHandler:     RespondAccountServiceOpen(openCommand),
 		DepositHandler:  RespondAccountServiceDeposit(depositCommand),
 		WithdrawHandler: RespondAccountServiceWithdraw(withdrawCommand),
+		TransferHandler: RespondAccountServiceTransfer(transferCommand),
 	}
 }
 
@@ -111,6 +139,11 @@ func (c AccountServiceCommands) Deposit(ctx context.Context, req *DepositRequest
 // Withdraw serves the Withdraw RPC.
 func (c AccountServiceCommands) Withdraw(ctx context.Context, req *WithdrawRequest) (*WithdrawResponse, error) {
 	return c.WithdrawHandler(ctx, req)
+}
+
+// Transfer serves the Transfer RPC.
+func (c AccountServiceCommands) Transfer(ctx context.Context, req *TransferRequest) (*TransferResponse, error) {
+	return c.TransferHandler(ctx, req)
 }
 
 // NewAccountServiceGetAccountQuery answers GetAccount from the state of the stream its account_id names, with

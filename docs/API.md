@@ -496,7 +496,22 @@ must name distinct fields and cannot belong to the same `oneof`. Proto3
 `optional` fields are supported. Invalid mappings fail generation instead
 of silently overwriting one coordinate with the other.
 
-A command on two streams is bound with `NewCommand2` by hand.
+A command on two streams names the request's field for the second
+stream's id in `second_stream_id`; the plugin then writes
+`New<Service><RPC>Command(streamA, streamB, handler, opts...)` (and
+`CommandWith`), binding it with `NewCommand2` (or `NewCommand2With`) and
+the other options as above: `new_id` makes the id of each stream the
+request names none for, and `expected_version` and the response's
+version and id are the first stream's. A response string field named as
+the second stream's request field (`cart_id` below) gets the second
+stream's id (`Result.IDs[1]`), so a client learns an id `new_id` made.
+The two request fields cannot belong to the same `oneof`.
+
+```proto
+rpc Checkout(CheckoutRequest) returns (CheckoutResponse) {
+  option (urdr.v1.command) = {stream_id: "order_id", second_stream_id: "cart_id", command_id: "command_id", new_id: true};
+}
+```
 
 **Generating without the Buf Schema Registry**: the plugins and the `urdr`
 command are `tool`s of the application's `go.mod`, so they are the
@@ -1795,6 +1810,7 @@ The example's tests (`examples/cart`) use all of them.
 | A handler returns another stream type's event | compiler (`[]E`) |
 | `Apply` or a projection handles another stream type's event | compiler (`Which…()` case type) |
 | A handler is bound to a stream of another state type | compiler (`Decide[S, E, C]`, `Decide2`) |
+| A two-stream RPC (`second_stream_id`) answered from a command on one stream | compiler (`Respond<Service><RPC>` takes `*Command[Both[A, B], C]`) |
 | An RPC passes a request of another command type | compiler (`Handler[C, R]`) |
 | An RPC returns another RPC's response | compiler (`Handler[C, R]`) |
 | The stream id comes from another message's field | compiler (`func(C) string`) |
