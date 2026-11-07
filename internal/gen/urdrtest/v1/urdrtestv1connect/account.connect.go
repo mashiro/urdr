@@ -30,6 +30,10 @@ const (
 	AccountServiceDepositProcedure = "/urdrtest.v1.AccountService/Deposit"
 	// AccountServiceWithdrawProcedure is the procedure name of the AccountService's Withdraw RPC.
 	AccountServiceWithdrawProcedure = "/urdrtest.v1.AccountService/Withdraw"
+	// AccountServiceGetAccountProcedure is the procedure name of the AccountService's GetAccount RPC.
+	AccountServiceGetAccountProcedure = "/urdrtest.v1.AccountService/GetAccount"
+	// AccountServiceListLedgerProcedure is the procedure name of the AccountService's ListLedger RPC.
+	AccountServiceListLedgerProcedure = "/urdrtest.v1.AccountService/ListLedger"
 )
 
 var (
@@ -54,6 +58,20 @@ var (
 			Procedure:  AccountServiceWithdrawProcedure,
 		}
 	})
+	accountServiceGetAccountSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdrtest_v1_account_proto.Services().ByName("AccountService").Methods().ByName("GetAccount"),
+			Procedure:  AccountServiceGetAccountProcedure,
+		}
+	})
+	accountServiceListLedgerSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdrtest_v1_account_proto.Services().ByName("AccountService").Methods().ByName("ListLedger"),
+			Procedure:  AccountServiceListLedgerProcedure,
+		}
+	})
 )
 
 // AccountServiceClient is a client for the urdrtest.v1.AccountService service.
@@ -61,6 +79,8 @@ type AccountServiceClient interface {
 	Open(context.Context, *v1.OpenRequest) (*v1.OpenResponse, error)
 	Deposit(context.Context, *v1.DepositRequest) (*v1.DepositResponse, error)
 	Withdraw(context.Context, *v1.WithdrawRequest) (*v1.WithdrawResponse, error)
+	GetAccount(context.Context, *v1.GetAccountRequest) (*v1.GetAccountResponse, error)
+	ListLedger(context.Context, *v1.ListLedgerRequest) (*v1.ListLedgerResponse, error)
 }
 
 // NewAccountServiceClient constructs a client for the urdrtest.v1.AccountService service. Multiple
@@ -74,6 +94,8 @@ type AccountServiceHandler interface {
 	Open(context.Context, *v1.OpenRequest) (*v1.OpenResponse, error)
 	Deposit(context.Context, *v1.DepositRequest) (*v1.DepositResponse, error)
 	Withdraw(context.Context, *v1.WithdrawRequest) (*v1.WithdrawResponse, error)
+	GetAccount(context.Context, *v1.GetAccountRequest) (*v1.GetAccountResponse, error)
+	ListLedger(context.Context, *v1.ListLedgerRequest) (*v1.ListLedgerResponse, error)
 }
 
 // RegisterAccountServiceHandler registers svc as the urdrtest.v1.AccountService implementation on
@@ -84,6 +106,8 @@ func RegisterAccountServiceHandler(server *connect.Server, svc AccountServiceHan
 		connect.Method{Spec: accountServiceOpenSpec(), Handler: adapter.open},
 		connect.Method{Spec: accountServiceDepositSpec(), Handler: adapter.deposit},
 		connect.Method{Spec: accountServiceWithdrawSpec(), Handler: adapter.withdraw},
+		connect.Method{Spec: accountServiceGetAccountSpec(), Handler: adapter.getAccount},
+		connect.Method{Spec: accountServiceListLedgerSpec(), Handler: adapter.listLedger},
 	)
 }
 
@@ -100,6 +124,14 @@ func (UnimplementedAccountServiceHandler) Deposit(context.Context, *v1.DepositRe
 
 func (UnimplementedAccountServiceHandler) Withdraw(context.Context, *v1.WithdrawRequest) (*v1.WithdrawResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdrtest.v1.AccountService.Withdraw is not implemented")
+}
+
+func (UnimplementedAccountServiceHandler) GetAccount(context.Context, *v1.GetAccountRequest) (*v1.GetAccountResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdrtest.v1.AccountService.GetAccount is not implemented")
+}
+
+func (UnimplementedAccountServiceHandler) ListLedger(context.Context, *v1.ListLedgerRequest) (*v1.ListLedgerResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdrtest.v1.AccountService.ListLedger is not implemented")
 }
 
 type accountServiceClient struct {
@@ -125,6 +157,22 @@ func (c *accountServiceClient) Deposit(ctx context.Context, req *v1.DepositReque
 func (c *accountServiceClient) Withdraw(ctx context.Context, req *v1.WithdrawRequest) (*v1.WithdrawResponse, error) {
 	var res v1.WithdrawResponse
 	if err := c.client.CallUnary(ctx, accountServiceWithdrawSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) GetAccount(ctx context.Context, req *v1.GetAccountRequest) (*v1.GetAccountResponse, error) {
+	var res v1.GetAccountResponse
+	if err := c.client.CallUnary(ctx, accountServiceGetAccountSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) ListLedger(ctx context.Context, req *v1.ListLedgerRequest) (*v1.ListLedgerResponse, error) {
+	var res v1.ListLedgerResponse
+	if err := c.client.CallUnary(ctx, accountServiceListLedgerSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -162,6 +210,30 @@ func (h accountServiceHandler) withdraw(ctx context.Context, _ connect.Spec, str
 		return err
 	}
 	res, err := h.svc.Withdraw(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) getAccount(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetAccountRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetAccount(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) listLedger(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListLedgerRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListLedger(ctx, &req)
 	if err != nil {
 		return err
 	}

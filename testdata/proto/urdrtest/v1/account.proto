@@ -25,6 +25,12 @@ service AccountService {
       command_id: "command_id"
     };
   }
+  rpc GetAccount(GetAccountRequest) returns (GetAccountResponse) {
+    option (urdr.v1.query) = {stream_id: "account_id"};
+  }
+  rpc ListLedger(ListLedgerRequest) returns (ListLedgerResponse) {
+    option (urdr.v1.query) = {after: "after"};
+  }
 }
 
 message OpenRequest {
@@ -62,6 +68,30 @@ message WithdrawRequest {
 message WithdrawResponse {
   uint64 version = 1;
   uint64 position = 2;
+}
+
+// Reads an account's state.
+message GetAccountRequest {
+  string account_id = 1;
+}
+
+message GetAccountResponse {
+  string email = 1;
+  int64 balance = 2;
+  uint64 version = 3;
+}
+
+// Lists an account's movements from the ledger, a page at a time.
+message ListLedgerRequest {
+  string account_id = 1;
+  uint64 after = 2;
+  string page_token = 3;
+  int32 page_size = 4;
+}
+
+message ListLedgerResponse {
+  repeated int64 amounts = 1;
+  string next_page_token = 2;
 }
 
 // Commands only tests send.

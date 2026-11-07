@@ -160,10 +160,15 @@ background work has caught up.
   and can be retried. What a projection or reactor fails on is recorded in
   the database, so any process sees it, and resuming or skipping in one
   goes on in all.
-- **Queries** read the tables. A query may pass the global position from a
-  command's response to wait until a background projection has reached it,
-  so a client can read its own writes from a lagging table when it needs
-  to.
+- **Queries** read the tables, or one stream's current state, which needs
+  no projection and includes every command that returned. A query may
+  pass the global position from a command's response to wait until a
+  background projection has reached it, so a client can read its own
+  writes from a lagging table when it needs to. Lists are read a page at a
+  time, keyed by the last item read, so that changes between pages do not
+  shift the pages after them. The usual queries (a stream's state, a
+  projection after a position) are wired from options in the proto, as
+  commands are.
 
 ## 6. Reacting to events
 
