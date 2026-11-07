@@ -79,6 +79,7 @@ not recorded, so the command runs again when sent again.
 | The database failed: a lost connection, a timeout, a busy SQLite file | `Internal` (or `Canceled`, `DeadlineExceeded` when the request's context ended) | No |
 | The database failed after the transaction committed (the result was lost on the way back) | `Internal` | Yes, by the commit: a retry replays it |
 | The command lost the race for its stream too many times in a row | `Aborted` | No |
+| The stream is not at the version the request expects (`WithExpectedVersion`) | `Aborted` | No (for a command a reaction sends or a timer runs, it is a decision: `FailedPrecondition`, recorded) |
 | A rejection could not be recorded (the database failed) | `Internal` | No: a retry decides again, on the state then |
 | The authorization check (`WithAuthorization`) denied or failed, for a request | Its error | No (for a command a reaction sends or a timer runs, a denial is recorded) |
 

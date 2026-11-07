@@ -24,6 +24,7 @@ service CartService {
     option (urdr.v1.command) = {
       stream_id: "cart_id"
       command_id: "command_id"
+      expected_version: "expected_version"
     };
   }
   // Reads the cart's state: current once a command on it returned.
@@ -68,6 +69,9 @@ message RemoveItemRequest {
   string cart_id = 1 [(buf.validate.field).string.min_len = 1];
   string sku = 2 [(buf.validate.field).string.min_len = 1];
   string command_id = 3;
+  // Optional; the cart's version the client saw (GetCart's version, or a
+  // command's): the item is not removed when someone changed the cart since.
+  uint64 expected_version = 4;
 }
 
 // A command's response: the cart's version after it, and the position of

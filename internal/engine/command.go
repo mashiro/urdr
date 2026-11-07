@@ -34,6 +34,15 @@ type Command[S any] struct {
 	// a recorded outcome is ruled out: it loads what the decision needs
 	// from outside. Its error ends the command as a Decide error does.
 	Prepare func(ctx context.Context) error
+	// Expected is the version the first stream must be at for the command
+	// to be decided, or 0 for no expectation: at another version, the
+	// command is Aborted, or, with StaleDecides, rejected with
+	// FailedPrecondition and recorded as a decision.
+	Expected uint64
+	// StaleDecides makes a stream at another version than Expected a
+	// decision, for a command whose message cannot change when it is sent
+	// again (a reaction's, a scheduled one).
+	StaleDecides bool
 	// Fold builds the streams' state, each up to and including its version
 	// in upTo (every event when upTo is nil), returning the state and each
 	// stream's version.
@@ -60,6 +69,9 @@ type Result[S any] struct {
 	// Attempts is how many times the command was decided; 0 for a replay
 	// of a recorded outcome.
 	Attempts int
+	// Stale reports that the command was refused because its first stream
+	// was not at the expected version.
+	Stale bool
 	// Replayed reports that the command returned the outcome recorded for
 	// its id, accepted or rejected, instead of running. It is set along with
 	// a replayed rejection's error too.
@@ -93,6 +105,9 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 		state, versions, err := c.Fold(ctx, c.Streams, nil)
 		if err != nil {
 			return Result[S]{}, Failure(err)
+		}
+		if c.Expected != 0 && versions[0] != c.Expected {
+			return stale(ctx, e, c, versions[0])
 		}
 		events, next, err := c.Decide(ctx, state)
 		if err != nil {
@@ -128,6 +143,33 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 	}
 	return Result[S]{}, connect.Errorf(connect.CodeAborted,
 		"%s changed under the command %d times in a row", c.Streams[0], e.MaxAttempts)
+}
+
+// stale refuses a command whose first stream is at another version than
+// it expects: Aborted, not a decision, so that a request sent again at the
+// version it then reads runs; or, with StaleDecides, a recorded rejection.
+// The same command id may have run meanwhile, moving the stream itself:
+// its outcome is then this request's.
+func stale[S any](ctx context.Context, e *Engine, c Command[S], version uint64) (Result[S], error) {
+	if c.Key != "" {
+		o, ok, err := e.Store.Outcome(ctx, c.Key, e.Retention)
+		if err != nil {
+			return Result[S]{}, Failure(err)
+		}
+		if ok {
+			return replay(ctx, c, o)
+		}
+	}
+	msg := fmt.Sprintf("%s is at version %d, not %d", c.Streams[0], version, c.Expected)
+	if !c.StaleDecides {
+		return Result[S]{Stale: true}, connect.NewError(connect.CodeAborted, msg)
+	}
+	rejection := connect.NewError(connect.CodeFailedPrecondition, msg)
+	res, err := reject(ctx, e, c, rejection)
+	// Stale only when the stale rejection was recorded, not when another
+	// outcome replayed or recording it failed.
+	res.Stale = errors.Is(err, rejection)
+	return res, err
 }
 
 // decided returns a Prepare or Decide error as the client sees it,

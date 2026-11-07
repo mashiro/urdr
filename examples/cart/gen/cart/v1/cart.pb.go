@@ -284,12 +284,13 @@ func (b0 AddItemRequest_builder) Build() *AddItemRequest {
 }
 
 type RemoveItemRequest struct {
-	state                protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_CartId    string                 `protobuf:"bytes,1,opt,name=cart_id,json=cartId,proto3"`
-	xxx_hidden_Sku       string                 `protobuf:"bytes,2,opt,name=sku,proto3"`
-	xxx_hidden_CommandId string                 `protobuf:"bytes,3,opt,name=command_id,json=commandId,proto3"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	state                      protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_CartId          string                 `protobuf:"bytes,1,opt,name=cart_id,json=cartId,proto3"`
+	xxx_hidden_Sku             string                 `protobuf:"bytes,2,opt,name=sku,proto3"`
+	xxx_hidden_CommandId       string                 `protobuf:"bytes,3,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_ExpectedVersion uint64                 `protobuf:"varint,4,opt,name=expected_version,json=expectedVersion,proto3"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *RemoveItemRequest) Reset() {
@@ -338,6 +339,13 @@ func (x *RemoveItemRequest) GetCommandId() string {
 	return ""
 }
 
+func (x *RemoveItemRequest) GetExpectedVersion() uint64 {
+	if x != nil {
+		return x.xxx_hidden_ExpectedVersion
+	}
+	return 0
+}
+
 func (x *RemoveItemRequest) SetCartId(v string) {
 	x.xxx_hidden_CartId = v
 }
@@ -350,12 +358,19 @@ func (x *RemoveItemRequest) SetCommandId(v string) {
 	x.xxx_hidden_CommandId = v
 }
 
+func (x *RemoveItemRequest) SetExpectedVersion(v uint64) {
+	x.xxx_hidden_ExpectedVersion = v
+}
+
 type RemoveItemRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	CartId    string
 	Sku       string
 	CommandId string
+	// Optional; the cart's version the client saw (GetCart's version, or a
+	// command's): the item is not removed when someone changed the cart since.
+	ExpectedVersion uint64
 }
 
 func (b0 RemoveItemRequest_builder) Build() *RemoveItemRequest {
@@ -365,6 +380,7 @@ func (b0 RemoveItemRequest_builder) Build() *RemoveItemRequest {
 	x.xxx_hidden_CartId = b.CartId
 	x.xxx_hidden_Sku = b.Sku
 	x.xxx_hidden_CommandId = b.CommandId
+	x.xxx_hidden_ExpectedVersion = b.ExpectedVersion
 	return m0
 }
 
@@ -1423,12 +1439,13 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\x03sku\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x03sku\x12#\n" +
 	"\bquantity\x18\x03 \x01(\x05B\a\xbaH\x04\x1a\x02 \x00R\bquantity\x12\x1d\n" +
 	"\n" +
-	"command_id\x18\x04 \x01(\tR\tcommandId\"o\n" +
+	"command_id\x18\x04 \x01(\tR\tcommandId\"\x9a\x01\n" +
 	"\x11RemoveItemRequest\x12 \n" +
 	"\acart_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x06cartId\x12\x19\n" +
 	"\x03sku\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x03sku\x12\x1d\n" +
 	"\n" +
-	"command_id\x18\x03 \x01(\tR\tcommandId\"G\n" +
+	"command_id\x18\x03 \x01(\tR\tcommandId\x12)\n" +
+	"\x10expected_version\x18\x04 \x01(\x04R\x0fexpectedVersion\"G\n" +
 	"\x0fAddItemResponse\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x1a\n" +
 	"\bposition\x18\x02 \x01(\x04R\bposition\"J\n" +
@@ -1472,7 +1489,7 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\vCartSummary\x12\x17\n" +
 	"\acart_id\x18\x01 \x01(\tR\x06cartId\x12\x14\n" +
 	"\x05lines\x18\x02 \x01(\x05R\x05lines\x12\x14\n" +
-	"\x05items\x18\x03 \x01(\x05R\x05items2\x8e\x04\n" +
+	"\x05items\x18\x03 \x01(\x05R\x05items2\xa0\x04\n" +
 	"\vCartService\x12b\n" +
 	"\n" +
 	"CreateCart\x12\x1a.cart.v1.CreateCartRequest\x1a\x1b.cart.v1.CreateCartResponse\"\x1b\xb2\xe1\x18\x17\n" +
@@ -1480,11 +1497,11 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"command_id0\x01\x12W\n" +
 	"\aAddItem\x12\x17.cart.v1.AddItemRequest\x1a\x18.cart.v1.AddItemResponse\"\x19\xb2\xe1\x18\x15\n" +
 	"\acart_id\x12\n" +
-	"command_id\x12`\n" +
+	"command_id\x12r\n" +
 	"\n" +
-	"RemoveItem\x12\x1a.cart.v1.RemoveItemRequest\x1a\x1b.cart.v1.RemoveItemResponse\"\x19\xb2\xe1\x18\x15\n" +
+	"RemoveItem\x12\x1a.cart.v1.RemoveItemRequest\x1a\x1b.cart.v1.RemoveItemResponse\"+\xb2\xe1\x18'\n" +
 	"\acart_id\x12\n" +
-	"command_id\x12K\n" +
+	"command_id:\x10expected_version\x12K\n" +
 	"\aGetCart\x12\x17.cart.v1.GetCartRequest\x1a\x18.cart.v1.GetCartResponse\"\r\xc2\xe1\x18\t\n" +
 	"\acart_id\x12O\n" +
 	"\tGetTotals\x12\x19.cart.v1.GetTotalsRequest\x1a\x1a.cart.v1.GetTotalsResponse\"\v\xc2\xe1\x18\a\x12\x05after\x12B\n" +

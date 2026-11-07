@@ -11,7 +11,8 @@
 //
 //   - New<Service><RPC>Command, binding the request to a stream and a handler, with
 //     the id fields the option names (and urdr.WithNewID when the option
-//     says new_id), and New<Service><RPC>CommandWith for a handler with an input
+//     says new_id, and urdr.WithExpectedVersion with the request's field the
+//     option's expected_version names), and New<Service><RPC>CommandWith for a handler with an input
 //     (urdr.NewCommandWith); both take the command's other options;
 //   - Respond<Service><RPC>, when the response has uint64 fields for the stream's
 //     version and the command's position (named version and position, or
@@ -97,6 +98,9 @@ type command struct {
 	method    *protogen.Method
 	streamID  *protogen.Field
 	commandID *protogen.Field
+	// expected is the request's field for the version the client expects
+	// the stream at, if it has one.
+	expected *protogen.Field
 	// version and position are the response's fields, if it has both.
 	version, position *protogen.Field
 	// id is the response's field for the stream id, if it has one.
@@ -124,6 +128,11 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 		if o.GetCommandId() != "" {
 			if c.commandID, err = stringField(m.Input, o.GetCommandId()); err != nil {
 				return nil, fmt.Errorf("%s: command_id: %w", m.Desc.FullName(), err)
+			}
+		}
+		if o.GetExpectedVersion() != "" {
+			if c.expected, err = uint64Field(m.Input, o.GetExpectedVersion()); err != nil {
+				return nil, fmt.Errorf("%s: expected_version: %w", m.Desc.FullName(), err)
 			}
 		}
 		if c.version, err = responseField(m.Output, o.GetVersion(), "version"); err != nil {
@@ -490,18 +499,30 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 	state := g.QualifiedGoIdent(urdrPkg.Ident("State"))
 	msg := g.QualifiedGoIdent(protoPkg.Ident("Message"))
 	option := g.QualifiedGoIdent(urdrPkg.Ident("CommandOption"))
-	idDoc := "// its " + string(c.streamID.Desc.Name())
+	parts := []string{"its " + string(c.streamID.Desc.Name())}
 	if c.newID {
-		idDoc += " (a new one when it is empty)"
+		parts[0] += " (a new one when it is empty)"
 	}
 	if c.commandID != nil {
-		idDoc += " and its command id is its " + string(c.commandID.Desc.Name())
+		parts = append(parts, "its command id is its "+string(c.commandID.Desc.Name()))
 	}
+	if c.expected != nil {
+		parts = append(parts, "the version it expects the stream at is its "+string(c.expected.Desc.Name()))
+	}
+	idDoc := "// " + strings.Join(parts[:len(parts)-1], ", ")
+	if len(parts) > 1 {
+		idDoc += " and "
+	}
+	idDoc += parts[len(parts)-1]
 	streamGetter, _ := c.streamID.MethodName("Get")
 	var given []string
 	if c.commandID != nil {
 		commandGetter, _ := c.commandID.MethodName("Get")
 		given = append(given, g.QualifiedGoIdent(urdrPkg.Ident("WithCommandID"))+"((*"+req+")."+commandGetter+")")
+	}
+	if c.expected != nil {
+		expectedGetter, _ := c.expected.MethodName("Get")
+		given = append(given, g.QualifiedGoIdent(urdrPkg.Ident("WithExpectedVersion"))+"((*"+req+")."+expectedGetter+")")
 	}
 	if c.newID {
 		given = append(given, g.QualifiedGoIdent(urdrPkg.Ident("WithNewID"))+"[*"+req+"]("+g.QualifiedGoIdent(urdrPkg.Ident("NewID"))+")")

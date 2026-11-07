@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/options.proto.
  */
 export const file_urdr_v1_options: GenFile = /*@__PURE__*/
-  fileDesc("ChV1cmRyL3YxL29wdGlvbnMucHJvdG8SB3VyZHIudjEidgoOQ29tbWFuZE9wdGlvbnMSEQoJc3RyZWFtX2lkGAEgASgJEhIKCmNvbW1hbmRfaWQYAiABKAkSDwoHdmVyc2lvbhgDIAEoCRIQCghwb3NpdGlvbhgEIAEoCRIKCgJpZBgFIAEoCRIOCgZuZXdfaWQYBiABKAgiQQoMUXVlcnlPcHRpb25zEhEKCXN0cmVhbV9pZBgBIAEoCRINCgVhZnRlchgCIAEoCRIPCgd2ZXJzaW9uGAMgASgJOlMKB2NvbW1hbmQSHi5nb29nbGUucHJvdG9idWYuTWV0aG9kT3B0aW9ucxiWjAMgASgLMhcudXJkci52MS5Db21tYW5kT3B0aW9uc1IHY29tbWFuZDpNCgVxdWVyeRIeLmdvb2dsZS5wcm90b2J1Zi5NZXRob2RPcHRpb25zGJiMAyABKAsyFS51cmRyLnYxLlF1ZXJ5T3B0aW9uc1IFcXVlcnk6OQoGZXZlbnRzEh8uZ29vZ2xlLnByb3RvYnVmLk1lc3NhZ2VPcHRpb25zGJeMAyABKAhSBmV2ZW50c0IsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw", [file_google_protobuf_descriptor]);
+  fileDesc("ChV1cmRyL3YxL29wdGlvbnMucHJvdG8SB3VyZHIudjEikAEKDkNvbW1hbmRPcHRpb25zEhEKCXN0cmVhbV9pZBgBIAEoCRISCgpjb21tYW5kX2lkGAIgASgJEg8KB3ZlcnNpb24YAyABKAkSEAoIcG9zaXRpb24YBCABKAkSCgoCaWQYBSABKAkSDgoGbmV3X2lkGAYgASgIEhgKEGV4cGVjdGVkX3ZlcnNpb24YByABKAkiQQoMUXVlcnlPcHRpb25zEhEKCXN0cmVhbV9pZBgBIAEoCRINCgVhZnRlchgCIAEoCRIPCgd2ZXJzaW9uGAMgASgJOlMKB2NvbW1hbmQSHi5nb29nbGUucHJvdG9idWYuTWV0aG9kT3B0aW9ucxiWjAMgASgLMhcudXJkci52MS5Db21tYW5kT3B0aW9uc1IHY29tbWFuZDpNCgVxdWVyeRIeLmdvb2dsZS5wcm90b2J1Zi5NZXRob2RPcHRpb25zGJiMAyABKAsyFS51cmRyLnYxLlF1ZXJ5T3B0aW9uc1IFcXVlcnk6OQoGZXZlbnRzEh8uZ29vZ2xlLnByb3RvYnVmLk1lc3NhZ2VPcHRpb25zGJeMAyABKAhSBmV2ZW50c0IsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw", [file_google_protobuf_descriptor]);
 
 /**
  * How protoc-gen-urdr binds a command RPC.
@@ -65,6 +65,17 @@ export type CommandOptions = Message<"urdr.v1.CommandOptions"> & {
    * @generated from field: bool new_id = 6;
    */
   newId: boolean;
+
+  /**
+   * The request's uint64 field holding the version the client expects the
+   * stream at, if it has one (urdr.WithExpectedVersion): at another version
+   * a client's command is Aborted, and a command a reaction sends or a
+   * scheduled one is rejected with FailedPrecondition; 0 sets no
+   * expectation.
+   *
+   * @generated from field: string expected_version = 7;
+   */
+  expectedVersion: string;
 };
 
 /**

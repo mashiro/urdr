@@ -39,6 +39,12 @@ message CommandOptions {
   // Whether a request naming no stream id (an empty one) creates a stream
   // with a new id (urdr.WithNewID with urdr.NewID).
   bool new_id = 6;
+  // The request's uint64 field holding the version the client expects the
+  // stream at, if it has one (urdr.WithExpectedVersion): at another version
+  // a client's command is Aborted, and a command a reaction sends or a
+  // scheduled one is rejected with FailedPrecondition; 0 sets no
+  // expectation.
+  string expected_version = 7;
 }
 
 // How protoc-gen-urdr binds a query RPC: answering from the state of a

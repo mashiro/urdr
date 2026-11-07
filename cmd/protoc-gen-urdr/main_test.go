@@ -107,10 +107,30 @@ func TestGeneratesTheTestProto(t *testing.T) {
 		"urdrResponse.SetAccountId(urdrResult.ID)",
 		"func (b Deposited_builder) AccountEvent() *AccountEvent {",
 		"func (x *Withdrawn) AccountEvent() *AccountEvent {",
+		// Withdraw names the version it expects (expected_version).
+		"urdr.WithExpectedVersion((*WithdrawRequest).GetExpectedVersion)",
 	} {
 		if !strings.Contains(code, want) {
 			t.Errorf("the generated code has no %q", want)
 		}
+	}
+}
+
+func TestTheExpectedVersionIsARequestsUint64(t *testing.T) {
+	for name, tc := range map[string]struct {
+		field, want string
+	}{
+		"not a uint64": {"command_id", "is not a uint64"},
+		"missing":      {"version", `no field "version"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
+				commandOption(f, "Withdraw").SetExpectedVersion(tc.field)
+			})
+			if err == nil || !strings.Contains(err.Error(), "expected_version") || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want one about expected_version saying %q", err, tc.want)
+			}
+		})
 	}
 }
 

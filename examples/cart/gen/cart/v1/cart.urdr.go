@@ -57,15 +57,15 @@ func RespondCartServiceAddItem[S any](urdrCommand *urdr.Command[S, *AddItemReque
 }
 
 // NewCartServiceRemoveItemCommand binds RemoveItemRequest to the stream and the handler: the stream id is
-// its cart_id and its command id is its command_id. urdrOpts are the command's other options.
+// its cart_id, its command id is its command_id and the version it expects the stream at is its expected_version. urdrOpts are the command's other options.
 func NewCartServiceRemoveItemCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *RemoveItemRequest], urdrOpts ...urdr.CommandOption[*RemoveItemRequest]) *urdr.Command[S, *RemoveItemRequest] {
-	return urdr.NewCommand(urdrStream, (*RemoveItemRequest).GetCartId, urdrDecide, append([]urdr.CommandOption[*RemoveItemRequest]{urdr.WithCommandID((*RemoveItemRequest).GetCommandId)}, urdrOpts...)...)
+	return urdr.NewCommand(urdrStream, (*RemoveItemRequest).GetCartId, urdrDecide, append([]urdr.CommandOption[*RemoveItemRequest]{urdr.WithCommandID((*RemoveItemRequest).GetCommandId), urdr.WithExpectedVersion((*RemoveItemRequest).GetExpectedVersion)}, urdrOpts...)...)
 }
 
 // NewCartServiceRemoveItemCommandWith is NewCartServiceRemoveItemCommand for a handler with an input, which load loads
 // once per run of the command (urdr.NewCommandWith).
 func NewCartServiceRemoveItemCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*RemoveItemRequest, I], urdrDecide urdr.DecideWith[S, E, *RemoveItemRequest, I], urdrOpts ...urdr.CommandOption[*RemoveItemRequest]) *urdr.Command[S, *RemoveItemRequest] {
-	return urdr.NewCommandWith(urdrStream, (*RemoveItemRequest).GetCartId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*RemoveItemRequest]{urdr.WithCommandID((*RemoveItemRequest).GetCommandId)}, urdrOpts...)...)
+	return urdr.NewCommandWith(urdrStream, (*RemoveItemRequest).GetCartId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*RemoveItemRequest]{urdr.WithCommandID((*RemoveItemRequest).GetCommandId), urdr.WithExpectedVersion((*RemoveItemRequest).GetExpectedVersion)}, urdrOpts...)...)
 }
 
 // RespondCartServiceRemoveItem makes the command the RemoveItem RPC, answering with the stream's version

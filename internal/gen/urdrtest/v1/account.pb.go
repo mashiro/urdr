@@ -351,12 +351,13 @@ func (b0 DepositResponse_builder) Build() *DepositResponse {
 }
 
 type WithdrawRequest struct {
-	state                protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_AccountId string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3"`
-	xxx_hidden_Amount    int64                  `protobuf:"varint,2,opt,name=amount,proto3"`
-	xxx_hidden_CommandId string                 `protobuf:"bytes,3,opt,name=command_id,json=commandId,proto3"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	state                      protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_AccountId       string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3"`
+	xxx_hidden_Amount          int64                  `protobuf:"varint,2,opt,name=amount,proto3"`
+	xxx_hidden_CommandId       string                 `protobuf:"bytes,3,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_ExpectedVersion uint64                 `protobuf:"varint,4,opt,name=expected_version,json=expectedVersion,proto3"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *WithdrawRequest) Reset() {
@@ -405,6 +406,13 @@ func (x *WithdrawRequest) GetCommandId() string {
 	return ""
 }
 
+func (x *WithdrawRequest) GetExpectedVersion() uint64 {
+	if x != nil {
+		return x.xxx_hidden_ExpectedVersion
+	}
+	return 0
+}
+
 func (x *WithdrawRequest) SetAccountId(v string) {
 	x.xxx_hidden_AccountId = v
 }
@@ -417,12 +425,18 @@ func (x *WithdrawRequest) SetCommandId(v string) {
 	x.xxx_hidden_CommandId = v
 }
 
+func (x *WithdrawRequest) SetExpectedVersion(v uint64) {
+	x.xxx_hidden_ExpectedVersion = v
+}
+
 type WithdrawRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	AccountId string
 	Amount    int64
 	CommandId string
+	// The account's version the withdrawal was decided on, or 0.
+	ExpectedVersion uint64
 }
 
 func (b0 WithdrawRequest_builder) Build() *WithdrawRequest {
@@ -432,6 +446,7 @@ func (b0 WithdrawRequest_builder) Build() *WithdrawRequest {
 	x.xxx_hidden_AccountId = b.AccountId
 	x.xxx_hidden_Amount = b.Amount
 	x.xxx_hidden_CommandId = b.CommandId
+	x.xxx_hidden_ExpectedVersion = b.ExpectedVersion
 	return m0
 }
 
@@ -1720,13 +1735,14 @@ const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"command_id\x18\x03 \x01(\tR\tcommandId\"G\n" +
 	"\x0fDepositResponse\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x1a\n" +
-	"\bposition\x18\x02 \x01(\x04R\bposition\"g\n" +
+	"\bposition\x18\x02 \x01(\x04R\bposition\"\x92\x01\n" +
 	"\x0fWithdrawRequest\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x01 \x01(\tR\taccountId\x12\x16\n" +
 	"\x06amount\x18\x02 \x01(\x03R\x06amount\x12\x1d\n" +
 	"\n" +
-	"command_id\x18\x03 \x01(\tR\tcommandId\"H\n" +
+	"command_id\x18\x03 \x01(\tR\tcommandId\x12)\n" +
+	"\x10expected_version\x18\x04 \x01(\x04R\x0fexpectedVersion\"H\n" +
 	"\x10WithdrawResponse\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x1a\n" +
 	"\bposition\x18\x02 \x01(\x04R\bposition\"2\n" +
@@ -1784,7 +1800,7 @@ const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"\tWithdrawn\x12\x16\n" +
 	"\x06amount\x18\x01 \x01(\x03R\x06amount\"\x1f\n" +
 	"\aMoneyIn\x12\x14\n" +
-	"\x05cents\x18\x01 \x01(\x03R\x05cents2\xf5\x03\n" +
+	"\x05cents\x18\x01 \x01(\x03R\x05cents2\x87\x04\n" +
 	"\x0eAccountService\x12[\n" +
 	"\x04Open\x12\x18.urdrtest.v1.OpenRequest\x1a\x19.urdrtest.v1.OpenResponse\"\x1e\xb2\xe1\x18\x1a\n" +
 	"\n" +
@@ -1793,11 +1809,11 @@ const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"\aDeposit\x12\x1b.urdrtest.v1.DepositRequest\x1a\x1c.urdrtest.v1.DepositResponse\"\x1c\xb2\xe1\x18\x18\n" +
 	"\n" +
 	"account_id\x12\n" +
-	"command_id\x12e\n" +
-	"\bWithdraw\x12\x1c.urdrtest.v1.WithdrawRequest\x1a\x1d.urdrtest.v1.WithdrawResponse\"\x1c\xb2\xe1\x18\x18\n" +
+	"command_id\x12w\n" +
+	"\bWithdraw\x12\x1c.urdrtest.v1.WithdrawRequest\x1a\x1d.urdrtest.v1.WithdrawResponse\".\xb2\xe1\x18*\n" +
 	"\n" +
 	"account_id\x12\n" +
-	"command_id\x12_\n" +
+	"command_id:\x10expected_version\x12_\n" +
 	"\n" +
 	"GetAccount\x12\x1e.urdrtest.v1.GetAccountRequest\x1a\x1f.urdrtest.v1.GetAccountResponse\"\x10\xc2\xe1\x18\f\n" +
 	"\n" +
