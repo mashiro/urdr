@@ -17,6 +17,11 @@ import (
 // instrumentation is the name urdr's tracer and meter carry.
 const instrumentation = "github.com/mashiro/urdr"
 
+// durationBuckets are the bucket boundaries of urdr.command.duration, in
+// seconds: the SDK's default ones suit milliseconds, and would put every
+// command in the first bucket.
+var durationBuckets = []float64{0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
+
 // telemetry is urdr's tracer and instruments.
 type telemetry struct {
 	tracer trace.Tracer
@@ -43,7 +48,8 @@ func newTelemetry(tp trace.TracerProvider, mp metric.MeterProvider) telemetry {
 	// Instrument creation fails only on invalid names; the ones here are
 	// fixed and valid, and a failed instrument is a working no-op.
 	t.commands, _ = meter.Int64Counter("urdr.commands", metric.WithDescription("Commands run, by command and outcome."))
-	t.duration, _ = meter.Float64Histogram("urdr.command.duration", metric.WithUnit("s"), metric.WithDescription("How long commands take."))
+	t.duration, _ = meter.Float64Histogram("urdr.command.duration", metric.WithUnit("s"), metric.WithDescription("How long commands take."),
+		metric.WithExplicitBucketBoundaries(durationBuckets...))
 	t.applied, _ = meter.Int64Counter("urdr.events.applied", metric.WithDescription("Events applied by background projections and reactors."))
 	t.failed, _ = meter.Int64Counter("urdr.reactions.failed", metric.WithDescription("Reactions that failed and will be retried."))
 	return t

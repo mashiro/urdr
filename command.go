@@ -263,20 +263,20 @@ func newCommand[S any, C proto.Message](app *App, opts []CommandOption[C], types
 		c.commandID = o.commandID
 	}
 	// Lets Run send scheduled commands of this message type.
-	ok := c.app.engine.Register(c.name, func(ctx context.Context, s store.Scheduled) error {
+	ok := c.app.engine.Register(c.name, func(ctx context.Context, s store.Scheduled) (context.Context, error) {
 		ctx, span := c.app.telemetry.tracer.Start(continuing(ctx, s.TraceContext), "urdr.scheduled "+c.name,
 			trace.WithSpanKind(trace.SpanKindConsumer), trace.WithAttributes(attribute.String("urdr.command", c.name)))
 		defer span.End()
 		m := msg.New().Interface().(C)
 		if err := proto.Unmarshal(s.Data, m); err != nil {
 			fail(span, err)
-			return engine.Failure(err)
+			return ctx, engine.Failure(err)
 		}
 		_, err := c.execute(withOrigin(ctx, s.Origin), m, s.Key, true)
 		if err != nil && !engine.IsDecision(connect.CodeOf(err)) {
 			fail(span, err)
 		}
-		return err
+		return ctx, err
 	})
 	if !ok {
 		panic(fmt.Sprintf("urdr: %s is already bound to a command", c.name))
