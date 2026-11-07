@@ -200,3 +200,9 @@ ALTER TABLE urdr_schedule
     -- request scheduled.
     ADD COLUMN IF NOT EXISTS timer text;
 CREATE UNIQUE INDEX IF NOT EXISTS urdr_schedule_timer ON urdr_schedule (timer);
+
+-- The digest of this file, recorded once it ran, so that Migrate runs it
+-- again only when it changed.
+CREATE TABLE IF NOT EXISTS urdr_schema (
+    digest text NOT NULL
+);

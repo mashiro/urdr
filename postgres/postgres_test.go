@@ -135,6 +135,31 @@ func TestMigrateIsSafeToRunTwiceAtOnce(t *testing.T) {
 	}
 }
 
+// Migrating a database already up to date waits for no process writing
+// to it: its ALTER TABLE and CREATE INDEX statements would, and deadlock
+// with a running process's commands and timers.
+func TestMigrateAgainWaitsForNoWriter(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := pgtest.Pool(t)
+	if err := postgres.New(pool).Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(ctx) }()
+	if _, err := writer.Exec(ctx, `LOCK TABLE urdr_events, urdr_commands, urdr_schedule, urdr_requests IN ROW EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	short, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := postgres.New(pool).Migrate(short, nil); err != nil {
+		t.Fatalf("Migrate while a transaction writes = %v, want it not to wait", err)
+	}
+}
+
 func TestListenTellsWhatChanged(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
