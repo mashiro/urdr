@@ -159,7 +159,9 @@ type CommandOptions_builder struct {
 	NewId bool
 	// The request's uint64 field holding the version the client expects the
 	// stream at, if it has one (urdr.WithExpectedVersion): at another version
-	// the command is Aborted; 0 expects none.
+	// a client's command is Aborted, and a command a reaction sends or a
+	// scheduled one is rejected with FailedPrecondition; 0 sets no
+	// expectation.
 	ExpectedVersion string
 }
 

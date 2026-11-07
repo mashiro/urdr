@@ -164,8 +164,11 @@ func stale[S any](ctx context.Context, e *Engine, c Command[S], version uint64) 
 	if !c.StaleDecides {
 		return Result[S]{Stale: true}, connect.NewError(connect.CodeAborted, msg)
 	}
-	res, err := reject(ctx, e, c, connect.NewError(connect.CodeFailedPrecondition, msg))
-	res.Stale = !res.Replayed
+	rejection := connect.NewError(connect.CodeFailedPrecondition, msg)
+	res, err := reject(ctx, e, c, rejection)
+	// Stale only when the stale rejection was recorded, not when another
+	// outcome replayed or recording it failed.
+	res.Stale = errors.Is(err, rejection)
 	return res, err
 }
 
