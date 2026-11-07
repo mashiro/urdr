@@ -98,8 +98,8 @@ type SubscribeRequest_builder struct {
 	// stream type when empty.
 	StreamTypes []string
 	// Only these events, named "<stream type>.<case of the union>" after
-	// upcasting, e.g. "cart.item_added"; every event of the stream types
-	// when empty.
+	// upcasting, or of the union the stream type is translated into, e.g.
+	// "cart.item_added"; every event of the stream types when empty.
 	Events []string
 }
 
@@ -360,7 +360,8 @@ type Event_builder struct {
 	// The event's global position.
 	Position   uint64
 	RecordedAt *timestamppb.Timestamp
-	// The stream type's event union, e.g. a cart.v1.CartEvent.
+	// The stream type's event union, e.g. a cart.v1.CartEvent, or the union
+	// the application translates it into for other services.
 	Event *anypb.Any
 	// Where the event came from.
 	Metadata *Metadata

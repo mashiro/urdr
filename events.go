@@ -36,6 +36,9 @@ type publication struct {
 	// encode returns a stored event as subscribers get it and its case, or
 	// false when it is not sent.
 	encode func(store.Record) (data []byte, c string, ok bool, err error)
+	// translated is whether encode translates the stream type's union
+	// (Expose), so that what the domain names stays inside.
+	translated bool
 }
 
 func (s *Stream[S, E]) published() publication {
@@ -58,20 +61,25 @@ func (s *Stream[S, E]) published() publication {
 // P, a union of the events other services may rely on: translate turns
 // each event, upcast, into one of P's cases, or reports false to leave the
 // event out. Subscribers get P, and ask for its cases by name, so the
-// stream type's own union can change without changing what they see.
+// stream type's own union can change without changing what they see. The
+// metadata they get leaves out the command and the actor, which name the
+// domain's messages and people; translate puts in P what of them it means
+// to share.
 //
 // An event keeps its stream, version and position, so a subscriber
 // resumes after one as after any other, and a stream's versions have gaps
-// where events are left out. translate runs whenever an event is sent, so
-// it gives the same message for the same envelope and reads nothing else.
-// It panics if P is not a message whose fields are all in one oneof.
+// where events are left out. translate runs for each of the stream type's
+// events a subscription reads, in every subscription, so it gives the same
+// message for the same envelope and reads nothing else. A nil message or
+// one with no case set ends the subscription with Internal. Expose panics
+// if P is not a message whose fields are all in one oneof.
 func Expose[S State[S, E], E, P proto.Message](s *Stream[S, E], translate func(Envelope[E]) (P, bool)) Exposed {
-	var zero P
-	oneof := unionOf(zero.ProtoReflect().Descriptor())
+	oneof := unionOf(descriptorOf[P]())
 	return exposedAs{publication{
-		typ:   s.typ,
-		union: string(oneof.Parent().FullName()),
-		cases: casesOf(oneof),
+		typ:        s.typ,
+		union:      string(oneof.Parent().FullName()),
+		cases:      casesOf(oneof),
+		translated: true,
 		encode: func(r store.Record) ([]byte, string, bool, error) {
 			e, err := s.decode(r)
 			if err != nil {
@@ -84,8 +92,12 @@ func Expose[S State[S, E], E, P proto.Message](s *Stream[S, E], translate func(E
 			if !p.ProtoReflect().IsValid() {
 				return nil, "", false, fmt.Errorf("urdr: translating %s version %d gave a nil %s", r.Stream, r.Version, oneof.Parent().FullName())
 			}
+			c := caseOf(p, oneof)
+			if c == "" {
+				return nil, "", false, fmt.Errorf("urdr: translating %s version %d gave a %s with no case set", r.Stream, r.Version, oneof.Parent().FullName())
+			}
 			data, err := proto.Marshal(p)
-			return data, caseOf(p, oneof), true, err
+			return data, c, true, err
 		},
 	}}
 }
@@ -301,7 +313,12 @@ func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventSe
 		}
 		span.End()
 	}()
-	return stream.Send(urdrv1.SubscribeResponse_builder{Event: adminsvc.EventOf(r, x.union, data)}.Build())
+	e := adminsvc.EventOf(r, x.union, data)
+	if x.translated {
+		e.GetMetadata().SetCommand("")
+		e.GetMetadata().SetActor("")
+	}
+	return stream.Send(urdrv1.SubscribeResponse_builder{Event: e}.Build())
 }
 
 // admin returns a stored event as AdminService returns it: with its

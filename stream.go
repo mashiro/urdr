@@ -52,10 +52,19 @@ func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, 
 	if _, ok := app.streams[typ]; ok {
 		panic(fmt.Sprintf("urdr: stream type %q is already registered", typ))
 	}
-	var zero E
-	oneof := unionOf(zero.ProtoReflect().Descriptor())
+	oneof := unionOf(descriptorOf[E]())
 	app.streams[typ] = oneof
 	return &Stream[S, E]{app: app, typ: typ, oneof: oneof}
+}
+
+// descriptorOf returns the descriptor of the message type M. It panics if
+// M is an interface, such as proto.Message, rather than a message type.
+func descriptorOf[M proto.Message]() protoreflect.MessageDescriptor {
+	var zero M
+	if any(zero) == nil {
+		panic(fmt.Sprintf("urdr: %v is not a message type", reflect.TypeFor[M]()))
+	}
+	return zero.ProtoReflect().Descriptor()
 }
 
 // unionOf returns the oneof of an event union, a message whose fields are

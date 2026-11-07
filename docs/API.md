@@ -833,8 +833,8 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
 `urdr.NewEventService` serves `urdr.v1.EventService`, a Connect streaming RPC
 sending the events of the stream types it exposes, in the order background
 projections see them. A subscriber keeps the position of the last event it
-handled and subscribes after it to resume; each event's union arrives as a
-`google.protobuf.Any`.
+handled and subscribes after it to resume; each event's union (or its
+translation, below) arrives as a `google.protobuf.Any`.
 
 That order is the order in which the events' transactions began, so
 positions are not increasing in it: with concurrent commands, position 7
@@ -859,10 +859,11 @@ for {
 
 A subscription can ask for only some stream types (`stream_types`, e.g.
 `"cart"`) or some events (`events`, as `"<stream type>.<case>"` after
-upcasting, e.g. `"cart.item_added"`). After passing a hundred events in a
+upcasting, or of the translation, e.g. `"cart.item_added"`). After passing a hundred events in a
 row that it leaves out, it sends a `checkpoint` (a position, with no event)
 to resume after, so a subscriber of rare events does not pass over the same
-ones again. Each event carries its metadata (§4). A subscriber can resume
+ones again. Each event carries its metadata (§4), less what a translation
+leaves out (below). A subscriber can resume
 after an event whose stream was deleted since.
 
 From Go, the `subscriber` package does the bookkeeping: it loads and saves
@@ -918,8 +919,9 @@ func publicCart(e urdr.Envelope[*cartv1.CartEvent]) (*cartv1.PublicCartEvent, bo
 		return cartv1.PublicCartEvent_builder{
 			LineRemoved: cartv1.LineRemoved_builder{Sku: e.Event.GetItemRemoved().GetSku()}.Build(),
 		}.Build(), true
+	case cartv1.CartEvent_Created_case: // not for other services
 	}
-	return nil, false // not for other services
+	return nil, false
 }
 
 app.Serve(ctx, ":8080", /* ... */, urdr.ServeEvents(urdr.Expose(carts, publicCart)))
@@ -932,15 +934,23 @@ cases are not theirs to name. The translation takes the event after
 upcasting, with its envelope, and returns `false` to leave an event out:
 the event is not sent and counts towards a checkpoint, and a stream's
 versions have gaps where events are left out. Each event sent keeps its
-stream, version, position and metadata. The translation runs whenever an
-event is sent, to every subscriber and again after a resubscription, and
+stream, version, position, run, correlation id and the position that
+caused it; its metadata leaves out the command and the actor, which name
+the domain's messages and people, and the translation puts in its union
+what of the envelope's `Metadata` it means to share.
+
+The translation runs for each of the stream type's events a subscription
+reads, in every subscription and again after a resubscription, and
 nothing it returns is stored, so it gives the same message for the same
-envelope and reads nothing else; returning a nil message with `true` ends
-the subscription with `Internal`. A translation that needs more than the
-event (a total from the stream's state) is a reactor's work: it sends a
-command to a stream type of its own, which is exposed instead. A stream
-type is exposed once per `EventService`, either as it is or translated;
-naming it twice panics.
+envelope and reads nothing else. A nil message, or one with no case set,
+returned with `true` ends the subscription with `Internal`. A translation
+that needs more than the event (a total from the stream's state) is a
+reactor's work: it sends a command to a stream type of its own, which is
+exposed instead. Several stream types can be translated into one union,
+and `subscriber.Of` for it then gets the events of each.
+
+A stream type is exposed once per `EventService`, as it is or translated;
+naming it twice panics, so a server sends one contract per stream type.
 
 Authorize subscribers with Connect interceptors. A relay to Kafka or similar
 is built on this RPC; urdr does not ship one.

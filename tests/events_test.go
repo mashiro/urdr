@@ -3,8 +3,10 @@ package urdr_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -384,22 +386,59 @@ func TestAnExposedStreamTypeSendsItsTranslation(t *testing.T) {
 	wantCode(t, err, connect.CodeInvalidArgument)
 }
 
-func TestATranslationToNilFailsTheSubscription(t *testing.T) {
+func TestATranslationToNoCaseFailsTheSubscription(t *testing.T) {
 	t.Parallel()
-	ctx := awaitCtx(t)
+	for name, union := range map[string]*testv1.PublicAccountEvent{
+		"nil":     nil,
+		"no case": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := awaitCtx(t)
+			f := newFixture(t)
+			f.migrate(t)
+			client := eventClient(t, f, urdr.Expose(f.accounts, func(urdr.Envelope[*testv1.AccountEvent]) (*testv1.PublicAccountEvent, bool) {
+				return union, true
+			}))
+			deposits(t, f, 1)
+			stream, err := client.Subscribe(ctx, &urdrv1.SubscribeRequest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = stream.Close() }()
+			_, err = stream.Receive()
+			wantCode(t, err, connect.CodeInternal)
+		})
+	}
+}
+
+func TestATranslationLeavesOutTheCommandAndTheActor(t *testing.T) {
+	t.Parallel()
+	ctx := urdr.WithCorrelationID(urdr.WithActor(awaitCtx(t), "alice"), "request-1")
 	f := newFixture(t)
 	f.migrate(t)
-	client := eventClient(t, f, urdr.Expose(f.accounts, func(urdr.Envelope[*testv1.AccountEvent]) (*testv1.PublicAccountEvent, bool) {
-		return nil, true
-	}))
-	deposits(t, f, 1)
-	stream, err := client.Subscribe(ctx, &urdrv1.SubscribeRequest{})
+	deposited, err := f.deposit.Execute(ctx, depositReq("1", 5))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = stream.Close() }()
-	_, err = stream.Receive()
-	wantCode(t, err, connect.CodeInternal)
+	for _, x := range []urdr.Exposed{f.accounts, urdr.Expose(f.accounts, publicAccount)} {
+		stream, err := eventClient(t, f, x).Subscribe(ctx, &urdrv1.SubscribeRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = stream.Close() }()
+		m := receive(t, stream, 1)[0].GetMetadata()
+		if _, asStored := x.(*urdr.Stream[Account, *testv1.AccountEvent]); asStored {
+			if m.GetCommand() == "" || m.GetActor() != "alice" {
+				t.Errorf("metadata as stored = %v, want the command and alice", m)
+			}
+		} else if m.GetCommand() != "" || m.GetActor() != "" {
+			t.Errorf("metadata translated = %v, want no command or actor", m)
+		}
+		if m.GetCorrelationId() != "request-1" || m.GetRunId() == "" {
+			t.Errorf("metadata = %v, want the correlation id and the run (event at %d)", m, deposited.Position)
+		}
+	}
 }
 
 func TestExposingMisusePanics(t *testing.T) {
@@ -409,6 +448,11 @@ func TestExposingMisusePanics(t *testing.T) {
 		urdr.Expose(f.accounts, func(urdr.Envelope[*testv1.AccountEvent]) (*testv1.Opened, bool) { return nil, false })
 	}); v == nil {
 		t.Error("Expose into a message that is not a union did not panic")
+	}
+	if v := panics(func() {
+		urdr.Expose(f.accounts, func(urdr.Envelope[*testv1.AccountEvent]) (proto.Message, bool) { return nil, false })
+	}); v == nil || !strings.Contains(fmt.Sprint(v), "not a message type") {
+		t.Errorf("Expose into proto.Message panicked with %v, want that it is not a message type", v)
 	}
 	if v := panics(func() {
 		urdr.NewEventService(f.app, f.accounts, urdr.Expose(f.accounts, publicAccount))
