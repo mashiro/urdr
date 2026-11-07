@@ -35,8 +35,8 @@ export type SubscribeRequest = Message<"urdr.v1.SubscribeRequest"> & {
 
   /**
    * Only these events, named "<stream type>.<case of the union>" after
-   * upcasting, e.g. "cart.item_added"; every event of the stream types
-   * when empty.
+   * upcasting, or of the union the stream type is translated into, e.g.
+   * "cart.item_added"; every event of the stream types when empty.
    *
    * @generated from field: repeated string events = 3;
    */
@@ -118,7 +118,8 @@ export type Event = Message<"urdr.v1.Event"> & {
   recordedAt?: Timestamp | undefined;
 
   /**
-   * The stream type's event union, e.g. a cart.v1.CartEvent.
+   * The stream type's event union, e.g. a cart.v1.CartEvent, or the union
+   * the application translates it into for other services.
    *
    * @generated from field: google.protobuf.Any event = 6;
    */
@@ -147,7 +148,8 @@ export const EventSchema: GenMessage<Event> = /*@__PURE__*/
  */
 export type Metadata = Message<"urdr.v1.Metadata"> & {
   /**
-   * The full name of the command message that appended the event.
+   * The full name of the command message that appended the event; empty in
+   * an event the application translates for other services.
    *
    * @generated from field: string command = 1;
    */
@@ -177,7 +179,8 @@ export type Metadata = Message<"urdr.v1.Metadata"> & {
   correlationId: string;
 
   /**
-   * Who acted, as the application names them, or empty.
+   * Who acted, as the application names them, or empty; always empty in an
+   * event the application translates for other services.
    *
    * @generated from field: string actor = 5;
    */

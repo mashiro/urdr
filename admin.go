@@ -24,10 +24,10 @@ var _ adminsvc.App = (*adminApp)(nil)
 
 // newAdminService returns the AdminService of the App, reading the streams
 // of the stream types it exposes.
-func newAdminService(app *App, streams ...Exposed) *adminsvc.Service {
+func newAdminService(app *App, streams ...Readable) *adminsvc.Service {
 	exposed := map[string]exposure{}
 	for _, s := range streams {
-		x := s.exposed()
+		x := s.readable()
 		exposed[x.typ] = x
 	}
 	return adminsvc.New(app.engine.Store, &adminApp{app: app, streams: exposed})

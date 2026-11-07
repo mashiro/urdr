@@ -98,8 +98,8 @@ type SubscribeRequest_builder struct {
 	// stream type when empty.
 	StreamTypes []string
 	// Only these events, named "<stream type>.<case of the union>" after
-	// upcasting, e.g. "cart.item_added"; every event of the stream types
-	// when empty.
+	// upcasting, or of the union the stream type is translated into, e.g.
+	// "cart.item_added"; every event of the stream types when empty.
 	Events []string
 }
 
@@ -360,7 +360,8 @@ type Event_builder struct {
 	// The event's global position.
 	Position   uint64
 	RecordedAt *timestamppb.Timestamp
-	// The stream type's event union, e.g. a cart.v1.CartEvent.
+	// The stream type's event union, e.g. a cart.v1.CartEvent, or the union
+	// the application translates it into for other services.
 	Event *anypb.Any
 	// Where the event came from.
 	Metadata *Metadata
@@ -476,7 +477,8 @@ func (x *Metadata) SetActor(v string) {
 type Metadata_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	// The full name of the command message that appended the event.
+	// The full name of the command message that appended the event; empty in
+	// an event the application translates for other services.
 	Command string
 	// The run of the command that appended the event: events appended
 	// together share it.
@@ -486,7 +488,8 @@ type Metadata_builder struct {
 	CausedBy uint64
 	// Shared by everything that follows from one request.
 	CorrelationId string
-	// Who acted, as the application names them, or empty.
+	// Who acted, as the application names them, or empty; always empty in an
+	// event the application translates for other services.
 	Actor string
 }
 
