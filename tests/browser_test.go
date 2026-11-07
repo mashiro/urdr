@@ -195,7 +195,13 @@ func TestCORSRefusesWhatIsNotAnOrigin(t *testing.T) {
 		{"ftp://app.example.com"},
 		{"https://app.*.example.com"},
 		{"https://app.example.com:port"},
-		{"https://app.example.com", "*"},
+		{"https://app.example.com:443"},
+		{"http://app.example.com:80"},
+		{"http://localhost:08080"},
+		{"http://localhost:0"},
+		{"http://[::1"},
+		{"http://[nope]:8080"},
+		{"http://[::1]/"},
 	} {
 		func() {
 			defer func() {
@@ -206,5 +212,41 @@ func TestCORSRefusesWhatIsNotAnOrigin(t *testing.T) {
 			urdr.CORS(origins...)
 		}()
 	}
-	urdr.CORS("https://*.example.com", "http://localhost:5173", "http://127.0.0.1:8080")
+	urdr.CORS("https://*.example.com", "http://localhost:5173", "http://127.0.0.1:8080", "http://[::1]:5173", "https://[::1]")
+
+	// "*" among other origins, in one CORS or two, panics when the server
+	// is made.
+	f := newFixture(t)
+	for _, opts := range [][]urdr.ServeOption{
+		{urdr.CORS("https://app.example.com", "*")},
+		{urdr.CORS("https://app.example.com"), urdr.CORS("*")},
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Error("Handler with \"*\" among other origins did not panic")
+				}
+			}()
+			f.app.Handler(opts...)
+		}()
+	}
+}
+
+// CORS given again adds its origins.
+func TestCORSGivenAgainAddsItsOrigins(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.migrate(t)
+	srv := httptest.NewServer(f.app.Handler(urdr.ServeEvents(f.accounts),
+		urdr.CORS("https://app.example.com"), urdr.CORS("http://localhost:5173")))
+	t.Cleanup(srv.Close)
+	for _, origin := range []string{"https://app.example.com", "http://localhost:5173"} {
+		res, _ := get(t, srv, http.MethodOptions, "/"+urdrv1connect.EventServiceName+"/Subscribe", http.Header{
+			"Origin":                        {origin},
+			"Access-Control-Request-Method": {"POST"},
+		})
+		if res.Header.Get("Access-Control-Allow-Origin") != origin {
+			t.Errorf("preflight from %s = %v, want it allowed", origin, res.Header)
+		}
+	}
 }
