@@ -101,10 +101,10 @@ func TestGeneratesTheTestProto(t *testing.T) {
 		"func BindAccountServiceCommands[s1, s2, s3 any](",
 		"func RespondAccountServiceDeposit[S any](",
 		"func NewAccountServiceDepositCommandWith[S urdr.State[S, E], E proto.Message, I any](",
-		"opts ...urdr.CommandOption[*DepositRequest]",
+		"urdrOpts ...urdr.CommandOption[*DepositRequest]",
 		// Open makes up an id (new_id) and answers with it (account_id).
 		"urdr.WithNewID[*OpenRequest](urdr.NewID)",
-		"res.SetAccountId(r.ID)",
+		"urdrResponse.SetAccountId(urdrResult.ID)",
 		"func (b Deposited_builder) AccountEvent() *AccountEvent {",
 		"func (x *Withdrawn) AccountEvent() *AccountEvent {",
 	} {
@@ -149,7 +149,7 @@ func TestTheOptionNamesTheResponseFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
-	if !strings.Contains(code, "res.SetAccountVersion(r.Version)") {
+	if !strings.Contains(code, "urdrResponse.SetAccountVersion(urdrResult.Version)") {
 		t.Error("RespondAccountServiceDeposit does not answer with account_version")
 	}
 	// Withdraw's response has no version field by default, so it gets no
@@ -169,11 +169,11 @@ func TestTheOptionNamesTheResponseIDField(t *testing.T) {
 		t.Fatal(err)
 	}
 	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
-	if !strings.Contains(code, "res.SetId(r.ID)") {
+	if !strings.Contains(code, "urdrResponse.SetId(urdrResult.ID)") {
 		t.Error("RespondOpen does not answer with id")
 	}
 	// Deposit's response has no account_id, so its Respond answers without one.
-	if strings.Contains(code, "res.SetAccountId(r.ID)") {
+	if strings.Contains(code, "urdrResponse.SetAccountId(urdrResult.ID)") {
 		t.Error("a Respond answers with an id its response has no field for")
 	}
 }
@@ -290,5 +290,147 @@ func TestResponseCoordinatesMustCoexist(t *testing.T) {
 				t.Fatalf("error = %v, want incompatible response coordinates", err)
 			}
 		})
+	}
+}
+
+func queryOption(f *descriptorpb.FileDescriptorProto, rpc string) *urdrv1.QueryOptions {
+	for _, m := range f.GetService()[0].GetMethod() {
+		if m.GetName() == rpc {
+			return proto.GetExtension(m.GetOptions(), urdrv1.E_Query).(*urdrv1.QueryOptions)
+		}
+	}
+	panic("no rpc " + rpc)
+}
+
+func TestGeneratesTheQueries(t *testing.T) {
+	out, err := run(t, func(*descriptorpb.FileDescriptorProto) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
+	for _, want := range []string{
+		"return urdr.StateQuery(urdrStream, (*GetAccountRequest).GetAccountId, urdrRead, urdr.WithResponseVersion((*GetAccountResponse).SetVersion))",
+		"return urdr.AwaitQuery(urdrProjection, (*ListLedgerRequest).GetAfter, urdrQuery)",
+		"func BindAccountServiceQueries(getAccountQuery urdr.Handler[*GetAccountRequest, *GetAccountResponse], listLedgerQuery urdr.Handler[*ListLedgerRequest, *ListLedgerResponse]) AccountServiceQueries {",
+		"func (q AccountServiceQueries) ListLedger(ctx context.Context, req *ListLedgerRequest) (*ListLedgerResponse, error) {",
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("the generated code has no %q", want)
+		}
+	}
+}
+
+func TestAStateQueryWithoutAVersionFieldAnswersWithoutIt(t *testing.T) {
+	out, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
+		fields := message(f, "GetAccountResponse").GetField()
+		fields[2].Name, fields[2].JsonName = proto.String("revision"), proto.String("revision")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
+	if !strings.Contains(code, "return urdr.StateQuery(urdrStream, (*GetAccountRequest).GetAccountId, urdrRead)\n") {
+		t.Error("GetAccount answers with a version field it has not")
+	}
+	out, err = run(t, func(f *descriptorpb.FileDescriptorProto) {
+		fields := message(f, "GetAccountResponse").GetField()
+		fields[2].Name, fields[2].JsonName = proto.String("revision"), proto.String("revision")
+		queryOption(f, "GetAccount").SetVersion("revision")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := out["internal/gen/urdrtest/v1/account.urdr.go"]; !strings.Contains(code, "urdr.WithResponseVersion((*GetAccountResponse).SetRevision)") {
+		t.Error("GetAccount does not answer with the version field its option names")
+	}
+}
+
+func TestQueryOptionErrors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		edit func(*descriptorpb.FileDescriptorProto)
+		want string
+	}{
+		"neither": {func(f *descriptorpb.FileDescriptorProto) {
+			queryOption(f, "GetAccount").SetStreamId("")
+		}, "names stream_id or after"},
+		"both": {func(f *descriptorpb.FileDescriptorProto) {
+			queryOption(f, "ListLedger").SetStreamId("account_id")
+		}, "not both"},
+		"a stream id that is not a string": {func(f *descriptorpb.FileDescriptorProto) {
+			queryOption(f, "ListLedger").SetAfter("")
+			queryOption(f, "ListLedger").SetStreamId("page_size")
+		}, "is not a string"},
+		"an after that is not a uint64": {func(f *descriptorpb.FileDescriptorProto) {
+			queryOption(f, "ListLedger").SetAfter("page_size")
+		}, "is not a uint64"},
+		"a missing after": {func(f *descriptorpb.FileDescriptorProto) {
+			queryOption(f, "ListLedger").SetAfter("position")
+		}, `no field "position"`},
+		"a version without a stream": {func(f *descriptorpb.FileDescriptorProto) {
+			queryOption(f, "ListLedger").SetVersion("version")
+		}, "version is for a query on a stream's state"},
+		"a command and a query": {func(f *descriptorpb.FileDescriptorProto) {
+			for _, m := range f.GetService()[0].GetMethod() {
+				if m.GetName() == "Deposit" {
+					proto.SetExtension(m.GetOptions(), urdrv1.E_Query, urdrv1.QueryOptions_builder{StreamId: "account_id"}.Build())
+				}
+			}
+		}, "a command or a query, not both"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := run(t, tc.edit)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want one saying %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestAnRPCNamedAfterAnotherRPCsHandlerIsRefused(t *testing.T) {
+	_, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
+		for _, m := range f.GetService()[0].GetMethod() {
+			if m.GetName() == "ListLedger" {
+				m.Name = proto.String("GetAccountHandler")
+			}
+		}
+	})
+	if err == nil || !strings.Contains(err.Error(), "GetAccountHandler takes the name of the field serving GetAccount") {
+		t.Errorf("err = %v, want one naming the clash", err)
+	}
+}
+
+func TestAServiceWithOnlyQueries(t *testing.T) {
+	out, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
+		svc := f.GetService()[0]
+		var queries []*descriptorpb.MethodDescriptorProto
+		for _, m := range svc.GetMethod() {
+			if proto.HasExtension(m.GetOptions(), urdrv1.E_Query) {
+				queries = append(queries, m)
+			}
+		}
+		svc.Method = queries
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
+	if strings.Contains(code, "AccountServiceCommands") || !strings.Contains(code, "func BindAccountServiceQueries(") {
+		t.Error("a service with only queries gets the commands' struct, or no queries' struct")
+	}
+	if _, err := parser.ParseFile(token.NewFileSet(), "account.urdr.go", code, 0); err != nil {
+		t.Errorf("the generated code does not parse: %v", err)
+	}
+}
+
+func TestAnUnmarkedRPCNamedAfterAHandlerIsLeftAlone(t *testing.T) {
+	_, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
+		for _, m := range f.GetService()[0].GetMethod() {
+			if m.GetName() == "ListLedger" {
+				m.Name, m.Options = proto.String("GetAccountHandler"), nil
+			}
+		}
+	})
+	if err != nil {
+		t.Error(err)
 	}
 }

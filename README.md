@@ -24,6 +24,10 @@ subscriptions over Connect, and telemetry.
   command's transaction, so clients read their own writes at once, and a
   `UNIQUE` constraint keeps a value unique across streams) or in the
   background (it may lag, and a query can wait for a command's position).
+- **Queries from the proto**: a query answers from a stream's current
+  state without a projection, or from a background projection after the
+  client's command, wired from an option as commands are; lists are read
+  a page at a time by key.
 - **Reactors** for side effects and process managers: at-least-once
   delivery, commands with ids derived from the event, timers, optional
   partitions by stream.
@@ -55,7 +59,12 @@ service CartService {
   rpc AddItem(AddItemRequest) returns (AddItemResponse) {
     option (urdr.v1.command) = {stream_id: "cart_id", command_id: "command_id"};
   }
-  rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
+  rpc GetCart(GetCartRequest) returns (GetCartResponse) {
+    option (urdr.v1.query) = {stream_id: "cart_id"};
+  }
+  rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse) {
+    option (urdr.v1.query) = {after: "after"};
+  }
 }
 
 message CartEvent {
@@ -107,8 +116,10 @@ server := &Server{
 		cartv1.NewCartServiceAddItemCommand(carts, Cart.AddItem),
 		cartv1.NewCartServiceRemoveItemCommand(carts, Cart.RemoveItem),
 	),
-	totals: totals,
-	db:     app.DB(),
+	CartServiceQueries: cartv1.BindCartServiceQueries(
+		cartv1.NewCartServiceGetCartQuery(carts, Cart.Get), // from the cart's state
+		cartv1.NewCartServiceGetTotalsQuery(totals, getTotals(app.DB())), // after the client's command
+	),
 }
 err := app.Serve(ctx, ":8080", cartv1connect.ServeCartService(server), urdr.ServeEvents(carts))
 ```

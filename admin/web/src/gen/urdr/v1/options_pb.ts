@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/options.proto.
  */
 export const file_urdr_v1_options: GenFile = /*@__PURE__*/
-  fileDesc("ChV1cmRyL3YxL29wdGlvbnMucHJvdG8SB3VyZHIudjEidgoOQ29tbWFuZE9wdGlvbnMSEQoJc3RyZWFtX2lkGAEgASgJEhIKCmNvbW1hbmRfaWQYAiABKAkSDwoHdmVyc2lvbhgDIAEoCRIQCghwb3NpdGlvbhgEIAEoCRIKCgJpZBgFIAEoCRIOCgZuZXdfaWQYBiABKAg6UwoHY29tbWFuZBIeLmdvb2dsZS5wcm90b2J1Zi5NZXRob2RPcHRpb25zGJaMAyABKAsyFy51cmRyLnYxLkNvbW1hbmRPcHRpb25zUgdjb21tYW5kOjkKBmV2ZW50cxIfLmdvb2dsZS5wcm90b2J1Zi5NZXNzYWdlT3B0aW9ucxiXjAMgASgIUgZldmVudHNCLFoqZ2l0aHViLmNvbS9tYXNoaXJvL3VyZHIvZ2VuL3VyZHIvdjE7dXJkcnYxYgZwcm90bzM", [file_google_protobuf_descriptor]);
+  fileDesc("ChV1cmRyL3YxL29wdGlvbnMucHJvdG8SB3VyZHIudjEidgoOQ29tbWFuZE9wdGlvbnMSEQoJc3RyZWFtX2lkGAEgASgJEhIKCmNvbW1hbmRfaWQYAiABKAkSDwoHdmVyc2lvbhgDIAEoCRIQCghwb3NpdGlvbhgEIAEoCRIKCgJpZBgFIAEoCRIOCgZuZXdfaWQYBiABKAgiQQoMUXVlcnlPcHRpb25zEhEKCXN0cmVhbV9pZBgBIAEoCRINCgVhZnRlchgCIAEoCRIPCgd2ZXJzaW9uGAMgASgJOlMKB2NvbW1hbmQSHi5nb29nbGUucHJvdG9idWYuTWV0aG9kT3B0aW9ucxiWjAMgASgLMhcudXJkci52MS5Db21tYW5kT3B0aW9uc1IHY29tbWFuZDpNCgVxdWVyeRIeLmdvb2dsZS5wcm90b2J1Zi5NZXRob2RPcHRpb25zGJiMAyABKAsyFS51cmRyLnYxLlF1ZXJ5T3B0aW9uc1IFcXVlcnk6OQoGZXZlbnRzEh8uZ29vZ2xlLnByb3RvYnVmLk1lc3NhZ2VPcHRpb25zGJeMAyABKAhSBmV2ZW50c0IsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw", [file_google_protobuf_descriptor]);
 
 /**
  * How protoc-gen-urdr binds a command RPC.
@@ -75,12 +75,60 @@ export const CommandOptionsSchema: GenMessage<CommandOptions> = /*@__PURE__*/
   messageDesc(file_urdr_v1_options, 0);
 
 /**
+ * How protoc-gen-urdr binds a query RPC: answering from the state of a
+ * stream (stream_id), or from a background projection's tables once it has
+ * applied a command's event (after). It names one of the two.
+ *
+ * @generated from message urdr.v1.QueryOptions
+ */
+export type QueryOptions = Message<"urdr.v1.QueryOptions"> & {
+  /**
+   * The request's string field naming the stream whose state answers it,
+   * e.g. "cart_id" (urdr.StateQuery).
+   *
+   * @generated from field: string stream_id = 1;
+   */
+  streamId: string;
+
+  /**
+   * The request's uint64 field holding the position to wait for, e.g.
+   * "after" (urdr.AwaitQuery).
+   *
+   * @generated from field: string after = 2;
+   */
+  after: string;
+
+  /**
+   * With stream_id, the response's uint64 field for the stream's version
+   * ("version" when the response has one).
+   *
+   * @generated from field: string version = 3;
+   */
+  version: string;
+};
+
+/**
+ * Describes the message urdr.v1.QueryOptions.
+ * Use `create(QueryOptionsSchema)` to create a new message.
+ */
+export const QueryOptionsSchema: GenMessage<QueryOptions> = /*@__PURE__*/
+  messageDesc(file_urdr_v1_options, 1);
+
+/**
  * Marks an RPC as a command, for protoc-gen-urdr to bind.
  *
  * @generated from extension: urdr.v1.CommandOptions command = 50710;
  */
 export const command: GenExtension<MethodOptions, CommandOptions> = /*@__PURE__*/
   extDesc(file_urdr_v1_options, 0);
+
+/**
+ * Marks an RPC as a query, for protoc-gen-urdr to bind.
+ *
+ * @generated from extension: urdr.v1.QueryOptions query = 50712;
+ */
+export const query: GenExtension<MethodOptions, QueryOptions> = /*@__PURE__*/
+  extDesc(file_urdr_v1_options, 1);
 
 /**
  * Marks a message as a stream type's event union (one oneof holding every
@@ -90,5 +138,5 @@ export const command: GenExtension<MethodOptions, CommandOptions> = /*@__PURE__*
  * @generated from extension: bool events = 50711;
  */
 export const events: GenExtension<MessageOptions, boolean> = /*@__PURE__*/
-  extDesc(file_urdr_v1_options, 1);
+  extDesc(file_urdr_v1_options, 2);
 

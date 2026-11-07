@@ -34,6 +34,8 @@ const (
 	CartServiceGetCartProcedure = "/cart.v1.CartService/GetCart"
 	// CartServiceGetTotalsProcedure is the procedure name of the CartService's GetTotals RPC.
 	CartServiceGetTotalsProcedure = "/cart.v1.CartService/GetTotals"
+	// CartServiceListCartsProcedure is the procedure name of the CartService's ListCarts RPC.
+	CartServiceListCartsProcedure = "/cart.v1.CartService/ListCarts"
 )
 
 var (
@@ -72,6 +74,13 @@ var (
 			Procedure:  CartServiceGetTotalsProcedure,
 		}
 	})
+	cartServiceListCartsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_cart_v1_cart_proto.Services().ByName("CartService").Methods().ByName("ListCarts"),
+			Procedure:  CartServiceListCartsProcedure,
+		}
+	})
 )
 
 // CartServiceClient is a client for the cart.v1.CartService service.
@@ -79,8 +88,14 @@ type CartServiceClient interface {
 	CreateCart(context.Context, *v1.CreateCartRequest) (*v1.CreateCartResponse, error)
 	AddItem(context.Context, *v1.AddItemRequest) (*v1.AddItemResponse, error)
 	RemoveItem(context.Context, *v1.RemoveItemRequest) (*v1.RemoveItemResponse, error)
+	// Reads the cart's state: current once a command on it returned.
 	GetCart(context.Context, *v1.GetCartRequest) (*v1.GetCartResponse, error)
+	// Reads the totals the background projection keeps, after a command's
+	// event when the request names its position.
 	GetTotals(context.Context, *v1.GetTotalsRequest) (*v1.GetTotalsResponse, error)
+	// Lists the carts holding items, a page at a time, from the lines the
+	// inline projection keeps.
+	ListCarts(context.Context, *v1.ListCartsRequest) (*v1.ListCartsResponse, error)
 }
 
 // NewCartServiceClient constructs a client for the cart.v1.CartService service. Multiple service
@@ -94,8 +109,14 @@ type CartServiceHandler interface {
 	CreateCart(context.Context, *v1.CreateCartRequest) (*v1.CreateCartResponse, error)
 	AddItem(context.Context, *v1.AddItemRequest) (*v1.AddItemResponse, error)
 	RemoveItem(context.Context, *v1.RemoveItemRequest) (*v1.RemoveItemResponse, error)
+	// Reads the cart's state: current once a command on it returned.
 	GetCart(context.Context, *v1.GetCartRequest) (*v1.GetCartResponse, error)
+	// Reads the totals the background projection keeps, after a command's
+	// event when the request names its position.
 	GetTotals(context.Context, *v1.GetTotalsRequest) (*v1.GetTotalsResponse, error)
+	// Lists the carts holding items, a page at a time, from the lines the
+	// inline projection keeps.
+	ListCarts(context.Context, *v1.ListCartsRequest) (*v1.ListCartsResponse, error)
 }
 
 // RegisterCartServiceHandler registers svc as the cart.v1.CartService implementation on server.
@@ -107,6 +128,7 @@ func RegisterCartServiceHandler(server *connect.Server, svc CartServiceHandler) 
 		connect.Method{Spec: cartServiceRemoveItemSpec(), Handler: adapter.removeItem},
 		connect.Method{Spec: cartServiceGetCartSpec(), Handler: adapter.getCart},
 		connect.Method{Spec: cartServiceGetTotalsSpec(), Handler: adapter.getTotals},
+		connect.Method{Spec: cartServiceListCartsSpec(), Handler: adapter.listCarts},
 	)
 }
 
@@ -131,6 +153,10 @@ func (UnimplementedCartServiceHandler) GetCart(context.Context, *v1.GetCartReque
 
 func (UnimplementedCartServiceHandler) GetTotals(context.Context, *v1.GetTotalsRequest) (*v1.GetTotalsResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "cart.v1.CartService.GetTotals is not implemented")
+}
+
+func (UnimplementedCartServiceHandler) ListCarts(context.Context, *v1.ListCartsRequest) (*v1.ListCartsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "cart.v1.CartService.ListCarts is not implemented")
 }
 
 type cartServiceClient struct {
@@ -172,6 +198,14 @@ func (c *cartServiceClient) GetCart(ctx context.Context, req *v1.GetCartRequest)
 func (c *cartServiceClient) GetTotals(ctx context.Context, req *v1.GetTotalsRequest) (*v1.GetTotalsResponse, error) {
 	var res v1.GetTotalsResponse
 	if err := c.client.CallUnary(ctx, cartServiceGetTotalsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *cartServiceClient) ListCarts(ctx context.Context, req *v1.ListCartsRequest) (*v1.ListCartsResponse, error) {
+	var res v1.ListCartsResponse
+	if err := c.client.CallUnary(ctx, cartServiceListCartsSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -233,6 +267,18 @@ func (h cartServiceHandler) getTotals(ctx context.Context, _ connect.Spec, strea
 		return err
 	}
 	res, err := h.svc.GetTotals(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h cartServiceHandler) listCarts(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListCartsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListCarts(ctx, &req)
 	if err != nil {
 		return err
 	}

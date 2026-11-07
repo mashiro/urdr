@@ -160,6 +160,100 @@ func (b0 CommandOptions_builder) Build() *CommandOptions {
 	return m0
 }
 
+// How protoc-gen-urdr binds a query RPC: answering from the state of a
+// stream (stream_id), or from a background projection's tables once it has
+// applied a command's event (after). It names one of the two.
+type QueryOptions struct {
+	state               protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_StreamId string                 `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3"`
+	xxx_hidden_After    string                 `protobuf:"bytes,2,opt,name=after,proto3"`
+	xxx_hidden_Version  string                 `protobuf:"bytes,3,opt,name=version,proto3"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *QueryOptions) Reset() {
+	*x = QueryOptions{}
+	mi := &file_urdr_v1_options_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryOptions) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryOptions) ProtoMessage() {}
+
+func (x *QueryOptions) ProtoReflect() protoreflect.Message {
+	mi := &file_urdr_v1_options_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *QueryOptions) GetStreamId() string {
+	if x != nil {
+		return x.xxx_hidden_StreamId
+	}
+	return ""
+}
+
+func (x *QueryOptions) GetAfter() string {
+	if x != nil {
+		return x.xxx_hidden_After
+	}
+	return ""
+}
+
+func (x *QueryOptions) GetVersion() string {
+	if x != nil {
+		return x.xxx_hidden_Version
+	}
+	return ""
+}
+
+func (x *QueryOptions) SetStreamId(v string) {
+	x.xxx_hidden_StreamId = v
+}
+
+func (x *QueryOptions) SetAfter(v string) {
+	x.xxx_hidden_After = v
+}
+
+func (x *QueryOptions) SetVersion(v string) {
+	x.xxx_hidden_Version = v
+}
+
+type QueryOptions_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	// The request's string field naming the stream whose state answers it,
+	// e.g. "cart_id" (urdr.StateQuery).
+	StreamId string
+	// The request's uint64 field holding the position to wait for, e.g.
+	// "after" (urdr.AwaitQuery).
+	After string
+	// With stream_id, the response's uint64 field for the stream's version
+	// ("version" when the response has one).
+	Version string
+}
+
+func (b0 QueryOptions_builder) Build() *QueryOptions {
+	m0 := &QueryOptions{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_StreamId = b.StreamId
+	x.xxx_hidden_After = b.After
+	x.xxx_hidden_Version = b.Version
+	return m0
+}
+
 var file_urdr_v1_options_proto_extTypes = []protoimpl.ExtensionInfo{
 	{
 		ExtendedType:  (*descriptorpb.MethodOptions)(nil),
@@ -167,6 +261,14 @@ var file_urdr_v1_options_proto_extTypes = []protoimpl.ExtensionInfo{
 		Field:         50710,
 		Name:          "urdr.v1.command",
 		Tag:           "bytes,50710,opt,name=command",
+		Filename:      "urdr/v1/options.proto",
+	},
+	{
+		ExtendedType:  (*descriptorpb.MethodOptions)(nil),
+		ExtensionType: (*QueryOptions)(nil),
+		Field:         50712,
+		Name:          "urdr.v1.query",
+		Tag:           "bytes,50712,opt,name=query",
 		Filename:      "urdr/v1/options.proto",
 	},
 	{
@@ -185,6 +287,10 @@ var (
 	//
 	// optional urdr.v1.CommandOptions command = 50710;
 	E_Command = &file_urdr_v1_options_proto_extTypes[0]
+	// Marks an RPC as a query, for protoc-gen-urdr to bind.
+	//
+	// optional urdr.v1.QueryOptions query = 50712;
+	E_Query = &file_urdr_v1_options_proto_extTypes[1]
 )
 
 // Extension fields to descriptorpb.MessageOptions.
@@ -194,7 +300,7 @@ var (
 	// in the union.
 	//
 	// optional bool events = 50711;
-	E_Events = &file_urdr_v1_options_proto_extTypes[1]
+	E_Events = &file_urdr_v1_options_proto_extTypes[2]
 )
 
 var File_urdr_v1_options_proto protoreflect.FileDescriptor
@@ -209,25 +315,33 @@ const file_urdr_v1_options_proto_rawDesc = "" +
 	"\aversion\x18\x03 \x01(\tR\aversion\x12\x1a\n" +
 	"\bposition\x18\x04 \x01(\tR\bposition\x12\x0e\n" +
 	"\x02id\x18\x05 \x01(\tR\x02id\x12\x15\n" +
-	"\x06new_id\x18\x06 \x01(\bR\x05newId:S\n" +
-	"\acommand\x12\x1e.google.protobuf.MethodOptions\x18\x96\x8c\x03 \x01(\v2\x17.urdr.v1.CommandOptionsR\acommand:9\n" +
+	"\x06new_id\x18\x06 \x01(\bR\x05newId\"[\n" +
+	"\fQueryOptions\x12\x1b\n" +
+	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x14\n" +
+	"\x05after\x18\x02 \x01(\tR\x05after\x12\x18\n" +
+	"\aversion\x18\x03 \x01(\tR\aversion:S\n" +
+	"\acommand\x12\x1e.google.protobuf.MethodOptions\x18\x96\x8c\x03 \x01(\v2\x17.urdr.v1.CommandOptionsR\acommand:M\n" +
+	"\x05query\x12\x1e.google.protobuf.MethodOptions\x18\x98\x8c\x03 \x01(\v2\x15.urdr.v1.QueryOptionsR\x05query:9\n" +
 	"\x06events\x12\x1f.google.protobuf.MessageOptions\x18\x97\x8c\x03 \x01(\bR\x06eventsB\x84\x01\n" +
 	"\vcom.urdr.v1B\fOptionsProtoP\x01Z*github.com/mashiro/urdr/gen/urdr/v1;urdrv1\xa2\x02\x03UXX\xaa\x02\aUrdr.V1\xca\x02\aUrdr\\V1\xe2\x02\x13Urdr\\V1\\GPBMetadata\xea\x02\bUrdr::V1b\x06proto3"
 
-var file_urdr_v1_options_proto_msgTypes = make([]protoimpl.MessageInfo, 1)
+var file_urdr_v1_options_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
 var file_urdr_v1_options_proto_goTypes = []any{
 	(*CommandOptions)(nil),              // 0: urdr.v1.CommandOptions
-	(*descriptorpb.MethodOptions)(nil),  // 1: google.protobuf.MethodOptions
-	(*descriptorpb.MessageOptions)(nil), // 2: google.protobuf.MessageOptions
+	(*QueryOptions)(nil),                // 1: urdr.v1.QueryOptions
+	(*descriptorpb.MethodOptions)(nil),  // 2: google.protobuf.MethodOptions
+	(*descriptorpb.MessageOptions)(nil), // 3: google.protobuf.MessageOptions
 }
 var file_urdr_v1_options_proto_depIdxs = []int32{
-	1, // 0: urdr.v1.command:extendee -> google.protobuf.MethodOptions
-	2, // 1: urdr.v1.events:extendee -> google.protobuf.MessageOptions
-	0, // 2: urdr.v1.command:type_name -> urdr.v1.CommandOptions
-	3, // [3:3] is the sub-list for method output_type
-	3, // [3:3] is the sub-list for method input_type
-	2, // [2:3] is the sub-list for extension type_name
-	0, // [0:2] is the sub-list for extension extendee
+	2, // 0: urdr.v1.command:extendee -> google.protobuf.MethodOptions
+	2, // 1: urdr.v1.query:extendee -> google.protobuf.MethodOptions
+	3, // 2: urdr.v1.events:extendee -> google.protobuf.MessageOptions
+	0, // 3: urdr.v1.command:type_name -> urdr.v1.CommandOptions
+	1, // 4: urdr.v1.query:type_name -> urdr.v1.QueryOptions
+	5, // [5:5] is the sub-list for method output_type
+	5, // [5:5] is the sub-list for method input_type
+	3, // [3:5] is the sub-list for extension type_name
+	0, // [0:3] is the sub-list for extension extendee
 	0, // [0:0] is the sub-list for field type_name
 }
 
@@ -242,8 +356,8 @@ func file_urdr_v1_options_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_urdr_v1_options_proto_rawDesc), len(file_urdr_v1_options_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   1,
-			NumExtensions: 2,
+			NumMessages:   2,
+			NumExtensions: 3,
 			NumServices:   0,
 		},
 		GoTypes:           file_urdr_v1_options_proto_goTypes,

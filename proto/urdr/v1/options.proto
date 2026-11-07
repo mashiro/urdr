@@ -9,6 +9,8 @@ option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
 extend google.protobuf.MethodOptions {
   // Marks an RPC as a command, for protoc-gen-urdr to bind.
   CommandOptions command = 50710;
+  // Marks an RPC as a query, for protoc-gen-urdr to bind.
+  QueryOptions query = 50712;
 }
 
 extend google.protobuf.MessageOptions {
@@ -37,4 +39,19 @@ message CommandOptions {
   // Whether a request naming no stream id (an empty one) creates a stream
   // with a new id (urdr.WithNewID with urdr.NewID).
   bool new_id = 6;
+}
+
+// How protoc-gen-urdr binds a query RPC: answering from the state of a
+// stream (stream_id), or from a background projection's tables once it has
+// applied a command's event (after). It names one of the two.
+message QueryOptions {
+  // The request's string field naming the stream whose state answers it,
+  // e.g. "cart_id" (urdr.StateQuery).
+  string stream_id = 1;
+  // The request's uint64 field holding the position to wait for, e.g.
+  // "after" (urdr.AwaitQuery).
+  string after = 2;
+  // With stream_id, the response's uint64 field for the stream's version
+  // ("version" when the response has one).
+  string version = 3;
 }

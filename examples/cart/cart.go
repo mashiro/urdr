@@ -1,6 +1,6 @@
-// Package cart is urdr's example application: a shopping cart whose lines
-// are projected inline and whose item totals are projected in the
-// background.
+// Package cart is urdr's example application: a shopping cart read from
+// its state, whose lines are projected inline and whose item totals are
+// projected in the background.
 package cart
 
 import (
@@ -49,6 +49,11 @@ func (c Cart) Create(_ context.Context, _ *cartv1.CreateCartRequest) ([]*cartv1.
 
 func (c Cart) AddItem(_ context.Context, cmd *cartv1.AddItemRequest) ([]*cartv1.CartEvent, error) {
 	return urdr.Events(cartv1.ItemAdded_builder{Sku: cmd.GetSku(), Quantity: cmd.GetQuantity()}.CartEvent()), nil
+}
+
+// Get answers GetCart from the cart's state.
+func (c Cart) Get(_ context.Context, _ *cartv1.GetCartRequest) (*cartv1.GetCartResponse, error) {
+	return cartv1.GetCartResponse_builder{Lines: c.Lines}.Build(), nil
 }
 
 func (c Cart) RemoveItem(_ context.Context, cmd *cartv1.RemoveItemRequest) ([]*cartv1.CartEvent, error) {
@@ -112,10 +117,10 @@ func projectTotals(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*cartv1.Cart
 
 // Server implements the CartService.
 type Server struct {
-	// The command RPCs, from protoc-gen-urdr.
+	// The command and query RPCs, from protoc-gen-urdr.
 	cartv1.CartServiceCommands
-	totals *urdr.Background
-	db     *sql.DB
+	cartv1.CartServiceQueries
+	db *sql.DB
 }
 
 var _ cartv1connect.CartServiceHandler = (*Server)(nil)
@@ -137,14 +142,18 @@ func New(ctx context.Context, s store.Store, opts ...urdr.Option) (*urdr.App, []
 	if err := app.Migrate(ctx); err != nil {
 		return nil, nil, err
 	}
+	db := app.DB()
 	server := &Server{
 		CartServiceCommands: cartv1.BindCartServiceCommands(
 			cartv1.NewCartServiceCreateCartCommand(carts, Cart.Create),
 			cartv1.NewCartServiceAddItemCommand(carts, Cart.AddItem),
 			cartv1.NewCartServiceRemoveItemCommand(carts, Cart.RemoveItem),
 		),
-		totals: totals,
-		db:     app.DB(),
+		CartServiceQueries: cartv1.BindCartServiceQueries(
+			cartv1.NewCartServiceGetCartQuery(carts, Cart.Get),
+			cartv1.NewCartServiceGetTotalsQuery(totals, getTotals(db)),
+		),
+		db: db,
 	}
 	return app, []urdr.ServeOption{
 		cartv1connect.ServeCartService(server),
@@ -153,35 +162,47 @@ func New(ctx context.Context, s store.Store, opts ...urdr.Option) (*urdr.App, []
 	}, nil
 }
 
-func (s *Server) GetCart(ctx context.Context, req *cartv1.GetCartRequest) (*cartv1.GetCartResponse, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT sku, quantity FROM cart_lines WHERE cart_id = $1`, req.GetCartId())
+// getTotals reads a cart's totals; GetTotals runs it once the projection
+// has applied the event the request names.
+func getTotals(db *sql.DB) urdr.Handler[*cartv1.GetTotalsRequest, *cartv1.GetTotalsResponse] {
+	return func(ctx context.Context, req *cartv1.GetTotalsRequest) (*cartv1.GetTotalsResponse, error) {
+		var items int32
+		err := db.QueryRowContext(ctx, `SELECT items FROM cart_totals WHERE cart_id = $1`, req.GetCartId()).Scan(&items)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		return cartv1.GetTotalsResponse_builder{Items: items}.Build(), nil
+	}
+}
+
+func (s *Server) ListCarts(ctx context.Context, req *cartv1.ListCartsRequest) (*cartv1.ListCartsResponse, error) {
+	page, err := urdr.Paginate(ctx, req.GetPageToken(), req.GetPageSize(),
+		func(ctx context.Context, after *string, limit int) ([]*cartv1.CartSummary, error) {
+			var from string
+			if after != nil {
+				from = *after
+			}
+			rows, err := s.db.QueryContext(ctx, `
+				SELECT cart_id, count(*), sum(quantity) FROM cart_lines WHERE cart_id > $1
+				GROUP BY cart_id ORDER BY cart_id LIMIT $2`, from, limit)
+			if err != nil {
+				return nil, err
+			}
+			defer func() { _ = rows.Close() }()
+			var carts []*cartv1.CartSummary
+			for rows.Next() {
+				var id string
+				var lines, items int32
+				if err := rows.Scan(&id, &lines, &items); err != nil {
+					return nil, err
+				}
+				carts = append(carts, cartv1.CartSummary_builder{CartId: id, Lines: lines, Items: items}.Build())
+			}
+			return carts, rows.Err()
+		},
+		(*cartv1.CartSummary).GetCartId)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-	lines := map[string]int32{}
-	for rows.Next() {
-		var sku string
-		var quantity int32
-		if err := rows.Scan(&sku, &quantity); err != nil {
-			return nil, err
-		}
-		lines[sku] = quantity
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return cartv1.GetCartResponse_builder{Lines: lines}.Build(), nil
-}
-
-func (s *Server) GetTotals(ctx context.Context, req *cartv1.GetTotalsRequest) (*cartv1.GetTotalsResponse, error) {
-	if err := s.totals.Await(ctx, req.GetAfter()); err != nil {
-		return nil, err
-	}
-	var items int32
-	err := s.db.QueryRowContext(ctx, `SELECT items FROM cart_totals WHERE cart_id = $1`, req.GetCartId()).Scan(&items)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-	return cartv1.GetTotalsResponse_builder{Items: items}.Build(), nil
+	return cartv1.ListCartsResponse_builder{Carts: page.Items, NextPageToken: page.Next}.Build(), nil
 }
