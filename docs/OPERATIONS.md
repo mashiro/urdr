@@ -47,10 +47,11 @@ cancels timers while their commands run.
 A client that sends a command with an id (`WithCommandID`) and gets no
 response, or an error that is not a decision (below), sends it again with
 the same id until it gets an answer: the command runs at most once, and
-the answer is the first run's. A command without an id is not
-deduplicated: sending it again may run it twice. Ids are kept forever by
-default; `WithCommandIDRetention` keeps them for a while, and a client must
-stop retrying well within that time.
+the answer is the first run's. Ids are shared by all clients, so a
+client makes ones that cannot be guessed (UUIDs). A command without an id
+is not deduplicated: sending it again may run it twice. Ids are kept
+forever by default; `WithCommandIDRetention` keeps them for a while, and a
+client must stop retrying well within that time.
 
 ### How durable a commit is
 
