@@ -460,3 +460,123 @@ func TestExposingMisusePanics(t *testing.T) {
 		t.Error("exposing a stream type twice did not panic")
 	}
 }
+
+// TestAuthorizedStreamTypesGoOnlyToTheSubscribersLetIn: a subscription
+// naming a stream type its subscriber is not let in to ends with the
+// check's error; one naming none gets the stream types it is let in to.
+func TestAuthorizedStreamTypesGoOnlyToTheSubscribersLetIn(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	ledger := urdr.NewStream[Account, *testv1.AccountEvent](f.app, "ledger")
+	f.migrate(t)
+	// The ledger's events come from another process, as the account
+	// request is bound here already.
+	other := urdr.New(f.another())
+	openLedger := urdr.NewCommand(urdr.NewStream[Account, *testv1.AccountEvent](other, "ledger"),
+		(*testv1.OpenRequest).GetAccountId, Account.OpenAccount)
+	as := func(actor string) func(context.Context) *connect.Error {
+		return func(ctx context.Context) *connect.Error {
+			if urdr.ActorFrom(ctx) != actor {
+				return connect.NewError(connect.CodePermissionDenied, "not "+actor)
+			}
+			return nil
+		}
+	}
+	// Accounts go to alice; the ledger, translated, to alice and then bob
+	// too, through two checks.
+	server := connect.NewServer()
+	urdrv1connect.RegisterEventServiceHandler(server, urdr.NewEventService(f.app,
+		urdr.Authorized(f.accounts, as("alice")),
+		urdr.Authorized(urdr.Authorized(urdr.Expose(ledger, publicAccount), func(ctx context.Context) *connect.Error {
+			switch urdr.ActorFrom(ctx) {
+			case "alice", "bob":
+				return nil
+			case "dave":
+				return connect.NewError(connect.CodeUnavailable, "the directory is down")
+			}
+			return connect.NewError(connect.CodePermissionDenied, "not alice or bob")
+		}), func(ctx context.Context) *connect.Error {
+			if urdr.ActorFrom(ctx) == "" {
+				return connect.NewError(connect.CodeUnauthenticated, "sign in")
+			}
+			return nil
+		}),
+	))
+	mux := http.NewServeMux()
+	connecthttp.Mount(mux, server)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.ServeHTTP(w, r.WithContext(urdr.WithActor(r.Context(), r.Header.Get("X-Actor"))))
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	client := func(actor string) urdrv1connect.EventServiceClient {
+		c := &http.Client{Transport: actorTransport{actor, srv.Client().Transport}}
+		return urdrv1connect.NewEventServiceClient(connect.NewClient(connecthttp.NewTransport(c, srv.URL)))
+	}
+
+	if _, err := f.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openLedger.Execute(ctx, openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	first := func(actor string, req *urdrv1.SubscribeRequest) (*urdrv1.Event, error) {
+		stream, err := client(actor).Subscribe(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = stream.Close() }()
+		for {
+			msg, err := stream.Receive()
+			if err != nil || msg.HasEvent() {
+				return msg.GetEvent(), err
+			}
+		}
+	}
+	all := &urdrv1.SubscribeRequest{}
+	if e, err := first("alice", all); err != nil || e.GetStreamType() != "account" {
+		t.Errorf("alice got %v, %v; want the account first", e, err)
+	}
+	// bob is not let in to the accounts, so he gets the ledger alone.
+	if e, err := first("bob", all); err != nil || e.GetStreamType() != "ledger" {
+		t.Errorf("bob got %v, %v; want the ledger", e, err)
+	}
+	_, err := first("bob", urdrv1.SubscribeRequest_builder{StreamTypes: []string{"account"}}.Build())
+	wantCode(t, err, connect.CodePermissionDenied)
+	_, err = first("bob", urdrv1.SubscribeRequest_builder{Events: []string{"account.opened"}}.Build())
+	wantCode(t, err, connect.CodePermissionDenied)
+	if e, err := first("bob", urdrv1.SubscribeRequest_builder{Events: []string{"ledger.opened"}}.Build()); err != nil || e.GetStreamType() != "ledger" {
+		t.Errorf("bob got %v, %v; want the ledger's opening", e, err)
+	}
+	// Let in to nothing, carol gets the first error, in the stream types'
+	// order; an anonymous subscriber gets the outer check's.
+	_, err = first("carol", all)
+	if ce := new(connect.Error); !errors.As(err, &ce) || ce.Message() != "not alice" {
+		t.Errorf("carol got %v, want the account's denial", err)
+	}
+	// A check failing otherwise ends the subscription, rather than leave
+	// the ledger out.
+	_, err = first("dave", all)
+	wantCode(t, err, connect.CodeUnavailable)
+	_, err = first("", urdrv1.SubscribeRequest_builder{StreamTypes: []string{"ledger"}}.Build())
+	wantCode(t, err, connect.CodeUnauthenticated)
+
+	if v := panics(func() { urdr.Authorized(f.accounts, nil) }); v == nil {
+		t.Error("Authorized with a nil check did not panic")
+	}
+}
+
+// actorTransport names the actor in each request, for a server reading
+// it from X-Actor.
+type actorTransport struct {
+	actor string
+	next  http.RoundTripper
+}
+
+func (a actorTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("X-Actor", a.actor)
+	return a.next.RoundTrip(r)
+}
