@@ -157,7 +157,9 @@ func TestANewApplicationBuildsAndPassesItsTests(t *testing.T) {
 		{"go", "test", "./..."},
 	}
 	if _, err := exec.LookPath("golangci-lint"); err == nil {
-		steps = append(steps, []string{"golangci-lint", "run", "./..."})
+		// mise run check lints urdr beside this test, and golangci-lint
+		// refuses a second run at once unless told to allow it.
+		steps = append(steps, []string{"golangci-lint", "run", "--allow-parallel-runners", "./..."})
 	}
 	for _, args := range steps {
 		cmd := exec.CommandContext(t.Context(), args[0], args[1:]...)
