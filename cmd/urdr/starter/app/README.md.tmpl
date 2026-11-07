@@ -13,12 +13,17 @@ user renames and completes.
 ## Setting up
 
 ```sh
-mise install    # Go and buf, as mise.toml pins them
+mise install    # Go, buf and golangci-lint, as mise.toml pins them
 go get tool     # urdr and the code generators
 buf generate    # gen/ from proto/
 go mod tidy
 go test ./...
+golangci-lint run
 ```
+
+`.golangci.yml` turns on the `exhaustive` linter: a `switch` over a
+stream's events must name each of them, so that an event added to the
+proto shows every `Apply`, projection and reaction that has to handle it.
 
 `third_party/proto` holds the protos that `proto/` imports (urdr's options
 and protovalidate's rules). Commit it, and write it again with

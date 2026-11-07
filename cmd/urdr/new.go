@@ -66,11 +66,12 @@ func (c *cli) newCommand() *ucli.Command {
 			}
 			_, err := fmt.Fprintf(c.stdout, `Wrote %s. Then, in it:
 
-  mise install    # Go and buf, as mise.toml pins them
+  mise install    # Go, buf and golangci-lint, as mise.toml pins them
   go get tool     # urdr and the code generators
   buf generate
   go mod tidy
   go test ./...
+  golangci-lint run   # exhaustive reports a switch missing an event
   USERS=alice:dev-token go run ./cmd/server
 
 README.md says more.
@@ -120,8 +121,8 @@ func writeStarter(dir, root string, data starterData) error {
 			return err
 		}
 		rel := strings.TrimSuffix(strings.TrimPrefix(name, root+"/"), ".tmpl")
-		if rel == "gitignore" { // embed leaves out files named with a dot
-			rel = ".gitignore"
+		if rel == "gitignore" || rel == "golangci.yml" { // embed leaves out files named with a dot
+			rel = "." + rel
 		}
 		file := filepath.Join(dir, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {

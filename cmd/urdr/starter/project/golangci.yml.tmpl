@@ -1,0 +1,14 @@
+version: "2"
+linters:
+  enable:
+    # A switch over an event union's cases must name every event, so that
+    # adding an event shows each Apply, projection and reaction to update.
+    - exhaustive
+  settings:
+    exhaustive:
+      # The not-set case is a corrupt event, not one to handle.
+      ignore-enum-members: "_not_set_case$"
+formatters:
+  enable:
+    - gofmt
+    - goimports
