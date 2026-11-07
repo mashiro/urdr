@@ -9,6 +9,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -347,5 +348,35 @@ func TestAnAuthorizationDenialIsTracedApartFromRejections(t *testing.T) {
 	counts := commandCounts(t, metrics)
 	if counts["denied"] != 1 || counts["rejected"] != 0 {
 		t.Errorf("urdr.commands = %v, want one denied", counts)
+	}
+}
+
+// A command refused for a stale version is "stale", not a failure.
+func TestAStaleVersionIsTracedAsStale(t *testing.T) {
+	t.Parallel()
+	spans := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
+	metrics := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(metrics))
+	_, another := testStore(t)
+	app := urdr.New(another(), urdr.WithExtensions(func(x *urdr.Extender) {
+		x.TracerProvider(tp)
+		x.MeterProvider(mp)
+	}))
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	withdraw := testv1.NewAccountServiceWithdrawCommand(accounts, Account.Withdraw)
+	if err := app.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_, err := withdraw.Execute(t.Context(), expecting(withdrawReq("1", 1), 3))
+	wantCode(t, err, connect.CodeAborted)
+
+	tr := &traced{spans: spans}
+	span := tr.span(t, "urdr.command urdrtest.v1.WithdrawRequest")
+	if got := attr(span, "urdr.outcome").AsString(); got != "stale" || span.Status().Code == codes.Error {
+		t.Errorf("outcome = %q, status %v; want stale, not an error", got, span.Status())
+	}
+	if counts := commandCounts(t, metrics); counts["stale"] != 1 {
+		t.Errorf("urdr.commands = %v, want one stale", counts)
 	}
 }

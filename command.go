@@ -130,12 +130,15 @@ func WithNewID[C proto.Message](newID func() string) CommandOption[C] {
 // client expects the stream at, e.g. the version it read (StateQuery's
 // WithResponseVersion) or a command returned (Result.Version): when the
 // stream is at another version, someone else changed it meanwhile, and the
-// command is Aborted without running, so that an edit does not overwrite
-// one the client has not seen. A version of 0 expects none. For a command
-// on two streams, it is the first stream's version. A command sent again
-// with its command id (WithCommandID) after it ran gets its outcome, as
-// any command does; an Aborted one is not recorded, so it can be sent
-// again with the version it reads then.
+// command is Aborted without being decided (its Load and authorization
+// still run), so that an edit does not overwrite one the client has not
+// seen. A version of 0 sets no expectation. For a command on two streams,
+// it is the first stream's version. A command sent again with its command
+// id (WithCommandID) after it ran gets its outcome, as any command does;
+// an Aborted one is not recorded, so it can be sent again with the version
+// the client reads then. A command a reaction sends (Send) or one
+// scheduled cannot change its message, so for them the stale version is
+// a decision instead: FailedPrecondition, recorded, and Send's rejected.
 func WithExpectedVersion[C proto.Message](field func(C) uint64) CommandOption[C] {
 	if field == nil {
 		panic("urdr: WithExpectedVersion requires a field")
@@ -336,7 +339,7 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 	start := time.Now()
 	ctx, span := t.tracer.Start(ctx, "urdr.command "+c.name, trace.WithAttributes(
 		attribute.String("urdr.command", c.name), streamAttr(refs[0].String())))
-	replayed, denied := false, false
+	replayed, denied, stale := false, false, false
 	authorize := func(ctx context.Context) error {
 		err := c.authorized(ctx, cmd)
 		denied = err != nil
@@ -349,9 +352,11 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 			result = "replayed"
 		case denied && engine.IsDecision(connect.CodeOf(err)):
 			result = "denied"
+		case stale:
+			result = "stale"
 		}
 		span.SetAttributes(attribute.String("urdr.outcome", result))
-		if err != nil && !engine.IsDecision(connect.CodeOf(err)) {
+		if err != nil && !stale && !engine.IsDecision(connect.CodeOf(err)) {
 			fail(span, err)
 		}
 		span.End()
@@ -382,6 +387,7 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 	res, err := engine.Execute(ctx, c.app.engine, engine.Command[S]{
 		Streams:      refs,
 		Expected:     expected,
+		StaleDecides: authorizeOnce,
 		Name:         c.name,
 		Key:          key,
 		Generated:    generated,
@@ -402,7 +408,7 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		},
 		Inline: c.app.applyInline,
 	})
-	replayed = res.Replayed
+	replayed, stale = res.Replayed, res.Stale
 	if err != nil {
 		return Result[S]{}, err
 	}

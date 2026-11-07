@@ -2,12 +2,15 @@ package urdr_test
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 func expecting(req *testv1.WithdrawRequest, version uint64) *testv1.WithdrawRequest {
@@ -116,4 +119,98 @@ func TestWithExpectedVersionNeedsAField(t *testing.T) {
 		}
 	}()
 	urdr.WithExpectedVersion[*testv1.WithdrawRequest](nil)
+}
+
+// A request sent again with the same command id while the first one runs
+// gets the first one's outcome, not Aborted for the version the first one
+// moved the stream to.
+func TestARequestSentAgainWhileTheFirstRunsGetsItsOutcome(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	// The fixture without its withdrawal, which this test binds with a Load.
+	db, another := testStore(t)
+	app := urdr.New(another())
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	urdr.On(urdr.NewInline(app, "balances"), accounts, projectBalances)
+	f := &fixture{another: another, db: db, app: app, accounts: accounts,
+		deposit: urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)}
+	waiting, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	withdraw := urdr.NewCommandWith(f.accounts, (*testv1.WithdrawRequest).GetAccountId,
+		func(context.Context, *testv1.WithdrawRequest) (struct{}, error) {
+			if calls.Add(1) == 1 {
+				// The request sent first waits here until the one sent
+				// again has run.
+				close(waiting)
+				<-release
+			}
+			return struct{}{}, nil
+		},
+		func(a Account, ctx context.Context, cmd *testv1.WithdrawRequest, _ struct{}) ([]*testv1.AccountEvent, error) {
+			return a.Withdraw(ctx, cmd)
+		},
+		urdr.WithCommandID((*testv1.WithdrawRequest).GetCommandId),
+		urdr.WithExpectedVersion((*testv1.WithdrawRequest).GetExpectedVersion))
+	f.migrate(t)
+	if _, err := f.deposit.Execute(ctx, depositReq("1", 10)); err != nil {
+		t.Fatal(err)
+	}
+	req := func() *testv1.WithdrawRequest { return withID(expecting(withdrawReq("1", 4), 1), "w") }
+	type outcome struct {
+		res urdr.Result[Account]
+		err error
+	}
+	slow := make(chan outcome, 1)
+	go func() {
+		res, err := withdraw.Execute(ctx, req())
+		slow <- outcome{res, err}
+	}()
+	<-waiting
+	fast, err := withdraw.Execute(ctx, req())
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	got := <-slow
+	if got.err != nil {
+		t.Fatalf("the request sent first, after the other ran: %v, want its outcome", got.err)
+	}
+	if got.res.Version != fast.Version || f.balance(t, "1") != 6 {
+		t.Errorf("version %d (the other's %d), balance %d; want the other's outcome and 6", got.res.Version, fast.Version, f.balance(t, "1"))
+	}
+}
+
+// A scheduled command (as one a reaction sends) cannot change its
+// message: a stream at another version than it expects is its decision,
+// recorded, and it is not retried.
+func TestAScheduledCommandAtAStaleVersionIsRejected(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.migrate(t)
+	for range 2 {
+		if _, err := f.deposit.Execute(ctx, depositReq("1", 10)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.withdraw.ScheduleAt(ctx, "stale", time.Now(), expecting(withdrawReq("1", 4), 1)); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Run(t, f.app)
+	urdrtest.Settle(t, f.app)
+	var scheduled int
+	if err := f.db.QueryRowContext(ctx, `SELECT count(*) FROM urdr_schedule`).Scan(&scheduled); err != nil {
+		t.Fatal(err)
+	}
+	if scheduled != 0 || f.balance(t, "1") != 20 {
+		t.Errorf("%d scheduled, balance %d; want the command rejected, not retried, and 20", scheduled, f.balance(t, "1"))
+	}
+	// Scheduled again with the same id, it gets the recorded rejection.
+	if err := f.withdraw.ScheduleAt(ctx, "stale", time.Now(), expecting(withdrawReq("1", 4), 2)); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, f.app)
+	if f.balance(t, "1") != 20 {
+		t.Errorf("balance %d, want 20: the id's outcome is the rejection", f.balance(t, "1"))
+	}
 }

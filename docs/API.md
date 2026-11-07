@@ -324,12 +324,17 @@ reactions (§6) are kept apart, so neither can take the other's.
 holding the stream version the client expects, typically the version it
 read (`GetCart`'s, §5) or that a command returned. When the stream is at
 another version, someone else changed it since the client looked, and the
-command is `Aborted` without running, so an edit form does not overwrite a
-change its user has not seen; the client reads the stream again and
-decides. A version of 0 expects none, so the field is optional. For a
-command on two streams it is the first stream's version. `Aborted` is not
-recorded under the command id, so the request can be sent again with the
-version the client then reads.
+command is `Aborted` without being decided (its `Load` and authorization
+check still run), so an edit form does not overwrite a change its user
+has not seen; the client reads the stream again and decides. A version of
+0 sets no expectation, so the field is optional. For a command on two
+streams it is the first stream's version. `Aborted` is not recorded under
+the command id, so the request can be sent again with the version the
+client then reads; a request sent again while the first one with its id
+runs gets that one's outcome. A command a reaction sends (§6) or a
+scheduled one cannot change its message, so for them the stale version is
+a decision: `FailedPrecondition`, recorded under the id, and `rejected`
+for `Send`.
 
 ```go
 urdr.NewCommand(carts, (*cartv1.RemoveItemRequest).GetCartId, Cart.RemoveItem,
@@ -1162,7 +1167,7 @@ Spans:
 
 | Span | Where it sits | Attributes |
 | --- | --- | --- |
-| `urdr.command <message>` | inside the request (or reaction) that ran it | `urdr.command`, `urdr.stream`, `urdr.outcome` (`accepted`, `rejected`, `denied` for a denial by `WithAuthorization`, `replayed` for a command returning the outcome recorded for its id, or the failure's code), `urdr.version`, `urdr.position`, `urdr.attempts` |
+| `urdr.command <message>` | inside the request (or reaction) that ran it | `urdr.command`, `urdr.stream`, `urdr.outcome` (`accepted`, `rejected`, `denied` for a denial by `WithAuthorization`, `replayed` for a command returning the outcome recorded for its id, `stale` for one refused because its stream was not at the version it expects, or the failure's code), `urdr.version`, `urdr.position`, `urdr.attempts` |
 | `urdr.react <reactor>` | a child of the command that appended the event | `urdr.reactor`, `urdr.stream`, `urdr.position` |
 | `urdr.scheduled <message>` | a child of the reaction that scheduled it | `urdr.command` |
 | `urdr.project <projection>` | one per event a background projection applies, a child of the command that appended it | `urdr.projection`, `urdr.stream`, `urdr.position` |
