@@ -3,10 +3,12 @@ package urdr
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -187,8 +189,9 @@ func HTTP(pattern string, h http.Handler) HandlerOption {
 	return func(c *serveConfig) { c.routes = append(c.routes, route{pattern, h}) }
 }
 
-// Middleware wraps everything the server serves (its services and plain
-// HTTP handlers) in the middleware, the first given outermost: e.g.
+// Middleware wraps what the server serves (its services and plain HTTP
+// handlers; not urdr's /readyz and CORS preflights) in the middleware, the
+// first given outermost: e.g.
 // authentication that sends a browser to sign in, as admin.Authenticate
 // does. On the admin server it runs after the host check (AllowHosts). It
 // panics on a nil middleware.
@@ -202,27 +205,63 @@ func Middleware(m func(http.Handler) http.Handler) HandlerOption {
 // CORS lets web pages from the origins call the services from a browser
 // (e.g. with connect-web), answering their preflight requests and adding
 // the CORS headers to the responses: the methods and headers the Connect
-// and gRPC-Web protocols use, and Authorization. An origin is a scheme,
-// host and port, e.g. "https://app.example.com"; one wildcard may stand
-// for a part of it ("https://*.example.com"), and "*" allows every origin.
-// The pages may send cookies (credentials) unless "*" is among the
-// origins. It answers before Middleware, so that a preflight request needs
-// no authentication. It panics when no origin is given.
+// and gRPC-Web protocols use, Authorization, and the trace context
+// (traceparent, tracestate, baggage). An origin is an http or https
+// scheme, a host and an optional port, e.g. "https://app.example.com" or
+// "http://localhost:5173"; "*" as the host's first label allows its
+// subdomains ("https://*.example.com"). The pages may send cookies
+// (credentials). "*" alone allows every origin, without cookies. It answers
+// before Middleware, so that a preflight request needs no authentication.
+// An application that needs other headers serves its own CORS handler
+// instead, as Middleware. It panics when no origin is given, on an origin
+// of another form (with a path, "null"), and on "*" among other origins.
 func CORS(origins ...string) ServeOption {
 	if len(origins) == 0 {
 		panic("urdr: CORS requires an origin")
 	}
+	every := slices.Contains(origins, "*")
+	if every && len(origins) > 1 {
+		panic("urdr: CORS given \"*\" among other origins; \"*\" alone allows every origin")
+	}
+	if !every {
+		for _, o := range origins {
+			if err := checkOrigin(o); err != nil {
+				panic(fmt.Sprintf("urdr: CORS given %q: %v", o, err))
+			}
+		}
+	}
 	opts := cors.Options{
 		AllowedOrigins:   origins,
 		AllowedMethods:   connectcors.AllowedMethods(),
-		AllowedHeaders:   append(connectcors.AllowedHeaders(), "Authorization"),
+		AllowedHeaders:   append(connectcors.AllowedHeaders(), "Authorization", "Traceparent", "Tracestate", "Baggage"),
 		ExposedHeaders:   connectcors.ExposedHeaders(),
-		AllowCredentials: !slices.Contains(origins, "*"),
+		AllowCredentials: !every,
 		// How long a browser may keep a preflight's answer: two hours,
 		// what Chromium allows at most.
 		MaxAge: int((2 * time.Hour).Seconds()),
 	}
 	return serveOnly(func(c *serveConfig) { c.cors = cors.New(opts) })
+}
+
+// checkOrigin returns why o is not an origin CORS takes: an http or https
+// scheme, a host whose first label may be "*", and an optional port.
+func checkOrigin(o string) error {
+	scheme, rest, ok := strings.Cut(o, "://")
+	if !ok || (scheme != "http" && scheme != "https") {
+		return errors.New("an origin starts with http:// or https://")
+	}
+	host := rest
+	if h, port, ok := strings.Cut(rest, ":"); ok {
+		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+			return errors.New("the port is not a number")
+		}
+		host = h
+	}
+	host = strings.TrimPrefix(host, "*.")
+	if host == "" || strings.ContainsAny(host, "*/?#@[] ") || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") {
+		return errors.New("an origin is a scheme, a host and an optional port, with no path; \"*\" may only be the host's first label")
+	}
+	return nil
 }
 
 // RunWith chooses what Serve's Run runs (Only, Except): everything, by
@@ -299,21 +338,50 @@ func (a *App) handler(c serveConfig) http.Handler {
 	return h
 }
 
-// servesReadyz reports whether the application serves /readyz itself, in
-// place of urdr's.
+// servesReadyz reports whether the application serves GET /readyz itself,
+// in place of urdr's: on a pattern for the path /readyz (or the subtree
+// /readyz/), on any host, with no method or GET (which HEAD takes too).
 func servesReadyz(r route) bool {
-	_, path, _ := strings.Cut(r.pattern, " ")
-	if !strings.Contains(r.pattern, " ") {
-		path = r.pattern
+	pattern := strings.TrimSpace(r.pattern)
+	method := ""
+	if i := strings.IndexAny(pattern, " \t"); i >= 0 {
+		method, pattern = pattern[:i], strings.TrimLeft(pattern[i:], " \t")
 	}
-	return strings.TrimSpace(path) == "/readyz"
+	if method != "" && method != http.MethodGet {
+		return false
+	}
+	i := strings.Index(pattern, "/")
+	if i < 0 {
+		return false
+	}
+	path := pattern[i:]
+	return path == "/readyz" || path == "/readyz/" || path == "/readyz/{$}"
 }
 
 // readyz answers GET (and HEAD) /readyz with App.Check, before the
 // middleware, so that a probe needs no authentication: 200 when the
 // process is ready, 503 when it is not, without the reason, which may
 // say more than the public should read (Status and the logs tell it).
+// It checks at most once a second, answering the requests meanwhile with
+// the last result, so that requests from anyone cost the database little.
 func (a *App) readyz(next http.Handler) http.Handler {
+	var (
+		mu      sync.Mutex
+		checked time.Time
+		ready   bool
+	)
+	check := func(ctx context.Context) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if time.Since(checked) >= time.Second {
+			// A probe that hung up does not make the process unready.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			ready = a.Check(ctx) == nil
+			cancel()
+			checked = time.Now()
+		}
+		return ready
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/readyz" || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 			next.ServeHTTP(w, r)
@@ -321,7 +389,7 @@ func (a *App) readyz(next http.Handler) http.Handler {
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		if err := a.Check(r.Context()); err != nil {
+		if !check(r.Context()) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte("not ready\n"))
 			return
