@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -296,10 +297,16 @@ var SettleTimeout = 10 * time.Second
 // overdue, so that the test can read their tables or check their side
 // effects. It fails the test when a projection has stopped, or when that
 // does not happen within SettleTimeout (e.g. a reaction keeps failing).
-// The app must be running (Run).
+// The app must be running (Run). It returns once two statuses read one
+// after the other are settled at the same positions, since one status can
+// miss a scheduled command scheduled and run while it is read. A command
+// whose schedule is cancelled or replaced while it runs is missed if it
+// still runs at both reads.
 func Settle(t testing.TB, app *urdr.App) {
 	t.Helper()
 	deadline := time.Now().Add(SettleTimeout)
+	var settled []uint64 // the positions of the last status, if settled
+	once := false
 	for {
 		s, err := app.Status(t.Context())
 		if err != nil {
@@ -320,7 +327,16 @@ func Settle(t testing.TB, app *urdr.App) {
 			}
 		}
 		if len(waiting) == 0 && s.Overdue == 0 {
-			return
+			var at []uint64
+			for _, p := range append(s.Projections, s.Reactors...) {
+				at = append(at, p.Position)
+			}
+			if once && slices.Equal(at, settled) {
+				return
+			}
+			settled, once = at, true
+		} else {
+			once = false
 		}
 		if time.Now().After(deadline) {
 			if len(failing) > 0 {
