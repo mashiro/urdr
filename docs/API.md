@@ -1177,7 +1177,13 @@ err = app.Check(ctx)           // the database is unreachable, or a projection s
 `app.Serve` and `app.Handler` answer `GET /readyz` with `Check`: `200
 ready`, or `503 not ready` without the reason, which the public should
 not read (`Status`, the logs and the metrics tell it). It answers before
-`urdr.Middleware`, so a probe needs no credentials.
+`urdr.Middleware`, so a probe needs no credentials, and so before an
+application's rate limit too: it runs `Check` at most once a second and
+answers the requests meanwhile with the last result, so that anyone's
+requests cost the database little. An application that keeps the probe
+private serves `GET /readyz` itself with `urdr.HTTP` (e.g. a handler
+calling `Check` behind its middleware), and the probe's port apart
+otherwise.
 
 `Status` reads everything from the database, so every process reports
 the same. `Check` and the `urdr.stopped` metric are the process's own: a
@@ -1550,15 +1556,15 @@ What `app.Serve` serves is named by options:
 | `urdr.AdminServer(addr, options...)` | `AdminService` (§9) on a second address, with the options given to it: `urdr.AdminStreams(streams...)` (the streams it reads) and `urdr.AllowHosts(names...)`, which only the admin server takes, and every other option here but `RunWith` |
 | `urdr.ServeReflection()` | gRPC server reflection (§9), for `grpcurl` and `buf curl`; usually given to `AdminServer` |
 | `urdr.HTTP(pattern, handler)` | A plain HTTP handler beside the services |
-| `urdr.CORS(origins...)` | Lets pages from the origins call the services from a browser (connect-web): answers preflight requests, before the middleware, with the methods and headers Connect and gRPC-Web use and `Authorization`, and adds the CORS headers to responses. `"https://*.example.com"` matches subdomains; `"*"` allows any origin, without cookies, which the listed origins may send. Not on the admin server |
+| `urdr.CORS(origins...)` | Lets pages from the origins call the services from a browser (connect-web): answers preflight requests, before the middleware, with the methods and headers Connect and gRPC-Web use, `Authorization` and the trace context, and adds the CORS headers to responses. An origin is `http://` or `https://`, a host and an optional port; `"https://*.example.com"` matches subdomains, and the listed origins may send cookies. `"*"` alone allows any origin, without cookies. Another form (a path, `null`) or `"*"` among other origins panics. An application needing other headers serves its own CORS handler as middleware instead. Not on the admin server |
 | `urdr.Interceptors(...)` | Connect interceptors around every RPC, outermost first, inside the extensions' |
-| `urdr.Middleware(func(http.Handler) http.Handler)` | HTTP middleware around everything the server serves, the first given outermost; on the admin server, after its host check (e.g. `admin.Authenticate`) |
+| `urdr.Middleware(func(http.Handler) http.Handler)` | HTTP middleware around the services and `urdr.HTTP` handlers (not urdr's `GET /readyz` and CORS preflights), the first given outermost; on the admin server, after its host check (e.g. `admin.Authenticate`) |
 | `urdr.WithoutValidation()` | Stops checking requests against their protovalidate rules |
 | `urdr.RunWith(urdr.Only(...))`, `urdr.RunWith(urdr.Except(...))` | What this process's `Run` runs (below); everything by default |
 
 The application's server, not the admin server, also answers
-`GET /readyz` (below) unless the application serves `/readyz` itself
-with `urdr.HTTP`.
+`GET /readyz` (below) unless the application serves `GET /readyz` itself
+with `urdr.HTTP` (a pattern without a method, or with `GET`).
 
 `app.Handler(options...)` is the same as an `http.Handler`, for tests
 (`httptest.NewServer`) or an `http.Server` of your own; it leaves out the

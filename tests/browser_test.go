@@ -66,10 +66,11 @@ func TestTheServerAnswersReadyz(t *testing.T) {
 	deposits(t, f, 1, 13, 2)
 	run(t, f.app)
 	eventually(t, "the projection stops", func() bool { return ledger.Err() != nil })
-	res, body = get(t, srv, http.MethodGet, "/readyz", nil)
-	if res.StatusCode != http.StatusServiceUnavailable || body != "not ready\n" {
-		t.Errorf("GET /readyz with a projection stopped = %d %q, want 503 not ready", res.StatusCode, body)
-	}
+	// The last check's answer stands for up to a second.
+	eventually(t, "GET /readyz answers 503 not ready", func() bool {
+		res, body := get(t, srv, http.MethodGet, "/readyz", nil)
+		return res.StatusCode == http.StatusServiceUnavailable && body == "not ready\n"
+	})
 }
 
 // An application serving /readyz itself serves it in place of urdr's; the
@@ -78,7 +79,7 @@ func TestAnApplicationsReadyzReplacesUrdrs(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
-	for _, pattern := range []string{"GET /readyz", "/readyz"} {
+	for _, pattern := range []string{"GET /readyz", "/readyz", "GET\t/readyz", " /readyz", "/readyz/", "127.0.0.1/readyz"} {
 		srv := httptest.NewServer(f.app.Handler(urdr.HTTP(pattern, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, "mine")
 		}))))
@@ -86,6 +87,17 @@ func TestAnApplicationsReadyzReplacesUrdrs(t *testing.T) {
 		if _, body := get(t, srv, http.MethodGet, "/readyz", nil); body != "mine" {
 			t.Errorf("with HTTP(%q): GET /readyz = %q, want the application's", pattern, body)
 		}
+	}
+	// One for another method leaves urdr's GET /readyz.
+	srv := httptest.NewServer(f.app.Handler(urdr.HTTP("POST /readyz", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "mine")
+	}))))
+	t.Cleanup(srv.Close)
+	if _, body := get(t, srv, http.MethodGet, "/readyz", nil); body != "ready\n" {
+		t.Errorf("with HTTP(\"POST /readyz\"): GET /readyz = %q, want urdr's", body)
+	}
+	if _, body := get(t, srv, http.MethodPost, "/readyz", nil); body != "mine" {
+		t.Errorf("with HTTP(\"POST /readyz\"): POST /readyz = %q, want the application's", body)
 	}
 	admin := httptest.NewServer(f.app.AdminHandler())
 	t.Cleanup(admin.Close)
@@ -111,11 +123,11 @@ func TestCORSLetsTheOriginsCallFromABrowser(t *testing.T) {
 			"Origin":                        {origin},
 			"Access-Control-Request-Method": {"POST"},
 			// Browsers send the header names sorted, in lower case.
-			"Access-Control-Request-Headers": {"authorization,connect-protocol-version,content-type"},
+			"Access-Control-Request-Headers": {"authorization,connect-protocol-version,content-type,traceparent"},
 		})
 		h := res.Header
 		if res.StatusCode >= 300 || h.Get("Access-Control-Allow-Origin") != origin || h.Get("Access-Control-Allow-Credentials") != "true" ||
-			!strings.Contains(strings.ToLower(h.Get("Access-Control-Allow-Headers")), "authorization") || h.Get("Access-Control-Max-Age") == "" {
+			!strings.Contains(strings.ToLower(h.Get("Access-Control-Allow-Headers")), "authorization") || h.Get("Access-Control-Max-Age") != "7200" {
 			t.Errorf("preflight from %s = %d %v, want it allowed with credentials and Authorization", origin, res.StatusCode, h)
 		}
 	}
@@ -150,12 +162,49 @@ func TestCORSFromEveryOriginSendsNoCredentials(t *testing.T) {
 	}
 }
 
-func TestCORSNeedsAnOrigin(t *testing.T) {
+// A handler's answer to a page from the origin carries the CORS headers.
+func TestCORSHeadersAreOnTheAnswers(t *testing.T) {
 	t.Parallel()
-	defer func() {
-		if recover() == nil {
-			t.Error("CORS() did not panic")
-		}
-	}()
-	urdr.CORS()
+	f := newFixture(t)
+	f.migrate(t)
+	srv := httptest.NewServer(f.app.Handler(urdr.CORS("http://localhost:5173"),
+		urdr.HTTP("GET /hello", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, "hello")
+		}))))
+	t.Cleanup(srv.Close)
+	res, body := get(t, srv, http.MethodGet, "/hello", http.Header{"Origin": {"http://localhost:5173"}})
+	if body != "hello" || res.Header.Get("Access-Control-Allow-Origin") != "http://localhost:5173" ||
+		res.Header.Get("Access-Control-Allow-Credentials") != "true" {
+		t.Errorf("GET /hello from the origin = %q %v, want the answer with the CORS headers", body, res.Header)
+	}
+}
+
+// CORS panics on what is not an origin it takes, which would otherwise
+// never match or allow more than meant.
+func TestCORSRefusesWhatIsNotAnOrigin(t *testing.T) {
+	t.Parallel()
+	for _, origins := range [][]string{
+		nil,
+		{""},
+		{"null"},
+		{"https://*"},
+		{"https://app.example.com/"},
+		{"https://app.example.com/path"},
+		{"app.example.com"},
+		{"*.example.com"},
+		{"ftp://app.example.com"},
+		{"https://app.*.example.com"},
+		{"https://app.example.com:port"},
+		{"https://app.example.com", "*"},
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("CORS(%q) did not panic", origins)
+				}
+			}()
+			urdr.CORS(origins...)
+		}()
+	}
+	urdr.CORS("https://*.example.com", "http://localhost:5173", "http://127.0.0.1:8080")
 }
