@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-#MISE description="Fails if the generated Go code is not what the proto files generate"
+#MISE description="Fails if the generated Go code is not what the proto files generate, or examples/starter not what urdr new writes"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 dir="$(mktemp -d)"
 trap 'rm -rf "$dir"' EXIT
 cd "$root"
 buf generate -o "$dir"
-for path in gen examples/cart/gen internal/gen; do
+for path in gen examples/cart/gen examples/starter/gen internal/gen; do
     diff -r "$dir/$path" "$root/$path"
 done
+go test ./cmd/urdr -run '^TestExamplesStarterIsWhatUrdrNewWrites$' -count=1

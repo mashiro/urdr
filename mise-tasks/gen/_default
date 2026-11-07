@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-#MISE description="Generates the Go code from the proto files"
+#MISE description="Writes examples/starter from urdr new's templates, and generates the Go code from the proto files"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 cd "$root"
+URDR_UPDATE_STARTER=1 go test ./cmd/urdr -run '^TestExamplesStarterIsWhatUrdrNewWrites$' -count=1
 buf generate

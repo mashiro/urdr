@@ -8,6 +8,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 
+	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/examples/cart"
 	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
 	"github.com/mashiro/urdr/urdrtest"
@@ -105,4 +106,19 @@ func TestDecideUpcastsTheGivenEvents(t *testing.T) {
 	if got := d.State.Lines["apple"]; got != 4 {
 		t.Errorf("apple = %d, want 2 (the given one, upcast) + 2 (the decided one, upcast)", got)
 	}
+}
+
+// WithActor runs the handler as a request's actor.
+func TestDecideRunsAsTheActor(t *testing.T) {
+	t.Parallel()
+	ownerOnly := func(c cart.Cart, ctx context.Context, cmd *cartv1.AddItemRequest) ([]*cartv1.CartEvent, error) {
+		if urdr.ActorFrom(ctx) != "alice" {
+			return nil, connect.Errorf(connect.CodePermissionDenied, "not alice")
+		}
+		return c.AddItem(ctx, cmd)
+	}
+	req := cartv1.AddItemRequest_builder{CartId: "1", Sku: "apple", Quantity: 1}.Build()
+	urdrtest.Decide(t, ownerOnly, nil, req, urdrtest.WithActor("alice")).
+		Then(cartv1.ItemAdded_builder{Sku: "apple", Quantity: 1}.CartEvent())
+	urdrtest.Decide(t, ownerOnly, nil, req).ThenRejected(connect.CodePermissionDenied)
 }

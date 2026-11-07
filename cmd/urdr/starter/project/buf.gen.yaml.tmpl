@@ -1,0 +1,13 @@
+version: v2
+inputs:
+  - directory: proto
+plugins:
+  - local: [go, tool, protoc-gen-go]
+    out: .
+    opt: [module={{.Module}}, default_api_level=API_OPAQUE]
+  - local: [go, tool, protoc-gen-connect-go]
+    out: .
+    opt: [module={{.Module}}]
+  - local: [go, tool, protoc-gen-urdr]
+    out: .
+    opt: [module={{.Module}}, default_api_level=API_OPAQUE]
