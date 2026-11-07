@@ -17,6 +17,10 @@ updates:
     commit-message:
       prefix: build
     groups:
+      # TypeScript comes in its own pull request, so that a version the
+      # console's other packages do not accept yet holds up nothing else.
+      typescript:
+        patterns: ["typescript"]
       npm:
         patterns: ["*"]
 
