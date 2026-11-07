@@ -6,9 +6,11 @@ package postgres
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"database/sql/driver"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,7 +70,7 @@ func (s *Store) Migrate(ctx context.Context, also func(context.Context, *sql.Tx)
 		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('urdr:migrate', 0))`); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, schema); err != nil {
+		if err := migrateSchema(ctx, tx); err != nil {
 			return err
 		}
 		if err := checkTxIDs(ctx, tx); err != nil {
@@ -88,6 +90,40 @@ func (s *Store) Migrate(ctx context.Context, also func(context.Context, *sql.Tx)
 		}
 		return also(ctx, tx)
 	})
+}
+
+// schemaDigest identifies schema.sql, recorded in urdr_schema once it is
+// in place.
+var schemaDigest = func() string {
+	sum := sha256.Sum256([]byte(schema))
+	return hex.EncodeToString(sum[:])
+}()
+
+// migrateSchema runs schema.sql unless the database recorded it already.
+// Running it again would take locks that its statements take even when
+// there is nothing to change (ALTER TABLE an exclusive one, CREATE INDEX
+// one that conflicts with writing), which deadlock with the commands,
+// timers and followers of the processes running meanwhile, as when one
+// process of several restarts.
+func migrateSchema(ctx context.Context, tx *sql.Tx) error {
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `SELECT to_regclass('urdr_schema') IS NOT NULL`).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		var current bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM urdr_schema WHERE digest = $1)`, schemaDigest).Scan(&current); err != nil || current {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, schema); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_schema`); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO urdr_schema (digest) VALUES ($1)`, schemaDigest)
+	return err
 }
 
 // ErrTxIDsBehind is returned by Migrate when the database's transaction ids

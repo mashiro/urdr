@@ -11,3 +11,11 @@ elif [ "$(docker container inspect -f '{{.State.Running}}' "$name")" != true ]; 
     docker start "$name" >/dev/null
 fi
 until docker exec "$name" pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; do sleep 0.2; done
+# No fsync: the data is thrown away. Each test drops its database when it
+# ends, and DROP DATABASE waits for a checkpoint while holding a
+# transaction id; with fsync that takes seconds under the tests' load, and
+# every background projection and reactor on the server waits for it (they
+# wait for older transactions in any database), so tests awaiting them ran
+# out of time. Set here rather than at docker run so that an existing
+# container gets it too.
+docker exec "$name" psql -U postgres -q -c "ALTER SYSTEM SET fsync = off" -c "SELECT pg_reload_conf()" >/dev/null

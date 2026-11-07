@@ -184,6 +184,7 @@ apart from the others.
 | `urdr_timers` | Each timer's last change | Reacting to events again brings back canceled timers |
 | `urdr_projection_versions` | The version of each projection's tables (`WithVersion`, and its `WithSchema`'s digest) | The next start builds every projection's tables again |
 | `urdr_skipped`, `urdr_failures` | What projections and reactors gave up on or fail on | Skipped events are no longer listed to retry |
+| `urdr_schema` (PostgreSQL) | The digest of urdr's schema as `Migrate` last created it | The next start runs urdr's schema again |
 | `urdr_deleted`, `urdr_gone` (PostgreSQL) | Deleted streams, and where their events were in the order | A deleted stream's id can be appended to again |
 | `urdr_snapshots` | Snapshots | Nothing: states are folded from the events again |
 | `urdr_requests`, `urdr_registry` | Operators' requests, what the application registered | The console's history; the registry is recorded again when the application runs |
