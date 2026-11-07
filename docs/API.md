@@ -333,7 +333,12 @@ without the option, or a request with the field empty, is not deduplicated.
 Only decisions are recorded: an outage, a lost race or a cancellation (`Internal`, `Unavailable`,
 `Aborted`, `Canceled`, `DeadlineExceeded`) is not, so the client can retry
 with the same id. Ids an application gives and ids urdr derives for
-reactions (§6) are kept apart, so neither can take the other's.
+reactions (§6) are kept apart, so neither can take the other's. Ids are
+one namespace for every caller: a request carrying an id another request
+already used gets that request's outcome, or `InvalidArgument` when it is
+another command or on other streams. Clients therefore make ids that
+cannot be guessed, such as UUIDs (`string.uuid` in protovalidate), so that
+no one can take a client's id before it is sent.
 
 **Expected versions**: `urdr.WithExpectedVersion` names the request field
 holding the stream version the client expects, typically the version it
