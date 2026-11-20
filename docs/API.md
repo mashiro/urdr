@@ -1827,6 +1827,39 @@ so the test needs nothing its `Load` would read:
 `urdrtest.DecideWith(t, Cart.ApplyCoupon, given, req, Coupon{PercentOff: 10})`, and
 `urdrtest.Decide2With` for two streams.
 
+A reactor's reaction to one event is tested without a database too, as
+the event and the commands it sends and the timers it sets or cancels:
+
+```go
+r := urdrtest.React(t, fulfillment, orders, urdr.Envelope[*orderv1.OrderEvent]{ID: "o-1", Position: 7, Event: placed})
+urdrtest.ThenSent(r, reserveReq("apple", 2))
+cmd, at, ok := urdrtest.Scheduled[*orderv1.ExpireRequest](r, "o-1")
+```
+
+`urdrtest.React` runs the reactor's handlers of the stream's events as
+`Run` would, in the test's context, and fails the test when the reactor
+has no handler for them. Only what goes through the reaction is
+intercepted: the commands they send are recorded instead of run, and
+accepted, unless running them would reject them before deciding (a
+stream id missing, a denial by `WithAuthorization`) or
+`urdrtest.Rejecting[*inventoryv1.ReserveRequest](connect.CodeFailedPrecondition)`
+has `Send` return a rejection, to test what the reaction does then
+(`Rejecting` takes only a decision's code; others are errors, retried).
+`Send`'s result for an accepted command names the streams, with the ids `WithNewID` made; its
+versions, position and state are zero. `urdrtest.Sent[C]` returns the
+commands of type `C` sent, in order, and `ThenSent` compares them;
+`Scheduled[C]` returns the command a timer was set to send and when, and
+`Canceled[C]` whether a timer was canceled; `Reacted.Err` is the error
+the reaction failed with (the commands it sent before are still listed,
+as they are sent at runtime) and `Reacted.Skipped` what it gave up on
+(`urdr.Skip`). The envelope is the event as the handlers see it: its
+position derives the ids of the commands sent, its run id and version
+the idempotency keys, and `Metadata.Actor` is the actor the reaction
+acts as (`urdr.ActorFrom`). A test whose handlers reach the store only
+through the reaction may wire the reactor on `urdr.New(nil)`; one whose
+handlers call `Execute`, read a stream or schedule with `ScheduleAt`
+needs an App with a store.
+
 Projections, reactors and queries are tested against a real database:
 `pgtest.Pool(t)` (package `postgres/pgtest`) creates an empty PostgreSQL
 database for the test on the server `URDR_TEST_DATABASE_URL` names and drops
@@ -1881,7 +1914,7 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 | --- | --- |
 | `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `WithGiveUpAfter`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose`, `Authorized` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges, `Collect`, and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
-| `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `WithActor`, `WithIDs`, `Run`, `Settle` |
+| `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `WithActor`, `WithIDs`, `React`, `Reacted`, `ReactOption`, `Rejecting`, `Sent`, `ThenSent`, `Scheduled`, `Canceled`, `Run`, `Settle` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode`, `IdempotencyKey` |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
 | `github.com/mashiro/urdr/cmd/urdr` | The `urdr` command, operating an application through `AdminService`, `urdr admin` serving it from the database (§9), `urdr proto` writing the protos an application imports (§3), and `urdr new` starting an application (above §1) |

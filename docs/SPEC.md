@@ -34,9 +34,11 @@ projections in plain Go using the generated types. The developer API is in
 [API.md](API.md).
 
 **Testing**: handlers are tested as given events, a command, and the
-events decided (or the rejection), without a database; projections,
-reactors and queries against a fresh database per test, waiting until the
-background work has caught up.
+events decided (or the rejection), without a database, and a reactor's
+reaction as an event, and the commands it sends and the timers it sets
+or cancels, with the commands' outcomes as the test says; projections,
+reactors and queries against a fresh database per test, waiting until
+the background work has caught up.
 
 ## 3. Commands
 
