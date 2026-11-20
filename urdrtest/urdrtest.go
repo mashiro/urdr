@@ -1,6 +1,6 @@
 // Package urdrtest tests an urdr application: its command handlers as
-// given, when, then without a database, and its background work running
-// against one.
+// given, when, then, and its reactors' reactions to an event, without a
+// database, and its background work running against one.
 //
 //	urdrtest.Decide(t, Cart.RemoveItem, urdr.Events(added("apple", 2)), removeReq("apple")).
 //		Then(removed("apple", 2))

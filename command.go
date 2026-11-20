@@ -451,11 +451,50 @@ func (c *Command[S, C]) authorized(ctx context.Context, cmd C) error {
 // *connect.Error (Internal), which the reaction returns to be retried.
 func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Result[S], rejected *connect.Error, err error) {
 	rc := cause.reaction()
+	if rc.test != nil {
+		rc.nextKey()
+		return c.sendInTest(withOrigin(ctx, rc.origin), rc.test, cmd)
+	}
 	res, err = c.execute(withOrigin(ctx, rc.origin), cmd, rc.nextKey(), true)
 	if ce := new(connect.Error); errors.As(err, &ce) && engine.IsDecision(ce.Code()) {
 		return res, ce, nil
 	}
 	return res, nil, err
+}
+
+// sendInTest is Send in a reaction urdrtest.React runs: it records the
+// command instead of running it, rejecting it as running it would before
+// deciding (a stream id missing or named twice, a denial by
+// WithAuthorization) or as the test says. The result names the streams,
+// with the ids WithNewID made; their versions, the position and the state
+// are zero.
+func (c *Command[S, C]) sendInTest(ctx context.Context, test *testReaction, cmd C) (res Result[S], rejected *connect.Error, err error) {
+	refs := c.streams(cmd)
+	for i, ref := range refs {
+		if ref.ID == "" && c.newID != nil {
+			refs[i].ID = c.newID()
+		}
+		res.IDs = append(res.IDs, refs[i].ID)
+	}
+	res.Type, res.ID = refs[0].Type, refs[0].ID
+	if err := test.record(c.name, cmd); err != nil {
+		return res, nil, err
+	}
+	for _, ref := range refs {
+		if ref.ID == "" {
+			return res, connect.Errorf(connect.CodeInvalidArgument, "the command names no %s id", ref.Type), nil
+		}
+	}
+	if len(refs) == 2 && refs[0] == refs[1] {
+		return res, connect.Errorf(connect.CodeInvalidArgument, "the command names %s twice", refs[0]), nil
+	}
+	if err := c.authorized(ctx, cmd); err != nil {
+		if ce := new(connect.Error); errors.As(err, &ce) && engine.IsDecision(ce.Code()) {
+			return res, ce, nil
+		}
+		return res, nil, err
+	}
+	return res, test.rejection(c.name), nil
 }
 
 // ScheduleAt makes Run send the command at a time, on behalf of a request:
