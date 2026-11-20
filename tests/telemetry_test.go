@@ -519,3 +519,81 @@ func TestAStaleRejectionNotRecordedIsTracedAsAFailure(t *testing.T) {
 		t.Errorf("urdr.commands = %v, want one internal and one stale", counts)
 	}
 }
+
+// A reactor and a background projection pass events of stream types they
+// have no handler for: no span, not counted as applied.
+func TestEventsWithNoHandlerAreNotTraced(t *testing.T) {
+	t.Parallel()
+	tr := newTraced(t)
+	others := urdr.NewStream[Account, *testv1.AccountEvent](tr.app, "other")
+	note := urdr.NewCommand(others, (*testv1.NoopRequest).GetAccountId, func(Account, context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) {
+		return urdr.Events(testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 1}.Build()}.Build()), nil
+	})
+	var reacted, projected []uint64
+	var mu sync.Mutex
+	urdr.React(urdr.NewReactor(tr.app, "mailer"), tr.accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+		mu.Lock()
+		defer mu.Unlock()
+		reacted = append(reacted, r.Position)
+		return nil
+	})
+	urdr.On(urdr.NewBackground(tr.app, "seen"), tr.accounts, func(_ context.Context, _ *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+		mu.Lock()
+		defer mu.Unlock()
+		projected = append(projected, e.Position)
+		return nil
+	})
+	tr.migrate(t)
+	run(t, tr.app)
+	ctx := context.Background()
+	for range 3 {
+		if _, err := note.Execute(ctx, testv1.NoopRequest_builder{AccountId: "n"}.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := tr.open.Execute(ctx, openReq("1", "a@example.com"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, tr.app)
+
+	mu.Lock()
+	if len(reacted) != 1 || reacted[0] != res.Position || len(projected) != 1 || projected[0] != res.Position {
+		t.Errorf("reacted to %v and projected %v, want only %d", reacted, projected, res.Position)
+	}
+	mu.Unlock()
+	var spans []string
+	for _, s := range tr.spans.Ended() {
+		if s.Name() == "urdr.react mailer" || s.Name() == "urdr.project seen" {
+			spans = append(spans, s.Name())
+		}
+	}
+	if len(spans) != 2 {
+		t.Errorf("spans %v, want one reaction and one projection", spans)
+	}
+	var rm metricdata.ResourceMetrics
+	if err := tr.metrics.Collect(ctx, &rm); err != nil {
+		t.Fatal(err)
+	}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != "urdr.events.applied" {
+				continue
+			}
+			for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
+				if dp.Value != 1 {
+					t.Errorf("%v applied %d events, want 1", dp.Attributes.ToSlice(), dp.Value)
+				}
+			}
+		}
+	}
+	s, err := tr.app.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range s.Reactors {
+		if r.Behind != 0 {
+			t.Errorf("reactor %s is %d events behind", r.Name, r.Behind)
+		}
+	}
+}

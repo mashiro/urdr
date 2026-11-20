@@ -1237,9 +1237,9 @@ Spans:
 | Span | Where it sits | Attributes |
 | --- | --- | --- |
 | `urdr.command <message>` | inside the request (or reaction) that ran it | `urdr.command`, `urdr.stream`, `urdr.outcome` (`accepted`, `rejected`, `denied` for a denial by `WithAuthorization`, `replayed` for a command returning the outcome recorded for its id, `stale` for one refused because its stream was not at the version it expects, or the failure's code), `urdr.version`, `urdr.position`, `urdr.attempts` |
-| `urdr.react <reactor>` | a child of the command that appended the event | `urdr.reactor`, `urdr.stream`, `urdr.position` |
+| `urdr.react <reactor>` | one per event of the stream types a reactor has a handler for, a child of the command that appended it | `urdr.reactor`, `urdr.stream`, `urdr.position` |
 | `urdr.scheduled <message>` | a child of the reaction that scheduled it | `urdr.command` |
-| `urdr.project <projection>` | one per event a background projection applies, a child of the command that appended it | `urdr.projection`, `urdr.stream`, `urdr.position` |
+| `urdr.project <projection>` | one per event of the stream types a background projection has a handler for, a child of the command that appended it | `urdr.projection`, `urdr.stream`, `urdr.position` |
 | `urdr.deliver <stream type>` | one per event `EventService` sends, a child of the subscription's request, linked to the command that appended the event | `urdr.stream`, `urdr.position` |
 
 So a request, its command, the background projections and reactions of
@@ -1249,7 +1249,8 @@ reaction's with what it schedules, to carry the trace across.
 
 Metrics: `urdr.commands` (by `urdr.command` and `urdr.outcome`),
 `urdr.command.duration` (seconds, in buckets from 0.5 ms to 10 s), `urdr.events.applied` (by projection or
-reactor) and `urdr.reactions.failed` (by reactor). Once `Run` has started,
+reactor, of the events of the stream types it has a handler for; it
+passes the others with no span) and `urdr.reactions.failed` (by reactor). Once `Run` has started,
 each background projection and reactor (by `urdr.projection` or
 `urdr.reactor`) also reports `urdr.lag.events` (events not passed yet),
 `urdr.lag` (seconds since the oldest of them was stored), `urdr.stopped`

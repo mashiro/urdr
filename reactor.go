@@ -365,11 +365,12 @@ func (r *Reactor) run(ctx context.Context, i int) {
 	// as recorded, or zero.
 	var since time.Time
 	var sinceAt uint64
-	// A batch at a time: a partition passes the other partitions' events
-	// together, and records each of its own as it reacts to it.
+	// A batch at a time: a partition passes the other partitions' events,
+	// and those of stream types it has no handler for, together, and
+	// records each of its own as it reacts to it.
 	r.app.engine.React(ctx, name, engine.BatchSize, func(ctx context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 		for j, rec := range records {
-			if r.partitions > 1 && r.partition(rec.Stream) != i {
+			if len(r.handlers[rec.Stream.Type]) == 0 || r.partitions > 1 && r.partition(rec.Stream) != i {
 				continue
 			}
 			c, err := r.react(ctx, rec)
@@ -410,8 +411,12 @@ func (r *Reactor) giveUp(ctx context.Context, partition string, position uint64,
 
 // react runs the handlers of one event, in the trace of the command that
 // appended it, returning what they scheduled and gave up on for the caller
-// to store.
+// to store. An event of a stream type the reactor has no handler for is
+// passed by, with no span and not counted as applied.
 func (r *Reactor) react(ctx context.Context, rec store.Record) (c *cause, err error) {
+	if len(r.handlers[rec.Stream.Type]) == 0 {
+		return &cause{reactor: r.name, position: rec.Position}, nil
+	}
 	t := r.app.telemetry
 	ctx, span := t.tracer.Start(continuing(ctx, rec.TraceContext), "urdr.react "+r.name, trace.WithSpanKind(trace.SpanKindConsumer),
 		trace.WithAttributes(attribute.String("urdr.reactor", r.name), streamAttr(rec.Stream.String()),
