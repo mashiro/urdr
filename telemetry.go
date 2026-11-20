@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/store"
 )
 
 // instrumentation is the name urdr's tracer and meter carry.
@@ -102,3 +103,29 @@ func continuing(ctx context.Context, tp string) context.Context {
 }
 
 func streamAttr(stream string) attribute.KeyValue { return attribute.String("urdr.stream", stream) }
+
+// eventAttr names the event union's case an event was stored as, e.g.
+// "item_added".
+func eventAttr(r store.Record) attribute.KeyValue { return attribute.String("urdr.event", r.Case) }
+
+// reactorAttrs name a reactor, and its partition when it runs in more
+// than one.
+func reactorAttrs(r *Reactor, partition int) []attribute.KeyValue {
+	attrs := []attribute.KeyValue{attribute.String("urdr.reactor", r.name)}
+	if r.partitions > 1 {
+		attrs = append(attrs, attribute.Int("urdr.partition", partition))
+	}
+	return attrs
+}
+
+// followerAttrs name a background projection or a reactor, from the name
+// it records its position under (a reactor partition's is
+// "<reactor>#<i>/<n>").
+func followerAttrs(kind, name string) []attribute.KeyValue {
+	if kind == "reactor" {
+		if reactor, i, ok := engine.SplitPartition(name); ok {
+			return []attribute.KeyValue{attribute.String("urdr.reactor", reactor), attribute.Int("urdr.partition", i)}
+		}
+	}
+	return []attribute.KeyValue{attribute.String("urdr."+kind, name)}
+}

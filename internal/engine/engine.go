@@ -11,6 +11,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -196,4 +198,19 @@ func PartitionName(reactor string, i, n int) string {
 		return reactor
 	}
 	return fmt.Sprintf("%s#%d/%d", reactor, i, n)
+}
+
+// SplitPartition returns the reactor and the partition a PartitionName
+// names; ok is false for the name of a reactor that is not partitioned.
+func SplitPartition(name string) (reactor string, i int, ok bool) {
+	reactor, part, ok := strings.Cut(name, "#")
+	if !ok {
+		return name, 0, false
+	}
+	index, _, _ := strings.Cut(part, "/")
+	i, err := strconv.Atoi(index)
+	if err != nil {
+		return name, 0, false
+	}
+	return reactor, i, true
 }
