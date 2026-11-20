@@ -507,8 +507,10 @@ func (c *Command[S, C]) Unschedule(ctx context.Context, id string) error {
 // stored with the reaction's progress once the reaction ends (not if it
 // fails), and the command carries an id derived from the reaction's event,
 // so a timer that sent its command, or was canceled, can be set again by a
-// later event's reaction. A change from an event at an earlier position
-// than the timer's last change, or the same event again, is ignored, so
+// later event's reaction. A change from an event that reactors read
+// before the one of the timer's last change (one at an earlier position,
+// or on PostgreSQL in an earlier transaction), or the same event again,
+// is ignored, so
 // reacting to events again does not undo later changes; within one
 // reaction the last change wins. A command the timer already started to
 // send is not stopped.
@@ -531,8 +533,8 @@ func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at
 // of a reaction, if it has not sent its command yet; it is not an error
 // when the timer is not set. As with Schedule, the cancellation is stored
 // with the reaction's progress, the last change in a reaction wins, and
-// one from an event at an earlier position than the timer's last change,
-// or the same event again, is ignored. A command the timer already started to send is not stopped,
+// one from an event read before the one of the timer's last change, or
+// the same event again, is ignored. A command the timer already started to send is not stopped,
 // and what it did is not undone, but it is not tried again if it fails.
 func (c *Command[S, C]) Cancel(_ context.Context, cause Cause, id string) error {
 	if id == "" {

@@ -954,8 +954,10 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
   reaction the last change to a timer wins. The command a timer sends
   carries an id derived from the event that set it, not the timer's id, so
   a later event can set a timer again after it sent its command or was
-  canceled. Each change is recorded with its event's position: a change
-  from an event at an earlier position than the timer's last change, or
+  canceled. Each change is recorded with its event's place in the order
+  reactors read events (its position; on PostgreSQL, its transaction id
+  and then its position): a change from an event read before the one of
+  the timer's last change, or
   from that event again (a retried skipped event, a reactor going back
   over events after its partitions change), is ignored, so reacting again
   does not bring back a canceled timer or undo a later one. The reaction

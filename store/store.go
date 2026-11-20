@@ -219,8 +219,9 @@ type Store interface {
 	Schedule(ctx context.Context, s Scheduled) error
 
 	// ChangeTimer, in the transaction (a reactor's), schedules or cancels
-	// a reactor's timer: unless the timer's last recorded change is at
-	// c.Position or later, which leaves everything as it is, it deletes
+	// a reactor's timer: unless the timer's last recorded change is from
+	// c.Position's event or one read after it (TimerChange.Position),
+	// which leaves everything as it is, it deletes
 	// the command scheduled under c.Timer, if there is one, records c's
 	// position as the timer's last change, and schedules c.Schedule under
 	// the timer when it is not nil. The last change stays recorded once
@@ -549,9 +550,11 @@ type TimerChange struct {
 	// Timer names the timer: its reactor, its command and the
 	// application's id for it.
 	Timer string
-	// Position orders a timer's changes: the position of the event whose
-	// reaction made the change. A reaction makes at most one change to a
-	// timer, its last.
+	// Position is the position of the event whose reaction made the
+	// change. A timer's changes are ordered as the adapter's reactors read
+	// their events, which is not always by position; a change from an
+	// event read before the last change's is ignored. A reaction makes at
+	// most one change to a timer, its last.
 	Position uint64
 	// Schedule is the command to schedule under the timer in place of the
 	// one there, or nil to cancel it.
