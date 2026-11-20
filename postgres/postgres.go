@@ -1224,11 +1224,17 @@ func (s *Store) Schedule(ctx context.Context, sc store.Scheduled) error {
 // ChangeTimer implements store.Store.
 func (s *Store) ChangeTimer(ctx context.Context, tx *sql.Tx, c store.TimerChange) error {
 	// The row lock the upsert takes makes concurrent changes to the timer
-	// take turns.
+	// take turns. Changes are ordered as reactors read events, by their
+	// transaction ids first: an event's position does not say which of two
+	// transactions committed first. (A position no event has, which only a
+	// test makes, orders by itself.)
 	res, err := tx.ExecContext(ctx, `
-		INSERT INTO urdr_timers (timer, position) VALUES ($1, $2)
-		ON CONFLICT (timer) DO UPDATE SET position = excluded.position
-		WHERE urdr_timers.position < excluded.position`,
+		INSERT INTO urdr_timers (timer, tx_id, position)
+		VALUES ($1, coalesce(
+			(SELECT tx_id FROM urdr_events WHERE position = $2),
+			(SELECT tx_id FROM urdr_gone WHERE position = $2), '0'), $2)
+		ON CONFLICT (timer) DO UPDATE SET tx_id = excluded.tx_id, position = excluded.position
+		WHERE (urdr_timers.tx_id, urdr_timers.position) < (excluded.tx_id, excluded.position)`,
 		c.Timer, int64(c.Position))
 	if err != nil {
 		return err

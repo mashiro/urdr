@@ -149,11 +149,13 @@ CREATE TABLE IF NOT EXISTS urdr_schedule (
 
 CREATE INDEX IF NOT EXISTS urdr_schedule_next ON urdr_schedule ((coalesce(retry_at, due_at)));
 
--- The last change to each reactor's timer: the position of the event whose
--- reaction made it. A change from that event or an earlier one is ignored,
--- so that reacting to an event again does not undo a later one.
+-- The last change to each reactor's timer: the transaction id and position
+-- of the event whose reaction made it. A change from that event or one
+-- before it in the order reactors read is ignored, so that reacting to an
+-- event again does not undo a later one.
 CREATE TABLE IF NOT EXISTS urdr_timers (
     timer text PRIMARY KEY,
+    tx_id xid8 NOT NULL,
     position bigint NOT NULL
 );
 
@@ -200,6 +202,13 @@ ALTER TABLE urdr_schedule
     -- request scheduled.
     ADD COLUMN IF NOT EXISTS timer text;
 CREATE UNIQUE INDEX IF NOT EXISTS urdr_schedule_timer ON urdr_schedule (timer);
+ALTER TABLE urdr_timers
+    ADD COLUMN IF NOT EXISTS tx_id xid8 NOT NULL DEFAULT '0';
+-- Timers last changed before urdr_timers had tx_id get their event's.
+UPDATE urdr_timers t SET tx_id = coalesce(
+    (SELECT tx_id FROM urdr_events WHERE position = t.position),
+    (SELECT tx_id FROM urdr_gone WHERE position = t.position), '0')
+WHERE tx_id = '0';
 
 -- The digest of this file, recorded once it ran, so that Migrate runs it
 -- again only when it changed.
