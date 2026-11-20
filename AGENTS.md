@@ -59,7 +59,8 @@ with mise; they are scripts in `mise-tasks/`.
 - `mise run crash [rounds]`: kills a child process running commands,
   reactions and timers again and again, on PostgreSQL and on SQLite, and
   checks what the database holds afterwards (`tests/crash_load_test.go`).
-  `test` and `check` do not run it; the crash tests at fixed points
+  `test` and `check` do not run it (GitHub Actions runs it every night,
+  `.github/workflows/crash.yaml`); the crash tests at fixed points
   (`tests/crash_test.go`) are part of `test`.
 - `mise run build`: builds the `urdr` and `protoc-gen-urdr` commands into
   `bin/`; run `urdr` as `./bin/urdr`.

@@ -796,6 +796,9 @@ type querier interface {
 // one's transaction id, and whether committed events are held back by a
 // running transaction.
 func readAfter(ctx context.Context, q querier, txID string, position int64, limit int) ([]store.Record, []string, bool, error) {
+	// The queries that select tx_id::text order by urdr_events.tx_id: a bare
+	// tx_id in ORDER BY names the output column, the text, which sorts
+	// 1000000 before 999999.
 	// One horizon for both the read and the held check: a transaction in
 	// another database ending between them would otherwise hide events from
 	// both, and its end is not announced here.
@@ -806,7 +809,7 @@ func readAfter(ctx context.Context, q querier, txID string, position int64, limi
 	rows, err := q.QueryContext(ctx, `
 		SELECT tx_id::text, `+recordColumns+` FROM urdr_events
 		WHERE (tx_id, position) > ($1::xid8, $2) AND tx_id < $3::xid8
-		ORDER BY tx_id, position
+		ORDER BY urdr_events.tx_id, position
 		LIMIT $4`, txID, position, horizon, limit)
 	if err != nil {
 		return nil, nil, false, err
@@ -865,7 +868,7 @@ func (s *Store) ReadLatest(ctx context.Context, limit int) ([]store.Record, erro
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT tx_id::text, `+recordColumns+` FROM urdr_events
 		WHERE tx_id < $1::xid8
-		ORDER BY tx_id DESC, position DESC
+		ORDER BY urdr_events.tx_id DESC, position DESC
 		LIMIT $2`, horizon, limit)
 	if err != nil {
 		return nil, err
@@ -1183,7 +1186,7 @@ func (s *Store) Replay(ctx context.Context, projection string, types []string, r
 			rows, err := tx.QueryContext(ctx, `
 				SELECT tx_id::text, `+recordColumns+` FROM urdr_events
 				WHERE stream_type = ANY($1) AND (tx_id, position) > ($2::xid8, $3)
-				ORDER BY tx_id, position LIMIT $4`, types, txID, position, replayBatch)
+				ORDER BY urdr_events.tx_id, position LIMIT $4`, types, txID, position, replayBatch)
 			if err != nil {
 				return err
 			}
