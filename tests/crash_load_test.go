@@ -249,6 +249,7 @@ func TestCrashesUnderLoad(t *testing.T) {
 		receipts[m] = true
 	}
 	var deposited int64
+	var unmailed []uint64
 	for _, id := range loadAccounts {
 		history, err := a.accounts.History(ctx, id, 0, 0)
 		if err != nil {
@@ -259,6 +260,7 @@ func TestCrashesUnderLoad(t *testing.T) {
 				deposited += d.GetAmount()
 				if !receipts[e.IdempotencyKey("receipt")] {
 					t.Errorf("the deposit at %d was not mailed", e.Position)
+					unmailed = append(unmailed, e.Position)
 				}
 			}
 		}
@@ -276,6 +278,62 @@ func TestCrashesUnderLoad(t *testing.T) {
 	}
 	if copied != deposited {
 		t.Errorf("copies hold %d, want the %d deposited", copied, deposited)
-		t.Logf("the mailer is at %d", c.count(t, `SELECT position FROM urdr_projections WHERE name = 'mailer'`))
+	}
+	if len(unmailed) > 0 || copied != deposited {
+		c.logPassedOver(t, unmailed)
+	}
+}
+
+// logPassedOver logs what the database holds about the deposits the mailer
+// passed over without mailing them, before the test's database is dropped:
+// every follower's position and the passed-over events' order.
+func (c *crashed) logPassedOver(t *testing.T, positions []uint64) {
+	t.Helper()
+	sqlite := os.Getenv("URDR_TEST_STORE") == "sqlite"
+	dump := func(query string, args ...any) {
+		rows, err := c.db.QueryContext(t.Context(), query, args...)
+		if err != nil {
+			t.Logf("%s: %v", query, err)
+			return
+		}
+		defer func() { _ = rows.Close() }()
+		cols, _ := rows.Columns()
+		t.Logf("%v", cols)
+		for rows.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Logf("%v", err)
+				return
+			}
+			for i, v := range vals {
+				if b, ok := v.([]byte); ok {
+					vals[i] = string(b)
+				}
+			}
+			t.Logf("%v", vals)
+		}
+	}
+	if sqlite {
+		dump(`SELECT name, position FROM urdr_projections ORDER BY name`)
+	} else {
+		dump(`SELECT name, tx_id::text, position FROM urdr_projections ORDER BY name`)
+		dump(`SELECT pg_snapshot_xmin(pg_current_snapshot())::text AS horizon`)
+	}
+	dump(`SELECT * FROM urdr_failures`)
+	dump(`SELECT * FROM urdr_skipped`)
+	dump(`SELECT * FROM urdr_requests`)
+	if len(positions) > 20 {
+		positions = append(positions[:10:10], positions[len(positions)-10:]...)
+	}
+	for _, p := range positions {
+		if sqlite {
+			dump(`SELECT position, stream_type, stream_id, version, recorded_at FROM urdr_events WHERE position = ?`, int64(p))
+		} else {
+			dump(`SELECT position, tx_id::text, stream_type, stream_id, version, recorded_at FROM urdr_events WHERE position = $1`, int64(p))
+		}
 	}
 }
