@@ -316,3 +316,6 @@ func (s *Stream[S, E]) Delete(ctx context.Context, id string) error {
 	}
 	return nil
 }
+
+// streamType names the stream type, for urdrtest.React.
+func (s *Stream[S, E]) streamType() string { return s.typ }

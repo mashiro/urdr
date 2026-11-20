@@ -20,6 +20,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/internal/reacttest"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -140,6 +141,9 @@ type cause struct {
 	// is written while it runs.
 	timers  map[string]store.TimerChange
 	skipped string
+	// test records the commands sent when urdrtest.React runs the
+	// reaction, instead of running them; nil otherwise.
+	test *testReaction
 }
 
 // write stores the reaction's timer changes and what it gave up on (under
@@ -236,7 +240,7 @@ func (r *Reactor) Skipped(ctx context.Context) ([]Skipped, error) {
 func (r *Reactor) Retry(ctx context.Context, position uint64) error {
 	st := r.app.engine.Store
 	err := st.RetryReaction(ctx, r.name, position, func(ctx context.Context, rec store.Record) (func(context.Context, *sql.Tx) error, error) {
-		c, err := r.react(ctx, rec)
+		c, err := r.react(ctx, rec, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -373,7 +377,7 @@ func (r *Reactor) run(ctx context.Context, i int) {
 			if len(r.handlers[rec.Stream.Type]) == 0 || r.partitions > 1 && r.partition(rec.Stream) != i {
 				continue
 			}
-			c, err := r.react(ctx, rec)
+			c, err := r.react(ctx, rec, nil)
 			if err != nil {
 				return 0, nil, err
 			}
@@ -412,8 +416,9 @@ func (r *Reactor) giveUp(ctx context.Context, partition string, position uint64,
 // react runs the handlers of one event, in the trace of the command that
 // appended it, returning what they scheduled and gave up on for the caller
 // to store. An event of a stream type the reactor has no handler for is
-// passed by, with no span and not counted as applied.
-func (r *Reactor) react(ctx context.Context, rec store.Record) (c *cause, err error) {
+// passed by, with no span and not counted as applied. A test
+// (urdrtest.React) records the commands sent instead.
+func (r *Reactor) react(ctx context.Context, rec store.Record, test *testReaction) (c *cause, err error) {
 	if len(r.handlers[rec.Stream.Type]) == 0 {
 		return &cause{reactor: r.name, position: rec.Position}, nil
 	}
@@ -431,7 +436,7 @@ func (r *Reactor) react(ctx context.Context, rec store.Record) (c *cause, err er
 		}
 		span.End()
 	}()
-	c = &cause{reactor: r.name, position: rec.Position, origin: following(rec)}
+	c = &cause{reactor: r.name, position: rec.Position, origin: following(rec), test: test}
 	// A command run with ctx, sent or not, follows from the event.
 	ctx = withOrigin(ctx, c.origin)
 	for _, h := range r.handlers[rec.Stream.Type] {
@@ -448,4 +453,56 @@ func (r *Reactor) react(ctx context.Context, rec store.Record) (c *cause, err er
 		}
 	}
 	return c, nil
+}
+
+// testReaction is a reaction urdrtest.React runs: the commands it sent,
+// and the codes to reject commands with, by their message's full name.
+type testReaction struct {
+	rejections map[string]connect.Code
+	sent       []reacttest.Sent
+}
+
+// record records a command a reaction sent.
+func (t *testReaction) record(command string, cmd proto.Message) error {
+	data, err := proto.Marshal(cmd)
+	if err != nil {
+		return err
+	}
+	t.sent = append(t.sent, reacttest.Sent{Command: command, Data: data})
+	return nil
+}
+
+// rejection is the rejection the test gives a command, or nil.
+func (t *testReaction) rejection(command string) *connect.Error {
+	if code, ok := t.rejections[command]; ok {
+		return connect.NewError(code, command+" rejected by the test")
+	}
+	return nil
+}
+
+func init() {
+	reacttest.React = func(ctx context.Context, reactor, stream any, rec store.Record, rejections map[string]connect.Code) reacttest.Result {
+		r := reactor.(*Reactor)
+		rec.Stream.Type = stream.(interface{ streamType() string }).streamType()
+		if len(r.handlers[rec.Stream.Type]) == 0 {
+			return reacttest.Result{Err: fmt.Errorf("%w: reactor %s has no handler for %s events", reacttest.ErrNoHandler, r.name, rec.Stream.Type)}
+		}
+		test := &testReaction{rejections: rejections}
+		c, err := r.react(ctx, rec, test)
+		out := reacttest.Result{Sent: test.sent, Err: err}
+		if err != nil {
+			return out
+		}
+		out.Skipped = c.skipped
+		for _, name := range slices.Sorted(maps.Keys(c.timers)) {
+			ch := c.timers[name]
+			_, command, id, _ := store.ParseTimer(name)
+			t := reacttest.Timer{ID: id, Command: command, Canceled: ch.Schedule == nil}
+			if ch.Schedule != nil {
+				t.Due, t.Data = ch.Schedule.Due, ch.Schedule.Data
+			}
+			out.Timers = append(out.Timers, t)
+		}
+		return out
+	}
 }
