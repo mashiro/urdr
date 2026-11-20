@@ -1845,7 +1845,7 @@ stream id missing, a denial by `WithAuthorization`) or
 `urdrtest.Rejecting[*inventoryv1.ReserveRequest](connect.CodeFailedPrecondition)`
 has `Send` return a rejection, to test what the reaction does then
 (`Rejecting` takes only a decision's code; others are errors, retried).
-`Send`'s result names the streams, with the ids `WithNewID` made; its
+`Send`'s result for an accepted command names the streams, with the ids `WithNewID` made; its
 versions, position and state are zero. `urdrtest.Sent[C]` returns the
 commands of type `C` sent, in order, and `ThenSent` compares them;
 `Scheduled[C]` returns the command a timer was set to send and when, and

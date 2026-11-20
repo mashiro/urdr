@@ -34,8 +34,8 @@ type Reacted struct {
 // reaction does through the reaction is intercepted: the commands it sends
 // (Command.Send) are recorded instead of run, and accepted unless running
 // them would reject them before deciding (a stream id missing, a denial
-// by WithAuthorization) or Rejecting says otherwise; Send's result names
-// the streams, with the ids WithNewID made, and its versions, position
+// by WithAuthorization) or Rejecting says otherwise; Send's result for
+// an accepted command names the streams, with the ids WithNewID made, and its versions, position
 // and state are zero. The timers it sets or cancels (Command.Schedule and
 // Cancel) are recorded. Read them with Sent, Scheduled and Canceled. A
 // handler that reaches the App's store another way (Execute, a stream's
