@@ -423,11 +423,12 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, test *testReactio
 		return &cause{reactor: r.name, position: rec.Position}, nil
 	}
 	t := r.app.telemetry
+	who := reactorAttrs(r, r.partition(rec.Stream))
 	ctx, span := t.tracer.Start(continuing(ctx, rec.TraceContext), "urdr.react "+r.name, trace.WithSpanKind(trace.SpanKindConsumer),
-		trace.WithAttributes(attribute.String("urdr.reactor", r.name), streamAttr(rec.Stream.String()),
-			attribute.Int64("urdr.position", int64(rec.Position))))
+		trace.WithAttributes(append(who, streamAttr(rec.Stream.String()), eventAttr(rec),
+			attribute.Int64("urdr.position", int64(rec.Position)))...))
 	defer func() {
-		attrs := metric.WithAttributes(attribute.String("urdr.reactor", r.name))
+		attrs := metric.WithAttributes(who...)
 		if err != nil {
 			fail(span, err)
 			t.failed.Add(ctx, 1, attrs)

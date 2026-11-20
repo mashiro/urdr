@@ -691,7 +691,7 @@ func (p *Background) project(ctx context.Context, tx *sql.Tx, r store.Record) (e
 	}
 	t := p.app.telemetry
 	ctx, span := t.tracer.Start(continuing(ctx, r.TraceContext), "urdr.project "+p.name, trace.WithSpanKind(trace.SpanKindConsumer),
-		trace.WithAttributes(attribute.String("urdr.projection", p.name), streamAttr(r.Stream.String()),
+		trace.WithAttributes(attribute.String("urdr.projection", p.name), streamAttr(r.Stream.String()), eventAttr(r),
 			attribute.Int64("urdr.position", int64(r.Position))))
 	defer func() {
 		if err != nil {

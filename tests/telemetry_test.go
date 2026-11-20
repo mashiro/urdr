@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"hash/fnv"
 	"log"
 	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -595,5 +597,71 @@ func TestEventsWithNoHandlerAreNotTraced(t *testing.T) {
 		if r.Behind != 0 {
 			t.Errorf("reactor %s is %d events behind", r.Name, r.Behind)
 		}
+	}
+}
+
+// A reaction's span names the event's case, and a partitioned reactor's
+// spans, counters and gauges name the reactor and the partition apart.
+func TestAPartitionedReactorIsNamedWithItsPartition(t *testing.T) {
+	t.Parallel()
+	tr := newTraced(t)
+	urdr.React(urdr.NewReactor(tr.app, "mailer", urdr.WithPartitions(2)), tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+		return nil
+	})
+	tr.migrate(t)
+	if _, err := tr.open.Execute(context.Background(), openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	run(t, tr.app)
+	urdrtest.Settle(t, tr.app)
+
+	reaction := tr.span(t, "urdr.react mailer")
+	if got := attr(reaction, "urdr.event").AsString(); got != "opened" {
+		t.Errorf("urdr.event = %q, want opened", got)
+	}
+	if got := attr(reaction, "urdr.reactor").AsString(); got != "mailer" {
+		t.Errorf("urdr.reactor = %q, want mailer", got)
+	}
+	// The partition of account 1's events, as WithPartitions hashes it.
+	h := fnv.New32a()
+	_, _ = h.Write([]byte("account\x001"))
+	want := int64(h.Sum32() % 2)
+	if v := attr(reaction, "urdr.partition"); v.Type() != attribute.INT64 || v.AsInt64() != want {
+		t.Errorf("urdr.partition = %v, want %d", v.String(), want)
+	}
+	var rm metricdata.ResourceMetrics
+	if err := tr.metrics.Collect(context.Background(), &rm); err != nil {
+		t.Fatal(err)
+	}
+	partitions := map[string][]int64{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			var sets []attribute.Set
+			switch d := m.Data.(type) {
+			case metricdata.Gauge[int64]:
+				for _, dp := range d.DataPoints {
+					sets = append(sets, dp.Attributes)
+				}
+			case metricdata.Sum[int64]:
+				for _, dp := range d.DataPoints {
+					sets = append(sets, dp.Attributes)
+				}
+			}
+			for _, set := range sets {
+				if r, _ := set.Value("urdr.reactor"); r.AsString() != "" {
+					if r.AsString() != "mailer" {
+						t.Errorf("%s: urdr.reactor = %q, want mailer", m.Name, r.AsString())
+					}
+					p, _ := set.Value("urdr.partition")
+					partitions[m.Name] = append(partitions[m.Name], p.AsInt64())
+				}
+			}
+		}
+	}
+	if got := partitions["urdr.lag.events"]; !slices.Equal(slices.Sorted(slices.Values(got)), []int64{0, 1}) {
+		t.Errorf("urdr.lag.events reported for partitions %v, want 0 and 1", got)
+	}
+	if got := partitions["urdr.events.applied"]; !slices.Equal(got, []int64{want}) {
+		t.Errorf("urdr.events.applied counted for partitions %v, want %d", got, want)
 	}
 }

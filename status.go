@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
-	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/mashiro/urdr/internal/adminsvc"
@@ -142,7 +141,7 @@ func (a *App) observeStatus(meter metric.Meter) {
 		here := a.failingHere()
 		report := func(kind string, ps []Progress) {
 			for _, p := range ps {
-				attrs := metric.WithAttributes(attribute.String("urdr."+kind, p.Name))
+				attrs := metric.WithAttributes(followerAttrs(kind, p.Name)...)
 				o.ObserveInt64(behind, int64(p.Behind), attrs)
 				o.ObserveFloat64(lag, p.Lag.Seconds(), attrs)
 				var s int64
