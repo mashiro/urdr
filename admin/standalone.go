@@ -116,7 +116,9 @@ func Standalone(s store.Store, opts ...Option) http.Handler {
 	srv := connect.NewServer(c.refuse)
 	urdrv1connect.RegisterAdminServiceHandler(srv, adminsvc.New(s, &standalone{store: s, actor: c.actor, engine: engine.New(s)}))
 	mux := http.NewServeMux()
-	connecthttp.Mount(mux, srv)
+	// As urdr's servers do: compressing a small message, such as each
+	// event WatchEvents sends, costs more CPU than the bytes it saves.
+	connecthttp.Mount(mux, srv, connecthttp.WithCompressMinBytes(1024))
 	mux.Handle("/", consoleHandler("/", "standalone"))
 	var h http.Handler = mux
 	if c.auth.authenticate != nil {
