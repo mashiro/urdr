@@ -78,13 +78,22 @@ func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop, se
 			one, found := ApplyError{}, false
 			for range ae.Run {
 				_, _, err := e.Store.Advance(ctx, name, 1, apply)
-				if found = errors.As(err, &one); found || err != nil {
+				if ctx.Err() != nil {
+					return false
+				}
+				if found = errors.As(err, &one); found {
 					break
+				}
+				if err != nil {
+					// The database failing, which the run may fail on
+					// again before reaching it: wait as follow does.
+					slog.WarnContext(ctx, "urdr: applying a failing run's events one at a time failed; retrying", "projection", name, "err", err)
+					return Sleep(ctx, retryDelay)
 				}
 			}
 			if !found {
-				// Applied one at a time, or the database failing: go on.
-				return ctx.Err() == nil
+				// Applied one at a time: go on.
+				return true
 			}
 			ae = one
 		}
