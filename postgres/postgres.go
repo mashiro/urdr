@@ -383,28 +383,11 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 				}
 				continue
 			}
-			for i, e := range write.Events {
-				r := store.Record{Stream: write.Stream, Version: write.Expected + uint64(i) + 1, Data: e.Data, Case: e.Case,
-					TraceContext: a.TraceContext, Metadata: m}
-				// The first event is inserted only if the stream was not
-				// deleted, which its statement, after the lock's, sees.
-				query := insertEvent
-				if i == 0 {
-					query = insertFirstEvent
-				}
-				err := tx.QueryRowContext(ctx, query,
-					write.Stream.Type, write.Stream.ID, int64(r.Version), e.Case, e.Data, a.TraceContext,
-					m.Command, m.RunID, int64(m.CausedBy), m.CorrelationID, m.Actor).Scan(&r.Position, &r.RecordedAt)
-				switch {
-				case isUniqueViolation(err, "urdr_events_stream_version"):
-					return store.ErrVersionConflict
-				case i == 0 && errors.Is(err, sql.ErrNoRows):
-					return store.ErrDeleted
-				case err != nil:
-					return err
-				}
-				written[w] = append(written[w], r)
+			rs, err := insertEvents(ctx, tx, write, a.TraceContext, m)
+			if err != nil {
+				return err
 			}
+			written[w] = rs
 		}
 		var position uint64
 		for _, rs := range written {
@@ -438,20 +421,86 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 	return records, nil
 }
 
-// The statements inserting an event, returning its position and when it
-// was recorded; insertFirstEvent inserts nothing if the stream was deleted.
-const (
-	insertEvent = `
+// insertEvents inserts a write's events, unless its stream was deleted
+// (ErrDeleted), which the statement, after the lock's, sees: one event
+// with VALUES, several with one statement too, from arrays.
+func insertEvents(ctx context.Context, tx *sql.Tx, w store.Write, trace string, m store.Metadata) ([]store.Record, error) {
+	records := make([]store.Record, len(w.Events))
+	for i, e := range w.Events {
+		records[i] = store.Record{Stream: w.Stream, Version: w.Expected + uint64(i) + 1, Data: e.Data, Case: e.Case,
+			TraceContext: trace, Metadata: m}
+	}
+	var err error
+	if len(w.Events) == 1 {
+		r := &records[0]
+		err = tx.QueryRowContext(ctx, `
+			INSERT INTO urdr_events (stream_type, stream_id, version, event, data, trace_context,
+				command, run_id, caused_by, correlation_id, actor)
+			SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
+			WHERE NOT EXISTS (SELECT FROM urdr_deleted WHERE stream_type = $1 AND stream_id = $2)
+			RETURNING position, recorded_at`,
+			w.Stream.Type, w.Stream.ID, int64(r.Version), r.Case, r.Data, trace,
+			m.Command, m.RunID, int64(m.CausedBy), m.CorrelationID, m.Actor).Scan(&r.Position, &r.RecordedAt)
+	} else {
+		err = insertMany(ctx, tx, w, trace, m, records)
+	}
+	switch {
+	case isUniqueViolation(err, "urdr_events_stream_version"):
+		return nil, store.ErrVersionConflict
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, store.ErrDeleted
+	case err != nil:
+		return nil, err
+	}
+	return records, nil
+}
+
+// insertMany inserts the records' events in their order, setting each
+// one's position and when it was recorded; sql.ErrNoRows when the stream
+// was deleted.
+func insertMany(ctx context.Context, tx *sql.Tx, w store.Write, trace string, m store.Metadata, records []store.Record) error {
+	cases := make([]string, len(records))
+	data := make([][]byte, len(records))
+	for i, r := range records {
+		cases[i], data[i] = r.Case, r.Data
+	}
+	rows, err := tx.QueryContext(ctx, `
 		INSERT INTO urdr_events (stream_type, stream_id, version, event, data, trace_context,
 			command, run_id, caused_by, correlation_id, actor)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING position, recorded_at`
-	insertFirstEvent = `
-		INSERT INTO urdr_events (stream_type, stream_id, version, event, data, trace_context,
-			command, run_id, caused_by, correlation_id, actor)
-		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
+		SELECT $1, $2, $3::bigint + e.i, e.event, e.data, $6, $7, $8, $9, $10, $11
+		FROM unnest($4::text[], $5::bytea[]) WITH ORDINALITY AS e(event, data, i)
 		WHERE NOT EXISTS (SELECT FROM urdr_deleted WHERE stream_type = $1 AND stream_id = $2)
-		RETURNING position, recorded_at`
-)
+		ORDER BY e.i
+		RETURNING version, position, recorded_at`,
+		w.Stream.Type, w.Stream.ID, int64(w.Expected), cases, data, trace,
+		m.Command, m.RunID, int64(m.CausedBy), m.CorrelationID, m.Actor)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	n := 0
+	for rows.Next() {
+		var version int64
+		var position uint64
+		var at time.Time
+		if err := rows.Scan(&version, &position, &at); err != nil {
+			return err
+		}
+		i := int(uint64(version) - w.Expected - 1)
+		if i < 0 || i >= len(records) {
+			return fmt.Errorf("postgres: an insert returned version %d of %s", version, w.Stream)
+		}
+		records[i].Position, records[i].RecordedAt = position, at
+		n++
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
 
 // other is how a command's streams after its first are stored.
 type other struct {
