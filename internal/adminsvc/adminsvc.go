@@ -144,7 +144,7 @@ func (s *Service) GetActivity(ctx context.Context, req *urdrv1.GetActivityReques
 	if req.HasBucket() {
 		bucket = req.GetBucket().AsDuration()
 	}
-	bucket = max(bucket, time.Minute, window/1000)
+	bucket = min(max(bucket, time.Minute, window/1000), window)
 	// The buckets end now, whole from start.
 	n := (window + bucket - 1) / bucket
 	start := time.Now().Add(-n * bucket).Truncate(time.Second)
@@ -165,6 +165,7 @@ func (s *Service) GetActivity(ctx context.Context, req *urdrv1.GetActivityReques
 		Head:    a.Head,
 		Start:   timestamppb.New(start),
 		Bucket:  durationpb.New(bucket),
+		Buckets: uint32(n),
 		Counts:  counts,
 		Partial: a.Partial,
 	}.Build(), nil

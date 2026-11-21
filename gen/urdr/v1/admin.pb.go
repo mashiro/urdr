@@ -1181,7 +1181,7 @@ type GetActivityRequest_builder struct {
 	// How far back to count: an hour when unset, at most a week.
 	Window *durationpb.Duration
 	// How long each bucket is: a sixtieth of the window when unset, and at
-	// least a minute and a thousandth of the window.
+	// least a minute and a thousandth of the window, and at most the window.
 	Bucket *durationpb.Duration
 }
 
@@ -1199,6 +1199,7 @@ type GetActivityResponse struct {
 	xxx_hidden_Head    uint64                 `protobuf:"varint,1,opt,name=head,proto3"`
 	xxx_hidden_Start   *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=start,proto3"`
 	xxx_hidden_Bucket  *durationpb.Duration   `protobuf:"bytes,3,opt,name=bucket,proto3"`
+	xxx_hidden_Buckets uint32                 `protobuf:"varint,6,opt,name=buckets,proto3"`
 	xxx_hidden_Counts  *[]*ActivityCount      `protobuf:"bytes,4,rep,name=counts,proto3"`
 	xxx_hidden_Partial bool                   `protobuf:"varint,5,opt,name=partial,proto3"`
 	unknownFields      protoimpl.UnknownFields
@@ -1251,6 +1252,13 @@ func (x *GetActivityResponse) GetBucket() *durationpb.Duration {
 	return nil
 }
 
+func (x *GetActivityResponse) GetBuckets() uint32 {
+	if x != nil {
+		return x.xxx_hidden_Buckets
+	}
+	return 0
+}
+
 func (x *GetActivityResponse) GetCounts() []*ActivityCount {
 	if x != nil {
 		if x.xxx_hidden_Counts != nil {
@@ -1277,6 +1285,10 @@ func (x *GetActivityResponse) SetStart(v *timestamppb.Timestamp) {
 
 func (x *GetActivityResponse) SetBucket(v *durationpb.Duration) {
 	x.xxx_hidden_Bucket = v
+}
+
+func (x *GetActivityResponse) SetBuckets(v uint32) {
+	x.xxx_hidden_Buckets = v
 }
 
 func (x *GetActivityResponse) SetCounts(v []*ActivityCount) {
@@ -1318,6 +1330,8 @@ type GetActivityResponse_builder struct {
 	// ends now.
 	Start  *timestamppb.Timestamp
 	Bucket *durationpb.Duration
+	// How many buckets there are.
+	Buckets uint32
 	// The events stored since start, by bucket, stream type and case.
 	Counts []*ActivityCount
 	// Whether only the latest 100,000 events were counted, so that the
@@ -1332,6 +1346,7 @@ func (b0 GetActivityResponse_builder) Build() *GetActivityResponse {
 	x.xxx_hidden_Head = b.Head
 	x.xxx_hidden_Start = b.Start
 	x.xxx_hidden_Bucket = b.Bucket
+	x.xxx_hidden_Buckets = b.Buckets
 	x.xxx_hidden_Counts = &b.Counts
 	x.xxx_hidden_Partial = b.Partial
 	return m0
@@ -4584,11 +4599,12 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\aoverdue\x18\x03 \x01(\rR\aoverdue\"z\n" +
 	"\x12GetActivityRequest\x121\n" +
 	"\x06window\x18\x01 \x01(\v2\x19.google.protobuf.DurationR\x06window\x121\n" +
-	"\x06bucket\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\x06bucket\"\xd8\x01\n" +
+	"\x06bucket\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\x06bucket\"\xf2\x01\n" +
 	"\x13GetActivityResponse\x12\x12\n" +
 	"\x04head\x18\x01 \x01(\x04R\x04head\x120\n" +
 	"\x05start\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x05start\x121\n" +
-	"\x06bucket\x18\x03 \x01(\v2\x19.google.protobuf.DurationR\x06bucket\x12.\n" +
+	"\x06bucket\x18\x03 \x01(\v2\x19.google.protobuf.DurationR\x06bucket\x12\x18\n" +
+	"\abuckets\x18\x06 \x01(\rR\abuckets\x12.\n" +
 	"\x06counts\x18\x04 \x03(\v2\x16.urdr.v1.ActivityCountR\x06counts\x12\x18\n" +
 	"\apartial\x18\x05 \x01(\bR\apartial\"t\n" +
 	"\rActivityCount\x12\x16\n" +

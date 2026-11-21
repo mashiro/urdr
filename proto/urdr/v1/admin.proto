@@ -162,7 +162,7 @@ message GetActivityRequest {
   // How far back to count: an hour when unset, at most a week.
   google.protobuf.Duration window = 1;
   // How long each bucket is: a sixtieth of the window when unset, and at
-  // least a minute and a thousandth of the window.
+  // least a minute and a thousandth of the window, and at most the window.
   google.protobuf.Duration bucket = 2;
 }
 
@@ -173,6 +173,8 @@ message GetActivityResponse {
   // ends now.
   google.protobuf.Timestamp start = 2;
   google.protobuf.Duration bucket = 3;
+  // How many buckets there are.
+  uint32 buckets = 6;
   // The events stored since start, by bucket, stream type and case.
   repeated ActivityCount counts = 4;
   // Whether only the latest 100,000 events were counted, so that the

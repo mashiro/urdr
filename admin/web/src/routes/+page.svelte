@@ -25,7 +25,7 @@
 	import { activity, windows } from '#lib/activity.svelte.js';
 	import { ago, count } from '#lib/api.js';
 	import { links } from '#lib/links.js';
-	import { byHealth, live, reactorOf } from '#lib/live.svelte.js';
+	import { byHealth, live, reactorOf, readable } from '#lib/live.svelte.js';
 	import { streamColor } from '#lib/look.js';
 	import { cn } from '#lib/utils.js';
 	import { RequestKind } from '#gen/urdr/v1/admin_pb.js';
@@ -69,7 +69,7 @@
 			note={activity.value ? `${count(activity.total)} in the ${windows[activity.window].label.toLowerCase()}` : 'the latest position'}
 		>
 			{#snippet help()}<Term term="position">Latest position</Term>{/snippet}
-			{#if activity.value}<a class="link" href={links.live()}>{count(activity.value.head)}</a>{:else}–{/if}
+			{#if !activity.value}–{:else if live.app?.streamTypes.some((t) => t.readable)}<a class="link" href={links.live()}>{count(activity.value.head)}</a>{:else}{count(activity.value.head)}{/if}
 		</Stat>
 		<Stat
 			label="Background work running"
@@ -120,7 +120,7 @@
 					<ActivityChart {types} />
 					<div class="flex flex-wrap gap-x-4 gap-y-1 text-sm">
 						{#each types as t (t)}
-							<a class="flex items-center gap-1.5" href={links.streamList(t)}>
+							<a class="flex items-center gap-1.5" href={readable(t) ? links.streamList(t) : undefined}>
 								<span class="size-2.5 rounded-sm" style="background: {streamColor(types, t)}"></span>
 								<span class="font-mono">{t}</span>
 								<span class="text-muted-foreground tabular-nums">{count(activity.byStreamType.get(t) ?? 0)}</span>

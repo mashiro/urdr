@@ -3,6 +3,8 @@
 	import { activity } from '#lib/activity.svelte.js';
 	import { count } from '#lib/api.js';
 	import { links } from '#lib/links.js';
+	import { readable } from '#lib/live.svelte.js';
+	import { cn } from '#lib/utils.js';
 	import { streamColor } from '#lib/look.js';
 	import CaseBadge from './case-badge.svelte';
 
@@ -18,7 +20,10 @@
 				<div class="flex items-center justify-between gap-2 text-sm">
 					<span class="flex min-w-0 items-center gap-2">
 						<CaseBadge name={r.event} streamType={r.streamType} />
-						<a class="link text-muted-foreground truncate font-mono text-xs" href={links.streamList(r.streamType)}>{r.streamType}</a>
+						<a
+							class={cn('text-muted-foreground truncate font-mono text-xs', readable(r.streamType) && 'link')}
+							href={readable(r.streamType) ? links.streamList(r.streamType) : undefined}
+						>{r.streamType}</a>
 					</span>
 					<span class="font-mono tabular-nums">{count(r.count)}</span>
 				</div>

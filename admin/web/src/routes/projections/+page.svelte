@@ -28,7 +28,9 @@
 	const standalone = served.mode === 'standalone';
 	const attention = $derived(projections.filter((p) => progress.get(p.name)?.stopped || progress.get(p.name)?.error));
 
-	let filter = $state('all');
+	let picked = $state('all');
+	// Nothing left to attend to shows all again.
+	const filter = $derived(picked === 'attention' && !attention.length ? 'all' : picked);
 	const shown = $derived(
 		filter === 'attention'
 			? attention
@@ -50,7 +52,7 @@
 {:else if !projections.length}
 	<Empty>The application registered no projection.</Empty>
 {:else}
-	<Tabs.Root bind:value={filter}>
+	<Tabs.Root bind:value={() => filter, (v) => (picked = v)}>
 		<Tabs.List>
 			<Tabs.Trigger value="all">All <span class="text-muted-foreground tabular-nums">{projections.length}</span></Tabs.Trigger>
 			<Tabs.Trigger value="attention" disabled={!attention.length}>

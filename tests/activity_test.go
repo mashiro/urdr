@@ -40,6 +40,9 @@ func TestGetActivityCountsTheEventsStoredLately(t *testing.T) {
 	if got := res.GetBucket().AsDuration(); got != time.Minute {
 		t.Errorf("bucket = %s, want a minute: a sixtieth of the hour", got)
 	}
+	if res.GetBuckets() != 60 {
+		t.Errorf("buckets = %d, want 60", res.GetBuckets())
+	}
 	if start := res.GetStart().AsTime(); time.Since(start) < 59*time.Minute || time.Since(start) > 61*time.Minute {
 		t.Errorf("start = %s, want an hour ago", start)
 	}
@@ -65,10 +68,25 @@ func TestGetActivityCountsTheEventsStoredLately(t *testing.T) {
 	if got := day.GetBucket().AsDuration(); got != 86400*time.Millisecond {
 		t.Errorf("bucket = %s, want 1m26.4s", got)
 	}
+	if day.GetBuckets() != 1000 {
+		t.Errorf("buckets = %d, want 1000", day.GetBuckets())
+	}
 	for _, c := range day.GetCounts() {
-		if c.GetBucket() >= 1000 {
-			t.Errorf("count = %v, past the last of 1000 buckets", c)
+		if c.GetBucket() >= day.GetBuckets() {
+			t.Errorf("count = %v, past the last of the buckets", c)
 		}
+	}
+
+	// A bucket longer than the window is the window: one bucket.
+	one, err := client.GetActivity(ctx, urdrv1.GetActivityRequest_builder{
+		Window: durationpb.New(time.Hour), Bucket: durationpb.New(30 * 24 * time.Hour),
+	}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if one.GetBucket().AsDuration() != time.Hour || one.GetBuckets() != 1 || time.Since(one.GetStart().AsTime()) > 61*time.Minute {
+		t.Errorf("bucket, buckets, start = %s, %d, %s; want an hour, 1, an hour ago",
+			one.GetBucket().AsDuration(), one.GetBuckets(), one.GetStart().AsTime())
 	}
 
 	_, err = client.GetActivity(ctx, urdrv1.GetActivityRequest_builder{Window: durationpb.New(8 * 24 * time.Hour)}.Build())

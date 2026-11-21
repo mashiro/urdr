@@ -37,7 +37,7 @@
 	const projectionProgress = (name: string) => live.status?.projections.find((p) => p.name === name);
 	// worst is the state of a reactor's worst partition.
 	const worst = (name: string): Progress | undefined => partitions(live.status?.reactors, name).sort(byHealth)[0];
-	const series = (t: string) => activity.buckets.map((b) => (b[t] as number | undefined) ?? 0);
+	const series = (t: string) => activity.buckets.map((b) => b.by[t] ?? 0);
 </script>
 
 <PageHeader
@@ -164,7 +164,7 @@
 			<Card.Header>
 				<Card.Title>Not on the map</Card.Title>
 				<Card.Description>
-					What a process running an older urdr recorded, without the stream types it reads.
+					Projections and reactors recorded without the stream types they read: by an older urdr, or registered with no handler.
 				</Card.Description>
 			</Card.Header>
 			<Card.Content class="flex flex-wrap gap-2">

@@ -78,7 +78,7 @@
 										<Tooltip.Root>
 											<Tooltip.Trigger>
 												{#snippet child({ props })}
-													<span {...props} class={cn('block h-4 w-2 rounded-sm', dot(p))} aria-label="{p.name}: {state(p)}"></span>
+													<span {...props} class={cn('block h-4 w-2 rounded-sm', dot(p))} aria-label="{p.name}: {state(p)}" role="img"></span>
 												{/snippet}
 											</Tooltip.Trigger>
 											<Tooltip.Content><span class="font-mono">{p.name}</span>: {state(p)}, {count(p.behind)} behind</Tooltip.Content>

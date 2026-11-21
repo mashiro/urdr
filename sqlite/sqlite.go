@@ -1620,8 +1620,8 @@ func (s *Store) Activity(ctx context.Context, since time.Time, bucket time.Durat
 	}
 	rows, err := db.QueryContext(ctx, `
 		SELECT (recorded_at - ?) / ?, stream_type, event, count(*)
-		FROM urdr_events WHERE position > ? AND recorded_at >= ?
-		GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`, micros(since), bucket.Microseconds(), from, micros(since))
+		FROM urdr_events WHERE position > ? AND position <= ? AND recorded_at >= ?
+		GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`, micros(since), bucket.Microseconds(), from, head, micros(since))
 	if err != nil {
 		return a, err
 	}

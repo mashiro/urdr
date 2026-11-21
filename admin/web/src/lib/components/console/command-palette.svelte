@@ -22,7 +22,7 @@ position, opened with Ctrl+K (⌘K) or the header's search button. -->
 	const position = $derived(/^#?\d+$/.test(search.trim()) ? BigInt(search.trim().replace('#', '')) : undefined);
 
 	function onkeydown(e: KeyboardEvent) {
-		if (e.key.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey)) {
+		if (e.key?.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey)) {
 			e.preventDefault();
 			open = !open;
 		}

@@ -23,10 +23,15 @@ class Theme {
 		} catch {
 			// No storage: the system's setting.
 		}
+		const show = () => {
+			const dark = this.current === 'dark';
+			document.documentElement.classList.toggle('dark', dark);
+			document.documentElement.classList.toggle('light', !dark);
+		};
+		// At once, so that the first paint has the look; then as it changes.
+		show();
 		const stop = $effect.root(() => {
-			$effect(() => {
-				document.documentElement.classList.toggle('dark', this.current === 'dark');
-			});
+			$effect(show);
 		});
 		return () => {
 			m.removeEventListener('change', follow);

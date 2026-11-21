@@ -1707,8 +1707,8 @@ func (s *Store) Activity(ctx context.Context, since time.Time, bucket time.Durat
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT (extract(epoch FROM recorded_at - $2) * 1000000)::bigint / $3, stream_type, event, count(*)
-		FROM urdr_events WHERE position > $1 AND recorded_at >= $2
-		GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`, from, since, bucket.Microseconds())
+		FROM urdr_events WHERE position > $1 AND position <= $4 AND recorded_at >= $2
+		GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`, from, since, bucket.Microseconds(), head)
 	if err != nil {
 		return a, err
 	}

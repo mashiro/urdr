@@ -1306,7 +1306,8 @@ their stream types and request messages' descriptors), the status, how
 many events were stored lately (`GetActivity`: the latest position and
 the events of the last hour, or the `window` asked for up to a week, by
 stream type, case and bucket of a sixtieth of the window, or the `bucket`
-asked for, at least a minute and a thousandth of the window; it counts
+asked for, at least a minute and a thousandth of the window and at most
+the window; it counts
 only the latest 100,000 events, and says so with `partial`),
 rebuilding, resuming and skipping projections, listing and retrying
 skipped events, and reading the events of the stream types

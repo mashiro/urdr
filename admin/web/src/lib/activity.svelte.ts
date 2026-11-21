@@ -15,9 +15,9 @@ export const windows: Record<Window, { label: string; ms: number }> = {
 
 const every = 30_000;
 
-// Bucket is one bar of the chart: when it begins and its events by stream
-// type.
-export type Bucket = { start: Date; total: number } & Record<string, number | Date>;
+// Bucket is one bar of the chart: when it begins and its events, in all
+// and by stream type.
+export type Bucket = { start: Date; total: number; by: Record<string, number> };
 
 class Activity {
 	window = $state<Window>('1h');
@@ -26,21 +26,24 @@ class Activity {
 	#users = 0;
 	#timer: ReturnType<typeof setTimeout> | undefined;
 	#run = 0;
+	#visible = () => {
+		if (!document.hidden) void this.refresh();
+	};
 
 	// start polls while a page that called it shows; call what it returns
 	// when the page goes.
 	start(): () => void {
-		const visible = () => {
-			if (!document.hidden) void this.refresh();
-		};
 		if (this.#users++ === 0) {
-			document.addEventListener('visibilitychange', visible);
+			document.addEventListener('visibilitychange', this.#visible);
 			void this.refresh();
 		}
+		let stopped = false;
 		return () => {
+			if (stopped) return;
+			stopped = true;
 			if (--this.#users === 0) {
 				clearTimeout(this.#timer);
-				document.removeEventListener('visibilitychange', visible);
+				document.removeEventListener('visibilitychange', this.#visible);
 			}
 		};
 	}
@@ -78,12 +81,11 @@ class Activity {
 		if (!v?.start || !v.bucket) return [];
 		const start = timestampDate(v.start).getTime();
 		const step = Number(v.bucket.seconds) * 1000 + v.bucket.nanos / 1e6;
-		// As many buckets as the server counts in: the window, whole.
-		const n = Math.max(1, Math.ceil(windows[this.window].ms / step - 1e-6));
-		const out: Bucket[] = Array.from({ length: n }, (_, i) => ({ start: new Date(start + i * step), total: 0 }));
+		const n = Math.max(1, v.buckets);
+		const out: Bucket[] = Array.from({ length: n }, (_, i) => ({ start: new Date(start + i * step), total: 0, by: {} }));
 		for (const c of v.counts) {
 			const b = out[Math.min(c.bucket, n - 1)];
-			b[c.streamType] = ((b[c.streamType] as number | undefined) ?? 0) + c.count;
+			b.by[c.streamType] = (b.by[c.streamType] ?? 0) + c.count;
 			b.total += c.count;
 		}
 		return out;

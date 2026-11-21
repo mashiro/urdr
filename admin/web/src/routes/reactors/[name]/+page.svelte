@@ -15,7 +15,8 @@
 	import * as Table from '#lib/components/ui/table/index.js';
 	import { admin, ago, clock, count } from '#lib/api.js';
 	import { links } from '#lib/links.js';
-	import { byHealth, live, partitions } from '#lib/live.svelte.js';
+	import { byHealth, live, partitions, readable } from '#lib/live.svelte.js';
+	import { cn } from '#lib/utils.js';
 	import { Action, Query } from '#lib/query.svelte.js';
 	import type { ScheduledCommand } from '#gen/urdr/v1/admin_pb.js';
 
@@ -76,7 +77,7 @@
 		<p class="text-muted-foreground -mt-3 flex flex-wrap items-center gap-2 text-sm">
 			Reacts to the events of
 			{#each reactor.streamTypes as t (t)}
-				<a class="link inline-flex items-center gap-1 font-mono" href={links.streamList(t)}>
+				<a class={cn('inline-flex items-center gap-1 font-mono', readable(t) && 'link')} href={readable(t) ? links.streamList(t) : undefined}>
 					<span class="size-2 rounded-sm" style="background: {streamColor(types, t)}"></span>{t}
 				</a>
 			{/each}

@@ -24,7 +24,7 @@
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 	import { admin, ago, clock, count, lag, notFound } from '#lib/api.js';
 	import { links } from '#lib/links.js';
-	import { done as passed, live } from '#lib/live.svelte.js';
+	import { done as passed, live, readable } from '#lib/live.svelte.js';
 	import { auth } from '#lib/auth.svelte.js';
 	import { Action, Query } from '#lib/query.svelte.js';
 	import type { AdminEvent, Request } from '#gen/urdr/v1/admin_pb.js';
@@ -110,7 +110,7 @@
 		<p class="text-muted-foreground -mt-3 flex flex-wrap items-center gap-2 text-sm">
 			Applies the events of
 			{#each projection.streamTypes as t (t)}
-				<a class="link inline-flex items-center gap-1 font-mono" href={links.streamList(t)}>
+				<a class={cn('inline-flex items-center gap-1 font-mono', readable(t) && 'link')} href={readable(t) ? links.streamList(t) : undefined}>
 					<span class="size-2 rounded-sm" style="background: {streamColor(types, t)}"></span>{t}
 				</a>
 			{/each}

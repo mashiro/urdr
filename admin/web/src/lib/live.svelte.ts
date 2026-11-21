@@ -94,6 +94,12 @@ class Live {
 
 export const live = new Live();
 
+// readable is whether the admin server reads the events of the stream type,
+// so that its streams can be listed.
+export function readable(streamType: string): boolean {
+	return live.app?.streamTypes.some((t) => t.name === streamType && t.readable) ?? false;
+}
+
 // health orders progress for the page: stopped first, then failing, then
 // the furthest behind.
 export function health(p: Progress): number {
@@ -129,8 +135,8 @@ export function done(p: Progress): number {
 }
 
 // Health is how the application's background work is: "ok" when all of it
-// runs, "warn" when some retries or has skipped events, "bad" when a
-// projection stopped.
+// runs, "warn" when some retries or a scheduled command is overdue, "bad"
+// when a projection stopped.
 export type Health = 'ok' | 'warn' | 'bad' | 'unknown';
 
 export function healthOf(status: GetStatusResponse | undefined): Health {

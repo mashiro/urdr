@@ -8,13 +8,16 @@
 
 	let { types, class: className = 'h-56 w-full' }: { types: string[]; class?: string } = $props();
 
+	// The series are keyed by index, as a stream type may be named "start"
+	// or anything a CSS custom property cannot be.
+	const key = (i: number) => `s${i}`;
 	const config = $derived(
-		Object.fromEntries(types.map((t) => [t, { label: t, color: streamColor(types, t) }])) satisfies Chart.ChartConfig
+		Object.fromEntries(types.map((t, i) => [key(i), { label: t, color: streamColor(types, t) }])) satisfies Chart.ChartConfig
 	);
-	const series = $derived(types.map((t) => ({ key: t, label: t, color: streamColor(types, t) })));
+	const series = $derived(types.map((t, i) => ({ key: key(i), label: t, color: streamColor(types, t) })));
 	// Every bucket has a value for each stream type, so that a stack has no gap.
 	const data = $derived(
-		activity.buckets.map((b) => Object.fromEntries([['start', b.start], ...types.map((t) => [t, (b[t] as number) ?? 0])]))
+		activity.buckets.map((b) => Object.fromEntries([['start', b.start], ...types.map((t, i) => [key(i), b.by[t] ?? 0])]))
 	);
 	const long = $derived(windows[activity.window].ms > 3_600_000);
 	const time = (d: Date) =>

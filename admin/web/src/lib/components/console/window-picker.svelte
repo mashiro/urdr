@@ -10,10 +10,13 @@
 	type="single"
 	variant="outline"
 	size="sm"
-	value={activity.window}
-	onValueChange={(v) => {
-		if (v) activity.setWindow(v as Window);
-	}}
+	bind:value={
+		() => activity.window,
+		// Clicking the window shown would leave none picked: keep it.
+		(v) => {
+			if (v) activity.setWindow(v as Window);
+		}
+	}
 	aria-label="Window"
 >
 	{#each Object.keys(windows) as Window[] as w (w)}
