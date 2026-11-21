@@ -355,16 +355,46 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 		locks[i] = streamLock(a.Writes[w].Stream)
 		notify = notify || len(a.Writes[w].Events) > 0
 	}
+	versions := make([]store.StreamVersion, len(a.Writes))
+	for i, w := range a.Writes {
+		versions[i] = store.StreamVersion{Stream: w.Stream, Version: w.Expected + uint64(len(w.Events))}
+	}
 	var records []store.Record
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		records = nil
 		// Shared with other appends, exclusive with Delete. The listeners
 		// hear of the events once the transaction commits, and not at all
 		// if it rolls back.
-		if _, err := tx.ExecContext(ctx, `
-			SELECT pg_advisory_xact_lock_shared(hashtextextended(l, 0)) FROM unnest($1::text[]) AS l
-			UNION ALL SELECT pg_notify($2, $3) WHERE $4::boolean`, locks, channel, payloadEvents, notify); err != nil {
-			return err
+		if a.Outcome == nil {
+			if _, err := tx.ExecContext(ctx, `
+				SELECT pg_advisory_xact_lock_shared(hashtextextended(l, 0)) FROM unnest($1::text[]) AS l
+				UNION ALL SELECT pg_notify($2, $3) WHERE $4::boolean`, locks, channel, payloadEvents, notify); err != nil {
+				return err
+			}
+		} else {
+			// The outcome is reserved in the same statement, before any
+			// event: a concurrent repeat of the command waits here for
+			// this transaction, then finds the key taken. Its position is
+			// recorded once the events have one.
+			o := *a.Outcome
+			o.Streams = versions
+			args, err := reserveArgs(o, a.Retention)
+			if err != nil {
+				return err
+			}
+			var reserved bool
+			if err := tx.QueryRowContext(ctx, `
+				WITH reserved AS (`+reserveSQL+`),
+				locked AS (
+					SELECT pg_advisory_xact_lock_shared(hashtextextended(l, 0)) FROM unnest($10::text[]) AS l
+					UNION ALL SELECT pg_notify($11, $12) WHERE $13::boolean)
+				SELECT EXISTS (SELECT FROM reserved) FROM (SELECT count(*) FROM locked) AS done`,
+				append(args, locks, channel, payloadEvents, notify)...).Scan(&reserved); err != nil {
+				return err
+			}
+			if !reserved {
+				return store.ErrDuplicateCommand
+			}
 		}
 		written := make([][]store.Record, len(a.Writes))
 		m := a.Metadata
@@ -401,19 +431,11 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 				return err
 			}
 		}
-		if a.Outcome == nil {
+		if a.Outcome == nil || position == 0 {
 			return nil
 		}
-		// Recorded last, with what the command did: a concurrent repeat
-		// of the command waits here for this transaction, then finds the
-		// key taken and rolls back.
-		o := *a.Outcome
-		o.Streams = make([]store.StreamVersion, len(a.Writes))
-		for i, w := range a.Writes {
-			o.Streams[i] = store.StreamVersion{Stream: w.Stream, Version: w.Expected + uint64(len(w.Events))}
-		}
-		o.Position = position
-		return reserve(ctx, tx, o, a.Retention)
+		_, err := tx.ExecContext(ctx, `UPDATE urdr_commands SET position = $2 WHERE key = $1`, a.Outcome.Key, int64(position))
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -566,26 +588,39 @@ func (s *Store) Reject(ctx context.Context, o store.Outcome, retention time.Dura
 // reserve records an outcome, replacing an expired one with the same key,
 // in one statement: ErrDuplicateCommand when the key is taken.
 func reserve(ctx context.Context, tx *sql.Tx, o store.Outcome, retention time.Duration) error {
-	others, err := encodeOthers(o.Streams)
+	args, err := reserveArgs(o, retention)
 	if err != nil {
 		return err
 	}
-	first := o.Streams[0]
 	var recorded bool
-	err = tx.QueryRowContext(ctx, `
-		INSERT INTO urdr_commands (key, stream_type, stream_id, command, version, position, rejection, others)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		ON CONFLICT (key) DO UPDATE SET stream_type = excluded.stream_type, stream_id = excluded.stream_id,
-			command = excluded.command, version = excluded.version, position = excluded.position,
-			rejection = excluded.rejection, others = excluded.others, recorded_at = now()
-		WHERE $9::bigint > 0 AND urdr_commands.recorded_at < now() - $9::bigint * interval '1 microsecond'
-		RETURNING true`,
-		o.Key, first.Stream.Type, first.Stream.ID, o.Command, int64(first.Version), int64(o.Position), o.Rejection, others,
-		retention.Microseconds()).Scan(&recorded)
+	err = tx.QueryRowContext(ctx, reserveSQL, args...).Scan(&recorded)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.ErrDuplicateCommand
 	}
 	return err
+}
+
+// reserveSQL records an outcome under its key, replacing one older than
+// the retention ($9, in microseconds; 0 keeps every outcome), and returns
+// a row unless the key is taken.
+const reserveSQL = `
+	INSERT INTO urdr_commands (key, stream_type, stream_id, command, version, position, rejection, others)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+	ON CONFLICT (key) DO UPDATE SET stream_type = excluded.stream_type, stream_id = excluded.stream_id,
+		command = excluded.command, version = excluded.version, position = excluded.position,
+		rejection = excluded.rejection, others = excluded.others, recorded_at = now()
+	WHERE $9::bigint > 0 AND urdr_commands.recorded_at < now() - $9::bigint * interval '1 microsecond'
+	RETURNING true`
+
+// reserveArgs are reserveSQL's arguments for the outcome.
+func reserveArgs(o store.Outcome, retention time.Duration) ([]any, error) {
+	others, err := encodeOthers(o.Streams)
+	if err != nil {
+		return nil, err
+	}
+	first := o.Streams[0]
+	return []any{o.Key, first.Stream.Type, first.Stream.ID, o.Command, int64(first.Version), int64(o.Position), o.Rejection, others,
+		retention.Microseconds()}, nil
 }
 
 // Outcome implements store.Store.
