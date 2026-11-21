@@ -341,6 +341,12 @@ func (a *App) adminHandler(opts []AdminOption) (http.Handler, func()) {
 	}, "allow it with AllowHosts"), service.Stop
 }
 
+// compressMinBytes is the size below which a message is sent
+// uncompressed, whatever the client accepts: compressing a small message,
+// such as each event of a subscription, costs more CPU than the bytes it
+// saves.
+const compressMinBytes = 1024
+
 func (a *App) handler(c serveConfig) http.Handler {
 	var interceptors []connect.ServerInterceptor
 	interceptors = append(interceptors, a.interceptors...)
@@ -353,7 +359,7 @@ func (a *App) handler(c serveConfig) http.Handler {
 		register(a, srv)
 	}
 	mux := http.NewServeMux()
-	connecthttp.Mount(mux, srv)
+	connecthttp.Mount(mux, srv, connecthttp.WithCompressMinBytes(compressMinBytes))
 	for _, r := range c.routes {
 		mux.Handle(r.pattern, r.handler)
 	}
