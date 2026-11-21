@@ -501,3 +501,141 @@ func TestMigrateRefusesTransactionIDsAhead(t *testing.T) {
 		})
 	}
 }
+
+// Events are read in the order of their transaction ids as numbers, not as
+// text: a follower behind when the ids gain a digit (999 to 1000) must not
+// read the longer ids first and pass the shorter ones over.
+func TestEventsAreReadInTransactionIDOrderWhenTheIDsGainADigit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := postgres.New(pgtest.Pool(t))
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Transaction ids far below the cluster's, so under every horizon.
+	var want []uint64
+	for i, txID := range []string{"8", "9", "10", "11"} {
+		var position uint64
+		if err := s.DB().QueryRowContext(ctx, `
+			INSERT INTO urdr_events (tx_id, stream_type, stream_id, version, event, data)
+			VALUES ($1::xid8, 'account', 'a', $2, 'deposited', '') RETURNING position`, txID, i+1).Scan(&position); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, position)
+	}
+	positions := func(records []store.Record) []uint64 {
+		var got []uint64
+		for _, r := range records {
+			got = append(got, r.Position)
+		}
+		return got
+	}
+
+	records, _, err := s.ReadAfter(ctx, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := positions(records); !slices.Equal(got, want) {
+		t.Errorf("ReadAfter read %v, want %v", got, want)
+	}
+	if records, err = s.ReadLatest(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	if got := positions(records); !slices.Equal(got, want[2:]) {
+		t.Errorf("ReadLatest read %v, want %v", got, want[2:])
+	}
+
+	// Three at a time: reading the longer ids first would pass an event
+	// over for good.
+	var projected, reacted, replayed []uint64
+	for {
+		n, _, err := s.Advance(ctx, "projection", 3, func(_ context.Context, _ *sql.Tx, records []store.Record) error {
+			projected = append(projected, positions(records)...)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 {
+			break
+		}
+	}
+	if !slices.Equal(projected, want) {
+		t.Errorf("Advance applied %v, want %v", projected, want)
+	}
+	for {
+		read, _, _, err := s.React(ctx, "reactor", 3, func(_ context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+			reacted = append(reacted, records[0].Position)
+			return 1, nil, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if read == 0 {
+			break
+		}
+	}
+	if !slices.Equal(reacted, want) {
+		t.Errorf("React reacted to %v, want %v", reacted, want)
+	}
+	err = s.Replay(ctx, "projection", []string{"account"}, func(context.Context, *sql.Tx) error { return nil },
+		func(_ context.Context, _ *sql.Tx, records []store.Record) error {
+			replayed = append(replayed, positions(records)...)
+			return nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(replayed, want) {
+		t.Errorf("Replay applied %v, want %v", replayed, want)
+	}
+}
+
+// A timer's changes are ordered as reactors read their events, by
+// transaction id first: a change from an event with a lower position whose
+// transaction has the higher id is the later one.
+func TestTimerChangesAreOrderedAsReactorsReadEvents(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := postgres.New(pgtest.Pool(t))
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Transaction ids far below the cluster's: the event at the lower
+	// position is in the later transaction.
+	insert := func(txID string, version int) uint64 {
+		var position uint64
+		if err := s.DB().QueryRowContext(ctx, `
+			INSERT INTO urdr_events (tx_id, stream_type, stream_id, version, event, data)
+			VALUES ($1::xid8, 'account', $2, 1, 'deposited', '') RETURNING position`, txID, fmt.Sprint(version)).Scan(&position); err != nil {
+			t.Fatal(err)
+		}
+		return position
+	}
+	later := insert("20", 1)
+	earlier := insert("10", 2)
+	change := func(position uint64, key string) {
+		tx, err := s.DB().BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		if err := s.ChangeTimer(ctx, tx, store.TimerChange{Timer: "timer", Position: position, Schedule: &store.Scheduled{
+			Key: key, Command: "urdrtest.v1.DepositRequest", Data: []byte{}, Due: time.Now().Add(time.Hour)}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	change(earlier, "earlier")
+	change(later, "later")
+	change(earlier, "earlier again") // a repeated reaction
+	var key string
+	if err := s.DB().QueryRowContext(ctx, `SELECT key FROM urdr_schedule WHERE timer = 'timer'`).Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	if key != "later" {
+		t.Errorf("the timer holds %q, want the later change", key)
+	}
+}

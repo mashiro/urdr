@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"hash/fnv"
 	"log"
 	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -517,5 +519,149 @@ func TestAStaleRejectionNotRecordedIsTracedAsAFailure(t *testing.T) {
 	}
 	if counts := commandCounts(t, metrics); counts["internal"] != 1 || counts["stale"] != 1 {
 		t.Errorf("urdr.commands = %v, want one internal and one stale", counts)
+	}
+}
+
+// A reactor and a background projection pass events of stream types they
+// have no handler for: no span, not counted as applied.
+func TestEventsWithNoHandlerAreNotTraced(t *testing.T) {
+	t.Parallel()
+	tr := newTraced(t)
+	others := urdr.NewStream[Account, *testv1.AccountEvent](tr.app, "other")
+	note := urdr.NewCommand(others, (*testv1.NoopRequest).GetAccountId, func(Account, context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) {
+		return urdr.Events(testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 1}.Build()}.Build()), nil
+	})
+	var reacted, projected []uint64
+	var mu sync.Mutex
+	urdr.React(urdr.NewReactor(tr.app, "mailer"), tr.accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+		mu.Lock()
+		defer mu.Unlock()
+		reacted = append(reacted, r.Position)
+		return nil
+	})
+	urdr.On(urdr.NewBackground(tr.app, "seen"), tr.accounts, func(_ context.Context, _ *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+		mu.Lock()
+		defer mu.Unlock()
+		projected = append(projected, e.Position)
+		return nil
+	})
+	tr.migrate(t)
+	run(t, tr.app)
+	ctx := context.Background()
+	for range 3 {
+		if _, err := note.Execute(ctx, testv1.NoopRequest_builder{AccountId: "n"}.Build()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := tr.open.Execute(ctx, openReq("1", "a@example.com"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, tr.app)
+
+	mu.Lock()
+	if len(reacted) != 1 || reacted[0] != res.Position || len(projected) != 1 || projected[0] != res.Position {
+		t.Errorf("reacted to %v and projected %v, want only %d", reacted, projected, res.Position)
+	}
+	mu.Unlock()
+	var spans []string
+	for _, s := range tr.spans.Ended() {
+		if s.Name() == "urdr.react mailer" || s.Name() == "urdr.project seen" {
+			spans = append(spans, s.Name())
+		}
+	}
+	if len(spans) != 2 {
+		t.Errorf("spans %v, want one reaction and one projection", spans)
+	}
+	var rm metricdata.ResourceMetrics
+	if err := tr.metrics.Collect(ctx, &rm); err != nil {
+		t.Fatal(err)
+	}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != "urdr.events.applied" {
+				continue
+			}
+			for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
+				if dp.Value != 1 {
+					t.Errorf("%v applied %d events, want 1", dp.Attributes.ToSlice(), dp.Value)
+				}
+			}
+		}
+	}
+	s, err := tr.app.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range s.Reactors {
+		if r.Behind != 0 {
+			t.Errorf("reactor %s is %d events behind", r.Name, r.Behind)
+		}
+	}
+}
+
+// A reaction's span names the event's case, and a partitioned reactor's
+// spans, counters and gauges name the reactor and the partition apart.
+func TestAPartitionedReactorIsNamedWithItsPartition(t *testing.T) {
+	t.Parallel()
+	tr := newTraced(t)
+	urdr.React(urdr.NewReactor(tr.app, "mailer", urdr.WithPartitions(2)), tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+		return nil
+	})
+	tr.migrate(t)
+	if _, err := tr.open.Execute(context.Background(), openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	run(t, tr.app)
+	urdrtest.Settle(t, tr.app)
+
+	reaction := tr.span(t, "urdr.react mailer")
+	if got := attr(reaction, "urdr.event").AsString(); got != "opened" {
+		t.Errorf("urdr.event = %q, want opened", got)
+	}
+	if got := attr(reaction, "urdr.reactor").AsString(); got != "mailer" {
+		t.Errorf("urdr.reactor = %q, want mailer", got)
+	}
+	// The partition of account 1's events, as WithPartitions hashes it.
+	h := fnv.New32a()
+	_, _ = h.Write([]byte("account\x001"))
+	want := int64(h.Sum32() % 2)
+	if v := attr(reaction, "urdr.partition"); v.Type() != attribute.INT64 || v.AsInt64() != want {
+		t.Errorf("urdr.partition = %v, want %d", v.String(), want)
+	}
+	var rm metricdata.ResourceMetrics
+	if err := tr.metrics.Collect(context.Background(), &rm); err != nil {
+		t.Fatal(err)
+	}
+	partitions := map[string][]int64{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			var sets []attribute.Set
+			switch d := m.Data.(type) {
+			case metricdata.Gauge[int64]:
+				for _, dp := range d.DataPoints {
+					sets = append(sets, dp.Attributes)
+				}
+			case metricdata.Sum[int64]:
+				for _, dp := range d.DataPoints {
+					sets = append(sets, dp.Attributes)
+				}
+			}
+			for _, set := range sets {
+				if r, _ := set.Value("urdr.reactor"); r.AsString() != "" {
+					if r.AsString() != "mailer" {
+						t.Errorf("%s: urdr.reactor = %q, want mailer", m.Name, r.AsString())
+					}
+					p, _ := set.Value("urdr.partition")
+					partitions[m.Name] = append(partitions[m.Name], p.AsInt64())
+				}
+			}
+		}
+	}
+	if got := partitions["urdr.lag.events"]; !slices.Equal(slices.Sorted(slices.Values(got)), []int64{0, 1}) {
+		t.Errorf("urdr.lag.events reported for partitions %v, want 0 and 1", got)
+	}
+	if got := partitions["urdr.events.applied"]; !slices.Equal(got, []int64{want}) {
+		t.Errorf("urdr.events.applied counted for partitions %v, want %d", got, want)
 	}
 }

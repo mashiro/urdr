@@ -683,10 +683,15 @@ func (p *Background) Retry(ctx context.Context, position uint64) error {
 }
 
 // project applies one event, in the trace of the command that appended it.
+// An event of a stream type the projection has no handler for is passed
+// by, with no span and not counted as applied.
 func (p *Background) project(ctx context.Context, tx *sql.Tx, r store.Record) (err error) {
+	if len(p.handlers[r.Stream.Type]) == 0 {
+		return nil
+	}
 	t := p.app.telemetry
 	ctx, span := t.tracer.Start(continuing(ctx, r.TraceContext), "urdr.project "+p.name, trace.WithSpanKind(trace.SpanKindConsumer),
-		trace.WithAttributes(attribute.String("urdr.projection", p.name), streamAttr(r.Stream.String()),
+		trace.WithAttributes(attribute.String("urdr.projection", p.name), streamAttr(r.Stream.String()), eventAttr(r),
 			attribute.Int64("urdr.position", int64(r.Position))))
 	defer func() {
 		if err != nil {

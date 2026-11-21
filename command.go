@@ -451,11 +451,53 @@ func (c *Command[S, C]) authorized(ctx context.Context, cmd C) error {
 // *connect.Error (Internal), which the reaction returns to be retried.
 func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Result[S], rejected *connect.Error, err error) {
 	rc := cause.reaction()
+	if rc.test != nil {
+		rc.nextKey()
+		return c.sendInTest(withOrigin(ctx, rc.origin), rc.test, cmd)
+	}
 	res, err = c.execute(withOrigin(ctx, rc.origin), cmd, rc.nextKey(), true)
 	if ce := new(connect.Error); errors.As(err, &ce) && engine.IsDecision(ce.Code()) {
 		return res, ce, nil
 	}
 	return res, nil, err
+}
+
+// sendInTest is Send in a reaction urdrtest.React runs: it records the
+// command instead of running it, rejecting it as running it would before
+// deciding (a stream id missing or named twice, a denial by
+// WithAuthorization) or as the test says. An accepted command's result
+// names the streams, with the ids WithNewID made; their versions, the
+// position and the state are zero.
+func (c *Command[S, C]) sendInTest(ctx context.Context, test *testReaction, cmd C) (res Result[S], rejected *connect.Error, err error) {
+	refs := c.streams(cmd)
+	for i, ref := range refs {
+		if ref.ID == "" && c.newID != nil {
+			refs[i].ID = c.newID()
+		}
+		res.IDs = append(res.IDs, refs[i].ID)
+	}
+	res.Type, res.ID = refs[0].Type, refs[0].ID
+	if err := test.record(c.name, cmd); err != nil {
+		return Result[S]{}, nil, err
+	}
+	for _, ref := range refs {
+		if ref.ID == "" {
+			return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names no %s id", ref.Type), nil
+		}
+	}
+	if len(refs) == 2 && refs[0] == refs[1] {
+		return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names %s twice", refs[0]), nil
+	}
+	if err := c.authorized(ctx, cmd); err != nil {
+		if ce := new(connect.Error); errors.As(err, &ce) && engine.IsDecision(ce.Code()) {
+			return Result[S]{}, ce, nil
+		}
+		return Result[S]{}, nil, err
+	}
+	if rejected := test.rejection(c.name); rejected != nil {
+		return Result[S]{}, rejected, nil
+	}
+	return res, nil, nil
 }
 
 // ScheduleAt makes Run send the command at a time, on behalf of a request:
@@ -507,8 +549,10 @@ func (c *Command[S, C]) Unschedule(ctx context.Context, id string) error {
 // stored with the reaction's progress once the reaction ends (not if it
 // fails), and the command carries an id derived from the reaction's event,
 // so a timer that sent its command, or was canceled, can be set again by a
-// later event's reaction. A change from an event at an earlier position
-// than the timer's last change, or the same event again, is ignored, so
+// later event's reaction. A change from an event that reactors read
+// before the one of the timer's last change (one at an earlier position,
+// or on PostgreSQL in an earlier transaction), or the same event again,
+// is ignored, so
 // reacting to events again does not undo later changes; within one
 // reaction the last change wins. A command the timer already started to
 // send is not stopped.
@@ -531,8 +575,8 @@ func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at
 // of a reaction, if it has not sent its command yet; it is not an error
 // when the timer is not set. As with Schedule, the cancellation is stored
 // with the reaction's progress, the last change in a reaction wins, and
-// one from an event at an earlier position than the timer's last change,
-// or the same event again, is ignored. A command the timer already started to send is not stopped,
+// one from an event read before the one of the timer's last change, or
+// the same event again, is ignored. A command the timer already started to send is not stopped,
 // and what it did is not undone, but it is not tried again if it fails.
 func (c *Command[S, C]) Cancel(_ context.Context, cause Cause, id string) error {
 	if id == "" {

@@ -39,7 +39,9 @@ database and what a new process does;
 `mise run crash` kills it again and again at random moments while it runs
 commands, reactions and timers, then sends every command again and checks
 that each ran once, that the inline projection matches the events, and
-that every event was reacted to. `tests/timer_run_test.go` replaces and
+that every event was reacted to; when the mailer passed deposits it did
+not mail, it logs where every projection and reactor is and the
+passed-over events' order. `tests/timer_run_test.go` replaces and
 cancels timers while their commands run.
 
 ### The client's side

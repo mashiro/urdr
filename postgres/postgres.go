@@ -796,6 +796,9 @@ type querier interface {
 // one's transaction id, and whether committed events are held back by a
 // running transaction.
 func readAfter(ctx context.Context, q querier, txID string, position int64, limit int) ([]store.Record, []string, bool, error) {
+	// The queries that select tx_id::text order by urdr_events.tx_id: a bare
+	// tx_id in ORDER BY names the output column, the text, which sorts
+	// 1000000 before 999999.
 	// One horizon for both the read and the held check: a transaction in
 	// another database ending between them would otherwise hide events from
 	// both, and its end is not announced here.
@@ -806,7 +809,7 @@ func readAfter(ctx context.Context, q querier, txID string, position int64, limi
 	rows, err := q.QueryContext(ctx, `
 		SELECT tx_id::text, `+recordColumns+` FROM urdr_events
 		WHERE (tx_id, position) > ($1::xid8, $2) AND tx_id < $3::xid8
-		ORDER BY tx_id, position
+		ORDER BY urdr_events.tx_id, position
 		LIMIT $4`, txID, position, horizon, limit)
 	if err != nil {
 		return nil, nil, false, err
@@ -865,7 +868,7 @@ func (s *Store) ReadLatest(ctx context.Context, limit int) ([]store.Record, erro
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT tx_id::text, `+recordColumns+` FROM urdr_events
 		WHERE tx_id < $1::xid8
-		ORDER BY tx_id DESC, position DESC
+		ORDER BY urdr_events.tx_id DESC, position DESC
 		LIMIT $2`, horizon, limit)
 	if err != nil {
 		return nil, err
@@ -1183,7 +1186,7 @@ func (s *Store) Replay(ctx context.Context, projection string, types []string, r
 			rows, err := tx.QueryContext(ctx, `
 				SELECT tx_id::text, `+recordColumns+` FROM urdr_events
 				WHERE stream_type = ANY($1) AND (tx_id, position) > ($2::xid8, $3)
-				ORDER BY tx_id, position LIMIT $4`, types, txID, position, replayBatch)
+				ORDER BY urdr_events.tx_id, position LIMIT $4`, types, txID, position, replayBatch)
 			if err != nil {
 				return err
 			}
@@ -1221,11 +1224,17 @@ func (s *Store) Schedule(ctx context.Context, sc store.Scheduled) error {
 // ChangeTimer implements store.Store.
 func (s *Store) ChangeTimer(ctx context.Context, tx *sql.Tx, c store.TimerChange) error {
 	// The row lock the upsert takes makes concurrent changes to the timer
-	// take turns.
+	// take turns. Changes are ordered as reactors read events, by their
+	// transaction ids first: an event's position does not say which of two
+	// transactions committed first. (A position no event has, which only a
+	// test makes, orders by itself.)
 	res, err := tx.ExecContext(ctx, `
-		INSERT INTO urdr_timers (timer, position) VALUES ($1, $2)
-		ON CONFLICT (timer) DO UPDATE SET position = excluded.position
-		WHERE urdr_timers.position < excluded.position`,
+		INSERT INTO urdr_timers (timer, tx_id, position)
+		VALUES ($1, coalesce(
+			(SELECT tx_id FROM urdr_events WHERE position = $2),
+			(SELECT tx_id FROM urdr_gone WHERE position = $2), '0'), $2)
+		ON CONFLICT (timer) DO UPDATE SET tx_id = excluded.tx_id, position = excluded.position
+		WHERE (urdr_timers.tx_id, urdr_timers.position) < (excluded.tx_id, excluded.position)`,
 		c.Timer, int64(c.Position))
 	if err != nil {
 		return err

@@ -221,7 +221,7 @@ does not import them.
 | --- | --- |
 | `*.go` | The `urdr` package: the API applications use |
 | `store/` | The adapter contract |
-| `urdrtest/` | Testing an application: `Decide`, `Run`, `Settle` |
+| `urdrtest/` | Testing an application: `Decide`, `React`, `Run`, `Settle` |
 | `subscriber/` | Following an application's events from Go |
 | `postgres/` | The PostgreSQL adapter, with `pgtest` for tests |
 | `sqlite/` | The SQLite adapter, with `sqlitetest` for tests |
