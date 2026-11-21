@@ -41,8 +41,7 @@ commands, reactions and timers, then sends every command again and checks
 that each ran once, that the inline projection matches the events, and
 that every event was reacted to; when the mailer passed deposits it did
 not mail, it logs where every projection and reactor is and the
-passed-over events' order. GitHub Actions runs it every night
-(`.github/workflows/crash.yaml`). `tests/timer_run_test.go` replaces and
+passed-over events' order. `tests/timer_run_test.go` replaces and
 cancels timers while their commands run.
 
 ### The client's side
