@@ -632,10 +632,11 @@ urdr.On(lines, carts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*car
   ```
 
   A projection's handlers for a stream type are either `OnBatch`'s or
-  `On`'s and `OnEvent`'s; mixing them panics. When the function fails,
-  the projection fails on the run's first event (a background one stops
-  or retries there, after applying the events before it), so it is
-  applied again from that event.
+  `On`'s and `OnEvent`'s; mixing them panics. When the function fails, a
+  background projection applies the events before the run, then, if it
+  is to stop, the run's events one at a time, so that it stops on the
+  event the function fails on (which `SkipFailed` skips); one it retries
+  (below) retries the whole run, named by its first event.
 - A projection reading several stream types calls `urdr.On` (or
   `OnBatch`) once per stream type; a background one still sees all its
   events in one order (the order in which their transactions began, §7).
@@ -1266,7 +1267,7 @@ Spans:
 | `urdr.command <message>` | inside the request (or reaction) that ran it | `urdr.command`, `urdr.stream`, `urdr.outcome` (`accepted`, `rejected`, `denied` for a denial by `WithAuthorization`, `replayed` for a command returning the outcome recorded for its id, `stale` for one refused because its stream was not at the version it expects, or the failure's code), `urdr.version`, `urdr.position`, `urdr.attempts` |
 | `urdr.react <reactor>` | one per event of the stream types a reactor has a handler for, a child of the command that appended it | `urdr.reactor`, `urdr.partition` (of a reactor in partitions), `urdr.stream`, `urdr.event`, `urdr.position` |
 | `urdr.scheduled <message>` | a child of the reaction that scheduled it | `urdr.command` |
-| `urdr.project <projection>` | one per event of the stream types a background projection has a handler for (per run of events for `OnBatch`), a child of the command that appended it (the run's first, linked to the others' commands) | `urdr.projection`, `urdr.stream`, `urdr.event`, `urdr.position` (of the run's first event), `urdr.events` (a run's events, when more than one) |
+| `urdr.project <projection>` | one per event of the stream types a background projection has a handler for (per run of events for `OnBatch`), a child of the command that appended it (the run's first, linked to the others' commands) | `urdr.projection`, `urdr.stream`, `urdr.event`, `urdr.event` and `urdr.position` (of the run's first event), `urdr.events` (a run's events, when more than one) |
 | `urdr.deliver <stream type>` | one per event `EventService` sends, a child of the subscription's request, linked to the command that appended the event | `urdr.stream`, `urdr.event`, `urdr.position` |
 
 `urdr.event` is the event union's case the event was stored as (e.g.

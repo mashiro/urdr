@@ -3,6 +3,7 @@ package urdr_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -126,16 +127,7 @@ func TestAFailingBatchIsAppliedAgainFromItsFirstEvent(t *testing.T) {
 		if fail {
 			return connect.Errorf(connect.CodeUnavailable, "down for a moment")
 		}
-		// One statement for the run; the ledger's key refuses an event
-		// applied twice.
-		var values []string
-		var args []any
-		for i, e := range es {
-			values = append(values, fmt.Sprintf("($%d, $%d, $%d, $%d, $%d)", 5*i+1, 5*i+2, 5*i+3, 5*i+4, 5*i+5))
-			args = append(args, e.Position, e.ID, e.Version, e.Event.GetDeposited().GetAmount(), e.RecordedAt)
-		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO ledger (position, account_id, version, amount, recorded_at) VALUES `+strings.Join(values, ", "), args...)
-		return err
+		return insertLedger(ctx, tx, es)
 	})
 	urdr.On(p, savings, projectLedger)
 	f.migrate(t, ledgerTable)
@@ -162,6 +154,62 @@ func TestAFailingBatchIsAppliedAgainFromItsFirstEvent(t *testing.T) {
 	want := [][]int64{{1}, {2, 3}, {1}, {2, 3}}
 	if !slices.EqualFunc(runs, want, slices.Equal) {
 		t.Errorf("runs = %v, want %v", runs, want)
+	}
+}
+
+// insertLedger writes the deposits to the ledger with one statement; the
+// ledger's key refuses an event applied twice.
+func insertLedger(ctx context.Context, tx *sql.Tx, es []urdr.Envelope[*testv1.AccountEvent]) error {
+	var values []string
+	var args []any
+	for i, e := range es {
+		values = append(values, fmt.Sprintf("($%d, $%d, $%d, $%d, $%d)", 5*i+1, 5*i+2, 5*i+3, 5*i+4, 5*i+5))
+		args = append(args, e.Position, e.ID, e.Version, e.Event.GetDeposited().GetAmount(), e.RecordedAt)
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO ledger (position, account_id, version, amount, recorded_at) VALUES `+strings.Join(values, ", "), args...)
+	return err
+}
+
+func TestAFailingBatchStopsOnTheEventItFailsOn(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	_, _, toOther := batchStreams(f)
+	ledger := urdr.NewBackground(f.app, "ledger")
+	urdr.OnBatch(ledger, f.accounts, func(ctx context.Context, tx *sql.Tx, es []urdr.Envelope[*testv1.AccountEvent]) error {
+		if slices.Contains(amounts(es), 13) {
+			return errors.New("unlucky")
+		}
+		return insertLedger(ctx, tx, es)
+	})
+	f.migrate(t, ledgerTable)
+	// Stored before Run, so that the projection reads them in one run.
+	depositTo(t, f, 1)
+	toOther(t, 100) // a stream type the projection does not handle
+	depositTo(t, f, 2)
+	unlucky := depositTo(t, f, 13)
+	last := depositTo(t, f, 4)
+	run(t, f.app)
+
+	eventually(t, "the projection stops", func() bool { return ledger.Err() != nil })
+	if got := ledgerRows(t, f.db); got != 2 {
+		t.Errorf("ledger rows = %d, want the 2 before the event it fails on", got)
+	}
+	if err := ledger.SkipFailed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Await(ctx, last); err != nil {
+		t.Fatal(err)
+	}
+	skipped, err := ledger.Skipped(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skipped) != 1 || skipped[0].Position != unlucky {
+		t.Fatalf("skipped = %v, want the event of 13 at %d", skipped, unlucky)
+	}
+	if got := ledgerRows(t, f.db); got != 3 {
+		t.Errorf("ledger rows = %d, want 3 without the skipped one", got)
 	}
 }
 

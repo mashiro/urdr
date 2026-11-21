@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -91,8 +92,10 @@ func On[S State[S, E], E proto.Message](p Projection, stream *Stream[S, E], fn f
 // PostgreSQL each statement is a round trip, and a background projection
 // writing one row per event falls behind many concurrent commands. A
 // projection's handlers for a stream type are either OnBatch's or On's
-// and OnEvent's; mixing them panics. When fn fails, the projection fails
-// on the run's first event, and applies the run again from it.
+// and OnEvent's; mixing them panics. When fn fails, a background
+// projection that stops applies the run's events one at a time, to stop
+// on the one fn fails on; one that retries (Unavailable, the database
+// failing) retries the run, named by its first event.
 func OnBatch[S State[S, E], E proto.Message](p Projection, stream *Stream[S, E], fn func(ctx context.Context, tx *sql.Tx, es []Envelope[E]) error) {
 	p.on(stream.typ, handler{batch: true, apply: func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
 		es := make([]Envelope[E], len(records))
@@ -645,7 +648,15 @@ func (p *Background) apply(ctx context.Context, tx *sql.Tx, records []store.Reco
 	for i, run := range p.handlers.runs(records) {
 		if err := p.project(ctx, tx, run); err != nil {
 			r := run[0]
-			return engine.ApplyError{Index: i, Position: r.Position, Err: fmt.Errorf("projection %s at position %d (%s version %d): %w", p.name, r.Position, r.Stream, r.Version, err)}
+			ae := engine.ApplyError{Index: i, Position: r.Position, Err: fmt.Errorf("projection %s at position %d (%s version %d): %w", p.name, r.Position, r.Stream, r.Version, err)}
+			if len(run) > 1 {
+				// The records the run spans, those of stream types the
+				// projection does not handle too.
+				last := run[len(run)-1].Position
+				ae.Run = slices.IndexFunc(records[i:], func(r store.Record) bool { return r.Position == last }) + 1
+				ae.Err = fmt.Errorf("projection %s at a run of %d events from position %d (%s version %d): %w", p.name, len(run), r.Position, r.Stream, r.Version, err)
+			}
+			return ae
 		}
 	}
 	return nil
@@ -783,7 +794,12 @@ func (p *Background) project(ctx context.Context, tx *sql.Tx, run []store.Record
 	var links []trace.Link
 	if len(run) > 1 {
 		attrs = append(attrs, attribute.Int("urdr.events", len(run)))
+		seen := map[string]bool{r.TraceContext: true}
 		for _, o := range run[1:] {
+			if seen[o.TraceContext] {
+				continue
+			}
+			seen[o.TraceContext] = true
 			if sc := remote(o.TraceContext); sc.IsValid() {
 				links = append(links, trace.Link{SpanContext: sc})
 			}
