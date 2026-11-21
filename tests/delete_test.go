@@ -79,3 +79,44 @@ func TestRetryingASkippedEventOfADeletedStreamClearsIt(t *testing.T) {
 		t.Errorf("skipped = %v, %v; want none", skipped, err)
 	}
 }
+
+// A command appending several events at once to a deleted stream is
+// refused too, and one appending several to a live stream stores them in
+// order.
+func TestSeveralEventsAtOnceToADeletedStreamAreRefused(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	f.migrate(t)
+	// An app of its own: the fixture's binds DepositRequest already.
+	app := urdr.New(f.another())
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	twice := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId,
+		func(_ Account, _ context.Context, cmd *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {
+			deposited := testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: cmd.GetAmount()}.Build()}.Build()
+			return []*testv1.AccountEvent{deposited, deposited}, nil
+		})
+	if err := app.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	res, err := twice.Execute(ctx, depositReq("1", 3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Version != 2 {
+		t.Errorf("version = %d, want 2", res.Version)
+	}
+	history, err := accounts.History(ctx, "1", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history.Events) != 2 || history.Events[0].Version != 1 || history.Events[1].Version != 2 ||
+		history.Events[0].Position >= history.Events[1].Position {
+		t.Errorf("history = %v, want versions 1 and 2 in order", history.Events)
+	}
+	if err := accounts.Delete(ctx, "1"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = twice.Execute(ctx, depositReq("1", 1))
+	wantCode(t, err, connect.CodeFailedPrecondition)
+}

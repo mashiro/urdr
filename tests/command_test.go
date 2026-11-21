@@ -240,33 +240,38 @@ func TestAKeyReusedForAnotherCommandIsRefused(t *testing.T) {
 func TestConcurrentRepeatsRunOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f := newFixture(t)
+	// One attempt: a repeat returns the outcome recorded for its id
+	// without losing a race and deciding again.
+	f := newFixture(t, urdr.WithMaxAttempts(1))
 	f.migrate(t)
 
-	const n = 8
-	results := make([]uint64, n)
-	errs := make([]error, n)
-	var wg sync.WaitGroup
-	for i := range n {
-		wg.Go(func() {
-			res, err := f.deposit.Execute(ctx, withID(depositReq("1", 10), "k1"))
-			errs[i] = err
-			if err == nil {
-				results[i] = res.Position
+	const rounds, n = 10, 8
+	for round := range rounds {
+		id, key := fmt.Sprint(round), fmt.Sprint("k", round)
+		results := make([]uint64, n)
+		errs := make([]error, n)
+		var wg sync.WaitGroup
+		for i := range n {
+			wg.Go(func() {
+				res, err := f.deposit.Execute(ctx, withID(depositReq(id, 10), key))
+				errs[i] = err
+				if err == nil {
+					results[i] = res.Position
+				}
+			})
+		}
+		wg.Wait()
+		for i := range n {
+			if errs[i] != nil {
+				t.Fatal(errs[i])
 			}
-		})
-	}
-	wg.Wait()
-	for i := range n {
-		if errs[i] != nil {
-			t.Fatal(errs[i])
-		}
-		if results[i] != results[0] {
-			t.Errorf("result %d = position %d, want %d", i, results[i], results[0])
+			if results[i] != results[0] {
+				t.Errorf("round %d: result %d = position %d, want %d", round, i, results[i], results[0])
+			}
 		}
 	}
-	if got := countEvents(t, f.db); got != 1 {
-		t.Errorf("events = %d, want 1", got)
+	if got := countEvents(t, f.db); got != rounds {
+		t.Errorf("events = %d, want %d", got, rounds)
 	}
 }
 
