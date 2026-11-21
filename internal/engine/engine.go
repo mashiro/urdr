@@ -43,6 +43,8 @@ type Engine struct {
 	wake, advanced, due, resumed, requested signal
 	// listening reports whether notifications are arriving in this process.
 	listening atomic.Bool
+	// tails shares reads between the Tails at the same position.
+	tails sharedReads
 }
 
 // New returns an Engine on the store.
@@ -170,21 +172,38 @@ func Sleep(ctx context.Context, d time.Duration) bool {
 type signal struct {
 	mu sync.Mutex
 	ch chan struct{}
+	// gen counts the broadcasts.
+	gen uint64
 }
 
 // wait returns a channel closed by the next broadcast.
 func (s *signal) wait() <-chan struct{} {
+	ch, _ := s.waitGen()
+	return ch
+}
+
+// waitGen returns a channel closed by the next broadcast, and how many
+// broadcasts there were before it.
+func (s *signal) waitGen() (<-chan struct{}, uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ch == nil {
 		s.ch = make(chan struct{})
 	}
-	return s.ch
+	return s.ch, s.gen
+}
+
+// generation returns how many broadcasts there were.
+func (s *signal) generation() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.gen
 }
 
 func (s *signal) broadcast() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.gen++
 	if s.ch != nil {
 		close(s.ch)
 		s.ch = nil
