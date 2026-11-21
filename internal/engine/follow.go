@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -185,11 +186,14 @@ func (e *Engine) Await(ctx context.Context, name string, position uint64, stoppe
 // Tail sends every event after the position, then each new one, until ctx
 // ends or send fails. It returns store.ErrUnknownPosition when no event has
 // the position.
+//
+// The Tails at the same position, as subscribers following new events
+// are, share one read of what follows it.
 func (e *Engine) Tail(ctx context.Context, after uint64, send func(store.Record) error) error {
 	w := waiter{e: e}
 	for {
-		woken := e.wake.wait()
-		records, held, err := e.Store.ReadAfter(ctx, after, BatchSize)
+		woken, gen := e.wake.waitGen()
+		records, held, err := e.tails.read(ctx, e, after, gen)
 		if err != nil {
 			return err
 		}
@@ -240,4 +244,65 @@ func (w *waiter) wait(ctx context.Context, woken <-chan struct{}, held bool) boo
 	case <-timeout:
 	}
 	return true
+}
+
+// sharedReads shares the reads of events after a position between the
+// Tails reading after it at the same time.
+type sharedReads struct {
+	mu    sync.Mutex
+	reads map[uint64]*sharedRead
+}
+
+// sharedRead is a read of the events after a position, begun after gen
+// broadcasts of appended events: it has every event a Tail woken by those
+// can expect.
+type sharedRead struct {
+	gen uint64
+	// joined counts the Tails waiting for it besides the one reading.
+	joined  int
+	done    chan struct{}
+	records []store.Record
+	held    bool
+	err     error
+}
+
+// read reads up to BatchSize events after the position for a Tail that has
+// seen gen broadcasts, joining a read under way that began after them.
+// The records are shared: the caller must not change them.
+func (s *sharedReads) read(ctx context.Context, e *Engine, after, gen uint64) ([]store.Record, bool, error) {
+	for {
+		s.mu.Lock()
+		r, ok := s.reads[after]
+		if !ok || r.gen < gen {
+			break
+		}
+		r.joined++
+		s.mu.Unlock()
+		select {
+		case <-r.done:
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		}
+		// The Tail that read it ended meanwhile: read again.
+		if _, ended := ContextCode(r.err); ended && ctx.Err() == nil {
+			continue
+		}
+		return r.records, r.held, r.err
+	}
+	// Begun after the caller's broadcasts: the generation is read after
+	// them, and before the read.
+	r := &sharedRead{gen: e.wake.generation(), done: make(chan struct{})}
+	if s.reads == nil {
+		s.reads = map[uint64]*sharedRead{}
+	}
+	s.reads[after] = r
+	s.mu.Unlock()
+	r.records, r.held, r.err = e.Store.ReadAfter(ctx, after, BatchSize)
+	s.mu.Lock()
+	if s.reads[after] == r {
+		delete(s.reads, after)
+	}
+	s.mu.Unlock()
+	close(r.done)
+	return r.records, r.held, r.err
 }
