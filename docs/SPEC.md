@@ -187,7 +187,7 @@ the background work has caught up.
   side effects (e.g. send a confirmation email when an order is placed).
   Delivery is at least once with retries, so a reactor must tolerate a
   repeat; its position is recorded only after it succeeds, for a run of
-  reactions at once (at most 100 ms of them), so a process that crashes
+  reactions at once (those begun within 100 ms), so a process that crashes
   repeats the reactions since the last one recorded; one that stops (its
   `Run` context ends) records them and begins no more. A reaction
   can ask for an idempotency key for each of its side effects, to give
