@@ -336,8 +336,9 @@ func (s *Store) SaveSnapshot(ctx context.Context, stream store.StreamRef, stateV
 // Append implements store.Store.
 //
 // It takes few statements, since each is a round trip: the streams' locks
-// and the notice of the events in one, each stream's first event inserted
-// with the check for its deletion, and the outcome recorded at the end.
+// and the notice of the events in one, with the outcome's reservation,
+// each stream's events inserted with the check for its deletion, and the
+// outcome's position recorded at the end.
 func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.Context, *sql.Tx, []store.Record) error) ([]store.Record, error) {
 	// Locked in one order whatever the command's order, so that two
 	// commands on the same streams do not deadlock on each other's
