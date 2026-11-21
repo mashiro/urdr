@@ -1679,6 +1679,11 @@ What `app.Serve` serves is named by options:
 | `urdr.WithoutValidation()` | Stops checking requests against their protovalidate rules |
 | `urdr.RunWith(urdr.Only(...))`, `urdr.RunWith(urdr.Except(...))` | What this process's `Run` runs (below); everything by default |
 
+Both servers compress a response message (gzip, when the client accepts
+it) only from 1 KiB up: compressing each small message of a stream, such
+as a subscription's events, costs more than the bytes it saves. `urdr
+admin` does the same.
+
 The application's server, not the admin server, also answers
 `GET /readyz` (below) unless the application serves `GET /readyz` itself
 with `urdr.HTTP` (a pattern without a method, or with `GET`).

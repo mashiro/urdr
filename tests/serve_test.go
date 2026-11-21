@@ -1,7 +1,9 @@
 package urdr_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net"
@@ -133,5 +135,44 @@ func TestHandlerServesTheServicesThroughTheInterceptors(t *testing.T) {
 	subscribePastTheEnd(ctx, t, srv)
 	if calls.Load() != 1 {
 		t.Errorf("the interceptor ran %d times, want 1", calls.Load())
+	}
+}
+
+// TestSmallMessagesAreSentUncompressed subscribes as a client accepting
+// gzip and reads the first message's envelope: an event is small enough
+// to go uncompressed.
+func TestSmallMessagesAreSentUncompressed(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	f.migrate(t)
+	if _, err := f.deposit.Execute(ctx, depositReq("1", 10)); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(f.app.Handler(urdr.ServeEvents(f.accounts)))
+	t.Cleanup(srv.Close)
+	// An empty SubscribeRequest in a Connect streaming envelope: no flags
+	// and a length of 0.
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/"+urdrv1connect.EventServiceName+"/Subscribe",
+		bytes.NewReader(make([]byte, 5)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/connect+proto")
+	req.Header.Set("Connect-Accept-Encoding", "gzip")
+	res, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+	header := make([]byte, 5)
+	if _, err := io.ReadFull(res.Body, header); err != nil {
+		t.Fatal(err)
+	}
+	if header[0]&1 != 0 {
+		t.Errorf("the event was sent compressed (envelope flags %#x, %d bytes)", header[0], binary.BigEndian.Uint32(header[1:]))
 	}
 }
