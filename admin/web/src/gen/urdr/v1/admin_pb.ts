@@ -354,7 +354,8 @@ export const GetStatusResponseSchema: GenMessage<GetStatusResponse> = /*@__PURE_
  */
 export type GetActivityRequest = Message<"urdr.v1.GetActivityRequest"> & {
   /**
-   * How far back to count: an hour when unset, at most a week.
+   * How far back to count: an hour when unset, at least a minute and at
+   * most a week.
    *
    * @generated from field: google.protobuf.Duration window = 1;
    */

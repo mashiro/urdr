@@ -137,8 +137,8 @@ func (s *Service) GetActivity(ctx context.Context, req *urdrv1.GetActivityReques
 	if req.HasWindow() {
 		window = req.GetWindow().AsDuration()
 	}
-	if window <= 0 || window > 7*24*time.Hour {
-		return nil, connect.Errorf(connect.CodeInvalidArgument, "window %s: want more than 0 and at most a week", window)
+	if window < time.Minute || window > 7*24*time.Hour {
+		return nil, connect.Errorf(connect.CodeInvalidArgument, "window %s: want at least a minute and at most a week", window)
 	}
 	bucket := window / 60
 	if req.HasBucket() {

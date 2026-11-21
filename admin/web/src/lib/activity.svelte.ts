@@ -82,7 +82,12 @@ class Activity {
 		const start = timestampDate(v.start).getTime();
 		const step = Number(v.bucket.seconds) * 1000 + v.bucket.nanos / 1e6;
 		const n = Math.max(1, v.buckets);
-		const out: Bucket[] = Array.from({ length: n }, (_, i) => ({ start: new Date(start + i * step), total: 0, by: {} }));
+		const out: Bucket[] = Array.from({ length: n }, (_, i) => ({
+			start: new Date(start + i * step),
+			total: 0,
+			// No prototype, as a stream type may be named "constructor".
+			by: Object.create(null) as Record<string, number>
+		}));
 		for (const c of v.counts) {
 			const b = out[Math.min(c.bucket, n - 1)];
 			b.by[c.streamType] = (b.by[c.streamType] ?? 0) + c.count;

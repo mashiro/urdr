@@ -91,6 +91,8 @@ func TestGetActivityCountsTheEventsStoredLately(t *testing.T) {
 
 	_, err = client.GetActivity(ctx, urdrv1.GetActivityRequest_builder{Window: durationpb.New(8 * 24 * time.Hour)}.Build())
 	wantCode(t, err, connect.CodeInvalidArgument)
+	_, err = client.GetActivity(ctx, urdrv1.GetActivityRequest_builder{Window: durationpb.New(time.Microsecond / 2)}.Build())
+	wantCode(t, err, connect.CodeInvalidArgument)
 }
 
 func TestActivityIsPartialPastTheLimit(t *testing.T) {

@@ -1178,7 +1178,8 @@ func (x *GetActivityRequest) ClearBucket() {
 type GetActivityRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	// How far back to count: an hour when unset, at most a week.
+	// How far back to count: an hour when unset, at least a minute and at
+	// most a week.
 	Window *durationpb.Duration
 	// How long each bucket is: a sixtieth of the window when unset, and at
 	// least a minute and a thousandth of the window, and at most the window.

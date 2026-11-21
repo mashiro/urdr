@@ -159,7 +159,8 @@ message GetStatusResponse {
 }
 
 message GetActivityRequest {
-  // How far back to count: an hour when unset, at most a week.
+  // How far back to count: an hour when unset, at least a minute and at
+  // most a week.
   google.protobuf.Duration window = 1;
   // How long each bucket is: a sixtieth of the window when unset, and at
   // least a minute and a thousandth of the window, and at most the window.
