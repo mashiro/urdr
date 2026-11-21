@@ -83,8 +83,8 @@ func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop, se
 
 // React runs a reactor until ctx ends, reading limit events at a time:
 // react is done with some of them (a side effect cannot roll back with a
-// failing batch, so it reacts to one event at a time), and a failing
-// reaction is retried with backoff. setErr is given the error being
+// failing batch, so the reactions before a failing one are recorded as
+// done), and a failing reaction is retried with backoff. setErr is given the error being
 // retried and its event's position, then nil.
 func (e *Engine) React(ctx context.Context, name string, limit int, react store.ReactFunc, setErr func(uint64, error)) {
 	var backoff time.Duration

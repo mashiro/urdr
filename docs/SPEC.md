@@ -186,7 +186,10 @@ the background work has caught up.
 - **Reactors** run in the background like background projections, and do
   side effects (e.g. send a confirmation email when an order is placed).
   Delivery is at least once with retries, so a reactor must tolerate a
-  repeat; its position is recorded only after it succeeds. A reaction
+  repeat; its position is recorded only after it succeeds, for a run of
+  reactions at once (those begun within 100 ms), so a process that crashes
+  repeats the reactions since the last one recorded; one that stops (its
+  `Run` context ends) records them and begins no more. A reaction
   can ask for an idempotency key for each of its side effects, to give
   the external service: the same on every repeat, and derived from the
   event's identity, not its position, so that it stays unique after a

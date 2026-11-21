@@ -359,6 +359,10 @@ func (r *Reactor) seed(ctx context.Context) bool {
 	return true
 }
 
+// recordEvery bounds how long a reactor partition reacts to events of a
+// batch before recording its position.
+const recordEvery = 100 * time.Millisecond
+
 func (r *Reactor) run(ctx context.Context, i int) {
 	if !r.seed(ctx) {
 		return
@@ -369,19 +373,32 @@ func (r *Reactor) run(ctx context.Context, i int) {
 	// as recorded, or zero.
 	var since time.Time
 	var sinceAt uint64
-	// A batch at a time: a partition passes the other partitions' events,
-	// and those of stream types it has no handler for, together, and
-	// records each of its own as it reacts to it.
+	// A batch at a time: the position is recorded once for the events
+	// reacted to one after another, those of other partitions and of stream
+	// types the reactor has no handler for among them, rather than after
+	// each reaction. It is recorded sooner after a reaction that changes
+	// timers or gives up on its event, which are written with it, and once
+	// recordEvery has passed, so that a process stopping repeats few
+	// reactions however long they take.
 	r.app.engine.React(ctx, name, engine.BatchSize, func(ctx context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		start := time.Now()
 		for j, rec := range records {
 			if len(r.handlers[rec.Stream.Type]) == 0 || r.partitions > 1 && r.partition(rec.Stream) != i {
 				continue
 			}
+			if ctx.Err() != nil {
+				// Stopping: the reactions so far are recorded, and no more
+				// begin.
+				return j, nil, nil
+			}
 			c, err := r.react(ctx, rec, nil)
 			if err != nil {
-				return 0, nil, err
+				// The reactions before it are recorded.
+				return j, nil, err
 			}
-			return j + 1, c.write(r.app.engine.Store), nil
+			if write := c.write(r.app.engine.Store); write != nil || ctx.Err() != nil || time.Since(start) >= recordEvery {
+				return j + 1, write, nil
+			}
 		}
 		return len(records), nil, nil
 	}, func(failing uint64, err error) {

@@ -109,8 +109,11 @@ type Store interface {
 	// done with (and recorded), and whether committed events are held back.
 	// Like Advance, recording a position forgets the reactor's failure
 	// unless the event it failed on is still ahead.
-	// An error from react or write is returned as is, with nothing recorded
-	// for the events not done.
+	// When react fails, the events it reports done are recorded first (with
+	// write), and its error is returned as is; an error from write is
+	// returned with nothing recorded for the events not done. What react
+	// was done with is recorded even when ctx has ended, within
+	// RecordTimeout.
 	React(ctx context.Context, reactor string, limit int, react ReactFunc) (read, done int, held bool, err error)
 
 	// Reached reports whether the projection or reactor partition has
@@ -333,8 +336,14 @@ type Store interface {
 	PurgeRequests(ctx context.Context, age time.Duration) error
 }
 
+// RecordTimeout bounds how long React takes to record what react was done
+// with after its context ends, as the process stops: the reactions are
+// done, and repeating them is what recording avoids.
+const RecordTimeout = 5 * time.Second
+
 // ReactFunc reacts to events read by React, returning how many of them it is
-// done with and what to write for them, or nil when there is nothing.
+// done with and what to write for them, or nil when there is nothing; with
+// an error, how many it was done with before the one it failed on.
 type ReactFunc func(ctx context.Context, records []Record) (done int, write func(context.Context, *sql.Tx) error, err error)
 
 // RetryFunc reacts again to an event, returning what to write for it, or
