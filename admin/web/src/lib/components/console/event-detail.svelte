@@ -1,8 +1,10 @@
 <!-- An event's content and metadata. -->
 <script lang="ts">
-	import { clock, count, pretty, served } from '#lib/api.js';
+	import { clock, count, eventCase, served } from '#lib/api.js';
 	import { links } from '#lib/links.js';
 	import { live } from '#lib/live.svelte.js';
+	import CaseBadge from './case-badge.svelte';
+	import JsonView from './json-view.svelte';
 	import StreamState from './stream-state.svelte';
 	import type { AdminEvent } from '#gen/urdr/v1/admin_pb.js';
 
@@ -20,7 +22,7 @@
 	<div class="flex flex-wrap gap-6">
 		<div class="flex min-w-0 flex-[1_1_320px] flex-col gap-2">
 			{#if event.json}
-				<pre class="bg-muted overflow-x-auto rounded-md px-4 py-3 font-mono text-[13px] leading-5">{pretty(event.json)}</pre>
+				<JsonView json={event.json} />
 				{#if !event.upcast && served.mode === 'standalone'}
 					<p class="text-muted-foreground text-xs">As stored: urdr admin reads events with the types the application recorded, and cannot upcast them.</p>
 				{/if}
@@ -41,6 +43,10 @@
 				<dd class="font-mono break-all">
 					<a class="link" href={links.streams(e.streamType, e.streamId)}>{e.streamType} {e.streamId}</a>
 				</dd>
+			{/if}
+			{#if event.json}
+				<dt class="text-muted-foreground">Event</dt>
+				<dd><CaseBadge name={eventCase(event.json) ?? ''} streamType={e.streamType} /></dd>
 			{/if}
 			<dt class="text-muted-foreground">Version</dt>
 			<dd class="font-mono">{count(e.version)}</dd>

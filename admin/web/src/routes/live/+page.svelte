@@ -8,6 +8,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import Empty from '#lib/components/console/empty.svelte';
+	import CaseBadge from '#lib/components/console/case-badge.svelte';
 	import EventDetail from '#lib/components/console/event-detail.svelte';
 	import Failure from '#lib/components/console/failure.svelte';
 	import PageHeader from '#lib/components/console/page-header.svelte';
@@ -248,7 +249,7 @@
 								<Table.Cell class="text-end font-mono tabular-nums">{count(e.version)}</Table.Cell>
 								<Table.Cell>{clock(e.recordedAt)}</Table.Cell>
 								<Table.Cell>
-									<Badge variant="outline" class="font-mono">{eventCase(a.json) ?? 'unknown'}</Badge>
+									{#if eventCase(a.json)}<CaseBadge name={eventCase(a.json) ?? ''} streamType={e.streamType} />{:else}<Badge variant="outline">unknown</Badge>{/if}
 								</Table.Cell>
 								<Table.Cell class="pe-4">{e.metadata?.actor || '–'}</Table.Cell>
 							</Table.Row>

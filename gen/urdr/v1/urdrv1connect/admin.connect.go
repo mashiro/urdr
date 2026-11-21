@@ -29,6 +29,8 @@ const (
 	AdminServiceGetApplicationProcedure = "/urdr.v1.AdminService/GetApplication"
 	// AdminServiceGetStatusProcedure is the procedure name of the AdminService's GetStatus RPC.
 	AdminServiceGetStatusProcedure = "/urdr.v1.AdminService/GetStatus"
+	// AdminServiceGetActivityProcedure is the procedure name of the AdminService's GetActivity RPC.
+	AdminServiceGetActivityProcedure = "/urdr.v1.AdminService/GetActivity"
 	// AdminServiceRebuildProjectionProcedure is the procedure name of the AdminService's
 	// RebuildProjection RPC.
 	AdminServiceRebuildProjectionProcedure = "/urdr.v1.AdminService/RebuildProjection"
@@ -82,6 +84,13 @@ var (
 			StreamType: connect.StreamTypeUnary,
 			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("GetStatus"),
 			Procedure:  AdminServiceGetStatusProcedure,
+		}
+	})
+	adminServiceGetActivitySpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("GetActivity"),
+			Procedure:  AdminServiceGetActivityProcedure,
 		}
 	})
 	adminServiceRebuildProjectionSpec = sync.OnceValue(func() connect.Spec {
@@ -197,6 +206,8 @@ type AdminServiceClient interface {
 	GetApplication(context.Context, *v1.GetApplicationRequest) (*v1.GetApplicationResponse, error)
 	// How far each background projection and reactor is.
 	GetStatus(context.Context, *v1.GetStatusRequest) (*v1.GetStatusResponse, error)
+	// How many events were stored lately, by stream type, case and time.
+	GetActivity(context.Context, *v1.GetActivityRequest) (*v1.GetActivityResponse, error)
 	// Requests that a projection's tables be emptied and every event applied
 	// again, by a process running the application (any for an inline
 	// projection, one running it for a background one).
@@ -272,6 +283,8 @@ type AdminServiceHandler interface {
 	GetApplication(context.Context, *v1.GetApplicationRequest) (*v1.GetApplicationResponse, error)
 	// How far each background projection and reactor is.
 	GetStatus(context.Context, *v1.GetStatusRequest) (*v1.GetStatusResponse, error)
+	// How many events were stored lately, by stream type, case and time.
+	GetActivity(context.Context, *v1.GetActivityRequest) (*v1.GetActivityResponse, error)
 	// Requests that a projection's tables be emptied and every event applied
 	// again, by a process running the application (any for an inline
 	// projection, one running it for a background one).
@@ -321,6 +334,7 @@ func RegisterAdminServiceHandler(server *connect.Server, svc AdminServiceHandler
 	server.Register(
 		connect.Method{Spec: adminServiceGetApplicationSpec(), Handler: adapter.getApplication},
 		connect.Method{Spec: adminServiceGetStatusSpec(), Handler: adapter.getStatus},
+		connect.Method{Spec: adminServiceGetActivitySpec(), Handler: adapter.getActivity},
 		connect.Method{Spec: adminServiceRebuildProjectionSpec(), Handler: adapter.rebuildProjection},
 		connect.Method{Spec: adminServiceResumeProjectionSpec(), Handler: adapter.resumeProjection},
 		connect.Method{Spec: adminServiceSkipFailedEventSpec(), Handler: adapter.skipFailedEvent},
@@ -363,6 +377,10 @@ func (UnimplementedAdminServiceHandler) GetApplication(context.Context, *v1.GetA
 
 func (UnimplementedAdminServiceHandler) GetStatus(context.Context, *v1.GetStatusRequest) (*v1.GetStatusResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.GetStatus is not implemented")
+}
+
+func (UnimplementedAdminServiceHandler) GetActivity(context.Context, *v1.GetActivityRequest) (*v1.GetActivityResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.GetActivity is not implemented")
 }
 
 func (UnimplementedAdminServiceHandler) RebuildProjection(context.Context, *v1.RebuildProjectionRequest) (*v1.RebuildProjectionResponse, error) {
@@ -440,6 +458,14 @@ func (c *adminServiceClient) GetApplication(ctx context.Context, req *v1.GetAppl
 func (c *adminServiceClient) GetStatus(ctx context.Context, req *v1.GetStatusRequest) (*v1.GetStatusResponse, error) {
 	var res v1.GetStatusResponse
 	if err := c.client.CallUnary(ctx, adminServiceGetStatusSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *adminServiceClient) GetActivity(ctx context.Context, req *v1.GetActivityRequest) (*v1.GetActivityResponse, error) {
+	var res v1.GetActivityResponse
+	if err := c.client.CallUnary(ctx, adminServiceGetActivitySpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -585,6 +611,18 @@ func (h adminServiceHandler) getStatus(ctx context.Context, _ connect.Spec, stre
 		return err
 	}
 	res, err := h.svc.GetStatus(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h adminServiceHandler) getActivity(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetActivityRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetActivity(ctx, &req)
 	if err != nil {
 		return err
 	}

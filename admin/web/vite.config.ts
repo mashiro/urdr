@@ -3,6 +3,16 @@ import { sveltekit } from '@sveltejs/kit/vite';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vite';
 
+// cssHash names a component's styles by where it is under src/ or
+// node_modules/, rather than by its absolute path, so that the copy that
+// mise run console:check builds, with node_modules linked, names them the
+// same.
+function cssHash({ hash, filename, css }: { hash: (s: string) => string; filename?: string; css: string }) {
+	if (!filename) return `svelte-${hash(css)}`;
+	const i = filename.lastIndexOf('/node_modules/');
+	return `svelte-${hash(i >= 0 ? filename.slice(i + 1) : filename.slice(filename.lastIndexOf('/src/') + 1))}`;
+}
+
 export default defineConfig({
 	plugins: [
 		tailwindcss(),
@@ -13,13 +23,14 @@ export default defineConfig({
 			adapter: adapter({ pages: '../dist', assets: '../dist', fallback: 'index.html' }),
 			// A fixed name, so that building again changes nothing.
 			version: { name: 'console', pollInterval: 0 },
-			output: { bundleStrategy: 'single' }
+			output: { bundleStrategy: 'single' },
+			compilerOptions: { cssHash }
 		})
 	],
 	build: {
 		// No data: URIs, which the console's Content-Security-Policy refuses.
 		assetsInlineLimit: 0,
 		// The console is one bundle on purpose (bundleStrategy: 'single').
-		chunkSizeWarningLimit: 1024
+		chunkSizeWarningLimit: 1536
 	}
 });

@@ -2,6 +2,8 @@
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
 	import SkipForwardIcon from '@lucide/svelte/icons/skip-forward';
 	import { page } from '$app/state';
+	import { toast } from 'svelte-sonner';
+	import { streamColor } from '#lib/look.js';
 	import Confirm from '#lib/components/console/confirm.svelte';
 	import Empty from '#lib/components/console/empty.svelte';
 	import Failure from '#lib/components/console/failure.svelte';
@@ -21,6 +23,7 @@
 	const reactor = $derived(live.app?.reactors.find((r) => r.name === name));
 	const ps = $derived(partitions(live.status?.reactors, name).sort(byHealth));
 	const skipped = $derived(ps.reduce((n, p) => n + p.skipped, 0));
+	const types = $derived((live.app?.streamTypes ?? []).map((t) => t.name));
 
 	// timersShown is how many of the commands its timers scheduled the page
 	// shows, the soonest first.
@@ -45,8 +48,12 @@
 	async function onSkip() {
 		const target = skipping;
 		if (!target) return;
-		if ((await skip.run(() => admin.skipFailedEvent({ name: target.partition, position: target.position }))) !== undefined)
+		if ((await skip.run(() => admin.skipFailedEvent({ name: target.partition, position: target.position }))) !== undefined) {
+			toast.success(`Skipped the event at position ${count(target.position)}`, {
+				description: `${target.partition} goes on with the next event.`
+			});
 			await live.refresh();
+		}
 	}
 </script>
 
@@ -65,9 +72,20 @@
 			<a href={links.skipped(name)}><Badge variant="outline">{count(skipped)} skipped</Badge></a>
 		{/if}
 	</div>
+	{#if reactor.streamTypes.length}
+		<p class="text-muted-foreground -mt-3 flex flex-wrap items-center gap-2 text-sm">
+			Reacts to the events of
+			{#each reactor.streamTypes as t (t)}
+				<a class="link inline-flex items-center gap-1 font-mono" href={links.streamList(t)}>
+					<span class="size-2 rounded-sm" style="background: {streamColor(types, t)}"></span>{t}
+				</a>
+			{/each}
+			· <a class="link" href={links.map()}>see the application map</a>
+		</p>
+	{/if}
 
 	{#each ps.filter((p) => p.error) as p (p.name)}
-		<Alert.Root>
+		<Alert.Root class="border-warning/50 bg-warning/5">
 			<RefreshCwIcon class="text-warning" />
 			<Alert.Title>
 				<span class="font-mono">{p.name}</span> is retrying

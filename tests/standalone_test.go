@@ -160,6 +160,7 @@ func TestStandaloneReadOnlyRefusesChanges(t *testing.T) {
 	changes := map[protoreflect.Name]bool{
 		"GetApplication":         false,
 		"GetStatus":              false,
+		"GetActivity":            false,
 		"RebuildProjection":      true,
 		"ResumeProjection":       true,
 		"SkipFailedEvent":        true,

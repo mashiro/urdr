@@ -127,6 +127,49 @@ func (s *Service) GetStatus(ctx context.Context, _ *urdrv1.GetStatusRequest) (*u
 	}.Build(), nil
 }
 
+// ActivityLimit is how many of the latest events GetActivity counts at
+// most, so that it reads a bounded part of the events.
+const ActivityLimit = 100_000
+
+// GetActivity implements urdrv1connect.AdminServiceHandler.
+func (s *Service) GetActivity(ctx context.Context, req *urdrv1.GetActivityRequest) (*urdrv1.GetActivityResponse, error) {
+	window := time.Hour
+	if req.HasWindow() {
+		window = req.GetWindow().AsDuration()
+	}
+	if window <= 0 || window > 7*24*time.Hour {
+		return nil, connect.Errorf(connect.CodeInvalidArgument, "window %s: want more than 0 and at most a week", window)
+	}
+	bucket := window / 60
+	if req.HasBucket() {
+		bucket = req.GetBucket().AsDuration()
+	}
+	bucket = max(bucket, time.Minute, window/1000)
+	// The buckets end now, whole from start.
+	n := (window + bucket - 1) / bucket
+	start := time.Now().Add(-n * bucket).Truncate(time.Second)
+	a, err := s.store.Activity(ctx, start, bucket, ActivityLimit)
+	if err != nil {
+		return nil, err
+	}
+	counts := make([]*urdrv1.ActivityCount, 0, len(a.Counts))
+	for _, c := range a.Counts {
+		// An event stored at the moment the call began falls past the last
+		// bucket.
+		b := min(uint32(c.Bucket), uint32(n-1))
+		counts = append(counts, urdrv1.ActivityCount_builder{
+			Bucket: b, StreamType: c.StreamType, Event: c.Event, Count: uint32(c.Count),
+		}.Build())
+	}
+	return urdrv1.GetActivityResponse_builder{
+		Head:    a.Head,
+		Start:   timestamppb.New(start),
+		Bucket:  durationpb.New(bucket),
+		Counts:  counts,
+		Partial: a.Partial,
+	}.Build(), nil
+}
+
 func progressMessages(ps []Progress) []*urdrv1.Progress {
 	out := make([]*urdrv1.Progress, len(ps))
 	for i, p := range ps {

@@ -289,6 +289,11 @@ type Store interface {
 	// Overdue counts the scheduled commands that are due and not yet run.
 	Overdue(ctx context.Context) (int, error)
 
+	// Activity counts the events stored since the time, by stream type,
+	// union case and the bucket of their time (its offset from since,
+	// divided by bucket), among the latest limit events.
+	Activity(ctx context.Context, since time.Time, bucket time.Duration, limit int) (Activity, error)
+
 	// Listen calls notify with NoticeListening once it is listening, then
 	// with what changed, until ctx ends or the connection fails.
 	Listen(ctx context.Context, notify func(Notice)) error
@@ -658,6 +663,26 @@ type Progress struct {
 	Behind uint64
 	// Oldest is when the oldest of those was stored, or zero.
 	Oldest time.Time
+}
+
+// Activity is what Activity counted.
+type Activity struct {
+	// Head is the position of the latest event, or 0.
+	Head uint64
+	// Counts are the events, by bucket, stream type and case.
+	Counts []ActivityCount
+	// Partial is whether the latest limit events were not all of those
+	// stored since the time, so that the earlier buckets miss some.
+	Partial bool
+}
+
+// ActivityCount counts the events of a stream type and case stored in a
+// bucket.
+type ActivityCount struct {
+	Bucket     int
+	StreamType string
+	Event      string
+	Count      int
 }
 
 // Skipped is an event a projection or reactor gave up on.

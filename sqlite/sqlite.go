@@ -1603,6 +1603,39 @@ func (s *Store) Overdue(ctx context.Context) (int, error) {
 	return n, err
 }
 
+// Activity implements store.Store.
+func (s *Store) Activity(ctx context.Context, since time.Time, bucket time.Duration, limit int) (store.Activity, error) {
+	var a store.Activity
+	db := s.reader(ctx)
+	var head int64
+	if err := db.QueryRowContext(ctx, `SELECT coalesce(max(position), 0) FROM urdr_events`).Scan(&head); err != nil {
+		return a, err
+	}
+	a.Head = uint64(head)
+	from := head - int64(limit)
+	if err := db.QueryRowContext(ctx, `
+		SELECT coalesce((SELECT recorded_at >= ? FROM urdr_events WHERE position <= ? ORDER BY position DESC LIMIT 1), 0)`,
+		micros(since), from).Scan(&a.Partial); err != nil {
+		return a, err
+	}
+	rows, err := db.QueryContext(ctx, `
+		SELECT (recorded_at - ?) / ?, stream_type, event, count(*)
+		FROM urdr_events WHERE position > ? AND recorded_at >= ?
+		GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`, micros(since), bucket.Microseconds(), from, micros(since))
+	if err != nil {
+		return a, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var c store.ActivityCount
+		if err := rows.Scan(&c.Bucket, &c.StreamType, &c.Event, &c.Count); err != nil {
+			return a, err
+		}
+		a.Counts = append(a.Counts, c)
+	}
+	return a, rows.Err()
+}
+
 // pollInterval is how often Listen checks for changes another process made.
 const pollInterval = 200 * time.Millisecond
 
