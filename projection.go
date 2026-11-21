@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -67,18 +69,112 @@ func envelope[E proto.Message](r store.Record, e E) Envelope[E] {
 
 // Projection is an Inline or a Background projection.
 type Projection interface {
-	on(streamType string, h recordHandler)
+	on(streamType string, h handler)
 }
 
-// On makes the projection apply the stream type's events with fn.
+// On makes the projection apply the stream type's events with fn, one at a
+// time.
 func On[S State[S, E], E proto.Message](p Projection, stream *Stream[S, E], fn func(ctx context.Context, tx *sql.Tx, e Envelope[E]) error) {
-	p.on(stream.typ, func(ctx context.Context, tx *sql.Tx, r store.Record) error {
-		e, err := stream.decode(r)
+	p.on(stream.typ, handler{apply: func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+		e, err := stream.decode(records[0])
 		if err != nil {
 			return err
 		}
-		return fn(ctx, tx, envelope(r, e))
-	})
+		return fn(ctx, tx, envelope(records[0], e))
+	}})
+}
+
+// OnBatch makes the projection apply the stream type's events with fn,
+// several at a time: each run of them the projection applies at once (a
+// background projection's batch, a command's events, a rebuild's), in
+// order, up to an event of another stream type the projection handles.
+// It suits a projection that writes them with one statement: on
+// PostgreSQL each statement is a round trip, and a background projection
+// writing one row per event falls behind many concurrent commands. A
+// projection's handlers for a stream type are either OnBatch's or On's
+// and OnEvent's; mixing them panics. When fn fails, a background
+// projection that stops applies the run's events one at a time, to stop
+// on the one fn fails on; one that retries (Unavailable, the database
+// failing) retries the run, named by its first event.
+func OnBatch[S State[S, E], E proto.Message](p Projection, stream *Stream[S, E], fn func(ctx context.Context, tx *sql.Tx, es []Envelope[E]) error) {
+	p.on(stream.typ, handler{batch: true, apply: func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+		es := make([]Envelope[E], len(records))
+		for i, r := range records {
+			e, err := stream.decode(r)
+			if err != nil {
+				return fmt.Errorf("at position %d: %w", r.Position, err)
+			}
+			es[i] = envelope(r, e)
+		}
+		return fn(ctx, tx, es)
+	}})
+}
+
+// handler applies stored events of one stream type to a projection: one
+// (On's), or a run of them (OnBatch's).
+type handler struct {
+	apply func(ctx context.Context, tx *sql.Tx, records []store.Record) error
+	batch bool
+}
+
+// handlers are a projection's handlers, by stream type, in the order they
+// were registered.
+type handlers map[string][]handler
+
+func (hs handlers) add(projection, streamType string, h handler) {
+	if have := hs[streamType]; len(have) > 0 && have[0].batch != h.batch {
+		panic(fmt.Sprintf("urdr: projection %s has both OnBatch and On or OnEvent handlers for %s", projection, streamType))
+	}
+	hs[streamType] = append(hs[streamType], h)
+}
+
+// runs yields what the handlers apply at once, with the index of its
+// first record: each record of a stream type with On's handlers alone,
+// and the records of one with OnBatch's together up to a record of
+// another stream type with handlers. Records of stream types without
+// handlers are left out.
+func (hs handlers) runs(records []store.Record) iter.Seq2[int, []store.Record] {
+	return func(yield func(int, []store.Record) bool) {
+		for i := 0; i < len(records); {
+			r := records[i]
+			h := hs[r.Stream.Type]
+			if len(h) == 0 {
+				i++
+				continue
+			}
+			if !h[0].batch {
+				if !yield(i, records[i:i+1]) {
+					return
+				}
+				i++
+				continue
+			}
+			run := []store.Record{r}
+			j := i + 1
+			for ; j < len(records); j++ {
+				t := records[j].Stream.Type
+				if t == r.Stream.Type {
+					run = append(run, records[j])
+				} else if len(hs[t]) > 0 {
+					break
+				}
+			}
+			if !yield(i, run) {
+				return
+			}
+			i = j
+		}
+	}
+}
+
+// apply runs the handlers of a run's stream type on it.
+func (hs handlers) apply(ctx context.Context, tx *sql.Tx, run []store.Record) error {
+	for _, h := range hs[run[0].Stream.Type] {
+		if err := h.apply(ctx, tx, run); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // OnEvent makes the projection apply one of the stream type's events with
@@ -311,13 +407,13 @@ type Inline struct {
 	app      *App
 	name     string
 	tables   *tables
-	handlers map[string][]recordHandler
+	handlers handlers
 }
 
 // NewInline registers an inline projection.
 func NewInline(app *App, name string, opts ...ProjectionOption) *Inline {
 	app.addProjection(name)
-	p := &Inline{app: app, name: name, tables: newTables(app, name, projectionOpts(name, opts)), handlers: map[string][]recordHandler{}}
+	p := &Inline{app: app, name: name, tables: newTables(app, name, projectionOpts(name, opts)), handlers: handlers{}}
 	app.inlines = append(app.inlines, p)
 	if p.tables.versioned {
 		app.versioned = append(app.versioned, p)
@@ -325,16 +421,19 @@ func NewInline(app *App, name string, opts ...ProjectionOption) *Inline {
 	return p
 }
 
-func (p *Inline) on(streamType string, h recordHandler) {
+func (p *Inline) on(streamType string, h handler) {
 	p.app.register("adding a handler to " + p.name)
-	wrapped := func(ctx context.Context, tx *sql.Tx, r store.Record) error {
-		if err := h(ctx, tx, r); err != nil {
-			return fmt.Errorf("projection %s at %s version %d: %w", p.name, r.Stream, r.Version, err)
+	p.handlers.add(p.name, streamType, h)
+}
+
+// apply applies the records of the projection's stream types.
+func (p *Inline) apply(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+	for _, run := range p.handlers.runs(records) {
+		if err := p.handlers.apply(ctx, tx, run); err != nil {
+			return fmt.Errorf("projection %s at %s version %d: %w", p.name, run[0].Stream, run[0].Version, err)
 		}
-		return nil
 	}
-	p.handlers[streamType] = append(p.handlers[streamType], wrapped)
-	p.app.inline[streamType] = append(p.app.inline[streamType], wrapped)
+	return nil
 }
 
 // Rebuild empties the projection's tables (WithSchema or WithReset) and
@@ -373,16 +472,7 @@ func (p *Inline) replay(ctx context.Context, reset func(context.Context, *sql.Tx
 	for typ := range p.handlers {
 		types = append(types, typ)
 	}
-	return p.app.engine.Store.Replay(ctx, p.name, types, reset, func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
-		for _, r := range records {
-			for _, h := range p.handlers[r.Stream.Type] {
-				if err := h(ctx, tx, r); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	})
+	return p.app.engine.Store.Replay(ctx, p.name, types, reset, p.apply)
 }
 
 // Background is a projection applied by Run after the command, in global
@@ -391,7 +481,7 @@ type Background struct {
 	app      *App
 	name     string
 	tables   *tables
-	handlers map[string][]recordHandler
+	handlers handlers
 	// resume restarts the projection in this process after it stopped.
 	resume chan struct{}
 
@@ -408,7 +498,7 @@ func (*Background) follower() {}
 // NewBackground registers a background projection.
 func NewBackground(app *App, name string, opts ...ProjectionOption) *Background {
 	app.addProjection(name)
-	b := &Background{app: app, name: name, tables: newTables(app, name, projectionOpts(name, opts)), handlers: map[string][]recordHandler{},
+	b := &Background{app: app, name: name, tables: newTables(app, name, projectionOpts(name, opts)), handlers: handlers{},
 		resume: make(chan struct{}, 1)}
 	app.background = append(app.background, b)
 	if b.tables.versioned {
@@ -417,9 +507,9 @@ func NewBackground(app *App, name string, opts ...ProjectionOption) *Background 
 	return b
 }
 
-func (p *Background) on(streamType string, h recordHandler) {
+func (p *Background) on(streamType string, h handler) {
 	p.app.register("adding a handler to " + p.name)
-	p.handlers[streamType] = append(p.handlers[streamType], h)
+	p.handlers.add(p.name, streamType, h)
 }
 
 // Await waits until the projection has applied the event at the position,
@@ -555,9 +645,18 @@ func (p *Background) apply(ctx context.Context, tx *sql.Tx, records []store.Reco
 	if err := p.tables.current(ctx, tx); err != nil {
 		return err
 	}
-	for i, r := range records {
-		if err := p.project(ctx, tx, r); err != nil {
-			return engine.ApplyError{Index: i, Position: r.Position, Err: fmt.Errorf("projection %s at position %d (%s version %d): %w", p.name, r.Position, r.Stream, r.Version, err)}
+	for i, run := range p.handlers.runs(records) {
+		if err := p.project(ctx, tx, run); err != nil {
+			r := run[0]
+			ae := engine.ApplyError{Index: i, Position: r.Position, Err: fmt.Errorf("projection %s at position %d (%s version %d): %w", p.name, r.Position, r.Stream, r.Version, err)}
+			if len(run) > 1 {
+				// The records the run spans, those of stream types the
+				// projection does not handle too.
+				last := run[len(run)-1].Position
+				ae.Run = slices.IndexFunc(records[i:], func(r store.Record) bool { return r.Position == last }) + 1
+				ae.Err = fmt.Errorf("projection %s at a run of %d events from position %d (%s version %d): %w", p.name, len(run), r.Position, r.Stream, r.Version, err)
+			}
+			return ae
 		}
 	}
 	return nil
@@ -675,38 +774,49 @@ func (p *Background) Retry(ctx context.Context, position uint64) error {
 		} else if err != nil {
 			return err
 		}
-		if err := p.project(ctx, tx, r); err != nil {
+		if len(p.handlers[r.Stream.Type]) == 0 {
+			return nil
+		}
+		if err := p.project(ctx, tx, []store.Record{r}); err != nil {
 			return engine.ApplyError{Position: r.Position, Err: err}
 		}
 		return nil
 	})
 }
 
-// project applies one event, in the trace of the command that appended it.
-// An event of a stream type the projection has no handler for is passed
-// by, with no span and not counted as applied.
-func (p *Background) project(ctx context.Context, tx *sql.Tx, r store.Record) (err error) {
-	if len(p.handlers[r.Stream.Type]) == 0 {
-		return nil
+// project applies a run of events, in the trace of the command that
+// appended the first; a span of several events links to the commands of
+// the others.
+func (p *Background) project(ctx context.Context, tx *sql.Tx, run []store.Record) (err error) {
+	r := run[0]
+	attrs := []attribute.KeyValue{attribute.String("urdr.projection", p.name), streamAttr(r.Stream.String()), eventAttr(r),
+		attribute.Int64("urdr.position", int64(r.Position))}
+	var links []trace.Link
+	if len(run) > 1 {
+		attrs = append(attrs, attribute.Int("urdr.events", len(run)))
+		seen := map[string]bool{r.TraceContext: true}
+		for _, o := range run[1:] {
+			if seen[o.TraceContext] {
+				continue
+			}
+			seen[o.TraceContext] = true
+			if sc := remote(o.TraceContext); sc.IsValid() {
+				links = append(links, trace.Link{SpanContext: sc})
+			}
+		}
 	}
 	t := p.app.telemetry
 	ctx, span := t.tracer.Start(continuing(ctx, r.TraceContext), "urdr.project "+p.name, trace.WithSpanKind(trace.SpanKindConsumer),
-		trace.WithAttributes(attribute.String("urdr.projection", p.name), streamAttr(r.Stream.String()), eventAttr(r),
-			attribute.Int64("urdr.position", int64(r.Position))))
+		trace.WithAttributes(attrs...), trace.WithLinks(links...))
 	defer func() {
 		if err != nil {
 			fail(span, err)
 		} else {
-			t.applied.Add(ctx, 1, metric.WithAttributes(attribute.String("urdr.projection", p.name)))
+			t.applied.Add(ctx, int64(len(run)), metric.WithAttributes(attribute.String("urdr.projection", p.name)))
 		}
 		span.End()
 	}()
-	for _, h := range p.handlers[r.Stream.Type] {
-		if err := h(ctx, tx, r); err != nil {
-			return err
-		}
-	}
-	return nil
+	return p.handlers.apply(ctx, tx, run)
 }
 
 // Skipped is an event a background projection or a reactor gave up on.

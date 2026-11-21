@@ -33,7 +33,11 @@ const (
 // its batch, as opposed to the database failing.
 type ApplyError struct {
 	Index int
-	// Position is the failing event's.
+	// Run is how many records from Index the failing handler applied at
+	// once (OnBatch's), when more than one: the event it failed on is
+	// one of them.
+	Run int
+	// Position is the failing event's, or the run's first.
 	Position uint64
 	Err      error
 }
@@ -65,7 +69,35 @@ func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop, se
 				slog.WarnContext(ctx, "urdr: applying the events before a failing one failed", "projection", name, "err", err)
 			}
 		}
-		if e.Store.IsTransient(ae.Err) || connect.CodeOf(ae.Err) == connect.CodeUnavailable {
+		retried := func(ae ApplyError) bool {
+			return e.Store.IsTransient(ae.Err) || connect.CodeOf(ae.Err) == connect.CodeUnavailable
+		}
+		if ae.Run > 1 && !retried(ae) {
+			// A run failed: apply its events one at a time, so that the
+			// projection stops on the one it fails on.
+			one, found := ApplyError{}, false
+			for range ae.Run {
+				_, _, err := e.Store.Advance(ctx, name, 1, apply)
+				if ctx.Err() != nil {
+					return false
+				}
+				if found = errors.As(err, &one); found {
+					break
+				}
+				if err != nil {
+					// The database failing, which the run may fail on
+					// again before reaching it: wait as follow does.
+					slog.WarnContext(ctx, "urdr: applying a failing run's events one at a time failed; retrying", "projection", name, "err", err)
+					return Sleep(ctx, retryDelay)
+				}
+			}
+			if !found {
+				// Applied one at a time: go on.
+				return true
+			}
+			ae = one
+		}
+		if retried(ae) {
 			setErr(ae.Position, ae.Err)
 			backoff = min(max(backoff*2, minRetry), maxRetry)
 			slog.WarnContext(ctx, "urdr: a projection failed for a while; retrying", "projection", name, "in", backoff, "err", ae.Err)

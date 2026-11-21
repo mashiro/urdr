@@ -613,9 +613,35 @@ urdr.On(lines, carts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*car
   A projection's handlers for a stream type run in the order they were
   registered. `On` is for a handler that should see every event (and so
   have the `exhaustive` linter check it).
-- A projection reading several stream types calls `urdr.On` once per
-  stream type; a background one still sees all its events in one order
-  (the order in which their transactions began, §7).
+- `urdr.OnBatch` takes the events several at a time: each run of them
+  the projection applies at once (a background projection's batch of up
+  to 100, a command's events, a rebuild's batch), in order, up to an event
+  of another stream type the projection handles. A projection that writes
+  them with one statement keeps up with many concurrent commands, where
+  one writing a row per event falls behind: on PostgreSQL each statement
+  is a round trip on the projection's one connection.
+
+  ```go
+  urdr.OnBatch(totals, carts, func(ctx context.Context, tx *sql.Tx, es []urdr.Envelope[*cartv1.CartEvent]) error {
+  	// One row per cart, since one statement cannot change a row twice.
+  	...
+  	_, err := tx.ExecContext(ctx, `INSERT INTO cart_totals (cart_id, items) VALUES ($1, $2), ($3, $4), ...
+  		ON CONFLICT (cart_id) DO UPDATE SET items = cart_totals.items + excluded.items`, args...)
+  	return err
+  })
+  ```
+
+  A projection's handlers for a stream type are either `OnBatch`'s or
+  `On`'s and `OnEvent`'s; mixing them panics. When the function fails, a
+  background projection applies the events before the run, then, if it
+  is to stop, the run's events one at a time, so that it stops on the
+  event the function fails on (which `SkipFailed` skips); one it retries
+  (below) retries the whole run, named by its first event.
+- A projection reading several stream types calls `urdr.On` (or
+  `OnBatch`) once per stream type; a background one still sees all its
+  events in one order (the order in which their transactions began, §7).
+  Inline projections are applied one after another, in the order they
+  were registered.
 - A unique-constraint violation in an inline projection fails the command
   with `AlreadyExists`; that is how a value is kept unique across streams.
 - A projection creates its tables with `urdr.WithSchema`, which takes the
@@ -1241,7 +1267,7 @@ Spans:
 | `urdr.command <message>` | inside the request (or reaction) that ran it | `urdr.command`, `urdr.stream`, `urdr.outcome` (`accepted`, `rejected`, `denied` for a denial by `WithAuthorization`, `replayed` for a command returning the outcome recorded for its id, `stale` for one refused because its stream was not at the version it expects, or the failure's code), `urdr.version`, `urdr.position`, `urdr.attempts` |
 | `urdr.react <reactor>` | one per event of the stream types a reactor has a handler for, a child of the command that appended it | `urdr.reactor`, `urdr.partition` (of a reactor in partitions), `urdr.stream`, `urdr.event`, `urdr.position` |
 | `urdr.scheduled <message>` | a child of the reaction that scheduled it | `urdr.command` |
-| `urdr.project <projection>` | one per event of the stream types a background projection has a handler for, a child of the command that appended it | `urdr.projection`, `urdr.stream`, `urdr.event`, `urdr.position` |
+| `urdr.project <projection>` | one per event of the stream types a background projection has a handler for (per run of events for `OnBatch`), a child of the command that appended it (the run's first, linked to the others' commands) | `urdr.projection`, `urdr.stream`, `urdr.event`, `urdr.event` and `urdr.position` (of the run's first event), `urdr.events` (a run's events, when more than one) |
 | `urdr.deliver <stream type>` | one per event `EventService` sends, a child of the subscription's request, linked to the command that appended the event | `urdr.stream`, `urdr.event`, `urdr.position` |
 
 `urdr.event` is the event union's case the event was stored as (e.g.
@@ -1935,7 +1961,7 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `WithGiveUpAfter`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose`, `Authorized` |
+| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `OnBatch`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `WithGiveUpAfter`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose`, `Authorized` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges, `Collect`, and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `WithActor`, `WithIDs`, `React`, `Reacted`, `ReactOption`, `Rejecting`, `Sent`, `ThenSent`, `Scheduled`, `Canceled`, `Run`, `Settle` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode`, `IdempotencyKey` |

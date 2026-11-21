@@ -35,7 +35,6 @@ type App struct {
 	// commands are the commands bound, by their messages' full names.
 	commands    map[string]boundCommand
 	projections map[string]bool
-	inline      map[string][]recordHandler
 	inlines     []*Inline
 	background  []*Background
 	reactors    []*Reactor
@@ -53,9 +52,6 @@ type App struct {
 	// running is set once Run starts.
 	running atomic.Bool
 }
-
-// recordHandler applies one stored event to a projection.
-type recordHandler func(ctx context.Context, tx *sql.Tx, r store.Record) error
 
 // Option configures an App.
 type Option func(*App)
@@ -79,7 +75,6 @@ func New(s store.Store, opts ...Option) *App {
 		streams:     map[string]protoreflect.OneofDescriptor{},
 		commands:    map[string]boundCommand{},
 		projections: map[string]bool{},
-		inline:      map[string][]recordHandler{},
 	}
 	for _, opt := range opts {
 		opt(a)
@@ -277,13 +272,12 @@ func (a *App) addProjection(name string) {
 	a.projections[name] = true
 }
 
-// applyInline applies the inline projections of the records' stream types.
+// applyInline applies the inline projections of the records' stream
+// types, one after another in the order they were registered.
 func (a *App) applyInline(ctx context.Context, tx *sql.Tx, records []store.Record) error {
-	for _, r := range records {
-		for _, h := range a.inline[r.Stream.Type] {
-			if err := h(ctx, tx, r); err != nil {
-				return err
-			}
+	for _, p := range a.inlines {
+		if err := p.apply(ctx, tx, records); err != nil {
+			return err
 		}
 	}
 	return nil
