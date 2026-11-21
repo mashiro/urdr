@@ -6,8 +6,9 @@ application's admin server can. -->
 	import Failure from '#lib/components/console/failure.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Table from '#lib/components/ui/table/index.js';
-	import { admin, count, pretty } from '#lib/api.js';
+	import { admin, count } from '#lib/api.js';
 	import { diff, type Change } from '#lib/diff.js';
+	import JsonView from './json-view.svelte';
 
 	let { streamType, streamId, version }: { streamType: string; streamId: string; version: bigint } = $props();
 
@@ -62,7 +63,11 @@ application's admin server can. -->
 							<Table.Row>
 								<Table.Cell class="ps-4 align-top font-mono">{c.path || 'The state'}</Table.Cell>
 								{#each [c.before, c.after] as v, i (i)}
-									<Table.Cell class="max-w-[24rem] align-top font-mono break-all whitespace-normal {i ? 'pe-4' : ''}">
+									<Table.Cell
+										class="max-w-[24rem] align-top font-mono break-all whitespace-normal {i
+											? 'bg-success/10 pe-4'
+											: 'bg-destructive/5'}"
+									>
 										{#if v === undefined}<span class="text-muted-foreground">absent</span>{:else}{v}{/if}
 									</Table.Cell>
 								{/each}
@@ -80,7 +85,7 @@ application's admin server can. -->
 			</Button>
 		</div>
 		{#if whole}
-			<pre class="bg-muted overflow-x-auto rounded-md px-4 py-3 font-mono text-[13px] leading-5">{pretty(folded)}</pre>
+			<JsonView json={folded} />
 		{/if}
 	{/if}
 	{#if error}

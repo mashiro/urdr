@@ -3,6 +3,7 @@
 	import XIcon from '@lucide/svelte/icons/x';
 	import { untrack } from 'svelte';
 	import { page } from '$app/state';
+	import JsonView from '#lib/components/console/json-view.svelte';
 	import Confirm from '#lib/components/console/confirm.svelte';
 	import Empty from '#lib/components/console/empty.svelte';
 	import Failure from '#lib/components/console/failure.svelte';
@@ -11,7 +12,7 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 	import * as Table from '#lib/components/ui/table/index.js';
-	import { admin, ago, clock, count, pretty, served } from '#lib/api.js';
+	import { admin, ago, clock, count, served } from '#lib/api.js';
 	import { links } from '#lib/links.js';
 	import { live } from '#lib/live.svelte.js';
 	import { Action } from '#lib/query.svelte.js';
@@ -184,7 +185,7 @@
 								<div class="bg-background flex flex-wrap gap-6 rounded-lg border p-4">
 									<div class="flex min-w-0 flex-[1_1_320px] flex-col gap-2">
 										{#if c.json}
-											<pre class="bg-muted overflow-x-auto rounded-md px-4 py-3 font-mono text-[13px] leading-5">{pretty(c.json)}</pre>
+											<JsonView json={c.json} />
 										{:else}
 											<p class="bg-muted text-muted-foreground rounded-md px-4 py-3">
 												{served.mode === 'standalone'

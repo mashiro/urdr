@@ -5,6 +5,11 @@
 	import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
 	import SkipForwardIcon from '@lucide/svelte/icons/skip-forward';
 	import { page } from '$app/state';
+	import { toast } from 'svelte-sonner';
+	import Term from '#lib/components/console/term.svelte';
+	import { Progress as Bar } from '#lib/components/ui/progress/index.js';
+	import { streamColor } from '#lib/look.js';
+	import { cn } from '#lib/utils.js';
 	import Confirm from '#lib/components/console/confirm.svelte';
 	import Empty from '#lib/components/console/empty.svelte';
 	import EventDetail from '#lib/components/console/event-detail.svelte';
@@ -19,7 +24,7 @@
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 	import { admin, ago, clock, count, lag, notFound } from '#lib/api.js';
 	import { links } from '#lib/links.js';
-	import { live } from '#lib/live.svelte.js';
+	import { done as passed, live, readable } from '#lib/live.svelte.js';
 	import { auth } from '#lib/auth.svelte.js';
 	import { Action, Query } from '#lib/query.svelte.js';
 	import type { AdminEvent, Request } from '#gen/urdr/v1/admin_pb.js';
@@ -27,6 +32,7 @@
 	const name = $derived(page.params.name ?? '');
 	const projection = $derived(live.app?.projections.find((p) => p.name === name));
 	const progress = $derived(live.status?.projections.find((p) => p.name === name));
+	const types = $derived((live.app?.streamTypes ?? []).map((t) => t.name));
 	const failing = $derived(progress && (progress.stopped || progress.error) ? progress.failing : 0n);
 
 	const event = new Query<AdminEvent | undefined>();
@@ -63,17 +69,24 @@
 	}
 	async function onResume() {
 		const n = name;
-		if ((await resume.run(() => admin.resumeProjection({ name: n }))) !== undefined) await done();
+		if ((await resume.run(() => admin.resumeProjection({ name: n }))) !== undefined) {
+			toast.success(`Resumed ${n}`, { description: 'It tries the event it stopped on again.' });
+			await done();
+		}
 	}
 	async function onSkip() {
 		const [n, position] = [name, skipping];
-		if ((await skip.run(() => admin.skipFailedEvent({ name: n, position }))) !== undefined) await done();
+		if ((await skip.run(() => admin.skipFailedEvent({ name: n, position }))) !== undefined) {
+			toast.success(`Skipped the event at position ${count(position)}`, { description: `${n} goes on with the next event.` });
+			await done();
+		}
 	}
 	async function onRebuild() {
 		const n = name;
 		const res = await rebuild.run(() => admin.rebuildProjection({ name: n }));
 		if (res) {
 			requested = { name: n, id: res.requestId };
+			toast.success(`Rebuild of ${n} requested`, { description: `Request ${count(res.requestId)}: a process running it claims and runs it.` });
 			await done();
 		}
 	}
@@ -93,23 +106,56 @@
 		<Badge variant="secondary">{projection.background ? 'Background' : 'Inline'}</Badge>
 		{#if projection.rebuildable}<Badge variant="secondary">Rebuildable</Badge>{/if}
 	</div>
+	{#if projection.streamTypes.length}
+		<p class="text-muted-foreground -mt-3 flex flex-wrap items-center gap-2 text-sm">
+			Applies the events of
+			{#each projection.streamTypes as t (t)}
+				<a class={cn('inline-flex items-center gap-1 font-mono', readable(t) && 'link')} href={readable(t) ? links.streamList(t) : undefined}>
+					<span class="size-2 rounded-sm" style="background: {streamColor(types, t)}"></span>{t}
+				</a>
+			{/each}
+			· <a class="link" href={links.map()}>see the application map</a>
+		</p>
+	{/if}
 
 	{#if progress}
 		<section aria-label="Progress" class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-			<Stat label="Position" note="last event passed">{count(progress.position)}</Stat>
-			<Stat label="Behind" note="events">{count(progress.behind)}</Stat>
+			<Stat label="Position" note="last event passed">
+				{#snippet help()}<Term term="position">Position</Term>{/snippet}
+				{count(progress.position)}
+			</Stat>
+			<Stat label="Behind" note="events" tone={progress.behind > 0n ? (progress.stopped ? 'bad' : 'warn') : 'ok'}>
+				{#snippet help()}<Term term="behind">Behind</Term>{/snippet}
+				{count(progress.behind)}
+			</Stat>
 			<Stat label="Oldest unseen" note={progress.behind > 0n ? 'since it was stored' : 'caught up'}>
+				{#snippet help()}<Term term="lag">Oldest unseen</Term>{/snippet}
 				{progress.behind > 0n ? lag(progress.lag) : '–'}
 			</Stat>
-			<Stat label="Skipped" note="events given up on">
+			<Stat label="Skipped" note="events given up on" tone={progress.skipped ? 'warn' : 'default'}>
+				{#snippet help()}<Term term="skipped">Skipped</Term>{/snippet}
 				{#if progress.skipped}
 					<a class="link" href={links.skipped(name)}>{count(progress.skipped)}</a>
 				{:else}0{/if}
 			</Stat>
 		</section>
+		<div class="flex items-center gap-3">
+			<Bar
+				value={passed(progress)}
+				class={cn(
+					'h-2.5',
+					progress.stopped ? '*:bg-destructive' : progress.error ? '*:bg-warning' : progress.behind > 0n ? '*:bg-info' : '*:bg-success'
+				)}
+				aria-label="{passed(progress).toFixed(1)}% of the events applied"
+			/>
+			<span class="text-muted-foreground shrink-0 text-sm tabular-nums">{passed(progress).toFixed(1)}% applied</span>
+		</div>
 
 		{#if progress.stopped || progress.error}
-			<Alert.Root variant={progress.stopped ? 'destructive' : 'default'}>
+			<Alert.Root
+				variant={progress.stopped ? 'destructive' : 'default'}
+				class={progress.stopped ? 'border-destructive/40 bg-destructive/5' : 'border-warning/50 bg-warning/5'}
+			>
 				{#if progress.stopped}<CircleAlertIcon />{:else}<RefreshCwIcon class="text-warning" />{/if}
 				<Alert.Title>
 					{progress.stopped ? 'Stopped' : 'Failing, retrying'}

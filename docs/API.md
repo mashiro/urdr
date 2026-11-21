@@ -1300,8 +1300,15 @@ restart the process over and over.
 for operators, on an address of its own apart from the application's
 services: what the application registered (`GetApplication`: its stream
 types with their event unions' descriptors and whether `AdminStreams`
-names them (`readable`), projections, reactors, and the commands with
-their stream types and request messages' descriptors), the status,
+names them (`readable`), projections and reactors with the stream types
+whose events they handle, and the commands with
+their stream types and request messages' descriptors), the status, how
+many events were stored lately (`GetActivity`: the latest position and
+the events of the last hour, or the `window` asked for from a minute up
+to a week, by stream type, case and bucket of a sixtieth of the window,
+or the `bucket` asked for, at least a minute and a thousandth of the
+window and at most the window; it counts only the latest 100,000
+events, and says so with `partial`),
 rebuilding, resuming and skipping projections, listing and retrying
 skipped events, and reading the events of the stream types
 `urdr.AdminStreams(carts)` names (none without it): the streams of a type
@@ -1399,13 +1406,19 @@ is the admin server's handler, for tests or an `http.Server` of your own.
 stops, or `Close` it after a while.
 
 `admin.Console("/")` serves a web console on the admin server, beside the
-AdminService it calls: the status (polled every ten seconds while the tab
-is visible), each projection and reactor, the skipped events, the streams
+AdminService it calls: an overview of what needs an operator, the events
+stored lately (polled every 30 seconds while it shows) and the status
+(polled every ten seconds while the tab is visible), a map of which
+commands append to each stream type and which projections and reactors
+read it (`/map`), each projection and reactor, the skipped events, the streams
 of a type, a stream's events (and, on the admin server, what an event
 changed in the stream's state, field by field, and the state after it),
 the events as they are appended (`/live`), the scheduled
 commands and the requests, with rebuilding (after typing the projection's
-name), resuming, skipping, retrying, canceling and unscheduling. Its pages
+name), resuming, skipping, retrying, canceling and unscheduling. Ctrl+K
+(⌘K) finds a page, projection, reactor, stream type or event by its
+position; the console follows the system's light or dark setting unless
+the operator picks one, which the browser keeps. Its pages
 are paths under its prefix (`/projections/cart_totals`): a path that is
 not one of its files is answered with index.html, and the console
 shows the page there or says there is none, while a missing file under
@@ -2016,6 +2029,10 @@ module.
   digest, updating when one was last seen; return them all without their
   data, by kind, name and when first seen, and the data of those asked
   for.
+- Count the events stored since a time, by stream type, case and bucket
+  of their time, among a bounded number of the latest events (reading
+  them by position), saying whether that bound left some out, with the
+  latest event's position (`Activity`).
 
 A stored command outcome's `Rejection` is a binary `google.rpc.Status`
 (code, message and `Any` details), or empty for success. Adapters preserve

@@ -1692,6 +1692,37 @@ func (s *Store) Overdue(ctx context.Context) (int, error) {
 	return n, err
 }
 
+// Activity implements store.Store.
+func (s *Store) Activity(ctx context.Context, since time.Time, bucket time.Duration, limit int) (store.Activity, error) {
+	var a store.Activity
+	var head, from int64
+	if err := s.db.QueryRowContext(ctx, `SELECT coalesce(max(position), 0) FROM urdr_events`).Scan(&head); err != nil {
+		return a, err
+	}
+	a.Head, from = uint64(head), head-int64(limit)
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT coalesce((SELECT recorded_at >= $2 FROM urdr_events WHERE position <= $1 ORDER BY position DESC LIMIT 1), false)`,
+		from, since).Scan(&a.Partial); err != nil {
+		return a, err
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT (extract(epoch FROM recorded_at - $2) * 1000000)::bigint / $3, stream_type, event, count(*)
+		FROM urdr_events WHERE position > $1 AND position <= $4 AND recorded_at >= $2
+		GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`, from, since, bucket.Microseconds(), head)
+	if err != nil {
+		return a, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var c store.ActivityCount
+		if err := rows.Scan(&c.Bucket, &c.StreamType, &c.Event, &c.Count); err != nil {
+			return a, err
+		}
+		a.Counts = append(a.Counts, c)
+	}
+	return a, rows.Err()
+}
+
 // Listen implements store.Store.
 func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 	pooled, err := s.pool.Acquire(ctx)

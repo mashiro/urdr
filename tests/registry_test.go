@@ -69,12 +69,14 @@ func TestRunRecordsWhatTheAppRegistered(t *testing.T) {
 	}
 
 	var p urdrv1.Projection
-	if err := proto.Unmarshal(data[key{store.KindProjection, "ledger"}], &p); err != nil || !p.GetBackground() || !p.GetRebuildable() {
-		t.Errorf("ledger = %v, %v; want a background projection that can be rebuilt", &p, err)
+	if err := proto.Unmarshal(data[key{store.KindProjection, "ledger"}], &p); err != nil || !p.GetBackground() || !p.GetRebuildable() ||
+		!slices.Equal(p.GetStreamTypes(), []string{"account"}) {
+		t.Errorf("ledger = %v, %v; want a background projection of account that can be rebuilt", &p, err)
 	}
 	var r urdrv1.Reactor
-	if err := proto.Unmarshal(data[key{store.KindReactor, "bonus"}], &r); err != nil || r.GetPartitions() != 2 {
-		t.Errorf("bonus = %v, %v; want 2 partitions", &r, err)
+	if err := proto.Unmarshal(data[key{store.KindReactor, "bonus"}], &r); err != nil || r.GetPartitions() != 2 ||
+		!slices.Equal(r.GetStreamTypes(), []string{"account"}) {
+		t.Errorf("bonus = %v, %v; want 2 partitions reacting to account", &r, err)
 	}
 	var st urdrv1.StreamType
 	if err := proto.Unmarshal(data[key{store.KindStreamType, "account"}], &st); err != nil ||

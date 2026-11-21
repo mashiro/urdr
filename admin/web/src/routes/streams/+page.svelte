@@ -6,6 +6,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import Empty from '#lib/components/console/empty.svelte';
+	import CaseBadge from '#lib/components/console/case-badge.svelte';
 	import EventDetail from '#lib/components/console/event-detail.svelte';
 	import Failure from '#lib/components/console/failure.svelte';
 	import PageHeader from '#lib/components/console/page-header.svelte';
@@ -21,12 +22,14 @@
 	import { links } from '#lib/links.js';
 	import { auth } from '#lib/auth.svelte.js';
 	import { live } from '#lib/live.svelte.js';
+	import { streamColor } from '#lib/look.js';
 	import type { AdminEvent, StreamSummary } from '#gen/urdr/v1/admin_pb.js';
 
 	// pageSize is how many events, or streams, one read returns.
 	const pageSize = 50;
 
 	const readable = $derived(live.app?.streamTypes.filter((t) => t.readable) ?? []);
+	const types = $derived((live.app?.streamTypes ?? []).map((t) => t.name));
 	const query = $derived(page.url.searchParams);
 	const type = $derived(query.get('type') ?? '');
 	const id = $derived(query.get('id') ?? '');
@@ -156,6 +159,15 @@
 	const first = $derived(events[0]?.event?.version);
 	const last = $derived(events.at(-1)?.event?.version);
 	const known = $derived(!type || readable.some((t) => t.name === type));
+	// cases counts the events read so far by case, the most first.
+	const cases = $derived.by(() => {
+		const m = new Map<string, number>();
+		for (const a of events) {
+			const c = eventCase(a.json) ?? 'unknown';
+			m.set(c, (m.get(c) ?? 0) + 1);
+		}
+		return [...m].sort((a, b) => b[1] - a[1]);
+	});
 </script>
 
 <PageHeader
@@ -202,6 +214,23 @@
 		{:else if !events.length}
 			<Empty>The stream <span class="font-mono">{type} {id}</span> has no events.</Empty>
 		{:else}
+			<div class="bg-card flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg border px-4 py-3">
+				<div class="flex items-center gap-2">
+					<span class="size-3 rounded-sm" style="background: {streamColor(types, type)}"></span>
+					<span class="font-mono font-semibold">{type} {id}</span>
+				</div>
+				<div class="text-muted-foreground text-sm">
+					{#if !oldest && first}Latest version <span class="text-foreground font-mono">{count(first)}</span> ·{/if}
+					{count(events.length)} events read
+				</div>
+				<div class="flex flex-wrap items-center gap-1.5">
+					{#each cases as [c, n] (c)}
+						<span class="inline-flex items-center gap-1">
+							<CaseBadge name={c} streamType={type} /><span class="text-muted-foreground text-xs tabular-nums">×{n}</span>
+						</span>
+					{/each}
+				</div>
+			</div>
 			<div class="overflow-x-auto rounded-lg border">
 				<Table.Root class="min-w-[760px]">
 					<Table.Header class="bg-muted">
@@ -238,7 +267,7 @@
 									<Table.Cell class="text-end font-mono tabular-nums">{count(e.position)}</Table.Cell>
 									<Table.Cell>{clock(e.recordedAt)}</Table.Cell>
 									<Table.Cell>
-										<Badge variant="outline" class="font-mono">{eventCase(a.json) ?? 'unknown'}</Badge>
+										{#if eventCase(a.json)}<CaseBadge name={eventCase(a.json) ?? ''} streamType={e.streamType} />{:else}<Badge variant="outline">unknown</Badge>{/if}
 									</Table.Cell>
 									<Table.Cell class="font-mono">{e.metadata?.command || '–'}</Table.Cell>
 									<Table.Cell class="pe-4">{e.metadata?.actor || '–'}</Table.Cell>

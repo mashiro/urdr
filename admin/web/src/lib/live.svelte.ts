@@ -94,6 +94,12 @@ class Live {
 
 export const live = new Live();
 
+// readable is whether the admin server reads the events of the stream type,
+// so that its streams can be listed.
+export function readable(streamType: string): boolean {
+	return live.app?.streamTypes.some((t) => t.name === streamType && t.readable) ?? false;
+}
+
 // health orders progress for the page: stopped first, then failing, then
 // the furthest behind.
 export function health(p: Progress): number {
@@ -117,4 +123,26 @@ export function partitions(reactors: Progress[] | undefined, name: string): Prog
 export function reactorOf(p: Progress): string {
 	const i = p.name.lastIndexOf('#');
 	return i < 0 ? p.name : p.name.slice(0, i);
+}
+
+// done is how much of the events a projection or reactor partition passed,
+// in percent: its position against its position and the events it has not
+// passed.
+export function done(p: Progress): number {
+	const all = p.position + p.behind;
+	if (all === 0n) return 100;
+	return Number((p.position * 10000n) / all) / 100;
+}
+
+// Health is how the application's background work is: "ok" when all of it
+// runs, "warn" when some retries or a scheduled command is overdue, "bad"
+// when a projection stopped.
+export type Health = 'ok' | 'warn' | 'bad' | 'unknown';
+
+export function healthOf(status: GetStatusResponse | undefined): Health {
+	if (!status) return 'unknown';
+	const all = [...status.projections, ...status.reactors];
+	if (all.some((p) => p.stopped)) return 'bad';
+	if (all.some((p) => p.error) || status.overdue > 0) return 'warn';
+	return 'ok';
 }
