@@ -7,6 +7,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"strings"
 
 	"connectrpc.com/connect/v2"
 
@@ -98,20 +100,40 @@ func projectLines(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*cartv1.CartE
 	return nil
 }
 
-// projectTotals counts a cart's items, from 0 when it is created.
-func projectTotals(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*cartv1.CartEvent]) error {
-	var change int32
-	switch e.Event.WhichEvent() {
-	case cartv1.CartEvent_ItemAdded_case:
-		change = e.Event.GetItemAdded().GetQuantity()
-	case cartv1.CartEvent_ItemRemoved_case:
-		change = -e.Event.GetItemRemoved().GetQuantity()
-	case cartv1.CartEvent_Created_case:
+// projectTotals counts carts' items, from 0 when a cart is created. It
+// takes the events several at a time and writes them with one statement,
+// so that it keeps up with many carts changing at once.
+func projectTotals(ctx context.Context, tx *sql.Tx, es []urdr.Envelope[*cartv1.CartEvent]) error {
+	// One row per cart: one statement cannot change a row twice.
+	var carts []string
+	changes := map[string]int32{}
+	for _, e := range es {
+		var change int32
+		switch e.Event.WhichEvent() {
+		case cartv1.CartEvent_ItemAdded_case:
+			change = e.Event.GetItemAdded().GetQuantity()
+		case cartv1.CartEvent_ItemRemoved_case:
+			change = -e.Event.GetItemRemoved().GetQuantity()
+		case cartv1.CartEvent_Created_case:
+		}
+		if _, ok := changes[e.ID]; !ok {
+			carts = append(carts, e.ID)
+		}
+		changes[e.ID] += change
+	}
+	var values strings.Builder
+	args := make([]any, 0, 2*len(carts))
+	for i, id := range carts {
+		if i > 0 {
+			values.WriteString(", ")
+		}
+		fmt.Fprintf(&values, "($%d, $%d)", 2*i+1, 2*i+2)
+		args = append(args, id, changes[id])
 	}
 	_, err := tx.ExecContext(ctx, `
-		INSERT INTO cart_totals (cart_id, items) VALUES ($1, $2)
-		ON CONFLICT (cart_id) DO UPDATE SET items = cart_totals.items + $2`,
-		e.ID, change)
+		INSERT INTO cart_totals (cart_id, items) VALUES `+values.String()+`
+		ON CONFLICT (cart_id) DO UPDATE SET items = cart_totals.items + excluded.items`,
+		args...)
 	return err
 }
 
@@ -137,7 +159,7 @@ func New(ctx context.Context, s store.Store, opts ...urdr.Option) (*urdr.App, []
 	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
 	urdr.On(urdr.NewInline(app, "cart_lines", urdr.WithSchema(linesSchema, "cart_lines")), carts, projectLines)
 	totals := urdr.NewBackground(app, "cart_totals", urdr.WithSchema(totalsSchema, "cart_totals"))
-	urdr.On(totals, carts, projectTotals)
+	urdr.OnBatch(totals, carts, projectTotals)
 
 	if err := app.Migrate(ctx); err != nil {
 		return nil, nil, err

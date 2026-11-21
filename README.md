@@ -108,7 +108,7 @@ The wiring, with what `protoc-gen-urdr` generates from the options above:
 app := urdr.New(postgres.New(pool)) // or sqlite.Open("cart.db")
 carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
 totals := urdr.NewBackground(app, "cart_totals", urdr.WithSchema(totalsSchema, "cart_totals"))
-urdr.On(totals, carts, projectTotals)
+urdr.OnBatch(totals, carts, projectTotals)
 
 if err := app.Migrate(ctx); err != nil { /* ... */ }
 server := &Server{
