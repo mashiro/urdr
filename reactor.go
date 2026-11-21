@@ -386,12 +386,17 @@ func (r *Reactor) run(ctx context.Context, i int) {
 			if len(r.handlers[rec.Stream.Type]) == 0 || r.partitions > 1 && r.partition(rec.Stream) != i {
 				continue
 			}
+			if ctx.Err() != nil {
+				// Stopping: the reactions so far are recorded, and no more
+				// begin.
+				return j, nil, nil
+			}
 			c, err := r.react(ctx, rec, nil)
 			if err != nil {
 				// The reactions before it are recorded.
 				return j, nil, err
 			}
-			if write := c.write(r.app.engine.Store); write != nil || time.Since(start) >= recordEvery {
+			if write := c.write(r.app.engine.Store); write != nil || ctx.Err() != nil || time.Since(start) >= recordEvery {
 				return j + 1, write, nil
 			}
 		}

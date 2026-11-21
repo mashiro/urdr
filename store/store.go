@@ -111,7 +111,9 @@ type Store interface {
 	// unless the event it failed on is still ahead.
 	// When react fails, the events it reports done are recorded first (with
 	// write), and its error is returned as is; an error from write is
-	// returned with nothing recorded for the events not done.
+	// returned with nothing recorded for the events not done. What react
+	// was done with is recorded even when ctx has ended, within
+	// RecordTimeout.
 	React(ctx context.Context, reactor string, limit int, react ReactFunc) (read, done int, held bool, err error)
 
 	// Reached reports whether the projection or reactor partition has
@@ -333,6 +335,11 @@ type Store interface {
 	// longer ago than the age.
 	PurgeRequests(ctx context.Context, age time.Duration) error
 }
+
+// RecordTimeout bounds how long React takes to record what react was done
+// with after its context ends, as the process stops: the reactions are
+// done, and repeating them is what recording avoids.
+const RecordTimeout = 5 * time.Second
 
 // ReactFunc reacts to events read by React, returning how many of them it is
 // done with and what to write for them, or nil when there is nothing; with

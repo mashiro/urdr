@@ -566,3 +566,51 @@ func TestReactionsBeforeAFailingOneAreNotRepeated(t *testing.T) {
 		t.Errorf("reactions by deposit = %v, want %v", calls, want)
 	}
 }
+
+func TestStoppingRecordsTheReactionsDoneAndBeginsNoMore(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.migrate(t)
+	// Stored before the reactor runs, so that it reads them in one batch.
+	positions := map[int64]uint64{}
+	for i := range 5 {
+		res, err := f.deposit.Execute(ctx, depositReq("1", int64(i+1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		positions[int64(i+1)] = res.Position
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var mu sync.Mutex
+	calls := map[int64]int{}
+	urdr.React(urdr.NewReactor(f.app, "counter"), f.accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+		amount := r.Event.GetDeposited().GetAmount()
+		mu.Lock()
+		defer mu.Unlock()
+		calls[amount]++
+		if amount == 3 {
+			cancel() // the process stops while reacting to it
+		}
+		return nil
+	})
+	done := make(chan struct{})
+	go func() {
+		f.app.Run(runCtx)
+		close(done)
+	}()
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	want := map[int64]int{1: 1, 2: 1, 3: 1}
+	if !maps.Equal(calls, want) {
+		t.Errorf("reactions by deposit = %v, want %v", calls, want)
+	}
+	if !passed(t, f.db, "counter", positions[3]) {
+		t.Error("the reactions done before stopping are not recorded")
+	}
+	if passed(t, f.db, "counter", positions[4]) {
+		t.Error("a deposit not reacted to is recorded")
+	}
+}

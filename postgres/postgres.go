@@ -644,16 +644,20 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 			// announced. With nothing else to write, the position needs no
 			// transaction: it is one statement.
 			txID, position := txIDs[done-1], records[done-1].Position
+			// Recorded even when ctx ends, as the process stops: the
+			// reactions are done.
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.RecordTimeout)
 			if write == nil {
-				err = setFollower(ctx, conn, reactor, txID, position, false)
+				err = setFollower(rctx, conn, reactor, txID, position, false)
 			} else {
-				err = inConnTx(ctx, conn, func(tx *sql.Tx) error {
-					if err := write(ctx, tx); err != nil {
+				err = inConnTx(rctx, conn, func(tx *sql.Tx) error {
+					if err := write(rctx, tx); err != nil {
 						return err
 					}
-					return setFollower(ctx, tx, reactor, txID, position, false)
+					return setFollower(rctx, tx, reactor, txID, position, false)
 				})
 			}
+			cancel()
 			if err != nil {
 				done -= n
 				return err

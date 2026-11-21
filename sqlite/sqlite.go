@@ -626,7 +626,10 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 			return read, done, false, rerr
 		}
 		moved := false
-		if err := s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		// Recorded even when ctx ends, as the process stops: the reactions
+		// are done.
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.RecordTimeout)
+		err := s.inTx(rctx, func(ctx context.Context, tx *sql.Tx) error {
 			if write != nil {
 				if err := write(ctx, tx); err != nil {
 					return err
@@ -642,11 +645,13 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 			}
 			from = int64(records[done+n-1].Position)
 			return s.setPosition(ctx, tx, reactor, records[done+n-1].Position)
-		}); err != nil {
+		})
+		cancel()
+		if err != nil {
 			return read, done, false, err
 		}
 		if moved {
-			return read, done, false, nil
+			return read, done, false, rerr
 		}
 		done += n
 		if rerr != nil {
