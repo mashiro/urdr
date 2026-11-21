@@ -635,9 +635,9 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 		// react goes on through the events it is not done with, without
 		// reading them again.
 		for done < read {
-			n, write, err := react(ctx, records[done:])
-			if err != nil || n == 0 {
-				return err
+			n, write, rerr := react(ctx, records[done:])
+			if n == 0 {
+				return rerr
 			}
 			done += n
 			// Reactors are not awaited, so their advancing is not
@@ -655,7 +655,11 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 				})
 			}
 			if err != nil {
+				done -= n
 				return err
+			}
+			if rerr != nil {
+				return rerr
 			}
 		}
 		return nil

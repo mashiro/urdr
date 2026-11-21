@@ -621,9 +621,9 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 	}
 	read = len(records)
 	for done < read {
-		n, write, err := react(ctx, records[done:])
-		if err != nil || n == 0 {
-			return read, done, false, err
+		n, write, rerr := react(ctx, records[done:])
+		if n == 0 {
+			return read, done, false, rerr
 		}
 		moved := false
 		if err := s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
@@ -649,6 +649,9 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 			return read, done, false, nil
 		}
 		done += n
+		if rerr != nil {
+			return read, done, false, rerr
+		}
 	}
 	return read, done, false, nil
 }
