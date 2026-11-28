@@ -206,6 +206,104 @@ func TestListenTellsWhatChanged(t *testing.T) {
 	want(store.NoticeAdvanced)
 }
 
+// listen runs the store's Listen until the test ends, and returns a way
+// to wait for a notice.
+func listen(t *testing.T, ctx context.Context, s *postgres.Store) func(store.Notice) {
+	t.Helper()
+	notices := make(chan store.Notice, 64)
+	go func() { _ = s.Listen(ctx, func(n store.Notice) { notices <- n }) }()
+	want := func(n store.Notice) {
+		t.Helper()
+		for {
+			select {
+			case got := <-notices:
+				if got == n {
+					return
+				}
+			case <-ctx.Done():
+				t.Fatalf("no notice %v", n)
+			}
+		}
+	}
+	want(store.NoticeListening)
+	return want
+}
+
+// Another process's changes are announced to this one, as its own are.
+func TestListenHearsAnotherProcess(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	pool := pgtest.Pool(t)
+	here, there := postgres.New(pool), postgres.New(pool)
+	if err := here.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	want := listen(t, ctx, here)
+
+	ref := store.StreamRef{Type: "account", ID: "1"}
+	if _, err := there.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Events: []store.NewEvent{{Case: "deposited", Data: []byte{}}}}}},
+		func(context.Context, *sql.Tx, []store.Record) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	want(store.NoticeEvents)
+	if err := there.Schedule(ctx, store.Scheduled{Key: "k", Command: "c", Data: []byte{}, Due: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	want(store.NoticeScheduled)
+	if _, err := there.Request(ctx, store.Request{Kind: store.RequestRebuild, Name: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	want(store.NoticeRequested)
+}
+
+// A commit no notification announces, as a process stopping before it
+// sends one leaves, is noticed on the next poll.
+func TestListenNoticesAnUnannouncedCommit(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	s := postgres.New(pgtest.Pool(t))
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	want := listen(t, ctx, s)
+	if _, err := s.DB().ExecContext(ctx, `
+		INSERT INTO urdr_events (stream_type, stream_id, version, event, data) VALUES ('account', '1', 1, 'deposited', '')`); err != nil {
+		t.Fatal(err)
+	}
+	want(store.NoticeListening)
+}
+
+// A transaction that rolls back announces nothing.
+func TestListenHearsNothingOfARollback(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	s := postgres.New(pgtest.Pool(t))
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	notices := make(chan store.Notice, 64)
+	go func() { _ = s.Listen(ctx, func(n store.Notice) { notices <- n }) }()
+	if n := <-notices; n != store.NoticeListening {
+		t.Fatalf("first notice %v", n)
+	}
+	ref := store.StreamRef{Type: "account", ID: "1"}
+	failed := errors.New("inline projection failed")
+	if _, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Events: []store.NewEvent{{Case: "deposited", Data: []byte{}}}}}},
+		func(context.Context, *sql.Tx, []store.Record) error { return failed }); !errors.Is(err, failed) {
+		t.Fatalf("Append = %v, want the inline projection's error", err)
+	}
+	select {
+	case n := <-notices:
+		if n == store.NoticeEvents {
+			t.Fatal("a rolled back append announced its events")
+		}
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
 func TestAPutOffCommandWaitsAndDoesNotHoldUpTheOthers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
