@@ -5,14 +5,11 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
-	"errors"
 	"log/slog"
 	"slices"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/jackc/puddle/v2"
 
 	"github.com/mashiro/urdr/store"
 )
@@ -24,8 +21,8 @@ import (
 // holds a lock of the whole server from its commit until it is durable, so
 // notifying in each command's transaction would let one command commit at
 // a time, however many processes run them; the announcing transaction
-// commits without waiting for the disk, which a notice needs no more than
-// a reader does.
+// writes nothing but its commit, which PostgreSQL does not wait for the
+// disk for.
 //
 // A process that stops between a commit and its announcement leaves the
 // change unannounced; Listen also checks every pollInterval whether any
@@ -132,13 +129,12 @@ func (s *Store) send() {
 			sent[i] = payloads[x] + " " + n.id
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
-		_, err := s.db.ExecContext(ctx, `
-			SELECT set_config('synchronous_commit', 'off', true), pg_notify($1, p) FROM unnest($2::text[]) AS p`,
-			channel, sent)
+		_, err := s.db.ExecContext(ctx, `SELECT pg_notify($1, p) FROM unnest($2::text[]) AS p`, channel, sent)
 		cancel()
-		// Lost, the notices reach the other processes on their next poll.
-		if err != nil && !errors.Is(err, puddle.ErrClosedPool) {
-			slog.Warn("urdr: announcing changes to other processes failed", "err", err)
+		// Lost, as when the database is down or the store closed, the
+		// notices reach the other processes on their next poll.
+		if err != nil {
+			slog.Debug("urdr: announcing changes to other processes failed", "err", err)
 		}
 	}
 }
@@ -179,16 +175,22 @@ func (s *Store) inConnTx(ctx context.Context, conn *sql.Conn, fn func(*sql.Tx) e
 }
 
 // run runs fn in the transaction and commits it, then announces what fn
-// said to.
+// said to; it rolls back when fn fails or panics.
 func (s *Store) run(tx *sql.Tx, fn func(*sql.Tx) error) error {
 	s.begin(tx)
+	done, committed := false, false
+	defer func() {
+		if !done {
+			_ = tx.Rollback()
+		}
+		s.end(tx, committed)
+	}()
 	if err := fn(tx); err != nil {
-		_ = tx.Rollback()
-		s.end(tx, false)
 		return err
 	}
+	done = true
 	err := tx.Commit()
-	s.end(tx, err == nil)
+	committed = err == nil
 	return err
 }
 
@@ -215,12 +217,12 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 	if _, err := conn.Exec(ctx, "LISTEN "+channel); err != nil {
 		return err
 	}
-	snapshot := func() (string, error) {
+	snapshot := func(ctx context.Context) (string, error) {
 		var snap string
 		err := s.db.QueryRowContext(ctx, `SELECT pg_current_snapshot()::text`).Scan(&snap)
 		return snap, err
 	}
-	seen, err := snapshot()
+	seen, err := snapshot(ctx)
 	if err != nil {
 		return err
 	}
@@ -228,7 +230,10 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 
 	wctx, stop := context.WithCancel(ctx)
 	arrived := make(chan string)
-	failed := make(chan error, 1)
+	// polled is told when a transaction ended since the last poll; the
+	// poll waits on the pool, which announcing must not.
+	polled := make(chan struct{}, 1)
+	failed := make(chan error, 2)
 	var waiting sync.WaitGroup
 	waiting.Go(func() {
 		for {
@@ -245,12 +250,33 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 			}
 		}
 	})
+	waiting.Go(func() {
+		tick := time.NewTicker(pollInterval)
+		defer tick.Stop()
+		for {
+			select {
+			case <-wctx.Done():
+				return
+			case <-tick.C:
+			}
+			snap, err := snapshot(wctx)
+			if err != nil {
+				failed <- err
+				return
+			}
+			if snap != seen {
+				seen = snap
+				select {
+				case polled <- struct{}{}:
+				default: // already told
+				}
+			}
+		}
+	})
 	// The connection is closed once nothing waits on it.
 	defer waiting.Wait()
 	defer stop()
 
-	tick := time.NewTicker(pollInterval)
-	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -267,17 +293,9 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 				continue // announced here already
 			}
 			notify(notice(kind))
-		case <-tick.C:
-			snap, err := snapshot()
-			if err != nil {
-				return err
-			}
-			if snap != seen {
-				// A transaction ended, or began writing: anything may
-				// have changed.
-				seen = snap
-				notify(store.NoticeListening)
-			}
+		case <-polled:
+			// A transaction ended: anything may have changed.
+			notify(store.NoticeListening)
 		}
 	}
 }

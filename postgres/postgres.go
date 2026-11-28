@@ -424,13 +424,13 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 				position = max(position, r.Position)
 			}
 		}
-		if len(records) > 0 {
-			if err := inline(ctx, tx, records); err != nil {
+		if notify {
+			if err := s.later(ctx, tx, store.NoticeEvents); err != nil {
 				return err
 			}
 		}
-		if notify {
-			if err := s.later(ctx, tx, store.NoticeEvents); err != nil {
+		if len(records) > 0 {
+			if err := inline(ctx, tx, records); err != nil {
 				return err
 			}
 		}

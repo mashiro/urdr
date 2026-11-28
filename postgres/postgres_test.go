@@ -258,9 +258,10 @@ func TestListenHearsAnotherProcess(t *testing.T) {
 }
 
 // A commit no notification announces, as a process stopping before it
-// sends one leaves, is noticed on the next poll.
+// sends one leaves, is noticed on the next poll. Not parallel: the poll
+// notices any transaction on the server ending, as the parallel tests'
+// would.
 func TestListenNoticesAnUnannouncedCommit(t *testing.T) {
-	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	s := postgres.New(pgtest.Pool(t))
