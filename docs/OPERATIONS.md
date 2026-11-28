@@ -24,6 +24,7 @@ the process stopped on.
 | A reaction's progress, inside its transaction | Nothing of that transaction: the timer changes and the position go together | As above |
 | A timer's (or a scheduled) command, after its transaction commits and before it is cleared | The command's events and outcome; the scheduled command, claimed by the stopped process | The claim runs out after a minute; then the command runs again under its id, replays its outcome, and is cleared. If the timer was moved or canceled meanwhile, the old command is gone and only the new one runs |
 | `Migrate`, building a projection's new version of its tables | The tables, the version recorded, and a background projection's position change in one transaction (an inline projection's events applied too): the old version or the new | The next start builds it again |
+| Any of these, after its transaction commits and before the change is announced (PostgreSQL) | The change | The other processes' projections, reactors, subscriptions and waiting queries notice it within a second, when they next check whether a transaction ended; so do a running process's own when announcing fails |
 | A subscriber, after handling an event and before saving its position | The subscriber's own store decides | It handles the event again |
 
 A timer's command that is running when its timer is moved or canceled

@@ -1805,7 +1805,10 @@ extending its claim, one per background projection, two per reactor
 (its connection, and the commands its reactions send) and one for
 scheduled commands, counting what it runs; size `MaxConns` above that with
 room for requests. `Run` logs a warning when the pool is smaller than what
-it needs.
+it needs. Announcing changes takes a connection for a moment after
+commits, as a request does, and listening another each second to check
+for changes left unannounced; with the pool exhausted, the background
+work waits for a connection to hear of changes.
 
 Background work waits for every older write transaction on the whole
 PostgreSQL server to end before reading past it (that is how no event is
@@ -2019,8 +2022,9 @@ module.
   that commits late, and report events held back by an older transaction.
   (PostgreSQL: events are read in transaction-id order, only from
   transactions older than every running one.)
-- Announce appended events and advanced projections (PostgreSQL:
-  LISTEN/NOTIFY).
+- Announce appended events and advanced projections once they commit
+  (PostgreSQL: LISTEN/NOTIFY in a transaction of its own after the
+  commit, checking every second for a change left unannounced).
 - Store a projection's position in the same transaction as its writes.
 - Read events after any event's position in the same order, for
   subscriptions.

@@ -46,15 +46,16 @@ const (
 
 // Store stores urdr's events in PostgreSQL.
 type Store struct {
-	pool *pgxpool.Pool
-	db   *sql.DB
+	pool    *pgxpool.Pool
+	db      *sql.DB
+	notices notices
 }
 
 var _ store.Store = (*Store)(nil)
 
 // New returns a Store on the database.
 func New(pool *pgxpool.Pool) *Store {
-	return &Store{pool: pool, db: stdlib.OpenDBFromPool(pool)}
+	return &Store{pool: pool, db: stdlib.OpenDBFromPool(pool), notices: newNotices()}
 }
 
 // DB is a database/sql view of the store's pool, for the application's
@@ -336,9 +337,9 @@ func (s *Store) SaveSnapshot(ctx context.Context, stream store.StreamRef, stateV
 // Append implements store.Store.
 //
 // It takes few statements, since each is a round trip: the streams' locks
-// and the notice of the events in one, with the outcome's reservation,
-// each stream's events inserted with the check for its deletion, and the
-// outcome's position recorded at the end.
+// in one, with the outcome's reservation, each stream's events inserted
+// with the check for its deletion, and the outcome's position recorded at
+// the end. The events are announced once the transaction commits.
 func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.Context, *sql.Tx, []store.Record) error) ([]store.Record, error) {
 	// Locked in one order whatever the command's order, so that two
 	// commands on the same streams do not deadlock on each other's
@@ -363,13 +364,10 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 	var records []store.Record
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		records = nil
-		// Shared with other appends, exclusive with Delete. The listeners
-		// hear of the events once the transaction commits, and not at all
-		// if it rolls back.
+		// Shared with other appends, exclusive with Delete.
 		if a.Outcome == nil {
 			if _, err := tx.ExecContext(ctx, `
-				SELECT pg_advisory_xact_lock_shared(hashtextextended(l, 0)) FROM unnest($1::text[]) AS l
-				UNION ALL SELECT pg_notify($2, $3) WHERE $4::boolean`, locks, channel, payloadEvents, notify); err != nil {
+				SELECT pg_advisory_xact_lock_shared(hashtextextended(l, 0)) FROM unnest($1::text[]) AS l`, locks); err != nil {
 				return err
 			}
 		} else {
@@ -387,10 +385,9 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 			if err := tx.QueryRowContext(ctx, `
 				WITH reserved AS (`+reserveSQL+`),
 				locked AS (
-					SELECT pg_advisory_xact_lock_shared(hashtextextended(l, 0)) FROM unnest($10::text[]) AS l
-					UNION ALL SELECT pg_notify($11, $12) WHERE $13::boolean)
+					SELECT pg_advisory_xact_lock_shared(hashtextextended(l, 0)) FROM unnest($10::text[]) AS l)
 				SELECT EXISTS (SELECT FROM reserved) FROM (SELECT count(*) FROM locked) AS done`,
-				append(args, locks, channel, payloadEvents, notify)...).Scan(&reserved); err != nil {
+				append(args, locks)...).Scan(&reserved); err != nil {
 				return err
 			}
 			if !reserved {
@@ -425,6 +422,11 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 			for _, r := range rs {
 				records = append(records, r)
 				position = max(position, r.Position)
+			}
+		}
+		if notify {
+			if err := s.later(ctx, tx, store.NoticeEvents); err != nil {
+				return err
 			}
 		}
 		if len(records) > 0 {
@@ -719,7 +721,11 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 		if err := apply(ctx, tx, records); err != nil {
 			return err
 		}
-		return setFollower(ctx, tx, projection, txIDs[n-1], records[n-1].Position, true)
+		resumed, err := setFollower(ctx, tx, projection, txIDs[n-1], records[n-1].Position)
+		if err != nil {
+			return err
+		}
+		return s.later(ctx, tx, followed(true, resumed)...)
 	})
 	return n, held, err
 }
@@ -756,13 +762,20 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 			// reactions are done.
 			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.RecordTimeout)
 			if write == nil {
-				err = setFollower(rctx, conn, reactor, txID, position, false)
+				var resumed bool
+				if resumed, err = setFollower(rctx, conn, reactor, txID, position); err == nil {
+					s.announce(followed(false, resumed)...)
+				}
 			} else {
-				err = inConnTx(rctx, conn, func(tx *sql.Tx) error {
+				err = s.inConnTx(rctx, conn, func(tx *sql.Tx) error {
 					if err := write(rctx, tx); err != nil {
 						return err
 					}
-					return setFollower(rctx, tx, reactor, txID, position, false)
+					resumed, err := setFollower(rctx, tx, reactor, txID, position)
+					if err != nil {
+						return err
+					}
+					return s.later(rctx, tx, followed(false, resumed)...)
 				})
 			}
 			cancel()
@@ -802,7 +815,7 @@ func (s *Store) RetryReaction(ctx context.Context, name string, position uint64,
 				return err
 			}
 		}
-		return inConnTx(ctx, conn, func(tx *sql.Tx) error {
+		return s.inConnTx(ctx, conn, func(tx *sql.Tx) error {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_skipped WHERE name = $1 AND position = $2`, name, int64(position)); err != nil {
 				return err
 			}
@@ -846,19 +859,6 @@ func discard(conn *sql.Conn) {
 	})
 }
 
-// inConnTx runs fn in a transaction on the connection.
-func inConnTx(ctx context.Context, conn *sql.Conn, fn func(*sql.Tx) error) error {
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	if err := fn(tx); err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	return tx.Commit()
-}
-
 // followerLock is the SQL naming the advisory lock of the projection or
 // reactor named by $1.
 const followerLock = `hashtextextended('urdr:projection:' || $1, 0)`
@@ -881,12 +881,13 @@ func readFollower(ctx context.Context, q querier, name string, limit int) ([]sto
 }
 
 // setFollower records a projection's or reactor's position, forgetting its
-// failure unless the event it failed on is still ahead, and announcing
-// NoticeResumed when that failure had stopped it, so that the processes
-// stopped on it go on, and NoticeAdvanced when advanced is set. It is one
-// statement, so it needs no transaction of its own.
-func setFollower(ctx context.Context, q querier, name, txID string, position uint64, advanced bool) error {
-	_, err := q.ExecContext(ctx, `
+// failure unless the event it failed on is still ahead, and reports
+// whether that failure had stopped it, for NoticeResumed to tell the
+// processes stopped on it to go on. It is one statement, so it needs no
+// transaction of its own.
+func setFollower(ctx context.Context, q querier, name, txID string, position uint64) (bool, error) {
+	var resumed bool
+	err := q.QueryRowContext(ctx, `
 		WITH passed AS (
 			DELETE FROM urdr_failures f WHERE f.name = $1 AND NOT EXISTS (
 				SELECT FROM urdr_events e WHERE e.position = f.position AND (e.tx_id, e.position) > ($2::xid8, $3))
@@ -895,13 +896,22 @@ func setFollower(ctx context.Context, q querier, name, txID string, position uin
 			INSERT INTO urdr_projections (name, tx_id, position) VALUES ($1, $2::xid8, $3)
 			ON CONFLICT (name) DO UPDATE SET tx_id = excluded.tx_id, position = excluded.position
 		)
-		SELECT pg_notify($4, payload) FROM (
-			SELECT $5::text AS payload WHERE EXISTS (SELECT FROM passed WHERE stopped)
-			UNION ALL
-			SELECT $6::text WHERE $7::boolean
-		) AS notices`,
-		name, txID, int64(position), channel, payloadResumed, payloadAdvanced, advanced)
-	return err
+		SELECT EXISTS (SELECT FROM passed WHERE stopped)`,
+		name, txID, int64(position)).Scan(&resumed)
+	return resumed, err
+}
+
+// followed is what to announce after setFollower: NoticeAdvanced for a
+// projection, which queries await, and NoticeResumed when it resumed.
+func followed(advanced, resumed bool) []store.Notice {
+	var ns []store.Notice
+	if advanced {
+		ns = append(ns, store.NoticeAdvanced)
+	}
+	if resumed {
+		ns = append(ns, store.NoticeResumed)
+	}
+	return ns
 }
 
 // querier is a *sql.DB, a *sql.Conn or a *sql.Tx.
@@ -1092,8 +1102,7 @@ func (s *Store) Reset(ctx context.Context, projection string, reset func(context
 				return err
 			}
 		}
-		_, err := tx.ExecContext(ctx, `SELECT pg_notify($1, $2), pg_notify($1, $3)`, channel, payloadEvents, payloadResumed)
-		return err
+		return s.later(ctx, tx, store.NoticeEvents, store.NoticeResumed)
 	})
 }
 
@@ -1170,8 +1179,7 @@ func (s *Store) Resume(ctx context.Context, projection, actor string) error {
 		if err := recordDone(ctx, tx, store.RequestResume, projection, uint64(at), actor); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, channel, payloadResumed)
-		return err
+		return s.later(ctx, tx, store.NoticeResumed)
 	})
 }
 
@@ -1225,11 +1233,10 @@ func (s *Store) SkipFailed(ctx context.Context, projection string, position uint
 		if err := recordDone(ctx, tx, store.RequestSkipFailed, projection, at, actor); err != nil {
 			return err
 		}
-		if err := setFollower(ctx, tx, projection, txID, at, false); err != nil {
+		if _, err := setFollower(ctx, tx, projection, txID, at); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `SELECT pg_notify($1, $2), pg_notify($1, $3)`, channel, payloadAdvanced, payloadResumed)
-		return err
+		return s.later(ctx, tx, store.NoticeAdvanced, store.NoticeResumed)
 	})
 }
 
@@ -1274,11 +1281,10 @@ func (s *Store) SkipReaction(ctx context.Context, reactor, partition string, pos
 		if err := recordDone(ctx, tx, store.RequestSkipFailed, partition, at, actor); err != nil {
 			return err
 		}
-		if err := setFollower(ctx, tx, partition, txID, at, false); err != nil {
+		if _, err := setFollower(ctx, tx, partition, txID, at); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, channel, payloadResumed)
-		return err
+		return s.later(ctx, tx, store.NoticeResumed)
 	})
 }
 
@@ -1358,7 +1364,7 @@ func (s *Store) Replay(ctx context.Context, projection string, types []string, r
 
 // Schedule implements store.Store.
 func (s *Store) Schedule(ctx context.Context, sc store.Scheduled) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error { return schedule(ctx, tx, sc, "") })
+	return s.inTx(ctx, func(tx *sql.Tx) error { return s.schedule(ctx, tx, sc, "") })
 }
 
 // ChangeTimer implements store.Store.
@@ -1388,12 +1394,12 @@ func (s *Store) ChangeTimer(ctx context.Context, tx *sql.Tx, c store.TimerChange
 	if c.Schedule == nil {
 		return nil
 	}
-	return schedule(ctx, tx, *c.Schedule, c.Timer)
+	return s.schedule(ctx, tx, *c.Schedule, c.Timer)
 }
 
 // schedule records a command under the timer, or under none when timer is
 // empty, and announces it.
-func schedule(ctx context.Context, tx *sql.Tx, sc store.Scheduled, timer string) error {
+func (s *Store) schedule(ctx context.Context, tx *sql.Tx, sc store.Scheduled, timer string) error {
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO urdr_schedule (key, command, data, due_at, trace_context, caused_by, correlation_id, actor, timer)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, ''))
@@ -1401,8 +1407,7 @@ func schedule(ctx context.Context, tx *sql.Tx, sc store.Scheduled, timer string)
 		int64(sc.Origin.CausedBy), sc.Origin.CorrelationID, sc.Origin.Actor, timer); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, channel, payloadSchedule)
-	return err
+	return s.later(ctx, tx, store.NoticeScheduled)
 }
 
 // claim is how long Due keeps the commands it returns from other processes.
@@ -1716,8 +1721,7 @@ func (s *Store) Request(ctx context.Context, r store.Request) (uint64, error) {
 			string(r.Kind), r.Name, int64(r.Position), r.Actor).Scan(&id); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, channel, payloadRequested)
-		return err
+		return s.later(ctx, tx, store.NoticeRequested)
 	})
 	return id, err
 }
@@ -1863,54 +1867,9 @@ func (s *Store) Activity(ctx context.Context, since time.Time, bucket time.Durat
 	return a, rows.Err()
 }
 
-// Listen implements store.Store.
-func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
-	pooled, err := s.pool.Acquire(ctx)
-	if err != nil {
-		return err
-	}
-	// A listening connection must not go back to the pool.
-	conn := pooled.Hijack()
-	defer func() { _ = conn.Close(context.Background()) }()
-	if _, err := conn.Exec(ctx, "LISTEN "+channel); err != nil {
-		return err
-	}
-	notify(store.NoticeListening)
-	for {
-		n, err := conn.WaitForNotification(ctx)
-		if err != nil {
-			return err
-		}
-		switch n.Payload {
-		case payloadSchedule:
-			notify(store.NoticeScheduled)
-		case payloadAdvanced:
-			notify(store.NoticeAdvanced)
-		case payloadResumed:
-			notify(store.NoticeResumed)
-		case payloadRequested:
-			notify(store.NoticeRequested)
-		default:
-			notify(store.NoticeEvents)
-		}
-	}
-}
-
 // Purge implements store.Store.
 func (s *Store) Purge(ctx context.Context, retention time.Duration) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM urdr_commands WHERE recorded_at < now() - $1 * interval '1 microsecond'`,
 		retention.Microseconds())
 	return err
-}
-
-func (s *Store) inTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	if err := fn(tx); err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	return tx.Commit()
 }

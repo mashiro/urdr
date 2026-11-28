@@ -291,6 +291,11 @@ Not built now; the design only keeps it open:
   database, so another process can take one over; a process chooses which
   of them, and whether the scheduled commands, it runs, so requests and
   background work can be served by different processes.
+- Changes are announced to the processes after they commit, those made
+  while one announcement is being sent going together in the next, so
+  that announcing does not make the commands of every process commit one
+  at a time; a change left unannounced, by a process that stops before
+  announcing it or a failure to send, is noticed within a second.
 - A due scheduled command is claimed by the process that runs it, so two
   processes do not both run it; a claim left by a process that stopped
   runs out after a minute.
