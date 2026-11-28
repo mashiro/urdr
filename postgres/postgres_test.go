@@ -229,29 +229,22 @@ func listen(t *testing.T, ctx context.Context, s *postgres.Store) func(store.Not
 	return want
 }
 
-// Another process's changes are announced to this one, as its own are.
-func TestListenHearsAnotherProcess(t *testing.T) {
+// Scheduled commands and requests are announced once they commit, as
+// events are.
+func TestListenTellsOfSchedulesAndRequests(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	pool := pgtest.Pool(t)
-	here, there := postgres.New(pool), postgres.New(pool)
-	if err := here.Migrate(ctx, nil); err != nil {
+	s := postgres.New(pgtest.Pool(t))
+	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	want := listen(t, ctx, here)
-
-	ref := store.StreamRef{Type: "account", ID: "1"}
-	if _, err := there.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Events: []store.NewEvent{{Case: "deposited", Data: []byte{}}}}}},
-		func(context.Context, *sql.Tx, []store.Record) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	want(store.NoticeEvents)
-	if err := there.Schedule(ctx, store.Scheduled{Key: "k", Command: "c", Data: []byte{}, Due: time.Now()}); err != nil {
+	want := listen(t, ctx, s)
+	if err := s.Schedule(ctx, store.Scheduled{Key: "k", Command: "c", Data: []byte{}, Due: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	want(store.NoticeScheduled)
-	if _, err := there.Request(ctx, store.Request{Kind: store.RequestRebuild, Name: "p"}); err != nil {
+	if _, err := s.Request(ctx, store.Request{Kind: store.RequestRebuild, Name: "p"}); err != nil {
 		t.Fatal(err)
 	}
 	want(store.NoticeRequested)

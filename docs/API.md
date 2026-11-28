@@ -1806,7 +1806,9 @@ extending its claim, one per background projection, two per reactor
 scheduled commands, counting what it runs; size `MaxConns` above that with
 room for requests. `Run` logs a warning when the pool is smaller than what
 it needs. Announcing changes takes a connection for a moment after
-commits, as a request does.
+commits, as a request does, and listening another each second to check
+for changes left unannounced; with the pool exhausted, the background
+work waits for a connection to hear of changes.
 
 Background work waits for every older write transaction on the whole
 PostgreSQL server to end before reading past it (that is how no event is
