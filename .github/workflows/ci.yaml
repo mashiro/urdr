@@ -15,16 +15,31 @@ jobs:
       - uses: actions/checkout@v7
       # Installs the tools pinned in mise.toml.
       - uses: jdx/mise-action@v5
-      - uses: actions/cache@v6
+      # Go deletes build cache entries unused for five days, so a cache
+      # saved once per dependency change would soon hold nothing. Each
+      # push to main saves its caches under its own key; other runs
+      # restore the newest one saved with the same dependencies.
+      - uses: actions/cache/restore@v6
+        id: cache
         with:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
             ~/.npm
-          key: ${{ runner.os }}-${{ hashFiles('mise.toml', 'go.mod', 'go.sum', 'admin/web/package-lock.json') }}
+          key: ${{ runner.os }}-${{ hashFiles('mise.toml', 'go.mod', 'go.sum', 'admin/web/package-lock.json') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-${{ hashFiles('mise.toml', 'go.mod', 'go.sum', 'admin/web/package-lock.json') }}-
       # The tests start PostgreSQL with Docker (mise run db:up).
       - run: mise run check
         env:
           # The restored build cache holds test results, which do not
           # depend on the PostgreSQL server; run every test again.
           GOFLAGS: -count=1
+      - if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.npm
+          key: ${{ steps.cache.outputs.cache-primary-key }}
