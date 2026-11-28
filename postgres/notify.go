@@ -2,52 +2,43 @@ package postgres
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"log/slog"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/mashiro/urdr/store"
 )
 
-// Changes are announced once the transaction making them has committed:
-// at once to this process's listeners, and to other processes' with
-// pg_notify in a transaction of its own, the announcements made while one
-// is being sent going together in the next. A transaction that notifies
-// holds a lock of the whole server from its commit until it is durable, so
-// notifying in each command's transaction would let one command commit at
-// a time, however many processes run them; the announcing transaction
-// writes nothing but its commit, which PostgreSQL does not wait for the
-// disk for.
+// Changes are announced once the transaction making them has committed,
+// with pg_notify in a transaction of its own, the announcements made while
+// one is being sent going together in the next. A transaction that
+// notifies holds a lock of the whole server from its commit until it is
+// durable, so notifying in each command's transaction would let one
+// command commit at a time, however many processes run them; the
+// announcing transaction writes nothing but its commit, which PostgreSQL
+// does not wait for the disk for.
 //
-// A process that stops between a commit and its announcement leaves the
-// change unannounced; Listen also checks every pollInterval whether any
-// transaction ended, so that the other processes notice it all the same.
+// A process that stops between a commit and its announcement, or fails to
+// send it, leaves the change unannounced; Listen also checks every
+// pollInterval whether any transaction ended, so that it is noticed all
+// the same.
 
-// notices are what the store announces, and when.
+// notices are what the store is to announce.
 type notices struct {
-	// id tells this store's notifications from other processes'.
-	id string
-
-	mu        sync.Mutex
-	listeners map[*listener]struct{}
+	mu sync.Mutex
 	// txs are the store's transactions running, with what to announce
 	// once each commits.
 	txs map[*sql.Tx][]store.Notice
-	// unsent is what to notify other processes of next; sending, whether
-	// a goroutine is notifying them.
+	// unsent is what to announce next; sending, whether a goroutine is
+	// announcing.
 	unsent  []store.Notice
 	sending bool
 }
 
 func newNotices() notices {
-	b := make([]byte, 8)
-	_, _ = rand.Read(b)
-	return notices{id: hex.EncodeToString(b), listeners: map[*listener]struct{}{}, txs: map[*sql.Tx][]store.Notice{}}
+	return notices{txs: map[*sql.Tx][]store.Notice{}}
 }
 
 // payloads are the notifications' payloads, by notice; one this map does
@@ -64,7 +55,7 @@ var payloads = map[store.Notice]string{
 // unannounced.
 const pollInterval = time.Second
 
-// sendTimeout bounds notifying other processes.
+// sendTimeout bounds announcing.
 const sendTimeout = 10 * time.Second
 
 // later announces the notices once the transaction commits: one of the
@@ -79,7 +70,6 @@ func (s *Store) later(ctx context.Context, tx *sql.Tx, ns ...store.Notice) error
 	if ours {
 		return nil
 	}
-	// Without the store's id, so that this process's Listen hears it too.
 	for _, n := range ns {
 		if _, err := tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, channel, payloads[n]); err != nil {
 			return err
@@ -88,8 +78,8 @@ func (s *Store) later(ctx context.Context, tx *sql.Tx, ns ...store.Notice) error
 	return nil
 }
 
-// announce tells this process's listeners of the notices at once, and
-// other processes' soon.
+// announce notifies the processes listening, this one too, of the notices
+// soon.
 func (s *Store) announce(ns ...store.Notice) {
 	if len(ns) == 0 {
 		return
@@ -97,9 +87,6 @@ func (s *Store) announce(ns ...store.Notice) {
 	n := &s.notices
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	for l := range n.listeners {
-		l.add(ns...)
-	}
 	for _, x := range ns {
 		if !slices.Contains(n.unsent, x) {
 			n.unsent = append(n.unsent, x)
@@ -111,7 +98,8 @@ func (s *Store) announce(ns ...store.Notice) {
 	}
 }
 
-// send notifies other processes of what is unsent until nothing is.
+// send notifies the processes listening of what is unsent until nothing
+// is.
 func (s *Store) send() {
 	n := &s.notices
 	for {
@@ -126,15 +114,15 @@ func (s *Store) send() {
 		n.mu.Unlock()
 		sent := make([]string, len(ns))
 		for i, x := range ns {
-			sent[i] = payloads[x] + " " + n.id
+			sent[i] = payloads[x]
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 		_, err := s.db.ExecContext(ctx, `SELECT pg_notify($1, p) FROM unnest($2::text[]) AS p`, channel, sent)
 		cancel()
 		// Lost, as when the database is down or the store closed, the
-		// notices reach the other processes on their next poll.
+		// notices are made up for by the listeners' next poll.
 		if err != nil {
-			slog.Debug("urdr: announcing changes to other processes failed", "err", err)
+			slog.Debug("urdr: announcing changes failed", "err", err)
 		}
 	}
 }
@@ -194,19 +182,10 @@ func (s *Store) run(tx *sql.Tx, fn func(*sql.Tx) error) error {
 	return err
 }
 
-// Listen implements store.Store: this process's changes are announced as
-// they commit, other processes' as their notifications arrive, and any
-// transaction having ended unannounced on the next poll.
+// Listen implements store.Store: changes are announced as their
+// notifications arrive, and any transaction having ended unannounced on
+// the next poll.
 func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
-	l := &listener{signal: make(chan struct{}, 1)}
-	s.notices.mu.Lock()
-	s.notices.listeners[l] = struct{}{}
-	s.notices.mu.Unlock()
-	defer func() {
-		s.notices.mu.Lock()
-		delete(s.notices.listeners, l)
-		s.notices.mu.Unlock()
-	}()
 	pooled, err := s.pool.Acquire(ctx)
 	if err != nil {
 		return err
@@ -231,7 +210,7 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 	wctx, stop := context.WithCancel(ctx)
 	arrived := make(chan string)
 	// polled is told when a transaction ended since the last poll; the
-	// poll waits on the pool, which announcing must not.
+	// poll waits on the pool, which notifications must not.
 	polled := make(chan struct{}, 1)
 	failed := make(chan error, 2)
 	var waiting sync.WaitGroup
@@ -283,16 +262,8 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 			return ctx.Err()
 		case err := <-failed:
 			return err
-		case <-l.signal:
-			for _, n := range l.take() {
-				notify(n)
-			}
 		case p := <-arrived:
-			kind, from, _ := strings.Cut(p, " ")
-			if from == s.notices.id {
-				continue // announced here already
-			}
-			notify(notice(kind))
+			notify(notice(p))
 		case <-polled:
 			// A transaction ended: anything may have changed.
 			notify(store.NoticeListening)
@@ -300,42 +271,12 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 	}
 }
 
-// notice is the notice a notification's payload kind stands for.
-func notice(kind string) store.Notice {
+// notice is the notice a notification's payload stands for.
+func notice(payload string) store.Notice {
 	for n, p := range payloads {
-		if p == kind {
+		if p == payload {
 			return n
 		}
 	}
 	return store.NoticeEvents
-}
-
-// listener is a Listen call's pending notices: repeats of a notice not yet
-// taken are one notice.
-type listener struct {
-	signal  chan struct{}
-	mu      sync.Mutex
-	pending []store.Notice
-}
-
-func (l *listener) add(ns ...store.Notice) {
-	l.mu.Lock()
-	for _, n := range ns {
-		if !slices.Contains(l.pending, n) {
-			l.pending = append(l.pending, n)
-		}
-	}
-	l.mu.Unlock()
-	select {
-	case l.signal <- struct{}{}:
-	default: // already signalled
-	}
-}
-
-func (l *listener) take() []store.Notice {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	pending := l.pending
-	l.pending = nil
-	return pending
 }
