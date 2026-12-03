@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -175,4 +176,101 @@ func TestSmallMessagesAreSentUncompressed(t *testing.T) {
 	if header[0]&1 != 0 {
 		t.Errorf("the event was sent compressed (envelope flags %#x, %d bytes)", header[0], binary.BigEndian.Uint32(header[1:]))
 	}
+}
+
+func TestEndStreamsEndsTheStreamsServedAndRefusesNewOnes(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	f.migrate(t)
+	if _, err := f.deposit.Execute(ctx, depositReq("1", 10)); err != nil {
+		t.Fatal(err)
+	}
+	end, stop := context.WithCancel(context.Background())
+	defer stop()
+	// The first never ends: each EndStreams ends the streams on its own.
+	srv := httptest.NewServer(f.app.Handler(urdr.ServeEvents(f.accounts), urdr.EndStreams(context.Background()), urdr.EndStreams(end)))
+	t.Cleanup(srv.Close)
+	events := urdrv1connect.NewEventServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
+	adminSrv := httptest.NewServer(f.app.AdminHandler(urdr.AdminStreams(f.accounts), urdr.EndStreams(end)))
+	t.Cleanup(adminSrv.Close)
+	adminClient := adminClientAt(adminSrv.URL)
+
+	subscription, err := events.Subscribe(ctx, &urdrv1.SubscribeRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = subscription.Close() }()
+	receive(t, subscription, 1)
+	watch, err := adminClient.WatchEvents(ctx, &urdrv1.WatchEventsRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = watch.Close() }()
+	if _, err := watch.Receive(); err != nil {
+		t.Fatal(err)
+	}
+
+	stop()
+	for {
+		_, err := subscription.Receive()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("the subscription ended with %v, want its end", err)
+		}
+	}
+	for {
+		_, err := watch.Receive()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("the watch ended with %v, want its end", err)
+		}
+	}
+	again, err := events.Subscribe(ctx, &urdrv1.SubscribeRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = again.Close() }()
+	_, err = again.Receive()
+	wantCode(t, err, connect.CodeUnavailable)
+	if _, err := adminClient.GetStatus(ctx, &urdrv1.GetStatusRequest{}); err != nil {
+		t.Errorf("GetStatus after the end = %v, want an answer", err)
+	}
+}
+
+func TestProceduresNamesTheRPCsHandlerServes(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	got := f.app.Procedures(
+		urdr.ServeEvents(f.accounts),
+		urdr.ServeReflection(),
+		urdr.HTTP("/hook", http.NotFoundHandler()),
+		urdr.AdminServer("127.0.0.1:0"),
+	)
+	want := []string{
+		"/grpc.reflection.v1.ServerReflection/ServerReflectionInfo",
+		"/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo",
+		urdrv1connect.EventServiceSubscribeProcedure,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("Procedures = %q, want %q", got, want)
+	}
+	if got := f.app.Procedures(); len(got) != 0 {
+		t.Errorf("Procedures() = %q, want none", got)
+	}
+}
+
+func TestEndStreamsPanicsOnANilContext(t *testing.T) {
+	t.Parallel()
+	defer func() {
+		if msg, _ := recover().(string); !strings.Contains(msg, "nil context") {
+			t.Errorf("panic %q, want one about the nil context", msg)
+		}
+	}()
+	//nolint:staticcheck // the nil context is the misuse tested
+	urdr.EndStreams(nil)
 }

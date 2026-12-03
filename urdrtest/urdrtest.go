@@ -277,7 +277,15 @@ func (d Decision2[A, EA, B, EB]) ThenRejected(code connect.Code) Decision2[A, EA
 // App.Run) until the test ends.
 func Run(t testing.TB, app *urdr.App, opts ...urdr.RunOption) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
+	RunContext(t.Context(), t, app, opts...)
+}
+
+// RunContext is Run with the values of ctx in the work's context, such as
+// a web framework's application that the reactions use; ctx ending does
+// not stop it.
+func RunContext(ctx context.Context, t testing.TB, app *urdr.App, opts ...urdr.RunOption) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	done := make(chan struct{})
 	go func() {
 		app.Run(ctx, opts...)

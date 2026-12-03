@@ -38,8 +38,8 @@ type AdminOption interface{ applyAdmin(*serveConfig) }
 
 // HandlerOption is what both the application's server and the admin server
 // serve: a service, the events of streams, gRPC reflection, a plain HTTP
-// handler, interceptors, middleware, or WithoutValidation. It is a ServeOption and an
-// AdminOption.
+// handler, interceptors, middleware, WithoutValidation or EndStreams. It is
+// a ServeOption and an AdminOption.
 type HandlerOption func(*serveConfig)
 
 func (o HandlerOption) applyServe(c *serveConfig) { o(c) }
@@ -72,6 +72,8 @@ type serveConfig struct {
 	// streams are AdminStreams', and hosts AllowHosts'.
 	streams []Readable
 	hosts   []string
+	// ends are EndStreams'.
+	ends []context.Context
 }
 
 type route struct {
@@ -180,6 +182,38 @@ func Interceptors(interceptors ...connect.ServerInterceptor) HandlerOption {
 // rules, which Handler and Serve do by default inside the interceptors.
 func WithoutValidation() HandlerOption {
 	return func(c *serveConfig) { c.validate = false }
+}
+
+// EndStreams ends the server-streaming and bidirectional RPCs being served
+// once ctx ends, canceling their contexts (urdr's Subscribe and WatchEvents
+// then end as if they had come to their end), and refuses those started
+// after it with Unavailable. It is for a server whose shutdown does not end
+// its requests' contexts, as an http.Server's Shutdown does not, and waits
+// for them: one of another framework's, or of your own. Serve ends the
+// admin server's streams without it. It panics on a nil context.
+func EndStreams(ctx context.Context) HandlerOption {
+	if ctx == nil {
+		panic("urdr: EndStreams given a nil context")
+	}
+	return func(c *serveConfig) { c.ends = append(c.ends, ctx) }
+}
+
+// endStreams is EndStreams' interceptor.
+func endStreams(end context.Context) connect.ServerInterceptor {
+	return func(next connect.ServerFunc) connect.ServerFunc {
+		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+			if spec.StreamType&connect.StreamTypeServer == 0 {
+				return next(ctx, spec, stream)
+			}
+			if end.Err() != nil {
+				return connect.Errorf(connect.CodeUnavailable, "the server is stopping")
+			}
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			defer context.AfterFunc(end, cancel)()
+			return next(ctx, spec, stream)
+		}
+	}
 }
 
 // HTTP serves a plain HTTP handler beside the services, e.g. a webhook, on
@@ -314,14 +348,32 @@ func (a *App) Handler(opts ...ServeOption) http.Handler {
 	return a.handler(newServeConfig(opts))
 }
 
+// Procedures returns the procedures Handler serves with the options, the
+// paths of their RPCs (such as /cart.v1.CartService/AddItem), in order: for
+// another framework's router to hand urdr its RPCs alone. It leaves out
+// what HTTP serves and /readyz, and the paths under a service's that are
+// none of its RPCs, which Handler answers with Unimplemented.
+func (a *App) Procedures(opts ...ServeOption) []string {
+	c := newServeConfig(opts)
+	srv := connect.NewServer()
+	for _, register := range c.register {
+		register(a, srv)
+	}
+	var procedures []string
+	for spec := range srv.Specs() {
+		procedures = append(procedures, spec.Procedure)
+	}
+	slices.Sort(procedures)
+	return procedures
+}
+
 // AdminHandler returns the HTTP handler AdminServer serves: AdminService,
 // and what the options name, as Handler serves them. It answers only
 // requests for the hosts AllowHosts allows (refusing an RPC with
 // PermissionDenied and anything else with 403 Forbidden). Serve it on an
 // http.Server of your own when not serving with Serve. A WatchEvents
 // stream ends when its request's context does, which an http.Server's
-// Shutdown does not end: give the server a BaseContext that ends when it
-// shuts down, or Close it after a while.
+// Shutdown does not end: end it with EndStreams.
 func (a *App) AdminHandler(opts ...AdminOption) http.Handler {
 	h, _ := a.adminHandler(opts)
 	return h
@@ -351,6 +403,9 @@ func (a *App) handler(c serveConfig) http.Handler {
 	var interceptors []connect.ServerInterceptor
 	interceptors = append(interceptors, a.interceptors...)
 	interceptors = append(interceptors, c.interceptors...)
+	for _, end := range c.ends {
+		interceptors = append(interceptors, endStreams(end))
+	}
 	if c.validate {
 		interceptors = append(interceptors, validate.NewServerInterceptor())
 	}
