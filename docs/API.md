@@ -1524,8 +1524,7 @@ it neither creates nor migrates one, and refuses one not migrated), at
 `--listen` (`127.0.0.1:8090` by default) until interrupted, for the other
 commands' `--addr`, with the web console at `/`. It is
 `admin.Standalone(store, options...)`, an `http.Handler` for a server of
-your own (whose `BaseContext` ends the `WatchEvents` streams, as for
-`AdminHandler`). Everything it reports and does goes through the database
+your own (whose `BaseContext` ends the `WatchEvents` streams). Everything it reports and does goes through the database
 as the admin server's does: it lists what the processes recorded running
 the application, and `Application.version` is the latest process's. A
 running process records it again every ten minutes. A stream type,
@@ -1707,7 +1706,7 @@ What `app.Serve` serves is named by options:
 | `urdr.Interceptors(...)` | Connect interceptors around every RPC, outermost first, inside the extensions' |
 | `urdr.Middleware(func(http.Handler) http.Handler)` | HTTP middleware around the services and `urdr.HTTP` handlers (not urdr's `GET /readyz` and CORS preflights), the first given outermost; on the admin server, after its host check (e.g. `admin.Authenticate`) |
 | `urdr.WithoutValidation()` | Stops checking requests against their protovalidate rules |
-| `urdr.EndStreams(ctx)` | Ends the streaming RPCs being served (`Subscribe`, `WatchEvents`) once ctx ends, as if they had come to their end, and refuses new ones with Unavailable; for a server whose shutdown waits for them (below) |
+| `urdr.EndStreams(ctx)` | Once ctx ends, ends the server-streaming and bidirectional RPCs being served (urdr's `Subscribe` and `WatchEvents` as if they had come to their end; the application's own see their context canceled) and refuses new ones with Unavailable; for a server whose shutdown waits for them (below) |
 | `urdr.RunWith(urdr.Only(...))`, `urdr.RunWith(urdr.Except(...))` | What this process's `Run` runs (below); everything by default |
 
 Both servers compress a response message (gzip, when the client accepts
@@ -1725,7 +1724,8 @@ framework's router; it leaves out the admin server, which
 `app.AdminHandler(options...)` serves. `app.Procedures(options...)`
 lists the paths of the RPCs `Handler` serves with the options
 (`/cart.v1.CartService/AddItem`), for a router that hands urdr its RPCs
-alone. An `http.Server`'s `Shutdown`, and many frameworks', waits for
+alone (`Handler` also answers another method of one of its services with
+Unimplemented). An `http.Server`'s `Shutdown`, and many frameworks', waits for
 the requests in flight without ending them, and a `Subscribe` stream
 does not end by itself: give the handlers `urdr.EndStreams(ctx)` with a
 context that ends when the server begins to stop. The options'

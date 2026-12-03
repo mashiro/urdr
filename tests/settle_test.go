@@ -54,3 +54,27 @@ func TestSettleDoesNotTrustOneStatus(t *testing.T) {
 		t.Errorf("reacted %d times when Settle returned, want 1", n)
 	}
 }
+
+type runKey struct{}
+
+func TestRunContextGivesTheWorkTheContextsValues(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	var got atomic.Value
+	urdr.React(urdr.NewReactor(f.app, "values"), f.accounts, func(ctx context.Context, _ urdr.Reaction[*testv1.AccountEvent]) error {
+		got.Store(ctx.Value(runKey{}))
+		return nil
+	})
+	f.migrate(t)
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), runKey{}, "framework"))
+	urdrtest.RunContext(ctx, t, f.app)
+	// Its end does not stop the work.
+	cancel()
+	if _, err := f.open.Execute(t.Context(), openReq("1", "owner@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, f.app)
+	if v := got.Load(); v != "framework" {
+		t.Errorf("the reaction's context has %v, want the value RunContext was given", v)
+	}
+}

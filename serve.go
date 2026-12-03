@@ -184,13 +184,17 @@ func WithoutValidation() HandlerOption {
 	return func(c *serveConfig) { c.validate = false }
 }
 
-// EndStreams ends the streaming RPCs being served (Subscribe, WatchEvents)
-// once ctx ends, as if they had come to their end, and refuses those
-// started after it with Unavailable. It is for a server whose shutdown does
-// not end its requests' contexts, as an http.Server's Shutdown does not,
-// and waits for them: one of another framework's, or of your own. Serve
-// ends the admin server's streams without it.
+// EndStreams ends the server-streaming and bidirectional RPCs being served
+// once ctx ends, canceling their contexts (urdr's Subscribe and WatchEvents
+// then end as if they had come to their end), and refuses those started
+// after it with Unavailable. It is for a server whose shutdown does not end
+// its requests' contexts, as an http.Server's Shutdown does not, and waits
+// for them: one of another framework's, or of your own. Serve ends the
+// admin server's streams without it. It panics on a nil context.
 func EndStreams(ctx context.Context) HandlerOption {
+	if ctx == nil {
+		panic("urdr: EndStreams given a nil context")
+	}
 	return func(c *serveConfig) { c.ends = append(c.ends, ctx) }
 }
 
@@ -347,7 +351,8 @@ func (a *App) Handler(opts ...ServeOption) http.Handler {
 // Procedures returns the procedures Handler serves with the options, the
 // paths of their RPCs (such as /cart.v1.CartService/AddItem), in order: for
 // another framework's router to hand urdr its RPCs alone. It leaves out
-// what HTTP serves and /readyz.
+// what HTTP serves and /readyz, and the paths under a service's that are
+// none of its RPCs, which Handler answers with Unimplemented.
 func (a *App) Procedures(opts ...ServeOption) []string {
 	c := newServeConfig(opts)
 	srv := connect.NewServer()

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -187,7 +188,8 @@ func TestEndStreamsEndsTheStreamsServedAndRefusesNewOnes(t *testing.T) {
 	}
 	end, stop := context.WithCancel(context.Background())
 	defer stop()
-	srv := httptest.NewServer(f.app.Handler(urdr.ServeEvents(f.accounts), urdr.EndStreams(end)))
+	// The first never ends: each EndStreams ends the streams on its own.
+	srv := httptest.NewServer(f.app.Handler(urdr.ServeEvents(f.accounts), urdr.EndStreams(context.Background()), urdr.EndStreams(end)))
 	t.Cleanup(srv.Close)
 	events := urdrv1connect.NewEventServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
 	adminSrv := httptest.NewServer(f.app.AdminHandler(urdr.AdminStreams(f.accounts), urdr.EndStreams(end)))
@@ -260,4 +262,15 @@ func TestProceduresNamesTheRPCsHandlerServes(t *testing.T) {
 	if got := f.app.Procedures(); len(got) != 0 {
 		t.Errorf("Procedures() = %q, want none", got)
 	}
+}
+
+func TestEndStreamsPanicsOnANilContext(t *testing.T) {
+	t.Parallel()
+	defer func() {
+		if msg, _ := recover().(string); !strings.Contains(msg, "nil context") {
+			t.Errorf("panic %q, want one about the nil context", msg)
+		}
+	}()
+	//nolint:staticcheck // the nil context is the misuse tested
+	urdr.EndStreams(nil)
 }
