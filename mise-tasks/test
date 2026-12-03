@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-#MISE description="Runs the tests (or the given packages) on the shared Postgres, then urdr's own tests on SQLite; go test's cache skips unchanged packages"
-#MISE depends=["db:up"]
+#MISE description="Runs the tests (or the given packages) on PostgreSQL in memory (pgmem), then urdr's own tests on SQLite; go test's cache skips unchanged packages"
 #USAGE arg "[packages]..." help="the packages to test; all of them by default"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
-export URDR_TEST_DATABASE_URL="postgres://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable"
 cd "$root"
+# Each test binary that uses pgtest starts its own pgmem server.
 if [ $# -gt 0 ]; then
     go test "$@"
 else

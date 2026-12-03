@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-#MISE description="Starts the Postgres the tests share (kept running; stop it with db:down)"
-# One long-lived container on a fixed port: the tests read its URL, and a
-# fixed URL keeps go test's cache valid, so unchanged packages are not rerun.
+#MISE description="Starts the Postgres that bench, load and crash use (kept running; stop it with db:down)"
+# One long-lived container on a fixed port, which the tasks' URLs name.
 set -euo pipefail
 name=urdr-postgres
 if ! docker container inspect "$name" >/dev/null 2>&1; then

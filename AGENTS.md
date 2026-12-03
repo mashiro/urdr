@@ -38,16 +38,16 @@ Follow these unless the owner says otherwise:
 
 ## Commands
 
-The tools are pinned in `mise.toml` (Go, buf, golangci-lint, k6). Run tasks
+The tools are in `mise.toml` (Go, buf, golangci-lint, k6, pgmem). Run tasks
 with mise; they are scripts in `mise-tasks/`.
 
 - `mise run check`: everything (lint, generated-code check, breaking-change
   check, tests). Run it before calling a change done.
-- `mise run test [packages]`: starts the shared PostgreSQL container
-  (Docker, `127.0.0.1:55432`) if needed, runs `go test ./...` with
-  `URDR_TEST_DATABASE_URL` pointing at it, then `./tests` again with
-  `URDR_TEST_STORE=sqlite`. To run tests by hand, run `mise run db:up`
-  and set `URDR_TEST_DATABASE_URL` as `mise-tasks/test` does.
+- `mise run test [packages]`: runs `go test ./...`, then `./tests` again
+  with `URDR_TEST_STORE=sqlite`. `pgtest` starts a pgmem server
+  (PostgreSQL in memory) in each test binary that uses it, so plain
+  `go test` works too; with `URDR_TEST_DATABASE_URL` set it uses that
+  server instead.
 - `mise run bench [flags]`: runs the benchmarks of urdr's main paths
   (`tests/bench_test.go`) on PostgreSQL and on SQLite, each as a
   sub-benchmark. `test` and `check` do not run them.

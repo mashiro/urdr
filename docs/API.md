@@ -1944,8 +1944,10 @@ needs an App with a store.
 
 Projections, reactors and queries are tested against a real database:
 `pgtest.Pool(t)` (package `postgres/pgtest`) creates an empty PostgreSQL
-database for the test on the server `URDR_TEST_DATABASE_URL` names and drops
-it afterwards (`pgtest.MaxConns(n)` for a test whose `Run` needs more
+database for the test and drops it afterwards, on the server
+`URDR_TEST_DATABASE_URL` names or else on a
+[pgmem](https://github.com/shibukawa/pgmem) server (PostgreSQL in memory)
+that the test binary starts from the `pgmem` command on PATH (`pgtest.MaxConns(n)` for a test whose `Run` needs more
 than its 8 connections, such as reactors in partitions), and `sqlitetest.Store(t)` (package `sqlite/sqlitetest`) an
 empty SQLite file, for an application on SQLite or SQL both understand; `urdrtest.Run(t, app)` runs the background work until the
 test ends (`urdrtest.RunContext(ctx, t, app)` with ctx's values, such as

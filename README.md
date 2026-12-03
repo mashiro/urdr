@@ -162,8 +162,10 @@ protovalidate's `validate.proto` is kept in `proto/buf/validate`, so buf
 fetches nothing; the first run still needs network access to fetch Go
 modules.
 
-The tools (Go, buf, golangci-lint, k6) are pinned in [mise.toml](mise.toml);
-`mise install` installs them. The tests need Docker for PostgreSQL.
+The tools (Go, buf, golangci-lint, k6, pgmem) are in [mise.toml](mise.toml);
+`mise install` installs them. The tests run PostgreSQL in memory with
+[pgmem](https://github.com/shibukawa/pgmem); the benchmarks, the load test
+and the crash test need Docker for PostgreSQL.
 
 | Task | What it does |
 | --- | --- |
@@ -182,7 +184,7 @@ The tools (Go, buf, golangci-lint, k6) are pinned in [mise.toml](mise.toml);
 | `mise run lint:tidy` | Fails if `mise run tidy` would change a file |
 | `mise run console:build` | Generates the web console's AdminService client and builds the console into `admin/dist` (Node, `npm ci`) |
 | `mise run console:check` | Fails if building the console again changes `admin/dist` or its client, or if it does not type-check |
-| `mise run db:up`, `mise run db:down` | Starts or removes the test PostgreSQL (`127.0.0.1:55432`, without fsync) |
+| `mise run db:up`, `mise run db:down` | Starts or removes the PostgreSQL that `bench`, `load` and `crash` use (`127.0.0.1:55432`, without fsync) |
 
 To run the example on that database:
 

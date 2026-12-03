@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
-#MISE description="Removes the Postgres the tests share"
+#MISE description="Removes the Postgres that bench, load and crash use"
 set -euo pipefail
 docker rm -f urdr-postgres >/dev/null 2>&1 || true
