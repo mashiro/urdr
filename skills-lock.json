@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "otelop-inspect": {
+      "commit": "c8ff8e5f67408b665a0fbbf8df20f38f2f48430c",
+      "computedHash": "493c5cc7acfdf9e1d8c07ca60ede79883dab893094a1cd6a31016856d5ab5d9d",
+      "skillPath": "skills/otelop-inspect/SKILL.md",
+      "source": "mashiro/otelop",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

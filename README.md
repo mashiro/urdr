@@ -162,10 +162,12 @@ protovalidate's `validate.proto` is kept in `proto/buf/validate`, so buf
 fetches nothing; the first run still needs network access to fetch Go
 modules.
 
-The tools (Go, buf, golangci-lint, k6, and the OpenTelemetry viewer
-[otelop](https://github.com/mashiro/otelop)) are pinned in
-[mise.toml](mise.toml); `mise install` installs them. The tests need
-Docker for PostgreSQL.
+The tools (Go, buf, golangci-lint, k6) are pinned in [mise.toml](mise.toml),
+which also names the latest release of the OpenTelemetry viewer
+[otelop](https://github.com/mashiro/otelop); `mise install` installs them.
+The tests need Docker for PostgreSQL. The `otelop-inspect` agent skill in
+`.claude/skills` comes from otelop's repository (`skills-lock.json`);
+`npx skills update` updates it.
 
 | Task | What it does |
 | --- | --- |
