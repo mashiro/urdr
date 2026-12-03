@@ -369,20 +369,20 @@ func TestAnExposedStreamTypeSendsItsTranslation(t *testing.T) {
 	}
 
 	// Subscribers ask for the translation's cases, not the stream type's.
-	stream, err = client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Events: []string{"account.balance_changed"}}.Build())
+	cases, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Events: []string{"account.balance_changed"}}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = stream.Close() }()
-	if got := receive(t, stream, 1); got[0].GetPosition() != deposited.Position {
+	defer func() { _ = cases.Close() }()
+	if got := receive(t, cases, 1); got[0].GetPosition() != deposited.Position {
 		t.Errorf("got %v, want the deposit first", got)
 	}
-	stream, err = client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Events: []string{"account.deposited"}}.Build())
+	refused, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Events: []string{"account.deposited"}}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = stream.Close() }()
-	_, err = stream.Receive()
+	defer func() { _ = refused.Close() }()
+	_, err = refused.Receive()
 	wantCode(t, err, connect.CodeInvalidArgument)
 }
 
