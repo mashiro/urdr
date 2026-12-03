@@ -170,10 +170,10 @@ and the crash test need Docker for PostgreSQL.
 | Task | What it does |
 | --- | --- |
 | `mise run check` | Every check below, in parallel |
-| `mise run test [packages]` | Starts the test PostgreSQL if needed, runs the tests on it, then `./tests` again on SQLite |
-| `mise run bench [flags]` | Runs the benchmarks in `tests/bench_test.go` on the test PostgreSQL and on SQLite (not part of `check`); flags go to `go test`, e.g. `-bench=Execute -count=6` |
-| `mise run load [postgres\|sqlite] [flags]` | Starts the example on a fresh test PostgreSQL database and on SQLite (or the one named) and load-tests it over HTTP with k6 (`tests/load/cart.js`; not part of `check`); flags go to `k6 run`, e.g. `-e VUS=1,16 -e DURATION=1m` |
-| `mise run crash [rounds]` | Kills the application again and again (50 times by default) while it runs commands, reactions and timers, on the test PostgreSQL and on SQLite, then checks that nothing was lost or done twice (`tests/crash_load_test.go`; not part of `check`) |
+| `mise run test [packages]` | Runs the tests on PostgreSQL in memory (pgmem), then `./tests` again on SQLite |
+| `mise run bench [flags]` | Runs the benchmarks in `tests/bench_test.go` on the Docker PostgreSQL (`db:up`) and on SQLite (not part of `check`); flags go to `go test`, e.g. `-bench=Execute -count=6` |
+| `mise run load [postgres\|sqlite] [flags]` | Starts the example on a fresh database of the Docker PostgreSQL and on SQLite (or the one named) and load-tests it over HTTP with k6 (`tests/load/cart.js`; not part of `check`); flags go to `k6 run`, e.g. `-e VUS=1,16 -e DURATION=1m` |
+| `mise run crash [rounds]` | Kills the application again and again (50 times by default) while it runs commands, reactions and timers, on the Docker PostgreSQL and on SQLite, then checks that nothing was lost or done twice (`tests/crash_load_test.go`; not part of `check`) |
 | `mise run gen` | Writes `examples/starter` from `urdr new`'s templates, and generates the Go code from the protos (`buf generate`; the plugins run locally with `go tool`) |
 | `mise run gen:check` | Fails if the generated code is not what the protos generate, or `examples/starter` not what `urdr new` writes |
 | `mise run lint:go` | golangci-lint: vet, formatting, and exhaustive switches over event unions |

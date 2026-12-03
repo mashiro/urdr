@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Starts the Postgres that bench, load and crash use (kept running; stop it with db:down)"
+#MISE description="Starts the Docker Postgres that bench, load and crash use (kept running; stop it with db:down)"
 # One long-lived container on a fixed port, which the tasks' URLs name.
 set -euo pipefail
 name=urdr-postgres

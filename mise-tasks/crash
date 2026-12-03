@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Kills the application again and again while it runs commands, reactions and timers, on the shared Postgres and on SQLite, then checks that nothing was lost or done twice; test and check do not run it"
+#MISE description="Kills the application again and again while it runs commands, reactions and timers, on the Docker Postgres and on SQLite, then checks that nothing was lost or done twice; test and check do not run it"
 #MISE depends=["db:up"]
 #USAGE arg "[rounds]" help="how many times to kill it on each database" default="50"
 set -euo pipefail

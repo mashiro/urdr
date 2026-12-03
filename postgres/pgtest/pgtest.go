@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -65,16 +66,36 @@ func startPgmem() (string, error) {
 	if err := cmd.Start(); err != nil {
 		return "", fmt.Errorf("start pgmem: %w", err)
 	}
+	type result struct {
+		line []byte
+		err  error
+	}
+	read := make(chan result, 1)
+	go func() {
+		line, err := bufio.NewReader(stdout).ReadBytes('\n')
+		read <- result{line, err}
+	}()
 	var ready struct {
-		Event string `json:"event"`
-		DSN   string `json:"dsn"`
+		Event   string `json:"event"`
+		Message string `json:"message"`
+		DSN     string `json:"dsn"`
 	}
-	line, err := bufio.NewReader(stdout).ReadBytes('\n')
-	if err == nil {
-		err = json.Unmarshal(line, &ready)
-	}
-	if err == nil && (ready.Event != "ready" || ready.DSN == "") {
-		err = fmt.Errorf("unexpected first line %q", line)
+	select {
+	case r := <-read:
+		err = r.err
+		if err == nil {
+			err = json.Unmarshal(r.line, &ready)
+		}
+		switch {
+		case err != nil:
+		case ready.Event == "fatal":
+			err = errors.New(ready.Message)
+		case ready.Event != "ready" || ready.DSN == "":
+			err = fmt.Errorf("unexpected first line %q", r.line)
+		}
+	case <-time.After(time.Minute):
+		err = errors.New("no ready line within a minute")
+		_ = cmd.Process.Kill()
 	}
 	if err != nil {
 		_ = stdin.Close()

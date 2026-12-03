@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Runs the k6 load test of the cart example over HTTP, on a fresh database of the shared Postgres and on SQLite; test and check do not run it"
+#MISE description="Runs the k6 load test of the cart example over HTTP, on a fresh database of the Docker Postgres and on SQLite; test and check do not run it"
 #USAGE arg "[store]" help="postgres, sqlite or both" default="both"
 #USAGE arg "[flags]..." help="k6 run flags, such as -e VUS=1,16 -e DURATION=1m (tests/load/cart.js lists its variables)"
 set -euo pipefail
