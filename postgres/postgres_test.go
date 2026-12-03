@@ -118,7 +118,7 @@ func TestBackgroundProjectionDoesNotSkipALateCommit(t *testing.T) {
 func TestMigrateIsSafeToRunTwiceAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := pgtest.Pool(t)
+	pool := pgtest.Pool(t, pgtest.Empty())
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
 	for i := range errs {
