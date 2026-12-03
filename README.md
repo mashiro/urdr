@@ -162,8 +162,10 @@ protovalidate's `validate.proto` is kept in `proto/buf/validate`, so buf
 fetches nothing; the first run still needs network access to fetch Go
 modules.
 
-The tools (Go, buf, golangci-lint, k6) are pinned in [mise.toml](mise.toml);
-`mise install` installs them. The tests need Docker for PostgreSQL.
+The tools (Go, buf, golangci-lint, k6, and the OpenTelemetry viewer
+[otelop](https://github.com/mashiro/otelop)) are pinned in
+[mise.toml](mise.toml); `mise install` installs them. The tests need
+Docker for PostgreSQL.
 
 | Task | What it does |
 | --- | --- |
@@ -199,9 +201,11 @@ curl -H 'Content-Type: application/json' \
 
 `DATABASE_URL='sqlite:cart.db'` runs it on a SQLite file instead.
 Without the `OTEL_*_EXPORTER=none` variables it sends traces, metrics and
-logs over OTLP to `OTEL_EXPORTER_OTLP_ENDPOINT`. Its admin server serves
-the web console at http://127.0.0.1:9090/. `urdr admin` serves the same
-console from the database alone, while the example runs or not:
+logs over OTLP to `OTEL_EXPORTER_OTLP_ENDPOINT`; `otelop start` runs
+otelop on the default OTLP ports and shows them at http://127.0.0.1:4319/.
+Its admin server serves the web console at http://127.0.0.1:9090/.
+`urdr admin` serves the same console from the database alone, while the
+example runs or not:
 
 ```sh
 mise run build
