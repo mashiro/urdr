@@ -2,6 +2,7 @@ package urdr
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -272,7 +273,7 @@ func newCommand[S any, C proto.Message](app *App, opts []CommandOption[C], types
 			fail(span, err)
 			return ctx, engine.Failure(err)
 		}
-		_, err := c.execute(withOrigin(ctx, s.Origin), m, s.Key, true)
+		_, err := c.execute(withOrigin(ctx, s.Origin), m, s.Key, true, nil)
 		if err != nil && !engine.IsDecision(connect.CodeOf(err)) {
 			fail(span, err)
 		}
@@ -304,13 +305,29 @@ func Respond[S any, C, R proto.Message](c *Command[S, C], respond func(Result[S]
 
 // Execute runs the command and returns what it did.
 func (c *Command[S, C]) Execute(ctx context.Context, cmd C) (Result[S], error) {
+	return c.ExecuteWith(ctx, cmd, nil)
+}
+
+// ExecuteWith runs the command as Execute does, and also, in the
+// transaction that appends its events and before it commits, runs also
+// with the transaction and what the command did (Position is 0 when it
+// decided no event), for the application's own writes that must commit
+// with the command, or not at all: a row the command's caller keeps, such
+// as an order of a web framework's models. Its error rolls the
+// transaction back, and ExecuteWith returns it as it is, recording no
+// outcome. It runs once, after the inline projections, and not at all when
+// the command is rejected or replays the outcome recorded for its command
+// id. Another command appending to the same streams waits for it, so keep
+// it short; a command that decides no event holds nothing, and its result
+// may be stale by then. A nil also is Execute.
+func (c *Command[S, C]) ExecuteWith(ctx context.Context, cmd C, also func(ctx context.Context, tx *sql.Tx, res Result[S]) error) (Result[S], error) {
 	var key string
 	if c.commandID != nil {
 		if id := c.commandID(cmd); id != "" {
 			key = appKey(id)
 		}
 	}
-	return c.execute(ctx, cmd, key, false)
+	return c.execute(ctx, cmd, key, false, also)
 }
 
 // Command ids live in two namespaces, so an application's ids can never
@@ -325,7 +342,7 @@ func reactionKey(reactor string, position uint64, n int) string {
 // With authorizeOnce, the authorization check runs only when there is no
 // recorded outcome, as Load does, and a denial is recorded; otherwise it
 // runs before a recorded outcome is replayed, and a denial is not recorded.
-func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authorizeOnce bool) (_ Result[S], err error) {
+func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authorizeOnce bool, also func(context.Context, *sql.Tx, Result[S]) error) (_ Result[S], err error) {
 	refs := c.streams(cmd)
 	generated := make([]bool, len(refs))
 	for i, ref := range refs {
@@ -410,6 +427,7 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 			return c.decide(ctx, state, cmd, in)
 		},
 		Inline: c.app.applyInline,
+		Also:   c.also(also),
 	})
 	replayed, stale = res.Replayed, res.Stale
 	if err != nil {
@@ -425,11 +443,27 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 	span.SetAttributes(attribute.Int64("urdr.version", int64(res.Versions[0])), attribute.Int64("urdr.position", int64(res.Position)),
 		attribute.Int("urdr.attempts", res.Attempts))
 	c.snapshot(ctx, refs, res.Before, res.Versions, res.State)
+	return result(res), nil
+}
+
+// result is what the command did, from what the engine did.
+func result[S any](res engine.Result[S]) Result[S] {
+	refs := res.Streams
 	ids := make([]string, len(refs))
 	for i, r := range refs {
 		ids[i] = r.ID
 	}
-	return Result[S]{Type: refs[0].Type, ID: refs[0].ID, IDs: ids, Version: res.Versions[0], Versions: res.Versions, Position: res.Position, State: res.State}, nil
+	return Result[S]{Type: refs[0].Type, ID: refs[0].ID, IDs: ids, Version: res.Versions[0], Versions: res.Versions, Position: res.Position, State: res.State}
+}
+
+// also turns ExecuteWith's function into the engine's, or nil.
+func (c *Command[S, C]) also(also func(context.Context, *sql.Tx, Result[S]) error) func(context.Context, *sql.Tx, engine.Result[S]) error {
+	if also == nil {
+		return nil
+	}
+	return func(ctx context.Context, tx *sql.Tx, res engine.Result[S]) error {
+		return also(ctx, tx, result(res))
+	}
 }
 
 // authorized runs the command's authorization check, if it has one.
@@ -455,7 +489,7 @@ func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Resul
 		rc.nextKey()
 		return c.sendInTest(withOrigin(ctx, rc.origin), rc.test, cmd)
 	}
-	res, err = c.execute(withOrigin(ctx, rc.origin), cmd, rc.nextKey(), true)
+	res, err = c.execute(withOrigin(ctx, rc.origin), cmd, rc.nextKey(), true, nil)
 	if ce := new(connect.Error); errors.As(err, &ce) && engine.IsDecision(ce.Code()) {
 		return res, ce, nil
 	}

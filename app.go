@@ -275,6 +275,9 @@ func (a *App) addProjection(name string) {
 // applyInline applies the inline projections of the records' stream
 // types, one after another in the order they were registered.
 func (a *App) applyInline(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+	if len(records) == 0 {
+		return nil
+	}
 	for _, p := range a.inlines {
 		if err := p.apply(ctx, tx, records); err != nil {
 			return err

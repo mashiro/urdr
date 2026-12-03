@@ -54,7 +54,8 @@ type Store interface {
 	// (ErrDuplicateCommand when its key is already recorded and not older
 	// than the retention), appends each write's events at the versions
 	// after its expected one (ErrVersionConflict when a stream has moved
-	// on), passes the transaction and the appended records to inline, and
+	// on), passes the transaction and the appended records (none when the
+	// writes have no event) to inline, and
 	// records the outcome's versions and position. It returns the appended
 	// records, in the order of the writes.
 	Append(ctx context.Context, a Append, inline func(context.Context, *sql.Tx, []Record) error) ([]Record, error)
