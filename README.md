@@ -164,7 +164,8 @@ modules.
 
 The tools (Go, buf, golangci-lint, k6) are pinned in [mise.toml](mise.toml),
 which also names the latest release of the OpenTelemetry viewer
-[otelop](https://github.com/mashiro/otelop); `mise install` installs them.
+[otelop](https://github.com/mashiro/otelop); `mise install` installs them,
+and `mise upgrade github:mashiro/otelop` updates otelop to a newer release.
 The tests need Docker for PostgreSQL. The `otelop-inspect` agent skill in
 `.claude/skills` comes from otelop's repository (`skills-lock.json`);
 `npx skills update` updates it.
