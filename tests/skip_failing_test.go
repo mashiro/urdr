@@ -240,9 +240,9 @@ func TestAReactorGivesUpOnAnEventAfterAWhile(t *testing.T) {
 	if err != nil || len(rs) != 1 || rs[0].Kind != store.RequestSkipFailed || rs[0].Actor != "urdr" || rs[0].Position != stuck.Position {
 		t.Errorf("requests = %+v, %v; want the skip by urdr", rs, err)
 	}
-	if mail.Err() != nil {
-		t.Errorf("Err = %v, want nil once it went on", mail.Err())
-	}
+	// Err clears once the run with the next event is recorded, which can be
+	// after the reaction to it.
+	eventually(t, "Err is nil once it went on", func() bool { return mail.Err() == nil })
 
 	s.stuck.Store(false)
 	if err := mail.Retry(ctx, stuck.Position); err != nil {
