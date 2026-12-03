@@ -38,8 +38,10 @@ Follow these unless the owner says otherwise:
 
 ## Commands
 
-The tools are in `mise.toml` (Go, buf, golangci-lint, k6, pgmem). Run tasks
-with mise; they are scripts in `mise-tasks/`.
+The tools are pinned in `mise.toml` (Go, buf, golangci-lint, k6, and
+pgmem at its latest release), with the latest otelop for looking at
+telemetry (the `otelop-inspect` skill). Run tasks with mise; they are
+scripts in `mise-tasks/`.
 
 - `mise run check`: everything (lint, generated-code check, breaking-change
   check, tests). Run it before calling a change done.

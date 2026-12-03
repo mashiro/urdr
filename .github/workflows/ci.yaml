@@ -11,6 +11,10 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    env:
+      # otelop, a viewer used while developing, is left out so that its
+      # releases cannot break CI.
+      MISE_DISABLE_TOOLS: github:mashiro/otelop
     steps:
       - uses: actions/checkout@v7
       # Installs the tools pinned in mise.toml.

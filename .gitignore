@@ -15,5 +15,6 @@ cmd/urdr/urdr
 *.test
 *.out
 
-# Local agent settings
-.claude/
+# Local agent settings; the skills in .claude/skills are shared
+.claude/*
+!.claude/skills/
