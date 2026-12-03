@@ -265,7 +265,7 @@ func newCrashed(t *testing.T) *crashed {
 		c.another = func() store.Store { return sqlitetest.Open(t, c.dsn) }
 	} else {
 		pool := pgtest.Pool(t)
-		u, err := url.Parse(os.Getenv(pgtest.EnvURL))
+		u, err := url.Parse(pool.Config().ConnString())
 		if err != nil {
 			t.Fatal(err)
 		}

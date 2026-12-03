@@ -33,7 +33,7 @@ jobs:
           key: ${{ runner.os }}-${{ hashFiles('mise.toml', 'go.mod', 'go.sum', 'admin/web/package-lock.json') }}-${{ github.sha }}
           restore-keys: |
             ${{ runner.os }}-${{ hashFiles('mise.toml', 'go.mod', 'go.sum', 'admin/web/package-lock.json') }}-
-      # The tests start PostgreSQL with Docker (mise run db:up).
+      # The tests start PostgreSQL in memory (pgmem, from mise.toml).
       - run: mise run check
         env:
           # The restored build cache holds test results, which do not
