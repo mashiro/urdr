@@ -429,10 +429,8 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 				return err
 			}
 		}
-		if len(records) > 0 {
-			if err := inline(ctx, tx, records); err != nil {
-				return err
-			}
+		if err := inline(ctx, tx, records); err != nil {
+			return err
 		}
 		if a.Outcome == nil || position == 0 {
 			return nil

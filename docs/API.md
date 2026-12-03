@@ -330,6 +330,24 @@ A command without an RPC (one only a reactor sends, §6) needs no
 `Respond`; `Command.Execute` runs a command and returns its `Result`. A
 message type is bound to one command; binding it again panics.
 
+`Command.ExecuteWith(ctx, cmd, also)` runs it the same way and also runs
+`also(ctx, tx, result)` in the transaction that appends its events, after
+the inline projections and before the commit, for the caller's own
+writes that must commit with the command or not at all (a web
+framework's model saved beside it). `also`'s error rolls the transaction
+back and is returned as it is, recording no outcome under the command id.
+It runs once (with `Result.Position` 0 for a command that decides no
+event), and not at all for a rejection or a replayed outcome. Another
+command appending to the same streams waits for it; a command that
+decides no event holds nothing, so its result may be stale by then.
+
+```go
+res, err := createOrder.ExecuteWith(ctx, req, func(ctx context.Context, tx *sql.Tx, res urdr.Result[Order]) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO receipts (order_id, position) VALUES ($1, $2)`, res.ID, int64(res.Position))
+	return err
+})
+```
+
 **Command ids**: `urdr.WithCommandID` names the request field holding the
 command's id. A request sent again with the same id returns the first result
 (or the first rejection, including its structured error details). A command
@@ -1977,7 +1995,7 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `Procedures`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `OnBatch`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `WithGiveUpAfter`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose`, `Authorized` |
+| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `Procedures`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `ExecuteWith`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `OnBatch`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `WithGiveUpAfter`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose`, `Authorized` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges, `Collect`, and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `WithActor`, `WithIDs`, `React`, `Reacted`, `ReactOption`, `Rejecting`, `Sent`, `ThenSent`, `Scheduled`, `Canceled`, `Run`, `RunContext`, `Settle` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode`, `IdempotencyKey` |
@@ -2025,7 +2043,8 @@ module.
   with the events and the due commands.
 - In one transaction: check the expected version, append events (assigning
   versions and global positions), record the command id and its result,
-  and give the transaction to inline projections; a version mismatch is a
+  and give the transaction to inline projections (with no event too, for
+  `ExecuteWith`); a version mismatch is a
   distinct error so the command can be re-decided, and a unique violation
   is recognised so it maps to `AlreadyExists`.
 - Look up a command id's recorded result.

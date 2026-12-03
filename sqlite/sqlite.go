@@ -397,10 +397,10 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 				position = r.Position
 			}
 		}
+		if err := inline(ctx, tx, records); err != nil {
+			return err
+		}
 		if len(records) > 0 {
-			if err := inline(ctx, tx, records); err != nil {
-				return err
-			}
 			s.announce(ctx, store.NoticeEvents)
 		}
 		if a.Outcome != nil {
@@ -1810,10 +1810,18 @@ func (s *Store) inTx(ctx context.Context, fn func(ctx context.Context, tx *sql.T
 		return err
 	}
 	st := &txState{store: s, tx: tx}
+	// Rolled back when fn fails or panics: application code runs in it
+	// (projections, ExecuteWith), and the transaction holds the write lock.
+	done := false
+	defer func() {
+		if !done {
+			_ = tx.Rollback()
+		}
+	}()
 	if err := fn(context.WithValue(ctx, txKey{}, st), tx); err != nil {
-		_ = tx.Rollback()
 		return err
 	}
+	done = true
 	if err := tx.Commit(); err != nil {
 		return err
 	}

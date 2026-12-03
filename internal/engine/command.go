@@ -53,6 +53,10 @@ type Command[S any] struct {
 	Decide func(ctx context.Context, state S) ([][]store.NewEvent, S, error)
 	// Inline applies the inline projections.
 	Inline func(ctx context.Context, tx *sql.Tx, records []store.Record) error
+	// Also, when not nil, runs in the transaction that appends the
+	// command's events, after Inline, with what the command did. Its error
+	// rolls the transaction back and is returned as it is, unrecorded.
+	Also func(ctx context.Context, tx *sql.Tx, res Result[S]) error
 	// TraceContext is stored with the events, for the work they cause.
 	TraceContext string
 	// Metadata is stored with the events.
@@ -122,8 +126,27 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 		if c.Key != "" {
 			a.Outcome = &store.Outcome{Key: c.Key, Streams: streamVersions(c.Streams, nil), Command: c.Name}
 		}
-		records, err := e.Store.Append(ctx, a, c.Inline)
+		inline := c.Inline
+		if c.Also != nil {
+			inline = func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+				if err := c.Inline(ctx, tx, records); err != nil {
+					return err
+				}
+				res := Result[S]{Streams: c.Streams, Before: versions, Attempts: attempt, Versions: after, State: next}
+				for _, r := range records {
+					res.Position = max(res.Position, r.Position)
+				}
+				if err := c.Also(ctx, tx, res); err != nil {
+					return alsoError{err}
+				}
+				return nil
+			}
+		}
+		records, err := e.Store.Append(ctx, a, inline)
+		var also alsoError
 		switch {
+		case errors.As(err, &also):
+			return Result[S]{}, also.err
 		case errors.Is(err, store.ErrVersionConflict):
 			continue
 		case errors.Is(err, store.ErrDuplicateCommand):
@@ -144,6 +167,13 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 	return Result[S]{}, connect.Errorf(connect.CodeAborted,
 		"%s changed under the command %d times in a row", c.Streams[0], e.MaxAttempts)
 }
+
+// alsoError is the error of a Command's Also, which the command returns
+// as it is.
+type alsoError struct{ err error }
+
+func (e alsoError) Error() string { return e.err.Error() }
+func (e alsoError) Unwrap() error { return e.err }
 
 // stale refuses a command whose first stream is at another version than
 // it expects: Aborted, not a decision, so that a request sent again at the
