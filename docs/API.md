@@ -1943,8 +1943,10 @@ handlers call `Execute`, read a stream or schedule with `ScheduleAt`
 needs an App with a store.
 
 Projections, reactors and queries are tested against a real database:
-`pgtest.Pool(t)` (package `postgres/pgtest`) creates an empty PostgreSQL
-database for the test and drops it afterwards, on the server
+`pgtest.Pool(t)` (package `postgres/pgtest`) creates a PostgreSQL
+database with urdr's schema for the test, copied from a template database
+that the test binary migrates once (`pgtest.Empty()` for an empty one, to
+test migrating), and drops it afterwards, on the server
 `URDR_TEST_DATABASE_URL` names or else on a
 [pgmem](https://github.com/shibukawa/pgmem) server (PostgreSQL in memory)
 that the test binary starts from the `pgmem` command on PATH (`pgtest.MaxConns(n)` for a test whose `Run` needs more
@@ -2009,7 +2011,7 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 | `github.com/mashiro/urdr/internal/adminsvc` | `AdminService` over a store, shared by the admin server and `admin.Standalone` |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService`, `AdminService` and the options |
 | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter (pgx); `ErrTxIDsBehind` |
-| `github.com/mashiro/urdr/postgres/pgtest` | An empty PostgreSQL database per test |
+| `github.com/mashiro/urdr/postgres/pgtest` | A PostgreSQL database with urdr's schema per test |
 | `github.com/mashiro/urdr/sqlite` | The SQLite adapter (modernc.org/sqlite) |
 | `github.com/mashiro/urdr/sqlite/sqlitetest` | An empty SQLite database per test |
 | `github.com/mashiro/urdr/urdrotel` | The OpenTelemetry extension: `New` and its options (§9), with the SDK and exporters |
