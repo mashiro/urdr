@@ -206,33 +206,33 @@ type login struct {
 
 var rpcErrors = connecthttp.NewErrorWriter()
 
-func (o *oidcAuth) authenticate(w http.ResponseWriter, r *http.Request) (user, bool) {
+func (o *oidcAuth) authenticate(w http.ResponseWriter, r *http.Request) (User, bool) {
 	if o.isCallback(r.URL.Path) {
 		if q := r.URL.Query(); q.Has(beginParam) && !q.Has("state") {
 			o.begin(w, r, q.Get(beginParam))
 		} else {
 			o.signedIn(w, r)
 		}
-		return user{}, false
+		return User{}, false
 	}
 	var s session
 	if c, err := r.Cookie(o.session); err == nil && o.open(o.session, c.Value, &s) && time.Now().Unix() < s.Expires {
-		return user{name: s.Name, operator: s.Operator}, true
+		return User{Name: s.Name, Operator: s.Operator}, true
 	}
 	if token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
 		u, err := o.bearer(r.Context(), token)
 		if err != nil {
 			refuse(w, r, err)
-			return user{}, false
+			return User{}, false
 		}
 		return u, true
 	}
 	if isRPC(r) || r.Method != http.MethodGet && r.Method != http.MethodHead {
 		refuse(w, r, connect.Errorf(connect.CodeUnauthenticated, "not signed in, or the sign-in ended: open the console again to sign in, or send an ID token (Authorization: Bearer)"))
-		return user{}, false
+		return User{}, false
 	}
 	o.signIn(w, r)
-	return user{}, false
+	return User{}, false
 }
 
 // isCallback reports whether the path is the redirect URL's, or ends it
@@ -243,28 +243,28 @@ func (o *oidcAuth) isCallback(path string) bool {
 
 // bearer returns the user an ID token names, when the provider issued it
 // to the client and a rule matches it.
-func (o *oidcAuth) bearer(ctx context.Context, raw string) (user, error) {
+func (o *oidcAuth) bearer(ctx context.Context, raw string) (User, error) {
 	token, err := o.verifier.Verify(ctx, raw)
 	if err != nil {
-		return user{}, connect.Errorf(connect.CodeUnauthenticated, "the bearer token is not an ID token the provider issued to the admin server: %v", err)
+		return User{}, connect.Errorf(connect.CodeUnauthenticated, "the bearer token is not an ID token the provider issued to the admin server: %v", err)
 	}
 	return o.user(token)
 }
 
 // user returns who the ID token names, with what the rules let them do.
-func (o *oidcAuth) user(token *oidc.IDToken) (user, error) {
+func (o *oidcAuth) user(token *oidc.IDToken) (User, error) {
 	var claims map[string]any
 	if err := token.Claims(&claims); err != nil {
-		return user{}, connect.Errorf(connect.CodeUnauthenticated, "reading the ID token's claims: %v", err)
+		return User{}, connect.Errorf(connect.CodeUnauthenticated, "reading the ID token's claims: %v", err)
 	}
 	// Some providers send it as a string.
 	if verified, ok := claims["email_verified"]; ok && scalar(verified) == "false" {
 		delete(claims, "email")
 	}
-	u := user{name: token.Subject}
+	u := User{Name: token.Subject}
 	for _, claim := range []string{"email", "preferred_username"} {
 		if name, _ := claims[claim].(string); name != "" {
-			u.name = name
+			u.Name = name
 			break
 		}
 	}
@@ -272,11 +272,11 @@ func (o *oidcAuth) user(token *oidc.IDToken) (user, error) {
 	for _, rule := range o.rules {
 		if rule.matches(claims) {
 			matched = true
-			u.operator = u.operator || rule.operator
+			u.Operator = u.Operator || rule.operator
 		}
 	}
 	if !matched {
-		return user{}, connect.Errorf(connect.CodePermissionDenied, "%s may not use the admin server: no rule matches their ID token", u.name)
+		return User{}, connect.Errorf(connect.CodePermissionDenied, "%s may not use the admin server: no rule matches their ID token", u.Name)
 	}
 	return u, nil
 }
@@ -386,7 +386,7 @@ func (o *oidcAuth) signedIn(w http.ResponseWriter, r *http.Request) {
 		refuse(w, r, err)
 		return
 	}
-	o.setCookie(w, o.session, o.seal(o.session, session{Name: u.name, Operator: u.operator, Expires: time.Now().Add(sessionTTL).Unix()}), sessionTTL)
+	o.setCookie(w, o.session, o.seal(o.session, session{Name: u.Name, Operator: u.Operator, Expires: time.Now().Add(sessionTTL).Unix()}), sessionTTL)
 	// Not http.Redirect, which would resolve the relative URL against the
 	// path the admin server saw.
 	w.Header().Set("Location", back(r.URL.Path, l.Return))

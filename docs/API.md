@@ -1428,8 +1428,8 @@ pod): any process there, or a request the application itself is tricked
 into sending, reaches a loopback address. `app.AdminHandler(options...)`
 is the admin server's handler, for tests or an `http.Server` of your own.
 `Serve` ends the `WatchEvents` streams when it stops; an `http.Server`'s
-`Shutdown` waits for them, so give it a `BaseContext` that ends when it
-stops, or `Close` it after a while.
+`Shutdown` waits for them, so give the handler `urdr.EndStreams(ctx)`
+with a context that ends when the server stops (below).
 
 `admin.Console("/")` serves a web console on the admin server, beside the
 AdminService it calls: an overview of what needs an operator, the events
@@ -1466,8 +1466,12 @@ urdr.AdminServer("127.0.0.1:9090", urdr.AdminStreams(carts), admin.Console("/"))
 
 `admin.Authenticate(auth)` makes the admin server serve only the users
 the `admin.Auth` authenticates, the console's files too, as `urdr admin
---auth` does (below): `admin.BasicAuth(operators, viewers)` or
-`admin.OIDCAuth(ctx, admin.OIDC{...})`. The user is who acts
+--auth` does (below): `admin.BasicAuth(operators, viewers)`,
+`admin.OIDCAuth(ctx, admin.OIDC{...})`, or `admin.AuthFunc(fn)` for an
+application that signs its users in itself, whose `fn` returns the
+`admin.User` (`Name`, `Operator`) a request comes from or answers the
+request itself (sending the browser to sign in) and returns false; a user
+with no name is refused with Unauthenticated. The user is who acts
 (`urdr.ActorFrom`) in the admin server's interceptors and in the requests
 it records, and one who is not an operator is refused rebuilding,
 resuming, skipping, retrying and canceling with PermissionDenied. It is
@@ -1703,6 +1707,7 @@ What `app.Serve` serves is named by options:
 | `urdr.Interceptors(...)` | Connect interceptors around every RPC, outermost first, inside the extensions' |
 | `urdr.Middleware(func(http.Handler) http.Handler)` | HTTP middleware around the services and `urdr.HTTP` handlers (not urdr's `GET /readyz` and CORS preflights), the first given outermost; on the admin server, after its host check (e.g. `admin.Authenticate`) |
 | `urdr.WithoutValidation()` | Stops checking requests against their protovalidate rules |
+| `urdr.EndStreams(ctx)` | Ends the streaming RPCs being served (`Subscribe`, `WatchEvents`) once ctx ends, as if they had come to their end, and refuses new ones with Unavailable; for a server whose shutdown waits for them (below) |
 | `urdr.RunWith(urdr.Only(...))`, `urdr.RunWith(urdr.Except(...))` | What this process's `Run` runs (below); everything by default |
 
 Both servers compress a response message (gzip, when the client accepts
@@ -1715,12 +1720,19 @@ The application's server, not the admin server, also answers
 with `urdr.HTTP` (a pattern without a method, or with `GET`).
 
 `app.Handler(options...)` is the same as an `http.Handler`, for tests
-(`httptest.NewServer`) or an `http.Server` of your own; it leaves out the
-admin server, which `app.AdminHandler(options...)` serves. The options'
+(`httptest.NewServer`), an `http.Server` of your own or another web
+framework's router; it leaves out the admin server, which
+`app.AdminHandler(options...)` serves. `app.Procedures(options...)`
+lists the paths of the RPCs `Handler` serves with the options
+(`/cart.v1.CartService/AddItem`), for a router that hands urdr its RPCs
+alone. An `http.Server`'s `Shutdown`, and many frameworks', waits for
+the requests in flight without ending them, and a `Subscribe` stream
+does not end by itself: give the handlers `urdr.EndStreams(ctx)` with a
+context that ends when the server begins to stop. The options'
 types say where each goes: `Serve` and `Handler` take `urdr.ServeOption`s,
 `AdminServer` and `AdminHandler` take `urdr.AdminOption`s, and the options
 both servers serve (a service, `ServeEvents`, `ServeReflection`, `HTTP`,
-`Interceptors`, `Middleware`, `WithoutValidation`) are `urdr.HandlerOption`s, which are
+`Interceptors`, `Middleware`, `WithoutValidation`, `EndStreams`) are `urdr.HandlerOption`s, which are
 both. So `AdminStreams` outside the admin server, or `RunWith`, `CORS` or
 `AdminServer` inside it, does not compile. `AdminServer` without an address, or given
 twice, panics; to serve the admin server only when an address is set,
@@ -1918,7 +1930,8 @@ database for the test on the server `URDR_TEST_DATABASE_URL` names and drops
 it afterwards (`pgtest.MaxConns(n)` for a test whose `Run` needs more
 than its 8 connections, such as reactors in partitions), and `sqlitetest.Store(t)` (package `sqlite/sqlitetest`) an
 empty SQLite file, for an application on SQLite or SQL both understand; `urdrtest.Run(t, app)` runs the background work until the
-test ends; and `urdrtest.Settle(t, app)` waits until every background
+test ends (`urdrtest.RunContext(ctx, t, app)` with ctx's values, such as
+a web framework's application that the reactions use); and `urdrtest.Settle(t, app)` waits until every background
 projection and reactor has passed every event and no scheduled command is
 overdue, so the test can read the tables without passing positions around.
 The example's tests (`examples/cart`) use all of them.
@@ -1964,14 +1977,14 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `OnBatch`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `WithGiveUpAfter`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose`, `Authorized` |
+| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `Procedures`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `OnBatch`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `WithGiveUpAfter`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose`, `Authorized` |
 | `github.com/mashiro/urdr/store` | The adapter contract: `Store` and the types it exchanges, `Collect`, and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
-| `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `WithActor`, `WithIDs`, `React`, `Reacted`, `ReactOption`, `Rejecting`, `Sent`, `ThenSent`, `Scheduled`, `Canceled`, `Run`, `Settle` |
+| `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `WithActor`, `WithIDs`, `React`, `Reacted`, `ReactOption`, `Rejecting`, `Sent`, `ThenSent`, `Scheduled`, `Canceled`, `Run`, `RunContext`, `Settle` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode`, `IdempotencyKey` |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
 | `github.com/mashiro/urdr/cmd/urdr` | The `urdr` command, operating an application through `AdminService`, `urdr admin` serving it from the database (§9), `urdr proto` writing the protos an application imports (§3), and `urdr new` starting an application (above §1) |
 | `github.com/mashiro/urdr/proto` | urdr's protos and protovalidate's, embedded for `urdr proto`: `Files` |
-| `github.com/mashiro/urdr/admin` | The web console: `Console`, `ConsoleHandler`; `AdminService` and the console from an application's database alone: `Standalone`, `Option`, `WithActor`, `WithAuth`, `WithHosts`, `WithOnlyHosts`, `WithReadOnly`; authentication on either: `Auth`, `BasicAuth`, `OIDCAuth`, `OIDC`, `Authenticate` (§9) |
+| `github.com/mashiro/urdr/admin` | The web console: `Console`, `ConsoleHandler`; `AdminService` and the console from an application's database alone: `Standalone`, `Option`, `WithActor`, `WithAuth`, `WithHosts`, `WithOnlyHosts`, `WithReadOnly`; authentication on either: `Auth`, `BasicAuth`, `OIDCAuth`, `OIDC`, `AuthFunc`, `User`, `Authenticate` (§9) |
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
 | `github.com/mashiro/urdr/internal/adminsvc` | `AdminService` over a store, shared by the admin server and `admin.Standalone` |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService`, `AdminService` and the options |

@@ -22,29 +22,49 @@ import (
 )
 
 // Auth is how an admin server authenticates the requests it serves,
-// Standalone's (WithAuth) or an application's (Authenticate): BasicAuth or
-// OIDCAuth. The zero Auth authenticates nothing, and WithAuth and
-// Authenticate panic on it.
+// Standalone's (WithAuth) or an application's (Authenticate): BasicAuth,
+// OIDCAuth or AuthFunc. The zero Auth authenticates nothing, and WithAuth
+// and Authenticate panic on it.
 type Auth struct {
 	// authenticate returns who a request comes from, or answers the
 	// request itself and returns false.
-	authenticate func(w http.ResponseWriter, r *http.Request) (user, bool)
+	authenticate func(w http.ResponseWriter, r *http.Request) (User, bool)
 }
 
-// user is who an authenticated request comes from.
-type user struct {
-	name string
-	// operator is whether they may change the application; others only
-	// read.
-	operator bool
+// User is who an authenticated request comes from: Name is who acts in
+// what they do, and Operator whether they may change the application;
+// the others only read.
+type User struct {
+	Name     string
+	Operator bool
+}
+
+// AuthFunc authenticates with the function, for an application that signs
+// its users in itself, such as a web framework the admin server is
+// mounted in: it returns who the request comes from, or answers the
+// request itself (sending the browser to sign in, say) and returns false.
+// A user it returns with no name is refused with Unauthenticated. It
+// panics on a nil function.
+func AuthFunc(authenticate func(w http.ResponseWriter, r *http.Request) (User, bool)) Auth {
+	if authenticate == nil {
+		panic("admin: AuthFunc given nil")
+	}
+	return Auth{authenticate: func(w http.ResponseWriter, r *http.Request) (User, bool) {
+		u, ok := authenticate(w, r)
+		if ok && u.Name == "" {
+			refuse(w, r, connect.Errorf(connect.CodeUnauthenticated, "the admin server's AuthFunc named no user"))
+			return User{}, false
+		}
+		return u, ok
+	}}
 }
 
 type userKey struct{}
 
 // userFrom returns who the request whose context it is comes from, when
 // WithAuth authenticated it.
-func userFrom(ctx context.Context) (user, bool) {
-	u, ok := ctx.Value(userKey{}).(user)
+func userFrom(ctx context.Context) (User, bool) {
+	u, ok := ctx.Value(userKey{}).(User)
 	return u, ok
 }
 
@@ -62,7 +82,7 @@ func userFrom(ctx context.Context) (user, bool) {
 // It panics on the zero Auth.
 func Authenticate(a Auth) urdr.AdminOption {
 	if a.authenticate == nil {
-		panic("admin: Authenticate given the zero Auth: make it with BasicAuth or OIDCAuth")
+		panic("admin: Authenticate given the zero Auth: make it with BasicAuth, OIDCAuth or AuthFunc")
 	}
 	return urdr.Middleware(func(next http.Handler) http.Handler { return authenticated(next, a) })
 }
@@ -76,11 +96,11 @@ func authenticated(next http.Handler, a Auth) http.Handler {
 		if !ok {
 			return
 		}
-		if !u.operator && slices.Contains(changes, r.URL.Path) {
-			refuse(w, r, connect.Errorf(connect.CodePermissionDenied, "%s may only read: they are not an operator", u.name))
+		if !u.Operator && slices.Contains(changes, r.URL.Path) {
+			refuse(w, r, connect.Errorf(connect.CodePermissionDenied, "%s may only read: they are not an operator", u.Name))
 			return
 		}
-		ctx := urdr.WithActor(context.WithValue(r.Context(), userKey{}, u), u.name)
+		ctx := urdr.WithActor(context.WithValue(r.Context(), userKey{}, u), u.Name)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -190,18 +210,18 @@ func (b *basic) read(path string, operator bool) error {
 	return nil
 }
 
-func (b *basic) authenticate(w http.ResponseWriter, r *http.Request) (user, bool) {
+func (b *basic) authenticate(w http.ResponseWriter, r *http.Request) (User, bool) {
 	name, password, ok := r.BasicAuth()
 	if ok {
 		if a, known := b.users[name]; !known {
 			b.check(r, b.unknown, password)
 		} else if b.verify(r, name, a.hash, password) {
-			return user{name: name, operator: a.operator}, true
+			return User{Name: name, Operator: a.operator}, true
 		}
 	}
 	w.Header().Set("WWW-Authenticate", `Basic realm="urdr admin", charset="UTF-8"`)
 	http.Error(w, "Unauthorized", http.StatusUnauthorized)
-	return user{}, false
+	return User{}, false
 }
 
 // verify reports whether the password is the user's.

@@ -230,3 +230,80 @@ func TestAdminServerAuthenticatesWithBasicAuth(t *testing.T) {
 		t.Errorf("request = %v, want it requested by alice", r.GetRequest())
 	}
 }
+
+func TestAdminServerAuthenticatesWithAuthFunc(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	u := &unlucky{}
+	ledger := urdr.NewBackground(f.app, "ledger", urdr.WithReset(resetLedger))
+	urdr.On(ledger, f.accounts, u.project)
+	f.migrate(t, ledgerTable)
+	run(t, f.app)
+	// The application's own sign-in: a header naming the user, and
+	// whether they operate.
+	auth := admin.AuthFunc(func(w http.ResponseWriter, r *http.Request) (admin.User, bool) {
+		switch name := r.Header.Get("X-User"); name {
+		case "":
+			http.Redirect(w, r, "/sign-in", http.StatusFound)
+			return admin.User{}, false
+		case "nobody":
+			return admin.User{}, true
+		default:
+			return admin.User{Name: name, Operator: name == "alice"}, true
+		}
+	})
+	srv := httptest.NewServer(f.app.AdminHandler(admin.Console("/"), admin.Authenticate(auth)))
+	t.Cleanup(srv.Close)
+	as := func(name string) urdrv1connect.AdminServiceClient {
+		c := &http.Client{Transport: headerTransport{"X-User", name}}
+		return urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(c, srv.URL)))
+	}
+
+	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := c.Get(srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusFound || res.Header.Get("Location") != "/sign-in" {
+		t.Errorf("the console answered %s to %q, want the function's redirect to sign in", res.Status, res.Header.Get("Location"))
+	}
+	_, err = as("nobody").GetStatus(ctx, &urdrv1.GetStatusRequest{})
+	wantCode(t, err, connect.CodeUnauthenticated)
+	if _, err := as("bob").GetStatus(ctx, &urdrv1.GetStatusRequest{}); err != nil {
+		t.Errorf("bob's GetStatus = %v", err)
+	}
+	_, err = as("bob").RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "ledger"}.Build())
+	wantCode(t, err, connect.CodePermissionDenied)
+	rebuilt, err := as("alice").RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "ledger"}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := as("bob").GetRequest(ctx, urdrv1.GetRequestRequest_builder{Id: rebuilt.GetRequestId()}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.GetRequest().GetActor() != "alice" {
+		t.Errorf("request = %v, want it requested by alice", r.GetRequest())
+	}
+}
+
+// headerTransport sends a header with every request.
+type headerTransport struct{ key, value string }
+
+func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set(h.key, h.value)
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func TestAuthFuncPanicsOnNil(t *testing.T) {
+	t.Parallel()
+	defer func() {
+		if recover() == nil {
+			t.Error("AuthFunc(nil) did not panic")
+		}
+	}()
+	admin.AuthFunc(nil)
+}

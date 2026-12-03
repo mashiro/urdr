@@ -55,7 +55,7 @@ func WithActor(name string) Option {
 // when WithActor is given too.
 func WithAuth(a Auth) Option {
 	if a.authenticate == nil {
-		panic("admin: WithAuth given the zero Auth: make it with BasicAuth or OIDCAuth")
+		panic("admin: WithAuth given the zero Auth: make it with BasicAuth, OIDCAuth or AuthFunc")
 	}
 	return func(c *config) { c.auth = a }
 }
@@ -297,7 +297,7 @@ func (a *standalone) SkipFailed(ctx context.Context, projection string, position
 // WithActor's name.
 func (a *standalone) Actor(ctx context.Context) string {
 	if u, ok := userFrom(ctx); ok {
-		return u.name
+		return u.Name
 	}
 	return a.actor
 }
