@@ -2080,7 +2080,7 @@ needs an App with a store.
 Projections, reactors and queries are tested against a real database:
 `pgtest.Pool(t)` (package `store/postgres/pgtest`) creates an empty PostgreSQL
 database for the test and drops it afterwards, on the server
-`URDR_TEST_DATABASE_URL` names or else on a
+`URDR_TEST_POSTGRES_URL` names or else on a
 [pgmem](https://github.com/shibukawa/pgmem) server (PostgreSQL in memory)
 that the test binary starts from the `pgmem` command on PATH (`pgtest.MaxConns(n)` for a test whose `Run` needs more
 than its 8 connections, such as reactors in partitions), and `sqlitetest.Store(t)` (package `store/sqlite/sqlitetest`) an
@@ -2158,7 +2158,7 @@ adapters; `coord`, a Signal and Leases, with `coord/redis`.
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService`, `AdminService` and the options |
 | `github.com/mashiro/urdr/store/sqlstore` | The default adapter, for a SQL database with concurrent writers that speaks a `Dialect` (§13): `New`, `Store`, `Dialect`, `Querier`, `Option`, `WithSequenceAfter`, `WithSignal`, `WithLeases`, and `Rebuilder` with `Shadow` for a database whose DDL commits |
 | `github.com/mashiro/urdr/store/postgres` | The PostgreSQL adapter (pgx): `New`, `Store`, `Option`, `WithSignal`, `WithLeases`; `ErrTxIDsBehind`; `Dialect`, PostgreSQL for the default adapter |
-| `github.com/mashiro/urdr/store/postgres/pgtest` | An empty PostgreSQL database per test |
+| `github.com/mashiro/urdr/store/postgres/pgtest` | An empty PostgreSQL database per test, on a pgmem server or the server `URDR_TEST_POSTGRES_URL` names |
 | `github.com/mashiro/urdr/store/mysql` | The MySQL adapter (go-sql-driver/mysql), the default adapter with MySQL's dialect: `Open`, `Connector`, `New`, `Store`, `Dialect`; `Option` (the default adapter's), `WithSignal`, `WithLeases`, `WithSequenceAfter`; and `RebuildPrefix`, which begins the names of the databases a database's projections are rebuilt in |
 | `github.com/mashiro/urdr/store/mysql/mysqltest` | An empty MySQL database per test, on a throwaway `mysqld` or the server `URDR_TEST_MYSQL_URL` names: `Open`, `OpenDSN`, `DSN` |
 | `github.com/mashiro/urdr/store/sqlite` | The SQLite adapter (modernc.org/sqlite) |

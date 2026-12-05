@@ -4,7 +4,7 @@
 #USAGE arg "[rounds]" help="how many times to kill it on each database" default="50"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
-export URDR_TEST_DATABASE_URL="postgres://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable"
+export URDR_TEST_POSTGRES_URL="postgres://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable"
 export URDR_TEST_CRASH_ROUNDS="${1:-50}"
 cd "$root"
 status=0

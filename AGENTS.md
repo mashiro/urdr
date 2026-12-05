@@ -52,7 +52,7 @@ they are scripts in `mise-tasks/`.
   `mysql-redis` (the adapter with `coord/redis`'s Signal and Leases in
   place of its own). `pgtest` starts a pgmem
   server (PostgreSQL in memory) in each test binary that uses it, so plain
-  `go test` works too; with `URDR_TEST_DATABASE_URL` set it uses that
+  `go test` works too; with `URDR_TEST_POSTGRES_URL` set it uses that
   server instead. `mysqltest` starts a throwaway `mysqld` (from `PATH`,
   which mise sets) the same way, or uses the server whose
   go-sql-driver data source name `URDR_TEST_MYSQL_URL` holds.

@@ -1,7 +1,7 @@
 // Package pgtest gives each test its own empty PostgreSQL database, for
 // testing an application's projections, reactors and queries against the
 // real thing. The server is the one whose admin database
-// URDR_TEST_DATABASE_URL names, or else a pgmem server
+// URDR_TEST_POSTGRES_URL names, or else a pgmem server
 // (github.com/shibukawa/pgmem, PostgreSQL running in memory) that the
 // test binary starts from the pgmem command on PATH and that ends with it.
 // Each Pool creates a database on the server and drops it when the test
@@ -26,7 +26,7 @@ import (
 )
 
 // EnvURL names the variable holding the URL of the server's admin database.
-const EnvURL = "URDR_TEST_DATABASE_URL"
+const EnvURL = "URDR_TEST_POSTGRES_URL"
 
 // server returns the URL of the server's admin database.
 var server = sync.OnceValues(func() (string, error) {

@@ -29,7 +29,7 @@ import (
 type newDB func(b *testing.B) func() store.Store
 
 // onStores runs fn as a sub-benchmark on PostgreSQL (when
-// URDR_TEST_DATABASE_URL is set) and on SQLite.
+// URDR_TEST_POSTGRES_URL is set) and on SQLite.
 func onStores(b *testing.B, fn func(b *testing.B, newDB newDB)) {
 	b.Run("postgres", func(b *testing.B) {
 		if os.Getenv(pgtest.EnvURL) == "" {
