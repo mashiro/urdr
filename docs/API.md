@@ -759,7 +759,8 @@ on an event the projection keeps retrying.
 
 A projection with `WithSchema` can be rebuilt, which drops and creates its
 tables again. One whose tables the developer's migrations create says how
-to empty them:
+to empty them (on MySQL with `DELETE`, since `TRUNCATE` commits there:
+§13):
 
 ```go
 totals := urdr.NewBackground(app, "cart_totals", urdr.WithReset(func(ctx context.Context, tx *sql.Tx) error {
@@ -771,7 +772,7 @@ totals := urdr.NewBackground(app, "cart_totals", urdr.WithReset(func(ctx context
 | Call | What it does |
 | --- | --- |
 | `Background.Rebuild(ctx)` | Empties the tables and starts over from the first event; `Await` waits for the tables to fill again. `FailedPrecondition` in a process running another version than the database's |
-| `Inline.Rebuild(ctx)` | Empties the tables and applies every event again in one transaction, while commands wait (and on PostgreSQL, queries of its tables) |
+| `Inline.Rebuild(ctx)` | Empties the tables and applies every event again in one step, while commands wait (and on PostgreSQL, queries of its tables; on MySQL the tables are built aside and put in place at once, §13) |
 | `Background.Resume(ctx)` | Restarts a projection that stopped on an event, e.g. after fixing what it needed; `FailedPrecondition` when it has not stopped. The requests (§9) list it |
 | `Background.SkipFailed(ctx)` | Gives up on the event it fails on, stopped on it or retrying it, records it as skipped, and goes on; `FailedPrecondition` when it does not fail on an event. The requests (§9) list it |
 | `Background.Skipped(ctx)`, `Background.Retry(ctx, position)` | Lists skipped events; applies one again later |
@@ -1992,8 +1993,8 @@ is where that goes), and that a `Load` only reads.
 
 Everything is one Go module, `github.com/mashiro/urdr`. An application
 gets only the dependencies of the packages it imports: the database
-drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
-`urdrotel`.
+drivers and the OpenTelemetry SDK come with `postgres`, `sqlite`, `mysql`
+and `urdrotel`.
 
 | Package | Contents |
 | --- | --- |
@@ -2008,12 +2009,15 @@ drivers and the OpenTelemetry SDK come with `postgres`, `sqlite` and
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
 | `github.com/mashiro/urdr/internal/adminsvc` | `AdminService` over a store, shared by the admin server and `admin.Standalone` |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService`, `AdminService` and the options |
-| `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter (pgx); `ErrTxIDsBehind` |
+| `github.com/mashiro/urdr/store/sqlstore` | The default adapter, for a SQL database with concurrent writers that speaks a `Dialect` (§13): `New`, `Store`, `Dialect`, `Querier`, `Option`, `WithSequenceAfter`, and `Rebuilder` with `Shadow` for a database whose DDL commits |
+| `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter (pgx); `ErrTxIDsBehind`; `Dialect`, PostgreSQL for the default adapter |
 | `github.com/mashiro/urdr/postgres/pgtest` | An empty PostgreSQL database per test |
 | `github.com/mashiro/urdr/sqlite` | The SQLite adapter (modernc.org/sqlite) |
 | `github.com/mashiro/urdr/sqlite/sqlitetest` | An empty SQLite database per test |
+| `github.com/mashiro/urdr/mysql` | The MySQL adapter (go-sql-driver/mysql), the default adapter with MySQL's `Dialect`: `Open`, `Connector`, `New`, `Store` |
+| `github.com/mashiro/urdr/mysql/mysqltest` | An empty MySQL database per test, on a throwaway `mysqld` or the server `URDR_TEST_MYSQL_URL` names: `Open`, `OpenDSN`, `DSN` |
 | `github.com/mashiro/urdr/urdrotel` | The OpenTelemetry extension: `New` and its options (§9), with the SDK and exporters |
-| `github.com/mashiro/urdr/tests` | The `urdr` package's tests on both adapters |
+| `github.com/mashiro/urdr/tests` | The `urdr` package's tests, on every adapter |
 | `github.com/mashiro/urdr/examples/cart` | The shopping-cart example |
 
 An application imports `github.com/mashiro/urdr` and the adapter it uses,
@@ -2026,6 +2030,8 @@ application developers, who only pass an adapter to `urdr.New`), made of
 one interface for each component: `Database`, `Events`, `Log`, `Followers`,
 `Rebuild`, `Overview`, `Timers`, `RequestQueue` and `Signal`. It is a public
 package so that adapters for other databases can live outside this module.
+An adapter for a SQL database with concurrent writers need not implement
+it: `store/sqlstore` does, for a `Dialect` ("The default adapter" below).
 
 - Create urdr's tables, safely when several processes start at once, and
   pass the same transaction to the application; give the database to the
@@ -2061,6 +2067,11 @@ package so that adapters for other databases can live outside this module.
   (PostgreSQL: LISTEN/NOTIFY in a transaction of its own after the
   commit, checking every second for a change left unannounced).
 - Store a projection's position in the same transaction as its writes.
+- Empty a projection's tables and start it over (`Reset`), and apply every
+  event to them again while appends wait (`Replay`), each as one step:
+  either all of it happened or none. Both are given the names of the
+  tables the projection's `WithSchema` drops and creates (none for
+  `WithReset`), for a database whose DDL commits its transaction.
 - Read events after any event's position in the same order, for
   subscriptions.
 - Record skipped events and changes to timers in a reactor's transaction,
@@ -2109,3 +2120,115 @@ A stored command outcome's `Rejection` is a binary `google.rpc.Status`
 those bytes; replay does not need the detail message types registered.
 `Migrate` converts existing code/message outcomes to this format in the
 same transaction, preserving command IDs and their original outcomes.
+
+### The default adapter
+
+`store/sqlstore` implements the whole contract in portable SQL, for any
+SQL database with concurrent writers, row locks (`FOR UPDATE`, `FOR
+SHARE`, `SKIP LOCKED`, `NOWAIT`) and transactions at READ COMMITTED:
+
+```go
+s := sqlstore.New(db, dialect) // db is a *sql.DB
+app := urdr.New(s)
+```
+
+The `postgres` and `sqlite` adapters are written for their databases and
+are the faster ones there; `postgres.Dialect` exists so that the default
+adapter is tested on a second database (`sqlstore.New(db,
+postgres.Dialect)` with pgx's `database/sql` driver), and `mysql` is the
+default adapter with MySQL's dialect:
+
+```go
+s, err := mysql.Open("user:password@tcp(127.0.0.1:3306)/app")
+```
+
+`mysql.Open` and `mysql.Connector` set what the adapter needs of a
+connection (READ COMMITTED, parameters sent in the statement); `Migrate`
+refuses connections at another isolation level. The account needs
+`CREATE` and `DROP` on databases named `urdr_rebuild_%` beside the
+application's (below).
+
+A `Dialect` is the little that differs between databases: placeholders
+(`Rebind`), urdr's tables (`Schema`, with times as Unix microseconds and
+keys compared byte by byte), whether DDL is transactional, the server's
+clock (`Now`), an insert that leaves an existing row (`InsertIgnore`), one
+that replaces it (`Upsert`), an insert that returns the new row's
+position (`Insert`), which errors are a unique violation, transient, or a
+deadlock that rolled the transaction back, and session locks (`Lock`,
+`TryLock`, `Unlock`). The adapter imports no driver.
+
+How it keeps the contract:
+
+- **The log's order.** An event's position is its row's auto-incremented
+  id, which transactions commit out of order, so events are read by a
+  second number, `seq`, given after they commit. A sequencer, in a
+  transaction that holds the one row of `urdr_log` `FOR UPDATE`, numbers
+  the committed events that have none, in position order, up to 1000 at a
+  time; projections, reactors and subscriptions read `WHERE seq > ? ORDER
+  BY seq` and record the seq they reached. An event that commits late gets
+  a later seq, so it is read later and never skipped, and a long
+  transaction holds nothing back (`held` is false except after a position
+  whose event has no seq yet). `Reached` and `Await` compare seqs, so an
+  event not yet numbered is not reached. The positions clients see are
+  still the ids: the log's order is not the positions' order.
+- **Who sequences.** The process that holds the sequencer's session lock
+  (one of those running `Listen`, that is `App.Run`) sequences whenever
+  one of its own transactions appended, and looks every 50 ms for the
+  others'. A process that does not hold it and whose events have no seq
+  250 ms after they committed (`WithSequenceAfter`) sequences them
+  itself, and one that does not listen at all (a test, a one-shot tool)
+  does so before `Append` returns. The lock only saves work: the row lock
+  is what keeps two sequencers apart.
+- **Finding the events to number.** The sequencer reads positions above a
+  low watermark, not every row without a seq. The watermark moves up only
+  to a position below which no transaction can still commit: each
+  appending transaction holds the newest row of `urdr_barrier` `FOR
+  SHARE`; moving the bound reads the highest position, adds a row for new
+  transactions to hold, and waits (`FOR UPDATE`) for the older rows'
+  holders to end. `Delete` and `Replay` hold appends back the same way,
+  with a row that tells them to wait.
+- **Positions of followers.** A projection's batch runs in one
+  transaction that locks its row of `urdr_projections`; the row moves by
+  compare-and-set from the seq its events were read after, in the
+  transaction of its writes. A reactor holds a session lock while it
+  reacts, with no transaction open, and records its place by the same
+  compare-and-set: the lock spares another process the same side effects,
+  and if it is lost (the connection drops), the process whose place moved
+  under it writes nothing. Nothing is correct because of a lock held
+  outside a transaction, or because of a clock.
+- **Announcing.** A process announces its own changes to its `Listen`
+  once they commit, and events once they are sequenced; it finds other
+  processes' changes by reading a few values every 100 ms (the log's
+  head, the followers' places, the next due command, the last request, a
+  counter of resumes). So another process's projection or `Await` sees a
+  change up to about 100 ms later than with PostgreSQL's `NOTIFY`.
+- **Rebuilding where DDL commits** (a `Dialect` that is a `Rebuilder`:
+  MySQL). `Reset` and `Replay` given a projection's tables build them in
+  a shadow, on a connection whose default database it is, so that the
+  projection's unqualified statements write there: on MySQL a database
+  named `urdr_rebuild_` and a digest. Then, holding the session lock of
+  the projection's rebuilds, a row of `urdr_rebuilds` records what
+  changes with the tables (the version, whether the projection starts
+  over), one `RENAME TABLE` puts every table in place together with a
+  mark table, and a transaction makes the recorded changes and deletes
+  the row. A process that stops before the rename leaves the old tables,
+  and one that stops after it leaves the row and the mark: the next
+  process to advance the projection, or to read its version, finishes it
+  (OPERATIONS.md §1). The projection does not advance in between.
+
+What follows from building in another database, on MySQL:
+
+- While a projection's tables are rebuilt, its handlers and its
+  `WithSchema` see only its own tables: a handler that reads another
+  table of the application's must name it with its database, and the
+  projection's tables can have no triggers, and no foreign keys to or
+  from tables outside the projection.
+- A `WithReset` function, which names no tables, runs in one
+  transaction in the application's database: it must not run DDL
+  (`TRUNCATE` is DDL on MySQL; use `DELETE`).
+- DDL in `Migrate`'s own function (`App.Migrate`'s migrations) is not
+  rolled back when a later statement fails: write it to run again
+  (`IF NOT EXISTS`).
+- Positions and `seq` are assigned on one primary: group replication
+  with several writers is not supported.
+

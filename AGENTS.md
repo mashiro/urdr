@@ -38,18 +38,21 @@ Follow these unless the owner says otherwise:
 
 ## Commands
 
-The tools are pinned in `mise.toml` (Go, buf, golangci-lint, k6, and
-pgmem at its latest release), with the latest otelop for looking at
+The tools are pinned in `mise.toml` (Go, buf, golangci-lint, k6, MySQL,
+and pgmem at its latest release), with the latest otelop for looking at
 telemetry (the `otelop-inspect` skill). Run tasks with mise; they are
 scripts in `mise-tasks/`.
 
 - `mise run check`: everything (lint, generated-code check, breaking-change
   check, tests). Run it before calling a change done.
 - `mise run test [packages]`: runs `go test ./...`, then `./tests` again
-  with `URDR_TEST_STORE=sqlite`. `pgtest` starts a pgmem server
-  (PostgreSQL in memory) in each test binary that uses it, so plain
+  with `URDR_TEST_STORE=sqlite`, `sqlstore-postgres` (the default adapter,
+  `store/sqlstore`, on PostgreSQL) and `mysql`. `pgtest` starts a pgmem
+  server (PostgreSQL in memory) in each test binary that uses it, so plain
   `go test` works too; with `URDR_TEST_DATABASE_URL` set it uses that
-  server instead.
+  server instead. `mysqltest` starts a throwaway `mysqld` (from `PATH`,
+  which mise sets) the same way, or uses the server whose
+  go-sql-driver data source name `URDR_TEST_MYSQL_URL` holds.
 - `mise run bench [flags]`: runs the benchmarks of urdr's main paths
   (`tests/bench_test.go`) on PostgreSQL and on SQLite, each as a
   sub-benchmark. `test` and `check` do not run them.
@@ -59,7 +62,8 @@ scripts in `mise-tasks/`.
   `tests/load/cart.js`, printing each operation's req/s and latency
   percentiles at each concurrency level. `test` and `check` do not run it.
 - `mise run crash [rounds]`: kills a child process running commands,
-  reactions and timers again and again, on PostgreSQL and on SQLite, and
+  reactions and timers again and again, on PostgreSQL (both adapters), on
+  SQLite and on MySQL, and
   checks what the database holds afterwards (`tests/crash_load_test.go`).
   `test` and `check` do not run it; the crash tests at fixed points
   (`tests/crash_test.go`) are part of `test`.
@@ -84,14 +88,14 @@ The repository is one Go module, `github.com/mashiro/urdr`, tagged
 
 - An application gets only the dependencies of the packages it imports.
   Since Go 1.17's module graph pruning, a driver or the OpenTelemetry SDK
-  that only `postgres`, `sqlite` or `urdrotel` imports is not in the
+  that only `postgres`, `sqlite`, `mysql` or `urdrotel` imports is not in the
   `go.mod` or `go.sum` of an application that does not import that
   package, and it is not downloaded or linked. It is still in the module
   graph (`go list -m all`), so it can raise the version of a module the
   application also uses. Keep heavy dependencies in the packages that
   need them, never in `urdr` itself or `store`.
-- The `urdr` package's tests are in `tests/`, which runs them on both
-  adapters; `cmd/protoc-gen-urdr`'s tests use `testdata/proto`.
+- The `urdr` package's tests are in `tests/`, which runs them on every
+  adapter; `cmd/protoc-gen-urdr`'s tests use `testdata/proto`.
 - After a dependency changes, run `mise run tidy`.
 
 ## Generated code
@@ -145,10 +149,12 @@ These rules are in docs/API.md; keep new API consistent with them:
   `cmd/protoc-gen-urdr` when the generated code is affected, and
   `examples/cart` so that it still uses the API as documented, and the
   `urdr new` templates (`cmd/urdr/starter`) when what they use changes.
-- Behaviour that touches the database is tested on both adapters: the
-  `urdr` package's tests, in `tests/`, run on PostgreSQL and on SQLite
-  (see `testStore` in `tests/account_test.go`), and each adapter has its
-  own tests.
+- Behaviour that touches the database is tested on every adapter: the
+  `urdr` package's tests, in `tests/`, run on PostgreSQL, on SQLite, and
+  on the default adapter with PostgreSQL and with MySQL (see `testStore`
+  in `tests/account_test.go`; the tests' SQL is PostgreSQL's, which
+  `tests/mysql_test.go` rewrites for MySQL), and each adapter has its own
+  tests. `mysqltest` gives each test its own database, as `pgtest` does.
   `pgtest.Pool` gives each test its own database, so tests call
   `t.Parallel()`. A test whose `Run` needs more connections than the
   default 8 (reactors in partitions) passes `pgtest.MaxConns`.

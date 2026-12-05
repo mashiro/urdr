@@ -21,7 +21,9 @@ on the use case, let the application choose.**
 - **The database sits behind an adapter**, so another database can be
   plugged in; supporting more than one is welcome but not required. The
   first adapter is **PostgreSQL**; a **SQLite** adapter serves an
-  application that runs as one process with its database in a file.
+  application that runs as one process with its database in a file; a
+  **default adapter** in portable SQL serves any other SQL database with
+  concurrent writers through a small dialect, **MySQL** first.
 - **Each read-model table chooses when it is updated**: in the command's
   transaction (a client reads its own writes at once) or in the background
   (it may lag).
@@ -152,7 +154,10 @@ the background work has caught up.
   higher position (guaranteed by the database adapter). Its table writes
   and its position update are one transaction. On PostgreSQL this means
   waiting for every older write transaction on the server to end, so a
-  long one delays background work (never skips it). On an event it cannot apply
+  long one delays background work (never skips it). The default adapter
+  (MySQL) instead numbers events once they have committed and reads them
+  in that order, so the order of the log is the order of commits, not of
+  positions, and nothing waits for a long transaction. On an event it cannot apply
   it stops and reports the error rather than skipping the event; an error
   that is temporary (the database's, or one the handler marks as
   unavailable) is retried with backoff, so it goes on by itself once the
@@ -295,7 +300,13 @@ Not built now; the design only keeps it open:
   while one announcement is being sent going together in the next, so
   that announcing does not make the commands of every process commit one
   at a time; a change left unannounced, by a process that stops before
-  announcing it or a failure to send, is noticed within a second.
+  announcing it or a failure to send, is noticed within a second. The
+  default adapter announces a process's changes within the process and
+  finds the others' by polling.
+- Where the adapter needs one process to do something for all (the
+  default adapter's numbering of committed events), any process can do it
+  and a row lock in the database decides which; locks held outside a
+  transaction only avoid doing work twice.
 - A due scheduled command is claimed by the process that runs it, so two
   processes do not both run it; a claim left by a process that stopped
   runs out after a minute.
@@ -315,7 +326,9 @@ again. A failure to decide (an outage, a lost race) is never recorded as
 a command's outcome. A backup is one consistent copy of the whole
 database, urdr's tables and the application's together; on PostgreSQL, a
 logical dump restored into another cluster needs its transaction ids
-moved past the dump's, which the adapter checks for when it migrates.
+moved past the dump's, which the adapter checks for when it migrates;
+the default adapter (MySQL) depends on nothing outside its tables, so a
+dump restores anywhere.
 [OPERATIONS.md](OPERATIONS.md) details all of it.
 
 ## Not in scope
