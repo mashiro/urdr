@@ -309,6 +309,23 @@ Not built now; the design only keeps it open:
   default adapter's numbering of committed events), any process can do it
   and a row lock in the database decides which; locks held outside a
   transaction only avoid doing work twice.
+- What is correct is decided by the transactions of the one database
+  that holds the events, and by nothing else: a follower's position
+  moves compare-and-set in the transaction of what its events made it
+  write, the sequencer holds the log's row, a claim is taken in the
+  transaction that reads it. Two parts work outside those transactions,
+  and only make things sooner or spare work, so each can be given to
+  another service (Redis, with `redisstore`) by an adapter that takes
+  it:
+
+  | Part | What it does | Its own | When it fails, loses or disagrees |
+  | --- | --- | --- | --- |
+  | Signal (`store.Signal`) | Carries what changed (events, a projection advancing, a schedule, a resume, a request, events waiting to be numbered) from the process that committed it to the others, after the commit | PostgreSQL: `NOTIFY`. Default adapter: within the process. SQLite: within the process (it takes no other) | The change is found by the next look at the database (every second on PostgreSQL, 100 ms on the default adapter): later, never lost |
+  | Leases (`store.Leases`) | Give a reactor's partition, and the default adapter's sequencing, to one process at a time | A lock of a database session | Two processes that both hold a lease do the work twice, and the database records it once: the other's transaction finds the position moved and rolls back. Reactions' side effects outside the database are repeated, as after any retry. While the service gives no answer, the adapter takes its database's locks |
+
+  What is correct only while no one else does it keeps the database's
+  locks whatever the Leases: a projection's batch (its transaction's
+  lock), a rebuild, `Migrate`.
 - A due scheduled command is claimed by the process that runs it, so two
   processes do not both run it; a claim left by a process that stopped
   runs out after a minute.

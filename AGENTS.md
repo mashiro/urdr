@@ -53,6 +53,15 @@ scripts in `mise-tasks/`.
   server instead. `mysqltest` starts a throwaway `mysqld` (from `PATH`,
   which mise sets) the same way, or uses the server whose
   go-sql-driver data source name `URDR_TEST_MYSQL_URL` holds.
+- `mise run test:redis [stores]`: runs `redisstore`'s tests and `./tests`
+  with `URDR_TEST_STORE=postgres-redis` and `mysql-redis` (the adapter
+  with `redisstore`'s Signal and Leases in place of its own;
+  `sqlstore-postgres-redis` works too), on a `redis-server` the task
+  installs for itself: Redis is not in `mise.toml`, and `test` and
+  `check` do not run this. `redistest` starts a throwaway `redis-server`
+  from `PATH` in each test binary that uses it, or uses the server
+  `URDR_TEST_REDIS_URL` names; without either, `redisstore`'s own tests
+  are skipped, so `go test ./...` needs no Redis.
 - `mise run bench [flags]`: runs the benchmarks of urdr's main paths
   (`tests/bench_test.go`) on PostgreSQL and on SQLite, each as a
   sub-benchmark. `test` and `check` do not run them.
@@ -88,7 +97,7 @@ The repository is one Go module, `github.com/mashiro/urdr`, tagged
 
 - An application gets only the dependencies of the packages it imports.
   Since Go 1.17's module graph pruning, a driver or the OpenTelemetry SDK
-  that only `postgres`, `sqlite`, `mysql` or `urdrotel` imports is not in the
+  that only `postgres`, `sqlite`, `mysql`, `redisstore` or `urdrotel` imports is not in the
   `go.mod` or `go.sum` of an application that does not import that
   package, and it is not downloaded or linked. It is still in the module
   graph (`go list -m all`), so it can raise the version of a module the
@@ -158,6 +167,14 @@ These rules are in docs/API.md; keep new API consistent with them:
   `pgtest.Pool` gives each test its own database, so tests call
   `t.Parallel()`. A test whose `Run` needs more connections than the
   default 8 (reactors in partitions) passes `pgtest.MaxConns`.
+- Correctness comes only from the transactions of the database that
+  holds the events (compare-and-set positions, the log's row lock, claims
+  taken in the transaction that reads them). A `store.Signal` and
+  `store.Leases`, the adapters' own or another service's (`redisstore`),
+  only make things sooner or spare work: when one fails, loses something
+  or gives two processes the same lease, things get slower, never wrong.
+  A change that relies on either for more than that is a bug;
+  `tests/components_test.go` runs the application with ones that fail.
 - Tests of background work use `urdrtest.Run` and `urdrtest.Settle`
   instead of sleeping.
 - Keep `mise run check` passing: lint, formatting, generated code and
