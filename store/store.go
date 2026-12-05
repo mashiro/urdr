@@ -13,8 +13,23 @@ import (
 	"unicode/utf8"
 )
 
-// Store is what a database adapter implements.
+// Store is what a database adapter implements, made of one interface for
+// each component.
 type Store interface {
+	Database
+	Events
+	Log
+	Followers
+	Rebuild
+	Overview
+	Timers
+	RequestQueue
+	Signal
+}
+
+// Database is the database that holds the events and the application's
+// inline read models.
+type Database interface {
 	// Migrate creates urdr's own tables and then, in the same transaction,
 	// runs also when it is not nil (the application's tables). It is safe
 	// to run concurrently and repeatedly: concurrent calls take turns.
@@ -24,6 +39,20 @@ type Store interface {
 	// queries.
 	DB() *sql.DB
 
+	// IsUniqueViolation reports whether an error from an inline projection
+	// is the database rejecting a duplicate unique value.
+	IsUniqueViolation(err error) bool
+
+	// IsTransient reports whether an error, e.g. from a projection's
+	// handler, is the database failing for a while (a lost connection, a
+	// deadlock, a serialization failure, a busy database) rather than
+	// refusing what was done: doing it again may succeed.
+	IsTransient(err error) bool
+}
+
+// Events stores the streams' events, their snapshots and the commands'
+// outcomes.
+type Events interface {
 	// Load returns a stream's events in the range, in version order, or
 	// newest first when r.Newest is set. It reads them while the sequence
 	// is ranged over, holding a connection until the loop ends; a failure
@@ -75,16 +104,29 @@ type Store interface {
 	// than the retention (0 keeps outcomes forever).
 	Outcome(ctx context.Context, key string, retention time.Duration) (Outcome, bool, error)
 
-	// IsUniqueViolation reports whether an error from an inline projection
-	// is the database rejecting a duplicate unique value.
-	IsUniqueViolation(err error) bool
+	// Purge deletes outcomes older than the retention.
+	Purge(ctx context.Context, retention time.Duration) error
+}
 
-	// IsTransient reports whether an error, e.g. from a projection's
-	// handler, is the database failing for a while (a lost connection, a
-	// deadlock, a serialization failure, a busy database) rather than
-	// refusing what was done: doing it again may succeed.
-	IsTransient(err error) bool
+// Log reads the events of every stream in the one order projections,
+// reactors and subscribers read them.
+type Log interface {
+	// ReadAfter reads up to limit events after the event at the position
+	// (from the first when it is 0), in the order Advance reads them, and
+	// reports whether committed events are held back
+	// (ErrUnknownPosition when no event has the position).
+	ReadAfter(ctx context.Context, position uint64, limit int) (records []Record, held bool, err error)
 
+	// ReadLatest reads the last limit events ReadAfter would read now, in
+	// its order, so that ReadAfter after the last of them reads every event
+	// after them.
+	ReadLatest(ctx context.Context, limit int) ([]Record, error)
+}
+
+// Followers moves projections and reactors along the log, records how far
+// each one is, what each fails on and the events each gave up on, and
+// carries out operators' answers to a failure.
+type Followers interface {
 	// Advance, in one transaction and exclusively for the projection: reads
 	// up to limit events after the projection's position, passes them to
 	// apply, and records the new position. It never passes over an event
@@ -122,25 +164,6 @@ type Store interface {
 	// no such event).
 	Reached(ctx context.Context, name string, position uint64) (bool, error)
 
-	// ReadAfter reads up to limit events after the event at the position
-	// (from the first when it is 0), in the order Advance reads them, and
-	// reports whether committed events are held back
-	// (ErrUnknownPosition when no event has the position).
-	ReadAfter(ctx context.Context, position uint64, limit int) (records []Record, held bool, err error)
-
-	// ReadLatest reads the last limit events ReadAfter would read now, in
-	// its order, so that ReadAfter after the last of them reads every event
-	// after them.
-	ReadLatest(ctx context.Context, limit int) ([]Record, error)
-
-	// Skip records, in a projection's or reactor's Advance transaction, an
-	// event it gave up on.
-	Skip(ctx context.Context, tx *sql.Tx, name string, position uint64, reason string) error
-
-	// Skipped returns the events the named projection or reactor gave up
-	// on, in position order.
-	Skipped(ctx context.Context, name string) ([]Skipped, error)
-
 	// RetryReaction, exclusively for the name as React is: passes the
 	// event the named reactor gave up on at the position (ErrNotSkipped when
 	// it did not) to react, with nothing written meanwhile, then in one
@@ -156,31 +179,6 @@ type Store interface {
 	// deleted since (then there is nothing to apply). An error from apply is
 	// returned as is, with nothing changed.
 	Retry(ctx context.Context, name string, position uint64, apply func(context.Context, *sql.Tx, Record) error) error
-
-	// Reset, in one transaction and exclusively for the projection: runs
-	// reset and forgets the projection's position, the events it skipped
-	// and its failure, so that it starts over from the first event, and
-	// announces NoticeResumed.
-	Reset(ctx context.Context, projection string, reset func(context.Context, *sql.Tx) error) error
-
-	// ReportFailure, exclusively for the projection or reactor partition f
-	// names as Advance is, records that it fails on the event at f.Position
-	// (0 when it is not known): it stopped on it, or it retries it. A
-	// failure recorded at the same position keeps its Since, and a stopped
-	// one is not replaced by one that did not stop. Nothing is recorded
-	// for an event it has passed, nor a stop on an event that is not the
-	// next it reads (it was reset, or passed it, meanwhile). It returns the
-	// failure recorded, or a zero Failure when it recorded none.
-	ReportFailure(ctx context.Context, f Failure) (Failure, error)
-
-	// Failures returns the failures recorded, by name.
-	Failures(ctx context.Context) ([]Failure, error)
-
-	// Resume forgets the named projection's stopped failure (ErrNotStopped
-	// when there is none), records it in the same transaction as a
-	// RequestResume by the actor that succeeded, at the failure's
-	// position, and announces NoticeResumed.
-	Resume(ctx context.Context, projection, actor string) error
 
 	// SkipFailed, in one transaction and exclusively for the projection as
 	// Advance is: when the projection fails on the event at the position
@@ -203,6 +201,64 @@ type Store interface {
 	// name by the actor that succeeded, and announces NoticeResumed.
 	SkipReaction(ctx context.Context, reactor, partition string, position uint64, actor string) error
 
+	// Seed, in one transaction, moves a reactor onto the names it records
+	// its positions under now (current: its own name, or its partitions'
+	// names) from the ones it last had, which it records: each current name
+	// goes on from the earliest position of those, unless it is already
+	// further on. The earlier names keep their positions, so that a process still running
+	// with them (a rolling deploy) goes on from where it was. When the
+	// reactor has no names recorded, the earlier ones are its name and its
+	// name followed by "#", but not current. It forgets the earlier names'
+	// failures. Seeding the names recorded does nothing.
+	Seed(ctx context.Context, reactor string, current []string) error
+
+	// Progress reports how far the named projection or reactor is.
+	Progress(ctx context.Context, name string) (Progress, error)
+
+	// Skip records, in a projection's or reactor's Advance transaction, an
+	// event it gave up on.
+	Skip(ctx context.Context, tx *sql.Tx, name string, position uint64, reason string) error
+
+	// Skipped returns the events the named projection or reactor gave up
+	// on, in position order.
+	Skipped(ctx context.Context, name string) ([]Skipped, error)
+
+	// ReportFailure, exclusively for the projection or reactor partition f
+	// names as Advance is, records that it fails on the event at f.Position
+	// (0 when it is not known): it stopped on it, or it retries it. A
+	// failure recorded at the same position keeps its Since, and a stopped
+	// one is not replaced by one that did not stop. Nothing is recorded
+	// for an event it has passed, nor a stop on an event that is not the
+	// next it reads (it was reset, or passed it, meanwhile). It returns the
+	// failure recorded, or a zero Failure when it recorded none.
+	ReportFailure(ctx context.Context, f Failure) (Failure, error)
+
+	// Failures returns the failures recorded, by name.
+	Failures(ctx context.Context) ([]Failure, error)
+
+	// Resume forgets the named projection's stopped failure (ErrNotStopped
+	// when there is none), records it in the same transaction as a
+	// RequestResume by the actor that succeeded, at the failure's
+	// position, and announces NoticeResumed.
+	Resume(ctx context.Context, projection, actor string) error
+}
+
+// Rebuild records which version of a projection's tables is built, and
+// builds them again: it empties them and starts the projection over, or
+// applies every event to them at once.
+type Rebuild interface {
+	// Reset, in one transaction and exclusively for the projection: runs
+	// reset and forgets the projection's position, the events it skipped
+	// and its failure, so that it starts over from the first event, and
+	// announces NoticeResumed.
+	Reset(ctx context.Context, projection string, reset func(context.Context, *sql.Tx) error) error
+
+	// Replay, in one transaction that holds back appends until it ends
+	// and exclusively for the projection as Reset is: runs reset, then
+	// passes every event of the stream types to apply, in the order
+	// Advance reads them, a batch at a time.
+	Replay(ctx context.Context, projection string, types []string, reset func(context.Context, *sql.Tx) error, apply func(context.Context, *sql.Tx, []Record) error) error
+
 	// ProjectionVersion returns, in the transaction, the version of the
 	// projection's tables that SetProjectionVersion recorded, and whether
 	// one is recorded.
@@ -211,13 +267,34 @@ type Store interface {
 	// SetProjectionVersion records, in the transaction, the version of the
 	// projection's tables.
 	SetProjectionVersion(ctx context.Context, tx *sql.Tx, projection string, v ProjectionVersion) error
+}
 
-	// Replay, in one transaction that holds back appends until it ends
-	// and exclusively for the projection as Reset is: runs reset, then
-	// passes every event of the stream types to apply, in the order
-	// Advance reads them, a batch at a time.
-	Replay(ctx context.Context, projection string, types []string, reset func(context.Context, *sql.Tx) error, apply func(context.Context, *sql.Tx, []Record) error) error
+// Overview keeps what the applications registered and counts the events
+// stored lately, for a console that reads the database.
+type Overview interface {
+	// Register records the entries, in one transaction: an entry with the
+	// kind, name and digest of one already recorded updates its Version
+	// and LastSeenAt instead. Data, Digest and Version are the caller's;
+	// the times are the adapter's.
+	Register(ctx context.Context, entries []RegistryEntry) error
 
+	// Registry returns every entry recorded, without its Data, by kind,
+	// name and when it was first seen.
+	Registry(ctx context.Context) ([]RegistryEntry, error)
+
+	// RegistryData sets the Data of the entries, recorded with their kinds,
+	// names and digests.
+	RegistryData(ctx context.Context, entries []RegistryEntry) error
+
+	// Activity counts the events stored since the time, by stream type,
+	// union case and the bucket of their time (its offset from since,
+	// divided by bucket), among the latest limit events.
+	Activity(ctx context.Context, since time.Time, bucket time.Duration, limit int) (Activity, error)
+}
+
+// Timers keeps scheduled commands and reactors' timers, and hands out the
+// due ones to one process at a time.
+type Timers interface {
 	// Schedule records a command to run when due; a key already scheduled
 	// keeps its first schedule.
 	Schedule(ctx context.Context, s Scheduled) error
@@ -263,48 +340,14 @@ type Store interface {
 	// named by the key.
 	CancelScheduled(ctx context.Context, key, actor string) error
 
-	// Seed, in one transaction, moves a reactor onto the names it records
-	// its positions under now (current: its own name, or its partitions'
-	// names) from the ones it last had, which it records: each current name
-	// goes on from the earliest position of those, unless it is already
-	// further on. The earlier names keep their positions, so that a process still running
-	// with them (a rolling deploy) goes on from where it was. When the
-	// reactor has no names recorded, the earlier ones are its name and its
-	// name followed by "#", but not current. It forgets the earlier names'
-	// failures. Seeding the names recorded does nothing.
-	Seed(ctx context.Context, reactor string, current []string) error
-
-	// Progress reports how far the named projection or reactor is.
-	Progress(ctx context.Context, name string) (Progress, error)
-
-	// Register records the entries, in one transaction: an entry with the
-	// kind, name and digest of one already recorded updates its Version
-	// and LastSeenAt instead. Data, Digest and Version are the caller's;
-	// the times are the adapter's.
-	Register(ctx context.Context, entries []RegistryEntry) error
-
-	// Registry returns every entry recorded, without its Data, by kind,
-	// name and when it was first seen.
-	Registry(ctx context.Context) ([]RegistryEntry, error)
-	// RegistryData sets the Data of the entries, recorded with their kinds,
-	// names and digests.
-	RegistryData(ctx context.Context, entries []RegistryEntry) error
-
 	// Overdue counts the scheduled commands that are due and not yet run.
 	Overdue(ctx context.Context) (int, error)
+}
 
-	// Activity counts the events stored since the time, by stream type,
-	// union case and the bucket of their time (its offset from since,
-	// divided by bucket), among the latest limit events.
-	Activity(ctx context.Context, since time.Time, bucket time.Duration, limit int) (Activity, error)
-
-	// Listen calls notify with NoticeListening once it is listening, then
-	// with what changed, until ctx ends or the connection fails.
-	Listen(ctx context.Context, notify func(Notice)) error
-
-	// Purge deletes outcomes older than the retention.
-	Purge(ctx context.Context, retention time.Duration) error
-
+// RequestQueue keeps the work requested of the processes running the
+// application (rebuilding a projection, retrying a skipped event) and
+// hands each one to one process.
+type RequestQueue interface {
 	// Request records a request for the work r names (Kind, Name, Position
 	// and Actor), pending, returns its id, and announces NoticeRequested.
 	Request(ctx context.Context, r Request) (uint64, error)
@@ -335,6 +378,14 @@ type Store interface {
 	// PurgeRequests deletes the requests that finished or expired, made
 	// longer ago than the age.
 	PurgeRequests(ctx context.Context, age time.Duration) error
+}
+
+// Signal tells the processes what changed, as Notices, so that they need
+// not wait to poll for it.
+type Signal interface {
+	// Listen calls notify with NoticeListening once it is listening, then
+	// with what changed, until ctx ends or the connection fails.
+	Listen(ctx context.Context, notify func(Notice)) error
 }
 
 // RecordTimeout bounds how long React takes to record what react was done
