@@ -20,7 +20,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr/internal/engine"
-	"github.com/mashiro/urdr/internal/reacttest"
+	"github.com/mashiro/urdr/internal/testreact"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -502,7 +502,7 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, test *testReactio
 // and the codes to reject commands with, by their message's full name.
 type testReaction struct {
 	rejections map[string]connect.Code
-	sent       []reacttest.Sent
+	sent       []testreact.Sent
 }
 
 // record records a command a reaction sent.
@@ -511,7 +511,7 @@ func (t *testReaction) record(command string, cmd proto.Message) error {
 	if err != nil {
 		return err
 	}
-	t.sent = append(t.sent, reacttest.Sent{Command: command, Data: data})
+	t.sent = append(t.sent, testreact.Sent{Command: command, Data: data})
 	return nil
 }
 
@@ -524,15 +524,15 @@ func (t *testReaction) rejection(command string) *connect.Error {
 }
 
 func init() {
-	reacttest.React = func(ctx context.Context, reactor, stream any, rec store.Record, rejections map[string]connect.Code) reacttest.Result {
+	testreact.React = func(ctx context.Context, reactor, stream any, rec store.Record, rejections map[string]connect.Code) testreact.Result {
 		r := reactor.(*Reactor)
 		rec.Stream.Type = stream.(interface{ streamType() string }).streamType()
 		if len(r.handlers[rec.Stream.Type]) == 0 {
-			return reacttest.Result{Err: fmt.Errorf("%w: reactor %s has no handler for %s events", reacttest.ErrNoHandler, r.name, rec.Stream.Type)}
+			return testreact.Result{Err: fmt.Errorf("%w: reactor %s has no handler for %s events", testreact.ErrNoHandler, r.name, rec.Stream.Type)}
 		}
 		test := &testReaction{rejections: rejections}
 		c, err := r.react(ctx, rec, test)
-		out := reacttest.Result{Sent: test.sent, Err: err}
+		out := testreact.Result{Sent: test.sent, Err: err}
 		if err != nil {
 			return out
 		}
@@ -540,7 +540,7 @@ func init() {
 		for _, name := range slices.Sorted(maps.Keys(c.timers)) {
 			ch := c.timers[name]
 			_, command, id, _ := store.ParseTimer(name)
-			t := reacttest.Timer{ID: id, Command: command, Canceled: ch.Schedule == nil}
+			t := testreact.Timer{ID: id, Command: command, Canceled: ch.Schedule == nil}
 			if ch.Schedule != nil {
 				t.Due, t.Data = ch.Schedule.Due, ch.Schedule.Data
 			}

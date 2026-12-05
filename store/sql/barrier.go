@@ -1,4 +1,4 @@
-package sqlstore
+package sql
 
 import (
 	"context"
@@ -33,7 +33,7 @@ import (
 // first to get the gate's row adds the open row in their place.
 
 // errGated is the barrier being closed: appends wait for the gate.
-var errGated = errors.New("sqlstore: appends are held back")
+var errGated = errors.New("store/sql: appends are held back")
 
 // enter makes the transaction one that appends: it holds the barrier's
 // latest row until it ends. It is errGated while appends are held back.
@@ -53,7 +53,7 @@ func (s *Store) enter(ctx context.Context, tx *sql.Tx) error {
 		}
 		return nil
 	}
-	return errors.New("sqlstore: urdr_barrier has no row: run Migrate")
+	return errors.New("store/sql: urdr_barrier has no row: run Migrate")
 }
 
 // awaitGate waits until whatever holds appends back has ended, and opens

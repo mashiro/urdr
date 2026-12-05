@@ -15,9 +15,9 @@ import (
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/mysql"
 	"github.com/mashiro/urdr/store/postgres"
-	"github.com/mashiro/urdr/store/postgres/pgtest"
+	"github.com/mashiro/urdr/store/postgres/postgrestest"
+	urdrsql "github.com/mashiro/urdr/store/sql"
 	"github.com/mashiro/urdr/store/sqlite/sqlitetest"
-	"github.com/mashiro/urdr/store/sqlstore"
 )
 
 // Account is the domain urdr's tests run on.
@@ -74,31 +74,31 @@ func (a Account) Withdraw(_ context.Context, cmd *testv1.WithdrawRequest) ([]*te
 
 // testStore returns a fresh database for the test, and a way to open
 // stores on it, as URDR_TEST_STORE says: SQLite (sqlite), the default
-// adapter on PostgreSQL (sqlstore-postgres) or on MySQL (mysql), else the
+// adapter on PostgreSQL (sql-postgres) or on MySQL (mysql), else the
 // PostgreSQL adapter; with -redis after it, with coord/redis's Signal and
 // Leases.
-func testStore(t *testing.T, opts ...pgtest.Option) (*sql.DB, func() store.Store) {
+func testStore(t *testing.T, opts ...postgrestest.Option) (*sql.DB, func() store.Store) {
 	t.Helper()
 	return testStoreWith(t, testComponents(t), opts...)
 }
 
 // testStoreWith is testStore with the stores' Signal and Leases, which
 // the SQLite adapter does not take.
-func testStoreWith(t *testing.T, c components, opts ...pgtest.Option) (*sql.DB, func() store.Store) {
+func testStoreWith(t *testing.T, c components, opts ...postgrestest.Option) (*sql.DB, func() store.Store) {
 	t.Helper()
 	switch storeKind() {
 	case "sqlite":
 		path := filepath.Join(t.TempDir(), "urdr.db")
 		return sqlitetest.Open(t, path).DB(), func() store.Store { return sqlitetest.Open(t, path) }
-	case "sqlstore-postgres":
-		db := stdlib.OpenDBFromPool(pgtest.Pool(t, opts...))
+	case "sql-postgres":
+		db := stdlib.OpenDBFromPool(postgrestest.Pool(t, opts...))
 		t.Cleanup(func() { _ = db.Close() })
-		return db, func() store.Store { return sqlstore.New(db, postgres.Dialect, c.sqlstore()...) }
+		return db, func() store.Store { return urdrsql.New(db, postgres.Dialect, c.urdrsql()...) }
 	case "mysql":
 		db := mysqlDB(t, opts...)
-		return db, func() store.Store { return mysql.New(db, c.sqlstore()...) }
+		return db, func() store.Store { return mysql.New(db, c.urdrsql()...) }
 	}
-	pool := pgtest.Pool(t, opts...)
+	pool := postgrestest.Pool(t, opts...)
 	return postgres.New(pool).DB(), func() store.Store { return postgres.New(pool, c.postgres()...) }
 }
 
@@ -122,13 +122,13 @@ func newFixture(t *testing.T, opts ...urdr.Option) *fixture {
 
 // newFixtureOn is newFixture on a pool configured by pgOpts, for tests
 // whose Run needs more connections than the default pool has.
-func newFixtureOn(t *testing.T, pgOpts []pgtest.Option, opts ...urdr.Option) *fixture {
+func newFixtureOn(t *testing.T, pgOpts []postgrestest.Option, opts ...urdr.Option) *fixture {
 	t.Helper()
 	return newFixtureWith(t, testComponents(t), pgOpts, opts...)
 }
 
 // newFixtureWith is newFixtureOn with the stores' Signal and Leases.
-func newFixtureWith(t *testing.T, c components, pgOpts []pgtest.Option, opts ...urdr.Option) *fixture {
+func newFixtureWith(t *testing.T, c components, pgOpts []postgrestest.Option, opts ...urdr.Option) *fixture {
 	t.Helper()
 	db, another := testStoreWith(t, c, pgOpts...)
 	app := urdr.New(another(), opts...)

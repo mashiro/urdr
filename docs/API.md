@@ -1335,11 +1335,13 @@ snapshotted.
 ## 9. Telemetry
 
 urdr reports through the OpenTelemetry API, to the global providers unless
-an extension gives others. Setting the SDK up is the `urdrotel`
-extension's, so an application not using it does not depend on the SDK:
+an extension gives others. Setting the SDK up is the `otel`
+extension's (`github.com/mashiro/urdr/otel`), so an application not using
+it does not depend on the SDK. A file that also imports OpenTelemetry's
+`otel` imports urdr's as `urdrotel`:
 
 ```go
-app := urdr.New(store, urdr.WithExtensions(urdrotel.New(urdrotel.WithServiceName("cart"))))
+app := urdr.New(store, urdr.WithExtensions(otel.New(otel.WithServiceName("cart"))))
 ```
 
 When `app.Serve` starts (or `app.StartExtensions`, §10), the extension:
@@ -1358,7 +1360,7 @@ When `app.Serve` starts (or `app.StartExtensions`, §10), the extension:
 It traces and measures each RPC (`otelconnect`) outside the application's
 interceptors, and when `Serve` returns it flushes what is buffered.
 
-| `urdrotel` option | Does |
+| `otel` option | Does |
 | --- | --- |
 | `WithServiceName(name)` | Names the service; `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` override it |
 | `WithTracerProvider(tp)`, `WithMeterProvider(mp)`, `WithLoggerProvider(lp)` | Sends that signal to the provider instead of setting it up |
@@ -1398,7 +1400,7 @@ reported by the process it happens in; `Progress.Stopped`, and `stopped`
 in the admin API, tells them apart) and `urdr.skipped`; and
 `urdr.scheduled.overdue` counts scheduled commands due and not yet run.
 They are read from the database when collected. urdr logs through `slog`;
-bridging `slog` to OpenTelemetry (as `urdrotel` does) puts the logs in the
+bridging `slog` to OpenTelemetry (as `otel` does) puts the logs in the
 traces they belong to: what it logs of a scheduled command's outcome is in
 the `urdr.scheduled` span's. Instrumenting pgx (`otelpgx`) is the application's
 choice; the example does it.
@@ -1825,7 +1827,7 @@ func main() {
 	pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
 	// ...
 	app := urdr.New(postgres.New(pool),
-		urdr.WithExtensions(urdrotel.New(urdrotel.WithServiceName("cart"))), // OpenTelemetry (§9)
+		urdr.WithExtensions(otel.New(otel.WithServiceName("cart"))), // OpenTelemetry (§9)
 	)
 	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
 	urdr.On(urdr.NewInline(app, "cart_lines", urdr.WithSchema(linesSchema, "cart_lines")), carts, projectCartLines)
@@ -1938,7 +1940,7 @@ records a new one, which is then the one in use.
 ### Extensions
 
 An extension adds to an App what urdr leaves to other packages, as
-`urdrotel` adds OpenTelemetry. It is a function `urdr.New` calls with an
+`otel` adds OpenTelemetry. It is a function `urdr.New` calls with an
 `*urdr.Extender`, through which it sets the tracer and meter providers
 urdr reports to, adds Connect interceptors around every RPC (outside the
 application's, in the order the extensions were given), and registers what
@@ -1957,7 +1959,7 @@ func Audit(log *AuditLog) urdr.Extension {
 	}
 }
 
-app := urdr.New(store, urdr.WithExtensions(urdrotel.New(), Audit(auditLog)))
+app := urdr.New(store, urdr.WithExtensions(otel.New(), Audit(auditLog)))
 ```
 
 `app.Serve` starts the extensions in order before serving and stops them
@@ -2015,9 +2017,9 @@ app := urdr.New(store)
 
 | Option | With it | Without it |
 | --- | --- | --- |
-| `mysql.WithSignal`, `sqlstore.WithSignal` | Another process's changes arrive at once, and the process that numbers events hears of another's commit at once | Another process's changes are found within 100 ms, its events numbered within 50 ms |
+| `mysql.WithSignal`, `urdrsql.WithSignal` | Another process's changes arrive at once, and the process that numbers events hears of another's commit at once | Another process's changes are found within 100 ms, its events numbered within 50 ms |
 | `postgres.WithSignal` | No `NOTIFY` after commits (PostgreSQL commits notifying transactions one at a time, server-wide) and no connection kept for `LISTEN` | `NOTIFY`/`LISTEN` |
-| `mysql.WithLeases`, `sqlstore.WithLeases` | A reactor's partition while it reacts, and the sequencer, keep no database connection for their lock | A session lock each, on a connection of its own |
+| `mysql.WithLeases`, `urdrsql.WithLeases` | A reactor's partition while it reacts, and the sequencer, keep no database connection for their lock | A session lock each, on a connection of its own |
 | `postgres.WithLeases` | A reactor's partition holds no advisory lock of a session while it reacts; recording a reaction takes the lock in its transaction instead: one more statement in the transaction of what the reaction writes, and with nothing to write, a statement sent together with the position's, in the same round trip | A session's advisory lock while it reacts |
 
 The options are the adapters', not `urdr.New`'s: the adapter is what
@@ -2165,11 +2167,11 @@ handlers call `Execute`, read a stream or schedule with `ScheduleAt`
 needs an App with a store.
 
 Projections, reactors and queries are tested against a real database:
-`pgtest.Pool(t)` (package `store/postgres/pgtest`) creates an empty PostgreSQL
+`postgrestest.Pool(t)` (package `store/postgres/postgrestest`) creates an empty PostgreSQL
 database for the test and drops it afterwards, on the server
 `URDR_TEST_POSTGRES_URL` names or else on a
 [pgmem](https://github.com/shibukawa/pgmem) server (PostgreSQL in memory)
-that the test binary starts from the `pgmem` command on PATH (`pgtest.MaxConns(n)` for a test whose `Run` needs more
+that the test binary starts from the `pgmem` command on PATH (`postgrestest.MaxConns(n)` for a test whose `Run` needs more
 than its 8 connections, such as reactors in partitions), and `sqlitetest.Store(t)` (package `store/sqlite/sqlitetest`) an
 empty SQLite file, for an application on SQLite or SQL both understand; `urdrtest.Run(t, app)` runs the background work until the
 test ends (`urdrtest.RunContext(ctx, t, app)` with ctx's values, such as
@@ -2213,7 +2215,7 @@ that the test binary starts), with `redistest.Prefix(t)` for
 | A page's token holds another key than the next page reads | compiler (`Paginate[T, K]`: `fetch` takes `*K`, `key` returns `K`) |
 | A handler is given another `Load`'s input | compiler (`Load[C, I]`, `DecideWith[S, E, C, I]`) |
 | An admin server option given to the application's server (`AdminStreams`, `AllowHosts`, `admin.Authenticate`), or `RunWith`, `CORS` or `AdminServer` to the admin server | compiler (`ServeOption`, `AdminOption`) |
-| A Signal or Leases given to an adapter that takes none (`sqlite`), or one adapter's option to another | compiler (`postgres.Option`, `mysql.Option` (`sqlstore.Option`); `sqlite` has no such option) |
+| A Signal or Leases given to an adapter that takes none (`sqlite`), or one adapter's option to another | compiler (`postgres.Option`, `mysql.Option` (`urdrsql.Option`); `sqlite` has no such option) |
 | A lease's lifetime given to the Redis signal | compiler (`urdrredis.WithTTL` is a `LeasesOption`) |
 | An event left out of a `switch` | `exhaustive` linter |
 
@@ -2226,7 +2228,7 @@ Everything is one Go module, `github.com/mashiro/urdr`. An application
 gets only the dependencies of the packages it imports: the database
 drivers, the Redis client, the Kafka client and the OpenTelemetry SDK
 come with `store/postgres`, `store/sqlite`, `store/mysql`, `coord/redis`,
-`publish/redis`, `publish/kafka` and `urdrotel`. A contract is a package
+`publish/redis`, `publish/kafka` and `otel`. A contract is a package
 and its implementations are the packages under it: `store`, the database
 that holds the events, with its adapters; `coord`, a Signal and Leases,
 with `coord/redis`; `publish`, publishing the events to a broker, with
@@ -2248,9 +2250,9 @@ with `coord/redis`; `publish`, publishing the events to a broker, with
 | `github.com/mashiro/urdr/internal/adminsvc` | `AdminService` over a store, shared by the admin server and `admin.Standalone` |
 | `github.com/mashiro/urdr/internal/relay` | What the adapters share for a `coord.Signal` and `coord.Leases` given to them: publishing off the committing goroutine, waiting for the Signal to listen and listening again after a failure, waiting for a lease, a second for each call, the database's locks while the leases fail |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService`, `AdminService` and the options |
-| `github.com/mashiro/urdr/store/sqlstore` | The default adapter, for a SQL database with concurrent writers that speaks a `Dialect` (§13): `New`, `Store`, `Dialect`, `Querier`, `Option`, `WithSequenceAfter`, `WithSignal`, `WithLeases`, and `Rebuilder` with `Shadow` for a database whose DDL commits |
+| `github.com/mashiro/urdr/store/sql` | The default adapter, for a SQL database with concurrent writers that speaks a `Dialect` (§13), imported under another name beside `database/sql` (`urdrsql`): `New`, `Store`, `Dialect`, `Querier`, `Option`, `WithSequenceAfter`, `WithSignal`, `WithLeases`, and `Rebuilder` with `Shadow` for a database whose DDL commits |
 | `github.com/mashiro/urdr/store/postgres` | The PostgreSQL adapter (pgx): `New`, `Store`, `Option`, `WithSignal`, `WithLeases`; `ErrTxIDsBehind`; `Dialect`, PostgreSQL for the default adapter |
-| `github.com/mashiro/urdr/store/postgres/pgtest` | An empty PostgreSQL database per test, on a pgmem server or the server `URDR_TEST_POSTGRES_URL` names |
+| `github.com/mashiro/urdr/store/postgres/postgrestest` | An empty PostgreSQL database per test, on a pgmem server or the server `URDR_TEST_POSTGRES_URL` names |
 | `github.com/mashiro/urdr/store/mysql` | The MySQL adapter (go-sql-driver/mysql), the default adapter with MySQL's dialect: `Open`, `Connector`, `New`, `Store`, `Dialect`; `Option` (the default adapter's), `WithSignal`, `WithLeases`, `WithSequenceAfter`; and `RebuildPrefix`, which begins the names of the databases a database's projections are rebuilt in |
 | `github.com/mashiro/urdr/store/mysql/mysqltest` | An empty MySQL database per test, on a throwaway `mysqld` or the server `URDR_TEST_MYSQL_URL` names: `Open`, `OpenDSN`, `DSN` |
 | `github.com/mashiro/urdr/store/sqlite` | The SQLite adapter (modernc.org/sqlite) |
@@ -2259,12 +2261,12 @@ with `coord/redis`; `publish`, publishing the events to a broker, with
 | `github.com/mashiro/urdr/coord/redis/redistest` | A Redis for tests, a throwaway `redis-server` or the server `URDR_TEST_REDIS_URL` names: `Client`, `URL`, `Prefix` |
 | `github.com/mashiro/urdr/publish/kafka` | A `publish.Publisher` to a Kafka topic (twmb/franz-go): `New` |
 | `github.com/mashiro/urdr/publish/redis` | A `publish.Publisher` to a Redis stream (redis/go-redis v9), imported under another name beside go-redis (`urdrredis`): `New`, `Option`, `WithMaxLen`, and the entries' fields (`FieldID`, `FieldKey`, `FieldValue`) |
-| `github.com/mashiro/urdr/urdrotel` | The OpenTelemetry extension: `New` and its options (§9), with the SDK and exporters |
+| `github.com/mashiro/urdr/otel` | The OpenTelemetry extension, imported under another name beside OpenTelemetry's `otel` (`urdrotel`): `New` and its options (§9), with the SDK and exporters |
 | `github.com/mashiro/urdr/tests` | The `urdr` package's tests, on every adapter |
 | `github.com/mashiro/urdr/examples/cart` | The shopping-cart example |
 
 An application imports `github.com/mashiro/urdr` and the adapter it uses,
-and `urdrotel` only when it wants the OpenTelemetry SDK set up for it (§9).
+and `otel` only when it wants the OpenTelemetry SDK set up for it (§9).
 
 ## 13. The adapter contract
 
@@ -2274,7 +2276,7 @@ one interface for each component: `Database`, `Events`, `Log`, `Followers`,
 `Rebuild`, `Overview`, `Timers`, `RequestQueue` and `Notices`. It is a public
 package so that adapters for other databases can live outside this module.
 An adapter for a SQL database with concurrent writers need not implement
-it: `store/sqlstore` does, for a `Dialect` ("The default adapter" below).
+it: `store/sql` does, for a `Dialect` ("The default adapter" below).
 
 - Create urdr's tables, safely when several processes start at once, and
   pass the same transaction to the application; give the database to the
@@ -2372,7 +2374,7 @@ same transaction, preserving command IDs and their original outcomes.
 
 Two parts of an adapter work outside its database's transactions, and an
 adapter may take either from another service: `postgres`, `mysql` and
-`sqlstore` do (`WithSignal`, `WithLeases`), `sqlite`, for one process,
+`store/sql` do (`WithSignal`, `WithLeases`), `sqlite`, for one process,
 does not. Their contract is the package `coord`, apart from `store`,
 since what implements it is not a database that holds events
 (`coord/redis` is Redis). The rule for both is the same: correctness
@@ -2434,7 +2436,7 @@ type Lease interface {
 - An adapter takes Leases only where two holders at once are harmless:
   what the work records is recorded compare-and-set in the database, so
   the second holder's transaction finds the position moved and rolls
-  back. `postgres` and `sqlstore` both record a reactor's position that
+  back. `postgres` and `store/sql` both record a reactor's position that
   way, from the place its events were read after; `RetryReaction`
   forgets the skipped event in the transaction of its write and the
   second finds nothing to forget.
@@ -2482,19 +2484,21 @@ that accepts connections and never answers.
 
 ### The default adapter
 
-`store/sqlstore` implements the whole contract in portable SQL, for any
+`store/sql` implements the whole contract in portable SQL, for any
 SQL database with concurrent writers, row locks (`FOR UPDATE`, `FOR
 SHARE`, `SKIP LOCKED`, `NOWAIT`), lateral joins and transactions at READ
 COMMITTED:
 
 ```go
-s := sqlstore.New(db, dialect) // db is a *sql.DB
+import urdrsql "github.com/mashiro/urdr/store/sql" // beside database/sql
+
+s := urdrsql.New(db, dialect) // db is a *sql.DB
 app := urdr.New(s)
 ```
 
 The `postgres` and `sqlite` adapters are written for their databases and
 are the faster ones there; `postgres.Dialect` exists so that the default
-adapter is tested on a second database (`sqlstore.New(db,
+adapter is tested on a second database (`urdrsql.New(db,
 postgres.Dialect)` with pgx's `database/sql` driver), and `mysql` is the
 default adapter with MySQL's dialect:
 

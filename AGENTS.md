@@ -46,10 +46,10 @@ they are scripts in `mise-tasks/`.
 - `mise run check`: everything (lint, generated-code check, breaking-change
   check, tests). Run it before calling a change done.
 - `mise run test [packages]`: runs `go test ./...`, then `./tests` again
-  with `URDR_TEST_STORE=sqlite`, `sqlstore-postgres` (the default adapter,
-  `store/sqlstore`, on PostgreSQL), `mysql`, and `postgres-redis` and
+  with `URDR_TEST_STORE=sqlite`, `sql-postgres` (the default adapter,
+  `store/sql`, on PostgreSQL), `mysql`, and `postgres-redis` and
   `mysql-redis` (the adapter with `coord/redis`'s Signal and Leases in
-  place of its own). `pgtest` starts a pgmem
+  place of its own). `postgrestest` starts a pgmem
   server (PostgreSQL in memory) in each test binary that uses it, so plain
   `go test` works too; with `URDR_TEST_POSTGRES_URL` set it uses that
   server instead. `mysqltest` starts a throwaway `mysqld` (from `PATH`,
@@ -63,7 +63,7 @@ they are scripts in `mise-tasks/`.
 - `mise run test:redis [stores]`: only the part of `test` that needs
   Redis: `coord/redis`'s and `publish/redis`'s tests, and `./tests` with
   `URDR_TEST_STORE=postgres-redis` and `mysql-redis`, or with the stores
-  named (`sqlstore-postgres-redis` works too).
+  named (`sql-postgres-redis` works too).
 - `mise run bench [flags]`: runs the benchmarks of urdr's main paths
   (`tests/bench_test.go`) on PostgreSQL and on SQLite, each as a
   sub-benchmark. `test` and `check` do not run them.
@@ -99,19 +99,34 @@ The repository is one Go module, `github.com/mashiro/urdr`, tagged
 
 - A contract is a package and its implementations are the packages
   under it, as `image/png` is under `image`: `store` (the database that
-  holds the events) with `store/sqlstore`, `store/postgres`,
+  holds the events) with `store/sql`, `store/postgres`,
   `store/mysql` and `store/sqlite`; `coord` (Signal and Leases) with
   `coord/redis`; `publish` (a Publisher, which a relay publishes the
   events to a message broker with) with `publish/kafka` and
   `publish/redis`. Each implementation's test helper is under it
-  (`store/postgres/pgtest`, `coord/redis/redistest`); `publish/redis`'s
-  tests use `redistest`, and `publish/kafka`'s a Kafka cluster in the
-  test's process (franz-go's `kfake`).
+  (`store/postgres/postgrestest`, `coord/redis/redistest`);
+  `publish/redis`'s tests use `redistest`, and `publish/kafka`'s a Kafka
+  cluster in the test's process (franz-go's `kfake`).
+- Packages are named by one rule:
+  - A package is named for what it provides, without the module's name
+    (`admin`, `otel`).
+  - An implementation is under its contract's package, without a suffix
+    (`store/postgres`, `store/sql`, as `image/png`).
+  - A test helper for a package X is `X/Xtest`, under it
+    (`store/postgres/postgrestest`, as `net/http/httptest`); `urdrtest`
+    is the root package's.
+  - A back channel between tests and the code is `internal/test<what>`
+    (`internal/testreact`, as the standard library's `internal/testlog`).
+  - A name may be that of a package used beside it (go-redis's `redis`,
+    `database/sql`, OpenTelemetry's `otel`). A file that imports both
+    names urdr's `urdr<name>`: `urdrredis` for `coord/redis`,
+    `urdrsql "github.com/mashiro/urdr/store/sql"` and
+    `urdrotel "github.com/mashiro/urdr/otel"`.
 - An application gets only the dependencies of the packages it imports.
   Since Go 1.17's module graph pruning, a driver, the Redis client, the
   Kafka client or the OpenTelemetry SDK that only `store/postgres`,
   `store/sqlite`, `store/mysql`, `coord/redis`, `publish/redis`,
-  `publish/kafka` or `urdrotel` imports is not in the
+  `publish/kafka` or `otel` imports is not in the
   `go.mod` or `go.sum` of an application that does not import that
   package, and it is not downloaded or linked. It is still in the module
   graph (`go list -m all`), so it can raise the version of a module the
@@ -178,10 +193,10 @@ These rules are in docs/API.md; keep new API consistent with them:
   on the default adapter with PostgreSQL and with MySQL (see `testStore`
   in `tests/account_test.go`; the tests' SQL is PostgreSQL's, which
   `tests/mysql_test.go` rewrites for MySQL), and each adapter has its own
-  tests. `mysqltest` gives each test its own database, as `pgtest` does.
-  `pgtest.Pool` gives each test its own database, so tests call
+  tests. `mysqltest` gives each test its own database, as `postgrestest`
+  does. `postgrestest.Pool` gives each test its own database, so tests call
   `t.Parallel()`. A test whose `Run` needs more connections than the
-  default 8 (reactors in partitions) passes `pgtest.MaxConns`.
+  default 8 (reactors in partitions) passes `postgrestest.MaxConns`.
 - Correctness comes only from the transactions of the database that
   holds the events (compare-and-set positions, the log's row lock, claims
   taken in the transaction that reads them). A `coord.Signal` and
@@ -207,7 +222,7 @@ These rules are in docs/API.md; keep new API consistent with them:
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/):
   a subject `<type>(<scope>): <summary>`, with the type `feat`, `fix`,
   `docs`, `refactor`, `test`, `build`, `ci` or `chore`, an optional scope
-  naming the package (`feat(urdrotel): ...`), and the summary in the
+  naming the package (`feat(otel): ...`), and the summary in the
   imperative saying what changed ("feat: add OnEvent and ReactTo for one
   event of a union"); then a body explaining why, wrapped at about 72
   columns. Mark a change with `!` only when it would need a major

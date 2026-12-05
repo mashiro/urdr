@@ -243,7 +243,7 @@ snapshots are ignored and the state is rebuilt from events.
 ## 8. Telemetry
 
 urdr reports spans and metrics through the OpenTelemetry API. An
-extension, urdrotel, sets the SDK up when the application starts serving:
+extension, the `otel` package, sets the SDK up when the application starts serving:
 traces, metrics and logs go over OTLP as the standard `OTEL_*` environment
 variables say, each RPC is traced, and the application can bring its own
 providers or set the SDK up itself. Without the extension urdr does not
@@ -320,7 +320,7 @@ is them on Redis.
   announcing it or a failure to send, is noticed within a second. The
   default adapter, by itself, announces a process's changes within the
   process and finds the others' by polling; given a Signal
-  (`mysql.WithSignal`, `sqlstore.WithSignal`), it announces them
+  (`mysql.WithSignal`, `store/sql`'s `WithSignal`), it announces them
   through the Signal to every process, its own included, and polls for
   what the Signal lost.
 - Where the adapter needs one process to do something for all (the
@@ -335,7 +335,7 @@ is them on Redis.
   and only make things sooner or spare work, so each can be given to
   another service by an adapter that takes it (`postgres.WithSignal`,
   `postgres.WithLeases`, `mysql.WithSignal`, `mysql.WithLeases`, and
-  `sqlstore`'s). Their contract is the package `coord`, apart from the
+  `store/sql`'s). Their contract is the package `coord`, apart from the
   database's (`store`), and `coord/redis` is both on Redis:
 
   | Part | What it does | Its own | When it fails, loses or disagrees |

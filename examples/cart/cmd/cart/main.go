@@ -3,7 +3,7 @@
 // ADDR (":8080" by default), and AdminService, with gRPC reflection and the
 // web console, at 127.0.0.1:9090. It sends traces,
 // metrics and logs over OTLP as the OTEL_* environment variables say
-// (urdrotel).
+// (urdr's otel package).
 package main
 
 import (
@@ -21,10 +21,10 @@ import (
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/examples/cart"
+	"github.com/mashiro/urdr/otel"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/sqlite"
-	"github.com/mashiro/urdr/urdrotel"
 )
 
 func main() {
@@ -37,7 +37,7 @@ func main() {
 	}
 	defer closeStore()
 	app, services, err := cart.New(ctx, s,
-		urdr.WithExtensions(urdrotel.New(urdrotel.WithServiceName("urdr-example-cart"))))
+		urdr.WithExtensions(otel.New(otel.WithServiceName("urdr-example-cart"))))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -58,8 +58,8 @@ func openStore(ctx context.Context, url string) (store.Store, func(), error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		// The queries' spans go to the global tracer provider, which urdrotel
-		// sets up when app.Serve starts.
+		// The queries' spans go to the global tracer provider, which urdr's
+		// otel extension sets up when app.Serve starts.
 		cfg.ConnConfig.Tracer = otelpgx.NewTracer()
 		pool, err := pgxpool.NewWithConfig(ctx, cfg)
 		if err != nil {

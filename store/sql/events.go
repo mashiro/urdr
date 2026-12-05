@@ -1,4 +1,4 @@
-package sqlstore
+package sql
 
 import (
 	"cmp"
@@ -347,7 +347,7 @@ func (s *Store) insertEvents(ctx context.Context, tx *sql.Tx, w store.Write, tra
 		}
 		i := int(uint64(version) - w.Expected - 1)
 		if i < 0 || i >= len(records) {
-			return nil, fmt.Errorf("sqlstore: read back version %d of %s", version, w.Stream)
+			return nil, fmt.Errorf("store/sql: read back version %d of %s", version, w.Stream)
 		}
 		records[i].Position = uint64(position)
 		n++
@@ -356,7 +356,7 @@ func (s *Store) insertEvents(ctx context.Context, tx *sql.Tx, w store.Write, tra
 		return nil, err
 	}
 	if n != len(records) {
-		return nil, fmt.Errorf("sqlstore: read back %d of the %d events inserted into %s", n, len(records), w.Stream)
+		return nil, fmt.Errorf("store/sql: read back %d of the %d events inserted into %s", n, len(records), w.Stream)
 	}
 	return records, nil
 }

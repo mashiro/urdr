@@ -10,7 +10,7 @@ import (
 	"github.com/mashiro/urdr/examples/cart"
 	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
 	"github.com/mashiro/urdr/store/postgres"
-	"github.com/mashiro/urdr/store/postgres/pgtest"
+	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
 // Generated constructors accept authorization options without custom RPC
@@ -18,7 +18,7 @@ import (
 // actor; this example uses one fixed owner.
 func TestGeneratedCommandChecksAuthorizationOnReplay(t *testing.T) {
 	t.Parallel()
-	app := urdr.New(postgres.New(pgtest.Pool(t)))
+	app := urdr.New(postgres.New(postgrestest.Pool(t)))
 	carts := urdr.NewStream[cart.Cart, *cartv1.CartEvent](app, "cart")
 	add := cartv1.NewCartServiceAddItemCommand(carts, cart.Cart.AddItem,
 		urdr.WithAuthorization(func(ctx context.Context, _ *cartv1.AddItemRequest) *connect.Error {

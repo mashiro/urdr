@@ -16,14 +16,14 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/otel"
 	"github.com/mashiro/urdr/store/sqlite/sqlitetest"
-	"github.com/mashiro/urdr/urdrotel"
 )
 
-// newApp returns a migrated App extended with urdrotel's options.
-func newApp(t *testing.T, opts ...urdrotel.Option) *urdr.App {
+// newApp returns a migrated App extended with otel's options.
+func newApp(t *testing.T, opts ...otel.Option) *urdr.App {
 	t.Helper()
-	app := urdr.New(sqlitetest.Store(t), urdr.WithExtensions(urdrotel.New(opts...)))
+	app := urdr.New(sqlitetest.Store(t), urdr.WithExtensions(otel.New(opts...)))
 	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func spanEnded(spans *tracetest.SpanRecorder, name string) bool {
 func TestEachRPCIsTraced(t *testing.T) {
 	t.Parallel()
 	spans := tracetest.NewSpanRecorder()
-	app := newApp(t, urdrotel.WithTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))))
+	app := newApp(t, otel.WithTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))))
 	getStatus(t, app)
 	if !spanEnded(spans, "urdr.v1.AdminService/GetStatus") {
 		t.Error("the RPC was not traced")
@@ -63,7 +63,7 @@ func TestEachRPCIsTraced(t *testing.T) {
 func TestWithoutRPCsTheRPCsAreNotTraced(t *testing.T) {
 	t.Parallel()
 	spans := tracetest.NewSpanRecorder()
-	app := newApp(t, urdrotel.WithTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))), urdrotel.WithoutRPCs())
+	app := newApp(t, otel.WithTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))), otel.WithoutRPCs())
 	getStatus(t, app)
 	if spanEnded(spans, "urdr.v1.AdminService/GetStatus") {
 		t.Error("the RPC was traced")
@@ -110,7 +110,7 @@ func noExporters(t *testing.T) {
 func TestSlogRecordsAreSentUntilTheExtensionStops(t *testing.T) {
 	noExporters(t)
 	logs := &logRecorder{}
-	app := newApp(t, urdrotel.WithLoggerProvider(sdklog.NewLoggerProvider(sdklog.WithProcessor(logs))))
+	app := newApp(t, otel.WithLoggerProvider(sdklog.NewLoggerProvider(sdklog.WithProcessor(logs))))
 	before := slog.Default()
 
 	stop, err := app.StartExtensions(t.Context())
@@ -137,7 +137,7 @@ func TestSlogRecordsAreSentUntilTheExtensionStops(t *testing.T) {
 func TestNothingIsSetUpWhenTheSDKIsDisabled(t *testing.T) {
 	noExporters(t)
 	t.Setenv("OTEL_SDK_DISABLED", "true")
-	app := newApp(t, urdrotel.WithLoggerProvider(sdklog.NewLoggerProvider(sdklog.WithProcessor(&logRecorder{}))))
+	app := newApp(t, otel.WithLoggerProvider(sdklog.NewLoggerProvider(sdklog.WithProcessor(&logRecorder{}))))
 	before := slog.Default()
 
 	stop, err := app.StartExtensions(t.Context())

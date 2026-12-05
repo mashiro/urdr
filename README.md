@@ -42,9 +42,9 @@ subscriptions over Connect, and telemetry.
   database alone, `admin.Serve`), and the `urdr` command calling it, gRPC server
   reflection, snapshots, stream
   history and deletion, and spans and metrics through OpenTelemetry, set
-  up by the `urdrotel` extension.
+  up by the `otel` extension.
 - **PostgreSQL, SQLite and MySQL** adapters behind one `store.Store`
-  contract, with a default adapter in portable SQL (`store/sqlstore`) for
+  contract, with a default adapter in portable SQL (`store/sql`) for
   other SQL databases. What tells the processes of a change, and what
   keeps a reactor to one process at a time, can be given to Redis
   (`coord/redis`); the database's transactions alone keep the data right,
@@ -232,15 +232,15 @@ The repository is one Go module, `github.com/mashiro/urdr`, tagged
 imports: the database drivers, the Redis client, the Kafka client and
 the OpenTelemetry SDK come with `store/postgres`, `store/sqlite`,
 `store/mysql`, `coord/redis`, `publish/redis`, `publish/kafka` and
-`urdrotel`, and stay out of an application that does not import them. A contract is a package, and its implementations are
+`otel`, and stay out of an application that does not import them. A contract is a package, and its implementations are
 the packages under it, as `image/png` is under `image`.
 
 | Path | Contents |
 | --- | --- |
 | `*.go` | The `urdr` package: the API applications use |
 | `store/` | The adapter contract: the database that holds the events |
-| `store/sqlstore/` | The default adapter, in portable SQL for a dialect |
-| `store/postgres/` | The PostgreSQL adapter, with `pgtest` for tests |
+| `store/sql/` | The default adapter, in portable SQL for a dialect |
+| `store/postgres/` | The PostgreSQL adapter, with `postgrestest` for tests |
 | `store/mysql/` | The MySQL adapter (the default adapter with MySQL's dialect), with `mysqltest` for tests |
 | `store/sqlite/` | The SQLite adapter, with `sqlitetest` for tests |
 | `coord/` | The contract of what coordinates the processes: a Signal and Leases |
@@ -250,7 +250,7 @@ the packages under it, as `image/png` is under `image`.
 | `publish/redis/` | A Publisher to a Redis stream |
 | `urdrtest/` | Testing an application: `Decide`, `React`, `Run`, `Settle` |
 | `subscriber/` | Following an application's events from Go |
-| `urdrotel/` | The OpenTelemetry extension |
+| `otel/` | The OpenTelemetry extension |
 | `cmd/protoc-gen-urdr/` | The protoc plugin writing command wiring and event wrapping methods |
 | `admin/` | The web console, and the admin service from an application's database alone (`admin.Serve`) |
 | `admin/web/` | The console's source: SvelteKit and shadcn-svelte, built into `admin/dist` (committed, embedded) |

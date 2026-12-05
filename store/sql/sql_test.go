@@ -1,4 +1,4 @@
-package sqlstore_test
+package sql_test
 
 import (
 	"context"
@@ -17,38 +17,38 @@ import (
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/mysql/mysqltest"
 	"github.com/mashiro/urdr/store/postgres"
-	"github.com/mashiro/urdr/store/postgres/pgtest"
-	"github.com/mashiro/urdr/store/sqlstore"
+	"github.com/mashiro/urdr/store/postgres/postgrestest"
+	urdrsql "github.com/mashiro/urdr/store/sql"
 )
 
 // database is one test's database: open returns another Store on it, as
 // another process has.
 type database struct {
 	rebind func(string) string
-	open   func() *sqlstore.Store
+	open   func() *urdrsql.Store
 }
 
 // each runs the test on every dialect, with an empty database.
 func each(t *testing.T, test func(t *testing.T, d database)) {
 	t.Run("postgres", func(t *testing.T) {
 		t.Parallel()
-		pool := pgtest.Pool(t, pgtest.MaxConns(32))
-		test(t, database{rebind: postgres.Dialect.Rebind, open: func() *sqlstore.Store {
+		pool := postgrestest.Pool(t, postgrestest.MaxConns(32))
+		test(t, database{rebind: postgres.Dialect.Rebind, open: func() *urdrsql.Store {
 			db := stdlib.OpenDBFromPool(pool)
 			t.Cleanup(func() { _ = db.Close() })
-			return sqlstore.New(db, postgres.Dialect)
+			return urdrsql.New(db, postgres.Dialect)
 		}})
 	})
 	t.Run("mysql", func(t *testing.T) {
 		t.Parallel()
 		dsn := mysqltest.DSN(t)
-		test(t, database{rebind: func(q string) string { return q }, open: func() *sqlstore.Store {
+		test(t, database{rebind: func(q string) string { return q }, open: func() *urdrsql.Store {
 			return mysqltest.OpenDSN(t, dsn).Store
 		}})
 	})
 }
 
-func migrated(t *testing.T, d database, ddl ...string) *sqlstore.Store {
+func migrated(t *testing.T, d database, ddl ...string) *urdrsql.Store {
 	t.Helper()
 	s := d.open()
 	if err := s.Migrate(t.Context(), nil); err != nil {
@@ -73,7 +73,7 @@ func write(stream string, expected uint64) store.Append {
 
 func none(context.Context, *sql.Tx, []store.Record) error { return nil }
 
-func appendOne(t *testing.T, s *sqlstore.Store, stream string, expected uint64) store.Record {
+func appendOne(t *testing.T, s *urdrsql.Store, stream string, expected uint64) store.Record {
 	t.Helper()
 	records, err := s.Append(t.Context(), write(stream, expected), none)
 	if err != nil || len(records) != 1 {
@@ -90,7 +90,7 @@ func positions(records []store.Record) []uint64 {
 	return out
 }
 
-func readAll(t *testing.T, s *sqlstore.Store, after uint64) []uint64 {
+func readAll(t *testing.T, s *urdrsql.Store, after uint64) []uint64 {
 	t.Helper()
 	records, held, err := s.ReadAfter(t.Context(), after, 10000)
 	if err != nil || held {
@@ -115,7 +115,7 @@ func apply(d database) func(context.Context, *sql.Tx, []store.Record) error {
 	}
 }
 
-func appliedOrder(t *testing.T, s *sqlstore.Store) []uint64 {
+func appliedOrder(t *testing.T, s *urdrsql.Store) []uint64 {
 	t.Helper()
 	rows, err := s.DB().QueryContext(t.Context(), `SELECT position FROM applied ORDER BY ord`)
 	if err != nil {
@@ -203,7 +203,7 @@ func TestTheLogIsInCommitOrder(t *testing.T) {
 func TestProcessesApplyEachEventOnceInOrder(t *testing.T) {
 	each(t, func(t *testing.T, d database) {
 		ctx := t.Context()
-		stores := []*sqlstore.Store{migrated(t, d, appliedTable), d.open(), d.open()}
+		stores := []*urdrsql.Store{migrated(t, d, appliedTable), d.open(), d.open()}
 		// Two of them listen, so one runs the sequencer and the other
 		// leaves its events to it; the third sequences its own.
 		lctx, stop := context.WithCancel(ctx)

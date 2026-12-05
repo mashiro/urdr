@@ -10,7 +10,7 @@ if [ -z "${URDR_TEST_REDIS_URL:-}" ] && ! command -v redis-server >/dev/null; th
     echo "test: redis-server is not on PATH and URDR_TEST_REDIS_URL is not set: run mise install, which installs mise.toml's Redis" >&2
     exit 1
 fi
-# Each test binary that uses pgtest starts its own pgmem server, each one
+# Each test binary that uses postgrestest starts its own pgmem server, each one
 # that uses mysqltest its own mysqld, and each one that uses redistest
 # its own redis-server.
 if [ $# -gt 0 ]; then
@@ -20,9 +20,9 @@ else
 fi
 # The same tests of the urdr package, on the SQLite adapter.
 URDR_TEST_STORE=sqlite go test ./tests
-# And on the default adapter (store/sqlstore), with PostgreSQL and with
+# And on the default adapter (store/sql), with PostgreSQL and with
 # MySQL.
-URDR_TEST_STORE=sqlstore-postgres go test ./tests
+URDR_TEST_STORE=sql-postgres go test ./tests
 URDR_TEST_STORE=mysql go test ./tests
 # And with coord/redis's Signal and Leases in place of the adapters' own,
 # on the PostgreSQL adapter and on MySQL (coord/redis's and
