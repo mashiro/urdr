@@ -15,8 +15,10 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// publishTimeout bounds one Publish.
-const publishTimeout = 10 * time.Second
+// callTimeout bounds one call of a Signal or of Leases given to an
+// adapter: a service that accepts connections and never answers then
+// costs each call this long rather than its client's own timeouts.
+const callTimeout = time.Second
 
 // Sender publishes notices to a Signal soon, off the caller's goroutine:
 // the notices sent while one Publish runs go together in the next, each
@@ -24,6 +26,8 @@ const publishTimeout = 10 * time.Second
 // make up for the next time they look at the database.
 type Sender struct {
 	Signal store.Signal
+	// Timeout bounds one Publish; callTimeout when it is zero.
+	Timeout time.Duration
 
 	mu      sync.Mutex
 	unsent  []store.Notice
@@ -60,7 +64,11 @@ func (s *Sender) send() {
 			return
 		}
 		s.mu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), publishTimeout)
+		timeout := s.Timeout
+		if timeout == 0 {
+			timeout = callTimeout
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		err := s.Signal.Publish(ctx, ns...)
 		cancel()
 		if err != nil {
@@ -111,11 +119,58 @@ func (b *Inbox) Take() []store.Notice {
 // again.
 const listenRetry = time.Second
 
-// Listen passes what the Signal's Listen announces to notify until ctx
-// ends, calling it again a while after each time it fails: the caller
-// goes on looking at the database meanwhile, so a Signal that is down
-// only makes it learn of changes later.
-func Listen(ctx context.Context, sig store.Signal, notify func(store.Notice)) {
+// ListenWait is how long Follow waits for a Signal to be listening: a
+// Signal that takes longer is not waited for, since the caller's looks at
+// the database find the changes meanwhile.
+const ListenWait = time.Second
+
+// Follow passes what the Signal's Listen announces to notify, from a
+// goroutine of its own, until ctx ends; the channel it returns is closed
+// once that goroutine has ended. It returns once the Signal is listening,
+// so that the caller can say it is listening itself (NoticeListening) and
+// be told of what changes from then on, or once the Signal's Listen has
+// failed or ListenWait has passed: the caller's looks at the database
+// then find the changes until the Signal listens. The NoticeListening
+// Follow waited for is not passed to notify; a later one is, since
+// notices may have been lost before it.
+func Follow(ctx context.Context, sig store.Signal, notify func(store.Notice)) <-chan struct{} {
+	settled := make(chan struct{})
+	var once sync.Once
+	// settle reports whether it is the first to say the wait is over.
+	settle := func() (first bool) {
+		once.Do(func() {
+			first = true
+			close(settled)
+		})
+		return first
+	}
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		listen(ctx, sig, func(n store.Notice) {
+			if n == store.NoticeListening && settle() {
+				return
+			}
+			notify(n)
+		}, func() { settle() })
+	}()
+	wait := time.NewTimer(ListenWait)
+	defer wait.Stop()
+	select {
+	case <-settled:
+	case <-wait.C:
+		settle()
+	case <-ctx.Done():
+	}
+	return stopped
+}
+
+// listen passes what the Signal's Listen announces to notify until ctx
+// ends, calling it again a while after each time it fails, and failed
+// each time it has: the caller goes on looking at the database
+// meanwhile, so a Signal that is down only makes it learn of changes
+// later.
+func listen(ctx context.Context, sig store.Signal, notify func(store.Notice), failed func()) {
 	failing := false
 	for {
 		err := sig.Listen(ctx, func(n store.Notice) {
@@ -128,6 +183,7 @@ func Listen(ctx context.Context, sig store.Signal, notify func(store.Notice)) {
 		if ctx.Err() != nil {
 			return
 		}
+		failed()
 		// Once for an outage, not once for each attempt.
 		if !failing {
 			failing = true
@@ -144,9 +200,24 @@ func Listen(ctx context.Context, sig store.Signal, notify func(store.Notice)) {
 // leasesRetry is how long after the Leases failed they are asked again.
 const leasesRetry = 5 * time.Second
 
-// Leaser asks Leases for leases and, for leasesRetry after they failed,
-// reports that there are none to be had, so that the caller uses its
-// database's locks meanwhile rather than wait for an answer each time.
+// The waits between the tries of Acquire: short at first, for a lease
+// held for one batch of reactions, then longer.
+const (
+	acquireWait    = 2 * time.Millisecond
+	acquireWaitMax = 100 * time.Millisecond
+)
+
+// BriefWait is how long what an operator asked for (skipping or retrying
+// a reaction) waits for a lease that a reactor holds before it goes on
+// under the database's lock instead: a busy reactor releases its lease
+// and takes it again at once, which one that tries every so often may
+// never get in between.
+const BriefWait = time.Second
+
+// Leaser asks Leases for leases, each call within callTimeout, and, for
+// leasesRetry after they failed, reports that there are none to be had,
+// so that the caller uses its database's locks meanwhile rather than wait
+// for an answer each time.
 type Leaser struct {
 	Leases store.Leases
 
@@ -155,22 +226,40 @@ type Leaser struct {
 	downUntil atomic.Int64
 }
 
-// Acquire waits for the named lease. It reports false, with no error,
-// when the Leases cannot be asked: the caller then takes its database's
-// lock instead. The error is ctx's.
-func (l *Leaser) Acquire(ctx context.Context, name string) (store.Lease, bool, error) {
-	if l.down() {
-		return nil, false, nil
+// Acquire waits for the named lease, trying again and again since a
+// lease that runs out tells no one: for as long as it takes when within
+// is zero, and for that long otherwise. It reports false, with no error,
+// when the Leases cannot be asked or the lease was another's for the
+// whole of within: the caller then takes its database's lock instead.
+// The error is ctx's.
+func (l *Leaser) Acquire(ctx context.Context, name string, within time.Duration) (store.Lease, bool, error) {
+	var deadline <-chan time.Time
+	if within > 0 {
+		t := time.NewTimer(within)
+		defer t.Stop()
+		deadline = t.C
 	}
-	lease, err := l.Leases.Acquire(ctx, name)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, false, ctx.Err()
+	wait := acquireWait
+	for {
+		lease, held, asked := l.TryAcquire(ctx, name)
+		if err := ctx.Err(); err != nil {
+			if held {
+				Release(ctx, lease)
+			}
+			return nil, false, err
 		}
-		l.failed(ctx, err)
-		return nil, false, nil
+		if held || !asked {
+			return lease, held, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		case <-deadline:
+			return nil, false, nil
+		case <-time.After(wait):
+		}
+		wait = min(wait*2, acquireWaitMax)
 	}
-	return lease, true, nil
 }
 
 // TryAcquire takes the named lease if it is free: held reports whether
@@ -180,7 +269,9 @@ func (l *Leaser) TryAcquire(ctx context.Context, name string) (lease store.Lease
 	if l.down() {
 		return nil, false, false
 	}
-	lease, held, err := l.Leases.TryAcquire(ctx, name)
+	cctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	lease, held, err := l.Leases.TryAcquire(cctx, name)
 	if err != nil {
 		if ctx.Err() == nil {
 			l.failed(ctx, err)
@@ -205,7 +296,7 @@ func (l *Leaser) failed(ctx context.Context, err error) {
 // Release releases a lease, within a time of its own: the work is done
 // whether or not its context has ended.
 func Release(ctx context.Context, lease store.Lease) {
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), callTimeout)
 	defer cancel()
 	if err := lease.Release(rctx); err != nil {
 		// It runs out by itself.

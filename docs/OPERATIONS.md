@@ -122,12 +122,15 @@ work is done twice.
 
 | What happened | What it leaves | What happens meanwhile, and after |
 | --- | --- | --- |
-| The Signal's service is down, or unreachable from some processes | Nothing | Those processes find changes by looking at the database: within a second on PostgreSQL, within 100 ms on the default adapter (and events numbered within 50 to 250 ms). Each logs one warning (`the signal stopped listening`), tries to listen again every second, and logs when it does |
+| The Signal's service is down, or unreachable from some processes | Nothing | Those processes find changes by looking at the database: within a second on PostgreSQL, within 100 ms on the default adapter (and events numbered within 50 to 250 ms). Each logs one warning (`the signal stopped listening`; `the Redis signal lost its subscription` with `redisstore`), tries to listen again every second, and logs when it does. With `redisstore` a process still hears of its own changes at once |
+| The service accepts connections and does not answer (it hangs, or the network drops its packets) | Nothing | As when it is down, a second later: each call is given a second (a lease asked for, a `Publish`, the wait for the Signal to listen when a process starts listening), whatever the client's own timeouts, and after a lease was not answered the Leases are left alone for 5 s |
 | The Signal loses notices (Redis pub/sub keeps none for a subscriber that is not connected; a failover drops what was in flight) | Nothing | As above, for those changes only |
 | The Leases' service is down | Nothing | Each process takes its database's session locks instead, as without Leases, and asks the Leases again every 5 s, logging one warning (`the leases failed`). A process that reaches the service and one that does not may then both hold a reactor's partition: see the next row |
 | Two processes both hold a lease (one stalled for longer than its lease lasts, a Redis failover lost the key, the service is reachable from some processes only) | Nothing wrong in the database: one of them records the position with what its reactions wrote, the other's transaction finds the position moved and rolls back | The reactions of both ran, so their side effects outside the database happened twice (§3: idempotency keys make that harmless); the commands they sent ran once, by their ids. Two sequencers take turns on the row of `urdr_log` |
 | The service comes back empty (Redis restarted without persistence) | Nothing | Leases are taken again as they are asked for; a process that held one finds it lost, or another takes it meanwhile, as in the row above |
+| A process cannot reach the service while it holds a lease | The lease, until it expires | With `redisstore`, the process takes the lease for lost once it could not extend it for two thirds of its time (10 s of the default 15), a third before another process can take it: its reactor is passed no more events under it and its sequencer stops; they ask for the lease again, and go on under the database's locks while the Leases fail. A reaction that was running then finishes, and may be done again by the next holder |
 | A process stops while holding a lease | The lease, until it expires (§1) | That reactor partition waits for up to the lease's time in the other processes |
+| An operator skips or retries a reaction while the reactor is busy | Nothing | The request waits a second for the reactor's lease, which a reactor with events to react to takes again as soon as it has released it, then goes on under the database's lock; the position is recorded compare-and-set, so a reaction in progress to the event skipped has its write rolled back |
 
 Redis holds nothing to back up or restore for urdr, and needs no
 persistence.
@@ -136,8 +139,11 @@ Tests: `tests/components_test.go` runs commands, a background projection
 and a reactor with a Signal that loses every notice or fails, with
 Leases that every process holds at once, and with Leases that fail, and
 checks that every event was applied once and reacted to, and every
-command a reaction sent ran once; `mise run test:redis` runs the `urdr`
-package's tests with `redisstore` in place of the adapters' own.
+command a reaction sent ran once; it also has two processes that hold
+the same lease record, report a failure, skip and seed against each
+other. `mise run test` runs the `urdr` package's tests with `redisstore`
+in place of the adapters' own as well (`mise run test:redis` runs only
+those).
 
 ## 3. Side effects outside the database
 

@@ -404,7 +404,10 @@ type Notices interface {
 	// with what changed, until ctx ends or the database fails. It learns
 	// of changes from the adapter's Signal and, since a Signal may lose
 	// notices or fail, by looking at the database every so often as well:
-	// a change no notice told of is found then, later.
+	// a change no notice told of is found then, later. It is listening
+	// once its Signal is, so that a change made after NoticeListening is
+	// told of at once, or after a second when the Signal is not listening
+	// by then: the looks at the database are what it has until it is.
 	Listen(ctx context.Context, notify func(Notice)) error
 }
 
@@ -418,8 +421,9 @@ type Notices interface {
 //
 // The adapter publishes what a transaction changed once the transaction
 // has committed, never from inside it, and off the goroutine that
-// committed: Publish may take a while. The notices published while one
-// Publish runs go together in the next, each kind once.
+// committed: Publish may take a while, and is given up after a second.
+// The notices published while one Publish runs go together in the next,
+// each kind once.
 type Signal interface {
 	// Publish sends the notices to the Listen calls of every process
 	// using the Signal, this process's included.
@@ -427,8 +431,11 @@ type Signal interface {
 
 	// Listen calls notify with NoticeListening once the notices published
 	// from then on reach it, then with each of them, until ctx ends or it
-	// fails. It may call notify from any one goroutine at a time. The
-	// adapter calls Listen again a while after it failed.
+	// fails. It may call notify from any one goroutine at a time, and
+	// calls it no more once it has returned. The adapter calls Listen
+	// again a while after it failed. A Listen that can listen again by
+	// itself may go on instead of failing, with NoticeListening each time
+	// it listens again: notices may have been lost meanwhile.
 	Listen(ctx context.Context, notify func(Notice)) error
 }
 
@@ -440,21 +447,25 @@ type Signal interface {
 // stalls for longer than its lease lasts, and an adapter that takes
 // Leases stays correct then, because what the work records is recorded
 // compare-and-set in the database's transactions; the work is done twice
-// and recorded once. When Acquire or TryAcquire fails, the adapter uses
-// its database's locks until the Leases answer again.
+// and recorded once. When TryAcquire fails, or does not answer within a
+// second, the adapter uses its database's locks until the Leases answer
+// again.
 type Leases interface {
-	// Acquire waits until the named lease is the caller's, or ctx ends.
-	Acquire(ctx context.Context, name string) (Lease, error)
-
 	// TryAcquire takes the named lease only if no one holds it, and
-	// reports whether it did.
+	// reports whether it did. ctx is the call's: the lease outlasts it.
+	// An adapter that waits for a lease calls it again and again, a few
+	// milliseconds apart at first and then every 100, so a lease that is
+	// released or runs out need tell no one.
 	TryAcquire(ctx context.Context, name string) (Lease, bool, error)
 }
 
 // Lease is a lease held.
 type Lease interface {
 	// Lost returns a channel that is closed once the lease may no longer
-	// be the holder's: it could not be kept, or was released.
+	// be the holder's: it could not be kept, or was released. A lease
+	// that runs out by itself is lost before it does, so that its holder
+	// stops before another process takes it: a reactor then starts on no
+	// more events under it.
 	Lost() <-chan struct{}
 
 	// Release gives the lease up, if it is still the holder's; it never

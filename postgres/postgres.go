@@ -15,6 +15,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -68,7 +69,8 @@ func WithSignal(signal store.Signal) Option {
 // so that reacting needs no connection that stays the same session.
 // Leases only save work here: positions are recorded compare-and-set, so
 // two processes that both hold a reactor's lease react twice and record
-// once. While leases fails, the store takes the advisory locks.
+// once. While leases fails, or gives no answer within a second, the
+// store takes the advisory locks.
 // Projections, rebuilds and Migrate keep their locks, which are their
 // transactions' own.
 func WithLeases(leases store.Leases) Option {
@@ -78,7 +80,8 @@ func WithLeases(leases store.Leases) Option {
 // New returns a Store on the database.
 func New(pool *pgxpool.Pool, opts ...Option) *Store {
 	s := &Store{pool: pool, db: stdlib.OpenDBFromPool(pool), notices: newNotices()}
-	s.sender, s.notifies = &relay.Sender{Signal: notifier{pool: pool, db: s.db}}, true
+	// NOTIFY waits for a connection of the pool, as any statement does.
+	s.sender, s.notifies = &relay.Sender{Signal: notifier{pool: pool, db: s.db}, Timeout: 10 * time.Second}, true
 	for _, opt := range opts {
 		opt(s)
 	}

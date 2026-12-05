@@ -280,8 +280,8 @@ func WithSignal(signal store.Signal) Option {
 // place of the database's session locks, which each keep a connection
 // while held. Leases only save work here: places are recorded
 // compare-and-set, so two processes that both hold a lease do the work
-// twice and record it once. While leases fails, the store takes the
-// database's locks. What is correct only while no one else does it (a
+// twice and record it once. While leases fails, or gives no answer
+// within a second, the store takes the database's locks. What is correct only while no one else does it (a
 // projection's rebuild, Migrate) keeps the database's locks.
 func WithLeases(leases store.Leases) Option {
 	return func(s *Store) { s.leaser = &relay.Leaser{Leases: leases} }
@@ -555,19 +555,22 @@ func (s *Store) withLock(ctx context.Context, name string, fn func(*sql.Conn) er
 }
 
 // withLease runs fn on a connection of its own while the process holds
-// the named lease: the Leases' when the store has them and they answer,
-// or else the database's session lock (withLock). Either only spares
-// other processes the work.
-func (s *Store) withLease(ctx context.Context, name string, fn func(*sql.Conn) error) error {
+// the named lease: the Leases' when the store has them, they answer and,
+// with within not zero, give the lease within it, or else the database's
+// session lock (withLock). Either only spares other processes the work.
+// lost is closed once a lease of the Leases may no longer be the
+// process's; it is nil under the database's lock.
+func (s *Store) withLease(ctx context.Context, name string, within time.Duration, fn func(conn *sql.Conn, lost <-chan struct{}) error) error {
+	locked := func(conn *sql.Conn) error { return fn(conn, nil) }
 	if s.leaser == nil {
-		return s.withLock(ctx, name, fn)
+		return s.withLock(ctx, name, locked)
 	}
-	lease, ok, err := s.leaser.Acquire(ctx, name)
+	lease, ok, err := s.leaser.Acquire(ctx, name, within)
 	if err != nil {
 		return err
 	}
 	if !ok {
-		return s.withLock(ctx, name, fn)
+		return s.withLock(ctx, name, locked)
 	}
 	defer relay.Release(ctx, lease)
 	conn, err := s.db.Conn(ctx)
@@ -575,7 +578,7 @@ func (s *Store) withLease(ctx context.Context, name string, fn func(*sql.Conn) e
 		return err
 	}
 	defer func() { _ = conn.Close() }()
-	return fn(conn)
+	return fn(conn, lease.Lost())
 }
 
 // guardAfter is how long the database lets a session that holds what

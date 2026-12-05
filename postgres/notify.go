@@ -126,7 +126,8 @@ func (s *Store) run(tx *sql.Tx, fn func(*sql.Tx) error) error {
 	return err
 }
 
-// Listen implements store.Store: changes are announced as the store's
+// Listen implements store.Store: once the store's Signal is listening
+// (or has not come to within a second), changes are announced as the
 // Signal brings them, and any transaction having ended unannounced on the
 // next poll. A Signal that fails is listened to again later, while the
 // polls go on; Listen fails when the database does.
@@ -141,18 +142,21 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 		return err
 	}
 	wctx, stop := context.WithCancel(ctx)
+	defer stop()
 	inbox := relay.NewInbox()
-	failed := make(chan error, 1)
-	var waiting sync.WaitGroup
 	// The Signal's notices do not wait on the pool, which the poll does.
-	waiting.Go(func() {
-		relay.Listen(wctx, s.sender.Signal, func(n store.Notice) {
-			if n != store.NoticeCommitted {
-				inbox.Add(n)
-			}
-		})
+	// Listening is announced once the Signal is, so that what changes
+	// from then on is told of at once; a Signal that is not listening
+	// within a while is not waited for, the poll being there meanwhile.
+	listened := relay.Follow(wctx, s.sender.Signal, func(n store.Notice) {
+		if n != store.NoticeCommitted {
+			inbox.Add(n)
+		}
 	})
-	waiting.Go(func() {
+	failed := make(chan error, 1)
+	polled := make(chan struct{})
+	go func() {
+		defer close(polled)
 		tick := time.NewTicker(pollInterval)
 		defer tick.Stop()
 		for {
@@ -172,12 +176,17 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 				inbox.Add(store.NoticeListening)
 			}
 		}
-	})
-	defer waiting.Wait()
-	defer stop()
+	}()
+	defer func() {
+		stop()
+		<-listened
+		<-polled
+	}()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
-	// From the snapshot on, a change is found by the poll at the latest;
-	// the Signal says so again once its notices arrive.
+	// From the snapshot on, a change is found by the poll at the latest.
 	notify(store.NoticeListening)
 	for {
 		select {

@@ -1938,9 +1938,17 @@ looking at the database (each second on PostgreSQL, every 100 ms on the
 default adapter), and finds the change then. Leases may give the same
 lease to two processes: both react, one records, the other's write is
 rolled back, and the reactions' side effects outside the database happen
-twice, as after any retry (§6). While the Leases return errors the
-adapter takes its database's locks, asking again every 5 s. A projection's
-batch, a rebuild and `Migrate` keep the database's locks always.
+twice, as after any retry (§6). A reactor whose lease is lost
+(`Lease.Lost`) is passed no more of the events it read. While the Leases
+return errors, or no answer within a second, the adapter takes its
+database's locks, asking again every 5 s; a Signal's `Publish` is given a
+second too, and a store's `Listen` waits a second at most for the Signal
+to be listening, so a service that accepts connections and never answers
+costs about a second at a time. Skipping or retrying a reaction
+(`SkipReaction`, `RetryReaction`) waits a second for the reactor's
+lease, which a busy reactor may never leave free for long enough, and
+then goes on under the database's lock. A projection's batch, a rebuild
+and `Migrate` keep the database's locks always.
 
 `redisstore.Signal(c, opts...)` publishes on the channel `urdr:notices`
 and `redisstore.Leases(c, opts...)` keeps keys `urdr:lease:<name>`;
@@ -1949,12 +1957,18 @@ application sharing a Redis sets to its own (with the same one they
 would wake each other for nothing and wait for each other's leases). A
 lease is `SET NX PX` with a token of its holder's, extended by the holder
 every third of its time and deleted on release only while it holds that
-token; `redisstore.WithTTL` sets how long it lasts without its holder
+token; a holder that could not extend it for two thirds of its time
+takes it for lost, a third before the key expires. `redisstore.WithTTL`
+sets how long it lasts without its holder
 (15 s by default), which is how long a reactor's partition waits for
 another process after the one reacting was killed, where a session lock
-is free as soon as the server sees the connection close. `c` is a
+is free as soon as the server sees the connection close. A Signal's
+`Listen` passes on what its own value publishes whether or not Redis is
+reachable, so a process hears of its own changes at once in an outage,
+and subscribes again every second after its connection failed. `c` is a
 `redis.UniversalClient`: a client, a cluster client or a failover
-client. Redis needs no persistence for this.
+client; the calls end with their contexts whatever the client's
+timeouts. Redis needs no persistence for this.
 
 A process whose store has not the others' Signal, such as one serving `admin.Serve`
 serving the console from the database, is heard by their polls: a
@@ -1962,9 +1976,8 @@ request it records is taken up within a second on PostgreSQL, within
 100 ms on the default adapter.
 
 Another service takes the place of Redis by implementing `store.Signal`
-(`Publish`, `Listen`) or `store.Leases` (`Acquire`, `TryAcquire`, and a
-`Lease` with `Lost` and `Release`); `store`'s documentation is the
-contract.
+(`Publish`, `Listen`) or `store.Leases` (`TryAcquire`, and a `Lease`
+with `Lost` and `Release`); `store`'s documentation is the contract.
 
 **SQLite** instead of PostgreSQL, for an application that runs as one
 process with its database in a file:
@@ -2129,7 +2142,7 @@ drivers, the Redis client and the OpenTelemetry SDK come with `postgres`,
 | `github.com/mashiro/urdr/admin` | The web console: `Console`, `ConsoleHandler`; `AdminService` and the console from an application's database alone: `Standalone`, `Serve`, `Option`, `WithActor`, `WithAuth`, `WithHosts`, `WithOnlyHosts`, `WithReadOnly`; authentication on either: `Auth`, `BasicAuth`, `OIDCAuth`, `OIDC`, `AuthFunc`, `User`, `Authenticate` (§9) |
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
 | `github.com/mashiro/urdr/internal/adminsvc` | `AdminService` over a store, shared by the admin server and `admin.Standalone` |
-| `github.com/mashiro/urdr/internal/relay` | What the adapters share for a `store.Signal` and `store.Leases` given to them: publishing off the committing goroutine, listening again after a failure, the database's locks while the leases fail |
+| `github.com/mashiro/urdr/internal/relay` | What the adapters share for a `store.Signal` and `store.Leases` given to them: publishing off the committing goroutine, waiting for the Signal to listen and listening again after a failure, waiting for a lease, a second for each call, the database's locks while the leases fail |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService`, `AdminService` and the options |
 | `github.com/mashiro/urdr/store/sqlstore` | The default adapter, for a SQL database with concurrent writers that speaks a `Dialect` (§13): `New`, `Store`, `Dialect`, `Querier`, `Option`, `WithSequenceAfter`, `WithSignal`, `WithLeases`, and `Rebuilder` with `Shadow` for a database whose DDL commits |
 | `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter (pgx): `New`, `Store`, `Option`, `WithSignal`, `WithLeases`; `ErrTxIDsBehind`; `Dialect`, PostgreSQL for the default adapter |
@@ -2270,16 +2283,23 @@ type Signal interface {
 
 - The adapter publishes what a transaction changed after it commits,
   from another goroutine, the notices of the commits made while one
-  `Publish` runs going together in the next, each kind once. An error
-  loses those notices and is logged at debug level.
+  `Publish` runs going together in the next, each kind once. A
+  `Publish` is given a second; an error, or no answer by then, loses
+  those notices and is logged at debug level.
 - `Publish` reaches the `Listen` calls of every process, the
   publisher's too: with a Signal given, the adapter tells its own
   process nothing by itself.
 - `Listen` calls `notify` with `NoticeListening` once what is published
-  from then on reaches it, which the adapter passes on as "anything may
-  have changed", then with each notice. When it returns an error the
-  adapter logs one warning, goes on polling, and calls it again every
-  second.
+  from then on reaches it, then with each notice, and no more once it
+  has returned. The adapter's own `Listen` says it is listening only
+  then, so that a change made after its `NoticeListening` is told of at
+  once; it waits a second at most, and has its looks at the database
+  until the Signal listens. A later `NoticeListening` (the Signal
+  listening again) is passed on as "anything may have changed". When
+  the Signal's `Listen` returns an error the adapter logs one warning,
+  goes on polling, and calls it again every second; a Signal that can
+  listen again by itself may go on instead (`redisstore`'s does, to keep
+  telling the process of its own changes meanwhile).
 - A notice may be lost, repeated or late. The kinds are `NoticeEvents`,
   `NoticeAdvanced`, `NoticeScheduled`, `NoticeResumed`,
   `NoticeRequested`, and `NoticeCommitted` (a transaction that appended
@@ -2293,7 +2313,6 @@ time, as well as it can:
 
 ```go
 type Leases interface {
-	Acquire(ctx context.Context, name string) (Lease, error)
 	TryAcquire(ctx context.Context, name string) (Lease, bool, error)
 }
 type Lease interface {
@@ -2311,11 +2330,22 @@ type Lease interface {
   way, from the place its events were read after; `RetryReaction`
   forgets the skipped event in the transaction of its write and the
   second finds nothing to forget.
+- `TryAcquire` takes a lease only if it is free. An adapter that waits
+  for one (a reactor, for the lease another process's reactor holds)
+  calls it again and again, 2 ms apart at first and then every 100 ms,
+  so a lease that is released or runs out need tell no one. What an
+  operator asked for (`SkipReaction`, `RetryReaction`) waits so for a
+  second, then takes the database's lock instead: a busy reactor
+  releases its lease and takes it again at once, and the position is
+  recorded compare-and-set either way.
 - `Release` gives up only the holder's own lease, never one acquired
-  since; `Lost` is closed once the lease may no longer be the holder's.
-- When `Acquire` or `TryAcquire` returns an error, the adapter logs one
-  warning, takes its database's lock instead, and asks the Leases again
-  after 5 s.
+  since; `Lost` is closed once the lease may no longer be the holder's,
+  before it runs out by itself. A reactor is passed no more of the
+  events it read once its lease is lost; the default adapter's
+  sequencer stops.
+- When `TryAcquire` returns an error, or nothing within a second, the
+  adapter logs one warning, takes its database's lock instead, and asks
+  the Leases again after 5 s.
 - What is correct only by exclusion is not leased: a projection's batch
   runs under its transaction's lock (PostgreSQL: an advisory lock of the
   transaction; default adapter: the row of `urdr_projections`), and a
@@ -2330,9 +2360,12 @@ a transaction of two statements rather than one statement.
 
 Tests: `tests/components_test.go` runs the application with a Signal
 that loses every notice and one that fails, with Leases that give every
-process every lease and Leases that fail, and has two stores react to
-the same events at once, on PostgreSQL, the default adapter and MySQL;
-`redisstore`'s tests run against a Redis server.
+process every lease, Leases that fail, Leases that are never free and a
+lease that is lost, and has two stores that both hold a reactor's lease
+react to the same events at once, alone and against `ReportFailure`,
+`SkipReaction` and `Seed`, on PostgreSQL, the default adapter and MySQL;
+`redisstore`'s tests run against a Redis server, and against a server
+that accepts connections and never answers.
 
 ### The default adapter
 

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5/stdlib"
 
@@ -73,7 +74,8 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 // The lease is an advisory lock of the session, which needs a connection
 // that stays the same server session, as LISTEN does (a pooler in
 // transaction mode, such as PgBouncer's, is not supported), or one of the
-// store's Leases (WithLeases). It spares another process the same
+// store's Leases (WithLeases), under which react is passed no more
+// events once the lease is lost. It spares another process the same
 // reactions; what keeps them from being recorded twice is that the
 // position moves only from the place they were read after, in the
 // transaction of what they write, so the process that loses rolls its
@@ -82,7 +84,8 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 	if ok, held, err := s.ahead(ctx, reactor); err != nil || !ok {
 		return 0, 0, held, err
 	}
-	err = s.withLease(ctx, reactor, func(conn *sql.Conn, leased bool) error {
+	err = s.withLease(ctx, reactor, 0, func(conn *sql.Conn, lease store.Lease) error {
+		leased := lease != nil
 		records, txIDs, from, h, err := readFollower(ctx, conn, reactor, limit)
 		if err != nil {
 			return err
@@ -91,6 +94,11 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 		// react goes on through the events it is not done with, without
 		// reading them again.
 		for done < read {
+			if leased && gone(lease.Lost()) {
+				// Another process may hold the lease by now: the rest
+				// are read again under it.
+				return nil
+			}
 			n, write, rerr := react(ctx, records[done:])
 			if n == 0 {
 				return rerr
@@ -155,7 +163,7 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 // retrying the same event the reaction; of two that react all the same,
 // the one that finds the entry forgotten rolls its write back.
 func (s *Store) RetryReaction(ctx context.Context, name string, position uint64, react store.RetryFunc) error {
-	return s.withLease(ctx, name, func(conn *sql.Conn, _ bool) error {
+	return s.withLease(ctx, name, relay.BriefWait, func(conn *sql.Conn, _ store.Lease) error {
 		var skipped bool
 		if err := conn.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM urdr_skipped WHERE name = $1 AND position = $2)`,
 			name, int64(position)).Scan(&skipped); err != nil {
@@ -199,12 +207,13 @@ func (s *Store) RetryReaction(ctx context.Context, name string, position uint64,
 func followerLease(name string) string { return "urdr:follower:" + name }
 
 // withLease runs fn on a connection of its own while the process holds
-// the named reactor's lease: one of the store's Leases when it has them
-// and they answer (leased), or else the advisory lock of the connection's
-// session (withLock).
-func (s *Store) withLease(ctx context.Context, name string, fn func(conn *sql.Conn, leased bool) error) error {
+// the named reactor's lease: one of the store's Leases when it has them,
+// they answer and, with within not zero, give the lease within it (fn is
+// then passed the lease), or else the advisory lock of the connection's
+// session (withLock, with a nil lease).
+func (s *Store) withLease(ctx context.Context, name string, within time.Duration, fn func(conn *sql.Conn, lease store.Lease) error) error {
 	if s.leaser != nil {
-		lease, ok, err := s.leaser.Acquire(ctx, followerLease(name))
+		lease, ok, err := s.leaser.Acquire(ctx, followerLease(name), within)
 		if err != nil {
 			return err
 		}
@@ -215,10 +224,21 @@ func (s *Store) withLease(ctx context.Context, name string, fn func(conn *sql.Co
 				return err
 			}
 			defer func() { _ = conn.Close() }()
-			return fn(conn, true)
+			return fn(conn, lease)
 		}
 	}
-	return s.withLock(ctx, name, func(conn *sql.Conn) error { return fn(conn, false) })
+	return s.withLock(ctx, name, func(conn *sql.Conn) error { return fn(conn, nil) })
+}
+
+// gone reports whether the channel, a lease's Lost, is closed; a nil one
+// never is.
+func gone(lost <-chan struct{}) bool {
+	select {
+	case <-lost:
+		return true
+	default:
+		return false
+	}
 }
 
 // withLock runs fn on a connection of its own holding the named
@@ -413,8 +433,11 @@ func (s *Store) SkipFailed(ctx context.Context, projection string, position uint
 func (s *Store) SkipReaction(ctx context.Context, reactor, partition string, position uint64, actor string) error {
 	if s.leaser != nil {
 		// Waits for a reaction in progress under the store's Leases, as
-		// the transaction's lock does for one under the session's.
-		lease, ok, err := s.leaser.Acquire(ctx, followerLease(partition))
+		// the transaction's lock does for one under the session's; for a
+		// while only, since a busy reactor may not leave its lease free
+		// for long enough to take. The position is recorded
+		// compare-and-set either way.
+		lease, ok, err := s.leaser.Acquire(ctx, followerLease(partition), relay.BriefWait)
 		if err != nil {
 			return err
 		}

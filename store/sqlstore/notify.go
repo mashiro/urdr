@@ -93,21 +93,27 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 	sctx, stop := context.WithCancel(ctx)
 	var sequencer sync.WaitGroup
 	sequencer.Go(func() { s.runSequencer(sctx) })
+	var listened <-chan struct{}
 	if s.sender != nil {
-		sequencer.Go(func() {
-			relay.Listen(sctx, s.sender.Signal, func(n store.Notice) {
-				if n == store.NoticeCommitted {
-					// Another process's events wait to be sequenced.
-					s.wakeSequencer()
-					return
-				}
-				l.Add(n)
-			})
+		// Listening is announced once the Signal is, so that what
+		// changes from then on is told of at once; a Signal that is not
+		// listening within a while is not waited for, the polls being
+		// there meanwhile.
+		listened = relay.Follow(sctx, s.sender.Signal, func(n store.Notice) {
+			if n == store.NoticeCommitted {
+				// Another process's events wait to be sequenced.
+				s.wakeSequencer()
+				return
+			}
+			l.Add(n)
 		})
 	}
 	defer func() {
 		stop()
 		sequencer.Wait()
+		if listened != nil {
+			<-listened
+		}
 		s.listening.Add(-1)
 		// The connection kept for sequencing while it listened.
 		s.releaseSequencing()
@@ -115,6 +121,9 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 		delete(s.listeners, l)
 		s.mu.Unlock()
 	}()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	notify(store.NoticeListening)
 	tick := time.NewTicker(pollInterval)
 	defer tick.Stop()

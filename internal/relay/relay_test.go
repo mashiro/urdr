@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -82,15 +83,16 @@ func TestListenListensAgainAfterAFailure(t *testing.T) {
 		f := &flaky{failures: 3}
 		ctx, cancel := context.WithCancel(t.Context())
 		var got []store.Notice
+		failed := 0
 		done, heard := make(chan struct{}), make(chan struct{})
 		start := time.Now()
 		go func() {
-			Listen(ctx, f, func(n store.Notice) {
+			listen(ctx, f, func(n store.Notice) {
 				got = append(got, n)
 				if n == store.NoticeEvents {
 					close(heard)
 				}
-			})
+			}, func() { failed++ })
 			close(done)
 		}()
 		<-heard
@@ -105,7 +107,83 @@ func TestListenListensAgainAfterAFailure(t *testing.T) {
 		if f.calls != 4 {
 			t.Errorf("Listen was called %d times, want 4", f.calls)
 		}
+		if failed != 3 {
+			t.Errorf("told of %d failures, want 3", failed)
+		}
 	})
+}
+
+// slow is a Signal that is listening only after a while, or never, and
+// then announces an event.
+type slow struct {
+	after time.Duration
+	fail  bool
+}
+
+func (*slow) Publish(context.Context, ...store.Notice) error { return nil }
+
+func (s *slow) Listen(ctx context.Context, notify func(store.Notice)) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(s.after):
+	}
+	if s.fail {
+		return errors.New("down")
+	}
+	notify(store.NoticeListening)
+	notify(store.NoticeEvents)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// Follow returns once the Signal is listening, without passing on the
+// NoticeListening it waited for; when the Signal fails or takes too long
+// it returns all the same, and passes on the NoticeListening that comes
+// later.
+func TestFollowWaitsForTheSignalToListen(t *testing.T) {
+	for name, c := range map[string]struct {
+		signal store.Signal
+		waited time.Duration
+		want   []store.Notice
+	}{
+		"listening":   {&slow{after: ListenWait / 2}, ListenWait / 2, []store.Notice{store.NoticeEvents}},
+		"failing":     {&slow{after: ListenWait / 4, fail: true}, ListenWait / 4, nil},
+		"not by then": {&slow{after: 3 * ListenWait}, ListenWait, []store.Notice{store.NoticeListening, store.NoticeEvents}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				var mu sync.Mutex
+				var got []store.Notice
+				start := time.Now()
+				stopped := Follow(ctx, c.signal, func(n store.Notice) {
+					mu.Lock()
+					defer mu.Unlock()
+					got = append(got, n)
+				})
+				if waited := time.Since(start); waited != c.waited {
+					t.Errorf("Follow returned after %v, want %v", waited, c.waited)
+				}
+				mu.Lock()
+				if len(got) != 0 && got[0] == store.NoticeListening {
+					t.Errorf("heard %v before Follow returned: the NoticeListening it waited for was passed on", got)
+				}
+				mu.Unlock()
+				// Long enough for the slowest, short of a failing one's
+				// next try.
+				time.Sleep(3*ListenWait - time.Since(start))
+				synctest.Wait()
+				mu.Lock()
+				if !slices.Equal(got, c.want) {
+					t.Errorf("heard %v, want %v", got, c.want)
+				}
+				mu.Unlock()
+				cancel()
+				<-stopped
+			})
+		})
+	}
 }
 
 func TestInboxKeepsEachNoticeOnce(t *testing.T) {
@@ -137,14 +215,6 @@ type held struct{}
 func (held) Lost() <-chan struct{}         { return nil }
 func (held) Release(context.Context) error { return nil }
 
-func (o *outage) Acquire(context.Context, string) (store.Lease, error) {
-	o.asked++
-	if o.down {
-		return nil, errors.New("down")
-	}
-	return held{}, nil
-}
-
 func (o *outage) TryAcquire(context.Context, string) (store.Lease, bool, error) {
 	o.asked++
 	if o.down {
@@ -160,11 +230,11 @@ func TestLeaserLeavesFailingLeasesAloneForAWhile(t *testing.T) {
 		o := &outage{}
 		l := &Leaser{Leases: o}
 		ctx := t.Context()
-		if _, ok, err := l.Acquire(ctx, "a"); err != nil || !ok {
+		if _, ok, err := l.Acquire(ctx, "a", 0); err != nil || !ok {
 			t.Fatalf("Acquire: %v, %v", ok, err)
 		}
 		o.down = true
-		if _, ok, err := l.Acquire(ctx, "a"); err != nil || ok {
+		if _, ok, err := l.Acquire(ctx, "a", 0); err != nil || ok {
 			t.Fatalf("Acquire from failing Leases: %v, %v; want no lease and no error", ok, err)
 		}
 		asked := o.asked
@@ -172,7 +242,7 @@ func TestLeaserLeavesFailingLeasesAloneForAWhile(t *testing.T) {
 		if _, held, asked := l.TryAcquire(ctx, "a"); held || asked {
 			t.Fatalf("TryAcquire right after a failure: held %v, asked %v; want neither", held, asked)
 		}
-		if _, ok, _ := l.Acquire(ctx, "a"); ok {
+		if _, ok, _ := l.Acquire(ctx, "a", 0); ok {
 			t.Fatal("Acquire right after a failure got a lease")
 		}
 		if o.asked != asked {
@@ -187,12 +257,121 @@ func TestLeaserLeavesFailingLeasesAloneForAWhile(t *testing.T) {
 		o.down = true
 		ended, cancel := context.WithCancel(ctx)
 		cancel()
-		if _, ok, err := l.Acquire(ended, "a"); ok || !errors.Is(err, context.Canceled) {
+		if _, ok, err := l.Acquire(ended, "a", 0); ok || !errors.Is(err, context.Canceled) {
 			t.Fatalf("Acquire with a context that ended: %v, %v", ok, err)
 		}
 		o.down = false
-		if _, ok, err := l.Acquire(ctx, "a"); err != nil || !ok {
+		if _, ok, err := l.Acquire(ctx, "a", 0); err != nil || !ok {
 			t.Fatalf("Acquire after a canceled one: %v, %v; want the Leases asked", ok, err)
 		}
+	})
+}
+
+// busy is Leases whose lease is another's until free is set, and that
+// answer only after a while when slow is set.
+type busy struct {
+	free  atomic.Bool
+	slow  time.Duration
+	asked atomic.Int64
+}
+
+func (b *busy) TryAcquire(ctx context.Context, _ string) (store.Lease, bool, error) {
+	b.asked.Add(1)
+	if b.slow > 0 {
+		select {
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		case <-time.After(b.slow):
+		}
+	}
+	if !b.free.Load() {
+		return nil, false, nil
+	}
+	return held{}, true, nil
+}
+
+// Acquire tries again and again until the lease is free, less and less
+// often; with a time to wait within, it gives up after it, with no
+// error, so that the caller goes on under its database's lock.
+func TestLeaserAcquireWaitsForALeaseHeld(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &busy{}
+		l := &Leaser{Leases: b}
+		start := time.Now()
+		if _, ok, err := l.Acquire(t.Context(), "a", BriefWait); ok || err != nil {
+			t.Fatalf("Acquire of a lease held throughout: %v, %v; want no lease and no error", ok, err)
+		}
+		if waited := time.Since(start); waited != BriefWait {
+			t.Errorf("Acquire gave up after %v, want %v", waited, BriefWait)
+		}
+		if asked := b.asked.Load(); asked < 10 || asked > 20 {
+			t.Errorf("the Leases were asked %d times in %v, want every %v at most after the first few", asked, BriefWait, acquireWaitMax)
+		}
+		go func() {
+			time.Sleep(3 * time.Second)
+			b.free.Store(true)
+		}()
+		start = time.Now()
+		if _, ok, err := l.Acquire(t.Context(), "a", 0); !ok || err != nil {
+			t.Fatalf("Acquire of a lease released after a while: %v, %v", ok, err)
+		}
+		if waited := time.Since(start); waited < 3*time.Second || waited > 3*time.Second+acquireWaitMax {
+			t.Errorf("Acquire returned after %v, want within %v of the release at 3s", waited, acquireWaitMax)
+		}
+	})
+}
+
+// Leases that do not answer cost a call callTimeout, and count as
+// failing: the next calls do not wait for them.
+func TestLeaserGivesLeasesThatDoNotAnswerUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &busy{slow: time.Hour}
+		l := &Leaser{Leases: b}
+		start := time.Now()
+		if _, ok, err := l.Acquire(t.Context(), "a", 0); ok || err != nil {
+			t.Fatalf("Acquire from Leases that do not answer: %v, %v; want no lease and no error", ok, err)
+		}
+		if waited := time.Since(start); waited != callTimeout {
+			t.Errorf("Acquire returned after %v, want %v", waited, callTimeout)
+		}
+		if _, held, asked := l.TryAcquire(t.Context(), "a"); held || asked {
+			t.Errorf("TryAcquire right after: held %v, asked %v; want neither", held, asked)
+		}
+		if waited := time.Since(start); waited != callTimeout {
+			t.Errorf("the next call waited %v more, want none", waited-callTimeout)
+		}
+	})
+}
+
+// stuck is a Signal whose Publish does not return until its context
+// ends.
+type stuck struct{ waited chan time.Duration }
+
+func (s *stuck) Publish(ctx context.Context, _ ...store.Notice) error {
+	start := time.Now()
+	<-ctx.Done()
+	s.waited <- time.Since(start)
+	return ctx.Err()
+}
+
+func (*stuck) Listen(ctx context.Context, _ func(store.Notice)) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// A Publish that does not return is given up after callTimeout, or the
+// Sender's own Timeout.
+func TestSenderGivesAPublishUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sig := &stuck{waited: make(chan time.Duration, 1)}
+		(&Sender{Signal: sig}).Send(store.NoticeEvents)
+		if waited := <-sig.waited; waited != callTimeout {
+			t.Errorf("Publish was given %v, want %v", waited, callTimeout)
+		}
+		(&Sender{Signal: sig, Timeout: time.Minute}).Send(store.NoticeEvents)
+		if waited := <-sig.waited; waited != time.Minute {
+			t.Errorf("Publish was given %v, want the Sender's minute", waited)
+		}
+		synctest.Wait()
 	})
 }
