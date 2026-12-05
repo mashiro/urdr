@@ -2014,7 +2014,7 @@ and `urdrotel`.
 | `github.com/mashiro/urdr/postgres/pgtest` | An empty PostgreSQL database per test |
 | `github.com/mashiro/urdr/sqlite` | The SQLite adapter (modernc.org/sqlite) |
 | `github.com/mashiro/urdr/sqlite/sqlitetest` | An empty SQLite database per test |
-| `github.com/mashiro/urdr/mysql` | The MySQL adapter (go-sql-driver/mysql), the default adapter with MySQL's `Dialect`: `Open`, `Connector`, `New`, `Store` |
+| `github.com/mashiro/urdr/mysql` | The MySQL adapter (go-sql-driver/mysql), the default adapter with MySQL's dialect: `Open`, `Connector`, `New`, `Store`, `Dialect`, and `RebuildPrefix`, which begins the names of the databases a database's projections are rebuilt in |
 | `github.com/mashiro/urdr/mysql/mysqltest` | An empty MySQL database per test, on a throwaway `mysqld` or the server `URDR_TEST_MYSQL_URL` names: `Open`, `OpenDSN`, `DSN` |
 | `github.com/mashiro/urdr/urdrotel` | The OpenTelemetry extension: `New` and its options (§9), with the SDK and exporters |
 | `github.com/mashiro/urdr/tests` | The `urdr` package's tests, on every adapter |
@@ -2215,12 +2215,26 @@ How it keeps the contract:
   MySQL). `Reset` and `Replay` given a projection's tables build them in
   a shadow, on a connection whose default database it is, so that the
   projection's unqualified statements write there: on MySQL a database
-  named `urdr_rebuild_` and a digest. Then, holding the session lock of
-  the projection's rebuilds, a row of `urdr_rebuilds` records what
-  changes with the tables (the version, whether the projection starts
-  over), one `RENAME TABLE` puts every table in place together with a
-  mark table, and a transaction makes the recorded changes and deletes
-  the row. A process that stops before the rename leaves the old tables,
+  named `urdr_rebuild_`, a digest of the application's database's name,
+  `_` and a digest of the projection's (`mysql.RebuildPrefix` is the
+  name up to there). Then, on the connection that holds the session lock
+  of the projection's rebuilds, which is kept in use while the tables
+  are built so that nothing closes it for being idle: a row of
+  `urdr_rebuilds` records what changes with the tables (the version,
+  whether the projection starts over), after which the projection does
+  not advance; the transactions that were advancing it are waited for,
+  so that no batch is written into the new tables and then read again;
+  one `RENAME TABLE` puts every table in place together with a mark
+  table; and a transaction makes the recorded changes and deletes the
+  row. The row is deleted only by a session that holds the lock, after
+  looking for the mark, never because the rename returned an error: the
+  server may finish a rename whose client gave up. The rename is
+  therefore not cancelled with the caller's context; it waits at most
+  30 s for the transactions using the old tables (`lock_wait_timeout`),
+  and since the session that renames is the one that holds the lock,
+  the lock is free only once the rename has happened or cannot happen
+  any more. A rebuild whose lock connection was lost puts nothing in
+  place. A process that stops before the rename leaves the old tables,
   and one that stops after it leaves the row and the mark: the next
   process to advance the projection, or to read its version, finishes it
   (OPERATIONS.md §1). The projection does not advance in between.

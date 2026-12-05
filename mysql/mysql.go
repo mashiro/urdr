@@ -26,6 +26,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 
@@ -242,16 +243,25 @@ func quote(name string) string { return "`" + strings.ReplaceAll(name, "`", "``"
 // happened.
 func marker(token string) string { return "urdr_swapped_" + token }
 
+// RebuildPrefix begins the names of the databases in which the
+// projections of the application's database are rebuilt: urdr_rebuild_,
+// a digest of the database's name, and _. A digest of the projection's
+// name follows.
+func RebuildPrefix(database string) string {
+	sum := sha256.Sum256([]byte(database))
+	return "urdr_rebuild_" + hex.EncodeToString(sum[:8]) + "_"
+}
+
 // Shadow implements sqlstore.Rebuilder: the shadow is a database beside
-// the connection's, named urdr_rebuild_ and a digest of that one's name
-// and the projection's.
+// the connection's, named RebuildPrefix of that one's name and a digest
+// of the projection's.
 func (dialect) Shadow(ctx context.Context, conn *sql.Conn, projection string) (sqlstore.Shadow, error) {
 	var main, charset, collation string
 	if err := conn.QueryRowContext(ctx, `SELECT DATABASE(), @@character_set_database, @@collation_database`).Scan(&main, &charset, &collation); err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256([]byte(main + "\x00" + projection))
-	sh := &shadow{conn: conn, main: main, name: "urdr_rebuild_" + hex.EncodeToString(sum[:])[:40]}
+	sum := sha256.Sum256([]byte(projection))
+	sh := &shadow{conn: conn, main: main, name: RebuildPrefix(main) + hex.EncodeToString(sum[:12])}
 	for _, stmt := range []string{
 		// One left by a rebuild whose process stopped.
 		`DROP DATABASE IF EXISTS ` + quote(sh.name),
@@ -291,18 +301,31 @@ func (sh *shadow) Resume(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+// swapWait is how long the RENAME TABLE that puts a projection's tables
+// in place waits for the transactions using the old ones (their metadata
+// locks), during which it also holds back whatever uses them next.
+const swapWait = 30 * time.Second
+
 // Swap implements sqlstore.Shadow: one RENAME TABLE moves each old table
 // into the shadow, each new one and the mark into the application's
 // database.
-func (sh *shadow) Swap(ctx context.Context, tables []string, token string) error {
+//
+// The RENAME TABLE is not cancelled with ctx: the driver cancels by
+// closing the connection, and the server would go on with the statement,
+// which could then happen after Swap has returned. It waits for the
+// tables for swapWait at most, and Swap returns what the server answered:
+// an error of the server's is the tables left as they were. Only when
+// the connection fails is the outcome not known here, and then the
+// session, and the lock it holds, last as long as the statement does.
+func (sh *shadow) Swap(ctx context.Context, conn *sql.Conn, tables []string, token string) error {
 	in := func(db, table string) string { return quote(db) + "." + quote(table) }
-	if _, err := sh.conn.ExecContext(ctx, `CREATE TABLE `+in(sh.name, "urdr_swapped")+` (id INT NOT NULL PRIMARY KEY)`); err != nil {
+	if _, err := conn.ExecContext(ctx, `CREATE TABLE `+in(sh.name, "urdr_swapped")+` (id INT NOT NULL PRIMARY KEY)`); err != nil {
 		return err
 	}
 	renames := []string{in(sh.name, "urdr_swapped") + ` TO ` + in(sh.main, marker(token))}
 	for i, table := range tables {
 		var built, old int
-		if err := sh.conn.QueryRowContext(ctx, `
+		if err := conn.QueryRowContext(ctx, `
 			SELECT (SELECT count(*) FROM information_schema.tables WHERE table_schema = ? AND table_name = ?),
 			       (SELECT count(*) FROM information_schema.tables WHERE table_schema = ? AND table_name = ?)`,
 			sh.name, table, sh.main, table).Scan(&built, &old); err != nil {
@@ -316,7 +339,20 @@ func (sh *shadow) Swap(ctx context.Context, tables []string, token string) error
 		}
 		renames = append(renames, in(sh.name, table)+` TO `+in(sh.main, table))
 	}
-	_, err := sh.conn.ExecContext(ctx, `RENAME TABLE `+strings.Join(renames, ", "))
+	var before int64
+	if err := conn.QueryRowContext(ctx, `SELECT @@session.lock_wait_timeout`).Scan(&before); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `SET SESSION lock_wait_timeout = ?`, int64(swapWait/time.Second)); err != nil {
+		return err
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), swapWait+30*time.Second)
+	defer cancel()
+	_, err := conn.ExecContext(rctx, `RENAME TABLE `+strings.Join(renames, ", "))
+	if _, rerr := conn.ExecContext(rctx, `SET SESSION lock_wait_timeout = ?`, before); rerr != nil {
+		// Not back to the pool with another setting.
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	}
 	return err
 }
 

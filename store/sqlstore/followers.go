@@ -199,32 +199,50 @@ func (s *Store) followerSeq(ctx context.Context, q Querier, name string) (int64,
 // seq. Where tables are rebuilt in a shadow, it is errRebuilding while
 // the projection's new tables wait to be put in place.
 func (s *Store) lockFollower(ctx context.Context, tx *sql.Tx, name string) (int64, error) {
-	_, shadowed := s.d.(Rebuilder)
+	seq, _, err := s.lockPlace(ctx, tx, name)
+	if err != nil {
+		return 0, err
+	}
+	if _, ok := s.d.(Rebuilder); !ok {
+		return seq, nil
+	}
+	// Read once the row is locked, in a statement of its own, which sees
+	// what committed while this one waited for the row: the rebuild
+	// records its row of urdr_rebuilds and then waits for the holders of
+	// this one (awaitFollower).
+	var n int
+	if err := s.row(ctx, tx, `SELECT count(*) FROM urdr_rebuilds WHERE name = ?`, name).Scan(&n); err != nil {
+		return 0, err
+	}
+	if n > 0 {
+		return 0, errRebuilding
+	}
+	if st := s.state(tx); st != nil {
+		st.follows = name
+	}
+	return seq, nil
+}
+
+// lockPlace locks the projection's or reactor's row until the
+// transaction ends, and returns its seq; it makes the row at 0 when
+// there is none, which it reports.
+func (s *Store) lockPlace(ctx context.Context, tx *sql.Tx, name string) (seq int64, made bool, err error) {
 	for range 2 {
-		var seq int64
-		var token sql.NullString
-		var err error
-		if shadowed {
-			err = s.row(ctx, tx, `
-				SELECT p.seq, r.token FROM urdr_projections p LEFT JOIN urdr_rebuilds r ON r.name = p.name
-				WHERE p.name = ? FOR UPDATE OF p`, name).Scan(&seq, &token)
-		} else {
-			err = s.row(ctx, tx, `SELECT seq FROM urdr_projections WHERE name = ? FOR UPDATE`, name).Scan(&seq)
+		err := s.row(ctx, tx, `SELECT seq FROM urdr_projections WHERE name = ? FOR UPDATE`, name).Scan(&seq)
+		if err == nil {
+			return seq, made, nil
 		}
-		switch {
-		case err == nil && token.Valid:
-			return 0, errRebuilding
-		case err == nil:
-			return seq, nil
-		case !errors.Is(err, sql.ErrNoRows):
-			return 0, err
+		if !errors.Is(err, sql.ErrNoRows) {
+			return 0, false, err
 		}
 		// Another transaction inserting it makes this one wait for it.
-		if _, err := s.exec(ctx, tx, s.d.InsertIgnore(`INSERT INTO urdr_projections (name, seq, position) VALUES (?, 0, 0)`), name); err != nil {
-			return 0, err
+		n, err := s.exec(ctx, tx, s.d.InsertIgnore(`INSERT INTO urdr_projections (name, seq, position) VALUES (?, 0, 0)`), name)
+		if err != nil {
+			return 0, false, err
 		}
+		made = made || n > 0
 	}
-	return 0, errors.New("sqlstore: the follower's row disappeared")
+	return 0, false, errors.New("sqlstore: the follower's row disappeared")
 }
 
 // setFollower records a projection's or reactor's place, only if it is
@@ -284,6 +302,15 @@ func followed(advanced, resumed bool) []store.Notice {
 // Retry implements store.Store.
 func (s *Store) Retry(ctx context.Context, name string, position uint64, apply func(context.Context, *sql.Tx, store.Record) error) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, ok := s.d.(Rebuilder); ok {
+			// Not while the projection's new tables wait to be put in
+			// place: it starts over there, and would read the event
+			// again. A rebuild waits for this transaction as it does for
+			// one that advances the projection.
+			if _, err := s.lockFollower(ctx, tx, name); err != nil {
+				return err
+			}
+		}
 		// Deleted first: a concurrent retry waits here, then finds nothing.
 		n, err := s.exec(ctx, tx, `DELETE FROM urdr_skipped WHERE name = ? AND position = ?`, name, int64(position))
 		if err != nil {

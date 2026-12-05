@@ -153,9 +153,15 @@ type Shadow interface {
 	Resume(ctx context.Context, tx *sql.Tx) error
 
 	// Swap moves, atomically, the named tables of the shadow into the
-	// connection's own schema, in place of the ones there, and leaves
-	// there what Swapped finds for the token.
-	Swap(ctx context.Context, tables []string, token string) error
+	// schema the shadow was made beside, in place of the ones there, and
+	// leaves there what Swapped finds for the token. It runs on conn,
+	// which holds the session lock of the projection's rebuilds and is
+	// in that schema, and on nothing else: the session that swaps is the
+	// one that holds the lock, so that the lock is free only once the
+	// swap has happened or can no longer happen, also when Swap returns
+	// an error, or the connection fails, while the database still runs
+	// the statement. Swap bounds how long the statement waits and runs.
+	Swap(ctx context.Context, conn *sql.Conn, tables []string, token string) error
 
 	// Close drops the shadow and what is left in it.
 	Close(ctx context.Context) error
@@ -374,6 +380,11 @@ type txState struct {
 	// shadow is set for the transaction a projection's tables are built
 	// in (rebuildShadow).
 	shadow *shadowState
+	// follows names the projection whose row the transaction locked
+	// while no new tables of it waited to be put in place (lockFollower,
+	// where tables are rebuilt in a shadow): a rebuild waits for the
+	// transaction before it puts any in place.
+	follows string
 }
 
 // state returns what the store keeps of the transaction, or nil when it

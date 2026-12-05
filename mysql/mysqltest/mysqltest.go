@@ -207,8 +207,29 @@ func DSN(t testing.TB) string {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if _, err := adm.ExecContext(ctx, "DROP DATABASE IF EXISTS "+name); err != nil {
+		// With the databases a rebuild that did not end left beside it.
+		drop := []string{name}
+		prefix := mysql.RebuildPrefix(name)
+		rows, err := adm.QueryContext(ctx, `SELECT schema_name FROM information_schema.schemata WHERE LEFT(schema_name, ?) = ?`, len(prefix), prefix)
+		if err != nil {
 			t.Error(err)
+		} else {
+			for rows.Next() {
+				var beside string
+				if err := rows.Scan(&beside); err != nil {
+					t.Error(err)
+					break
+				}
+				drop = append(drop, beside)
+			}
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+				t.Error(err)
+			}
+		}
+		for _, database := range drop {
+			if _, err := adm.ExecContext(ctx, "DROP DATABASE IF EXISTS `"+database+"`"); err != nil {
+				t.Error(err)
+			}
 		}
 	})
 	cfg, err := server()

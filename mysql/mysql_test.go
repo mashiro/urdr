@@ -4,8 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
+
+	driver "github.com/go-sql-driver/mysql"
 
 	"github.com/mashiro/urdr/mysql"
 	"github.com/mashiro/urdr/mysql/mysqltest"
@@ -282,5 +286,300 @@ func TestWhatARebuildLeftIsFinished(t *testing.T) {
 	}
 	if n, _, err := s.Advance(ctx, "ledger", 10, none); err != nil || n != 2 {
 		t.Fatalf("Advance = %d, %v; want the events again", n, err)
+	}
+}
+
+// built is a ledger at version 1 that applied the two events appended.
+func built(t *testing.T) *mysql.Store {
+	t.Helper()
+	ctx := t.Context()
+	s := migrated(t)
+	for i := range uint64(2) {
+		if _, err := s.Append(ctx, write("a", i), none); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Reset(ctx, "ledger", []string{"ledger"}, resetLedger(&store.ProjectionVersion{Version: 1, Digest: "one"}, s)); err != nil {
+		t.Fatal(err)
+	}
+	if n, _, err := s.Advance(ctx, "ledger", 10, fillLedger(1)); err != nil || n != 2 {
+		t.Fatalf("Advance = %d, %v", n, err)
+	}
+	return s
+}
+
+// asBuilt fails the test unless the ledger, its version and the
+// projection's place are those of built: no rebuild took effect.
+func asBuilt(t *testing.T, s *mysql.Store) {
+	t.Helper()
+	// Reading the version finishes what a rebuild left.
+	if v, _ := version(t, s); v.Version != 1 {
+		t.Errorf("version = %+v, want 1", v)
+	}
+	if n := count(t, s, `SELECT count(*) FROM ledger WHERE generation = 1`); n != 2 {
+		t.Errorf("the ledger has %d rows of the first build, want 2", n)
+	}
+	if p, err := s.Progress(t.Context(), "ledger"); err != nil || p.Position != 2 {
+		t.Errorf("progress = %+v, %v; want it where it was", p, err)
+	}
+	if n := count(t, s, `SELECT count(*) FROM urdr_rebuilds`); n != 0 {
+		t.Errorf("%d rows left in urdr_rebuilds", n)
+	}
+}
+
+// rebuilt fails the test unless the ledger is empty at version 2 and the
+// projection starts over: the reset took effect, whole.
+func rebuilt(t *testing.T, s *mysql.Store) {
+	t.Helper()
+	if v, _ := version(t, s); v.Version != 2 {
+		t.Errorf("version = %+v, want 2", v)
+	}
+	if n := count(t, s, `SELECT count(*) FROM ledger`); n != 0 {
+		t.Errorf("the ledger has %d rows, want none", n)
+	}
+	if p, err := s.Progress(t.Context(), "ledger"); err != nil || p.Position != 0 {
+		t.Errorf("progress = %+v, %v; want it started over", p, err)
+	}
+	if n := count(t, s, `SELECT count(*) FROM urdr_rebuilds`); n != 0 {
+		t.Errorf("%d rows left in urdr_rebuilds", n)
+	}
+}
+
+// lockHolder is the id of the connection that holds the store's session
+// lock named, or 0.
+func lockHolder(t *testing.T, s *mysql.Store, name string) int64 {
+	t.Helper()
+	var id sql.NullInt64
+	if err := s.DB().QueryRowContext(t.Context(), `SELECT IS_USED_LOCK(CONCAT('urdr:', SHA2(CONCAT(DATABASE(), ':', ?), 224)))`, name).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id.Int64
+}
+
+// A Reset that is cancelled while its RENAME TABLE waits for a
+// transaction using the old table either did not happen or happened
+// whole: the server may still rename the tables after the caller gave
+// up, and then the version and the projection's place change with them.
+func TestACancelledSwapHappensWholeOrNotAtAll(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := built(t)
+	// A transaction that read the ledger keeps the rename waiting.
+	reader, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reader.Rollback() }()
+	var n int
+	if err := reader.QueryRowContext(ctx, `SELECT count(*) FROM ledger`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	rctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- s.Reset(rctx, "ledger", []string{"ledger"}, resetLedger(&store.ProjectionVersion{Version: 2, Digest: "two"}, s))
+	}()
+	for deadline := time.Now().Add(20 * time.Second); count(t, s, `
+		SELECT count(*) FROM information_schema.processlist
+		WHERE db = DATABASE() AND info LIKE 'RENAME TABLE%' AND state = 'Waiting for table metadata lock'`) == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("the rename did not wait for the transaction reading the ledger")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	time.Sleep(300 * time.Millisecond)
+	if err := reader.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	err = <-done
+	// The rename ends, one way or the other, with the session that ran
+	// it.
+	for deadline := time.Now().Add(20 * time.Second); lockHolder(t, s, "urdr:rebuild:ledger") != 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("the session of the rebuild did not end")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if count(t, s, `SELECT count(*) FROM ledger`) == 0 {
+		t.Logf("Reset = %v, and the tables are in place", err)
+		rebuilt(t, s)
+	} else {
+		t.Logf("Reset = %v, and the tables are as they were", err)
+		if err == nil {
+			t.Error("Reset reported no error and changed nothing")
+		}
+		asBuilt(t, s)
+	}
+	// The projection goes on, from wherever it is.
+	for {
+		n, busy, err := s.Advance(ctx, "ledger", 10, fillLedger(2))
+		if err != nil || busy {
+			t.Fatalf("Advance = %d, busy %v, %v", n, busy, err)
+		}
+		if n == 0 {
+			break
+		}
+	}
+	if n := count(t, s, `SELECT count(*) FROM ledger`); n != 2 {
+		t.Fatalf("the ledger has %d rows, want the 2 events", n)
+	}
+}
+
+// A batch the projection is applying when its tables are reset is not
+// applied to the new tables, which the projection then fills from the
+// first event: the reset waits for it.
+func TestAResetWaitsForTheBatchBeingApplied(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := built(t)
+	if _, err := s.Append(ctx, write("a", 2), none); err != nil {
+		t.Fatal(err)
+	}
+	reset := make(chan error, 1)
+	n, _, err := s.Advance(ctx, "ledger", 10, func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+		// The projection's row is locked, and nothing is written yet.
+		go func() {
+			reset <- s.Reset(ctx, "ledger", []string{"ledger"}, resetLedger(&store.ProjectionVersion{Version: 2, Digest: "two"}, s))
+		}()
+		// Until the new tables are in place, or for long enough to tell
+		// that they are not put there meanwhile.
+		for until := time.Now().Add(1500 * time.Millisecond); time.Now().Before(until); {
+			var swapped int
+			if err := s.DB().QueryRowContext(ctx, `
+				SELECT count(*) FROM information_schema.tables
+				WHERE table_schema = DATABASE() AND table_name LIKE 'urdr\\_swapped\\_%'`).Scan(&swapped); err != nil {
+				return err
+			}
+			if swapped > 0 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		// The tables it writes to are still those of the version
+		// recorded, which it does not wait to read.
+		start := time.Now()
+		if v, ok, err := s.ProjectionVersion(ctx, tx, "ledger"); err != nil || !ok || v.Version != 1 || time.Since(start) > time.Second {
+			return fmt.Errorf("ProjectionVersion = %+v, %v, %v after %v; want 1 at once", v, ok, err, time.Since(start))
+		}
+		return fillLedger(1)(ctx, tx, records)
+	})
+	if err != nil || n != 1 {
+		t.Fatalf("Advance = %d, %v", n, err)
+	}
+	if err := <-reset; err != nil {
+		t.Fatalf("Reset: %v", err)
+	}
+	rebuilt(t, s)
+	// From the first event, each one once: the ledger's key refuses a
+	// second row for a position.
+	if n, _, err := s.Advance(ctx, "ledger", 10, fillLedger(2)); err != nil || n != 3 {
+		t.Fatalf("Advance = %d, %v; want the 3 events again", n, err)
+	}
+	if n := count(t, s, `SELECT count(*) FROM ledger WHERE generation = 2`); n != 3 {
+		t.Fatalf("the ledger has %d rows of the new build, want 3", n)
+	}
+}
+
+// A rebuild whose session lock was lost while it built (the server
+// closed the connection) puts nothing in place: another process may
+// have taken the lock.
+func TestARebuildThatLostItsLockPutsNothingInPlace(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := built(t)
+	err := s.Reset(ctx, "ledger", []string{"ledger"}, func(ctx context.Context, tx *sql.Tx) error {
+		if err := resetLedger(&store.ProjectionVersion{Version: 2, Digest: "two"}, s)(ctx, tx); err != nil {
+			return err
+		}
+		id := lockHolder(t, s, "urdr:rebuild:ledger")
+		if id == 0 {
+			return errors.New("no session holds the lock of the ledger's rebuilds")
+		}
+		_, err := s.DB().ExecContext(ctx, `KILL ?`, id)
+		return err
+	})
+	if err == nil {
+		t.Fatal("Reset reported no error after its lock was lost")
+	}
+	asBuilt(t, s)
+}
+
+// The connection that holds a rebuild's session lock is kept in use
+// while the tables are built, so that a server or a proxy that closes
+// idle connections does not release the lock.
+func TestARebuildKeepsItsLockWhileItBuilds(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cfg, err := driver.ParseDSN(mysqltest.DSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The server closes a connection idle for 4 seconds.
+	cfg.Params = map[string]string{"wait_timeout": "4"}
+	s := mysqltest.OpenDSN(t, cfg.FormatDSN())
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Append(ctx, write("a", 0), none); err != nil {
+		t.Fatal(err)
+	}
+	err = s.Reset(ctx, "ledger", []string{"ledger"}, func(ctx context.Context, tx *sql.Tx) error {
+		if err := resetLedger(&store.ProjectionVersion{Version: 2, Digest: "two"}, s)(ctx, tx); err != nil {
+			return err
+		}
+		// A build that takes longer than that, on a connection in use.
+		for until := time.Now().Add(6 * time.Second); time.Now().Before(until); {
+			if _, err := tx.ExecContext(ctx, `SELECT 1`); err != nil {
+				return err
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Reset: %v", err)
+	}
+	rebuilt(t, s)
+}
+
+// mysqltest drops, with a test's database, the databases its
+// projections were rebuilt in and that a rebuild left.
+func TestTheRebuildDatabasesGoWithTheTests(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	other := mysqltest.Open(t)
+	var prefix string
+	t.Run("test", func(t *testing.T) {
+		s := migrated(t)
+		var name, shadow string
+		if err := s.DB().QueryRowContext(ctx, `SELECT DATABASE()`).Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		prefix = mysql.RebuildPrefix(name)
+		// A rebuild whose process stops leaves its database: as if this
+		// one's had, by another of the same name.
+		err := s.Reset(ctx, "ledger", []string{"ledger"}, func(ctx context.Context, tx *sql.Tx) error {
+			if err := tx.QueryRowContext(ctx, `SELECT DATABASE()`).Scan(&shadow); err != nil {
+				return err
+			}
+			return resetLedger(nil, s)(ctx, tx)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(shadow, prefix) {
+			t.Fatalf("the ledger was rebuilt in %s, which does not begin with %s", shadow, prefix)
+		}
+		if _, err := s.DB().ExecContext(ctx, "CREATE DATABASE `"+shadow+"`"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if prefix == "" {
+		t.Fatal("the test did not run")
+	}
+	if n := count(t, other, `SELECT count(*) FROM information_schema.schemata WHERE LEFT(schema_name, ?) = ?`, len(prefix), prefix); n != 0 {
+		t.Fatalf("%d databases beginning with %s left after the test", n, prefix)
 	}
 }
