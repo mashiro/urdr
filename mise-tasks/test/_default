@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
-#MISE description="Runs the tests (or the given packages) on PostgreSQL in memory (pgmem), then urdr's own tests on SQLite, on the default adapter with PostgreSQL, and on MySQL; go test's cache skips unchanged packages"
+#MISE description="Runs the tests (or the given packages) on PostgreSQL in memory (pgmem), then urdr's own tests on SQLite, on the default adapter with PostgreSQL, on MySQL, and with redisstore's Signal and Leases; go test's cache skips unchanged packages"
 #USAGE arg "[packages]..." help="the packages to test; all of them by default"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 cd "$root"
-# Each test binary that uses pgtest starts its own pgmem server, and each
-# one that uses mysqltest its own mysqld.
+# redisstore's tests skip without a Redis, so that a plain go test ./...
+# needs none; here they must run.
+if [ -z "${URDR_TEST_REDIS_URL:-}" ] && ! command -v redis-server >/dev/null; then
+    echo "test: redis-server is not on PATH and URDR_TEST_REDIS_URL is not set: run mise install, which installs mise.toml's Redis" >&2
+    exit 1
+fi
+# Each test binary that uses pgtest starts its own pgmem server, each one
+# that uses mysqltest its own mysqld, and each one that uses redistest
+# its own redis-server.
 if [ $# -gt 0 ]; then
     go test "$@"
 else
@@ -17,3 +24,8 @@ URDR_TEST_STORE=sqlite go test ./tests
 # MySQL.
 URDR_TEST_STORE=sqlstore-postgres go test ./tests
 URDR_TEST_STORE=mysql go test ./tests
+# And with redisstore's Signal and Leases in place of the adapters' own,
+# on the PostgreSQL adapter and on MySQL (redisstore's own tests ran
+# with the others above).
+URDR_TEST_STORE=postgres-redis go test ./tests
+URDR_TEST_STORE=mysql-redis go test ./tests

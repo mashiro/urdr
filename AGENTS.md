@@ -39,29 +39,31 @@ Follow these unless the owner says otherwise:
 ## Commands
 
 The tools are pinned in `mise.toml` (Go, buf, golangci-lint, k6, MySQL,
-and pgmem at its latest release), with the latest otelop for looking at
-telemetry (the `otelop-inspect` skill). Run tasks with mise; they are
-scripts in `mise-tasks/`.
+Redis, and pgmem at its latest release), with the latest otelop for
+looking at telemetry (the `otelop-inspect` skill). Run tasks with mise;
+they are scripts in `mise-tasks/`.
 
 - `mise run check`: everything (lint, generated-code check, breaking-change
   check, tests). Run it before calling a change done.
 - `mise run test [packages]`: runs `go test ./...`, then `./tests` again
   with `URDR_TEST_STORE=sqlite`, `sqlstore-postgres` (the default adapter,
-  `store/sqlstore`, on PostgreSQL) and `mysql`. `pgtest` starts a pgmem
+  `store/sqlstore`, on PostgreSQL), `mysql`, and `postgres-redis` and
+  `mysql-redis` (the adapter with `redisstore`'s Signal and Leases in
+  place of its own). `pgtest` starts a pgmem
   server (PostgreSQL in memory) in each test binary that uses it, so plain
   `go test` works too; with `URDR_TEST_DATABASE_URL` set it uses that
   server instead. `mysqltest` starts a throwaway `mysqld` (from `PATH`,
   which mise sets) the same way, or uses the server whose
   go-sql-driver data source name `URDR_TEST_MYSQL_URL` holds.
-- `mise run test:redis [stores]`: runs `redisstore`'s tests and `./tests`
-  with `URDR_TEST_STORE=postgres-redis` and `mysql-redis` (the adapter
-  with `redisstore`'s Signal and Leases in place of its own;
-  `sqlstore-postgres-redis` works too), on a `redis-server` the task
-  installs for itself: Redis is not in `mise.toml`, and `test` and
-  `check` do not run this. `redistest` starts a throwaway `redis-server`
-  from `PATH` in each test binary that uses it, or uses the server
-  `URDR_TEST_REDIS_URL` names; without either, `redisstore`'s own tests
-  are skipped, so `go test ./...` needs no Redis.
+  `redistest` starts a throwaway `redis-server` (from `PATH`) the same
+  way, or uses the server `URDR_TEST_REDIS_URL` names. Without either,
+  `redisstore`'s own tests are skipped, so that a plain `go test ./...`
+  needs no Redis; `mise run test` fails instead, so `check` and CI
+  always run them.
+- `mise run test:redis [stores]`: only the part of `test` that needs
+  Redis: `redisstore`'s tests, and `./tests` with
+  `URDR_TEST_STORE=postgres-redis` and `mysql-redis`, or with the stores
+  named (`sqlstore-postgres-redis` works too).
 - `mise run bench [flags]`: runs the benchmarks of urdr's main paths
   (`tests/bench_test.go`) on PostgreSQL and on SQLite, each as a
   sub-benchmark. `test` and `check` do not run them.

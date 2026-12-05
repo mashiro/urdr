@@ -167,7 +167,7 @@ protovalidate's `validate.proto` is kept in `proto/buf/validate`, so buf
 fetches nothing; the first run still needs network access to fetch Go
 modules.
 
-The tools (Go, buf, golangci-lint, k6) are pinned in [mise.toml](mise.toml),
+The tools (Go, buf, golangci-lint, k6, MySQL, Redis) are pinned in [mise.toml](mise.toml),
 which also names the latest releases of
 [pgmem](https://github.com/shibukawa/pgmem) (PostgreSQL in memory, for the
 tests) and of the OpenTelemetry viewer
@@ -181,8 +181,8 @@ PostgreSQL. The `otelop-inspect` agent skill in
 | Task | What it does |
 | --- | --- |
 | `mise run check` | Every check below, in parallel |
-| `mise run test [packages]` | Runs the tests on PostgreSQL in memory (pgmem), then `./tests` again on SQLite, on the default adapter with PostgreSQL, and on MySQL (a throwaway `mysqld`) |
-| `mise run test:redis [stores]` | Runs `redisstore`'s tests and `./tests` with `redisstore`'s Signal and Leases in place of the adapters' own (`URDR_TEST_STORE=postgres-redis`, `mysql-redis`), on a throwaway `redis-server` the task installs (not part of `test` or `check`) |
+| `mise run test [packages]` | Runs the tests on PostgreSQL in memory (pgmem), then `./tests` again on SQLite, on the default adapter with PostgreSQL, on MySQL (a throwaway `mysqld`), and with `redisstore`'s Signal and Leases in place of the adapters' own (`URDR_TEST_STORE=postgres-redis`, `mysql-redis`; a throwaway `redis-server`) |
+| `mise run test:redis [stores]` | Only the part of `test` that needs Redis: `redisstore`'s tests, and `./tests` with `redisstore`'s Signal and Leases (`postgres-redis` and `mysql-redis`, or the stores named) |
 | `mise run bench [flags]` | Runs the benchmarks in `tests/bench_test.go` on the Docker PostgreSQL (`db:up`) and on SQLite (not part of `check`); flags go to `go test`, e.g. `-bench=Execute -count=6` |
 | `mise run load [postgres\|sqlite] [flags]` | Starts the example on a fresh database of the Docker PostgreSQL and on SQLite (or the one named) and load-tests it over HTTP with k6 (`tests/load/cart.js`; not part of `check`); flags go to `k6 run`, e.g. `-e VUS=1,16 -e DURATION=1m` |
 | `mise run crash [rounds]` | Kills the application again and again (50 times by default) while it runs commands, reactions and timers, on the Docker PostgreSQL (both adapters), on SQLite and on MySQL, then checks that nothing was lost or done twice (`tests/crash_load_test.go`; not part of `check`) |
