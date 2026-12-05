@@ -1556,7 +1556,7 @@ urdr.AdminServer("127.0.0.1:9090", urdr.AdminStreams(carts), urdr.ServeReflectio
 console (at `/`) without the application, from its database: an
 `http.Handler` for a server of your own (whose `BaseContext` ends the
 `WatchEvents` streams). `admin.Serve(ctx, addr, store, options...)`
-serves it at an address until `ctx` ends, as `app.Serve` serves: over
+serves it at an address (127.0.0.1:8090 when empty) until `ctx` ends, as `app.Serve` serves: over
 HTTP/1.1 and unencrypted HTTP/2, with the requests ending with `ctx` (the
 console's watches too) and up to 10 seconds for those in flight. The
 `urdr` command reaches it with `--addr`. The command links no database
@@ -1592,7 +1592,7 @@ func serveConsole(ctx context.Context) error {
 ```
 
 ```sh
-go run ./cmd/cart-admin   # open http://127.0.0.1:8090/
+go run ./cmd/cart-admin   # the command above, in the application; open http://127.0.0.1:8090/
 urdr --addr localhost:8090 status
 ```
 

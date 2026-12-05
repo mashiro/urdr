@@ -34,8 +34,8 @@ subscriptions over Connect, and telemetry.
 - **Subscriptions**: other services follow the events over a Connect
   streaming RPC, with a Go `subscriber` package doing the bookkeeping.
 - **Operations**: rebuilding, resuming and skipping projections, lag and
-  health, an admin service with a web console, and the `urdr` command
-  calling it or serving both from the database alone, gRPC server
+  health, an admin service with a web console (also served from the
+  database alone, `admin.Serve`), and the `urdr` command calling it, gRPC server
   reflection, snapshots, stream
   history and deletion, and spans and metrics through OpenTelemetry, set
   up by the `urdrotel` extension.

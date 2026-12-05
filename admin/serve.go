@@ -19,10 +19,11 @@ const shutdownGrace = 10 * time.Second
 
 // Serve serves Standalone for the store, with the options, on the address
 // over HTTP/1.1 and unencrypted HTTP/2 until ctx ends; an empty address is
-// ":http", as for http.Server. The requests' contexts end with ctx, so that
-// the console's watches end too; Serve then waits up to 10 seconds for the
+// 127.0.0.1:8090. The requests' contexts end with ctx, so that the
+// console's watches end too; Serve then waits up to 10 seconds for the
 // requests in flight, closes the rest, and returns nil. It returns the
-// error if the address cannot be listened on or the server fails.
+// error if the address cannot be listened on or the server fails, after
+// closing the connections it was serving.
 //
 // An address that is not a loopback one (localhost, 127.0.0.1, ::1) is
 // for a server others reach, behind a proxy: Serve returns an error unless
@@ -35,7 +36,7 @@ const shutdownGrace = 10 * time.Second
 // other settings, serve Standalone with an http.Server of your own.
 func Serve(ctx context.Context, addr string, s store.Store, opts ...Option) error {
 	if addr == "" {
-		addr = ":http"
+		addr = "127.0.0.1:8090"
 	}
 	var c config
 	for _, opt := range opts {
@@ -59,6 +60,9 @@ func Serve(ctx context.Context, addr string, s store.Store, opts ...Option) erro
 	go func() { served <- srv.Serve(l) }()
 	select {
 	case err := <-served:
+		// The connections it accepted would go on being served, on the
+		// store the caller closes next.
+		_ = srv.Close()
 		return err
 	case <-ctx.Done():
 	}
