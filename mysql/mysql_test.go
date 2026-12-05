@@ -59,6 +59,31 @@ func TestMigrateRefusesAnotherIsolationLevel(t *testing.T) {
 	}
 }
 
+// Migrate runs where every table must have a primary key, as managed
+// servers are often set up, and so does a rebuild.
+func TestMigrateWithPrimaryKeysRequired(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cfg, err := driver.ParseDSN(mysqltest.DSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Params = map[string]string{"sql_require_primary_key": "ON"}
+	s := mysqltest.OpenDSN(t, cfg.FormatDSN())
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Append(ctx, write("a", 0), none); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reset(ctx, "ledger", []string{"ledger"}, resetLedger(&store.ProjectionVersion{Version: 1, Digest: "one"}, s)); err != nil {
+		t.Fatal(err)
+	}
+	if n, _, err := s.Advance(ctx, "ledger", 10, fillLedger(1)); err != nil || n != 1 {
+		t.Fatalf("Advance = %d, %v", n, err)
+	}
+}
+
 // Keys compare byte by byte: MySQL's default collations fold case and
 // accents and ignore trailing spaces.
 func TestKeysCompareByteByByte(t *testing.T) {
@@ -581,5 +606,74 @@ func TestTheRebuildDatabasesGoWithTheTests(t *testing.T) {
 	}
 	if n := count(t, other, `SELECT count(*) FROM information_schema.schemata WHERE LEFT(schema_name, ?) = ?`, len(prefix), prefix); n != 0 {
 		t.Fatalf("%d databases beginning with %s left after the test", n, prefix)
+	}
+}
+
+// handlerReads is how many rows the session has read through its
+// tables' indexes.
+func handlerReads(t *testing.T, conn *sql.Conn) int64 {
+	t.Helper()
+	rows, err := conn.QueryContext(t.Context(), `SHOW SESSION STATUS LIKE 'Handler_read%'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var total int64
+	for rows.Next() {
+		var name string
+		var n int64
+		if err := rows.Scan(&name, &n); err != nil {
+			t.Fatal(err)
+		}
+		total += n
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return total
+}
+
+// Streams reads a row or two for each stream it lists, not the streams'
+// events.
+func TestStreamsDoesNotReadTheEvents(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := migrated(t)
+	ids := []string{"a", "b", "c", "d"}
+	for _, id := range ids {
+		a := write(id, 0)
+		for range 199 {
+			a.Writes[0].Events = append(a.Writes[0].Events, a.Writes[0].Events[0])
+		}
+		if _, err := s.Append(ctx, a, none); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The statistics of a table just filled are those of an empty one.
+	if _, err := s.DB().ExecContext(ctx, `ANALYZE TABLE urdr_events`); err != nil {
+		t.Fatal(err)
+	}
+	// One connection, so that the store's statements are counted in the
+	// session asked.
+	s.DB().SetMaxOpenConns(1)
+	read := func() int64 {
+		conn, err := s.DB().Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close() }()
+		return handlerReads(t, conn)
+	}
+	before := read()
+	streams, err := s.Streams(ctx, store.StreamFilter{Type: "account", Limit: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := read() - before
+	if len(streams) != 3 || streams[0].Stream.ID != "a" || streams[2].Stream.ID != "c" || streams[1].Version != 200 {
+		t.Fatalf("Streams = %+v, want the first three at version 200", streams)
+	}
+	if reads > 50 {
+		t.Fatalf("Streams read %d rows for 3 streams of 200 events", reads)
 	}
 }

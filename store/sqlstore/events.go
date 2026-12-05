@@ -75,30 +75,36 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 }
 
 // Streams implements store.Store. It reads the first event of each
-// stream, in the ids' byte order (the dialect's schema makes stream_id
-// compare so), and its last by the stream's versions.
+// stream by the index on first_id, which holds the stream's id on that
+// event alone, in the ids' byte order (the dialect's schema makes the
+// ids compare so), and the stream's last event from the end of its
+// versions' index: ordered by the index's columns, so that the database
+// reads it backwards and stops at the first row.
 func (s *Store) Streams(ctx context.Context, f store.StreamFilter) ([]store.StreamInfo, error) {
 	q := `
-		SELECT e.stream_id, l.version, l.recorded_at FROM urdr_events e
-		JOIN urdr_events l ON l.stream_type = e.stream_type AND l.stream_id = e.stream_id
-			AND l.version = (SELECT max(version) FROM urdr_events
-				WHERE stream_type = e.stream_type AND stream_id = e.stream_id)
-		WHERE e.stream_type = ? AND e.version = 1`
+		SELECT e.first_id, l.version, l.recorded_at FROM urdr_events e
+		JOIN LATERAL (
+			SELECT x.version, x.recorded_at FROM urdr_events x
+			WHERE x.stream_type = e.stream_type AND x.stream_id = e.first_id
+			ORDER BY x.stream_type DESC, x.stream_id DESC, x.version DESC LIMIT 1) l ON TRUE
+		WHERE e.stream_type = ?`
 	args := []any{f.Type}
 	from, inclusive, to := f.Bounds()
-	if from != "" {
+	switch {
+	case from == "":
+		q += ` AND e.first_id IS NOT NULL`
+	case inclusive:
 		args = append(args, from)
-		if inclusive {
-			q += ` AND e.stream_id >= ?`
-		} else {
-			q += ` AND e.stream_id > ?`
-		}
+		q += ` AND e.first_id >= ?`
+	default:
+		args = append(args, from)
+		q += ` AND e.first_id > ?`
 	}
 	if to != "" {
 		args = append(args, to)
-		q += ` AND e.stream_id < ?`
+		q += ` AND e.first_id < ?`
 	}
-	q += ` ORDER BY e.stream_id`
+	q += ` ORDER BY e.first_id`
 	if f.Limit > 0 {
 		args = append(args, f.Limit)
 		q += ` LIMIT ?`

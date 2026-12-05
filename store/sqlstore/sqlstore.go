@@ -6,8 +6,8 @@
 // package imports no driver.
 //
 // It asks of the database: transactions at READ COMMITTED, row locks
-// (SELECT ... FOR SHARE, FOR UPDATE, NOWAIT and SKIP LOCKED), and keys
-// that are given to rows in increasing order.
+// (SELECT ... FOR SHARE, FOR UPDATE, NOWAIT and SKIP LOCKED), lateral
+// joins, and keys that are given to rows in increasing order.
 //
 // # The log
 //
@@ -81,7 +81,9 @@ type Dialect interface {
 	// to run again (CREATE TABLE IF NOT EXISTS). The tables and their
 	// columns are those of the mysql package's, in the database's types:
 	// times are Unix microseconds in 64-bit integers, and names, ids and
-	// keys compare byte by byte.
+	// keys compare byte by byte. urdr_events.first_id, which the database
+	// computes, is the stream's id on the stream's first event and NULL
+	// on the others, and is indexed after stream_type.
 	Schema() []string
 
 	// TransactionalDDL reports whether CREATE TABLE and DROP TABLE roll
@@ -295,7 +297,7 @@ func fromMicros(us int64) time.Time { return time.UnixMicro(us) }
 // place, so that Migrate runs it again only when it changed: its
 // statements would take locks that conflict with the processes running
 // meanwhile even when there is nothing to change.
-const schemaTable = `CREATE TABLE IF NOT EXISTS urdr_schema (digest VARCHAR(64) NOT NULL)`
+const schemaTable = `CREATE TABLE IF NOT EXISTS urdr_schema (digest VARCHAR(64) NOT NULL PRIMARY KEY)`
 
 // Migrate implements store.Store. Where DDL commits its transaction
 // (Dialect.TransactionalDDL), urdr's tables are created before the

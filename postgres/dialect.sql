@@ -10,6 +10,10 @@ CREATE TABLE IF NOT EXISTS urdr_events (
     stream_type text COLLATE "C" NOT NULL,
     stream_id text COLLATE "C" NOT NULL,
     version bigint NOT NULL,
+    -- The stream's id on its first event, NULL on the others, as the
+    -- default adapter's tables have it everywhere, for listing the
+    -- streams of a type.
+    first_id text COLLATE "C" GENERATED ALWAYS AS (CASE WHEN version = 1 THEN stream_id END) STORED,
     -- The event union's case, for reading the table by hand.
     event text NOT NULL,
     data bytea NOT NULL,
@@ -29,7 +33,7 @@ CREATE TABLE IF NOT EXISTS urdr_events (
 
 -- A row for each stream, its first event, for listing the streams of a
 -- type.
-CREATE INDEX IF NOT EXISTS urdr_events_streams ON urdr_events (stream_type, stream_id) WHERE version = 1;
+CREATE INDEX IF NOT EXISTS urdr_events_streams ON urdr_events (stream_type, first_id) WHERE first_id IS NOT NULL;
 
 -- The sequencer's one row: the last seq given, the position at or below
 -- which every event has a seq (low), and the position at or below which

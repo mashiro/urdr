@@ -2125,7 +2125,8 @@ same transaction, preserving command IDs and their original outcomes.
 
 `store/sqlstore` implements the whole contract in portable SQL, for any
 SQL database with concurrent writers, row locks (`FOR UPDATE`, `FOR
-SHARE`, `SKIP LOCKED`, `NOWAIT`) and transactions at READ COMMITTED:
+SHARE`, `SKIP LOCKED`, `NOWAIT`), lateral joins and transactions at READ
+COMMITTED:
 
 ```go
 s := sqlstore.New(db, dialect) // db is a *sql.DB
@@ -2149,8 +2150,9 @@ refuses connections at another isolation level. The account needs
 application's (below).
 
 A `Dialect` is the little that differs between databases: placeholders
-(`Rebind`), urdr's tables (`Schema`, with times as Unix microseconds and
-keys compared byte by byte), whether DDL is transactional, the server's
+(`Rebind`), urdr's tables (`Schema`, with times as Unix microseconds,
+keys compared byte by byte, and a primary key on each), whether DDL is
+transactional, the server's
 clock (`Now`), an insert that leaves an existing row (`InsertIgnore`), one
 that replaces it (`Upsert`), an insert that returns the new row's
 position (`Insert`), which errors are a unique violation, transient, or a
@@ -2211,6 +2213,12 @@ How it keeps the contract:
   head, the followers' places, the next due command, the last request, a
   counter of resumes). So another process's projection or `Await` sees a
   change up to about 100 ms later than with PostgreSQL's `NOTIFY`.
+- **Listing streams.** `urdr_events.first_id`, a column the database
+  computes, is the stream's id on the stream's first event and `NULL` on
+  the others, and is indexed after the stream's type (MySQL has no index
+  of some rows only). `Streams` reads that index for the ids, and for
+  each stream the last entry of its versions' index: a row or two for
+  each stream listed, whatever its events.
 - **Rebuilding where DDL commits** (a `Dialect` that is a `Rebuilder`:
   MySQL). `Reset` and `Replay` given a projection's tables build them in
   a shadow, on a connection whose default database it is, so that the

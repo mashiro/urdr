@@ -11,6 +11,11 @@ CREATE TABLE IF NOT EXISTS urdr_events (
     stream_type VARCHAR(128) NOT NULL,
     stream_id VARCHAR(512) NOT NULL,
     version BIGINT NOT NULL,
+    -- The stream's id on its first event, NULL on the others: MySQL has
+    -- no index of some rows only, so urdr_events_streams, for listing
+    -- the streams of a type, is on this column, and holds the streams
+    -- after the events that have none.
+    first_id VARCHAR(512) AS (CASE WHEN version = 1 THEN stream_id END) VIRTUAL,
     -- The event union's case, for reading the table by hand.
     event VARCHAR(255) NOT NULL,
     data LONGBLOB NOT NULL,
@@ -26,7 +31,8 @@ CREATE TABLE IF NOT EXISTS urdr_events (
     correlation_id TEXT NOT NULL,
     actor TEXT NOT NULL,
     UNIQUE KEY urdr_events_seq (seq),
-    UNIQUE KEY urdr_events_stream_version (stream_type, stream_id, version)
+    UNIQUE KEY urdr_events_stream_version (stream_type, stream_id, version),
+    KEY urdr_events_streams (stream_type, first_id)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_bin;
 
 -- The sequencer's one row: the last seq given, the position at or below
@@ -54,9 +60,9 @@ CREATE TABLE IF NOT EXISTS urdr_gate (
 -- One row, counting the changes that resume a stopped projection, for the
 -- processes' polls.
 CREATE TABLE IF NOT EXISTS urdr_resumes (
-    id integer PRIMARY KEY,
-    n bigint NOT NULL
-);
+    id INT NOT NULL PRIMARY KEY,
+    n BIGINT NOT NULL
+) ENGINE = InnoDB;
 
 CREATE TABLE IF NOT EXISTS urdr_commands (
     command_key VARCHAR(700) NOT NULL PRIMARY KEY,
