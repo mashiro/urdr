@@ -39,7 +39,8 @@ Follow these unless the owner says otherwise:
 ## Commands
 
 The tools are pinned in `mise.toml` (Go, buf, golangci-lint, k6, MySQL,
-Redis, and pgmem at its latest release), with the latest otelop for
+Redis, PostgreSQL for `bench`, `load` and `crash`, and pgmem at its
+latest release), with the latest otelop for
 looking at telemetry (the `otelop-inspect` skill). Run tasks with mise;
 they are scripts in `mise-tasks/`.
 

@@ -171,14 +171,14 @@ protovalidate's `validate.proto` is kept in `proto/buf/validate`, so buf
 fetches nothing; the first run still needs network access to fetch Go
 modules.
 
-The tools (Go, buf, golangci-lint, k6, MySQL, Redis) are pinned in [mise.toml](mise.toml),
+The tools (Go, buf, golangci-lint, k6, MySQL, Redis, PostgreSQL) are pinned in [mise.toml](mise.toml),
 which also names the latest releases of
 [pgmem](https://github.com/shibukawa/pgmem) (PostgreSQL in memory, for the
 tests) and of the OpenTelemetry viewer
 [otelop](https://github.com/mashiro/otelop); `mise install` installs them,
 and `mise upgrade github:mashiro/otelop` updates otelop to a newer release.
-The benchmarks, the load test and the crash test need Docker for
-PostgreSQL. The `otelop-inspect` agent skill in
+The benchmarks, the load test and the crash test run on that PostgreSQL
+(`db:up`). The `otelop-inspect` agent skill in
 `.claude/skills` comes from otelop's repository (`skills-lock.json`);
 `npx skills update` updates it.
 
@@ -187,9 +187,9 @@ PostgreSQL. The `otelop-inspect` agent skill in
 | `mise run check` | Every check below, in parallel |
 | `mise run test [packages]` | Runs the tests on PostgreSQL in memory (pgmem), then `./tests` again on SQLite, on the default adapter with PostgreSQL, on MySQL (a throwaway `mysqld`), and with `coord/redis`'s Signal and Leases in place of the adapters' own (`URDR_TEST_STORE=postgres-redis`, `mysql-redis`; a throwaway `redis-server`) |
 | `mise run test:redis [stores]` | Only the part of `test` that needs Redis: `coord/redis`'s tests, and `./tests` with `coord/redis`'s Signal and Leases (`postgres-redis` and `mysql-redis`, or the stores named) |
-| `mise run bench [flags]` | Runs the benchmarks in `tests/bench_test.go` on the Docker PostgreSQL (`db:up`) and on SQLite (not part of `check`); flags go to `go test`, e.g. `-bench=Execute -count=6` |
-| `mise run load [postgres\|sqlite] [flags]` | Starts the example on a fresh database of the Docker PostgreSQL and on SQLite (or the one named) and load-tests it over HTTP with k6 (`tests/load/cart.js`; not part of `check`); flags go to `k6 run`, e.g. `-e VUS=1,16 -e DURATION=1m` |
-| `mise run crash [rounds]` | Kills the application again and again (50 times by default) while it runs commands, reactions and timers, on the Docker PostgreSQL (both adapters), on SQLite and on MySQL, then checks that nothing was lost or done twice (`tests/crash_load_test.go`; not part of `check`) |
+| `mise run bench [flags]` | Runs the benchmarks in `tests/bench_test.go` on the PostgreSQL that `db:up` starts and on SQLite (not part of `check`); flags go to `go test`, e.g. `-bench=Execute -count=6` |
+| `mise run load [postgres\|sqlite] [flags]` | Starts the example on a fresh database of that PostgreSQL and on SQLite (or the one named) and load-tests it over HTTP with k6 (`tests/load/cart.js`; not part of `check`); flags go to `k6 run`, e.g. `-e VUS=1,16 -e DURATION=1m` |
+| `mise run crash [rounds]` | Kills the application again and again (50 times by default) while it runs commands, reactions and timers, on that PostgreSQL (both adapters), on SQLite and on MySQL, then checks that nothing was lost or done twice (`tests/crash_load_test.go`; not part of `check`) |
 | `mise run gen` | Writes `examples/starter` from `urdr new`'s templates, and generates the Go code from the protos (`buf generate`; the plugins run locally with `go tool`) |
 | `mise run gen:check` | Fails if the generated code is not what the protos generate, or `examples/starter` not what `urdr new` writes |
 | `mise run lint:go` | golangci-lint: vet, formatting, and exhaustive switches over event unions |
@@ -200,7 +200,7 @@ PostgreSQL. The `otelop-inspect` agent skill in
 | `mise run lint:tidy` | Fails if `mise run tidy` would change a file |
 | `mise run console:build` | Generates the web console's AdminService client and builds the console into `admin/dist` (Node, `npm ci`) |
 | `mise run console:check` | Fails if building the console again changes `admin/dist` or its client, or if it does not type-check |
-| `mise run db:up`, `mise run db:down` | Starts or removes the PostgreSQL that `bench`, `load` and `crash` use (`127.0.0.1:55432`, without fsync) |
+| `mise run db:up`, `mise run db:down` | Starts, or stops and removes, the PostgreSQL that `bench`, `load` and `crash` use (mise.toml's, on `127.0.0.1:55432`, without fsync; its data is in `$XDG_STATE_HOME/urdr/postgres`, by default `~/.local/state/urdr/postgres`) |
 
 To run the example on that database:
 

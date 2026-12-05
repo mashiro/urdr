@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Runs the benchmarks of urdr's main paths on the Docker Postgres and on SQLite; test and check do not run them"
+#MISE description="Runs the benchmarks of urdr's main paths on the PostgreSQL that db:up starts and on SQLite; test and check do not run them"
 #MISE depends=["db:up"]
 #USAGE arg "[flags]..." help="go test flags, such as -bench=Execute -count=6; every benchmark once by default"
 set -euo pipefail
