@@ -565,7 +565,12 @@ func (s *Store) withLock(ctx context.Context, name string, fn func(*sql.Conn) er
 		return err
 	}
 	defer func() {
-		if err := s.d.Unlock(context.WithoutCancel(ctx), conn, name); err != nil {
+		// Bounded: on a connection that hangs, it would wait until the
+		// system gives the connection up; discarded, the connection's
+		// session ending releases the lock.
+		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := s.d.Unlock(uctx, conn, name); err != nil {
 			discard(conn)
 		}
 	}()
