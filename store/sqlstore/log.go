@@ -141,13 +141,101 @@ func (s *Store) ReadLatest(ctx context.Context, limit int) ([]store.Record, erro
 // numbers.
 const sequenceBatch = 1000
 
+// sequencing is the connection a process sequences on. Its session is
+// one the database ends when its client goes silent (Dialect.Guard): the
+// transaction on it locks urdr_log's row, which every process's
+// sequencer waits for, and a session whose client is gone would
+// otherwise hold it for as long as the server takes to notice. A
+// process that listens keeps the connection between rounds, so that
+// guarding it costs a busy one nothing, and gives it back to the pool,
+// as it was, when no round has used it for sequencingIdle or the process
+// stops listening; one that does not listen gives it back after each
+// round.
+type sequencing struct {
+	// turn is held by the round that uses the fields below: a process's
+	// rounds would wait for each other's lock on urdr_log's row anyway.
+	turn chan struct{}
+	conn *sql.Conn
+	used time.Time
+	// idle releases the connection.
+	idle *time.Timer
+}
+
+// sequencingIdle is how long a process that listens keeps the
+// connection it sequences on after a round.
+const sequencingIdle = time.Second
+
+// sequencingConn returns the connection to sequence on, taking one from
+// the pool when none is kept. The caller holds the turn.
+func (s *Store) sequencingConn(ctx context.Context) (*sql.Conn, error) {
+	if s.seq.conn != nil {
+		return s.seq.conn, nil
+	}
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.d.Guard(ctx, conn, guardAfter); err != nil {
+		discard(conn)
+		_ = conn.Close()
+		return nil, err
+	}
+	s.seq.conn = conn
+	s.seq.idle.Reset(sequencingIdle)
+	return conn, nil
+}
+
+// releaseSequencing gives the connection the process sequences on back
+// to the pool once it has been idle for sequencingIdle, or the process
+// no longer listens.
+func (s *Store) releaseSequencing() {
+	select {
+	case s.seq.turn <- struct{}{}:
+	default:
+		// In use: look again later.
+		s.seq.idle.Reset(sequencingIdle)
+		return
+	}
+	defer func() { <-s.seq.turn }()
+	if s.seq.conn == nil {
+		return
+	}
+	if idle := time.Since(s.seq.used); idle < sequencingIdle && s.listening.Load() > 0 {
+		s.seq.idle.Reset(sequencingIdle - idle)
+		return
+	}
+	s.returnSequencing()
+}
+
+// returnSequencing gives the connection the process sequences on back to
+// the pool, with the limit its session had. The caller holds the turn.
+func (s *Store) returnSequencing() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.d.Unguard(ctx, s.seq.conn); err != nil {
+		discard(s.seq.conn)
+	}
+	_ = s.seq.conn.Close()
+	s.seq.conn = nil
+}
+
 // sequence numbers up to sequenceBatch committed events that have no seq
 // yet, in the order of their positions, after the last seq given, and
 // returns how many it numbered. The lock on urdr_log's row makes
 // sequencers take turns.
 func (s *Store) sequence(ctx context.Context) (int, error) {
+	select {
+	case s.seq.turn <- struct{}{}:
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+	defer func() { <-s.seq.turn }()
+	conn, err := s.sequencingConn(ctx)
+	if err != nil {
+		return 0, err
+	}
 	var n int
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
+	err = s.inConnTx(ctx, conn, func(tx *sql.Tx) error {
 		var seq, low, safe int64
 		if err := s.row(ctx, tx, `SELECT seq, low, safe FROM urdr_log WHERE id = 1 FOR UPDATE`).Scan(&seq, &low, &safe); err != nil {
 			return err
@@ -192,8 +280,17 @@ func (s *Store) sequence(ctx context.Context) (int, error) {
 		}
 		return nil
 	})
+	s.seq.used = time.Now()
 	if err != nil {
+		// Whatever state the connection is in: the session ending
+		// releases the row.
+		discard(conn)
+		_ = conn.Close()
+		s.seq.conn = nil
 		return 0, err
+	}
+	if s.listening.Load() == 0 {
+		s.returnSequencing()
 	}
 	s.dirty.Add(int64(n))
 	return n, nil
@@ -251,19 +348,32 @@ func (s *Store) number(ctx context.Context, tx *sql.Tx, ids []int64, seq int64) 
 }
 
 // sequenceAll sequences until no committed event is left without a seq,
-// then moves up the low watermark's bound when it is due.
-func (s *Store) sequenceAll(ctx context.Context) error {
+// or until the time given when it is not zero, which it reports as more
+// being left; then it moves up the low watermark's bound when it is due.
+// Each batch has sequenceTimeout, so that catching up with many events
+// is not cut short in the middle of one, and each is called after every
+// batch.
+func (s *Store) sequenceAll(ctx context.Context, until time.Time, each func()) (more bool, err error) {
 	for {
-		n, err := s.sequence(ctx)
+		bctx, cancel := context.WithTimeout(ctx, sequenceTimeout)
+		n, err := s.sequence(bctx)
+		cancel()
 		if err != nil {
-			return err
+			return false, err
+		}
+		if each != nil {
+			each()
 		}
 		if n < sequenceBatch {
 			break
 		}
+		if !until.IsZero() && time.Now().After(until) {
+			more = true
+			break
+		}
 	}
 	s.rebound(ctx)
-	return nil
+	return more, nil
 }
 
 // rebound moves up the low watermark's bound when enough events were
@@ -302,9 +412,14 @@ func (s *Store) rebound(ctx context.Context) {
 // boundTimeout bounds one move of the low watermark's bound.
 const boundTimeout = 30 * time.Second
 
-// sequenceTimeout bounds the sequencing a transaction that committed
-// does on its own.
-const sequenceTimeout = 10 * time.Second
+// sequenceTimeout bounds one batch of the sequencer, and sequenceFor the
+// sequencing a transaction that committed does on its own: with more
+// events than it numbers in that time, the rest are left to the next
+// round.
+const (
+	sequenceTimeout = 10 * time.Second
+	sequenceFor     = 10 * time.Second
+)
 
 // appended is called once a transaction that appended events has
 // committed: it has the events sequenced. A process that listens leaves
@@ -314,9 +429,10 @@ const sequenceTimeout = 10 * time.Second
 // delay; one that does not listen sequences them before it returns.
 func (s *Store) appended(ctx context.Context) {
 	if s.listening.Load() == 0 {
-		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sequenceTimeout)
-		defer cancel()
-		if err := s.sequenceAll(sctx); err != nil {
+		// More events than it numbers in sequenceFor are other
+		// processes' too: the next round, or a listening process, goes
+		// on.
+		if _, err := s.sequenceAll(context.WithoutCancel(ctx), time.Now().Add(sequenceFor), nil); err != nil {
 			slog.WarnContext(ctx, "urdr: sequencing appended events failed; a listening process will", "err", err)
 		}
 		return
@@ -325,11 +441,18 @@ func (s *Store) appended(ctx context.Context) {
 	case s.committed <- struct{}{}:
 	default: // already told
 	}
-	if s.sequencing.Load() > 0 && time.Now().UnixNano()-s.beat.Load() < int64(sequencerStale) {
+	if s.sequencers.Load() > 0 && time.Now().UnixNano()-s.beat.Load() < int64(sequencerStale) {
 		return
 	}
 	// No process's sequencer, or this one's has not come round for a
 	// while (its connection may hang): the events are not left to it.
+	s.sequenceLater()
+}
+
+// sequenceLater sequences, after the store's delay, the events this
+// process's sequencer was not left with, once for the transactions that
+// commit meanwhile.
+func (s *Store) sequenceLater() {
 	s.mu.Lock()
 	set := s.fallback
 	s.fallback = true
@@ -341,10 +464,12 @@ func (s *Store) appended(ctx context.Context) {
 		s.mu.Lock()
 		s.fallback = false
 		s.mu.Unlock()
-		sctx, cancel := context.WithTimeout(context.Background(), sequenceTimeout)
-		defer cancel()
-		if err := s.sequenceAll(sctx); err != nil {
+		more, err := s.sequenceAll(context.Background(), time.Now().Add(sequenceFor), nil)
+		if err != nil {
 			slog.Debug("urdr: sequencing appended events failed", "err", err)
+		}
+		if more {
+			s.sequenceLater()
 		}
 	})
 }
@@ -373,7 +498,7 @@ func (s *Store) runSequencer(ctx context.Context) {
 		if conn == nil {
 			return
 		}
-		s.sequencing.Add(-1)
+		s.sequencers.Add(-1)
 		// Closed rather than unlocked: the session ending releases the
 		// lock, whatever state the connection is in.
 		discard(conn)
@@ -386,11 +511,16 @@ func (s *Store) runSequencer(ctx context.Context) {
 			if c, err := s.db.Conn(ctx); err == nil {
 				tctx, cancel := context.WithTimeout(ctx, sequencerTimeout)
 				ok, err := s.d.TryLock(tctx, c, sequencerLock)
+				if err == nil && ok {
+					// A session whose client is gone does not keep the
+					// lock from the other processes.
+					err = s.d.Guard(tctx, c, guardAfter)
+				}
 				cancel()
 				if err == nil && ok {
 					conn = c
 					s.beat.Store(time.Now().UnixNano())
-					s.sequencing.Add(1)
+					s.sequencers.Add(1)
 				} else {
 					if err != nil {
 						discard(c)
@@ -437,9 +567,26 @@ func (s *Store) runSequencer(ctx context.Context) {
 			s.beat.Store(time.Now().UnixNano())
 		}
 		if pending {
-			sctx, cancel := context.WithTimeout(ctx, sequenceTimeout)
-			err := s.sequenceAll(sctx)
-			cancel()
+			// After each batch the sequencer has come round, and the
+			// lock's connection, idle meanwhile, is used again before
+			// the database takes its client for gone.
+			used := time.Now()
+			_, err := s.sequenceAll(ctx, time.Time{}, func() {
+				if conn == nil {
+					return
+				}
+				s.beat.Store(time.Now().UnixNano())
+				if time.Since(used) < guardAfter/4 {
+					return
+				}
+				pctx, cancel := context.WithTimeout(ctx, sequencerTimeout)
+				err := conn.PingContext(pctx)
+				cancel()
+				if err != nil {
+					release()
+				}
+				used = time.Now()
+			})
 			if err != nil && ctx.Err() == nil {
 				slog.WarnContext(ctx, "urdr: sequencing failed; retrying", "err", err)
 			}

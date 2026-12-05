@@ -175,7 +175,7 @@ func (s *Store) gated(ctx context.Context, fn func(tx *sql.Tx) error) error {
 		if err != nil {
 			return err
 		}
-		if err := s.sequenceAll(ctx); err != nil {
+		if _, err := s.sequenceAll(ctx, time.Time{}, nil); err != nil {
 			return err
 		}
 		if err := fn(tx); err != nil {
@@ -234,11 +234,12 @@ func (s *Store) bound(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return s.inTx(ctx, func(tx *sql.Tx) error {
-		if err := s.drain(ctx, tx, top); err != nil {
-			return err
-		}
-		_, err := s.exec(ctx, tx, `UPDATE urdr_log SET safe = ? WHERE id = 1 AND safe < ?`, highest, highest)
+	if err := s.inTx(ctx, func(tx *sql.Tx) error { return s.drain(ctx, tx, top) }); err != nil {
 		return err
-	})
+	}
+	// In a statement of its own, which holds the row of urdr_log, that
+	// the sequencers wait for, no longer than it runs: the transactions
+	// of the earlier generations have ended for good.
+	_, err = s.exec(ctx, s.db, `UPDATE urdr_log SET safe = ? WHERE id = 1 AND safe < ?`, highest, highest)
+	return err
 }

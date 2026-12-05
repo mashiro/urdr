@@ -41,6 +41,13 @@ import (
 // and can take the session lock, makes its changes if the mark is there,
 // and deletes it. A projection with such a row does not advance until
 // then.
+//
+// The session that holds the lock is one the database ends when its
+// client goes silent (Dialect.Guard), so that a process that went away
+// without its connection being closed does not keep the projection from
+// being rebuilt, or from advancing, for as long as the server takes to
+// notice. The rebuild therefore keeps the connection in use while it
+// works on another one (keepAlive).
 
 // errRebuilding is a projection's new tables waiting to be put in place.
 var errRebuilding = errors.New("sqlstore: the projection's tables are being rebuilt")
@@ -137,7 +144,7 @@ func (s *Store) Replay(ctx context.Context, projection string, types, tables []s
 	if shadowed {
 		// The lock first: a process waiting for another's rebuild does
 		// not hold appends back meanwhile.
-		return s.withLock(ctx, rebuildLock(projection), func(lock *sql.Conn) error {
+		return s.withGuardedLock(ctx, rebuildLock(projection), func(lock *sql.Conn) error {
 			// The lock's connection is idle while the transactions that
 			// append are waited for.
 			alive := sync.OnceFunc(keepAlive(ctx, lock))
@@ -159,20 +166,27 @@ func (s *Store) Replay(ctx context.Context, projection string, types, tables []s
 // rebuildShadow builds the projection's tables in a shadow and puts them
 // in place, with the projection starting over.
 func (s *Store) rebuildShadow(ctx context.Context, rb Rebuilder, projection string, tables []string, reset func(context.Context, *sql.Tx) error, main Querier, fill func(*sql.Tx) error) error {
-	return s.withLock(ctx, rebuildLock(projection), func(lock *sql.Conn) error {
+	return s.withGuardedLock(ctx, rebuildLock(projection), func(lock *sql.Conn) error {
 		return s.buildShadow(ctx, rb, lock, projection, tables, reset, main, fill)
 	})
 }
 
 // lockKeepAlive is how often the connection that holds the session lock
 // of a projection's rebuilds is used while the tables are built
-// elsewhere, so that neither the server nor a proxy closes it for being
-// idle, which would release the lock.
+// elsewhere, so that neither the server (the session is guarded, see
+// guardAfter) nor a proxy closes it for being idle, which would release
+// the lock.
 const lockKeepAlive = 2 * time.Second
 
 // settleTimeout bounds finding out what became of a swap whose
-// connection failed.
-const settleTimeout = time.Minute
+// connection failed. lockStep bounds recording, on the lock's
+// connection, that the tables are built, and followerWait the wait for
+// the transactions that are advancing the projection.
+const (
+	settleTimeout = time.Minute
+	lockStep      = 10 * time.Second
+	followerWait  = 2 * time.Minute
+)
 
 // keepAlive uses the connection every lockKeepAlive until the function
 // it returns is called, which waits for the last use to end. Nothing
@@ -273,12 +287,24 @@ func (s *Store) buildShadow(ctx context.Context, rb Rebuilder, lock *sql.Conn, p
 	}
 	// On the lock's connection, as everything from here on: a session
 	// that ended, and so lost the lock to another process, records
-	// nothing and swaps nothing.
-	if _, err := s.exec(ctx, lock, `INSERT INTO urdr_rebuilds (name, token, starts_over, versioned, version, digest) VALUES (?, ?, ?, ?, ?, ?)`,
-		projection, token, fill == nil, st.shadow.version != nil, v.Version, v.Digest); err != nil {
+	// nothing and swaps nothing. Each step is bounded, so that a
+	// connection that hangs fails the rebuild rather than keep it.
+	record := func() error {
+		rctx, cancel := context.WithTimeout(ctx, lockStep)
+		defer cancel()
+		if err := lock.PingContext(rctx); err != nil {
+			return fmt.Errorf("sqlstore: the connection holding the lock of %s's rebuilds failed: %w", projection, err)
+		}
+		_, err := s.exec(rctx, lock, `INSERT INTO urdr_rebuilds (name, token, starts_over, versioned, version, digest) VALUES (?, ?, ?, ?, ?, ?)`,
+			projection, token, fill == nil, st.shadow.version != nil, v.Version, v.Digest)
 		return err
 	}
-	swapErr := s.awaitFollower(ctx, lock, projection)
+	if err := record(); err != nil {
+		return err
+	}
+	actx, cancel := context.WithTimeout(ctx, followerWait)
+	swapErr := s.awaitFollower(actx, lock, projection)
+	cancel()
 	if swapErr == nil {
 		swapErr = shadow.Swap(ctx, lock, tables, token)
 	}
@@ -344,7 +370,7 @@ func (s *Store) settleLocked(ctx context.Context, rb Rebuilder, lock *sql.Conn, 
 		if perr != nil {
 			// The session is gone, or will be: the lock is taken again.
 			discard(lock)
-			err = s.withLock(ctx, rebuildLock(projection), func(conn *sql.Conn) error {
+			err = s.withGuardedLock(ctx, rebuildLock(projection), func(conn *sql.Conn) error {
 				var err error
 				swapped, err = s.finish(ctx, rb, conn, projection, token)
 				return err
@@ -515,10 +541,15 @@ func (s *Store) resolve(ctx context.Context, projection string) (busy bool, err 
 		return true, nil
 	}
 	defer func() {
-		if err := s.d.Unlock(context.WithoutCancel(ctx), conn, name); err != nil {
+		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := errors.Join(s.d.Unguard(uctx, conn), s.d.Unlock(uctx, conn, name)); err != nil {
 			discard(conn)
 		}
 	}()
+	if err := s.d.Guard(ctx, conn, guardAfter); err != nil {
+		return false, err
+	}
 	_, err = s.finish(ctx, rb, conn, projection, "")
 	return false, err
 }

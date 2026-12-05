@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"net"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	driver "github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 
@@ -23,11 +25,21 @@ import (
 	"github.com/mashiro/urdr/store/sqlstore"
 )
 
-// network makes the connection that takes the sequencer's lock hang when
-// told to, as one whose other end went away without closing it: what is
-// written to it is never answered.
+// network makes the connections on which a statement containing its
+// mark was written (the one that takes the sequencer's lock, unless
+// another is set) hang when told to, as ones whose other end went away
+// without closing them: what is written to them is never answered.
 type network struct {
-	hung     atomic.Bool
+	mark string
+	// silent is whether what is written to a connection that hangs does
+	// not get to the other end either, so that the server hears nothing
+	// more of its client, not even that it closes the connection.
+	silent bool
+	hung   atomic.Bool
+	// trap makes the next connection on which the mark is written hang
+	// from that statement on: the server runs it, and its answer does
+	// not arrive.
+	trap     atomic.Bool
 	released chan struct{}
 	mu       sync.Mutex
 	// left are the connections closed while they hung, which the server
@@ -35,7 +47,7 @@ type network struct {
 	left []net.Conn
 }
 
-func newNetwork() *network { return &network{released: make(chan struct{})} }
+func newNetwork() *network { return &network{mark: "urdr:sequencer", released: make(chan struct{})} }
 
 // dial wraps a connection of the network.
 func (n *network) dial(conn net.Conn, err error) (net.Conn, error) {
@@ -61,9 +73,9 @@ func (n *network) release() {
 type hangingConn struct {
 	net.Conn
 	network *network
-	// sequencer is whether the statement taking the sequencer's lock was
-	// written to the connection.
-	sequencer atomic.Bool
+	// marked is whether a statement with the network's mark was written
+	// to the connection.
+	marked atomic.Bool
 
 	once     sync.Once
 	closed   chan struct{}
@@ -72,12 +84,18 @@ type hangingConn struct {
 	changed  chan struct{}
 }
 
-func (c *hangingConn) hangs() bool { return c.sequencer.Load() && c.network.hung.Load() }
+func (c *hangingConn) hangs() bool { return c.marked.Load() && c.network.hung.Load() }
 
 func (c *hangingConn) Write(b []byte) (int, error) {
-	// Not the connections that try for the lock afterwards.
-	if !c.network.hung.Load() && bytes.Contains(b, []byte("urdr:sequencer")) {
-		c.sequencer.Store(true)
+	if c.network.silent && c.hangs() {
+		return len(b), nil
+	}
+	// Not the connections that write the mark once others hang.
+	if !c.network.hung.Load() && bytes.Contains(b, []byte(c.network.mark)) {
+		c.marked.Store(true)
+		if c.network.trap.Swap(false) {
+			c.network.hung.Store(true)
+		}
 	}
 	return c.Conn.Write(b)
 }
@@ -134,39 +152,51 @@ func (c *hangingConn) Close() error {
 	return c.Conn.Close()
 }
 
+// postgresNetwork is a Store on a new PostgreSQL database whose
+// connections are the network's.
+func postgresNetwork(t *testing.T, n *network, opts ...pgtest.Option) *sqlstore.Store {
+	t.Cleanup(n.release)
+	pool := pgtest.Pool(t, append([]pgtest.Option{pgtest.MaxConns(16), func(cfg *pgxpool.Config) {
+		cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return n.dial((&net.Dialer{}).DialContext(ctx, network, addr))
+		}
+	}}, opts...)...)
+	db := stdlib.OpenDBFromPool(pool)
+	t.Cleanup(func() { _ = db.Close() })
+	return sqlstore.New(db, postgres.Dialect)
+}
+
+// mysqlNetwork is a Store on a new MySQL database whose connections are
+// the network's.
+func mysqlNetwork(t *testing.T, n *network) *sqlstore.Store {
+	t.Cleanup(n.release)
+	cfg, err := driver.ParseDSN(mysqltest.DSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	via, name := cfg.Net, "hanging-"+hex.EncodeToString(b)
+	driver.RegisterDialContext(name, func(ctx context.Context, addr string) (net.Conn, error) {
+		return n.dial((&net.Dialer{}).DialContext(ctx, via, addr))
+	})
+	t.Cleanup(func() { driver.DeregisterDialContext(name) })
+	cfg.Net = name
+	return mysqltest.OpenDSN(t, cfg.FormatDSN()).Store
+}
+
 // eachNetwork runs the test on every dialect, with a Store whose
 // connections are the network's.
 func eachNetwork(t *testing.T, test func(t *testing.T, s *sqlstore.Store, n *network)) {
 	t.Run("postgres", func(t *testing.T) {
 		t.Parallel()
 		n := newNetwork()
-		t.Cleanup(n.release)
-		pool := pgtest.Pool(t, pgtest.MaxConns(16), func(cfg *pgxpool.Config) {
-			cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
-				return n.dial((&net.Dialer{}).DialContext(ctx, network, addr))
-			}
-		})
-		db := stdlib.OpenDBFromPool(pool)
-		t.Cleanup(func() { _ = db.Close() })
-		test(t, sqlstore.New(db, postgres.Dialect), n)
+		test(t, postgresNetwork(t, n), n)
 	})
 	t.Run("mysql", func(t *testing.T) {
 		t.Parallel()
 		n := newNetwork()
-		t.Cleanup(n.release)
-		cfg, err := driver.ParseDSN(mysqltest.DSN(t))
-		if err != nil {
-			t.Fatal(err)
-		}
-		b := make([]byte, 8)
-		_, _ = rand.Read(b)
-		via, name := cfg.Net, "hanging-"+hex.EncodeToString(b)
-		driver.RegisterDialContext(name, func(ctx context.Context, addr string) (net.Conn, error) {
-			return n.dial((&net.Dialer{}).DialContext(ctx, via, addr))
-		})
-		t.Cleanup(func() { driver.DeregisterDialContext(name) })
-		cfg.Net = name
-		test(t, mysqltest.OpenDSN(t, cfg.FormatDSN()).Store, n)
+		test(t, mysqlNetwork(t, n), n)
 	})
 }
 
@@ -234,4 +264,117 @@ func TestEventsAreSequencedWhenTheSequencersConnectionHangs(t *testing.T) {
 			t.Fatalf("the log has %d events, want 22", len(got))
 		}
 	})
+}
+
+// A process that goes away, without its connection being closed, while
+// its sequencer holds the row of urdr_log does not keep the events from
+// being sequenced for long: the database ends its session, which
+// releases the row.
+func TestEventsAreSequencedAfterASequencerWentAwayHoldingTheLog(t *testing.T) {
+	const mark = "FROM urdr_log WHERE id = 1 FOR UPDATE"
+	test := func(t *testing.T, s *sqlstore.Store, n *network) {
+		ctx := t.Context()
+		if err := s.Migrate(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+		defer n.release()
+		unsequenced := func() (n int) {
+			t.Helper()
+			if err := s.DB().QueryRowContext(ctx, `SELECT count(*) FROM urdr_events WHERE seq IS NULL`).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		appendOne(t, s, "before", 0)
+		if n := unsequenced(); n != 0 {
+			t.Fatalf("%d events are not sequenced", n)
+		}
+		// The sequencer locks the row, and is not heard of again: its
+		// session, at the server, is one whose client is idle.
+		n.trap.Store(true)
+		start := time.Now()
+		appendOne(t, s, "during", 0)
+		if !n.hung.Load() || unsequenced() != 1 {
+			t.Fatalf("the sequencer did not go away holding the row: %d events are not sequenced", unsequenced())
+		}
+		// What the process, or any other, appends from then on is
+		// sequenced once the row is free again.
+		for i := uint64(1); unsequenced() > 0; i++ {
+			if time.Since(start) > 50*time.Second {
+				t.Fatalf("%d events are still not sequenced after %v", unsequenced(), time.Since(start))
+			}
+			appendOne(t, s, "during", i)
+		}
+		t.Logf("sequenced again after %v", time.Since(start))
+	}
+	t.Run("postgres", func(t *testing.T) {
+		t.Parallel()
+		n := newNetwork()
+		n.mark, n.silent = mark, true
+		// Each statement is written whole, with its text, every time.
+		test(t, postgresNetwork(t, n, func(cfg *pgxpool.Config) {
+			cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
+		}), n)
+	})
+	t.Run("mysql", func(t *testing.T) {
+		t.Parallel()
+		n := newNetwork()
+		n.mark, n.silent = mark, true
+		test(t, mysqlNetwork(t, n), n)
+	})
+}
+
+// A process that goes away, without its connection being closed, while
+// it rebuilds a projection does not keep the projection from being
+// rebuilt for long: the database ends the session that holds the lock
+// of its rebuilds.
+func TestAProjectionIsRebuiltAfterARebuildWentAway(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	n := newNetwork()
+	n.mark, n.silent = "urdr:rebuild:ledger", true
+	s := mysqlNetwork(t, n)
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer n.release()
+	reset := func(ctx context.Context, tx *sql.Tx) error {
+		for _, stmt := range []string{`DROP TABLE IF EXISTS ledger`, `CREATE TABLE ledger (position BIGINT PRIMARY KEY)`} {
+			if _, err := tx.ExecContext(ctx, stmt); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := s.Reset(ctx, "ledger", []string{"ledger"}, reset); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().ExecContext(ctx, `INSERT INTO ledger (position) VALUES (1)`); err != nil {
+		t.Fatal(err)
+	}
+	// The connection that holds the lock hangs while the tables are
+	// built: the rebuild cannot put them in place.
+	var start time.Time
+	err := s.Reset(ctx, "ledger", []string{"ledger"}, func(ctx context.Context, tx *sql.Tx) error {
+		n.hung.Store(true)
+		start = time.Now()
+		return reset(ctx, tx)
+	})
+	if err == nil {
+		t.Fatal("Reset reported no error with the connection of its lock hanging")
+	}
+	var rows int
+	if err := s.DB().QueryRowContext(ctx, `SELECT count(*) FROM ledger`).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("the ledger has %d rows, %v; want it as it was", rows, err)
+	}
+	// Its session still holds the lock, until the database ends it.
+	rctx, cancel := context.WithTimeout(ctx, time.Until(start.Add(50*time.Second)))
+	defer cancel()
+	if err := s.Reset(rctx, "ledger", []string{"ledger"}, reset); err != nil {
+		t.Fatalf("the next Reset, %v after the first one's connection hung: %v", time.Since(start), err)
+	}
+	t.Logf("rebuilt again after %v", time.Since(start))
+	if err := s.DB().QueryRowContext(ctx, `SELECT count(*) FROM ledger`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("the ledger has %d rows, %v; want the new, empty one", rows, err)
+	}
 }

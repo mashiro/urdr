@@ -32,6 +32,13 @@
 // while, because the lock's connection hangs, does not leave its events
 // to it, and gives the connection up (sequencerTimeout).
 //
+// A process that goes away without its connections being closed leaves
+// sessions the database takes for idle, with what they hold. Those that
+// hold what every process waits for (the transaction that sequences, the
+// sequencer's lock, the lock of a projection's rebuilds) are sessions
+// the database ends once they have sent no statement for guardAfter
+// (Dialect.Guard).
+//
 // The sequencer finds the events to number by their positions, from a low
 // watermark (urdr_log.low) below which every event is numbered. It moves
 // up to a position only once no transaction that appends can still commit
@@ -128,6 +135,18 @@ type Dialect interface {
 	Lock(ctx context.Context, conn *sql.Conn, name string) error
 	TryLock(ctx context.Context, conn *sql.Conn, name string) (bool, error)
 	Unlock(ctx context.Context, conn *sql.Conn, name string) error
+
+	// Guard has the database end the connection's session, and with it
+	// its transaction and the locks it holds, once the session has
+	// waited for its client's next statement for d: a client that went
+	// away without the connection being closed (its machine stopped, the
+	// network dropped) is otherwise taken for one that is idle, for as
+	// long as the server's own limits allow. It shortens the limit the
+	// session has and never lengthens it. Unguard gives the session its
+	// limit back, for a connection that returns to the pool. A database
+	// that has no such limit does nothing in either.
+	Guard(ctx context.Context, conn *sql.Conn, d time.Duration) error
+	Unguard(ctx context.Context, conn *sql.Conn) error
 }
 
 // Rebuilder is a Dialect whose DDL commits the transaction it runs in, so
@@ -196,9 +215,13 @@ type Store struct {
 	// events is set.
 	fallback bool
 
-	// listening counts the Listen calls running, and sequencing those of
+	// sequencing is the connection the process sequences on (see
+	// sequence), kept from one round to the next.
+	seq sequencing
+
+	// listening counts the Listen calls running, and sequencers those of
 	// them that hold the sequencer's lock.
-	listening, sequencing atomic.Int32
+	listening, sequencers atomic.Int32
 	// beat is when this process's sequencer last came round while it
 	// held the lock, in Unix nanoseconds.
 	beat atomic.Int64
@@ -232,6 +255,9 @@ func New(db *sql.DB, d Dialect, opts ...Option) *Store {
 	for _, opt := range opts {
 		opt(s)
 	}
+	s.seq.turn = make(chan struct{}, 1)
+	s.seq.idle = time.AfterFunc(time.Hour, s.releaseSequencing)
+	s.seq.idle.Stop()
 	return s
 }
 
@@ -486,6 +512,34 @@ func (s *Store) withLock(ctx context.Context, name string, fn func(*sql.Conn) er
 		}
 	}()
 	return fn(conn)
+}
+
+// guardAfter is how long the database lets a session that holds what
+// keeps every process waiting (the row of urdr_log, the session lock of
+// a projection's rebuilds, the sequencer's) wait for its client's next
+// statement before it ends the session (Dialect.Guard). The store's own
+// statements on such a session follow each other at once, or every
+// lockKeepAlive at most.
+const guardAfter = 20 * time.Second
+
+// withGuardedLock is withLock on a session the database ends, releasing
+// the lock, once its client has gone silent for guardAfter: fn keeps the
+// connection in use (keepAlive) while it works elsewhere.
+func (s *Store) withGuardedLock(ctx context.Context, name string, fn func(*sql.Conn) error) error {
+	return s.withLock(ctx, name, func(conn *sql.Conn) error {
+		if err := s.d.Guard(ctx, conn, guardAfter); err != nil {
+			discard(conn)
+			return err
+		}
+		defer func() {
+			uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if err := s.d.Unguard(uctx, conn); err != nil {
+				discard(conn)
+			}
+		}()
+		return fn(conn)
+	})
 }
 
 // discard closes a connection whose session may hold a lock, or has

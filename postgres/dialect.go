@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/mashiro/urdr/store/sqlstore"
@@ -130,4 +131,34 @@ func (dialect) Unlock(ctx context.Context, conn *sql.Conn, name string) error {
 		return errors.New("postgres: the session did not hold the lock " + name)
 	}
 	return nil
+}
+
+// guarded are the settings that end a session whose client sends
+// nothing: in a transaction, and outside one (PostgreSQL 14).
+const guarded = `('idle_in_transaction_session_timeout', 'idle_session_timeout')`
+
+// Guard implements sqlstore.Dialect: the session's
+// idle_in_transaction_session_timeout and idle_session_timeout, each
+// unless the session's is shorter already. A database that speaks
+// PostgreSQL's protocol without these settings is left as it is.
+func (dialect) Guard(ctx context.Context, conn *sql.Conn, d time.Duration) error {
+	_, err := conn.ExecContext(ctx, `
+		SELECT set_config(name, CASE WHEN setting::bigint = 0 OR setting::bigint > $1 THEN $1::text ELSE setting END, false)
+		FROM pg_settings WHERE name IN `+guarded, max(d.Milliseconds(), 1))
+	return unlessRefused(err)
+}
+
+// Unguard implements sqlstore.Dialect.
+func (dialect) Unguard(ctx context.Context, conn *sql.Conn) error {
+	_, err := conn.ExecContext(ctx, `SELECT set_config(name, reset_val, false) FROM pg_settings WHERE name IN `+guarded)
+	return unlessRefused(err)
+}
+
+// unlessRefused is the error unless it is the database's answer to a
+// statement, after which the connection is as it was.
+func unlessRefused(err error) error {
+	if pgErr := new(pgconn.PgError); errors.As(err, &pgErr) {
+		return nil
+	}
+	return err
 }

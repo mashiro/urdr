@@ -93,6 +93,8 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 		stop()
 		sequencer.Wait()
 		s.listening.Add(-1)
+		// The connection kept for sequencing while it listened.
+		s.releaseSequencing()
 		s.mu.Lock()
 		delete(s.listeners, l)
 		s.mu.Unlock()

@@ -317,6 +317,24 @@ func (dialect) Unlock(ctx context.Context, conn *sql.Conn, name string) error {
 	return nil
 }
 
+// Guard implements sqlstore.Dialect: the session's wait_timeout, which
+// ends a session that sends no statement for that long, in a transaction
+// or not, and so rolls its transaction back and releases its locks. The
+// session's own is kept in a variable of the session for Unguard.
+func (dialect) Guard(ctx context.Context, conn *sql.Conn, d time.Duration) error {
+	seconds := max(int64((d+time.Second-1)/time.Second), 1)
+	_, err := conn.ExecContext(ctx, `
+		SET @urdr_wait_timeout = @@session.wait_timeout,
+		    SESSION wait_timeout = CAST(LEAST(@@session.wait_timeout, ?) AS UNSIGNED)`, seconds)
+	return err
+}
+
+// Unguard implements sqlstore.Dialect.
+func (dialect) Unguard(ctx context.Context, conn *sql.Conn) error {
+	_, err := conn.ExecContext(ctx, `SET SESSION wait_timeout = @urdr_wait_timeout`)
+	return err
+}
+
 // quote quotes an identifier.
 func quote(name string) string { return "`" + strings.ReplaceAll(name, "`", "``") + "`" }
 
@@ -447,6 +465,10 @@ const swapWait = 30 * time.Second
 // session, and the lock it holds, last as long as the statement does.
 func (sh *shadow) Swap(ctx context.Context, conn *sql.Conn, tables []string, token string) error {
 	in := func(db, table string) string { return quote(db) + "." + quote(table) }
+	// What comes before the RENAME TABLE is short, and bounded: on a
+	// connection that hangs it would otherwise wait for good.
+	ctx, stop := context.WithTimeout(ctx, 30*time.Second)
+	defer stop()
 	if _, err := conn.ExecContext(ctx, `CREATE TABLE `+in(sh.name, "urdr_swapped")+` (id INT NOT NULL PRIMARY KEY)`); err != nil {
 		return err
 	}
