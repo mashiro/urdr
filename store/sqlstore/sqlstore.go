@@ -137,8 +137,12 @@ type Dialect interface {
 // rebuild.go).
 type Rebuilder interface {
 	// Shadow makes an empty schema for building the named projection's
-	// tables, replacing one left behind, and makes it the default of the
-	// connection, which is used for nothing else afterwards.
+	// tables, which no other rebuild uses, this projection's later ones
+	// included, and makes it the default of the connection, which is
+	// used for nothing else afterwards. It first drops the schemas that
+	// earlier rebuilds of the projection left behind: the caller holds
+	// the session lock of the projection's rebuilds, so no other one is
+	// in progress.
 	Shadow(ctx context.Context, conn *sql.Conn, projection string) (Shadow, error)
 
 	// Swapped reports whether the Swap with the token happened.
@@ -146,6 +150,9 @@ type Rebuilder interface {
 
 	// Forget removes what tells that the Swap with the token happened.
 	Forget(ctx context.Context, q Querier, token string) error
+
+	// Swaps returns the tokens of the Swaps that Swapped finds.
+	Swaps(ctx context.Context, q Querier) ([]string, error)
 }
 
 // Shadow is a schema in which a projection's tables are built.
@@ -165,7 +172,8 @@ type Shadow interface {
 	// the statement. Swap bounds how long the statement waits and runs.
 	Swap(ctx context.Context, conn *sql.Conn, tables []string, token string) error
 
-	// Close drops the shadow and what is left in it.
+	// Close drops the shadow and what is left in it. It needs no lock:
+	// the shadow is one rebuild's.
 	Close(ctx context.Context) error
 }
 
@@ -330,7 +338,7 @@ func (s *Store) Migrate(ctx context.Context, also func(context.Context, *sql.Tx)
 				return err
 			}
 		}
-		return s.inConnTx(ctx, conn, func(tx *sql.Tx) error {
+		err := s.inConnTx(ctx, conn, func(tx *sql.Tx) error {
 			if s.d.TransactionalDDL() {
 				if err := create(tx); err != nil {
 					return err
@@ -369,6 +377,10 @@ func (s *Store) Migrate(ctx context.Context, also func(context.Context, *sql.Tx)
 			}
 			return also(ctx, tx)
 		})
+		if err != nil {
+			return err
+		}
+		return s.sweep(ctx, conn)
 	})
 }
 

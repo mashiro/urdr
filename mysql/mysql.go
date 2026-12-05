@@ -7,7 +7,8 @@
 // sequencer (see sqlstore), so nothing depends on the order transactions
 // commit in. MySQL's DDL commits the transaction it runs in, so a
 // projection's tables with WithSchema are rebuilt in a database of their
-// own beside the application's (urdr_rebuild_ and a digest), on a
+// own beside the application's (urdr_rebuild_, digests of the two names
+// and a number of the rebuild's own), on a
 // connection whose default database it is, and then renamed into the
 // application's in one RENAME TABLE: the application's SQL names its
 // tables without a database, and the account needs CREATE and DROP on
@@ -24,6 +25,7 @@ package mysql
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"database/sql/driver"
@@ -325,30 +327,56 @@ func marker(token string) string { return "urdr_swapped_" + token }
 // RebuildPrefix begins the names of the databases in which the
 // projections of the application's database are rebuilt: urdr_rebuild_,
 // a digest of the database's name, and _. A digest of the projection's
-// name follows.
+// name follows, and a number of the rebuild's own.
 func RebuildPrefix(database string) string {
 	sum := sha256.Sum256([]byte(database))
 	return "urdr_rebuild_" + hex.EncodeToString(sum[:8]) + "_"
 }
 
 // Shadow implements sqlstore.Rebuilder: the shadow is a database beside
-// the connection's, named RebuildPrefix of that one's name and a digest
-// of the projection's.
+// the connection's, named RebuildPrefix of that one's name, a digest of
+// the projection's, and a number of its own. The databases of the
+// projection's earlier rebuilds, which have the first two, are dropped.
 func (dialect) Shadow(ctx context.Context, conn *sql.Conn, projection string) (sqlstore.Shadow, error) {
+	failed := func(err error) error {
+		return fmt.Errorf("mysql: making the database to rebuild %s in (the account needs CREATE and DROP on urdr_rebuild_%%): %w", projection, err)
+	}
 	var main, charset, collation string
 	if err := conn.QueryRowContext(ctx, `SELECT DATABASE(), @@character_set_database, @@collation_database`).Scan(&main, &charset, &collation); err != nil {
 		return nil, err
 	}
 	sum := sha256.Sum256([]byte(projection))
-	sh := &shadow{conn: conn, main: main, name: RebuildPrefix(main) + hex.EncodeToString(sum[:12])}
+	prefix := RebuildPrefix(main) + hex.EncodeToString(sum[:12])
+	rows, err := conn.QueryContext(ctx, `SELECT schema_name FROM information_schema.schemata WHERE LEFT(schema_name, ?) = ?`, len(prefix), prefix)
+	if err != nil {
+		return nil, err
+	}
+	var left []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		left = append(left, name)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	for _, name := range left {
+		if _, err := conn.ExecContext(ctx, `DROP DATABASE IF EXISTS `+quote(name)); err != nil {
+			return nil, failed(err)
+		}
+	}
+	own := make([]byte, 4)
+	_, _ = rand.Read(own)
+	sh := &shadow{conn: conn, main: main, name: prefix + "_" + hex.EncodeToString(own)}
 	for _, stmt := range []string{
-		// One left by a rebuild whose process stopped.
-		`DROP DATABASE IF EXISTS ` + quote(sh.name),
 		`CREATE DATABASE ` + quote(sh.name) + ` CHARACTER SET ` + charset + ` COLLATE ` + collation,
 		`USE ` + quote(sh.name),
 	} {
 		if _, err := conn.ExecContext(ctx, stmt); err != nil {
-			return nil, fmt.Errorf("mysql: making the database to rebuild %s in (the account needs CREATE and DROP on urdr_rebuild_%%): %w", projection, err)
+			return nil, failed(err)
 		}
 	}
 	return sh, nil
@@ -366,6 +394,27 @@ func (dialect) Swapped(ctx context.Context, q sqlstore.Querier, token string) (b
 func (dialect) Forget(ctx context.Context, q sqlstore.Querier, token string) error {
 	_, err := q.ExecContext(ctx, `DROP TABLE IF EXISTS `+quote(marker(token)))
 	return err
+}
+
+// Swaps implements sqlstore.Rebuilder.
+func (dialect) Swaps(ctx context.Context, q sqlstore.Querier) ([]string, error) {
+	prefix := marker("")
+	rows, err := q.QueryContext(ctx, `
+		SELECT table_name FROM information_schema.tables
+		WHERE table_schema = DATABASE() AND LEFT(table_name, ?) = ?`, len(prefix), prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var tokens []string
+	for rows.Next() {
+		var table string
+		if err := rows.Scan(&table); err != nil {
+			return nil, err
+		}
+		tokens = append(tokens, strings.TrimPrefix(table, prefix))
+	}
+	return tokens, rows.Err()
 }
 
 // shadow is the database a projection's tables are built in.

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -209,9 +210,15 @@ func keepAlive(ctx context.Context, conn *sql.Conn) (stop func()) {
 // the projection starts over from the first event.
 func (s *Store) buildShadow(ctx context.Context, rb Rebuilder, lock *sql.Conn, projection string, tables []string, reset func(context.Context, *sql.Tx) error, main Querier, fill func(*sql.Tx) error) error {
 	// What an earlier rebuild, whose process stopped, left to do.
-	if _, err := s.finish(ctx, rb, lock, projection); err != nil {
+	if _, err := s.finish(ctx, rb, lock, projection, ""); err != nil {
 		return err
 	}
+	// The lock's connection is idle from here until the tables are
+	// built: while a connection is waited for, the shadows earlier
+	// rebuilds left are dropped, and reset and fill run. It is stopped
+	// whichever way that ends, a panic of theirs included.
+	alive := sync.OnceFunc(keepAlive(ctx, lock))
+	defer alive()
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return err
@@ -226,8 +233,12 @@ func (s *Store) buildShadow(ctx context.Context, rb Rebuilder, lock *sql.Conn, p
 		return err
 	}
 	defer func() {
+		// The shadow is this rebuild's alone, so dropping it needs no
+		// lock; the one held, if it still is, is kept meanwhile.
+		alive()
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
+		defer keepAlive(cctx, lock)()
 		_ = shadow.Close(cctx)
 	}()
 	st := &txState{shadow: &shadowState{main: main}}
@@ -235,8 +246,6 @@ func (s *Store) buildShadow(ctx context.Context, rb Rebuilder, lock *sql.Conn, p
 	if err != nil {
 		return err
 	}
-	// The lock's connection is idle while the tables are built.
-	alive := keepAlive(ctx, lock)
 	err = s.run(ctx, tx, st, func(tx *sql.Tx) error {
 		if err := reset(ctx, tx); err != nil {
 			return err
@@ -255,8 +264,9 @@ func (s *Store) buildShadow(ctx context.Context, rb Rebuilder, lock *sql.Conn, p
 	if err != nil {
 		return err
 	}
-	token := make([]byte, 12)
-	_, _ = rand.Read(token)
+	b := make([]byte, 12)
+	_, _ = rand.Read(b)
+	token := hex.EncodeToString(b)
 	v := st.shadow.version
 	if v == nil {
 		v = &store.ProjectionVersion{}
@@ -265,18 +275,21 @@ func (s *Store) buildShadow(ctx context.Context, rb Rebuilder, lock *sql.Conn, p
 	// that ended, and so lost the lock to another process, records
 	// nothing and swaps nothing.
 	if _, err := s.exec(ctx, lock, `INSERT INTO urdr_rebuilds (name, token, starts_over, versioned, version, digest) VALUES (?, ?, ?, ?, ?, ?)`,
-		projection, hex.EncodeToString(token), fill == nil, st.shadow.version != nil, v.Version, v.Digest); err != nil {
+		projection, token, fill == nil, st.shadow.version != nil, v.Version, v.Digest); err != nil {
 		return err
 	}
 	swapErr := s.awaitFollower(ctx, lock, projection)
 	if swapErr == nil {
-		swapErr = shadow.Swap(ctx, lock, tables, hex.EncodeToString(token))
+		swapErr = shadow.Swap(ctx, lock, tables, token)
 	}
 	// Whatever Swap returned, the mark tells whether the tables are in
 	// place, and the row's changes are made, or not, by that.
-	swapped, err := s.settle(context.WithoutCancel(ctx), rb, lock, projection)
-	if swapped {
-		return err
+	swapped, err := s.settle(context.WithoutCancel(ctx), rb, lock, projection, token)
+	switch {
+	case swapped:
+		return nil
+	case swapErr == nil && err == nil:
+		return errors.New("sqlstore: the projection's tables were not put in place")
 	}
 	return errors.Join(swapErr, err)
 }
@@ -298,19 +311,32 @@ func (s *Store) awaitFollower(ctx context.Context, conn *sql.Conn, projection st
 	})
 }
 
-// settle finishes the rebuild whose swap was tried on the connection,
-// which held the session lock of the projection's rebuilds, and reports
-// whether its tables are in place. When the connection has failed, it
-// takes the lock again on another one, which waits for the session of
-// the first to end, and with it for a swap that is still running there.
-// When it cannot, the row of urdr_rebuilds stays for the next process
-// that looks (resolve).
-func (s *Store) settle(ctx context.Context, rb Rebuilder, lock *sql.Conn, projection string) (swapped bool, err error) {
+// settle finishes the rebuild whose swap, with the token, was tried on
+// the connection, which held the session lock of the projection's
+// rebuilds, and reports whether its tables are in place and the changes
+// that come with them made. When the connection has failed, it takes the
+// lock again on another one, which waits for the session of the first to
+// end, and with it for a swap that is still running there. When it
+// cannot, the row of urdr_rebuilds stays for the next process that looks
+// (resolve), unless one already has: then the mark tells what it found.
+func (s *Store) settle(ctx context.Context, rb Rebuilder, lock *sql.Conn, projection, token string) (swapped bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, settleTimeout)
 	defer cancel()
+	if swapped, err = s.settleLocked(ctx, rb, lock, projection, token); err == nil {
+		return swapped, nil
+	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if done, cerr := s.finished(cctx, rb, token); cerr == nil && done {
+		return true, nil
+	}
+	return false, err
+}
+
+func (s *Store) settleLocked(ctx context.Context, rb Rebuilder, lock *sql.Conn, projection, token string) (swapped bool, err error) {
 	for range 3 {
-		if swapped, err = s.finish(ctx, rb, lock, projection); err == nil || swapped {
-			return swapped, err
+		if swapped, err = s.finish(ctx, rb, lock, projection, token); err == nil {
+			return swapped, nil
 		}
 		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		perr := lock.PingContext(pctx)
@@ -320,7 +346,7 @@ func (s *Store) settle(ctx context.Context, rb Rebuilder, lock *sql.Conn, projec
 			discard(lock)
 			err = s.withLock(ctx, rebuildLock(projection), func(conn *sql.Conn) error {
 				var err error
-				swapped, err = s.finish(ctx, rb, conn, projection)
+				swapped, err = s.finish(ctx, rb, conn, projection, token)
 				return err
 			})
 			return swapped, err
@@ -335,30 +361,108 @@ func (s *Store) settle(ctx context.Context, rb Rebuilder, lock *sql.Conn, projec
 	return false, err
 }
 
+// finished reports whether the rebuild that swapped with the token was
+// finished with its tables in place: its row of urdr_rebuilds, which
+// only a session holding the lock deletes, after any swap, is gone, and
+// the mark of the swap is there. It needs no lock, and removes the mark.
+func (s *Store) finished(ctx context.Context, rb Rebuilder, token string) (bool, error) {
+	var n int
+	if err := s.row(ctx, s.db, `SELECT count(*) FROM urdr_rebuilds WHERE token = ?`, token).Scan(&n); err != nil || n > 0 {
+		return false, err
+	}
+	swapped, err := rb.Swapped(ctx, s.db, token)
+	if err != nil || !swapped {
+		return false, err
+	}
+	s.forgetSwap(ctx, rb, s.db, token)
+	return true, nil
+}
+
+// forgetSwap removes the mark of a swap whose changes are made. One it
+// cannot remove tells nothing any more, and goes with the next Migrate.
+func (s *Store) forgetSwap(ctx context.Context, rb Rebuilder, q Querier, token string) {
+	if err := rb.Forget(ctx, q, token); err != nil {
+		slog.DebugContext(ctx, "urdr: removing the mark of a rebuild's swap failed; Migrate removes it", "err", err)
+	}
+}
+
+// sweep removes the marks of the swaps whose changes are made, which a
+// rebuild leaves when the database fails as it removes its own.
+func (s *Store) sweep(ctx context.Context, q Querier) error {
+	rb, ok := s.d.(Rebuilder)
+	if !ok {
+		return nil
+	}
+	tokens, err := rb.Swaps(ctx, q)
+	if err != nil || len(tokens) == 0 {
+		return err
+	}
+	// Read after the marks: a rebuild's row is there from before its
+	// mark until its changes are made, so a mark found without one is of
+	// a rebuild that is finished.
+	rows, err := s.query(ctx, q, `SELECT token FROM urdr_rebuilds`)
+	if err != nil {
+		return err
+	}
+	pending := map[string]bool{}
+	for rows.Next() {
+		var token string
+		if err := rows.Scan(&token); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		pending[token] = true
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, token := range tokens {
+		if !pending[token] {
+			if err := rb.Forget(ctx, q, token); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // finish makes the changes the projection's row of urdr_rebuilds records,
-// if its tables were put in place, which it reports, and deletes the
-// row. The connection holds the session lock of the projection's
-// rebuilds, so no rebuild of it is in progress, and no swap can still
-// happen.
-func (s *Store) finish(ctx context.Context, rb Rebuilder, lock *sql.Conn, projection string) (bool, error) {
-	var token string
-	var swapped, restart bool
+// if its tables were put in place, and deletes the row. The connection
+// holds the session lock of the projection's rebuilds, so no rebuild of
+// it is in progress, and no swap can still happen. It reports whether
+// the tables are in place: those of the row, or, when a token is given,
+// those of the swap with it, whose row may be gone already, deleted by a
+// transaction of this rebuild that committed without the answer getting
+// here. Then the mark still tells.
+func (s *Store) finish(ctx context.Context, rb Rebuilder, lock *sql.Conn, projection, token string) (bool, error) {
+	// forget is the token of the mark to remove.
+	var forget string
+	var swapped bool
 	err := s.inConnTx(ctx, lock, func(tx *sql.Tx) error {
-		token, swapped, restart = "", false, false
-		var versioned bool
+		forget, swapped = "", false
+		var found string
+		var restart, versioned bool
 		var v store.ProjectionVersion
 		err := s.row(ctx, tx, `SELECT token, starts_over, versioned, version, digest FROM urdr_rebuilds WHERE name = ? FOR UPDATE`, projection).
-			Scan(&token, &restart, &versioned, &v.Version, &v.Digest)
+			Scan(&found, &restart, &versioned, &v.Version, &v.Digest)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil
+			if token == "" {
+				return nil
+			}
+			if swapped, err = rb.Swapped(ctx, tx, token); swapped {
+				forget = token
+			}
+			return err
 		}
 		if err != nil {
 			return err
 		}
-		if swapped, err = rb.Swapped(ctx, tx, token); err != nil {
+		inPlace, err := rb.Swapped(ctx, tx, found)
+		if err != nil {
 			return err
 		}
-		if swapped {
+		if inPlace {
+			forget = found
 			if versioned {
 				if err := s.setProjectionVersion(ctx, tx, projection, v); err != nil {
 					return err
@@ -374,16 +478,19 @@ func (s *Store) finish(ctx context.Context, rb Rebuilder, lock *sql.Conn, projec
 				s.later(tx, store.NoticeEvents, store.NoticeResumed)
 			}
 		}
+		// A row with another token is of a rebuild that began after this
+		// one's session ended, and finished this one's.
+		swapped = inPlace && (token == "" || token == found)
 		_, err = s.exec(ctx, tx, `DELETE FROM urdr_rebuilds WHERE name = ?`, projection)
 		return err
 	})
 	if err != nil {
 		return false, err
 	}
-	if !swapped {
-		return false, nil
+	if forget != "" {
+		s.forgetSwap(ctx, rb, lock, forget)
 	}
-	return true, rb.Forget(ctx, lock, token)
+	return swapped, nil
 }
 
 // resolve finishes what a rebuild of the projection left to do, unless a
@@ -412,7 +519,7 @@ func (s *Store) resolve(ctx context.Context, projection string) (busy bool, err 
 			discard(conn)
 		}
 	}()
-	_, err = s.finish(ctx, rb, conn, projection)
+	_, err = s.finish(ctx, rb, conn, projection, "")
 	return false, err
 }
 

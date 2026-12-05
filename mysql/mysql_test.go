@@ -1,11 +1,16 @@
 package mysql_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -681,6 +686,196 @@ func TestARebuildThatLostItsLockPutsNothingInPlace(t *testing.T) {
 		t.Fatal("Reset reported no error after its lock was lost")
 	}
 	asBuilt(t, s)
+}
+
+// A rebuild that lost its session lock and gives up drops the database
+// it built in, which is its own: not the one in which another process,
+// which took the lock meanwhile, is rebuilding the same projection.
+func TestARebuildThatLostItsLockLeavesTheNextOnesDatabase(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := built(t)
+	built, gaveUp := make(chan struct{}), make(chan struct{})
+	next := make(chan error, 1)
+	err := s.Reset(ctx, "ledger", []string{"ledger"}, func(ctx context.Context, tx *sql.Tx) error {
+		if err := resetLedger(&store.ProjectionVersion{Version: 2, Digest: "two"}, s)(ctx, tx); err != nil {
+			return err
+		}
+		id := lockHolder(t, s, "urdr:rebuild:ledger")
+		if id == 0 {
+			return errors.New("no session holds the lock of the ledger's rebuilds")
+		}
+		if _, err := s.DB().ExecContext(ctx, `KILL ?`, id); err != nil {
+			return err
+		}
+		// Another process takes the lock and builds, until this one has
+		// given up.
+		go func() {
+			next <- s.Reset(ctx, "ledger", []string{"ledger"}, func(ctx context.Context, tx *sql.Tx) error {
+				if err := resetLedger(&store.ProjectionVersion{Version: 3, Digest: "three"}, s)(ctx, tx); err != nil {
+					return err
+				}
+				close(built)
+				select {
+				case <-gaveUp:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+		}()
+		select {
+		case <-built:
+			return nil
+		case err := <-next:
+			return fmt.Errorf("the next rebuild ended before it built: %w", err)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	if err == nil {
+		t.Fatal("Reset reported no error after its lock was lost")
+	}
+	close(gaveUp)
+	if err := <-next; err != nil {
+		t.Fatalf("the rebuild that took the lock: %v", err)
+	}
+	if v, _ := version(t, s); v.Version != 3 {
+		t.Fatalf("version = %+v, want 3", v)
+	}
+	if n := count(t, s, `SELECT count(*) FROM ledger`); n != 0 {
+		t.Fatalf("the ledger has %d rows, want the new, empty one", n)
+	}
+	var name string
+	if err := s.DB().QueryRowContext(ctx, `SELECT DATABASE()`).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	prefix := mysql.RebuildPrefix(name)
+	if n := count(t, s, `SELECT count(*) FROM information_schema.schemata WHERE LEFT(schema_name, ?) = ?`, len(prefix), prefix); n != 0 {
+		t.Fatalf("%d databases beginning with %s left", n, prefix)
+	}
+}
+
+// leaveRebuild records, as a rebuild of the ledger does before it puts
+// its tables in place, a row of urdr_rebuilds.
+func leaveRebuild(t *testing.T, s *mysql.Store, token string) {
+	t.Helper()
+	if _, err := s.DB().ExecContext(t.Context(), `INSERT INTO urdr_rebuilds (name, token, starts_over, versioned, version, digest) VALUES ('ledger', ?, TRUE, TRUE, 2, 'two')`, token); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// losingConn loses the server's answer to the COMMIT of the transaction
+// that deleted a row of urdr_rebuilds, once armed: the transaction is
+// committed, and its connection fails.
+type losingConn struct {
+	net.Conn
+	armed   *atomic.Bool
+	deleted bool
+}
+
+func (c *losingConn) Write(b []byte) (int, error) {
+	switch {
+	case !c.armed.Load():
+	case bytes.Contains(b, []byte("DELETE FROM urdr_rebuilds")):
+		c.deleted = true
+	case c.deleted && bytes.Contains(b, []byte("COMMIT")):
+		n, err := c.Conn.Write(b)
+		if err != nil {
+			return n, err
+		}
+		// Until the server has answered.
+		_ = c.SetReadDeadline(time.Now().Add(20 * time.Second))
+		_, _ = c.Read(make([]byte, 64))
+		c.armed.Store(false)
+		_ = c.Close()
+		return n, nil
+	}
+	return c.Conn.Write(b)
+}
+
+// A rebuild whose last transaction committed without its answer getting
+// back did put its tables in place, and says so: it finds its row gone
+// and the mark of its swap there, which it removes.
+func TestARebuildWhoseLastAnswerWasLostIsDone(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cfg, err := driver.ParseDSN(mysqltest.DSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	var armed atomic.Bool
+	via, name := cfg.Net, "losing-"+hex.EncodeToString(b)
+	driver.RegisterDialContext(name, func(ctx context.Context, addr string) (net.Conn, error) {
+		conn, err := (&net.Dialer{}).DialContext(ctx, via, addr)
+		if err != nil {
+			return nil, err
+		}
+		return &losingConn{Conn: conn, armed: &armed}, nil
+	})
+	t.Cleanup(func() { driver.DeregisterDialContext(name) })
+	cfg.Net = name
+	s := mysqltest.OpenDSN(t, cfg.FormatDSN())
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := range uint64(2) {
+		if _, err := s.Append(ctx, write("a", i), none); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Reset(ctx, "ledger", []string{"ledger"}, resetLedger(&store.ProjectionVersion{Version: 1, Digest: "one"}, s)); err != nil {
+		t.Fatal(err)
+	}
+	if n, _, err := s.Advance(ctx, "ledger", 10, fillLedger(1)); err != nil || n != 2 {
+		t.Fatalf("Advance = %d, %v", n, err)
+	}
+	err = s.Reset(ctx, "ledger", []string{"ledger"}, func(ctx context.Context, tx *sql.Tx) error {
+		armed.Store(true)
+		return resetLedger(&store.ProjectionVersion{Version: 2, Digest: "two"}, s)(ctx, tx)
+	})
+	if armed.Load() {
+		t.Fatal("no answer was lost")
+	}
+	if err != nil {
+		t.Fatalf("Reset = %v, with its tables in place", err)
+	}
+	rebuilt(t, s)
+	if n := count(t, s, `SELECT count(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name LIKE 'urdr\_swapped\_%'`); n != 0 {
+		t.Fatalf("%d marks left", n)
+	}
+}
+
+// Migrate removes the mark a finished rebuild could not remove, and
+// leaves the one whose rebuild is not finished.
+func TestMigrateRemovesTheMarksOfFinishedRebuilds(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := built(t)
+	marks := func() int {
+		return count(t, s, `SELECT count(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name LIKE 'urdr\_swapped\_%'`)
+	}
+	for _, token := range []string{"cccc", "dddd"} {
+		if _, err := s.DB().ExecContext(ctx, "CREATE TABLE urdr_swapped_"+token+" (id INT PRIMARY KEY)"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	leaveRebuild(t, s, "dddd")
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, s, `SELECT count(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'urdr_swapped_dddd'`); n != 1 || marks() != 1 {
+		t.Fatalf("%d marks left, %d of them the unfinished rebuild's; want that one alone", marks(), n)
+	}
+	// The rebuild is finished by the next process to look, by its mark.
+	if v, _ := version(t, s); v.Version != 2 {
+		t.Fatalf("version = %+v, want the one the tables came with", v)
+	}
+	if n := marks() + count(t, s, `SELECT count(*) FROM urdr_rebuilds`); n != 0 {
+		t.Fatalf("%d rows and marks left", n)
+	}
 }
 
 // The connection that holds a rebuild's session lock is kept in use
