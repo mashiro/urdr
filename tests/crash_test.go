@@ -23,6 +23,7 @@ import (
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/coord/redis/redistest"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/mysql"
 	"github.com/mashiro/urdr/store/mysql/mysqltest"
@@ -63,6 +64,9 @@ const (
 	crashInProgress = "in-progress"
 	// After a bonus timer's command commits, before it is cleared.
 	crashTimerAfterCommit = "timer-after-commit"
+	// After the relay's Publisher took a batch, before the relay's
+	// position is stored.
+	crashAfterPublish = "after-publish"
 )
 
 func TestMain(m *testing.M) {
@@ -78,7 +82,8 @@ func TestMain(m *testing.M) {
 // account named without a dash by depositing as much on copy-<id> (a
 // command it sends), mailing a receipt (a line in a file, outside the
 // database) and setting a timer to deposit 1 on bonus-<id> (later,
-// unless bonusAfter is 0); a withdrawal cancels the timer.
+// unless bonusAfter is 0); a withdrawal cancels the timer. A relay
+// publishes every event's ID as a line in a file beside the mailer's.
 type crashApp struct {
 	app      *urdr.App
 	accounts *urdr.Stream[Account, *testv1.AccountEvent]
@@ -131,7 +136,30 @@ func newCrashApp(s store.Store, mails string, bonusAfter time.Duration, crash fu
 		}
 		return nil
 	})
+	urdr.Publish(urdr.NewRelay(app, "outbox", filePublisher{path: publishedPath(mails), crash: crash}), a.accounts)
 	return a
+}
+
+// publishedPath is the file the relay's Publisher writes to, beside the
+// mailer's.
+func publishedPath(mails string) string { return mails + ".published" }
+
+// filePublisher is a Publisher that appends each message's ID to a file,
+// as a broker would keep the message, and then stops the process at
+// crashAfterPublish.
+type filePublisher struct {
+	path  string
+	crash func(at string)
+}
+
+func (p filePublisher) Publish(_ context.Context, messages []publish.Message) error {
+	for _, m := range messages {
+		if err := mail(p.path, m.ID); err != nil {
+			return err
+		}
+	}
+	p.crash(crashAfterPublish)
+	return nil
 }
 
 // mail appends a line to the file, as sending a mail would.
@@ -225,7 +253,7 @@ func runCrashChild(at string) {
 		}
 	case crashUnderLoad:
 		err = runLoad(ctx, a, os.Getenv(envCrashRound), os.Getenv(envCrashLog))
-	case crashAfterReaction, crashInProgress, crashTimerAfterCommit:
+	case crashAfterReaction, crashInProgress, crashTimerAfterCommit, crashAfterPublish:
 		if _, err = a.deposit.Execute(ctx, withID(depositReq("a", 5), "c0")); err == nil {
 			a.app.Run(ctx)
 		}
@@ -486,6 +514,38 @@ func TestAReactionCutShortByACrashIsReactedToAgain(t *testing.T) {
 				t.Errorf("timer = %+v, want one under %s", bonus, want)
 			}
 		})
+	}
+}
+
+// What a relay published before its process stopped, with its position
+// not yet stored, is published again with the same ID: at least once.
+func TestABatchPublishedBeforeACrashIsPublishedAgain(t *testing.T) {
+	t.Parallel()
+	c := newCrashed(t)
+	c.crash(t, crashAfterPublish)
+
+	before := mails(t, publishedPath(c.mails))
+	if len(before) == 0 {
+		t.Fatal("nothing was published before the process stopped")
+	}
+	if got := c.count(t, `SELECT count(*) FROM urdr_projections WHERE name = 'outbox' AND position > 0`); got != 0 {
+		t.Fatalf("the relay's position was stored %d times, want the process stopped before", got)
+	}
+	a := c.app(time.Hour)
+	urdrtest.Run(t, a.app)
+	urdrtest.Settle(t, a.app)
+
+	counts := map[string]int{}
+	for _, id := range mails(t, publishedPath(c.mails)) {
+		counts[id]++
+	}
+	for _, id := range before {
+		if counts[id] != 2 {
+			t.Errorf("event %s was published %d times, want again after the crash", id, counts[id])
+		}
+	}
+	if events := countEvents(t, c.db); len(counts) != events {
+		t.Errorf("%d events were published, want all %d", len(counts), events)
 	}
 }
 

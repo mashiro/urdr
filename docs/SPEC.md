@@ -220,8 +220,19 @@ the background work has caught up.
   left out with it. Each exposed stream type can let only some
   subscribers in, checked when a subscription starts; one asking for
   every stream type gets those it is let in to. A Go package does a subscriber's bookkeeping (its
-  position, resubscribing, retrying its handler). A relay to Kafka or similar can
-  be built on it; the framework does not ship one.
+  position, resubscribing, retrying its handler). Subscribing is the
+  default way for another service to get the events.
+- **Relays** publish the events to a message broker, for the services
+  that read them there: the same events as a subscription sends, as they
+  are or translated, each as one message keyed by its stream. A relay
+  runs like a reactor (a lease, a position recorded in the database once
+  the broker has a batch, retries, optional partitions by stream), so
+  publishing is at least once, a message published again has the same
+  id, and a stream's events are published in order. What publishes is a
+  contract of one method, a package apart from the core, with an
+  implementation for Kafka and one for Redis Streams, each in a package
+  of its own so that only the applications using it get its client. A
+  broker failing makes a relay fall behind and changes nothing stored.
 
 ## 7. Snapshots
 
@@ -349,7 +360,7 @@ Everything urdr stores, it stores in one transaction with what depends on
 it, so a process stopping at any point leaves each command and
 projection batch done or not done at all, and a reaction whose progress
 was not stored to be reacted to again, its side effects outside the
-database with it; the application goes on from there when it runs
+database with it, as a relay's events are published again; the application goes on from there when it runs
 again. A failure to decide (an outage, a lost race) is never recorded as
 a command's outcome. A backup is one consistent copy of the whole
 database, urdr's tables and the application's together; on PostgreSQL, a
@@ -362,6 +373,7 @@ dump restores anywhere.
 ## Not in scope
 
 Multiple nodes, replication, partitioning, a control plane (a list of the
-processes, or a way to command a process directly), a Kafka relay,
-and any mechanism whose only purpose is to enforce how applications are
+processes, or a way to command a process directly), exactly-once
+publishing to a broker (transactions with the broker), brokers other
+than those above, and any mechanism whose only purpose is to enforce how applications are
 written.

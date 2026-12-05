@@ -58,11 +58,11 @@ they are scripts in `mise-tasks/`.
   go-sql-driver data source name `URDR_TEST_MYSQL_URL` holds.
   `redistest` starts a throwaway `redis-server` (from `PATH`) the same
   way, or uses the server `URDR_TEST_REDIS_URL` names. Without either,
-  `coord/redis`'s own tests are skipped, so that a plain `go test ./...`
-  needs no Redis; `mise run test` fails instead, so `check` and CI
+  `coord/redis`'s and `publish/redis`'s own tests are skipped, so that a
+  plain `go test ./...` needs no Redis; `mise run test` fails instead, so `check` and CI
   always run them.
 - `mise run test:redis [stores]`: only the part of `test` that needs
-  Redis: `coord/redis`'s tests, and `./tests` with
+  Redis: `coord/redis`'s and `publish/redis`'s tests, and `./tests` with
   `URDR_TEST_STORE=postgres-redis` and `mysql-redis`, or with the stores
   named (`sqlstore-postgres-redis` works too).
 - `mise run bench [flags]`: runs the benchmarks of urdr's main paths
@@ -102,17 +102,23 @@ The repository is one Go module, `github.com/mashiro/urdr`, tagged
   under it, as `image/png` is under `image`: `store` (the database that
   holds the events) with `store/sqlstore`, `store/postgres`,
   `store/mysql` and `store/sqlite`; `coord` (Signal and Leases) with
-  `coord/redis`. Each implementation's test helper is under it
-  (`store/postgres/pgtest`, `coord/redis/redistest`).
+  `coord/redis`; `publish` (a Publisher, which a relay publishes the
+  events to a message broker with) with `publish/kafka` and
+  `publish/redis`. Each implementation's test helper is under it
+  (`store/postgres/pgtest`, `coord/redis/redistest`); `publish/redis`'s
+  tests use `redistest`, and `publish/kafka`'s a Kafka cluster in the
+  test's process (franz-go's `kfake`).
 - An application gets only the dependencies of the packages it imports.
-  Since Go 1.17's module graph pruning, a driver, the Redis client or the
-  OpenTelemetry SDK that only `store/postgres`, `store/sqlite`,
-  `store/mysql`, `coord/redis` or `urdrotel` imports is not in the
+  Since Go 1.17's module graph pruning, a driver, the Redis client, the
+  Kafka client or the OpenTelemetry SDK that only `store/postgres`,
+  `store/sqlite`, `store/mysql`, `coord/redis`, `publish/redis`,
+  `publish/kafka` or `urdrotel` imports is not in the
   `go.mod` or `go.sum` of an application that does not import that
   package, and it is not downloaded or linked. It is still in the module
   graph (`go list -m all`), so it can raise the version of a module the
   application also uses. Keep heavy dependencies in the packages that
-  need them, never in `urdr` itself, `store` or `coord`.
+  need them, never in `urdr` itself, `store`, `coord` or `publish`
+  (`publish`'s test checks it).
 - The `urdr` package's tests are in `tests/`, which runs them on every
   adapter; `cmd/protoc-gen-urdr`'s tests use `testdata/proto`.
 - After a dependency changes, run `mise run tidy`.
@@ -183,6 +189,9 @@ These rules are in docs/API.md; keep new API consistent with them:
   `coord.Leases`, the adapters' own or another service's (`coord/redis`),
   only make things sooner or spare work: when one fails, loses something
   or gives two processes the same lease, things get slower, never wrong.
+  A `publish.Publisher` is on the other side of the same line: a relay
+  records its position in the database only after the Publisher took
+  the events, so a broker gets them at least once and decides nothing.
   A change that relies on either for more than that is a bug;
   `tests/components_test.go` runs the application with ones that fail.
 - Tests of background work use `urdrtest.Run` and `urdrtest.Settle`

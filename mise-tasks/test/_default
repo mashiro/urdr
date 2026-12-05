@@ -4,8 +4,8 @@
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 cd "$root"
-# coord/redis's tests skip without a Redis, so that a plain go test ./...
-# needs none; here they must run.
+# coord/redis's and publish/redis's tests skip without a Redis, so that a
+# plain go test ./... needs none; here they must run.
 if [ -z "${URDR_TEST_REDIS_URL:-}" ] && ! command -v redis-server >/dev/null; then
     echo "test: redis-server is not on PATH and URDR_TEST_REDIS_URL is not set: run mise install, which installs mise.toml's Redis" >&2
     exit 1
