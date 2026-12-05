@@ -96,6 +96,8 @@ func (e *Engine) Listen(ctx context.Context) {
 				e.resumed.broadcast()
 			case store.NoticeRequested:
 				e.requested.broadcast()
+			case store.NoticeCommitted:
+				// The adapter's own: nothing to read yet.
 			}
 		})
 		e.listening.Store(false)
