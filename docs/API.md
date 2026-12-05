@@ -1263,16 +1263,17 @@ What a consumer can rely on:
   events are published (as for subscribers, above), so do not compare
   them. The events of different streams keep no order.
 - **A failing batch does not lose its place.** After a failed call the
-  relay publishes the batch's first message alone, so the event it then
-  reports failing on (`Status`) is the one the broker refuses, such as a
+  relay publishes the batch's messages again one at a time, so the event
+  it reports failing on (`Status`) is the one the broker refuses, such as a
   message over the broker's size limit: `SkipFailed` passes it, and
   `Retry` publishes it later, after later events of its stream (a
   consumer that goes by versions passes it by, so retry only what
   consumers can take out of order).
 
 A broker being down only makes the relay fall behind (`Status` shows its
-lag and the error); commands and everything else go on. Nothing a broker
-does changes what is stored.
+lag and the error); commands and everything else go on. A call of
+`Publish` that has not returned after 30 seconds fails, and is retried.
+Nothing a broker does changes what is stored.
 
 `kafka.New(client, topic)` produces with a franz-go client the
 application makes, and waits for the brokers' acknowledgement of each

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strconv"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -32,13 +33,18 @@ type Relay struct {
 
 func (*Relay) follower() {}
 
+// publishTimeout bounds a call of a relay's Publisher, so that a broker
+// that does not answer shows as a failure, retried with backoff.
+const publishTimeout = 30 * time.Second
+
 // NewRelay registers a relay that publishes with pub the events Publish
 // names. Its name shares the namespace of projections and reactors, and
 // the options are a reactor's: WithPartitions publishes in n partitions at
 // the same time, each the events of its own streams, and WithGiveUpAfter
-// gives up on an event that could not be published for that long. Status
-// and AdminService list a relay among the reactors. It panics on a nil
-// Publisher.
+// gives up on an event that could not be published for that long. A
+// call of the Publisher that has not returned after 30 seconds fails, and
+// is retried. Status and AdminService list a relay among the reactors.
+// It panics on a nil Publisher.
 func NewRelay(app *App, name string, pub publish.Publisher, opts ...ReactorOption) *Relay {
 	if pub == nil {
 		panic(fmt.Sprintf("urdr: relay %q given a nil Publisher", name))
@@ -69,7 +75,7 @@ func Publish(l *Relay, streams ...Exposed) {
 			if err != nil || !ok {
 				return err
 			}
-			return l.pub.Publish(ctx, []publish.Message{m})
+			return l.publish(ctx, 0, []publish.Message{m})
 		}}
 	}
 }
@@ -128,20 +134,19 @@ func message(x publication, rec store.Record) (publish.Message, bool, error) {
 
 // batch returns what a partition does with the events it reads: it
 // publishes those of its streams in one call of the Publisher, and is
-// done with them all once the Publisher has them. When the call fails,
-// the failure is the batch's first message's, and the partition publishes
-// that message alone next, so that the event it then fails on, which an
-// operator may skip, is the one the Publisher does not take. An event that
-// cannot be made a message fails by itself, after those before it are
-// published.
+// done with them all once the Publisher has them. When the call fails, it
+// publishes the messages again one at a time, so that the event it fails
+// on, which an operator may skip, is the one the Publisher does not take.
+// An event that cannot be made a message fails by itself, after those
+// before it are published.
 func (l *Relay) batch(i int) store.ReactFunc {
 	r := l.r
-	alone := false
 	return func(ctx context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 		var messages []publish.Message
-		// first is the record of the first message, end the record after
-		// the last one looked at, and failed why that one is no message.
-		first, end := 0, len(records)
+		// at holds the record of each message, end the record after the
+		// last one looked at, and failed why that one is no message.
+		var at []int
+		end := len(records)
 		var failed error
 		for j, rec := range records {
 			x, ok := l.streams[rec.Stream.Type]
@@ -156,22 +161,23 @@ func (l *Relay) batch(i int) store.ReactFunc {
 			if !ok {
 				continue
 			}
-			if len(messages) == 0 {
-				first = j
-			}
 			messages = append(messages, m)
-			if alone {
-				end = j + 1
-				break
+			at = append(at, j)
+		}
+		if len(messages) == 0 {
+			return end, nil, failed
+		}
+		err := l.publish(ctx, i, messages)
+		if err != nil && len(messages) > 1 && ctx.Err() == nil {
+			for k, m := range messages {
+				if err = l.publish(ctx, i, []publish.Message{m}); err != nil {
+					// The events before this message are passed.
+					return at[k], nil, l.failure(records[at[k]], err)
+				}
 			}
 		}
-		if len(messages) > 0 {
-			if err := l.publish(ctx, i, messages); err != nil {
-				alone = true
-				// The events before the first message are passed.
-				return first, nil, l.failure(records[first], err)
-			}
-			alone = false
+		if err != nil {
+			return at[0], nil, l.failure(records[at[0]], err)
 		}
 		return end, nil, failed
 	}
@@ -184,6 +190,8 @@ func (l *Relay) failure(rec store.Record, err error) error {
 
 // publish hands the Publisher a partition's messages, in a span.
 func (l *Relay) publish(ctx context.Context, partition int, messages []publish.Message) (err error) {
+	ctx, cancel := context.WithTimeout(ctx, publishTimeout)
+	defer cancel()
 	t := l.r.app.telemetry
 	who := reactorAttrs(l.r, partition)
 	ctx, span := t.tracer.Start(ctx, "urdr.publish "+l.r.name, trace.WithSpanKind(trace.SpanKindProducer),

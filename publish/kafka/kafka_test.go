@@ -168,6 +168,28 @@ func TestPublishEndsWithItsContext(t *testing.T) {
 	}
 }
 
+func TestPublishEndsWithItsContextWhenTheBrokerIsGone(t *testing.T) {
+	t.Parallel()
+	c, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(4, "events"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := kafka.New(client(t, c.ListenAddrs()), "events")
+	if err := p.Publish(t.Context(), []publish.Message{message(1, "cart-1", 1)}); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	start := time.Now()
+	if err := p.Publish(ctx, []publish.Message{message(2, "cart-1", 2)}); err == nil {
+		t.Error("publishing to a cluster that is gone succeeded")
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("Publish returned %v after its context ended", took-time.Second)
+	}
+}
+
 func TestNewPanicsWithoutAClientOrATopic(t *testing.T) {
 	t.Parallel()
 	c, err := kgo.NewClient()

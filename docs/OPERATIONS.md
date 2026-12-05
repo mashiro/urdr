@@ -181,7 +181,8 @@ operator retries after it was skipped, which comes after later events of
 its stream.
 
 A relay's position is in the database, as a reactor's: while the broker
-is down the relay retries with backoff and falls behind (`Status` shows
+is down, or does not answer (each call is given 30 seconds), the relay
+retries with backoff and falls behind (`Status` shows
 the lag and the error), and goes on from its position when the broker is
 back, however long that takes; the events wait in the database. A
 message the broker refuses for good (too large) holds the relay, or its

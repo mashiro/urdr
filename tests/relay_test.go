@@ -238,12 +238,11 @@ func TestARelayPublishesAgainWhatItsPublisherDidNotTake(t *testing.T) {
 	if first := ids(calls[0]); len(first) == 0 || len(first) > len(want) || !slices.Equal(first, want[:len(first)]) {
 		t.Fatalf("the first call published %v, want the events from the first on", first)
 	}
-	// After a failure the relay publishes the first message alone, so
-	// that the event it fails on is the one the broker does not take.
-	for i, call := range calls[1:3] {
-		if got := ids(call); !slices.Equal(got, want[:1]) {
-			t.Errorf("call %d after the failure published %v, want the first event alone", i+1, got)
-		}
+	// After a failed batch the relay publishes its messages one at a
+	// time, so that the event it fails on is the one the broker does not
+	// take.
+	if got := ids(calls[1]); len(calls[0]) > 1 && !slices.Equal(got, want[:1]) {
+		t.Errorf("the call after the failure published %v, want the first event alone", got)
 	}
 	eventually(t, "the relay clears its error", func() bool { return relay.Err() == nil })
 }
@@ -339,15 +338,18 @@ func TestARelaySkipsTheEventItsPublisherRefuses(t *testing.T) {
 	urdr.Publish(relay, f.accounts)
 	f.migrate(t)
 
+	// The refused event is deep in the batch, after events the broker
+	// takes.
 	var positions []uint64
-	for _, amount := range []int64{1, 13, 2} {
+	for _, amount := range []int64{1, 2, 3, 4, 13, 5} {
 		res, err := f.deposit.Execute(ctx, depositReq("1", amount))
 		if err != nil {
 			t.Fatal(err)
 		}
 		positions = append(positions, res.Position)
 	}
-	unlucky := strconv.FormatUint(positions[1], 10)
+	refused := 4
+	unlucky := strconv.FormatUint(positions[refused], 10)
 	b.refusing(func(messages []publish.Message) error {
 		if slices.Contains(ids(messages), unlucky) {
 			return errors.New("too large")
@@ -360,30 +362,35 @@ func TestARelaySkipsTheEventItsPublisherRefuses(t *testing.T) {
 	// first of the batch it was in.
 	eventually(t, "the relay fails on the refused event", func() bool {
 		st, err := f.app.Status(ctx)
-		return err == nil && st.Reactors[0].Failing == positions[1] && st.Reactors[0].Position == positions[0]
+		return err == nil && st.Reactors[0].Failing == positions[refused] && st.Reactors[0].Position == positions[refused-1]
 	})
 	if err := relay.SkipFailed(ctx, 0); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, f.app)
-	want := []string{strconv.FormatUint(positions[0], 10), strconv.FormatUint(positions[2], 10)}
+	var want []string
+	for k, p := range positions {
+		if k != refused {
+			want = append(want, strconv.FormatUint(p, 10))
+		}
+	}
 	if got := ids(b.messages()); !slices.Equal(got, want) {
 		t.Errorf("the broker took %v, want the events around the skipped one: %v", got, want)
 	}
 	skipped, err := relay.Skipped(ctx)
-	if err != nil || len(skipped) != 1 || skipped[0].Position != positions[1] {
+	if err != nil || len(skipped) != 1 || skipped[0].Position != positions[refused] {
 		t.Fatalf("skipped = %+v (err %v), want the refused event", skipped, err)
 	}
 
 	// Retried once the broker takes it.
 	b.refusing(nil)
-	if err := relay.Retry(ctx, positions[1]); err != nil {
+	if err := relay.Retry(ctx, positions[refused]); err != nil {
 		t.Fatal(err)
 	}
 	if got := ids(b.messages()); !slices.Equal(got, append(want, unlucky)) {
 		t.Errorf("the broker took %v, want the retried event last", got)
 	}
-	wantCode(t, relay.Retry(ctx, positions[1]), connect.CodeNotFound)
+	wantCode(t, relay.Retry(ctx, positions[refused]), connect.CodeNotFound)
 }
 
 func TestRunWithoutARelayPublishesNothing(t *testing.T) {

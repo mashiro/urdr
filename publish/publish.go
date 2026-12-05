@@ -28,8 +28,10 @@ type Publisher interface {
 	// it); messages of different keys need keep no order. The relay does
 	// not call Publish again for a key before the call that holds its
 	// earlier messages has returned, and may call it from several
-	// goroutines at once, each with keys of its own. Publish returns
-	// ctx's error once ctx ends.
+	// goroutines at once, each with keys of its own; only Retry of a
+	// skipped event (urdr.Relay.Retry) calls it beside the others, for a
+	// key they may hold. Publish returns ctx's error once ctx ends,
+	// without waiting for the broker.
 	Publish(ctx context.Context, messages []Message) error
 }
 
@@ -68,7 +70,8 @@ const (
 	// HeaderStreamType is the event's stream type ("cart").
 	HeaderStreamType = "urdr-stream-type"
 	// HeaderEvent is the case of the union in Value that the event is
-	// ("item_added"), as Subscribe's requests name it.
+	// ("item_added"); Subscribe's requests name it after its stream type
+	// ("cart.item_added").
 	HeaderEvent = "urdr-event"
 	// HeaderTraceparent is the W3C traceparent of the command that
 	// appended the event. A Message has it only when the command was

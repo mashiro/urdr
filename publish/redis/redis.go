@@ -4,7 +4,7 @@
 // which coordinates urdr's own processes and holds nothing; an
 // application may use either or both, on one Redis or on two.
 //
-//	c := redis.NewClient(&redis.Options{Addr: "localhost:6379"})
+//	c := redis.NewClient(&redis.Options{Addr: "localhost:6379", ContextTimeoutEnabled: true})
 //	relay := urdr.NewRelay(app, "redis", urdrredis.New(c, "cart-events"))
 //	urdr.Publish(relay, carts)
 //
@@ -66,8 +66,10 @@ type publisher struct {
 }
 
 // New returns a Publisher that adds to the Redis stream with the client,
-// which the application closes. It panics on a nil client or an empty
-// stream.
+// which the application closes. Give the client ContextTimeoutEnabled
+// (redis.Options), so that Publish returns once its context ends rather
+// than after the client's ReadTimeout. It panics on a nil client or an
+// empty stream.
 func New(c redis.UniversalClient, stream string, opts ...Option) publish.Publisher {
 	if c == nil {
 		panic("redis: New given a nil client")

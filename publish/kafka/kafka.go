@@ -26,6 +26,7 @@ package kafka
 
 import (
 	"context"
+	"sync"
 
 	"github.com/twmb/franz-go/pkg/kgo"
 
@@ -52,7 +53,9 @@ func New(c *kgo.Client, topic string) publish.Publisher {
 }
 
 // Publish implements publish.Publisher: it produces the messages and
-// waits until the brokers have acknowledged them all.
+// waits until the brokers have acknowledged them all, or ctx ends. The
+// records it leaves when ctx ends are still produced, in order, unless
+// the client gives up on them.
 func (p *publisher) Publish(ctx context.Context, messages []publish.Message) error {
 	records := make([]*kgo.Record, len(messages))
 	for i, m := range messages {
@@ -63,5 +66,34 @@ func (p *publisher) Publish(ctx context.Context, messages []publish.Message) err
 		}
 		records[i] = &kgo.Record{Topic: p.topic, Key: []byte(m.Key), Value: m.Value, Headers: headers}
 	}
-	return p.client.ProduceSync(ctx, records...).FirstErr()
+	// ProduceSync waits for the records even after ctx ends, and franz-go
+	// retries a record until it is produced unless the client is told
+	// otherwise.
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var failed error
+	wg.Add(len(records))
+	for _, r := range records {
+		p.client.Produce(ctx, r, func(_ *kgo.Record, err error) {
+			if err != nil {
+				mu.Lock()
+				if failed == nil {
+					failed = err
+				}
+				mu.Unlock()
+			}
+			wg.Done()
+		})
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return failed
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
