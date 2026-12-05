@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/mashiro/urdr/internal/relay"
@@ -112,26 +113,30 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 			// reactions are done.
 			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.RecordTimeout)
 			to := place{txID, int64(position)}
-			if write == nil && !leased {
+			if write == nil {
 				var resumed bool
-				if resumed, err = setFollower(rctx, conn, reactor, from, txID, position); err == nil {
+				if leased {
+					// The session holds no lock of the database, which
+					// what waits for the reactor's lock in a transaction
+					// (ReportFailure, SkipReaction) counts on: the
+					// statement's own transaction takes it.
+					resumed, err = setFollowerLocked(rctx, conn, reactor, from, txID, position)
+				} else {
+					resumed, err = setFollower(rctx, conn, reactor, from, txID, position)
+				}
+				if err == nil {
 					s.announce(followed(false, resumed)...)
 				}
 			} else {
 				err = s.inConnTx(rctx, conn, func(tx *sql.Tx) error {
 					if leased {
-						// The session holds no lock of the database, which
-						// what waits for the reactor's lock in a
-						// transaction (ReportFailure, SkipReaction) counts
-						// on: the transaction takes it.
+						// As setFollowerLocked does.
 						if _, err := tx.ExecContext(rctx, `SELECT pg_advisory_xact_lock(`+followerLock+`)`, reactor); err != nil {
 							return err
 						}
 					}
-					if write != nil {
-						if err := write(rctx, tx); err != nil {
-							return err
-						}
+					if err := write(rctx, tx); err != nil {
+						return err
 					}
 					resumed, err := setFollower(rctx, tx, reactor, from, txID, position)
 					if err != nil {
@@ -302,26 +307,69 @@ func readFollower(ctx context.Context, q querier, name string, limit int) ([]sto
 // needs no transaction of its own.
 func setFollower(ctx context.Context, q querier, name string, from place, txID string, position uint64) (bool, error) {
 	var recorded, resumed bool
-	err := q.QueryRowContext(ctx, `
-		WITH moved AS (
-			UPDATE urdr_projections SET tx_id = $2::xid8, position = $3
-			WHERE name = $1 AND (tx_id, position) = ($4::xid8, $5::bigint)
-			RETURNING 1
-		), made AS (
-			-- No position recorded yet is the beginning.
-			INSERT INTO urdr_projections (name, tx_id, position)
-			SELECT $1, $2::xid8, $3 WHERE ($4::xid8, $5::bigint) = ('0'::xid8, 0::bigint)
-			ON CONFLICT (name) DO NOTHING
-			RETURNING 1
-		), recorded AS (
-			SELECT FROM moved UNION ALL SELECT FROM made
-		), passed AS (
-			DELETE FROM urdr_failures f WHERE f.name = $1 AND EXISTS (SELECT FROM recorded) AND NOT EXISTS (
-				SELECT FROM urdr_events e WHERE e.position = f.position AND (e.tx_id, e.position) > ($2::xid8, $3))
-			RETURNING stopped
-		)
-		SELECT EXISTS (SELECT FROM recorded), EXISTS (SELECT FROM passed WHERE stopped)`,
-		name, txID, int64(position), from.txID, from.position).Scan(&recorded, &resumed)
+	err := q.QueryRowContext(ctx, setFollowerSQL, name, txID, int64(position), from.txID, from.position).Scan(&recorded, &resumed)
+	if err != nil {
+		return false, err
+	}
+	if !recorded {
+		return false, errLost
+	}
+	return resumed, nil
+}
+
+// setFollowerSQL is setFollower's statement: the name, the place to
+// record ($2, $3) and the place it must be at ($4, $5).
+const setFollowerSQL = `
+	WITH moved AS (
+		UPDATE urdr_projections SET tx_id = $2::xid8, position = $3
+		WHERE name = $1 AND (tx_id, position) = ($4::xid8, $5::bigint)
+		RETURNING 1
+	), made AS (
+		-- No position recorded yet is the beginning.
+		INSERT INTO urdr_projections (name, tx_id, position)
+		SELECT $1, $2::xid8, $3 WHERE ($4::xid8, $5::bigint) = ('0'::xid8, 0::bigint)
+		ON CONFLICT (name) DO NOTHING
+		RETURNING 1
+	), recorded AS (
+		SELECT FROM moved UNION ALL SELECT FROM made
+	), passed AS (
+		DELETE FROM urdr_failures f WHERE f.name = $1 AND EXISTS (SELECT FROM recorded) AND NOT EXISTS (
+			SELECT FROM urdr_events e WHERE e.position = f.position AND (e.tx_id, e.position) > ($2::xid8, $3))
+		RETURNING stopped
+	)
+	SELECT EXISTS (SELECT FROM recorded), EXISTS (SELECT FROM passed WHERE stopped)`
+
+// setFollowerLocked is setFollower in a transaction of its own that has
+// taken the follower's advisory lock first, as a reactor under one of the
+// store's Leases records with nothing else to write. The two statements
+// are sent together and answered together, in the transaction PostgreSQL
+// gives what arrives so, which costs one round trip, as setFollower
+// does, rather than the four of BEGIN, the lock, the statement and
+// COMMIT. The lock is a statement of its own because a statement sees the
+// database as it was when it began: taken inside setFollower's, the lock
+// would be waited for with the failure that its holder (ReportFailure)
+// then records not to be seen, and left behind.
+func setFollowerLocked(ctx context.Context, conn *sql.Conn, name string, from place, txID string, position uint64) (bool, error) {
+	var recorded, resumed bool
+	err := conn.Raw(func(dc any) error {
+		c, ok := dc.(*stdlib.Conn)
+		if !ok {
+			return errors.New("postgres: the connection is not pgx's")
+		}
+		batch := &pgx.Batch{}
+		batch.Queue(`SELECT pg_advisory_xact_lock(`+followerLock+`)`, name)
+		batch.Queue(setFollowerSQL, name, txID, int64(position), from.txID, from.position)
+		results := c.Conn().SendBatch(ctx, batch)
+		if _, err := results.Exec(); err != nil {
+			_ = results.Close()
+			return err
+		}
+		if err := results.QueryRow().Scan(&recorded, &resumed); err != nil {
+			_ = results.Close()
+			return err
+		}
+		return results.Close()
+	})
 	if err != nil {
 		return false, err
 	}

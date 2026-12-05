@@ -1923,7 +1923,7 @@ app := urdr.New(store)
 | `sqlstore.WithSignal` (`mysql.New`, `mysql.Open`) | Another process's changes arrive at once, and the process that numbers events hears of another's commit at once | Another process's changes are found within 100 ms, its events numbered within 50 ms |
 | `postgres.WithSignal` | No `NOTIFY` after commits (PostgreSQL commits notifying transactions one at a time, server-wide) and no connection kept for `LISTEN` | `NOTIFY`/`LISTEN` |
 | `sqlstore.WithLeases` | A reactor's partition while it reacts, and the sequencer, keep no database connection for their lock | A session lock each, on a connection of its own |
-| `postgres.WithLeases` | A reactor's partition holds no advisory lock of a session while it reacts; recording a reaction takes the lock in its transaction instead, one more statement | A session's advisory lock while it reacts |
+| `postgres.WithLeases` | A reactor's partition holds no advisory lock of a session while it reacts; recording a reaction takes the lock in its transaction instead: one more statement in the transaction of what the reaction writes, and with nothing to write, a statement sent together with the position's, in the same round trip | A session's advisory lock while it reacts |
 
 The options are the adapters', not `urdr.New`'s: the adapter is what
 publishes after its commits and holds leases around its work, a process
@@ -2355,8 +2355,13 @@ On PostgreSQL a reactor's own lease is an advisory lock of its session,
 which `ReportFailure` and `SkipReaction` wait for in their
 transactions. With Leases given there is no such lock while it reacts,
 so the transaction that records a reaction takes the advisory lock
-itself, before it writes: with nothing else to write, recording is then
-a transaction of two statements rather than one statement.
+itself, before it writes. With nothing else to write, recording is then
+two statements rather than one, the lock and the position, sent together
+and answered together in one round trip, in the transaction PostgreSQL
+gives statements that arrive so. The lock is a statement of its own
+because a statement sees the database as it was when it began: taken
+inside the position's statement, it would be waited for without seeing
+the failure its holder then records.
 
 Tests: `tests/components_test.go` runs the application with a Signal
 that loses every notice and one that fails, with Leases that give every
