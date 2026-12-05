@@ -9,12 +9,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mashiro/urdr/internal/relay"
 	"github.com/mashiro/urdr/store"
 )
 
 // Changes this process makes are announced to its Listen calls once their
 // transaction has committed; events, once they are sequenced. Changes
-// other processes make are found by polling.
+// other processes make are found by polling. With a Signal (WithSignal)
+// the changes are published to it instead, for every process's Listen
+// calls, this one's included, and the polls find what it lost.
 
 // pollInterval is how often Listen looks for changes other processes
 // made.
@@ -74,14 +77,15 @@ func (s *Store) poll(ctx context.Context) ([]sql.NullString, error) {
 }
 
 // Listen implements store.Store: this process's changes are announced as
-// they commit, and other processes' on the next poll. While it runs, the
-// process sequences events when it holds the sequencer's lock.
+// they commit, and other processes' as the store's Signal brings them,
+// or on the next poll. While it runs, the process sequences events when
+// it holds the sequencer's lease.
 func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 	seen, err := s.poll(ctx)
 	if err != nil {
 		return err
 	}
-	l := &listener{signal: make(chan struct{}, 1)}
+	l := relay.NewInbox()
 	s.mu.Lock()
 	s.listeners[l] = struct{}{}
 	s.mu.Unlock()
@@ -89,6 +93,18 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 	sctx, stop := context.WithCancel(ctx)
 	var sequencer sync.WaitGroup
 	sequencer.Go(func() { s.runSequencer(sctx) })
+	if s.sender != nil {
+		sequencer.Go(func() {
+			relay.Listen(sctx, s.sender.Signal, func(n store.Notice) {
+				if n == store.NoticeCommitted {
+					// Another process's events wait to be sequenced.
+					s.wakeSequencer()
+					return
+				}
+				l.Add(n)
+			})
+		})
+	}
 	defer func() {
 		stop()
 		sequencer.Wait()
@@ -106,8 +122,8 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-l.signal:
-			for _, n := range l.take() {
+		case <-l.Arrived:
+			for _, n := range l.Take() {
 				notify(n)
 			}
 		case <-tick.C:
@@ -134,6 +150,16 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 	}
 }
 
+// announce tells the listeners what changed: every process's through the
+// store's Signal, or this process's without one.
+func (s *Store) announce(ns ...store.Notice) {
+	if s.sender != nil {
+		s.sender.Send(ns...)
+		return
+	}
+	s.broadcast(ns...)
+}
+
 // broadcast tells this process's listeners what changed.
 func (s *Store) broadcast(ns ...store.Notice) {
 	if len(ns) == 0 {
@@ -143,35 +169,7 @@ func (s *Store) broadcast(ns ...store.Notice) {
 	defer s.mu.Unlock()
 	for l := range s.listeners {
 		for _, n := range ns {
-			l.add(n)
+			l.Add(n)
 		}
 	}
-}
-
-// listener is a Listen call's pending notices: repeats of a notice not yet
-// taken are one notice.
-type listener struct {
-	signal  chan struct{}
-	mu      sync.Mutex
-	pending []store.Notice
-}
-
-func (l *listener) add(n store.Notice) {
-	l.mu.Lock()
-	if !slices.Contains(l.pending, n) {
-		l.pending = append(l.pending, n)
-	}
-	l.mu.Unlock()
-	select {
-	case l.signal <- struct{}{}:
-	default: // already signalled
-	}
-}
-
-func (l *listener) take() []store.Notice {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	pending := l.pending
-	l.pending = nil
-	return pending
 }

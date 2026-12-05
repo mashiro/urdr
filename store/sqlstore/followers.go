@@ -12,7 +12,7 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// followerLock names the session lock a reactor holds while it reacts.
+// followerLock names the lease a reactor holds while it reacts.
 func followerLock(name string) string { return "urdr:follower:" + name }
 
 // Advance implements store.Store. Its transaction locks the projection's
@@ -67,17 +67,17 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 	}
 }
 
-// React implements store.Store. It holds the reactor's lock for the
-// session rather than a transaction, on a connection of its own: nothing
-// is open while react runs. The lock spares another process the same
-// reactions; what keeps them from being recorded twice is that the place
+// React implements store.Store. It holds the reactor's lease (the
+// store's Leases', or a lock of the database session) rather than a
+// transaction, on a connection of its own: nothing is open while react
+// runs. The lease spares another process the same reactions; what keeps them from being recorded twice is that the place
 // moves only from the seq they were read after, in the transaction of
 // what they write, so the process that loses rolls its writes back.
 func (s *Store) React(ctx context.Context, reactor string, limit int, react store.ReactFunc) (read, done int, held bool, err error) {
 	if ok, err := s.ahead(ctx, reactor); err != nil || !ok {
 		return 0, 0, false, err
 	}
-	err = s.withLock(ctx, followerLock(reactor), func(conn *sql.Conn) error {
+	err = s.withLease(ctx, followerLock(reactor), func(conn *sql.Conn) error {
 		from, err := s.followerSeq(ctx, conn, reactor)
 		if err != nil {
 			return err
@@ -103,7 +103,7 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 				// announced.
 				var resumed bool
 				if resumed, err = s.setFollower(rctx, conn, reactor, from, seq, position); err == nil {
-					s.broadcast(followed(false, resumed)...)
+					s.announce(followed(false, resumed)...)
 				}
 			} else {
 				err = s.inConnTx(rctx, conn, func(tx *sql.Tx) error {
@@ -136,9 +136,11 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 	return read, done, false, err
 }
 
-// RetryReaction implements store.Store.
+// RetryReaction implements store.Store. The lease spares another process
+// retrying the same event the reaction; of two that react all the same,
+// the one that finds the entry forgotten rolls its write back.
 func (s *Store) RetryReaction(ctx context.Context, name string, position uint64, react store.RetryFunc) error {
-	return s.withLock(ctx, followerLock(name), func(conn *sql.Conn) error {
+	return s.withLease(ctx, followerLock(name), func(conn *sql.Conn) error {
 		var skipped int
 		if err := s.row(ctx, conn, `SELECT count(*) FROM urdr_skipped WHERE name = ? AND position = ?`,
 			name, int64(position)).Scan(&skipped); err != nil {
@@ -159,8 +161,13 @@ func (s *Store) RetryReaction(ctx context.Context, name string, position uint64,
 			}
 		}
 		return s.inConnTx(ctx, conn, func(tx *sql.Tx) error {
-			if _, err := s.exec(ctx, tx, `DELETE FROM urdr_skipped WHERE name = ? AND position = ?`, name, int64(position)); err != nil {
+			n, err := s.exec(ctx, tx, `DELETE FROM urdr_skipped WHERE name = ? AND position = ?`, name, int64(position))
+			if err != nil {
 				return err
+			}
+			if n == 0 {
+				// Another process retried it meanwhile.
+				return store.ErrNotSkipped
 			}
 			if write == nil {
 				return nil
@@ -426,9 +433,9 @@ func (s *Store) SkipFailed(ctx context.Context, projection string, position uint
 
 // SkipReaction implements store.Store.
 func (s *Store) SkipReaction(ctx context.Context, reactor, partition string, position uint64, actor string) error {
-	// Waits for a reaction in progress (React holds the lock while it
+	// Waits for a reaction in progress (React holds the lease while it
 	// reacts), which may pass the event.
-	return s.withLock(ctx, followerLock(partition), func(conn *sql.Conn) error {
+	return s.withLease(ctx, followerLock(partition), func(conn *sql.Conn) error {
 		return s.inConnTx(ctx, conn, func(tx *sql.Tx) error {
 			from, err := s.lockFollower(ctx, tx, partition)
 			if err != nil {
