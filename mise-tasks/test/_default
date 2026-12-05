@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Runs the tests (or the given packages) on PostgreSQL in memory (pgmem), and at the same time urdr's own tests on SQLite, on the default adapter with PostgreSQL, on MySQL, and with coord/redis's Signal and Leases; go test's cache skips unchanged packages"
+#MISE description="Runs the tests (or the given packages) on PostgreSQL in memory (pgmem), and beside them urdr's own tests on SQLite, on the default adapter with PostgreSQL, on MySQL, and with coord/redis's Signal and Leases; go test's cache skips unchanged packages"
 #USAGE arg "[packages]..." help="the packages to test; all of them by default"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
@@ -13,29 +13,49 @@ fi
 if [ $# -eq 0 ]; then
     set -- ./...
 fi
-# The runs below go at once: each spends most of its time waiting for
+# The runs below go at once: each spends much of its time waiting for
 # its database servers, so together they take about half as long as one
-# after another. Each test binary that uses pgtest starts its own pgmem
-# server, each one that uses mysqltest its own mysqld, and each one that
-# uses redistest its own redis-server, so the runs share nothing.
+# after another. On two CPUs or fewer (GitHub's runners for private
+# repositories) they starve each other and tests time out, so there they
+# go one after another. Each test binary
+# that uses pgtest starts its own pgmem server, each one that uses
+# mysqltest its own mysqld, and each one that uses redistest its own
+# redis-server, so the runs share nothing.
 #
 # Besides the packages, urdr's own tests run on the SQLite adapter, on
 # the default adapter (store/sqlstore) with PostgreSQL and with MySQL,
 # and with coord/redis's Signal and Leases in place of the adapters' own
 # on the PostgreSQL adapter and on MySQL.
+jobs=6
+if [ "$(getconf _NPROCESSORS_ONLN)" -le 2 ]; then
+    jobs=1
+fi
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
+stores=(sqlite sqlstore-postgres mysql postgres-redis mysql-redis)
 names=(packages)
-go test "$@" >"$out/0" 2>&1 &
-pids=($!)
-for store in sqlite sqlstore-postgres mysql postgres-redis mysql-redis; do
+for store in "${stores[@]}"; do
     names+=("./tests on $store")
-    URDR_TEST_STORE="$store" go test ./tests >"$out/${#pids[@]}" 2>&1 &
-    pids+=($!)
 done
-# Each run's output is printed whole, in order, once it ends.
+pids=()
+start() {
+    if [ "$1" -eq 0 ]; then
+        go test "${packages[@]}" >"$out/0" 2>&1 &
+    else
+        URDR_TEST_STORE="${stores[$1 - 1]}" go test ./tests >"$out/$1" 2>&1 &
+    fi
+    pids[$1]=$!
+}
+packages=("$@")
+# Each run's output is printed whole, in order, once it ends; the next
+# runs start as the earlier ones end.
 status=0
-for i in "${!pids[@]}"; do
+started=0
+for i in "${!names[@]}"; do
+    while [ "$started" -lt "${#names[@]}" ] && [ "$started" -lt $((i + jobs)) ]; do
+        start "$started"
+        started=$((started + 1))
+    done
     if wait "${pids[$i]}"; then
         cat "$out/$i"
     else
