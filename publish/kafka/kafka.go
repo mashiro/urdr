@@ -1,0 +1,67 @@
+// Package kafka publishes an application's events to a Kafka topic, on
+// github.com/twmb/franz-go: a publish.Publisher for a relay
+// (urdr.NewRelay).
+//
+//	c, err := kgo.NewClient(kgo.SeedBrokers("localhost:9092"))
+//	relay := urdr.NewRelay(app, "kafka", kafka.New(c, "cart-events"))
+//	urdr.Publish(relay, carts)
+//
+// Each event is one record: its key is the event's stream
+// ("cart-42"), its value the serialized urdr.v1.Event, and its headers
+// the message's, after publish.HeaderID with the message's ID. The
+// client's partitioner chooses the partition from the key (franz-go's
+// default does, as Kafka's own clients do), so a stream's events are in
+// one partition, in the order of their versions.
+//
+// Publishing is at least once: a record the relay could not record as
+// published is produced again, so consumers pass by a record whose
+// publish.HeaderID they have handled. The client must keep franz-go's
+// idempotent producer, its default (not kgo.DisableIdempotentWrite): it
+// is what keeps a partition's records in order, and unrepeated, when the
+// client sends a request again.
+//
+// A relay publishes to one topic. For several, register a relay for each,
+// with the stream types that go there.
+package kafka
+
+import (
+	"context"
+
+	"github.com/twmb/franz-go/pkg/kgo"
+
+	"github.com/mashiro/urdr/publish"
+)
+
+type publisher struct {
+	client *kgo.Client
+	topic  string
+}
+
+// New returns a Publisher that produces to the topic with the client,
+// which the application closes. The topic must exist, unless the client
+// and the brokers create topics (kgo.AllowAutoTopicCreation). It panics
+// on a nil client or an empty topic.
+func New(c *kgo.Client, topic string) publish.Publisher {
+	if c == nil {
+		panic("kafka: New given a nil client")
+	}
+	if topic == "" {
+		panic("kafka: New given no topic")
+	}
+	return &publisher{client: c, topic: topic}
+}
+
+// Publish implements publish.Publisher: it produces the messages and
+// waits until the brokers have acknowledged them all.
+func (p *publisher) Publish(ctx context.Context, messages []publish.Message) error {
+	records := make([]*kgo.Record, len(messages))
+	for i, m := range messages {
+		headers := make([]kgo.RecordHeader, 0, len(m.Headers)+1)
+		headers = append(headers, kgo.RecordHeader{Key: publish.HeaderID, Value: []byte(m.ID)})
+		for _, h := range m.Headers {
+			headers = append(headers, kgo.RecordHeader{Key: h.Key, Value: []byte(h.Value)})
+		}
+		records[i] = &kgo.Record{Topic: p.topic, Key: []byte(m.Key), Value: m.Value, Headers: headers}
+	}
+	return p.client.ProduceSync(ctx, records...).FirstErr()
+}
