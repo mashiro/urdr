@@ -75,7 +75,9 @@ func none(context.Context, *sql.Tx, []store.Record) error { return nil }
 
 func appendOne(t *testing.T, s *urdrsql.Store, stream string, expected uint64) store.Record {
 	t.Helper()
-	records, err := s.Append(t.Context(), write(stream, expected), none)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	records, err := s.Append(ctx, write(stream, expected), none)
 	if err != nil || len(records) != 1 {
 		t.Fatalf("Append = %v, %v", records, err)
 	}
@@ -92,7 +94,9 @@ func positions(records []store.Record) []uint64 {
 
 func readAll(t *testing.T, s *urdrsql.Store, after uint64) []uint64 {
 	t.Helper()
-	records, held, err := s.ReadAfter(t.Context(), after, 10000)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	records, held, err := s.ReadAfter(ctx, after, 10000)
 	if err != nil || held {
 		t.Fatalf("ReadAfter(%d) = held %v, %v", after, held, err)
 	}
