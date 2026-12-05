@@ -164,11 +164,9 @@ func TestServeEndsTheWatchesWhenItStops(t *testing.T) {
 	f.migrate(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	addr, adminAddr := freeAddr(t), freeAddr(t)
-	served := make(chan error, 1)
-	go func() {
-		served <- f.app.Serve(ctx, addr, urdr.AdminServer(adminAddr, urdr.AdminStreams(f.accounts)))
-	}()
+	_, adminAddr, served := serve(ctx, t, f, func(adminAddr string) []urdr.ServeOption {
+		return []urdr.ServeOption{urdr.AdminServer(adminAddr, urdr.AdminStreams(f.accounts))}
+	})
 	awaitServing(t, adminAddr)
 	stream := watch(t, adminClientAt("http://"+adminAddr), &urdrv1.WatchEventsRequest{})
 	wantCheckpoint(t, stream)

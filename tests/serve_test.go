@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -50,6 +51,59 @@ func freeAddr(t *testing.T) string {
 	return addr
 }
 
+// serve runs f.app.Serve until ctx ends, on a free address and with the
+// options opts returns for another free address, the admin server's, and
+// returns both addresses once the server answers, with the channel
+// Serve's result arrives on. Another process can take freeAddr's port
+// before Serve listens on it (mise run test runs several test binaries
+// at once), so it tries other ports then.
+func serve(ctx context.Context, t *testing.T, f *fixture, opts func(adminAddr string) []urdr.ServeOption) (addr, adminAddr string, served <-chan error) {
+	t.Helper()
+	for {
+		addr, adminAddr := freeAddr(t), freeAddr(t)
+		served := make(chan error, 1)
+		go func() { served <- f.app.Serve(ctx, addr, opts(adminAddr)...) }()
+		if answers(t, addr, served) {
+			return addr, adminAddr, served
+		}
+	}
+}
+
+// answers waits until a server answers on addr, and reports false if
+// Serve failed because an address was taken.
+func answers(t *testing.T, addr string, served chan error) bool {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		select {
+		case err := <-served:
+			if errors.Is(err, syscall.EADDRINUSE) {
+				return false
+			}
+			t.Fatalf("Serve: %v", err)
+		default:
+		}
+		res, err := http.Get("http://" + addr)
+		if err == nil {
+			_ = res.Body.Close()
+			// What answered may be another process's server on the port,
+			// before Serve failed to listen on it.
+			select {
+			case err := <-served:
+				if errors.Is(err, syscall.EADDRINUSE) {
+					return false
+				}
+				t.Fatalf("Serve: %v", err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			return true
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestServeServesUntilTheContextEnds(t *testing.T) {
 	t.Parallel()
 	j := &journal{}
@@ -57,24 +111,15 @@ func TestServeServesUntilTheContextEnds(t *testing.T) {
 	f.migrate(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	addr := freeAddr(t)
-	served := make(chan error, 1)
-	go func() {
-		served <- f.app.Serve(ctx, addr, urdr.HTTP("/", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	addr, _, served := serve(ctx, t, f, func(string) []urdr.ServeOption {
+		return []urdr.ServeOption{urdr.HTTP("/", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, "ok")
-		})))
-	}()
+		}))}
+	})
 
-	var res *http.Response
-	for deadline := time.Now().Add(5 * time.Second); ; {
-		var err error
-		if res, err = http.Get("http://" + addr); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal(err)
-		}
-		time.Sleep(10 * time.Millisecond)
+	res, err := http.Get("http://" + addr)
+	if err != nil {
+		t.Fatal(err)
 	}
 	body, _ := io.ReadAll(res.Body)
 	_ = res.Body.Close()
@@ -100,7 +145,11 @@ func TestServeReturnsWhenAnExtensionFailsToStart(t *testing.T) {
 	t.Parallel()
 	failed := errors.New("no collector")
 	f := newFixture(t, urdr.WithExtensions(recording(&journal{}, "extension", failed)))
-	if err := f.app.Serve(context.Background(), freeAddr(t)); !errors.Is(err, failed) {
+	err := f.app.Serve(context.Background(), freeAddr(t))
+	for errors.Is(err, syscall.EADDRINUSE) {
+		err = f.app.Serve(context.Background(), freeAddr(t))
+	}
+	if !errors.Is(err, failed) {
 		t.Errorf("Serve = %v, want %v", err, failed)
 	}
 }
