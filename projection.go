@@ -267,6 +267,9 @@ type tables struct {
 	// reset empties the tables: drops and creates them (WithSchema), or
 	// WithReset; nil when the projection cannot be rebuilt.
 	reset func(ctx context.Context, tx *sql.Tx) error
+	// names are the tables reset drops and creates (WithSchema's), or
+	// none.
+	names []string
 	// versioned is whether the version is recorded and checked.
 	versioned bool
 	version   store.ProjectionVersion
@@ -283,6 +286,7 @@ func newTables(app *App, name string, o projectionOptions) *tables {
 			h.Write([]byte(name))
 		}
 		t.version.Digest = hex.EncodeToString(h.Sum(nil))
+		t.names = o.tables
 		t.reset = func(ctx context.Context, tx *sql.Tx) error {
 			for i := len(o.tables) - 1; i >= 0; i-- {
 				if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS `+o.tables[i]); err != nil {
@@ -472,7 +476,7 @@ func (p *Inline) replay(ctx context.Context, reset func(context.Context, *sql.Tx
 	for typ := range p.handlers {
 		types = append(types, typ)
 	}
-	return p.app.engine.Store.Replay(ctx, p.name, types, reset, p.apply)
+	return p.app.engine.Store.Replay(ctx, p.name, types, p.tables.names, reset, p.apply)
 }
 
 // Background is a projection applied by Run after the command, in global
@@ -734,7 +738,7 @@ func (p *Background) Rebuild(ctx context.Context) error {
 	if p.tables.reset == nil {
 		return errNoReset(p.name)
 	}
-	err := p.app.engine.Store.Reset(ctx, p.name, func(ctx context.Context, tx *sql.Tx) error {
+	err := p.app.engine.Store.Reset(ctx, p.name, p.tables.names, func(ctx context.Context, tx *sql.Tx) error {
 		if err := p.tables.current(ctx, tx); err != nil {
 			return err
 		}
@@ -751,7 +755,7 @@ func (p *Background) Rebuild(ctx context.Context) error {
 // and makes it start over from the first event, unless another process
 // did meanwhile.
 func (p *Background) build(ctx context.Context) error {
-	if err := p.app.engine.Store.Reset(ctx, p.name, p.tables.build); err != nil {
+	if err := p.app.engine.Store.Reset(ctx, p.name, p.tables.names, p.tables.build); err != nil {
 		return err
 	}
 	p.resumeHere()

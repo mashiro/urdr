@@ -10,7 +10,7 @@ import (
 )
 
 // Reset implements store.Store.
-func (s *Store) Reset(ctx context.Context, projection string, reset func(context.Context, *sql.Tx) error) error {
+func (s *Store) Reset(ctx context.Context, projection string, _ []string, reset func(context.Context, *sql.Tx) error) error {
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if err := reset(ctx, tx); err != nil {
 			return err
@@ -51,7 +51,7 @@ func (s *Store) SetProjectionVersion(ctx context.Context, tx *sql.Tx, projection
 
 // Replay implements store.Store. Its transaction is a write transaction, so
 // appends wait for it.
-func (s *Store) Replay(ctx context.Context, _ string, types []string, reset func(context.Context, *sql.Tx) error, apply func(context.Context, *sql.Tx, []store.Record) error) error {
+func (s *Store) Replay(ctx context.Context, _ string, types, _ []string, reset func(context.Context, *sql.Tx) error, apply func(context.Context, *sql.Tx, []store.Record) error) error {
 	typeList, err := json.Marshal(types)
 	if err != nil {
 		return err

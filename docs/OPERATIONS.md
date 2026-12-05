@@ -24,6 +24,9 @@ the process stopped on.
 | A reaction's progress, inside its transaction | Nothing of that transaction: the timer changes and the position go together | As above |
 | A timer's (or a scheduled) command, after its transaction commits and before it is cleared | The command's events and outcome; the scheduled command, claimed by the stopped process | The claim runs out after a minute; then the command runs again under its id, replays its outcome, and is cleared. If the timer was moved or canceled meanwhile, the old command is gone and only the new one runs |
 | `Migrate`, building a projection's new version of its tables | The tables, the version recorded, and a background projection's position change in one transaction (an inline projection's events applied too): the old version or the new | The next start builds it again |
+| The same, or a rebuild, on MySQL, where the tables are built in another database and renamed into place | Before the rename: the old tables and version, a database `urdr_rebuild_…` with the unfinished ones and, once they are built, a row of `urdr_rebuilds` saying what is to change with them. After it: the new tables, the row, and a table `urdr_swapped_…` marking that they are in place. The rename is not cancelled when its caller gives up: it waits up to 30 s for the transactions using the old tables, and the caller waits for the server's answer for up to 60 s, then reports what happened. A rename whose connection failed may still happen on the server meanwhile; the process then waits for that session to end and finishes the rebuild, or reports an error if it cannot tell within a minute | The next rebuild of the projection drops the leftover databases (each rebuild has its own). A row of `urdr_rebuilds` is finished by the next process that advances the projection or reads its version, once the session that was renaming has ended: with the mark, it records the version and starts the projection over; without, it deletes the row. The projection does not advance until then, so the tables, the version and the position always change together. The old tables, moved into the `urdr_rebuild_…` database by the rename, go with that database, which the rebuild drops as it ends, or else at the next rebuild; dropping it by hand is safe when no rebuild runs. A table `urdr_swapped_…` with no row of `urdr_rebuilds` is of a finished rebuild that could not remove it: the next `Migrate` does |
+| A command, after its transaction commits and before its events are numbered (the default adapter: MySQL) | The events, with no `seq` | Whichever process sequences next numbers them: the one holding the sequencer's lock within 50 ms, or any process after its own next append. A process whose sequencer's connection hangs numbers its own events within 5 s |
+| A process that vanishes without its connections being closed (the machine stopped, the network dropped: no FIN or RST reaches the server), on the default adapter | The server takes its sessions for idle ones, with the locks they hold, until it notices. The ones that would stop every process are ended by the server 20 s after their last statement (MySQL's `wait_timeout`, PostgreSQL's `idle_in_transaction_session_timeout` and `idle_session_timeout`, set for those sessions only and never above the limit they have): the transaction that numbers events (the row of `urdr_log`), the session holding the sequencer's lock, and the one holding the lock of a projection's rebuilds. Every other session lasts as long as the server lets an idle one: a command's transaction keeps its streams' locks and its row of `urdr_barrier`, a projection's batch its row of `urdr_projections`, a reactor's session its lock, `Migrate` its lock, and a `Delete` or a replay the gate (`urdr_gate`) that holds every append back | Within 20 s events are numbered again, another process becomes the sequencer, and, unless the process was in a `Delete` or a replay, the projection can be rebuilt and advances (a rebuild that had recorded its row is finished by the next process to look, as above). For the rest, bound it on the server: MySQL's `wait_timeout` (8 h by default; `mysql.Open` takes it in the data source name, `wait_timeout=300`, at least as long as the longest pause between two statements of one transaction of the application's), PostgreSQL's `idle_in_transaction_session_timeout`, or TCP keepalive on the server (`tcp_keepalives_idle` and the like on PostgreSQL, the kernel's `net.ipv4.tcp_keepalive_time` for MySQL). Until then, a `Delete` or a replay that held the gate stops every append in every process and every other `Delete` and replay, commands on the same streams wait and fail with the database's lock timeout, the sequencer's low watermark does not move (events are still numbered), `Delete` and a replay wait, and that reactor does not react in the other processes |
 | Any of these, after its transaction commits and before the change is announced (PostgreSQL) | The change | The other processes' projections, reactors, subscriptions and waiting queries notice it within a second, when they next check whether a transaction ended; so do a running process's own when announcing fails |
 | A subscriber, after handling an event and before saving its position | The subscriber's own store decides | It handles the event again |
 
@@ -189,8 +192,10 @@ apart from the others.
 | `urdr_timers` | Each timer's last change | Reacting to events again brings back canceled timers |
 | `urdr_projection_versions` | The version of each projection's tables (`WithVersion`, and its `WithSchema`'s digest) | The next start builds every projection's tables again |
 | `urdr_skipped`, `urdr_failures` | What projections and reactors gave up on or fail on | Skipped events are no longer listed to retry |
-| `urdr_schema` (PostgreSQL) | The digest of urdr's schema as `Migrate` last created it | The next start runs urdr's schema again |
-| `urdr_deleted`, `urdr_gone` (PostgreSQL) | Deleted streams, and where their events were in the order | A deleted stream's id can be appended to again |
+| `urdr_schema` (PostgreSQL, MySQL) | The digest of urdr's schema as `Migrate` last created it | The next start runs urdr's schema again |
+| `urdr_log`, `urdr_barrier`, `urdr_gate`, `urdr_resumes` (MySQL) | The last number the sequencer gave and its low watermark; the rows appending transactions hold; a counter the processes poll | Events get numbers already given, or are never numbered: followers skip or repeat events |
+| `urdr_rebuilds` (MySQL) | A rebuild whose tables are in place and whose version is not recorded yet (§1) | The projection's tables and its recorded version disagree |
+| `urdr_deleted`, `urdr_gone` (PostgreSQL, MySQL) | Deleted streams, and where their events were in the order | A deleted stream's id can be appended to again |
 | `urdr_snapshots` | Snapshots | Nothing: states are folded from the events again |
 | `urdr_requests`, `urdr_registry` | Operators' requests, what the application registered | The console's history; the registry is recorded again when the application runs |
 | The application's tables | Inline and background projections' read models, anything else | An inline projection out of step with the events, or a background one with its position |
@@ -251,6 +256,27 @@ from it.
   Restoring a dump into the cluster it came from, or into one that has run
   more transactions since, needs nothing more.
 
+### MySQL
+
+The MySQL adapter depends on nothing outside its tables: the order of
+events is the `seq` column, not a transaction id, so any consistent copy
+of the database restores into any server.
+
+- **Logical dumps**: `mysqldump --single-transaction` (or MySQL Shell's
+  dump utilities) of the application's database reads every table in one
+  InnoDB snapshot, urdr's and the application's together. Do not dump
+  while a projection is being rebuilt or `Migrate` runs: DDL during the
+  dump breaks its snapshot, and mysqldump fails or the copy is not of one
+  moment. Leave the `urdr_rebuild_…` databases out; they hold only
+  unfinished or replaced tables.
+- **Physical backups** (Percona XtraBackup, MySQL Enterprise Backup, a
+  managed service's snapshots) and point-in-time recovery from the binary
+  log work as for any InnoDB database.
+- **Restoring**: stop the application, restore, start it. An event that
+  was committed and not yet numbered when the copy was made is numbered
+  when the application runs; a row of `urdr_rebuilds` in the copy is
+  finished as after a crash (§1).
+
 ### Restoring an earlier state
 
 Whatever happened after the backup is gone: events, outcomes, timers.
@@ -272,10 +298,12 @@ What has left the database since may disagree with it:
     nextval(pg_get_serial_sequence('urdr_events', 'position')) + 1000000);
   -- SQLite
   UPDATE sqlite_sequence SET seq = seq + 1000000 WHERE name = 'urdr_events';
+  -- MySQL: the next position, a number past every one handed out
+  ALTER TABLE urdr_events AUTO_INCREMENT = 2000000;
   ```
 
-  A subscriber whose saved position was a lost event's: on PostgreSQL it
-  gets `InvalidArgument` (`subscriber.Run` returns it), since no event has
+  A subscriber whose saved position was a lost event's: on PostgreSQL
+  and MySQL it gets `InvalidArgument` (`subscriber.Run` returns it), since no event has
   the position; set its position back to one it handled that the restored
   database has, since it tolerates repeats. SQLite accepts any position up
   to the last one handed out: with the counter moved, the subscriber goes
@@ -287,12 +315,14 @@ What has left the database since may disagree with it:
 ### Checking a restored database
 
 1. Start the application. `Migrate` succeeds (on PostgreSQL, after the
-   transaction id check above).
+   transaction id check above). On MySQL, `SELECT count(*) FROM
+   urdr_events WHERE seq IS NULL` is 0 once it runs.
 2. `urdr status` (or the console): every background projection and
    reactor catches up, none stops, and the overdue scheduled commands run.
    `urdr skipped <name>` and `urdr scheduled` list what was skipped and
    what is scheduled as of the backup.
-3. These queries return no rows:
+3. These queries return no rows (on MySQL the column `key` is named
+   `command_key`):
 
    ```sql
    -- An accepted outcome without its event (unless one of its streams

@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"os"
 	"testing"
 	"time"
 
@@ -65,10 +64,10 @@ func fireNext(t *testing.T, f *fixture, account string) {
 func claimNow(t *testing.T, s store.Store, key string) store.Scheduled {
 	t.Helper()
 	var past any = time.Now().Add(-time.Second)
-	if os.Getenv("URDR_TEST_STORE") == "sqlite" {
+	if microTimes() {
 		past = time.Now().Add(-time.Second).UnixMicro()
 	}
-	if _, err := s.DB().ExecContext(t.Context(), `UPDATE urdr_schedule SET retry_at = $1 WHERE key = $2`, past, key); err != nil {
+	if _, err := s.DB().ExecContext(t.Context(), `UPDATE urdr_schedule SET retry_at = $1 WHERE `+keyColumn()+` = $2`, past, key); err != nil {
 		t.Fatal(err)
 	}
 	due, _, err := s.Due(t.Context(), 100)

@@ -194,6 +194,11 @@ func (s *Store) IsUniqueViolation(err error) bool {
 
 // IsTransient implements store.Store.
 func (s *Store) IsTransient(err error) bool {
+	return isTransient(err)
+}
+
+// isTransient reports whether err is PostgreSQL failing for a while.
+func isTransient(err error) bool {
 	if pgErr := new(pgconn.PgError); errors.As(err, &pgErr) {
 		switch {
 		case strings.HasPrefix(pgErr.Code, "08"), // connection exception

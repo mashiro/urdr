@@ -33,11 +33,14 @@ jobs:
           key: ${{ runner.os }}-${{ hashFiles('mise.toml', 'go.mod', 'go.sum', 'admin/web/package-lock.json') }}-${{ github.sha }}
           restore-keys: |
             ${{ runner.os }}-${{ hashFiles('mise.toml', 'go.mod', 'go.sum', 'admin/web/package-lock.json') }}-
-      # The tests start PostgreSQL in memory (pgmem, from mise.toml).
+      # mise.toml's mysqld loads libaio, which the runner may not have.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libaio1t64
+      # The tests start PostgreSQL in memory (pgmem) and a throwaway
+      # mysqld, both from mise.toml.
       - run: mise run check
         env:
           # The restored build cache holds test results, which do not
-          # depend on the PostgreSQL server; run every test again.
+          # depend on the database servers; run every test again.
           GOFLAGS: -count=1
       - if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6

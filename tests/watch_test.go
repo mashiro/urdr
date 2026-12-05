@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net/http/httptest"
-	"os"
 	"testing"
 	"time"
 
@@ -92,7 +91,7 @@ func TestWatchEventsSendsTheLatestEventsThenEachNewOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := res.GetEvent().GetEvent().GetPosition(); got != p[1] && os.Getenv("URDR_TEST_STORE") == "sqlite" {
+	if got := res.GetEvent().GetEvent().GetPosition(); got != p[1] && onSQLite() {
 		t.Errorf("the first of the latest 2 is at %d, want %d", got, p[1])
 	}
 	wantWatched(t, stream, p[2])

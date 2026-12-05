@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"os"
 	"sync"
 	"testing"
 	"time"
@@ -299,7 +298,7 @@ func TestARealDatabaseFailureLeavesTheCommandToRunAgain(t *testing.T) {
 	f.migrate(t)
 	req := withID(depositReq("1", 5), "k")
 
-	if os.Getenv("URDR_TEST_STORE") == "sqlite" {
+	if onSQLite() {
 		close(release)
 		// Another connection takes the write lock; the command gives up
 		// waiting for it.
@@ -331,7 +330,9 @@ func TestARealDatabaseFailureLeavesTheCommandToRunAgain(t *testing.T) {
 		<-reached
 		// Cut the connection running the command's transaction.
 		var n int
-		if err := f.db.QueryRowContext(ctx, `
+		if onMySQL() {
+			n = cutMySQLTransactions(t, f.db)
+		} else if err := f.db.QueryRowContext(ctx, `
 			SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
 			WHERE datname = current_database() AND state = 'idle in transaction'`).Scan(&n); err != nil {
 			t.Fatal(err)

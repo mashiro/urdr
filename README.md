@@ -39,7 +39,9 @@ subscriptions over Connect, and telemetry.
   reflection, snapshots, stream
   history and deletion, and spans and metrics through OpenTelemetry, set
   up by the `urdrotel` extension.
-- **PostgreSQL and SQLite** adapters behind one `store.Store` contract.
+- **PostgreSQL, SQLite and MySQL** adapters behind one `store.Store`
+  contract, with a default adapter in portable SQL (`store/sqlstore`) for
+  other SQL databases.
 - **Types over conventions**: generics carry the stream's state, event
   union, command and response, so most wiring mistakes are compile errors
   ([docs/API.md §11](docs/API.md#11-what-the-compiler-checks)).
@@ -105,7 +107,7 @@ func (c Cart) AddItem(_ context.Context, cmd *cartv1.AddItemRequest) ([]*cartv1.
 The wiring, with what `protoc-gen-urdr` generates from the options above:
 
 ```go
-app := urdr.New(postgres.New(pool)) // or sqlite.Open("cart.db")
+app := urdr.New(postgres.New(pool)) // or sqlite.Open("cart.db"), mysql.Open(dsn)
 carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
 totals := urdr.NewBackground(app, "cart_totals", urdr.WithSchema(totalsSchema, "cart_totals"))
 urdr.OnBatch(totals, carts, projectTotals)
@@ -176,10 +178,10 @@ PostgreSQL. The `otelop-inspect` agent skill in
 | Task | What it does |
 | --- | --- |
 | `mise run check` | Every check below, in parallel |
-| `mise run test [packages]` | Runs the tests on PostgreSQL in memory (pgmem), then `./tests` again on SQLite |
+| `mise run test [packages]` | Runs the tests on PostgreSQL in memory (pgmem), then `./tests` again on SQLite, on the default adapter with PostgreSQL, and on MySQL (a throwaway `mysqld`) |
 | `mise run bench [flags]` | Runs the benchmarks in `tests/bench_test.go` on the Docker PostgreSQL (`db:up`) and on SQLite (not part of `check`); flags go to `go test`, e.g. `-bench=Execute -count=6` |
 | `mise run load [postgres\|sqlite] [flags]` | Starts the example on a fresh database of the Docker PostgreSQL and on SQLite (or the one named) and load-tests it over HTTP with k6 (`tests/load/cart.js`; not part of `check`); flags go to `k6 run`, e.g. `-e VUS=1,16 -e DURATION=1m` |
-| `mise run crash [rounds]` | Kills the application again and again (50 times by default) while it runs commands, reactions and timers, on the Docker PostgreSQL and on SQLite, then checks that nothing was lost or done twice (`tests/crash_load_test.go`; not part of `check`) |
+| `mise run crash [rounds]` | Kills the application again and again (50 times by default) while it runs commands, reactions and timers, on the Docker PostgreSQL (both adapters), on SQLite and on MySQL, then checks that nothing was lost or done twice (`tests/crash_load_test.go`; not part of `check`) |
 | `mise run gen` | Writes `examples/starter` from `urdr new`'s templates, and generates the Go code from the protos (`buf generate`; the plugins run locally with `go tool`) |
 | `mise run gen:check` | Fails if the generated code is not what the protos generate, or `examples/starter` not what `urdr new` writes |
 | `mise run lint:go` | golangci-lint: vet, formatting, and exhaustive switches over event unions |
@@ -224,7 +226,7 @@ mise run build
 The repository is one Go module, `github.com/mashiro/urdr`, tagged
 `v0.x.y`. An application gets only the dependencies of the packages it
 imports: the database drivers and the OpenTelemetry SDK come with
-`postgres`, `sqlite` and `urdrotel`, and stay out of an application that
+`postgres`, `sqlite`, `mysql` and `urdrotel`, and stay out of an application that
 does not import them.
 
 | Path | Contents |
@@ -235,6 +237,8 @@ does not import them.
 | `subscriber/` | Following an application's events from Go |
 | `postgres/` | The PostgreSQL adapter, with `pgtest` for tests |
 | `sqlite/` | The SQLite adapter, with `sqlitetest` for tests |
+| `store/sqlstore/` | The default adapter, in portable SQL for a dialect |
+| `mysql/` | The MySQL adapter (the default adapter with MySQL's dialect), with `mysqltest` for tests |
 | `urdrotel/` | The OpenTelemetry extension |
 | `cmd/protoc-gen-urdr/` | The protoc plugin writing command wiring and event wrapping methods |
 | `admin/` | The web console, and the admin service from an application's database alone (`urdr admin`) |
@@ -245,6 +249,6 @@ does not import them.
 | `proto/buf/validate/` | protovalidate's `validate.proto` (Apache-2.0), which urdr and applications import |
 | `gen/`, `internal/gen/`, `admin/web/src/gen/`, `admin/dist/` | Generated code (do not edit) |
 | `testdata/proto/` | Protos for urdr's own tests |
-| `tests/` | The `urdr` package's tests and benchmarks, on both adapters; `tests/load/`, the k6 load test of the example |
+| `tests/` | The `urdr` package's tests and benchmarks, on every adapter; `tests/load/`, the k6 load test of the example |
 | `examples/cart/` | The example application, with its generated code |
 | `mise-tasks/` | The tasks above |

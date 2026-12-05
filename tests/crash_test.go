@@ -17,14 +17,18 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/mysql"
+	"github.com/mashiro/urdr/mysql/mysqltest"
 	"github.com/mashiro/urdr/postgres"
 	"github.com/mashiro/urdr/postgres/pgtest"
 	"github.com/mashiro/urdr/sqlite"
 	"github.com/mashiro/urdr/sqlite/sqlitetest"
 	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/store/sqlstore"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -198,19 +202,9 @@ func runCrashChild(at string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	var s store.Store
-	if os.Getenv("URDR_TEST_STORE") == "sqlite" {
-		st, err := sqlite.Open(os.Getenv(envCrashDB))
-		if err != nil {
-			fail(err)
-		}
-		s = st
-	} else {
-		pool, err := pgxpool.New(ctx, os.Getenv(envCrashDB))
-		if err != nil {
-			fail(err)
-		}
-		s = postgres.New(pool)
+	s, err := childStore(ctx, os.Getenv(envCrashDB))
+	if err != nil {
+		fail(err)
 	}
 	bonusAfter := time.Hour
 	switch at {
@@ -220,7 +214,6 @@ func runCrashChild(at string) {
 		bonusAfter = 20 * time.Millisecond
 	}
 	a := newCrashApp(crashStore{Store: s, crash: crash}, os.Getenv(envCrashMails), bonusAfter, crash)
-	var err error
 	switch at {
 	case crashAfterCommit:
 		_, err = a.deposit.Execute(ctx, withID(depositReq("a", 5), "c1"))
@@ -259,11 +252,16 @@ type crashed struct {
 func newCrashed(t *testing.T) *crashed {
 	t.Helper()
 	c := &crashed{mails: filepath.Join(t.TempDir(), "mails")}
-	if os.Getenv("URDR_TEST_STORE") == "sqlite" {
+	switch storeKind() {
+	case "sqlite":
 		c.dsn = filepath.Join(t.TempDir(), "urdr.db")
 		c.db = sqlitetest.Open(t, c.dsn).DB()
 		c.another = func() store.Store { return sqlitetest.Open(t, c.dsn) }
-	} else {
+	case "mysql":
+		c.dsn = mysqltest.DSN(t)
+		c.db = mysqlOpen(t, c.dsn)
+		c.another = func() store.Store { return mysql.New(c.db) }
+	default:
 		pool := pgtest.Pool(t)
 		u, err := url.Parse(pool.Config().ConnString())
 		if err != nil {
@@ -271,8 +269,14 @@ func newCrashed(t *testing.T) *crashed {
 		}
 		u.Path = "/" + pool.Config().ConnConfig.Database
 		c.dsn = u.String()
-		c.db = postgres.New(pool).DB()
-		c.another = func() store.Store { return postgres.New(pool) }
+		if onDefault() {
+			c.db = stdlib.OpenDBFromPool(pool)
+			t.Cleanup(func() { _ = c.db.Close() })
+			c.another = func() store.Store { return sqlstore.New(c.db, postgres.Dialect) }
+		} else {
+			c.db = postgres.New(pool).DB()
+			c.another = func() store.Store { return postgres.New(pool) }
+		}
 	}
 	// The child process finds the tables made.
 	a := c.app(time.Hour)
@@ -283,6 +287,28 @@ func newCrashed(t *testing.T) *crashed {
 		t.Fatal(err)
 	}
 	return c
+}
+
+// childStore opens the store of a child process on its database.
+func childStore(ctx context.Context, dsn string) (store.Store, error) {
+	switch storeKind() {
+	case "sqlite":
+		return sqlite.Open(dsn)
+	case "mysql":
+		c, err := mysql.Connector(dsn)
+		if err != nil {
+			return nil, err
+		}
+		return mysql.New(sql.OpenDB(translating{c})), nil
+	}
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		return nil, err
+	}
+	if onDefault() {
+		return sqlstore.New(stdlib.OpenDBFromPool(pool), postgres.Dialect), nil
+	}
+	return postgres.New(pool), nil
 }
 
 // app is the application in the test's process, as it runs again after
@@ -326,7 +352,7 @@ func (c *crashed) events(t *testing.T, stream string) int {
 // outcomes counts the outcomes recorded under a command's key.
 func (c *crashed) outcomes(t *testing.T, key string) int {
 	t.Helper()
-	return c.count(t, `SELECT count(*) FROM urdr_commands WHERE key = $1`, key)
+	return c.count(t, `SELECT count(*) FROM urdr_commands WHERE `+keyColumn()+` = $1`, key)
 }
 
 // balance is an account's balance in the inline projection (0 without a

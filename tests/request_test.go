@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"net/http/httptest"
-	"os"
 	"testing"
 	"time"
 
@@ -279,7 +278,7 @@ func TestARequestWhoseProcessesStopExpires(t *testing.T) {
 	}
 	// As if the process running it stopped: its claim runs out.
 	lapse := `UPDATE urdr_requests SET claimed_until = now() - interval '1 second'`
-	if os.Getenv("URDR_TEST_STORE") == "sqlite" {
+	if microTimes() {
 		lapse = `UPDATE urdr_requests SET claimed_until = 0`
 	}
 	for i := range store.RequestClaims {
