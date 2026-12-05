@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/mashiro/urdr/internal/tracing"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -101,7 +103,7 @@ func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop, se
 			setErr(ae.Position, ae.Err)
 			backoff = min(max(backoff*2, minRetry), maxRetry)
 			slog.WarnContext(ctx, "urdr: a projection failed for a while; retrying", "projection", name, "in", backoff, "err", ae.Err)
-			return e.backOff(ctx, name, ae.Position, backoff)
+			return e.backOff(ctx, name, tracing.KindProjection, ae.Position, backoff)
 		}
 		slog.ErrorContext(ctx, "urdr: a projection stopped on an event it cannot apply", "projection", name, "err", ae.Err)
 		stop(ae.Position, ae.Err)
@@ -128,7 +130,7 @@ func (e *Engine) React(ctx context.Context, name string, limit int, react store.
 		setErr(ae.Position, ae.Err)
 		backoff = min(max(backoff*2, minRetry), maxRetry)
 		slog.WarnContext(ctx, "urdr: a reaction failed; retrying", "reactor", name, "in", backoff, "err", ae.Err)
-		return e.backOff(ctx, name, ae.Position, backoff)
+		return e.backOff(ctx, name, tracing.KindReactor, ae.Position, backoff)
 	}, func() {
 		backoff = 0
 		setErr(0, nil)
@@ -140,8 +142,15 @@ func (e *Engine) React(ctx context.Context, name string, limit int, react store.
 // (it was skipped), reporting false if ctx ends first. A notice
 // (coord.NoticeResumed, or any change on a store that cannot tell which)
 // only makes it check: while it has not passed the event, it keeps
-// waiting.
-func (e *Engine) backOff(ctx context.Context, name string, position uint64, d time.Duration) bool {
+// waiting. The wait and its checks are in a span, "urdr.backoff <name>",
+// a trace of its own.
+func (e *Engine) backOff(ctx context.Context, name string, kind tracing.Kind, position uint64, d time.Duration) bool {
+	spanName, opts := tracing.Named("urdr.backoff", kind, name, true)
+	ctx, span := e.Tracer.Start(ctx, spanName, opts...)
+	defer span.End()
+	if span.IsRecording() {
+		span.SetAttributes(attribute.Int64("urdr.position", int64(position)), attribute.Float64("urdr.backoff", d.Seconds()))
+	}
 	t := time.NewTimer(d)
 	defer t.Stop()
 	for {
@@ -196,14 +205,29 @@ func (e *Engine) follow(ctx context.Context, name string, step func() (more, hel
 
 // Await waits until the named projection has passed the event at the
 // position. It returns stopped's error if the projection stops, and
-// store.ErrUnknownPosition when no event has the position.
-func (e *Engine) Await(ctx context.Context, name string, position uint64, stopped func() error) error {
+// store.ErrUnknownPosition when no event has the position. The wait is in
+// a span, "urdr.await <name>", around the looks at the projection's
+// position and the waits between them. Every AwaitQuery comes through
+// here, so the span's name and options are made once for the projection
+// and the rest is set only on a span that records: without an SDK the
+// span costs what the API's no-op does.
+func (e *Engine) Await(ctx context.Context, name string, position uint64, stopped func() error) (err error) {
+	spanName, opts := tracing.Named("urdr.await", tracing.KindProjection, name, false)
+	ctx, span := e.Tracer.Start(ctx, spanName, opts...)
+	polls := 0
+	defer func() {
+		if span.IsRecording() {
+			span.SetAttributes(attribute.Int64("urdr.position", int64(position)), attribute.Int("urdr.polls", polls))
+		}
+		tracing.End(span, err)
+	}()
 	w := waiter{e: e}
 	for {
 		woken := e.advanced.wait()
 		if err := stopped(); err != nil {
 			return err
 		}
+		polls++
 		reached, err := e.Store.Reached(ctx, name, position)
 		if err != nil || reached {
 			return err

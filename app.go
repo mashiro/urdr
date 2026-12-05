@@ -84,6 +84,12 @@ func New(s store.Store, opts ...Option) *App {
 	}
 	a.extend()
 	a.telemetry = newTelemetry(a.tracerProvider, a.meterProvider)
+	// The background work's spans go where the App's do: the engine's,
+	// and the adapter's.
+	a.engine.Tracer = a.telemetry.tracer
+	if a.tracerProvider != nil {
+		s.Trace(a.tracerProvider)
+	}
 	a.observeStatus(a.telemetry.meter)
 	return a
 }
@@ -111,9 +117,11 @@ type versioned interface {
 // when the database holds a later version of a projection's tables than
 // the application, or the same version with another WithSchema. Tables
 // without a projection's WithSchema are the application's to create.
-func (a *App) Migrate(ctx context.Context) error {
+func (a *App) Migrate(ctx context.Context) (err error) {
+	ctx, end := a.telemetry.start(ctx, "urdr.migrate")
+	defer func() { end(err) }()
 	var stale []versioned
-	err := a.engine.Store.Migrate(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	err = a.engine.Store.Migrate(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		stale = stale[:0]
 		for _, p := range a.versioned {
 			ok, err := p.projectionTables().stale(ctx, tx)

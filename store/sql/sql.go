@@ -78,8 +78,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/internal/relay"
+	"github.com/mashiro/urdr/internal/tracing"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -222,6 +225,8 @@ type Store struct {
 	// the Leases it was given; nil without them.
 	sender *relay.Sender
 	leaser *relay.Leaser
+	// tracer starts the store's spans (Trace).
+	tracer *tracing.Tracer
 
 	rebinds sync.Map // statement, as written → as the database takes it
 
@@ -292,9 +297,16 @@ func WithLeases(leases coord.Leases) Option {
 // connections run transactions at READ COMMITTED.
 func New(db *sql.DB, d Dialect, opts ...Option) *Store {
 	s := &Store{db: db, d: d, sequenceAfter: 250 * time.Millisecond,
-		txs: map[*sql.Tx]*txState{}, listeners: map[*relay.Inbox]struct{}{}, committed: make(chan struct{}, 1)}
+		txs: map[*sql.Tx]*txState{}, listeners: map[*relay.Inbox]struct{}{}, committed: make(chan struct{}, 1),
+		tracer: &tracing.Tracer{}}
 	for _, opt := range opts {
 		opt(s)
+	}
+	if s.sender != nil {
+		s.sender.Tracer = s.tracer
+	}
+	if s.leaser != nil {
+		s.leaser.Tracer = s.tracer
 	}
 	s.seq.turn = make(chan struct{}, 1)
 	s.seq.idle = time.AfterFunc(time.Hour, s.releaseSequencing)
@@ -304,6 +316,11 @@ func New(db *sql.DB, d Dialect, opts ...Option) *Store {
 
 // DB implements store.Store.
 func (s *Store) DB() *sql.DB { return s.db }
+
+// Trace implements store.Store. The store's spans are the parents of
+// the statements they run, which an instrumented *sql.DB (otelsql, or
+// otelpgx on a pgx pool) reports under them.
+func (s *Store) Trace(tp trace.TracerProvider) { s.tracer.Use(tp) }
 
 // Dialect returns the store's dialect.
 func (s *Store) Dialect() Dialect { return s.d }
@@ -519,7 +536,7 @@ func (s *Store) run(ctx context.Context, tx *sql.Tx, st *txState, fn func(*sql.T
 		delete(s.txs, tx)
 		s.mu.Unlock()
 		if committed {
-			s.announce(st.notices...)
+			s.announce(ctx, st.notices...)
 			if st.appended {
 				s.appended(ctx)
 			}
@@ -573,7 +590,7 @@ func (s *Store) withLease(ctx context.Context, name string, within time.Duration
 	if !ok {
 		return s.withLock(ctx, name, locked)
 	}
-	defer relay.Release(ctx, lease)
+	defer s.leaser.Release(ctx, name, lease)
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return err

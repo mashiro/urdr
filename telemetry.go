@@ -12,11 +12,12 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/internal/tracing"
 	"github.com/mashiro/urdr/store"
 )
 
 // instrumentation is the name urdr's tracer and meter carry.
-const instrumentation = "github.com/mashiro/urdr"
+const instrumentation = tracing.Scope
 
 // durationBuckets are the bucket boundaries of urdr.command.duration, in
 // seconds: the SDK's default ones suit milliseconds, and would put every
@@ -77,6 +78,37 @@ func fail(span trace.Span, err error) {
 	span.SetStatus(codes.Error, err.Error())
 }
 
+// start starts the span of work urdr does besides running a command or
+// handling an event (migrating, rebuilding, running a request, recording
+// a failure), which is then the parent of the statements the work runs.
+// The function it returns ends the span, failed when the work's error is
+// not nil.
+func (t telemetry) start(ctx context.Context, name string, attrs ...attribute.KeyValue) (context.Context, func(error)) {
+	return ended(t.tracer.Start(ctx, name, trace.WithAttributes(attrs...)))
+}
+
+// startRoot is start for work that Run does by itself: its span is a
+// trace of its own, whatever span Run was called in, which lasts as long
+// as the process.
+func (t telemetry) startRoot(ctx context.Context, name string, attrs ...attribute.KeyValue) (context.Context, func(error)) {
+	return ended(t.tracer.Start(ctx, name, trace.WithNewRoot(), trace.WithAttributes(attrs...)))
+}
+
+// ended returns the span's context and what ends it, for start.
+func ended(ctx context.Context, span trace.Span) (context.Context, func(error)) {
+	return ctx, func(err error) {
+		if err != nil {
+			fail(span, err)
+		}
+		span.End()
+	}
+}
+
+// positionAttr is an event's position.
+func positionAttr(position uint64) attribute.KeyValue {
+	return attribute.Int64("urdr.position", int64(position))
+}
+
 // traceparent returns the W3C traceparent of the span in ctx, or empty.
 func traceparent(ctx context.Context) string {
 	carrier := propagation.MapCarrier{}
@@ -86,20 +118,25 @@ func traceparent(ctx context.Context) string {
 
 // remote returns the span a stored traceparent names.
 func remote(tp string) trace.SpanContext {
-	if tp == "" {
-		return trace.SpanContext{}
-	}
-	ctx := propagation.TraceContext{}.Extract(context.Background(), propagation.MapCarrier{"traceparent": tp})
-	return trace.SpanContextFromContext(ctx)
+	return tracing.Remote(tp)
 }
 
 // continuing returns ctx with the stored traceparent's span as its parent,
-// so work an event or a schedule causes joins the trace that caused it.
-func continuing(ctx context.Context, tp string) context.Context {
-	if sc := remote(tp); sc.IsValid() {
-		return trace.ContextWithRemoteSpanContext(ctx, sc)
+// so work an event or a schedule causes joins the trace that caused it,
+// and a link to the span ctx had: the round that does the work (a
+// projection's or reactor's "urdr.advance", the scheduled commands'
+// "urdr.schedule"), or the request that retries it. Without a stored
+// traceparent the work stays that span's child, and there is no link.
+func continuing(ctx context.Context, tp string) (context.Context, []trace.Link) {
+	sc := remote(tp)
+	if !sc.IsValid() {
+		return ctx, nil
 	}
-	return ctx
+	var links []trace.Link
+	if in := trace.SpanContextFromContext(ctx); in.IsValid() {
+		links = []trace.Link{{SpanContext: in}}
+	}
+	return trace.ContextWithRemoteSpanContext(ctx, sc), links
 }
 
 func streamAttr(stream string) attribute.KeyValue { return attribute.String("urdr.stream", stream) }
@@ -123,9 +160,7 @@ func reactorAttrs(r *Reactor, partition int) []attribute.KeyValue {
 // "<reactor>#<i>/<n>").
 func followerAttrs(kind, name string) []attribute.KeyValue {
 	if kind == "reactor" {
-		if reactor, i, ok := engine.SplitPartition(name); ok {
-			return []attribute.KeyValue{attribute.String("urdr.reactor", reactor), attribute.Int("urdr.partition", i)}
-		}
+		return tracing.Reactor(name)
 	}
 	return []attribute.KeyValue{attribute.String("urdr."+kind, name)}
 }

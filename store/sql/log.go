@@ -11,8 +11,12 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/internal/relay"
+	"github.com/mashiro/urdr/internal/tracing"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -206,37 +210,65 @@ func (s *Store) releaseSequencing() {
 		s.seq.idle.Reset(sequencingIdle - idle)
 		return
 	}
-	s.returnSequencing()
+	s.returnSequencing(context.Background(), true)
 }
 
 // returnSequencing gives the connection the process sequences on back to
-// the pool, with the limit its session had. The caller holds the turn.
-func (s *Store) returnSequencing() {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+// the pool, with the limit its session had. When traced, that is in a
+// span of its own ("urdr.sequence.release") inside the one in ctx, if
+// any; a round whose own span does not record passes false, so that a
+// process that does not listen, which gives the connection back after
+// each round, pays nothing for it without an SDK. The caller holds the
+// turn.
+func (s *Store) returnSequencing(ctx context.Context, traced bool) {
+	if !traced {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = s.unguardSequencing(ctx)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := s.d.Unguard(ctx, s.seq.conn); err != nil {
+	ctx, span := s.tracer.Start(ctx, "urdr.sequence.release")
+	tracing.End(span, s.unguardSequencing(ctx))
+}
+
+// unguardSequencing is what returnSequencing does.
+func (s *Store) unguardSequencing(ctx context.Context) error {
+	err := s.d.Unguard(ctx, s.seq.conn)
+	if err != nil {
 		discard(s.seq.conn)
 	}
 	_ = s.seq.conn.Close()
 	s.seq.conn = nil
+	return err
 }
 
 // sequence numbers up to sequenceBatch committed events that have no seq
 // yet, in the order of their positions, after the last seq given, and
 // returns how many it numbered. The lock on urdr_log's row makes
-// sequencers take turns.
-func (s *Store) sequence(ctx context.Context) (int, error) {
+// sequencers take turns. It is a round in a span, "urdr.sequence": it is
+// called when events may wait to be numbered (a transaction that
+// appended committed, or the sequencer's look found some), not to look
+// for them.
+func (s *Store) sequence(ctx context.Context) (n int, err error) {
 	select {
 	case s.seq.turn <- struct{}{}:
 	case <-ctx.Done():
 		return 0, ctx.Err()
 	}
 	defer func() { <-s.seq.turn }()
+	ctx, span := s.tracer.Start(ctx, "urdr.sequence")
+	defer func() {
+		if span.IsRecording() {
+			span.SetAttributes(attribute.Int("urdr.events", n))
+		}
+		tracing.End(span, err)
+	}()
 	conn, err := s.sequencingConn(ctx)
 	if err != nil {
 		return 0, err
 	}
-	var n int
 	err = s.inConnTx(ctx, conn, func(tx *sql.Tx) error {
 		var seq, low, safe int64
 		if err := s.row(ctx, tx, `SELECT seq, low, safe FROM urdr_log WHERE id = 1 FOR UPDATE`).Scan(&seq, &low, &safe); err != nil {
@@ -292,7 +324,7 @@ func (s *Store) sequence(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	if s.listening.Load() == 0 {
-		s.returnSequencing()
+		s.returnSequencing(ctx, span.IsRecording())
 	}
 	s.dirty.Add(int64(n))
 	return n, nil
@@ -395,7 +427,12 @@ func (s *Store) rebound(ctx context.Context) {
 		defer s.bounding.Store(false)
 		bctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), boundTimeout)
 		defer cancel()
-		if err := s.bound(bctx); err != nil {
+		// A span of its own, "urdr.sequence.bound": the round that was
+		// due for it is over.
+		bctx, span := s.tracer.Start(bctx, "urdr.sequence.bound", trace.WithNewRoot())
+		var err error
+		defer func() { tracing.End(span, err) }()
+		if err = s.bound(bctx); err != nil {
 			// A Delete or Replay holds the gate, a transaction that
 			// appends is long, or the database failed: the bound moves
 			// the next time.
@@ -405,6 +442,7 @@ func (s *Store) rebound(ctx context.Context) {
 		s.dirty.Add(-dirty)
 		// The watermark itself moves with the next round, which is short
 		// of a batch when nothing is left.
+		// The round's own span says how it went.
 		if _, err := s.sequence(bctx); err != nil {
 			slog.DebugContext(ctx, "urdr: sequencing failed", "err", err)
 		}
@@ -446,7 +484,7 @@ func (s *Store) appended(ctx context.Context) {
 	// Another process's sequencer hears of the events through the Signal,
 	// when there is one, rather than find them on its next look.
 	if s.sender != nil {
-		s.sender.Send(coord.NoticeCommitted)
+		s.sender.Send(ctx, coord.NoticeCommitted)
 	}
 	// No process's sequencer, or this one's has not come round for a
 	// while (its connection may hang): the events are not left to it.

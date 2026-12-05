@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mashiro/urdr/store"
 )
@@ -31,6 +33,7 @@ func (e *Engine) Register(name string, run func(ctx context.Context, s store.Sch
 func (e *Engine) schedule(ctx context.Context) {
 	for {
 		woken := e.due.wait()
+		began := time.Now()
 		due, next, err := e.Store.Due(ctx, BatchSize)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -42,12 +45,10 @@ func (e *Engine) schedule(ctx context.Context) {
 			}
 			continue
 		}
-		for _, s := range due {
-			e.fire(ctx, s)
-		}
 		// Running them changed when they are next due (put off, or claimed
 		// still when a run was cut short): next is out of date.
 		if len(due) > 0 {
+			e.fireAll(ctx, due, began)
 			continue
 		}
 		wait := maxScheduleWait
@@ -63,6 +64,20 @@ func (e *Engine) schedule(ctx context.Context) {
 		case <-t.C:
 		}
 		t.Stop()
+	}
+}
+
+// fireAll runs the due commands that Due claimed, since began, in a span
+// ("urdr.schedule"): Due is what tells that some are due, so the span
+// begins with it but is started after it, and a look that finds none due
+// leaves no span. It is a trace of its own. Each command's own span is
+// in the trace that scheduled it, linked to this one, and clearing or
+// putting it off is under this one.
+func (e *Engine) fireAll(ctx context.Context, due []store.Scheduled, began time.Time) {
+	ctx, span := e.Tracer.Start(ctx, "urdr.schedule", trace.WithNewRoot(), trace.WithTimestamp(began), trace.WithAttributes(attribute.Int("urdr.due", len(due))))
+	defer span.End()
+	for _, s := range due {
+		e.fire(ctx, s)
 	}
 }
 

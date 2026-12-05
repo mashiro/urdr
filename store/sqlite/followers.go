@@ -6,23 +6,27 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/mashiro/urdr/coord"
+	"github.com/mashiro/urdr/internal/tracing"
 	"github.com/mashiro/urdr/store"
 )
 
 // Advance implements store.Store. Positions are in commit order, so reading
 // after the projection's position never passes over an event, and none is
 // ever held back.
-func (s *Store) Advance(ctx context.Context, projection string, limit int, apply func(context.Context, *sql.Tx, []store.Record) error) (int, bool, error) {
+func (s *Store) Advance(ctx context.Context, projection string, limit int, apply func(context.Context, *sql.Tx, []store.Record) error) (n int, held bool, err error) {
 	// Checked first without the write lock: wakeups with nothing to read
 	// are common (every poll after a write), and the lock is the
 	// database's only one.
 	if behind, err := s.behind(ctx, projection); err != nil || !behind {
 		return 0, false, err
 	}
-	var n int
-	err := s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	// From here on there are events to read: the round has a span.
+	ctx, round := tracing.Advance(ctx, s.tracer, tracing.KindProjection, projection, time.Time{})
+	defer func() { round.End(err) }()
+	err = s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		position, err := projectionPosition(ctx, s.on(tx), projection)
 		if err != nil {
 			return err
@@ -33,6 +37,7 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 			return err
 		}
 		n = len(records)
+		round.Read(records, false)
 		if n == 0 {
 			return nil
 		}
@@ -57,6 +62,7 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 		return 0, 0, false, err
 	}
 	defer unlock()
+	began := time.Now()
 	from, err := projectionPosition(ctx, s.reader(ctx), reactor)
 	if err != nil {
 		return 0, 0, false, err
@@ -67,6 +73,15 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 		return 0, 0, false, err
 	}
 	read = len(records)
+	if read == 0 {
+		return 0, 0, false, nil
+	}
+	// The read is what tells that there are events, so the round's span
+	// begins with it but is started after it: a round that reads nothing
+	// leaves none, and the two statements above are not under it.
+	ctx, round := tracing.Advance(ctx, s.tracer, tracing.KindReactor, reactor, began)
+	defer func() { round.End(err) }()
+	round.Read(records, false)
 	for done < read {
 		n, write, rerr := react(ctx, records[done:])
 		if n == 0 {

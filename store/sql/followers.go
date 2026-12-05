@@ -11,6 +11,7 @@ import (
 
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/internal/relay"
+	"github.com/mashiro/urdr/internal/tracing"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -26,31 +27,7 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 		if ok, err := s.ahead(ctx, projection); err != nil || !ok {
 			return 0, false, err
 		}
-		var n int
-		err := s.inTx(ctx, func(tx *sql.Tx) error {
-			n = 0
-			from, err := s.lockFollower(ctx, tx, projection)
-			if err != nil {
-				return err
-			}
-			records, seqs, err := s.readAfter(ctx, tx, from, limit)
-			if err != nil {
-				return err
-			}
-			n = len(records)
-			if n == 0 {
-				return nil
-			}
-			if err := apply(ctx, tx, records); err != nil {
-				return err
-			}
-			resumed, err := s.setFollower(ctx, tx, projection, from, seqs[n-1], records[n-1].Position)
-			if err != nil {
-				return err
-			}
-			s.later(tx, followed(true, resumed)...)
-			return nil
-		})
+		n, err := s.advance(ctx, projection, limit, apply)
 		switch {
 		case errors.Is(err, errRebuilding):
 			// Its tables are being put in place: finish that when the
@@ -69,6 +46,47 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 	}
 }
 
+// advance is one round of Advance, once there are events to read (unless
+// another process reads them first), in a span.
+func (s *Store) advance(ctx context.Context, projection string, limit int, apply func(context.Context, *sql.Tx, []store.Record) error) (n int, err error) {
+	ctx, round := tracing.Advance(ctx, s.tracer, tracing.KindProjection, projection, time.Time{})
+	defer func() {
+		// Neither is the round failing: the tables are put in place and
+		// the round runs again, or another process recorded the events.
+		if errors.Is(err, errRebuilding) || errors.Is(err, errLost) {
+			round.End(nil)
+			return
+		}
+		round.End(err)
+	}()
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		n = 0
+		from, err := s.lockFollower(ctx, tx, projection)
+		if err != nil {
+			return err
+		}
+		records, seqs, err := s.readAfter(ctx, tx, from, limit)
+		if err != nil {
+			return err
+		}
+		n = len(records)
+		round.Read(records, false)
+		if n == 0 {
+			return nil
+		}
+		if err := apply(ctx, tx, records); err != nil {
+			return err
+		}
+		resumed, err := s.setFollower(ctx, tx, projection, from, seqs[n-1], records[n-1].Position)
+		if err != nil {
+			return err
+		}
+		s.later(tx, followed(true, resumed)...)
+		return nil
+	})
+	return n, err
+}
+
 // React implements store.Store. It holds the reactor's lease (the
 // store's Leases', or a lock of the database session) rather than a
 // transaction, on a connection of its own: nothing is open while react
@@ -81,6 +99,10 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 	if ok, err := s.ahead(ctx, reactor); err != nil || !ok {
 		return 0, 0, false, err
 	}
+	// As Advance's: the lease, the read, the reactions and what records
+	// them are the round's.
+	ctx, round := tracing.Advance(ctx, s.tracer, tracing.KindReactor, reactor, time.Time{})
+	defer func() { round.End(err) }()
 	err = s.withLease(ctx, followerLock(reactor), 0, func(conn *sql.Conn, lost <-chan struct{}) error {
 		from, err := s.followerSeq(ctx, conn, reactor)
 		if err != nil {
@@ -91,6 +113,7 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 			return err
 		}
 		read = len(records)
+		round.Read(records, false)
 		// react goes on through the events it is not done with, without
 		// reading them again.
 		for done < read {
@@ -112,7 +135,7 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 				// announced.
 				var resumed bool
 				if resumed, err = s.setFollower(rctx, conn, reactor, from, seq, position); err == nil {
-					s.announce(followed(false, resumed)...)
+					s.announce(ctx, followed(false, resumed)...)
 				}
 			} else {
 				err = s.inConnTx(rctx, conn, func(tx *sql.Tx) error {

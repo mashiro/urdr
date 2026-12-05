@@ -184,7 +184,9 @@ func (a *App) record(ctx context.Context) {
 	entries := a.registryEntries()
 	for {
 		for backoff := time.Second; ; backoff = min(backoff*2, time.Minute) {
-			err := a.engine.Store.Register(ctx, entries)
+			rctx, end := a.telemetry.startRoot(ctx, "urdr.register")
+			err := a.engine.Store.Register(rctx, entries)
+			end(err)
 			if err == nil || ctx.Err() != nil {
 				break
 			}

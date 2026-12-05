@@ -16,6 +16,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/mashiro/urdr/coord"
 )
 
@@ -44,6 +46,16 @@ type Database interface {
 	// DB is the database through database/sql, for the application's
 	// queries.
 	DB() *sql.DB
+
+	// Trace sends the adapter's spans to the provider's tracer from then
+	// on: those of the work no request's span is around (the rounds of
+	// projections and reactors that have events to read, the notices
+	// published and those its Signal brings, what else the adapter does
+	// by itself), each the parent of the statements it runs. urdr.New
+	// calls it when an extension set the App's tracer provider, with
+	// that provider; an adapter that was not told uses the global
+	// provider. A round that finds nothing to do leaves no span.
+	Trace(tp trace.TracerProvider)
 
 	// IsUniqueViolation reports whether an error from an inline projection
 	// is the database rejecting a duplicate unique value.

@@ -307,7 +307,9 @@ func (s *Stream[S, E]) Delete(ctx context.Context, id string) error {
 	for _, r := range s.app.reactors {
 		followers = append(followers, r.followerNames()...)
 	}
+	ctx, end := s.app.telemetry.start(ctx, "urdr.delete "+s.typ, streamAttr(s.ref(id).String()))
 	err := s.app.engine.Store.Delete(ctx, s.ref(id), followers)
+	end(err)
 	if errors.Is(err, store.ErrBehind) {
 		return connect.Errorf(connect.CodeFailedPrecondition, "a projection or reactor has not passed the events of %s yet", s.ref(id))
 	}
