@@ -301,7 +301,7 @@ func (s *Store) buildShadow(ctx context.Context, rb Rebuilder, lock *sql.Conn, p
 // (lockFollower).
 func (s *Store) awaitFollower(ctx context.Context, conn *sql.Conn, projection string) error {
 	return s.inConnTx(ctx, conn, func(tx *sql.Tx) error {
-		_, made, err := s.lockPlace(ctx, tx, projection)
+		_, _, made, err := s.lockPlace(ctx, tx, projection, false)
 		if err != nil || !made {
 			return err
 		}

@@ -756,12 +756,140 @@ func TestARebuildThatLostItsLockLeavesTheNextOnesDatabase(t *testing.T) {
 	}
 }
 
+// rebuildLockName is the SQL naming the session lock of the ledger's
+// rebuilds, as the store names it.
+const rebuildLockName = `CONCAT('urdr:', SHA2(CONCAT(DATABASE(), ':', 'urdr:rebuild:ledger'), 224))`
+
 // leaveRebuild records, as a rebuild of the ledger does before it puts
 // its tables in place, a row of urdr_rebuilds.
 func leaveRebuild(t *testing.T, s *mysql.Store, token string) {
 	t.Helper()
 	if _, err := s.DB().ExecContext(t.Context(), `INSERT INTO urdr_rebuilds (name, token, starts_over, versioned, version, digest) VALUES ('ledger', ?, TRUE, TRUE, 2, 'two')`, token); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A transaction that waited for the projection's row while a rebuild
+// recorded that new tables are to be put in place does not apply events:
+// it finds the rebuild's row, although that was committed after its
+// statement began.
+func TestAdvanceFindsTheRebuildRecordedWhileItWaited(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := built(t)
+	if _, err := s.Append(ctx, write("a", 2), none); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback() }()
+	var seq int64
+	if err := holder.QueryRowContext(ctx, `SELECT seq FROM urdr_projections WHERE name = 'ledger' FOR UPDATE`).Scan(&seq); err != nil {
+		t.Fatal(err)
+	}
+	type advanced struct {
+		n         int
+		rebuilds  int
+		err, aerr error
+	}
+	done := make(chan advanced, 1)
+	go func() {
+		var a advanced
+		a.rebuilds = -1
+		a.n, _, a.err = s.Advance(ctx, "ledger", 10, func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+			a.aerr = s.DB().QueryRowContext(ctx, `SELECT count(*) FROM urdr_rebuilds`).Scan(&a.rebuilds)
+			return fillLedger(1)(ctx, tx, records)
+		})
+		done <- a
+	}()
+	for deadline := time.Now().Add(20 * time.Second); count(t, s, `
+		SELECT count(*) FROM information_schema.processlist
+		WHERE db = DATABASE() AND id <> CONNECTION_ID() AND info LIKE '%urdr_projections%FOR UPDATE%'`) == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("Advance did not wait for the projection's row")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// The statement has begun, and waits.
+	time.Sleep(300 * time.Millisecond)
+	// The rebuild records its row, and then waits for the holders of the
+	// projection's row, behind the transaction that is waiting already.
+	leaveRebuild(t, s, "eeee")
+	if err := holder.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	// The row's rebuild put nothing in place, so the projection goes on
+	// once the row is gone, and not before.
+	a := <-done
+	if a.err != nil || a.aerr != nil || a.n != 1 {
+		t.Fatalf("Advance = %d, %v, %v", a.n, a.err, a.aerr)
+	}
+	if a.rebuilds != 0 {
+		t.Fatalf("Advance applied an event with %d rows of urdr_rebuilds: it did not find the one recorded while it waited", a.rebuilds)
+	}
+}
+
+// Retry waits while the projection's new tables wait to be put in
+// place, as Advance does: it finishes what a rebuild whose process
+// stopped left, and waits for one in progress.
+func TestRetryWaitsForARebuild(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := built(t)
+	for position := range uint64(2) {
+		tx, err := s.DB().BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(s.Skip(ctx, tx, "ledger", position+1, "failed"), tx.Commit()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var applied atomic.Int32
+	apply := func(context.Context, *sql.Tx, store.Record) error {
+		applied.Add(1)
+		return nil
+	}
+
+	// Left by a process that stopped before it put the tables in place.
+	leaveRebuild(t, s, "aaaa")
+	if err := s.Retry(ctx, "ledger", 1, apply); err != nil || applied.Load() != 1 {
+		t.Fatalf("Retry = %v, having applied %d events; want the event applied once what the rebuild left is finished", err, applied.Load())
+	}
+	asBuilt(t, s)
+
+	// In progress: another session holds the lock of the rebuilds.
+	rebuild, err := s.DB().Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = rebuild.Raw(func(any) error { return driver.ErrInvalidConn })
+		_ = rebuild.Close()
+	}()
+	var locked int
+	if err := rebuild.QueryRowContext(ctx, `SELECT GET_LOCK(`+rebuildLockName+`, 0)`).Scan(&locked); err != nil || locked != 1 {
+		t.Fatalf("GET_LOCK = %d, %v", locked, err)
+	}
+	leaveRebuild(t, s, "bbbb")
+	done := make(chan error, 1)
+	go func() { done <- s.Retry(ctx, "ledger", 2, apply) }()
+	select {
+	case err := <-done:
+		t.Fatalf("Retry = %v while the rebuild was in progress, having applied %d events", err, applied.Load())
+	case <-time.After(500 * time.Millisecond):
+	}
+	// The rebuild gives up.
+	if _, err := rebuild.ExecContext(ctx, `DELETE FROM urdr_rebuilds WHERE name = 'ledger'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := rebuild.QueryRowContext(ctx, `SELECT RELEASE_LOCK(`+rebuildLockName+`)`).Scan(&locked); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil || applied.Load() != 2 {
+		t.Fatalf("Retry = %v, having applied %d events; want the event applied after the rebuild", err, applied.Load())
 	}
 }
 
