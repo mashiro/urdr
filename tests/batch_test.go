@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -106,7 +105,7 @@ func TestBatchHandlersGetRunsUpToAnotherHandledStreamType(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	want := []string{"account [1 2]", "savings 10", "account [3]"}
-	if os.Getenv("URDR_TEST_STORE") != "sqlite" {
+	if !onSQLite() {
 		// PostgreSQL may hold back the later events (another test's
 		// transaction being open), so the batches vary; the runs split
 		// at the savings event all the same.
@@ -163,7 +162,7 @@ func TestAFailingBatchIsAppliedAgainFromItsFirstEvent(t *testing.T) {
 	// test's transaction being open), so the batches vary; the run with 3
 	// is applied again all the same.
 	want := [][]int64{{1}, {2, 3}, {1}, {2, 3}}
-	if os.Getenv("URDR_TEST_STORE") != "sqlite" {
+	if !onSQLite() {
 		withThree := 0
 		for _, r := range runs {
 			if slices.Contains(r, 3) {

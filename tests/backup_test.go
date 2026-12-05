@@ -3,7 +3,6 @@ package urdr_test
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -21,7 +20,7 @@ import (
 // it: a command sent again with an id in the copy is replayed, and one
 // whose id is not runs.
 func TestASQLiteBackupMadeWhileCommandsRunIsConsistent(t *testing.T) {
-	if os.Getenv("URDR_TEST_STORE") != "sqlite" {
+	if !onSQLite() {
 		t.Skip("PostgreSQL's backups are its own tools' (docs/OPERATIONS.md)")
 	}
 	t.Parallel()

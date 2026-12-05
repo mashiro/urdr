@@ -4,7 +4,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -273,8 +272,8 @@ func TestStandaloneForgetsWhatNoProcessRecordsAnyMore(t *testing.T) {
 		insert := `INSERT INTO urdr_registry (kind, name, digest, data, version, first_seen_at, last_seen_at)
 			VALUES ('projection', $1, 'old', $2, '', now() - $3 * interval '1 second', now() - $3 * interval '1 second')`
 		args := []any{name, data, int64(ago / time.Second)}
-		if os.Getenv("URDR_TEST_STORE") == "sqlite" {
-			insert = `INSERT INTO urdr_registry (kind, name, digest, data, version, first_seen_at, last_seen_at) VALUES ('projection', ?1, 'old', ?2, '', ?3, ?3)`
+		if microTimes() {
+			insert = `INSERT INTO urdr_registry (kind, name, digest, data, version, first_seen_at, last_seen_at) VALUES ('projection', $1, 'old', $2, '', $3, $3)`
 			args = []any{name, data, time.Now().Add(-ago).UnixMicro()}
 		}
 		if _, err := f.db.ExecContext(ctx, insert, args...); err != nil {

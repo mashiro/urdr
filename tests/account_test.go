@@ -4,18 +4,20 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"os"
 	"path/filepath"
 	"testing"
 
 	"connectrpc.com/connect/v2"
+	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/mysql"
 	"github.com/mashiro/urdr/postgres"
 	"github.com/mashiro/urdr/postgres/pgtest"
 	"github.com/mashiro/urdr/sqlite/sqlitetest"
 	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/store/sqlstore"
 )
 
 // Account is the domain urdr's tests run on.
@@ -71,12 +73,22 @@ func (a Account) Withdraw(_ context.Context, cmd *testv1.WithdrawRequest) ([]*te
 }
 
 // testStore returns a fresh database for the test, and a way to open
-// stores on it: SQLite when URDR_TEST_STORE is sqlite, else PostgreSQL.
+// stores on it, as URDR_TEST_STORE says: SQLite (sqlite), the default
+// adapter on PostgreSQL (sqlstore-postgres) or on MySQL (mysql), else the
+// PostgreSQL adapter.
 func testStore(t *testing.T, opts ...pgtest.Option) (*sql.DB, func() store.Store) {
 	t.Helper()
-	if os.Getenv("URDR_TEST_STORE") == "sqlite" {
+	switch storeKind() {
+	case "sqlite":
 		path := filepath.Join(t.TempDir(), "urdr.db")
 		return sqlitetest.Open(t, path).DB(), func() store.Store { return sqlitetest.Open(t, path) }
+	case "sqlstore-postgres":
+		db := stdlib.OpenDBFromPool(pgtest.Pool(t, opts...))
+		t.Cleanup(func() { _ = db.Close() })
+		return db, func() store.Store { return sqlstore.New(db, postgres.Dialect) }
+	case "mysql":
+		db := mysqlDB(t, opts...)
+		return db, func() store.Store { return mysql.New(db) }
 	}
 	pool := pgtest.Pool(t, opts...)
 	return postgres.New(pool).DB(), func() store.Store { return postgres.New(pool) }

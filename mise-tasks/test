@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-#MISE description="Runs the tests (or the given packages) on PostgreSQL in memory (pgmem), then urdr's own tests on SQLite; go test's cache skips unchanged packages"
+#MISE description="Runs the tests (or the given packages) on PostgreSQL in memory (pgmem), then urdr's own tests on SQLite, on the default adapter with PostgreSQL, and on MySQL; go test's cache skips unchanged packages"
 #USAGE arg "[packages]..." help="the packages to test; all of them by default"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 cd "$root"
-# Each test binary that uses pgtest starts its own pgmem server.
+# Each test binary that uses pgtest starts its own pgmem server, and each
+# one that uses mysqltest its own mysqld.
 if [ $# -gt 0 ]; then
     go test "$@"
 else
@@ -12,3 +13,7 @@ else
 fi
 # The same tests of the urdr package, on the SQLite adapter.
 URDR_TEST_STORE=sqlite go test ./tests
+# And on the default adapter (store/sqlstore), with PostgreSQL and with
+# MySQL.
+URDR_TEST_STORE=sqlstore-postgres go test ./tests
+URDR_TEST_STORE=mysql go test ./tests
