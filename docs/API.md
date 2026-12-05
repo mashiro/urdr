@@ -2151,7 +2151,7 @@ application's own statements on those connections run with the same:
 | --- | --- |
 | `transaction_isolation = READ-COMMITTED` | The locks the adapter takes are written for it |
 | `time_zone = '+00:00'`, and the driver's `loc` UTC | The database's clock is read as a Unix time, which MySQL converts from the session's zone: in a zone with daylight saving time the hour that comes twice would read an hour ahead, and timers would run early |
-| `sql_mode` with `STRICT_ALL_TABLES` added (to the server's, or to the one the name gives) | A value longer than its column is refused (error 1406), not cut: two stream ids with the same first 512 characters would otherwise be one stream |
+| `sql_mode` with `STRICT_ALL_TABLES` added (to the server's, or to the one the name gives: one mode, `sql_mode=TRADITIONAL`, or a quoted list, `sql_mode='ANSI,TRADITIONAL'`; `Connector` fails on anything else) | A value longer than its column is refused (error 1406), not cut: two stream ids with the same first 512 characters would otherwise be one stream |
 | `clientFoundRows` off | A statement that changes nothing reports no row, which is how a follower's place tells that another process moved it first |
 | `interpolateParams`, `multiStatements` | One round trip for each statement; a projection's `WithSchema` may hold several statements |
 

@@ -159,6 +159,58 @@ func TestConnectorSetsWhatTheStoreNeeds(t *testing.T) {
 	}
 }
 
+// The data source name's sql_mode is one bare mode, as SET takes it, or
+// a quoted list; STRICT_ALL_TABLES is added to either. What is neither
+// is refused rather than run as SQL on every connection.
+func TestConnectorTakesTheNamesSQLMode(t *testing.T) {
+	t.Parallel()
+	for value, want := range map[string][]string{
+		"TRADITIONAL":                 {"STRICT_TRANS_TABLES", "NO_ZERO_DATE", "STRICT_ALL_TABLES"},
+		"ansi":                        {"ANSI_QUOTES", "STRICT_ALL_TABLES"},
+		"'ANSI,NO_ZERO_DATE'":         {"ANSI_QUOTES", "NO_ZERO_DATE", "STRICT_ALL_TABLES"},
+		`"NO_ENGINE_SUBSTITUTION"`:    {"NO_ENGINE_SUBSTITUTION", "STRICT_ALL_TABLES"},
+		"''":                          {"STRICT_ALL_TABLES"},
+		"ANSI,TRADITIONAL":            nil,
+		"":                            nil,
+		"@@global.sql_mode":           nil,
+		"'ANSI'), time_zone=('+09:00": nil,
+		"(SELECT 'ANSI')":             nil,
+	} {
+		t.Run(value, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := driver.ParseDSN(mysqltest.DSN(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Params = map[string]string{"sql_mode": value}
+			c, err := mysql.Connector(cfg.FormatDSN())
+			if want == nil {
+				if err == nil || !strings.Contains(err.Error(), "sql_mode") {
+					t.Fatalf("Connector = %v, want the sql_mode refused", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			db := sql.OpenDB(c)
+			t.Cleanup(func() { _ = db.Close() })
+			var mode string
+			if err := db.QueryRowContext(t.Context(), `SELECT @@session.sql_mode`).Scan(&mode); err != nil {
+				t.Fatalf("a connection with sql_mode=%s: %v", value, err)
+			}
+			for _, m := range want {
+				if !strings.Contains(mode, m) {
+					t.Errorf("sql_mode = %s, want %s in it", mode, m)
+				}
+			}
+			if err := mysql.New(db).Migrate(t.Context(), nil); err != nil {
+				t.Fatalf("Migrate: %v", err)
+			}
+		})
+	}
+}
+
 // Migrate runs where every table must have a primary key, as managed
 // servers are often set up, and so does a rebuild.
 func TestMigrateWithPrimaryKeysRequired(t *testing.T) {

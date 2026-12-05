@@ -74,7 +74,9 @@ func Open(dsn string, opts ...sqlstore.Option) (*Store, error) {
 //     zone with daylight saving time repeats;
 //   - a strict sql_mode (STRICT_ALL_TABLES, added to the server's or the
 //     name's), so that a value longer than its column is refused rather
-//     than cut;
+//     than cut; the name's sql_mode is one mode or a quoted list of them
+//     (sql_mode=TRADITIONAL, sql_mode='ANSI,TRADITIONAL'), and Connector
+//     fails on anything else;
 //   - the rows a statement changed counted, not those it found
 //     (clientFoundRows off);
 //   - arguments put into the statements by the driver (one round trip
@@ -99,10 +101,33 @@ func Connector(dsn string) (driver.Connector, error) {
 	cfg.Params["time_zone"] = "'+00:00'"
 	mode := "@@sql_mode"
 	if named, ok := cfg.Params["sql_mode"]; ok {
-		mode = named
+		if mode, err = modeLiteral(named); err != nil {
+			return nil, err
+		}
 	}
 	cfg.Params["sql_mode"] = "CONCAT(" + mode + ", ',STRICT_ALL_TABLES')"
 	return mysql.NewConnector(cfg)
+}
+
+// modeLiteral is the data source name's sql_mode as a string literal:
+// the driver puts the value into a SET statement as it is, where it may
+// be a quoted list of modes or one bare word ('ANSI,TRADITIONAL',
+// TRADITIONAL), and here it goes into CONCAT, where a bare word would
+// name a column. Anything else is refused: it would be SQL to run on
+// every connection.
+func modeLiteral(value string) (string, error) {
+	modes := strings.TrimSpace(value)
+	if n := len(modes); n >= 2 && (modes[0] == '\'' || modes[0] == '"') && modes[n-1] == modes[0] {
+		modes = modes[1 : n-1]
+	} else if strings.Contains(modes, ",") || modes == "" {
+		return "", fmt.Errorf("mysql: the data source name's sql_mode (%s) is neither one mode nor a quoted list of modes", value)
+	}
+	for _, c := range modes {
+		if c != '_' && c != ',' && (c < '0' || c > '9') && (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') {
+			return "", fmt.Errorf("mysql: the data source name's sql_mode (%s) is not a list of modes", value)
+		}
+	}
+	return "'" + modes + "'", nil
 }
 
 // New returns a Store on the database, whose connections are a
