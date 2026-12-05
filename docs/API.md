@@ -2191,8 +2191,11 @@ transactional, the server's
 clock (`Now`), an insert that leaves an existing row (`InsertIgnore`), one
 that replaces it (`Upsert`), an insert that returns the new row's
 position (`Insert`), which errors are a unique violation, transient, or a
-deadlock that rolled the transaction back, and session locks (`Lock`,
-`TryLock`, `Unlock`). The adapter imports no driver.
+deadlock that rolled the transaction back, session locks (`Lock`,
+`TryLock`, `Unlock`), and a limit on how long a session may wait for its
+client's next statement before the database ends it (`Guard`, `Unguard`:
+MySQL's `wait_timeout`, PostgreSQL's `idle_in_transaction_session_timeout`
+and `idle_session_timeout`). The adapter imports no driver.
 
 How it keeps the contract:
 
@@ -2220,7 +2223,23 @@ How it keeps the contract:
   hangs (the network dropped without closing it), the process gives it
   up and sequences its own events as one that does not hold the lock,
   and from a second after the sequencer's last round its transactions
-  stop leaving their events to it.
+  stop leaving their events to it. Each batch of 1000 has 10 s, and the
+  sequencer has come round after each, so catching up with many events
+  is one pass.
+- **A sequencer that went away.** The transaction that numbers events
+  holds the row every sequencer waits for, so a process that vanishes in
+  the middle of one without its connection being closed (its machine
+  stopped, the network dropped) would keep every event from being
+  numbered until the server noticed, which by default takes hours. The
+  process therefore sequences on a connection whose session the database
+  ends after 20 s without a statement (`Dialect.Guard`), which rolls the
+  transaction back and frees the row. A process that listens keeps that
+  connection for a second after a round, so a busy one sets the limit
+  once, and then gives it back to the pool with the limit it had. The sessions that
+  hold the sequencer's lock and the lock of a projection's rebuilds have
+  the same limit; the limit of a session that already has a shorter one
+  is left alone. OPERATIONS.md §1 says what other sessions hold when
+  their client vanishes.
 - **Finding the events to number.** The sequencer reads positions above a
   low watermark, not every row without a seq. The watermark moves up only
   to a position below which no transaction can still commit: each
@@ -2259,8 +2278,12 @@ How it keeps the contract:
   a shadow, on a connection whose default database it is, so that the
   projection's unqualified statements write there: on MySQL a database
   named `urdr_rebuild_`, a digest of the application's database's name,
-  `_` and a digest of the projection's (`mysql.RebuildPrefix` is the
-  name up to there). Then, on the connection that holds the session lock
+  `_`, a digest of the projection's, `_` and a number of the rebuild's
+  own (`mysql.RebuildPrefix` is the name up to and including the `_`
+  after the first digest). Each rebuild has its own database, which it drops when
+  it ends, and drops first the ones earlier rebuilds of the projection
+  left: a rebuild that lost its lock never touches the database of the
+  one that took it. Then, on the connection that holds the session lock
   of the projection's rebuilds, which is kept in use while the tables
   are built so that nothing closes it for being idle: a row of
   `urdr_rebuilds` records what changes with the tables (the version,
@@ -2274,13 +2297,19 @@ How it keeps the contract:
   server may finish a rename whose client gave up. The rename is
   therefore not cancelled with the caller's context; it waits at most
   30 s for the transactions using the old tables (`lock_wait_timeout`),
+  the caller waits for the server's answer for up to 60 s,
   and since the session that renames is the one that holds the lock,
   the lock is free only once the rename has happened or cannot happen
   any more. A rebuild whose lock connection was lost puts nothing in
   place. A process that stops before the rename leaves the old tables,
   and one that stops after it leaves the row and the mark: the next
-  process to advance the projection, or to read its version, finishes it
-  (OPERATIONS.md §1). The projection does not advance in between.
+  process to advance the projection, to read its version, or to retry or
+  skip an event of it, finishes it (OPERATIONS.md §1). The projection
+  does not advance in between, and `Retry`, `SkipFailed` and a failure
+  being recorded wait for a rebuild in progress as `Advance` does. A
+  rebuild whose last transaction committed while its connection failed
+  finds its row gone and its mark there, and reports that it is done; a
+  mark that could not be removed goes with the next `Migrate`.
 
 What follows from building in another database, on MySQL:
 
