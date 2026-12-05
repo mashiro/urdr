@@ -32,12 +32,11 @@ func TestServeReflectionDescribesTheServicesAndTheEvents(t *testing.T) {
 		}
 	}
 	serveCtx, cancel := context.WithCancel(context.Background())
-	addr, adminAddr := freeAddr(t), freeAddr(t)
-	served := make(chan error, 1)
-	go func() {
-		served <- f.app.Serve(serveCtx, addr, urdr.AdminServer(adminAddr,
-			urdr.AdminStreams(f.accounts), urdr.ServeEvents(f.accounts), urdr.ServeReflection(), urdr.Interceptors(record)))
-	}()
+	t.Cleanup(cancel)
+	_, adminAddr, served := serve(serveCtx, t, f, func(adminAddr string) []urdr.ServeOption {
+		return []urdr.ServeOption{urdr.AdminServer(adminAddr,
+			urdr.AdminStreams(f.accounts), urdr.ServeEvents(f.accounts), urdr.ServeReflection(), urdr.Interceptors(record))}
+	})
 	t.Cleanup(func() {
 		cancel()
 		if err := <-served; err != nil {

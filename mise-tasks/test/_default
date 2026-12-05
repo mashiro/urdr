@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Runs the tests (or the given packages) on PostgreSQL in memory (pgmem), then urdr's own tests on SQLite, on the default adapter with PostgreSQL, on MySQL, and with redisstore's Signal and Leases; go test's cache skips unchanged packages"
+#MISE description="Runs the tests (or the given packages) on PostgreSQL in memory (pgmem), and at the same time urdr's own tests on SQLite, on the default adapter with PostgreSQL, on MySQL, and with redisstore's Signal and Leases; go test's cache skips unchanged packages"
 #USAGE arg "[packages]..." help="the packages to test; all of them by default"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
@@ -10,22 +10,38 @@ if [ -z "${URDR_TEST_REDIS_URL:-}" ] && ! command -v redis-server >/dev/null; th
     echo "test: redis-server is not on PATH and URDR_TEST_REDIS_URL is not set: run mise install, which installs mise.toml's Redis" >&2
     exit 1
 fi
-# Each test binary that uses pgtest starts its own pgmem server, each one
-# that uses mysqltest its own mysqld, and each one that uses redistest
-# its own redis-server.
-if [ $# -gt 0 ]; then
-    go test "$@"
-else
-    go test ./...
+if [ $# -eq 0 ]; then
+    set -- ./...
 fi
-# The same tests of the urdr package, on the SQLite adapter.
-URDR_TEST_STORE=sqlite go test ./tests
-# And on the default adapter (store/sqlstore), with PostgreSQL and with
-# MySQL.
-URDR_TEST_STORE=sqlstore-postgres go test ./tests
-URDR_TEST_STORE=mysql go test ./tests
-# And with redisstore's Signal and Leases in place of the adapters' own,
-# on the PostgreSQL adapter and on MySQL (redisstore's own tests ran
-# with the others above).
-URDR_TEST_STORE=postgres-redis go test ./tests
-URDR_TEST_STORE=mysql-redis go test ./tests
+# The runs below go at once: each spends most of its time waiting for
+# its database servers, so together they take about half as long as one
+# after another. Each test binary that uses pgtest starts its own pgmem
+# server, each one that uses mysqltest its own mysqld, and each one that
+# uses redistest its own redis-server, so the runs share nothing.
+#
+# Besides the packages, urdr's own tests run on the SQLite adapter, on
+# the default adapter (store/sqlstore) with PostgreSQL and with MySQL,
+# and with redisstore's Signal and Leases in place of the adapters' own
+# on the PostgreSQL adapter and on MySQL.
+out="$(mktemp -d)"
+trap 'rm -rf "$out"' EXIT
+names=(packages)
+go test "$@" >"$out/0" 2>&1 &
+pids=($!)
+for store in sqlite sqlstore-postgres mysql postgres-redis mysql-redis; do
+    names+=("./tests on $store")
+    URDR_TEST_STORE="$store" go test ./tests >"$out/${#pids[@]}" 2>&1 &
+    pids+=($!)
+done
+# Each run's output is printed whole, in order, once it ends.
+status=0
+for i in "${!pids[@]}"; do
+    if wait "${pids[$i]}"; then
+        cat "$out/$i"
+    else
+        status=1
+        cat "$out/$i"
+        echo "test: ${names[$i]} failed" >&2
+    fi
+done
+exit "$status"

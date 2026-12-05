@@ -45,8 +45,9 @@ they are scripts in `mise-tasks/`.
 
 - `mise run check`: everything (lint, generated-code check, breaking-change
   check, tests). Run it before calling a change done.
-- `mise run test [packages]`: runs `go test ./...`, then `./tests` again
-  with `URDR_TEST_STORE=sqlite`, `sqlstore-postgres` (the default adapter,
+- `mise run test [packages]`: runs `go test ./...` and, at the same
+  time, `./tests` again with `URDR_TEST_STORE=sqlite`,
+  `sqlstore-postgres` (the default adapter,
   `store/sqlstore`, on PostgreSQL), `mysql`, and `postgres-redis` and
   `mysql-redis` (the adapter with `redisstore`'s Signal and Leases in
   place of its own). `pgtest` starts a pgmem
