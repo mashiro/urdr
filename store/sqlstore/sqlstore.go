@@ -153,7 +153,9 @@ type Dialect interface {
 // that a projection's tables cannot be dropped, created and filled in one
 // transaction. Their new version is built in a schema of its own, the
 // shadow, and then takes the place of the old one at once (see
-// rebuild.go).
+// rebuild.go). A Rebuilder's database must read, at READ COMMITTED, the
+// rows a statement joins to a row it waited to lock as they are after
+// the wait, as InnoDB does (see lockPlaceRebuilding).
 type Rebuilder interface {
 	// Shadow makes an empty schema for building the named projection's
 	// tables, which no other rebuild uses, this projection's later ones

@@ -221,9 +221,11 @@ func (s *Store) lockFollower(ctx context.Context, tx *sql.Tx, name string) (int6
 // holders of the projection's row (awaitFollower), so a transaction that
 // was waiting for that row with it has to find it. It is, in the one
 // statement: the join reads urdr_rebuilds by the name of the row it has
-// locked, so after the wait, and at READ COMMITTED a read sees what has
-// committed by the time it is made. (A count read by its own argument
-// could be made before the wait.)
+// locked, so after the wait, and InnoDB at READ COMMITTED reads it with
+// a view made then. (A count read by its own argument could be made
+// before the wait.) This holds for InnoDB, which is the only database
+// with a Rebuilder; PostgreSQL rechecks only the locked row after the
+// wait and reads the joined one as it was when the statement began.
 const lockPlaceRebuilding = `
 	SELECT p.seq, r.name IS NOT NULL FROM urdr_projections p
 	LEFT JOIN urdr_rebuilds r ON r.name = p.name
