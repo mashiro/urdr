@@ -670,7 +670,7 @@ func TestEventsAreReadInTransactionIDOrderWhenTheIDsGainADigit(t *testing.T) {
 	if !slices.Equal(reacted, want) {
 		t.Errorf("React reacted to %v, want %v", reacted, want)
 	}
-	err = s.Replay(ctx, "projection", []string{"account"}, func(context.Context, *sql.Tx) error { return nil },
+	err = s.Replay(ctx, "projection", []string{"account"}, nil, func(context.Context, *sql.Tx) error { return nil },
 		func(_ context.Context, _ *sql.Tx, records []store.Record) error {
 			replayed = append(replayed, positions(records)...)
 			return nil

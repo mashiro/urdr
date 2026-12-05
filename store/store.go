@@ -246,18 +246,26 @@ type Followers interface {
 // Rebuild records which version of a projection's tables is built, and
 // builds them again: it empties them and starts the projection over, or
 // applies every event to them at once.
+//
+// What empties the tables is reset, with the names of the tables it drops
+// and creates (a projection's WithSchema), or none when it only empties
+// tables made elsewhere (WithReset). An adapter whose database commits a
+// transaction that runs DDL builds the named tables apart, with reset and
+// apply running where the tables' names are theirs alone, and puts them
+// in place of the old ones at once; reset then sees none of the old
+// tables.
 type Rebuild interface {
 	// Reset, in one transaction and exclusively for the projection: runs
 	// reset and forgets the projection's position, the events it skipped
 	// and its failure, so that it starts over from the first event, and
 	// announces NoticeResumed.
-	Reset(ctx context.Context, projection string, reset func(context.Context, *sql.Tx) error) error
+	Reset(ctx context.Context, projection string, tables []string, reset func(context.Context, *sql.Tx) error) error
 
 	// Replay, in one transaction that holds back appends until it ends
 	// and exclusively for the projection as Reset is: runs reset, then
 	// passes every event of the stream types to apply, in the order
 	// Advance reads them, a batch at a time.
-	Replay(ctx context.Context, projection string, types []string, reset func(context.Context, *sql.Tx) error, apply func(context.Context, *sql.Tx, []Record) error) error
+	Replay(ctx context.Context, projection string, types, tables []string, reset func(context.Context, *sql.Tx) error, apply func(context.Context, *sql.Tx, []Record) error) error
 
 	// ProjectionVersion returns, in the transaction, the version of the
 	// projection's tables that SetProjectionVersion recorded, and whether

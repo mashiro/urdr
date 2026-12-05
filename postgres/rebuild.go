@@ -9,7 +9,7 @@ import (
 )
 
 // Reset implements store.Store.
-func (s *Store) Reset(ctx context.Context, projection string, reset func(context.Context, *sql.Tx) error) error {
+func (s *Store) Reset(ctx context.Context, projection string, _ []string, reset func(context.Context, *sql.Tx) error) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+followerLock+`)`, projection); err != nil {
 			return err
@@ -50,7 +50,7 @@ func (s *Store) SetProjectionVersion(ctx context.Context, tx *sql.Tx, projection
 const replayBatch = 1000
 
 // Replay implements store.Store.
-func (s *Store) Replay(ctx context.Context, projection string, types []string, reset func(context.Context, *sql.Tx) error, apply func(context.Context, *sql.Tx, []store.Record) error) error {
+func (s *Store) Replay(ctx context.Context, projection string, types, _ []string, reset func(context.Context, *sql.Tx) error, apply func(context.Context, *sql.Tx, []store.Record) error) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		// So that two processes replaying the projection take turns, and
 		// the second sees what the first did.
