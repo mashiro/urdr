@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/mashiro/urdr/internal/relay"
 	"github.com/mashiro/urdr/internal/sqlmigration"
 	"github.com/mashiro/urdr/store"
 )
@@ -27,28 +28,61 @@ import (
 //go:embed schema.sql
 var schema string
 
-// channel is the LISTEN/NOTIFY channel; its payloads say what changed.
-const (
-	channel          = "urdr"
-	payloadEvents    = "events"
-	payloadAdvanced  = "advanced"
-	payloadSchedule  = "schedule"
-	payloadResumed   = "resumed"
-	payloadRequested = "requested"
-)
+// channel is the LISTEN/NOTIFY channel; its payloads say what changed, as
+// store.Notice's String names it.
+const channel = "urdr"
 
 // Store stores urdr's events in PostgreSQL.
 type Store struct {
 	pool    *pgxpool.Pool
 	db      *sql.DB
 	notices notices
+	// sender publishes to the store's Signal: NOTIFY (notifier), or the
+	// one it was given. notifies is whether it is NOTIFY.
+	sender   *relay.Sender
+	notifies bool
+	// leaser asks the Leases the store was given; nil without them.
+	leaser *relay.Leaser
 }
 
 var _ store.Store = (*Store)(nil)
 
+// Option configures New.
+type Option func(*Store)
+
+// WithSignal makes the store announce its changes through the signal,
+// and learn of the other processes' from it, in place of NOTIFY and
+// LISTEN: the store then keeps no connection listening, and its
+// transactions' commits are not followed by a NOTIFY, which PostgreSQL
+// commits one at a time for the whole server. Listen goes on checking
+// every second whether a transaction ended, so a signal that loses
+// notices, or fails, only delays what they tell. A change made in a
+// transaction that is not the store's (Skip, ChangeTimer and the like in
+// a transaction of the caller's own) is found by that check.
+func WithSignal(signal store.Signal) Option {
+	return func(s *Store) { s.sender, s.notifies = &relay.Sender{Signal: signal}, false }
+}
+
+// WithLeases makes the store take the lease a reactor holds while it
+// reacts from leases in place of an advisory lock of a database session,
+// so that reacting needs no connection that stays the same session.
+// Leases only save work here: positions are recorded compare-and-set, so
+// two processes that both hold a reactor's lease react twice and record
+// once. While leases fails, the store takes the advisory locks.
+// Projections, rebuilds and Migrate keep their locks, which are their
+// transactions' own.
+func WithLeases(leases store.Leases) Option {
+	return func(s *Store) { s.leaser = &relay.Leaser{Leases: leases} }
+}
+
 // New returns a Store on the database.
-func New(pool *pgxpool.Pool) *Store {
-	return &Store{pool: pool, db: stdlib.OpenDBFromPool(pool), notices: newNotices()}
+func New(pool *pgxpool.Pool, opts ...Option) *Store {
+	s := &Store{pool: pool, db: stdlib.OpenDBFromPool(pool), notices: newNotices()}
+	s.sender, s.notifies = &relay.Sender{Signal: notifier{pool: pool, db: s.db}}, true
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 // DB is a database/sql view of the store's pool, for the application's
