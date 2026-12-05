@@ -1,4 +1,4 @@
-package urdrotel
+package otel
 
 import (
 	"testing"

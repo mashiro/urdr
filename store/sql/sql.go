@@ -1,4 +1,4 @@
-// Package sqlstore is urdr's default adapter: the whole of store.Store in
+// Package sql is urdr's default adapter: the whole of store.Store in
 // SQL that any database with several concurrent writers runs, and a
 // Dialect for what differs between them (placeholders, the tables' DDL,
 // upserts, error codes, session locks). A package for one database, such
@@ -65,7 +65,7 @@
 // the place of the session locks of reactors and of the sequencer. A
 // rebuild and Migrate keep their session locks, which they are correct
 // by.
-package sqlstore
+package sql
 
 import (
 	"context"
@@ -90,7 +90,7 @@ type Querier interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-// Dialect is what differs between the databases sqlstore runs on. Its
+// Dialect is what differs between the databases the adapter runs on. Its
 // statements are written with ? placeholders and go through Rebind.
 type Dialect interface {
 	// Rebind rewrites a statement written with ? placeholders into the
@@ -618,4 +618,4 @@ func discard(conn *sql.Conn) {
 
 // errLost is a follower's place having moved since its events were read:
 // another process recorded them.
-var errLost = errors.New("sqlstore: another process moved the position")
+var errLost = errors.New("store/sql: another process moved the position")

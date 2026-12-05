@@ -1,4 +1,4 @@
--- urdr's tables on MySQL, for the default adapter (store/sqlstore). Times
+-- urdr's tables on MySQL, for the default adapter (store/sql). Times
 -- are Unix microseconds. Names, ids and keys compare byte by byte and
 -- with their trailing spaces (utf8mb4_0900_bin), and are sized so that
 -- their indexes stay under InnoDB's 3072 bytes (768 characters); the

@@ -14,7 +14,7 @@ import (
 	"github.com/mashiro/urdr/coord"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/store"
-	"github.com/mashiro/urdr/store/postgres/pgtest"
+	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
 // These tests replace a store's Signal and Leases with ones that fail in
@@ -241,7 +241,7 @@ func TestProcessesThatAllHoldALeaseRecordOnce(t *testing.T) {
 	}
 	t.Parallel()
 	leases := &sharedLeases{}
-	f := newFixtureWith(t, func() (coord.Signal, coord.Leases) { return nil, leases }, []pgtest.Option{pgtest.MaxConns(32)})
+	f := newFixtureWith(t, func() (coord.Signal, coord.Leases) { return nil, leases }, []postgrestest.Option{postgrestest.MaxConns(32)})
 	f.migrate(t, appliedTable)
 	seen := &reactionCounts{n: map[uint64]int{}}
 	var procs []*replica
@@ -281,7 +281,7 @@ func TestLeasesThatFailLeaveTheDatabasesLocks(t *testing.T) {
 	}
 	t.Parallel()
 	leases := &downLeases{}
-	f := newFixtureWith(t, func() (coord.Signal, coord.Leases) { return nil, leases }, []pgtest.Option{pgtest.MaxConns(16)})
+	f := newFixtureWith(t, func() (coord.Signal, coord.Leases) { return nil, leases }, []postgrestest.Option{postgrestest.MaxConns(16)})
 	f.migrate(t, appliedTable)
 	seen := &reactionCounts{n: map[uint64]int{}}
 	a, b := newReplica(f, "a", seen), newReplica(f, "b", seen)

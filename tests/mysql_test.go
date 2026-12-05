@@ -15,12 +15,12 @@ import (
 
 	"github.com/mashiro/urdr/store/mysql"
 	"github.com/mashiro/urdr/store/mysql/mysqltest"
-	"github.com/mashiro/urdr/store/postgres/pgtest"
+	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
 // mysqlDB returns a fresh MySQL database for the test, with as many
 // connections as the options give a PostgreSQL pool (8 by default).
-func mysqlDB(t *testing.T, opts ...pgtest.Option) *sql.DB {
+func mysqlDB(t *testing.T, opts ...postgrestest.Option) *sql.DB {
 	t.Helper()
 	db := mysqlOpen(t, mysqltest.DSN(t))
 	cfg := &pgxpool.Config{MaxConns: 8}

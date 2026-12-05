@@ -20,7 +20,7 @@ import (
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
-	"github.com/mashiro/urdr/store/postgres/pgtest"
+	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -39,7 +39,7 @@ func (account) Deposit(_ context.Context, cmd *testv1.DepositRequest) ([]*testv1
 func TestBackgroundProjectionDoesNotSkipALateCommit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := postgres.New(pgtest.Pool(t))
+	store := postgres.New(postgrestest.Pool(t))
 	db := store.DB()
 	app := urdr.New(store)
 	accounts := urdr.NewStream[account, *testv1.AccountEvent](app, "account")
@@ -119,7 +119,7 @@ func TestBackgroundProjectionDoesNotSkipALateCommit(t *testing.T) {
 func TestMigrateIsSafeToRunTwiceAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := pgtest.Pool(t)
+	pool := postgrestest.Pool(t)
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
 	for i := range errs {
@@ -142,7 +142,7 @@ func TestMigrateIsSafeToRunTwiceAtOnce(t *testing.T) {
 func TestMigrateAgainWaitsForNoWriter(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := pgtest.Pool(t)
+	pool := postgrestest.Pool(t)
 	if err := postgres.New(pool).Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestListenTellsWhatChanged(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	s := postgres.New(pgtest.Pool(t))
+	s := postgres.New(postgrestest.Pool(t))
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +236,7 @@ func TestListenTellsOfSchedulesAndRequests(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	s := postgres.New(pgtest.Pool(t))
+	s := postgres.New(postgrestest.Pool(t))
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +258,7 @@ func TestListenTellsOfSchedulesAndRequests(t *testing.T) {
 func TestListenNoticesAnUnannouncedCommit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	s := postgres.New(pgtest.Pool(t))
+	s := postgres.New(postgrestest.Pool(t))
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +275,7 @@ func TestListenHearsNothingOfARollback(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	s := postgres.New(pgtest.Pool(t))
+	s := postgres.New(postgrestest.Pool(t))
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func TestListenHearsNothingOfARollback(t *testing.T) {
 func TestAPutOffCommandWaitsAndDoesNotHoldUpTheOthers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	s := postgres.New(pgtest.Pool(t))
+	s := postgres.New(postgrestest.Pool(t))
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +335,7 @@ func TestAPutOffCommandWaitsAndDoesNotHoldUpTheOthers(t *testing.T) {
 func TestDueClaimsWhatItReturns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	s := postgres.New(pgtest.Pool(t))
+	s := postgres.New(postgrestest.Pool(t))
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +359,7 @@ func TestDueClaimsWhatItReturns(t *testing.T) {
 func TestPurgeDeletesExpiredCommandIDs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	s := postgres.New(pgtest.Pool(t))
+	s := postgres.New(postgrestest.Pool(t))
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +400,7 @@ func TestPurgeDeletesExpiredCommandIDs(t *testing.T) {
 func TestPutOffCapsTheDelay(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	s := postgres.New(pgtest.Pool(t))
+	s := postgres.New(postgrestest.Pool(t))
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -432,7 +432,7 @@ func TestPutOffCapsTheDelay(t *testing.T) {
 func TestBackgroundProjectionRetriesATransientFailure(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	app := urdr.New(postgres.New(pgtest.Pool(t)))
+	app := urdr.New(postgres.New(postgrestest.Pool(t)))
 	accounts := urdr.NewStream[account, *testv1.AccountEvent](app, "account")
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, account.Deposit)
 	var recovered atomic.Bool
@@ -505,7 +505,7 @@ func TestIsTransientIsTheDatabasesFailuresOnly(t *testing.T) {
 func TestReadLatestLeavesOutWhatAnOpenTransactionHoldsBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	s := postgres.New(pgtest.Pool(t))
+	s := postgres.New(postgrestest.Pool(t))
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -575,7 +575,7 @@ func TestMigrateRefusesTransactionIDsAhead(t *testing.T) {
 	for _, table := range []string{"urdr_events", "urdr_gone", "urdr_projections"} {
 		t.Run(table, func(t *testing.T) {
 			t.Parallel()
-			s := postgres.New(pgtest.Pool(t))
+			s := postgres.New(postgrestest.Pool(t))
 			if err := s.Migrate(ctx, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -601,7 +601,7 @@ func TestMigrateRefusesTransactionIDsAhead(t *testing.T) {
 func TestEventsAreReadInTransactionIDOrderWhenTheIDsGainADigit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	s := postgres.New(pgtest.Pool(t))
+	s := postgres.New(postgrestest.Pool(t))
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -690,7 +690,7 @@ func TestEventsAreReadInTransactionIDOrderWhenTheIDsGainADigit(t *testing.T) {
 func TestTimerChangesAreOrderedAsReactorsReadEvents(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	s := postgres.New(pgtest.Pool(t))
+	s := postgres.New(postgrestest.Pool(t))
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}

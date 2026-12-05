@@ -30,7 +30,7 @@ func TestTheCommandLinksNoDatabaseDriver(t *testing.T) {
 		urdrModule + "/store/postgres",
 		urdrModule + "/store/sqlite",
 		urdrModule + "/store/mysql",
-		urdrModule + "/store/sqlstore",
+		urdrModule + "/store/sql",
 		urdrModule + "/coord/redis",
 		urdrModule + "/publish/kafka",
 		urdrModule + "/publish/redis",

@@ -1,4 +1,4 @@
-package sqlstore
+package sql
 
 import (
 	"context"
@@ -51,7 +51,7 @@ import (
 // works on another one (keepAlive).
 
 // errRebuilding is a projection's new tables waiting to be put in place.
-var errRebuilding = errors.New("sqlstore: the projection's tables are being rebuilt")
+var errRebuilding = errors.New("store/sql: the projection's tables are being rebuilt")
 
 // rebuildLock names the session lock of a projection's rebuilds.
 func rebuildLock(projection string) string { return "urdr:rebuild:" + projection }
@@ -294,7 +294,7 @@ func (s *Store) buildShadow(ctx context.Context, rb Rebuilder, lock *sql.Conn, p
 		rctx, cancel := context.WithTimeout(ctx, lockStep)
 		defer cancel()
 		if err := lock.PingContext(rctx); err != nil {
-			return fmt.Errorf("sqlstore: the connection holding the lock of %s's rebuilds failed: %w", projection, err)
+			return fmt.Errorf("store/sql: the connection holding the lock of %s's rebuilds failed: %w", projection, err)
 		}
 		_, err := s.exec(rctx, lock, `INSERT INTO urdr_rebuilds (name, token, starts_over, versioned, version, digest) VALUES (?, ?, ?, ?, ?, ?)`,
 			projection, token, fill == nil, st.shadow.version != nil, v.Version, v.Digest)
@@ -316,7 +316,7 @@ func (s *Store) buildShadow(ctx context.Context, rb Rebuilder, lock *sql.Conn, p
 	case swapped:
 		return nil
 	case swapErr == nil && err == nil:
-		return errors.New("sqlstore: the projection's tables were not put in place")
+		return errors.New("store/sql: the projection's tables were not put in place")
 	}
 	return errors.Join(swapErr, err)
 }

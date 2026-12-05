@@ -1,12 +1,12 @@
-// Package pgtest gives each test its own empty PostgreSQL database, for
-// testing an application's projections, reactors and queries against the
-// real thing. The server is the one whose admin database
+// Package postgrestest gives each test its own empty PostgreSQL database,
+// for testing an application's projections, reactors and queries against
+// the real thing. The server is the one whose admin database
 // URDR_TEST_POSTGRES_URL names, or else a pgmem server
 // (github.com/shibukawa/pgmem, PostgreSQL running in memory) that the
 // test binary starts from the pgmem command on PATH and that ends with it.
 // Each Pool creates a database on the server and drops it when the test
 // ends, so tests can run in parallel.
-package pgtest
+package postgrestest
 
 import (
 	"bufio"

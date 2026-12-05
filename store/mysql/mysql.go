@@ -1,10 +1,10 @@
 // Package mysql is urdr's MySQL adapter: the default adapter
-// (store/sqlstore) in MySQL's dialect, on github.com/go-sql-driver/mysql.
+// (store/sql) in MySQL's dialect, on github.com/go-sql-driver/mysql.
 // It is made for MySQL 8.4, with InnoDB tables and one server taking the
 // writes.
 //
 // Events get their positions from AUTO_INCREMENT and their order from the
-// sequencer (see sqlstore), so nothing depends on the order transactions
+// sequencer (see store/sql), so nothing depends on the order transactions
 // commit in. MySQL's DDL commits the transaction it runs in, so a
 // projection's tables with WithSchema are rebuilt in a database of their
 // own beside the application's (urdr_rebuild_, digests of the two names
@@ -42,7 +42,7 @@ import (
 
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
-	"github.com/mashiro/urdr/store/sqlstore"
+	urdrsql "github.com/mashiro/urdr/store/sql"
 )
 
 //go:embed schema.sql
@@ -50,31 +50,31 @@ var schema string
 
 // Store stores urdr's events in MySQL.
 type Store struct {
-	*sqlstore.Store
+	*urdrsql.Store
 }
 
 var _ store.Store = (*Store)(nil)
 
 // Option configures Open and New. It is the default adapter's
-// (sqlstore.Option), so the options below are sqlstore's, under names a
+// (urdrsql.Option), so the options below are store/sql's, under names a
 // MySQL application imports from here.
-type Option = sqlstore.Option
+type Option = urdrsql.Option
 
 // WithSignal makes the store announce its changes through the signal,
 // and learn of the other processes' from it, in place of telling only
-// this process's Listen calls (sqlstore.WithSignal).
-func WithSignal(signal coord.Signal) Option { return sqlstore.WithSignal(signal) }
+// this process's Listen calls (urdrsql.WithSignal).
+func WithSignal(signal coord.Signal) Option { return urdrsql.WithSignal(signal) }
 
 // WithLeases makes the store take the leases of what one process at a
 // time should do (a reactor's partition, sequencing) from leases in place
 // of MySQL's named locks, which each keep a connection while held
-// (sqlstore.WithLeases).
-func WithLeases(leases coord.Leases) Option { return sqlstore.WithLeases(leases) }
+// (urdrsql.WithLeases).
+func WithLeases(leases coord.Leases) Option { return urdrsql.WithLeases(leases) }
 
 // WithSequenceAfter sets how long a process that is not the one
 // sequencing leaves its own committed events to that one before it
-// sequences them itself, 250 ms by default (sqlstore.WithSequenceAfter).
-func WithSequenceAfter(d time.Duration) Option { return sqlstore.WithSequenceAfter(d) }
+// sequences them itself, 250 ms by default (urdrsql.WithSequenceAfter).
+func WithSequenceAfter(d time.Duration) Option { return urdrsql.WithSequenceAfter(d) }
 
 // Open returns a Store on the database the data source name (as
 // github.com/go-sql-driver/mysql reads it) names, with the settings
@@ -157,7 +157,7 @@ func modeLiteral(value string) (string, error) {
 // New returns a Store on the database, whose connections are a
 // Connector's or set up as one's are; Migrate fails when they are not.
 func New(db *sql.DB, opts ...Option) *Store {
-	return &Store{sqlstore.New(db, Dialect, opts...)}
+	return &Store{urdrsql.New(db, Dialect, opts...)}
 }
 
 // Close closes the database.
@@ -201,19 +201,19 @@ func (s *Store) Migrate(ctx context.Context, also func(context.Context, *sql.Tx)
 }
 
 // Dialect is MySQL for urdr's default adapter.
-var Dialect sqlstore.Dialect = dialect{}
+var Dialect urdrsql.Dialect = dialect{}
 
 type dialect struct{}
 
 var (
-	_ sqlstore.Dialect   = dialect{}
-	_ sqlstore.Rebuilder = dialect{}
+	_ urdrsql.Dialect   = dialect{}
+	_ urdrsql.Rebuilder = dialect{}
 )
 
-// Rebind implements sqlstore.Dialect: MySQL's placeholders are ?.
+// Rebind implements urdrsql.Dialect: MySQL's placeholders are ?.
 func (dialect) Rebind(query string) string { return query }
 
-// Schema implements sqlstore.Dialect.
+// Schema implements urdrsql.Dialect.
 func (dialect) Schema() []string {
 	var stmts []string
 	for stmt := range strings.SplitSeq(schema, ";\n") {
@@ -224,16 +224,16 @@ func (dialect) Schema() []string {
 	return stmts
 }
 
-// TransactionalDDL implements sqlstore.Dialect.
+// TransactionalDDL implements urdrsql.Dialect.
 func (dialect) TransactionalDDL() bool { return false }
 
-// Now implements sqlstore.Dialect: the clock itself, not the statement's
+// Now implements urdrsql.Dialect: the clock itself, not the statement's
 // start. SYSDATE is in the session's time zone, which UNIX_TIMESTAMP
 // converts from: the connections' is UTC (Connector), where no hour
 // comes twice.
 func (dialect) Now() string { return `CAST(UNIX_TIMESTAMP(SYSDATE(6)) * 1000000 AS SIGNED)` }
 
-// InsertIgnore implements sqlstore.Dialect. It names the first column as
+// InsertIgnore implements urdrsql.Dialect. It names the first column as
 // what to leave as it is, rather than INSERT IGNORE, which also turns
 // other errors into warnings.
 func (dialect) InsertIgnore(insert string) string {
@@ -243,7 +243,7 @@ func (dialect) InsertIgnore(insert string) string {
 	return insert + ` ON DUPLICATE KEY UPDATE ` + column + ` = ` + column
 }
 
-// Upsert implements sqlstore.Dialect.
+// Upsert implements urdrsql.Dialect.
 func (dialect) Upsert(insert string, _, set []string) string {
 	sets := make([]string, len(set))
 	for i, c := range set {
@@ -252,8 +252,8 @@ func (dialect) Upsert(insert string, _, set []string) string {
 	return insert + ` AS new ON DUPLICATE KEY UPDATE ` + strings.Join(sets, ", ")
 }
 
-// Insert implements sqlstore.Dialect.
-func (dialect) Insert(ctx context.Context, q sqlstore.Querier, insert, _ string, args ...any) (int64, int64, error) {
+// Insert implements urdrsql.Dialect.
+func (dialect) Insert(ctx context.Context, q urdrsql.Querier, insert, _ string, args ...any) (int64, int64, error) {
 	res, err := q.ExecContext(ctx, insert, args...)
 	if err != nil {
 		return 0, 0, err
@@ -266,19 +266,19 @@ func (dialect) Insert(ctx context.Context, q sqlstore.Querier, insert, _ string,
 	return id, n, err
 }
 
-// IsUniqueViolation implements sqlstore.Dialect.
+// IsUniqueViolation implements urdrsql.Dialect.
 func (dialect) IsUniqueViolation(err error) bool {
 	var me *mysql.MySQLError
 	return errors.As(err, &me) && me.Number == 1062
 }
 
-// IsDeadlock implements sqlstore.Dialect.
+// IsDeadlock implements urdrsql.Dialect.
 func (dialect) IsDeadlock(err error) bool {
 	me := new(mysql.MySQLError)
 	return errors.As(err, &me) && me.Number == 1213
 }
 
-// IsTransient implements sqlstore.Dialect.
+// IsTransient implements urdrsql.Dialect.
 func (dialect) IsTransient(err error) bool {
 	if me := new(mysql.MySQLError); errors.As(err, &me) {
 		switch me.Number {
@@ -303,7 +303,7 @@ func (dialect) IsTransient(err error) bool {
 // names are the server's, not the database's, and at most 64 characters.
 const lockName = `CONCAT('urdr:', SHA2(CONCAT(DATABASE(), ':', ?), 224))`
 
-// Lock implements sqlstore.Dialect. It asks a second at a time, so that a
+// Lock implements urdrsql.Dialect. It asks a second at a time, so that a
 // wait ends with ctx rather than with the lock.
 func (d dialect) Lock(ctx context.Context, conn *sql.Conn, name string) error {
 	for {
@@ -314,7 +314,7 @@ func (d dialect) Lock(ctx context.Context, conn *sql.Conn, name string) error {
 	}
 }
 
-// TryLock implements sqlstore.Dialect.
+// TryLock implements urdrsql.Dialect.
 func (d dialect) TryLock(ctx context.Context, conn *sql.Conn, name string) (bool, error) {
 	return d.getLock(ctx, conn, name, 0)
 }
@@ -327,7 +327,7 @@ func (dialect) getLock(ctx context.Context, conn *sql.Conn, name string, seconds
 	return got.Int64 == 1, ctx.Err()
 }
 
-// Unlock implements sqlstore.Dialect.
+// Unlock implements urdrsql.Dialect.
 func (dialect) Unlock(ctx context.Context, conn *sql.Conn, name string) error {
 	var released sql.NullInt64
 	if err := conn.QueryRowContext(ctx, `SELECT RELEASE_LOCK(`+lockName+`)`, name).Scan(&released); err != nil {
@@ -339,7 +339,7 @@ func (dialect) Unlock(ctx context.Context, conn *sql.Conn, name string) error {
 	return nil
 }
 
-// Guard implements sqlstore.Dialect: the session's wait_timeout, which
+// Guard implements urdrsql.Dialect: the session's wait_timeout, which
 // ends a session that sends no statement for that long, in a transaction
 // or not, and so rolls its transaction back and releases its locks. The
 // session's own is kept in a variable of the session for Unguard.
@@ -351,7 +351,7 @@ func (dialect) Guard(ctx context.Context, conn *sql.Conn, d time.Duration) error
 	return err
 }
 
-// Unguard implements sqlstore.Dialect.
+// Unguard implements urdrsql.Dialect.
 func (dialect) Unguard(ctx context.Context, conn *sql.Conn) error {
 	_, err := conn.ExecContext(ctx, `SET SESSION wait_timeout = @urdr_wait_timeout`)
 	return err
@@ -373,11 +373,11 @@ func RebuildPrefix(database string) string {
 	return "urdr_rebuild_" + hex.EncodeToString(sum[:8]) + "_"
 }
 
-// Shadow implements sqlstore.Rebuilder: the shadow is a database beside
+// Shadow implements urdrsql.Rebuilder: the shadow is a database beside
 // the connection's, named RebuildPrefix of that one's name, a digest of
 // the projection's, and a number of its own. The databases of the
 // projection's earlier rebuilds, which have the first two, are dropped.
-func (dialect) Shadow(ctx context.Context, conn *sql.Conn, projection string) (sqlstore.Shadow, error) {
+func (dialect) Shadow(ctx context.Context, conn *sql.Conn, projection string) (urdrsql.Shadow, error) {
 	failed := func(err error) error {
 		return fmt.Errorf("mysql: making the database to rebuild %s in (the account needs CREATE and DROP on urdr_rebuild_%%): %w", projection, err)
 	}
@@ -422,22 +422,22 @@ func (dialect) Shadow(ctx context.Context, conn *sql.Conn, projection string) (s
 	return sh, nil
 }
 
-// Swapped implements sqlstore.Rebuilder.
-func (dialect) Swapped(ctx context.Context, q sqlstore.Querier, token string) (bool, error) {
+// Swapped implements urdrsql.Rebuilder.
+func (dialect) Swapped(ctx context.Context, q urdrsql.Querier, token string) (bool, error) {
 	var n int
 	err := q.QueryRowContext(ctx, `SELECT count(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?`,
 		marker(token)).Scan(&n)
 	return n > 0, err
 }
 
-// Forget implements sqlstore.Rebuilder.
-func (dialect) Forget(ctx context.Context, q sqlstore.Querier, token string) error {
+// Forget implements urdrsql.Rebuilder.
+func (dialect) Forget(ctx context.Context, q urdrsql.Querier, token string) error {
 	_, err := q.ExecContext(ctx, `DROP TABLE IF EXISTS `+quote(marker(token)))
 	return err
 }
 
-// Swaps implements sqlstore.Rebuilder.
-func (dialect) Swaps(ctx context.Context, q sqlstore.Querier) ([]string, error) {
+// Swaps implements urdrsql.Rebuilder.
+func (dialect) Swaps(ctx context.Context, q urdrsql.Querier) ([]string, error) {
 	prefix := marker("")
 	rows, err := q.QueryContext(ctx, `
 		SELECT table_name FROM information_schema.tables
@@ -463,7 +463,7 @@ type shadow struct {
 	main, name string
 }
 
-// Resume implements sqlstore.Shadow.
+// Resume implements urdrsql.Shadow.
 func (sh *shadow) Resume(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, `START TRANSACTION`)
 	return err
@@ -474,7 +474,7 @@ func (sh *shadow) Resume(ctx context.Context, tx *sql.Tx) error {
 // locks), during which it also holds back whatever uses them next.
 const swapWait = 30 * time.Second
 
-// Swap implements sqlstore.Shadow: one RENAME TABLE moves each old table
+// Swap implements urdrsql.Shadow: one RENAME TABLE moves each old table
 // into the shadow, each new one and the mark into the application's
 // database.
 //
@@ -528,7 +528,7 @@ func (sh *shadow) Swap(ctx context.Context, conn *sql.Conn, tables []string, tok
 	return err
 }
 
-// Close implements sqlstore.Shadow.
+// Close implements urdrsql.Shadow.
 func (sh *shadow) Close(ctx context.Context) error {
 	_, err := sh.conn.ExecContext(ctx, `DROP DATABASE IF EXISTS `+quote(sh.name))
 	return err

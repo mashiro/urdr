@@ -28,10 +28,10 @@ import (
 	"github.com/mashiro/urdr/store/mysql"
 	"github.com/mashiro/urdr/store/mysql/mysqltest"
 	"github.com/mashiro/urdr/store/postgres"
-	"github.com/mashiro/urdr/store/postgres/pgtest"
+	"github.com/mashiro/urdr/store/postgres/postgrestest"
+	urdrsql "github.com/mashiro/urdr/store/sql"
 	"github.com/mashiro/urdr/store/sqlite"
 	"github.com/mashiro/urdr/store/sqlite/sqlitetest"
-	"github.com/mashiro/urdr/store/sqlstore"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -298,9 +298,9 @@ func newCrashed(t *testing.T) *crashed {
 	case "mysql":
 		c.dsn = mysqltest.DSN(t)
 		c.db = mysqlOpen(t, c.dsn)
-		c.another = func() store.Store { return mysql.New(c.db, parts.sqlstore()...) }
+		c.another = func() store.Store { return mysql.New(c.db, parts.urdrsql()...) }
 	default:
-		pool := pgtest.Pool(t)
+		pool := postgrestest.Pool(t)
 		u, err := url.Parse(pool.Config().ConnString())
 		if err != nil {
 			t.Fatal(err)
@@ -310,7 +310,7 @@ func newCrashed(t *testing.T) *crashed {
 		if onDefault() {
 			c.db = stdlib.OpenDBFromPool(pool)
 			t.Cleanup(func() { _ = c.db.Close() })
-			c.another = func() store.Store { return sqlstore.New(c.db, postgres.Dialect, parts.sqlstore()...) }
+			c.another = func() store.Store { return urdrsql.New(c.db, postgres.Dialect, parts.urdrsql()...) }
 		} else {
 			c.db = postgres.New(pool).DB()
 			c.another = func() store.Store { return postgres.New(pool, parts.postgres()...) }
@@ -345,14 +345,14 @@ func childStore(ctx context.Context, dsn string) (store.Store, error) {
 		if err != nil {
 			return nil, err
 		}
-		return mysql.New(sql.OpenDB(translating{c}), parts.sqlstore()...), nil
+		return mysql.New(sql.OpenDB(translating{c}), parts.urdrsql()...), nil
 	}
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		return nil, err
 	}
 	if onDefault() {
-		return sqlstore.New(stdlib.OpenDBFromPool(pool), postgres.Dialect, parts.sqlstore()...), nil
+		return urdrsql.New(stdlib.OpenDBFromPool(pool), postgres.Dialect, parts.urdrsql()...), nil
 	}
 	return postgres.New(pool, parts.postgres()...), nil
 }

@@ -2,7 +2,7 @@
 // beside the database that holds the events: a Signal, which tells them
 // of each other's changes, and Leases, which give a piece of work to one
 // of them at a time. An adapter that takes them (store/postgres,
-// store/sqlstore, store/mysql) has its own on its database, and takes
+// store/sql, store/mysql) has its own on its database, and takes
 // another service's in their place; github.com/mashiro/urdr/coord/redis
 // is both on Redis.
 //
@@ -21,7 +21,7 @@ import (
 
 // Signal carries notices from the process that made a change to the
 // processes listening, for an adapter that takes one in place of its own
-// (postgres.WithSignal, mysql.WithSignal, sqlstore.WithSignal). It only
+// (postgres.WithSignal, mysql.WithSignal, store/sql's WithSignal). It only
 // makes them learn of the change sooner: it may lose a notice, repeat one
 // or bring it late, and may fail altogether, and the adapter then finds
 // the change the next time it looks at the database. Nothing a Signal
@@ -50,7 +50,8 @@ type Signal interface {
 // Leases gives the work a name stands for (a reactor's partition, the
 // sequencing of the events) to one process at a time as well as it can,
 // for an adapter that takes one in place of the locks of its database
-// sessions (postgres.WithLeases, mysql.WithLeases, sqlstore.WithLeases).
+// sessions (postgres.WithLeases, mysql.WithLeases, store/sql's
+// WithLeases).
 // A lease only saves work: two processes may each believe a lease is
 // theirs, as when one stalls for longer than its lease lasts, and an
 // adapter that takes Leases stays correct then, because what the work
@@ -105,7 +106,7 @@ const (
 	NoticeRequested
 	// NoticeCommitted: a transaction that appended events committed. It
 	// is for adapters that put events in order after they commit
-	// (sqlstore's sequencer), which announce NoticeEvents once they have;
+	// (store/sql's sequencer), which announce NoticeEvents once they have;
 	// an adapter's Listen does not pass it on.
 	NoticeCommitted
 )

@@ -1,4 +1,4 @@
--- The tables of urdr's default adapter (store/sqlstore) on PostgreSQL.
+-- The tables of urdr's default adapter (store/sql) on PostgreSQL.
 -- Times are Unix microseconds, and names, ids and keys compare byte by
 -- byte (COLLATE "C").
 

@@ -12,7 +12,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/internal/engine"
-	"github.com/mashiro/urdr/internal/reacttest"
+	"github.com/mashiro/urdr/internal/testreact"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -26,7 +26,7 @@ type Reacted struct {
 	// Skipped is the message of the error a handler gave up on the event
 	// with (urdr.Skip), or empty.
 	Skipped string
-	result  reacttest.Result
+	result  testreact.Result
 }
 
 // React runs the reactor's handlers of the stream's events on the event,
@@ -58,11 +58,11 @@ func React[S urdr.State[S, E], E proto.Message](t testing.TB, r *urdr.Reactor, s
 		t.Fatalf("encoding the event: %v", err)
 	}
 	m := e.Metadata
-	res := reacttest.React(t.Context(), r, stream, store.Record{
+	res := testreact.React(t.Context(), r, stream, store.Record{
 		Stream: store.StreamRef{ID: e.ID}, Version: e.Version, Position: e.Position, RecordedAt: e.RecordedAt, Data: data,
 		Metadata: store.Metadata{Command: m.Command, RunID: m.RunID, CausedBy: m.CausedBy, CorrelationID: m.CorrelationID, Actor: m.Actor},
 	}, o.rejections)
-	if errors.Is(res.Err, reacttest.ErrNoHandler) {
+	if errors.Is(res.Err, testreact.ErrNoHandler) {
 		t.Fatal(res.Err)
 	}
 	return Reacted{t: t, Err: res.Err, Skipped: res.Skipped, result: res}

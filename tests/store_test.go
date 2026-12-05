@@ -12,20 +12,25 @@ import (
 	urdrredis "github.com/mashiro/urdr/coord/redis"
 	"github.com/mashiro/urdr/coord/redis/redistest"
 	"github.com/mashiro/urdr/store/postgres"
-	"github.com/mashiro/urdr/store/sqlstore"
+	urdrsql "github.com/mashiro/urdr/store/sql"
 )
 
 // storeKind is the store the tests run on (URDR_TEST_STORE): sqlite,
-// sqlstore-postgres or mysql, or empty for the PostgreSQL adapter
+// sql-postgres or mysql, or empty for the PostgreSQL adapter
 // (postgres names it too). With -redis after it (postgres-redis,
-// mysql-redis, sqlstore-postgres-redis), the stores take their Signal
+// mysql-redis, sql-postgres-redis), the stores take their Signal
 // and Leases from coord/redis: see components.
+// It panics on another value, so that a misspelt store does not test
+// the PostgreSQL adapter instead.
 func storeKind() string {
 	kind := strings.TrimSuffix(os.Getenv("URDR_TEST_STORE"), "-redis")
-	if kind == "postgres" {
+	switch kind {
+	case "postgres":
 		return ""
+	case "", "sqlite", "sql-postgres", "mysql":
+		return kind
 	}
-	return kind
+	panic("URDR_TEST_STORE names no store: " + os.Getenv("URDR_TEST_STORE"))
 }
 
 // onRedis reports whether the tests' stores take their Signal and Leases
@@ -78,15 +83,15 @@ func (c components) postgres() []postgres.Option {
 	return opts
 }
 
-// sqlstore returns the default adapter's options for the components.
-func (c components) sqlstore() []sqlstore.Option {
-	var opts []sqlstore.Option
+// urdrsql returns the default adapter's options for the components.
+func (c components) urdrsql() []urdrsql.Option {
+	var opts []urdrsql.Option
 	signal, leases := c()
 	if signal != nil {
-		opts = append(opts, sqlstore.WithSignal(signal))
+		opts = append(opts, urdrsql.WithSignal(signal))
 	}
 	if leases != nil {
-		opts = append(opts, sqlstore.WithLeases(leases))
+		opts = append(opts, urdrsql.WithLeases(leases))
 	}
 	return opts
 }
@@ -95,8 +100,8 @@ func (c components) sqlstore() []sqlstore.Option {
 func onSQLite() bool { return storeKind() == "sqlite" }
 
 // onDefault reports whether the tests run on the default adapter
-// (store/sqlstore), on PostgreSQL or MySQL.
-func onDefault() bool { return storeKind() == "sqlstore-postgres" || storeKind() == "mysql" }
+// (store/sql), on PostgreSQL or MySQL.
+func onDefault() bool { return storeKind() == "sql-postgres" || storeKind() == "mysql" }
 
 // onMySQL reports whether the tests run on MySQL.
 func onMySQL() bool { return storeKind() == "mysql" }

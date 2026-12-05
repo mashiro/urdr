@@ -1,4 +1,4 @@
-package sqlstore
+package sql
 
 import (
 	"context"
@@ -289,7 +289,7 @@ func (s *Store) lockPlace(ctx context.Context, tx *sql.Tx, name string, rebuilds
 		}
 		made = made || n > 0
 	}
-	return 0, false, false, errors.New("sqlstore: the follower's row disappeared")
+	return 0, false, false, errors.New("store/sql: the follower's row disappeared")
 }
 
 // following runs fn in a transaction that holds the projection's or

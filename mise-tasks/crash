@@ -10,6 +10,6 @@ cd "$root"
 status=0
 go test -run '^TestCrashesUnderLoad$' -count=1 -v -timeout 0 ./tests || status=$?
 URDR_TEST_STORE=sqlite go test -run '^TestCrashesUnderLoad$' -count=1 -v -timeout 0 ./tests || status=$?
-URDR_TEST_STORE=sqlstore-postgres go test -run '^TestCrashesUnderLoad$' -count=1 -v -timeout 0 ./tests || status=$?
+URDR_TEST_STORE=sql-postgres go test -run '^TestCrashesUnderLoad$' -count=1 -v -timeout 0 ./tests || status=$?
 URDR_TEST_STORE=mysql go test -run '^TestCrashesUnderLoad$' -count=1 -v -timeout 0 ./tests || status=$?
 exit "$status"

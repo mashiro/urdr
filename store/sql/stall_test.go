@@ -1,4 +1,4 @@
-package sqlstore_test
+package sql_test
 
 import (
 	"bytes"
@@ -21,8 +21,8 @@ import (
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store/mysql/mysqltest"
 	"github.com/mashiro/urdr/store/postgres"
-	"github.com/mashiro/urdr/store/postgres/pgtest"
-	"github.com/mashiro/urdr/store/sqlstore"
+	"github.com/mashiro/urdr/store/postgres/postgrestest"
+	urdrsql "github.com/mashiro/urdr/store/sql"
 )
 
 // network makes the connections on which a statement containing its
@@ -154,21 +154,21 @@ func (c *hangingConn) Close() error {
 
 // postgresNetwork is a Store on a new PostgreSQL database whose
 // connections are the network's.
-func postgresNetwork(t *testing.T, n *network, opts ...pgtest.Option) *sqlstore.Store {
+func postgresNetwork(t *testing.T, n *network, opts ...postgrestest.Option) *urdrsql.Store {
 	t.Cleanup(n.release)
-	pool := pgtest.Pool(t, append([]pgtest.Option{pgtest.MaxConns(16), func(cfg *pgxpool.Config) {
+	pool := postgrestest.Pool(t, append([]postgrestest.Option{postgrestest.MaxConns(16), func(cfg *pgxpool.Config) {
 		cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
 			return n.dial((&net.Dialer{}).DialContext(ctx, network, addr))
 		}
 	}}, opts...)...)
 	db := stdlib.OpenDBFromPool(pool)
 	t.Cleanup(func() { _ = db.Close() })
-	return sqlstore.New(db, postgres.Dialect)
+	return urdrsql.New(db, postgres.Dialect)
 }
 
 // mysqlNetwork is a Store on a new MySQL database whose connections are
 // the network's.
-func mysqlNetwork(t *testing.T, n *network) *sqlstore.Store {
+func mysqlNetwork(t *testing.T, n *network) *urdrsql.Store {
 	t.Cleanup(n.release)
 	cfg, err := driver.ParseDSN(mysqltest.DSN(t))
 	if err != nil {
@@ -187,7 +187,7 @@ func mysqlNetwork(t *testing.T, n *network) *sqlstore.Store {
 
 // eachNetwork runs the test on every dialect, with a Store whose
 // connections are the network's.
-func eachNetwork(t *testing.T, test func(t *testing.T, s *sqlstore.Store, n *network)) {
+func eachNetwork(t *testing.T, test func(t *testing.T, s *urdrsql.Store, n *network)) {
 	t.Run("postgres", func(t *testing.T) {
 		t.Parallel()
 		n := newNetwork()
@@ -204,7 +204,7 @@ func eachNetwork(t *testing.T, test func(t *testing.T, s *sqlstore.Store, n *net
 // sequenced: it stops leaving them to that sequencer, and gives the
 // connection up.
 func TestEventsAreSequencedWhenTheSequencersConnectionHangs(t *testing.T) {
-	eachNetwork(t, func(t *testing.T, s *sqlstore.Store, n *network) {
+	eachNetwork(t, func(t *testing.T, s *urdrsql.Store, n *network) {
 		ctx := t.Context()
 		if err := s.Migrate(ctx, nil); err != nil {
 			t.Fatal(err)
@@ -272,7 +272,7 @@ func TestEventsAreSequencedWhenTheSequencersConnectionHangs(t *testing.T) {
 // releases the row.
 func TestEventsAreSequencedAfterASequencerWentAwayHoldingTheLog(t *testing.T) {
 	const mark = "FROM urdr_log WHERE id = 1 FOR UPDATE"
-	test := func(t *testing.T, s *sqlstore.Store, n *network) {
+	test := func(t *testing.T, s *urdrsql.Store, n *network) {
 		ctx := t.Context()
 		if err := s.Migrate(ctx, nil); err != nil {
 			t.Fatal(err)

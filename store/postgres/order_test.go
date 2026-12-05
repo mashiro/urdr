@@ -14,7 +14,7 @@ import (
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/store/postgres"
-	"github.com/mashiro/urdr/store/postgres/pgtest"
+	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
 // Many transactions take positions and commit in a random order while a
@@ -23,7 +23,7 @@ import (
 func TestBackgroundProjectionSeesEveryEventOnceInOrderUnderInterleavedCommits(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := postgres.New(pgtest.Pool(t))
+	store := postgres.New(postgrestest.Pool(t))
 	db := store.DB()
 	app := urdr.New(store)
 	accounts := urdr.NewStream[account, *testv1.AccountEvent](app, "account")

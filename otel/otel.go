@@ -1,12 +1,12 @@
-// Package urdrotel is urdr's OpenTelemetry extension. With it, an App sets
+// Package otel is urdr's OpenTelemetry extension. With it, an App sets
 // up the OpenTelemetry SDK when it starts serving, as the standard OTEL_*
 // environment variables say, traces and measures each RPC, and sends what
 // is logged through slog:
 //
-//	app := urdr.New(store, urdr.WithExtensions(urdrotel.New(urdrotel.WithServiceName("cart"))))
+//	app := urdr.New(store, urdr.WithExtensions(otel.New(otel.WithServiceName("cart"))))
 //
 // See docs/API.md §9.
-package urdrotel
+package otel
 
 import (
 	"cmp"
@@ -144,7 +144,7 @@ func (c *config) rpcInterceptor() connect.ServerInterceptor {
 	}
 	interceptor, err := otelconnect.NewServerInterceptor(append(opts, c.rpcOptions...)...)
 	if err != nil {
-		panic("urdrotel: otelconnect: " + err.Error())
+		panic("otel: otelconnect: " + err.Error())
 	}
 	return interceptor
 }
