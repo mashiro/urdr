@@ -41,7 +41,10 @@ subscriptions over Connect, and telemetry.
   up by the `urdrotel` extension.
 - **PostgreSQL, SQLite and MySQL** adapters behind one `store.Store`
   contract, with a default adapter in portable SQL (`store/sqlstore`) for
-  other SQL databases.
+  other SQL databases. What tells the processes of a change, and what
+  keeps a reactor to one process at a time, can be given to Redis
+  (`redisstore`); the database's transactions alone keep the data right,
+  so a Redis outage only slows things down.
 - **Types over conventions**: generics carry the stream's state, event
   union, command and response, so most wiring mistakes are compile errors
   ([docs/API.md §11](docs/API.md#11-what-the-compiler-checks)).
@@ -164,7 +167,7 @@ protovalidate's `validate.proto` is kept in `proto/buf/validate`, so buf
 fetches nothing; the first run still needs network access to fetch Go
 modules.
 
-The tools (Go, buf, golangci-lint, k6) are pinned in [mise.toml](mise.toml),
+The tools (Go, buf, golangci-lint, k6, MySQL, Redis) are pinned in [mise.toml](mise.toml),
 which also names the latest releases of
 [pgmem](https://github.com/shibukawa/pgmem) (PostgreSQL in memory, for the
 tests) and of the OpenTelemetry viewer
@@ -178,7 +181,8 @@ PostgreSQL. The `otelop-inspect` agent skill in
 | Task | What it does |
 | --- | --- |
 | `mise run check` | Every check below, in parallel |
-| `mise run test [packages]` | Runs the tests on PostgreSQL in memory (pgmem), then `./tests` again on SQLite, on the default adapter with PostgreSQL, and on MySQL (a throwaway `mysqld`) |
+| `mise run test [packages]` | Runs the tests on PostgreSQL in memory (pgmem), then `./tests` again on SQLite, on the default adapter with PostgreSQL, on MySQL (a throwaway `mysqld`), and with `redisstore`'s Signal and Leases in place of the adapters' own (`URDR_TEST_STORE=postgres-redis`, `mysql-redis`; a throwaway `redis-server`) |
+| `mise run test:redis [stores]` | Only the part of `test` that needs Redis: `redisstore`'s tests, and `./tests` with `redisstore`'s Signal and Leases (`postgres-redis` and `mysql-redis`, or the stores named) |
 | `mise run bench [flags]` | Runs the benchmarks in `tests/bench_test.go` on the Docker PostgreSQL (`db:up`) and on SQLite (not part of `check`); flags go to `go test`, e.g. `-bench=Execute -count=6` |
 | `mise run load [postgres\|sqlite] [flags]` | Starts the example on a fresh database of the Docker PostgreSQL and on SQLite (or the one named) and load-tests it over HTTP with k6 (`tests/load/cart.js`; not part of `check`); flags go to `k6 run`, e.g. `-e VUS=1,16 -e DURATION=1m` |
 | `mise run crash [rounds]` | Kills the application again and again (50 times by default) while it runs commands, reactions and timers, on the Docker PostgreSQL (both adapters), on SQLite and on MySQL, then checks that nothing was lost or done twice (`tests/crash_load_test.go`; not part of `check`) |
@@ -221,9 +225,9 @@ links no database driver.
 
 The repository is one Go module, `github.com/mashiro/urdr`, tagged
 `v0.x.y`. An application gets only the dependencies of the packages it
-imports: the database drivers and the OpenTelemetry SDK come with
-`postgres`, `sqlite`, `mysql` and `urdrotel`, and stay out of an application that
-does not import them.
+imports: the database drivers, the Redis client and the OpenTelemetry
+SDK come with `postgres`, `sqlite`, `mysql`, `redisstore` and `urdrotel`,
+and stay out of an application that does not import them.
 
 | Path | Contents |
 | --- | --- |
@@ -235,6 +239,7 @@ does not import them.
 | `sqlite/` | The SQLite adapter, with `sqlitetest` for tests |
 | `store/sqlstore/` | The default adapter, in portable SQL for a dialect |
 | `mysql/` | The MySQL adapter (the default adapter with MySQL's dialect), with `mysqltest` for tests |
+| `redisstore/` | A Signal and Leases on Redis for the adapters that take them, with `redistest` for tests |
 | `urdrotel/` | The OpenTelemetry extension |
 | `cmd/protoc-gen-urdr/` | The protoc plugin writing command wiring and event wrapping methods |
 | `admin/` | The web console, and the admin service from an application's database alone (`admin.Serve`) |

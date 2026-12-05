@@ -43,8 +43,8 @@ jobs:
             ${{ runner.os }}-${{ steps.tools.outputs.hash }}-${{ hashFiles('go.mod', 'go.sum', 'admin/web/package-lock.json') }}-
       # mise.toml's mysqld loads libaio, which the runner may not have.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libaio1t64
-      # The tests start PostgreSQL in memory (pgmem) and a throwaway
-      # mysqld, both from mise.toml.
+      # The tests start PostgreSQL in memory (pgmem), a throwaway mysqld
+      # and a throwaway redis-server, all from mise.toml.
       - run: mise run check
       - if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6

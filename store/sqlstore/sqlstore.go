@@ -21,13 +21,14 @@
 // they have read, whenever its transaction commits. Positions stay what
 // applications see: Reached and ReadAfter find a position's seq.
 //
-// A process that listens (Listen, which App.Run calls) holds a session
-// lock while it is the one that sequences: it does so as soon as a
-// transaction of its own commits, and looks for other processes' events
-// every sequencerPoll. A process that is not the one sequences its own
+// A process that listens (Listen, which App.Run calls) holds a lease (a
+// session lock, or one of the store's Leases: WithLeases) while it is
+// the one that sequences: it does so as soon as a transaction of its own
+// commits, or the store's Signal (WithSignal) tells it of another
+// process's, and looks for other processes' events every sequencerPoll. A process that is not the one sequences its own
 // events when they are still unnumbered after the store's delay
 // (WithSequenceAfter), and one that does not listen at all, at once. The
-// lock only saves work: the row lock of urdr_log is what keeps two
+// lease only saves work: the row lock of urdr_log is what keeps two
 // sequencers apart. A process whose sequencer has not come round for a
 // while, because the lock's connection hangs, does not leave its events
 // to it, and gives the connection up (sequencerTimeout).
@@ -52,8 +53,18 @@
 // events made it write: of two processes running the same follower, one
 // records the place and the other rolls back. A projection's transaction
 // locks its row first, so that the other waits rather than apply the same
-// events; a reactor holds a session lock while it reacts, which only
-// spares the other the reactions.
+// events; a reactor holds a lease while it reacts (a session lock, or one
+// of the store's Leases), which only spares the other the reactions.
+//
+// # Signal and leases
+//
+// Nothing is correct because of what happens outside a transaction of
+// the database. A store.Signal (WithSignal) carries notices between the
+// processes in place of each one's polls being the only way it learns of
+// the others' changes; the polls go on. store.Leases (WithLeases) take
+// the place of the session locks of reactors and of the sequencer. A
+// rebuild and Migrate keep their session locks, which they are correct
+// by.
 package sqlstore
 
 import (
@@ -67,6 +78,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mashiro/urdr/internal/relay"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -205,6 +217,10 @@ type Store struct {
 	d  Dialect
 
 	sequenceAfter time.Duration
+	// sender publishes to the Signal the store was given, and leaser asks
+	// the Leases it was given; nil without them.
+	sender *relay.Sender
+	leaser *relay.Leaser
 
 	rebinds sync.Map // statement, as written → as the database takes it
 
@@ -212,7 +228,7 @@ type Store struct {
 	// txs are the store's transactions running.
 	txs map[*sql.Tx]*txState
 	// listeners are the Listen calls running.
-	listeners map[*listener]struct{}
+	listeners map[*relay.Inbox]struct{}
 	// fallback is whether the timer that sequences this process's own
 	// events is set.
 	fallback bool
@@ -249,11 +265,33 @@ func WithSequenceAfter(d time.Duration) Option {
 	return func(s *Store) { s.sequenceAfter = d }
 }
 
+// WithSignal makes the store announce its changes through the signal,
+// and learn of the other processes' from it, in place of telling only
+// this process's Listen calls: with a signal that reaches every process,
+// such as redisstore.Signal, a process learns of another's changes at
+// once rather than on its next poll. The polls go on all the same, so a
+// signal that loses notices, or fails, only delays what they tell.
+func WithSignal(signal store.Signal) Option {
+	return func(s *Store) { s.sender = &relay.Sender{Signal: signal} }
+}
+
+// WithLeases makes the store take the leases of what one process at a
+// time should do (a reactor's partition, sequencing) from leases in
+// place of the database's session locks, which each keep a connection
+// while held. Leases only save work here: places are recorded
+// compare-and-set, so two processes that both hold a lease do the work
+// twice and record it once. While leases fails, or gives no answer
+// within a second, the store takes the database's locks. What is correct only while no one else does it (a
+// projection's rebuild, Migrate) keeps the database's locks.
+func WithLeases(leases store.Leases) Option {
+	return func(s *Store) { s.leaser = &relay.Leaser{Leases: leases} }
+}
+
 // New returns a Store on the database, which speaks the dialect. Its
 // connections run transactions at READ COMMITTED.
 func New(db *sql.DB, d Dialect, opts ...Option) *Store {
 	s := &Store{db: db, d: d, sequenceAfter: 250 * time.Millisecond,
-		txs: map[*sql.Tx]*txState{}, listeners: map[*listener]struct{}{}, committed: make(chan struct{}, 1)}
+		txs: map[*sql.Tx]*txState{}, listeners: map[*relay.Inbox]struct{}{}, committed: make(chan struct{}, 1)}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -480,7 +518,7 @@ func (s *Store) run(ctx context.Context, tx *sql.Tx, st *txState, fn func(*sql.T
 		delete(s.txs, tx)
 		s.mu.Unlock()
 		if committed {
-			s.broadcast(st.notices...)
+			s.announce(st.notices...)
 			if st.appended {
 				s.appended(ctx)
 			}
@@ -514,6 +552,33 @@ func (s *Store) withLock(ctx context.Context, name string, fn func(*sql.Conn) er
 		}
 	}()
 	return fn(conn)
+}
+
+// withLease runs fn on a connection of its own while the process holds
+// the named lease: the Leases' when the store has them, they answer and,
+// with within not zero, give the lease within it, or else the database's
+// session lock (withLock). Either only spares other processes the work.
+// lost is closed once a lease of the Leases may no longer be the
+// process's; it is nil under the database's lock.
+func (s *Store) withLease(ctx context.Context, name string, within time.Duration, fn func(conn *sql.Conn, lost <-chan struct{}) error) error {
+	locked := func(conn *sql.Conn) error { return fn(conn, nil) }
+	if s.leaser == nil {
+		return s.withLock(ctx, name, locked)
+	}
+	lease, ok, err := s.leaser.Acquire(ctx, name, within)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return s.withLock(ctx, name, locked)
+	}
+	defer relay.Release(ctx, lease)
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	return fn(conn, lease.Lost())
 }
 
 // guardAfter is how long the database lets a session that holds what

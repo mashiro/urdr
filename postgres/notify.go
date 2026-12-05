@@ -3,63 +3,50 @@ package postgres
 import (
 	"context"
 	"database/sql"
-	"log/slog"
-	"slices"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/mashiro/urdr/internal/relay"
 	"github.com/mashiro/urdr/store"
 )
 
 // Changes are announced once the transaction making them has committed,
-// with pg_notify in a transaction of its own, the announcements made while
-// one is being sent going together in the next. A transaction that
-// notifies holds a lock of the whole server from its commit until it is
-// durable, so notifying in each command's transaction would let one
-// command commit at a time, however many processes run them; the
-// announcing transaction writes nothing but its commit, which PostgreSQL
-// does not wait for the disk for.
+// through the store's Signal. The store's own is pg_notify in a
+// transaction of its own, the announcements made while one is being sent
+// going together in the next. A transaction that notifies holds a lock of
+// the whole server from its commit until it is durable, so notifying in
+// each command's transaction would let one command commit at a time,
+// however many processes run them; the announcing transaction writes
+// nothing but its commit, which PostgreSQL does not wait for the disk
+// for.
 //
 // A process that stops between a commit and its announcement, or fails to
-// send it, leaves the change unannounced; Listen also checks every
-// pollInterval whether any transaction ended, so that it is noticed all
-// the same.
+// send it, leaves the change unannounced, and a Signal may lose notices;
+// Listen also checks every pollInterval whether any transaction ended, so
+// that it is noticed all the same.
 
-// notices are what the store is to announce.
+// notices are what the store's transactions are to announce.
 type notices struct {
 	mu sync.Mutex
 	// txs are the store's transactions running, with what to announce
 	// once each commits.
 	txs map[*sql.Tx][]store.Notice
-	// unsent is what to announce next; sending, whether a goroutine is
-	// announcing.
-	unsent  []store.Notice
-	sending bool
 }
 
 func newNotices() notices {
 	return notices{txs: map[*sql.Tx][]store.Notice{}}
 }
 
-// payloads are the notifications' payloads, by notice; one this map does
-// not have, as from a transaction notifying by hand, is NoticeEvents.
-var payloads = map[store.Notice]string{
-	store.NoticeEvents:    payloadEvents,
-	store.NoticeAdvanced:  payloadAdvanced,
-	store.NoticeScheduled: payloadSchedule,
-	store.NoticeResumed:   payloadResumed,
-	store.NoticeRequested: payloadRequested,
-}
-
 // pollInterval is how often Listen checks whether a transaction ended
 // unannounced.
 const pollInterval = time.Second
 
-// sendTimeout bounds announcing.
-const sendTimeout = 10 * time.Second
-
 // later announces the notices once the transaction commits: one of the
-// store's (inTx, inConnTx), or else another, which notifies in it.
+// store's (inTx, inConnTx), or else another, which notifies in it when
+// the store's Signal is NOTIFY, and leaves the change to the listeners'
+// checks otherwise.
 func (s *Store) later(ctx context.Context, tx *sql.Tx, ns ...store.Notice) error {
 	s.notices.mu.Lock()
 	pending, ours := s.notices.txs[tx]
@@ -67,64 +54,21 @@ func (s *Store) later(ctx context.Context, tx *sql.Tx, ns ...store.Notice) error
 		s.notices.txs[tx] = append(pending, ns...)
 	}
 	s.notices.mu.Unlock()
-	if ours {
+	if ours || !s.notifies {
 		return nil
 	}
 	for _, n := range ns {
-		if _, err := tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, channel, payloads[n]); err != nil {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, channel, n.String()); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// announce notifies the processes listening, this one too, of the notices
+// announce tells the processes listening, this one too, of the notices
 // soon.
 func (s *Store) announce(ns ...store.Notice) {
-	if len(ns) == 0 {
-		return
-	}
-	n := &s.notices
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	for _, x := range ns {
-		if !slices.Contains(n.unsent, x) {
-			n.unsent = append(n.unsent, x)
-		}
-	}
-	if !n.sending {
-		n.sending = true
-		go s.send()
-	}
-}
-
-// send notifies the processes listening of what is unsent until nothing
-// is.
-func (s *Store) send() {
-	n := &s.notices
-	for {
-		n.mu.Lock()
-		ns := n.unsent
-		n.unsent = nil
-		if len(ns) == 0 {
-			n.sending = false
-			n.mu.Unlock()
-			return
-		}
-		n.mu.Unlock()
-		sent := make([]string, len(ns))
-		for i, x := range ns {
-			sent[i] = payloads[x]
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
-		_, err := s.db.ExecContext(ctx, `SELECT pg_notify($1, p) FROM unnest($2::text[]) AS p`, channel, sent)
-		cancel()
-		// Lost, as when the database is down or the store closed, the
-		// notices are made up for by the listeners' next poll.
-		if err != nil {
-			slog.Debug("urdr: announcing changes failed", "err", err)
-		}
-	}
+	s.sender.Send(ns...)
 }
 
 // begin registers the transaction, so that later keeps its notices.
@@ -182,20 +126,12 @@ func (s *Store) run(tx *sql.Tx, fn func(*sql.Tx) error) error {
 	return err
 }
 
-// Listen implements store.Store: changes are announced as their
-// notifications arrive, and any transaction having ended unannounced on
-// the next poll.
+// Listen implements store.Store: once the store's Signal is listening
+// (or has not come to within a second), changes are announced as the
+// Signal brings them, and any transaction having ended unannounced on the
+// next poll. A Signal that fails is listened to again later, while the
+// polls go on; Listen fails when the database does.
 func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
-	pooled, err := s.pool.Acquire(ctx)
-	if err != nil {
-		return err
-	}
-	// A listening connection must not go back to the pool.
-	conn := pooled.Hijack()
-	defer func() { _ = conn.Close(context.Background()) }()
-	if _, err := conn.Exec(ctx, "LISTEN "+channel); err != nil {
-		return err
-	}
 	snapshot := func(ctx context.Context) (string, error) {
 		var snap string
 		err := s.db.QueryRowContext(ctx, `SELECT pg_current_snapshot()::text`).Scan(&snap)
@@ -205,31 +141,22 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 	if err != nil {
 		return err
 	}
-	notify(store.NoticeListening)
-
 	wctx, stop := context.WithCancel(ctx)
-	arrived := make(chan string)
-	// polled is told when a transaction ended since the last poll; the
-	// poll waits on the pool, which notifications must not.
-	polled := make(chan struct{}, 1)
-	failed := make(chan error, 2)
-	var waiting sync.WaitGroup
-	waiting.Go(func() {
-		for {
-			n, err := conn.WaitForNotification(wctx)
-			if err != nil {
-				failed <- err
-				return
-			}
-			select {
-			case arrived <- n.Payload:
-			case <-wctx.Done():
-				failed <- wctx.Err()
-				return
-			}
+	defer stop()
+	inbox := relay.NewInbox()
+	// The Signal's notices do not wait on the pool, which the poll does.
+	// Listening is announced once the Signal is, so that what changes
+	// from then on is told of at once; a Signal that is not listening
+	// within a while is not waited for, the poll being there meanwhile.
+	listened := relay.Follow(wctx, s.sender.Signal, func(n store.Notice) {
+		if n != store.NoticeCommitted {
+			inbox.Add(n)
 		}
 	})
-	waiting.Go(func() {
+	failed := make(chan error, 1)
+	polled := make(chan struct{})
+	go func() {
+		defer close(polled)
 		tick := time.NewTicker(pollInterval)
 		defer tick.Stop()
 		for {
@@ -244,39 +171,82 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 				return
 			}
 			if snap != seen {
+				// A transaction ended: anything may have changed.
 				seen = snap
-				select {
-				case polled <- struct{}{}:
-				default: // already told
-				}
+				inbox.Add(store.NoticeListening)
 			}
 		}
-	})
-	// The connection is closed once nothing waits on it.
-	defer waiting.Wait()
-	defer stop()
+	}()
+	defer func() {
+		stop()
+		<-listened
+		<-polled
+	}()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
+	// From the snapshot on, a change is found by the poll at the latest.
+	notify(store.NoticeListening)
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case err := <-failed:
 			return err
-		case p := <-arrived:
-			notify(notice(p))
-		case <-polled:
-			// A transaction ended: anything may have changed.
-			notify(store.NoticeListening)
+		case <-inbox.Arrived:
+			for _, n := range inbox.Take() {
+				notify(n)
+			}
 		}
 	}
 }
 
-// notice is the notice a notification's payload stands for.
-func notice(payload string) store.Notice {
-	for n, p := range payloads {
-		if p == payload {
-			return n
+// notifier is the store's own Signal: NOTIFY and LISTEN on its database,
+// on a connection of the pool kept for listening.
+type notifier struct {
+	pool *pgxpool.Pool
+	db   *sql.DB
+}
+
+// Publish implements store.Signal, in a transaction of its own (see the
+// top of this file).
+func (n notifier) Publish(ctx context.Context, ns ...store.Notice) error {
+	sent := make([]string, len(ns))
+	for i, x := range ns {
+		sent[i] = x.String()
+	}
+	_, err := n.db.ExecContext(ctx, `SELECT pg_notify($1, p) FROM unnest($2::text[]) AS p`, channel, sent)
+	return err
+}
+
+// Listen implements store.Signal.
+func (n notifier) Listen(ctx context.Context, notify func(store.Notice)) error {
+	pooled, err := n.pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	// A listening connection must not go back to the pool.
+	conn := pooled.Hijack()
+	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := conn.Exec(ctx, "LISTEN "+channel); err != nil {
+		return err
+	}
+	notify(store.NoticeListening)
+	for {
+		got, err := conn.WaitForNotification(ctx)
+		if err != nil {
+			return err
 		}
+		notify(notice(got.Payload))
+	}
+}
+
+// notice is the notice a notification's payload stands for; one that
+// names none, as from a transaction notifying by hand, is NoticeEvents.
+func notice(payload string) store.Notice {
+	if n, ok := store.ParseNotice(payload); ok && n != store.NoticeListening {
+		return n
 	}
 	return store.NoticeEvents
 }

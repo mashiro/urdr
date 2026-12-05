@@ -25,14 +25,14 @@ const (
 // older than every running one: an event's transaction may commit after
 // one with a later position, and reading by position alone would pass it
 // over. It returns the events, each one's transaction id, whether
-// committed events are held back by a running transaction, and whether
-// from gave a place to read after.
+// committed events are held back by a running transaction, the place it
+// read after, and whether from gave one.
 //
 // It is one statement, so its read and its check for held events see one
 // snapshot, and the horizon is that snapshot's: a transaction in another
 // database ending between two statements would otherwise hide events from
 // both, and its end is not announced here.
-func readAfter(ctx context.Context, q querier, from string, limit int, arg any) ([]store.Record, []string, bool, bool, error) {
+func readAfter(ctx context.Context, q querier, from string, limit int, arg any) ([]store.Record, []string, bool, place, bool, error) {
 	// Every column of the batch is coalesced, so that a row with no event
 	// (position 0) scans: it carries held when there is nothing to read.
 	// The ORDER BY names b.tx_id, not the text output column tx_text.
@@ -46,7 +46,7 @@ func readAfter(ctx context.Context, q querier, from string, limit int, arg any) 
 				ORDER BY h.tx_id, h.position LIMIT 1) IS NOT NULL AS held
 			FROM (SELECT f.tx_id, f.position, pg_snapshot_xmin(pg_current_snapshot()) AS horizon FROM (`+from+`) AS f) AS f
 		)
-		SELECT f.held,
+		SELECT f.held, f.tx_id::text, f.position,
 			coalesce(b.tx_id::text, ''), coalesce(b.position, 0), coalesce(b.stream_type, ''), coalesce(b.stream_id, ''),
 			coalesce(b.version, 0), coalesce(b.recorded_at, 'epoch'), coalesce(b.data, ''), coalesce(b.event, ''),
 			coalesce(b.trace_context, ''), coalesce(b.command, ''), coalesce(b.run_id, ''), coalesce(b.caused_by, 0),
@@ -59,17 +59,18 @@ func readAfter(ctx context.Context, q querier, from string, limit int, arg any) 
 		) AS b ON true
 		ORDER BY b.tx_id, b.position`, limit, arg)
 	if err != nil {
-		return nil, nil, false, false, err
+		return nil, nil, false, place{}, false, err
 	}
 	defer func() { _ = rows.Close() }()
 	var records []store.Record
 	var txIDs []string
 	var held, found bool
+	var after place
 	var txID string
-	sc := newRecordScanner(&held, &txID)
+	sc := newRecordScanner(&held, &after.txID, &after.position, &txID)
 	for rows.Next() {
 		if err := sc.scan(rows); err != nil {
-			return nil, nil, false, false, err
+			return nil, nil, false, place{}, false, err
 		}
 		found = true
 		if sc.rec.Position == 0 {
@@ -79,9 +80,16 @@ func readAfter(ctx context.Context, q querier, from string, limit int, arg any) 
 		txIDs = append(txIDs, txID)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, false, false, err
+		return nil, nil, false, place{}, false, err
 	}
-	return records, txIDs, held, found, nil
+	return records, txIDs, held, after, found, nil
+}
+
+// place is a place in the order events are read in: the transaction id
+// and position of the last event before it, or zero for the beginning.
+type place struct {
+	txID     string
+	position int64
 }
 
 // ReadAfter implements store.Store.
@@ -89,7 +97,7 @@ func (s *Store) ReadAfter(ctx context.Context, position uint64, limit int) ([]st
 	if position > math.MaxInt64 {
 		return nil, false, store.ErrUnknownPosition
 	}
-	records, _, held, found, err := readAfter(ctx, s.db, positionFrom, limit, int64(position))
+	records, _, held, _, found, err := readAfter(ctx, s.db, positionFrom, limit, int64(position))
 	if err == nil && !found {
 		err = store.ErrUnknownPosition
 	}

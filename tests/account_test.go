@@ -75,8 +75,16 @@ func (a Account) Withdraw(_ context.Context, cmd *testv1.WithdrawRequest) ([]*te
 // testStore returns a fresh database for the test, and a way to open
 // stores on it, as URDR_TEST_STORE says: SQLite (sqlite), the default
 // adapter on PostgreSQL (sqlstore-postgres) or on MySQL (mysql), else the
-// PostgreSQL adapter.
+// PostgreSQL adapter; with -redis after it, with redisstore's Signal and
+// Leases.
 func testStore(t *testing.T, opts ...pgtest.Option) (*sql.DB, func() store.Store) {
+	t.Helper()
+	return testStoreWith(t, testComponents(t), opts...)
+}
+
+// testStoreWith is testStore with the stores' Signal and Leases, which
+// the SQLite adapter does not take.
+func testStoreWith(t *testing.T, c components, opts ...pgtest.Option) (*sql.DB, func() store.Store) {
 	t.Helper()
 	switch storeKind() {
 	case "sqlite":
@@ -85,13 +93,13 @@ func testStore(t *testing.T, opts ...pgtest.Option) (*sql.DB, func() store.Store
 	case "sqlstore-postgres":
 		db := stdlib.OpenDBFromPool(pgtest.Pool(t, opts...))
 		t.Cleanup(func() { _ = db.Close() })
-		return db, func() store.Store { return sqlstore.New(db, postgres.Dialect) }
+		return db, func() store.Store { return sqlstore.New(db, postgres.Dialect, c.sqlstore()...) }
 	case "mysql":
 		db := mysqlDB(t, opts...)
-		return db, func() store.Store { return mysql.New(db) }
+		return db, func() store.Store { return mysql.New(db, c.sqlstore()...) }
 	}
 	pool := pgtest.Pool(t, opts...)
-	return postgres.New(pool).DB(), func() store.Store { return postgres.New(pool) }
+	return postgres.New(pool).DB(), func() store.Store { return postgres.New(pool, c.postgres()...) }
 }
 
 // fixture is an app on a fresh database with the account stream, its
@@ -116,7 +124,13 @@ func newFixture(t *testing.T, opts ...urdr.Option) *fixture {
 // whose Run needs more connections than the default pool has.
 func newFixtureOn(t *testing.T, pgOpts []pgtest.Option, opts ...urdr.Option) *fixture {
 	t.Helper()
-	db, another := testStore(t, pgOpts...)
+	return newFixtureWith(t, testComponents(t), pgOpts, opts...)
+}
+
+// newFixtureWith is newFixtureOn with the stores' Signal and Leases.
+func newFixtureWith(t *testing.T, c components, pgOpts []pgtest.Option, opts ...urdr.Option) *fixture {
+	t.Helper()
+	db, another := testStoreWith(t, c, pgOpts...)
 	app := urdr.New(another(), opts...)
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	urdr.On(urdr.NewInline(app, "balances"), accounts, projectBalances)

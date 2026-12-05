@@ -21,6 +21,7 @@ import (
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/redisstore/redistest"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -153,7 +154,7 @@ func TestCrashesUnderLoad(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "commands")
 	for round := range rounds {
 		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^$")
-		cmd.Env = append(os.Environ(), envCrashAt+"="+crashUnderLoad, envCrashDB+"="+c.dsn, envCrashMails+"="+c.mails,
+		cmd.Env = append(os.Environ(), envCrashAt+"="+crashUnderLoad, envCrashDB+"="+c.dsn, envCrashMails+"="+c.mails, redistest.EnvURL+"="+c.redisURL, envRedisPrefix+"="+c.redisPrefix,
 			envCrashRound+"="+strconv.Itoa(round), envCrashLog+"="+logPath)
 		var out strings.Builder
 		cmd.Stdout, cmd.Stderr = &out, &out

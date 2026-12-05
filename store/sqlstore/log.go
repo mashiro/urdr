@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mashiro/urdr/internal/relay"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -437,16 +438,26 @@ func (s *Store) appended(ctx context.Context) {
 		}
 		return
 	}
-	select {
-	case s.committed <- struct{}{}:
-	default: // already told
-	}
+	s.wakeSequencer()
 	if s.sequencers.Load() > 0 && time.Now().UnixNano()-s.beat.Load() < int64(sequencerStale) {
 		return
+	}
+	// Another process's sequencer hears of the events through the Signal,
+	// when there is one, rather than find them on its next look.
+	if s.sender != nil {
+		s.sender.Send(store.NoticeCommitted)
 	}
 	// No process's sequencer, or this one's has not come round for a
 	// while (its connection may hang): the events are not left to it.
 	s.sequenceLater()
+}
+
+// wakeSequencer has this process's sequencer look for events now.
+func (s *Store) wakeSequencer() {
+	select {
+	case s.committed <- struct{}{}:
+	default: // already told
+	}
 }
 
 // sequenceLater sequences, after the store's delay, the events this
@@ -487,50 +498,97 @@ const (
 	sequencerStale   = time.Second
 )
 
-// sequencerLock names the session lock of the process that sequences.
+// sequencerLock names the lease of the process that sequences.
 const sequencerLock = "urdr:sequencer"
 
-// runSequencer sequences events while it holds the sequencer's lock, and
+// sequencerHold is the sequencer's lease while this process holds it:
+// one of the store's Leases, or the lock of a database session.
+type sequencerHold struct {
+	lease store.Lease
+	conn  *sql.Conn
+}
+
+// tryHold takes the sequencer's lease if it is free: from the store's
+// Leases when it has them and they answer, or else as the lock of a
+// database session, which a session whose client is gone does not keep
+// from the other processes (Dialect.Guard).
+func (s *Store) tryHold(ctx context.Context) *sequencerHold {
+	tctx, cancel := context.WithTimeout(ctx, sequencerTimeout)
+	defer cancel()
+	if s.leaser != nil {
+		if lease, held, asked := s.leaser.TryAcquire(tctx, sequencerLock); asked {
+			if !held {
+				return nil
+			}
+			return &sequencerHold{lease: lease}
+		}
+	}
+	c, err := s.db.Conn(ctx)
+	if err != nil {
+		return nil
+	}
+	ok, err := s.d.TryLock(tctx, c, sequencerLock)
+	if err == nil && ok {
+		err = s.d.Guard(tctx, c, guardAfter)
+	}
+	if err != nil {
+		discard(c)
+	}
+	if err != nil || !ok {
+		_ = c.Close()
+		return nil
+	}
+	return &sequencerHold{conn: c}
+}
+
+// release gives the lease up.
+func (h *sequencerHold) release(ctx context.Context) {
+	if h.lease != nil {
+		relay.Release(ctx, h.lease)
+		return
+	}
+	// Closed rather than unlocked: the session ending releases the lock,
+	// whatever state the connection is in.
+	discard(h.conn)
+	_ = h.conn.Close()
+}
+
+// lost reports whether the lease is known to be no longer this
+// process's.
+func (h *sequencerHold) lost() bool {
+	if h.lease == nil {
+		return false
+	}
+	select {
+	case <-h.lease.Lost():
+		return true
+	default:
+		return false
+	}
+}
+
+// runSequencer sequences events while it holds the sequencer's lease, and
 // tries to take it while it does not, until ctx ends.
 func (s *Store) runSequencer(ctx context.Context) {
-	var conn *sql.Conn
+	var hold *sequencerHold
 	release := func() {
-		if conn == nil {
+		if hold == nil {
 			return
 		}
 		s.sequencers.Add(-1)
-		// Closed rather than unlocked: the session ending releases the
-		// lock, whatever state the connection is in.
-		discard(conn)
-		_ = conn.Close()
-		conn = nil
+		hold.release(ctx)
+		hold = nil
 	}
 	defer release()
 	for {
-		if conn == nil {
-			if c, err := s.db.Conn(ctx); err == nil {
-				tctx, cancel := context.WithTimeout(ctx, sequencerTimeout)
-				ok, err := s.d.TryLock(tctx, c, sequencerLock)
-				if err == nil && ok {
-					// A session whose client is gone does not keep the
-					// lock from the other processes.
-					err = s.d.Guard(tctx, c, guardAfter)
-				}
-				cancel()
-				if err == nil && ok {
-					conn = c
-					s.beat.Store(time.Now().UnixNano())
-					s.sequencers.Add(1)
-				} else {
-					if err != nil {
-						discard(c)
-					}
-					_ = c.Close()
-				}
+		if hold == nil {
+			if hold = s.tryHold(ctx); hold != nil {
+				s.beat.Store(time.Now().UnixNano())
+				s.sequencers.Add(1)
 			}
 		}
 		wait := sequencerRetry
-		if conn != nil {
+		if hold != nil {
 			wait = sequencerPoll
 		}
 		t := time.NewTimer(wait)
@@ -542,16 +600,29 @@ func (s *Store) runSequencer(ctx context.Context) {
 			t.Stop()
 		case <-t.C:
 		}
-		if conn == nil {
+		if hold == nil {
 			continue
 		}
-		// The check runs on the lock's connection, so that losing the
-		// session, and with it the lock, is noticed. It is bounded: a
-		// connection that hangs (the network dropped without closing it)
-		// would otherwise keep the process from sequencing for good.
+		if hold.lost() {
+			release()
+			// The events this process left to its sequencer meanwhile
+			// are sequenced by whoever holds the lease now, or by this
+			// process after its delay.
+			s.sequenceLater()
+			continue
+		}
+		// The check runs on the lock's connection, when the lease is one,
+		// so that losing the session, and with it the lock, is noticed.
+		// It is bounded: a connection that hangs (the network dropped
+		// without closing it) would otherwise keep the process from
+		// sequencing for good.
+		var q Querier = s.db
+		if hold.conn != nil {
+			q = hold.conn
+		}
 		var pending bool
 		cctx, cancel := context.WithTimeout(ctx, sequencerTimeout)
-		err := s.row(cctx, conn, `
+		err := s.row(cctx, q, `
 			SELECT EXISTS (SELECT 1 FROM urdr_events
 			WHERE position > (SELECT low FROM urdr_log WHERE id = 1) AND seq IS NULL)`).Scan(&pending)
 		cancel()
@@ -572,15 +643,15 @@ func (s *Store) runSequencer(ctx context.Context) {
 			// the database takes its client for gone.
 			used := time.Now()
 			_, err := s.sequenceAll(ctx, time.Time{}, func() {
-				if conn == nil {
+				if hold == nil {
 					return
 				}
 				s.beat.Store(time.Now().UnixNano())
-				if time.Since(used) < guardAfter/4 {
+				if hold.conn == nil || time.Since(used) < guardAfter/4 {
 					return
 				}
 				pctx, cancel := context.WithTimeout(ctx, sequencerTimeout)
-				err := conn.PingContext(pctx)
+				err := hold.conn.PingContext(pctx)
 				cancel()
 				if err != nil {
 					release()
@@ -590,7 +661,7 @@ func (s *Store) runSequencer(ctx context.Context) {
 			if err != nil && ctx.Err() == nil {
 				slog.WarnContext(ctx, "urdr: sequencing failed; retrying", "err", err)
 			}
-			if conn != nil {
+			if hold != nil {
 				s.beat.Store(time.Now().UnixNano())
 			}
 		} else {

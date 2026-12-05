@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
@@ -25,6 +26,7 @@ import (
 	"github.com/mashiro/urdr/mysql/mysqltest"
 	"github.com/mashiro/urdr/postgres"
 	"github.com/mashiro/urdr/postgres/pgtest"
+	"github.com/mashiro/urdr/redisstore/redistest"
 	"github.com/mashiro/urdr/sqlite"
 	"github.com/mashiro/urdr/sqlite/sqlitetest"
 	"github.com/mashiro/urdr/store"
@@ -247,11 +249,19 @@ type crashed struct {
 	// dsn is the database's URL, or the SQLite file's path.
 	dsn   string
 	mails string
+	// redisURL and redisPrefix are the Redis server and the prefix of
+	// the stores' Signal and Leases, when they are redisstore's.
+	redisURL, redisPrefix string
 }
 
 func newCrashed(t *testing.T) *crashed {
 	t.Helper()
 	c := &crashed{mails: filepath.Join(t.TempDir(), "mails")}
+	parts := components(own)
+	if onRedis() {
+		c.redisURL, c.redisPrefix = redistest.URL(t), redistest.Prefix(t)
+		parts = redisComponents(redistest.Client(t), c.redisPrefix)
+	}
 	switch storeKind() {
 	case "sqlite":
 		c.dsn = filepath.Join(t.TempDir(), "urdr.db")
@@ -260,7 +270,7 @@ func newCrashed(t *testing.T) *crashed {
 	case "mysql":
 		c.dsn = mysqltest.DSN(t)
 		c.db = mysqlOpen(t, c.dsn)
-		c.another = func() store.Store { return mysql.New(c.db) }
+		c.another = func() store.Store { return mysql.New(c.db, parts.sqlstore()...) }
 	default:
 		pool := pgtest.Pool(t)
 		u, err := url.Parse(pool.Config().ConnString())
@@ -272,10 +282,10 @@ func newCrashed(t *testing.T) *crashed {
 		if onDefault() {
 			c.db = stdlib.OpenDBFromPool(pool)
 			t.Cleanup(func() { _ = c.db.Close() })
-			c.another = func() store.Store { return sqlstore.New(c.db, postgres.Dialect) }
+			c.another = func() store.Store { return sqlstore.New(c.db, postgres.Dialect, parts.sqlstore()...) }
 		} else {
 			c.db = postgres.New(pool).DB()
-			c.another = func() store.Store { return postgres.New(pool) }
+			c.another = func() store.Store { return postgres.New(pool, parts.postgres()...) }
 		}
 	}
 	// The child process finds the tables made.
@@ -291,6 +301,14 @@ func newCrashed(t *testing.T) *crashed {
 
 // childStore opens the store of a child process on its database.
 func childStore(ctx context.Context, dsn string) (store.Store, error) {
+	parts := components(own)
+	if onRedis() {
+		opts, err := redis.ParseURL(os.Getenv(redistest.EnvURL))
+		if err != nil {
+			return nil, err
+		}
+		parts = redisComponents(redis.NewClient(opts), os.Getenv(envRedisPrefix))
+	}
 	switch storeKind() {
 	case "sqlite":
 		return sqlite.Open(dsn)
@@ -299,16 +317,16 @@ func childStore(ctx context.Context, dsn string) (store.Store, error) {
 		if err != nil {
 			return nil, err
 		}
-		return mysql.New(sql.OpenDB(translating{c})), nil
+		return mysql.New(sql.OpenDB(translating{c}), parts.sqlstore()...), nil
 	}
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		return nil, err
 	}
 	if onDefault() {
-		return sqlstore.New(stdlib.OpenDBFromPool(pool), postgres.Dialect), nil
+		return sqlstore.New(stdlib.OpenDBFromPool(pool), postgres.Dialect, parts.sqlstore()...), nil
 	}
-	return postgres.New(pool), nil
+	return postgres.New(pool, parts.postgres()...), nil
 }
 
 // app is the application in the test's process, as it runs again after
@@ -322,7 +340,7 @@ func (c *crashed) app(bonusAfter time.Duration) *crashApp {
 func (c *crashed) crash(t *testing.T, at string) {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^$")
-	cmd.Env = append(os.Environ(), envCrashAt+"="+at, envCrashDB+"="+c.dsn, envCrashMails+"="+c.mails)
+	cmd.Env = append(os.Environ(), envCrashAt+"="+at, envCrashDB+"="+c.dsn, envCrashMails+"="+c.mails, redistest.EnvURL+"="+c.redisURL, envRedisPrefix+"="+c.redisPrefix)
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) {
