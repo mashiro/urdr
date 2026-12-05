@@ -13,8 +13,8 @@ function meta(name: string): string {
 }
 
 // served says how the console is served: by the application's admin
-// server ("embedded") or by urdr admin from the database ("standalone"),
-// and the urdr version of what serves it.
+// server ("embedded") or from the database alone by admin.Standalone
+// ("standalone"), and the urdr version of what serves it.
 export const served = {
 	mode: meta('urdr-mode'),
 	version: meta('urdr-version')

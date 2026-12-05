@@ -4,11 +4,11 @@
 // the events projections and reactors fail on, lists and retries skipped
 // events, lists the requests made, lists and cancels scheduled commands,
 // reads streams, events and a stream's state, and watches the events
-// appended, which the service decodes. urdr admin serves
-// AdminService itself from the application's database (admin.Standalone),
-// for the other commands to reach with --addr. urdr proto writes the protos
-// an application imports, so that its buf workspace needs no Buf Schema
-// Registry, and urdr new starts an application.
+// appended, which the service decodes. urdr proto writes the protos an
+// application imports, so that its buf workspace needs no Buf Schema
+// Registry, and urdr new starts an application. It links no database
+// driver: an application serves AdminService from its database alone with
+// admin.Serve, for the commands to reach with --addr.
 //
 // Usage:
 //
@@ -31,7 +31,6 @@
 //	watch [stream-type...]          the events of the stream types (all when none) among the --latest (10) latest, or after --after (a position), then each one appended, tab-separated, until interrupted or the server ends the watch (an error)
 //	proto <dir>                     writes urdr's protos (urdr/v1) and protovalidate's (buf/validate) into dir, for the application's buf workspace
 //	new <dir>                       starts an application in a new directory: a module (--module, the directory's name by default) with a service of tasks, its buf workspace and urdr's protos
-//	admin --db <url>                serves AdminService and the web console from the database (postgres://... or sqlite:<path>; $URDR_DATABASE_URL) at --listen (127.0.0.1:8090), answering for --allow-host names too (alone, when --listen is not loopback), recording requests as --actor (the OS user); --read-only refuses changes; --open opens a browser
 //
 // rebuild and retry request the work of a process running the projection
 // or reactor and wait until it finished, or with --no-wait print the
@@ -42,7 +41,7 @@
 //	--addr url                  the admin server's address; $URDR_ADDR, or http://localhost:9090
 //	--header, -H 'Name: value'  a request header, e.g. credentials for the admin server's interceptor; repeatable; Host sets the host
 //	--json                      prints what status, skipped, requests, scheduled, read, event and state show as JSON, and watch's events as JSON lines
-//	--timeout d                 gives up on the command after d (1m by default; 0 never); admin and watch run until interrupted
+//	--timeout d                 gives up on the command after d (1m by default; 0 never); watch runs until interrupted
 //
 // "urdr help" and "urdr <command> --help" show the usage.
 //
@@ -118,7 +117,7 @@ func (c *cli) command() *ucli.Command {
 				Usage: "a request header, e.g. credentials, as `'Name: value'`; repeatable; Host sets the request's host"},
 			&ucli.BoolFlag{Name: "json", Destination: &c.json, Usage: "print what status, skipped, requests, scheduled, read, event and state show as JSON, and watch's events as JSON lines"},
 			&ucli.DurationFlag{Name: "timeout", Value: time.Minute, Destination: &c.timeout,
-				Usage: "give up on the command after this `duration`; 0 (or less) never; admin and watch run until interrupted"},
+				Usage: "give up on the command after this `duration`; 0 (or less) never; watch runs until interrupted"},
 		},
 		Commands: []*ucli.Command{
 			{Name: "status", Usage: "how far each background projection and reactor is", Action: c.status},
@@ -191,7 +190,6 @@ func (c *cli) command() *ucli.Command {
 					&ucli.Uint64Flag{Name: "after", Usage: "show the events after this `position` instead of the latest, as an earlier watch showed it"},
 				},
 			},
-			c.adminCommand(),
 			c.protoCommand(),
 			c.newCommand(),
 		},

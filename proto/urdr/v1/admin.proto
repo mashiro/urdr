@@ -91,11 +91,11 @@ message StreamType {
   // The union's cases, in the order the oneof declares them.
   repeated string cases = 3;
   // When a process running the application last recorded it, for an
-  // application read from its database (urdr admin); unset when the
+  // application read from its database (admin.Standalone); unset when the
   // application serving AdminService registered it.
   google.protobuf.Timestamp last_seen_at = 4;
   // Whether ReadStream and GetEvent read its events: for an admin server,
-  // whether AdminStreams names it; for urdr admin, always.
+  // whether AdminStreams names it; for admin.Standalone, always.
   bool readable = 5;
 }
 
@@ -128,7 +128,7 @@ message Projection {
   // Whether it has WithSchema or WithReset, so that it can be rebuilt.
   bool rebuildable = 3;
   // When a process running the application last recorded it, for an
-  // application read from its database (urdr admin); unset when the
+  // application read from its database (admin.Standalone); unset when the
   // application serving AdminService registered it.
   google.protobuf.Timestamp last_seen_at = 4;
   // The types of the streams whose events it applies.
@@ -141,7 +141,7 @@ message Reactor {
   // How many partitions it runs in.
   uint32 partitions = 2;
   // When a process running the application last recorded it, for an
-  // application read from its database (urdr admin); unset when the
+  // application read from its database (admin.Standalone); unset when the
   // application serving AdminService registered it.
   google.protobuf.Timestamp last_seen_at = 3;
   // The types of the streams whose events it reacts to.
@@ -316,7 +316,8 @@ message Request {
   // projection had stopped on.
   uint64 position = 4;
   // Who requested it, as the admin server's interceptors named them
-  // (urdr.WithActor), or urdr admin's --actor.
+  // (urdr.WithActor), or as admin.Standalone authenticated or named them
+  // (admin.WithAuth, admin.WithActor).
   string actor = 5;
   RequestState state = 6;
   // Why it failed.

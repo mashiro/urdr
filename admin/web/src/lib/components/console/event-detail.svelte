@@ -24,7 +24,7 @@
 			{#if event.json}
 				<JsonView json={event.json} />
 				{#if !event.upcast && served.mode === 'standalone'}
-					<p class="text-muted-foreground text-xs">As stored: urdr admin reads events with the types the application recorded, and cannot upcast them.</p>
+					<p class="text-muted-foreground text-xs">As stored: the console reading the database alone reads events with the types the application recorded, and cannot upcast them.</p>
 				{/if}
 			{:else}
 				<p class="bg-muted text-muted-foreground rounded-md px-4 py-3">
