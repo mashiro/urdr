@@ -13,17 +13,17 @@ import (
 	"unicode/utf8"
 )
 
-// Store is what a database adapter implements: the components below,
-// each of which an adapter implements on its database.
+// Store is what a database adapter implements, made of one interface for
+// each component.
 type Store interface {
 	Database
 	Events
 	Log
 	Followers
 	Rebuild
-	Records
+	Overview
 	Timers
-	Requests
+	RequestQueue
 	Signal
 }
 
@@ -123,8 +123,9 @@ type Log interface {
 	ReadLatest(ctx context.Context, limit int) ([]Record, error)
 }
 
-// Followers moves projections and reactors along the log and records how
-// far each one is.
+// Followers moves projections and reactors along the log, records how far
+// each one is, what each fails on and the events each gave up on, and
+// carries out operators' answers to a failure.
 type Followers interface {
 	// Advance, in one transaction and exclusively for the projection: reads
 	// up to limit events after the projection's position, passes them to
@@ -213,36 +214,7 @@ type Followers interface {
 
 	// Progress reports how far the named projection or reactor is.
 	Progress(ctx context.Context, name string) (Progress, error)
-}
 
-// Rebuild empties a projection's tables and applies the events again.
-type Rebuild interface {
-	// Reset, in one transaction and exclusively for the projection: runs
-	// reset and forgets the projection's position, the events it skipped
-	// and its failure, so that it starts over from the first event, and
-	// announces NoticeResumed.
-	Reset(ctx context.Context, projection string, reset func(context.Context, *sql.Tx) error) error
-
-	// Replay, in one transaction that holds back appends until it ends
-	// and exclusively for the projection as Reset is: runs reset, then
-	// passes every event of the stream types to apply, in the order
-	// Advance reads them, a batch at a time.
-	Replay(ctx context.Context, projection string, types []string, reset func(context.Context, *sql.Tx) error, apply func(context.Context, *sql.Tx, []Record) error) error
-
-	// ProjectionVersion returns, in the transaction, the version of the
-	// projection's tables that SetProjectionVersion recorded, and whether
-	// one is recorded.
-	ProjectionVersion(ctx context.Context, tx *sql.Tx, projection string) (ProjectionVersion, bool, error)
-
-	// SetProjectionVersion records, in the transaction, the version of the
-	// projection's tables.
-	SetProjectionVersion(ctx context.Context, tx *sql.Tx, projection string, v ProjectionVersion) error
-}
-
-// Records keeps what operators look at: the events projections and
-// reactors gave up on, their failures, and what the applications
-// registered.
-type Records interface {
 	// Skip records, in a projection's or reactor's Advance transaction, an
 	// event it gave up on.
 	Skip(ctx context.Context, tx *sql.Tx, name string, position uint64, reason string) error
@@ -269,7 +241,37 @@ type Records interface {
 	// RequestResume by the actor that succeeded, at the failure's
 	// position, and announces NoticeResumed.
 	Resume(ctx context.Context, projection, actor string) error
+}
 
+// Rebuild records which version of a projection's tables is built, and
+// builds them again: it empties them and starts the projection over, or
+// applies every event to them at once.
+type Rebuild interface {
+	// Reset, in one transaction and exclusively for the projection: runs
+	// reset and forgets the projection's position, the events it skipped
+	// and its failure, so that it starts over from the first event, and
+	// announces NoticeResumed.
+	Reset(ctx context.Context, projection string, reset func(context.Context, *sql.Tx) error) error
+
+	// Replay, in one transaction that holds back appends until it ends
+	// and exclusively for the projection as Reset is: runs reset, then
+	// passes every event of the stream types to apply, in the order
+	// Advance reads them, a batch at a time.
+	Replay(ctx context.Context, projection string, types []string, reset func(context.Context, *sql.Tx) error, apply func(context.Context, *sql.Tx, []Record) error) error
+
+	// ProjectionVersion returns, in the transaction, the version of the
+	// projection's tables that SetProjectionVersion recorded, and whether
+	// one is recorded.
+	ProjectionVersion(ctx context.Context, tx *sql.Tx, projection string) (ProjectionVersion, bool, error)
+
+	// SetProjectionVersion records, in the transaction, the version of the
+	// projection's tables.
+	SetProjectionVersion(ctx context.Context, tx *sql.Tx, projection string, v ProjectionVersion) error
+}
+
+// Overview keeps what the applications registered and counts the events
+// stored lately, for a console that reads the database.
+type Overview interface {
 	// Register records the entries, in one transaction: an entry with the
 	// kind, name and digest of one already recorded updates its Version
 	// and LastSeenAt instead. Data, Digest and Version are the caller's;
@@ -342,10 +344,10 @@ type Timers interface {
 	Overdue(ctx context.Context) (int, error)
 }
 
-// Requests keeps the work requested of the processes running the
+// RequestQueue keeps the work requested of the processes running the
 // application (rebuilding a projection, retrying a skipped event) and
 // hands each one to one process.
-type Requests interface {
+type RequestQueue interface {
 	// Request records a request for the work r names (Kind, Name, Position
 	// and Actor), pending, returns its id, and announces NoticeRequested.
 	Request(ctx context.Context, r Request) (uint64, error)
@@ -378,8 +380,8 @@ type Requests interface {
 	PurgeRequests(ctx context.Context, age time.Duration) error
 }
 
-// Signal tells the processes what changed (events appended, requests made,
-// timers changed), so that they need not wait to poll for it.
+// Signal tells the processes what changed, as Notices, so that they need
+// not wait to poll for it.
 type Signal interface {
 	// Listen calls notify with NoticeListening once it is listening, then
 	// with what changed, until ctx ends or the connection fails.

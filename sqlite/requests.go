@@ -181,3 +181,11 @@ func requests(rows *sql.Rows, at int64) ([]store.Request, error) {
 	}
 	return out, rows.Err()
 }
+
+// recordDone records a request that succeeded as it was made.
+func recordDone(ctx context.Context, q querier, kind store.RequestKind, name string, position uint64, actor string) error {
+	at := now()
+	_, err := q.ExecContext(ctx, `INSERT INTO urdr_requests (kind, name, position, actor, requested_at, finished_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		string(kind), name, int64(position), actor, at, at)
+	return err
+}
