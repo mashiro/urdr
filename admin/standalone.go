@@ -1,7 +1,9 @@
-// Package admin operates an urdr application from its database alone,
-// without the application's code: Standalone serves AdminService from what
-// the application recorded there. The urdr command's admin subcommand
-// serves it.
+// Package admin serves urdr's web console: Console on an application's
+// admin server, and Standalone, which operates an application from its
+// database alone, without the application's code, serving AdminService
+// from what the application recorded there. Serve serves Standalone on an
+// address, for a small command of the application's own that opens its
+// store; the urdr command reaches it with --addr.
 package admin
 
 import (
@@ -27,7 +29,7 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// Option configures Standalone.
+// Option configures Standalone and Serve.
 type Option func(*config)
 
 type config struct {
@@ -74,8 +76,9 @@ func WithHosts(names ...string) Option {
 // behind a proxy that authenticates them and sends one of the names, so
 // that a browser opening its address does not reach it around the proxy.
 // It is not an access check, since any client can send one of the names:
-// let the network admit only the proxy. Standalone panics when no option
-// names a host.
+// let the network admit only the proxy. Serve requires it at an address
+// that is not a loopback one. Standalone panics when no option names a
+// host.
 func WithOnlyHosts(names ...string) Option {
 	return func(c *config) {
 		c.hosts = append(c.hosts, names...)
@@ -126,7 +129,7 @@ func Standalone(s store.Store, opts ...Option) http.Handler {
 	}
 	return adminsvc.AllowHosts(h, func(host string) bool {
 		return !c.named && adminsvc.Local(host) || adminsvc.Named(host, c.hosts)
-	}, "allow it with WithHosts or WithOnlyHosts (urdr admin --allow-host)")
+	}, "allow it with WithHosts or WithOnlyHosts")
 }
 
 // standalone is the application an AdminService reads from its database.
@@ -148,7 +151,7 @@ var _ adminsvc.App = (*standalone)(nil)
 // application's code, which a console reading the database alone does not
 // have.
 func (a *standalone) State(context.Context, string, string, uint64) (string, string, uint64, error) {
-	return "", "", 0, connect.Errorf(connect.CodeUnimplemented, "urdr admin reads the database alone: a stream's state is the application's code, which its admin server has")
+	return "", "", 0, connect.Errorf(connect.CodeUnimplemented, "this AdminService reads the database alone: a stream's state is the application's code, which its admin server has")
 }
 
 // Tail implements adminsvc.App, listening for appended events while it

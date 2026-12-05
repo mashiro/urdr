@@ -210,7 +210,7 @@ func TestAdminServiceListsAndCancelsScheduledCommands(t *testing.T) {
 		t.Errorf("requests = %v, want the unschedule by ops", rs)
 	}
 
-	// urdr admin decodes it with the descriptors Run recorded.
+	// admin.Standalone decodes it with the descriptors Run recorded.
 	run(t, f.app)
 	standalone := standaloneClient(t, f, admin.WithActor("cli"))
 	awaitRecorded(t, standalone)

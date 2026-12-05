@@ -274,8 +274,10 @@ server answers it at `/readyz` without credentials, for a load balancer
 or an orchestrator. The admin service
 returns the events it reads as JSON too, so that the `urdr` command and a
 console need no copy of the protos. The admin service can also be served
-without the application, by `urdr admin` from the database alone:
-everything it reports and does goes through the database already, and it
+without the application, from the database alone, by a small command of
+the application's own that opens its store (the `urdr` command links no
+database driver, so that a new adapter does not grow it): everything it
+reports and does goes through the database already, and it
 decodes the events with the descriptors the application's processes
 recorded there; a stream's state, which only the application's code folds,
 is the one thing it cannot show. It and the application's admin server

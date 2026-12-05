@@ -298,7 +298,7 @@ func (s *Store) SkipFailed(ctx context.Context, projection string, position uint
 
 // SkipReaction implements store.Store. It waits for a reaction of the
 // partition in progress in this process only: a reaction in another
-// process (urdr admin on the same file) that succeeds as the skip commits
+// process (admin.Serve on the same file) that succeeds as the skip commits
 // leaves the event listed as skipped although it was reacted to.
 func (s *Store) SkipReaction(ctx context.Context, reactor, partition string, position uint64, actor string) error {
 	// Waits for a reaction in progress, which may pass the event.

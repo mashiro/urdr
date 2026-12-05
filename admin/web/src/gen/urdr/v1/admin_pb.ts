@@ -125,7 +125,7 @@ export type StreamType = Message<"urdr.v1.StreamType"> & {
 
   /**
    * When a process running the application last recorded it, for an
-   * application read from its database (urdr admin); unset when the
+   * application read from its database (admin.Standalone); unset when the
    * application serving AdminService registered it.
    *
    * @generated from field: google.protobuf.Timestamp last_seen_at = 4;
@@ -134,7 +134,7 @@ export type StreamType = Message<"urdr.v1.StreamType"> & {
 
   /**
    * Whether ReadStream and GetEvent read its events: for an admin server,
-   * whether AdminStreams names it; for urdr admin, always.
+   * whether AdminStreams names it; for admin.Standalone, always.
    *
    * @generated from field: bool readable = 5;
    */
@@ -241,7 +241,7 @@ export type Projection = Message<"urdr.v1.Projection"> & {
 
   /**
    * When a process running the application last recorded it, for an
-   * application read from its database (urdr admin); unset when the
+   * application read from its database (admin.Standalone); unset when the
    * application serving AdminService registered it.
    *
    * @generated from field: google.protobuf.Timestamp last_seen_at = 4;
@@ -283,7 +283,7 @@ export type Reactor = Message<"urdr.v1.Reactor"> & {
 
   /**
    * When a process running the application last recorded it, for an
-   * application read from its database (urdr admin); unset when the
+   * application read from its database (admin.Standalone); unset when the
    * application serving AdminService registered it.
    *
    * @generated from field: google.protobuf.Timestamp last_seen_at = 3;
@@ -925,7 +925,8 @@ export type Request = Message<"urdr.v1.Request"> & {
 
   /**
    * Who requested it, as the admin server's interceptors named them
-   * (urdr.WithActor), or urdr admin's --actor.
+   * (urdr.WithActor), or as admin.Standalone authenticated or named them
+   * (admin.WithAuth, admin.WithActor).
    *
    * @generated from field: string actor = 5;
    */

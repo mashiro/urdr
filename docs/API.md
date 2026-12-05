@@ -1484,8 +1484,9 @@ urdr.AdminServer("127.0.0.1:9090", urdr.AdminStreams(carts), admin.Console("/"))
 ```
 
 `admin.Authenticate(auth)` makes the admin server serve only the users
-the `admin.Auth` authenticates, the console's files too, as `urdr admin
---auth` does (below): `admin.BasicAuth(operators, viewers)`,
+the `admin.Auth` authenticates, the console's files too, as
+`admin.WithAuth` does for the console served from the database alone
+(below): `admin.BasicAuth(operators, viewers)`,
 `admin.OIDCAuth(ctx, admin.OIDC{...})`, or `admin.AuthFunc(fn)` for an
 application that signs its users in itself, whose `fn` returns the
 `admin.User` (`Name`, `Operator`) a request comes from or answers the
@@ -1513,8 +1514,8 @@ The `urdr` command (`go install github.com/mashiro/urdr/cmd/urdr@latest`)
 calls it from a terminal, at `--addr` (or `$URDR_ADDR`; `localhost:9090`
 by default), sending the headers `--header` (`-H`) names (e.g. the
 credentials the admin server's interceptor checks), and gives up after
-`--timeout` (a minute; `--timeout 0` for a long rebuild; `watch` and
-`admin` run until interrupted). `rebuild` and `retry` wait until the
+`--timeout` (a minute; `--timeout 0` for a long rebuild; `watch` runs
+until interrupted). `rebuild` and `retry` wait until the
 request finished, or with `--no-wait` print its id; `requests` lists the
 requests, `scheduled` the scheduled commands and `unschedule <key>`
 cancels one. `streams` lists the streams of a type, those whose ids begin
@@ -1537,123 +1538,181 @@ urdr watch cart                      # the events as they are appended, of some 
 urdr --json -H 'Authorization: Bearer ...' status
 ```
 
-`urdr admin --db <url>` serves AdminService without the application, from
-its database (`postgres://...`, or `sqlite:<path>` for a file that exists;
-it neither creates nor migrates one, and refuses one not migrated), at
-`--listen` (`127.0.0.1:8090` by default) until interrupted, for the other
-commands' `--addr`, with the web console at `/`. It is
-`admin.Standalone(store, options...)`, an `http.Handler` for a server of
-your own (whose `BaseContext` ends the `WatchEvents` streams). Everything it reports and does goes through the database
-as the admin server's does: it lists what the processes recorded running
-the application, and `Application.version` is the latest process's. A
-running process records it again every ten minutes. A stream type,
-projection or reactor comes with when a process last recorded it
-(`last_seen_at`), in the version whose descriptor was first seen last of
-those recorded in the twenty minutes before that: while two versions run
-side by side it is usually the newer (not when the newer brings back an
-older descriptor), and after a rollback the older once the newer stops.
-One last recorded more than an hour before the latest recording is left
-out, as one a deploy removed or renamed: status no longer lists it,
-rebuilding it is NotFound, and the events of a stream type left out are
-not read. A union or a command is the version first seen last, which reads
-older events and commands too, and stays. While the application is down,
-what it last ran stays. It reads the events of every stream type with the
-descriptors recorded, in JSON without upcasting (`AdminEvent.upcast` is
-false), and gives no JSON for an event those descriptors cannot decode; so
-it shows the scheduled commands. A stream's state is the application's
-code, so `GetStreamState` is Unimplemented there. While a watch runs, it
-listens for appended events on one connection to the database for all of
-them. Rebuilds and retries are requests the application's processes run;
-they, and the resumes and skips it does itself, are recorded as requested
-by `--actor` (`admin.WithActor`; the user running the command by default),
-or by the user `--auth` authenticated. `--read-only`
-(`admin.WithReadOnly`) refuses rebuilding, resuming, skipping, retrying
-and canceling requests and scheduled commands with PermissionDenied.
-`--open` opens the console in a browser. It answers IP addresses and
-`localhost`; `--allow-host` (`admin.WithHosts`) names the hosts it answers
-too.
+`urdr.ServeReflection()` serves gRPC server reflection: the services
+served and the protos of every type compiled into the program, so that
+`grpcurl` and `buf curl` can call the services without a copy of the
+protos. Reflection
+streams both ways, so it needs HTTP/2 (`app.Serve` and the admin server
+speak it unencrypted). Its RPC goes through the interceptors like the
+others; serve it to those who may see every type, on the admin server:
+
+```go
+urdr.AdminServer("127.0.0.1:9090", urdr.AdminStreams(carts), urdr.ServeReflection())
+```
+
+### Serving the console from the database alone
+
+`admin.Standalone(store, options...)` serves AdminService and the web
+console (at `/`) without the application, from its database: an
+`http.Handler` for a server of your own (whose `BaseContext` ends the
+`WatchEvents` streams). `admin.Serve(ctx, addr, store, options...)`
+serves it at an address until `ctx` ends, as `app.Serve` serves: over
+HTTP/1.1 and unencrypted HTTP/2, with the requests ending with `ctx` (the
+console's watches too) and up to 10 seconds for those in flight. The
+`urdr` command reaches it with `--addr`. The command links no database
+driver, so that a new adapter does not grow it: the application serves
+the console from a small command of its own, which links the driver its
+adapter needs already. It opens its store without migrating it (`Migrate`
+is the application's), checks that the database is an urdr one, and
+serves until interrupted:
+
+```go
+// Command cart-admin serves the console from the cart's database, whether
+// the application runs or not.
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := serveConsole(ctx); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func serveConsole(ctx context.Context) error {
+	pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	s := postgres.New(pool) // sqlite.Open(path, sqlite.WithExisting()) for a SQLite file
+	if _, err := s.Registry(ctx); err != nil {
+		return fmt.Errorf("not a migrated urdr database, or not reachable: %w", err)
+	}
+	return admin.Serve(ctx, "127.0.0.1:8090", s, admin.WithActor(os.Getenv("USER")), admin.WithReadOnly())
+}
+```
 
 ```sh
-urdr admin --db postgres://ops@db.internal/cart --read-only --open
+go run ./cmd/cart-admin   # open http://127.0.0.1:8090/
 urdr --addr localhost:8090 status
 ```
 
-`--auth` names how it authenticates who uses it (`admin.WithAuth`):
-`basic` or `oidc`. `basic` is HTTP Basic authentication
-(`admin.BasicAuth(operators, viewers)`), which the browser asks for when
-it opens the console and the other commands send with
-`-H 'Authorization: Basic ...'`, against the users of the htpasswd files
-`--operators` and `--viewers` name, with their passwords hashed by bcrypt
-(`htpasswd -B`), read when it starts. It serves nothing, the console
-neither, to a request without a user's password (Unauthenticated, 401).
-The operators may do everything; the viewers are refused what
-`--read-only` refuses. The user is recorded as who requested what, so
-`--actor` is not given with it. The password goes with every request:
-serve it at a loopback address or behind a proxy that terminates TLS.
+`sqlite.WithExisting()` opens a SQLite file only if it exists, rather
+than create one. Everything the console reports and does goes through
+the database as the admin server's does: it lists what the processes
+recorded running the application, and `Application.version` is the latest
+process's. A running process records it again every ten minutes. A
+stream type, projection or reactor comes with when a process last
+recorded it (`last_seen_at`), in the version whose descriptor was first
+seen last of those recorded in the twenty minutes before that: while two
+versions run side by side it is usually the newer (not when the newer
+brings back an older descriptor), and after a rollback the older once the
+newer stops. One last recorded more than an hour before the latest
+recording is left out, as one a deploy removed or renamed: status no
+longer lists it, rebuilding it is NotFound, and the events of a stream
+type left out are not read. A union or a command is the version first
+seen last, which reads older events and commands too, and stays. While
+the application is down, what it last ran stays. It reads the events of
+every stream type with the descriptors recorded, in JSON without
+upcasting (`AdminEvent.upcast` is false), and gives no JSON for an event
+those descriptors cannot decode; so it shows the scheduled commands. A
+stream's state is the application's code, so `GetStreamState` is
+Unimplemented there. While a watch runs, it listens for appended events
+on one connection to the database for all of them. Rebuilds and retries
+are requests the application's processes run; they, and the resumes and
+skips it does itself, are recorded as requested by `admin.WithActor`'s
+name, or by the user `admin.WithAuth` authenticated. `admin.WithReadOnly()`
+refuses rebuilding, resuming, skipping, retrying and canceling requests
+and scheduled commands with PermissionDenied. At a loopback address it
+answers IP addresses and `localhost`; `admin.WithHosts(names...)` names
+the hosts it answers too.
 
-```sh
-htpasswd -B -c ops.htpasswd alice
-urdr admin --db postgres://urdr_admin@db.internal/cart --auth basic --operators ops.htpasswd --viewers viewers.htpasswd
+`admin.WithAuth(auth)` authenticates who uses it, with
+`admin.BasicAuth`, `admin.OIDCAuth` or `admin.AuthFunc`; `admin.Standalone`
+panics when `admin.WithActor` is given too, since the user it
+authenticates is recorded as who requested what.
+`admin.BasicAuth(operators, viewers)` is HTTP Basic authentication, which
+the browser asks for when it opens the console and the `urdr` command
+sends with `-H 'Authorization: Basic ...'`, against the users of the two
+htpasswd files (the path of either `""` for none), with their passwords
+hashed by bcrypt (`htpasswd -B`), read when it is called. It serves
+nothing, the console neither, to a request without a user's password
+(Unauthenticated, 401). The operators may do everything; the viewers are
+refused what `admin.WithReadOnly()` refuses. The password goes with every
+request: serve it at a loopback address or behind a proxy that
+terminates TLS.
+
+```go
+// htpasswd -B -c ops.htpasswd alice
+auth, err := admin.BasicAuth("ops.htpasswd", "viewers.htpasswd")
+if err != nil {
+	return err
+}
+return admin.Serve(ctx, "127.0.0.1:8090", s, admin.WithAuth(auth))
 ```
 
-`oidc` signs users in with an OpenID Connect provider
-(`admin.OIDCAuth(ctx, admin.OIDC{...})`), so that who may use it is
-managed there. `--oidc-issuer`, `--oidc-client-id`,
-`--oidc-client-secret` (or `$URDR_OIDC_CLIENT_SECRET`) and
-`--oidc-redirect-url` name the provider and the client registered there
-for it, whose redirect URL is a path of its own on it
-(`https://urdr-admin.example.com/oidc/callback`, with no query; neither
-it nor the paths it ends with from a `/` on, which a proxy stripping a
-prefix sends, may be one of the console's pages); `--oidc-scope` asks for a scope besides `openid`, `email` and
-`profile`. `--oidc-operators` and `--oidc-viewers` are rules
-`claim=value`, each matched by an ID token whose claim is the value or,
-for an array, holds it: an app role in Entra ID (`roles=urdr-operator`), a
-group in Okta or Keycloak (`groups=ops`, with the scope or mapper that
-puts the groups in the ID token), a Google Workspace domain
-(`hd=example.com`). A user matched by both operates; one matched by none
-is refused with 403 Forbidden once signed in, since anyone with an account
-at the provider can sign in. The user is named by the ID token's `email`,
-or its `preferred_username`, or its `sub`; an `email` the token says is
-not verified (`email_verified` false) names no one and matches no rule. A
-browser without a sign-in is sent to the redirect URL, which sends it to
-the provider, and back to the page it opened, also through a proxy that
-strips a prefix: the sign-in begins and ends on the redirect URL's host,
-where the cookies are, whatever host the browser opened the console on
-(`127.0.0.1` for `localhost`, as `--open` opens). The sign-in is kept
-for 8 hours in a cookie signed with a key derived from the client secret,
-so that every process serving the admin server with that provider, client
-and rules accepts it, and another admin server, on another port of the
-same host too, does not; the rules apply again at the next sign-in, so
-one the provider no longer matches is refused within 8 hours, and
-changing the rules ends every sign-in. Whoever has the client secret can
-make a sign-in, so keep the client to the admin servers. The cookies are sent over HTTPS
-alone when the redirect URL is `https`. An RPC without a sign-in is
-Unauthenticated, unless it sends an ID token the provider issued to the
-client, as the other commands do with
-`-H 'Authorization: Bearer <ID token>'`. It reads the provider's
-discovery document when it starts.
+`admin.OIDCAuth(ctx, admin.OIDC{...})` signs users in with an OpenID
+Connect provider, so that who may use the console is managed there.
+`Issuer`, `ClientID`, `ClientSecret` and `RedirectURL` name the provider
+and the client registered there for it, whose redirect URL is a path of
+its own on it (`https://urdr-admin.example.com/oidc/callback`, with no
+query; neither it nor the paths it ends with from a `/` on, which a proxy
+stripping a prefix sends, may be one of the console's pages); `Scopes`
+are scopes to ask for besides `openid`, `email` and `profile`.
+`Operators` and `Viewers` are rules `claim=value`, each matched by an ID
+token whose claim is the value or, for an array, holds it: an app role in
+Entra ID (`roles=urdr-operator`), a group in Okta or Keycloak
+(`groups=ops`, with the scope or mapper that puts the groups in the ID
+token), a Google Workspace domain (`hd=example.com`). A user matched by
+both operates; one matched by none is refused with 403 Forbidden once
+signed in, since anyone with an account at the provider can sign in. The
+user is named by the ID token's `email`, or its `preferred_username`, or
+its `sub`; an `email` the token says is not verified (`email_verified`
+false) names no one and matches no rule. A browser without a sign-in is
+sent to the redirect URL, which sends it to the provider, and back to the
+page it opened, also through a proxy that strips a prefix: the sign-in
+begins and ends on the redirect URL's host, where the cookies are,
+whatever host the browser opened the console on (`127.0.0.1` for
+`localhost`). The sign-in is kept for 8 hours in a cookie signed with a
+key derived from the client secret, so that every process serving the
+admin server with that provider, client and rules accepts it, and another
+admin server, on another port of the same host too, does not; the rules
+apply again at the next sign-in, so one the provider no longer matches is
+refused within 8 hours, and changing the rules ends every sign-in.
+Whoever has the client secret can make a sign-in, so keep the client to
+the admin servers. The cookies are sent over HTTPS alone when the
+redirect URL is `https`. An RPC without a sign-in is Unauthenticated,
+unless it sends an ID token the provider issued to the client, as the
+`urdr` command does with `-H 'Authorization: Bearer <ID token>'`. It
+reads the provider's discovery document when it is called.
 
-```sh
-export URDR_OIDC_CLIENT_SECRET=...
-urdr admin --db postgres://urdr_admin@db.internal/cart --listen :8090 --allow-host urdr-admin.example.com \
-  --auth oidc --oidc-issuer https://login.microsoftonline.com/<tenant>/v2.0 --oidc-client-id <client id> \
-  --oidc-redirect-url https://urdr-admin.example.com/oidc/callback \
-  --oidc-operators roles=urdr-operator --oidc-viewers roles=urdr-viewer
+```go
+auth, err := admin.OIDCAuth(ctx, admin.OIDC{
+	Issuer: "https://login.microsoftonline.com/<tenant>/v2.0", ClientID: "<client id>",
+	ClientSecret: os.Getenv("OIDC_CLIENT_SECRET"),
+	RedirectURL:  "https://urdr-admin.example.com/oidc/callback",
+	Operators:    []string{"roles=urdr-operator"},
+	Viewers:      []string{"roles=urdr-viewer"},
+})
+if err != nil {
+	return err
+}
+return admin.Serve(ctx, ":8090", s, admin.WithAuth(auth), admin.WithOnlyHosts("urdr-admin.example.com"))
 ```
 
-Without `--auth`, `urdr admin` has no access checks of its own, and
-whoever reaches it acts with its credentials to the database: it reads the
-events of every stream type, which may hold personal data, and does what
-it is asked to. Run it on an operator's machine, at a loopback address, or
-share it behind a proxy that authenticates who calls (an identity-aware
-proxy, oauth2-proxy), with the network letting only the proxy reach it.
-When `--listen` is not a loopback address, it answers only the host names
-`--allow-host` gives (`admin.WithOnlyHosts`), not IP addresses or
-`localhost`, so that a browser opening its address does not reach it
-around the proxy; give the name the proxy sends. That is no access check,
-since any client can send the name: only the network keeps others out.
-`--open` is for a loopback `--listen`. Connect it to PostgreSQL as a role
-that reads urdr's tables and writes only those it changes, not the
+Without `admin.WithAuth`, the console has no access checks of its own,
+and whoever reaches it acts with its credentials to the database: it
+reads the events of every stream type, which may hold personal data, and
+does what it is asked to. Serve it on an operator's machine, at a
+loopback address, or share it behind a proxy that authenticates who calls
+(an identity-aware proxy, oauth2-proxy), with the network letting only
+the proxy reach it. `admin.Serve` at an address that is not a loopback
+one (`:8090` listens on every interface) returns an error unless
+`admin.WithOnlyHosts(names...)` names the host names it answers, and then
+it answers them alone, not IP addresses or `localhost`, so that a browser
+opening its address does not reach it around the proxy; give the name the
+proxy sends. That is no access check, since any client can send the
+name: only the network keeps others out. Connect it to PostgreSQL as a
+role that reads urdr's tables and writes only those it changes, not the
 application's tables or the events:
 
 ```sql
@@ -1665,20 +1724,9 @@ GRANT INSERT ON urdr_skipped TO urdr_admin;                            -- skippi
 GRANT DELETE ON urdr_failures, urdr_schedule TO urdr_admin;            -- resuming, skipping, unscheduling
 ```
 
-```sh
-urdr admin --db postgres://urdr_admin@db.internal/cart --listen :8090 --allow-host urdr-admin.internal
-```
-
-`urdr.ServeReflection()` serves gRPC server reflection: the services
-served and the protos of every type compiled into the program, so that
-`grpcurl` and `buf curl` can call the services without a copy of the
-protos. Reflection
-streams both ways, so it needs HTTP/2 (`app.Serve` and the admin server
-speak it unencrypted). Its RPC goes through the interceptors like the
-others; serve it to those who may see every type, on the admin server:
-
 ```go
-urdr.AdminServer("127.0.0.1:9090", urdr.AdminStreams(carts), urdr.ServeReflection())
+// DATABASE_URL=postgres://urdr_admin@db.internal/cart
+return admin.Serve(ctx, ":8090", s, admin.WithOnlyHosts("urdr-admin.internal"))
 ```
 
 ## 10. The application
@@ -1872,10 +1920,10 @@ does not hold the one write lock; its commands commit on their own, and
 what it scheduled or skipped commits with the reactor's progress after it.
 Changes another process makes to the file are noticed
 by polling, so one process per file is the intended use. A reactor's lock
-is the process's: `urdr admin` on the file skipping an event the
-application is retrying at that moment can find the retry succeed as it
-skips, and then the event is listed as skipped although it was reacted
-to. Projections' SQL is the application's, in SQLite's dialect.
+is the process's: the console served from the file (`admin.Serve`)
+skipping an event the application is retrying at that moment can find
+the retry succeed as it skips, and then the event is listed as skipped
+although it was reacted to. Projections' SQL is the application's, in SQLite's dialect.
 
 Options on `urdr.New`, each with a default:
 
@@ -2003,9 +2051,9 @@ and `urdrotel`.
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `WithActor`, `WithIDs`, `React`, `Reacted`, `ReactOption`, `Rejecting`, `Sent`, `ThenSent`, `Scheduled`, `Canceled`, `Run`, `RunContext`, `Settle` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode`, `IdempotencyKey` |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
-| `github.com/mashiro/urdr/cmd/urdr` | The `urdr` command, operating an application through `AdminService`, `urdr admin` serving it from the database (§9), `urdr proto` writing the protos an application imports (§3), and `urdr new` starting an application (above §1) |
+| `github.com/mashiro/urdr/cmd/urdr` | The `urdr` command, operating an application through `AdminService` (it links no database driver), `urdr proto` writing the protos an application imports (§3), and `urdr new` starting an application (above §1) |
 | `github.com/mashiro/urdr/proto` | urdr's protos and protovalidate's, embedded for `urdr proto`: `Files` |
-| `github.com/mashiro/urdr/admin` | The web console: `Console`, `ConsoleHandler`; `AdminService` and the console from an application's database alone: `Standalone`, `Option`, `WithActor`, `WithAuth`, `WithHosts`, `WithOnlyHosts`, `WithReadOnly`; authentication on either: `Auth`, `BasicAuth`, `OIDCAuth`, `OIDC`, `AuthFunc`, `User`, `Authenticate` (§9) |
+| `github.com/mashiro/urdr/admin` | The web console: `Console`, `ConsoleHandler`; `AdminService` and the console from an application's database alone: `Standalone`, `Serve`, `Option`, `WithActor`, `WithAuth`, `WithHosts`, `WithOnlyHosts`, `WithReadOnly`; authentication on either: `Auth`, `BasicAuth`, `OIDCAuth`, `OIDC`, `AuthFunc`, `User`, `Authenticate` (§9) |
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
 | `github.com/mashiro/urdr/internal/adminsvc` | `AdminService` over a store, shared by the admin server and `admin.Standalone` |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService`, `AdminService` and the options |

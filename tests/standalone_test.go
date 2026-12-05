@@ -21,7 +21,8 @@ import (
 )
 
 // standaloneClient serves admin.Standalone on the fixture's database,
-// opened again as urdr admin would, and returns its client.
+// opened again as an application's command serving admin.Serve would,
+// and returns its client.
 func standaloneClient(t *testing.T, f *fixture, opts ...admin.Option) urdrv1connect.AdminServiceClient {
 	t.Helper()
 	srv := httptest.NewServer(admin.Standalone(f.another(), opts...))

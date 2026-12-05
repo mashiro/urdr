@@ -212,14 +212,10 @@ Without the `OTEL_*_EXPORTER=none` variables it sends traces, metrics and
 logs over OTLP to `OTEL_EXPORTER_OTLP_ENDPOINT`; `otelop start` runs
 otelop on the default OTLP ports and shows them at http://127.0.0.1:4319/.
 Its admin server serves the web console at http://127.0.0.1:9090/.
-`urdr admin` serves the same console from the database alone, while the
-example runs or not:
-
-```sh
-mise run build
-./bin/urdr admin --db 'postgres://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable'
-# open http://127.0.0.1:8090/
-```
+`admin.Serve` serves the same console from the database alone, while the
+application runs or not, in a small command of the application's own
+that opens its store ([docs/API.md](docs/API.md) §9); the `urdr` command
+links no database driver.
 
 ## Repository layout
 
@@ -241,9 +237,9 @@ does not import them.
 | `mysql/` | The MySQL adapter (the default adapter with MySQL's dialect), with `mysqltest` for tests |
 | `urdrotel/` | The OpenTelemetry extension |
 | `cmd/protoc-gen-urdr/` | The protoc plugin writing command wiring and event wrapping methods |
-| `admin/` | The web console, and the admin service from an application's database alone (`urdr admin`) |
+| `admin/` | The web console, and the admin service from an application's database alone (`admin.Serve`) |
 | `admin/web/` | The console's source: SvelteKit and shadcn-svelte, built into `admin/dist` (committed, embedded) |
-| `cmd/urdr/` | The `urdr` command, operating an application through its admin service, and writing the protos an application imports |
+| `cmd/urdr/` | The `urdr` command, operating an application through its admin service (it links no database driver), writing the protos an application imports, and starting an application |
 | `internal/engine/` | Command execution, following events, timers |
 | `proto/urdr/v1/` | urdr's protos: options, `EventService`, `AdminService` |
 | `proto/buf/validate/` | protovalidate's `validate.proto` (Apache-2.0), which urdr and applications import |

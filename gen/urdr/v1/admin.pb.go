@@ -509,11 +509,11 @@ type StreamType_builder struct {
 	// The union's cases, in the order the oneof declares them.
 	Cases []string
 	// When a process running the application last recorded it, for an
-	// application read from its database (urdr admin); unset when the
+	// application read from its database (admin.Standalone); unset when the
 	// application serving AdminService registered it.
 	LastSeenAt *timestamppb.Timestamp
 	// Whether ReadStream and GetEvent read its events: for an admin server,
-	// whether AdminStreams names it; for urdr admin, always.
+	// whether AdminStreams names it; for admin.Standalone, always.
 	Readable bool
 }
 
@@ -829,7 +829,7 @@ type Projection_builder struct {
 	// Whether it has WithSchema or WithReset, so that it can be rebuilt.
 	Rebuildable bool
 	// When a process running the application last recorded it, for an
-	// application read from its database (urdr admin); unset when the
+	// application read from its database (admin.Standalone); unset when the
 	// application serving AdminService registered it.
 	LastSeenAt *timestamppb.Timestamp
 	// The types of the streams whose events it applies.
@@ -946,7 +946,7 @@ type Reactor_builder struct {
 	// How many partitions it runs in.
 	Partitions uint32
 	// When a process running the application last recorded it, for an
-	// application read from its database (urdr admin); unset when the
+	// application read from its database (admin.Standalone); unset when the
 	// application serving AdminService registered it.
 	LastSeenAt *timestamppb.Timestamp
 	// The types of the streams whose events it reacts to.
@@ -2926,7 +2926,8 @@ type Request_builder struct {
 	// projection had stopped on.
 	Position uint64
 	// Who requested it, as the admin server's interceptors named them
-	// (urdr.WithActor), or urdr admin's --actor.
+	// (urdr.WithActor), or as admin.Standalone authenticated or named them
+	// (admin.WithAuth, admin.WithActor).
 	Actor string
 	State RequestState
 	// Why it failed.

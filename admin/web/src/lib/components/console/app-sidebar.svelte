@@ -49,7 +49,7 @@ beside each page. -->
 			<span class="bg-primary text-primary-foreground grid size-8 place-items-center rounded-lg font-semibold">u</span>
 			<span class="flex min-w-0 flex-col leading-tight">
 				<span class="font-semibold">urdr console</span>
-				<span class="text-muted-foreground text-xs">{served.mode === 'standalone' ? 'urdr admin' : 'admin server'}</span>
+				<span class="text-muted-foreground text-xs">{served.mode === 'standalone' ? 'from the database' : 'admin server'}</span>
 			</span>
 			<Tooltip.Root>
 				<Tooltip.Trigger class="ms-auto">
