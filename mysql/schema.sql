@@ -1,7 +1,9 @@
 -- urdr's tables on MySQL, for the default adapter (store/sqlstore). Times
 -- are Unix microseconds. Names, ids and keys compare byte by byte and
 -- with their trailing spaces (utf8mb4_0900_bin), and are sized so that
--- their indexes stay under InnoDB's 3072 bytes.
+-- their indexes stay under InnoDB's 3072 bytes (768 characters); the
+-- connections' strict sql_mode refuses a longer value. Every table has a
+-- primary key (sql_require_primary_key).
 
 CREATE TABLE IF NOT EXISTS urdr_events (
     position BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -65,7 +67,7 @@ CREATE TABLE IF NOT EXISTS urdr_resumes (
 ) ENGINE = InnoDB;
 
 CREATE TABLE IF NOT EXISTS urdr_commands (
-    command_key VARCHAR(700) NOT NULL PRIMARY KEY,
+    command_key VARCHAR(768) NOT NULL PRIMARY KEY,
     stream_type VARCHAR(128) NOT NULL,
     stream_id VARCHAR(512) NOT NULL,
     command VARCHAR(512) NOT NULL,
@@ -166,7 +168,7 @@ CREATE TABLE IF NOT EXISTS urdr_requests (
     kind VARCHAR(32) NOT NULL,
     -- The projection's or reactor's name, or the key of the command
     -- unscheduled.
-    name VARCHAR(700) NOT NULL,
+    name VARCHAR(768) NOT NULL,
     -- The event to retry, or the one the projection had stopped on.
     position BIGINT NOT NULL DEFAULT 0,
     actor TEXT NOT NULL,
@@ -182,7 +184,7 @@ CREATE TABLE IF NOT EXISTS urdr_requests (
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_bin;
 
 CREATE TABLE IF NOT EXISTS urdr_schedule (
-    command_key VARCHAR(700) NOT NULL PRIMARY KEY,
+    command_key VARCHAR(768) NOT NULL PRIMARY KEY,
     command VARCHAR(512) NOT NULL,
     data LONGBLOB NOT NULL,
     due_at BIGINT NOT NULL,
@@ -198,7 +200,7 @@ CREATE TABLE IF NOT EXISTS urdr_schedule (
     actor TEXT NOT NULL,
     -- The reactor's timer the command is scheduled under; NULL for one a
     -- request scheduled.
-    timer VARCHAR(700),
+    timer VARCHAR(768),
     UNIQUE KEY urdr_schedule_timer (timer),
     KEY urdr_schedule_next ((coalesce(retry_at, due_at)))
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_bin;
@@ -208,7 +210,7 @@ CREATE TABLE IF NOT EXISTS urdr_schedule (
 -- before it is ignored, so that reacting to an event again does not undo
 -- a later one.
 CREATE TABLE IF NOT EXISTS urdr_timers (
-    timer VARCHAR(700) NOT NULL PRIMARY KEY,
+    timer VARCHAR(768) NOT NULL PRIMARY KEY,
     seq BIGINT NOT NULL,
     position BIGINT NOT NULL
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_bin;

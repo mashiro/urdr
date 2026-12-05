@@ -44,18 +44,118 @@ func count(t *testing.T, s *mysql.Store, query string, args ...any) int {
 	return n
 }
 
-func TestMigrateRefusesAnotherIsolationLevel(t *testing.T) {
+// Migrate refuses connections that are not set up as Connector's are,
+// each for what the store would get wrong on them.
+func TestMigrateRefusesOtherSettings(t *testing.T) {
 	t.Parallel()
-	dsn := mysqltest.DSN(t)
-	// As an application that opens the database without mysql.Open.
-	db, err := sql.Open("mysql", dsn)
+	for name, c := range map[string]struct {
+		set  func(*driver.Config)
+		want string
+	}{
+		"isolation":  {func(cfg *driver.Config) { delete(cfg.Params, "transaction_isolation") }, "READ-COMMITTED"},
+		"time zone":  {func(cfg *driver.Config) { cfg.Params["time_zone"] = "'+09:00'" }, "time_zone"},
+		"sql_mode":   {func(cfg *driver.Config) { cfg.Params["sql_mode"] = "'NO_ENGINE_SUBSTITUTION'" }, "sql_mode"},
+		"charset":    {func(cfg *driver.Config) { cfg.Params["charset"] = "latin1" }, "character set"},
+		"found rows": {func(cfg *driver.Config) { cfg.ClientFoundRows = true }, "clientFoundRows"},
+		"as needed":  {func(*driver.Config) {}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := driver.ParseDSN(mysqltest.DSN(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// As an application that opens the database without
+			// mysql.Open, with what the store needs.
+			cfg.Params = map[string]string{"transaction_isolation": "'READ-COMMITTED'", "time_zone": "'+00:00'"}
+			c.set(cfg)
+			db, err := sql.Open("mysql", cfg.FormatDSN())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+			err = mysql.New(db).Migrate(t.Context(), nil)
+			switch {
+			case c.want == "" && err != nil:
+				t.Fatalf("Migrate = %v", err)
+			case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+				t.Fatalf("Migrate = %v, want it refused for its %s", err, c.want)
+			}
+		})
+	}
+}
+
+// Connector sets what the store needs whatever the data source name
+// says: the time zone (the database's clock is converted from it), the
+// strict sql_mode (a value longer than its column is refused, not cut)
+// and the count of rows changed (a statement that changes nothing
+// reports none).
+func TestConnectorSetsWhatTheStoreNeeds(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cfg, err := driver.ParseDSN(mysqltest.DSN(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close() })
-	err = mysql.New(db).Migrate(t.Context(), nil)
-	if err == nil || !strings.Contains(err.Error(), "READ-COMMITTED") {
-		t.Fatalf("Migrate at the server's REPEATABLE READ = %v, want it refused", err)
+	cfg.ClientFoundRows = true
+	cfg.Params = map[string]string{"time_zone": "'+09:00'", "sql_mode": "'NO_ENGINE_SUBSTITUTION'", "transaction_isolation": "'SERIALIZABLE'"}
+	s := mysqltest.OpenDSN(t, cfg.FormatDSN())
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	var zone, mode, level string
+	if err := s.DB().QueryRowContext(ctx, `SELECT @@session.time_zone, @@session.sql_mode, @@transaction_isolation`).Scan(&zone, &mode, &level); err != nil {
+		t.Fatal(err)
+	}
+	if zone != "+00:00" || level != "READ-COMMITTED" || !strings.Contains(mode, "STRICT_ALL_TABLES") || !strings.Contains(mode, "NO_ENGINE_SUBSTITUTION") {
+		t.Fatalf("time_zone = %s, transaction_isolation = %s, sql_mode = %s", zone, level, mode)
+	}
+	var now int64
+	if err := s.DB().QueryRowContext(ctx, `SELECT `+mysql.Dialect.Now()).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(time.UnixMicro(now)).Abs(); d > time.Minute {
+		t.Fatalf("the database's clock reads %v, %v from this one's", time.UnixMicro(now), d)
+	}
+
+	// A position that another process moved is told by the row count.
+	res, err := s.DB().ExecContext(ctx, `UPDATE urdr_log SET seq = seq WHERE id = 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 0 {
+		t.Fatalf("an update that changes nothing reports %d rows, %v", n, err)
+	}
+
+	// Two ids that differ after the column's length are not one stream.
+	long := strings.Repeat("x", 512)
+	if _, err := s.Append(ctx, write(long, 0), none); err != nil {
+		t.Fatalf("a stream id of 512 characters: %v", err)
+	}
+	if _, err := s.Append(ctx, write(long+"a", 0), none); err == nil || errors.Is(err, store.ErrVersionConflict) {
+		t.Fatalf("Append to a stream id of 513 characters = %v, want it refused for its length", err)
+	}
+	if n := count(t, s, `SELECT count(*) FROM urdr_events`); n != 1 {
+		t.Fatalf("%d events, want the one", n)
+	}
+	// The longest command id and timer name fit.
+	key := "app/" + strings.Repeat("k", 764)
+	timer := store.TimerName("reactor", "pkg.Command", strings.Repeat("t", 768-len("reactor/pkg.Command/")))
+	tx, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	err = s.ChangeTimer(ctx, tx, store.TimerChange{Timer: timer, Position: 1,
+		Schedule: &store.Scheduled{Key: key, Command: "pkg.Command", Data: []byte{1}, Due: time.Now().Add(time.Hour)}})
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		t.Fatalf("a timer and a command id of 768 characters: %v", err)
+	}
+	if scheduled, err := s.Schedules(ctx, store.ScheduleFilter{Reactor: "reactor"}); err != nil || len(scheduled) != 1 || scheduled[0].Key != key || scheduled[0].Timer != timer {
+		t.Fatalf("Schedules = %+v, %v; want the command under its timer", scheduled, err)
 	}
 }
 

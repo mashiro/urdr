@@ -2144,10 +2144,45 @@ s, err := mysql.Open("user:password@tcp(127.0.0.1:3306)/app")
 ```
 
 `mysql.Open` and `mysql.Connector` set what the adapter needs of a
-connection (READ COMMITTED, parameters sent in the statement); `Migrate`
-refuses connections at another isolation level. The account needs
-`CREATE` and `DROP` on databases named `urdr_rebuild_%` beside the
-application's (below).
+connection, whatever the data source name says of it, and the
+application's own statements on those connections run with the same:
+
+| Setting | Why |
+| --- | --- |
+| `transaction_isolation = READ-COMMITTED` | The locks the adapter takes are written for it |
+| `time_zone = '+00:00'`, and the driver's `loc` UTC | The database's clock is read as a Unix time, which MySQL converts from the session's zone: in a zone with daylight saving time the hour that comes twice would read an hour ahead, and timers would run early |
+| `sql_mode` with `STRICT_ALL_TABLES` added (to the server's, or to the one the name gives) | A value longer than its column is refused (error 1406), not cut: two stream ids with the same first 512 characters would otherwise be one stream |
+| `clientFoundRows` off | A statement that changes nothing reports no row, which is how a follower's place tells that another process moved it first |
+| `interpolateParams`, `multiStatements` | One round trip for each statement; a projection's `WithSchema` may hold several statements |
+
+`Migrate` refuses connections opened otherwise (`mysql.New` on a
+`*sql.DB` of the application's) whose isolation level, time zone,
+`sql_mode`, character set (`utf8mb4`) or row count is not that. The
+account needs `CREATE` and `DROP` on databases named `urdr_rebuild_%`
+beside the application's (below). Every table of urdr's has a primary
+key, so `Migrate` runs with `sql_require_primary_key` on.
+
+Names, ids and keys are `VARCHAR` columns on MySQL, sized so that their
+indexes fit InnoDB's 3072 bytes (768 characters of `utf8mb4`). A longer
+value fails the statement that stores it: the command, the reaction or
+the registration returns the database's error.
+
+| Value | Most characters |
+| --- | --- |
+| A stream's type | 128 |
+| A stream's id | 512 |
+| A projection's or reactor's name, with `#` and the partition's number for a reactor in partitions | 255 |
+| A command id (`WithCommandID`, `ExecuteWith`'s id, a scheduled command's id) | 764 (768 with the `app/` urdr puts before it) |
+| A reactor's timer: the reactor's name, the command's full name and the timer's id together | 766 (768 with the two `/` between them) |
+| A command's or event union's full name | 512 |
+| An event's case name, a trace context | 255 |
+| A snapshot's state version (`SnapshotEvery`) | 64 |
+| A correlation id, an actor | 65,535 bytes |
+
+The ids urdr makes itself fit when the names do: a reaction's command
+id is `reaction/`, the reactor's name, the event's position and a
+counter (at most 255 + 50 characters), and a run id is a short random
+one.
 
 A `Dialect` is the little that differs between databases: placeholders
 (`Rebind`), urdr's tables (`Schema`, with times as Unix microseconds,

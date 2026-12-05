@@ -12,6 +12,14 @@
 // application's in one RENAME TABLE: the application's SQL names its
 // tables without a database, and the account needs CREATE and DROP on
 // those databases.
+//
+// Names, ids and keys are VARCHAR columns, sized so that their indexes
+// fit InnoDB's 3072 bytes: a stream's type is at most 128 characters and
+// its id 512, a projection's or reactor's name 255, a snapshot's state
+// version 64, a command id 764 and a reactor's timer (the reactor's
+// name, the command's full name and the timer's id together) 766. A
+// longer value is refused with MySQL's error 1406 (docs/API.md §13 lists
+// the limits).
 package mysql
 
 import (
@@ -56,10 +64,25 @@ func Open(dsn string, opts ...sqlstore.Option) (*Store, error) {
 }
 
 // Connector returns what opens connections to the database the data
-// source name names, with what the Store needs of them: transactions at
-// READ COMMITTED, arguments put into the statements by the driver (one
-// round trip for each statement), and several statements in one string,
-// as a projection's WithSchema may hold.
+// source name names, with what the Store needs of them, whatever the
+// name says of these:
+//
+//   - transactions at READ COMMITTED;
+//   - the session's time zone at UTC (time_zone, and the driver's loc):
+//     the database's clock is read as a Unix time, which MySQL converts
+//     from the session's zone, and gets wrong by an hour in the hour a
+//     zone with daylight saving time repeats;
+//   - a strict sql_mode (STRICT_ALL_TABLES, added to the server's or the
+//     name's), so that a value longer than its column is refused rather
+//     than cut;
+//   - the rows a statement changed counted, not those it found
+//     (clientFoundRows off);
+//   - arguments put into the statements by the driver (one round trip
+//     for each statement), and several statements in one string, as a
+//     projection's WithSchema may hold.
+//
+// The application's own statements on these connections run with the
+// same settings.
 func Connector(dsn string) (driver.Connector, error) {
 	cfg, err := mysql.ParseDSN(dsn)
 	if err != nil {
@@ -67,16 +90,23 @@ func Connector(dsn string) (driver.Connector, error) {
 	}
 	cfg.InterpolateParams = true
 	cfg.MultiStatements = true
+	cfg.ClientFoundRows = false
+	cfg.Loc = time.UTC
 	if cfg.Params == nil {
 		cfg.Params = map[string]string{}
 	}
 	cfg.Params["transaction_isolation"] = "'READ-COMMITTED'"
+	cfg.Params["time_zone"] = "'+00:00'"
+	mode := "@@sql_mode"
+	if named, ok := cfg.Params["sql_mode"]; ok {
+		mode = named
+	}
+	cfg.Params["sql_mode"] = "CONCAT(" + mode + ", ',STRICT_ALL_TABLES')"
 	return mysql.NewConnector(cfg)
 }
 
 // New returns a Store on the database, whose connections are a
-// Connector's or set up as one's are; Migrate fails when their
-// transactions are not at READ COMMITTED.
+// Connector's or set up as one's are; Migrate fails when they are not.
 func New(db *sql.DB, opts ...sqlstore.Option) *Store {
 	return &Store{sqlstore.New(db, Dialect, opts...)}
 }
@@ -87,16 +117,38 @@ func (s *Store) Close() error { return s.DB().Close() }
 // Migrate implements store.Store. MySQL commits the transaction of a
 // statement that creates a table, so urdr's tables are created before
 // the transaction also runs in, and tables also creates stay when it
-// fails.
+// fails. It fails when the connections are not set up as Connector's
+// are.
 func (s *Store) Migrate(ctx context.Context, also func(context.Context, *sql.Tx) error) error {
-	var level string
-	if err := s.DB().QueryRowContext(ctx, `SELECT @@transaction_isolation`).Scan(&level); err != nil {
+	const use = ": open the database with mysql.Open or mysql.Connector"
+	var level, zone, mode, charset string
+	if err := s.DB().QueryRowContext(ctx, `SELECT @@transaction_isolation, @@session.time_zone, @@session.sql_mode, @@character_set_connection`).
+		Scan(&level, &zone, &mode, &charset); err != nil {
 		return err
 	}
-	if level != "READ-COMMITTED" {
-		return fmt.Errorf("mysql: the connections' transaction_isolation is %s, not READ-COMMITTED: open the database with mysql.Open or mysql.Connector", level)
+	switch {
+	case level != "READ-COMMITTED":
+		return fmt.Errorf("mysql: the connections' transaction_isolation is %s, not READ-COMMITTED%s", level, use)
+	case zone != "+00:00" && zone != "UTC":
+		return fmt.Errorf("mysql: the connections' time_zone is %s, not +00:00%s", zone, use)
+	case !strings.Contains(mode, "STRICT_ALL_TABLES") && !strings.Contains(mode, "STRICT_TRANS_TABLES"):
+		return fmt.Errorf("mysql: the connections' sql_mode (%s) is not strict%s", mode, use)
+	case charset != "utf8mb4":
+		return fmt.Errorf("mysql: the connections' character set is %s, not utf8mb4: leave charset out of the data source name", charset)
 	}
-	return s.Store.Migrate(ctx, also)
+	if err := s.Store.Migrate(ctx, also); err != nil {
+		return err
+	}
+	// A statement that changes nothing must report no row: the store
+	// tells by it that another process moved a position first.
+	res, err := s.DB().ExecContext(ctx, `UPDATE urdr_schema SET digest = digest`)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 0 {
+		return errors.Join(err, errors.New("mysql: the connections count the rows a statement found, not those it changed (clientFoundRows)"+use))
+	}
+	return nil
 }
 
 // Dialect is MySQL for urdr's default adapter.
@@ -127,7 +179,9 @@ func (dialect) Schema() []string {
 func (dialect) TransactionalDDL() bool { return false }
 
 // Now implements sqlstore.Dialect: the clock itself, not the statement's
-// start.
+// start. SYSDATE is in the session's time zone, which UNIX_TIMESTAMP
+// converts from: the connections' is UTC (Connector), where no hour
+// comes twice.
 func (dialect) Now() string { return `CAST(UNIX_TIMESTAMP(SYSDATE(6)) * 1000000 AS SIGNED)` }
 
 // InsertIgnore implements sqlstore.Dialect. It names the first column as
