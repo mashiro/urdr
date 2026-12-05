@@ -1,0 +1,459 @@
+package postgres
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"encoding/json"
+	"errors"
+	"slices"
+
+	"github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/mashiro/urdr/store"
+)
+
+// Advance implements store.Store.
+//
+// Events are read in (tx_id, position) order, and only from transactions
+// older than every transaction still running: an event's transaction may
+// commit after one with a later position, and reading by position alone
+// would pass it over.
+func (s *Store) Advance(ctx context.Context, projection string, limit int, apply func(context.Context, *sql.Tx, []store.Record) error) (int, bool, error) {
+	if ok, held, err := s.ahead(ctx, projection); err != nil || !ok {
+		return 0, held, err
+	}
+	var n int
+	var held bool
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		// An advisory lock rather than a row lock: a row lock would give
+		// this transaction an id before it reads, and hold back the events
+		// of transactions that started after it.
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+followerLock+`)`, projection); err != nil {
+			return err
+		}
+		records, txIDs, h, err := readFollower(ctx, tx, projection, limit)
+		if err != nil {
+			return err
+		}
+		held = h
+		n = len(records)
+		if n == 0 {
+			return nil
+		}
+		if err := apply(ctx, tx, records); err != nil {
+			return err
+		}
+		resumed, err := setFollower(ctx, tx, projection, txIDs[n-1], records[n-1].Position)
+		if err != nil {
+			return err
+		}
+		return s.later(ctx, tx, followed(true, resumed)...)
+	})
+	return n, held, err
+}
+
+// React implements store.Store. It holds the reactor's lock for the session
+// rather than a transaction, on a connection of its own: nothing is open
+// while react runs, so a reaction of any length neither holds back other
+// transactions' events nor runs into idle_in_transaction_session_timeout.
+// That needs a connection that stays the same server session, as LISTEN
+// does: a pooler in transaction mode (PgBouncer's) is not supported.
+func (s *Store) React(ctx context.Context, reactor string, limit int, react store.ReactFunc) (read, done int, held bool, err error) {
+	if ok, held, err := s.ahead(ctx, reactor); err != nil || !ok {
+		return 0, 0, held, err
+	}
+	err = s.withLock(ctx, reactor, func(conn *sql.Conn) error {
+		records, txIDs, h, err := readFollower(ctx, conn, reactor, limit)
+		if err != nil {
+			return err
+		}
+		read, held = len(records), h
+		// react goes on through the events it is not done with, without
+		// reading them again.
+		for done < read {
+			n, write, rerr := react(ctx, records[done:])
+			if n == 0 {
+				return rerr
+			}
+			done += n
+			// Reactors are not awaited, so their advancing is not
+			// announced. With nothing else to write, the position needs no
+			// transaction: it is one statement.
+			txID, position := txIDs[done-1], records[done-1].Position
+			// Recorded even when ctx ends, as the process stops: the
+			// reactions are done.
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.RecordTimeout)
+			if write == nil {
+				var resumed bool
+				if resumed, err = setFollower(rctx, conn, reactor, txID, position); err == nil {
+					s.announce(followed(false, resumed)...)
+				}
+			} else {
+				err = s.inConnTx(rctx, conn, func(tx *sql.Tx) error {
+					if err := write(rctx, tx); err != nil {
+						return err
+					}
+					resumed, err := setFollower(rctx, tx, reactor, txID, position)
+					if err != nil {
+						return err
+					}
+					return s.later(rctx, tx, followed(false, resumed)...)
+				})
+			}
+			cancel()
+			if err != nil {
+				done -= n
+				return err
+			}
+			if rerr != nil {
+				return rerr
+			}
+		}
+		return nil
+	})
+	return read, done, held, err
+}
+
+// RetryReaction implements store.Store.
+func (s *Store) RetryReaction(ctx context.Context, name string, position uint64, react store.RetryFunc) error {
+	return s.withLock(ctx, name, func(conn *sql.Conn) error {
+		var skipped bool
+		if err := conn.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM urdr_skipped WHERE name = $1 AND position = $2)`,
+			name, int64(position)).Scan(&skipped); err != nil {
+			return err
+		}
+		if !skipped {
+			return store.ErrNotSkipped
+		}
+		var r store.Record
+		err := scanRecord(conn.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM urdr_events WHERE position = $1`, int64(position)), &r)
+		var write func(context.Context, *sql.Tx) error
+		switch {
+		case errors.Is(err, sql.ErrNoRows): // its stream was deleted: nothing is left to react to
+		case err != nil:
+			return err
+		default:
+			if write, err = react(ctx, r); err != nil {
+				return err
+			}
+		}
+		return s.inConnTx(ctx, conn, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_skipped WHERE name = $1 AND position = $2`, name, int64(position)); err != nil {
+				return err
+			}
+			if write == nil {
+				return nil
+			}
+			return write(ctx, tx)
+		})
+	})
+}
+
+// withLock runs fn on a connection of its own holding the named
+// projection's or reactor's lock for the session.
+func (s *Store) withLock(ctx context.Context, name string, fn func(*sql.Conn) error) error {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(`+followerLock+`)`, name); err != nil {
+		// Cancelled, it may have taken the lock all the same.
+		discard(conn)
+		return err
+	}
+	defer func() {
+		if _, err := conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(`+followerLock+`)`, name); err != nil {
+			discard(conn)
+		}
+	}()
+	return fn(conn)
+}
+
+// discard closes a connection that may still hold a session lock, so that
+// it does not go back to the pool.
+func discard(conn *sql.Conn) {
+	_ = conn.Raw(func(dc any) error {
+		if c, ok := dc.(*stdlib.Conn); ok {
+			_ = c.Conn().Close(context.Background())
+		}
+		return driver.ErrBadConn
+	})
+}
+
+// followerLock is the SQL naming the advisory lock of the projection or
+// reactor named by $1.
+const followerLock = `hashtextextended('urdr:projection:' || $1, 0)`
+
+// ahead reports whether there is an event to read after the projection's
+// or reactor's position, and whether events are held back, in one
+// statement outside a transaction: a follower is woken by every commit
+// and often has nothing to read, which then costs neither a transaction
+// nor its lock.
+func (s *Store) ahead(ctx context.Context, name string) (bool, bool, error) {
+	records, _, held, err := readFollower(ctx, s.db, name, 1)
+	return len(records) > 0, held, err
+}
+
+// readFollower reads up to limit events after the projection's or
+// reactor's position, as readAfter does.
+func readFollower(ctx context.Context, q querier, name string, limit int) ([]store.Record, []string, bool, error) {
+	records, txIDs, held, _, err := readAfter(ctx, q, followerFrom, limit, name)
+	return records, txIDs, held, err
+}
+
+// setFollower records a projection's or reactor's position, forgetting its
+// failure unless the event it failed on is still ahead, and reports
+// whether that failure had stopped it, for NoticeResumed to tell the
+// processes stopped on it to go on. It is one statement, so it needs no
+// transaction of its own.
+func setFollower(ctx context.Context, q querier, name, txID string, position uint64) (bool, error) {
+	var resumed bool
+	err := q.QueryRowContext(ctx, `
+		WITH passed AS (
+			DELETE FROM urdr_failures f WHERE f.name = $1 AND NOT EXISTS (
+				SELECT FROM urdr_events e WHERE e.position = f.position AND (e.tx_id, e.position) > ($2::xid8, $3))
+			RETURNING stopped
+		), recorded AS (
+			INSERT INTO urdr_projections (name, tx_id, position) VALUES ($1, $2::xid8, $3)
+			ON CONFLICT (name) DO UPDATE SET tx_id = excluded.tx_id, position = excluded.position
+		)
+		SELECT EXISTS (SELECT FROM passed WHERE stopped)`,
+		name, txID, int64(position)).Scan(&resumed)
+	return resumed, err
+}
+
+// followed is what to announce after setFollower: NoticeAdvanced for a
+// projection, which queries await, and NoticeResumed when it resumed.
+func followed(advanced, resumed bool) []store.Notice {
+	var ns []store.Notice
+	if advanced {
+		ns = append(ns, store.NoticeAdvanced)
+	}
+	if resumed {
+		ns = append(ns, store.NoticeResumed)
+	}
+	return ns
+}
+
+// Retry implements store.Store.
+func (s *Store) Retry(ctx context.Context, name string, position uint64, apply func(context.Context, *sql.Tx, store.Record) error) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		// Deleted first: a concurrent retry waits here, then finds nothing.
+		res, err := tx.ExecContext(ctx, `DELETE FROM urdr_skipped WHERE name = $1 AND position = $2`, name, int64(position))
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return store.ErrNotSkipped
+		}
+		var r store.Record
+		err = scanRecord(tx.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM urdr_events WHERE position = $1`, int64(position)), &r)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil // its stream was deleted: nothing is left to apply
+		}
+		if err != nil {
+			return err
+		}
+		return apply(ctx, tx, r)
+	})
+}
+
+// recordDone records a request that succeeded as it was made.
+func recordDone(ctx context.Context, tx *sql.Tx, kind store.RequestKind, name string, position uint64, actor string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO urdr_requests (kind, name, position, actor, finished_at) VALUES ($1, $2, $3, $4, now())`,
+		string(kind), name, int64(position), actor)
+	return err
+}
+
+// SkipFailed implements store.Store.
+func (s *Store) SkipFailed(ctx context.Context, projection string, position uint64, actor string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+followerLock+`)`, projection); err != nil {
+			return err
+		}
+		var at uint64
+		var reason string
+		err := tx.QueryRowContext(ctx, `SELECT position, error FROM urdr_failures WHERE name = $1`, projection).Scan(&at, &reason)
+		if errors.Is(err, sql.ErrNoRows) {
+			return store.ErrNotFailing
+		}
+		if err != nil {
+			return err
+		}
+		if position != 0 && position != at {
+			return store.ErrNotFailing
+		}
+		// The event must be the next one, below the horizon as readFollower
+		// reads, so that no transaction still running can commit an event
+		// before it.
+		var txID string
+		err = tx.QueryRowContext(ctx, `
+			SELECT e.tx_id::text FROM urdr_events e,
+			     (SELECT coalesce((SELECT tx_id FROM urdr_projections WHERE name = $1), '0'::xid8) AS tx_id,
+			             coalesce((SELECT position FROM urdr_projections WHERE name = $1), 0) AS position) p
+			WHERE e.position = $2 AND (e.tx_id, e.position) > (p.tx_id, p.position)
+			AND e.tx_id < pg_snapshot_xmin(pg_current_snapshot()) AND NOT EXISTS (
+				SELECT FROM urdr_events o
+				WHERE (o.tx_id, o.position) > (p.tx_id, p.position) AND (o.tx_id, o.position) < (e.tx_id, e.position))`,
+			projection, int64(at)).Scan(&txID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return store.ErrNotFailing
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.Skip(ctx, tx, projection, at, reason); err != nil {
+			return err
+		}
+		if err := recordDone(ctx, tx, store.RequestSkipFailed, projection, at, actor); err != nil {
+			return err
+		}
+		if _, err := setFollower(ctx, tx, projection, txID, at); err != nil {
+			return err
+		}
+		return s.later(ctx, tx, store.NoticeAdvanced, store.NoticeResumed)
+	})
+}
+
+// SkipReaction implements store.Store.
+func (s *Store) SkipReaction(ctx context.Context, reactor, partition string, position uint64, actor string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		// Waits for a reaction in progress (React holds the lock while it
+		// reacts), which may pass the event.
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+followerLock+`)`, partition); err != nil {
+			return err
+		}
+		var at uint64
+		var reason string
+		err := tx.QueryRowContext(ctx, `SELECT position, error FROM urdr_failures WHERE name = $1`, partition).Scan(&at, &reason)
+		if errors.Is(err, sql.ErrNoRows) {
+			return store.ErrNotFailing
+		}
+		if err != nil {
+			return err
+		}
+		if position != 0 && position != at {
+			return store.ErrNotFailing
+		}
+		// The partition read the event to fail on it, so every event before
+		// it is committed; those it has not recorded are other partitions'.
+		var txID string
+		err = tx.QueryRowContext(ctx, `
+			SELECT e.tx_id::text FROM urdr_events e
+			WHERE e.position = $2 AND (e.tx_id, e.position) > (
+				coalesce((SELECT tx_id FROM urdr_projections WHERE name = $1), '0'::xid8),
+				coalesce((SELECT position FROM urdr_projections WHERE name = $1), 0))`,
+			partition, int64(at)).Scan(&txID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return store.ErrNotFailing
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.Skip(ctx, tx, reactor, at, reason); err != nil {
+			return err
+		}
+		if err := recordDone(ctx, tx, store.RequestSkipFailed, partition, at, actor); err != nil {
+			return err
+		}
+		if _, err := setFollower(ctx, tx, partition, txID, at); err != nil {
+			return err
+		}
+		return s.later(ctx, tx, store.NoticeResumed)
+	})
+}
+
+// Reached implements store.Store.
+func (s *Store) Reached(ctx context.Context, projection string, position uint64) (bool, error) {
+	var reached sql.NullBool
+	err := s.db.QueryRowContext(ctx, `
+		SELECT (p.tx_id, p.position) >= (e.tx_id, e.position)
+		FROM (SELECT tx_id, position FROM urdr_events WHERE position = $2
+		      UNION ALL SELECT tx_id, position FROM urdr_gone WHERE position = $2) e
+		LEFT JOIN urdr_projections p ON p.name = $1`, projection, int64(position)).Scan(&reached)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, store.ErrUnknownPosition
+	}
+	return reached.Bool, err
+}
+
+// Seed implements store.Store.
+func (s *Store) Seed(ctx context.Context, reactor string, current []string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('urdr:reactor:' || $1, 0))`, reactor); err != nil {
+			return err
+		}
+		var before []string
+		var data []byte
+		err := tx.QueryRowContext(ctx, `SELECT to_json(partitions) FROM urdr_reactors WHERE name = $1`, reactor).Scan(&data)
+		if err == nil {
+			err = json.Unmarshal(data, &before)
+		}
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			// Recorded before reactors' names were: every earlier name.
+			rows, err := tx.QueryContext(ctx, `
+				SELECT name FROM urdr_projections
+				WHERE (name = $1 OR left(name, length($1) + 1) = $1 || '#') AND name <> ALL ($2::text[])`, reactor, current)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var name string
+				if err := rows.Scan(&name); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				before = append(before, name)
+			}
+			if err := rows.Close(); err != nil {
+				return err
+			}
+		case err != nil:
+			return err
+		case slices.Equal(before, current):
+			return nil
+		}
+		before = slices.DeleteFunc(before, func(name string) bool { return slices.Contains(current, name) })
+		if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_failures WHERE name = ANY ($1::text[])`, before); err != nil {
+			return err
+		}
+		// A current name goes on from the earliest of the names before,
+		// unless it is already further on (a stale position, from when the
+		// reactor last had these names, is moved up).
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO urdr_projections (name, tx_id, position)
+			SELECT c.name, e.tx_id, e.position FROM unnest($2::text[]) AS c(name)
+			CROSS JOIN (SELECT tx_id, position FROM urdr_projections WHERE name = ANY ($1::text[])
+			            ORDER BY tx_id, position LIMIT 1) e
+			ON CONFLICT (name) DO UPDATE SET tx_id = excluded.tx_id, position = excluded.position
+			WHERE (urdr_projections.tx_id, urdr_projections.position) < (excluded.tx_id, excluded.position)`,
+			before, current); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO urdr_reactors (name, partitions) VALUES ($1, $2)
+			ON CONFLICT (name) DO UPDATE SET partitions = excluded.partitions`, reactor, current)
+		return err
+	})
+}
+
+// Progress implements store.Store.
+func (s *Store) Progress(ctx context.Context, name string) (store.Progress, error) {
+	var p store.Progress
+	var oldest sql.NullTime
+	err := s.db.QueryRowContext(ctx, `
+		WITH p AS (
+			SELECT coalesce((SELECT tx_id FROM urdr_projections WHERE name = $1), '0'::xid8) AS tx_id,
+			       coalesce((SELECT position FROM urdr_projections WHERE name = $1), 0) AS position
+		)
+		SELECT p.position, count(e.position), min(e.recorded_at)
+		FROM p LEFT JOIN urdr_events e ON (e.tx_id, e.position) > (p.tx_id, p.position)
+		GROUP BY p.position`, name).Scan(&p.Position, &p.Behind, &oldest)
+	p.Oldest = oldest.Time
+	return p, err
+}

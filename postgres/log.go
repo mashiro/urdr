@@ -1,0 +1,125 @@
+package postgres
+
+import (
+	"context"
+	"math"
+	"slices"
+
+	"github.com/mashiro/urdr/store"
+)
+
+// The places readAfter reads from, as a subquery giving the transaction id
+// and position to read after: a projection's or reactor's (no row read
+// yet starts from the first event), or an event's, which gives no row
+// when no event, stored or deleted, has the position.
+const (
+	followerFrom = `SELECT coalesce(p.tx_id, '0'::xid8) AS tx_id, coalesce(p.position, 0) AS position
+		FROM (SELECT) AS one LEFT JOIN urdr_projections p ON p.name = $2`
+	positionFrom = `SELECT '0'::xid8 AS tx_id, 0::bigint AS position WHERE $2::bigint = 0
+		UNION ALL (SELECT tx_id, position FROM urdr_events WHERE position = $2::bigint
+			UNION ALL SELECT tx_id, position FROM urdr_gone WHERE position = $2::bigint LIMIT 1)`
+)
+
+// readAfter reads up to limit events after the place from names (with
+// $2 bound to arg), in (tx_id, position) order, only from transactions
+// older than every running one: an event's transaction may commit after
+// one with a later position, and reading by position alone would pass it
+// over. It returns the events, each one's transaction id, whether
+// committed events are held back by a running transaction, and whether
+// from gave a place to read after.
+//
+// It is one statement, so its read and its check for held events see one
+// snapshot, and the horizon is that snapshot's: a transaction in another
+// database ending between two statements would otherwise hide events from
+// both, and its end is not announced here.
+func readAfter(ctx context.Context, q querier, from string, limit int, arg any) ([]store.Record, []string, bool, bool, error) {
+	// Every column of the batch is coalesced, so that a row with no event
+	// (position 0) scans: it carries held when there is nothing to read.
+	// The ORDER BY names b.tx_id, not the text output column tx_text.
+	rows, err := q.QueryContext(ctx, `
+		WITH f AS MATERIALIZED (
+			-- Held back: an event at or above the horizon after the place,
+			-- found as the first one after the later of the two, which an
+			-- index scan finds at once. Computed once, not for each row.
+			SELECT f.*, (SELECT true FROM urdr_events h
+				WHERE (h.tx_id, h.position) > (greatest(f.horizon, f.tx_id), CASE WHEN f.horizon > f.tx_id THEN 0 ELSE f.position END)
+				ORDER BY h.tx_id, h.position LIMIT 1) IS NOT NULL AS held
+			FROM (SELECT f.tx_id, f.position, pg_snapshot_xmin(pg_current_snapshot()) AS horizon FROM (`+from+`) AS f) AS f
+		)
+		SELECT f.held,
+			coalesce(b.tx_id::text, ''), coalesce(b.position, 0), coalesce(b.stream_type, ''), coalesce(b.stream_id, ''),
+			coalesce(b.version, 0), coalesce(b.recorded_at, 'epoch'), coalesce(b.data, ''), coalesce(b.event, ''),
+			coalesce(b.trace_context, ''), coalesce(b.command, ''), coalesce(b.run_id, ''), coalesce(b.caused_by, 0),
+			coalesce(b.correlation_id, ''), coalesce(b.actor, '')
+		FROM f LEFT JOIN LATERAL (
+			SELECT e.* FROM urdr_events e
+			WHERE (e.tx_id, e.position) > (f.tx_id, f.position) AND e.tx_id < f.horizon
+			ORDER BY e.tx_id, e.position
+			LIMIT $1
+		) AS b ON true
+		ORDER BY b.tx_id, b.position`, limit, arg)
+	if err != nil {
+		return nil, nil, false, false, err
+	}
+	defer func() { _ = rows.Close() }()
+	var records []store.Record
+	var txIDs []string
+	var held, found bool
+	var txID string
+	sc := newRecordScanner(&held, &txID)
+	for rows.Next() {
+		if err := sc.scan(rows); err != nil {
+			return nil, nil, false, false, err
+		}
+		found = true
+		if sc.rec.Position == 0 {
+			continue
+		}
+		records = append(records, sc.rec)
+		txIDs = append(txIDs, txID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, false, false, err
+	}
+	return records, txIDs, held, found, nil
+}
+
+// ReadAfter implements store.Store.
+func (s *Store) ReadAfter(ctx context.Context, position uint64, limit int) ([]store.Record, bool, error) {
+	if position > math.MaxInt64 {
+		return nil, false, store.ErrUnknownPosition
+	}
+	records, _, held, found, err := readAfter(ctx, s.db, positionFrom, limit, int64(position))
+	if err == nil && !found {
+		err = store.ErrUnknownPosition
+	}
+	return records, held, err
+}
+
+// ReadLatest implements store.Store.
+func (s *Store) ReadLatest(ctx context.Context, limit int) ([]store.Record, error) {
+	var horizon string
+	if err := s.db.QueryRowContext(ctx, `SELECT pg_snapshot_xmin(pg_current_snapshot())::text`).Scan(&horizon); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT tx_id::text, `+recordColumns+` FROM urdr_events
+		WHERE tx_id < $1::xid8
+		ORDER BY urdr_events.tx_id DESC, position DESC
+		LIMIT $2`, horizon, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var records []store.Record
+	var txID string
+	sc := newRecordScanner(&txID)
+	for rows.Next() {
+		if err := sc.scan(rows); err != nil {
+			return nil, err
+		}
+		records = append(records, sc.rec)
+	}
+	slices.Reverse(records)
+	return records, rows.Err()
+}
