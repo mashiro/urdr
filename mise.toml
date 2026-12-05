@@ -4,8 +4,8 @@ buf = "1.73.0"
 golangci-lint = "2.14.0"
 node = "22.22.0"
 k6 = "1.8.2"
-# mysqld for the tests. Pinned: the vfox plugin dates every 8.4 release
-# the day it lists it, so minimum_release_age hides a prefix like 8.4.
+# mysqld for the tests. Pinned: the vfox plugin lists one 8.4 release,
+# and while it is newer than minimum_release_age the prefix 8.4 finds none.
 mysql = "8.4.13.1"
 # redis-server, for the tests of redisstore. The conda package is one
 # binary that needs only glibc; it brings its own OpenSSL.
