@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+#MISE description="Runs urdr's own tests with redisstore's Signal and Leases in place of the adapters' own, on the PostgreSQL adapter and on MySQL, and redisstore's tests; test and check do not run it"
+#MISE tools={redis="8.12.0"}
+#USAGE arg "[stores]..." help="the stores to test, as URDR_TEST_STORE names them; postgres-redis and mysql-redis by default"
+set -euo pipefail
+root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+cd "$root"
+# Each test binary that uses redistest starts its own redis-server, the
+# one this task installs (mise.toml does not, so that the other tasks and
+# CI do not), unless URDR_TEST_REDIS_URL names a server.
+go test ./redisstore/...
+if [ $# -eq 0 ]; then
+    set -- postgres-redis mysql-redis
+fi
+for store in "$@"; do
+    URDR_TEST_STORE="$store" go test ./tests
+done
