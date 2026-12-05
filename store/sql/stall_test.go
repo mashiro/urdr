@@ -33,7 +33,8 @@ import (
 // the pool, goes on working, as the process's other connections do.
 type network struct {
 	mark string
-	// last is the connection on which the mark was last written.
+	// last is the connection on which the mark was last written before
+	// the network hung.
 	last atomic.Pointer[hangingConn]
 	// silent is whether what is written to a connection that hangs does
 	// not get to the other end either, so that the server hears nothing
@@ -91,7 +92,7 @@ func (c *hangingConn) Write(b []byte) (int, error) {
 	if c.network.silent && c.hangs() {
 		return len(b), nil
 	}
-	// Not the connections that write the mark once others hang.
+	// Not the connections that write the mark once one hangs.
 	if !c.network.hung.Load() && bytes.Contains(b, []byte(c.network.mark)) {
 		c.network.last.Store(c)
 		if c.network.trap.Swap(false) {
