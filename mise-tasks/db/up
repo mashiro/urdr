@@ -1,20 +1,45 @@
 #!/usr/bin/env bash
-#MISE description="Starts the Docker Postgres that bench, load and crash use (kept running; stop it with db:down)"
-# One long-lived container on a fixed port, which the tasks' URLs name.
+#MISE description="Starts the PostgreSQL (mise.toml's) that bench, load and crash use (kept running; stop and remove it with db:down)"
+# One long-lived server per user on a fixed port, which the tasks' URLs
+# name, so that every checkout and worktree uses the same one; one that
+# pins another version restarts it with that version.
 set -euo pipefail
-name=urdr-postgres
-if ! docker container inspect "$name" >/dev/null 2>&1; then
-    docker run -d --name "$name" -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:55432:5432 \
-        postgres:18.6-alpine postgres -c max_connections=500 >/dev/null
-elif [ "$(docker container inspect -f '{{.State.Running}}' "$name")" != true ]; then
-    docker start "$name" >/dev/null
+dir="${XDG_STATE_HOME:-$HOME/.local/state}/urdr/postgres"
+# Such as 18.6 or 19beta1.
+version=$(postgres --version | awk '{print $3}')
+running() { pg_ctl status -D "$dir" >/dev/null 2>&1; }
+# The data is thrown away, so a data directory of another major version,
+# left by an earlier pin in mise.toml, is made again rather than upgraded.
+if [ -f "$dir/PG_VERSION" ] && [ "$(cat "$dir/PG_VERSION")" != "${version%%[!0-9]*}" ]; then
+    if running; then
+        pg_ctl stop -D "$dir" -m immediate >/dev/null
+    fi
+    rm -rf "$dir"
 fi
-until docker exec "$name" pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; do sleep 0.2; done
-# No fsync: the data is thrown away. Each test drops its database when it
-# ends, and DROP DATABASE waits for a checkpoint while holding a
-# transaction id; with fsync that takes seconds under the tests' load, and
-# every background projection and reactor on the server waits for it (they
-# wait for older transactions in any database), so tests awaiting them ran
-# out of time. Set here rather than at docker run so that an existing
-# container gets it too.
-docker exec "$name" psql -U postgres -q -c "ALTER SYSTEM SET fsync = off" -c "SELECT pg_reload_conf()" >/dev/null
+if [ ! -f "$dir/PG_VERSION" ]; then
+    mkdir -p "$(dirname "$dir")"
+    # Only 127.0.0.1 can connect, and without a password (the URLs' is
+    # ignored). No Unix socket, whose default directory differs between
+    # builds. No fsync: each test drops its database when it ends, and
+    # DROP DATABASE waits for a checkpoint while holding a transaction
+    # id; with fsync that takes seconds under the tests' load, and every
+    # background projection and reactor on the server waits for it (they
+    # wait for older transactions in any database), so tests awaiting
+    # them ran out of time.
+    initdb -D "$dir" -U postgres --auth=trust -E UTF8 --no-locale --no-sync \
+        -c listen_addresses=127.0.0.1 -c port=55432 -c unix_socket_directories= \
+        -c max_connections=500 -c fsync=off >/dev/null
+fi
+# A server of another minor version, from an earlier pin, is stopped so
+# that this one starts on the same data.
+if running && [ "$(psql -XAt "postgres://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable&connect_timeout=5" \
+    -c 'SHOW server_version' 2>/dev/null | cut -d' ' -f1)" != "$version" ]; then
+    pg_ctl stop -D "$dir" -m fast >/dev/null
+fi
+if ! running; then
+    # -w waits until the server accepts connections.
+    if ! pg_ctl start -D "$dir" -l "$dir/server.log" -w >/dev/null; then
+        tail -n 20 "$dir/server.log" >&2
+        exit 1
+    fi
+fi
