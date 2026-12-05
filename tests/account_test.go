@@ -12,11 +12,11 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/mysql"
-	"github.com/mashiro/urdr/postgres"
-	"github.com/mashiro/urdr/postgres/pgtest"
-	"github.com/mashiro/urdr/sqlite/sqlitetest"
 	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/store/mysql"
+	"github.com/mashiro/urdr/store/postgres"
+	"github.com/mashiro/urdr/store/postgres/pgtest"
+	"github.com/mashiro/urdr/store/sqlite/sqlitetest"
 	"github.com/mashiro/urdr/store/sqlstore"
 )
 
@@ -75,7 +75,7 @@ func (a Account) Withdraw(_ context.Context, cmd *testv1.WithdrawRequest) ([]*te
 // testStore returns a fresh database for the test, and a way to open
 // stores on it, as URDR_TEST_STORE says: SQLite (sqlite), the default
 // adapter on PostgreSQL (sqlstore-postgres) or on MySQL (mysql), else the
-// PostgreSQL adapter; with -redis after it, with redisstore's Signal and
+// PostgreSQL adapter; with -redis after it, with coord/redis's Signal and
 // Leases.
 func testStore(t *testing.T, opts ...pgtest.Option) (*sql.DB, func() store.Store) {
 	t.Helper()

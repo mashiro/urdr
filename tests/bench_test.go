@@ -13,10 +13,10 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/postgres"
-	"github.com/mashiro/urdr/postgres/pgtest"
-	"github.com/mashiro/urdr/sqlite/sqlitetest"
 	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/store/postgres"
+	"github.com/mashiro/urdr/store/postgres/pgtest"
+	"github.com/mashiro/urdr/store/sqlite/sqlitetest"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -29,7 +29,7 @@ import (
 type newDB func(b *testing.B) func() store.Store
 
 // onStores runs fn as a sub-benchmark on PostgreSQL (when
-// URDR_TEST_DATABASE_URL is set) and on SQLite.
+// URDR_TEST_POSTGRES_URL is set) and on SQLite.
 func onStores(b *testing.B, fn func(b *testing.B, newDB newDB)) {
 	b.Run("postgres", func(b *testing.B) {
 		if os.Getenv(pgtest.EnvURL) == "" {

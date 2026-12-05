@@ -21,9 +21,9 @@ import (
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/examples/cart"
-	"github.com/mashiro/urdr/postgres"
-	"github.com/mashiro/urdr/sqlite"
 	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/store/postgres"
+	"github.com/mashiro/urdr/store/sqlite"
 	"github.com/mashiro/urdr/urdrotel"
 )
 

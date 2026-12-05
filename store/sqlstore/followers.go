@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/internal/relay"
 	"github.com/mashiro/urdr/store"
 )
@@ -362,13 +363,13 @@ func (s *Store) resumes(ctx context.Context, q Querier) error {
 
 // followed is what to announce after setFollower: NoticeAdvanced for a
 // projection, which queries await, and NoticeResumed when it resumed.
-func followed(advanced, resumed bool) []store.Notice {
-	var ns []store.Notice
+func followed(advanced, resumed bool) []coord.Notice {
+	var ns []coord.Notice
 	if advanced {
-		ns = append(ns, store.NoticeAdvanced)
+		ns = append(ns, coord.NoticeAdvanced)
 	}
 	if resumed {
-		ns = append(ns, store.NoticeResumed)
+		ns = append(ns, coord.NoticeResumed)
 	}
 	return ns
 }
@@ -447,7 +448,7 @@ func (s *Store) SkipFailed(ctx context.Context, projection string, position uint
 		if err := s.resumes(ctx, tx); err != nil {
 			return err
 		}
-		s.later(tx, store.NoticeAdvanced, store.NoticeResumed)
+		s.later(tx, coord.NoticeAdvanced, coord.NoticeResumed)
 		return nil
 	})
 }
@@ -490,7 +491,7 @@ func (s *Store) SkipReaction(ctx context.Context, reactor, partition string, pos
 			if err := s.resumes(ctx, tx); err != nil {
 				return err
 			}
-			s.later(tx, store.NoticeResumed)
+			s.later(tx, coord.NoticeResumed)
 			return nil
 		})
 	})
@@ -761,7 +762,7 @@ func (s *Store) Resume(ctx context.Context, projection, actor string) error {
 		if err := s.resumes(ctx, tx); err != nil {
 			return err
 		}
-		s.later(tx, store.NoticeResumed)
+		s.later(tx, coord.NoticeResumed)
 		return nil
 	})
 }

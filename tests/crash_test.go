@@ -21,15 +21,15 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/coord/redis/redistest"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/mysql"
-	"github.com/mashiro/urdr/mysql/mysqltest"
-	"github.com/mashiro/urdr/postgres"
-	"github.com/mashiro/urdr/postgres/pgtest"
-	"github.com/mashiro/urdr/redisstore/redistest"
-	"github.com/mashiro/urdr/sqlite"
-	"github.com/mashiro/urdr/sqlite/sqlitetest"
 	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/store/mysql"
+	"github.com/mashiro/urdr/store/mysql/mysqltest"
+	"github.com/mashiro/urdr/store/postgres"
+	"github.com/mashiro/urdr/store/postgres/pgtest"
+	"github.com/mashiro/urdr/store/sqlite"
+	"github.com/mashiro/urdr/store/sqlite/sqlitetest"
 	"github.com/mashiro/urdr/store/sqlstore"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -250,7 +250,7 @@ type crashed struct {
 	dsn   string
 	mails string
 	// redisURL and redisPrefix are the Redis server and the prefix of
-	// the stores' Signal and Leases, when they are redisstore's.
+	// the stores' Signal and Leases, when they are coord/redis's.
 	redisURL, redisPrefix string
 }
 

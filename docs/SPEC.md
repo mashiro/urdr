@@ -292,7 +292,7 @@ as `grpcurl` call its services without a copy of the protos.
 Operation on several nodes is not built ("Not in scope"). Several
 processes of an application on one database work, and the design keeps
 the rest open as follows. One part of it is built: an adapter's Signal
-and Leases, described below, can be another service's, and `redisstore`
+and Leases, described below, can be another service's, and `coord/redis`
 is them on Redis.
 
 - Application processes hold no state that another process would need: a
@@ -309,8 +309,9 @@ is them on Redis.
   announcing it or a failure to send, is noticed within a second. The
   default adapter, by itself, announces a process's changes within the
   process and finds the others' by polling; given a Signal
-  (`sqlstore.WithSignal`), it announces them through the Signal to every
-  process, its own included, and polls for what the Signal lost.
+  (`mysql.WithSignal`, `sqlstore.WithSignal`), it announces them
+  through the Signal to every process, its own included, and polls for
+  what the Signal lost.
 - Where the adapter needs one process to do something for all (the
   default adapter's numbering of committed events), any process can do it
   and a row lock in the database decides which; locks held outside a
@@ -322,13 +323,14 @@ is them on Redis.
   transaction that reads it. Two parts work outside those transactions,
   and only make things sooner or spare work, so each can be given to
   another service by an adapter that takes it (`postgres.WithSignal`,
-  `postgres.WithLeases`, `sqlstore.WithSignal`, `sqlstore.WithLeases`);
-  `redisstore` is both on Redis:
+  `postgres.WithLeases`, `mysql.WithSignal`, `mysql.WithLeases`, and
+  `sqlstore`'s). Their contract is the package `coord`, apart from the
+  database's (`store`), and `coord/redis` is both on Redis:
 
   | Part | What it does | Its own | When it fails, loses or disagrees |
   | --- | --- | --- | --- |
-  | Signal (`store.Signal`) | Carries what changed (events, a projection advancing, a schedule, a resume, a request, events waiting to be numbered) from the process that committed it to the others, after the commit | PostgreSQL: `NOTIFY`. Default adapter: within the process, the other processes polling. SQLite: within the process (it takes no other) | The change is found by the next look at the database (every second on PostgreSQL, 100 ms on the default adapter): later, never lost. A service that does not answer costs a call a second at most |
-  | Leases (`store.Leases`) | Give a reactor's partition, and the default adapter's sequencing, to one process at a time | A lock of a database session | Two processes that both hold a lease do the work twice, and the database records it once: the other's transaction finds the position moved and rolls back. Reactions' side effects outside the database are repeated, as after any retry. A holder that can no longer keep its lease stops before the lease runs out. While the service fails, or gives no answer within a second, the adapter takes its database's locks |
+  | Signal (`coord.Signal`) | Carries what changed (events, a projection advancing, a schedule, a resume, a request, events waiting to be numbered) from the process that committed it to the others, after the commit | PostgreSQL: `NOTIFY`. Default adapter: within the process, the other processes polling. SQLite: within the process (it takes no other) | The change is found by the next look at the database (every second on PostgreSQL, 100 ms on the default adapter): later, never lost. A service that does not answer costs a call a second at most |
+  | Leases (`coord.Leases`) | Give a reactor's partition, and the default adapter's sequencing, to one process at a time | A lock of a database session | Two processes that both hold a lease do the work twice, and the database records it once: the other's transaction finds the position moved and rolls back. Reactions' side effects outside the database are repeated, as after any retry. A holder that can no longer keep its lease stops before the lease runs out. While the service fails, or gives no answer within a second, the adapter takes its database's locks |
 
   What is correct only while no one else does it keeps the database's
   locks whatever the Leases: a projection's batch (its transaction's

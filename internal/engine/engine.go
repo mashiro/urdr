@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -77,26 +78,26 @@ func (e *Engine) Run(ctx context.Context, schedules bool, followers ...func(cont
 // events listens itself.
 func (e *Engine) Listen(ctx context.Context) {
 	for {
-		err := e.Store.Listen(ctx, func(n store.Notice) {
+		err := e.Store.Listen(ctx, func(n coord.Notice) {
 			e.listening.Store(true)
 			switch n {
-			case store.NoticeListening:
+			case coord.NoticeListening:
 				e.wake.broadcast()
 				e.advanced.broadcast()
 				e.due.broadcast()
 				e.resumed.broadcast()
 				e.requested.broadcast()
-			case store.NoticeEvents:
+			case coord.NoticeEvents:
 				e.wake.broadcast()
-			case store.NoticeAdvanced:
+			case coord.NoticeAdvanced:
 				e.advanced.broadcast()
-			case store.NoticeScheduled:
+			case coord.NoticeScheduled:
 				e.due.broadcast()
-			case store.NoticeResumed:
+			case coord.NoticeResumed:
 				e.resumed.broadcast()
-			case store.NoticeRequested:
+			case coord.NoticeRequested:
 				e.requested.broadcast()
-			case store.NoticeCommitted:
+			case coord.NoticeCommitted:
 				// The adapter's own: nothing to read yet.
 			}
 		})
@@ -142,13 +143,13 @@ func (e *Engine) purge(ctx context.Context) {
 
 // Resumed returns a channel closed when a stopped projection's failure may
 // have been forgotten, or a failure being retried skipped
-// (store.NoticeResumed).
+// (coord.NoticeResumed).
 func (e *Engine) Resumed() <-chan struct{} {
 	return e.resumed.wait()
 }
 
 // Requested returns a channel closed when work may have been requested
-// (store.NoticeRequested).
+// (coord.NoticeRequested).
 func (e *Engine) Requested() <-chan struct{} {
 	return e.requested.wait()
 }

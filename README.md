@@ -43,7 +43,7 @@ subscriptions over Connect, and telemetry.
   contract, with a default adapter in portable SQL (`store/sqlstore`) for
   other SQL databases. What tells the processes of a change, and what
   keeps a reactor to one process at a time, can be given to Redis
-  (`redisstore`); the database's transactions alone keep the data right,
+  (`coord/redis`); the database's transactions alone keep the data right,
   so a Redis outage only slows things down.
 - **Types over conventions**: generics carry the stream's state, event
   union, command and response, so most wiring mistakes are compile errors
@@ -181,8 +181,8 @@ PostgreSQL. The `otelop-inspect` agent skill in
 | Task | What it does |
 | --- | --- |
 | `mise run check` | Every check below, in parallel |
-| `mise run test [packages]` | Runs the tests on PostgreSQL in memory (pgmem), then `./tests` again on SQLite, on the default adapter with PostgreSQL, on MySQL (a throwaway `mysqld`), and with `redisstore`'s Signal and Leases in place of the adapters' own (`URDR_TEST_STORE=postgres-redis`, `mysql-redis`; a throwaway `redis-server`) |
-| `mise run test:redis [stores]` | Only the part of `test` that needs Redis: `redisstore`'s tests, and `./tests` with `redisstore`'s Signal and Leases (`postgres-redis` and `mysql-redis`, or the stores named) |
+| `mise run test [packages]` | Runs the tests on PostgreSQL in memory (pgmem), then `./tests` again on SQLite, on the default adapter with PostgreSQL, on MySQL (a throwaway `mysqld`), and with `coord/redis`'s Signal and Leases in place of the adapters' own (`URDR_TEST_STORE=postgres-redis`, `mysql-redis`; a throwaway `redis-server`) |
+| `mise run test:redis [stores]` | Only the part of `test` that needs Redis: `coord/redis`'s tests, and `./tests` with `coord/redis`'s Signal and Leases (`postgres-redis` and `mysql-redis`, or the stores named) |
 | `mise run bench [flags]` | Runs the benchmarks in `tests/bench_test.go` on the Docker PostgreSQL (`db:up`) and on SQLite (not part of `check`); flags go to `go test`, e.g. `-bench=Execute -count=6` |
 | `mise run load [postgres\|sqlite] [flags]` | Starts the example on a fresh database of the Docker PostgreSQL and on SQLite (or the one named) and load-tests it over HTTP with k6 (`tests/load/cart.js`; not part of `check`); flags go to `k6 run`, e.g. `-e VUS=1,16 -e DURATION=1m` |
 | `mise run crash [rounds]` | Kills the application again and again (50 times by default) while it runs commands, reactions and timers, on the Docker PostgreSQL (both adapters), on SQLite and on MySQL, then checks that nothing was lost or done twice (`tests/crash_load_test.go`; not part of `check`) |
@@ -226,20 +226,23 @@ links no database driver.
 The repository is one Go module, `github.com/mashiro/urdr`, tagged
 `v0.x.y`. An application gets only the dependencies of the packages it
 imports: the database drivers, the Redis client and the OpenTelemetry
-SDK come with `postgres`, `sqlite`, `mysql`, `redisstore` and `urdrotel`,
-and stay out of an application that does not import them.
+SDK come with `store/postgres`, `store/sqlite`, `store/mysql`,
+`coord/redis` and `urdrotel`, and stay out of an application that does
+not import them. A contract is a package, and its implementations are
+the packages under it, as `image/png` is under `image`.
 
 | Path | Contents |
 | --- | --- |
 | `*.go` | The `urdr` package: the API applications use |
-| `store/` | The adapter contract |
+| `store/` | The adapter contract: the database that holds the events |
+| `store/sqlstore/` | The default adapter, in portable SQL for a dialect |
+| `store/postgres/` | The PostgreSQL adapter, with `pgtest` for tests |
+| `store/mysql/` | The MySQL adapter (the default adapter with MySQL's dialect), with `mysqltest` for tests |
+| `store/sqlite/` | The SQLite adapter, with `sqlitetest` for tests |
+| `coord/` | The contract of what coordinates the processes: a Signal and Leases |
+| `coord/redis/` | A Signal and Leases on Redis for the adapters that take them, with `redistest` for tests |
 | `urdrtest/` | Testing an application: `Decide`, `React`, `Run`, `Settle` |
 | `subscriber/` | Following an application's events from Go |
-| `postgres/` | The PostgreSQL adapter, with `pgtest` for tests |
-| `sqlite/` | The SQLite adapter, with `sqlitetest` for tests |
-| `store/sqlstore/` | The default adapter, in portable SQL for a dialect |
-| `mysql/` | The MySQL adapter (the default adapter with MySQL's dialect), with `mysqltest` for tests |
-| `redisstore/` | A Signal and Leases on Redis for the adapters that take them, with `redistest` for tests |
 | `urdrotel/` | The OpenTelemetry extension |
 | `cmd/protoc-gen-urdr/` | The protoc plugin writing command wiring and event wrapping methods |
 | `admin/` | The web console, and the admin service from an application's database alone (`admin.Serve`) |
