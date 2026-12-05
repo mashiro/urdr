@@ -21,6 +21,7 @@ import (
 
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/testreact"
+	"github.com/mashiro/urdr/internal/tracing"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -241,9 +242,11 @@ func (r *Reactor) Skipped(ctx context.Context) ([]Skipped, error) {
 // changed are ignored. As in
 // Run, nothing is written while the reaction runs, and two retries of the
 // reactor do not run at once.
-func (r *Reactor) Retry(ctx context.Context, position uint64) error {
+func (r *Reactor) Retry(ctx context.Context, position uint64) (err error) {
+	ctx, end := r.app.telemetry.start(ctx, "urdr.retry "+r.name, attribute.String("urdr.reactor", r.name), positionAttr(position))
+	defer func() { end(err) }()
 	st := r.app.engine.Store
-	err := st.RetryReaction(ctx, r.name, position, func(ctx context.Context, rec store.Record) (func(context.Context, *sql.Tx) error, error) {
+	err = st.RetryReaction(ctx, r.name, position, func(ctx context.Context, rec store.Record) (func(context.Context, *sql.Tx) error, error) {
 		c, err := r.react(ctx, rec, nil)
 		if err != nil {
 			return nil, err
@@ -271,7 +274,9 @@ func (r *Reactor) Retry(ctx context.Context, position uint64) error {
 // when one partition does. It is FailedPrecondition when the reactor does
 // not fail on the event. The requests (AdminService.ListRequests) list it
 // as done by ctx's actor (WithActor), under the partition's name.
-func (r *Reactor) SkipFailed(ctx context.Context, position uint64) error {
+func (r *Reactor) SkipFailed(ctx context.Context, position uint64) (err error) {
+	ctx, end := r.app.telemetry.start(ctx, "urdr.skip "+r.name, attribute.String("urdr.reactor", r.name), positionAttr(position))
+	defer func() { end(err) }()
 	st := r.app.engine.Store
 	failures, err := st.Failures(ctx)
 	if err != nil {
@@ -292,6 +297,9 @@ func (r *Reactor) SkipFailed(ctx context.Context, position uint64) error {
 		return connect.Errorf(connect.CodeFailedPrecondition, "reactor %s fails on events in %d partitions; name the event's position", r.name, len(failing))
 	}
 	f := failing[0]
+	// The partition, and the position when none was named, are known
+	// only now.
+	trace.SpanFromContext(ctx).SetAttributes(append(tracing.Reactor(f.Name), positionAttr(f.Position))...)
 	if err := st.SkipReaction(ctx, r.name, f.Name, f.Position, ActorFrom(ctx)); err != nil {
 		return skipFailedErr(err, "reactor "+f.Name, position)
 	}
@@ -367,7 +375,9 @@ func (r *Reactor) seed(ctx context.Context) bool {
 	r.seedMu.Lock()
 	defer r.seedMu.Unlock()
 	for !r.seeded {
-		err := r.app.engine.Store.Seed(ctx, r.name, r.followerNames())
+		sctx, end := r.app.telemetry.startRoot(ctx, "urdr.seed "+r.name, attribute.String("urdr.reactor", r.name))
+		err := r.app.engine.Store.Seed(sctx, r.name, r.followerNames())
+		end(err)
 		if err == nil {
 			r.seeded = true
 			break
@@ -389,7 +399,7 @@ func (r *Reactor) run(ctx context.Context, i int) {
 		return
 	}
 	name := r.partitionName(i)
-	rep := &reporter{store: r.app.engine.Store, name: name}
+	rep := &reporter{store: r.app.engine.Store, telemetry: r.app.telemetry, name: name, who: tracing.Reactor(name)}
 	// since is when the partition began failing on the event at sinceAt,
 	// as recorded, or zero.
 	var since time.Time
@@ -448,7 +458,14 @@ func (r *Reactor) run(ctx context.Context, i int) {
 func (r *Reactor) giveUp(ctx context.Context, partition string, position uint64, err error) {
 	slog.ErrorContext(ctx, "urdr: a reactor gave up on an event it kept failing on", "reactor", partition,
 		"position", position, "after", r.giveUpAfter, "err", err)
+	// A trace of its own: nobody asked for it.
+	ctx, end := r.app.telemetry.startRoot(ctx, "urdr.skip "+r.name, append(tracing.Reactor(partition), positionAttr(position))...)
 	serr := r.app.engine.Store.SkipReaction(ctx, r.name, partition, position, giveUpActor)
+	if errors.Is(serr, store.ErrNotFailing) {
+		end(nil)
+	} else {
+		end(serr)
+	}
 	// Another process, or an operator, may have skipped it or passed it.
 	if serr != nil && !errors.Is(serr, store.ErrNotFailing) && ctx.Err() == nil {
 		slog.WarnContext(ctx, "urdr: giving up on an event failed; retrying it", "reactor", partition, "position", position, "err", serr)
@@ -466,7 +483,8 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, test *testReactio
 	}
 	t := r.app.telemetry
 	who := reactorAttrs(r, r.partition(rec.Stream))
-	ctx, span := t.tracer.Start(continuing(ctx, rec.TraceContext), "urdr.react "+r.name, trace.WithSpanKind(trace.SpanKindConsumer),
+	ctx, links := continuing(ctx, rec.TraceContext)
+	ctx, span := t.tracer.Start(ctx, "urdr.react "+r.name, trace.WithSpanKind(trace.SpanKindConsumer), trace.WithLinks(links...),
 		trace.WithAttributes(append(who, streamAttr(rec.Stream.String()), eventAttr(rec),
 			attribute.Int64("urdr.position", int64(rec.Position)))...))
 	defer func() {

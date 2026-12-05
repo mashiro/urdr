@@ -12,6 +12,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	_ "embed"
 	"errors"
 	"net/url"
@@ -21,11 +22,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
 	sqlite3 "modernc.org/sqlite"
 	sqlite3lib "modernc.org/sqlite/lib"
 
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/internal/sqlmigration"
+	"github.com/mashiro/urdr/internal/tracing"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -44,6 +47,8 @@ type Store struct {
 	locks map[string]chan struct{}
 	// savepoints numbers the savepoints of nested transactions.
 	savepoints atomic.Int64
+	// tracer starts the store's spans (Trace).
+	tracer *tracing.Tracer
 }
 
 var _ store.Store = (*Store)(nil)
@@ -53,12 +58,25 @@ type Option func(*options)
 
 type options struct {
 	existing bool
+	driver   func(driver.Driver) driver.Driver
 }
 
 // WithExisting makes Open open the file only if it exists: a connection
 // fails rather than create it.
 func WithExisting() Option {
 	return func(o *options) { o.existing = true }
+}
+
+// WithDriver makes Open open the database with the driver that wrap
+// returns for SQLite's (modernc.org/sqlite's), which it calls for its
+// connections: a wrapper that instruments a database/sql driver (such as
+// github.com/XSAM/otelsql's WrapDriver) then reports the statements of
+// urdr and of the application, each under the span it runs in. A wrapper
+// that reports a statement with no span around it as well makes a trace
+// of every check the store runs while idle: give otelsql a SpanFilter
+// (docs/API.md §9).
+func WithDriver(wrap func(driver.Driver) driver.Driver) Option {
+	return func(o *options) { o.driver = wrap }
 }
 
 // Open opens (or creates) the SQLite database in the file, in WAL mode and
@@ -77,11 +95,37 @@ func Open(path string, opts ...Option) (*Store, error) {
 	if o.existing {
 		q.Set("mode", "rw")
 	}
-	db, err := sql.Open("sqlite", fileURI(path)+"?"+q.Encode())
+	dsn := fileURI(path) + "?" + q.Encode()
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
-	return &Store{db: db, stmts: stmts{db: db, m: map[string]*sql.Stmt{}}, listeners: map[*listener]struct{}{}, locks: map[string]chan struct{}{}}, nil
+	if o.driver != nil {
+		// The driver database/sql has under SQLite's name, wrapped.
+		wrapped := o.driver(db.Driver())
+		if err := db.Close(); err != nil {
+			return nil, err
+		}
+		db = sql.OpenDB(connector{dsn: dsn, driver: wrapped})
+	}
+	return &Store{db: db, stmts: stmts{db: db, m: map[string]*sql.Stmt{}}, listeners: map[*listener]struct{}{}, locks: map[string]chan struct{}{},
+		tracer: &tracing.Tracer{}}, nil
+}
+
+// connector opens the connections of a wrapped driver (WithDriver).
+type connector struct {
+	dsn    string
+	driver driver.Driver
+}
+
+func (c connector) Connect(context.Context) (driver.Conn, error) { return c.driver.Open(c.dsn) }
+func (c connector) Driver() driver.Driver                        { return c.driver }
+
+// Trace implements store.Store. The store's spans are the parents of
+// the statements they run, which a driver that reports them (WithDriver)
+// reports under them.
+func (s *Store) Trace(tp trace.TracerProvider) {
+	s.tracer.Use(tp)
 }
 
 // fileURI is the SQLite URI of the file at path: what SQLite would read

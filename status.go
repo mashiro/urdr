@@ -134,7 +134,11 @@ func (a *App) observeStatus(meter metric.Meter) {
 		}
 		ctx, cancel := context.WithTimeout(ctx, statusTimeout)
 		defer cancel()
+		// What the gauges read from the database, each time they are
+		// collected.
+		ctx, end := a.telemetry.startRoot(ctx, "urdr.observe")
 		s, err := a.Status(ctx)
+		end(err)
 		if err != nil {
 			return err
 		}

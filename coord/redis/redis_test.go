@@ -360,7 +360,7 @@ func TestARedisThatNeverAnswersCostsLittle(t *testing.T) {
 	t.Run("publish", func(t *testing.T) {
 		t.Parallel()
 		sig := &timed{Signal: urdrredis.Signal(silent(t)), took: make(chan time.Duration, 1)}
-		(&relay.Sender{Signal: sig}).Send(coord.NoticeEvents)
+		(&relay.Sender{Signal: sig}).Send(context.Background(), coord.NoticeEvents)
 		select {
 		case took := <-sig.took:
 			if took > atMost {

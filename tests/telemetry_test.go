@@ -24,6 +24,7 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -31,22 +32,41 @@ import (
 type traced struct {
 	*fixture
 	spans   *tracetest.SpanRecorder
+	tp      trace.TracerProvider
 	tracer  trace.Tracer
 	metrics *sdkmetric.ManualReader
 }
 
 func newTraced(t *testing.T) *traced {
 	t.Helper()
+	return newTracedOn(t, nil)
+}
+
+// newTracedOn is newTraced on a pool that pgOpts configures with the
+// tracer provider, for tests that record the statements too.
+func newTracedOn(t *testing.T, pgOpts func(trace.TracerProvider) []postgrestest.Option) *traced {
+	t.Helper()
+	return newTracedWith(t, testComponents(t), pgOpts)
+}
+
+// newTracedWith is newTracedOn with the stores' Signal and Leases.
+func newTracedWith(t *testing.T, c components, pgOpts func(trace.TracerProvider) []postgrestest.Option) *traced {
+	t.Helper()
 	spans := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
 	metrics := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(metrics))
+	var opts []postgrestest.Option
+	if pgOpts != nil {
+		opts = pgOpts(tp)
+	}
 	return &traced{
-		fixture: newFixture(t, urdr.WithExtensions(func(x *urdr.Extender) {
+		fixture: newFixtureWith(t, c, opts, urdr.WithExtensions(func(x *urdr.Extender) {
 			x.TracerProvider(tp)
 			x.MeterProvider(mp)
 		})),
 		spans:   spans,
+		tp:      tp,
 		tracer:  tp.Tracer("test"),
 		metrics: metrics,
 	}

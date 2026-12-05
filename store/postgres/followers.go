@@ -14,6 +14,7 @@ import (
 
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/internal/relay"
+	"github.com/mashiro/urdr/internal/tracing"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -32,13 +33,15 @@ var errLost = errors.New("postgres: another process moved the position")
 // projection wait, and then read after the position this one recorded;
 // the position is still written compare-and-set, from the place the
 // events were read after.
-func (s *Store) Advance(ctx context.Context, projection string, limit int, apply func(context.Context, *sql.Tx, []store.Record) error) (int, bool, error) {
+func (s *Store) Advance(ctx context.Context, projection string, limit int, apply func(context.Context, *sql.Tx, []store.Record) error) (n int, held bool, err error) {
 	if ok, held, err := s.ahead(ctx, projection); err != nil || !ok {
 		return 0, held, err
 	}
-	var n int
-	var held bool
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
+	// From here on there are events to read, unless another process
+	// reads them first: the round has a span.
+	ctx, round := tracing.Advance(ctx, s.tracer, tracing.KindProjection, projection, time.Time{})
+	defer func() { round.End(err) }()
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		// An advisory lock rather than a row lock: a row lock would give
 		// this transaction an id before it reads, and hold back the events
 		// of transactions that started after it.
@@ -51,6 +54,7 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 		}
 		held = h
 		n = len(records)
+		round.Read(records, held)
 		if n == 0 {
 			return nil
 		}
@@ -86,6 +90,10 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 	if ok, held, err := s.ahead(ctx, reactor); err != nil || !ok {
 		return 0, 0, held, err
 	}
+	// As Advance's: the lease, the read, the reactions and what records
+	// them are the round's.
+	ctx, round := tracing.Advance(ctx, s.tracer, tracing.KindReactor, reactor, time.Time{})
+	defer func() { round.End(err) }()
 	err = s.withLease(ctx, reactor, 0, func(conn *sql.Conn, lease coord.Lease) error {
 		leased := lease != nil
 		records, txIDs, from, h, err := readFollower(ctx, conn, reactor, limit)
@@ -93,6 +101,7 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 			return err
 		}
 		read, held = len(records), h
+		round.Read(records, held)
 		// react goes on through the events it is not done with, without
 		// reading them again.
 		for done < read {
@@ -126,7 +135,7 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 					resumed, err = setFollower(rctx, conn, reactor, from, txID, position)
 				}
 				if err == nil {
-					s.announce(followed(false, resumed)...)
+					s.announce(ctx, followed(false, resumed)...)
 				}
 			} else {
 				err = s.inConnTx(rctx, conn, func(tx *sql.Tx) error {
@@ -224,7 +233,7 @@ func (s *Store) withLease(ctx context.Context, name string, within time.Duration
 			return err
 		}
 		if ok {
-			defer relay.Release(ctx, lease)
+			defer s.leaser.Release(ctx, followerLease(name), lease)
 			conn, err := s.db.Conn(ctx)
 			if err != nil {
 				return err
@@ -491,7 +500,7 @@ func (s *Store) SkipReaction(ctx context.Context, reactor, partition string, pos
 			return err
 		}
 		if ok {
-			defer relay.Release(ctx, lease)
+			defer s.leaser.Release(ctx, followerLease(partition), lease)
 		}
 	}
 	return s.inTx(ctx, func(tx *sql.Tx) error {

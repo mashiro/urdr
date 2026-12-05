@@ -251,7 +251,12 @@ depend on the SDK. A command's trace
 continues into the background projections and reactions of its events, the
 commands they send and the commands they schedule. An event sent to a
 subscriber is traced in the subscription's request, linked to the command
-that appended it.
+that appended it. What runs with no request around it (the rounds of
+projections, reactors and relays, the default adapter's sequencer, the
+notices, the scheduled commands' runs, operators' requests, migrating
+and rebuilding) has spans of its own, linked to the commands whose
+events it handles, which are the parents of the statements it runs;
+looking for work and finding none leaves no span.
 
 Each process records what the application registered (its stream types
 with their event unions' descriptors, projections, reactors and

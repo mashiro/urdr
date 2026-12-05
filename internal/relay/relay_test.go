@@ -43,11 +43,11 @@ func TestSenderPublishesTogetherWhatWasSentMeanwhile(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := &recorder{gate: make(chan struct{}), fail: errors.New("lost")}
 		s := &Sender{Signal: r}
-		s.Send(coord.NoticeEvents)
+		s.Send(context.Background(), coord.NoticeEvents)
 		synctest.Wait() // the first Publish waits at the gate
-		s.Send(coord.NoticeEvents, coord.NoticeAdvanced)
-		s.Send(coord.NoticeAdvanced, coord.NoticeEvents, coord.NoticeResumed)
-		s.Send()
+		s.Send(context.Background(), coord.NoticeEvents, coord.NoticeAdvanced)
+		s.Send(context.Background(), coord.NoticeAdvanced, coord.NoticeEvents, coord.NoticeResumed)
+		s.Send(context.Background())
 		close(r.gate)
 		synctest.Wait()
 		want := [][]coord.Notice{{coord.NoticeEvents}, {coord.NoticeEvents, coord.NoticeAdvanced, coord.NoticeResumed}}
@@ -364,11 +364,11 @@ func (*stuck) Listen(ctx context.Context, _ func(coord.Notice)) error {
 func TestSenderGivesAPublishUp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		sig := &stuck{waited: make(chan time.Duration, 1)}
-		(&Sender{Signal: sig}).Send(coord.NoticeEvents)
+		(&Sender{Signal: sig}).Send(context.Background(), coord.NoticeEvents)
 		if waited := <-sig.waited; waited != callTimeout {
 			t.Errorf("Publish was given %v, want %v", waited, callTimeout)
 		}
-		(&Sender{Signal: sig, Timeout: time.Minute}).Send(coord.NoticeEvents)
+		(&Sender{Signal: sig, Timeout: time.Minute}).Send(context.Background(), coord.NoticeEvents)
 		if waited := <-sig.waited; waited != time.Minute {
 			t.Errorf("Publish was given %v, want the Sender's minute", waited)
 		}

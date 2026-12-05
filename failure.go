@@ -3,7 +3,10 @@ package urdr
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"time"
+
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/mashiro/urdr/store"
 )
@@ -23,8 +26,11 @@ const restartAfter = time.Second
 // fails on changes or it stops, and otherwise at most once every
 // reportEvery, since an error's text often changes with every attempt.
 type reporter struct {
-	store store.Store
-	name  string
+	store     store.Store
+	telemetry telemetry
+	name      string
+	// who names the projection or reactor partition in the spans.
+	who []attribute.KeyValue
 	// position and at are the last recorded failure's.
 	position uint64
 	at       time.Time
@@ -38,7 +44,9 @@ func (r *reporter) report(ctx context.Context, position uint64, err error, stopp
 	if !stopped && position == r.position && time.Since(r.at) < reportEvery {
 		return store.Failure{}, false
 	}
+	ctx, end := r.telemetry.startRoot(ctx, "urdr.report "+r.name, append(slices.Clone(r.who), positionAttr(position), attribute.Bool("urdr.stopped", stopped))...)
 	f, werr := r.store.ReportFailure(ctx, store.Failure{Name: r.name, Position: position, Error: err.Error(), Stopped: stopped})
+	end(werr)
 	if werr != nil {
 		if ctx.Err() == nil {
 			slog.WarnContext(ctx, "urdr: recording a failure failed", "name", r.name, "err", werr)

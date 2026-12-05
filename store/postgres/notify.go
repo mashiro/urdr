@@ -10,6 +10,7 @@ import (
 
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/internal/relay"
+	"github.com/mashiro/urdr/internal/tracing"
 )
 
 // Changes are announced once the transaction making them has committed,
@@ -67,8 +68,8 @@ func (s *Store) later(ctx context.Context, tx *sql.Tx, ns ...coord.Notice) error
 
 // announce tells the processes listening, this one too, of the notices
 // soon.
-func (s *Store) announce(ns ...coord.Notice) {
-	s.sender.Send(ns...)
+func (s *Store) announce(ctx context.Context, ns ...coord.Notice) {
+	s.sender.Send(ctx, ns...)
 }
 
 // begin registers the transaction, so that later keeps its notices.
@@ -79,13 +80,13 @@ func (s *Store) begin(tx *sql.Tx) {
 }
 
 // end forgets the transaction, announcing its notices if it committed.
-func (s *Store) end(tx *sql.Tx, committed bool) {
+func (s *Store) end(ctx context.Context, tx *sql.Tx, committed bool) {
 	s.notices.mu.Lock()
 	ns := s.notices.txs[tx]
 	delete(s.notices.txs, tx)
 	s.notices.mu.Unlock()
 	if committed {
-		s.announce(ns...)
+		s.announce(ctx, ns...)
 	}
 }
 
@@ -94,7 +95,7 @@ func (s *Store) inTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	if err != nil {
 		return err
 	}
-	return s.run(tx, fn)
+	return s.run(ctx, tx, fn)
 }
 
 // inConnTx runs fn in a transaction on the connection.
@@ -103,19 +104,19 @@ func (s *Store) inConnTx(ctx context.Context, conn *sql.Conn, fn func(*sql.Tx) e
 	if err != nil {
 		return err
 	}
-	return s.run(tx, fn)
+	return s.run(ctx, tx, fn)
 }
 
 // run runs fn in the transaction and commits it, then announces what fn
 // said to; it rolls back when fn fails or panics.
-func (s *Store) run(tx *sql.Tx, fn func(*sql.Tx) error) error {
+func (s *Store) run(ctx context.Context, tx *sql.Tx, fn func(*sql.Tx) error) error {
 	s.begin(tx)
 	done, committed := false, false
 	defer func() {
 		if !done {
 			_ = tx.Rollback()
 		}
-		s.end(tx, committed)
+		s.end(ctx, tx, committed)
 	}()
 	if err := fn(tx); err != nil {
 		return err
@@ -143,7 +144,8 @@ func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 	}
 	wctx, stop := context.WithCancel(ctx)
 	defer stop()
-	inbox := relay.NewInbox()
+	// What the Signal brought, and what the polls found.
+	inbox, found := relay.NewInbox(), relay.NewInbox()
 	// The Signal's notices do not wait on the pool, which the poll does.
 	// Listening is announced once the Signal is, so that what changes
 	// from then on is told of at once; a Signal that is not listening
@@ -173,7 +175,7 @@ func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 			if snap != seen {
 				// A transaction ended: anything may have changed.
 				seen = snap
-				inbox.Add(coord.NoticeListening)
+				found.Add(coord.NoticeListening)
 			}
 		}
 	}()
@@ -195,7 +197,12 @@ func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 		case err := <-failed:
 			return err
 		case <-inbox.Arrived:
-			for _, n := range inbox.Take() {
+			// Only what the Signal brought has a span ("urdr.notified"):
+			// the snapshot changes with any transaction on the server,
+			// another database's too.
+			tracing.Notified(ctx, s.tracer, inbox.Take(), notify)
+		case <-found.Arrived:
+			for _, n := range found.Take() {
 				notify(n)
 			}
 		}

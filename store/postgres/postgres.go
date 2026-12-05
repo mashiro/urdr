@@ -20,10 +20,12 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/internal/relay"
 	"github.com/mashiro/urdr/internal/sqlmigration"
+	"github.com/mashiro/urdr/internal/tracing"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -45,6 +47,8 @@ type Store struct {
 	notifies bool
 	// leaser asks the Leases the store was given; nil without them.
 	leaser *relay.Leaser
+	// tracer starts the store's spans (Trace).
+	tracer *tracing.Tracer
 }
 
 var _ store.Store = (*Store)(nil)
@@ -80,13 +84,24 @@ func WithLeases(leases coord.Leases) Option {
 
 // New returns a Store on the database.
 func New(pool *pgxpool.Pool, opts ...Option) *Store {
-	s := &Store{pool: pool, db: stdlib.OpenDBFromPool(pool), notices: newNotices()}
+	s := &Store{pool: pool, db: stdlib.OpenDBFromPool(pool), notices: newNotices(), tracer: &tracing.Tracer{}}
 	// NOTIFY waits for a connection of the pool, as any statement does.
 	s.sender, s.notifies = &relay.Sender{Signal: notifier{pool: pool, db: s.db}, Timeout: 10 * time.Second}, true
 	for _, opt := range opts {
 		opt(s)
 	}
+	s.sender.Tracer = s.tracer
+	if s.leaser != nil {
+		s.leaser.Tracer = s.tracer
+	}
 	return s
+}
+
+// Trace implements store.Store. The store's spans are the parents of
+// the statements they run, which the pool's tracer (otelpgx, say)
+// reports under them.
+func (s *Store) Trace(tp trace.TracerProvider) {
+	s.tracer.Use(tp)
 }
 
 // DB is a database/sql view of the store's pool, for the application's

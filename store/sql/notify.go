@@ -11,6 +11,7 @@ import (
 
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/internal/relay"
+	"github.com/mashiro/urdr/internal/tracing"
 )
 
 // Changes this process makes are announced to its Listen calls once their
@@ -85,7 +86,9 @@ func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 	if err != nil {
 		return err
 	}
-	l := relay.NewInbox()
+	// What this process's transactions announce, and what the Signal
+	// brought.
+	l, heard := relay.NewInbox(), relay.NewInbox()
 	s.mu.Lock()
 	s.listeners[l] = struct{}{}
 	s.mu.Unlock()
@@ -105,7 +108,7 @@ func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 				s.wakeSequencer()
 				return
 			}
-			l.Add(n)
+			heard.Add(n)
 		})
 	}
 	defer func() {
@@ -135,6 +138,10 @@ func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 			for _, n := range l.Take() {
 				notify(n)
 			}
+		case <-heard.Arrived:
+			// Only what the Signal brought has a span ("urdr.notified"):
+			// a poll finds a change whenever something was written.
+			tracing.Notified(ctx, s.tracer, heard.Take(), notify)
 		case <-tick.C:
 			now, err := s.poll(ctx)
 			if err != nil {
@@ -161,9 +168,9 @@ func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 
 // announce tells the listeners what changed: every process's through the
 // store's Signal, or this process's without one.
-func (s *Store) announce(ns ...coord.Notice) {
+func (s *Store) announce(ctx context.Context, ns ...coord.Notice) {
 	if s.sender != nil {
-		s.sender.Send(ns...)
+		s.sender.Send(ctx, ns...)
 		return
 	}
 	s.broadcast(ns...)
