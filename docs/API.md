@@ -2178,7 +2178,12 @@ How it keeps the contract:
   250 ms after they committed (`WithSequenceAfter`) sequences them
   itself, and one that does not listen at all (a test, a one-shot tool)
   does so before `Append` returns. The lock only saves work: the row lock
-  is what keeps two sequencers apart.
+  is what keeps two sequencers apart. The sequencer looks on the
+  connection that holds the lock, for 5 s at most: when that connection
+  hangs (the network dropped without closing it), the process gives it
+  up and sequences its own events as one that does not hold the lock,
+  and from a second after the sequencer's last round its transactions
+  stop leaving their events to it.
 - **Finding the events to number.** The sequencer reads positions above a
   low watermark, not every row without a seq. The watermark moves up only
   to a position below which no transaction can still commit: each

@@ -308,9 +308,10 @@ const sequenceTimeout = 10 * time.Second
 
 // appended is called once a transaction that appended events has
 // committed: it has the events sequenced. A process that listens leaves
-// them to the sequencer of its Listen, or, when another process holds the
-// sequencer's lock, to that one for the store's delay; one that does not
-// listen sequences them before it returns.
+// them to the sequencer of its Listen while that one comes round, or,
+// when another process holds the sequencer's lock or this one's
+// sequencer does not come round, to whichever does for the store's
+// delay; one that does not listen sequences them before it returns.
 func (s *Store) appended(ctx context.Context) {
 	if s.listening.Load() == 0 {
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sequenceTimeout)
@@ -324,9 +325,11 @@ func (s *Store) appended(ctx context.Context) {
 	case s.committed <- struct{}{}:
 	default: // already told
 	}
-	if s.sequencing.Load() > 0 {
+	if s.sequencing.Load() > 0 && time.Now().UnixNano()-s.beat.Load() < int64(sequencerStale) {
 		return
 	}
+	// No process's sequencer, or this one's has not come round for a
+	// while (its connection may hang): the events are not left to it.
 	s.mu.Lock()
 	set := s.fallback
 	s.fallback = true
@@ -348,10 +351,15 @@ func (s *Store) appended(ctx context.Context) {
 
 // sequencerPoll is how often the process that holds the sequencer's lock
 // looks for events other processes appended, and sequencerRetry how often
-// another one tries to take the lock.
+// another one tries to take the lock. sequencerTimeout bounds the look,
+// on the lock's connection, after which the connection is given up, and
+// sequencerStale is how long after the sequencer's last round a
+// transaction that appended stops leaving its events to it.
 const (
-	sequencerPoll  = 50 * time.Millisecond
-	sequencerRetry = time.Second
+	sequencerPoll    = 50 * time.Millisecond
+	sequencerRetry   = time.Second
+	sequencerTimeout = 5 * time.Second
+	sequencerStale   = time.Second
 )
 
 // sequencerLock names the session lock of the process that sequences.
@@ -376,8 +384,12 @@ func (s *Store) runSequencer(ctx context.Context) {
 	for {
 		if conn == nil {
 			if c, err := s.db.Conn(ctx); err == nil {
-				if ok, err := s.d.TryLock(ctx, c, sequencerLock); err == nil && ok {
+				tctx, cancel := context.WithTimeout(ctx, sequencerTimeout)
+				ok, err := s.d.TryLock(tctx, c, sequencerLock)
+				cancel()
+				if err == nil && ok {
 					conn = c
+					s.beat.Store(time.Now().UnixNano())
 					s.sequencing.Add(1)
 				} else {
 					if err != nil {
@@ -404,22 +416,35 @@ func (s *Store) runSequencer(ctx context.Context) {
 			continue
 		}
 		// The check runs on the lock's connection, so that losing the
-		// session, and with it the lock, is noticed.
+		// session, and with it the lock, is noticed. It is bounded: a
+		// connection that hangs (the network dropped without closing it)
+		// would otherwise keep the process from sequencing for good.
 		var pending bool
-		err := s.row(ctx, conn, `
+		cctx, cancel := context.WithTimeout(ctx, sequencerTimeout)
+		err := s.row(cctx, conn, `
 			SELECT EXISTS (SELECT 1 FROM urdr_events
 			WHERE position > (SELECT low FROM urdr_log WHERE id = 1) AND seq IS NULL)`).Scan(&pending)
+		cancel()
 		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
 			slog.DebugContext(ctx, "urdr: the sequencer's connection failed", "err", err)
 			release()
-			continue
+			// The events this process left to its sequencer meanwhile.
+			pending = true
+		} else {
+			s.beat.Store(time.Now().UnixNano())
 		}
 		if pending {
-			if err := s.sequenceAll(ctx); err != nil && ctx.Err() == nil {
+			sctx, cancel := context.WithTimeout(ctx, sequenceTimeout)
+			err := s.sequenceAll(sctx)
+			cancel()
+			if err != nil && ctx.Err() == nil {
 				slog.WarnContext(ctx, "urdr: sequencing failed; retrying", "err", err)
+			}
+			if conn != nil {
+				s.beat.Store(time.Now().UnixNano())
 			}
 		} else {
 			s.rebound(ctx)

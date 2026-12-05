@@ -28,7 +28,9 @@
 // events when they are still unnumbered after the store's delay
 // (WithSequenceAfter), and one that does not listen at all, at once. The
 // lock only saves work: the row lock of urdr_log is what keeps two
-// sequencers apart.
+// sequencers apart. A process whose sequencer has not come round for a
+// while, because the lock's connection hangs, does not leave its events
+// to it, and gives the connection up (sequencerTimeout).
 //
 // The sequencer finds the events to number by their positions, from a low
 // watermark (urdr_log.low) below which every event is numbered. It moves
@@ -181,6 +183,9 @@ type Store struct {
 	// listening counts the Listen calls running, and sequencing those of
 	// them that hold the sequencer's lock.
 	listening, sequencing atomic.Int32
+	// beat is when this process's sequencer last came round while it
+	// held the lock, in Unix nanoseconds.
+	beat atomic.Int64
 	// committed wakes the sequencers of the Listen calls.
 	committed chan struct{}
 	// dirty counts the events sequenced since the low watermark's bound
