@@ -201,12 +201,16 @@ func gone(lost <-chan struct{}) bool {
 
 // ahead reports whether there is an event to read after the projection's
 // or reactor's place, in one statement outside a transaction: a follower
-// is woken often with nothing to read.
+// is woken often with nothing to read. ORDER BY seq has the database read
+// seq's index from the place: without it PostgreSQL does not know the
+// place when it plans and scans the whole table, which, with nothing
+// after the place, finds nothing only at its end.
 func (s *Store) ahead(ctx context.Context, name string) (bool, error) {
 	var one int
 	err := s.row(ctx, s.db, `
 		SELECT 1 FROM urdr_events
-		WHERE seq > coalesce((SELECT seq FROM urdr_projections WHERE name = ?), 0) LIMIT 1`, name).Scan(&one)
+		WHERE seq > coalesce((SELECT seq FROM urdr_projections WHERE name = ?), 0)
+		ORDER BY seq LIMIT 1`, name).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
