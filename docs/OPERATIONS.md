@@ -168,6 +168,33 @@ happen more than once for one event:
 The same holds for a subscriber (`subscriber.Run`) and for a background
 projection that writes anywhere but its transaction.
 
+A relay (`urdr.NewRelay`) is a reactor whose effect is publishing to a
+broker, a batch of events at a time, so each of the cases above leaves
+events in the broker twice: the batch the broker took before the process
+stopped or the call failed is published again whole, with the same
+message ids (the events' positions; the `urdr-id` header of a Kafka
+record, the `urdr-id` field of a Redis entry) and in the same order
+within each stream. Consumers pass by what they have handled: an id
+they remember, or a version of a stream not above the last they handled.
+Nothing is published out of a stream's order, except an event an
+operator retries after it was skipped, which comes after later events of
+its stream.
+
+A relay's position is in the database, as a reactor's: while the broker
+is down the relay retries with backoff and falls behind (`Status` shows
+the lag and the error), and goes on from its position when the broker is
+back, however long that takes; the events wait in the database. A
+message the broker refuses for good (too large) holds the relay, or its
+partition, on that event until it is skipped (`SkipFailed`, `urdr
+skip`, or `WithGiveUpAfter`); the events after it in the batch may have
+been published already and are published again. A stream is not deleted
+(`Delete`) before the relay has passed its events. The broker holds
+copies: restoring the database to an earlier state (§4) leaves the
+broker with events the database no longer has, and events appended
+after the restore take positions, and so message ids, that the broker
+has seen; consumers that must survive it tell by the events' streams
+and versions with their `recorded_at`.
+
 What does not repeat: commands a reaction sends or schedules carry ids
 derived from the event, so they run once however often the reaction runs;
 a handler (`Decide`) does nothing but decide; and timers are changed with

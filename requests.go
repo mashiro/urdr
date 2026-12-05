@@ -47,7 +47,7 @@ func (a *App) requestWork(c *runConfig) map[string]func(context.Context, store.R
 		}
 	}
 	for _, rc := range a.reactors {
-		if c.runs(rc) {
+		if c.runs(rc.asFollower()) {
 			work[rc.name] = func(ctx context.Context, r store.Request) error {
 				if r.Kind != store.RequestRetry {
 					return connect.Errorf(connect.CodeFailedPrecondition, "a reactor is not rebuilt")

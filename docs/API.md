@@ -1208,7 +1208,93 @@ out: any other error (an outage) ends the subscription, so that a
 subscriber does not pass over the events for good. Wrapping in
 `Authorized` again adds a check, which runs first.
 
-A relay to Kafka or similar is built on this RPC; urdr does not ship one.
+### Publishing to a broker
+
+Subscribing is the default way out, and needs nothing but the
+application. For the services that read from a message broker instead, a
+**relay** publishes the events there: `urdr.NewRelay` takes a
+`publish.Publisher`, the contract of package `publish`, whose
+implementations are the packages under it, `publish/kafka` (franz-go) and
+`publish/redis` (Redis Streams).
+
+```go
+client, err := kgo.NewClient(kgo.SeedBrokers("localhost:9092"))
+relay := urdr.NewRelay(app, "kafka", kafka.New(client, "cart-events"))
+urdr.Publish(relay, urdr.Expose(carts, publicCart)) // or carts, as it is
+```
+
+`urdr.Publish` names what the relay publishes as `ServeEvents` names what
+is served: stream types as they are or translated (`Expose`), each once
+per relay; `Authorized`'s check is for subscribers and does not apply. A
+relay publishes to one destination (a topic, a Redis stream); for
+several, register a relay for each, with its own stream types.
+
+Each event becomes one `publish.Message`:
+
+| Field | Contents |
+| --- | --- |
+| `Key` | The event's stream, `<stream type>-<stream id>` (`cart-42`), which a broker keeps in one partition |
+| `ID` | The event's position in decimal: the same each time the event is published |
+| `Value` | The serialized `urdr.v1.Event` that `Subscribe` sends: stream, version, position, metadata, and the union or its translation in an `Any` |
+| `Headers` | `urdr-stream-type`, `urdr-event` (the union's case, `item_added`), and `traceparent` when the command was traced |
+
+A relay runs as a reactor does (§6), in `Run`: under a lease, from the
+position it recorded in the database, a batch of events for each call of
+`Publish`, recording the position once the Publisher has the batch. It
+takes a reactor's options: `WithPartitions(n)` publishes in n partitions
+at once, each the events of its own streams, and `WithGiveUpAfter` gives
+up on an event that could not be published for that long. `Status`, the
+console and the `urdr` command list it among the reactors, and
+`relay.Err`, `SkipFailed`, `Skipped` and `Retry` are a reactor's; `Only`
+and `Except` take it.
+
+What a consumer can rely on:
+
+- **At least once.** When `Publish` fails, or the process stops before
+  the position is recorded, the same events are published again with the
+  same `ID`s. Kafka records carry the id in the `urdr-id` header and
+  Redis entries in the `urdr-id` field.
+- **A stream's events in order.** The messages of one key are published
+  in the order of their versions, and repeated in that order: a consumer
+  may see versions 1 2 3 2 3, never 3 before 2 for the first time. So a
+  consumer that keeps, for each key, the last version it handled, and
+  passes by a version not above it, handles each event once; one that
+  remembers `ID`s does too. Positions do not increase in the order
+  events are published (as for subscribers, above), so do not compare
+  them. The events of different streams keep no order.
+- **A failing batch does not lose its place.** After a failed call the
+  relay publishes the batch's first message alone, so the event it then
+  reports failing on (`Status`) is the one the broker refuses, such as a
+  message over the broker's size limit: `SkipFailed` passes it, and
+  `Retry` publishes it later, after later events of its stream (a
+  consumer that goes by versions passes it by, so retry only what
+  consumers can take out of order).
+
+A broker being down only makes the relay fall behind (`Status` shows its
+lag and the error); commands and everything else go on. Nothing a broker
+does changes what is stored.
+
+`kafka.New(client, topic)` produces with a franz-go client the
+application makes, and waits for the brokers' acknowledgement of each
+batch. Keep the client's idempotent producer (its default), which keeps
+a partition's records in order when a request is sent again, and its
+partitioner by key. `urdrredis.New(client, stream)` (package
+`publish/redis`, imported under another name beside go-redis) adds each
+batch with `XADD` in one `MULTI`; Redis gives the entries their ids, and
+`WithMaxLen(n)` trims the stream to about its last n entries. A Redis
+stream is one log, in order for a consumer reading it alone.
+
+Another broker is a type with one method:
+
+```go
+type Publisher interface {
+	Publish(ctx context.Context, messages []publish.Message) error
+}
+```
+
+It returns nil once the broker has every message, keeps the messages of
+one key in order, and is called again with the same messages after an
+error; the relay calls it from one goroutine for each partition.
 
 ## 8. Changing events and snapshots
 
@@ -2116,6 +2202,8 @@ that the test binary starts), with `redistest.Prefix(t)` for
 | `Execute`'s result read as another state type | compiler (`Result[S]`) |
 | A reaction handles another stream type's event | compiler (`Reaction[E]`) |
 | A command is sent or scheduled without the event causing it | compiler (`Cause`) |
+| A relay publishes something that is not a stream type, or with something that is not a Publisher; a reactor's handler given to a relay | compiler (`Publish(*Relay, ...Exposed)`, `NewRelay(app, name, publish.Publisher)`, `React(*Reactor, …)`) |
+| A Redis stream's length given to the Kafka publisher, or a lease's or signal's option to the Redis publisher | compiler (`urdrredis.WithMaxLen` is `publish/redis`'s `Option`; `kafka.New` takes none) |
 | A subscription exposes something that is not a stream type, or authorizes with a check leaving a denial and an outage alike | compiler (`Exposed`, `Authorized(Exposed, func(context.Context) *connect.Error)`) |
 | A translation turns events into something that is not a message, or reads another stream type's | compiler (`Expose(*Stream[S, E], func(Envelope[E]) (P, bool))`) |
 | An admin server reads a translation instead of the stream type | compiler (`Readable`) |
@@ -2135,17 +2223,20 @@ is where that goes), and that a `Load` only reads.
 
 Everything is one Go module, `github.com/mashiro/urdr`. An application
 gets only the dependencies of the packages it imports: the database
-drivers, the Redis client and the OpenTelemetry SDK come with
-`store/postgres`, `store/sqlite`, `store/mysql`, `coord/redis` and
-`urdrotel`. A contract is a package and its implementations are the
-packages under it: `store`, the database that holds the events, with its
-adapters; `coord`, a Signal and Leases, with `coord/redis`.
+drivers, the Redis client, the Kafka client and the OpenTelemetry SDK
+come with `store/postgres`, `store/sqlite`, `store/mysql`, `coord/redis`,
+`publish/redis`, `publish/kafka` and `urdrotel`. A contract is a package
+and its implementations are the packages under it: `store`, the database
+that holds the events, with its adapters; `coord`, a Signal and Leases,
+with `coord/redis`; `publish`, publishing the events to a broker, with
+`publish/kafka` and `publish/redis`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `Procedures`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `ExecuteWith`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `OnBatch`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `WithGiveUpAfter`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose`, `Authorized` |
+| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `Procedures`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `ExecuteWith`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `OnBatch`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `WithGiveUpAfter`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose`, `Authorized`; `Relay` (`Err`, `SkipFailed`, `Skipped`, `Retry`), `NewRelay`, `Publish` |
 | `github.com/mashiro/urdr/store` | The adapter contract, the database that holds the events: `Store`, its components (`Database`, `Events`, `Log`, `Followers`, `Rebuild`, `Overview`, `Timers`, `RequestQueue`, `Notices`) and the types they exchange, `Collect`; and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
 | `github.com/mashiro/urdr/coord` | What an adapter may take from another service: `Signal` and `Leases` with `Lease`, and `Notice` (`NoticeListening`, `NoticeEvents`, …) with `ParseNotice`. They cost latency or work done twice when they fail, never correctness |
+| `github.com/mashiro/urdr/publish` | What a relay publishes with (§7): `Publisher`, `Message`, `Header`, and the headers' names (`HeaderID`, `HeaderStreamType`, `HeaderEvent`, `HeaderTraceparent`). Publishing is at least once, a stream's events in order |
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `WithActor`, `WithIDs`, `React`, `Reacted`, `ReactOption`, `Rejecting`, `Sent`, `ThenSent`, `Scheduled`, `Canceled`, `Run`, `RunContext`, `Settle` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode`, `IdempotencyKey` |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
@@ -2165,6 +2256,8 @@ adapters; `coord`, a Signal and Leases, with `coord/redis`.
 | `github.com/mashiro/urdr/store/sqlite/sqlitetest` | An empty SQLite database per test |
 | `github.com/mashiro/urdr/coord/redis` | A `coord.Signal` and `coord.Leases` on Redis (redis/go-redis v9), for the adapters that take them, imported under another name beside go-redis (`urdrredis`): `Signal`, `Leases`, `Option`, `SignalOption`, `LeasesOption`, `WithPrefix`, `WithTTL` |
 | `github.com/mashiro/urdr/coord/redis/redistest` | A Redis for tests, a throwaway `redis-server` or the server `URDR_TEST_REDIS_URL` names: `Client`, `URL`, `Prefix` |
+| `github.com/mashiro/urdr/publish/kafka` | A `publish.Publisher` to a Kafka topic (twmb/franz-go): `New` |
+| `github.com/mashiro/urdr/publish/redis` | A `publish.Publisher` to a Redis stream (redis/go-redis v9), imported under another name beside go-redis (`urdrredis`): `New`, `Option`, `WithMaxLen`, and the entries' fields (`FieldID`, `FieldKey`, `FieldValue`) |
 | `github.com/mashiro/urdr/urdrotel` | The OpenTelemetry extension: `New` and its options (§9), with the SDK and exporters |
 | `github.com/mashiro/urdr/tests` | The `urdr` package's tests, on every adapter |
 | `github.com/mashiro/urdr/examples/cart` | The shopping-cart example |

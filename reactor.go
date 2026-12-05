@@ -39,6 +39,10 @@ type Reactor struct {
 	// giveUpAfter is how long a partition retries an event before it
 	// gives up on it (WithGiveUpAfter); 0 retries for ever.
 	giveUpAfter time.Duration
+	// relay is the relay the reactor runs for, which publishes the events
+	// a batch at a time in place of reacting to each; nil for a reactor
+	// of the application's.
+	relay *Relay
 
 	mu sync.Mutex
 	// errs are the errors each partition is retrying in this process.
@@ -301,6 +305,23 @@ func (r *Reactor) Err() error {
 	return errors.Join(r.errs...)
 }
 
+// asFollower is what Only and Except name the reactor by: its relay, when
+// it runs for one.
+func (r *Reactor) asFollower() Follower {
+	if r.relay != nil {
+		return r.relay
+	}
+	return r
+}
+
+// kind is what the reactor's errors call it.
+func (r *Reactor) kind() string {
+	if r.relay != nil {
+		return "relay"
+	}
+	return "reactor"
+}
+
 // partitionErr returns the error a partition is retrying, or nil.
 func (r *Reactor) partitionErr(i int) error {
 	r.mu.Lock()
@@ -380,7 +401,7 @@ func (r *Reactor) run(ctx context.Context, i int) {
 	// timers or gives up on its event, which are written with it, and once
 	// recordEvery has passed, so that a process stopping repeats few
 	// reactions however long they take.
-	r.app.engine.React(ctx, name, engine.BatchSize, func(ctx context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+	react := func(ctx context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 		start := time.Now()
 		for j, rec := range records {
 			if len(r.handlers[rec.Stream.Type]) == 0 || r.partitions > 1 && r.partition(rec.Stream) != i {
@@ -401,7 +422,11 @@ func (r *Reactor) run(ctx context.Context, i int) {
 			}
 		}
 		return len(records), nil, nil
-	}, func(failing uint64, err error) {
+	}
+	if r.relay != nil {
+		react = r.relay.batch(i)
+	}
+	r.app.engine.React(ctx, name, engine.BatchSize, react, func(failing uint64, err error) {
 		// Recorded before Err reports it, so that Status shows it then.
 		if err == nil {
 			rep.passed()
@@ -467,7 +492,7 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, test *testReactio
 			continue
 		}
 		if err != nil {
-			return nil, engine.ApplyError{Position: rec.Position, Err: fmt.Errorf("reactor %s at position %d (%s version %d): %w", r.name, rec.Position, rec.Stream, rec.Version, err)}
+			return nil, engine.ApplyError{Position: rec.Position, Err: fmt.Errorf("%s %s at position %d (%s version %d): %w", r.kind(), r.name, rec.Position, rec.Stream, rec.Version, err)}
 		}
 	}
 	return c, nil

@@ -33,6 +33,10 @@ subscriptions over Connect, and telemetry.
   partitions by stream.
 - **Subscriptions**: other services follow the events over a Connect
   streaming RPC, with a Go `subscriber` package doing the bookkeeping.
+- **Relays to a broker**: the same events published to Kafka
+  (`publish/kafka`) or a Redis stream (`publish/redis`), at least once
+  and each stream's in order, keyed by stream; another broker is one
+  method (`publish.Publisher`).
 - **Operations**: rebuilding, resuming and skipping projections, lag and
   health, an admin service with a web console (also served from the
   database alone, `admin.Serve`), and the `urdr` command calling it, gRPC server
@@ -225,10 +229,10 @@ links no database driver.
 
 The repository is one Go module, `github.com/mashiro/urdr`, tagged
 `v0.x.y`. An application gets only the dependencies of the packages it
-imports: the database drivers, the Redis client and the OpenTelemetry
-SDK come with `store/postgres`, `store/sqlite`, `store/mysql`,
-`coord/redis` and `urdrotel`, and stay out of an application that does
-not import them. A contract is a package, and its implementations are
+imports: the database drivers, the Redis client, the Kafka client and
+the OpenTelemetry SDK come with `store/postgres`, `store/sqlite`,
+`store/mysql`, `coord/redis`, `publish/redis`, `publish/kafka` and
+`urdrotel`, and stay out of an application that does not import them. A contract is a package, and its implementations are
 the packages under it, as `image/png` is under `image`.
 
 | Path | Contents |
@@ -241,6 +245,9 @@ the packages under it, as `image/png` is under `image`.
 | `store/sqlite/` | The SQLite adapter, with `sqlitetest` for tests |
 | `coord/` | The contract of what coordinates the processes: a Signal and Leases |
 | `coord/redis/` | A Signal and Leases on Redis for the adapters that take them, with `redistest` for tests |
+| `publish/` | The contract of what publishes the events to a message broker: a Publisher |
+| `publish/kafka/` | A Publisher to a Kafka topic |
+| `publish/redis/` | A Publisher to a Redis stream |
 | `urdrtest/` | Testing an application: `Decide`, `React`, `Run`, `Settle` |
 | `subscriber/` | Following an application's events from Go |
 | `urdrotel/` | The OpenTelemetry extension |

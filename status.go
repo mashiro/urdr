@@ -14,8 +14,8 @@ import (
 // Status is how an application's background work is doing.
 type Status struct {
 	// Projections are the background projections and Reactors the
-	// reactors, in the order they were registered; a partitioned reactor's
-	// partitions are each named "<reactor>#<i>/<n>".
+	// reactors and relays, in the order they were registered; a
+	// partitioned reactor's partitions are each named "<reactor>#<i>/<n>".
 	Projections []Progress
 	Reactors    []Progress
 	// Overdue counts the scheduled commands that are due and not yet run.

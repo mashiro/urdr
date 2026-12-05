@@ -1,0 +1,431 @@
+package urdr_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"sync"
+	"testing"
+
+	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/mashiro/urdr"
+	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
+	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/publish"
+	"github.com/mashiro/urdr/urdrtest"
+)
+
+// broker is a Publisher that keeps what it is given, as a broker would,
+// unless refuse says not to: then it takes none of the call's messages.
+type broker struct {
+	mu sync.Mutex
+	// calls are the messages of each call, taken or not, and taken those
+	// of the calls that succeeded.
+	calls  [][]publish.Message
+	taken  []publish.Message
+	refuse func([]publish.Message) error
+}
+
+func (b *broker) Publish(_ context.Context, messages []publish.Message) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.calls = append(b.calls, slices.Clone(messages))
+	if b.refuse != nil {
+		if err := b.refuse(messages); err != nil {
+			return err
+		}
+	}
+	b.taken = append(b.taken, messages...)
+	return nil
+}
+
+// refusing makes the broker refuse the calls refuse returns an error for.
+func (b *broker) refusing(refuse func([]publish.Message) error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.refuse = refuse
+}
+
+// messages returns what the broker took, in order.
+func (b *broker) messages() []publish.Message {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.taken)
+}
+
+// published decodes what the broker took.
+func (b *broker) published(t *testing.T) []*urdrv1.Event {
+	t.Helper()
+	var events []*urdrv1.Event
+	for _, m := range b.messages() {
+		events = append(events, eventOf(t, m))
+	}
+	return events
+}
+
+// eventOf decodes a message's event, checking that the message names it.
+func eventOf(t *testing.T, m publish.Message) *urdrv1.Event {
+	t.Helper()
+	e := &urdrv1.Event{}
+	if err := proto.Unmarshal(m.Value, e); err != nil {
+		t.Fatal(err)
+	}
+	if want := strconv.FormatUint(e.GetPosition(), 10); m.ID != want {
+		t.Errorf("the message's ID is %q, want its event's position %s", m.ID, want)
+	}
+	if want := e.GetStreamType() + "-" + e.GetStreamId(); m.Key != want {
+		t.Errorf("the message's key is %q, want its event's stream %s", m.Key, want)
+	}
+	return e
+}
+
+// ids returns the messages' IDs.
+func ids(messages []publish.Message) []string {
+	out := make([]string, len(messages))
+	for i, m := range messages {
+		out[i] = m.ID
+	}
+	return out
+}
+
+func TestARelayPublishesEachEventWithItsStreamAsTheKey(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	b := &broker{}
+	relay := urdr.NewRelay(f.app, "broker", b)
+	urdr.Publish(relay, f.accounts)
+	f.migrate(t)
+	urdrtest.Run(t, f.app)
+
+	opened, err := f.open.Execute(urdr.WithActor(ctx, "alice"), openReq("1", "a@example.com"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deposited, err := f.deposit.Execute(ctx, depositReq("1", 5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, f.app)
+
+	got := b.messages()
+	if len(got) != 2 {
+		t.Fatalf("published %d messages, want the two events", len(got))
+	}
+	for i, want := range []struct {
+		position uint64
+		event    string
+	}{{opened.Position, "opened"}, {deposited.Position, "deposited"}} {
+		e := eventOf(t, got[i])
+		if e.GetPosition() != want.position || e.GetVersion() != uint64(i+1) || e.GetStreamType() != "account" || e.GetStreamId() != "1" {
+			t.Errorf("message %d is %s-%s version %d at %d, want account-1 version %d at %d",
+				i, e.GetStreamType(), e.GetStreamId(), e.GetVersion(), e.GetPosition(), i+1, want.position)
+		}
+		union := &testv1.AccountEvent{}
+		if err := e.GetEvent().UnmarshalTo(union); err != nil {
+			t.Fatal(err)
+		}
+		headers := []publish.Header{{Key: publish.HeaderStreamType, Value: "account"}, {Key: publish.HeaderEvent, Value: want.event}}
+		if !slices.Equal(got[i].Headers, headers) {
+			t.Errorf("message %d has the headers %v, want %v", i, got[i].Headers, headers)
+		}
+	}
+	first := eventOf(t, got[0])
+	if first.GetMetadata().GetActor() != "alice" || first.GetMetadata().GetCommand() != "urdrtest.v1.OpenRequest" {
+		t.Errorf("the opening's metadata is %v, want its command and actor", first.GetMetadata())
+	}
+
+	// A relay is listed among the reactors.
+	st, err := f.app.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Reactors) != 1 || st.Reactors[0].Name != "broker" || st.Reactors[0].Position != deposited.Position {
+		t.Errorf("the status lists the reactors %+v, want the relay at %d", st.Reactors, deposited.Position)
+	}
+}
+
+func TestARelayPublishesAnExposedStreamTypesTranslation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	b := &broker{}
+	urdr.Publish(urdr.NewRelay(f.app, "broker", b), urdr.Expose(f.accounts, publicAccount))
+	f.migrate(t)
+	urdrtest.Run(t, f.app)
+
+	if _, err := f.open.Execute(urdr.WithActor(ctx, "alice"), openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	// Left out by the translation.
+	if _, err := f.withdraw.Execute(ctx, withdrawReq("1", 0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.deposit.Execute(ctx, depositReq("1", 5)); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, f.app)
+
+	got := b.messages()
+	if len(got) != 2 {
+		t.Fatalf("published %d messages, want the two events translated", len(got))
+	}
+	for i, want := range []struct {
+		version uint64
+		event   string
+		cents   int64
+	}{{1, "opened", 0}, {3, "balance_changed", 500}} {
+		e := eventOf(t, got[i])
+		public := &testv1.PublicAccountEvent{}
+		if err := e.GetEvent().UnmarshalTo(public); err != nil {
+			t.Fatal(err)
+		}
+		if e.GetVersion() != want.version || public.GetBalanceChanged().GetCents() != want.cents {
+			t.Errorf("message %d is version %d, %v; want version %d with %d cents", i, e.GetVersion(), public, want.version, want.cents)
+		}
+		if got[i].Headers[1].Value != want.event {
+			t.Errorf("message %d names the event %q, want %s", i, got[i].Headers[1].Value, want.event)
+		}
+		if m := e.GetMetadata(); m.GetCommand() != "" || m.GetActor() != "" {
+			t.Errorf("message %d has the metadata %v, want neither the command nor the actor", i, m)
+		}
+	}
+}
+
+func TestARelayPublishesAgainWhatItsPublisherDidNotTake(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	b := &broker{}
+	relay := urdr.NewRelay(f.app, "broker", b)
+	urdr.Publish(relay, f.accounts)
+	f.migrate(t)
+
+	var want []string
+	for i := range 5 {
+		res, err := f.deposit.Execute(ctx, depositReq(strconv.Itoa(i%2), 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, strconv.FormatUint(res.Position, 10))
+	}
+	// The broker is down for the first two calls.
+	failures := 0
+	b.refusing(func([]publish.Message) error {
+		if failures++; failures <= 2 {
+			return errors.New("the broker is down")
+		}
+		return nil
+	})
+	urdrtest.Run(t, f.app)
+	eventually(t, "the relay reports the error it retries", func() bool { return relay.Err() != nil })
+	urdrtest.Settle(t, f.app)
+
+	if got := ids(b.messages()); !slices.Equal(got, want) {
+		t.Errorf("the broker took %v, want each event once, in order: %v", got, want)
+	}
+	b.mu.Lock()
+	calls := b.calls
+	b.mu.Unlock()
+	// The first call has the events read so far, from the first.
+	if len(calls) < 3 {
+		t.Fatalf("there were %d calls, want the two that failed and more", len(calls))
+	}
+	if first := ids(calls[0]); len(first) == 0 || len(first) > len(want) || !slices.Equal(first, want[:len(first)]) {
+		t.Fatalf("the first call published %v, want the events from the first on", first)
+	}
+	// After a failure the relay publishes the first message alone, so
+	// that the event it fails on is the one the broker does not take.
+	for i, call := range calls[1:3] {
+		if got := ids(call); !slices.Equal(got, want[:1]) {
+			t.Errorf("call %d after the failure published %v, want the first event alone", i+1, got)
+		}
+	}
+	eventually(t, "the relay clears its error", func() bool { return relay.Err() == nil })
+}
+
+func TestARelayResumesWhereItStoppedInANewProcess(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	b := &broker{}
+	urdr.Publish(urdr.NewRelay(f.app, "broker", b), f.accounts)
+	f.migrate(t)
+	runCtx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		f.app.Run(runCtx)
+		close(done)
+	}()
+	first, err := f.deposit.Execute(ctx, depositReq("1", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the first process passes the deposit", func() bool { return passed(t, f.db, "broker", first.Position) })
+	stop()
+	<-done
+	// Stored while no process runs the relay.
+	second, err := f.deposit.Execute(ctx, depositReq("1", 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	app := urdr.New(f.another())
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	urdr.Publish(urdr.NewRelay(app, "broker", b), accounts)
+	urdrtest.Run(t, app)
+	urdrtest.Settle(t, app)
+	want := []string{strconv.FormatUint(first.Position, 10), strconv.FormatUint(second.Position, 10)}
+	if got := ids(b.messages()); !slices.Equal(got, want) {
+		t.Errorf("the broker took %v, want each deposit once: %v", got, want)
+	}
+}
+
+func TestAPartitionedRelayKeepsEachStreamsOrder(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixtureOn(t, partitioned)
+	b := &broker{}
+	// One call in four fails, so that batches are published again.
+	calls := 0
+	b.refuse = func([]publish.Message) error {
+		if calls++; calls%4 == 1 {
+			return errors.New("the broker is down")
+		}
+		return nil
+	}
+	urdr.Publish(urdr.NewRelay(f.app, "broker", b, urdr.WithPartitions(4)), f.accounts)
+	f.migrate(t)
+	urdrtest.Run(t, f.app)
+
+	const accounts, deposits = 8, 10
+	var wg sync.WaitGroup
+	for a := range accounts {
+		wg.Go(func() {
+			for range deposits {
+				if _, err := f.deposit.Execute(ctx, depositReq(fmt.Sprintf("%d", a), 1)); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	urdrtest.Settle(t, f.app)
+
+	versions := map[string]uint64{}
+	for _, e := range b.published(t) {
+		if e.GetVersion() != versions[e.GetStreamId()]+1 {
+			t.Fatalf("account %s's version %d was published after its version %d", e.GetStreamId(), e.GetVersion(), versions[e.GetStreamId()])
+		}
+		versions[e.GetStreamId()]++
+	}
+	for a := range accounts {
+		if got := versions[fmt.Sprintf("%d", a)]; got != deposits {
+			t.Errorf("account %d has %d events published, want %d", a, got, deposits)
+		}
+	}
+}
+
+func TestARelaySkipsTheEventItsPublisherRefuses(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	b := &broker{}
+	relay := urdr.NewRelay(f.app, "broker", b)
+	urdr.Publish(relay, f.accounts)
+	f.migrate(t)
+
+	var positions []uint64
+	for _, amount := range []int64{1, 13, 2} {
+		res, err := f.deposit.Execute(ctx, depositReq("1", amount))
+		if err != nil {
+			t.Fatal(err)
+		}
+		positions = append(positions, res.Position)
+	}
+	unlucky := strconv.FormatUint(positions[1], 10)
+	b.refusing(func(messages []publish.Message) error {
+		if slices.Contains(ids(messages), unlucky) {
+			return errors.New("too large")
+		}
+		return nil
+	})
+	urdrtest.Run(t, f.app)
+
+	// The relay comes to fail on the refused event itself, not on the
+	// first of the batch it was in.
+	eventually(t, "the relay fails on the refused event", func() bool {
+		st, err := f.app.Status(ctx)
+		return err == nil && st.Reactors[0].Failing == positions[1] && st.Reactors[0].Position == positions[0]
+	})
+	if err := relay.SkipFailed(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, f.app)
+	want := []string{strconv.FormatUint(positions[0], 10), strconv.FormatUint(positions[2], 10)}
+	if got := ids(b.messages()); !slices.Equal(got, want) {
+		t.Errorf("the broker took %v, want the events around the skipped one: %v", got, want)
+	}
+	skipped, err := relay.Skipped(ctx)
+	if err != nil || len(skipped) != 1 || skipped[0].Position != positions[1] {
+		t.Fatalf("skipped = %+v (err %v), want the refused event", skipped, err)
+	}
+
+	// Retried once the broker takes it.
+	b.refusing(nil)
+	if err := relay.Retry(ctx, positions[1]); err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(b.messages()); !slices.Equal(got, append(want, unlucky)) {
+		t.Errorf("the broker took %v, want the retried event last", got)
+	}
+	wantCode(t, relay.Retry(ctx, positions[1]), connect.CodeNotFound)
+}
+
+func TestRunWithoutARelayPublishesNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	b := &broker{}
+	relay := urdr.NewRelay(f.app, "broker", b)
+	urdr.Publish(relay, f.accounts)
+	counter := urdr.NewReactor(f.app, "counter")
+	urdr.React(counter, f.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error { return nil })
+	f.migrate(t)
+	urdrtest.Run(t, f.app, urdr.Except(relay))
+
+	res, err := f.deposit.Execute(ctx, depositReq("1", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.db, "counter", res.Position) })
+	if got := b.messages(); len(got) != 0 {
+		t.Errorf("the broker took %v, want nothing from a process that does not run the relay", ids(got))
+	}
+}
+
+func TestRegisteringARelayWrongPanics(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	relay := urdr.NewRelay(f.app, "broker", &broker{})
+	urdr.Publish(relay, f.accounts)
+	for name, register := range map[string]func(){
+		"a nil Publisher":      func() { urdr.NewRelay(f.app, "other", nil) },
+		"a stream type twice":  func() { urdr.Publish(relay, urdr.Expose(f.accounts, publicAccount)) },
+		"a reactor's name":     func() { urdr.NewReactor(f.app, "broker") },
+		"a partition's marker": func() { urdr.NewRelay(f.app, "a#b", &broker{}) },
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("registering a relay with %s did not panic", name)
+				}
+			}()
+			register()
+		}()
+	}
+}

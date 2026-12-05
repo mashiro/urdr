@@ -22,8 +22,9 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// Exposed is what an EventService sends of a stream type: a *Stream, whose
-// subscribers get its event union, upcast, or Expose's translation of one.
+// Exposed is what an EventService sends, and a relay publishes, of a
+// stream type: a *Stream, whose subscribers get its event union, upcast,
+// or Expose's translation of one.
 type Exposed interface {
 	published() publication
 }
@@ -397,12 +398,19 @@ func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventSe
 		}
 		span.End()
 	}()
+	return stream.Send(urdrv1.SubscribeResponse_builder{Event: x.event(r, data)}.Build())
+}
+
+// event returns a stored event, with its union or its translation encoded
+// as data, as the urdr.v1.Event subscribers and brokers get: without the
+// command and the actor when it is translated.
+func (x publication) event(r store.Record, data []byte) *urdrv1.Event {
 	e := adminsvc.EventOf(r, x.union, data)
 	if x.translated {
 		e.GetMetadata().SetCommand("")
 		e.GetMetadata().SetActor("")
 	}
-	return stream.Send(urdrv1.SubscribeResponse_builder{Event: e}.Build())
+	return e
 }
 
 // admin returns a stored event as AdminService returns it: with its
