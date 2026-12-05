@@ -25,12 +25,17 @@ import (
 	urdrsql "github.com/mashiro/urdr/store/sql"
 )
 
-// network makes the connections on which a statement containing its
-// mark was written (the one that takes the sequencer's lock, unless
-// another is set) hang when told to, as ones whose other end went away
-// without closing them: what is written to them is never answered.
+// network makes the connection on which a statement containing its mark
+// was last written (the one that took the sequencer's lock, unless
+// another mark is set) hang when told to, as one whose other end went
+// away without closing it: what is written to it is never answered.
+// Only that one hangs: one that wrote the mark before, and went back to
+// the pool, goes on working, as the process's other connections do.
 type network struct {
 	mark string
+	// last is the connection on which the mark was last written before
+	// the network hung.
+	last atomic.Pointer[hangingConn]
 	// silent is whether what is written to a connection that hangs does
 	// not get to the other end either, so that the server hears nothing
 	// more of its client, not even that it closes the connection.
@@ -73,9 +78,6 @@ func (n *network) release() {
 type hangingConn struct {
 	net.Conn
 	network *network
-	// marked is whether a statement with the network's mark was written
-	// to the connection.
-	marked atomic.Bool
 
 	once     sync.Once
 	closed   chan struct{}
@@ -84,15 +86,15 @@ type hangingConn struct {
 	changed  chan struct{}
 }
 
-func (c *hangingConn) hangs() bool { return c.marked.Load() && c.network.hung.Load() }
+func (c *hangingConn) hangs() bool { return c.network.hung.Load() && c.network.last.Load() == c }
 
 func (c *hangingConn) Write(b []byte) (int, error) {
 	if c.network.silent && c.hangs() {
 		return len(b), nil
 	}
-	// Not the connections that write the mark once others hang.
+	// Not the connections that write the mark once one hangs.
 	if !c.network.hung.Load() && bytes.Contains(b, []byte(c.network.mark)) {
-		c.marked.Store(true)
+		c.network.last.Store(c)
 		if c.network.trap.Swap(false) {
 			c.network.hung.Store(true)
 		}
@@ -185,6 +187,16 @@ func mysqlNetwork(t *testing.T, n *network) *urdrsql.Store {
 	return mysqltest.OpenDSN(t, cfg.FormatDSN()).Store
 }
 
+// bounded is the context of a test of a network that hangs, with a
+// deadline: a statement of the test's own that waits on a connection
+// that hangs fails the test, rather than holding it until the test
+// binary's timeout.
+func bounded(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 // eachNetwork runs the test on every dialect, with a Store whose
 // connections are the network's.
 func eachNetwork(t *testing.T, test func(t *testing.T, s *urdrsql.Store, n *network)) {
@@ -205,7 +217,7 @@ func eachNetwork(t *testing.T, test func(t *testing.T, s *urdrsql.Store, n *netw
 // connection up.
 func TestEventsAreSequencedWhenTheSequencersConnectionHangs(t *testing.T) {
 	eachNetwork(t, func(t *testing.T, s *urdrsql.Store, n *network) {
-		ctx := t.Context()
+		ctx := bounded(t)
 		if err := s.Migrate(ctx, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -273,7 +285,7 @@ func TestEventsAreSequencedWhenTheSequencersConnectionHangs(t *testing.T) {
 func TestEventsAreSequencedAfterASequencerWentAwayHoldingTheLog(t *testing.T) {
 	const mark = "FROM urdr_log WHERE id = 1 FOR UPDATE"
 	test := func(t *testing.T, s *urdrsql.Store, n *network) {
-		ctx := t.Context()
+		ctx := bounded(t)
 		if err := s.Migrate(ctx, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -330,7 +342,7 @@ func TestEventsAreSequencedAfterASequencerWentAwayHoldingTheLog(t *testing.T) {
 // of its rebuilds.
 func TestAProjectionIsRebuiltAfterARebuildWentAway(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
+	ctx := bounded(t)
 	n := newNetwork()
 	n.mark, n.silent = "urdr:rebuild:ledger", true
 	s := mysqlNetwork(t, n)

@@ -270,7 +270,12 @@ func (s *Store) withLock(ctx context.Context, name string, fn func(*sql.Conn) er
 		return err
 	}
 	defer func() {
-		if _, err := conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(`+followerLock+`)`, name); err != nil {
+		// Bounded: on a connection that hangs, it would wait until the
+		// system gives the connection up; discarded, the connection's
+		// session ending releases the lock.
+		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, err := conn.ExecContext(uctx, `SELECT pg_advisory_unlock(`+followerLock+`)`, name); err != nil {
 			discard(conn)
 		}
 	}()
