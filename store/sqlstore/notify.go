@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/internal/relay"
-	"github.com/mashiro/urdr/store"
 )
 
 // Changes this process makes are announced to its Listen calls once their
@@ -37,20 +37,20 @@ func schemaDigest(d Dialect) string {
 // processes should be told the notices beside it.
 var changes = []struct {
 	value   string
-	notices []store.Notice
+	notices []coord.Notice
 }{
-	{`SELECT seq FROM urdr_log WHERE id = 1`, []store.Notice{store.NoticeEvents}},
+	{`SELECT seq FROM urdr_log WHERE id = 1`, []coord.Notice{coord.NoticeEvents}},
 	// A projection that was reset reads from the first event again.
-	{`SELECT coalesce(sum(seq), 0) FROM urdr_projections`, []store.Notice{store.NoticeAdvanced, store.NoticeEvents}},
-	{`SELECT count(*) FROM urdr_projections`, []store.Notice{store.NoticeAdvanced, store.NoticeEvents}},
-	{`SELECT coalesce(max(id), 0) FROM urdr_requests`, []store.Notice{store.NoticeRequested}},
+	{`SELECT coalesce(sum(seq), 0) FROM urdr_projections`, []coord.Notice{coord.NoticeAdvanced, coord.NoticeEvents}},
+	{`SELECT count(*) FROM urdr_projections`, []coord.Notice{coord.NoticeAdvanced, coord.NoticeEvents}},
+	{`SELECT coalesce(max(id), 0) FROM urdr_requests`, []coord.Notice{coord.NoticeRequested}},
 	// The scheduler waits for the earliest command, so a later one
 	// changes nothing for it.
-	{`SELECT coalesce(min(coalesce(retry_at, due_at)), 0) FROM urdr_schedule`, []store.Notice{store.NoticeScheduled}},
+	{`SELECT coalesce(min(coalesce(retry_at, due_at)), 0) FROM urdr_schedule`, []coord.Notice{coord.NoticeScheduled}},
 	// Counted, because a failure recorded and forgotten between two polls
 	// leaves nothing else to see; a projection that was reset is counted
 	// too.
-	{`SELECT n FROM urdr_resumes WHERE id = 1`, []store.Notice{store.NoticeResumed, store.NoticeAdvanced, store.NoticeEvents}},
+	{`SELECT n FROM urdr_resumes WHERE id = 1`, []coord.Notice{coord.NoticeResumed, coord.NoticeAdvanced, coord.NoticeEvents}},
 }
 
 // pollSQL reads the values of changes in one statement.
@@ -80,7 +80,7 @@ func (s *Store) poll(ctx context.Context) ([]sql.NullString, error) {
 // they commit, and other processes' as the store's Signal brings them,
 // or on the next poll. While it runs, the process sequences events when
 // it holds the sequencer's lease.
-func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
+func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 	seen, err := s.poll(ctx)
 	if err != nil {
 		return err
@@ -99,8 +99,8 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 		// changes from then on is told of at once; a Signal that is not
 		// listening within a while is not waited for, the polls being
 		// there meanwhile.
-		listened = relay.Follow(sctx, s.sender.Signal, func(n store.Notice) {
-			if n == store.NoticeCommitted {
+		listened = relay.Follow(sctx, s.sender.Signal, func(n coord.Notice) {
+			if n == coord.NoticeCommitted {
 				// Another process's events wait to be sequenced.
 				s.wakeSequencer()
 				return
@@ -124,7 +124,7 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	notify(store.NoticeListening)
+	notify(coord.NoticeListening)
 	tick := time.NewTicker(pollInterval)
 	defer tick.Stop()
 	for {
@@ -140,7 +140,7 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 			if err != nil {
 				return err
 			}
-			var ns []store.Notice
+			var ns []coord.Notice
 			for i, c := range changes {
 				if now[i] == seen[i] {
 					continue
@@ -161,7 +161,7 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 
 // announce tells the listeners what changed: every process's through the
 // store's Signal, or this process's without one.
-func (s *Store) announce(ns ...store.Notice) {
+func (s *Store) announce(ns ...coord.Notice) {
 	if s.sender != nil {
 		s.sender.Send(ns...)
 		return
@@ -170,7 +170,7 @@ func (s *Store) announce(ns ...store.Notice) {
 }
 
 // broadcast tells this process's listeners what changed.
-func (s *Store) broadcast(ns ...store.Notice) {
+func (s *Store) broadcast(ns ...coord.Notice) {
 	if len(ns) == 0 {
 		return
 	}

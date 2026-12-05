@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -46,7 +47,7 @@ func (s *Store) schedule(ctx context.Context, tx *sql.Tx, sc store.Scheduled, ti
 		ON CONFLICT (key) DO NOTHING`, sc.Key, sc.Command, sc.Data, micros(sc.Due), sc.TraceContext,
 		int64(sc.Origin.CausedBy), sc.Origin.CorrelationID, sc.Origin.Actor, timer)
 	if err == nil {
-		s.announce(ctx, store.NoticeScheduled)
+		s.announce(ctx, coord.NoticeScheduled)
 	}
 	return err
 }

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -83,7 +84,7 @@ func (s *Store) Reset(ctx context.Context, projection string, tables []string, r
 		if err := s.resumes(ctx, tx); err != nil {
 			return err
 		}
-		s.later(tx, store.NoticeEvents, store.NoticeResumed)
+		s.later(tx, coord.NoticeEvents, coord.NoticeResumed)
 		return nil
 	})
 }
@@ -501,7 +502,7 @@ func (s *Store) finish(ctx context.Context, rb Rebuilder, lock *sql.Conn, projec
 				if err := s.resumes(ctx, tx); err != nil {
 					return err
 				}
-				s.later(tx, store.NoticeEvents, store.NoticeResumed)
+				s.later(tx, coord.NoticeEvents, coord.NoticeResumed)
 			}
 		}
 		// A row with another token is of a rebuild that began after this

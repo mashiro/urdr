@@ -40,6 +40,7 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/sqlstore"
 )
@@ -54,10 +55,31 @@ type Store struct {
 
 var _ store.Store = (*Store)(nil)
 
+// Option configures Open and New. It is the default adapter's
+// (sqlstore.Option), so the options below are sqlstore's, under names a
+// MySQL application imports from here.
+type Option = sqlstore.Option
+
+// WithSignal makes the store announce its changes through the signal,
+// and learn of the other processes' from it, in place of telling only
+// this process's Listen calls (sqlstore.WithSignal).
+func WithSignal(signal coord.Signal) Option { return sqlstore.WithSignal(signal) }
+
+// WithLeases makes the store take the leases of what one process at a
+// time should do (a reactor's partition, sequencing) from leases in place
+// of MySQL's named locks, which each keep a connection while held
+// (sqlstore.WithLeases).
+func WithLeases(leases coord.Leases) Option { return sqlstore.WithLeases(leases) }
+
+// WithSequenceAfter sets how long a process that is not the one
+// sequencing leaves its own committed events to that one before it
+// sequences them itself, 250 ms by default (sqlstore.WithSequenceAfter).
+func WithSequenceAfter(d time.Duration) Option { return sqlstore.WithSequenceAfter(d) }
+
 // Open returns a Store on the database the data source name (as
 // github.com/go-sql-driver/mysql reads it) names, with the settings
 // Connector makes.
-func Open(dsn string, opts ...sqlstore.Option) (*Store, error) {
+func Open(dsn string, opts ...Option) (*Store, error) {
 	c, err := Connector(dsn)
 	if err != nil {
 		return nil, err
@@ -134,7 +156,7 @@ func modeLiteral(value string) (string, error) {
 
 // New returns a Store on the database, whose connections are a
 // Connector's or set up as one's are; Migrate fails when they are not.
-func New(db *sql.DB, opts ...sqlstore.Option) *Store {
+func New(db *sql.DB, opts ...Option) *Store {
 	return &Store{sqlstore.New(db, Dialect, opts...)}
 }
 

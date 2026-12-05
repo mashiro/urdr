@@ -7,7 +7,7 @@ k6 = "1.8.2"
 # mysqld for the tests. Pinned: the vfox plugin lists one 8.4 release,
 # and while it is newer than minimum_release_age the prefix 8.4 finds none.
 mysql = "8.4.13.1"
-# redis-server, for the tests of redisstore. The conda package is one
+# redis-server, for the tests of coord/redis. The conda package is one
 # binary that needs only glibc; it brings its own OpenSSL.
 "conda:redis-server" = "8.12.0"
 "github:shibukawa/pgmem" = "latest"

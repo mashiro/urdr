@@ -26,8 +26,7 @@ import (
 
 	driver "github.com/go-sql-driver/mysql"
 
-	"github.com/mashiro/urdr/mysql"
-	"github.com/mashiro/urdr/store/sqlstore"
+	"github.com/mashiro/urdr/store/mysql"
 )
 
 // EnvURL names the variable holding the data source name of the server,
@@ -244,14 +243,14 @@ func DSN(t testing.TB) string {
 // Open creates an empty database for the test and returns a Store on it,
 // which is closed, and the database dropped, when the test ends. Opening
 // the data source name of DSN again is how a test plays another process.
-func Open(t testing.TB, opts ...sqlstore.Option) *mysql.Store {
+func Open(t testing.TB, opts ...mysql.Option) *mysql.Store {
 	t.Helper()
 	return OpenDSN(t, DSN(t), opts...)
 }
 
 // OpenDSN returns a Store on the database the data source name names,
 // which is closed when the test ends.
-func OpenDSN(t testing.TB, dsn string, opts ...sqlstore.Option) *mysql.Store {
+func OpenDSN(t testing.TB, dsn string, opts ...mysql.Option) *mysql.Store {
 	t.Helper()
 	s, err := mysql.Open(dsn, opts...)
 	if err != nil {

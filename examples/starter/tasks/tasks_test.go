@@ -9,7 +9,7 @@ import (
 	"connectrpc.com/connect/v2/connecthttp"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/sqlite/sqlitetest"
+	"github.com/mashiro/urdr/store/sqlite/sqlitetest"
 	"github.com/mashiro/urdr/urdrtest"
 
 	tasksv1 "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"

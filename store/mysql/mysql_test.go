@@ -16,9 +16,9 @@ import (
 
 	driver "github.com/go-sql-driver/mysql"
 
-	"github.com/mashiro/urdr/mysql"
-	"github.com/mashiro/urdr/mysql/mysqltest"
 	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/store/mysql"
+	"github.com/mashiro/urdr/store/mysql/mysqltest"
 )
 
 func migrated(t *testing.T) *mysql.Store {

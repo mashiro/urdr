@@ -9,6 +9,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -200,7 +201,7 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 			return err
 		}
 		if len(records) > 0 {
-			s.announce(ctx, store.NoticeEvents)
+			s.announce(ctx, coord.NoticeEvents)
 		}
 		if a.Outcome != nil {
 			versions := make([]store.StreamVersion, len(a.Writes))

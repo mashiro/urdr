@@ -1,4 +1,4 @@
-package redisstore_test
+package redis_test
 
 import (
 	"context"
@@ -13,10 +13,10 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/mashiro/urdr/coord"
+	urdrredis "github.com/mashiro/urdr/coord/redis"
+	"github.com/mashiro/urdr/coord/redis/redistest"
 	"github.com/mashiro/urdr/internal/relay"
-	"github.com/mashiro/urdr/redisstore"
-	"github.com/mashiro/urdr/redisstore/redistest"
-	"github.com/mashiro/urdr/store"
 )
 
 // client returns a client of the tests' Redis, or skips the test when
@@ -82,19 +82,19 @@ func silent(t *testing.T) *redis.Client {
 // heard collects what a Listen call announces.
 type heard struct {
 	mu sync.Mutex
-	ns []store.Notice
+	ns []coord.Notice
 	ch chan struct{}
 }
 
 // listen runs sig.Listen until the test ends, and returns what it hears
 // once it is listening, with a channel that gets Listen's error.
-func listen(t *testing.T, sig store.Signal) (*heard, <-chan error) {
+func listen(t *testing.T, sig coord.Signal) (*heard, <-chan error) {
 	t.Helper()
 	h := &heard{ch: make(chan struct{}, 64)}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- sig.Listen(ctx, func(n store.Notice) {
+		done <- sig.Listen(ctx, func(n coord.Notice) {
 			h.mu.Lock()
 			h.ns = append(h.ns, n)
 			h.mu.Unlock()
@@ -104,14 +104,14 @@ func listen(t *testing.T, sig store.Signal) (*heard, <-chan error) {
 	t.Cleanup(func() {
 		cancel()
 	})
-	if got := h.next(t); got != store.NoticeListening {
+	if got := h.next(t); got != coord.NoticeListening {
 		t.Fatalf("the first notice is %v, want NoticeListening", got)
 	}
 	return h, done
 }
 
 // next waits for the next notice.
-func (h *heard) next(t *testing.T) store.Notice {
+func (h *heard) next(t *testing.T) coord.Notice {
 	t.Helper()
 	select {
 	case <-h.ch:
@@ -138,19 +138,19 @@ func (h *heard) quiet(t *testing.T, d time.Duration) {
 func TestSignalReachesEveryProcessOnce(t *testing.T) {
 	t.Parallel()
 	c := client(t)
-	prefix := redisstore.WithPrefix(redistest.Prefix(t))
+	prefix := urdrredis.WithPrefix(redistest.Prefix(t))
 	// Two values on a prefix are two processes.
-	a, b := redisstore.Signal(c, prefix), redisstore.Signal(c, prefix)
-	elsewhere := redisstore.Signal(c, redisstore.WithPrefix(redistest.Prefix(t)))
+	a, b := urdrredis.Signal(c, prefix), urdrredis.Signal(c, prefix)
+	elsewhere := urdrredis.Signal(c, urdrredis.WithPrefix(redistest.Prefix(t)))
 	ha, _ := listen(t, a)
 	hb, _ := listen(t, b)
 	he, _ := listen(t, elsewhere)
 
-	if err := a.Publish(t.Context(), store.NoticeEvents, store.NoticeAdvanced); err != nil {
+	if err := a.Publish(t.Context(), coord.NoticeEvents, coord.NoticeAdvanced); err != nil {
 		t.Fatal(err)
 	}
 	for _, h := range []*heard{ha, hb} {
-		if got := []store.Notice{h.next(t), h.next(t)}; got[0] != store.NoticeEvents || got[1] != store.NoticeAdvanced {
+		if got := []coord.Notice{h.next(t), h.next(t)}; got[0] != coord.NoticeEvents || got[1] != coord.NoticeAdvanced {
 			t.Fatalf("heard %v, want events and advanced", got)
 		}
 	}
@@ -159,10 +159,10 @@ func TestSignalReachesEveryProcessOnce(t *testing.T) {
 	ha.quiet(t, 200*time.Millisecond)
 	he.quiet(t, 0)
 
-	if err := b.Publish(t.Context(), store.NoticeCommitted); err != nil {
+	if err := b.Publish(t.Context(), coord.NoticeCommitted); err != nil {
 		t.Fatal(err)
 	}
-	if got := ha.next(t); got != store.NoticeCommitted {
+	if got := ha.next(t); got != coord.NoticeCommitted {
 		t.Fatalf("heard %v, want committed", got)
 	}
 }
@@ -181,8 +181,8 @@ func TestSignalListenSubscribesAgainAfterItsConnectionEnds(t *testing.T) {
 	opts.ClientName = redistest.Prefix(t)
 	c := redis.NewClient(opts)
 	t.Cleanup(func() { _ = c.Close() })
-	prefix := redisstore.WithPrefix(redistest.Prefix(t))
-	sig, other := redisstore.Signal(c, prefix), redisstore.Signal(admin, prefix)
+	prefix := urdrredis.WithPrefix(redistest.Prefix(t))
+	sig, other := urdrredis.Signal(c, prefix), urdrredis.Signal(admin, prefix)
 	h, done := listen(t, sig)
 
 	killed := 0
@@ -211,22 +211,22 @@ func TestSignalListenSubscribesAgainAfterItsConnectionEnds(t *testing.T) {
 	}
 	// While it has no subscription it still hears what its own value
 	// publishes.
-	if err := sig.Publish(t.Context(), store.NoticeAdvanced); err != nil {
+	if err := sig.Publish(t.Context(), coord.NoticeAdvanced); err != nil {
 		t.Fatal(err)
 	}
-	var got []store.Notice
+	var got []coord.Notice
 	for len(got) < 2 {
 		got = append(got, h.next(t))
 	}
 	slices.Sort(got)
-	if want := []store.Notice{store.NoticeListening, store.NoticeAdvanced}; !slices.Equal(got, want) {
+	if want := []coord.Notice{coord.NoticeListening, coord.NoticeAdvanced}; !slices.Equal(got, want) {
 		t.Fatalf("heard %v after the connection was killed, want %v in either order", got, want)
 	}
 	// Subscribed again: another process's notices arrive.
-	if err := other.Publish(t.Context(), store.NoticeEvents); err != nil {
+	if err := other.Publish(t.Context(), coord.NoticeEvents); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.next(t); got != store.NoticeEvents {
+	if got := h.next(t); got != coord.NoticeEvents {
 		t.Fatalf("heard %v, want events", got)
 	}
 	select {
@@ -241,21 +241,21 @@ func TestSignalListenSubscribesAgainAfterItsConnectionEnds(t *testing.T) {
 // whatever becomes of Redis.
 func TestSignalTellsItsOwnListenersWithoutRedis(t *testing.T) {
 	t.Parallel()
-	sig := redisstore.Signal(unreachable(t), redisstore.WithPrefix(redistest.Prefix(t)))
+	sig := urdrredis.Signal(unreachable(t), urdrredis.WithPrefix(redistest.Prefix(t)))
 	ctx, cancel := context.WithCancel(t.Context())
-	got := make(chan store.Notice, 8)
+	got := make(chan coord.Notice, 8)
 	done := make(chan error, 1)
-	go func() { done <- sig.Listen(ctx, func(n store.Notice) { got <- n }) }()
+	go func() { done <- sig.Listen(ctx, func(n coord.Notice) { got <- n }) }()
 	// Listen registers its listener before anything else; a Publish
 	// that came before it did is repeated.
 	deadline := time.Now().Add(5 * time.Second)
 	for heard := false; !heard; {
-		if err := sig.Publish(t.Context(), store.NoticeEvents); err == nil {
+		if err := sig.Publish(t.Context(), coord.NoticeEvents); err == nil {
 			t.Fatal("Publish without Redis succeeded")
 		}
 		select {
 		case n := <-got:
-			if n != store.NoticeEvents {
+			if n != coord.NoticeEvents {
 				t.Fatalf("heard %v, want events: there is no subscription to be listening on", n)
 			}
 			heard = true
@@ -282,7 +282,7 @@ func TestSignalTellsItsOwnListenersWithoutRedis(t *testing.T) {
 // call's notify afterwards. Not parallel: it keeps the processors busy,
 // which the tests that count on time would feel.
 func TestSignalTellsNothingAfterListenReturned(t *testing.T) {
-	sig := redisstore.Signal(unreachable(t), redisstore.WithPrefix(redistest.Prefix(t)))
+	sig := urdrredis.Signal(unreachable(t), urdrredis.WithPrefix(redistest.Prefix(t)))
 	stop := make(chan struct{})
 	var publishing sync.WaitGroup
 	for range 4 {
@@ -297,7 +297,7 @@ func TestSignalTellsNothingAfterListenReturned(t *testing.T) {
 				case <-stop:
 					return
 				default:
-					_ = sig.Publish(ended, store.NoticeEvents)
+					_ = sig.Publish(ended, coord.NoticeEvents)
 				}
 			}
 		})
@@ -310,7 +310,7 @@ func TestSignalTellsNothingAfterListenReturned(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			_ = sig.Listen(ctx, func(store.Notice) {
+			_ = sig.Listen(ctx, func(coord.Notice) {
 				if returned.Load() {
 					late.Add(1)
 				}
@@ -341,7 +341,7 @@ func TestARedisThatNeverAnswersCostsLittle(t *testing.T) {
 	const atMost = 2500 * time.Millisecond
 	t.Run("leases", func(t *testing.T) {
 		t.Parallel()
-		leaser := &relay.Leaser{Leases: redisstore.Leases(silent(t))}
+		leaser := &relay.Leaser{Leases: urdrredis.Leases(silent(t))}
 		start := time.Now()
 		if _, held, asked := leaser.TryAcquire(t.Context(), "reactor"); held || asked {
 			t.Fatalf("TryAcquire: held %v, asked %v; want neither", held, asked)
@@ -359,8 +359,8 @@ func TestARedisThatNeverAnswersCostsLittle(t *testing.T) {
 	})
 	t.Run("publish", func(t *testing.T) {
 		t.Parallel()
-		sig := &timed{Signal: redisstore.Signal(silent(t)), took: make(chan time.Duration, 1)}
-		(&relay.Sender{Signal: sig}).Send(store.NoticeEvents)
+		sig := &timed{Signal: urdrredis.Signal(silent(t)), took: make(chan time.Duration, 1)}
+		(&relay.Sender{Signal: sig}).Send(coord.NoticeEvents)
 		select {
 		case took := <-sig.took:
 			if took > atMost {
@@ -374,7 +374,7 @@ func TestARedisThatNeverAnswersCostsLittle(t *testing.T) {
 		t.Parallel()
 		ctx, cancel := context.WithCancel(t.Context())
 		start := time.Now()
-		stopped := relay.Follow(ctx, redisstore.Signal(silent(t)), func(n store.Notice) {
+		stopped := relay.Follow(ctx, urdrredis.Signal(silent(t)), func(n coord.Notice) {
 			t.Errorf("heard %v from a Redis that never answers", n)
 		})
 		if took := time.Since(start); took > atMost {
@@ -391,11 +391,11 @@ func TestARedisThatNeverAnswersCostsLittle(t *testing.T) {
 
 // timed is a Signal that tells how long each Publish took.
 type timed struct {
-	store.Signal
+	coord.Signal
 	took chan time.Duration
 }
 
-func (s *timed) Publish(ctx context.Context, ns ...store.Notice) error {
+func (s *timed) Publish(ctx context.Context, ns ...coord.Notice) error {
 	start := time.Now()
 	err := s.Signal.Publish(ctx, ns...)
 	s.took <- time.Since(start)
@@ -403,7 +403,7 @@ func (s *timed) Publish(ctx context.Context, ns ...store.Notice) error {
 }
 
 // acquire waits for the lease, as the adapters do: by trying again.
-func acquire(ctx context.Context, leases store.Leases, name string) (store.Lease, error) {
+func acquire(ctx context.Context, leases coord.Leases, name string) (coord.Lease, error) {
 	for {
 		l, ok, err := leases.TryAcquire(ctx, name)
 		if err != nil || ok {
@@ -421,8 +421,8 @@ func TestLeaseIsOneHoldersUntilReleased(t *testing.T) {
 	t.Parallel()
 	c := client(t)
 	ctx := t.Context()
-	prefix := redisstore.WithPrefix(redistest.Prefix(t))
-	a, b := redisstore.Leases(c, prefix), redisstore.Leases(c, prefix)
+	prefix := urdrredis.WithPrefix(redistest.Prefix(t))
+	a, b := urdrredis.Leases(c, prefix), urdrredis.Leases(c, prefix)
 
 	held, ok, err := a.TryAcquire(ctx, "reactor")
 	if err != nil || !ok {
@@ -438,14 +438,14 @@ func TestLeaseIsOneHoldersUntilReleased(t *testing.T) {
 		t.Fatalf("TryAcquire of another name: %v, %v", ok, err)
 	}
 	defer func() { _ = other.Release(ctx) }()
-	elsewhere, ok, err := redisstore.Leases(c, redisstore.WithPrefix(redistest.Prefix(t))).TryAcquire(ctx, "reactor")
+	elsewhere, ok, err := urdrredis.Leases(c, urdrredis.WithPrefix(redistest.Prefix(t))).TryAcquire(ctx, "reactor")
 	if err != nil || !ok {
 		t.Fatalf("TryAcquire under another prefix: %v, %v", ok, err)
 	}
 	defer func() { _ = elsewhere.Release(ctx) }()
 
 	// It is free again only once released.
-	got := make(chan store.Lease, 1)
+	got := make(chan coord.Lease, 1)
 	go func() {
 		l, err := acquire(ctx, b, "reactor")
 		if err != nil {
@@ -486,10 +486,10 @@ func TestLeaseIsExtendedWhileHeldAndRunsOutOtherwise(t *testing.T) {
 	c := client(t)
 	ctx := t.Context()
 	name := redistest.Prefix(t)
-	prefix := redisstore.WithPrefix(name)
+	prefix := urdrredis.WithPrefix(name)
 	// Its holder takes it for lost when it could not extend it for two
 	// thirds of this, which a busy machine must not make it miss.
-	leases := redisstore.Leases(c, prefix, redisstore.WithTTL(600*time.Millisecond))
+	leases := urdrredis.Leases(c, prefix, urdrredis.WithTTL(600*time.Millisecond))
 
 	held, ok, err := leases.TryAcquire(ctx, "sequencer")
 	if err != nil || !ok {
@@ -581,7 +581,7 @@ func TestLeaseIsLostBeforeItRunsOut(t *testing.T) {
 	ctx := t.Context()
 	name := redistest.Prefix(t)
 	const ttl = 1500 * time.Millisecond
-	leases := redisstore.Leases(c, redisstore.WithPrefix(name), redisstore.WithTTL(ttl))
+	leases := urdrredis.Leases(c, urdrredis.WithPrefix(name), urdrredis.WithTTL(ttl))
 	held, ok, err := leases.TryAcquire(ctx, "reactor")
 	if err != nil || !ok {
 		t.Fatalf("TryAcquire: %v, %v", ok, err)
@@ -601,7 +601,7 @@ func TestLeaseIsLostBeforeItRunsOut(t *testing.T) {
 	if left <= 0 {
 		t.Fatalf("the lease was lost only once its key had run out (PTTL %v), want it lost before", left)
 	}
-	if _, ok, err := redisstore.Leases(plain, redisstore.WithPrefix(name)).TryAcquire(ctx, "reactor"); err != nil || ok {
+	if _, ok, err := urdrredis.Leases(plain, urdrredis.WithPrefix(name)).TryAcquire(ctx, "reactor"); err != nil || ok {
 		t.Fatalf("TryAcquire by another process when the lease was lost: %v, %v; want it refused, the key being the holder's still", ok, err)
 	}
 }
@@ -609,14 +609,14 @@ func TestLeaseIsLostBeforeItRunsOut(t *testing.T) {
 func TestLeasesFailWithoutRedis(t *testing.T) {
 	t.Parallel()
 	c := client(t)
-	leases := redisstore.Leases(c, redisstore.WithPrefix(redistest.Prefix(t)))
+	leases := urdrredis.Leases(c, urdrredis.WithPrefix(redistest.Prefix(t)))
 	_ = c.Close()
 	if _, _, err := leases.TryAcquire(t.Context(), "reactor"); err == nil {
 		t.Fatal("TryAcquire on a closed client succeeded")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, _, err := redisstore.Leases(client(t)).TryAcquire(ctx, "reactor"); !errors.Is(err, context.Canceled) {
+	if _, _, err := urdrredis.Leases(client(t)).TryAcquire(ctx, "reactor"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("TryAcquire with a context that ended: %v", err)
 	}
 }
@@ -625,12 +625,12 @@ func TestLeasesFailWithoutRedis(t *testing.T) {
 // sends something.
 func TestSignalListenEndsWithItsContext(t *testing.T) {
 	t.Parallel()
-	sig := redisstore.Signal(client(t), redisstore.WithPrefix(redistest.Prefix(t)))
+	sig := urdrredis.Signal(client(t), urdrredis.WithPrefix(redistest.Prefix(t)))
 	ctx, cancel := context.WithCancel(t.Context())
 	listening := make(chan struct{}, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- sig.Listen(ctx, func(store.Notice) {
+		done <- sig.Listen(ctx, func(coord.Notice) {
 			select {
 			case listening <- struct{}{}:
 			default:

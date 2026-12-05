@@ -2,8 +2,8 @@
 // SQL that any database with several concurrent writers runs, and a
 // Dialect for what differs between them (placeholders, the tables' DDL,
 // upserts, error codes, session locks). A package for one database, such
-// as github.com/mashiro/urdr/mysql, is a Dialect and the driver; this
-// package imports no driver.
+// as github.com/mashiro/urdr/store/mysql, is a Dialect and the driver;
+// this package imports no driver.
 //
 // It asks of the database: transactions at READ COMMITTED, row locks
 // (SELECT ... FOR SHARE, FOR UPDATE, NOWAIT and SKIP LOCKED), lateral
@@ -59,9 +59,9 @@
 // # Signal and leases
 //
 // Nothing is correct because of what happens outside a transaction of
-// the database. A store.Signal (WithSignal) carries notices between the
+// the database. A coord.Signal (WithSignal) carries notices between the
 // processes in place of each one's polls being the only way it learns of
-// the others' changes; the polls go on. store.Leases (WithLeases) take
+// the others' changes; the polls go on. coord.Leases (WithLeases) take
 // the place of the session locks of reactors and of the sequencer. A
 // rebuild and Migrate keep their session locks, which they are correct
 // by.
@@ -78,6 +78,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/internal/relay"
 	"github.com/mashiro/urdr/store"
 )
@@ -268,10 +269,10 @@ func WithSequenceAfter(d time.Duration) Option {
 // WithSignal makes the store announce its changes through the signal,
 // and learn of the other processes' from it, in place of telling only
 // this process's Listen calls: with a signal that reaches every process,
-// such as redisstore.Signal, a process learns of another's changes at
+// such as coord/redis's, a process learns of another's changes at
 // once rather than on its next poll. The polls go on all the same, so a
 // signal that loses notices, or fails, only delays what they tell.
-func WithSignal(signal store.Signal) Option {
+func WithSignal(signal coord.Signal) Option {
 	return func(s *Store) { s.sender = &relay.Sender{Signal: signal} }
 }
 
@@ -283,7 +284,7 @@ func WithSignal(signal store.Signal) Option {
 // twice and record it once. While leases fails, or gives no answer
 // within a second, the store takes the database's locks. What is correct only while no one else does it (a
 // projection's rebuild, Migrate) keeps the database's locks.
-func WithLeases(leases store.Leases) Option {
+func WithLeases(leases coord.Leases) Option {
 	return func(s *Store) { s.leaser = &relay.Leaser{Leases: leases} }
 }
 
@@ -453,7 +454,7 @@ func (s *Store) Migrate(ctx context.Context, also func(context.Context, *sql.Tx)
 // txState is what the store keeps of a transaction of its own.
 type txState struct {
 	// notices are announced once the transaction commits.
-	notices []store.Notice
+	notices []coord.Notice
 	// appended is whether it appended events, which the sequencer is
 	// told of once it commits.
 	appended bool
@@ -478,7 +479,7 @@ func (s *Store) state(tx *sql.Tx) *txState {
 // later announces the notices once the transaction commits. In a
 // transaction that is not the store's they are left to the listeners'
 // polls.
-func (s *Store) later(tx *sql.Tx, ns ...store.Notice) {
+func (s *Store) later(tx *sql.Tx, ns ...coord.Notice) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if st := s.txs[tx]; st != nil {

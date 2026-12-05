@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -247,7 +248,7 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 			}
 		}
 		if notify {
-			if err := s.later(ctx, tx, store.NoticeEvents); err != nil {
+			if err := s.later(ctx, tx, coord.NoticeEvents); err != nil {
 				return err
 			}
 		}

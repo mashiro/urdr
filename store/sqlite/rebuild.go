@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -21,8 +22,8 @@ func (s *Store) Reset(ctx context.Context, projection string, _ []string, reset 
 				return err
 			}
 		}
-		s.announce(ctx, store.NoticeEvents)
-		s.announce(ctx, store.NoticeResumed)
+		s.announce(ctx, coord.NoticeEvents)
+		s.announce(ctx, coord.NoticeResumed)
 		return nil
 	})
 }

@@ -13,10 +13,11 @@ import (
 
 	"github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/mashiro/urdr/mysql/mysqltest"
-	"github.com/mashiro/urdr/postgres"
-	"github.com/mashiro/urdr/postgres/pgtest"
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/store/mysql/mysqltest"
+	"github.com/mashiro/urdr/store/postgres"
+	"github.com/mashiro/urdr/store/postgres/pgtest"
 	"github.com/mashiro/urdr/store/sqlstore"
 )
 
@@ -211,7 +212,7 @@ func TestProcessesApplyEachEventOnceInOrder(t *testing.T) {
 			ready := make(chan struct{})
 			var once sync.Once
 			listening.Go(func() {
-				_ = s.Listen(lctx, func(store.Notice) { once.Do(func() { close(ready) }) })
+				_ = s.Listen(lctx, func(coord.Notice) { once.Do(func() { close(ready) }) })
 			})
 			<-ready
 		}
@@ -447,7 +448,7 @@ func TestALongAppendHoldsNoOtherBack(t *testing.T) {
 		var once sync.Once
 		go func() {
 			defer close(stopped)
-			_ = s.Listen(lctx, func(store.Notice) { once.Do(func() { close(listening) }) })
+			_ = s.Listen(lctx, func(coord.Notice) { once.Do(func() { close(listening) }) })
 		}()
 		defer func() {
 			stop()

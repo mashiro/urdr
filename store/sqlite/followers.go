@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -38,7 +39,7 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 		if err := apply(ctx, tx, records); err != nil {
 			return err
 		}
-		s.announce(ctx, store.NoticeAdvanced)
+		s.announce(ctx, coord.NoticeAdvanced)
 		return s.setPosition(ctx, tx, projection, records[n-1].Position)
 	})
 	return n, false, err
@@ -204,7 +205,7 @@ func (s *Store) setPosition(ctx context.Context, tx *sql.Tx, name string, positi
 		return err
 	}
 	if stopped {
-		s.announce(ctx, store.NoticeResumed)
+		s.announce(ctx, coord.NoticeResumed)
 	}
 	_, err = s.on(tx).ExecContext(ctx, `
 		INSERT INTO urdr_projections (name, position) VALUES (?, ?)
@@ -249,7 +250,7 @@ func (s *Store) Retry(ctx context.Context, name string, position uint64, apply f
 		if err != nil {
 			return err
 		}
-		s.announce(ctx, store.NoticeAdvanced)
+		s.announce(ctx, coord.NoticeAdvanced)
 		if len(records) == 0 {
 			return nil // its stream was deleted: nothing is left to apply
 		}
@@ -290,8 +291,8 @@ func (s *Store) SkipFailed(ctx context.Context, projection string, position uint
 		if err := recordDone(ctx, s.on(tx), store.RequestSkipFailed, projection, at, actor); err != nil {
 			return err
 		}
-		s.announce(ctx, store.NoticeAdvanced)
-		s.announce(ctx, store.NoticeResumed)
+		s.announce(ctx, coord.NoticeAdvanced)
+		s.announce(ctx, coord.NoticeResumed)
 		return s.setPosition(ctx, tx, projection, at)
 	})
 }
@@ -337,7 +338,7 @@ func (s *Store) SkipReaction(ctx context.Context, reactor, partition string, pos
 		if err := recordDone(ctx, s.on(tx), store.RequestSkipFailed, partition, at, actor); err != nil {
 			return err
 		}
-		s.announce(ctx, store.NoticeResumed)
+		s.announce(ctx, coord.NoticeResumed)
 		return s.setPosition(ctx, tx, partition, at)
 	})
 }
@@ -521,7 +522,7 @@ func (s *Store) Resume(ctx context.Context, projection, actor string) error {
 		if err := recordDone(ctx, s.on(tx), store.RequestResume, projection, uint64(at), actor); err != nil {
 			return err
 		}
-		s.announce(ctx, store.NoticeResumed)
+		s.announce(ctx, coord.NoticeResumed)
 		return nil
 	})
 }

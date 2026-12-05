@@ -1,13 +1,22 @@
-// Package redisstore gives urdr's adapters a store.Signal and store.Leases
+// Package redis gives urdr's adapters a coord.Signal and coord.Leases
 // on Redis, on github.com/redis/go-redis/v9: notices over Redis pub/sub,
 // so that a process learns of another's changes at once, and leases as
 // keys that expire, so that what one process at a time should do keeps no
 // database connection.
 //
+// An application imports it under another name, as it imports go-redis
+// too:
+//
+//	import (
+//		"github.com/redis/go-redis/v9"
+//		urdrredis "github.com/mashiro/urdr/coord/redis"
+//		"github.com/mashiro/urdr/store/mysql"
+//	)
+//
 //	c := redis.NewClient(&redis.Options{Addr: "localhost:6379"})
 //	s := mysql.New(db,
-//		sqlstore.WithSignal(redisstore.Signal(c)),
-//		sqlstore.WithLeases(redisstore.Leases(c)))
+//		mysql.WithSignal(urdrredis.Signal(c)),
+//		mysql.WithLeases(urdrredis.Leases(c)))
 //
 // Redis holds nothing an application's data depends on. A notice it
 // loses is found by the adapter's next look at the database; a lease two
@@ -19,7 +28,7 @@
 // Applications that share a Redis each take a prefix of their own
 // (WithPrefix); with the same one they would wake each other for nothing
 // and wait for each other's leases.
-package redisstore
+package redis
 
 import (
 	"context"
@@ -34,7 +43,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/coord"
 )
 
 // SignalOption configures Signal, and LeasesOption Leases; an Option
@@ -107,7 +116,7 @@ func answer[T any](ctx context.Context, call func() (T, error), late func(T, err
 	}
 }
 
-// signal is a store.Signal over Redis pub/sub.
+// signal is a coord.Signal over Redis pub/sub.
 type signal struct {
 	c       redis.UniversalClient
 	channel string
@@ -123,11 +132,11 @@ type signal struct {
 // time, and no more once the call has returned (closed).
 type listener struct {
 	mu     sync.Mutex
-	notify func(store.Notice)
+	notify func(coord.Notice)
 	closed bool
 }
 
-func (l *listener) tell(ns ...store.Notice) {
+func (l *listener) tell(ns ...coord.Notice) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
@@ -138,7 +147,7 @@ func (l *listener) tell(ns ...store.Notice) {
 	}
 }
 
-// Signal returns a store.Signal that publishes notices on a Redis pub/sub
+// Signal returns a coord.Signal that publishes notices on a Redis pub/sub
 // channel. The Listen calls on the value itself get what it publishes
 // directly, whether or not Redis is reachable, so a process uses one
 // value for its store.
@@ -149,7 +158,7 @@ func (l *listener) tell(ns ...store.Notice) {
 // return when the connection fails: it goes on passing what the value
 // itself publishes, subscribes again every second until it has, and then
 // announces that anything may have changed (NoticeListening).
-func Signal(c redis.UniversalClient, opts ...SignalOption) store.Signal {
+func Signal(c redis.UniversalClient, opts ...SignalOption) coord.Signal {
 	s := &signal{c: c, id: token(), listeners: map[*listener]struct{}{}}
 	prefix("urdr").signal(s)
 	for _, opt := range opts {
@@ -158,9 +167,9 @@ func Signal(c redis.UniversalClient, opts ...SignalOption) store.Signal {
 	return s
 }
 
-// Publish implements store.Signal. The message is the value's id, a
+// Publish implements coord.Signal. The message is the value's id, a
 // space, and the notices' names separated by commas.
-func (s *signal) Publish(ctx context.Context, ns ...store.Notice) error {
+func (s *signal) Publish(ctx context.Context, ns ...coord.Notice) error {
 	if len(ns) == 0 {
 		return nil
 	}
@@ -195,10 +204,10 @@ const (
 	resubscribe = time.Second
 )
 
-// Listen implements store.Signal. It returns only when ctx ends: what the
+// Listen implements coord.Signal. It returns only when ctx ends: what the
 // value itself publishes reaches notify for as long as it runs, and the
 // other processes' notices while it is subscribed.
-func (s *signal) Listen(ctx context.Context, notify func(store.Notice)) error {
+func (s *signal) Listen(ctx context.Context, notify func(coord.Notice)) error {
 	l := &listener{notify: notify}
 	s.mu.Lock()
 	s.listeners[l] = struct{}{}
@@ -261,7 +270,7 @@ func (s *signal) subscribe(ctx context.Context, l *listener, subscribed func()) 
 		return err
 	}
 	subscribed()
-	l.tell(store.NoticeListening)
+	l.tell(coord.NoticeListening)
 	pinged := false
 	for {
 		msg, err := sub.ReceiveTimeout(ctx, pingEvery)
@@ -288,10 +297,10 @@ func (s *signal) subscribe(ctx context.Context, l *listener, subscribed func()) 
 		if id == s.id {
 			continue // its own, which the listeners have
 		}
-		var ns []store.Notice
+		var ns []coord.Notice
 		for name := range strings.SplitSeq(names, ",") {
 			// A name this version does not know is another version's.
-			if n, ok := store.ParseNotice(name); ok && n != store.NoticeListening {
+			if n, ok := coord.ParseNotice(name); ok && n != coord.NoticeListening {
 				ns = append(ns, n)
 			}
 		}
@@ -299,14 +308,14 @@ func (s *signal) subscribe(ctx context.Context, l *listener, subscribed func()) 
 	}
 }
 
-// leases is a store.Leases of Redis keys that expire.
+// leases is a coord.Leases of Redis keys that expire.
 type leases struct {
 	c      redis.UniversalClient
 	prefix string
 	ttl    time.Duration
 }
 
-// Leases returns a store.Leases whose leases are Redis keys: a lease is
+// Leases returns a coord.Leases whose leases are Redis keys: a lease is
 // taken by setting its key, to a token of the holder's own, only if it is
 // not set (SET NX PX), is extended by its holder while it is held (and
 // lost to it, before the key expires, once it cannot be), and is
@@ -316,8 +325,8 @@ type leases struct {
 // A lease is one process's only as far as Redis and the clocks allow: a
 // holder that stalls for longer than the lease lasts, or a Redis that
 // fails over to a replica that had not got the key, leaves two processes
-// holding it. urdr's adapters count on no more (store.Leases).
-func Leases(c redis.UniversalClient, opts ...LeasesOption) store.Leases {
+// holding it. urdr's adapters count on no more (coord.Leases).
+func Leases(c redis.UniversalClient, opts ...LeasesOption) coord.Leases {
 	l := &leases{c: c, ttl: 15 * time.Second}
 	prefix("urdr").leases(l)
 	for _, opt := range opts {
@@ -333,8 +342,8 @@ var (
 	release = redis.NewScript(`if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end`)
 )
 
-// TryAcquire implements store.Leases.
-func (l *leases) TryAcquire(ctx context.Context, name string) (store.Lease, bool, error) {
+// TryAcquire implements coord.Leases.
+func (l *leases) TryAcquire(ctx context.Context, name string) (coord.Lease, bool, error) {
 	h := &lease{l: l, key: l.prefix + name, token: token(), lost: make(chan struct{}), stop: make(chan struct{})}
 	taken := time.Now()
 	_, err := answer(ctx, func() (string, error) {
@@ -415,10 +424,10 @@ func latest(a, b time.Time) time.Time {
 	return b
 }
 
-// Lost implements store.Lease.
+// Lost implements coord.Lease.
 func (h *lease) Lost() <-chan struct{} { return h.lost }
 
-// Release implements store.Lease.
+// Release implements coord.Lease.
 func (h *lease) Release(ctx context.Context) error {
 	h.once.Do(func() { close(h.stop) })
 	_, err := answer(ctx, func() (int, error) {

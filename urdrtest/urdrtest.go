@@ -5,7 +5,7 @@
 //	urdrtest.Decide(t, Cart.RemoveItem, urdr.Events(added("apple", 2)), removeReq("apple")).
 //		Then(removed("apple", 2))
 //
-// For a database to run against, see the postgres/pgtest package.
+// For a database to run against, see the store/postgres/pgtest package.
 package urdrtest
 
 import (

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -23,7 +24,7 @@ func (s *Store) Reset(ctx context.Context, projection string, _ []string, reset 
 				return err
 			}
 		}
-		return s.later(ctx, tx, store.NoticeEvents, store.NoticeResumed)
+		return s.later(ctx, tx, coord.NoticeEvents, coord.NoticeResumed)
 	})
 }
 

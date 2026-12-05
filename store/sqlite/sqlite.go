@@ -24,6 +24,7 @@ import (
 	sqlite3 "modernc.org/sqlite"
 	sqlite3lib "modernc.org/sqlite/lib"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/internal/sqlmigration"
 	"github.com/mashiro/urdr/store"
 )
@@ -249,7 +250,7 @@ type txState struct {
 	store *Store
 	tx    *sql.Tx
 	// notices are announced once the transaction commits.
-	notices []store.Notice
+	notices []coord.Notice
 }
 
 type txKey struct{}

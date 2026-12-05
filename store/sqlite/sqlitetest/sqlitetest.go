@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/mashiro/urdr/sqlite"
+	"github.com/mashiro/urdr/store/sqlite"
 )
 
 // Store opens an empty SQLite database in a file in the test's temporary

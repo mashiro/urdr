@@ -1,4 +1,4 @@
-// Package redistest gives tests a Redis, for testing with redisstore
+// Package redistest gives tests a Redis, for testing with coord/redis
 // against the real thing. The server is the one URDR_TEST_REDIS_URL
 // names, or else a redis-server that the test binary starts from the one
 // on PATH, keeping nothing on disk, and that ends with it. Tests share
@@ -101,7 +101,7 @@ func startRedis() (string, error) {
 }
 
 // Available reports whether there is a server to test against: EnvURL
-// is set, or redis-server is on PATH. redisstore's own tests skip
+// is set, or redis-server is on PATH. coord/redis's own tests skip
 // without one, so that go test ./... needs no Redis; Client fails.
 func Available() bool {
 	if os.Getenv(EnvURL) != "" {
@@ -143,7 +143,7 @@ func URL(t testing.TB) string {
 }
 
 // Prefix returns a prefix for the test's channel and keys that no other
-// test has, for redisstore.WithPrefix.
+// test has, for coord/redis's WithPrefix.
 func Prefix(t testing.TB) string {
 	t.Helper()
 	b := make([]byte, 8)

@@ -49,7 +49,7 @@ they are scripts in `mise-tasks/`.
   time, `./tests` again with `URDR_TEST_STORE=sqlite`,
   `sqlstore-postgres` (the default adapter,
   `store/sqlstore`, on PostgreSQL), `mysql`, and `postgres-redis` and
-  `mysql-redis` (the adapter with `redisstore`'s Signal and Leases in
+  `mysql-redis` (the adapter with `coord/redis`'s Signal and Leases in
   place of its own). `pgtest` starts a pgmem
   server (PostgreSQL in memory) in each test binary that uses it, so plain
   `go test` works too; with `URDR_TEST_DATABASE_URL` set it uses that
@@ -58,11 +58,11 @@ they are scripts in `mise-tasks/`.
   go-sql-driver data source name `URDR_TEST_MYSQL_URL` holds.
   `redistest` starts a throwaway `redis-server` (from `PATH`) the same
   way, or uses the server `URDR_TEST_REDIS_URL` names. Without either,
-  `redisstore`'s own tests are skipped, so that a plain `go test ./...`
+  `coord/redis`'s own tests are skipped, so that a plain `go test ./...`
   needs no Redis; `mise run test` fails instead, so `check` and CI
   always run them.
 - `mise run test:redis [stores]`: only the part of `test` that needs
-  Redis: `redisstore`'s tests, and `./tests` with
+  Redis: `coord/redis`'s tests, and `./tests` with
   `URDR_TEST_STORE=postgres-redis` and `mysql-redis`, or with the stores
   named (`sqlstore-postgres-redis` works too).
 - `mise run bench [flags]`: runs the benchmarks of urdr's main paths
@@ -98,14 +98,21 @@ The repository is one Go module, `github.com/mashiro/urdr`, tagged
 `admin/web/go.mod`, declares no Go code: it keeps the console's
 `node_modules` out of the module (see "Generated code").
 
+- A contract is a package and its implementations are the packages
+  under it, as `image/png` is under `image`: `store` (the database that
+  holds the events) with `store/sqlstore`, `store/postgres`,
+  `store/mysql` and `store/sqlite`; `coord` (Signal and Leases) with
+  `coord/redis`. Each implementation's test helper is under it
+  (`store/postgres/pgtest`, `coord/redis/redistest`).
 - An application gets only the dependencies of the packages it imports.
-  Since Go 1.17's module graph pruning, a driver or the OpenTelemetry SDK
-  that only `postgres`, `sqlite`, `mysql`, `redisstore` or `urdrotel` imports is not in the
+  Since Go 1.17's module graph pruning, a driver, the Redis client or the
+  OpenTelemetry SDK that only `store/postgres`, `store/sqlite`,
+  `store/mysql`, `coord/redis` or `urdrotel` imports is not in the
   `go.mod` or `go.sum` of an application that does not import that
   package, and it is not downloaded or linked. It is still in the module
   graph (`go list -m all`), so it can raise the version of a module the
   application also uses. Keep heavy dependencies in the packages that
-  need them, never in `urdr` itself or `store`.
+  need them, never in `urdr` itself, `store` or `coord`.
 - The `urdr` package's tests are in `tests/`, which runs them on every
   adapter; `cmd/protoc-gen-urdr`'s tests use `testdata/proto`.
 - After a dependency changes, run `mise run tidy`.
@@ -172,8 +179,8 @@ These rules are in docs/API.md; keep new API consistent with them:
   default 8 (reactors in partitions) passes `pgtest.MaxConns`.
 - Correctness comes only from the transactions of the database that
   holds the events (compare-and-set positions, the log's row lock, claims
-  taken in the transaction that reads them). A `store.Signal` and
-  `store.Leases`, the adapters' own or another service's (`redisstore`),
+  taken in the transaction that reads them). A `coord.Signal` and
+  `coord.Leases`, the adapters' own or another service's (`coord/redis`),
   only make things sooner or spare work: when one fails, loses something
   or gives two processes the same lease, things get slower, never wrong.
   A change that relies on either for more than that is a bug;

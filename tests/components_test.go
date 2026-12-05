@@ -11,9 +11,10 @@ import (
 	"time"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/coord"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/postgres/pgtest"
 	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/store/postgres/pgtest"
 )
 
 // These tests replace a store's Signal and Leases with ones that fail in
@@ -23,13 +24,13 @@ import (
 // lostSignal is a Signal that loses every notice.
 type lostSignal struct{ published atomic.Int64 }
 
-func (s *lostSignal) Publish(context.Context, ...store.Notice) error {
+func (s *lostSignal) Publish(context.Context, ...coord.Notice) error {
 	s.published.Add(1)
 	return nil
 }
 
-func (s *lostSignal) Listen(ctx context.Context, notify func(store.Notice)) error {
-	notify(store.NoticeListening)
+func (s *lostSignal) Listen(ctx context.Context, notify func(coord.Notice)) error {
+	notify(coord.NoticeListening)
 	<-ctx.Done()
 	return ctx.Err()
 }
@@ -39,18 +40,18 @@ type downSignal struct{ published atomic.Int64 }
 
 var errDown = errors.New("the service is down")
 
-func (s *downSignal) Publish(context.Context, ...store.Notice) error {
+func (s *downSignal) Publish(context.Context, ...coord.Notice) error {
 	s.published.Add(1)
 	return errDown
 }
 
-func (*downSignal) Listen(context.Context, func(store.Notice)) error { return errDown }
+func (*downSignal) Listen(context.Context, func(coord.Notice)) error { return errDown }
 
 // sharedLeases gives every caller the lease it asks for, so that every
 // process believes it holds it.
 type sharedLeases struct{ granted atomic.Int64 }
 
-func (l *sharedLeases) TryAcquire(context.Context, string) (store.Lease, bool, error) {
+func (l *sharedLeases) TryAcquire(context.Context, string) (coord.Lease, bool, error) {
 	l.granted.Add(1)
 	return sharedLease{}, true, nil
 }
@@ -63,7 +64,7 @@ func (sharedLease) Release(context.Context) error { return nil }
 // downLeases is a Leases that fails.
 type downLeases struct{ asked atomic.Int64 }
 
-func (l *downLeases) TryAcquire(context.Context, string) (store.Lease, bool, error) {
+func (l *downLeases) TryAcquire(context.Context, string) (coord.Lease, bool, error) {
 	l.asked.Add(1)
 	return nil, false, errDown
 }
@@ -191,15 +192,15 @@ func TestASignalThatLosesEveryNoticeOnlyDelays(t *testing.T) {
 		t.Skip("the SQLite adapter takes no Signal")
 	}
 	t.Parallel()
-	for name, signal := range map[string]func() (store.Signal, *atomic.Int64){
-		"lost": func() (store.Signal, *atomic.Int64) { s := &lostSignal{}; return s, &s.published },
-		"down": func() (store.Signal, *atomic.Int64) { s := &downSignal{}; return s, &s.published },
+	for name, signal := range map[string]func() (coord.Signal, *atomic.Int64){
+		"lost": func() (coord.Signal, *atomic.Int64) { s := &lostSignal{}; return s, &s.published },
+		"down": func() (coord.Signal, *atomic.Int64) { s := &downSignal{}; return s, &s.published },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var published []*atomic.Int64
 			var mu sync.Mutex
-			f := newFixtureWith(t, func() (store.Signal, store.Leases) {
+			f := newFixtureWith(t, func() (coord.Signal, coord.Leases) {
 				s, n := signal()
 				mu.Lock()
 				published = append(published, n)
@@ -240,7 +241,7 @@ func TestProcessesThatAllHoldALeaseRecordOnce(t *testing.T) {
 	}
 	t.Parallel()
 	leases := &sharedLeases{}
-	f := newFixtureWith(t, func() (store.Signal, store.Leases) { return nil, leases }, []pgtest.Option{pgtest.MaxConns(32)})
+	f := newFixtureWith(t, func() (coord.Signal, coord.Leases) { return nil, leases }, []pgtest.Option{pgtest.MaxConns(32)})
 	f.migrate(t, appliedTable)
 	seen := &reactionCounts{n: map[uint64]int{}}
 	var procs []*replica
@@ -280,7 +281,7 @@ func TestLeasesThatFailLeaveTheDatabasesLocks(t *testing.T) {
 	}
 	t.Parallel()
 	leases := &downLeases{}
-	f := newFixtureWith(t, func() (store.Signal, store.Leases) { return nil, leases }, []pgtest.Option{pgtest.MaxConns(16)})
+	f := newFixtureWith(t, func() (coord.Signal, coord.Leases) { return nil, leases }, []pgtest.Option{pgtest.MaxConns(16)})
 	f.migrate(t, appliedTable)
 	seen := &reactionCounts{n: map[uint64]int{}}
 	a, b := newReplica(f, "a", seen), newReplica(f, "b", seen)
@@ -312,7 +313,7 @@ func TestReactRecordsOnceWhenTwoProcessesHoldTheLease(t *testing.T) {
 		t.Run("writes="+strconv.FormatBool(writes), func(t *testing.T) {
 			t.Parallel()
 			ctx := awaitCtx(t)
-			f := newFixtureWith(t, func() (store.Signal, store.Leases) { return nil, &sharedLeases{} }, nil)
+			f := newFixtureWith(t, func() (coord.Signal, coord.Leases) { return nil, &sharedLeases{} }, nil)
 			f.migrate(t, reactedTable)
 			const events = 3
 			var last uint64
@@ -412,7 +413,7 @@ func TestRetryReactionWritesOnceWhenTwoProcessesHoldTheLease(t *testing.T) {
 	}
 	t.Parallel()
 	ctx := awaitCtx(t)
-	f := newFixtureWith(t, func() (store.Signal, store.Leases) { return nil, &sharedLeases{} }, nil)
+	f := newFixtureWith(t, func() (coord.Signal, coord.Leases) { return nil, &sharedLeases{} }, nil)
 	f.migrate(t, reactedTable)
 	res, err := f.deposit.Execute(ctx, depositReq("1", 1))
 	if err != nil {
@@ -479,7 +480,7 @@ func TestRetryReactionWritesOnceWhenTwoProcessesHoldTheLease(t *testing.T) {
 // closed.
 type losingLeases struct{ lost chan struct{} }
 
-func (l *losingLeases) TryAcquire(context.Context, string) (store.Lease, bool, error) {
+func (l *losingLeases) TryAcquire(context.Context, string) (coord.Lease, bool, error) {
 	return losingLease{l.lost}, true, nil
 }
 
@@ -497,7 +498,7 @@ func TestReactStopsOnceItsLeaseIsLost(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	leases := &losingLeases{lost: make(chan struct{})}
-	f := newFixtureWith(t, func() (store.Signal, store.Leases) { return nil, leases }, nil)
+	f := newFixtureWith(t, func() (coord.Signal, coord.Leases) { return nil, leases }, nil)
 	f.migrate(t)
 	positions := depositAndWait(t, f, 3)
 	calls := 0
@@ -588,7 +589,7 @@ func TestAReactThatLosesLeavesTheFailureReportedMeanwhile(t *testing.T) {
 			t.Run(mover+"/writes="+strconv.FormatBool(writes), func(t *testing.T) {
 				t.Parallel()
 				ctx := awaitCtx(t)
-				f := newFixtureWith(t, func() (store.Signal, store.Leases) { return nil, &sharedLeases{} }, nil)
+				f := newFixtureWith(t, func() (coord.Signal, coord.Leases) { return nil, &sharedLeases{} }, nil)
 				f.migrate(t, reactedTable)
 				positions := depositAndWait(t, f, 3)
 				a, b := f.another(), f.another()
@@ -695,7 +696,7 @@ func TestAFailureReportedWhileALeasedReactRecordsIsNotLeftBehind(t *testing.T) {
 		t.Run("writes="+strconv.FormatBool(writes), func(t *testing.T) {
 			t.Parallel()
 			ctx := awaitCtx(t)
-			f := newFixtureWith(t, func() (store.Signal, store.Leases) { return nil, &sharedLeases{} }, nil)
+			f := newFixtureWith(t, func() (coord.Signal, coord.Leases) { return nil, &sharedLeases{} }, nil)
 			f.migrate(t, reactedTable)
 			positions := depositAndWait(t, f, 2)
 			a, b := f.another(), f.another()
@@ -763,7 +764,7 @@ func TestAFailureReportedWhileALeasedReactRecordsIsNotLeftBehind(t *testing.T) {
 // and takes it again at once does to one that asks every so often.
 type heldLeases struct{}
 
-func (heldLeases) TryAcquire(context.Context, string) (store.Lease, bool, error) {
+func (heldLeases) TryAcquire(context.Context, string) (coord.Lease, bool, error) {
 	return nil, false, nil
 }
 
@@ -775,7 +776,7 @@ func TestSkippingAndRetryingAReactionDoNotWaitForALeaseForever(t *testing.T) {
 	}
 	t.Parallel()
 	ctx := awaitCtx(t)
-	f := newFixtureWith(t, func() (store.Signal, store.Leases) { return nil, heldLeases{} }, nil)
+	f := newFixtureWith(t, func() (coord.Signal, coord.Leases) { return nil, heldLeases{} }, nil)
 	f.migrate(t, reactedTable)
 	positions := depositAndWait(t, f, 1)
 	s := f.another()

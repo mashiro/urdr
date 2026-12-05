@@ -16,10 +16,11 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/coord"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/postgres"
-	"github.com/mashiro/urdr/postgres/pgtest"
 	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/store/postgres"
+	"github.com/mashiro/urdr/store/postgres/pgtest"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -168,9 +169,9 @@ func TestListenTellsWhatChanged(t *testing.T) {
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	notices := make(chan store.Notice, 16)
-	go func() { _ = s.Listen(ctx, func(n store.Notice) { notices <- n }) }()
-	want := func(n store.Notice) {
+	notices := make(chan coord.Notice, 16)
+	go func() { _ = s.Listen(ctx, func(n coord.Notice) { notices <- n }) }()
+	want := func(n coord.Notice) {
 		t.Helper()
 		for {
 			select {
@@ -183,14 +184,14 @@ func TestListenTellsWhatChanged(t *testing.T) {
 			}
 		}
 	}
-	want(store.NoticeListening)
+	want(coord.NoticeListening)
 
 	ref := store.StreamRef{Type: "account", ID: "1"}
 	if _, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Events: []store.NewEvent{{Case: "deposited", Data: []byte{}}}}}},
 		func(context.Context, *sql.Tx, []store.Record) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	want(store.NoticeEvents)
+	want(coord.NoticeEvents)
 	// A transaction running elsewhere on the server can hold the event back
 	// for a moment.
 	for {
@@ -203,16 +204,16 @@ func TestListenTellsWhatChanged(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	want(store.NoticeAdvanced)
+	want(coord.NoticeAdvanced)
 }
 
 // listen runs the store's Listen until the test ends, and returns a way
 // to wait for a notice.
-func listen(t *testing.T, ctx context.Context, s *postgres.Store) func(store.Notice) {
+func listen(t *testing.T, ctx context.Context, s *postgres.Store) func(coord.Notice) {
 	t.Helper()
-	notices := make(chan store.Notice, 64)
-	go func() { _ = s.Listen(ctx, func(n store.Notice) { notices <- n }) }()
-	want := func(n store.Notice) {
+	notices := make(chan coord.Notice, 64)
+	go func() { _ = s.Listen(ctx, func(n coord.Notice) { notices <- n }) }()
+	want := func(n coord.Notice) {
 		t.Helper()
 		for {
 			select {
@@ -225,7 +226,7 @@ func listen(t *testing.T, ctx context.Context, s *postgres.Store) func(store.Not
 			}
 		}
 	}
-	want(store.NoticeListening)
+	want(coord.NoticeListening)
 	return want
 }
 
@@ -243,11 +244,11 @@ func TestListenTellsOfSchedulesAndRequests(t *testing.T) {
 	if err := s.Schedule(ctx, store.Scheduled{Key: "k", Command: "c", Data: []byte{}, Due: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	want(store.NoticeScheduled)
+	want(coord.NoticeScheduled)
 	if _, err := s.Request(ctx, store.Request{Kind: store.RequestRebuild, Name: "p"}); err != nil {
 		t.Fatal(err)
 	}
-	want(store.NoticeRequested)
+	want(coord.NoticeRequested)
 }
 
 // A commit no notification announces, as a process stopping before it
@@ -266,7 +267,7 @@ func TestListenNoticesAnUnannouncedCommit(t *testing.T) {
 		INSERT INTO urdr_events (stream_type, stream_id, version, event, data) VALUES ('account', '1', 1, 'deposited', '')`); err != nil {
 		t.Fatal(err)
 	}
-	want(store.NoticeListening)
+	want(coord.NoticeListening)
 }
 
 // A transaction that rolls back announces nothing.
@@ -278,9 +279,9 @@ func TestListenHearsNothingOfARollback(t *testing.T) {
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	notices := make(chan store.Notice, 64)
-	go func() { _ = s.Listen(ctx, func(n store.Notice) { notices <- n }) }()
-	if n := <-notices; n != store.NoticeListening {
+	notices := make(chan coord.Notice, 64)
+	go func() { _ = s.Listen(ctx, func(n coord.Notice) { notices <- n }) }()
+	if n := <-notices; n != coord.NoticeListening {
 		t.Fatalf("first notice %v", n)
 	}
 	ref := store.StreamRef{Type: "account", ID: "1"}
@@ -291,7 +292,7 @@ func TestListenHearsNothingOfARollback(t *testing.T) {
 	}
 	select {
 	case n := <-notices:
-		if n == store.NoticeEvents {
+		if n == coord.NoticeEvents {
 			t.Fatal("a rolled back append announced its events")
 		}
 	case <-time.After(200 * time.Millisecond):

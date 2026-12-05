@@ -8,8 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/internal/relay"
-	"github.com/mashiro/urdr/store"
 )
 
 // Changes are announced once the transaction making them has committed,
@@ -32,11 +32,11 @@ type notices struct {
 	mu sync.Mutex
 	// txs are the store's transactions running, with what to announce
 	// once each commits.
-	txs map[*sql.Tx][]store.Notice
+	txs map[*sql.Tx][]coord.Notice
 }
 
 func newNotices() notices {
-	return notices{txs: map[*sql.Tx][]store.Notice{}}
+	return notices{txs: map[*sql.Tx][]coord.Notice{}}
 }
 
 // pollInterval is how often Listen checks whether a transaction ended
@@ -47,7 +47,7 @@ const pollInterval = time.Second
 // store's (inTx, inConnTx), or else another, which notifies in it when
 // the store's Signal is NOTIFY, and leaves the change to the listeners'
 // checks otherwise.
-func (s *Store) later(ctx context.Context, tx *sql.Tx, ns ...store.Notice) error {
+func (s *Store) later(ctx context.Context, tx *sql.Tx, ns ...coord.Notice) error {
 	s.notices.mu.Lock()
 	pending, ours := s.notices.txs[tx]
 	if ours {
@@ -67,7 +67,7 @@ func (s *Store) later(ctx context.Context, tx *sql.Tx, ns ...store.Notice) error
 
 // announce tells the processes listening, this one too, of the notices
 // soon.
-func (s *Store) announce(ns ...store.Notice) {
+func (s *Store) announce(ns ...coord.Notice) {
 	s.sender.Send(ns...)
 }
 
@@ -131,7 +131,7 @@ func (s *Store) run(tx *sql.Tx, fn func(*sql.Tx) error) error {
 // Signal brings them, and any transaction having ended unannounced on the
 // next poll. A Signal that fails is listened to again later, while the
 // polls go on; Listen fails when the database does.
-func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
+func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 	snapshot := func(ctx context.Context) (string, error) {
 		var snap string
 		err := s.db.QueryRowContext(ctx, `SELECT pg_current_snapshot()::text`).Scan(&snap)
@@ -148,8 +148,8 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 	// Listening is announced once the Signal is, so that what changes
 	// from then on is told of at once; a Signal that is not listening
 	// within a while is not waited for, the poll being there meanwhile.
-	listened := relay.Follow(wctx, s.sender.Signal, func(n store.Notice) {
-		if n != store.NoticeCommitted {
+	listened := relay.Follow(wctx, s.sender.Signal, func(n coord.Notice) {
+		if n != coord.NoticeCommitted {
 			inbox.Add(n)
 		}
 	})
@@ -173,7 +173,7 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 			if snap != seen {
 				// A transaction ended: anything may have changed.
 				seen = snap
-				inbox.Add(store.NoticeListening)
+				inbox.Add(coord.NoticeListening)
 			}
 		}
 	}()
@@ -187,7 +187,7 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 	}
 
 	// From the snapshot on, a change is found by the poll at the latest.
-	notify(store.NoticeListening)
+	notify(coord.NoticeListening)
 	for {
 		select {
 		case <-ctx.Done():
@@ -209,9 +209,9 @@ type notifier struct {
 	db   *sql.DB
 }
 
-// Publish implements store.Signal, in a transaction of its own (see the
+// Publish implements coord.Signal, in a transaction of its own (see the
 // top of this file).
-func (n notifier) Publish(ctx context.Context, ns ...store.Notice) error {
+func (n notifier) Publish(ctx context.Context, ns ...coord.Notice) error {
 	sent := make([]string, len(ns))
 	for i, x := range ns {
 		sent[i] = x.String()
@@ -220,8 +220,8 @@ func (n notifier) Publish(ctx context.Context, ns ...store.Notice) error {
 	return err
 }
 
-// Listen implements store.Signal.
-func (n notifier) Listen(ctx context.Context, notify func(store.Notice)) error {
+// Listen implements coord.Signal.
+func (n notifier) Listen(ctx context.Context, notify func(coord.Notice)) error {
 	pooled, err := n.pool.Acquire(ctx)
 	if err != nil {
 		return err
@@ -232,7 +232,7 @@ func (n notifier) Listen(ctx context.Context, notify func(store.Notice)) error {
 	if _, err := conn.Exec(ctx, "LISTEN "+channel); err != nil {
 		return err
 	}
-	notify(store.NoticeListening)
+	notify(coord.NoticeListening)
 	for {
 		got, err := conn.WaitForNotification(ctx)
 		if err != nil {
@@ -244,9 +244,9 @@ func (n notifier) Listen(ctx context.Context, notify func(store.Notice)) error {
 
 // notice is the notice a notification's payload stands for; one that
 // names none, as from a transaction notifying by hand, is NoticeEvents.
-func notice(payload string) store.Notice {
-	if n, ok := store.ParseNotice(payload); ok && n != store.NoticeListening {
+func notice(payload string) coord.Notice {
+	if n, ok := coord.ParseNotice(payload); ok && n != coord.NoticeListening {
 		return n
 	}
-	return store.NoticeEvents
+	return coord.NoticeEvents
 }

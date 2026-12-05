@@ -7,8 +7,9 @@ import (
 	"testing"
 )
 
-// The urdr command links no database driver nor urdr's adapters: it calls
-// an application's AdminService, so that a new adapter does not grow it.
+// The urdr command links no database driver, nor urdr's adapters or
+// Redis: it calls an application's AdminService, so that a new adapter
+// does not grow it.
 func TestTheCommandLinksNoDatabaseDriver(t *testing.T) {
 	t.Parallel()
 	out, err := exec.CommandContext(t.Context(), "go", "list", "-deps", ".").Output()
@@ -24,10 +25,12 @@ func TestTheCommandLinksNoDatabaseDriver(t *testing.T) {
 		"github.com/jackc/pgx",
 		"modernc.org/sqlite",
 		"github.com/go-sql-driver/mysql",
-		urdrModule + "/postgres",
-		urdrModule + "/sqlite",
-		urdrModule + "/mysql",
+		"github.com/redis/go-redis",
+		urdrModule + "/store/postgres",
+		urdrModule + "/store/sqlite",
+		urdrModule + "/store/mysql",
 		urdrModule + "/store/sqlstore",
+		urdrModule + "/coord/redis",
 	}
 	for pkg := range strings.Lines(string(out)) {
 		pkg = strings.TrimSpace(pkg)

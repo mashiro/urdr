@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/internal/relay"
 	"github.com/mashiro/urdr/store"
 )
@@ -277,7 +278,7 @@ func (s *Store) sequence(ctx context.Context) (int, error) {
 			return err
 		}
 		if n > 0 {
-			s.later(tx, store.NoticeEvents)
+			s.later(tx, coord.NoticeEvents)
 		}
 		return nil
 	})
@@ -445,7 +446,7 @@ func (s *Store) appended(ctx context.Context) {
 	// Another process's sequencer hears of the events through the Signal,
 	// when there is one, rather than find them on its next look.
 	if s.sender != nil {
-		s.sender.Send(store.NoticeCommitted)
+		s.sender.Send(coord.NoticeCommitted)
 	}
 	// No process's sequencer, or this one's has not come round for a
 	// while (its connection may hang): the events are not left to it.
@@ -504,7 +505,7 @@ const sequencerLock = "urdr:sequencer"
 // sequencerHold is the sequencer's lease while this process holds it:
 // one of the store's Leases, or the lock of a database session.
 type sequencerHold struct {
-	lease store.Lease
+	lease coord.Lease
 	conn  *sql.Conn
 }
 

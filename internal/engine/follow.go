@@ -138,7 +138,7 @@ func (e *Engine) React(ctx context.Context, name string, limit int, react store.
 // backOff waits for d before the named projection or reactor partition
 // tries the event at the position again, or until it has passed the event
 // (it was skipped), reporting false if ctx ends first. A notice
-// (store.NoticeResumed, or any change on a store that cannot tell which)
+// (coord.NoticeResumed, or any change on a store that cannot tell which)
 // only makes it check: while it has not passed the event, it keeps
 // waiting.
 func (e *Engine) backOff(ctx context.Context, name string, position uint64, d time.Duration) bool {

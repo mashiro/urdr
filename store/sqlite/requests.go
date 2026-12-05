@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -62,7 +63,7 @@ func (s *Store) Request(ctx context.Context, r store.Request) (uint64, error) {
 			string(r.Kind), r.Name, int64(r.Position), r.Actor, now()).Scan(&id); err != nil {
 			return err
 		}
-		s.announce(ctx, store.NoticeRequested)
+		s.announce(ctx, coord.NoticeRequested)
 		return nil
 	})
 	return id, err

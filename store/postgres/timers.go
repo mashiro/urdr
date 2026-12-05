@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -54,7 +55,7 @@ func (s *Store) schedule(ctx context.Context, tx *sql.Tx, sc store.Scheduled, ti
 		int64(sc.Origin.CausedBy), sc.Origin.CorrelationID, sc.Origin.Actor, timer); err != nil {
 		return err
 	}
-	return s.later(ctx, tx, store.NoticeScheduled)
+	return s.later(ctx, tx, coord.NoticeScheduled)
 }
 
 // claim is how long Due keeps the commands it returns from other processes.

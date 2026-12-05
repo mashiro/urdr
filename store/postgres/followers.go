@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/internal/relay"
 	"github.com/mashiro/urdr/store"
 )
@@ -85,7 +86,7 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 	if ok, held, err := s.ahead(ctx, reactor); err != nil || !ok {
 		return 0, 0, held, err
 	}
-	err = s.withLease(ctx, reactor, 0, func(conn *sql.Conn, lease store.Lease) error {
+	err = s.withLease(ctx, reactor, 0, func(conn *sql.Conn, lease coord.Lease) error {
 		leased := lease != nil
 		records, txIDs, from, h, err := readFollower(ctx, conn, reactor, limit)
 		if err != nil {
@@ -168,7 +169,7 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 // retrying the same event the reaction; of two that react all the same,
 // the one that finds the entry forgotten rolls its write back.
 func (s *Store) RetryReaction(ctx context.Context, name string, position uint64, react store.RetryFunc) error {
-	return s.withLease(ctx, name, relay.BriefWait, func(conn *sql.Conn, _ store.Lease) error {
+	return s.withLease(ctx, name, relay.BriefWait, func(conn *sql.Conn, _ coord.Lease) error {
 		var skipped bool
 		if err := conn.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM urdr_skipped WHERE name = $1 AND position = $2)`,
 			name, int64(position)).Scan(&skipped); err != nil {
@@ -216,7 +217,7 @@ func followerLease(name string) string { return "urdr:follower:" + name }
 // they answer and, with within not zero, give the lease within it (fn is
 // then passed the lease), or else the advisory lock of the connection's
 // session (withLock, with a nil lease).
-func (s *Store) withLease(ctx context.Context, name string, within time.Duration, fn func(conn *sql.Conn, lease store.Lease) error) error {
+func (s *Store) withLease(ctx context.Context, name string, within time.Duration, fn func(conn *sql.Conn, lease coord.Lease) error) error {
 	if s.leaser != nil {
 		lease, ok, err := s.leaser.Acquire(ctx, followerLease(name), within)
 		if err != nil {
@@ -390,13 +391,13 @@ func notFailingIfLost(err error) error {
 
 // followed is what to announce after setFollower: NoticeAdvanced for a
 // projection, which queries await, and NoticeResumed when it resumed.
-func followed(advanced, resumed bool) []store.Notice {
-	var ns []store.Notice
+func followed(advanced, resumed bool) []coord.Notice {
+	var ns []coord.Notice
 	if advanced {
-		ns = append(ns, store.NoticeAdvanced)
+		ns = append(ns, coord.NoticeAdvanced)
 	}
 	if resumed {
-		ns = append(ns, store.NoticeResumed)
+		ns = append(ns, coord.NoticeResumed)
 	}
 	return ns
 }
@@ -473,7 +474,7 @@ func (s *Store) SkipFailed(ctx context.Context, projection string, position uint
 		if _, err := setFollower(ctx, tx, projection, from, txID, at); err != nil {
 			return notFailingIfLost(err)
 		}
-		return s.later(ctx, tx, store.NoticeAdvanced, store.NoticeResumed)
+		return s.later(ctx, tx, coord.NoticeAdvanced, coord.NoticeResumed)
 	})
 }
 
@@ -536,7 +537,7 @@ func (s *Store) SkipReaction(ctx context.Context, reactor, partition string, pos
 		if _, err := setFollower(ctx, tx, partition, from, txID, at); err != nil {
 			return notFailingIfLost(err)
 		}
-		return s.later(ctx, tx, store.NoticeResumed)
+		return s.later(ctx, tx, coord.NoticeResumed)
 	})
 }
 
@@ -729,6 +730,6 @@ func (s *Store) Resume(ctx context.Context, projection, actor string) error {
 		if err := recordDone(ctx, tx, store.RequestResume, projection, uint64(at), actor); err != nil {
 			return err
 		}
-		return s.later(ctx, tx, store.NoticeResumed)
+		return s.later(ctx, tx, coord.NoticeResumed)
 	})
 }

@@ -20,8 +20,8 @@ import (
 
 	"connectrpc.com/connect/v2"
 
+	"github.com/mashiro/urdr/coord/redis/redistest"
 	"github.com/mashiro/urdr/internal/engine"
-	"github.com/mashiro/urdr/redisstore/redistest"
 	"github.com/mashiro/urdr/urdrtest"
 )
 

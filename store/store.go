@@ -1,6 +1,10 @@
-// Package store is the contract between urdr and a database adapter. An
-// adapter, such as github.com/mashiro/urdr/postgres, implements Store;
-// applications only pass one to urdr.New.
+// Package store is the contract between urdr and a database adapter: the
+// database that holds the events, whose transactions alone decide what is
+// stored. An adapter, such as github.com/mashiro/urdr/store/postgres, is
+// a package under this one and implements Store; applications only pass
+// one to urdr.New. What an adapter may take from another service to learn
+// of changes sooner or spare work, a Signal and Leases, is package
+// github.com/mashiro/urdr/coord.
 package store
 
 import (
@@ -8,10 +12,11 @@ import (
 	"database/sql"
 	"errors"
 	"iter"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/mashiro/urdr/coord"
 )
 
 // Store is what a database adapter implements, made of one interface for
@@ -137,7 +142,7 @@ type Followers interface {
 	// announce); an error from apply is returned as is, with nothing
 	// recorded. Recording the position forgets the projection's failure
 	// (ReportFailure) unless the event it failed on is still ahead, and
-	// announces NoticeResumed when the failure had stopped it.
+	// announces coord.NoticeResumed when the failure had stopped it.
 	Advance(ctx context.Context, projection string, limit int, apply func(context.Context, *sql.Tx, []Record) error) (n int, held bool, err error)
 
 	// React, while the process holds the reactor's lease among the
@@ -196,7 +201,7 @@ type Followers interface {
 	// event as skipped with the failure's error, records the projection's
 	// position at it (forgetting the failure), records a RequestSkipFailed
 	// of the event by the actor that succeeded, and announces
-	// NoticeAdvanced and NoticeResumed.
+	// coord.NoticeAdvanced and coord.NoticeResumed.
 	SkipFailed(ctx context.Context, projection string, position uint64, actor string) error
 
 	// SkipReaction, in one transaction, after a reaction of the partition
@@ -207,7 +212,7 @@ type Followers interface {
 	// position at it (forgetting the failure, and passing the other
 	// partitions' events before it, which the partition had not recorded
 	// yet), records a RequestSkipFailed of the event under the partition's
-	// name by the actor that succeeded, and announces NoticeResumed.
+	// name by the actor that succeeded, and announces coord.NoticeResumed.
 	SkipReaction(ctx context.Context, reactor, partition string, position uint64, actor string) error
 
 	// Seed, in one transaction, moves a reactor onto the names it records
@@ -248,7 +253,7 @@ type Followers interface {
 	// Resume forgets the named projection's stopped failure (ErrNotStopped
 	// when there is none), records it in the same transaction as a
 	// RequestResume by the actor that succeeded, at the failure's
-	// position, and announces NoticeResumed.
+	// position, and announces coord.NoticeResumed.
 	Resume(ctx context.Context, projection, actor string) error
 }
 
@@ -267,7 +272,7 @@ type Rebuild interface {
 	// Reset, in one transaction and exclusively for the projection: runs
 	// reset and forgets the projection's position, the events it skipped
 	// and its failure, so that it starts over from the first event, and
-	// announces NoticeResumed.
+	// announces coord.NoticeResumed.
 	Reset(ctx context.Context, projection string, tables []string, reset func(context.Context, *sql.Tx) error) error
 
 	// Replay, in one transaction that holds back appends until it ends
@@ -366,7 +371,8 @@ type Timers interface {
 // hands each one to one process.
 type RequestQueue interface {
 	// Request records a request for the work r names (Kind, Name, Position
-	// and Actor), pending, returns its id, and announces NoticeRequested.
+	// and Actor), pending, returns its id, and announces
+	// coord.NoticeRequested.
 	Request(ctx context.Context, r Request) (uint64, error)
 
 	// ClaimRequests claims up to limit pending requests for the names,
@@ -400,78 +406,16 @@ type RequestQueue interface {
 // Notices tells the process what changed, in it and in the other
 // processes, as Notices, so that it need not wait to poll for it.
 type Notices interface {
-	// Listen calls notify with NoticeListening once it is listening, then
-	// with what changed, until ctx ends or the database fails. It learns
-	// of changes from the adapter's Signal and, since a Signal may lose
-	// notices or fail, by looking at the database every so often as well:
-	// a change no notice told of is found then, later. It is listening
-	// once its Signal is, so that a change made after NoticeListening is
-	// told of at once, or after a second when the Signal is not listening
-	// by then: the looks at the database are what it has until it is.
-	Listen(ctx context.Context, notify func(Notice)) error
-}
-
-// Signal carries notices from the process that made a change to the
-// processes listening, for an adapter that takes one in place of its own
-// (postgres.WithSignal, sqlstore.WithSignal). It only makes them learn of
-// the change sooner: it may lose a notice, repeat one or bring it late,
-// and may fail altogether, and the adapter then finds the change the next
-// time it looks at the database. Nothing a Signal does, or fails to do,
-// changes what is stored.
-//
-// The adapter publishes what a transaction changed once the transaction
-// has committed, never from inside it, and off the goroutine that
-// committed: Publish may take a while, and is given up after a second.
-// The notices published while one Publish runs go together in the next,
-// each kind once.
-type Signal interface {
-	// Publish sends the notices to the Listen calls of every process
-	// using the Signal, this process's included.
-	Publish(ctx context.Context, notices ...Notice) error
-
-	// Listen calls notify with NoticeListening once the notices published
-	// from then on reach it, then with each of them, until ctx ends or it
-	// fails. It may call notify from any one goroutine at a time, and
-	// calls it no more once it has returned. The adapter calls Listen
-	// again a while after it failed. A Listen that can listen again by
-	// itself may go on instead of failing, with NoticeListening each time
-	// it listens again: notices may have been lost meanwhile.
-	Listen(ctx context.Context, notify func(Notice)) error
-}
-
-// Leases gives the work a name stands for (a reactor's partition, the
-// sequencing of the events) to one process at a time as well as it can,
-// for an adapter that takes one in place of the locks of its database
-// sessions (postgres.WithLeases, sqlstore.WithLeases). A lease only saves
-// work: two processes may each believe a lease is theirs, as when one
-// stalls for longer than its lease lasts, and an adapter that takes
-// Leases stays correct then, because what the work records is recorded
-// compare-and-set in the database's transactions; the work is done twice
-// and recorded once. When TryAcquire fails, or does not answer within a
-// second, the adapter uses its database's locks until the Leases answer
-// again.
-type Leases interface {
-	// TryAcquire takes the named lease only if no one holds it, and
-	// reports whether it did. ctx is the call's: the lease outlasts it.
-	// An adapter that waits for a lease calls it again and again, a few
-	// milliseconds apart at first and then every 100, so a lease that is
-	// released or runs out need tell no one.
-	TryAcquire(ctx context.Context, name string) (Lease, bool, error)
-}
-
-// Lease is a lease held.
-type Lease interface {
-	// Lost returns a channel that is closed once the lease may no longer
-	// be the holder's: it could not be kept, or was released. A lease
-	// that runs out by itself is lost before it does, so that its holder
-	// stops before another process takes it: a reactor then starts on no
-	// more events under it.
-	Lost() <-chan struct{}
-
-	// Release gives the lease up, if it is still the holder's; it never
-	// takes away a lease another process has acquired since. A lease that
-	// is not released runs out by itself.
-	Release(ctx context.Context) error
+	// Listen calls notify with coord.NoticeListening once it is
+	// listening, then with what changed, until ctx ends or the database
+	// fails. It learns of changes from the adapter's Signal and, since a
+	// Signal may lose notices or fail, by looking at the database every so
+	// often as well: a change no notice told of is found then, later. It
+	// is listening once its Signal is, so that a change made after
+	// coord.NoticeListening is told of at once, or after a second when the
+	// Signal is not listening by then: the looks at the database are what
+	// it has until it is.
+	Listen(ctx context.Context, notify func(coord.Notice)) error
 }
 
 // RecordTimeout bounds how long React takes to record what react was done
@@ -487,64 +431,6 @@ type ReactFunc func(ctx context.Context, records []Record) (done int, write func
 // RetryFunc reacts again to an event, returning what to write for it, or
 // nil when there is nothing.
 type RetryFunc func(ctx context.Context, r Record) (write func(context.Context, *sql.Tx) error, err error)
-
-// Notice is what Listen announces. Its values are what a Signal carries
-// between processes of different versions, so they do not change.
-type Notice int
-
-const (
-	// NoticeListening: Listen is listening; anything may have changed.
-	NoticeListening Notice = iota
-	// NoticeEvents: events were appended.
-	NoticeEvents
-	// NoticeAdvanced: a projection or reactor advanced.
-	NoticeAdvanced
-	// NoticeScheduled: a command was scheduled.
-	NoticeScheduled
-	// NoticeResumed: a stopped projection's failure was forgotten (Resume,
-	// SkipFailed, Reset, or passing the event), or a projection or reactor
-	// partition that was retrying an event was made to skip it
-	// (SkipFailed, SkipReaction).
-	NoticeResumed
-	// NoticeRequested: work was requested (Request).
-	NoticeRequested
-	// NoticeCommitted: a transaction that appended events committed. It
-	// is for adapters that put events in order after they commit
-	// (sqlstore's sequencer), which announce NoticeEvents once they have;
-	// an adapter's Listen does not pass it on.
-	NoticeCommitted
-)
-
-// String names the notice, as a Signal may send it.
-func (n Notice) String() string {
-	switch n {
-	case NoticeListening:
-		return "listening"
-	case NoticeEvents:
-		return "events"
-	case NoticeAdvanced:
-		return "advanced"
-	case NoticeScheduled:
-		return "scheduled"
-	case NoticeResumed:
-		return "resumed"
-	case NoticeRequested:
-		return "requested"
-	case NoticeCommitted:
-		return "committed"
-	}
-	return "notice(" + strconv.Itoa(int(n)) + ")"
-}
-
-// ParseNotice returns the notice String names, and whether it names one.
-func ParseNotice(name string) (Notice, bool) {
-	for n := NoticeListening; n <= NoticeCommitted; n++ {
-		if n.String() == name {
-			return n, true
-		}
-	}
-	return 0, false
-}
 
 // ProjectionVersion is the version of a projection's tables: what they
 // hold (the application's WithVersion) and how they were created (the

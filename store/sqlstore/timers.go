@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -75,7 +76,7 @@ func (s *Store) schedule(ctx context.Context, tx *sql.Tx, sc store.Scheduled, ti
 		int64(sc.Origin.CausedBy), sc.Origin.CorrelationID, sc.Origin.Actor, under); err != nil {
 		return err
 	}
-	s.later(tx, store.NoticeScheduled)
+	s.later(tx, coord.NoticeScheduled)
 	return nil
 }
 

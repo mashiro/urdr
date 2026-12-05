@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-#MISE description="Runs the tests (or the given packages) on PostgreSQL in memory (pgmem), and at the same time urdr's own tests on SQLite, on the default adapter with PostgreSQL, on MySQL, and with redisstore's Signal and Leases; go test's cache skips unchanged packages"
+#MISE description="Runs the tests (or the given packages) on PostgreSQL in memory (pgmem), and at the same time urdr's own tests on SQLite, on the default adapter with PostgreSQL, on MySQL, and with coord/redis's Signal and Leases; go test's cache skips unchanged packages"
 #USAGE arg "[packages]..." help="the packages to test; all of them by default"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 cd "$root"
-# redisstore's tests skip without a Redis, so that a plain go test ./...
+# coord/redis's tests skip without a Redis, so that a plain go test ./...
 # needs none; here they must run.
 if [ -z "${URDR_TEST_REDIS_URL:-}" ] && ! command -v redis-server >/dev/null; then
     echo "test: redis-server is not on PATH and URDR_TEST_REDIS_URL is not set: run mise install, which installs mise.toml's Redis" >&2
@@ -21,7 +21,7 @@ fi
 #
 # Besides the packages, urdr's own tests run on the SQLite adapter, on
 # the default adapter (store/sqlstore) with PostgreSQL and with MySQL,
-# and with redisstore's Signal and Leases in place of the adapters' own
+# and with coord/redis's Signal and Leases in place of the adapters' own
 # on the PostgreSQL adapter and on MySQL.
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT

@@ -13,9 +13,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/mashiro/urdr/mysql"
-	"github.com/mashiro/urdr/mysql/mysqltest"
-	"github.com/mashiro/urdr/postgres/pgtest"
+	"github.com/mashiro/urdr/store/mysql"
+	"github.com/mashiro/urdr/store/mysql/mysqltest"
+	"github.com/mashiro/urdr/store/postgres/pgtest"
 )
 
 // mysqlDB returns a fresh MySQL database for the test, with as many

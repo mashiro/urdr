@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -64,7 +65,7 @@ func (s *Store) Request(ctx context.Context, r store.Request) (uint64, error) {
 			string(r.Kind), r.Name, int64(r.Position), r.Actor).Scan(&id); err != nil {
 			return err
 		}
-		return s.later(ctx, tx, store.NoticeRequested)
+		return s.later(ctx, tx, coord.NoticeRequested)
 	})
 	return id, err
 }

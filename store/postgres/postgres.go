@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/internal/relay"
 	"github.com/mashiro/urdr/internal/sqlmigration"
 	"github.com/mashiro/urdr/store"
@@ -30,7 +31,7 @@ import (
 var schema string
 
 // channel is the LISTEN/NOTIFY channel; its payloads say what changed, as
-// store.Notice's String names it.
+// coord.Notice's String names it.
 const channel = "urdr"
 
 // Store stores urdr's events in PostgreSQL.
@@ -60,7 +61,7 @@ type Option func(*Store)
 // notices, or fails, only delays what they tell. A change made in a
 // transaction that is not the store's (Skip, ChangeTimer and the like in
 // a transaction of the caller's own) is found by that check.
-func WithSignal(signal store.Signal) Option {
+func WithSignal(signal coord.Signal) Option {
 	return func(s *Store) { s.sender, s.notifies = &relay.Sender{Signal: signal}, false }
 }
 
@@ -73,7 +74,7 @@ func WithSignal(signal store.Signal) Option {
 // store takes the advisory locks.
 // Projections, rebuilds and Migrate keep their locks, which are their
 // transactions' own.
-func WithLeases(leases store.Leases) Option {
+func WithLeases(leases coord.Leases) Option {
 	return func(s *Store) { s.leaser = &relay.Leaser{Leases: leases} }
 }
 

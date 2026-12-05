@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/coord"
 )
 
 // pollInterval is how often Listen checks for changes another process made.
@@ -14,7 +14,7 @@ const pollInterval = 200 * time.Millisecond
 
 // Listen implements store.Store: changes in this process are announced as
 // they are made; another process's changes to the file, on the next poll.
-func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
+func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 	l := &listener{signal: make(chan struct{}, 1)}
 	s.mu.Lock()
 	s.listeners[l] = struct{}{}
@@ -38,7 +38,7 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 	if err != nil {
 		return err
 	}
-	notify(store.NoticeListening)
+	notify(coord.NoticeListening)
 	tick := time.NewTicker(pollInterval)
 	defer tick.Stop()
 	for {
@@ -59,7 +59,7 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 				// too; what wakes up checks without the write lock
 				// whether there is anything to do.
 				seen = v
-				notify(store.NoticeListening) // anything may have changed
+				notify(coord.NoticeListening) // anything may have changed
 			}
 		}
 	}
@@ -67,7 +67,7 @@ func (s *Store) Listen(ctx context.Context, notify func(store.Notice)) error {
 
 // announce tells this process's listeners what changed, once the
 // transaction in ctx (if any) has committed.
-func (s *Store) announce(ctx context.Context, n store.Notice) {
+func (s *Store) announce(ctx context.Context, n coord.Notice) {
 	if st := s.stateFrom(ctx); st != nil {
 		st.notices = append(st.notices, n)
 		return
@@ -75,7 +75,7 @@ func (s *Store) announce(ctx context.Context, n store.Notice) {
 	s.broadcast(n)
 }
 
-func (s *Store) broadcast(n store.Notice) {
+func (s *Store) broadcast(n coord.Notice) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for l := range s.listeners {
@@ -88,10 +88,10 @@ func (s *Store) broadcast(n store.Notice) {
 type listener struct {
 	signal  chan struct{}
 	mu      sync.Mutex
-	pending []store.Notice
+	pending []coord.Notice
 }
 
-func (l *listener) add(n store.Notice) {
+func (l *listener) add(n coord.Notice) {
 	l.mu.Lock()
 	if !slices.Contains(l.pending, n) {
 		l.pending = append(l.pending, n)
@@ -103,7 +103,7 @@ func (l *listener) add(n store.Notice) {
 	}
 }
 
-func (l *listener) take() []store.Notice {
+func (l *listener) take() []coord.Notice {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	pending := l.pending
