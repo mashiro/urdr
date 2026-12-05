@@ -99,18 +99,44 @@ func (s *Store) generation(ctx context.Context, q Querier) (int64, bool, error) 
 
 // drain waits, in the transaction, for the transactions that append
 // holding the barrier's rows up to the generation, and deletes the rows.
+//
+// It locks and deletes each row by its key. A statement that locks a
+// range of them (WHERE gen <= ?) would, where the database locks the
+// records its scan passes (InnoDB), also ask for the row after the
+// range, which the transactions appending now hold: those beginning
+// would then queue behind it, and wait with it for the ones in progress.
 func (s *Store) drain(ctx context.Context, tx *sql.Tx, upTo int64) error {
-	rows, err := s.query(ctx, tx, `SELECT gen FROM urdr_barrier WHERE gen <= ? ORDER BY gen FOR UPDATE`, upTo)
+	rows, err := s.query(ctx, tx, `SELECT gen FROM urdr_barrier WHERE gen <= ? ORDER BY gen`, upTo)
 	if err != nil {
 		return err
 	}
+	var gens []int64
 	for rows.Next() {
+		var gen int64
+		if err := rows.Scan(&gen); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		gens = append(gens, gen)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	_, err = s.exec(ctx, tx, `DELETE FROM urdr_barrier WHERE gen <= ?`, upTo)
-	return err
+	for _, gen := range gens {
+		// A row another drain deleted meanwhile is not there to lock.
+		var locked int64
+		err := s.row(ctx, tx, `SELECT gen FROM urdr_barrier WHERE gen = ? FOR UPDATE`, gen).Scan(&locked)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := s.exec(ctx, tx, `DELETE FROM urdr_barrier WHERE gen = ?`, gen); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // closeGate holds appends back until the transaction ends: once it

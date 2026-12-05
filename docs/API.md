@@ -2185,8 +2185,12 @@ How it keeps the contract:
   appending transaction holds the newest row of `urdr_barrier` `FOR
   SHARE`; moving the bound reads the highest position, adds a row for new
   transactions to hold, and waits (`FOR UPDATE`) for the older rows'
-  holders to end. `Delete` and `Replay` hold appends back the same way,
-  with a row that tells them to wait.
+  holders to end. It locks and deletes those rows one by one, each by
+  its key: a statement over a range of them would, on InnoDB, also ask
+  for the row after the range, the one new transactions hold, and they
+  would queue behind it. So a transaction that appends and stays open
+  delays the watermark, never another append. `Delete` and `Replay` hold
+  appends back the same way, with a row that tells them to wait.
 - **Positions of followers.** A projection's batch runs in one
   transaction that locks its row of `urdr_projections`; the row moves by
   compare-and-set from the seq its events were read after, in the

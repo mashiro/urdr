@@ -434,3 +434,86 @@ func TestMigrateTwice(t *testing.T) {
 		}
 	})
 }
+
+// A transaction that appends and stays open holds no other append back,
+// also while the low watermark's bound waits for it to move up: neither
+// one of the generation the bound waits for, nor one of the next.
+func TestALongAppendHoldsNoOtherBack(t *testing.T) {
+	each(t, func(t *testing.T, d database) {
+		ctx := t.Context()
+		s := migrated(t, d)
+		lctx, stop := context.WithCancel(ctx)
+		listening, stopped := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		go func() {
+			defer close(stopped)
+			_ = s.Listen(lctx, func(store.Notice) { once.Do(func() { close(listening) }) })
+		}()
+		defer func() {
+			stop()
+			<-stopped
+		}()
+		<-listening
+		generation := func() (gen int64) {
+			t.Helper()
+			if err := s.DB().QueryRowContext(ctx, `SELECT max(gen) FROM urdr_barrier`).Scan(&gen); err != nil {
+				t.Fatal(err)
+			}
+			return gen
+		}
+		// long appends an event in a transaction that stays open until
+		// the channel it returns is closed.
+		long := func(stream string) (release chan struct{}, done chan error) {
+			entered := make(chan struct{})
+			release, done = make(chan struct{}), make(chan error, 1)
+			go func() {
+				_, err := s.Append(ctx, write(stream, 0), func(context.Context, *sql.Tx, []store.Record) error {
+					close(entered)
+					<-release
+					return nil
+				})
+				done <- err
+			}()
+			<-entered
+			return release, done
+		}
+		var short uint64
+		var worst time.Duration
+		appendShort := func() {
+			t.Helper()
+			start := time.Now()
+			appendOne(t, s, "short", short)
+			short++
+			worst = max(worst, time.Since(start))
+			time.Sleep(5 * time.Millisecond)
+		}
+
+		first := generation()
+		release1, done1 := long("long1")
+		// The bound adds a generation and waits for the first long
+		// transaction, which holds the one before.
+		for deadline := time.Now().Add(20 * time.Second); generation() == first; {
+			if time.Now().After(deadline) {
+				t.Fatal("the bound did not add a generation")
+			}
+			appendShort()
+		}
+		// The second holds the new generation when the first ends.
+		release2, done2 := long("long2")
+		close(release1)
+		if err := <-done1; err != nil {
+			t.Fatal(err)
+		}
+		for until := time.Now().Add(1500 * time.Millisecond); time.Now().Before(until); {
+			appendShort()
+		}
+		close(release2)
+		if err := <-done2; err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("the slowest of %d short appends took %v", short, worst)
+		if worst > 500*time.Millisecond {
+			t.Fatalf("a short append took %v while another transaction that appends was open", worst)
+		}
+	})
+}
