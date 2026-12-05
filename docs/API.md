@@ -1927,7 +1927,7 @@ app := urdr.New(store)
 
 The options are the adapters', not `urdr.New`'s: the adapter is what
 publishes after its commits and holds leases around its work, a process
-that opens a store without an `App` (`urdr admin`, a tool) is configured
+that opens a store without an `App` (`admin.Serve`, a tool) is configured
 the same way, and an adapter that takes neither, `sqlite`, has no such
 option to pass by mistake. Each is independent: a Signal without Leases,
 Leases without a Signal, and each from a different service, all work.
@@ -1956,7 +1956,7 @@ is free as soon as the server sees the connection close. `c` is a
 `redis.UniversalClient`: a client, a cluster client or a failover
 client. Redis needs no persistence for this.
 
-A process whose store has not the others' Signal, such as `urdr admin`
+A process whose store has not the others' Signal, such as one serving `admin.Serve`
 serving the console from the database, is heard by their polls: a
 request it records is taken up within a second on PostgreSQL, within
 100 ms on the default adapter.
