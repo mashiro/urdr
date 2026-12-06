@@ -59,7 +59,7 @@ type Apply func(ctx context.Context, tx *sql.Tx, records []store.Record) error
 // position, then nil.
 func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop, setErr func(uint64, error)) {
 	var backoff time.Duration
-	step := func() (bool, bool, error) {
+	step := func(ctx context.Context) (bool, bool, error) {
 		n, held, err := e.Store.Advance(ctx, name, BatchSize, apply)
 		return n == BatchSize, held, err
 	}
@@ -122,7 +122,7 @@ func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop, se
 // retried and its event's position, then nil.
 func (e *Engine) React(ctx context.Context, name string, limit int, react store.ReactFunc, setErr func(uint64, error)) {
 	var backoff time.Duration
-	step := func() (bool, bool, error) {
+	step := func(ctx context.Context) (bool, bool, error) {
 		read, done, held, err := e.Store.React(ctx, name, limit, react)
 		return read == limit || done < read, held, err
 	}
@@ -171,12 +171,19 @@ func (e *Engine) backOff(ctx context.Context, name string, kind tracing.Kind, po
 // follow advances the named projection or reactor with step until ctx
 // ends; step reports whether there may be more to read at once. When it
 // fails on an event, failed decides whether to keep going; ok is called
-// after each success.
-func (e *Engine) follow(ctx context.Context, name string, step func() (more, held bool, err error), failed func(ApplyError) bool, ok func()) {
+// after each success. step's ctx carries the notice that came since the
+// step before, for its round's span to name (tracing.WithNotice).
+func (e *Engine) follow(ctx context.Context, name string, step func(context.Context) (more, held bool, err error), failed func(ApplyError) bool, ok func()) {
 	w := waiter{e: e}
+	seen := time.Now()
 	for {
 		woken := e.wake.wait()
-		more, held, err := step()
+		sctx := ctx
+		if n, at := e.wake.told(); at.After(seen) {
+			seen = at
+			sctx = tracing.WithNotice(ctx, n, at)
+		}
+		more, held, err := step(sctx)
 		if ctx.Err() != nil {
 			return
 		}
@@ -207,7 +214,8 @@ func (e *Engine) follow(ctx context.Context, name string, step func() (more, hel
 // position. It returns stopped's error if the projection stops, and
 // store.ErrUnknownPosition when no event has the position. The wait is in
 // a span, "urdr.await <name>", around the looks at the projection's
-// position and the waits between them. Every AwaitQuery comes through
+// position and the waits between them, with an event, "urdr.notified",
+// for each notice that came meanwhile. Every AwaitQuery comes through
 // here, so the span's name and options are made once for the projection
 // and the rest is set only on a span that records: without an SDK the
 // span costs what the API's no-op does.
@@ -222,8 +230,15 @@ func (e *Engine) Await(ctx context.Context, name string, position uint64, stoppe
 		tracing.End(span, err)
 	}()
 	w := waiter{e: e}
+	seen := time.Now()
 	for {
 		woken := e.advanced.wait()
+		if span.IsRecording() {
+			if n, at := e.advanced.told(); at.After(seen) {
+				seen = at
+				tracing.Notified(span, n, at)
+			}
+		}
 		if err := stopped(); err != nil {
 			return err
 		}

@@ -99,21 +99,21 @@ func (e *Engine) Listen(ctx context.Context) {
 			e.listening.Store(true)
 			switch n {
 			case coord.NoticeListening:
-				e.wake.broadcast()
-				e.advanced.broadcast()
-				e.due.broadcast()
-				e.resumed.broadcast()
-				e.requested.broadcast()
+				e.wake.tell(n)
+				e.advanced.tell(n)
+				e.due.tell(n)
+				e.resumed.tell(n)
+				e.requested.tell(n)
 			case coord.NoticeEvents:
-				e.wake.broadcast()
+				e.wake.tell(n)
 			case coord.NoticeAdvanced:
-				e.advanced.broadcast()
+				e.advanced.tell(n)
 			case coord.NoticeScheduled:
-				e.due.broadcast()
+				e.due.tell(n)
 			case coord.NoticeResumed:
-				e.resumed.broadcast()
+				e.resumed.tell(n)
 			case coord.NoticeRequested:
-				e.requested.broadcast()
+				e.requested.tell(n)
 			case coord.NoticeCommitted:
 				// The adapter's own: nothing to read yet.
 			}
@@ -209,6 +209,27 @@ type signal struct {
 	ch chan struct{}
 	// gen counts the broadcasts.
 	gen uint64
+	// notice is the notice last told of, at the time at; none, the zero
+	// time.
+	notice coord.Notice
+	at     time.Time
+}
+
+// tell is broadcast for a notice the store's Listen brought, which the
+// spans of the work it wakes then name (tracing.Notified).
+func (s *signal) tell(n coord.Notice) {
+	s.mu.Lock()
+	s.notice, s.at = n, time.Now()
+	s.mu.Unlock()
+	s.broadcast()
+}
+
+// told returns the notice last told of and when; the zero time when
+// there was none.
+func (s *signal) told() (coord.Notice, time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.notice, s.at
 }
 
 // wait returns a channel closed by the next broadcast.

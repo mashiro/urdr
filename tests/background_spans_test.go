@@ -205,79 +205,83 @@ func TestARelaysRoundIsTheParentOfItsPublish(t *testing.T) {
 	}
 }
 
-func TestNoticesAreTracedWhenPublishedAndReceived(t *testing.T) {
+// notified returns the notices of the span's "urdr.notified" events.
+func notified(s sdktrace.ReadOnlySpan) []string {
+	var out []string
+	for _, e := range s.Events() {
+		if e.Name != "urdr.notified" {
+			continue
+		}
+		for _, kv := range e.Attributes {
+			if kv.Key == "urdr.notices" {
+				out = append(out, kv.Value.AsStringSlice()...)
+			}
+		}
+	}
+	return out
+}
+
+func TestANoticeIsAnEventOfTheWorkItWakes(t *testing.T) {
 	t.Parallel()
 	tr := newTraced(t)
+	ledger := urdr.NewBackground(tr.app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
+	urdr.On(ledger, tr.accounts, projectLedger)
 	tr.migrate(t)
+	list := testv1.NewAccountServiceListLedgerQuery(ledger, listLedger(tr.db))
 	// Run inside a span, which is not the notices' parent.
 	running, process := tr.tracer.Start(t.Context(), "process")
 	defer process.End()
 	urdrtest.RunContext(running, t, tr.app)
-	ctx, request := tr.tracer.Start(context.Background(), "request")
+	ctx, request := tr.tracer.Start(awaitCtx(t), "request")
 	defer request.End()
-	res, err := tr.open.Execute(ctx, openReq("1", "a@example.com"))
-	if err != nil {
-		t.Fatal(err)
-	}
 
-	events := func(s sdktrace.ReadOnlySpan) bool {
-		return slices.Contains(attr(s, "urdr.notices").AsStringSlice(), "events")
-	}
-	if storeKind() != "" && !onRedis() {
-		// No Signal: the events are told of within the process, or found
-		// by a look at the database, with nothing published and no span.
-		log := tr.another()
-		eventually(t, "the event is in the log", func() bool {
-			records, _, err := log.ReadAfter(t.Context(), 0, 10)
+	// A notice wakes the projection's round, and another the query that
+	// waits for the projection, unless they were quicker: commands go on
+	// until each was woken once.
+	woken := func(name string) func() bool {
+		return func() bool {
+			if slices.ContainsFunc(tr.named(name), func(s sdktrace.ReadOnlySpan) bool { return len(notified(s)) > 0 }) {
+				return true
+			}
+			res, err := tr.deposit.Execute(ctx, depositReq("1", 1))
 			if err != nil {
 				t.Fatal(err)
 			}
-			return len(records) > 0 && records[len(records)-1].Position == res.Position
-		})
+			if _, err := list(ctx, listLedgerReq("1", res.Position, "", 0)); err != nil {
+				t.Fatal(err)
+			}
+			return false
+		}
+	}
+	eventually(t, "a notice wakes a round of the projection", woken("urdr.advance ledger"))
+	eventually(t, "a notice wakes a query waiting for the projection", woken("urdr.await ledger"))
+	// A notice has no span of its own.
+	if spans := tr.named("urdr.notified"); len(spans) > 0 {
+		t.Errorf("%d spans named urdr.notified, want none: a notice is an event of the work it wakes", len(spans))
+	}
+	if storeKind() != "" && !onRedis() {
+		// No Signal: nothing is published.
 		urdrtest.Settle(t, tr.app)
-		if sent, received := tr.named("urdr.notify"), tr.named("urdr.notified"); len(sent) > 0 || len(received) > 0 {
-			t.Errorf("%d urdr.notify and %d urdr.notified spans without a Signal, want none", len(sent), len(received))
+		if sent := tr.named("urdr.notify"); len(sent) > 0 {
+			t.Errorf("%d urdr.notify spans without a Signal, want none", len(sent))
 		}
 		return
 	}
-	// The Signal brought the notice: a trace of its own. A notice
-	// published before the Signal listened is lost, and the polls make
-	// up for it without a span, so commands go on until one is heard.
-	var received sdktrace.ReadOnlySpan
-	eventually(t, "the Signal brings a notice of events", func() bool {
-		if i := slices.IndexFunc(tr.named("urdr.notified"), events); i >= 0 {
-			received = tr.named("urdr.notified")[i]
-			return true
-		}
-		if _, err := tr.deposit.Execute(ctx, depositReq("1", 1)); err != nil {
-			t.Fatal(err)
-		}
-		return false
+	// NOTIFY follows the command's transaction, so it links to the
+	// command; on the default adapter the sequencer publishes the events
+	// once it numbered them. (Building the ledger's tables announced
+	// events too, with no command.)
+	sent := tr.spanWhere(t, "urdr.notify", func(s sdktrace.ReadOnlySpan) bool {
+		return slices.Contains(attr(s, "urdr.notices").AsStringSlice(), "events") &&
+			(storeKind() != "" || linksToTrace(s, request.SpanContext().TraceID()))
 	})
-	if !isRoot(received) || received.SpanKind() != trace.SpanKindConsumer {
-		t.Errorf("urdr.notified has the parent %v and the kind %v, want none and a consumer", received.Parent(), received.SpanKind())
-	}
-	sent := tr.spanWhere(t, "urdr.notify", events)
 	if !isRoot(sent) {
 		t.Errorf("urdr.notify has the parent %v, want none", sent.Parent())
 	}
-	// NOTIFY follows the command's transaction, so it links to the
-	// command; on the default adapter the sequencer publishes the events
-	// once it numbered them.
-	if storeKind() == "" && !linksToTrace(sent, request.SpanContext().TraceID()) {
-		t.Errorf("urdr.notify has the links %v, want one to the command", sent.Links())
-	}
-	// Each names what the Signal brought.
-	for _, s := range tr.named("urdr.notified") {
-		if len(attr(s, "urdr.notices").AsStringSlice()) == 0 {
-			t.Error("a urdr.notified span names no notice")
-		}
-	}
 }
 
-// Only what a Signal brought has a span: with a Signal that loses every
-// notice, the looks at the database find the events, and what they find
-// is told of without one.
+// With a Signal that loses every notice, the looks at the database find
+// the events, and the round they wake is traced as any other.
 func TestWhatAPollFindsHasNoNotifiedSpan(t *testing.T) {
 	if onSQLite() {
 		t.Skip("the SQLite adapter takes no Signal")
@@ -306,7 +310,7 @@ func TestWhatAPollFindsHasNoNotifiedSpan(t *testing.T) {
 		t.Fatal("nothing was published to the Signal: the store did not use it")
 	}
 	if received := tr.named("urdr.notified"); len(received) > 0 {
-		t.Errorf("%d urdr.notified spans, the first of %v, with a Signal that brought nothing: want none", len(received), attr(received[0], "urdr.notices").AsStringSlice())
+		t.Errorf("%d urdr.notified spans, the first of %v, want none", len(received), attr(received[0], "urdr.notices").AsStringSlice())
 	}
 }
 

@@ -1392,13 +1392,12 @@ long as the process.
 
 | Span | What it spans, and where it sits | Attributes |
 | --- | --- | --- |
-| `urdr.advance <name>` | one round of a background projection, a reactor partition or a relay partition that has events to read, under the name it records its position by (`ledger`, `mailer#0/4`): the lock or lease, the read, the handlers, recording the position, the commit. Linked to the commands that appended the events it read (up to 32). The `urdr.project` and `urdr.react` spans of its events stay the children of their commands and link to it; `urdr.publish` is its child, and so is an event's span whose command stored no trace context | `urdr.projection`, or `urdr.reactor` and `urdr.partition`; `urdr.events` (read), `urdr.position` (of the last one read), `urdr.held` (when committed events are held back) |
+| `urdr.advance <name>` | one round of a background projection, a reactor partition or a relay partition that has events to read, under the name it records its position by (`ledger`, `mailer#0/4`): the lock or lease, the read, the handlers, recording the position, the commit. Linked to the commands that appended the events it read (up to 32). The `urdr.project` and `urdr.react` spans of its events stay the children of their commands and link to it; `urdr.publish` is its child, and so is an event's span whose command stored no trace context | `urdr.projection`, or `urdr.reactor` and `urdr.partition`; `urdr.events` (read), `urdr.position` (of the last one read), `urdr.held` (when committed events are held back); the event `urdr.notified` |
 | `urdr.sequence` | one round of the default adapter's sequencer (`store/sql`, `store/mysql`): the sequencing connection's guard, numbering the committed events, the commit. A child of the command when the process does not listen and sequences its own events as it commits | `urdr.events` (numbered) |
 | `urdr.sequence.bound`, `urdr.sequence.release` | the default adapter moving up the bound of the sequencer's low watermark (the round that then moves the watermark is its child), and giving the sequencing connection back to the pool with its limit (a child of `urdr.sequence` in a process that does not listen) | |
 | `urdr.notify` | one call of the adapter's Signal publishing notices (`store/postgres`'s `pg_notify`, `coord/redis`'s `PUBLISH`), linked to the spans whose changes it announces (up to 32). An adapter without a Signal (`store/sqlite`, the default adapter by itself) tells its own process without one | `urdr.notices` |
-| `urdr.notified` | the notices an adapter's Signal brought its `Listen` (`store/postgres`'s `LISTEN`, `coord/redis`'s subscription), handed to what waits for them. What `Listen` finds by looking at the database, or is told within the process, has no span, so `store/sqlite` and the default adapter by itself have none | `urdr.notices` |
 | `urdr.lease.acquire`, `urdr.lease.release` | waiting for one of the `coord.Leases` given to an adapter, and releasing it: children of the round they are for, or of the `urdr.retry` or `urdr.skip` that waits for a reaction in progress | `urdr.lease`; `urdr.lease.held` (on `urdr.lease.acquire`: whether the lease was taken) |
-| `urdr.await <projection>` | `AwaitQuery` and `Background.Await` waiting for a projection: the looks at its position and the waits between them. A child of the request | `urdr.projection`, `urdr.position`, `urdr.polls` (looks) |
+| `urdr.await <projection>` | `AwaitQuery` and `Background.Await` waiting for a projection: the looks at its position and the waits between them. A child of the request | `urdr.projection`, `urdr.position`, `urdr.polls` (looks); the event `urdr.notified` |
 | `urdr.schedule` | running the scheduled commands a look found due: running each, then clearing it or putting it off. Each command's `urdr.scheduled` stays in the trace that scheduled it and links to it | `urdr.due` (commands) |
 | `urdr.request <kind> <name>` | running a request an operator made (a rebuild, a retry): the work, extending the claim meanwhile, recording how it ended. A request left to the processes that run the projection's version ends with the event `urdr.request.left`, before this process waits | `urdr.request` (its id), `urdr.request.kind`, `urdr.request.name`, `urdr.position` |
 | `urdr.migrate` | `App.Migrate`, in the span it was called in; the builds of new projections' tables are its children | |
@@ -1410,6 +1409,16 @@ long as the process.
 | `urdr.stopped <projection>` | a stopped projection looking whether it was resumed, at each notice of it and every minute | `urdr.projection`, `urdr.position` |
 | `urdr.seed <reactor>`, `urdr.register`, `urdr.purge` | what `Run` does as it starts and then every so often: moving a reactor onto its partitions' names (once), recording what the application registered (every ten minutes), purging expired command ids and old requests (every hour, or as often as the command ids' retention, down to a minute) | `urdr.reactor` |
 | `urdr.observe` | the gauges reading the status from the database, each time the metrics are collected | |
+
+A notice arriving has no span: it would be a trace of one span for each
+notice. It is an event, `urdr.notified`, of the work it woke: of the
+`urdr.advance` of a round that began after it, and of a `urdr.await`
+that was waiting. The event has the time the notice reached the process
+and names it in `urdr.notices` (`events`, `advanced`, or `listening`
+when a look at the database found that something changed), so the time
+from the `urdr.notify` that published it to the work it woke shows on
+that work. A round or a wait that no notice woke (it had more to read at
+once, or checked again by the clock) has no such event.
 
 A span fails (its status is an error, with the error recorded) when the
 work does. Work that looks for something to do and finds nothing leaves
@@ -1437,9 +1446,7 @@ check that is not traced, and the span starts after it:
   `PRAGMA data_version` every 200 ms) are not traced, and neither is
   what they find: PostgreSQL's snapshot changes with any transaction on
   the server, another database's too, so a span for it would be one a
-  second in an application with nothing to do. `urdr.notified` is only
-  for what a Signal brought, which another process published for a
-  change it made;
+  second in an application with nothing to do;
 - `urdr.schedule` and `urdr.request` start once the statement that claims
   due commands, or a request, returned one: they begin when it began, and
   it is not under them.
