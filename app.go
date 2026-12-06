@@ -120,12 +120,14 @@ type versioned interface {
 // without a projection's WithSchema are the application's to create.
 //
 // Once urdr's tables are there, and before it builds any projection's,
-// it records under which names each reactor and relay registered keeps
-// its positions (its own, or its partitions'), as Run does for the ones
-// it runs: a new reactor's place is then decided, at the first event or
-// with WithNewEventsOnly after the last one, before the application
-// stores an event, and a reactor whose partitions changed goes on under
-// its new names from here.
+// it decides where each reactor and relay registered starts that
+// nothing is recorded for: at the first event, or with WithNewEventsOnly
+// after the last one, so that a new reactor's place is decided before
+// the application stores an event. A reactor or relay that something is
+// recorded for it leaves as it is, also one registered with other
+// partitions than the ones recorded: the processes of the deployment
+// before may still run it under those, and the first Run that runs it
+// with the new ones moves it (WithPartitions).
 func (a *App) Migrate(ctx context.Context) (err error) {
 	ctx, end := a.telemetry.start(ctx, "urdr.migrate")
 	defer func() { end(err) }()
@@ -147,7 +149,7 @@ func (a *App) Migrate(ctx context.Context) (err error) {
 		return err
 	}
 	for _, r := range a.reactors {
-		if err := r.seed(ctx, a.telemetry.start); err != nil {
+		if err := r.seed(ctx, a.telemetry.start, a.engine.Store.SeedNew); err != nil {
 			return fmt.Errorf("%s %s: %w", r.kind(), r.name, err)
 		}
 	}

@@ -244,6 +244,15 @@ type Followers interface {
 	// partitions' events before it, which the partition had not recorded
 	// yet), records a RequestSkipFailed of the event under the partition's
 	// name by the actor that succeeded, and announces coord.NoticeResumed.
+	//
+	// A Pause of the reactor forgets the failure, so the event a paused
+	// reactor's partition was failing on is not skipped (ErrNotFailing),
+	// and the partition stays where it is. Of a SkipReaction and a Pause
+	// at the same time, either the skip and the position are recorded
+	// first, or the pause is first and nothing is skipped: no position
+	// is recorded by a skip that read the failure before the reactor was
+	// paused and commits after. The same holds for a Seed that forgets
+	// the failure.
 	SkipReaction(ctx context.Context, reactor, partition string, position uint64, actor string) error
 
 	// Seed, in one transaction, moves a reactor onto the names it records
@@ -266,6 +275,17 @@ type Followers interface {
 	// processes seeding a new reactor at once, with and without
 	// newEventsOnly, the first decides where it starts.
 	Seed(ctx context.Context, reactor string, current []string, newEventsOnly bool) error
+
+	// SeedNew is Seed for a reactor nothing is recorded for (no names,
+	// and no position under its name or under its name followed by "#"),
+	// which it starts as Seed does, at the first event or with
+	// newEventsOnly after the last. For any other reactor it does
+	// nothing: it moves none onto current and forgets no failure,
+	// whatever names are recorded. It is for deciding where a new
+	// reactor starts before the processes that run it do (App.Migrate),
+	// while those of the deployment before may still run a reactor
+	// under the names recorded, which only Seed changes.
+	SeedNew(ctx context.Context, reactor string, current []string, newEventsOnly bool) error
 
 	// Progress reports how far the named projection or reactor is.
 	Progress(ctx context.Context, name string) (Progress, error)

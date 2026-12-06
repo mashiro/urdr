@@ -221,17 +221,21 @@ the background work has caught up.
   error and fails no readiness check; the status and a metric show it.
   Pausing forgets the failures recorded for the reactor and none is
   recorded while it is paused, so a reaction in progress that fails
-  after the pause is not retried until the resume. Resumed, the reactor
-  goes on from where it was, missing and repeating nothing it recorded,
-  and a failure is counted from the first one after the resume. A pause
-  only keeps reactions from beginning: commands the reactor's timers
-  already scheduled still run when due, a retry of a skipped event still
-  reacts, and a stream still cannot be deleted before the reactor has
-  passed its events. A round of a reactor that is not paused costs no
-  statement more for it: the pause is read by a statement the round runs
-  anyway, and besides only by the transaction that records a failure
-  and, after a notice of a pause or a resume, by a partition waiting to
-  retry.
+  after the pause is not retried until the resume, and an event is not
+  skipped for a paused reactor: a skip and a pause take turns in the
+  database, so a skip is recorded before the pause or not at all. A
+  partition that was already retrying an event may log one more failed
+  attempt as the pause is made, before it learns of it. Resumed, the
+  reactor goes on from where it was, missing and repeating nothing it
+  recorded, and a failure is counted from the first one after the
+  resume. A pause only keeps reactions from beginning: commands the
+  reactor's timers already scheduled still run when due, a retry of a
+  skipped event still reacts, and a stream still cannot be deleted
+  before the reactor has passed its events. A round of a reactor that is
+  not paused costs no statement more for it: the pause is read by a
+  statement the round runs anyway, and besides only by the transaction
+  that records a failure and, after a notice of a pause or a resume, by
+  a partition waiting to retry.
 - **A new reactor** starts from the first event, so that it reacts to
   the whole history, unless it is registered to start at the new events
   only: then it is recorded after the events that can be read at that
@@ -241,7 +245,11 @@ the background work has caught up.
   before it serves reacts to every event stored from then on, or, for
   one that runs without migrating, when a process first runs the
   reactor. In a rolling deploy the first process to migrate with a new
-  reactor, or to run it, decides where it starts.
+  reactor, or to run it, decides where it starts. Migrating changes
+  nothing for a reactor that has run, also when it is registered with
+  other partitions: the processes of the deployment before may still
+  run it, so the first process that runs it with the new partitions
+  moves it onto them.
 - **Process managers** react to events by issuing commands, possibly after
   a timer (e.g. after an order is placed, reduce the stock). The commands
   carry ids derived from the triggering event, so a retried reaction does

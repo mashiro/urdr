@@ -221,8 +221,12 @@ func (r *round) passes(ctx context.Context, position uint64) bool {
 //
 // While the reactor is paused (Store.Pause) it reads nothing, with no
 // error, and waits to be resumed. A reaction that fails as the reactor is
-// paused is not waited after: it is tried again once the reactor is
-// resumed.
+// paused is not waited after when setErr finds the pause: it is tried
+// again once the reactor is resumed. setErr does not find it when it did
+// not record the failure again (it records one on the same event only
+// every so often): that failure is logged and waited after as any other,
+// until a notice of the pause ends the wait (backOff) and the next round
+// finds the reactor paused.
 func (e *Engine) React(ctx context.Context, reactor, name string, limit int, react store.ReactFunc, setErr func(uint64, error) (paused bool)) {
 	var backoff time.Duration
 	// paused is whether the last round, or the report of its failure,

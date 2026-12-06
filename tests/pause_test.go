@@ -338,6 +338,9 @@ func TestPausingForgetsTheFailureAReactorRetries(t *testing.T) {
 	failing := deposits(t, f, 13)
 	last := deposits(t, f, 2)
 	eventually(t, "the failure is recorded", func() bool { return reactor(t, f.app, "mailer").Failing == failing.Position })
+	// The process reports the error once it has recorded the failure:
+	// waited for, so that finding none below is the pause's doing.
+	eventually(t, "the reactor reports the error it retries", func() bool { return mailer.Err() != nil })
 	if err := mailer.Pause(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -818,19 +821,24 @@ func TestWithNewEventsOnlyDoesNothingForAReactorThatHasRun(t *testing.T) {
 }
 
 // On a database with no events yet, too, the reactor's place is decided
-// by Migrate: an event stored as soon as Run was started, before the
-// reactor's partition first ran, is new to it.
+// by Migrate: there is no event to record it after, and it is no longer
+// new, so that an event stored before Run first runs the reactor is
+// reacted to.
 func TestMigrateDecidesWhereANewReactorWithNewEventsOnlyStarts(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	var fresh reacted
 	urdr.React(urdr.NewReactor(f.app, "fresh", urdr.WithNewEventsOnly()), f.accounts, fresh.react)
 	f.migrate(t)
-	urdrtest.Run(t, f.app)
+	// Stored, and there to read, before Run starts: a reactor that Run
+	// placed would start after it.
 	first := deposits(t, f, 1)
+	f.readable(t, 1)
+	urdrtest.Run(t, f.app)
+	second := deposits(t, f, 2)
 	urdrtest.Settle(t, f.app)
-	if got := fresh.to(); !slices.Equal(got, []uint64{first.Position}) {
-		t.Errorf("the reactor reacted to %v, want the event stored once the application had migrated, at %d", got, first.Position)
+	if got, want := fresh.to(), []uint64{first.Position, second.Position}; !slices.Equal(got, want) {
+		t.Errorf("the reactor reacted to %v, want the events stored once the application had migrated: %v", got, want)
 	}
 }
 
@@ -868,45 +876,44 @@ func TestANewReactorWithNewEventsOnlyReactsToWhatIsStoredAfterMigrate(t *testing
 	}
 }
 
-// Migrate records a reactor's names as Run does. In a process that
-// registers the reactor with other partitions than the ones running it,
-// that moves no partition back and passes over no event: the running
-// partitions go on from where they are, also after they restart.
-func TestMigratingWithOtherPartitionsLeavesARunningReactorWhereItIs(t *testing.T) {
+// Migrate leaves a reactor that something is recorded for as it is. A
+// deploy's migration, by a process that registers the reactor with
+// other partitions than the processes still running it, moves it
+// nowhere and forgets no failure of theirs. The first Run with the new
+// partitions moves the reactor, from where the old ones are by then, so
+// that what they reacted to after the migration is not reacted to
+// again.
+func TestMigrateLeavesAReactorWithOtherPartitionsToRun(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixtureOn(t, partitioned)
-	// The fixture's process registers the reactor in one partition, and
-	// runs nothing.
-	urdr.NewReactor(f.app, "mailer")
 	f.migrate(t)
 	var mails reacted
-	start := func() (*urdr.App, context.CancelFunc, <-chan struct{}) {
+	var fixed atomic.Bool
+	// version is a process of a deployment that runs the reactor in n
+	// partitions.
+	version := func(n int) *urdr.App {
 		app := urdr.New(f.another())
 		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-		urdr.React(urdr.NewReactor(app, "mailer", urdr.WithPartitions(2)), accounts, mails.react)
-		runCtx, stop := context.WithCancel(context.Background())
-		done := make(chan struct{})
-		go func() {
-			app.Run(runCtx)
-			close(done)
-		}()
-		t.Cleanup(func() {
-			stop()
-			<-done
+		urdr.React(urdr.NewReactor(app, "mailer", urdr.WithPartitions(n)), accounts, func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
+			if !fixed.Load() && re.Event.GetDeposited().GetAmount() == 13 {
+				return errors.New("unlucky")
+			}
+			return mails.react(ctx, re)
 		})
-		return app, stop, done
+		return app
 	}
 	var stored []uint64
-	to := func(ids ...string) {
+	to := func(amount int64, ids ...string) uint64 {
 		t.Helper()
 		for _, id := range ids {
-			res, err := f.deposit.Execute(ctx, depositReq(id, 1))
+			res, err := f.deposit.Execute(ctx, depositReq(id, amount))
 			if err != nil {
 				t.Fatal(err)
 			}
 			stored = append(stored, res.Position)
 		}
+		return stored[len(stored)-1]
 	}
 	once := func(when string) {
 		t.Helper()
@@ -916,28 +923,62 @@ func TestMigratingWithOtherPartitionsLeavesARunningReactorWhereItIs(t *testing.T
 			t.Fatalf("%s the reactor has reacted to %v, want each event once: %v", when, got, stored)
 		}
 	}
+	// failing reports whether a partition of the running reactor has
+	// the failure on the event recorded.
+	failing := func(app *urdr.App, position uint64) bool {
+		t.Helper()
+		s, err := app.Status(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(s.Reactors, func(p urdr.Progress) bool { return p.Failing == position })
+	}
 
-	app, stop, done := start()
-	to("a", "b", "c")
-	urdrtest.Settle(t, app)
-	// A deploy's migration, by a process with one partition.
-	if err := f.app.Migrate(ctx); err != nil {
+	// The deployment before runs the reactor in two partitions, one of
+	// which is failing on an event when the next one migrates.
+	old := version(2)
+	runCtx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		old.Run(runCtx)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		stop()
+		<-done
+	})
+	to(1, "a", "b", "c")
+	urdrtest.Settle(t, old)
+	unlucky := to(13, "d")
+	eventually(t, "the failure is recorded", func() bool { return failing(old, unlucky) })
+
+	// The next deployment's migration, with one partition.
+	next := version(1)
+	if err := next.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	to("d", "e", "f")
-	urdrtest.Settle(t, app)
-	once("after the other process migrated,")
+	if p := reactor(t, next, "mailer"); p.Position != 0 {
+		t.Errorf("progress under the new name after Migrate = %+v, want nothing recorded: Run moves the reactor", p)
+	}
+	if !failing(old, unlucky) {
+		t.Error("Migrate with other partitions forgot the failure of a partition that is still running")
+	}
+	// The old processes go on meanwhile.
+	to(1, "e", "f")
+	fixed.Store(true)
+	urdrtest.Settle(t, old)
+	once("before the old process stopped,")
 	stop()
 	<-done
 
-	app, _, _ = start()
-	to("g", "h")
-	urdrtest.Settle(t, app)
-	once("after it restarted,")
-	if err := f.app.Migrate(ctx); err != nil {
-		t.Fatal(err)
+	// The next deployment's process moves the reactor as it first runs
+	// it: from where the old partitions stopped, not from where they
+	// were when it migrated.
+	urdrtest.Run(t, next)
+	last := to(1, "g")
+	urdrtest.Settle(t, next)
+	once("after the next deployment ran,")
+	if p := reactor(t, next, "mailer"); p.Position != last {
+		t.Errorf("progress under the new name = %+v, want it at the last event, %d", p, last)
 	}
-	to("i")
-	urdrtest.Settle(t, app)
-	once("after the other process migrated again,")
 }

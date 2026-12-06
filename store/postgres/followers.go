@@ -371,9 +371,13 @@ const followerLock = `hashtextextended('urdr:projection:' || $1, 0)`
 
 // reactorLock is the SQL naming the advisory lock of the reactor named by
 // $1, whatever its partitions: what the transactions that must not
-// overlap for a reactor take turns on, the ones that seed it (Seed), the
-// one that pauses it (Pause), and, sharing it with each other, the ones
-// that record a failure of one of its partitions (ReportFailure).
+// overlap for a reactor take turns on, the ones that seed it (Seed,
+// SeedNew), the one that pauses it (Pause), and, sharing it with each
+// other, the ones that record a failure of one of its partitions
+// (ReportFailure) or skip the event one fails on (SkipReaction). The two
+// that share it take it after the partition's lock and before they read
+// or write a row; Seed and Pause take no partition's lock, so none of
+// them waits for another in a circle.
 const reactorLock = `hashtextextended('urdr:reactor:' || $1, 0)`
 
 // ahead reports whether there is an event to read after the projection's
@@ -602,7 +606,10 @@ func (s *Store) SkipFailed(ctx context.Context, projection string, position uint
 	})
 }
 
-// SkipReaction implements store.Store.
+// SkipReaction implements store.Store. Like ReportFailure it takes the
+// partition's lock and then shares the reactor's, which Pause and Seed
+// take alone: of a skip and a pause, the skip is recorded before the
+// pause commits, or it finds the failure forgotten.
 func (s *Store) SkipReaction(ctx context.Context, reactor, partition string, position uint64, actor string) error {
 	if s.leaser != nil {
 		// Waits for a reaction in progress under the store's Leases, as
@@ -622,6 +629,14 @@ func (s *Store) SkipReaction(ctx context.Context, reactor, partition string, pos
 		// Waits for a reaction in progress (React holds the lock while it
 		// reacts), which may pass the event.
 		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+followerLock+`)`, partition); err != nil {
+			return err
+		}
+		// Then shares the reactor's lock, in ReportFailure's order and
+		// for its reason: the failure is read by a statement that began
+		// once the lock was had, so a Pause or a Seed that forgot it
+		// has committed and it is not found, and one that comes later
+		// waits until the skip and the position are recorded.
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(`+reactorLock+`)`, reactor); err != nil {
 			return err
 		}
 		var at uint64
@@ -681,6 +696,17 @@ func (s *Store) Reached(ctx context.Context, projection string, position uint64)
 
 // Seed implements store.Store.
 func (s *Store) Seed(ctx context.Context, reactor string, current []string, newEventsOnly bool) error {
+	return s.seed(ctx, reactor, current, newEventsOnly, false)
+}
+
+// SeedNew implements store.Store.
+func (s *Store) SeedNew(ctx context.Context, reactor string, current []string, newEventsOnly bool) error {
+	return s.seed(ctx, reactor, current, newEventsOnly, true)
+}
+
+// seed is Seed, or with newOnly SeedNew: it then leaves a reactor
+// something is recorded for as it is.
+func (s *Store) seed(ctx context.Context, reactor string, current []string, newEventsOnly, newOnly bool) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+reactorLock+`)`, reactor); err != nil {
 			return err
@@ -717,6 +743,9 @@ func (s *Store) Seed(ctx context.Context, reactor string, current []string, newE
 		case err != nil:
 			return err
 		case slices.Equal(before, current):
+			return nil
+		}
+		if newOnly && !fresh {
 			return nil
 		}
 		before = slices.DeleteFunc(before, func(name string) bool { return slices.Contains(current, name) })

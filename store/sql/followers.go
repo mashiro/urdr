@@ -542,6 +542,13 @@ func (s *Store) SkipReaction(ctx context.Context, reactor, partition string, pos
 	// enough to take. The place is recorded compare-and-set either way.
 	return s.withLease(ctx, followerLock(partition), relay.BriefWait, func(conn *sql.Conn, _ <-chan struct{}) error {
 		return s.inConnTx(ctx, conn, func(tx *sql.Tx) error {
+			// The reactor's row first, shared, as ReportFailure locks
+			// it: a Pause or a Seed that forgot the failure has
+			// committed, and it is not found; one that comes later
+			// waits until the skip and the place are recorded.
+			if _, err := s.lockReactor(ctx, tx, reactor, `FOR SHARE`); err != nil {
+				return err
+			}
 			from, err := s.lockFollower(ctx, tx, partition)
 			if err != nil {
 				return err
@@ -594,6 +601,17 @@ func (s *Store) Reached(ctx context.Context, name string, position uint64) (bool
 
 // Seed implements store.Store.
 func (s *Store) Seed(ctx context.Context, reactor string, current []string, newEventsOnly bool) error {
+	return s.seed(ctx, reactor, current, newEventsOnly, false)
+}
+
+// SeedNew implements store.Store.
+func (s *Store) SeedNew(ctx context.Context, reactor string, current []string, newEventsOnly bool) error {
+	return s.seed(ctx, reactor, current, newEventsOnly, true)
+}
+
+// seed is Seed, or with newOnly SeedNew: it then leaves a reactor
+// something is recorded for as it is.
+func (s *Store) seed(ctx context.Context, reactor string, current []string, newEventsOnly, newOnly bool) error {
 	list, err := json.Marshal(current)
 	if err != nil {
 		return err
@@ -633,6 +651,9 @@ func (s *Store) Seed(ctx context.Context, reactor string, current []string, newE
 				return err
 			}
 			fresh = len(before) == 0
+		}
+		if newOnly && !fresh {
+			return nil
 		}
 		before = slices.DeleteFunc(before, func(name string) bool { return slices.Contains(current, name) })
 		if len(before) > 0 {
@@ -693,9 +714,13 @@ func (s *Store) Seed(ctx context.Context, reactor string, current []string, newE
 // others that share it), making the row with no names when there is
 // none, and returns the names recorded. The row is what the
 // transactions that must not overlap for a reactor take turns on: the
-// ones that seed it, the one that pauses it, and the ones that record a
-// failure of one of its partitions. They lock it before any follower's
-// row, so that they do not wait for each other in a circle.
+// ones that seed it and the one that pauses it, which lock it FOR
+// UPDATE, and the ones that record a failure of one of its partitions
+// or skip the event one fails on, which share it. They lock it before
+// any follower's row, so that they do not wait for each other in a
+// circle. Seed and Pause wait behind the ones that share it, which are
+// rare: a failing partition records its failure about once a minute,
+// and a skip is an operator's, or a partition giving up.
 func (s *Store) lockReactor(ctx context.Context, tx *sql.Tx, reactor, lock string) (sql.NullString, error) {
 	var stored sql.NullString
 	for ctx.Err() == nil {

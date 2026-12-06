@@ -386,6 +386,17 @@ func (s *Store) SkipReaction(ctx context.Context, reactor, partition string, pos
 
 // Seed implements store.Store.
 func (s *Store) Seed(ctx context.Context, reactor string, current []string, newEventsOnly bool) error {
+	return s.seed(ctx, reactor, current, newEventsOnly, false)
+}
+
+// SeedNew implements store.Store.
+func (s *Store) SeedNew(ctx context.Context, reactor string, current []string, newEventsOnly bool) error {
+	return s.seed(ctx, reactor, current, newEventsOnly, true)
+}
+
+// seed is Seed, or with newOnly SeedNew: it then leaves a reactor
+// something is recorded for as it is.
+func (s *Store) seed(ctx context.Context, reactor string, current []string, newEventsOnly, newOnly bool) error {
 	list, err := json.Marshal(current)
 	if err != nil {
 		return err
@@ -421,6 +432,9 @@ func (s *Store) Seed(ctx context.Context, reactor string, current []string, newE
 		case err != nil:
 			return err
 		case slices.Equal(before, current):
+			return nil
+		}
+		if newOnly && !fresh {
 			return nil
 		}
 		before = slices.DeleteFunc(before, func(name string) bool { return slices.Contains(current, name) })

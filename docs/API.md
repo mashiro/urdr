@@ -1088,7 +1088,19 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
   adapter next looks at the database (§13). `Status` shows it `Paused`
   (§9). Pausing forgets the failures recorded for the reactor, and none
   is recorded while it is paused: a reaction in progress that fails
-  after the pause is neither reported nor retried. The event it was
+  after the pause is not recorded, and is tried again only after the
+  resume. The partition learns of the pause as it goes to record that
+  failure, and then logs nothing and reports no error. There is one
+  case in which it does not go to record it: a partition records its
+  failure on the same event at most once a minute, so one that was
+  already retrying the event, and recorded that less than a minute
+  before, takes the attempt that was in progress when the reactor was
+  paused for one more that failed. It logs it once (`a reaction failed;
+  retrying`), `Err()` keeps the error, and it waits as before a retry
+  (a `urdr.backoff` span) until its process learns of the pause, which
+  is at once when the notice has already come; its next round then
+  finds the pause, and `Err()` is nil. Nothing is recorded for it in
+  the database, and no reaction begins. The event the reactor was
   failing on is tried again after the resume, and `WithGiveUpAfter`
   counts from the first failure after it. `Pause` on a paused reactor
   and `Resume` on one that is not are `FailedPrecondition`; both are
@@ -1111,13 +1123,14 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
   partition is then recorded at the last event that could be read at
   that moment; an event whose transaction had not committed by then, or
   that was still held back from readers, is reacted to. The moment is
-  `app.Migrate`'s, which records where every registered reactor starts
-  once urdr's tables are there: an application that migrates before it
-  serves or runs (§10) reacts to every event stored after `Migrate`
-  returned, whenever its `Run` starts the reactor. In a process that
-  runs without migrating, the moment is when `Run` first runs the
-  reactor, and an event stored before that, by this process too, is not
-  reacted to. For a reactor that has run before the option does nothing,
+  `app.Migrate`'s, which records where each registered reactor that is
+  new starts once urdr's tables are there (and leaves any other as it
+  is): an application that migrates before it serves or runs (§10)
+  reacts to every event stored after `Migrate` returned, whenever its
+  `Run` starts the reactor. In a process that runs without migrating,
+  the moment is when `Run` first runs the reactor, and an event stored
+  before that, by this process too, is not reacted to. For a reactor
+  that has run before the option does nothing,
   whatever its partitions are now: it goes on from where it was, and
   removing the option later changes nothing either. Where a new reactor
   starts is decided once, by the first process to migrate with it or to
@@ -1136,13 +1149,16 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
   of a projection, a reactor or a relay, and registering one panics.
   Changing the count goes on from the earliest position of the old
   partitions, so some events are reacted to again. The new partitions
-  are recorded there by `app.Migrate` with the new count, or by the
-  first `Run` of a process that did not migrate. `urdr_reactors` records
-  the names in use, so going back to an earlier count goes on from where
-  the reactor is, not from where that count was left. While processes
-  with the old and the new count run side by side (a rolling deploy),
-  both react, each from where it was: what the old ones react to after
-  the new count was recorded, the new ones react to again.
+  are recorded there by the first `Run` that runs the reactor with the
+  new count, not by `app.Migrate`: it leaves a reactor that something
+  is recorded for as it is, so a deploy's migration that runs while the
+  old processes still react moves nothing, and forgets no failure of
+  theirs. `urdr_reactors` records the names in use, so going back to an
+  earlier count goes on from where the reactor is, not from where that
+  count was left. While processes with the old and the new count run
+  side by side (a rolling deploy), both react, each from where it was:
+  what the old ones react to after the first process with the new count
+  ran the reactor, the new ones react to again.
 
 ## 7. Other services following the events
 
@@ -1496,14 +1512,14 @@ long as the process.
 | `urdr.await <projection>` | `AwaitQuery` and `Background.Await` waiting for a projection: the looks at its position and the waits between them. A child of the request | `urdr.projection`, `urdr.position`, `urdr.polls` (looks at the database), `urdr.local` (when a round of the projection in this process told that it passed the event); the event `urdr.notified`, with `urdr.notices` |
 | `urdr.schedule` | running the scheduled commands a look found due: running each, then clearing it or putting it off. Each command's `urdr.scheduled` stays in the trace that scheduled it and links to it | `urdr.due` (commands) |
 | `urdr.request <kind> <name>` | running a request an operator made (a rebuild, a retry): the work, extending the claim meanwhile, recording how it ended. A request left to the processes that run the projection's version ends with the event `urdr.request.left`, before this process waits | `urdr.request` (its id), `urdr.request.kind`, `urdr.request.name`, `urdr.position` |
-| `urdr.migrate` | `App.Migrate`, in the span it was called in; the builds of new projections' tables and the seeding of the reactors are its children | |
+| `urdr.migrate` | `App.Migrate`, in the span it was called in; the builds of new projections' tables, and a `urdr.seed` for each reactor, which places one that is new, are its children | |
 | `urdr.rebuild <projection>` | `Rebuild`, or `Migrate` building the tables: emptying them and, for an inline projection, applying every event. A child of what asked for it (a request, `urdr.migrate`) | `urdr.projection` |
 | `urdr.delete <stream type>` | `Stream.Delete`, in the span it was called in | `urdr.stream` |
 | `urdr.retry <name>`, `urdr.skip <name>`, `urdr.resume <name>`, `urdr.pause <reactor>` | `Retry`, `SkipFailed`, `Resume` (a projection's, or a paused reactor's or relay's) and `Pause`, in the span they were called in; a reactor giving up on an event after `WithGiveUpAfter` is a `urdr.skip` that is a trace of its own | `urdr.projection` or `urdr.reactor`; `urdr.position` (not `urdr.resume` or `urdr.pause`); `urdr.partition` on the `urdr.skip` of a reactor with partitions, once the failing one is found |
 | `urdr.report <name>` | recording that a projection or reactor partition fails on an event | `urdr.projection`, or `urdr.reactor` and `urdr.partition`; `urdr.position`, `urdr.stopped` |
 | `urdr.backoff <name>` | a projection or reactor partition waiting before it tries an event again, with its looks at whether the event was skipped meanwhile | `urdr.projection`, or `urdr.reactor` and `urdr.partition`; `urdr.position`, `urdr.backoff` (seconds) |
 | `urdr.stopped <projection>` | a stopped projection looking whether it was resumed, at each notice of it and every minute | `urdr.projection`, `urdr.position` |
-| `urdr.seed <reactor>`, `urdr.register`, `urdr.purge` | what `Run` does as it starts and then every so often: moving a reactor onto its partitions' names (once; `Migrate` does it too, under `urdr.migrate`), recording what the application registered (every ten minutes), purging expired command ids and old requests (every hour, or as often as the command ids' retention, down to a minute) | `urdr.reactor` |
+| `urdr.seed <reactor>`, `urdr.register`, `urdr.purge` | what `Run` does as it starts and then every so often: deciding where a reactor that is new starts and moving one onto its partitions' names (once; `Migrate` does the first too, under `urdr.migrate`, and leaves a reactor that is not new as it is), recording what the application registered (every ten minutes), purging expired command ids and old requests (every hour, or as often as the command ids' retention, down to a minute) | `urdr.reactor` |
 | `urdr.observe` | the gauges reading the status from the database, each time the metrics are collected | |
 
 A notice arriving has no span: it would be a trace of one span for each
@@ -2063,20 +2079,38 @@ opening its address does not reach it around the proxy; give the name the
 proxy sends. That is no access check, since any client can send the
 name: only the network keeps others out. Connect it to PostgreSQL as a
 role that reads urdr's tables and writes only those it changes, not the
-application's tables or the events:
+application's tables or the events. With `store/postgres`, that is:
 
 ```sql
 CREATE ROLE urdr_admin LOGIN;
-GRANT SELECT ON urdr_events, urdr_projections, urdr_reactors, urdr_paused, urdr_skipped,
+GRANT SELECT ON urdr_events, urdr_gone, urdr_projections, urdr_reactors, urdr_paused, urdr_skipped,
     urdr_failures, urdr_registry, urdr_requests, urdr_schedule TO urdr_admin;
 GRANT INSERT, UPDATE ON urdr_projections, urdr_requests TO urdr_admin; -- skipping, requests
 GRANT INSERT ON urdr_skipped, urdr_paused TO urdr_admin;               -- skipping, pausing
 GRANT DELETE ON urdr_failures, urdr_schedule, urdr_paused TO urdr_admin; -- resuming, skipping, pausing, unscheduling
 ```
 
-`store/postgres` needs no more than that. The default adapter (`store/sql`)
-locks the reactor's row to pause it, so with it the role also needs
-`INSERT, UPDATE ON urdr_reactors`.
+That list is `store/postgres`'s alone. The default adapter on
+PostgreSQL (`store/sql` with `postgres.Dialect`) keeps other tables
+beside these, and with it the role needs the list above and:
+
+```sql
+GRANT SELECT ON urdr_log, urdr_resumes TO urdr_admin;      -- the status, what changed
+GRANT UPDATE ON urdr_failures, urdr_resumes TO urdr_admin; -- resuming, skipping, pausing
+GRANT INSERT, UPDATE ON urdr_reactors TO urdr_admin;       -- pausing, skipping a reaction
+```
+
+Of these, pausing and resuming a reactor need `urdr_resumes` and
+`urdr_reactors`: on the default adapter `Pause` and `Unpause` count the
+change in `urdr_resumes`, which the other processes read to learn of it
+(as resuming a projection and skipping do), and `Pause` locks the
+reactor's row of `urdr_reactors` (`UPDATE`, which PostgreSQL asks for
+`SELECT … FOR UPDATE` and `FOR SHARE`), making the row for a reactor
+that has not run yet (`INSERT`); skipping the event a reactor fails on
+locks that row too. `store/postgres` pauses with what its own list
+grants. Each adapter's tests connect as a role with its list and do what
+the console does (`TestTheConsolesRoleCanDoWhatTheConsoleDoes` in
+`store/postgres` and in `store/sql`).
 
 ```go
 // DATABASE_URL=postgres://urdr_admin@db.internal/cart
@@ -2099,7 +2133,7 @@ func main() {
 	totals := urdr.NewBackground(app, "cart_totals", urdr.WithSchema(totalsSchema, "cart_totals"))
 	urdr.On(totals, carts, projectCartTotals)
 
-	if err := app.Migrate(ctx); err != nil { /* ... */ } // urdr's tables, where the reactors start, then the projections' new versions
+	if err := app.Migrate(ctx); err != nil { /* ... */ } // urdr's tables, where new reactors start, then the projections' new versions
 
 	err = app.Serve(ctx, ":8080",
 		cartv1connect.ServeCartService(&cartServer{ /* commands */ totals: totals, db: app.DB()}),
@@ -2706,6 +2740,11 @@ it: `store/sql` does, for a `Dialect` ("The default adapter" below).
   `SkipReaction` (a reactor partition's, on an event it has not passed),
   which under the follower's lock record the event as skipped and pass it,
   each recording in the same transaction a request that succeeded.
+  `SkipReaction` takes turns with a `Pause` of the reactor, and with a
+  `Seed` that forgets the failure, as `ReportFailure` does: the skip and
+  the position are recorded before the pause, or the pause is first and
+  nothing is skipped (`ErrNotFailing`), so that the partition of a
+  paused reactor is not moved by a skip that began before the pause.
   Announce each forgotten stop or skip, so that the processes stopped on
   it, or waiting to retry it, go on.
 - Record that a reactor is paused (`Pause`) and that it no longer is
@@ -2731,8 +2770,12 @@ it: `store/sql` does, for a `Dialect` ("The default adapter" below).
   moment, in the order followers read (PostgreSQL: the last event of the
   transactions older than every running one), so that an event that
   commits later, or is still held back, is after it. The names are
-  recorded with it, so that the first call for a reactor decides:
-  `App.Migrate`'s, or `Run`'s in an application that did not migrate.
+  recorded with it, so that the first call for a reactor decides.
+  `SeedNew` does only that: it starts a reactor nothing is recorded for
+  as `Seed` does, and leaves any other as it is, moving nothing and
+  forgetting no failure. `App.Migrate` calls it, since the processes of
+  the deployment before may still run the reactor under the names
+  recorded; `Run` calls `Seed`.
 - Record operators' requests, announcing each; claim pending ones for
   the names a process runs, exclusively and for a while, as scheduled
   commands are claimed; extend, finish and cancel them; report a request
@@ -2798,9 +2841,10 @@ outcomes recorded once, the log's order, a late commit that is not passed
 over, positions that move only forward, failures, retries and skips, a
 paused reactor that reads nothing until it is resumed, in any process,
 stops a batch it was reacting to, also when another process paused it
-and under a lease, and has no failure recorded, a new reactor seeded at
-the new
-events only and one seeded before left where it was, the
+and under a lease, and has no failure recorded, a skip that takes turns
+with a pause of its reactor, a new reactor seeded at the new events
+only and one seeded before left where it was, a reactor that is
+recorded left as it is by `SeedNew`, the
 version of a projection's tables passed with its events as the round's
 transaction sees it, also while the projection is reset, a rebuild that
 is seen whole or not at all, claims on scheduled commands
@@ -2923,6 +2967,23 @@ gives statements that arrive so. The lock is a statement of its own
 because a statement sees the database as it was when it began: taken
 inside the position's statement, it would be waited for without seeing
 the failure its holder then records.
+
+`store/postgres` has a second advisory lock, of the reactor whatever its
+partitions (named by the hash of `urdr:reactor:<reactor>`), which is
+what a pause and what is recorded for the reactor's partitions take
+turns on. `Pause` and `Seed`
+(and `SeedNew`) take it alone, for their transaction. `ReportFailure`
+for a reactor's partition and `SkipReaction` share it with each other:
+each takes the partition's lock first, then the reactor's, and only
+then reads whether the reactor is paused, or the failure, in a statement
+of its own, which sees a pause that the lock waited for. So a failure
+is recorded, or an event skipped, before the pause, which forgets the
+failure, or after it committed, and then nothing is recorded or
+skipped. `Pause` and `Seed` take no partition's lock, so they do not
+wait for a reaction in progress, and no two of these wait for each
+other in a circle; they wait only for the transactions that share the
+lock, which are short and rare (a failing partition records its
+failure about once a minute).
 
 A projection's round sends its first statements together in the same
 way on PostgreSQL: the transaction's advisory lock, the version of the
@@ -3107,11 +3168,15 @@ How it keeps the contract:
   under it writes nothing. Nothing is correct because of a lock held
   outside a transaction, or because of a clock.
 - **Pausing.** The reactor's row of `urdr_reactors` is what a pause and
-  the failures of the reactor's partitions take turns on: `Pause` locks
-  it `FOR UPDATE` and `ReportFailure` `FOR SHARE`, each before any
-  follower's row, as `Seed` does. So a failure is recorded before the
-  pause, which forgets it, or looks for the pause after it committed and
-  records nothing. `Pause` deletes the failures by their names, the
+  what is recorded for the reactor's partitions take turns on: `Pause`
+  locks it `FOR UPDATE`, and `ReportFailure` and `SkipReaction` `FOR
+  SHARE`, each before any follower's row, as `Seed` does. So a failure
+  is recorded before the pause, which forgets it, or looks for the pause
+  after it committed and records nothing; and an event is skipped before
+  the pause, or not at all, the failure being forgotten. `Pause` and
+  `Seed` wait for the transactions that share the row, which are short
+  and rare: a failing partition records its failure about once a
+  minute. `Pause` deletes the failures by their names, the
   table's key, having read them without locking: a statement that
   deleted them by the names' beginning would lock on InnoDB every row
   it reads. The statement that records a reactor's position returns no

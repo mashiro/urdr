@@ -1017,6 +1017,228 @@ var followersTests = map[string]func(*env){
 		}
 	},
 
+	// A pause forgets the failure, so the event a paused reactor's
+	// partition was failing on is not skipped, and the partition stays
+	// where it is, also after the resume.
+	"ASkipOfAPausedReactorsEventIsNotFailing": func(e *env) {
+		log := positions(e.log(2))
+		for _, name := range []string{"r#0/2", "r#1/2"} {
+			if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: name, Position: log[0], Error: "down"}); err != nil {
+				e.Fatal(err)
+			}
+		}
+		if err := e.s.Pause(e.ctx, "r", "ops"); err != nil {
+			e.Fatalf("Pause: %v", err)
+		}
+		check := func(when string) {
+			e.Helper()
+			for _, s := range []store.Store{e.s, e.h.Open()} {
+				for _, position := range []uint64{0, log[0]} {
+					if err := s.SkipReaction(e.ctx, "r", "r#0/2", position, "ops"); !errors.Is(err, store.ErrNotFailing) {
+						e.Errorf("SkipReaction(%d) %s = %v, want ErrNotFailing", position, when, err)
+					}
+				}
+			}
+			if e.reached("r#0/2", log[0]) {
+				e.Errorf("the partition passed the event %s", when)
+			}
+			if skipped, err := e.s.Skipped(e.ctx, "r"); err != nil || len(skipped) != 0 {
+				e.Errorf("skipped %s = %+v, %v; want nothing", when, skipped, err)
+			}
+			if rs := e.requests(store.RequestFilter{}); slices.ContainsFunc(rs, func(r store.Request) bool { return r.Kind == store.RequestSkipFailed }) {
+				e.Errorf("requests %s = %+v; want no skip", when, rs)
+			}
+		}
+		check("while its reactor is paused")
+		if err := e.s.Unpause(e.ctx, "r", "ops"); err != nil {
+			e.Fatalf("Unpause: %v", err)
+		}
+		check("after the resume, before it fails again")
+		// A failure after the resume is skipped as ever.
+		if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: "r#0/2", Position: log[0], Error: "down"}); err != nil {
+			e.Fatal(err)
+		}
+		if err := e.s.SkipReaction(e.ctx, "r", "r#0/2", log[0], "ops"); err != nil {
+			e.Fatalf("SkipReaction after the resume: %v", err)
+		}
+		if !e.reached("r#0/2", log[0]) || e.reached("r#0/2", log[1]) {
+			e.Error("the partition is not at the event skipped after the resume")
+		}
+	},
+
+	// A skip and a pause of its reactor take turns: the skip is recorded
+	// before the pause, or it finds the failure forgotten and skips
+	// nothing. A skip that read the failure before the pause does not
+	// record the position of a paused reactor's partition after it.
+	"ASkipAndAPauseOfItsReactorTakeTurns": func(e *env) {
+		at := e.log(1)[0].Position
+		if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: "r", Position: at, Error: "down"}); err != nil {
+			e.Fatal(err)
+		}
+		// A transaction that has recorded the event as skipped, and has
+		// not ended, holds the skip up where it records the same: after
+		// it read the failure and before it records the position, or
+		// before it began on a database with one writer at a time.
+		tx, err := e.s.DB().BeginTx(e.ctx, nil)
+		if err != nil {
+			e.Fatal(err)
+		}
+		end := sync.OnceFunc(func() { _ = tx.Rollback() })
+		defer end()
+		if err := e.s.Skip(e.ctx, tx, "r", at, "held"); err != nil {
+			e.Fatalf("Skip: %v", err)
+		}
+		skipped := make(chan error, 1)
+		go func() { skipped <- e.s.SkipReaction(e.ctx, "r", "r", at, "ops") }()
+		select {
+		case err := <-skipped:
+			e.Fatalf("SkipReaction = %v while another transaction was recording the event as skipped; want it to wait", err)
+		case <-time.After(quiet):
+		}
+		// The pause, from another process: it waits for the skip, or
+		// commits now, and the skip must then find it.
+		paused := make(chan error, 1)
+		go func() { paused <- e.processes(2)[1].Pause(e.ctx, "r", "ops") }()
+		returned := false
+		select {
+		case err := <-paused:
+			if err != nil {
+				e.Fatalf("Pause: %v", err)
+			}
+			returned = true
+		case <-time.After(quiet):
+		}
+		end()
+		var serr error
+		select {
+		case serr = <-skipped:
+		case <-time.After(wait):
+			e.Fatal("SkipReaction did not return once the other transaction ended")
+		}
+		if !returned {
+			select {
+			case err := <-paused:
+				if err != nil {
+					e.Fatalf("Pause: %v", err)
+				}
+			case <-time.After(wait):
+				e.Fatal("Pause did not return once the skip had")
+			}
+		}
+		// The requests are numbered as they are recorded: which of the
+		// two came first.
+		requests := e.requests(store.RequestFilter{})
+		id := func(kind store.RequestKind) uint64 {
+			for _, r := range requests {
+				if r.Kind == kind {
+					return r.ID
+				}
+			}
+			return 0
+		}
+		skip, pause := id(store.RequestSkipFailed), id(store.RequestPause)
+		if pause == 0 {
+			e.Fatal("the pause is not among the requests")
+		}
+		list, err := e.s.Skipped(e.ctx, "r")
+		if err != nil {
+			e.Fatalf("Skipped: %v", err)
+		}
+		switch {
+		case errors.Is(serr, store.ErrNotFailing):
+			// The pause was first: nothing is skipped.
+			if e.reached("r", at) || len(list) != 0 || skip != 0 {
+				e.Errorf("after a skip that was ErrNotFailing: reached %v, skipped %+v, the skip's request %d; want the partition where it was and nothing recorded",
+					e.reached("r", at), list, skip)
+			}
+		case serr != nil:
+			e.Fatalf("SkipReaction: %v", serr)
+		case returned || skip == 0 || skip > pause:
+			e.Errorf("SkipReaction skipped the event of a reactor that was paused before it recorded the skip (the pause returned while it waited: %v; requests: skip %d, pause %d); want ErrNotFailing, or the skip recorded first",
+				returned, skip, pause)
+		default:
+			// The skip was first, and the pause waited for it.
+			if !e.reached("r", at) || len(list) != 1 || list[0].Error != "down" {
+				e.Errorf("after the skip: reached %v, skipped %+v; want the partition at the event, skipped with the failure's error", e.reached("r", at), list)
+			}
+		}
+		if _, ok := e.failure("r"); ok {
+			e.Error("a failure of the paused reactor is left recorded")
+		}
+	},
+
+	// SeedNew starts a reactor nothing is recorded for as Seed does, and
+	// leaves any other as it is: its names, its positions and its
+	// failures, whatever the names it is called with.
+	"SeedNewLeavesAReactorThatIsRecordedAsItIs": func(e *env) {
+		log := positions(e.log(3))
+		// New reactors: with newEventsOnly after the events there are,
+		// and without it at the beginning.
+		if err := e.s.SeedNew(e.ctx, "fresh", []string{"fresh#0/2", "fresh#1/2"}, true); err != nil {
+			e.Fatalf("SeedNew: %v", err)
+		}
+		if err := e.s.SeedNew(e.ctx, "whole", []string{"whole"}, false); err != nil {
+			e.Fatalf("SeedNew: %v", err)
+		}
+		for _, name := range []string{"fresh#0/2", "fresh#1/2"} {
+			if p, err := e.s.Progress(e.ctx, name); err != nil || p.Position != log[2] || p.Behind != 0 {
+				e.Errorf("progress of %s = %+v, %v; want it at the last event, %d, with none behind", name, p, err, log[2])
+			}
+		}
+		// Its names are recorded: it is no longer new, to Seed either.
+		if err := e.s.Seed(e.ctx, "whole", []string{"whole"}, true); err != nil {
+			e.Fatalf("Seed: %v", err)
+		}
+		if p, err := e.s.Progress(e.ctx, "whole"); err != nil || p.Position != 0 || p.Behind != 3 {
+			e.Errorf("progress of whole = %+v, %v; want it at the beginning, 3 behind", p, err)
+		}
+
+		// A reactor that runs under its own name and fails on an event,
+		// and one that has a position and no names recorded.
+		if err := e.s.Seed(e.ctx, "r", []string{"r"}, false); err != nil {
+			e.Fatalf("Seed: %v", err)
+		}
+		e.reactTo(e.s, "r", 2)
+		if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: "r", Position: log[2], Error: "down"}); err != nil {
+			e.Fatal(err)
+		}
+		e.reactTo(e.s, "old", 1)
+		parts := func(reactor string) []string { return []string{reactor + "#0/2", reactor + "#1/2"} }
+		for _, reactor := range []string{"r", "old"} {
+			for _, newEventsOnly := range []bool{true, false} {
+				if err := e.s.SeedNew(e.ctx, reactor, parts(reactor), newEventsOnly); err != nil {
+					e.Fatalf("SeedNew of %s: %v", reactor, err)
+				}
+			}
+			for _, part := range parts(reactor) {
+				if p, err := e.s.Progress(e.ctx, part); err != nil || p.Position != 0 {
+					e.Errorf("progress of %s = %+v, %v after SeedNew; want no position under a name the reactor does not run with", part, p, err)
+				}
+			}
+		}
+		if !e.reached("r", log[1]) || e.reached("r", log[2]) || !e.reached("old", log[0]) || e.reached("old", log[1]) {
+			e.Error("SeedNew moved a reactor that had a position")
+		}
+		if got, ok := e.failure("r"); !ok || got.Position != log[2] || got.Error != "down" {
+			e.Errorf("the failure after SeedNew = %+v (recorded: %v), want the one the running reactor reported", got, ok)
+		}
+		// The names recorded are the ones it runs with still: Seed moves
+		// it onto the others, from where it is, and forgets the failure.
+		for reactor, at := range map[string]int{"r": 1, "old": 0} {
+			if err := e.s.Seed(e.ctx, reactor, parts(reactor), true); err != nil {
+				e.Fatalf("Seed of %s: %v", reactor, err)
+			}
+			for _, part := range parts(reactor) {
+				if !e.reached(part, log[at]) || e.reached(part, log[at+1]) {
+					e.Errorf("%s is not where the reactor was when Seed moved it, at the event at %d", part, log[at])
+				}
+			}
+		}
+		if failures, err := e.s.Failures(e.ctx); err != nil || len(failures) != 0 {
+			e.Errorf("failures = %+v, %v after Seed moved the reactor; want none", failures, err)
+		}
+	},
+
 	// With newEventsOnly, Seed starts a reactor nothing is recorded for
 	// after the events there are, and leaves any other where it is.
 	"SeedStartsANewReactorAtTheNewEvents": func(e *env) {

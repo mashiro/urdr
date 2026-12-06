@@ -66,15 +66,16 @@ type ReactorOption func(*Reactor)
 // holds up only its partition's later events, and the partitions run at the
 // same time. Each partition holds the connections a reactor does. Changing
 // n goes on from the earliest position of the old partitions, as it is
-// when App.Migrate, or the first Run of a process that did not migrate,
-// finds the new n, so events some of them had passed are reacted to again
-// (as any retry may be); what any partition gave up on is recorded under
-// the reactor's name, so it stays listed whatever the partitions. Going
+// when the first Run of a process with the new n runs the reactor (not
+// when App.Migrate runs, which leaves a reactor that has run as it is),
+// so events some of them had passed are reacted to again (as any retry
+// may be); what any partition gave up on is recorded under the
+// reactor's name, so it stays listed whatever the partitions. Going
 // back to an n used before goes on from where the reactor is, not from
 // where that n was left. While processes with the old and the new n run
 // side by side (a rolling deploy), both react, each from where it was;
-// what the old ones react to after the new n was recorded, the new ones
-// react to again.
+// what the old ones react to after the first process with the new n
+// ran the reactor, the new ones react to again.
 func WithPartitions(n int) ReactorOption {
 	return func(r *Reactor) { r.partitions = n }
 }
@@ -103,12 +104,13 @@ func WithGiveUpAfter(d time.Duration) ReactorOption {
 // the last event a projection could read at that moment, so that adding
 // a reactor to an application with a history does not send its mails for
 // all of it. The moment is App.Migrate's, in an application that
-// migrates before it serves or runs: an event stored after Migrate
-// returned is reacted to, whenever Run starts. In a process that runs
-// without migrating, it is when Run first runs the reactor, and an event
-// stored before that, also by this process, is not reacted to. An event
-// whose transaction had not committed at that moment, or that was still
-// held back, is reacted to. For a reactor that has run before, also one
+// migrates before it serves or runs: Migrate records where a reactor
+// nothing is recorded for starts, so an event stored after it returned
+// is reacted to, whenever Run starts. In a process that runs without
+// migrating, it is when Run first runs the reactor, and an event stored
+// before that, also by this process, is not reacted to. An event whose
+// transaction had not committed at that moment, or that was still held
+// back, is reacted to. For a reactor that has run before, also one
 // whose partitions changed, it does nothing: the reactor goes on from
 // where it was. Where it starts is decided once, by the first process to
 // migrate with it or to run it: while processes with and without the
@@ -446,25 +448,31 @@ func (r *Reactor) runners() []func(context.Context) {
 	return runners
 }
 
-// seed moves the reactor onto its partitions' names, and decides where
-// it starts when nothing is recorded for it (Store.Seed), in the span
-// start starts: a child of Migrate's, or a trace of its own in Run.
-func (r *Reactor) seed(ctx context.Context, start func(context.Context, string, ...attribute.KeyValue) (context.Context, func(error))) error {
+// seed records the names the reactor keeps its positions under with
+// record, in the span start starts. Run's is Store.Seed, in a trace of
+// its own: it decides where the reactor starts when nothing is recorded
+// for it, and moves it onto its partitions' names when others are.
+// Migrate's is Store.SeedNew, in a child of its span, which does only
+// the first: the processes of the deployment before may still run the
+// reactor under the names recorded.
+func (r *Reactor) seed(ctx context.Context, start func(context.Context, string, ...attribute.KeyValue) (context.Context, func(error)),
+	record func(ctx context.Context, reactor string, current []string, newEventsOnly bool) error) error {
 	ctx, end := start(ctx, "urdr.seed "+r.name, attribute.String("urdr.reactor", r.name))
-	err := r.app.engine.Store.Seed(ctx, r.name, r.followerNames(), r.newEventsOnly)
+	err := record(ctx, r.name, r.followerNames(), r.newEventsOnly)
 	end(err)
 	return err
 }
 
 // seedOnce seeds the reactor before its first partition runs, once per
 // process, retrying until it has or ctx ends: it then reports false.
-// Migrate has seeded it before in an application that migrates, and this
-// then changes nothing; it is for a process that runs without migrating.
+// For a new reactor that Migrate has placed this changes nothing; it
+// places one in a process that runs without migrating, and moves one
+// whose partitions changed.
 func (r *Reactor) seedOnce(ctx context.Context) bool {
 	r.seedMu.Lock()
 	defer r.seedMu.Unlock()
 	for !r.seeded {
-		err := r.seed(ctx, r.app.telemetry.startRoot)
+		err := r.seed(ctx, r.app.telemetry.startRoot, r.app.engine.Store.Seed)
 		if err == nil {
 			r.seeded = true
 			break
@@ -554,7 +562,10 @@ func (r *Reactor) run(ctx context.Context, i int) {
 			since, sinceAt = f.Since, failing
 		}
 		r.setErr(i, err)
-		if due(failing) {
+		// Only on what the database told just now: when it could not
+		// be asked, since is what it told before, perhaps of a failure
+		// a pause has forgotten.
+		if ok && due(failing) {
 			r.giveUp(ctx, name, failing, err)
 		}
 		return false
@@ -572,7 +583,10 @@ func (r *Reactor) setErr(i int, err error) {
 // giveUp records the event the partition fails on as skipped, and the
 // partition at it, once WithGiveUpAfter's time has passed. The database
 // decides: it skips the event only while the failure is recorded, which a
-// pause, an operator's skip or another process passing the event forgets.
+// pause, an operator's skip or another process passing the event forgets,
+// and a skip takes turns with a pause (Store.SkipReaction), so that one
+// that began before the reactor was paused does not move its partition
+// after.
 func (r *Reactor) giveUp(ctx context.Context, partition string, position uint64, err error) {
 	// A trace of its own: nobody asked for it.
 	ctx, end := r.app.telemetry.startRoot(ctx, "urdr.skip "+r.name, append(tracing.Reactor(partition), positionAttr(position))...)
