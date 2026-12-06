@@ -46,7 +46,7 @@ func newTraced(t *testing.T) *traced {
 // tracer provider, for tests that record the statements too.
 func newTracedOn(t *testing.T, pgOpts func(trace.TracerProvider) []postgrestest.Option) *traced {
 	t.Helper()
-	return newTracedWith(t, testComponents(t), pgOpts)
+	return newTracedWith(t, own, pgOpts)
 }
 
 // newTracedWith is newTracedOn with the stores' Signal and Leases.

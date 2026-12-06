@@ -39,15 +39,17 @@ the same id, is left as it is, and a canceled command that failed is not
 tried again.
 
 Tests: `tests/crash_test.go` kills a child process (SIGKILL) at the
-points of a command, a reaction and a timer's command, and checks the
-database and what a new process does;
+points of a command, a reaction and a timer's command, on every adapter,
+and checks the database and what a new process does;
 `mise run crash` kills it again and again at random moments while it runs
 commands, reactions and timers, then sends every command again and checks
 that each ran once, that the inline projection matches the events, and
 that every event was reacted to; when the mailer passed deposits it did
 not mail, it logs where every projection and reactor is and the
 passed-over events' order. `tests/timer_run_test.go` replaces and
-cancels timers while their commands run.
+cancels timers while their commands run, and `store/storetest` has a run
+whose claim ran out, and an old run, leave the timer's new command alone
+on every adapter.
 
 ### The client's side
 
@@ -107,7 +109,7 @@ projection until an operator resumes or skips (API.md §4).
 
 Tests: `tests/outage_test.go` fails the database before and after a
 commit, fails recording a rejection, cuts a PostgreSQL connection inside a
-command's transaction and holds SQLite's write lock, fails `Load` and
+command's transaction, fails `Load` and
 handlers in requests, and fails `Load` in reactions and scheduled
 commands.
 
@@ -139,11 +141,11 @@ Tests: `tests/components_test.go` runs commands, a background projection
 and a reactor with a Signal that loses every notice or fails, with
 Leases that every process holds at once, and with Leases that fail, and
 checks that every event was applied once and reacted to, and every
-command a reaction sent ran once; it also has two processes that hold
-the same lease record, report a failure, skip and seed against each
-other. `mise run test` runs the `urdr` package's tests with `coord/redis`
-in place of the adapters' own as well (`mise run test:redis` runs only
-those).
+command a reaction sent ran once. The adapter contract's tests
+(`store/storetest`) give each adapter the same ones, and have two
+processes that hold the same lease record, report a failure, skip and
+seed against each other. `coord/redis`'s own tests run the contract of a
+Signal and Leases (`coord/coordtest`) against a Redis server.
 
 ## 3. Side effects outside the database
 
@@ -284,7 +286,7 @@ apart from the others.
 - **Restoring**: stop the application, remove `app.db` and its `-wal` and
   `-shm` files, put the copy in its place, and start the application.
 
-`tests/backup_test.go` copies a database with `VACUUM INTO` while commands
+`tests/sqlite_test.go` copies a database with `VACUUM INTO` while commands
 run and checks that the copy holds each command's events, outcome and
 inline rows together or none of them, and that the application goes on
 from it.

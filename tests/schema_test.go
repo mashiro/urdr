@@ -388,9 +388,6 @@ func TestProjectionOptionsMisusedPanic(t *testing.T) {
 
 func TestMigratePreservesRecordedCommandOutcomes(t *testing.T) {
 	t.Parallel()
-	if onDefault() {
-		t.Skip("the default adapter never had the schema this migrates from")
-	}
 	f := newFixture(t)
 	f.migrate(t)
 	ctx := t.Context()

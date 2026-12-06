@@ -19,6 +19,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/coord"
+	"github.com/mashiro/urdr/coord/coordtest"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
@@ -117,7 +118,17 @@ func TestABackgroundProjectionsRoundIsTraced(t *testing.T) {
 
 func TestAReactorsRoundIsTraced(t *testing.T) {
 	t.Parallel()
-	tr := newTraced(t)
+	t.Run("own lease", func(t *testing.T) { reactorsRoundIsTraced(t, own, false) })
+	// Under one of the store's Leases, the lease has spans of its own.
+	t.Run("leases", func(t *testing.T) {
+		leases := &coordtest.SharedLeases{}
+		reactorsRoundIsTraced(t, func() (coord.Signal, coord.Leases) { return nil, leases }, true)
+	})
+}
+
+func reactorsRoundIsTraced(t *testing.T, c components, leased bool) {
+	t.Parallel()
+	tr := newTracedWith(t, c, nil)
 	urdr.React(urdr.NewReactor(tr.app, "bonus"), tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error { return nil })
 	tr.migrate(t)
 	urdrtest.Run(t, tr.app)
@@ -143,7 +154,7 @@ func TestAReactorsRoundIsTraced(t *testing.T) {
 	if reaction.Parent().SpanID() != command.SpanContext().SpanID() || !linksTo(reaction, round.SpanContext()) {
 		t.Errorf("urdr.react has the parent %v and the links %v, want the command and a link to its round", reaction.Parent(), reaction.Links())
 	}
-	if onRedis() {
+	if leased {
 		// The lease the round holds is taken and released inside it.
 		for _, name := range []string{"urdr.lease.acquire", "urdr.lease.release"} {
 			lease := tr.spanWhere(t, name, func(s sdktrace.ReadOnlySpan) bool {
@@ -215,30 +226,13 @@ func TestNoticesAreTracedWhenPublishedAndReceived(t *testing.T) {
 	urdrtest.RunContext(running, t, tr.app)
 	ctx, request := tr.tracer.Start(context.Background(), "request")
 	defer request.End()
-	res, err := tr.open.Execute(ctx, openReq("1", "a@example.com"))
+	_, err := tr.open.Execute(ctx, openReq("1", "a@example.com"))
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	events := func(s sdktrace.ReadOnlySpan) bool {
 		return slices.Contains(attr(s, "urdr.notices").AsStringSlice(), "events")
-	}
-	if storeKind() != "" && !onRedis() {
-		// No Signal: the events are told of within the process, or found
-		// by a look at the database, with nothing published and no span.
-		log := tr.another()
-		eventually(t, "the event is in the log", func() bool {
-			records, _, err := log.ReadAfter(t.Context(), 0, 10)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return len(records) > 0 && records[len(records)-1].Position == res.Position
-		})
-		urdrtest.Settle(t, tr.app)
-		if sent, received := tr.named("urdr.notify"), tr.named("urdr.notified"); len(sent) > 0 || len(received) > 0 {
-			t.Errorf("%d urdr.notify and %d urdr.notified spans without a Signal, want none", len(sent), len(received))
-		}
-		return
 	}
 	// The Signal brought the notice: a trace of its own. A notice
 	// published before the Signal listened is lost, and the polls make
@@ -262,9 +256,8 @@ func TestNoticesAreTracedWhenPublishedAndReceived(t *testing.T) {
 		t.Errorf("urdr.notify has the parent %v, want none", sent.Parent())
 	}
 	// NOTIFY follows the command's transaction, so it links to the
-	// command; on the default adapter the sequencer publishes the events
-	// once it numbered them.
-	if storeKind() == "" && !linksToTrace(sent, request.SpanContext().TraceID()) {
+	// command.
+	if !linksToTrace(sent, request.SpanContext().TraceID()) {
 		t.Errorf("urdr.notify has the links %v, want one to the command", sent.Links())
 	}
 	// Each names what the Signal brought.
@@ -279,11 +272,8 @@ func TestNoticesAreTracedWhenPublishedAndReceived(t *testing.T) {
 // notice, the looks at the database find the events, and what they find
 // is told of without one.
 func TestWhatAPollFindsHasNoNotifiedSpan(t *testing.T) {
-	if onSQLite() {
-		t.Skip("the SQLite adapter takes no Signal")
-	}
 	t.Parallel()
-	signal := &lostSignal{}
+	signal := &coordtest.LostSignal{}
 	tr := newTracedWith(t, func() (coord.Signal, coord.Leases) { return signal, nil }, nil)
 	ledger := urdr.NewBackground(tr.app, "ledger")
 	urdr.On(ledger, tr.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
@@ -302,7 +292,7 @@ func TestWhatAPollFindsHasNoNotifiedSpan(t *testing.T) {
 	tr.spanWhere(t, "urdr.notify", func(s sdktrace.ReadOnlySpan) bool {
 		return slices.Contains(attr(s, "urdr.notices").AsStringSlice(), "advanced")
 	})
-	if signal.published.Load() == 0 {
+	if signal.Published.Load() == 0 {
 		t.Fatal("nothing was published to the Signal: the store did not use it")
 	}
 	if received := tr.named("urdr.notified"); len(received) > 0 {
@@ -336,60 +326,6 @@ func TestAwaitingAProjectionIsTracedInsideTheRequest(t *testing.T) {
 	if attr(await, "urdr.projection").AsString() != "ledger" || attr(await, "urdr.position").AsInt64() != int64(res.Position) ||
 		attr(await, "urdr.polls").AsInt64() < 1 {
 		t.Errorf("urdr.await's attributes = %v, want the projection, the position and at least one look", await.Attributes())
-	}
-}
-
-func TestTheSequencersRoundIsTraced(t *testing.T) {
-	t.Parallel()
-	tr := newTraced(t)
-	tr.migrate(t)
-	urdrtest.Run(t, tr.app)
-	log := tr.another()
-	if _, err := tr.open.Execute(t.Context(), openReq("1", "a@example.com")); err != nil {
-		t.Fatal(err)
-	}
-	// Read as a follower reads: on the default adapter, once sequenced.
-	eventually(t, "the event is in the log", func() bool {
-		records, _, err := log.ReadAfter(t.Context(), 0, 10)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return len(records) > 0
-	})
-
-	if kind := storeKind(); kind != "sql-postgres" && kind != "mysql" {
-		// Only the default adapter puts events in order after they commit.
-		if rounds := tr.named("urdr.sequence"); len(rounds) > 0 {
-			t.Errorf("%d urdr.sequence spans on an adapter without a sequencer", len(rounds))
-		}
-		return
-	}
-	// The sequencer's round, a trace of its own, or the command's own
-	// when it committed before the process's sequencer had the lease.
-	round := tr.spanWhere(t, "urdr.sequence", func(s sdktrace.ReadOnlySpan) bool { return attr(s, "urdr.events").AsInt64() > 0 })
-	if round.Status().Code == codes.Error {
-		t.Errorf("urdr.sequence failed: %s", round.Status().Description)
-	}
-	// Every round that left a span is a root or under a span of urdr's
-	// (a command, or the move of the low watermark's bound), and the
-	// rounds numbered the one event between them.
-	ended := tr.spans.Ended()
-	var numbered int64
-	for _, s := range tr.named("urdr.sequence") {
-		numbered += attr(s, "urdr.events").AsInt64()
-		if isRoot(s) {
-			continue
-		}
-		under := slices.IndexFunc(ended, func(p sdktrace.ReadOnlySpan) bool { return p.SpanContext().SpanID() == s.Parent().SpanID() })
-		if under < 0 {
-			continue // its parent has not ended yet
-		}
-		if name := ended[under].Name(); name != "urdr.command urdrtest.v1.OpenRequest" && name != "urdr.sequence.bound" {
-			t.Errorf("a urdr.sequence span is a child of %s", name)
-		}
-	}
-	if numbered != 1 {
-		t.Errorf("the urdr.sequence spans numbered %d events, want the one appended", numbered)
 	}
 }
 
@@ -482,9 +418,6 @@ func sqlTraced(tp trace.TracerProvider) []postgrestest.Option {
 
 func TestARoundsSpanIsTheParentOfItsStatements(t *testing.T) {
 	t.Parallel()
-	if kind := storeKind(); kind != "" && kind != "sql-postgres" {
-		t.Skip("the statements are recorded with otelpgx, on the adapters that run on a pgx pool")
-	}
 	tr := newTracedOn(t, sqlTraced)
 	ledger := urdr.NewBackground(tr.app, "ledger")
 	urdr.On(ledger, tr.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
@@ -508,12 +441,7 @@ func TestARoundsSpanIsTheParentOfItsStatements(t *testing.T) {
 		return out
 	}
 	at := func(s sdktrace.ReadOnlySpan) bool { return attr(s, "urdr.position").AsInt64() == int64(res.Position) }
-	names := []string{"urdr.advance ledger", "urdr.advance bonus"}
-	if storeKind() == "sql-postgres" {
-		names = append(names, "urdr.sequence")
-		at = func(s sdktrace.ReadOnlySpan) bool { return attr(s, "urdr.events").AsInt64() > 0 }
-	}
-	for _, name := range names {
+	for _, name := range []string{"urdr.advance ledger", "urdr.advance bonus"} {
 		round := tr.spanWhere(t, name, at)
 		// The lock or lease, the read, and what records the position.
 		if got := statements(round); len(got) < 2 {
@@ -609,9 +537,6 @@ func TestWhatRunDoesIsNotUnderTheSpanRunWasCalledIn(t *testing.T) {
 		"urdr.register", "urdr.purge", "urdr.seed mailer"} {
 		tr.span(t, name)
 	}
-	if kind := storeKind(); kind == "sql-postgres" || kind == "mysql" {
-		tr.span(t, "urdr.sequence")
-	}
 	for _, s := range tr.spans.Ended() {
 		if s.SpanContext().TraceID() == process.SpanContext().TraceID() {
 			t.Errorf("%s is in the trace of the span Run was called in", s.Name())
@@ -636,9 +561,6 @@ func (c *statementCounter) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 // each of their statements under it, for as long as the process runs.
 func TestAnIdleAppsStatementsAreNotUnderTheSpanRunWasCalledIn(t *testing.T) {
 	t.Parallel()
-	if kind := storeKind(); kind != "" && kind != "sql-postgres" {
-		t.Skip("the statements are recorded with otelpgx, on the adapters that run on a pgx pool")
-	}
 	statements := &statementCounter{}
 	tr := newTracedOn(t, func(tp trace.TracerProvider) []postgrestest.Option {
 		return []postgrestest.Option{func(cfg *pgxpool.Config) {
@@ -671,7 +593,16 @@ func TestAnIdleAppsStatementsAreNotUnderTheSpanRunWasCalledIn(t *testing.T) {
 
 func TestOperationsAreTracedInTheSpanTheyAreCalledIn(t *testing.T) {
 	t.Parallel()
-	tr := newTraced(t)
+	t.Run("own lease", func(t *testing.T) { operationsAreTraced(t, own, false) })
+	t.Run("leases", func(t *testing.T) {
+		leases := &coordtest.SharedLeases{}
+		operationsAreTraced(t, func() (coord.Signal, coord.Leases) { return nil, leases }, true)
+	})
+}
+
+func operationsAreTraced(t *testing.T, c components, leased bool) {
+	t.Parallel()
+	tr := newTracedWith(t, c, nil)
 	skipper := urdr.NewReactor(tr.app, "skipper")
 	urdr.React(skipper, tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
 		return urdr.Skip(errors.New("unlucky"))
@@ -703,7 +634,7 @@ func TestOperationsAreTracedInTheSpanTheyAreCalledIn(t *testing.T) {
 	}
 	// The reaction it ran again is in the command's trace, linked to it.
 	tr.spanWhere(t, "urdr.react skipper", func(s sdktrace.ReadOnlySpan) bool { return linksTo(s, retry.SpanContext()) })
-	if onRedis() && storeKind() == "" {
+	if leased {
 		// Waiting for a reaction in progress takes the partition's lease.
 		for _, name := range []string{"urdr.lease.acquire", "urdr.lease.release"} {
 			tr.spanWhere(t, name, func(s sdktrace.ReadOnlySpan) bool { return s.Parent().SpanID() == retry.SpanContext().SpanID() })

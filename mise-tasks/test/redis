@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Runs coord/redis's and publish/redis's tests, and urdr's own tests with coord/redis's Signal and Leases in place of the adapters' own, on the PostgreSQL adapter and on MySQL: the part of test that needs Redis, by itself"
-#USAGE arg "[stores]..." help="the stores to test, as URDR_TEST_STORE names them; postgres-redis and mysql-redis by default"
+#MISE description="Runs coord/redis's and publish/redis's tests: the part of test that needs Redis, by itself"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 cd "$root"
@@ -11,9 +10,3 @@ if [ -z "${URDR_TEST_REDIS_URL:-}" ] && ! command -v redis-server >/dev/null; th
     exit 1
 fi
 go test ./coord/redis/... ./publish/redis/...
-if [ $# -eq 0 ]; then
-    set -- postgres-redis mysql-redis
-fi
-for store in "$@"; do
-    URDR_TEST_STORE="$store" go test ./tests
-done

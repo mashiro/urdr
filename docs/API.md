@@ -1297,6 +1297,14 @@ It returns nil once the broker has every message, keeps the messages of
 one key in order, and is called again with the same messages after an
 error; the relay calls it from one goroutine for each partition.
 
+Package `publish/publishtest` tests one: `publishtest.TestPublisher(t,
+makeBroker)` publishes to the `Broker` that makeBroker returns (the
+`Publisher`, and `Read`, which returns the first n messages a consumer of
+the topic gets) and checks that each key's messages stay in order,
+that goroutines can publish keys of their own at once, that messages
+published again keep their ids, and that `Publish` ends with its context.
+`publish/kafka`'s and `publish/redis`'s tests run it.
+
 ## 8. Changing events and snapshots
 
 **Changing an event's shape** beyond what proto allows (splitting a field,
@@ -2363,6 +2371,9 @@ with `coord/redis`; `publish`, publishing the events to a broker, with
 | `github.com/mashiro/urdr/store` | The adapter contract, the database that holds the events: `Store`, its components (`Database`, `Events`, `Log`, `Followers`, `Rebuild`, `Overview`, `Timers`, `RequestQueue`, `Notices`) and the types they exchange, `Collect`; and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
 | `github.com/mashiro/urdr/coord` | What an adapter may take from another service: `Signal` and `Leases` with `Lease`, and `Notice` (`NoticeListening`, `NoticeEvents`, …) with `ParseNotice`. They cost latency or work done twice when they fail, never correctness |
 | `github.com/mashiro/urdr/publish` | What a relay publishes with (§7): `Publisher`, `Message`, `Header`, and the headers' names (`HeaderID`, `HeaderStreamType`, `HeaderEvent`, `HeaderTraceparent`). Publishing is at least once, a stream's events in order |
+| `github.com/mashiro/urdr/store/storetest` | The adapter contract's tests, which every adapter's tests run (§13): `TestStore`, `Database` |
+| `github.com/mashiro/urdr/coord/coordtest` | A Signal's and Leases' tests (`TestSignal`, `TestLeases`), and the ones that fail, for testing what is given them (§13): `LostSignal`, `DownSignal`, `SharedLeases`, `DownLeases`, `HeldLeases`, `RevokedLeases` with `NewRevokedLeases`, `ErrDown` |
+| `github.com/mashiro/urdr/publish/publishtest` | A Publisher's tests (§7): `TestPublisher`, `Broker` |
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `WithActor`, `WithIDs`, `React`, `Reacted`, `ReactOption`, `Rejecting`, `Sent`, `ThenSent`, `Scheduled`, `Canceled`, `Run`, `RunContext`, `Settle` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode`, `IdempotencyKey` |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
@@ -2386,7 +2397,7 @@ with `coord/redis`; `publish`, publishing the events to a broker, with
 | `github.com/mashiro/urdr/publish/kafka` | A `publish.Publisher` to a Kafka topic (twmb/franz-go): `New` |
 | `github.com/mashiro/urdr/publish/redis` | A `publish.Publisher` to a Redis stream (redis/go-redis v9), imported under another name beside go-redis (`urdrredis`): `New`, `Option`, `WithMaxLen`, and the entries' fields (`FieldID`, `FieldKey`, `FieldValue`) |
 | `github.com/mashiro/urdr/otel` | The OpenTelemetry extension, imported under another name beside OpenTelemetry's `otel` (`urdrotel`): `New` and its options (§9), with the SDK and exporters |
-| `github.com/mashiro/urdr/tests` | The `urdr` package's tests, on every adapter |
+| `github.com/mashiro/urdr/tests` | The `urdr` package's tests, on the PostgreSQL adapter; the crash tests on every adapter |
 | `github.com/mashiro/urdr/examples/cart` | The shopping-cart example |
 
 An application imports `github.com/mashiro/urdr` and the adapter it uses,
@@ -2503,6 +2514,57 @@ those bytes; replay does not need the detail message types registered.
 `Migrate` converts existing code/message outcomes to this format in the
 same transaction, preserving command IDs and their original outcomes.
 
+### Testing an adapter
+
+Package `store/storetest` holds the contract's tests, as `testing/fstest`
+holds a file system's. An adapter's tests run them on its database:
+
+```go
+func TestStore(t *testing.T) {
+	storetest.TestStore(t, func(t *testing.T) storetest.Database {
+		pool := postgrestest.Pool(t)
+		return storetest.Database{
+			Open: func() store.Store { return postgres.New(pool) },
+			OpenWith: func(signal coord.Signal, leases coord.Leases) store.Store {
+				var opts []postgres.Option
+				if signal != nil {
+					opts = append(opts, postgres.WithSignal(signal))
+				}
+				if leases != nil {
+					opts = append(opts, postgres.WithLeases(leases))
+				}
+				return postgres.New(pool, opts...)
+			},
+			Lapse: func() { /* make the claims in the tables run out */ },
+		}
+	})
+}
+```
+
+The function returns an empty database of the test's own each time it is
+called, and `Open` opens it as another process would. `OpenWith` is for
+an adapter that takes a Signal and Leases (a nil one leaves its own), `Lapse` makes the claims on
+scheduled commands and requests run out, since the contract has no clock
+to turn, and `OneProcess` says that the adapter is for one process
+(`store/sqlite`); the tests that need what is not given are skipped.
+`TestStore` runs one subtest for each thing the contract says, grouped by
+component (`go test -run 'TestStore/Timers/TheLastTimerChangeWins'`):
+versions that are compared and set and concurrent appends of which one
+wins, command outcomes recorded once, the log's order, a late commit that
+is not passed over, positions that move only forward, failures, retries
+and skips, a rebuild that is seen whole or not at all, claims on
+scheduled commands and requests taken once, the last change to a timer
+winning, notices, and, with `OpenWith`, that a Signal that loses every
+notice, Leases that every process holds and Leases that fail only delay.
+`store/postgres`, `store/sql` (with PostgreSQL's dialect), `store/mysql`
+and `store/sqlite` run it, beside the tests of what only each does.
+
+The `urdr` package's tests (`tests/`) run on one adapter, PostgreSQL's:
+they test what urdr does with a store that keeps the contract, so
+behaviour that depends on the database is tested in `storetest` or in
+the adapter's package. The crash tests (`tests/crash_test.go`) are the
+exception, and kill a process on every adapter.
+
 ### Signal and leases
 
 Two parts of an adapter work outside its database's transactions, and an
@@ -2606,14 +2668,23 @@ because a statement sees the database as it was when it began: taken
 inside the position's statement, it would be waited for without seeing
 the failure its holder then records.
 
-Tests: `tests/components_test.go` runs the application with a Signal
-that loses every notice and one that fails, with Leases that give every
-process every lease, Leases that fail, Leases that are never free and a
-lease that is lost, and has two stores that both hold a reactor's lease
-react to the same events at once, alone and against `ReportFailure`,
-`SkipReaction` and `Seed`, on PostgreSQL, the default adapter and MySQL;
-`coord/redis`'s tests run against a Redis server, and against a server
-that accepts connections and never answers.
+Tests: package `coord/coordtest` tests a Signal and Leases, the
+adapters' own or another service's: `coordtest.TestSignal(t,
+makeSignals)` takes two Signals of two processes on one service and
+checks that a notice published reaches every process once, that every
+notice is carried, and that `Listen` ends with its context and tells
+nothing afterwards; `coordtest.TestLeases(t, makeLeases)` that a lease is
+one holder's until it is released. `coord/redis`'s tests run both
+against a Redis server, and its own against a server that accepts
+connections and never answers; `store/postgres` runs `TestSignal` on its
+`NOTIFY`. The package also has the ones that fail: `LostSignal` loses
+every notice, `DownSignal` and `DownLeases` fail with `ErrDown`,
+`SharedLeases` gives every process every lease, `HeldLeases` are never
+free, and `RevokedLeases` gives a lease that is lost when the test says
+(`Revoke`). `storetest` gives them to each adapter that takes them and
+has two stores that both hold a reactor's lease react to the same events
+at once, alone and against `ReportFailure`, `SkipReaction` and `Seed`;
+`tests/components_test.go` runs the application with them.
 
 ### The default adapter
 

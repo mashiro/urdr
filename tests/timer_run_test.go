@@ -59,30 +59,6 @@ func fireNext(t *testing.T, f *fixture, account string) {
 	eventually(t, "the command scheduled next runs", func() bool { return f.balance(t, account) == 1 })
 }
 
-// claimNow makes the scheduled command with the key due at once and
-// claims it, as a process about to run it does.
-func claimNow(t *testing.T, s store.Store, key string) store.Scheduled {
-	t.Helper()
-	var past any = time.Now().Add(-time.Second)
-	if microTimes() {
-		past = time.Now().Add(-time.Second).UnixMicro()
-	}
-	if _, err := s.DB().ExecContext(t.Context(), `UPDATE urdr_schedule SET retry_at = $1 WHERE `+keyColumn()+` = $2`, past, key); err != nil {
-		t.Fatal(err)
-	}
-	due, _, err := s.Due(t.Context(), 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, sc := range due {
-		if sc.Key == key {
-			return sc
-		}
-	}
-	t.Fatalf("%s is not due", key)
-	return store.Scheduled{}
-}
-
 // scheduledKey returns the command scheduled under the key, if any.
 func scheduledKey(t *testing.T, s store.Store, key string) (store.Scheduled, bool) {
 	t.Helper()
@@ -228,35 +204,3 @@ func amountLimited(t *testing.T, sc store.Scheduled) int64 {
 }
 
 const bonusTimer = "bonus/urdrtest.v1.LimitedDepositRequest/bonus"
-
-// A process whose claim on a scheduled command ran out, while another
-// process claimed it, neither clears nor puts off the command when its run
-// ends: the process holding the claim does.
-func TestARunWhoseClaimRanOutLeavesTheCommandAlone(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	f := newFixture(t)
-	f.migrate(t)
-	s := f.another()
-	if err := s.Schedule(ctx, store.Scheduled{Key: "k", Command: "x.v1.Do", Data: []byte{}, Due: time.Now().Add(-time.Minute)}); err != nil {
-		t.Fatal(err)
-	}
-	first := claimNow(t, s, "k")
-	second := claimNow(t, s, "k")
-	if err := s.Done(ctx, first); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.PutOff(ctx, first); err != nil {
-		t.Fatal(err)
-	}
-	sc, ok := scheduledKey(t, s, "k")
-	if !ok || sc.Attempts != 0 || !sc.Next.Equal(second.Claim) {
-		t.Fatalf("command = %+v (scheduled %v), want it as the second claim left it", sc, ok)
-	}
-	if err := s.Done(ctx, second); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := scheduledKey(t, s, "k"); ok {
-		t.Error("the second claim's Done left the command scheduled")
-	}
-}

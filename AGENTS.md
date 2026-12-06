@@ -46,11 +46,11 @@ they are scripts in `mise-tasks/`.
 
 - `mise run check`: everything (lint, generated-code check, breaking-change
   check, tests). Run it before calling a change done.
-- `mise run test [packages]`: runs `go test ./...`, then `./tests` again
-  with `URDR_TEST_STORE=sqlite`, `sql-postgres` (the default adapter,
-  `store/sql`, on PostgreSQL), `mysql`, and `postgres-redis` and
-  `mysql-redis` (the adapter with `coord/redis`'s Signal and Leases in
-  place of its own). `postgrestest` starts a pgmem
+- `mise run test [packages]`: runs `go test ./...`, once. Each adapter's
+  package runs its contract's tests (`store/storetest`,
+  `coord/coordtest`, `publish/publishtest`) beside its own, and the
+  `urdr` package's tests, in `tests/`, run on the PostgreSQL adapter.
+  `postgrestest` starts a pgmem
   server (PostgreSQL in memory) in each test binary that uses it, so plain
   `go test` works too; with `URDR_TEST_POSTGRES_URL` set it uses that
   server instead. `mysqltest` starts a throwaway `mysqld` (from `PATH`,
@@ -61,10 +61,8 @@ they are scripts in `mise-tasks/`.
   `coord/redis`'s and `publish/redis`'s own tests are skipped, so that a
   plain `go test ./...` needs no Redis; `mise run test` fails instead, so `check` and CI
   always run them.
-- `mise run test:redis [stores]`: only the part of `test` that needs
-  Redis: `coord/redis`'s and `publish/redis`'s tests, and `./tests` with
-  `URDR_TEST_STORE=postgres-redis` and `mysql-redis`, or with the stores
-  named (`sql-postgres-redis` works too).
+- `mise run test:redis`: only the part of `test` that needs Redis:
+  `coord/redis`'s and `publish/redis`'s tests.
 - `mise run bench [flags]`: runs the benchmarks of urdr's main paths
   (`tests/bench_test.go`) on PostgreSQL and on SQLite, each as a
   sub-benchmark. `test` and `check` do not run them.
@@ -115,7 +113,9 @@ The repository is one Go module, `github.com/mashiro/urdr`, tagged
     (`store/postgres`, `store/sql`, as `image/png`).
   - A test helper for a package X is `X/Xtest`, under it
     (`store/postgres/postgrestest`, as `net/http/httptest`); `urdrtest`
-    is the root package's.
+    is the root package's. A contract's is the tests every
+    implementation runs (`store/storetest`, `coord/coordtest`,
+    `publish/publishtest`, as `testing/fstest`).
   - A back channel between tests and the code is `internal/test<what>`
     (`internal/testreact`, as the standard library's `internal/testlog`).
   - A name may be that of a package used beside it (go-redis's `redis`,
@@ -134,8 +134,8 @@ The repository is one Go module, `github.com/mashiro/urdr`, tagged
   application also uses. Keep heavy dependencies in the packages that
   need them, never in `urdr` itself, `store`, `coord` or `publish`
   (`publish`'s test checks it).
-- The `urdr` package's tests are in `tests/`, which runs them on every
-  adapter; `cmd/protoc-gen-urdr`'s tests use `testdata/proto`.
+- The `urdr` package's tests are in `tests/`, which runs them on the
+  PostgreSQL adapter; `cmd/protoc-gen-urdr`'s tests use `testdata/proto`.
 - After a dependency changes, run `mise run tidy`.
 
 ## Generated code
@@ -189,12 +189,21 @@ These rules are in docs/API.md; keep new API consistent with them:
   `cmd/protoc-gen-urdr` when the generated code is affected, and
   `examples/cart` so that it still uses the API as documented, and the
   `urdr new` templates (`cmd/urdr/starter`) when what they use changes.
-- Behaviour that touches the database is tested on every adapter: the
-  `urdr` package's tests, in `tests/`, run on PostgreSQL, on SQLite, and
-  on the default adapter with PostgreSQL and with MySQL (see `testStore`
-  in `tests/account_test.go`; the tests' SQL is PostgreSQL's, which
-  `tests/mysql_test.go` rewrites for MySQL), and each adapter has its own
-  tests. `mysqltest` gives each test its own database, as `postgrestest`
+- What a contract promises is tested by the contract's test package,
+  which every implementation runs in its own tests: `store/storetest`
+  (`TestStore`) for a `store.Store`, `coord/coordtest` (`TestSignal`,
+  `TestLeases`) for a Signal and Leases, `publish/publishtest`
+  (`TestPublisher`) for a Publisher. Behaviour that depends on the
+  database goes there, so that every adapter is held to it, or into the
+  adapter's own tests when only that adapter does it. The `urdr`
+  package's tests, in `tests/`, are of what urdr does with a store that
+  keeps the contract, and run once, on the PostgreSQL adapter (see
+  `testStore` in `tests/account_test.go`); do not run them again on
+  another adapter or with another Signal and Leases to cover those. The
+  exceptions are named for what they are: the crash tests
+  (`tests/crash_test.go`) kill a process on every adapter, and
+  `tests/sqlite_test.go` holds what needs an application on SQLite.
+  `mysqltest` gives each test its own database, as `postgrestest`
   does. `postgrestest.Pool` gives each test its own database, so tests call
   `t.Parallel()`. A test whose `Run` needs more connections than the
   default 8 (reactors in partitions) passes `postgrestest.MaxConns`.
@@ -208,7 +217,8 @@ These rules are in docs/API.md; keep new API consistent with them:
   records its position in the database only after the Publisher took
   the events, so a broker gets them at least once and decides nothing.
   A change that relies on either for more than that is a bug;
-  `tests/components_test.go` runs the application with ones that fail.
+  `store/storetest` runs each adapter, and `tests/components_test.go`
+  the application, with ones that fail (`coord/coordtest`'s).
 - Tests of background work use `urdrtest.Run` and `urdrtest.Settle`
   instead of sleeping.
 - Keep `mise run check` passing: lint, formatting, generated code and

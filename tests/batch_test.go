@@ -105,13 +105,11 @@ func TestBatchHandlersGetRunsUpToAnotherHandledStreamType(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	want := []string{"account [1 2]", "savings 10", "account [3]"}
-	if !onSQLite() {
-		// PostgreSQL may hold back the later events (another test's
-		// transaction being open), so the batches vary; the runs split
-		// at the savings event all the same.
-		if slices.Equal(calls, []string{"account [1]", "account [2]", "savings 10", "account [3]"}) {
-			want = calls
-		}
+	// PostgreSQL may hold back the later events (another test's
+	// transaction being open), so the batches vary; the runs split at
+	// the savings event all the same.
+	if slices.Equal(calls, []string{"account [1]", "account [2]", "savings 10", "account [3]"}) {
+		want = calls
 	}
 	if !slices.Equal(calls, want) {
 		t.Errorf("calls = %q, want %q", calls, want)
@@ -162,16 +160,14 @@ func TestAFailingBatchIsAppliedAgainFromItsFirstEvent(t *testing.T) {
 	// test's transaction being open), so the batches vary; the run with 3
 	// is applied again all the same.
 	want := [][]int64{{1}, {2, 3}, {1}, {2, 3}}
-	if !onSQLite() {
-		withThree := 0
-		for _, r := range runs {
-			if slices.Contains(r, 3) {
-				withThree++
-			}
+	withThree := 0
+	for _, r := range runs {
+		if slices.Contains(r, 3) {
+			withThree++
 		}
-		if withThree == 2 && slices.Contains(runs[len(runs)-1], 3) {
-			want = runs
-		}
+	}
+	if withThree == 2 && slices.Contains(runs[len(runs)-1], 3) {
+		want = runs
 	}
 	if !slices.EqualFunc(runs, want, slices.Equal) {
 		t.Errorf("runs = %v, want %v", runs, want)
