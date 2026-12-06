@@ -11,6 +11,12 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # For octocov, which comments on pull requests and reads the
+      # report of main from the repository's artifacts.
+      pull-requests: write
+      actions: read
     env:
       # otelop, a viewer used while developing, is left out so that its
       # releases cannot break CI, and PostgreSQL, which only bench, load
@@ -50,6 +56,9 @@ jobs:
       # The tests start PostgreSQL in memory (pgmem), a throwaway mysqld
       # and a throwaway redis-server, all from mise.toml.
       - run: mise run check
+      # Reports the coverage that the tests wrote to coverage.out
+      # (.octocov.yml).
+      - uses: k1LoW/octocov-action@v1
       - if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
