@@ -20,7 +20,6 @@ import (
 
 	"connectrpc.com/connect/v2"
 
-	"github.com/mashiro/urdr/coord/redis/redistest"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/urdrtest"
 )
@@ -149,12 +148,17 @@ func TestCrashesUnderLoad(t *testing.T) {
 	if rounds == 0 {
 		t.Skip("mise run crash runs it")
 	}
-	t.Parallel()
-	c := newCrashed(t)
+	// One adapter after another: each round's time is the load's.
+	for _, kind := range crashStores {
+		t.Run(kind, func(t *testing.T) { crashesUnderLoad(t, newCrashed(t, kind), rounds) })
+	}
+}
+
+func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 	logPath := filepath.Join(t.TempDir(), "commands")
 	for round := range rounds {
 		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^$")
-		cmd.Env = append(os.Environ(), envCrashAt+"="+crashUnderLoad, envCrashDB+"="+c.dsn, envCrashMails+"="+c.mails, redistest.EnvURL+"="+c.redisURL, envRedisPrefix+"="+c.redisPrefix,
+		cmd.Env = append(os.Environ(), envCrashAt+"="+crashUnderLoad, envCrashStore+"="+c.kind, envCrashDB+"="+c.dsn, envCrashMails+"="+c.mails,
 			envCrashRound+"="+strconv.Itoa(round), envCrashLog+"="+logPath)
 		var out strings.Builder
 		cmd.Stdout, cmd.Stderr = &out, &out
@@ -236,7 +240,7 @@ func TestCrashesUnderLoad(t *testing.T) {
 		AND NOT EXISTS (SELECT 1 FROM urdr_events e WHERE e.position = c.position)`); n != 0 {
 		t.Errorf("%d accepted outcomes name no event", n)
 	}
-	if n := c.count(t, `SELECT count(*) FROM urdr_commands WHERE `+keyColumn()+` LIKE 'app/%'`); n != len(sent) {
+	if n := c.count(t, `SELECT count(*) FROM urdr_commands WHERE `+c.keyColumn()+` LIKE 'app/%'`); n != len(sent) {
 		t.Errorf("%d outcomes of the load's commands, want %d", n, len(sent))
 	}
 	if n := c.count(t, `SELECT (SELECT count(*) FROM urdr_failures) + (SELECT count(*) FROM urdr_skipped)`); n != 0 {
@@ -290,7 +294,7 @@ func TestCrashesUnderLoad(t *testing.T) {
 // every follower's position and the passed-over events' order.
 func (c *crashed) logPassedOver(t *testing.T, positions []uint64) {
 	t.Helper()
-	sqlite := onSQLite()
+	sqlite := c.kind == crashSQLite
 	dump := func(query string, args ...any) {
 		rows, err := c.db.QueryContext(t.Context(), query, args...)
 		if err != nil {
@@ -321,7 +325,7 @@ func (c *crashed) logPassedOver(t *testing.T, positions []uint64) {
 	switch {
 	case sqlite:
 		dump(`SELECT name, position FROM urdr_projections ORDER BY name`)
-	case onDefault():
+	case c.onDefault():
 		dump(`SELECT name, seq, position FROM urdr_projections ORDER BY name`)
 		dump(`SELECT * FROM urdr_log`)
 	default:
@@ -338,8 +342,8 @@ func (c *crashed) logPassedOver(t *testing.T, positions []uint64) {
 		switch {
 		case sqlite:
 			dump(`SELECT position, stream_type, stream_id, version, recorded_at FROM urdr_events WHERE position = ?`, int64(p))
-		case onDefault():
-			dump(`SELECT position, seq, stream_type, stream_id, version, recorded_at FROM urdr_events WHERE position = $1`, int64(p))
+		case c.onDefault():
+			dump(c.q(`SELECT position, seq, stream_type, stream_id, version, recorded_at FROM urdr_events WHERE position = $1`), int64(p))
 		default:
 			dump(`SELECT position, tx_id::text, stream_type, stream_id, version, recorded_at FROM urdr_events WHERE position = $1`, int64(p))
 		}

@@ -4,20 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"path/filepath"
 	"testing"
 
 	"connectrpc.com/connect/v2"
-	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/store"
-	"github.com/mashiro/urdr/store/mysql"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
-	urdrsql "github.com/mashiro/urdr/store/sql"
-	"github.com/mashiro/urdr/store/sqlite/sqlitetest"
 )
 
 // Account is the domain urdr's tests run on.
@@ -73,33 +68,17 @@ func (a Account) Withdraw(_ context.Context, cmd *testv1.WithdrawRequest) ([]*te
 }
 
 // testStore returns a fresh database for the test, and a way to open
-// stores on it, as URDR_TEST_STORE says: SQLite (sqlite), the default
-// adapter on PostgreSQL (sql-postgres) or on MySQL (mysql), else the
-// PostgreSQL adapter; with -redis after it, with coord/redis's Signal and
-// Leases.
+// stores on it: the PostgreSQL adapter's (see store_test.go).
 func testStore(t *testing.T, opts ...postgrestest.Option) (*sql.DB, func() store.Store) {
 	t.Helper()
-	return testStoreWith(t, testComponents(t), opts...)
+	return testStoreWith(t, own, opts...)
 }
 
-// testStoreWith is testStore with the stores' Signal and Leases, which
-// the SQLite adapter does not take.
+// testStoreWith is testStore with the stores' Signal and Leases.
 func testStoreWith(t *testing.T, c components, opts ...postgrestest.Option) (*sql.DB, func() store.Store) {
 	t.Helper()
-	switch storeKind() {
-	case "sqlite":
-		path := filepath.Join(t.TempDir(), "urdr.db")
-		return sqlitetest.Open(t, path).DB(), func() store.Store { return sqlitetest.Open(t, path) }
-	case "sql-postgres":
-		db := stdlib.OpenDBFromPool(postgrestest.Pool(t, opts...))
-		t.Cleanup(func() { _ = db.Close() })
-		return db, func() store.Store { return urdrsql.New(db, postgres.Dialect, c.urdrsql()...) }
-	case "mysql":
-		db := mysqlDB(t, opts...)
-		return db, func() store.Store { return mysql.New(db, c.urdrsql()...) }
-	}
 	pool := postgrestest.Pool(t, opts...)
-	return postgres.New(pool).DB(), func() store.Store { return postgres.New(pool, c.postgres()...) }
+	return postgres.New(pool).DB(), func() store.Store { return postgres.New(pool, c.options()...) }
 }
 
 // fixture is an app on a fresh database with the account stream, its
@@ -124,13 +103,20 @@ func newFixture(t *testing.T, opts ...urdr.Option) *fixture {
 // whose Run needs more connections than the default pool has.
 func newFixtureOn(t *testing.T, pgOpts []postgrestest.Option, opts ...urdr.Option) *fixture {
 	t.Helper()
-	return newFixtureWith(t, testComponents(t), pgOpts, opts...)
+	return newFixtureWith(t, own, pgOpts, opts...)
 }
 
 // newFixtureWith is newFixtureOn with the stores' Signal and Leases.
 func newFixtureWith(t *testing.T, c components, pgOpts []postgrestest.Option, opts ...urdr.Option) *fixture {
 	t.Helper()
 	db, another := testStoreWith(t, c, pgOpts...)
+	return newFixtureFor(db, another, opts...)
+}
+
+// newFixtureFor is the fixture on the database db is a connection to,
+// which another opens. The tests of what only SQLite does
+// (sqlite_test.go) use it.
+func newFixtureFor(db *sql.DB, another func() store.Store, opts ...urdr.Option) *fixture {
 	app := urdr.New(another(), opts...)
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	urdr.On(urdr.NewInline(app, "balances"), accounts, projectBalances)
@@ -148,6 +134,22 @@ func newFixtureWith(t *testing.T, c components, pgOpts []postgrestest.Option, op
 		// expects.
 		withdraw: testv1.NewAccountServiceWithdrawCommand(accounts, Account.Withdraw),
 	}
+}
+
+// readable waits until the log has n events to read. On PostgreSQL a
+// transaction open elsewhere on the server (another test's) holds
+// committed events back from the log's readers for a moment; a test
+// that counts on what one read of the log returns waits for them first.
+func (f *fixture) readable(t *testing.T, n int) {
+	t.Helper()
+	log := f.another()
+	eventually(t, "the log has the events to read", func() bool {
+		records, _, err := log.ReadAfter(t.Context(), 0, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(records) >= n
+	})
 }
 
 const balancesTable = `CREATE TABLE balances (account_id text PRIMARY KEY, balance bigint NOT NULL)`

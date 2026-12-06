@@ -14,7 +14,6 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/store"
 )
 
 const emailsTable = `CREATE TABLE emails (email text PRIMARY KEY, account_id text NOT NULL)`
@@ -374,46 +373,5 @@ func TestOnEventAppliesOnlyItsEvent(t *testing.T) {
 	}
 	if n != 1 || email != "a@example.com" {
 		t.Errorf("emails = %d (%q), want the opening's only", n, email)
-	}
-}
-
-func TestAdvancePassesTheTablesVersionWithTheEvents(t *testing.T) {
-	t.Parallel()
-	ctx := awaitCtx(t)
-	f := newFixture(t)
-	f.migrate(t)
-	s := f.another()
-	// advance reads one event, reporting the version apply was passed.
-	advance := func(versioned bool) *store.ProjectionVersion {
-		t.Helper()
-		var got *store.ProjectionVersion
-		// Running transactions may hold the event back for a while.
-		eventually(t, "the projection passes an event", func() bool {
-			n, _, err := s.Advance(ctx, "p", 1, versioned, func(_ context.Context, _ *sql.Tx, _ []store.Record, v *store.ProjectionVersion) error {
-				got = v
-				return nil
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return n == 1
-		})
-		return got
-	}
-	deposits(t, f, 1, 2)
-	if got := advance(true); got != nil {
-		t.Errorf("the version with none recorded = %+v, want nil", got)
-	}
-	want := store.ProjectionVersion{Version: 3, Digest: "abc"}
-	if err := s.Reset(ctx, "p", nil, func(ctx context.Context, tx *sql.Tx) error {
-		return s.SetProjectionVersion(ctx, tx, "p", want)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if got := advance(true); got == nil || *got != want {
-		t.Errorf("the version = %+v, want %+v", got, want)
-	}
-	if got := advance(false); got != nil {
-		t.Errorf("the version of a projection without one = %+v, want nil", got)
 	}
 }

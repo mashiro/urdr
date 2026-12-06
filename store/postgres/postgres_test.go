@@ -17,6 +17,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/coord"
+	"github.com/mashiro/urdr/coord/coordtest"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
@@ -113,26 +114,6 @@ func TestBackgroundProjectionDoesNotSkipALateCommit(t *testing.T) {
 	}
 	if got, want := seenSnapshot(), []uint64{latePosition, res.Position}; !slices.Equal(got, want) {
 		t.Errorf("seen = %v, want %v", got, want)
-	}
-}
-
-func TestMigrateIsSafeToRunTwiceAtOnce(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := postgrestest.Pool(t)
-	var wg sync.WaitGroup
-	errs := make([]error, 2)
-	for i := range errs {
-		wg.Go(func() { errs[i] = postgres.New(pool).Migrate(ctx, nil) })
-	}
-	wg.Wait()
-	for _, err := range errs {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := postgres.New(pool).Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -372,92 +353,6 @@ func TestListenNoticesAnUnannouncedCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	want(coord.NoticeListening)
-}
-
-// A transaction that rolls back announces nothing.
-func TestListenHearsNothingOfARollback(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	s := postgres.New(postgrestest.Pool(t))
-	if err := s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	notices := make(chan coord.Notice, 64)
-	go func() { _ = s.Listen(ctx, func(n coord.Notice) { notices <- n }) }()
-	if n := <-notices; n != coord.NoticeListening {
-		t.Fatalf("first notice %v", n)
-	}
-	ref := store.StreamRef{Type: "account", ID: "1"}
-	failed := errors.New("inline projection failed")
-	if _, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Events: []store.NewEvent{{Case: "deposited", Data: []byte{}}}}}},
-		func(context.Context, *sql.Tx, []store.Record) error { return failed }); !errors.Is(err, failed) {
-		t.Fatalf("Append = %v, want the inline projection's error", err)
-	}
-	select {
-	case n := <-notices:
-		if n == coord.NoticeEvents {
-			t.Fatal("a rolled back append announced its events")
-		}
-	case <-time.After(200 * time.Millisecond):
-	}
-}
-
-func TestAPutOffCommandWaitsAndDoesNotHoldUpTheOthers(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	s := postgres.New(postgrestest.Pool(t))
-	if err := s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	past := time.Now().Add(-time.Hour)
-	if err := s.Schedule(ctx, store.Scheduled{Key: "failing", Command: "c", Data: []byte{}, Due: past}); err != nil {
-		t.Fatal(err)
-	}
-	failing, _, err := s.Due(ctx, 10)
-	if err != nil || len(failing) != 1 {
-		t.Fatalf("due = %v, %v; want the failing command", failing, err)
-	}
-	if err := s.Schedule(ctx, store.Scheduled{Key: "fine", Command: "c", Data: []byte{}, Due: past}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.PutOff(ctx, failing[0]); err != nil {
-		t.Fatal(err)
-	}
-	due, next, err := s.Due(ctx, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(due) != 1 || due[0].Key != "fine" {
-		t.Errorf("due = %v, want only the command not put off", due)
-	}
-	if next <= 0 || next > 2*time.Second {
-		t.Errorf("next due in %v, want the put-off command within a couple of seconds", next)
-	}
-}
-
-func TestDueClaimsWhatItReturns(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	s := postgres.New(postgrestest.Pool(t))
-	if err := s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Schedule(ctx, store.Scheduled{Key: "k", Command: "c", Data: []byte{}, Due: time.Now().Add(-time.Hour)}); err != nil {
-		t.Fatal(err)
-	}
-	first, _, err := s.Due(ctx, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Another process asking now gets nothing.
-	second, _, err := s.Due(ctx, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(first) != 1 || len(second) != 0 {
-		t.Errorf("due = %d then %d, want 1 then 0", len(first), len(second))
-	}
 }
 
 func TestPurgeDeletesExpiredCommandIDs(t *testing.T) {
@@ -834,5 +729,131 @@ func TestTimerChangesAreOrderedAsReactorsReadEvents(t *testing.T) {
 	}
 	if key != "later" {
 		t.Errorf("the timer holds %q, want the later change", key)
+	}
+}
+
+// A reactor under one of the store's Leases holds no lock of the
+// database while it reacts, and another process that failed on the same
+// event reports its failure just as the first records the event: the
+// two take turns, so that the failure is not left recorded for an event
+// the reactor has passed. The test holds the first's recording back, on
+// the lock of the position's row, to have the report arrive in the
+// middle of it.
+func TestAFailureReportedWhileALeasedReactRecordsIsNotLeftBehind(t *testing.T) {
+	t.Parallel()
+	for _, writes := range []bool{false, true} {
+		t.Run(fmt.Sprintf("writes=%v", writes), func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			pool := postgrestest.Pool(t)
+			leases := postgres.WithLeases(&coordtest.SharedLeases{})
+			a, b := postgres.New(pool, leases), postgres.New(pool, leases)
+			if err := a.Migrate(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := a.DB().ExecContext(ctx, `CREATE TABLE reacted (position bigint NOT NULL)`); err != nil {
+				t.Fatal(err)
+			}
+			var positions []uint64
+			for i := range uint64(2) {
+				records, err := a.Append(ctx, store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "account", ID: "1"}, Expected: i,
+					Events: []store.NewEvent{{Case: "deposited", Data: []byte{}}}}}},
+					func(context.Context, *sql.Tx, []store.Record) error { return nil })
+				if err != nil {
+					t.Fatal(err)
+				}
+				positions = append(positions, records[0].Position)
+			}
+			one := func(context.Context, []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+				return 1, nil, nil
+			}
+			// The position has its row, which the test locks. A
+			// transaction running elsewhere on the server can hold the
+			// events back for a moment.
+			for {
+				_, done, _, err := a.React(ctx, "racer", 1, one)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if done == 1 {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			for {
+				records, _, err := a.ReadAfter(ctx, 0, 10)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(records) == 2 {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			row, err := a.DB().BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = row.Rollback() }()
+			if _, err := row.ExecContext(ctx, `SELECT name FROM urdr_projections WHERE name = $1 FOR UPDATE`, "racer"); err != nil {
+				t.Fatal(err)
+			}
+
+			reacted := make(chan struct{})
+			recorded := make(chan error, 1)
+			go func() {
+				_, _, _, err := b.React(ctx, "racer", 100, func(_ context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+					defer close(reacted)
+					if !writes {
+						return len(records), nil, nil
+					}
+					return len(records), func(ctx context.Context, tx *sql.Tx) error {
+						_, err := tx.ExecContext(ctx, `INSERT INTO reacted (position) VALUES ($1)`, int64(records[0].Position))
+						return err
+					}, nil
+				})
+				recorded <- err
+			}()
+			select {
+			case <-reacted:
+			case err := <-recorded:
+				t.Fatalf("React returned %v before it reacted", err)
+			case <-time.After(20 * time.Second):
+				t.Fatal("React did not react to the events")
+			}
+			// The recording waits for the row.
+			select {
+			case err := <-recorded:
+				t.Fatalf("React recorded while the position's row was locked: %v", err)
+			case <-time.After(300 * time.Millisecond):
+			}
+			reported := make(chan error, 1)
+			go func() {
+				_, err := a.ReportFailure(ctx, store.Failure{Name: "racer", Position: positions[1], Error: "boom"})
+				reported <- err
+			}()
+			// Time for the report to be made, if nothing makes it wait.
+			time.Sleep(300 * time.Millisecond)
+			if err := row.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-recorded; err != nil {
+				t.Fatalf("React: %v", err)
+			}
+			if err := <-reported; err != nil {
+				t.Fatalf("ReportFailure: %v", err)
+			}
+			if ok, err := a.Reached(ctx, "racer", positions[1]); err != nil || !ok {
+				t.Fatalf("the reactor has not passed the event: %v, %v", ok, err)
+			}
+			failures, err := a.Failures(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(failures) != 0 {
+				t.Errorf("the reactor is recorded as failing (%+v) on an event it has passed", failures)
+			}
+		})
 	}
 }

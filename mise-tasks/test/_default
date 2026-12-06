@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Runs the tests (or the given packages) on PostgreSQL in memory (pgmem), then urdr's own tests on SQLite, on the default adapter with PostgreSQL, on MySQL, and with coord/redis's Signal and Leases; writes their coverage of urdr's code to coverage.out; go test's cache skips unchanged packages"
+#MISE description="Runs the tests (or the given packages): each adapter's, coord/redis's and each publisher's with its contract's tests (store/storetest, coord/coordtest, publish/publishtest), and urdr's own, in tests/, once, on PostgreSQL in memory (pgmem); writes their coverage of urdr's code to coverage.out; go test's cache skips unchanged packages"
 #USAGE arg "[packages]..." help="the packages to test; all of them by default"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
@@ -11,11 +11,13 @@ if [ -z "${URDR_TEST_REDIS_URL:-}" ] && ! command -v redis-server >/dev/null; th
     exit 1
 fi
 # Every run writes a coverage profile. The tests in ./tests cover the
-# other packages (most of the urdr package's code), so their runs
-# measure the coverage of every package they link (-coverpkg). The other
+# other packages (most of the urdr package's code), so their run
+# measures the coverage of every package it links (-coverpkg). The other
 # packages' tests measure only their own package's: go test with
 # -coverpkg and several packages tests every package again after any
-# package changes, which its cache otherwise spares.
+# package changes, which its cache otherwise spares. An implementation's
+# package runs its contract's tests (store/storetest, coord/coordtest,
+# publish/publishtest) beside its own, so they count for it as they are.
 profiles="$(mktemp -d)"
 trap 'rm -rf "$profiles"' EXIT
 cover() {
@@ -33,22 +35,13 @@ else
     cover packages $(go list ./... | grep -v '/tests$')
     cover tests -coverpkg=./... ./tests
 fi
-# The same tests of the urdr package, on the SQLite adapter.
-URDR_TEST_STORE=sqlite cover sqlite -coverpkg=./... ./tests
-# And on the default adapter (store/sql), with PostgreSQL and with
-# MySQL.
-URDR_TEST_STORE=sql-postgres cover sql-postgres -coverpkg=./... ./tests
-URDR_TEST_STORE=mysql cover mysql -coverpkg=./... ./tests
-# And with coord/redis's Signal and Leases in place of the adapters' own,
-# on the PostgreSQL adapter and on MySQL (coord/redis's and
-# publish/redis's own tests ran with the others above).
-URDR_TEST_STORE=postgres-redis cover postgres-redis -coverpkg=./... ./tests
-URDR_TEST_STORE=mysql-redis cover mysql-redis -coverpkg=./... ./tests
 # One profile of every run, merged as go test merges those of several
 # packages (go tool cover counts a block once however many runs list
-# it), without the generated code and the examples.
+# it), without the generated code, the examples and the contracts'
+# tests, which are tests and not what they test.
 {
     echo "mode: set"
-    tail -q -n +2 "$profiles"/*.out | grep -v -e '/gen/' -e '/examples/'
+    tail -q -n +2 "$profiles"/*.out |
+        grep -v -e '/gen/' -e '/examples/' -e '/storetest/' -e '/coordtest/' -e '/publishtest/'
 } >coverage.out
 go tool cover -func=coverage.out | tail -n 1

@@ -83,7 +83,7 @@ func (s *Store) poll(ctx context.Context) ([]sql.NullString, error) {
 func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 	seen, err := s.poll(ctx)
 	if err != nil {
-		return err
+		return ended(ctx, err)
 	}
 	// What this process's transactions announce, and what the Signal
 	// brought.
@@ -144,7 +144,7 @@ func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 		case <-tick.C:
 			now, err := s.poll(ctx)
 			if err != nil {
-				return err
+				return ended(ctx, err)
 			}
 			var ns []coord.Notice
 			for i, c := range changes {
@@ -163,6 +163,15 @@ func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 			}
 		}
 	}
+}
+
+// ended returns ctx's error once ctx has ended, which is what Listen
+// returns then whatever the failure that told it was, and err otherwise.
+func ended(ctx context.Context, err error) error {
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr
+	}
+	return err
 }
 
 // announce tells the listeners what changed: every process's through the

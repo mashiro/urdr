@@ -7,9 +7,5 @@ root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 export URDR_TEST_POSTGRES_URL="postgres://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable"
 export URDR_TEST_CRASH_ROUNDS="${1:-50}"
 cd "$root"
-status=0
-go test -run '^TestCrashesUnderLoad$' -count=1 -v -timeout 0 ./tests || status=$?
-URDR_TEST_STORE=sqlite go test -run '^TestCrashesUnderLoad$' -count=1 -v -timeout 0 ./tests || status=$?
-URDR_TEST_STORE=sql-postgres go test -run '^TestCrashesUnderLoad$' -count=1 -v -timeout 0 ./tests || status=$?
-URDR_TEST_STORE=mysql go test -run '^TestCrashesUnderLoad$' -count=1 -v -timeout 0 ./tests || status=$?
-exit "$status"
+# The test kills the application on each database in turn.
+go test -run '^TestCrashesUnderLoad$' -count=1 -v -timeout 0 ./tests

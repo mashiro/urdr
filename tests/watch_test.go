@@ -86,12 +86,16 @@ func TestWatchEventsSendsTheLatestEventsThenEachNewOne(t *testing.T) {
 	t.Cleanup(srv.Close)
 	client := adminClientAt(srv.URL)
 
+	// PostgreSQL may hold back the later events for a moment (another
+	// test's transaction being open): the watch begins once the log has
+	// them all, so that the latest 2 are the last two.
+	f.readable(t, 3)
 	stream := watch(t, client, urdrv1.WatchEventsRequest_builder{Latest: 2, StreamTypes: []string{"account"}}.Build())
 	res, err := stream.Receive()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := res.GetEvent().GetEvent().GetPosition(); got != p[1] && onSQLite() {
+	if got := res.GetEvent().GetEvent().GetPosition(); got != p[1] {
 		t.Errorf("the first of the latest 2 is at %d, want %d", got, p[1])
 	}
 	wantWatched(t, stream, p[2])

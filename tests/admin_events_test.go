@@ -106,9 +106,6 @@ func TestAdminServiceGivesNoJSONForFieldsTheUnionDoesNotHave(t *testing.T) {
 	for _, data := range []string{"980601", "1203980601"} {
 		last := deposits(t, f, 1)
 		q := `UPDATE urdr_events SET data = '\x%s'::bytea WHERE position = %d`
-		if onSQLite() || onMySQL() {
-			q = `UPDATE urdr_events SET data = X'%s' WHERE position = %d`
-		}
 		if _, err := f.db.ExecContext(ctx, fmt.Sprintf(q, data, last.Position)); err != nil {
 			t.Fatal(err)
 		}

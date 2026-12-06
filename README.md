@@ -185,8 +185,8 @@ The benchmarks, the load test and the crash test run on that PostgreSQL
 | Task | What it does |
 | --- | --- |
 | `mise run check` | Every check below, in parallel |
-| `mise run test [packages]` | Runs the tests on PostgreSQL in memory (pgmem), then `./tests` again on SQLite, on the default adapter with PostgreSQL, on MySQL (a throwaway `mysqld`), and with `coord/redis`'s Signal and Leases in place of the adapters' own (`URDR_TEST_STORE=postgres-redis`, `mysql-redis`; a throwaway `redis-server`); writes the runs' coverage of urdr's code (generated code and examples left out) to `coverage.out` and prints the total; `go tool cover -html=coverage.out` shows it by line |
-| `mise run test:redis [stores]` | Only the part of `test` that needs Redis: `coord/redis`'s tests, and `./tests` with `coord/redis`'s Signal and Leases (`postgres-redis` and `mysql-redis`, or the stores named) |
+| `mise run test [packages]` | Runs the tests, once: each adapter's with its contract's tests (`store/storetest`, `coord/coordtest`, `publish/publishtest`) on PostgreSQL in memory (pgmem), SQLite, a throwaway `mysqld` and a throwaway `redis-server`, and the `urdr` package's, in `tests/`, on the PostgreSQL adapter; writes the runs' coverage of urdr's code (generated code, examples and the contracts' tests left out) to `coverage.out` and prints the total; `go tool cover -html=coverage.out` shows it by line |
+| `mise run test:redis` | Only the part of `test` that needs Redis: `coord/redis`'s and `publish/redis`'s tests |
 | `mise run bench [flags]` | Runs the benchmarks in `tests/bench_test.go` on the PostgreSQL that `db:up` starts and on SQLite (not part of `check`); flags go to `go test`, e.g. `-bench=Execute -count=6` |
 | `mise run load [postgres\|sqlite] [flags]` | Starts the example on a fresh database of that PostgreSQL and on SQLite (or the one named) and load-tests it over HTTP with k6 (`tests/load/cart.js`; not part of `check`); flags go to `k6 run`, e.g. `-e VUS=1,16 -e DURATION=1m` |
 | `mise run crash [rounds]` | Kills the application again and again (50 times by default) while it runs commands, reactions and timers, on that PostgreSQL (both adapters), on SQLite and on MySQL, then checks that nothing was lost or done twice (`tests/crash_load_test.go`; not part of `check`) |
@@ -238,14 +238,14 @@ the packages under it, as `image/png` is under `image`.
 | Path | Contents |
 | --- | --- |
 | `*.go` | The `urdr` package: the API applications use |
-| `store/` | The adapter contract: the database that holds the events |
+| `store/` | The adapter contract: the database that holds the events, with `storetest`, the contract's tests that every adapter runs |
 | `store/sql/` | The default adapter, in portable SQL for a dialect |
 | `store/postgres/` | The PostgreSQL adapter, with `postgrestest` for tests |
 | `store/mysql/` | The MySQL adapter (the default adapter with MySQL's dialect), with `mysqltest` for tests |
 | `store/sqlite/` | The SQLite adapter, with `sqlitetest` for tests |
-| `coord/` | The contract of what coordinates the processes: a Signal and Leases |
+| `coord/` | The contract of what coordinates the processes: a Signal and Leases, with `coordtest`, their tests and ones that work or fail for tests |
 | `coord/redis/` | A Signal and Leases on Redis for the adapters that take them, with `redistest` for tests |
-| `publish/` | The contract of what publishes the events to a message broker: a Publisher |
+| `publish/` | The contract of what publishes the events to a message broker: a Publisher, with `publishtest`, its tests |
 | `publish/kafka/` | A Publisher to a Kafka topic |
 | `publish/redis/` | A Publisher to a Redis stream |
 | `urdrtest/` | Testing an application: `Decide`, `React`, `Run`, `Settle` |
@@ -260,6 +260,6 @@ the packages under it, as `image/png` is under `image`.
 | `proto/buf/validate/` | protovalidate's `validate.proto` (Apache-2.0), which urdr and applications import |
 | `gen/`, `internal/gen/`, `admin/web/src/gen/`, `admin/dist/` | Generated code (do not edit) |
 | `testdata/proto/` | Protos for urdr's own tests |
-| `tests/` | The `urdr` package's tests and benchmarks, on every adapter; `tests/load/`, the k6 load test of the example |
+| `tests/` | The `urdr` package's tests, on the PostgreSQL adapter, and benchmarks; `tests/load/`, the k6 load test of the example |
 | `examples/cart/` | The example application, with its generated code |
 | `mise-tasks/` | The tasks above |

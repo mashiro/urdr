@@ -304,7 +304,10 @@ const lockPlaceRebuilding = `
 // there is none, which it reports. With rebuilds it also reports whether
 // the projection's new tables wait to be put in place.
 func (s *Store) lockPlace(ctx context.Context, tx *sql.Tx, name string, rebuilds bool) (seq int64, rebuilding, made bool, err error) {
-	for range 2 {
+	// Until the row is there to lock: a reset deletes it, so a
+	// transaction that waited for the row, or for another's insert of
+	// it, may find none again, once for each reset that ran meanwhile.
+	for ctx.Err() == nil {
 		var err error
 		if rebuilds {
 			err = s.row(ctx, tx, lockPlaceRebuilding, name).Scan(&seq, &rebuilding)
@@ -324,7 +327,7 @@ func (s *Store) lockPlace(ctx context.Context, tx *sql.Tx, name string, rebuilds
 		}
 		made = made || n > 0
 	}
-	return 0, false, false, errors.New("store/sql: the follower's row disappeared")
+	return 0, false, false, ctx.Err()
 }
 
 // following runs fn in a transaction that holds the projection's or

@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"net/http/httptest"
 	"slices"
@@ -348,75 +347,6 @@ func TestATimerIsSetAgainByALaterEvent(t *testing.T) {
 	depositsToA(t, f, 10)
 	eventually(t, "the bonus is set and sent again", func() bool { return f.balance(t, "a") == 83 })
 	eventually(t, "nothing is left scheduled", func() bool { return scheduled(t, f) == 0 })
-}
-
-// changeTimer makes a change to a timer, in a transaction of its own.
-func changeTimer(t *testing.T, s store.Store, c store.TimerChange) {
-	t.Helper()
-	// Migrate is the contract's way to run something in a transaction.
-	if err := s.Migrate(context.Background(), func(ctx context.Context, tx *sql.Tx) error {
-		return s.ChangeTimer(ctx, tx, c)
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// What a process running a timer's old command does when it ends, clearing
-// or putting it off, leaves the command that replaced it alone, and does
-// nothing after the timer was canceled.
-func TestAnOldRunLeavesTheTimersNewCommandAlone(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	f := newFixture(t)
-	f.migrate(t)
-	s := f.another()
-	sched := func(key string, due time.Time) *store.Scheduled {
-		return &store.Scheduled{Key: key, Command: "x.v1.Do", Data: []byte(key), Due: due}
-	}
-	changeTimer(t, s, store.TimerChange{Timer: "r/x.v1.Do/t", Position: 1, Schedule: sched("old", time.Now().Add(-time.Minute))})
-	due, _, err := s.Due(ctx, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(due) != 1 || due[0].Key != "old" || due[0].Timer != "r/x.v1.Do/t" {
-		t.Fatalf("due = %+v, want the old command under the timer", due)
-	}
-	// Due already, but not claimed as the old one was.
-	later := time.Now().Add(-time.Second).Truncate(time.Microsecond)
-	changeTimer(t, s, store.TimerChange{Timer: "r/x.v1.Do/t", Position: 2, Schedule: sched("new", later)})
-
-	// Whether the old run fails and is put off or succeeds and is
-	// cleared, it leaves the new command alone.
-	if err := s.PutOff(ctx, due[0]); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Done(ctx, due[0]); err != nil {
-		t.Fatal(err)
-	}
-	got := timers(t, s)["r/x.v1.Do/t"]
-	if got.Key != "new" || got.Attempts != 0 || !got.Next.Equal(later) {
-		t.Errorf("timer = %+v, want the new command due %v, never put off", got, later)
-	}
-
-	// Canceled while the new command runs.
-	if due, _, err = s.Due(ctx, 10); err != nil || len(due) != 1 || due[0].Key != "new" {
-		t.Fatalf("due = %+v, %v; want the new command", due, err)
-	}
-	changeTimer(t, s, store.TimerChange{Timer: "r/x.v1.Do/t", Position: 3})
-	if err := s.PutOff(ctx, due[0]); err != nil {
-		t.Fatal(err)
-	}
-	if got := scheduled(t, f); got != 0 {
-		t.Errorf("scheduled = %d, want the timer canceled", got)
-	}
-	// A change from the cancellation's event again, or from an earlier
-	// one, is ignored.
-	for _, p := range []uint64{3, 2} {
-		changeTimer(t, s, store.TimerChange{Timer: "r/x.v1.Do/t", Position: p, Schedule: sched("again", later)})
-		if got := scheduled(t, f); got != 0 {
-			t.Errorf("scheduled = %d after a change at %d, want it ignored", got, p)
-		}
-	}
 }
 
 func TestATimerNeedsAnID(t *testing.T) {

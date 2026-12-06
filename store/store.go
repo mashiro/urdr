@@ -50,8 +50,8 @@ type Database interface {
 	// Trace sends the adapter's spans to the provider's tracer from then
 	// on: those of the work no request's span is around (the rounds of
 	// projections and reactors that have events to read, the notices
-	// published and those its Signal brings, what else the adapter does
-	// by itself), each the parent of the statements it runs. urdr.New
+	// published, what else the adapter does by itself), each the parent
+	// of the statements it runs. urdr.New
 	// calls it when an extension set the App's tracer provider, with
 	// that provider; an adapter that was not told uses the global
 	// provider. A round that finds nothing to do leaves no span.
@@ -364,8 +364,10 @@ type Timers interface {
 	Done(ctx context.Context, s Scheduled) error
 
 	// PutOff makes a scheduled command that Due returned due again later,
-	// longer after each time it is put off, while Due's claim on it stands,
-	// as Done does.
+	// while Due's claim on it stands, as Done does: a second after the
+	// first time it is put off, and twice as long after each time since,
+	// up to an hour. The delays are what urdr tells an operator a failing
+	// command waits (docs/OPERATIONS.md), so every adapter has the same.
 	PutOff(ctx context.Context, s Scheduled) error
 
 	// Unschedule deletes a scheduled command, whether or not it is claimed.
@@ -427,13 +429,13 @@ type RequestQueue interface {
 type Notices interface {
 	// Listen calls notify with coord.NoticeListening once it is
 	// listening, then with what changed, until ctx ends or the database
-	// fails. It learns of changes from the adapter's Signal and, since a
-	// Signal may lose notices or fail, by looking at the database every so
-	// often as well: a change no notice told of is found then, later. It
-	// is listening once its Signal is, so that a change made after
-	// coord.NoticeListening is told of at once, or after a second when the
-	// Signal is not listening by then: the looks at the database are what
-	// it has until it is.
+	// fails. Once ctx ends it returns ctx's error. It learns of changes
+	// from the adapter's Signal and, since a Signal may lose notices or
+	// fail, by looking at the database every so often as well: a change no
+	// notice told of is found then, later. It is listening once its Signal
+	// is, so that a change made after coord.NoticeListening is told of at
+	// once, or after a second when the Signal is not listening by then: the
+	// looks at the database are what it has until it is.
 	Listen(ctx context.Context, notify func(coord.Notice)) error
 }
 

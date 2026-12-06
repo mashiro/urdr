@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	sqldriver "database/sql/driver"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -381,41 +382,6 @@ func TestReplayPutsTheTablesInPlaceAtOnce(t *testing.T) {
 	}
 	if records, _, err := s.ReadAfter(ctx, 0, 10); err != nil || len(records) != 4 {
 		t.Fatalf("ReadAfter = %d events, %v; want 4", len(records), err)
-	}
-}
-
-// Reset with the projection's tables rebuilds them empty and starts the
-// projection over, in one step.
-func TestResetStartsTheProjectionOver(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	s := migrated(t)
-	for i := range uint64(2) {
-		if _, err := s.Append(ctx, write("a", i), none); err != nil {
-			t.Fatal(err)
-		}
-	}
-	tables := []string{"ledger"}
-	if err := s.Reset(ctx, "ledger", tables, resetLedger(nil, s)); err != nil {
-		t.Fatal(err)
-	}
-	if n, _, err := s.Advance(ctx, "ledger", 10, false, versionless(fillLedger(1))); err != nil || n != 2 {
-		t.Fatalf("Advance = %d, %v", n, err)
-	}
-	if err := s.Reset(ctx, "ledger", tables, resetLedger(nil, s)); err != nil {
-		t.Fatal(err)
-	}
-	if n := count(t, s, `SELECT count(*) FROM ledger`); n != 0 {
-		t.Fatalf("the reset ledger has %d rows", n)
-	}
-	if p, err := s.Progress(ctx, "ledger"); err != nil || p.Position != 0 || p.Behind != 2 {
-		t.Fatalf("progress = %+v, %v; want it started over", p, err)
-	}
-	if n, _, err := s.Advance(ctx, "ledger", 10, false, versionless(fillLedger(2))); err != nil || n != 2 {
-		t.Fatalf("Advance = %d, %v", n, err)
-	}
-	if n := count(t, s, `SELECT count(*) FROM ledger WHERE generation = 2`); n != 2 {
-		t.Fatalf("the ledger has %d rows, want 2", n)
 	}
 }
 
@@ -1200,5 +1166,173 @@ func TestStreamsDoesNotReadTheEvents(t *testing.T) {
 	}
 	if reads > 50 {
 		t.Fatalf("Streams read %d rows for 3 streams of 200 events", reads)
+	}
+}
+
+// IsTransient is true of the database failing for a while, and of
+// nothing it refuses or a handler fails with by itself.
+func TestIsTransientIsTheDatabasesFailuresOnly(t *testing.T) {
+	t.Parallel()
+	s := mysqltest.Open(t)
+	for _, c := range []struct {
+		err  error
+		want bool
+	}{
+		{fmt.Errorf("writing: %w", &driver.MySQLError{Number: 1213}), true}, // deadlock
+		{&driver.MySQLError{Number: 1205}, true},                            // lock wait timeout
+		{&driver.MySQLError{Number: 1040}, true},                            // too many connections
+		{&driver.MySQLError{Number: 1053}, true},                            // the server is shutting down
+		{fmt.Errorf("reading: %w", driver.ErrInvalidConn), true},
+		{sqldriver.ErrBadConn, true},
+		{&driver.MySQLError{Number: 1062}, false}, // a duplicate key
+		{&driver.MySQLError{Number: 1064}, false}, // a statement the server does not parse
+		{&driver.MySQLError{Number: 1146}, false}, // no such table
+		{sql.ErrNoRows, false},
+		{sql.ErrTxDone, false},
+		{errors.New("a handler's own failure"), false},
+	} {
+		if got := s.IsTransient(c.err); got != c.want {
+			t.Errorf("IsTransient(%v) = %v, want %v", c.err, got, c.want)
+		}
+	}
+}
+
+// The errors the server and the driver give for a deadlock and for a
+// session that was killed are transient, and what the server refuses is
+// not.
+func TestTheServersFailuresAreTransient(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := migrated(t)
+	db := s.DB()
+	if _, err := db.ExecContext(ctx, `CREATE TABLE pair (id INT PRIMARY KEY, n INT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO pair (id, n) VALUES (1, 0), (2, 0)`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Two transactions each wait for the row the other has written: the
+	// server makes one of them fail.
+	a, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = a.Rollback() }()
+	b, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Rollback() }()
+	if _, err := a.ExecContext(ctx, `UPDATE pair SET n = 1 WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ExecContext(ctx, `UPDATE pair SET n = 2 WHERE id = 2`); err != nil {
+		t.Fatal(err)
+	}
+	waiting := make(chan error, 1)
+	go func() {
+		_, err := a.ExecContext(ctx, `UPDATE pair SET n = 1 WHERE id = 2`)
+		waiting <- err
+	}()
+	_, second := b.ExecContext(ctx, `UPDATE pair SET n = 2 WHERE id = 1`)
+	first := <-waiting
+	deadlock := errors.Join(first, second)
+	if (first == nil) == (second == nil) {
+		t.Fatalf("the two transactions ended with %v and %v, want one of them refused for the deadlock", first, second)
+	}
+	if !s.IsTransient(deadlock) {
+		t.Errorf("IsTransient(%v) = false for a deadlock", deadlock)
+	}
+	_, _ = a.Rollback(), b.Rollback()
+
+	// A session killed while its transaction is open.
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	var id int64
+	if err := conn.QueryRowContext(ctx, `SELECT CONNECTION_ID()`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `KILL ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE pair SET n = 3 WHERE id = 1`); err == nil || !s.IsTransient(err) {
+		t.Errorf("a statement on a killed session failed with %v, want a transient error", err)
+	}
+
+	// What the server refuses.
+	_, err = db.ExecContext(ctx, `INSERT INTO pair (id, n) VALUES (1, 0)`)
+	if err == nil || s.IsTransient(err) || !s.IsUniqueViolation(err) {
+		t.Errorf("a duplicate key failed with %v (transient: %v), want a unique violation that is not transient", err, s.IsTransient(err))
+	}
+	if _, err := db.ExecContext(ctx, `SELECT * FROM no_such_table`); err == nil || s.IsTransient(err) {
+		t.Errorf("a statement on no table failed with %v, want an error that is not transient", err)
+	}
+}
+
+// An append whose connection is cut in the middle of its transaction (the
+// server killed the session, as when it restarts or the network drops)
+// fails with a transient error and stores nothing, and the store appends
+// on another connection afterwards.
+func TestAnAppendWhoseConnectionIsKilledStoresNothing(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := migrated(t)
+	if _, err := s.DB().ExecContext(ctx, `CREATE TABLE inline_rows (position BIGINT PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	// The events are written, and the inline projection's row: the
+	// session is killed before the transaction commits.
+	killed := false
+	_, err := s.Append(ctx, write("a", 0), func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO inline_rows (position) VALUES (?)`, records[0].Position); err != nil {
+			return err
+		}
+		var id int64
+		if err := tx.QueryRowContext(ctx, `SELECT CONNECTION_ID()`).Scan(&id); err != nil {
+			return err
+		}
+		if _, err := s.DB().ExecContext(ctx, `KILL ?`, id); err != nil {
+			return err
+		}
+		killed = true
+		return nil
+	})
+	if !killed {
+		t.Fatalf("the append's session was not killed: %v", err)
+	}
+	if err == nil || !s.IsTransient(err) {
+		t.Fatalf("Append on a killed session = %v, want a transient error", err)
+	}
+	if events, rows := count(t, s, `SELECT count(*) FROM urdr_events`), count(t, s, `SELECT count(*) FROM inline_rows`); events != 0 || rows != 0 {
+		t.Fatalf("%d events and %d rows of the inline projection are stored, want none", events, rows)
+	}
+	// The same append again, as a command run again makes it.
+	records, err := s.Append(ctx, write("a", 0), func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO inline_rows (position) VALUES (?)`, records[0].Position)
+		return err
+	})
+	if err != nil || len(records) != 1 || records[0].Version != 1 {
+		t.Fatalf("Append afterwards = %v, %v; want the stream's first event", records, err)
+	}
+	if events, rows := count(t, s, `SELECT count(*) FROM urdr_events`), count(t, s, `SELECT count(*) FROM inline_rows`); events != 1 || rows != 1 {
+		t.Errorf("%d events and %d rows of the inline projection are stored, want one of each", events, rows)
+	}
+	eventually := time.Now().Add(20 * time.Second)
+	for {
+		read, _, err := s.ReadAfter(ctx, 0, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(read) == 1 && read[0].Position == records[0].Position {
+			break
+		}
+		if time.Now().After(eventually) {
+			t.Fatalf("the log has %v, want the one event", read)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

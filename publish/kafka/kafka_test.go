@@ -12,6 +12,7 @@ import (
 
 	"github.com/mashiro/urdr/publish"
 	"github.com/mashiro/urdr/publish/kafka"
+	"github.com/mashiro/urdr/publish/publishtest"
 )
 
 // cluster starts a Kafka cluster in the test's process (kfake) with the
@@ -52,6 +53,33 @@ func consume(t *testing.T, addrs []string, topic string, n int) []*kgo.Record {
 		records = append(records, fetches.Records()...)
 	}
 	return records
+}
+
+// The Publisher does what package publish asks of one, on a topic of
+// four partitions.
+func TestPublisher(t *testing.T) {
+	t.Parallel()
+	publishtest.TestPublisher(t, func(t *testing.T) publishtest.Broker {
+		addrs := cluster(t, "events")
+		return publishtest.Broker{
+			Publisher: kafka.New(client(t, addrs), "events"),
+			Read: func(n int) []publish.Message {
+				var out []publish.Message
+				for _, r := range consume(t, addrs, "events", n)[:n] {
+					m := publish.Message{Key: string(r.Key), Value: r.Value}
+					for _, h := range r.Headers {
+						if h.Key == publish.HeaderID {
+							m.ID = string(h.Value)
+							continue
+						}
+						m.Headers = append(m.Headers, publish.Header{Key: h.Key, Value: string(h.Value)})
+					}
+					out = append(out, m)
+				}
+				return out
+			},
+		}
+	})
 }
 
 // message returns the message of a stream's event, as a relay makes it.
@@ -154,17 +182,6 @@ func TestPublishFailsUntilTheBrokerTakesTheMessages(t *testing.T) {
 	}
 	if len(got) != 2 || got[0] != "1" || got[1] != "2" {
 		t.Errorf("the topic holds the messages %v, want 1 and 2", got)
-	}
-}
-
-func TestPublishEndsWithItsContext(t *testing.T) {
-	t.Parallel()
-	addrs := cluster(t, "events")
-	p := kafka.New(client(t, addrs), "events")
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if err := p.Publish(ctx, []publish.Message{message(1, "cart-1", 1)}); err == nil {
-		t.Error("publishing with a context that ended succeeded")
 	}
 }
 

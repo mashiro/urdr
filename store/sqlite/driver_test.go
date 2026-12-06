@@ -8,11 +8,14 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/mashiro/urdr/coord"
+	"github.com/mashiro/urdr/internal/tracing"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -121,5 +124,70 @@ func TestAWrappedDriverRunsTheStatementsInTheStoresSpans(t *testing.T) {
 	}
 	if !in.has("urdr.advance mailer") {
 		t.Errorf("the reactor's statements ran in the spans %q, want some in urdr.advance mailer", in.names)
+	}
+}
+
+// A round started in a context that holds the notice that woke it, as
+// urdr's Run starts it, has the notice as an event of its span, at the
+// span's start, with how long the notice waited.
+func TestARoundsSpanNamesTheNoticeThatWokeIt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, err := Open(filepath.Join(t.TempDir(), "urdr.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	spans := tracetest.NewSpanRecorder()
+	s.Trace(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)))
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	ref := store.StreamRef{Type: "account", ID: "1"}
+	if _, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Events: []store.NewEvent{{Case: "opened", Data: []byte{}}}}}},
+		func(context.Context, *sql.Tx, []store.Record) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	woken := tracing.WithNotice(ctx, coord.NoticeEvents, time.Now().Add(-time.Second))
+	n, _, err := s.Advance(woken, "ledger", 10, false, func(context.Context, *sql.Tx, []store.Record, *store.ProjectionVersion) error { return nil })
+	if err != nil || n != 1 {
+		t.Fatalf("Advance read %d events, %v, want 1", n, err)
+	}
+	read, done, _, err := s.React(ctx, "mailer", 10, func(_ context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		return len(records), nil, nil
+	})
+	if err != nil || read != 1 || done != 1 {
+		t.Fatalf("React read %d events and was done with %d, %v, want 1 and 1", read, done, err)
+	}
+	for _, span := range spans.Ended() {
+		events := span.Events()
+		switch span.Name() {
+		case "urdr.advance ledger":
+			if len(events) != 1 || events[0].Name != "urdr.notified" || !events[0].Time.Equal(span.StartTime()) {
+				t.Fatalf("the round woken by a notice has the events %+v, want urdr.notified at its start %v", events, span.StartTime())
+			}
+			var notices []string
+			var waited float64
+			for _, kv := range events[0].Attributes {
+				switch kv.Key {
+				case "urdr.notices":
+					notices = kv.Value.AsStringSlice()
+				case "urdr.waited":
+					waited = kv.Value.AsFloat64()
+				}
+			}
+			if !slices.Equal(notices, []string{coord.NoticeEvents.String()}) || waited < 1 {
+				t.Errorf("urdr.notified names the notices %v and waited %vs, want events and at least 1s", notices, waited)
+			}
+		case "urdr.advance mailer":
+			if len(events) > 0 {
+				t.Errorf("a round no notice woke has the events %+v, want none", events)
+			}
+		case "urdr.notified":
+			t.Error("a span named urdr.notified, want none: a notice is an event of the work it wakes")
+		}
+	}
+	if len(spans.Ended()) < 2 {
+		t.Errorf("%d spans ended, want the two rounds'", len(spans.Ended()))
 	}
 }

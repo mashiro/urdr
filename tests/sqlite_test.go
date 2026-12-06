@@ -4,28 +4,40 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/sqlite/sqlitetest"
 	"github.com/mashiro/urdr/urdrtest"
 )
+
+// The tests in this file are of what an application does on SQLite only:
+// they need an application, so they are here, and not in store/sqlite.
+
+// newSQLiteFixture is newFixture on a SQLite database in a file of the
+// test's own.
+func newSQLiteFixture(t *testing.T) *fixture {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "urdr.db")
+	first := sqlitetest.Open(t, path)
+	return newFixtureFor(first.DB(), func() store.Store { return sqlitetest.Open(t, path) })
+}
 
 // A SQLite database copied with VACUUM INTO while commands run is
 // consistent: each command's events, its outcome and the inline
 // projection's rows are all in the copy or none is, and the reactor's
 // position is at an event in it. Restored, the application goes on from
 // it: a command sent again with an id in the copy is replayed, and one
-// whose id is not runs.
+// whose id is not runs. PostgreSQL's and MySQL's backups are their own
+// tools' (docs/OPERATIONS.md).
 func TestASQLiteBackupMadeWhileCommandsRunIsConsistent(t *testing.T) {
-	if !onSQLite() {
-		t.Skip("PostgreSQL's backups are its own tools' (docs/OPERATIONS.md)")
-	}
 	t.Parallel()
 	ctx := t.Context()
-	f := newFixture(t)
+	f := newSQLiteFixture(t)
 	urdr.React(urdr.NewReactor(f.app, "mailer"), f.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error { return nil })
 	f.migrate(t)
 	urdrtest.Run(t, f.app)
@@ -107,5 +119,50 @@ func TestASQLiteBackupMadeWhileCommandsRunIsConsistent(t *testing.T) {
 	}
 	if want := int64(workers * each * (each + 1) / 2); events != workers*each || balances != want {
 		t.Errorf("after sending every command again: %d events, balances %d; want %d, %d", events, balances, workers*each, want)
+	}
+}
+
+// Migrate on a SQLite database with the earlier schema, which stored a
+// rejection as its code and message, keeps the outcomes recorded in it,
+// as it does on PostgreSQL (TestMigratePreservesRecordedCommandOutcomes).
+func TestMigratePreservesRecordedCommandOutcomesOnSQLite(t *testing.T) {
+	t.Parallel()
+	f := newSQLiteFixture(t)
+	f.migrate(t)
+	ctx := t.Context()
+	accepted := withID(openReq("1", "a@example.com"), "accepted")
+	first, err := f.open.Execute(ctx, accepted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejected := withID(openReq("1", "a@example.com"), "rejected")
+	if _, err := f.open.Execute(ctx, rejected); err == nil {
+		t.Fatal("want rejection")
+	}
+	for _, query := range []string{
+		`ALTER TABLE urdr_commands DROP COLUMN rejection`,
+		`ALTER TABLE urdr_commands ADD COLUMN code INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE urdr_commands ADD COLUMN message TEXT NOT NULL DEFAULT ''`,
+		`UPDATE urdr_commands SET code = 9, message = 'already open' WHERE key = 'app/rejected'`,
+	} {
+		if _, err := f.db.ExecContext(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := f.app.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	again, err := f.open.Execute(ctx, accepted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Version != first.Version || again.Position != first.Position || again.State != first.State {
+		t.Errorf("repeat = %+v, want %+v", again, first)
+	}
+	_, err = f.open.Execute(ctx, rejected)
+	if err == nil || !strings.Contains(err.Error(), "already open") {
+		t.Fatalf("error = %v", err)
 	}
 }

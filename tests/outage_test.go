@@ -277,10 +277,9 @@ func TestAnOutageInBackgroundCommandsIsRetried(t *testing.T) {
 	}
 }
 
-// The database itself failing: on PostgreSQL the connection running a
-// command's transaction is cut, and on SQLite another connection holds the
-// write lock until the command gives up waiting for it. Neither is recorded, and
-// the command runs once when sent again.
+// The database itself failing: the connection running a command's
+// transaction is cut. It is not recorded, and the command runs once when
+// sent again.
 func TestARealDatabaseFailureLeavesTheCommandToRunAgain(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -298,52 +297,25 @@ func TestARealDatabaseFailureLeavesTheCommandToRunAgain(t *testing.T) {
 	f.migrate(t)
 	req := withID(depositReq("1", 5), "k")
 
-	if onSQLite() {
-		close(release)
-		// Another connection takes the write lock; the command gives up
-		// waiting for it.
-		conn, err := f.db.Conn(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		tx, err := conn.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(`INSERT INTO balances (account_id, balance) VALUES ('lock', 0)`); err != nil {
-			t.Fatal(err)
-		}
-		// The adapter waits for the lock for ten seconds, whatever the
-		// context's deadline, then fails (SQLITE_BUSY).
-		_, err = f.deposit.Execute(ctx, req)
-		wantCode(t, err, connect.CodeInternal)
-		if err := tx.Rollback(); err != nil {
-			t.Fatal(err)
-		}
-		_ = conn.Close()
-	} else {
-		errc := make(chan error, 1)
-		go func() {
-			_, err := f.deposit.Execute(ctx, req)
-			errc <- err
-		}()
-		<-reached
-		// Cut the connection running the command's transaction.
-		var n int
-		if onMySQL() {
-			n = cutMySQLTransactions(t, f.db)
-		} else if err := f.db.QueryRowContext(ctx, `
-			SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
-			WHERE datname = current_database() AND state = 'idle in transaction'`).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		if n != 1 {
-			t.Fatalf("cut %d connections, want the command's", n)
-		}
-		close(release)
-		if err := <-errc; err == nil || connect.CodeOf(err) != connect.CodeInternal {
-			t.Fatalf("the command with its connection cut: %v, want Internal", err)
-		}
+	errc := make(chan error, 1)
+	go func() {
+		_, err := f.deposit.Execute(ctx, req)
+		errc <- err
+	}()
+	<-reached
+	// Cut the connection running the command's transaction.
+	var n int
+	if err := f.db.QueryRowContext(ctx, `
+		SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+		WHERE datname = current_database() AND state = 'idle in transaction'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("cut %d connections, want the command's", n)
+	}
+	close(release)
+	if err := <-errc; err == nil || connect.CodeOf(err) != connect.CodeInternal {
+		t.Fatalf("the command with its connection cut: %v, want Internal", err)
 	}
 	if got := countEvents(t, f.db); got != 0 {
 		t.Fatalf("events = %d, want none stored", got)

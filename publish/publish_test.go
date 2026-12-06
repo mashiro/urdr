@@ -9,12 +9,15 @@ import (
 
 const urdrModule = "github.com/mashiro/urdr"
 
-// The contracts and urdr itself link no broker's client, no Redis client
-// and no database driver, nor the packages that do: an application gets
-// those only with the implementations it imports.
+// The contracts and urdr itself, and the contracts' tests (storetest,
+// coordtest, publishtest), link no broker's client, no Redis client and
+// no database driver, nor the packages that do: an application gets
+// those only with the implementations it imports, and an implementation
+// outside urdr that runs the contract's tests gets none of urdr's.
 func TestTheContractsLinkNoImplementation(t *testing.T) {
 	t.Parallel()
-	contracts := []string{urdrModule, urdrModule + "/store", urdrModule + "/coord", urdrModule + "/publish"}
+	contracts := []string{urdrModule, urdrModule + "/store", urdrModule + "/coord", urdrModule + "/publish",
+		urdrModule + "/store/storetest", urdrModule + "/coord/coordtest", urdrModule + "/publish/publishtest"}
 	out, err := exec.CommandContext(t.Context(), "go", append([]string{"list", "-deps"}, contracts...)...).Output()
 	if err != nil {
 		var ee *exec.ExitError

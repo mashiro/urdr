@@ -6,14 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/stdlib"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/mashiro/urdr/coord"
+	"github.com/mashiro/urdr/coord/coordtest"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/mysql/mysqltest"
 	"github.com/mashiro/urdr/store/postgres"
@@ -25,7 +29,7 @@ import (
 // another process has.
 type database struct {
 	rebind func(string) string
-	open   func() *urdrsql.Store
+	open   func(opts ...urdrsql.Option) *urdrsql.Store
 }
 
 // each runs the test on every dialect, with an empty database.
@@ -33,17 +37,17 @@ func each(t *testing.T, test func(t *testing.T, d database)) {
 	t.Run("postgres", func(t *testing.T) {
 		t.Parallel()
 		pool := postgrestest.Pool(t, postgrestest.MaxConns(32))
-		test(t, database{rebind: postgres.Dialect.Rebind, open: func() *urdrsql.Store {
+		test(t, database{rebind: postgres.Dialect.Rebind, open: func(opts ...urdrsql.Option) *urdrsql.Store {
 			db := stdlib.OpenDBFromPool(pool)
 			t.Cleanup(func() { _ = db.Close() })
-			return urdrsql.New(db, postgres.Dialect)
+			return urdrsql.New(db, postgres.Dialect, opts...)
 		}})
 	})
 	t.Run("mysql", func(t *testing.T) {
 		t.Parallel()
 		dsn := mysqltest.DSN(t)
-		test(t, database{rebind: func(q string) string { return q }, open: func() *urdrsql.Store {
-			return mysqltest.OpenDSN(t, dsn).Store
+		test(t, database{rebind: func(q string) string { return q }, open: func(opts ...urdrsql.Option) *urdrsql.Store {
+			return mysqltest.OpenDSN(t, dsn, opts...).Store
 		}})
 	})
 }
@@ -432,22 +436,6 @@ func TestDeleteHoldsAppendsBack(t *testing.T) {
 	})
 }
 
-func TestMigrateTwice(t *testing.T) {
-	each(t, func(t *testing.T, d database) {
-		s := migrated(t, d)
-		if err := d.open().Migrate(t.Context(), nil); err != nil {
-			t.Fatal(err)
-		}
-		appendOne(t, s, "a", 0)
-		if _, err := s.Append(t.Context(), write("a", 0), none); !errors.Is(err, store.ErrVersionConflict) {
-			t.Fatalf("Append at a taken version = %v, want ErrVersionConflict", err)
-		}
-		if !strings.Contains(fmt.Sprint(readAll(t, s, 0)), "1") {
-			t.Fatal("the event is not in the log")
-		}
-	})
-}
-
 // A transaction that appends and stays open holds no other append back,
 // also while the low watermark's bound waits for it to move up: neither
 // one of the generation the bound waits for, nor one of the next.
@@ -527,6 +515,229 @@ func TestALongAppendHoldsNoOtherBack(t *testing.T) {
 		t.Logf("the slowest of %d short appends took %v", short, worst)
 		if worst > 500*time.Millisecond {
 			t.Fatalf("a short append took %v while another transaction that appends was open", worst)
+		}
+	})
+}
+
+// refusing is Leases that never give a lease, and count how often they
+// were asked for one.
+type refusing struct{ asked atomic.Int64 }
+
+func (l *refusing) TryAcquire(context.Context, string) (coord.Lease, bool, error) {
+	l.asked.Add(1)
+	return nil, false, nil
+}
+
+// A NoticeCommitted the Signal brings wakes the process's sequencer,
+// which then looks at once rather than at its next turn. Whether it was
+// woken or came round by itself does not show in what is stored, so
+// storetest cannot tell; here the sequencer is refused its lease, which
+// it asks for each time it wakes and otherwise once a second, and each
+// notice published must have it ask again: twenty times in well under
+// the twenty seconds its own turns would take.
+func TestANoticeOfACommitWakesTheSequencer(t *testing.T) {
+	each(t, func(t *testing.T, d database) {
+		hub, leases := &coordtest.Hub{}, &refusing{}
+		migrated(t, d)
+		s := d.open(urdrsql.WithSignal(hub), urdrsql.WithLeases(leases))
+		notices := listen(t, s)
+		eventually(t, "the sequencer asks for its lease", func() bool { return leases.asked.Load() > 0 })
+		const rounds = 20
+		start := time.Now()
+		for range rounds {
+			asked := leases.asked.Load()
+			if err := hub.Publish(t.Context(), coord.NoticeCommitted); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, "the sequencer asks for its lease again", func() bool { return leases.asked.Load() > asked })
+		}
+		if took := time.Since(start); took > rounds*time.Second/2 {
+			t.Errorf("the sequencer asked for its lease %d times in %v: it was not woken by the notices, and came round by itself", rounds, took)
+		}
+		// Listen passes none of them on.
+		for {
+			select {
+			case n := <-notices:
+				if n == coord.NoticeCommitted {
+					t.Fatal("Listen told of NoticeCommitted")
+				}
+				continue
+			default:
+			}
+			break
+		}
+	})
+}
+
+// The sequencer's rounds that number events have a span, "urdr.sequence":
+// a trace of its own (Listen's context has no span here, as urdr's Run
+// calls it), the child of the span the append was called in when the
+// append numbered its own events, or under "urdr.sequence.bound", the
+// move of the low watermark's bound. With no Signal nothing is published
+// or brought, so no notice has a span.
+func TestTheSequencersRoundIsTraced(t *testing.T) {
+	each(t, func(t *testing.T, d database) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		spans := tracetest.NewSpanRecorder()
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
+		s := migrated(t, d)
+		s.Trace(tp)
+		// The process sequences events while it listens.
+		listening := make(chan struct{})
+		var once sync.Once
+		done := make(chan error, 1)
+		go func() {
+			done <- s.Listen(ctx, func(coord.Notice) { once.Do(func() { close(listening) }) })
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+		select {
+		case <-listening:
+		case err := <-done:
+			done <- err
+			t.Fatalf("Listen returned %v before it was listening", err)
+		}
+		// Appended in a span, as a command's events are.
+		cctx, command := tp.Tracer("test").Start(ctx, "command")
+		_, err := s.Append(cctx, write("a", 0), none)
+		command.End()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Read as a follower reads: once sequenced.
+		for {
+			records, _, err := s.ReadAfter(ctx, 0, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(records) == 1 {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		started := spans.Started()
+		var numbered int64
+		for _, span := range started {
+			switch span.Name() {
+			case "urdr.sequence":
+				if span.Status().Code == codes.Error {
+					t.Errorf("urdr.sequence failed: %s", span.Status().Description)
+				}
+				for _, a := range span.Attributes() {
+					if a.Key == "urdr.events" {
+						numbered += a.Value.AsInt64()
+					}
+				}
+				parent := span.Parent()
+				if !parent.IsValid() || parent.SpanID() == command.SpanContext().SpanID() {
+					continue
+				}
+				under := slices.IndexFunc(started, func(p sdktrace.ReadWriteSpan) bool {
+					return p.SpanContext().SpanID() == parent.SpanID()
+				})
+				if under < 0 || started[under].Name() != "urdr.sequence.bound" {
+					t.Errorf("a urdr.sequence span is neither a root, nor the append's child, nor under urdr.sequence.bound: its parent is %v", parent.SpanID())
+				}
+			case "urdr.notify", "urdr.notified":
+				t.Errorf("a %s span without a Signal", span.Name())
+			}
+		}
+		if numbered != 1 {
+			t.Errorf("the urdr.sequence spans numbered %d events, want the one appended", numbered)
+		}
+	})
+}
+
+// A reactor under one of the store's Leases holds no lock of the
+// database while it reacts, and another process that failed on the same
+// event reports its failure just as the first records the event: the
+// two take turns, so that the failure is not left recorded for an event
+// the reactor has passed. The test holds the first's recording back, on
+// the lock of the position's row, to have the report arrive in the
+// middle of it.
+func TestAFailureReportedWhileALeasedReactRecordsIsNotLeftBehind(t *testing.T) {
+	each(t, func(t *testing.T, d database) {
+		first := migrated(t, d, appliedTable)
+		appendOne(t, first, "a", 0)
+		appendOne(t, first, "a", 1)
+		for _, writes := range []bool{false, true} {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			reactor := fmt.Sprintf("racer-%v", writes)
+			leases := urdrsql.WithLeases(&coordtest.SharedLeases{})
+			a, b := d.open(leases), d.open(leases)
+			log := readAll(t, a, 0)
+			// The position has its row, which the test locks.
+			if _, done, _, err := a.React(ctx, reactor, 1, func(context.Context, []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+				return 1, nil, nil
+			}); err != nil || done != 1 {
+				t.Fatalf("React of one event: done with %d, %v", done, err)
+			}
+			row, err := a.DB().BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = row.Rollback() }()
+			if _, err := row.ExecContext(ctx, d.rebind(`SELECT name FROM urdr_projections WHERE name = ? FOR UPDATE`), reactor); err != nil {
+				t.Fatal(err)
+			}
+
+			reacted := make(chan struct{})
+			recorded := make(chan error, 1)
+			go func() {
+				_, _, _, err := b.React(ctx, reactor, 100, func(_ context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+					defer close(reacted)
+					if !writes {
+						return len(records), nil, nil
+					}
+					return len(records), func(ctx context.Context, tx *sql.Tx) error { return apply(d)(ctx, tx, records) }, nil
+				})
+				recorded <- err
+			}()
+			select {
+			case <-reacted:
+			case err := <-recorded:
+				t.Fatalf("React returned %v before it reacted", err)
+			case <-time.After(20 * time.Second):
+				t.Fatal("React did not react to the events")
+			}
+			// The recording waits for the row.
+			select {
+			case err := <-recorded:
+				t.Fatalf("React recorded while the position's row was locked: %v", err)
+			case <-time.After(300 * time.Millisecond):
+			}
+			reported := make(chan error, 1)
+			go func() {
+				_, err := a.ReportFailure(ctx, store.Failure{Name: reactor, Position: log[1], Error: "boom"})
+				reported <- err
+			}()
+			// Time for the report to be made, if nothing makes it wait.
+			time.Sleep(300 * time.Millisecond)
+			if err := row.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-recorded; err != nil {
+				t.Fatalf("React: %v", err)
+			}
+			if err := <-reported; err != nil {
+				t.Fatalf("ReportFailure: %v", err)
+			}
+			if ok, err := a.Reached(ctx, reactor, log[1]); err != nil || !ok {
+				t.Fatalf("the reactor has not passed the event: %v, %v", ok, err)
+			}
+			failures, err := a.Failures(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range failures {
+				if f.Name == reactor {
+					t.Errorf("the reactor is recorded as failing (%+v) on an event it has passed", f)
+				}
+			}
 		}
 	})
 }

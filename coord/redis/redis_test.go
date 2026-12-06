@@ -14,6 +14,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/mashiro/urdr/coord"
+	"github.com/mashiro/urdr/coord/coordtest"
 	urdrredis "github.com/mashiro/urdr/coord/redis"
 	"github.com/mashiro/urdr/coord/redis/redistest"
 	"github.com/mashiro/urdr/internal/relay"
@@ -135,36 +136,77 @@ func (h *heard) quiet(t *testing.T, d time.Duration) {
 	}
 }
 
-func TestSignalReachesEveryProcessOnce(t *testing.T) {
+// The Signal and the Leases do what package coord asks of them, two
+// values on a prefix being two processes.
+func TestSignal(t *testing.T) {
+	t.Parallel()
+	c := client(t)
+	coordtest.TestSignal(t, func(t *testing.T) (a, b coord.Signal) {
+		prefix := urdrredis.WithPrefix(redistest.Prefix(t))
+		return urdrredis.Signal(c, prefix), urdrredis.Signal(c, prefix)
+	})
+}
+
+func TestLeases(t *testing.T) {
+	t.Parallel()
+	c := client(t)
+	coordtest.TestLeases(t, func(t *testing.T) (a, b coord.Leases) {
+		prefix := urdrredis.WithPrefix(redistest.Prefix(t))
+		return urdrredis.Leases(c, prefix), urdrredis.Leases(c, prefix)
+	})
+}
+
+// The Signal tells each Listen of a published notice once, the
+// publisher's own included: package coord allows a Signal to repeat one,
+// and this one does not while its Redis is up.
+func TestSignalTellsOfANoticeOnce(t *testing.T) {
 	t.Parallel()
 	c := client(t)
 	prefix := urdrredis.WithPrefix(redistest.Prefix(t))
-	// Two values on a prefix are two processes.
 	a, b := urdrredis.Signal(c, prefix), urdrredis.Signal(c, prefix)
-	elsewhere := urdrredis.Signal(c, urdrredis.WithPrefix(redistest.Prefix(t)))
 	ha, _ := listen(t, a)
 	hb, _ := listen(t, b)
-	he, _ := listen(t, elsewhere)
-
 	if err := a.Publish(t.Context(), coord.NoticeEvents, coord.NoticeAdvanced); err != nil {
-		t.Fatal(err)
+		t.Fatalf("Publish: %v", err)
 	}
-	for _, h := range []*heard{ha, hb} {
-		if got := []coord.Notice{h.next(t), h.next(t)}; got[0] != coord.NoticeEvents || got[1] != coord.NoticeAdvanced {
-			t.Fatalf("heard %v, want events and advanced", got)
+	for name, h := range map[string]*heard{"the publisher's own": ha, "the other process's": hb} {
+		got := map[coord.Notice]int{h.next(t): 1}
+		got[h.next(t)]++
+		if got[coord.NoticeEvents] != 1 || got[coord.NoticeAdvanced] != 1 {
+			t.Fatalf("%s Listen heard %v, want events and advanced, each once", name, got)
 		}
+		h.quiet(t, 200*time.Millisecond)
 	}
-	// The publisher's own listener hears it once, not again from Redis,
-	// and another prefix's not at all.
-	ha.quiet(t, 200*time.Millisecond)
-	he.quiet(t, 0)
+}
 
-	if err := b.Publish(t.Context(), coord.NoticeCommitted); err != nil {
+// Applications that share a Redis keep apart by their prefixes: what one
+// publishes the other does not hear, and a name is a lease of each.
+func TestAPrefixKeepsApplicationsApart(t *testing.T) {
+	t.Parallel()
+	c := client(t)
+	ctx := t.Context()
+	here, elsewhere := urdrredis.WithPrefix(redistest.Prefix(t)), urdrredis.WithPrefix(redistest.Prefix(t))
+	a := urdrredis.Signal(c, here)
+	ha, _ := listen(t, a)
+	he, _ := listen(t, urdrredis.Signal(c, elsewhere))
+	if err := a.Publish(ctx, coord.NoticeEvents); err != nil {
 		t.Fatal(err)
 	}
-	if got := ha.next(t); got != coord.NoticeCommitted {
-		t.Fatalf("heard %v, want committed", got)
+	if got := ha.next(t); got != coord.NoticeEvents {
+		t.Fatalf("heard %v, want events", got)
 	}
+	he.quiet(t, 200*time.Millisecond)
+
+	held, ok, err := urdrredis.Leases(c, here).TryAcquire(ctx, "reactor")
+	if err != nil || !ok {
+		t.Fatalf("TryAcquire: %v, %v", ok, err)
+	}
+	defer func() { _ = held.Release(ctx) }()
+	other, ok, err := urdrredis.Leases(c, elsewhere).TryAcquire(ctx, "reactor")
+	if err != nil || !ok {
+		t.Fatalf("TryAcquire under another prefix: %v, %v", ok, err)
+	}
+	defer func() { _ = other.Release(ctx) }()
 }
 
 // A subscriber whose connection ends subscribes again, and says that it
@@ -417,70 +459,6 @@ func acquire(ctx context.Context, leases coord.Leases, name string) (coord.Lease
 	}
 }
 
-func TestLeaseIsOneHoldersUntilReleased(t *testing.T) {
-	t.Parallel()
-	c := client(t)
-	ctx := t.Context()
-	prefix := urdrredis.WithPrefix(redistest.Prefix(t))
-	a, b := urdrredis.Leases(c, prefix), urdrredis.Leases(c, prefix)
-
-	held, ok, err := a.TryAcquire(ctx, "reactor")
-	if err != nil || !ok {
-		t.Fatalf("TryAcquire: %v, %v", ok, err)
-	}
-	if _, ok, err := b.TryAcquire(ctx, "reactor"); err != nil || ok {
-		t.Fatalf("a second TryAcquire: %v, %v; want it refused", ok, err)
-	}
-	// Another name, and the same name under another prefix, are other
-	// leases.
-	other, ok, err := b.TryAcquire(ctx, "other")
-	if err != nil || !ok {
-		t.Fatalf("TryAcquire of another name: %v, %v", ok, err)
-	}
-	defer func() { _ = other.Release(ctx) }()
-	elsewhere, ok, err := urdrredis.Leases(c, urdrredis.WithPrefix(redistest.Prefix(t))).TryAcquire(ctx, "reactor")
-	if err != nil || !ok {
-		t.Fatalf("TryAcquire under another prefix: %v, %v", ok, err)
-	}
-	defer func() { _ = elsewhere.Release(ctx) }()
-
-	// It is free again only once released.
-	got := make(chan coord.Lease, 1)
-	go func() {
-		l, err := acquire(ctx, b, "reactor")
-		if err != nil {
-			t.Error(err)
-		}
-		got <- l
-	}()
-	select {
-	case <-got:
-		t.Fatal("the lease was taken while it was held")
-	case <-time.After(100 * time.Millisecond):
-	}
-	if err := held.Release(ctx); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-held.Lost():
-	case <-time.After(5 * time.Second):
-		t.Fatal("a released lease's Lost is not closed")
-	}
-	select {
-	case l := <-got:
-		// Releasing the first again does not take the second's away.
-		if err := held.Release(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if _, ok, err := a.TryAcquire(ctx, "reactor"); err != nil || ok {
-			t.Fatalf("TryAcquire after a stale Release: %v, %v; want it refused", ok, err)
-		}
-		_ = l.Release(ctx)
-	case <-time.After(5 * time.Second):
-		t.Fatal("the lease was not taken after the release")
-	}
-}
-
 func TestLeaseIsExtendedWhileHeldAndRunsOutOtherwise(t *testing.T) {
 	t.Parallel()
 	c := client(t)
@@ -618,33 +596,5 @@ func TestLeasesFailWithoutRedis(t *testing.T) {
 	cancel()
 	if _, _, err := urdrredis.Leases(client(t)).TryAcquire(ctx, "reactor"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("TryAcquire with a context that ended: %v", err)
-	}
-}
-
-// Listen returns as soon as its context ends, not when the server next
-// sends something.
-func TestSignalListenEndsWithItsContext(t *testing.T) {
-	t.Parallel()
-	sig := urdrredis.Signal(client(t), urdrredis.WithPrefix(redistest.Prefix(t)))
-	ctx, cancel := context.WithCancel(t.Context())
-	listening := make(chan struct{}, 1)
-	done := make(chan error, 1)
-	go func() {
-		done <- sig.Listen(ctx, func(coord.Notice) {
-			select {
-			case listening <- struct{}{}:
-			default:
-			}
-		})
-	}()
-	<-listening
-	cancel()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("Listen returned %v, want the context's error", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("Listen did not return within 2 seconds of its context ending")
 	}
 }

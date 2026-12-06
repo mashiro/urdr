@@ -3,7 +3,6 @@ package urdr_test
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -15,7 +14,6 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/store"
 )
 
 // awaitRequest waits until the request finished or expired.
@@ -184,63 +182,6 @@ func TestAnInlineProjectionIsRebuiltByAnyProcessRunning(t *testing.T) {
 	}
 }
 
-func TestTheStoreClaimsARequestOnce(t *testing.T) {
-	t.Parallel()
-	ctx := awaitCtx(t)
-	f := newFixture(t)
-	f.migrate(t)
-	s, other := f.another(), f.another()
-	a, err := s.Request(ctx, store.Request{Kind: store.RequestRebuild, Name: "p"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := s.Request(ctx, store.Request{Kind: store.RequestRetry, Name: "p", Position: 7, Actor: "ops"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Request(ctx, store.Request{Kind: store.RequestRebuild, Name: "q"}); err != nil {
-		t.Fatal(err)
-	}
-	claimed, err := s.ClaimRequests(ctx, []string{"p"}, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(claimed) != 2 || claimed[0].ID != a || claimed[1].ID != b || claimed[1].Position != 7 || claimed[1].Actor != "ops" ||
-		claimed[0].State != store.RequestRunning {
-		t.Fatalf("claimed = %+v, want p's requests, oldest first, running", claimed)
-	}
-	if again, err := other.ClaimRequests(ctx, []string{"p"}, 10); err != nil || len(again) != 0 {
-		t.Errorf("claiming again = %+v, %v; want nothing", again, err)
-	}
-	if err := s.ExtendRequest(ctx, a); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.FinishRequest(ctx, a, ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.FinishRequest(ctx, b, "down"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.CancelRequest(ctx, a); !errors.Is(err, store.ErrNotPending) {
-		t.Errorf("canceling a finished request = %v, want ErrNotPending", err)
-	}
-	rs, err := s.Requests(ctx, store.RequestFilter{Name: "p"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rs) != 2 || rs[0].State != store.RequestFailed || rs[0].Error != "down" || rs[1].State != store.RequestSucceeded || rs[1].FinishedAt.IsZero() {
-		t.Errorf("requests = %+v, want the retry failed and the rebuild succeeded", rs)
-	}
-
-	// Purging keeps what has not finished.
-	if err := s.PurgeRequests(ctx, 0); err != nil {
-		t.Fatal(err)
-	}
-	if rs, err := s.Requests(ctx, store.RequestFilter{}); err != nil || len(rs) != 1 || rs[0].Name != "q" || rs[0].State != store.RequestPending {
-		t.Errorf("requests after purging = %+v, %v; want q's, pending", rs, err)
-	}
-}
-
 func TestARetryWhoseHandlerFindsNothingFails(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
@@ -263,44 +204,6 @@ func TestARetryWhoseHandlerFindsNothingFails(t *testing.T) {
 	}
 	if r := awaitRequest(t, client, retried.GetRequestId()); r.GetState() != urdrv1.RequestState_REQUEST_STATE_FAILED {
 		t.Errorf("request = %v, want it failed", r)
-	}
-}
-
-func TestARequestWhoseProcessesStopExpires(t *testing.T) {
-	t.Parallel()
-	ctx := awaitCtx(t)
-	f := newFixture(t)
-	f.migrate(t)
-	s := f.another()
-	id, err := s.Request(ctx, store.Request{Kind: store.RequestRebuild, Name: "p"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// As if the process running it stopped: its claim runs out.
-	lapse := `UPDATE urdr_requests SET claimed_until = now() - interval '1 second'`
-	if microTimes() {
-		lapse = `UPDATE urdr_requests SET claimed_until = 0`
-	}
-	for i := range store.RequestClaims {
-		claimed, err := s.ClaimRequests(ctx, []string{"p"}, 1)
-		if err != nil || len(claimed) != 1 || claimed[0].ID != id {
-			t.Fatalf("claim %d = %+v, %v; want the request", i+1, claimed, err)
-		}
-		if _, err := f.db.ExecContext(ctx, lapse); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if claimed, err := s.ClaimRequests(ctx, []string{"p"}, 1); err != nil || len(claimed) != 0 {
-		t.Errorf("claiming once more = %+v, %v; want nothing", claimed, err)
-	}
-	if rs, err := s.Requests(ctx, store.RequestFilter{ID: id}); err != nil || len(rs) != 1 || rs[0].State != store.RequestExpired {
-		t.Errorf("request = %+v, %v; want it expired", rs, err)
-	}
-	if rs, err := s.Requests(ctx, store.RequestFilter{Open: true}); err != nil || len(rs) != 0 {
-		t.Errorf("open requests = %+v, %v; want none", rs, err)
-	}
-	if err := s.CancelRequest(ctx, id); !errors.Is(err, store.ErrNotPending) {
-		t.Errorf("CancelRequest = %v, want ErrNotPending", err)
 	}
 }
 

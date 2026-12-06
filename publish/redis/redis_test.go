@@ -1,7 +1,6 @@
 package redis_test
 
 import (
-	"context"
 	"fmt"
 	"net"
 	"strconv"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/mashiro/urdr/coord/redis/redistest"
 	"github.com/mashiro/urdr/publish"
+	"github.com/mashiro/urdr/publish/publishtest"
 	urdrredis "github.com/mashiro/urdr/publish/redis"
 )
 
@@ -23,6 +23,47 @@ func client(t *testing.T) *redis.Client {
 		t.Skipf("no Redis to test against: %s is not set and redis-server is not on PATH (mise install installs one)", redistest.EnvURL)
 	}
 	return redistest.Client(t)
+}
+
+// The Publisher does what package publish asks of one, on a stream of
+// the test's own.
+func TestPublisher(t *testing.T) {
+	t.Parallel()
+	c := client(t)
+	publishtest.TestPublisher(t, func(t *testing.T) publishtest.Broker {
+		stream := redistest.Prefix(t) + ":events"
+		return publishtest.Broker{
+			Publisher: urdrredis.New(c, stream),
+			Read: func(n int) []publish.Message {
+				entries, err := c.XRangeN(t.Context(), stream, "-", "+", int64(n)).Result()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(entries) != n {
+					t.Fatalf("the stream holds %d entries, want %d", len(entries), n)
+				}
+				var out []publish.Message
+				for _, e := range entries {
+					var m publish.Message
+					for name, value := range e.Values {
+						v, _ := value.(string)
+						switch name {
+						case urdrredis.FieldID:
+							m.ID = v
+						case urdrredis.FieldKey:
+							m.Key = v
+						case urdrredis.FieldValue:
+							m.Value = []byte(v)
+						default:
+							m.Headers = append(m.Headers, publish.Header{Key: name, Value: v})
+						}
+					}
+					out = append(out, m)
+				}
+				return out
+			},
+		}
+	})
 }
 
 // message returns the message of a stream's event, as a relay makes it.
@@ -121,17 +162,6 @@ func TestPublishFailsWithoutRedis(t *testing.T) {
 	t.Cleanup(func() { _ = c.Close() })
 	if err := urdrredis.New(c, "events").Publish(t.Context(), []publish.Message{message(1, "cart-1")}); err == nil {
 		t.Error("publishing to a Redis that is not there succeeded")
-	}
-}
-
-func TestPublishEndsWithItsContext(t *testing.T) {
-	t.Parallel()
-	c := client(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	stream := redistest.Prefix(t) + ":events"
-	if err := urdrredis.New(c, stream).Publish(ctx, []publish.Message{message(1, "cart-1")}); err == nil {
-		t.Error("publishing with a context that ended succeeded")
 	}
 }
 
