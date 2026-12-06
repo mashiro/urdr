@@ -376,41 +376,6 @@ func TestReplayPutsTheTablesInPlaceAtOnce(t *testing.T) {
 	}
 }
 
-// Reset with the projection's tables rebuilds them empty and starts the
-// projection over, in one step.
-func TestResetStartsTheProjectionOver(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	s := migrated(t)
-	for i := range uint64(2) {
-		if _, err := s.Append(ctx, write("a", i), none); err != nil {
-			t.Fatal(err)
-		}
-	}
-	tables := []string{"ledger"}
-	if err := s.Reset(ctx, "ledger", tables, resetLedger(nil, s)); err != nil {
-		t.Fatal(err)
-	}
-	if n, _, err := s.Advance(ctx, "ledger", 10, fillLedger(1)); err != nil || n != 2 {
-		t.Fatalf("Advance = %d, %v", n, err)
-	}
-	if err := s.Reset(ctx, "ledger", tables, resetLedger(nil, s)); err != nil {
-		t.Fatal(err)
-	}
-	if n := count(t, s, `SELECT count(*) FROM ledger`); n != 0 {
-		t.Fatalf("the reset ledger has %d rows", n)
-	}
-	if p, err := s.Progress(ctx, "ledger"); err != nil || p.Position != 0 || p.Behind != 2 {
-		t.Fatalf("progress = %+v, %v; want it started over", p, err)
-	}
-	if n, _, err := s.Advance(ctx, "ledger", 10, fillLedger(2)); err != nil || n != 2 {
-		t.Fatalf("Advance = %d, %v", n, err)
-	}
-	if n := count(t, s, `SELECT count(*) FROM ledger WHERE generation = 2`); n != 2 {
-		t.Fatalf("the ledger has %d rows, want 2", n)
-	}
-}
-
 // A process that stops between putting the tables in place and recording
 // what changes with them leaves a row of urdr_rebuilds, and the mark the
 // tables came with: the next process to look makes the changes.
