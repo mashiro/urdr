@@ -22,7 +22,7 @@ var databaseTests = map[string]func(*env){
 		var wg sync.WaitGroup
 		errs := make([]error, 3)
 		for i := range errs {
-			s := e.db.Open()
+			s := e.h.Open()
 			wg.Go(func() {
 				errs[i] = s.Migrate(e.ctx, func(ctx context.Context, tx *sql.Tx) error {
 					return see(ctx, tx, "migrated", uint64(i))
@@ -39,7 +39,7 @@ var databaseTests = map[string]func(*env){
 			e.Errorf("what Migrate was given ran %d times in %d calls", len(got), len(errs))
 		}
 		e.append("1", 0, 1)
-		if err := e.db.Open().Migrate(e.ctx, nil); err != nil {
+		if err := e.h.Open().Migrate(e.ctx, nil); err != nil {
 			e.Fatalf("Migrate on a database with events: %v", err)
 		}
 		e.readable(1)
@@ -88,7 +88,7 @@ var databaseTests = map[string]func(*env){
 	// provider, and a round that finds nothing to do leaves none.
 	"TraceGetsTheRoundsThatReadEvents": func(e *env) {
 		spans := &recorder{}
-		s := e.db.Open()
+		s := e.h.Open()
 		s.Trace(spans)
 		react := func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 			return len(rs), nil, nil
@@ -260,7 +260,7 @@ var eventsTests = map[string]func(*env){
 	// one does.
 	"OneOfConcurrentAppendsWins": func(e *env) {
 		const writers, rounds = 8, 5
-		stores := []store.Store{e.s, e.db.Open()}
+		stores := []store.Store{e.s, e.h.Open()}
 		for round := range uint64(rounds) {
 			var wg sync.WaitGroup
 			errs := make([]error, writers)
@@ -403,6 +403,40 @@ var eventsTests = map[string]func(*env){
 		if _, ok, err := e.s.Outcome(e.ctx, "app/stale", 0); err != nil || ok {
 			e.Errorf("Outcome of an append that failed = %v, %v; want none", ok, err)
 		}
+
+		// A command on two streams (urdr.NewCommand2) that appends to
+		// one of them only: the outcome has both, in the command's order,
+		// each at its version after the command.
+		e.append("second", 0, 1)
+		pair := events("the-first", 0, 2)
+		pair.Writes = append(pair.Writes, store.Write{Stream: ref("second"), Expected: 1})
+		records, err = e.s.Append(e.ctx, keyed(pair, "app/pair"), none)
+		if err != nil || len(records) != 2 {
+			e.Fatalf("Append of a command on two streams = %v, %v; want its 2 events", records, err)
+		}
+		want := []store.StreamVersion{{Stream: ref("the-first"), Version: 2}, {Stream: ref("second"), Version: 1}}
+		o, ok, err = e.s.Outcome(e.ctx, "app/pair", 0)
+		if err != nil || !ok || !slices.Equal(o.Streams, want) || o.Position != records[1].Position || len(o.Rejection) != 0 {
+			e.Errorf("outcome of a command on two streams = %+v, %v, %v; want the streams %+v and its last event's position %d", o, ok, err, want, records[1].Position)
+		}
+		// And one that appends to both.
+		both := events("the-first", 2, 1)
+		both.Writes = append(both.Writes, events("second", 1, 2).Writes...)
+		records, err = e.s.Append(e.ctx, keyed(both, "app/both"), none)
+		if err != nil || len(records) != 3 {
+			e.Fatalf("Append to two streams = %v, %v; want its 3 events", records, err)
+		}
+		want = []store.StreamVersion{{Stream: ref("the-first"), Version: 3}, {Stream: ref("second"), Version: 3}}
+		o, ok, err = e.s.Outcome(e.ctx, "app/both", 0)
+		// The streams' events are in the log in the order the adapter
+		// wrote them, which need not be the command's.
+		last := slices.Max(positions(records))
+		if err != nil || !ok || !slices.Equal(o.Streams, want) || o.Position != last {
+			e.Errorf("outcome of an append to two streams = %+v, %v, %v; want the streams %+v and its last event's position %d", o, ok, err, want, last)
+		}
+		if _, err := e.s.Append(e.ctx, keyed(pair, "app/pair"), none); !errors.Is(err, store.ErrDuplicateCommand) {
+			e.Errorf("Append of the command on two streams again = %v, want ErrDuplicateCommand", err)
+		}
 	},
 
 	// A rejection is recorded with its status, once.
@@ -424,13 +458,26 @@ var eventsTests = map[string]func(*env){
 		if _, err := e.s.Append(e.ctx, keyed(events("1", 0, 1), "app/r"), none); !errors.Is(err, store.ErrDuplicateCommand) {
 			e.Errorf("Append with a rejected key = %v, want ErrDuplicateCommand", err)
 		}
+		// A rejected command on two streams has both, in its order.
+		two := store.Outcome{Key: "app/r2", Command: "x.v1.Transfer", Rejection: rejection,
+			Streams: []store.StreamVersion{{Stream: ref("the-first")}, {Stream: ref("second")}}}
+		if err := e.s.Reject(e.ctx, two, 0); err != nil {
+			e.Fatalf("Reject of a command on two streams: %v", err)
+		}
+		got, ok, err = e.s.Outcome(e.ctx, "app/r2", 0)
+		if err != nil || !ok || string(got.Rejection) != string(rejection) || got.Position != 0 || !slices.Equal(got.Streams, two.Streams) {
+			e.Errorf("outcome = %+v, %v, %v; want the rejection with its two streams %+v", got, ok, err, two.Streams)
+		}
+		if err := e.s.Reject(e.ctx, two, 0); !errors.Is(err, store.ErrDuplicateCommand) {
+			e.Errorf("Reject of a command on two streams again = %v, want ErrDuplicateCommand", err)
+		}
 	},
 
 	// Of the processes that run a command with one key at once, on
 	// streams of their own, one records it.
 	"OneOfConcurrentCommandsWithAKeyWins": func(e *env) {
 		const writers = 8
-		stores := []store.Store{e.s, e.db.Open()}
+		stores := []store.Store{e.s, e.h.Open()}
 		var wg sync.WaitGroup
 		errs := make([]error, writers)
 		for i := range writers {

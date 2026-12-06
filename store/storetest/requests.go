@@ -28,7 +28,7 @@ func ids(rs []store.Request) []uint64 {
 var requestTests = map[string]func(*env){
 	// A request is claimed by one process, which records how it ended.
 	"ARequestIsClaimedOnce": func(e *env) {
-		other := e.db.Open()
+		other := e.h.Open()
 		a := e.request(store.Request{Kind: store.RequestRebuild, Name: "p"})
 		b := e.request(store.Request{Kind: store.RequestRetry, Name: "p", Position: 7, Actor: "ops"})
 		e.request(store.Request{Kind: store.RequestRebuild, Name: "q"})
@@ -95,7 +95,7 @@ var requestTests = map[string]func(*env){
 		got := map[uint64]int{}
 		var wg sync.WaitGroup
 		for range 4 {
-			s := e.db.Open()
+			s := e.h.Open()
 			wg.Go(func() {
 				for range requests {
 					claimed, err := s.ClaimRequests(e.ctx, []string{"p", "q"}, 2)
@@ -175,8 +175,8 @@ var requestTests = map[string]func(*env){
 	// A request whose processes stop again and again, their claims
 	// running out, expires rather than being run forever.
 	"ARequestWhoseProcessesStopExpires": func(e *env) {
-		if e.db.Lapse == nil {
-			e.Skip("the adapter's tests cannot make claims run out (Database.Lapse)")
+		if e.h.Lapse == nil {
+			e.Skip("the adapter's tests cannot make claims run out (Harness.Lapse)")
 		}
 		id := e.request(store.Request{Kind: store.RequestRebuild, Name: "p"})
 		for i := range store.RequestClaims {
@@ -185,7 +185,7 @@ var requestTests = map[string]func(*env){
 				e.Fatalf("claim %d = %+v, %v; want the request", i+1, claimed, err)
 			}
 			// As if the process running it stopped: its claim runs out.
-			e.db.Lapse()
+			e.h.Lapse()
 		}
 		if claimed, err := e.s.ClaimRequests(e.ctx, []string{"p"}, 1); err != nil || len(claimed) != 0 {
 			e.Errorf("claiming once more = %+v, %v; want nothing", claimed, err)
@@ -204,17 +204,26 @@ var requestTests = map[string]func(*env){
 	// A request whose claim ran out is another process's to claim, and
 	// the process that still ran it records how it ended all the same.
 	"ARequestWhoseClaimRanOutIsClaimedAgain": func(e *env) {
-		if e.db.Lapse == nil {
-			e.Skip("the adapter's tests cannot make claims run out (Database.Lapse)")
+		if e.h.Lapse == nil {
+			e.Skip("the adapter's tests cannot make claims run out (Harness.Lapse)")
 		}
 		id := e.request(store.Request{Kind: store.RequestRebuild, Name: "p"})
 		if claimed, err := e.s.ClaimRequests(e.ctx, []string{"p"}, 1); err != nil || len(claimed) != 1 {
 			e.Fatalf("claim = %+v, %v", claimed, err)
 		}
-		e.db.Lapse()
+		e.h.Lapse()
 		if rs := e.requests(store.RequestFilter{ID: id}); len(rs) != 1 || rs[0].State != store.RequestPending {
 			e.Errorf("the request whose claim ran out = %+v, want it pending", rs)
 		}
+		// Another process claims it, and then stops as well.
+		again, err := e.h.Open().ClaimRequests(e.ctx, []string{"p"}, 1)
+		if err != nil || len(again) != 1 || again[0].ID != id {
+			e.Fatalf("claiming the request whose claim ran out = %+v, %v; want the request", again, err)
+		}
+		if again, err := e.s.ClaimRequests(e.ctx, []string{"p"}, 1); err != nil || len(again) != 0 {
+			e.Errorf("claiming the request while it is claimed = %+v, %v; want nothing", again, err)
+		}
+		e.h.Lapse()
 		if err := e.s.CancelRequest(e.ctx, id); err != nil {
 			e.Fatalf("CancelRequest of a request whose claim ran out: %v", err)
 		}

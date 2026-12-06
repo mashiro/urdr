@@ -124,7 +124,7 @@ var timersTests = map[string]func(*env){
 			e.Errorf("due = %+v, want the command with a claim that lasts a while", sc)
 		}
 		// Another process asking now gets the rest, then nothing.
-		other := e.db.Open()
+		other := e.h.Open()
 		second, next, err := other.Due(e.ctx, 10)
 		if err != nil || !slices.Equal(keys(second), []string{"c"}) {
 			e.Fatalf("Due in another process = %v, %v; want only c", keys(second), err)
@@ -162,7 +162,7 @@ var timersTests = map[string]func(*env){
 		got := map[string]int{}
 		var wg sync.WaitGroup
 		for range 4 {
-			s := e.db.Open()
+			s := e.h.Open()
 			wg.Go(func() {
 				for {
 					due, _, err := s.Due(e.ctx, 3)
@@ -237,23 +237,30 @@ var timersTests = map[string]func(*env){
 		if err := e.s.PutOff(e.ctx, again[0]); err != nil {
 			e.Fatalf("PutOff: %v", err)
 		}
-		if _, next, err := e.s.Due(e.ctx, 10); err != nil || next < time.Second || next > 3*time.Second {
-			e.Errorf("next due in %v, %v; want about two seconds after a second put-off", next, err)
+		// How long it waits is the store's to choose, and some of it has
+		// passed by the time Due answers: the command waits until later
+		// than it did the first time, and Due says when.
+		if _, next, err := e.s.Due(e.ctx, 10); err != nil || next <= 0 || next > 3*time.Second {
+			e.Errorf("next due in %v, %v; want a couple of seconds at most after a second put-off", next, err)
+		}
+		twice := e.schedules(store.ScheduleFilter{})
+		if len(twice) != 2 || twice[0].Key != "failing" || twice[0].Attempts != 2 || !twice[0].Next.After(all[0].Next) {
+			e.Errorf("schedules = %+v, want the command put off twice, next later than %v", twice, all[0].Next)
 		}
 	},
 
 	// A run whose claim ran out, another process having claimed the
 	// command since, leaves the command alone when it ends.
 	"ARunWhoseClaimRanOutLeavesTheCommandAlone": func(e *env) {
-		if e.db.Lapse == nil {
-			e.Skip("the adapter's tests cannot make claims run out (Database.Lapse)")
+		if e.h.Lapse == nil {
+			e.Skip("the adapter's tests cannot make claims run out (Harness.Lapse)")
 		}
 		e.schedule(command("k", time.Now().Add(-time.Minute)))
 		first := e.due(10)
 		if len(first) != 1 {
 			e.Fatalf("due = %v, want the command", keys(first))
 		}
-		e.db.Lapse()
+		e.h.Lapse()
 		second := e.due(10)
 		if len(second) != 1 || second[0].Key != "k" {
 			e.Fatalf("due = %v once the claim ran out, want the command again", keys(second))
@@ -391,7 +398,7 @@ var timersTests = map[string]func(*env){
 		errs := make([]error, changes)
 		at := time.Now().Add(time.Hour)
 		for i := range changes {
-			s := e.db.Open()
+			s := e.h.Open()
 			wg.Go(func() {
 				sc := command(fmt.Sprintf("k%02d", i+1), at)
 				errs[i] = s.Migrate(e.ctx, func(ctx context.Context, tx *sql.Tx) error {

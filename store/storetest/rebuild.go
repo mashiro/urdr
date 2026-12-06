@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/mashiro/urdr/store"
@@ -263,7 +264,7 @@ var rebuildTests = map[string]func(*env){
 		if err := e.s.Replay(e.ctx, "ledger", []string{"account"}, ledgerTables, resetLedger(e.s, nil), fillLedger(1)); err != nil {
 			e.Fatalf("Replay: %v", err)
 		}
-		other := e.db.Open()
+		other := e.h.Open()
 		applying, release := make(chan struct{}), make(chan struct{})
 		rebuilt := make(chan error, 1)
 		go func() {
@@ -282,7 +283,16 @@ var rebuildTests = map[string]func(*env){
 					return fillLedger(2)(ctx, tx, rs[1:])
 				})
 		}()
-		<-applying
+		// The rebuild ends with the test, whatever fails below.
+		finish := sync.OnceFunc(func() { close(release) })
+		defer finish()
+		select {
+		case <-applying:
+		case err := <-rebuilt:
+			e.Fatalf("Replay returned %v before it applied an event", err)
+		case <-time.After(wait):
+			e.Fatal("Replay did not apply an event")
+		}
 		type view struct {
 			rows, oldest, newest int
 			err                  error
@@ -309,7 +319,7 @@ var rebuildTests = map[string]func(*env){
 			appended <- err
 		case <-time.After(quiet):
 		}
-		close(release)
+		finish()
 		if err := <-rebuilt; err != nil {
 			e.Fatalf("Replay: %v", err)
 		}

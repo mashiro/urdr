@@ -99,7 +99,7 @@ var logTests = map[string]func(*env){
 	// whatever it reads later, and the late event comes after it.
 	"ALateCommitIsNotPassedOver": func(e *env) {
 		e.log(2)
-		other := e.db.Open()
+		other := e.h.Open()
 		// The first append stays open in its inline handler while a
 		// second, begun after it, commits.
 		entered, release := make(chan struct{}), make(chan struct{})
@@ -112,7 +112,16 @@ var logTests = map[string]func(*env){
 			})
 			late <- err
 		}()
-		<-entered
+		select {
+		case <-entered:
+		case err := <-late:
+			e.Fatalf("Append returned %v before its inline handler ran", err)
+		case <-time.After(wait):
+			e.Fatal("Append did not call its inline handler")
+		}
+		// The open append ends with the test, whatever fails below.
+		open := sync.OnceFunc(func() { close(release) })
+		defer open()
 		early := make(chan error, 1)
 		go func() {
 			_, err := other.Append(e.ctx, events("early", 0, 1), none)
@@ -145,7 +154,7 @@ var logTests = map[string]func(*env){
 			advanced <- err
 		case <-time.After(quiet):
 		}
-		close(release)
+		open()
 		if err := <-late; err != nil {
 			e.Fatalf("Append: %v", err)
 		}
@@ -178,7 +187,7 @@ var logTests = map[string]func(*env){
 	"TheLogOnlyGrowsAtItsEndUnderConcurrentAppends": func(e *env) {
 		const writers, each = 6, 12
 		total := writers * each
-		stores := []store.Store{e.s, e.db.Open(), e.db.Open()}
+		stores := []store.Store{e.s, e.h.Open(), e.h.Open()}
 		ctx, stop := context.WithCancel(e.ctx)
 		defer stop()
 
@@ -206,8 +215,15 @@ var logTests = map[string]func(*env){
 			})
 		}
 
-		// Readers read the whole log again and again.
-		var reading sync.WaitGroup
+		// Readers read the whole log again and again, and two processes
+		// advance one projection, until the test is done with them,
+		// however it ends.
+		var reading, advancing sync.WaitGroup
+		defer func() {
+			stop()
+			reading.Wait()
+			advancing.Wait()
+		}()
 		for r := range 2 {
 			reading.Go(func() {
 				s := stores[(r+1)%len(stores)]
@@ -228,8 +244,6 @@ var logTests = map[string]func(*env){
 				}
 			})
 		}
-		// Two processes advance one projection.
-		var advancing sync.WaitGroup
 		for p := range 2 {
 			advancing.Go(func() {
 				s := stores[p]
@@ -250,7 +264,7 @@ var logTests = map[string]func(*env){
 
 		writing.Wait()
 		if e.Failed() {
-			e.FailNow()
+			return
 		}
 		log := positions(e.readable(total))
 		e.eventually("the projection passes every event", func() bool {

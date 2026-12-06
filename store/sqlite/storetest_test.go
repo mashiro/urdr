@@ -14,10 +14,10 @@ import (
 // The adapter does what store.Store asks. It takes no Signal and no
 // Leases: a Store opened again on the file plays another process.
 func TestStore(t *testing.T) {
-	storetest.TestStore(t, func(t *testing.T) storetest.Database {
+	storetest.TestStore(t, func(t *testing.T) storetest.Harness {
 		path := filepath.Join(t.TempDir(), "urdr.db")
 		first := sqlitetest.Open(t, path)
-		return storetest.Database{
+		return storetest.Harness{
 			Open:       func() store.Store { return sqlitetest.Open(t, path) },
 			OneProcess: true,
 			// The tables' times are Unix microseconds.

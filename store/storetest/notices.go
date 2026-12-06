@@ -66,14 +66,33 @@ func (l *listener) told(n coord.Notice, found bool) {
 	}
 }
 
+// drain forgets what Listen told of so far, so that what told waits for
+// next was told after it: the notices of the changes before, and above
+// all a NoticeListening, which found changes are told with and which
+// would otherwise stand for any change made after it.
+func (l *listener) drain() {
+	for {
+		select {
+		case <-l.notices:
+		default:
+			return
+		}
+	}
+}
+
 // changes makes each kind of change in the store and checks that the
-// listener is told of it.
+// listener is told of it, after the change.
 func (e *env) changes(s store.Store, l *listener, found bool) {
 	e.Helper()
+	l.drain()
 	if _, err := s.Append(e.ctx, events("1", 0, 1), none); err != nil {
 		e.Fatalf("Append: %v", err)
 	}
 	l.told(coord.NoticeEvents, found)
+	// The event is there to read before the projection is advanced, so
+	// that the notice awaited next is of the advance.
+	e.readable(1)
+	l.drain()
 	passed := false
 	e.eventually("the projection passes the event", func() bool {
 		n, _, err := s.Advance(e.ctx, "ledger", 10, none)
@@ -84,10 +103,12 @@ func (e *env) changes(s store.Store, l *listener, found bool) {
 		return passed
 	})
 	l.told(coord.NoticeAdvanced, found)
+	l.drain()
 	if err := s.Schedule(e.ctx, command("k", time.Now().Add(time.Hour))); err != nil {
 		e.Fatalf("Schedule: %v", err)
 	}
 	l.told(coord.NoticeScheduled, found)
+	l.drain()
 	if _, err := s.Request(e.ctx, store.Request{Kind: store.RequestRebuild, Name: "p"}); err != nil {
 		e.Fatalf("Request: %v", err)
 	}
@@ -98,6 +119,7 @@ func (e *env) changes(s store.Store, l *listener, found bool) {
 	}
 	next := e.readable(2)[1]
 	e.stopOn("ledger", next.Position, "boom")
+	l.drain()
 	if err := s.Resume(e.ctx, "ledger", "ops"); err != nil {
 		e.Fatalf("Resume: %v", err)
 	}
@@ -114,7 +136,7 @@ var noticesTests = map[string]func(*env){
 	// adapter's Signal brought, or by looking at the database.
 	"ListenTellsWhatAnotherProcessChanged": func(e *env) {
 		l := e.listen(e.s)
-		e.changes(e.db.Open(), l, true)
+		e.changes(e.h.Open(), l, true)
 	},
 
 	// A transaction that rolls back announces nothing.

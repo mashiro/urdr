@@ -35,7 +35,7 @@ var overviewTests = map[string]func(*env){
 			{Kind: store.KindStreamType, Name: "account", Digest: "d1", Data: []byte("account one"), Version: "v0.2.0"},
 			{Kind: store.KindStreamType, Name: "account", Digest: "d4", Data: []byte("account two"), Version: "v0.2.0"},
 		}
-		if err := e.db.Open().Register(e.ctx, again); err != nil {
+		if err := e.h.Open().Register(e.ctx, again); err != nil {
 			e.Fatalf("Register: %v", err)
 		}
 		got, err := e.s.Registry(e.ctx)

@@ -711,7 +711,13 @@ func TestAFailureReportedWhileALeasedReactRecordsIsNotLeftBehind(t *testing.T) {
 				})
 				recorded <- err
 			}()
-			<-reacted
+			select {
+			case <-reacted:
+			case err := <-recorded:
+				t.Fatalf("React returned %v before it reacted", err)
+			case <-time.After(20 * time.Second):
+				t.Fatal("React did not react to the events")
+			}
 			// The recording waits for the row.
 			select {
 			case err := <-recorded:

@@ -13,9 +13,9 @@ import (
 // The adapter does what store.Store asks, with its own Signal (LISTEN
 // and NOTIFY) and Leases (advisory locks) and with ones that fail.
 func TestStore(t *testing.T) {
-	storetest.TestStore(t, func(t *testing.T) storetest.Database {
+	storetest.TestStore(t, func(t *testing.T) storetest.Harness {
 		pool := postgrestest.Pool(t, postgrestest.MaxConns(32))
-		return storetest.Database{
+		return storetest.Harness{
 			Open: func() store.Store { return postgres.New(pool) },
 			OpenWith: func(signal coord.Signal, leases coord.Leases) store.Store {
 				var opts []postgres.Option

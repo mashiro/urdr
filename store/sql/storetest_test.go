@@ -47,10 +47,10 @@ func lapse(t *testing.T, db *sql.DB) {
 // its own Signal (polling) and Leases (session locks) and with ones that
 // fail. store/mysql's tests run the same on MySQL's dialect.
 func TestStore(t *testing.T) {
-	storetest.TestStore(t, func(t *testing.T) storetest.Database {
+	storetest.TestStore(t, func(t *testing.T) storetest.Harness {
 		db := stdlib.OpenDBFromPool(postgrestest.Pool(t, postgrestest.MaxConns(32)))
 		t.Cleanup(func() { _ = db.Close() })
-		return storetest.Database{
+		return storetest.Harness{
 			Open: func() store.Store { return urdrsql.New(db, postgres.Dialect) },
 			OpenWith: func(signal coord.Signal, leases coord.Leases) store.Store {
 				return urdrsql.New(db, postgres.Dialect, options(signal, leases)...)

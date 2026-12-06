@@ -510,30 +510,44 @@ func TestALongAppendHoldsNoOtherBack(t *testing.T) {
 	})
 }
 
-// The sequencer's rounds that number events have a span, "urdr.sequence",
-// and with no Signal nothing is published or brought, so no notice has
-// one.
+// The sequencer's rounds that number events have a span, "urdr.sequence":
+// a trace of its own (Listen's context has no span here, as urdr's Run
+// calls it), the child of the span the append was called in when the
+// append numbered its own events, or under "urdr.sequence.bound", the
+// move of the low watermark's bound. With no Signal nothing is published
+// or brought, so no notice has a span.
 func TestTheSequencersRoundIsTraced(t *testing.T) {
 	each(t, func(t *testing.T, d database) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
 		spans := tracetest.NewSpanRecorder()
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
 		s := migrated(t, d)
-		s.Trace(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)))
+		s.Trace(tp)
 		// The process sequences events while it listens.
 		listening := make(chan struct{})
 		var once sync.Once
-		done := make(chan struct{})
+		done := make(chan error, 1)
 		go func() {
-			defer close(done)
-			_ = s.Listen(ctx, func(coord.Notice) { once.Do(func() { close(listening) }) })
+			done <- s.Listen(ctx, func(coord.Notice) { once.Do(func() { close(listening) }) })
 		}()
 		defer func() {
 			cancel()
 			<-done
 		}()
-		<-listening
-		appendOne(t, s, "a", 0)
+		select {
+		case <-listening:
+		case err := <-done:
+			done <- err
+			t.Fatalf("Listen returned %v before it was listening", err)
+		}
+		// Appended in a span, as a command's events are.
+		cctx, command := tp.Tracer("test").Start(ctx, "command")
+		_, err := s.Append(cctx, write("a", 0), none)
+		command.End()
+		if err != nil {
+			t.Fatal(err)
+		}
 		// Read as a follower reads: once sequenced.
 		for {
 			records, _, err := s.ReadAfter(ctx, 0, 10)
@@ -545,8 +559,9 @@ func TestTheSequencersRoundIsTraced(t *testing.T) {
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
+		started := spans.Started()
 		var numbered int64
-		for _, span := range spans.Started() {
+		for _, span := range started {
 			switch span.Name() {
 			case "urdr.sequence":
 				if span.Status().Code == codes.Error {
@@ -556,6 +571,16 @@ func TestTheSequencersRoundIsTraced(t *testing.T) {
 					if a.Key == "urdr.events" {
 						numbered += a.Value.AsInt64()
 					}
+				}
+				parent := span.Parent()
+				if !parent.IsValid() || parent.SpanID() == command.SpanContext().SpanID() {
+					continue
+				}
+				under := slices.IndexFunc(started, func(p sdktrace.ReadWriteSpan) bool {
+					return p.SpanContext().SpanID() == parent.SpanID()
+				})
+				if under < 0 || started[under].Name() != "urdr.sequence.bound" {
+					t.Errorf("a urdr.sequence span is neither a root, nor the append's child, nor under urdr.sequence.bound: its parent is %v", parent.SpanID())
 				}
 			case "urdr.notify", "urdr.notified":
 				t.Errorf("a %s span without a Signal", span.Name())
@@ -613,7 +638,13 @@ func TestAFailureReportedWhileALeasedReactRecordsIsNotLeftBehind(t *testing.T) {
 				})
 				recorded <- err
 			}()
-			<-reacted
+			select {
+			case <-reacted:
+			case err := <-recorded:
+				t.Fatalf("React returned %v before it reacted", err)
+			case <-time.After(20 * time.Second):
+				t.Fatal("React did not react to the events")
+			}
 			// The recording waits for the row.
 			select {
 			case err := <-recorded:

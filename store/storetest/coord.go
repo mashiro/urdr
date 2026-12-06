@@ -15,18 +15,19 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// These tests replace the adapter's Signal and Leases with ones that
-// fail in each way coord's contract allows: what is stored must come out
-// the same, only later or with work done twice.
+// These tests replace the adapter's Signal and Leases: with ones that
+// work (coordtest.Hub), which the adapter must then use, and with ones
+// that fail in each way coord's contract allows, with which what is
+// stored must come out the same, only later or with work done twice.
 
 // coordinated returns a way to open the database with the Signal and
 // Leases, or skips the test when the adapter takes none.
 func (e *env) coordinated(signal coord.Signal, leases coord.Leases) func() store.Store {
 	e.Helper()
-	if e.db.OpenWith == nil {
-		e.Skip("the adapter takes no Signal and no Leases (Database.OpenWith)")
+	if e.h.OpenWith == nil {
+		e.Skip("the adapter takes no Signal and no Leases (Harness.OpenWith)")
 	}
-	return func() store.Store { return e.db.OpenWith(signal, leases) }
+	return func() store.Store { return e.h.OpenWith(signal, leases) }
 }
 
 // reactAll has the store react to every event the reactor can read,
@@ -43,7 +44,118 @@ func reactAll(ctx context.Context, s store.Store, reactor string, limit int) (re
 	}
 }
 
+// appendWhileListening has three processes, opened with open and all
+// listening, append ten events each at once, calling during in the
+// middle of it, and checks that the log has each event once. It returns
+// the processes' stores and the log's positions.
+func (e *env) appendWhileListening(open func() store.Store, during func()) ([]store.Store, []uint64) {
+	e.Helper()
+	const processes, each = 3, 10
+	total := processes * each
+	stores := make([]store.Store, processes)
+	for i := range stores {
+		stores[i] = open()
+		// A process that listens does what the adapter leaves to the
+		// listening ones (store/sql's puts the events in order).
+		e.listen(stores[i])
+	}
+	var appending sync.WaitGroup
+	for p, s := range stores {
+		appending.Go(func() {
+			for i := range each {
+				if p == 0 && i == each/2 && during != nil {
+					during()
+				}
+				if _, err := s.Append(e.ctx, events(strconv.Itoa(p)+"-"+strconv.Itoa(i), 0, 1), none); err != nil {
+					e.Errorf("Append: %v", err)
+					return
+				}
+			}
+		})
+	}
+	appending.Wait()
+	if e.Failed() {
+		e.FailNow()
+	}
+	log := positions(e.readable(total))
+	distinct := slices.Clone(log)
+	slices.Sort(distinct)
+	if n := len(slices.Compact(distinct)); n != total {
+		e.Errorf("the log has %d distinct positions, want %d", n, total)
+	}
+	return stores, log
+}
+
 var coordTests = map[string]func(*env){
+	// With a Signal that works, a process is told of what another
+	// changed with the notice of the change, and the Signal is what
+	// brought it.
+	"AWorkingSignalBringsAnotherProcesssNotices": func(e *env) {
+		hub := &coordtest.Hub{}
+		open := e.coordinated(hub, hub)
+		listening, writing := open(), open()
+		l, own := e.listen(listening), e.listen(writing)
+		e.changes(writing, l, false)
+		// The process that made the changes is told of them as well.
+		for _, n := range []coord.Notice{coord.NoticeEvents, coord.NoticeAdvanced, coord.NoticeScheduled, coord.NoticeRequested, coord.NoticeResumed} {
+			own.told(n, false)
+		}
+		if hub.Published.Load() == 0 || hub.Delivered.Load() == 0 {
+			e.Errorf("the Signal was published to %d times and told of %d notices: the stores did not use it", hub.Published.Load(), hub.Delivered.Load())
+		}
+	},
+
+	// With a Signal and Leases that work, processes that all listen and
+	// append at once leave one log with each event once, and a reactor
+	// reacts in one process at a time: to each event once.
+	"ListeningProcessesAppendUnderWorkingLeases": func(e *env) {
+		hub := &coordtest.Hub{}
+		stores, log := e.appendWhileListening(e.coordinated(hub, hub), nil)
+		var reacting sync.WaitGroup
+		var reactions atomic.Int64
+		for i, s := range stores {
+			reacting.Go(func() {
+				n, err := reactAll(e.ctx, s, "mailer", 1+2*i)
+				if err != nil {
+					e.Errorf("React: %v", err)
+				}
+				reactions.Add(int64(n))
+			})
+		}
+		reacting.Wait()
+		// Whatever a process that was refused the lease left to read.
+		n, err := reactAll(e.ctx, stores[0], "mailer", 100)
+		if err != nil {
+			e.Fatalf("React: %v", err)
+		}
+		reactions.Add(int64(n))
+		if got := e.seen("mailer"); !slices.Equal(got, log) {
+			e.Errorf("the reactions recorded %v, want each of the log's events once, in order: %v", got, log)
+		}
+		if n := reactions.Load(); n != int64(len(log)) {
+			e.Errorf("%d reactions to %d events, want each once under leases one process holds at a time", n, len(log))
+		}
+		if hub.Granted.Load() == 0 {
+			e.Error("no lease was given: the stores did not use the Leases")
+		}
+	},
+
+	// The same log when every lease is lost in the middle of the
+	// appends, and every lease taken afterwards is lost already, as when
+	// the Leases' service forgets them: whatever a process did for the
+	// log under a lease is done without it.
+	"ListeningProcessesAppendWhileTheirLeasesAreLost": func(e *env) {
+		hub, leases := &coordtest.Hub{}, &coordtest.RevokedLeases{}
+		_, log := e.appendWhileListening(e.coordinated(hub, leases), leases.Revoke)
+		// A process with the adapter's own leases reacts to them all.
+		if n, err := reactAll(e.ctx, e.s, "mailer", 7); err != nil || n != len(log) {
+			e.Errorf("%d reactions, %v; want one to each of the %d events", n, err, len(log))
+		}
+		if got := e.seen("mailer"); !slices.Equal(got, log) {
+			e.Errorf("the reactions recorded %v, want each of the log's events once, in order: %v", got, log)
+		}
+	},
+
 	// With a Signal that loses every notice, or fails, a process still
 	// learns what another did, by looking at the database: later.
 	"ASignalThatLosesEveryNoticeOnlyDelays": func(e *env) {
@@ -56,6 +168,7 @@ var coordTests = map[string]func(*env){
 			open := e.coordinated(c.signal, nil)
 			listening, writing := open(), open()
 			l := e.listen(listening)
+			l.drain()
 			if _, err := writing.Append(e.ctx, events(c.name, 0, 1), none); err != nil {
 				e.Fatalf("%s: Append: %v", c.name, err)
 			}
@@ -73,10 +186,12 @@ var coordTests = map[string]func(*env){
 			})
 			// Earlier than what is scheduled already: a scheduler waits
 			// for the earliest command, and is told of no later one.
+			l.drain()
 			if err := writing.Schedule(e.ctx, command(c.name, time.Now().Add(time.Hour-time.Duration(i)*time.Minute))); err != nil {
 				e.Fatalf("%s: Schedule: %v", c.name, err)
 			}
 			l.told(coord.NoticeScheduled, true)
+			l.drain()
 			if _, err := writing.Request(e.ctx, store.Request{Kind: store.RequestRebuild, Name: "p"}); err != nil {
 				e.Fatalf("%s: Request: %v", c.name, err)
 			}
@@ -268,7 +383,7 @@ var coordTests = map[string]func(*env){
 	// A reactor whose lease is lost is passed no more of the events it
 	// read: another process may have the lease, and reads them itself.
 	"ReactStopsOnceItsLeaseIsLost": func(e *env) {
-		leases := coordtest.NewRevokedLeases()
+		leases := &coordtest.RevokedLeases{}
 		open := e.coordinated(nil, leases)
 		log := positions(e.log(3))
 		calls := 0

@@ -73,7 +73,7 @@ var followersTests = map[string]func(*env){
 		}
 		// Another process goes on from there; another projection from the
 		// beginning.
-		other := e.db.Open()
+		other := e.h.Open()
 		if n, _, err := other.Advance(e.ctx, "ledger", 100, seeRecords("ledger")); err != nil || n != 3 {
 			e.Fatalf("Advance in another process = %d, %v; want the 3 events left", n, err)
 		}
@@ -99,7 +99,7 @@ var followersTests = map[string]func(*env){
 		var inside, overlapped atomic.Int64
 		var wg sync.WaitGroup
 		for i := range 4 {
-			s := e.db.Open()
+			s := e.h.Open()
 			wg.Go(func() {
 				for {
 					n, _, err := s.Advance(e.ctx, "ledger", 1+i, func(ctx context.Context, tx *sql.Tx, rs []store.Record) error {
@@ -289,8 +289,17 @@ var followersTests = map[string]func(*env){
 			})
 			slow <- err
 		}()
-		<-reacting
-		other := e.db.Open()
+		// The reaction ends with the test, whatever fails below.
+		finish := sync.OnceFunc(func() { close(release) })
+		defer finish()
+		select {
+		case <-reacting:
+		case err := <-slow:
+			e.Fatalf("React returned %v before it reacted", err)
+		case <-time.After(wait):
+			e.Fatal("React did not react to the event")
+		}
+		other := e.h.Open()
 		ctx, cancel := context.WithTimeout(e.ctx, wait)
 		defer cancel()
 		if _, err := other.Append(ctx, events("more", 0, 1), none); err != nil {
@@ -310,7 +319,7 @@ var followersTests = map[string]func(*env){
 		if n, _, err := other.Advance(ctx, "ledger", 10, none); err != nil || n != 2 {
 			e.Errorf("Advance while a reaction runs = %d, %v; want 2", n, err)
 		}
-		close(release)
+		finish()
 		if err := <-slow; err != nil {
 			e.Fatalf("React: %v", err)
 		}
@@ -490,7 +499,7 @@ var followersTests = map[string]func(*env){
 		var wg sync.WaitGroup
 		errs := make([]error, retries)
 		for i := range retries {
-			s := e.db.Open()
+			s := e.h.Open()
 			wg.Go(func() {
 				errs[i] = s.Retry(e.ctx, "ledger", log[0].Position, func(ctx context.Context, tx *sql.Tx, r store.Record) error {
 					return see(ctx, tx, "retried", r.Position)
@@ -762,6 +771,9 @@ var followersTests = map[string]func(*env){
 		}
 		if _, err := e.s.ReportFailure(e.ctx, store.Failure{Name: "r", Position: log[0].Position, Error: "down"}); err != nil {
 			e.Fatal(err)
+		}
+		if got, ok := e.failure("r"); !ok || got.Position != log[0].Position || got.Error != "down" {
+			e.Fatalf("the failure before seeding = %+v (recorded: %v), want the one reported", got, ok)
 		}
 		if err := e.s.Seed(e.ctx, "r", []string{"r#0/2", "r#1/2"}); err != nil {
 			e.Fatal(err)

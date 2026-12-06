@@ -16,11 +16,11 @@ import (
 // store.Store asks, with its own Signal (polling) and Leases (GET_LOCK)
 // and with ones that fail.
 func TestStore(t *testing.T) {
-	storetest.TestStore(t, func(t *testing.T) storetest.Database {
+	storetest.TestStore(t, func(t *testing.T) storetest.Harness {
 		dsn := mysqltest.DSN(t)
 		// One pool for the test's own statements.
 		first := mysqltest.OpenDSN(t, dsn)
-		return storetest.Database{
+		return storetest.Harness{
 			Open: func() store.Store { return mysqltest.OpenDSN(t, dsn) },
 			OpenWith: func(signal coord.Signal, leases coord.Leases) store.Store {
 				var opts []mysql.Option

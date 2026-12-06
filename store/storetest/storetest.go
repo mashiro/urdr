@@ -1,13 +1,15 @@
 // Package storetest tests implementations of package store's contract, as
 // testing/fstest tests file systems: TestStore checks that an adapter
 // does what store.Store asks of it, and each adapter's own tests run it
-// (store/postgres's, store/sql's on each of its dialects, store/mysql's
-// and store/sqlite's do). An adapter outside urdr runs it the same way:
+// (store/postgres's, store/sql's with PostgreSQL's dialect, store/mysql's
+// with MySQL's, and store/sqlite's do). An adapter outside urdr runs it
+// the same way:
 //
 //	func TestStore(t *testing.T) {
-//		storetest.TestStore(t, func(t *testing.T) storetest.Database {
+//		storetest.TestStore(t, func(t *testing.T) storetest.Harness {
 //			db := newDatabase(t) // an empty database of the test's own
-//			return storetest.Database{Open: func() store.Store { return mystore.New(db) }}
+//			t.Cleanup(func() { _ = db.Close() })
+//			return storetest.Harness{Open: func() store.Store { return mystore.New(db) }}
 //		})
 //	}
 //
@@ -23,9 +25,11 @@
 // another's Listen tells of, and a reactor reacts in one Store at a time.
 //
 // For an adapter that takes a coord.Signal and coord.Leases in place of
-// its own (Database.OpenWith), TestStore also runs it with package
-// coordtest's, which fail in each way coord's contract allows: what is
-// stored must come out the same, only later or with work done twice.
+// its own (Harness.OpenWith), TestStore also runs it with package
+// coordtest's: with ones that work (coordtest.Hub), which it must then
+// use, and with ones that fail in each way coord's contract allows, with
+// which what is stored must come out the same, only later or with work
+// done twice.
 package storetest
 
 import (
@@ -39,9 +43,10 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// Database is one test's database: an empty one that no other test
-// uses, which TestStore migrates.
-type Database struct {
+// Harness is how the tests reach one test's database, an empty one that
+// no other test uses, which TestStore migrates: how to open the adapter
+// on it, and what the adapter's tests can do to it for them.
+type Harness struct {
 	// Open opens the database as another process would: each call
 	// returns another Store on it, with the adapter's own Signal and
 	// Leases. The stores are closed when the test ends, if they need to
@@ -77,17 +82,21 @@ const wait = 20 * time.Second
 // quiet is how long the tests wait for what should not happen.
 const quiet = 300 * time.Millisecond
 
-// TestStore tests a store.Store implementation. newDatabase returns an
+// TestStore tests a store.Store implementation. newHarness returns an
 // empty database of the test's own each time it is called; the tests run
 // in parallel, each on its own.
-func TestStore(t *testing.T, newDatabase func(t *testing.T) Database) {
+//
+// The subtests run in parallel, after TestStore has returned: release
+// what newHarness opens (a pool, a server) with t.Cleanup, not with a
+// defer in the test that calls TestStore.
+func TestStore(t *testing.T, newHarness func(t *testing.T) Harness) {
 	run := func(name string, tests map[string]func(*env)) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			for name, test := range tests {
 				t.Run(name, func(t *testing.T) {
 					t.Parallel()
-					test(start(t, newDatabase))
+					test(start(t, newHarness))
 				})
 			}
 		})
@@ -107,7 +116,7 @@ func TestStore(t *testing.T, newDatabase func(t *testing.T) Database) {
 // env is one test on its database.
 type env struct {
 	*testing.T
-	db  Database
+	h   Harness
 	ctx context.Context
 	// s is a Store on the database, migrated.
 	s store.Store
@@ -121,12 +130,12 @@ var tables = []string{
 	`CREATE TABLE storetest_once (id BIGINT PRIMARY KEY)`,
 }
 
-func start(t *testing.T, newDatabase func(t *testing.T) Database) *env {
+func start(t *testing.T, newHarness func(t *testing.T) Harness) *env {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	t.Cleanup(cancel)
-	e := &env{T: t, db: newDatabase(t), ctx: ctx}
-	e.s = e.db.Open()
+	e := &env{T: t, h: newHarness(t), ctx: ctx}
+	e.s = e.h.Open()
 	if err := e.s.Migrate(ctx, nil); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
@@ -310,8 +319,8 @@ func (e *env) processes(n int) []store.Store {
 	out := make([]store.Store, n)
 	for i := range out {
 		out[i] = e.s
-		if !e.db.OneProcess && i > 0 {
-			out[i] = e.db.Open()
+		if !e.h.OneProcess && i > 0 {
+			out[i] = e.h.Open()
 		}
 	}
 	return out
