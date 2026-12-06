@@ -31,12 +31,14 @@ import (
 // the same reaction returns as that one did without running fn, so a loop
 // names its steps ("ship/"+id); a call made while fn runs in another
 // waits for it (or for ctx to end), and runs fn itself when that one
-// failed. The steps of an event are forgotten in the transaction that
+// failed, also when its fn succeeded and the step's write failed. A step
+// called with its own name inside its fn is FailedPrecondition, since it
+// would wait for itself. The steps of an event are forgotten in the transaction that
 // records the reactor's position past it once a reaction to it that
 // called a step has succeeded; a reaction that calls none (a version of
 // the application whose handler no longer calls them) leaves those
-// recorded before, until it reacts to the event again or the stream is
-// deleted. Those of an event the reaction gave up on (Skip, SkipFailed,
+// recorded before, until the stream is deleted or the rows are deleted
+// by hand. Those of an event the reaction gave up on (Skip, SkipFailed,
 // WithGiveUpAfter) stay until a Retry of it succeeds.
 //
 // A step is still done at least once: a process that stops after fn's
@@ -98,8 +100,29 @@ func StepResult[T proto.Message](ctx context.Context, c Cause, name string, fn f
 	return result, nil
 }
 
-// stepKey is the context key of the mark a step's function runs with.
+// stepKey is the context key of the mark a step's function runs with:
+// its stepScope.
 type stepKey struct{}
+
+// stepScope is a step whose function runs, in the reaction c, and the
+// step around it, when it runs in another step's function.
+type stepScope struct {
+	c     *cause
+	name  string
+	outer *stepScope
+}
+
+// within reports whether ctx is that of the function of the reaction's
+// step with the name, or of a step inside it.
+func (c *cause) within(ctx context.Context, name string) bool {
+	s, _ := ctx.Value(stepKey{}).(*stepScope)
+	for ; s != nil; s = s.outer {
+		if s.c == c && s.name == name {
+			return true
+		}
+	}
+	return false
+}
 
 // outsideSteps returns an error when ctx is one a step's function runs
 // with: what (Send, Schedule or Cancel) is the reaction's, not a step's.
@@ -124,6 +147,9 @@ func (c *cause) step(ctx context.Context, name, typ string, fn func(context.Cont
 	}
 	if utf8.RuneCountInString(name) > store.MaxStepName {
 		return nil, false, connect.Errorf(connect.CodeInvalidArgument, "a step's name has at most %d characters", store.MaxStepName)
+	}
+	if c.within(ctx, name) {
+		return nil, false, connect.Errorf(connect.CodeFailedPrecondition, "urdr: step %q was called in its own function, where it would wait for itself", name)
 	}
 	ctx, span := c.app.telemetry.tracer.Start(ctx, "urdr.step "+c.reactor, trace.WithAttributes(
 		attribute.String("urdr.reactor", c.reactor), attribute.String("urdr.step", name)))
@@ -234,7 +260,8 @@ func (c *cause) run(ctx context.Context, name, typ string, fn func(context.Conte
 	if c.test != nil {
 		c.test.run(name)
 	}
-	if data, err = fn(context.WithValue(ctx, stepKey{}, true)); err != nil {
+	outer, _ := ctx.Value(stepKey{}).(*stepScope)
+	if data, err = fn(context.WithValue(ctx, stepKey{}, &stepScope{c: c, name: name, outer: outer})); err != nil {
 		return nil, store.Step{}, err
 	}
 	if st, err = c.record(ctx, store.Step{Reactor: c.reactor, Position: c.position, Name: name, Type: typ, Data: data}); err != nil {

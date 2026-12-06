@@ -651,8 +651,13 @@ func TestAStepCalledWhileItRunsWaitsForIt(t *testing.T) {
 				cancel()
 				var o outcome
 				o.ended = urdr.Step(ended, r, "mail", fn)
+				// The third call waits: the first is released only once it
+				// is waiting, which it is when it asks for its context's
+				// Done.
+				waiting := &doneSignal{Context: ctx, called: make(chan struct{})}
 				waited := make(chan error, 1)
-				go func() { waited <- urdr.Step(ctx, r, "mail", fn) }()
+				go func() { waited <- urdr.Step(waiting, r, "mail", fn) }()
+				<-waiting.called
 				close(release)
 				o.first, o.waited = <-first, <-waited
 				o.after = urdr.Step(ctx, r, "mail", fn)
@@ -684,6 +689,50 @@ func TestAStepCalledWhileItRunsWaitsForIt(t *testing.T) {
 	}
 	if o.first == nil || o.waited != nil || o.after != nil || o.runs != 2 {
 		t.Errorf("the calls = %v, %v, %v with %d runs; want the first to fail and the next to run the function again", o.first, o.waited, o.after, o.runs)
+	}
+}
+
+// doneSignal is a context that tells, by closing called, when a call
+// first asks for its Done: a step's call does once it waits for another.
+type doneSignal struct {
+	context.Context
+	once   sync.Once
+	called chan struct{}
+}
+
+func (d *doneSignal) Done() <-chan struct{} {
+	d.once.Do(func() { close(d.called) })
+	return d.Context.Done()
+}
+
+// A step called with its own name inside its function, which would wait
+// for itself, fails as FailedPrecondition instead, without running the
+// function again; another step inside it runs.
+func TestAStepInsideItselfFails(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	var inner, other error
+	var runs atomic.Int32
+	urdr.ReactTo(urdr.NewReactor(f.app, "mailer"), f.accounts, (*testv1.AccountEvent).GetOpened,
+		func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
+			return urdr.Step(ctx, r, "mail", func(ctx context.Context) error {
+				runs.Add(1)
+				inner = urdr.Step(ctx, r, "mail", func(context.Context) error { return nil })
+				other = urdr.Step(ctx, r, "fax", func(context.Context) error { return nil })
+				return nil
+			})
+		})
+	f.migrate(t)
+	urdrtest.Run(t, f.app)
+	if _, err := f.open.Execute(t.Context(), openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, f.app)
+	if connect.CodeOf(inner) != connect.CodeFailedPrecondition {
+		t.Errorf("a step inside itself = %v, want FailedPrecondition", inner)
+	}
+	if other != nil || runs.Load() != 1 {
+		t.Errorf("another step inside it = %v with the outer one run %d times, want nil and once", other, runs.Load())
 	}
 }
 
@@ -821,6 +870,9 @@ func TestSendInAStepsFunctionFailsTheReaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, f.app)
+	if len(errs) != 3 {
+		t.Fatalf("the step's function returned %d errors, want 3: %v", len(errs), errs)
+	}
 	for i, what := range []string{"Send", "Schedule", "Cancel"} {
 		if connect.CodeOf(errs[i]) != connect.CodeFailedPrecondition || !strings.Contains(errs[i].Error(), what+" was called in a step's function") {
 			t.Errorf("%s in a step's function = %v, want FailedPrecondition", what, errs[i])

@@ -1038,7 +1038,9 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
     another call returns what it did without running `fn`, so a loop
     names its steps (`"ship/"+id`). A call made while `fn` runs in
     another goroutine waits for it (or for its own context to end), and
-    runs `fn` itself when that call failed.
+    runs `fn` itself when that call failed (its `fn`, or the step's
+    write). A step called with its own name inside its `fn`, which
+    would wait for itself, is `FailedPrecondition`.
     Steps are not numbered as commands are: a reaction may call them in
     another order on another try, or at the same time from goroutines
     it waits for.
