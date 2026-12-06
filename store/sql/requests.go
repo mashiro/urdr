@@ -1,9 +1,10 @@
 package sql
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
-	"errors"
+	"slices"
 	"strconv"
 	"time"
 
@@ -79,46 +80,134 @@ func (s *Store) Request(ctx context.Context, r store.Request) (uint64, error) {
 	return uint64(id), err
 }
 
+// claimPage is how many pending requests a claim reads at a time, and
+// claimWait for how long it looks again at the ones other sessions have
+// locked.
+const (
+	claimPage = 16
+	claimWait = time.Second
+)
+
 // ClaimRequests implements store.Store.
+//
+// It reads the pending requests without locking them, then locks the
+// rows it read by their keys, skipping the ones another session has
+// locked, and claims those that are still pending. Read in one locking
+// statement, a database that locks every row such a statement looks at
+// for as long as it looks (InnoDB, also at READ COMMITTED and also the
+// rows that do not match, urdr_requests having no index on the names)
+// would have a claim wait for, or skip, rows that are not its own: a
+// request another transaction is making, or one a session that went
+// away keeps locked.
+//
+// A row that was skipped is looked at again for claimWait: a purge
+// locks a pending request for a moment without taking it, and a claim
+// that gave up at once would leave the request until something woke the
+// process again. After that the row is another process's claim, or
+// locked by a session that went away, and the next claim finds it.
+// No statement here waits for a lock, so claims do not deadlock.
 func (s *Store) ClaimRequests(ctx context.Context, names []string, limit int) ([]store.Request, error) {
 	if len(names) == 0 || limit <= 0 {
 		return nil, nil
 	}
 	var out []store.Request
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		out = nil
-		rows, err := s.query(ctx, tx, `
-			SELECT id FROM urdr_requests
-			WHERE finished_at IS NULL AND name IN (`+placeholders(len(names))+`) AND `+s.requestPending()+`
-			ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED`, append(anys(names), limit)...)
-		if err != nil {
-			return err
-		}
-		var ids []any
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				_ = rows.Close()
-				return err
+	until := time.Now().Add(claimWait)
+	for pause := 2 * time.Millisecond; ; pause = min(2*pause, 50*time.Millisecond) {
+		claimed, skipped, err := s.claimPending(ctx, names, limit-len(out))
+		out = append(out, claimed...)
+		if err == nil && skipped && len(out) < limit && time.Now().Before(until) {
+			select {
+			case <-ctx.Done():
+				err = ctx.Err()
+			case <-time.After(pause):
+				continue
 			}
-			ids = append(ids, id)
 		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil || len(ids) == 0 {
-			return err
+		if len(out) > 0 {
+			// What was claimed is the caller's; a failure after it shows
+			// at the next claim.
+			slices.SortFunc(out, func(a, b store.Request) int { return cmp.Compare(a.ID, b.ID) })
+			return out, nil
+		}
+		return nil, err
+	}
+}
+
+// claimPending goes once over the pending requests for the names, oldest
+// first, and claims up to limit of those no other session has locked. It
+// reports whether it left one it had read as pending, so that there may
+// be more to claim once that row is free: locked, or no longer pending.
+func (s *Store) claimPending(ctx context.Context, names []string, limit int) (out []store.Request, skipped bool, err error) {
+	pending := `finished_at IS NULL AND ` + s.requestPending()
+	for after := int64(0); len(out) < limit; {
+		rows, err := s.query(ctx, s.db, `
+			SELECT id FROM urdr_requests
+			WHERE id > ? AND name IN (`+placeholders(len(names))+`) AND `+pending+`
+			ORDER BY id LIMIT ?`, append(append([]any{after}, anys(names)...), claimPage)...)
+		if err != nil {
+			return out, skipped, err
+		}
+		ids, err := requestIDs(rows)
+		if err != nil || len(ids) == 0 {
+			return out, skipped, err
 		}
 		in := `(` + placeholders(len(ids)) + `)`
-		if _, err := s.exec(ctx, tx, `UPDATE urdr_requests SET claimed_until = `+s.now()+` + ?, claims = claims + 1 WHERE id IN `+in,
-			append([]any{store.RequestClaim.Microseconds()}, ids...)...); err != nil {
+		var claimed []store.Request
+		err = s.inTx(ctx, func(tx *sql.Tx) error {
+			claimed = nil
+			// The database looks at each row again once it is locked, so
+			// one another process claimed meanwhile is left out, and the
+			// limit counts only the rows locked.
+			rows, err := s.query(ctx, tx, `
+				SELECT id FROM urdr_requests WHERE id IN `+in+` AND `+pending+`
+				ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED`, append(slices.Clone(ids), limit-len(out))...)
+			if err != nil {
+				return err
+			}
+			locked, err := requestIDs(rows)
+			if err != nil || len(locked) == 0 {
+				return err
+			}
+			in := `(` + placeholders(len(locked)) + `)`
+			if _, err := s.exec(ctx, tx, `UPDATE urdr_requests SET claimed_until = `+s.now()+` + ?, claims = claims + 1 WHERE id IN `+in,
+				append([]any{store.RequestClaim.Microseconds()}, locked...)...); err != nil {
+				return err
+			}
+			rows, err = s.query(ctx, tx, `SELECT `+requestColumns+`, `+s.now()+` FROM urdr_requests WHERE id IN `+in+` ORDER BY id`, locked...)
+			if err != nil {
+				return err
+			}
+			claimed, err = requests(rows)
 			return err
-		}
-		rows, err = s.query(ctx, tx, `SELECT `+requestColumns+`, `+s.now()+` FROM urdr_requests WHERE id IN `+in+` ORDER BY id`, ids...)
+		})
 		if err != nil {
-			return err
+			return out, skipped, err
 		}
-		out, err = requests(rows)
-		return err
-	})
-	return out, err
+		out = append(out, claimed...)
+		if len(claimed) < len(ids) && len(out) < limit {
+			skipped = true
+		}
+		if len(ids) < claimPage {
+			break
+		}
+		after = ids[len(ids)-1].(int64)
+	}
+	return out, skipped, nil
+}
+
+// requestIDs reads the rows' ids, as arguments of a statement, and
+// closes the rows.
+func requestIDs(rows *sql.Rows) ([]any, error) {
+	defer func() { _ = rows.Close() }()
+	var ids []any
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // ExtendRequest implements store.Store.
