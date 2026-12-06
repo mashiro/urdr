@@ -12,6 +12,7 @@ import (
 	"github.com/exaring/otelpgx"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -205,79 +206,101 @@ func TestARelaysRoundIsTheParentOfItsPublish(t *testing.T) {
 	}
 }
 
-func TestNoticesAreTracedWhenPublishedAndReceived(t *testing.T) {
+// notified returns the notices of the span's "urdr.notified" events.
+func notified(s sdktrace.ReadOnlySpan) []string {
+	var out []string
+	for _, e := range s.Events() {
+		if e.Name != "urdr.notified" {
+			continue
+		}
+		for _, kv := range e.Attributes {
+			if kv.Key == "urdr.notices" {
+				out = append(out, kv.Value.AsStringSlice()...)
+			}
+		}
+	}
+	return out
+}
+
+func TestANoticeIsAnEventOfTheWorkItWakes(t *testing.T) {
 	t.Parallel()
 	tr := newTraced(t)
+	ledger := urdr.NewBackground(tr.app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
+	urdr.On(ledger, tr.accounts, projectLedger)
 	tr.migrate(t)
+	list := testv1.NewAccountServiceListLedgerQuery(ledger, listLedger(tr.db))
 	// Run inside a span, which is not the notices' parent.
 	running, process := tr.tracer.Start(t.Context(), "process")
 	defer process.End()
 	urdrtest.RunContext(running, t, tr.app)
-	ctx, request := tr.tracer.Start(context.Background(), "request")
+	ctx, request := tr.tracer.Start(awaitCtx(t), "request")
 	defer request.End()
-	res, err := tr.open.Execute(ctx, openReq("1", "a@example.com"))
-	if err != nil {
-		t.Fatal(err)
-	}
 
-	events := func(s sdktrace.ReadOnlySpan) bool {
-		return slices.Contains(attr(s, "urdr.notices").AsStringSlice(), "events")
-	}
-	if storeKind() != "" && !onRedis() {
-		// No Signal: the events are told of within the process, or found
-		// by a look at the database, with nothing published and no span.
-		log := tr.another()
-		eventually(t, "the event is in the log", func() bool {
-			records, _, err := log.ReadAfter(t.Context(), 0, 10)
+	// A notice wakes the projection's round, and another the query that
+	// waits for the projection, unless they were quicker: commands go on
+	// until each was woken once.
+	woken := func(name string) func() bool {
+		return func() bool {
+			if slices.ContainsFunc(tr.named(name), func(s sdktrace.ReadOnlySpan) bool { return len(notified(s)) > 0 }) {
+				return true
+			}
+			res, err := tr.deposit.Execute(ctx, depositReq("1", 1))
 			if err != nil {
 				t.Fatal(err)
 			}
-			return len(records) > 0 && records[len(records)-1].Position == res.Position
-		})
+			if _, err := list(ctx, listLedgerReq("1", res.Position, "", 0)); err != nil {
+				t.Fatal(err)
+			}
+			return false
+		}
+	}
+	eventually(t, "a notice wakes a round of the projection", woken("urdr.advance ledger"))
+	eventually(t, "a notice wakes a query waiting for the projection", woken("urdr.await ledger"))
+	// The event is in its span: a round's, which began after the notice
+	// came, has it at its start, with how long the notice waited.
+	for _, name := range []string{"urdr.advance ledger", "urdr.await ledger"} {
+		for _, s := range tr.named(name) {
+			for _, e := range s.Events() {
+				if e.Name != "urdr.notified" {
+					continue
+				}
+				if e.Time.Before(s.StartTime()) || e.Time.After(s.EndTime()) {
+					t.Errorf("%s from %v to %v has urdr.notified at %v, want it in the span", name, s.StartTime(), s.EndTime(), e.Time)
+				}
+				waited := slices.IndexFunc(e.Attributes, func(kv attribute.KeyValue) bool { return kv.Key == "urdr.waited" })
+				if name == "urdr.advance ledger" && (waited < 0 || !e.Time.Equal(s.StartTime()) || e.Attributes[waited].Value.AsFloat64() <= 0) {
+					t.Errorf("the round's urdr.notified is at %v with %v, want it at the round's start %v with urdr.waited", e.Time, e.Attributes, s.StartTime())
+				}
+			}
+		}
+	}
+	// A notice has no span of its own.
+	if spans := tr.named("urdr.notified"); len(spans) > 0 {
+		t.Errorf("%d spans named urdr.notified, want none: a notice is an event of the work it wakes", len(spans))
+	}
+	if storeKind() != "" && !onRedis() {
+		// No Signal: nothing is published.
 		urdrtest.Settle(t, tr.app)
-		if sent, received := tr.named("urdr.notify"), tr.named("urdr.notified"); len(sent) > 0 || len(received) > 0 {
-			t.Errorf("%d urdr.notify and %d urdr.notified spans without a Signal, want none", len(sent), len(received))
+		if sent := tr.named("urdr.notify"); len(sent) > 0 {
+			t.Errorf("%d urdr.notify spans without a Signal, want none", len(sent))
 		}
 		return
 	}
-	// The Signal brought the notice: a trace of its own. A notice
-	// published before the Signal listened is lost, and the polls make
-	// up for it without a span, so commands go on until one is heard.
-	var received sdktrace.ReadOnlySpan
-	eventually(t, "the Signal brings a notice of events", func() bool {
-		if i := slices.IndexFunc(tr.named("urdr.notified"), events); i >= 0 {
-			received = tr.named("urdr.notified")[i]
-			return true
-		}
-		if _, err := tr.deposit.Execute(ctx, depositReq("1", 1)); err != nil {
-			t.Fatal(err)
-		}
-		return false
+	// NOTIFY follows the command's transaction, so it links to the
+	// command; on the default adapter the sequencer publishes the events
+	// once it numbered them. (Building the ledger's tables announced
+	// events too, with no command.)
+	sent := tr.spanWhere(t, "urdr.notify", func(s sdktrace.ReadOnlySpan) bool {
+		return slices.Contains(attr(s, "urdr.notices").AsStringSlice(), "events") &&
+			(storeKind() != "" || linksToTrace(s, request.SpanContext().TraceID()))
 	})
-	if !isRoot(received) || received.SpanKind() != trace.SpanKindConsumer {
-		t.Errorf("urdr.notified has the parent %v and the kind %v, want none and a consumer", received.Parent(), received.SpanKind())
-	}
-	sent := tr.spanWhere(t, "urdr.notify", events)
 	if !isRoot(sent) {
 		t.Errorf("urdr.notify has the parent %v, want none", sent.Parent())
 	}
-	// NOTIFY follows the command's transaction, so it links to the
-	// command; on the default adapter the sequencer publishes the events
-	// once it numbered them.
-	if storeKind() == "" && !linksToTrace(sent, request.SpanContext().TraceID()) {
-		t.Errorf("urdr.notify has the links %v, want one to the command", sent.Links())
-	}
-	// Each names what the Signal brought.
-	for _, s := range tr.named("urdr.notified") {
-		if len(attr(s, "urdr.notices").AsStringSlice()) == 0 {
-			t.Error("a urdr.notified span names no notice")
-		}
-	}
 }
 
-// Only what a Signal brought has a span: with a Signal that loses every
-// notice, the looks at the database find the events, and what they find
-// is told of without one.
+// With a Signal that loses every notice, the looks at the database find
+// the events, and the round they wake is traced as any other.
 func TestWhatAPollFindsHasNoNotifiedSpan(t *testing.T) {
 	if onSQLite() {
 		t.Skip("the SQLite adapter takes no Signal")
@@ -306,7 +329,7 @@ func TestWhatAPollFindsHasNoNotifiedSpan(t *testing.T) {
 		t.Fatal("nothing was published to the Signal: the store did not use it")
 	}
 	if received := tr.named("urdr.notified"); len(received) > 0 {
-		t.Errorf("%d urdr.notified spans, the first of %v, with a Signal that brought nothing: want none", len(received), attr(received[0], "urdr.notices").AsStringSlice())
+		t.Errorf("%d urdr.notified spans, the first of %v, want none", len(received), attr(received[0], "urdr.notices").AsStringSlice())
 	}
 }
 
@@ -333,9 +356,68 @@ func TestAwaitingAProjectionIsTracedInsideTheRequest(t *testing.T) {
 	if await.Parent().SpanID() != request.SpanContext().SpanID() {
 		t.Error("urdr.await is not a child of the request")
 	}
+	// It looked at the database, unless the projection's round told it.
 	if attr(await, "urdr.projection").AsString() != "ledger" || attr(await, "urdr.position").AsInt64() != int64(res.Position) ||
-		attr(await, "urdr.polls").AsInt64() < 1 {
+		attr(await, "urdr.polls").AsInt64() < 1 && !attr(await, "urdr.local").AsBool() {
 		t.Errorf("urdr.await's attributes = %v, want the projection, the position and at least one look", await.Attributes())
+	}
+}
+
+// A query waiting for a projection while a round of it in the same
+// process applies the event learns from the round that the projection
+// passed it, without looking at the database.
+func TestAwaitLearnsFromARoundInItsProcess(t *testing.T) {
+	t.Parallel()
+	tr := newTraced(t)
+	applying, release := make(chan struct{}, 1), make(chan struct{})
+	ledger := urdr.NewBackground(tr.app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
+	urdr.On(ledger, tr.accounts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+		select {
+		case applying <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return projectLedger(ctx, tx, e)
+	})
+	tr.migrate(t)
+	list := testv1.NewAccountServiceListLedgerQuery(ledger, listLedger(tr.db))
+	urdrtest.Run(t, tr.app)
+
+	res, err := tr.deposit.Execute(t.Context(), depositReq("1", 5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The round is applying the event: the query begins to wait, and
+	// only then does the round go on.
+	<-applying
+	listed := make(chan error, 1)
+	go func() {
+		_, err := list(awaitCtx(t), listLedgerReq("1", res.Position, "", 0))
+		listed <- err
+	}()
+	eventually(t, "the query waits for the projection", func() bool {
+		return slices.ContainsFunc(tr.spans.Started(), func(s sdktrace.ReadWriteSpan) bool { return s.Name() == "urdr.await ledger" })
+	})
+	close(release)
+	if err := <-listed; err != nil {
+		t.Fatal(err)
+	}
+	await := tr.span(t, "urdr.await ledger")
+	if !attr(await, "urdr.local").AsBool() || attr(await, "urdr.polls").AsInt64() != 0 {
+		t.Errorf("urdr.await's attributes = %v, want urdr.local and no look at the database", await.Attributes())
+	}
+
+	// Once the round has ended, a query finds the place in the database.
+	if _, err := list(awaitCtx(t), listLedgerReq("1", res.Position, "", 0)); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the second wait ends", func() bool { return len(tr.named("urdr.await ledger")) == 2 })
+	if again := tr.named("urdr.await ledger")[1]; attr(again, "urdr.local").AsBool() || attr(again, "urdr.polls").AsInt64() != 1 {
+		t.Errorf("the second urdr.await's attributes = %v, want one look at the database", again.Attributes())
 	}
 }
 
@@ -432,12 +514,12 @@ func TestARoundWithNothingToReadLeavesNoSpan(t *testing.T) {
 	s := tr.another()
 	s.Trace(tr.tp)
 	ctx := t.Context()
-	apply := func(context.Context, *sql.Tx, []store.Record) error { return nil }
+	apply := func(context.Context, *sql.Tx, []store.Record, *store.ProjectionVersion) error { return nil }
 	react := func(_ context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 		return len(records), nil, nil
 	}
 	// Nothing stored: neither round has anything to read.
-	if _, _, err := s.Advance(ctx, "ledger", 10, apply); err != nil {
+	if _, _, err := s.Advance(ctx, "ledger", 10, false, apply); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, _, err := s.React(ctx, "bonus", 10, react); err != nil {
@@ -453,7 +535,7 @@ func TestARoundWithNothingToReadLeavesNoSpan(t *testing.T) {
 	// One round each reads the event, and the next finds nothing again.
 	for range 2 {
 		eventually(t, "the projection reads the event", func() bool {
-			_, _, err := s.Advance(ctx, "ledger", 10, apply)
+			_, _, err := s.Advance(ctx, "ledger", 10, false, apply)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -486,7 +568,8 @@ func TestARoundsSpanIsTheParentOfItsStatements(t *testing.T) {
 		t.Skip("the statements are recorded with otelpgx, on the adapters that run on a pgx pool")
 	}
 	tr := newTracedOn(t, sqlTraced)
-	ledger := urdr.NewBackground(tr.app, "ledger")
+	// With a schema, so that its rounds check the version of its tables.
+	ledger := urdr.NewBackground(tr.app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
 	urdr.On(ledger, tr.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
 	urdr.React(urdr.NewReactor(tr.app, "bonus"), tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error { return nil })
 	tr.migrate(t)
@@ -516,8 +599,18 @@ func TestARoundsSpanIsTheParentOfItsStatements(t *testing.T) {
 	for _, name := range names {
 		round := tr.spanWhere(t, name, at)
 		// The lock or lease, the read, and what records the position.
-		if got := statements(round); len(got) < 2 {
+		got := statements(round)
+		if len(got) < 2 {
 			t.Errorf("%s is the parent of the statements %q, want those of its round", name, got)
+		}
+		if storeKind() == "" && name == "urdr.advance ledger" {
+			// The lock, the version of the tables and the read are sent
+			// together: the round takes four round trips, and its
+			// handlers'.
+			got = slices.DeleteFunc(got, func(name string) bool { return name == "pool.acquire" })
+			if want := []string{"BEGIN", "batch start", "WITH", "COMMIT"}; !slices.Equal(got, want) {
+				t.Errorf("%s is the parent of the statements %q, want %q", name, got, want)
+			}
 		}
 	}
 	if migrate := tr.span(t, "urdr.migrate"); len(statements(migrate)) == 0 {
@@ -646,7 +739,8 @@ func TestAnIdleAppsStatementsAreNotUnderTheSpanRunWasCalledIn(t *testing.T) {
 			cfg.ConnConfig.Tracer = statements
 		}}
 	})
-	ledger := urdr.NewBackground(tr.app, "ledger")
+	// With a schema, so that its rounds check the version of its tables.
+	ledger := urdr.NewBackground(tr.app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
 	urdr.On(ledger, tr.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
 	urdr.React(urdr.NewReactor(tr.app, "bonus"), tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error { return nil })
 	tr.migrate(t)

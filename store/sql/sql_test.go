@@ -73,6 +73,14 @@ func write(stream string, expected uint64) store.Append {
 
 func none(context.Context, *sql.Tx, []store.Record) error { return nil }
 
+// versionless is apply as Advance takes it, for a projection without a
+// version.
+func versionless(apply func(context.Context, *sql.Tx, []store.Record) error) store.AdvanceFunc {
+	return func(ctx context.Context, tx *sql.Tx, records []store.Record, _ *store.ProjectionVersion) error {
+		return apply(ctx, tx, records)
+	}
+}
+
 func appendOne(t *testing.T, s *urdrsql.Store, stream string, expected uint64) store.Record {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -165,7 +173,7 @@ func TestTheLogIsInCommitOrder(t *testing.T) {
 		if got := readAll(t, s, 0); !slices.Equal(got, []uint64{early.Position}) {
 			t.Fatalf("read %v with the earlier position uncommitted, want only %d", got, early.Position)
 		}
-		if n, _, err := s.Advance(ctx, "p", 100, apply(d)); err != nil || n != 1 {
+		if n, _, err := s.Advance(ctx, "p", 100, false, versionless(apply(d))); err != nil || n != 1 {
 			t.Fatalf("Advance = %d, %v; want the committed event", n, err)
 		}
 		close(release)
@@ -186,7 +194,7 @@ func TestTheLogIsInCommitOrder(t *testing.T) {
 		if reached, err := s.Reached(ctx, "p", first); err != nil || reached {
 			t.Fatalf("Reached(late) = %v, %v before the projection applied it", reached, err)
 		}
-		if n, _, err := s.Advance(ctx, "p", 100, apply(d)); err != nil || n != 1 {
+		if n, _, err := s.Advance(ctx, "p", 100, false, versionless(apply(d))); err != nil || n != 1 {
 			t.Fatalf("Advance = %d, %v; want the late event", n, err)
 		}
 		if reached, err := s.Reached(ctx, "p", first); err != nil || !reached {
@@ -243,7 +251,7 @@ func TestProcessesApplyEachEventOnceInOrder(t *testing.T) {
 		for _, s := range stores {
 			advancing.Go(func() {
 				for {
-					n, _, err := s.Advance(ctx, "p", 7, apply(d))
+					n, _, err := s.Advance(ctx, "p", 7, false, versionless(apply(d)))
 					if err != nil {
 						errs <- err
 						return

@@ -195,7 +195,7 @@ func TestListenTellsWhatChanged(t *testing.T) {
 	// A transaction running elsewhere on the server can hold the event back
 	// for a moment.
 	for {
-		n, _, err := s.Advance(ctx, "p", 10, func(context.Context, *sql.Tx, []store.Record) error { return nil })
+		n, _, err := s.Advance(ctx, "p", 10, false, func(context.Context, *sql.Tx, []store.Record, *store.ProjectionVersion) error { return nil })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -205,6 +205,110 @@ func TestListenTellsWhatChanged(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	want(coord.NoticeAdvanced)
+}
+
+// A round that waited for the projection's lock while its tables were
+// reset is passed the version the reset recorded, and reads from the
+// first event: its statements begin once the lock is held.
+func TestAdvanceReadsTheVersionRecordedWhileItWaited(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	s := postgres.New(postgrestest.Pool(t))
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	ref := store.StreamRef{Type: "account", ID: "1"}
+	if _, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Events: []store.NewEvent{{Case: "deposited", Data: []byte{}}, {Case: "deposited", Data: []byte{}}}}}},
+		func(context.Context, *sql.Tx, []store.Record) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	record := func(version int64) func(context.Context, *sql.Tx) error {
+		return func(ctx context.Context, tx *sql.Tx) error {
+			return s.SetProjectionVersion(ctx, tx, "p", store.ProjectionVersion{Version: version, Digest: fmt.Sprint(version)})
+		}
+	}
+	if err := s.Reset(ctx, "p", nil, record(1)); err != nil {
+		t.Fatal(err)
+	}
+	// Past the first event, with the first version. A transaction running
+	// elsewhere on the server can hold the event back for a moment.
+	for {
+		n, _, err := s.Advance(ctx, "p", 1, true, func(_ context.Context, _ *sql.Tx, _ []store.Record, v *store.ProjectionVersion) error {
+			if v == nil || v.Version != 1 {
+				return fmt.Errorf("the round was passed the version %+v, want 1", v)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	holding, release, reset := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		reset <- s.Reset(ctx, "p", nil, func(ctx context.Context, tx *sql.Tx) error {
+			// The lock is held.
+			close(holding)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			return record(2)(ctx, tx)
+		})
+	}()
+	select {
+	case <-holding:
+	case err := <-reset:
+		t.Fatalf("Reset = %v before it held the lock", err)
+	}
+	type advanced struct {
+		n       int
+		version *store.ProjectionVersion
+		first   uint64
+		err     error
+	}
+	done := make(chan advanced, 1)
+	go func() {
+		var a advanced
+		a.n, _, a.err = s.Advance(ctx, "p", 10, true, func(_ context.Context, _ *sql.Tx, records []store.Record, v *store.ProjectionVersion) error {
+			a.version, a.first = v, records[0].Position
+			return nil
+		})
+		done <- a
+	}()
+	for {
+		var waiting int
+		if err := s.DB().QueryRowContext(ctx, `
+			SELECT count(*) FROM pg_locks
+			WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting > 0 {
+			break
+		}
+		select {
+		case a := <-done:
+			t.Fatalf("Advance = %d, %v while the reset held the lock", a.n, a.err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	close(release)
+	if err := <-reset; err != nil {
+		t.Fatalf("Reset: %v", err)
+	}
+	a := <-done
+	if a.err != nil || a.n != 2 || a.first != 1 {
+		t.Fatalf("Advance = %d events from %d, %v; want the 2 events from the first", a.n, a.first, a.err)
+	}
+	if a.version == nil || a.version.Version != 2 {
+		t.Fatalf("the round was passed the version %+v, want the one the reset recorded", a.version)
+	}
 }
 
 // listen runs the store's Listen until the test ends, and returns a way
@@ -642,7 +746,7 @@ func TestEventsAreReadInTransactionIDOrderWhenTheIDsGainADigit(t *testing.T) {
 	// over for good.
 	var projected, reacted, replayed []uint64
 	for {
-		n, _, err := s.Advance(ctx, "projection", 3, func(_ context.Context, _ *sql.Tx, records []store.Record) error {
+		n, _, err := s.Advance(ctx, "projection", 3, false, func(_ context.Context, _ *sql.Tx, records []store.Record, _ *store.ProjectionVersion) error {
 			projected = append(projected, positions(records)...)
 			return nil
 		})

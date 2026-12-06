@@ -20,23 +20,42 @@ const (
 			UNION ALL SELECT tx_id, position FROM urdr_gone WHERE position = $2::bigint LIMIT 1)`
 )
 
-// readAfter reads up to limit events after the place from names (with
-// $2 bound to arg), in (tx_id, position) order, only from transactions
-// older than every running one: an event's transaction may commit after
-// one with a later position, and reading by position alone would pass it
-// over. It returns the events, each one's transaction id, whether
-// committed events are held back by a running transaction, the place it
-// read after, and whether from gave one.
+// readAfter reads up to limit events after the place the statement read
+// (followerRead or positionRead) names with arg, in (tx_id, position)
+// order, only from transactions older than every running one: an event's
+// transaction may commit after one with a later position, and reading by
+// position alone would pass it over. It returns the events, each one's
+// transaction id, whether committed events are held back by a running
+// transaction, the place it read after, and whether there is such a
+// place.
 //
 // It is one statement, so its read and its check for held events see one
 // snapshot, and the horizon is that snapshot's: a transaction in another
 // database ending between two statements would otherwise hide events from
 // both, and its end is not announced here.
-func readAfter(ctx context.Context, q querier, from string, limit int, arg any) ([]store.Record, []string, bool, place, bool, error) {
+func readAfter(ctx context.Context, q querier, read string, limit int, arg any) ([]store.Record, []string, bool, place, bool, error) {
+	rows, err := q.QueryContext(ctx, read, limit, arg)
+	if err != nil {
+		return nil, nil, false, place{}, false, err
+	}
+	defer func() { _ = rows.Close() }()
+	return scanAfter(rows)
+}
+
+// The statements readAfter runs: with $1 the limit, and $2 the
+// projection's or reactor's name, or the event's position.
+var (
+	followerRead = readAfterSQL(followerFrom)
+	positionRead = readAfterSQL(positionFrom)
+)
+
+// readAfterSQL is readAfter's statement reading after the place from
+// names.
+func readAfterSQL(from string) string {
 	// Every column of the batch is coalesced, so that a row with no event
 	// (position 0) scans: it carries held when there is nothing to read.
 	// The ORDER BY names b.tx_id, not the text output column tx_text.
-	rows, err := q.QueryContext(ctx, `
+	return `
 		WITH f AS MATERIALIZED (
 			-- Held back: an event at or above the horizon after the place,
 			-- found as the first one after the later of the two, which an
@@ -44,7 +63,7 @@ func readAfter(ctx context.Context, q querier, from string, limit int, arg any) 
 			SELECT f.*, (SELECT true FROM urdr_events h
 				WHERE (h.tx_id, h.position) > (greatest(f.horizon, f.tx_id), CASE WHEN f.horizon > f.tx_id THEN 0 ELSE f.position END)
 				ORDER BY h.tx_id, h.position LIMIT 1) IS NOT NULL AS held
-			FROM (SELECT f.tx_id, f.position, pg_snapshot_xmin(pg_current_snapshot()) AS horizon FROM (`+from+`) AS f) AS f
+			FROM (SELECT f.tx_id, f.position, pg_snapshot_xmin(pg_current_snapshot()) AS horizon FROM (` + from + `) AS f) AS f
 		)
 		SELECT f.held, f.tx_id::text, f.position,
 			coalesce(b.tx_id::text, ''), coalesce(b.position, 0), coalesce(b.stream_type, ''), coalesce(b.stream_id, ''),
@@ -57,11 +76,16 @@ func readAfter(ctx context.Context, q querier, from string, limit int, arg any) 
 			ORDER BY e.tx_id, e.position
 			LIMIT $1
 		) AS b ON true
-		ORDER BY b.tx_id, b.position`, limit, arg)
-	if err != nil {
-		return nil, nil, false, place{}, false, err
-	}
-	defer func() { _ = rows.Close() }()
+		ORDER BY b.tx_id, b.position`
+}
+
+// scanAfter reads the rows of readAfter's statement, database/sql's or
+// pgx's.
+func scanAfter(rows interface {
+	Next() bool
+	Scan(...any) error
+	Err() error
+}) ([]store.Record, []string, bool, place, bool, error) {
 	var records []store.Record
 	var txIDs []string
 	var held, found bool
@@ -97,7 +121,7 @@ func (s *Store) ReadAfter(ctx context.Context, position uint64, limit int) ([]st
 	if position > math.MaxInt64 {
 		return nil, false, store.ErrUnknownPosition
 	}
-	records, _, held, _, found, err := readAfter(ctx, s.db, positionFrom, limit, int64(position))
+	records, _, held, _, found, err := readAfter(ctx, s.db, positionRead, limit, int64(position))
 	if err == nil && !found {
 		err = store.ErrUnknownPosition
 	}

@@ -40,6 +40,14 @@ func write(stream string, expected uint64) store.Append {
 
 func none(context.Context, *sql.Tx, []store.Record) error { return nil }
 
+// versionless is apply as Advance takes it, for a projection without a
+// version.
+func versionless(apply func(context.Context, *sql.Tx, []store.Record) error) store.AdvanceFunc {
+	return func(ctx context.Context, tx *sql.Tx, records []store.Record, _ *store.ProjectionVersion) error {
+		return apply(ctx, tx, records)
+	}
+}
+
 func count(t *testing.T, s *mysql.Store, query string, args ...any) int {
 	t.Helper()
 	var n int
@@ -236,7 +244,7 @@ func TestMigrateWithPrimaryKeysRequired(t *testing.T) {
 	if err := s.Reset(ctx, "ledger", []string{"ledger"}, resetLedger(&store.ProjectionVersion{Version: 1, Digest: "one"}, s)); err != nil {
 		t.Fatal(err)
 	}
-	if n, _, err := s.Advance(ctx, "ledger", 10, fillLedger(1)); err != nil || n != 1 {
+	if n, _, err := s.Advance(ctx, "ledger", 10, false, versionless(fillLedger(1))); err != nil || n != 1 {
 		t.Fatalf("Advance = %d, %v", n, err)
 	}
 }
@@ -391,7 +399,7 @@ func TestResetStartsTheProjectionOver(t *testing.T) {
 	if err := s.Reset(ctx, "ledger", tables, resetLedger(nil, s)); err != nil {
 		t.Fatal(err)
 	}
-	if n, _, err := s.Advance(ctx, "ledger", 10, fillLedger(1)); err != nil || n != 2 {
+	if n, _, err := s.Advance(ctx, "ledger", 10, false, versionless(fillLedger(1))); err != nil || n != 2 {
 		t.Fatalf("Advance = %d, %v", n, err)
 	}
 	if err := s.Reset(ctx, "ledger", tables, resetLedger(nil, s)); err != nil {
@@ -403,7 +411,7 @@ func TestResetStartsTheProjectionOver(t *testing.T) {
 	if p, err := s.Progress(ctx, "ledger"); err != nil || p.Position != 0 || p.Behind != 2 {
 		t.Fatalf("progress = %+v, %v; want it started over", p, err)
 	}
-	if n, _, err := s.Advance(ctx, "ledger", 10, fillLedger(2)); err != nil || n != 2 {
+	if n, _, err := s.Advance(ctx, "ledger", 10, false, versionless(fillLedger(2))); err != nil || n != 2 {
 		t.Fatalf("Advance = %d, %v", n, err)
 	}
 	if n := count(t, s, `SELECT count(*) FROM ledger WHERE generation = 2`); n != 2 {
@@ -427,7 +435,7 @@ func TestWhatARebuildLeftIsFinished(t *testing.T) {
 	if err := s.Replay(ctx, "ledger", []string{"account"}, tables, resetLedger(&store.ProjectionVersion{Version: 1, Digest: "one"}, s), fillLedger(1)); err != nil {
 		t.Fatal(err)
 	}
-	if n, _, err := s.Advance(ctx, "ledger", 10, none); err != nil || n != 2 {
+	if n, _, err := s.Advance(ctx, "ledger", 10, false, versionless(none)); err != nil || n != 2 {
 		t.Fatalf("Advance = %d, %v", n, err)
 	}
 	leave := func(token string, swapped bool) {
@@ -466,7 +474,7 @@ func TestWhatARebuildLeftIsFinished(t *testing.T) {
 	if n := count(t, s, `SELECT count(*) FROM urdr_rebuilds`) + count(t, s, `SELECT count(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name LIKE 'urdr\_swapped\_%'`); n != 0 {
 		t.Fatalf("%d rows and marks left", n)
 	}
-	if n, _, err := s.Advance(ctx, "ledger", 10, none); err != nil || n != 2 {
+	if n, _, err := s.Advance(ctx, "ledger", 10, false, versionless(none)); err != nil || n != 2 {
 		t.Fatalf("Advance = %d, %v; want the events again", n, err)
 	}
 }
@@ -484,7 +492,7 @@ func built(t *testing.T) *mysql.Store {
 	if err := s.Reset(ctx, "ledger", []string{"ledger"}, resetLedger(&store.ProjectionVersion{Version: 1, Digest: "one"}, s)); err != nil {
 		t.Fatal(err)
 	}
-	if n, _, err := s.Advance(ctx, "ledger", 10, fillLedger(1)); err != nil || n != 2 {
+	if n, _, err := s.Advance(ctx, "ledger", 10, false, versionless(fillLedger(1))); err != nil || n != 2 {
 		t.Fatalf("Advance = %d, %v", n, err)
 	}
 	return s
@@ -596,7 +604,7 @@ func TestACancelledSwapHappensWholeOrNotAtAll(t *testing.T) {
 	}
 	// The projection goes on, from wherever it is.
 	for {
-		n, busy, err := s.Advance(ctx, "ledger", 10, fillLedger(2))
+		n, busy, err := s.Advance(ctx, "ledger", 10, false, versionless(fillLedger(2)))
 		if err != nil || busy {
 			t.Fatalf("Advance = %d, busy %v, %v", n, busy, err)
 		}
@@ -611,16 +619,38 @@ func TestACancelledSwapHappensWholeOrNotAtAll(t *testing.T) {
 
 // A batch the projection is applying when its tables are reset is not
 // applied to the new tables, which the projection then fills from the
-// first event: the reset waits for it.
+// first event: the reset waits for it. A round that is passed the
+// version (versioned) is passed the one recorded as its events are read,
+// and the next round the new tables'.
 func TestAResetWaitsForTheBatchBeingApplied(t *testing.T) {
 	t.Parallel()
+	t.Run("versionless", func(t *testing.T) { t.Parallel(); testAResetWaitsForTheBatchBeingApplied(t, false) })
+	t.Run("versioned", func(t *testing.T) { t.Parallel(); testAResetWaitsForTheBatchBeingApplied(t, true) })
+}
+
+// passed fails unless the version a round was passed is the one wanted:
+// none for a round that is not versioned.
+func passed(versioned bool, v *store.ProjectionVersion, want int64) error {
+	switch {
+	case !versioned && v != nil:
+		return fmt.Errorf("the round was passed the version %+v, want none", *v)
+	case versioned && (v == nil || v.Version != want):
+		return fmt.Errorf("the round was passed the version %+v, want %d", v, want)
+	}
+	return nil
+}
+
+func testAResetWaitsForTheBatchBeingApplied(t *testing.T, versioned bool) {
 	ctx := t.Context()
 	s := built(t)
 	if _, err := s.Append(ctx, write("a", 2), none); err != nil {
 		t.Fatal(err)
 	}
 	reset := make(chan error, 1)
-	n, _, err := s.Advance(ctx, "ledger", 10, func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+	n, _, err := s.Advance(ctx, "ledger", 10, versioned, func(ctx context.Context, tx *sql.Tx, records []store.Record, read *store.ProjectionVersion) error {
+		if err := passed(versioned, read, 1); err != nil {
+			return err
+		}
 		// The projection's row is locked, and nothing is written yet.
 		go func() {
 			reset <- s.Reset(ctx, "ledger", []string{"ledger"}, resetLedger(&store.ProjectionVersion{Version: 2, Digest: "two"}, s))
@@ -656,7 +686,12 @@ func TestAResetWaitsForTheBatchBeingApplied(t *testing.T) {
 	rebuilt(t, s)
 	// From the first event, each one once: the ledger's key refuses a
 	// second row for a position.
-	if n, _, err := s.Advance(ctx, "ledger", 10, fillLedger(2)); err != nil || n != 3 {
+	if n, _, err := s.Advance(ctx, "ledger", 10, versioned, func(ctx context.Context, tx *sql.Tx, records []store.Record, read *store.ProjectionVersion) error {
+		if err := passed(versioned, read, 2); err != nil {
+			return err
+		}
+		return fillLedger(2)(ctx, tx, records)
+	}); err != nil || n != 3 {
 		t.Fatalf("Advance = %d, %v; want the 3 events again", n, err)
 	}
 	if n := count(t, s, `SELECT count(*) FROM ledger WHERE generation = 2`); n != 3 {
@@ -772,9 +807,16 @@ func leaveRebuild(t *testing.T, s *mysql.Store, token string) {
 // A transaction that waited for the projection's row while a rebuild
 // recorded that new tables are to be put in place does not apply events:
 // it finds the rebuild's row, although that was committed after its
-// statement began.
+// statement began. A round that is passed the version (versioned) is
+// passed, once the rebuild is resolved, the one the holder of the row
+// committed.
 func TestAdvanceFindsTheRebuildRecordedWhileItWaited(t *testing.T) {
 	t.Parallel()
+	t.Run("versionless", func(t *testing.T) { t.Parallel(); testAdvanceFindsTheRebuildRecordedWhileItWaited(t, false) })
+	t.Run("versioned", func(t *testing.T) { t.Parallel(); testAdvanceFindsTheRebuildRecordedWhileItWaited(t, true) })
+}
+
+func testAdvanceFindsTheRebuildRecordedWhileItWaited(t *testing.T, versioned bool) {
 	ctx := t.Context()
 	s := built(t)
 	if _, err := s.Append(ctx, write("a", 2), none); err != nil {
@@ -798,8 +840,11 @@ func TestAdvanceFindsTheRebuildRecordedWhileItWaited(t *testing.T) {
 	go func() {
 		var a advanced
 		a.rebuilds = -1
-		a.n, _, a.err = s.Advance(ctx, "ledger", 10, func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+		a.n, _, a.err = s.Advance(ctx, "ledger", 10, versioned, func(ctx context.Context, tx *sql.Tx, records []store.Record, read *store.ProjectionVersion) error {
 			a.aerr = s.DB().QueryRowContext(ctx, `SELECT count(*) FROM urdr_rebuilds`).Scan(&a.rebuilds)
+			if err := passed(versioned, read, 3); err != nil {
+				return err
+			}
 			return fillLedger(1)(ctx, tx, records)
 		})
 		done <- a
@@ -817,6 +862,11 @@ func TestAdvanceFindsTheRebuildRecordedWhileItWaited(t *testing.T) {
 	// The rebuild records its row, and then waits for the holders of the
 	// projection's row, behind the transaction that is waiting already.
 	leaveRebuild(t, s, "eeee")
+	// The holder of the row records another version of the tables, as a
+	// rebuild's transaction does.
+	if err := s.SetProjectionVersion(ctx, holder, "ledger", store.ProjectionVersion{Version: 3, Digest: "three"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := holder.Commit(); err != nil {
 		t.Fatal(err)
 	}
@@ -957,7 +1007,7 @@ func TestARebuildWhoseLastAnswerWasLostIsDone(t *testing.T) {
 	if err := s.Reset(ctx, "ledger", []string{"ledger"}, resetLedger(&store.ProjectionVersion{Version: 1, Digest: "one"}, s)); err != nil {
 		t.Fatal(err)
 	}
-	if n, _, err := s.Advance(ctx, "ledger", 10, fillLedger(1)); err != nil || n != 2 {
+	if n, _, err := s.Advance(ctx, "ledger", 10, false, versionless(fillLedger(1))); err != nil || n != 2 {
 		t.Fatalf("Advance = %d, %v", n, err)
 	}
 	err = s.Reset(ctx, "ledger", []string{"ledger"}, func(ctx context.Context, tx *sql.Tx) error {

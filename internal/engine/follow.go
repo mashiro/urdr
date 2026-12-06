@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -47,27 +48,25 @@ type ApplyError struct {
 func (e ApplyError) Error() string { return e.Err.Error() }
 func (e ApplyError) Unwrap() error { return e.Err }
 
-// Apply applies a batch of events in a transaction.
-type Apply func(ctx context.Context, tx *sql.Tx, records []store.Record) error
-
 // Project runs a background projection until ctx ends or it fails on an
 // event: then it applies the events before that one and calls stop with
 // the event's position. A failure that is the database's for a while
 // (Store.IsTransient), or that the handler says is temporary
 // (Unavailable), is retried with backoff instead, after the events before
 // it are applied; setErr is given the error being retried and its event's
-// position, then nil.
-func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop, setErr func(uint64, error)) {
+// position, then nil. With versioned, apply is passed the version of the
+// projection's tables the database holds (store.AdvanceFunc).
+func (e *Engine) Project(ctx context.Context, name string, versioned bool, apply store.AdvanceFunc, stop, setErr func(uint64, error)) {
 	var backoff time.Duration
-	step := func() (bool, bool, error) {
-		n, held, err := e.Store.Advance(ctx, name, BatchSize, apply)
+	step := func(ctx context.Context) (bool, bool, error) {
+		n, held, err := e.advance(ctx, name, BatchSize, versioned, apply)
 		return n == BatchSize, held, err
 	}
 	e.follow(ctx, name, step, func(ae ApplyError) bool {
 		// The batch rolled back; apply the events before the failing one,
 		// so that it is the next one (which SkipFailed skips).
 		if ae.Index > 0 {
-			if _, _, err := e.Store.Advance(ctx, name, ae.Index, apply); err != nil && ctx.Err() == nil && !e.Store.IsTransient(err) {
+			if _, _, err := e.advance(ctx, name, ae.Index, versioned, apply); err != nil && ctx.Err() == nil && !e.Store.IsTransient(err) {
 				slog.WarnContext(ctx, "urdr: applying the events before a failing one failed", "projection", name, "err", err)
 			}
 		}
@@ -79,7 +78,7 @@ func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop, se
 			// projection stops on the one it fails on.
 			one, found := ApplyError{}, false
 			for range ae.Run {
-				_, _, err := e.Store.Advance(ctx, name, 1, apply)
+				_, _, err := e.advance(ctx, name, 1, versioned, apply)
 				if ctx.Err() != nil {
 					return false
 				}
@@ -115,6 +114,102 @@ func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop, se
 	})
 }
 
+// advance is Store.Advance for a projection this process runs, keeping
+// the round for the queries that wait for the projection here (Await).
+func (e *Engine) advance(ctx context.Context, name string, limit int, versioned bool, apply store.AdvanceFunc) (n int, held bool, err error) {
+	var r *round
+	recorded := false
+	defer func() {
+		// Ended when apply panics too, since queries wait for it.
+		if r != nil {
+			r.end(recorded)
+		}
+	}()
+	n, held, err = e.Store.Advance(ctx, name, limit, versioned, func(ctx context.Context, tx *sql.Tx, records []store.Record, version *store.ProjectionVersion) error {
+		if r != nil {
+			r.end(false)
+		}
+		r = e.rounds.begin(name, records)
+		return apply(ctx, tx, records, version)
+	})
+	recorded = err == nil && n > 0
+	return n, held, err
+}
+
+// rounds holds, for each projection this process advances, its round in
+// progress, or else its last one.
+type rounds struct {
+	mu sync.Mutex
+	m  map[string]*round
+}
+
+// round is a round of a projection in this process, from when its events
+// are passed to their handlers.
+type round struct {
+	// positions are the positions of the events it read, in order.
+	positions []uint64
+	// done is closed once the round ended; recorded then tells whether
+	// its transaction committed, with the projection past its events.
+	done     chan struct{}
+	recorded bool
+}
+
+// begin makes the round that read the records the projection's.
+func (rs *rounds) begin(name string, records []store.Record) *round {
+	r := &round{positions: make([]uint64, len(records)), done: make(chan struct{})}
+	for i, rec := range records {
+		r.positions[i] = rec.Position
+	}
+	// Read in the log's order, which is not always the positions'.
+	slices.Sort(r.positions)
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	if rs.m == nil {
+		rs.m = map[string]*round{}
+	}
+	rs.m[name] = r
+	return r
+}
+
+// of returns the projection's round in progress, or else its last one,
+// or nil.
+func (rs *rounds) of(name string) *round {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	return rs.m[name]
+}
+
+// end ends the round.
+func (r *round) end(recorded bool) {
+	r.recorded = recorded
+	close(r.done)
+}
+
+// ended reports whether the round has ended.
+func (r *round) ended() bool {
+	select {
+	case <-r.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// passes waits for the round to end if it read the event at the position,
+// and reports whether it did and recorded it: the projection has then
+// passed the event. It reports false if ctx ends first.
+func (r *round) passes(ctx context.Context, position uint64) bool {
+	if _, ok := slices.BinarySearch(r.positions, position); !ok {
+		return false
+	}
+	select {
+	case <-r.done:
+		return r.recorded
+	case <-ctx.Done():
+		return false
+	}
+}
+
 // React runs a reactor until ctx ends, reading limit events at a time:
 // react is done with some of them (a side effect cannot roll back with a
 // failing batch, so the reactions before a failing one are recorded as
@@ -122,7 +217,7 @@ func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop, se
 // retried and its event's position, then nil.
 func (e *Engine) React(ctx context.Context, name string, limit int, react store.ReactFunc, setErr func(uint64, error)) {
 	var backoff time.Duration
-	step := func() (bool, bool, error) {
+	step := func(ctx context.Context) (bool, bool, error) {
 		read, done, held, err := e.Store.React(ctx, name, limit, react)
 		return read == limit || done < read, held, err
 	}
@@ -171,12 +266,18 @@ func (e *Engine) backOff(ctx context.Context, name string, kind tracing.Kind, po
 // follow advances the named projection or reactor with step until ctx
 // ends; step reports whether there may be more to read at once. When it
 // fails on an event, failed decides whether to keep going; ok is called
-// after each success.
-func (e *Engine) follow(ctx context.Context, name string, step func() (more, held bool, err error), failed func(ApplyError) bool, ok func()) {
+// after each success. The ctx of a step that a notice woke carries the
+// notice, for its round's span to name (tracing.WithNotice): the first
+// one that came since the step before began. A step that runs for
+// another reason (the one before had more to read, or failed) carries
+// none, and so does one the clock woke, unless a notice came as it did.
+func (e *Engine) follow(ctx context.Context, name string, step func(context.Context) (more, held bool, err error), failed func(ApplyError) bool, ok func()) {
 	w := waiter{e: e}
+	sctx := ctx
 	for {
-		woken := e.wake.wait()
-		more, held, err := step()
+		woken, _ := e.wake.waitGen()
+		more, held, err := step(sctx)
+		sctx = ctx
 		if ctx.Err() != nil {
 			return
 		}
@@ -197,8 +298,11 @@ func (e *Engine) follow(ctx context.Context, name string, step func() (more, hel
 		if more {
 			continue
 		}
-		if !w.wait(ctx, woken, held) {
+		if !w.wait(ctx, woken.done, held) {
 			return
+		}
+		if n, at, ok := woken.told(); ok {
+			sctx = tracing.WithNotice(ctx, n, at)
 		}
 	}
 }
@@ -207,25 +311,53 @@ func (e *Engine) follow(ctx context.Context, name string, step func() (more, hel
 // position. It returns stopped's error if the projection stops, and
 // store.ErrUnknownPosition when no event has the position. The wait is in
 // a span, "urdr.await <name>", around the looks at the projection's
-// position and the waits between them. Every AwaitQuery comes through
+// position and the waits between them, with an event, "urdr.notified",
+// for each wait a notice ended: the first notice of that wait. Every AwaitQuery comes through
 // here, so the span's name and options are made once for the projection
 // and the rest is set only on a span that records: without an SDK the
 // span costs what the API's no-op does.
+//
+// When a round of the projection in this process reads the event while
+// Await waits, Await waits for that round to end instead of looking at
+// the database again: the round recording its events is the projection
+// passing them. A round that ends without recording them tells nothing,
+// and Await looks at the database as before. What other processes'
+// rounds pass, the looks find.
 func (e *Engine) Await(ctx context.Context, name string, position uint64, stopped func() error) (err error) {
+	// A round that ended before the wait began says nothing of where the
+	// projection is now: it may have been rebuilt since. It is read before
+	// the span starts, so that a round that ends once the span shows is
+	// one the wait learns from.
+	before := e.rounds.of(name)
+	if before != nil && !before.ended() {
+		before = nil
+	}
 	spanName, opts := tracing.Named("urdr.await", tracing.KindProjection, name, false)
 	ctx, span := e.Tracer.Start(ctx, spanName, opts...)
-	polls := 0
+	polls, here := 0, false
 	defer func() {
 		if span.IsRecording() {
 			span.SetAttributes(attribute.Int64("urdr.position", int64(position)), attribute.Int("urdr.polls", polls))
+			if here {
+				span.SetAttributes(attribute.Bool("urdr.local", true))
+			}
 		}
 		tracing.End(span, err)
 	}()
 	w := waiter{e: e}
 	for {
-		woken := e.advanced.wait()
+		woken, _ := e.advanced.waitGen()
 		if err := stopped(); err != nil {
 			return err
+		}
+		if r := e.rounds.of(name); r != nil && r != before {
+			if r.passes(ctx, position) {
+				here = true
+				return nil
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 		}
 		polls++
 		reached, err := e.Store.Reached(ctx, name, position)
@@ -233,8 +365,11 @@ func (e *Engine) Await(ctx context.Context, name string, position uint64, stoppe
 			return err
 		}
 		// Events this projection waits on may be held back too.
-		if !w.wait(ctx, woken, true) {
+		if !w.wait(ctx, woken.done, true) {
 			return ctx.Err()
+		}
+		if n, at, ok := woken.told(); ok {
+			tracing.Notified(span, n, at, time.Time{})
 		}
 	}
 }
@@ -262,7 +397,7 @@ func (e *Engine) Tail(ctx context.Context, after uint64, send func(store.Record)
 		if len(records) == BatchSize {
 			continue
 		}
-		if !w.wait(ctx, woken, held) {
+		if !w.wait(ctx, woken.done, held) {
 			return ctx.Err()
 		}
 	}
