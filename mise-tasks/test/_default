@@ -10,34 +10,40 @@ if [ -z "${URDR_TEST_REDIS_URL:-}" ] && ! command -v redis-server >/dev/null; th
     echo "test: redis-server is not on PATH and URDR_TEST_REDIS_URL is not set: run mise install, which installs mise.toml's Redis" >&2
     exit 1
 fi
-# Every run measures its coverage of all the packages, whichever
-# package's tests cover them (most of the urdr package's are in ./tests).
+# Every run writes a coverage profile. The tests in ./tests cover the
+# other packages (most of the urdr package's code), so their runs
+# measure the coverage of all the packages (-coverpkg). The other
+# packages' tests measure only their own package's: go test with
+# -coverpkg and several packages tests every package again after any
+# package changes, which its cache otherwise spares.
 profiles="$(mktemp -d)"
 trap 'rm -rf "$profiles"' EXIT
 cover() {
     local name="$1"
     shift
-    go test -coverpkg=./... -coverprofile="$profiles/$name.out" "$@"
+    go test -coverprofile="$profiles/$name.out" "$@"
 }
 # Each test binary that uses postgrestest starts its own pgmem server, each one
 # that uses mysqltest its own mysqld, and each one that uses redistest
 # its own redis-server.
 if [ $# -gt 0 ]; then
-    cover packages "$@"
+    # The packages named are few, and measured like ./tests.
+    cover packages -coverpkg=./... "$@"
 else
-    cover packages ./...
+    cover packages $(go list ./... | grep -v '/tests$')
+    cover tests -coverpkg=./... ./tests
 fi
 # The same tests of the urdr package, on the SQLite adapter.
-URDR_TEST_STORE=sqlite cover sqlite ./tests
+URDR_TEST_STORE=sqlite cover sqlite -coverpkg=./... ./tests
 # And on the default adapter (store/sql), with PostgreSQL and with
 # MySQL.
-URDR_TEST_STORE=sql-postgres cover sql-postgres ./tests
-URDR_TEST_STORE=mysql cover mysql ./tests
+URDR_TEST_STORE=sql-postgres cover sql-postgres -coverpkg=./... ./tests
+URDR_TEST_STORE=mysql cover mysql -coverpkg=./... ./tests
 # And with coord/redis's Signal and Leases in place of the adapters' own,
 # on the PostgreSQL adapter and on MySQL (coord/redis's and
 # publish/redis's own tests ran with the others above).
-URDR_TEST_STORE=postgres-redis cover postgres-redis ./tests
-URDR_TEST_STORE=mysql-redis cover mysql-redis ./tests
+URDR_TEST_STORE=postgres-redis cover postgres-redis -coverpkg=./... ./tests
+URDR_TEST_STORE=mysql-redis cover mysql-redis -coverpkg=./... ./tests
 # One profile of every run, merged as go test merges those of several
 # packages (go tool cover counts a block once however many runs list
 # it), without the generated code and the examples.
