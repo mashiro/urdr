@@ -40,8 +40,10 @@ const publishTimeout = 30 * time.Second
 // NewRelay registers a relay that publishes with pub the events Publish
 // names. Its name shares the namespace of projections and reactors, and
 // the options are a reactor's: WithPartitions publishes in n partitions at
-// the same time, each the events of its own streams, and WithGiveUpAfter
-// gives up on an event that could not be published for that long. A
+// the same time, each the events of its own streams, WithGiveUpAfter
+// gives up on an event that could not be published for that long, and
+// WithNewEventsOnly has a new relay publish only the events stored from
+// then on. A
 // call of the Publisher that has not returned after 30 seconds fails, and
 // is retried. Status and AdminService list a relay among the reactors.
 // It panics on a nil Publisher.
@@ -99,6 +101,23 @@ func (l *Relay) Retry(ctx context.Context, position uint64) error {
 // the event the relay fails on, when one partition does.
 func (l *Relay) SkipFailed(ctx context.Context, position uint64) error {
 	return l.r.SkipFailed(ctx, position)
+}
+
+// Pause makes the relay publish no more events, in every process running
+// it, until Resume, as Reactor.Pause does: while the broker is down, say.
+// A batch being published is finished: the call of the Publisher in
+// progress and, when a call with the whole batch has failed, the calls
+// that publish its messages again one at a time, up to the first that
+// fails. The events the Publisher took are recorded. The events wait in
+// the database meanwhile, and Retry still publishes a skipped one.
+func (l *Relay) Pause(ctx context.Context) error {
+	return l.r.Pause(ctx)
+}
+
+// Resume makes a paused relay go on from where it was, as Reactor.Resume
+// does.
+func (l *Relay) Resume(ctx context.Context) error {
+	return l.r.Resume(ctx)
 }
 
 // Err returns an error the relay is retrying in this process, or nil.

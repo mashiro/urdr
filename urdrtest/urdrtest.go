@@ -309,7 +309,10 @@ var SettleTimeout = 10 * time.Second
 // after the other are settled at the same positions, since one status can
 // miss a scheduled command scheduled and run while it is read. A command
 // whose schedule is cancelled or replaced while it runs is missed if it
-// still runs at both reads.
+// still runs at both reads. A paused reactor (Reactor.Pause) is not
+// waited for, since it passes no event until it is resumed: Settle
+// returns with its events not reacted to, though a reaction that was in
+// progress when it was paused may still be running.
 func Settle(t testing.TB, app *urdr.App) {
 	t.Helper()
 	deadline := time.Now().Add(SettleTimeout)
@@ -327,7 +330,7 @@ func Settle(t testing.TB, app *urdr.App) {
 		}
 		var waiting, failing []string
 		for _, p := range append(s.Projections, s.Reactors...) {
-			if p.Behind > 0 {
+			if p.Behind > 0 && !p.Paused {
 				waiting = append(waiting, fmt.Sprintf("%s (%d behind)", p.Name, p.Behind))
 				if p.Err != nil {
 					failing = append(failing, fmt.Sprintf("%s: %v", p.Name, p.Err))

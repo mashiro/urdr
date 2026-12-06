@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -19,6 +18,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/mashiro/urdr/internal/adminsvc"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/testreact"
 	"github.com/mashiro/urdr/internal/tracing"
@@ -40,6 +40,9 @@ type Reactor struct {
 	// giveUpAfter is how long a partition retries an event before it
 	// gives up on it (WithGiveUpAfter); 0 retries for ever.
 	giveUpAfter time.Duration
+	// newEventsOnly is whether the reactor, when nothing is recorded for
+	// it, starts after the events stored by then (WithNewEventsOnly).
+	newEventsOnly bool
 	// relay is the relay the reactor runs for, which publishes the events
 	// a batch at a time in place of reacting to each; nil for a reactor
 	// of the application's.
@@ -50,8 +53,8 @@ type Reactor struct {
 	errs []error
 
 	seedMu sync.Mutex
-	// seeded is whether the reactor has moved onto its partitions' names
-	// (Seed) in this process.
+	// seeded is whether Run has moved the reactor onto its partitions'
+	// names (Seed) in this process.
 	seeded bool
 }
 
@@ -62,13 +65,17 @@ type ReactorOption func(*Reactor)
 // of its own streams: a stream's events stay in order, a failing reaction
 // holds up only its partition's later events, and the partitions run at the
 // same time. Each partition holds the connections a reactor does. Changing
-// n goes on from the earliest position of the old partitions, so events
-// some of them had passed are reacted to again (as any retry may be); what
-// any partition gave up on is recorded under the reactor's name, so it
-// stays listed whatever the partitions. Going back to
-// an n used before goes on from where the reactor is, not from where that n
-// was left. While processes with the old and the new n run side by side (a
-// rolling deploy), both react, each from where it was.
+// n goes on from the earliest position of the old partitions, as it is
+// when the first Run of a process with the new n runs the reactor (not
+// when App.Migrate runs, which leaves a reactor that has run as it is),
+// so events some of them had passed are reacted to again (as any retry
+// may be); what any partition gave up on is recorded under the
+// reactor's name, so it stays listed whatever the partitions. Going
+// back to an n used before goes on from where the reactor is, not from
+// where that n was left. While processes with the old and the new n run
+// side by side (a rolling deploy), both react, each from where it was;
+// what the old ones react to after the first process with the new n
+// ran the reactor, the new ones react to again.
 func WithPartitions(n int) ReactorOption {
 	return func(r *Reactor) { r.partitions = n }
 }
@@ -90,6 +97,28 @@ func WithGiveUpAfter(d time.Duration) ReactorOption {
 	return func(r *Reactor) { r.giveUpAfter = d }
 }
 
+// WithNewEventsOnly makes a reactor that is new start at the events
+// stored from then on, instead of reacting to every event there is: when
+// nothing is recorded for the reactor (no position under its name or its
+// partitions' names, and no names), each of its partitions is recorded at
+// the last event a projection could read at that moment, so that adding
+// a reactor to an application with a history does not send its mails for
+// all of it. The moment is App.Migrate's, in an application that
+// migrates before it serves or runs: Migrate records where a reactor
+// nothing is recorded for starts, so an event stored after it returned
+// is reacted to, whenever Run starts. In a process that runs without
+// migrating, it is when Run first runs the reactor, and an event stored
+// before that, also by this process, is not reacted to. An event whose
+// transaction had not committed at that moment, or that was still held
+// back, is reacted to. For a reactor that has run before, also one
+// whose partitions changed, it does nothing: the reactor goes on from
+// where it was. Where it starts is decided once, by the first process to
+// migrate with it or to run it: while processes with and without the
+// option run side by side (a rolling deploy), the first one decides.
+func WithNewEventsOnly() ReactorOption {
+	return func(r *Reactor) { r.newEventsOnly = true }
+}
+
 // giveUpActor is the actor recorded for an event a reactor gave up on
 // (WithGiveUpAfter).
 const giveUpActor = "urdr"
@@ -99,11 +128,9 @@ type reactionHandler func(ctx context.Context, r store.Record, c *cause) error
 func (*Reactor) follower() {}
 
 // NewReactor registers a reactor. Its name shares the namespace of
-// projections.
+// projections, and like theirs holds no #, which its partitions' names
+// use: it panics on one that does.
 func NewReactor(app *App, name string, opts ...ReactorOption) *Reactor {
-	if strings.Contains(name, "#") {
-		panic(fmt.Sprintf("urdr: reactor name %q holds a #, which partitions' names use", name))
-	}
 	app.addProjection(name)
 	r := &Reactor{app: app, name: name, handlers: map[string][]reactionHandler{}, partitions: 1}
 	for _, opt := range opts {
@@ -306,6 +333,57 @@ func (r *Reactor) SkipFailed(ctx context.Context, position uint64) (err error) {
 	return nil
 }
 
+// Pause makes the reactor begin no more reactions, in every process
+// running it, until Resume: while what its reactions call is down, say,
+// when retrying only adds to it. It is recorded in the database under
+// the reactor's name, for all its partitions, so it holds across
+// restarts, and any process can call it, also one whose Run does not run
+// the reactor. A reaction in progress finishes and is recorded as usual,
+// and a round that begins after the pause reads nothing. A partition
+// that has read a batch records its position after the reactions begun
+// within 100 ms, and the rest of the batch stops where the store learns
+// of the pause: store/postgres and store/sqlite in the statement that
+// records the position, so no reaction begins once the partition has
+// next recorded it; the default adapter (store/sql, so MySQL) from the
+// notice of the pause, so none begins once the partition has recorded
+// its position after its process heard of it, which is at once in the
+// process that paused, and otherwise from the store's Signal or the
+// adapter's look at the database every 100 ms. A process that hears of
+// it later than its batch takes finishes the batch.
+//
+// Events are stored meanwhile as ever: the reactor falls behind (Status
+// shows it Paused, and Settle does not wait for it), reports no error,
+// and goes on from where it was when resumed. Pausing forgets the
+// failures recorded for the reactor, and none is recorded while it is
+// paused: a reaction in progress that fails after the pause is tried
+// again after the Resume, and WithGiveUpAfter counts from the first
+// failure after it.
+//
+// What does not pause: the commands the reactor's timers have scheduled
+// run when they are due, since Run sends them, not a reaction
+// (AdminService's CancelScheduledCommand cancels one); Retry still reacts
+// to a skipped event, which is an operator's own request; and a stream
+// is not deleted (Stream.Delete) while the reactor has not passed its
+// events.
+//
+// It is FailedPrecondition when the reactor is already paused. The
+// requests (AdminService.ListRequests) list it as done by ctx's actor
+// (WithActor).
+func (r *Reactor) Pause(ctx context.Context) (err error) {
+	ctx, end := r.app.telemetry.start(ctx, "urdr.pause "+r.name, attribute.String("urdr.reactor", r.name))
+	defer func() { end(err) }()
+	return adminsvc.PauseError(r.app.engine.Store.Pause(ctx, r.name, ActorFrom(ctx)), r.name)
+}
+
+// Resume makes a paused reactor go on from where it was, in every process
+// running it. It is FailedPrecondition when the reactor is not paused.
+// The requests list it as Pause's are.
+func (r *Reactor) Resume(ctx context.Context) (err error) {
+	ctx, end := r.app.telemetry.start(ctx, "urdr.resume "+r.name, attribute.String("urdr.reactor", r.name))
+	defer func() { end(err) }()
+	return adminsvc.PauseError(r.app.engine.Store.Unpause(ctx, r.name, ActorFrom(ctx)), r.name)
+}
+
 // Err returns an error the reactor is retrying in this process, or nil.
 func (r *Reactor) Err() error {
 	r.mu.Lock()
@@ -370,14 +448,31 @@ func (r *Reactor) runners() []func(context.Context) {
 	return runners
 }
 
-// seed moves the reactor onto its partitions' names, once per process.
-func (r *Reactor) seed(ctx context.Context) bool {
+// seed records the names the reactor keeps its positions under with
+// record, in the span start starts. Run's is Store.Seed, in a trace of
+// its own: it decides where the reactor starts when nothing is recorded
+// for it, and moves it onto its partitions' names when others are.
+// Migrate's is Store.SeedNew, in a child of its span, which does only
+// the first: the processes of the deployment before may still run the
+// reactor under the names recorded.
+func (r *Reactor) seed(ctx context.Context, start func(context.Context, string, ...attribute.KeyValue) (context.Context, func(error)),
+	record func(ctx context.Context, reactor string, current []string, newEventsOnly bool) error) error {
+	ctx, end := start(ctx, "urdr.seed "+r.name, attribute.String("urdr.reactor", r.name))
+	err := record(ctx, r.name, r.followerNames(), r.newEventsOnly)
+	end(err)
+	return err
+}
+
+// seedOnce seeds the reactor before its first partition runs, once per
+// process, retrying until it has or ctx ends: it then reports false.
+// For a new reactor that Migrate has placed this changes nothing; it
+// places one in a process that runs without migrating, and moves one
+// whose partitions changed.
+func (r *Reactor) seedOnce(ctx context.Context) bool {
 	r.seedMu.Lock()
 	defer r.seedMu.Unlock()
 	for !r.seeded {
-		sctx, end := r.app.telemetry.startRoot(ctx, "urdr.seed "+r.name, attribute.String("urdr.reactor", r.name))
-		err := r.app.engine.Store.Seed(sctx, r.name, r.followerNames())
-		end(err)
+		err := r.seed(ctx, r.app.telemetry.startRoot, r.app.engine.Store.Seed)
 		if err == nil {
 			r.seeded = true
 			break
@@ -395,13 +490,13 @@ func (r *Reactor) seed(ctx context.Context) bool {
 const recordEvery = 100 * time.Millisecond
 
 func (r *Reactor) run(ctx context.Context, i int) {
-	if !r.seed(ctx) {
+	if !r.seedOnce(ctx) {
 		return
 	}
 	name := r.partitionName(i)
-	rep := &reporter{store: r.app.engine.Store, telemetry: r.app.telemetry, name: name, who: tracing.Reactor(name)}
+	rep := &reporter{store: r.app.engine.Store, telemetry: r.app.telemetry, name: name, reactor: r.name, who: tracing.Reactor(name)}
 	// since is when the partition began failing on the event at sinceAt,
-	// as recorded, or zero.
+	// as the database last told, or zero.
 	var since time.Time
 	var sinceAt uint64
 	// A batch at a time: the position is recorded once for the events
@@ -436,39 +531,80 @@ func (r *Reactor) run(ctx context.Context, i int) {
 	if r.relay != nil {
 		react = r.relay.batch(i)
 	}
-	r.app.engine.React(ctx, name, engine.BatchSize, react, func(failing uint64, err error) {
-		// Recorded before Err reports it, so that Status shows it then.
+	// due reports whether the partition has failed on the event for as
+	// long as WithGiveUpAfter says, by what the database last told.
+	due := func(failing uint64) bool {
+		return r.giveUpAfter > 0 && sinceAt == failing && !since.IsZero() && time.Since(since) >= r.giveUpAfter
+	}
+	r.app.engine.React(ctx, r.name, name, engine.BatchSize, react, func(failing uint64, err error) (paused bool) {
 		if err == nil {
 			rep.passed()
 			since = time.Time{}
-		} else if f, ok := rep.report(ctx, failing, err, false); ok {
+			r.setErr(i, nil)
+			return false
+		}
+		if due(failing) {
+			// The database is asked again before the partition gives up:
+			// what it told may be of a failure that a pause has forgotten
+			// since, and the event then fails from now.
+			rep.passed()
+		}
+		// Recorded before Err reports it, so that Status shows it then.
+		f, paused, ok := rep.report(ctx, failing, err, false)
+		if paused {
+			// Nothing is recorded, nor reported here: the reaction is
+			// tried again once the reactor is resumed.
+			since = time.Time{}
+			r.setErr(i, nil)
+			return true
+		}
+		if ok {
 			since, sinceAt = f.Since, failing
 		}
-		r.mu.Lock()
-		r.errs[i] = err
-		r.mu.Unlock()
-		if err != nil && r.giveUpAfter > 0 && sinceAt == failing && !since.IsZero() && time.Since(since) >= r.giveUpAfter {
+		r.setErr(i, err)
+		// Only on what the database told just now: when it could not
+		// be asked, since is what it told before, perhaps of a failure
+		// a pause has forgotten.
+		if ok && due(failing) {
 			r.giveUp(ctx, name, failing, err)
 		}
+		return false
 	})
 }
 
+// setErr records the error partition i is retrying, or that it retries
+// none.
+func (r *Reactor) setErr(i int, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.errs[i] = err
+}
+
 // giveUp records the event the partition fails on as skipped, and the
-// partition at it, once WithGiveUpAfter's time has passed.
+// partition at it, once WithGiveUpAfter's time has passed. The database
+// decides: it skips the event only while the failure is recorded, which a
+// pause, an operator's skip or another process passing the event forgets,
+// and a skip takes turns with a pause (Store.SkipReaction), so that one
+// that began before the reactor was paused does not move its partition
+// after.
 func (r *Reactor) giveUp(ctx context.Context, partition string, position uint64, err error) {
-	slog.ErrorContext(ctx, "urdr: a reactor gave up on an event it kept failing on", "reactor", partition,
-		"position", position, "after", r.giveUpAfter, "err", err)
 	// A trace of its own: nobody asked for it.
 	ctx, end := r.app.telemetry.startRoot(ctx, "urdr.skip "+r.name, append(tracing.Reactor(partition), positionAttr(position))...)
 	serr := r.app.engine.Store.SkipReaction(ctx, r.name, partition, position, giveUpActor)
-	if errors.Is(serr, store.ErrNotFailing) {
+	switch {
+	case serr == nil:
 		end(nil)
-	} else {
+		slog.ErrorContext(ctx, "urdr: a reactor gave up on an event it kept failing on", "reactor", partition,
+			"position", position, "after", r.giveUpAfter, "err", err)
+	case errors.Is(serr, store.ErrNotFailing):
+		// Another process, or an operator, skipped it or passed it, or
+		// the reactor was paused.
+		end(nil)
+	default:
 		end(serr)
-	}
-	// Another process, or an operator, may have skipped it or passed it.
-	if serr != nil && !errors.Is(serr, store.ErrNotFailing) && ctx.Err() == nil {
-		slog.WarnContext(ctx, "urdr: giving up on an event failed; retrying it", "reactor", partition, "position", position, "err", serr)
+		if ctx.Err() == nil {
+			slog.WarnContext(ctx, "urdr: giving up on an event failed; retrying it", "reactor", partition, "position", position, "err", serr)
+		}
 	}
 }
 

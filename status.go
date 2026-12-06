@@ -46,11 +46,14 @@ type Progress struct {
 	// Stopped is whether a projection stopped on the event and waits for
 	// Resume, SkipFailed or Rebuild, rather than retrying it.
 	Stopped bool
+	// Paused is whether a reactor is paused (Reactor.Pause) and begins no
+	// reaction until Reactor.Resume: every partition of it says so.
+	Paused bool
 }
 
 // Status reports how far each background projection and reactor is, how
-// they fail, and how many scheduled commands are overdue, from the
-// database: the same in every process.
+// they fail, which reactors are paused, and how many scheduled commands
+// are overdue, from the database: the same in every process.
 func (a *App) Status(ctx context.Context) (Status, error) {
 	projections := make([]string, len(a.background))
 	for i, b := range a.background {
@@ -70,7 +73,7 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 func progresses(ps []adminsvc.Progress) []Progress {
 	out := make([]Progress, len(ps))
 	for i, p := range ps {
-		out[i] = Progress{Name: p.Name, Position: p.Position, Behind: p.Behind, Lag: p.Lag, Skipped: p.Skipped}
+		out[i] = Progress{Name: p.Name, Position: p.Position, Behind: p.Behind, Lag: p.Lag, Skipped: p.Skipped, Paused: p.Paused}
 		if f := p.Failure; f.Name != "" {
 			out[i].Err, out[i].Failing, out[i].Since, out[i].UpdatedAt, out[i].Stopped = errors.New(f.Error), f.Position, f.Since, f.UpdatedAt, f.Stopped
 		}
@@ -81,7 +84,8 @@ func progresses(ps []adminsvc.Progress) []Progress {
 // Check reports whether the application is healthy, for a readiness
 // endpoint: it fails when the database cannot be reached or a background
 // projection has stopped in this process. A reactor retrying an event is
-// not a failure, since it waits for something outside; Status shows it.
+// not a failure, since it waits for something outside, and neither is a
+// paused one, which an operator paused; Status shows both.
 // Restarting the process does not resume a projection, so Check is not
 // for a liveness probe.
 func (a *App) Check(ctx context.Context) error {
@@ -125,6 +129,8 @@ func (a *App) observeStatus(meter metric.Meter) {
 		metric.WithDescription("1 when a background projection has stopped or is retrying, or a reactor is retrying, in this process."))
 	skipped, _ := meter.Int64ObservableGauge("urdr.skipped",
 		metric.WithDescription("Events a background projection or reactor gave up on."))
+	paused, _ := meter.Int64ObservableGauge("urdr.paused",
+		metric.WithDescription("1 when a reactor is paused."))
 	overdue, _ := meter.Int64ObservableGauge("urdr.scheduled.overdue",
 		metric.WithDescription("Scheduled commands that are due and not yet run."))
 	_, _ = meter.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
@@ -154,11 +160,19 @@ func (a *App) observeStatus(meter metric.Meter) {
 				}
 				o.ObserveInt64(stopped, s, attrs)
 				o.ObserveInt64(skipped, int64(p.Skipped), attrs)
+				if kind == "reactor" {
+					// The database's, so every process reports it.
+					var is int64
+					if p.Paused {
+						is = 1
+					}
+					o.ObserveInt64(paused, is, attrs)
+				}
 			}
 		}
 		report("projection", s.Projections)
 		report("reactor", s.Reactors)
 		o.ObserveInt64(overdue, int64(s.Overdue))
 		return nil
-	}, behind, lag, stopped, skipped, overdue)
+	}, behind, lag, stopped, skipped, paused, overdue)
 }

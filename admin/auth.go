@@ -77,7 +77,8 @@ func userFrom(ctx context.Context) (User, bool) {
 // The user it authenticates is who acts (urdr.WithActor) in the admin
 // server's interceptors and in what AdminService records, and a user who is
 // not an operator is refused AdminService's changes (rebuilding, resuming,
-// skipping, retrying and canceling) with PermissionDenied; the other
+// skipping, pausing, retrying and canceling) with PermissionDenied; the
+// other
 // services the admin server serves are theirs to check (urdr.ActorFrom).
 // It panics on the zero Auth.
 func Authenticate(a Auth) urdr.AdminOption {
@@ -111,6 +112,8 @@ var changes = []string{
 	urdrv1connect.AdminServiceRebuildProjectionProcedure,
 	urdrv1connect.AdminServiceResumeProjectionProcedure,
 	urdrv1connect.AdminServiceSkipFailedEventProcedure,
+	urdrv1connect.AdminServicePauseReactorProcedure,
+	urdrv1connect.AdminServiceResumeReactorProcedure,
 	urdrv1connect.AdminServiceRetrySkippedEventProcedure,
 	urdrv1connect.AdminServiceCancelRequestProcedure,
 	urdrv1connect.AdminServiceCancelScheduledCommandProcedure,

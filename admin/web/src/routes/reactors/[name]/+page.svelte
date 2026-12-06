@@ -1,4 +1,6 @@
 <script lang="ts">
+	import PauseIcon from '@lucide/svelte/icons/pause';
+	import PlayIcon from '@lucide/svelte/icons/play';
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
 	import SkipForwardIcon from '@lucide/svelte/icons/skip-forward';
 	import { page } from '$app/state';
@@ -24,6 +26,11 @@
 	const reactor = $derived(live.app?.reactors.find((r) => r.name === name));
 	const ps = $derived(partitions(live.status?.reactors, name).sort(byHealth));
 	const skipped = $derived(ps.reduce((n, p) => n + p.skipped, 0));
+	// A reactor is paused as a whole: each of its partitions says so.
+	const paused = $derived(ps.some((p) => p.paused));
+	// Each partition counts every event after its position, the other
+	// partitions' too: the one furthest behind tells how many wait.
+	const waiting = $derived(ps.reduce((n, p) => (p.behind > n ? p.behind : n), 0n));
 	const types = $derived((live.app?.streamTypes ?? []).map((t) => t.name));
 
 	// timersShown is how many of the commands its timers scheduled the page
@@ -36,12 +43,15 @@
 		void timers.run(async () => (await admin.listScheduledCommands({ reactor: n, limit: timersShown })).commands, n);
 	});
 
-	// SvelteKit keeps the page for another reactor, so the action is new for
-	// each: a skip of the last one's partition does not show for this one.
-	const skip = $derived.by(() => {
+	// SvelteKit keeps the page for another reactor, so the actions are new
+	// for each: a skip of the last one's partition does not show for this one.
+	const actions = $derived.by(() => {
 		void name;
-		return new Action();
+		return { skip: new Action(), pause: new Action(), resume: new Action() };
 	});
+	const skip = $derived(actions.skip);
+	const pause = $derived(actions.pause);
+	const resume = $derived(actions.resume);
 	// The partition and event the operator was shown when they chose to
 	// skip it, so that one it fails on since is not skipped unseen.
 	let skipping = $state<{ partition: string; position: bigint }>();
@@ -53,6 +63,24 @@
 			toast.success(`Skipped the event at position ${count(target.position)}`, {
 				description: `${target.partition} goes on with the next event.`
 			});
+			await live.refresh();
+		}
+	}
+	async function onPause() {
+		const n = name;
+		if ((await pause.run(() => admin.pauseReactor({ name: n }))) !== undefined) {
+			// A resume that failed before is no longer what happened last.
+			resume.error = undefined;
+			toast.success(`Paused ${n}`, { description: 'It begins no reaction until it is resumed.' });
+			await live.refresh();
+		}
+	}
+	async function onResume() {
+		const n = name;
+		if ((await resume.run(() => admin.resumeReactor({ name: n }))) !== undefined) {
+			// A pause that failed before is no longer what happened last.
+			pause.error = undefined;
+			toast.success(`Resumed ${n}`, { description: 'It goes on from the event it was at.' });
 			await live.refresh();
 		}
 	}
@@ -69,8 +97,21 @@
 	<div class="flex flex-wrap items-center gap-2">
 		<h1 class="me-1 font-mono text-2xl font-semibold">{reactor.name}</h1>
 		<Badge variant="secondary">{reactor.partitions} {reactor.partitions === 1 ? 'partition' : 'partitions'}</Badge>
+		{#if paused}<Badge variant="outline"><PauseIcon />Paused</Badge>{/if}
 		{#if skipped}
 			<a href={links.skipped(name)}><Badge variant="outline">{count(skipped)} skipped</Badge></a>
+		{/if}
+		{#if !paused && live.status}
+			<div class="ms-auto">
+				<Confirm action="Pause" disabled={pause.busy || pause.denied} onconfirm={onPause}>
+					{#snippet trigger()}<PauseIcon />Pause{/snippet}
+					{#snippet title()}Pause {name}?{/snippet}
+					<span class="font-mono">{name}</span> begins no reaction, in any process, until you resume it: a reaction in
+					progress finishes, and the events wait for it. The commands its timers already scheduled still run, and a retry
+					of a skipped event still reacts. A failure it is retrying is forgotten, and the event tried again once it is
+					resumed.
+				</Confirm>
+			</div>
 		{/if}
 	</div>
 	{#if reactor.streamTypes.length}
@@ -84,6 +125,30 @@
 			· <a class="link" href={links.map()}>see the application map</a>
 		</p>
 	{/if}
+
+	{#if paused}
+		<Alert.Root>
+			<PauseIcon />
+			<Alert.Title><span class="font-mono">{name}</span> is paused</Alert.Title>
+			<Alert.Description>
+				<p>
+					It begins no reaction, in any process, until it is resumed; {count(waiting)}
+					{waiting === 1n ? 'event waits' : 'events wait'} for it. The commands its timers already scheduled still run,
+					and a retry of a skipped event still reacts.
+				</p>
+				<div class="flex flex-wrap items-center gap-2">
+					<Confirm action="Resume" disabled={resume.busy || resume.denied} onconfirm={onResume}>
+						{#snippet trigger()}<PlayIcon />Resume{/snippet}
+						{#snippet title()}Resume {name}?{/snippet}
+						<span class="font-mono">{name}</span> goes on from the event it was at, in every process running it, and
+						reacts to the events that waited.
+					</Confirm>
+				</div>
+			</Alert.Description>
+		</Alert.Root>
+	{/if}
+	{#if pause.error}<Failure error={pause.error} title="Pause failed" />{/if}
+	{#if resume.error}<Failure error={resume.error} title="Resume failed" />{/if}
 
 	{#each ps.filter((p) => p.error) as p (p.name)}
 		<Alert.Root class="border-warning/50 bg-warning/5">

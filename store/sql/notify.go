@@ -49,7 +49,7 @@ var changes = []struct {
 	{`SELECT coalesce(min(coalesce(retry_at, due_at)), 0) FROM urdr_schedule`, []coord.Notice{coord.NoticeScheduled}},
 	// Counted, because a failure recorded and forgotten between two polls
 	// leaves nothing else to see; a projection that was reset is counted
-	// too.
+	// too, and a reactor paused or resumed.
 	{`SELECT n FROM urdr_resumes WHERE id = 1`, []coord.Notice{coord.NoticeResumed, coord.NoticeAdvanced, coord.NoticeEvents}},
 }
 
@@ -125,6 +125,15 @@ func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 	}()
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	tell := notify
+	notify = func(n coord.Notice) {
+		if n == coord.NoticeResumed || n == coord.NoticeListening {
+			// A reactor may have been paused, also while nothing
+			// listened here: one that has events looks (React).
+			s.changed.Add(1)
+		}
+		tell(n)
 	}
 	notify(coord.NoticeListening)
 	tick := time.NewTicker(pollInterval)

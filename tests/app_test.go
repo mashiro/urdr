@@ -57,3 +57,25 @@ func TestAPointerStatePanics(t *testing.T) {
 		t.Errorf("panic = %v, want one about a pointer state", v)
 	}
 }
+
+// A reactor's partitions record under its name followed by "#", so a
+// projection or reactor whose name holds one could be taken for a
+// partition of another reactor: pausing that one would forget its
+// failure.
+func TestANameHoldingThePartitionsMarkerPanics(t *testing.T) {
+	t.Parallel()
+	app := urdr.New(nil)
+	for what, register := range map[string]func(){
+		"an inline projection":    func() { urdr.NewInline(app, "mail#x") },
+		"a background projection": func() { urdr.NewBackground(app, "mail#0/2") },
+		"a reactor":               func() { urdr.NewReactor(app, "mail#") },
+	} {
+		if v := panics(register); v == nil || !strings.Contains(fmt.Sprint(v), "holds a #") {
+			t.Errorf("registering %s whose name holds a #: panic = %v, want one saying so", what, v)
+		}
+	}
+	// What was refused registered nothing: the names are free.
+	if v := panics(func() { urdr.NewReactor(app, "mail") }); v != nil {
+		t.Errorf("registering a reactor named for what is before the #: panic = %v", v)
+	}
+}

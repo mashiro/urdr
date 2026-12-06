@@ -4,7 +4,7 @@ export const glossary = {
 	position:
 		'Every stored event has a position: its place among all events, counting up. A projection or reactor records the position of the last event it passed.',
 	behind:
-		'How many stored events a projection or reactor has not passed yet. It catches up by itself unless it stopped or keeps failing.',
+		'How many stored events a projection or reactor has not passed yet. It catches up by itself unless it stopped, keeps failing or is paused.',
 	lag: 'How long ago the oldest event it has not passed was stored: how far behind the present it is.',
 	skipped:
 		'Events it gave up on, by an operator skipping them or by urdr.Skip in a reactor. They stay listed, and can be retried.',
@@ -30,7 +30,7 @@ export const glossary = {
 	scheduled:
 		'Commands to run later: a reactor’s timers, or commands an application scheduled. One past its time and not yet run is overdue.',
 	request:
-		'Work asked of the processes running the application, such as a rebuild or a retry, with who asked and how it ended. Resumes, skips and unschedules are recorded too.'
+		'Work asked of the processes running the application, such as a rebuild or a retry, with who asked and how it ended. Pauses, resumes, skips and unschedules are recorded too.'
 } as const;
 
 export type Term = keyof typeof glossary;

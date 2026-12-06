@@ -32,6 +32,8 @@ func (s *changingStore) Progress(context.Context, string) (store.Progress, error
 
 func (s *changingStore) Skipped(context.Context, string) ([]store.Skipped, error) { return nil, nil }
 
+func (s *changingStore) Paused(context.Context) ([]string, error) { return nil, nil }
+
 func TestStatusCountsACommandThatRunsOrIsScheduledWhileTheProgressIsRead(t *testing.T) {
 	t.Parallel()
 	for name, overdue := range map[string][]int{

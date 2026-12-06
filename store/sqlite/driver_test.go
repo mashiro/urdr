@@ -116,7 +116,7 @@ func TestAWrappedDriverRunsTheStatementsInTheStoresSpans(t *testing.T) {
 	if !in.has("urdr.advance ledger") {
 		t.Errorf("the round's statements ran in the spans %q, want some in urdr.advance ledger", in.names)
 	}
-	read, done, _, err := s.React(ctx, "mailer", 10, func(_ context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+	read, done, _, _, err := s.React(ctx, "mailer", "mailer", 10, func(_ context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 		return len(records), nil, nil
 	})
 	if err != nil || read != 1 || done != 1 {
@@ -153,7 +153,7 @@ func TestARoundsSpanNamesTheNoticeThatWokeIt(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Fatalf("Advance read %d events, %v, want 1", n, err)
 	}
-	read, done, _, err := s.React(ctx, "mailer", 10, func(_ context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+	read, done, _, _, err := s.React(ctx, "mailer", "mailer", 10, func(_ context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 		return len(records), nil, nil
 	})
 	if err != nil || read != 1 || done != 1 {

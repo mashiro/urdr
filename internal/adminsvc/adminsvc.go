@@ -43,6 +43,10 @@ type App interface {
 	// position, or any when it is 0), as urdr.Background's do.
 	Resume(ctx context.Context, projection string) error
 	SkipFailed(ctx context.Context, projection string, position uint64) error
+	// Pause makes the reactor begin no more reactions until ResumeReactor
+	// makes it go on, as urdr.Reactor's Pause and Resume do.
+	Pause(ctx context.Context, reactor string) error
+	ResumeReactor(ctx context.Context, reactor string) error
 	// Actor is who calls, for the requests they make.
 	Actor(ctx context.Context) string
 	// State is a stream's state at the version (the latest when 0) in JSON,
@@ -184,6 +188,7 @@ func progressMessages(ps []Progress) []*urdrv1.Progress {
 			Error:    f.Error,
 			Stopped:  f.Stopped,
 			Failing:  f.Position,
+			Paused:   p.Paused,
 		}
 		if f.Name != "" {
 			b.Since, b.UpdatedAt = timestamppb.New(f.Since), timestamppb.New(f.UpdatedAt)
@@ -257,6 +262,22 @@ func (s *Service) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFailedEve
 	return &urdrv1.SkipFailedEventResponse{}, s.app.SkipFailed(ctx, name, position)
 }
 
+// PauseReactor implements urdrv1connect.AdminServiceHandler.
+func (s *Service) PauseReactor(ctx context.Context, req *urdrv1.PauseReactorRequest) (*urdrv1.PauseReactorResponse, error) {
+	if err := s.reactor(ctx, req.GetName()); err != nil {
+		return nil, err
+	}
+	return &urdrv1.PauseReactorResponse{}, s.app.Pause(ctx, req.GetName())
+}
+
+// ResumeReactor implements urdrv1connect.AdminServiceHandler.
+func (s *Service) ResumeReactor(ctx context.Context, req *urdrv1.ResumeReactorRequest) (*urdrv1.ResumeReactorResponse, error) {
+	if err := s.reactor(ctx, req.GetName()); err != nil {
+		return nil, err
+	}
+	return &urdrv1.ResumeReactorResponse{}, s.app.ResumeReactor(ctx, req.GetName())
+}
+
 // ListSkippedEvents implements urdrv1connect.AdminServiceHandler.
 func (s *Service) ListSkippedEvents(ctx context.Context, req *urdrv1.ListSkippedEventsRequest) (*urdrv1.ListSkippedEventsResponse, error) {
 	skipped, err := s.skipped(ctx, req.GetName())
@@ -296,6 +317,32 @@ func (s *Service) background(ctx context.Context, name string) error {
 		return connect.Errorf(connect.CodeNotFound, "no background projection is named %q", name)
 	}
 	return nil
+}
+
+// reactor checks that the application has the reactor.
+func (s *Service) reactor(ctx context.Context, name string) error {
+	app, err := s.app.Application(ctx)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(app.GetReactors(), func(r *urdrv1.Reactor) bool { return r.GetName() == name }) {
+		return connect.Errorf(connect.CodeNotFound, "no reactor is named %q", name)
+	}
+	return nil
+}
+
+// PauseError is the error of pausing or resuming the named reactor, from
+// the store's: FailedPrecondition when it already is paused, or is not.
+func PauseError(err error, name string) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, store.ErrPaused):
+		return connect.Errorf(connect.CodeFailedPrecondition, "reactor %s is already paused", name)
+	case errors.Is(err, store.ErrNotPaused):
+		return connect.Errorf(connect.CodeFailedPrecondition, "reactor %s is not paused", name)
+	}
+	return engine.Failure(err)
 }
 
 // skipped returns what the background projection or reactor gave up on.
@@ -453,6 +500,7 @@ var (
 		store.RequestResume:     urdrv1.RequestKind_REQUEST_KIND_RESUME,
 		store.RequestSkipFailed: urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED,
 		store.RequestUnschedule: urdrv1.RequestKind_REQUEST_KIND_UNSCHEDULE,
+		store.RequestPause:      urdrv1.RequestKind_REQUEST_KIND_PAUSE,
 	}
 	requestStates = map[store.RequestState]urdrv1.RequestState{
 		store.RequestPending:   urdrv1.RequestState_REQUEST_STATE_PENDING,
@@ -769,11 +817,13 @@ type Progress struct {
 	Skipped int
 	// Failure is what it fails on; zero when it runs fine.
 	Failure store.Failure
+	// Paused is whether its reactor is paused.
+	Paused bool
 }
 
 // ReadStatus reads from the database how far the background projections
-// and the reactors' partitions are, how they fail, and how many scheduled
-// commands are overdue.
+// and the reactors' partitions are, how they fail, which reactors are
+// paused, and how many scheduled commands are overdue.
 func ReadStatus(ctx context.Context, s store.Store, projections []string, reactors []Follower) (Status, error) {
 	var out Status
 	// Overdue is counted before and after the followers' progress, and
@@ -805,6 +855,12 @@ func ReadStatus(ctx context.Context, s store.Store, projections []string, reacto
 		}
 		out.Projections = append(out.Projections, p)
 	}
+	var paused []string
+	if len(reactors) > 0 {
+		if paused, err = s.Paused(ctx); err != nil {
+			return Status{}, engine.Failure(err)
+		}
+	}
 	for _, r := range reactors {
 		for i := range r.Partitions {
 			name := engine.PartitionName(r.Name, i, r.Partitions)
@@ -818,6 +874,7 @@ func ReadStatus(ctx context.Context, s store.Store, projections []string, reacto
 			if err != nil {
 				return Status{}, err
 			}
+			p.Paused = slices.Contains(paused, r.Name)
 			out.Reactors = append(out.Reactors, p)
 		}
 	}

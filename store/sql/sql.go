@@ -257,6 +257,12 @@ type Store struct {
 	dirty, bounded atomic.Int64
 	// bounding is whether a move of the bound is in progress.
 	bounding atomic.Bool
+	// changed counts what may have paused a reactor: this process's
+	// Pause, the coord.NoticeResumed its Listen calls were told of, and
+	// their beginning to listen, for a pause made while none did. A
+	// reactor that has events looks at it between them (React), since
+	// the statements that record its place cannot tell it of a pause.
+	changed atomic.Uint64
 }
 
 var _ store.Store = (*Store)(nil)

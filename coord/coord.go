@@ -101,7 +101,8 @@ const (
 	// NoticeResumed: a stopped projection's failure was forgotten (Resume,
 	// SkipFailed, Reset, or passing the event), or a projection or reactor
 	// partition that was retrying an event was made to skip it
-	// (SkipFailed, SkipReaction).
+	// (SkipFailed, SkipReaction), or a reactor was paused or resumed
+	// (Pause, Unpause).
 	NoticeResumed
 	// NoticeRequested: work was requested (Request).
 	NoticeRequested

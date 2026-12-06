@@ -41,7 +41,7 @@ type config struct {
 	readOnly bool
 }
 
-// WithActor sets who the rebuilds, retries, resumes, skips and
+// WithActor sets who the rebuilds, retries, resumes, skips, pauses and
 // unschedulings are recorded as requested by: a label the operator
 // chooses, not a proof of who they are.
 func WithActor(name string) Option {
@@ -50,11 +50,11 @@ func WithActor(name string) Option {
 
 // WithAuth makes Standalone serve only the requests the auth
 // authenticates, the console's files too, and refuse the others. The
-// user it authenticates is who the rebuilds, retries, resumes, skips and
-// unschedulings are recorded as requested by, and a user who is not an
-// operator is refused what changes the application, as WithReadOnly
-// refuses it. WithAuth panics on the zero Auth, and Standalone panics
-// when WithActor is given too.
+// user it authenticates is who the rebuilds, retries, resumes, skips,
+// pauses and unschedulings are recorded as requested by, and a user who
+// is not an operator is refused what changes the application, as
+// WithReadOnly refuses it. WithAuth panics on the zero Auth, and
+// Standalone panics when WithActor is given too.
 func WithAuth(a Auth) Option {
 	if a.authenticate == nil {
 		panic("admin: WithAuth given the zero Auth: make it with BasicAuth, OIDCAuth or AuthFunc")
@@ -87,7 +87,7 @@ func WithOnlyHosts(names ...string) Option {
 }
 
 // WithReadOnly makes Standalone refuse what changes the application
-// (rebuilding, resuming, skipping, retrying and canceling) with
+// (rebuilding, resuming, skipping, pausing, retrying and canceling) with
 // PermissionDenied, to every user.
 func WithReadOnly() Option {
 	return func(c *config) { c.readOnly = true }
@@ -98,9 +98,9 @@ func WithReadOnly() Option {
 // its processes record there while they run (see inUse): it reports the
 // status, reads the events of every stream type recorded (as stored, since
 // upcasting is the application's code) and the scheduled commands, resumes
-// and skips projections and cancels scheduled commands itself, and records
-// rebuilds and retries for a process running the projection or reactor to
-// carry out. It serves the web console at "/"
+// and skips projections, pauses and resumes reactors and cancels scheduled
+// commands itself, and records rebuilds and retries for a process running
+// the projection or reactor to carry out. It serves the web console at "/"
 // (ConsoleHandler). The store's database must be migrated by the
 // application. A WatchEvents stream ends when its request's context does,
 // which an http.Server's Shutdown does not end: give the server a
@@ -294,6 +294,16 @@ func (a *standalone) SkipFailed(ctx context.Context, projection string, position
 		return engine.Failure(err)
 	}
 	return nil
+}
+
+// Pause implements adminsvc.App.
+func (a *standalone) Pause(ctx context.Context, reactor string) error {
+	return adminsvc.PauseError(a.store.Pause(ctx, reactor, a.Actor(ctx)), reactor)
+}
+
+// ResumeReactor implements adminsvc.App.
+func (a *standalone) ResumeReactor(ctx context.Context, reactor string) error {
+	return adminsvc.PauseError(a.store.Unpause(ctx, reactor, a.Actor(ctx)), reactor)
 }
 
 // Actor implements adminsvc.App: the user WithAuth authenticated, or

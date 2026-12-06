@@ -369,7 +369,7 @@ func TestAReactionThatLostItsPlaceWritesNothing(t *testing.T) {
 			appendOne(t, s, "a", i)
 		}
 		other := d.open()
-		read, done, _, err := s.React(ctx, "r", 2, func(ctx context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		read, done, _, _, err := s.React(ctx, "r", "r", 2, func(ctx context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 			// As if this process had lost the reactor's lock and another
 			// one reacted to the first event meanwhile.
 			res, err := other.DB().ExecContext(ctx, `UPDATE urdr_projections SET seq = 1, position = 1 WHERE name = 'r'`)
@@ -390,7 +390,7 @@ func TestAReactionThatLostItsPlaceWritesNothing(t *testing.T) {
 			t.Fatalf("the reaction that lost its place wrote %v", got)
 		}
 		// It goes on from the place the other process recorded.
-		read, done, _, err = s.React(ctx, "r", 10, func(ctx context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		read, done, _, _, err = s.React(ctx, "r", "r", 10, func(ctx context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 			return len(records), func(ctx context.Context, tx *sql.Tx) error { return apply(d)(ctx, tx, records) }, nil
 		})
 		if err != nil || read != 2 || done != 2 {
@@ -671,7 +671,7 @@ func TestAFailureReportedWhileALeasedReactRecordsIsNotLeftBehind(t *testing.T) {
 			a, b := d.open(leases), d.open(leases)
 			log := readAll(t, a, 0)
 			// The position has its row, which the test locks.
-			if _, done, _, err := a.React(ctx, reactor, 1, func(context.Context, []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+			if _, done, _, _, err := a.React(ctx, reactor, reactor, 1, func(context.Context, []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 				return 1, nil, nil
 			}); err != nil || done != 1 {
 				t.Fatalf("React of one event: done with %d, %v", done, err)
@@ -688,7 +688,7 @@ func TestAFailureReportedWhileALeasedReactRecordsIsNotLeftBehind(t *testing.T) {
 			reacted := make(chan struct{})
 			recorded := make(chan error, 1)
 			go func() {
-				_, _, _, err := b.React(ctx, reactor, 100, func(_ context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+				_, _, _, _, err := b.React(ctx, reactor, reactor, 100, func(_ context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 					defer close(reacted)
 					if !writes {
 						return len(records), nil, nil
@@ -712,7 +712,7 @@ func TestAFailureReportedWhileALeasedReactRecordsIsNotLeftBehind(t *testing.T) {
 			}
 			reported := make(chan error, 1)
 			go func() {
-				_, err := a.ReportFailure(ctx, store.Failure{Name: reactor, Position: log[1], Error: "boom"})
+				_, _, err := a.ReportFailure(ctx, reactor, store.Failure{Name: reactor, Position: log[1], Error: "boom"})
 				reported <- err
 			}()
 			// Time for the report to be made, if nothing makes it wait.

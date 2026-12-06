@@ -27,13 +27,18 @@ service AdminService {
   // Gives up on the event a background projection or a reactor partition
   // fails on, stopped on it or retrying it, and goes on after it.
   rpc SkipFailedEvent(SkipFailedEventRequest) returns (SkipFailedEventResponse);
+  // Makes a reactor begin no more reactions, in every process running it,
+  // until ResumeReactor; the events wait for it.
+  rpc PauseReactor(PauseReactorRequest) returns (PauseReactorResponse);
+  // Makes a paused reactor go on from where it was.
+  rpc ResumeReactor(ResumeReactorRequest) returns (ResumeReactorResponse);
   // The events a background projection or reactor gave up on.
   rpc ListSkippedEvents(ListSkippedEventsRequest) returns (ListSkippedEventsResponse);
   // Requests that a skipped event be applied, or reacted to, again, by a
   // process running the background projection or reactor.
   rpc RetrySkippedEvent(RetrySkippedEventRequest) returns (RetrySkippedEventResponse);
   // The requests RebuildProjection and RetrySkippedEvent made, and the
-  // resumes, skips and unschedules done, newest first.
+  // resumes, skips, pauses and unschedules done, newest first.
   rpc ListRequests(ListRequestsRequest) returns (ListRequestsResponse);
   // A request, by its id.
   rpc GetRequest(GetRequestRequest) returns (GetRequestResponse);
@@ -217,6 +222,9 @@ message Progress {
   uint64 failing = 8;
   google.protobuf.Timestamp since = 9;
   google.protobuf.Timestamp updated_at = 10;
+  // Whether a reactor is paused (PauseReactor) and begins no reaction
+  // until ResumeReactor: each of its partitions says so.
+  bool paused = 11;
 }
 
 message RebuildProjectionRequest {
@@ -246,6 +254,20 @@ message SkipFailedEventRequest {
 }
 
 message SkipFailedEventResponse {}
+
+message PauseReactorRequest {
+  // A reactor's name (not a partition's), or a relay's.
+  string name = 1;
+}
+
+message PauseReactorResponse {}
+
+message ResumeReactorRequest {
+  // A reactor's name (not a partition's), or a relay's.
+  string name = 1;
+}
+
+message ResumeReactorResponse {}
 
 message ListSkippedEventsRequest {
   // A background projection's or a reactor's name.
@@ -304,8 +326,9 @@ message CancelRequestRequest {
 message CancelRequestResponse {}
 
 // Work requested of the processes running the application: the process
-// running the projection or reactor claims and runs it. A resume or a skip
-// is done at once, and recorded as a request that succeeded.
+// running the projection or reactor claims and runs it. A resume, a skip,
+// a pause or an unschedule is done at once, and recorded as a request that
+// succeeded.
 message Request {
   uint64 id = 1;
   RequestKind kind = 2;
@@ -333,12 +356,15 @@ enum RequestKind {
   REQUEST_KIND_REBUILD = 1;
   // RetrySkippedEvent.
   REQUEST_KIND_RETRY = 2;
-  // ResumeProjection, or urdr.Background.Resume.
+  // ResumeProjection, or urdr.Background.Resume; ResumeReactor, or
+  // urdr.Reactor.Resume, of a paused reactor.
   REQUEST_KIND_RESUME = 3;
   // SkipFailedEvent, or urdr.Background.SkipFailed.
   REQUEST_KIND_SKIP_FAILED = 4;
   // CancelScheduledCommand; its name is the command's key.
   REQUEST_KIND_UNSCHEDULE = 5;
+  // PauseReactor, or urdr.Reactor.Pause.
+  REQUEST_KIND_PAUSE = 6;
 }
 
 enum RequestState {

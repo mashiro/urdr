@@ -93,6 +93,24 @@ func (a *adminApp) SkipFailed(ctx context.Context, projection string, position u
 	return b.skipFailed(ctx, position)
 }
 
+// Pause implements adminsvc.App.
+func (a *adminApp) Pause(ctx context.Context, reactor string) error {
+	r, err := a.reactor(reactor)
+	if err != nil {
+		return err
+	}
+	return r.Pause(ctx)
+}
+
+// ResumeReactor implements adminsvc.App.
+func (a *adminApp) ResumeReactor(ctx context.Context, reactor string) error {
+	r, err := a.reactor(reactor)
+	if err != nil {
+		return err
+	}
+	return r.Resume(ctx)
+}
+
 // Actor implements adminsvc.App: who the admin server's interceptors name
 // with WithActor.
 func (a *adminApp) Actor(ctx context.Context) string {
@@ -121,4 +139,13 @@ func (a *adminApp) background(name string) (*Background, error) {
 		}
 	}
 	return nil, connect.Errorf(connect.CodeNotFound, "no background projection is named %q", name)
+}
+
+func (a *adminApp) reactor(name string) (*Reactor, error) {
+	for _, r := range a.app.reactors {
+		if r.name == name {
+			return r, nil
+		}
+	}
+	return nil, connect.Errorf(connect.CodeNotFound, "no reactor is named %q", name)
 }

@@ -34,7 +34,7 @@ func (e *env) coordinated(signal coord.Signal, leases coord.Leases) func() store
 // recording each under the tag, and returns how many reactions it ran.
 func reactAll(ctx context.Context, s store.Store, reactor string, limit int) (reactions int, err error) {
 	for {
-		read, _, _, err := s.React(ctx, reactor, limit, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		read, _, _, _, err := s.React(ctx, reactor, reactor, limit, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 			reactions += len(rs)
 			return len(rs), func(ctx context.Context, tx *sql.Tx) error { return see(ctx, tx, reactor, positions(rs)...) }, nil
 		})
@@ -362,7 +362,7 @@ var coordTests = map[string]func(*env){
 			results := make(chan result, 2)
 			for _, s := range []store.Store{open(), open()} {
 				go func() {
-					n, done, _, err := s.React(e.ctx, reactor, 100, react)
+					n, done, _, _, err := s.React(e.ctx, reactor, reactor, 100, react)
 					// A React that returned without reacting keeps the
 					// other from waiting for it.
 					said(read)
@@ -462,7 +462,7 @@ var coordTests = map[string]func(*env){
 		open := e.coordinated(nil, leases)
 		log := positions(e.log(3))
 		calls := 0
-		read, done, _, err := open().React(e.ctx, "racer", 100, func(context.Context, []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		read, done, _, _, err := open().React(e.ctx, "racer", "racer", 100, func(context.Context, []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 			calls++
 			if calls == 1 {
 				leases.Revoke()
@@ -477,6 +477,18 @@ var coordTests = map[string]func(*env){
 		}
 		if !e.reached("racer", log[0]) || e.reached("racer", log[1]) {
 			e.Error("the reactor's position is not the one event it was done with")
+		}
+	},
+
+	// A pause made while a reactor has events under one of the store's
+	// Leases stops the batch as it does under the database's lock: the
+	// reactions it is done with are recorded, and it is passed no more of
+	// the events it read.
+	"APauseWhileReactingUnderALeaseStopsTheBatch": func(e *env) {
+		hub := &coordtest.Hub{}
+		e.pauseWhileReacting(e.coordinated(hub, hub)())
+		if hub.Granted.Load() == 0 {
+			e.Error("no lease was given: the store did not react under the Leases")
 		}
 	},
 
@@ -500,7 +512,7 @@ var coordTests = map[string]func(*env){
 				if mover == "seed" {
 					// The reactor had one partition, which is past the
 					// first event; it is about to have two.
-					if err := a.Seed(e.ctx, name, []string{name}); err != nil {
+					if err := a.Seed(e.ctx, name, []string{name}, false); err != nil {
 						e.Fatal(err)
 					}
 					e.reactTo(a, name, 1)
@@ -517,7 +529,7 @@ var coordTests = map[string]func(*env){
 				}
 				lost := make(chan result, 1)
 				go func() {
-					read, done, _, err := b.React(e.ctx, reactor, 100, func(ctx context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+					read, done, _, _, err := b.React(e.ctx, reactor, reactor, 100, func(ctx context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 						close(reading)
 						select {
 						case <-moved:
@@ -541,21 +553,21 @@ var coordTests = map[string]func(*env){
 				case "react":
 					e.reactTo(a, reactor, 1)
 				case "skip":
-					if _, err := a.ReportFailure(e.ctx, store.Failure{Name: reactor, Position: log[0], Error: "unlucky"}); err != nil {
+					if _, _, err := a.ReportFailure(e.ctx, name, store.Failure{Name: reactor, Position: log[0], Error: "unlucky"}); err != nil {
 						e.Fatal(err)
 					}
 					if err := a.SkipReaction(e.ctx, name, reactor, log[0], "tester"); err != nil {
 						e.Fatalf("%s: SkipReaction: %v", name, err)
 					}
 				case "seed":
-					if err := a.Seed(e.ctx, name, []string{name + "#0", name + "#1"}); err != nil {
+					if err := a.Seed(e.ctx, name, []string{name + "#0", name + "#1"}, false); err != nil {
 						e.Fatal(err)
 					}
 				}
 				if !e.reached(reactor, log[0]) || e.reached(reactor, log[1]) {
 					e.Fatalf("%s: the reactor's position did not move to the first event", name)
 				}
-				reported, err := a.ReportFailure(e.ctx, store.Failure{Name: reactor, Position: log[1], Error: "boom"})
+				reported, _, err := a.ReportFailure(e.ctx, name, store.Failure{Name: reactor, Position: log[1], Error: "boom"})
 				if err != nil || reported.Position != log[1] {
 					e.Fatalf("%s: ReportFailure on the second event: %+v, %v", name, reported, err)
 				}
@@ -584,7 +596,7 @@ var coordTests = map[string]func(*env){
 		open := e.coordinated(nil, coordtest.HeldLeases{})
 		log := positions(e.log(1))
 		s := open()
-		if _, err := s.ReportFailure(e.ctx, store.Failure{Name: "racer", Position: log[0], Error: "unlucky"}); err != nil {
+		if _, _, err := s.ReportFailure(e.ctx, "racer", store.Failure{Name: "racer", Position: log[0], Error: "unlucky"}); err != nil {
 			e.Fatal(err)
 		}
 		start := time.Now()

@@ -23,6 +23,7 @@ the process stopped on.
 | A reaction, after its side effects and before its progress is stored | The commands it sent (each in its own transaction), not its timers, nor its position. A reactor partition stores its position once for a run of reactions of one batch (up to 100 events), sooner after a reaction that changes timers or gives up, and once 100 ms have passed, so the reactions since then are not stored either. A process that stops (its `Run` context ends) stores the reactions done, within 5 s, and begins no more | The reactor reacts to those events again: their side effects outside the database are repeated (§3), the commands they send replay their outcomes, and their timer changes are stored once |
 | A reaction's progress, inside its transaction | Nothing of that transaction: the timer changes and the position go together | As above |
 | A timer's (or a scheduled) command, after its transaction commits and before it is cleared | The command's events and outcome; the scheduled command, claimed by the stopped process | The claim runs out after a minute; then the command runs again under its id, replays its outcome, and is cleared. If the timer was moved or canceled meanwhile, the old command is gone and only the new one runs |
+| `Migrate` recording where a new reactor starts (one nothing is recorded for: its names and, registered `WithNewEventsOnly`, the last event stored), or `Run` doing that in a process that did not migrate, or moving a reactor onto other partitions | The names and their positions change in one transaction: all of them or none. `Migrate` changes nothing for a reactor that something is recorded for, whatever partitions it is registered with: the processes still running it go on as they were, with their failures | The next `Migrate` or `Run` records them. A new reactor registered `WithNewEventsOnly` then starts after the events stored by that later moment, so the events stored between the two are not reacted to: store none before `Migrate` has returned. A reactor whose partitions changed is moved by the first `Run` with the new ones, from the earliest position of the old ones then |
 | `Migrate`, building a projection's new version of its tables | The tables, the version recorded, and a background projection's position change in one transaction (an inline projection's events applied too): the old version or the new | The next start builds it again |
 | The same, or a rebuild, on MySQL, where the tables are built in another database and renamed into place | Before the rename: the old tables and version, a database `urdr_rebuild_…` with the unfinished ones and, once they are built, a row of `urdr_rebuilds` saying what is to change with them. After it: the new tables, the row, and a table `urdr_swapped_…` marking that they are in place. The rename is not cancelled when its caller gives up: it waits up to 30 s for the transactions using the old tables, and the caller waits for the server's answer for up to 60 s, then reports what happened. A rename whose connection failed may still happen on the server meanwhile; the process then waits for that session to end and finishes the rebuild, or reports an error if it cannot tell within a minute | The next rebuild of the projection drops the leftover databases (each rebuild has its own). A row of `urdr_rebuilds` is finished by the next process that advances the projection or reads its version, once the session that was renaming has ended: with the mark, it records the version and starts the projection over; without, it deletes the row. The projection does not advance until then, so the tables, the version and the position always change together. The old tables, moved into the `urdr_rebuild_…` database by the rename, go with that database, which the rebuild drops as it ends, or else at the next rebuild; dropping it by hand is safe when no rebuild runs. A table `urdr_swapped_…` with no row of `urdr_rebuilds` is of a finished rebuild that could not remove it: the next `Migrate` does |
 | A command, after its transaction commits and before its events are numbered (the default adapter: MySQL) | The events, with no `seq` | Whichever process sequences next numbers them: the one holding the sequencer's lock within 50 ms, or any process after its own next append. A process whose sequencer's connection hangs numbers its own events within 5 s |
@@ -119,6 +120,34 @@ transaction; both check that nothing is stored and that the store
 appends afterwards. The put-off's delays are in the adapters' contract
 (`store.Timers`' `PutOff`), which `store/storetest` checks.
 
+### A paused reactor
+
+Pausing a reactor or a relay (`Reactor.Pause`, `urdr pause`, the
+console; API.md §6) is an operator's answer to an outage of what its
+reactions call, or to a mistake in a handler: instead of every event
+being retried against it, the reactor waits, and the events wait in the
+database.
+
+| What | What it leaves | What happens meanwhile, and after |
+| --- | --- | --- |
+| The pause | A row of `urdr_paused` under the reactor's name, a request (`pause`) naming who asked, and no failure of the reactor's partitions: those recorded are forgotten | Every process running the reactor finds it: at once from the notice, and otherwise at its next look at the database (within a second on PostgreSQL, 100 ms on the default adapter, 200 ms on SQLite); a round that begins after the pause finds it in any case. A process that starts later finds it too. No reaction begins, nothing is retried or logged once a partition has found the pause (the next two rows say when a reaction in progress, or a retry, does), and readiness (`Check`) is not failed. The events are stored as ever, so the reactor's lag grows: `Status`, the console and the metrics `urdr.lag` and `urdr.paused` show it |
+| A reaction in progress when the reactor is paused | Its side effects and the commands it sent; once it ends, its position and its timer changes, as for any reaction | It finishes. If it fails, the failure is not recorded, and the event is tried again after the resume. The partition goes to record the failure and finds the pause in that transaction: it then logs nothing and reports no error. It does not go to record it when it recorded a failure on the same event less than a minute before (it was already retrying the event, and records that once a minute): it then logs the attempt once more (`a reaction failed; retrying`), `Err` keeps the error, and it waits as before a retry until its process learns of the pause, at once when the notice has come already, and its next round finds it. The partition records a position within 100 ms, or when the reaction in progress ends, and a batch whose reactions all end sooner than that may finish. On PostgreSQL (`store/postgres`) and SQLite the statement that records the position tells of the pause, and the other reactions of the batch do not begin after it. On the default adapter (`store/sql`, so MySQL) it does not: they do not begin once the partition has recorded a position after its process heard of the pause, which is at once in the process that paused and from a Signal's notice, and otherwise at the process's next look at the database, within 100 ms; a batch that ends before that is finished |
+| A process stopping, or starting, while the reactor is paused | The pause and the positions | The process that starts finds the reactor paused, and reacts to nothing |
+| The commands the reactor's timers scheduled before the pause | The scheduled commands (`urdr_schedule`) | They run when due: a pause keeps reactions from beginning, not the schedule. `urdr unschedule` cancels one |
+| An operator retries an event the reactor skipped (`Retry`, `urdr retry`) | Nothing more than a retry does | The event is reacted to, paused or not |
+| `Delete` of a stream whose events the reactor has not passed | The stream | Refused, as for any reactor behind, until the reactor is resumed and has passed them |
+| A partition that was waiting to retry a failing event when the reactor is paused | No failure: the pause forgot it | It stops waiting once its process learns of the pause, and its next round finds it: it then reports no error (`Err` is nil). The event is tried again after the resume. An operator's skip of that event, or the partition giving up on it (`WithGiveUpAfter`), at the same time as the pause is either recorded before it, or finds the failure forgotten and skips nothing: a paused reactor's partition is not moved |
+| The resume | No row of `urdr_paused`, a request (`resume`), and no failure of its partitions: none was recorded meanwhile | The partitions go on from their positions, in every process, once it learns of the resume as it does of a pause: every event stored meanwhile is reacted to, in the usual order, and none whose reaction was recorded is repeated. `WithGiveUpAfter` counts from the first failure after the resume |
+
+Tests: `tests/pause_test.go` pauses and resumes a reactor and a relay,
+from the process running it, from another, through AdminService, across
+a restart, with a reaction in progress, with one that fails after the
+pause, while it retries a failing event, before it gives up
+(`WithGiveUpAfter`), across a change of its partitions, and with a
+Signal that loses every notice; `store/storetest` holds every adapter
+to what `Pause`, `Unpause`, `React`, `ReportFailure` and `SkipReaction`
+promise.
+
 ### A Signal or Leases outside the database
 
 An adapter given a Signal or Leases of another service (API.md §10:
@@ -169,7 +198,11 @@ happen more than once for one event:
 - the reactor's partitions change (`WithPartitions`: some events are
   reacted to again), two versions of the application run side by side in
   a rolling deploy with different partitions, or the reactor is renamed
-  (a new name starts from the first event);
+  (a new name starts from the first event, unless the reactor is
+  registered `WithNewEventsOnly`: then the new name starts after the
+  events stored when the application migrates with it, or when it first
+  runs in an application that does not migrate, and the events between
+  the old name's position and that moment are not reacted to);
 - a process loses its database connection while it reacts, so that
   another process takes the reactor over and reacts to the same events.
 
@@ -257,8 +290,9 @@ apart from the others.
 | --- | --- | --- |
 | `urdr_events` | The events | Everything else is derived from them |
 | `urdr_commands` | Command ids' outcomes | Commands sent again run again; reactions' and timers' commands too |
-| `urdr_projections` | The positions of background projections and of reactors (and their partitions) | Projections apply events again onto their tables; reactors react to every event again, repeating their side effects |
+| `urdr_projections` | The positions of background projections and of reactors (and their partitions) | Projections apply events again onto their tables; reactors react to every event again, repeating their side effects, or, registered `WithNewEventsOnly` and with their row of `urdr_reactors` lost too, to none of the events stored by then |
 | `urdr_reactors` | The names a reactor records its positions under | Repartitioning starts from the wrong place |
+| `urdr_paused` | The reactors an operator paused | A paused reactor reacts again |
 | `urdr_schedule` | Scheduled commands and timers' commands | They never run |
 | `urdr_timers` | Each timer's last change | Reacting to events again brings back canceled timers |
 | `urdr_projection_versions` | The version of each projection's tables (`WithVersion`, and its `WithSchema`'s digest) | The next start builds every projection's tables again |
@@ -390,6 +424,8 @@ What has left the database since may disagree with it:
    urdr_events WHERE seq IS NULL` is 0 once it runs.
 2. `urdr status` (or the console): every background projection and
    reactor catches up, none stops, and the overdue scheduled commands run.
+   A reactor that was paused as of the backup is paused again, and waits
+   for `urdr resume <reactor>`.
    `urdr skipped <name>` and `urdr scheduled` list what was skipped and
    what is scheduled as of the backup.
 3. These queries return no rows (on MySQL the column `key` is named

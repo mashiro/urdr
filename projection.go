@@ -429,7 +429,9 @@ type Inline struct {
 	handlers handlers
 }
 
-// NewInline registers an inline projection.
+// NewInline registers an inline projection. It panics on a name that
+// another projection, a reactor or a relay has, and on one that holds a
+// #, which the names of a reactor's partitions use.
 func NewInline(app *App, name string, opts ...ProjectionOption) *Inline {
 	app.addProjection(name)
 	p := &Inline{app: app, name: name, tables: newTables(app, name, projectionOpts(name, opts)), handlers: handlers{}}
@@ -526,7 +528,8 @@ type Background struct {
 
 func (*Background) follower() {}
 
-// NewBackground registers a background projection.
+// NewBackground registers a background projection. It panics on a name
+// as NewInline does.
 func NewBackground(app *App, name string, opts ...ProjectionOption) *Background {
 	app.addProjection(name)
 	b := &Background{app: app, name: name, tables: newTables(app, name, projectionOpts(name, opts)), handlers: handlers{},
@@ -589,7 +592,7 @@ func (p *Background) run(ctx context.Context) {
 			// is not missed.
 			resumed = p.app.engine.Resumed()
 			// Recorded before Err reports it, so that Status shows it then.
-			stopped, recorded = rep.report(ctx, failing, err, true)
+			stopped, _, recorded = rep.report(ctx, failing, err, true)
 			p.mu.Lock()
 			defer p.mu.Unlock()
 			p.err = err
