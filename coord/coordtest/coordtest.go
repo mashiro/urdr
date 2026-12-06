@@ -374,7 +374,8 @@ func (s *LostSignal) Listen(ctx context.Context, notify func(coord.Notice)) erro
 	return ctx.Err()
 }
 
-// DownSignal is a Signal that fails: Publish and Listen return ErrDown.
+// DownSignal is a Signal that fails: Publish and Listen return ErrDown,
+// or Listen its context's error once that has ended.
 type DownSignal struct {
 	// Published counts the calls of Publish.
 	Published atomic.Int64
@@ -387,7 +388,12 @@ func (s *DownSignal) Publish(context.Context, ...coord.Notice) error {
 }
 
 // Listen implements coord.Signal.
-func (*DownSignal) Listen(context.Context, func(coord.Notice)) error { return ErrDown }
+func (*DownSignal) Listen(ctx context.Context, _ func(coord.Notice)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return ErrDown
+}
 
 // SharedLeases gives every caller the lease it asks for, so that every
 // process believes it holds it, as processes that stall for longer than
