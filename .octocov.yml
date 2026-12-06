@@ -1,0 +1,21 @@
+# octocov reports the coverage that mise run test writes to coverage.out
+# (https://github.com/k1LoW/octocov). Each push to main stores its report
+# as an artifact of the run; a pull request's report is compared with it.
+coverage:
+  paths:
+    - coverage.out
+# The CI step runs the linters too, so its time is not the tests'.
+testExecutionTime:
+  if: false
+comment:
+  if: is_pull_request
+  updatePrevious: true
+summary:
+  if: true
+report:
+  if: is_default_branch
+  datastores:
+    - artifact://${GITHUB_REPOSITORY}
+diff:
+  datastores:
+    - artifact://${GITHUB_REPOSITORY}
