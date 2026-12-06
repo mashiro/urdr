@@ -3,79 +3,24 @@ package urdr_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
+	"reflect"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
-	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/httpjson"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/internal/gen/urdrtest/v1/urdrtestv1connect"
 )
-
-func TestHTTPStatusIsConnectsStatus(t *testing.T) {
-	t.Parallel()
-	// A Connect server answering GetAccount with the error the request
-	// names, to compare HTTPStatus with.
-	errs := map[string]error{
-		"nil":                   nil,
-		"plain":                 errors.New("the disk is on fire"),
-		"canceled":              context.Canceled,
-		"deadline":              fmt.Errorf("query: %w", context.DeadlineExceeded),
-		"os deadline":           os.ErrDeadlineExceeded,
-		"remote":                connect.NewError(connect.CodeNotFound, "not here").WithRemote(),
-		"code over its context": connect.NewError(connect.CodeUnavailable, "the database is away").WithCause(context.Canceled),
-		"unknown code":          connect.NewError(connect.Code(99), "failed"),
-		"typed nil":             (*connect.Error)(nil),
-		"nil before canceled":   errors.Join((*connect.Error)(nil), context.Canceled),
-	}
-	for code := connect.CodeCanceled; code <= connect.CodeUnauthenticated; code++ {
-		errs[code.String()] = connect.NewError(code, "failed")
-		errs["wrapped "+code.String()] = fmt.Errorf("wrapped: %w", connect.NewError(code, "failed"))
-	}
-	rpcs := accountRPCs{get: func(_ context.Context, r *testv1.GetAccountRequest) (*testv1.GetAccountResponse, error) {
-		if err := errs[r.GetAccountId()]; err != nil {
-			return nil, err
-		}
-		return &testv1.GetAccountResponse{}, nil
-	}}
-	srv := connect.NewServer()
-	urdrtestv1connect.RegisterAccountServiceHandler(srv, rpcs)
-	mux := http.NewServeMux()
-	connecthttp.Mount(mux, srv)
-	ts := httptest.NewServer(mux)
-	t.Cleanup(ts.Close)
-
-	for name, err := range errs {
-		body, _ := protojson.Marshal(getAccountReq(name))
-		res, postErr := http.Post(ts.URL+"/urdrtest.v1.AccountService/GetAccount", "application/json", bytes.NewReader(body))
-		if postErr != nil {
-			t.Fatal(postErr)
-		}
-		_ = res.Body.Close()
-		if got := urdr.HTTPStatus(err); got != res.StatusCode {
-			t.Errorf("HTTPStatus(%s: %v) = %d, Connect answers %d", name, err, got, res.StatusCode)
-		}
-	}
-	// The protocol's table (https://connectrpc.com/docs/protocol/#error-codes),
-	// for a few codes, in case the server above changes.
-	for code, want := range map[connect.Code]int{
-		connect.CodeCanceled: 499, connect.CodeFailedPrecondition: 400, connect.CodeNotFound: 404,
-		connect.CodeAborted: 409, connect.CodeUnavailable: 503, connect.CodeInternal: 500,
-	} {
-		if got := urdr.HTTPStatus(connect.NewError(code, "failed")); got != want {
-			t.Errorf("HTTPStatus(%v) = %d, want %d", code, got, want)
-		}
-	}
-}
 
 // accountRPCs is AccountService from the fixture's commands and query.
 type accountRPCs struct {
@@ -109,37 +54,7 @@ func (accountRPCs) ListLedger(context.Context, *testv1.ListLedgerRequest) (*test
 	return nil, connect.NewError(connect.CodeUnimplemented, "not served here")
 }
 
-// serveJSON is a plain HTTP handler, as another web framework's would be,
-// that decodes the request body as the message's JSON, calls urdr and
-// answers with HTTPStatus.
-func serveJSON[Q, R proto.Message](newReq func() Q, call urdr.Handler[Q, R]) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		req := newReq()
-		if err := protojson.Unmarshal(body, req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		res, err := call(r.Context(), req)
-		if err != nil {
-			http.Error(w, err.Error(), urdr.HTTPStatus(err))
-			return
-		}
-		out, err := protojson.Marshal(res)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(out)
-	})
-}
-
-func TestHTTPStatusOfAPlainHandlerIsWhatConnectServingAnswers(t *testing.T) {
+func TestHTTPJSONAnswersCommandsAndQueriesAsConnectServingDoes(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.migrate(t)
@@ -167,10 +82,10 @@ func TestHTTPStatusOfAPlainHandlerIsWhatConnectServingAnswers(t *testing.T) {
 	self = urdrtestv1connect.NewAccountServiceClient(connect.NewClient(connecthttp.NewTransport(connectSrv.Client(), connectSrv.URL)))
 
 	mux := http.NewServeMux()
-	mux.Handle("POST /Open", serveJSON(func() *testv1.OpenRequest { return &testv1.OpenRequest{} }, rpcs.open))
-	mux.Handle("POST /Deposit", serveJSON(func() *testv1.DepositRequest { return &testv1.DepositRequest{} }, rpcs.deposit))
-	mux.Handle("POST /Withdraw", serveJSON(func() *testv1.WithdrawRequest { return &testv1.WithdrawRequest{} }, rpcs.withdraw))
-	mux.Handle("POST /GetAccount", serveJSON(func() *testv1.GetAccountRequest { return &testv1.GetAccountRequest{} }, rpcs.get))
+	mux.HandleFunc("POST /Open", func(w http.ResponseWriter, r *http.Request) { httpjson.Handle(w, r, rpcs.open) })
+	mux.HandleFunc("POST /Deposit", func(w http.ResponseWriter, r *http.Request) { httpjson.Handle(w, r, rpcs.deposit) })
+	mux.HandleFunc("POST /Withdraw", func(w http.ResponseWriter, r *http.Request) { httpjson.Handle(w, r, rpcs.withdraw) })
+	mux.HandleFunc("POST /GetAccount", func(w http.ResponseWriter, r *http.Request) { httpjson.Handle(w, r, rpcs.get) })
 	plainSrv := httptest.NewServer(mux)
 	t.Cleanup(plainSrv.Close)
 
@@ -187,7 +102,7 @@ func TestHTTPStatusOfAPlainHandlerIsWhatConnectServingAnswers(t *testing.T) {
 		}
 		return res.StatusCode, string(b)
 	}
-	// Each request runs twice, plainly and over Connect, on accounts of
+	// Each request runs twice, through httpjson and over Connect, on accounts of
 	// their own ("p…" and "c…"), so that both see the same state.
 	for _, c := range []struct {
 		method, body string
@@ -204,7 +119,25 @@ func TestHTTPStatusOfAPlainHandlerIsWhatConnectServingAnswers(t *testing.T) {
 		plain, plainBody := post(plainSrv.URL+"/"+c.method, fmt.Sprintf(c.body, "p"))
 		overConnect, connectBody := post(connectSrv.URL+"/urdrtest.v1.AccountService/"+c.method, fmt.Sprintf(c.body, "c"))
 		if plain != c.want || overConnect != c.want {
-			t.Errorf("%s %s: plain %d %s, over Connect %d %s; want %d", c.method, c.body, plain, plainBody, overConnect, connectBody, c.want)
+			t.Errorf("%s %s: through httpjson %d %s, over Connect %d %s; want %d", c.method, c.body, plain, plainBody, overConnect, connectBody, c.want)
+		}
+		// The bodies are the same but for the accounts' names.
+		plainBody = strings.NewReplacer("p1", "c1", "p2", "c2").Replace(plainBody)
+		if !jsonEqual(t, plainBody, connectBody) {
+			t.Errorf("%s %s: through httpjson %s, over Connect %s", c.method, c.body, plainBody, connectBody)
 		}
 	}
+}
+
+// jsonEqual reports whether two JSON texts hold the same value.
+func jsonEqual(t *testing.T, a, b string) bool {
+	t.Helper()
+	var va, vb any
+	if err := json.Unmarshal([]byte(a), &va); err != nil {
+		t.Fatalf("%q: %v", a, err)
+	}
+	if err := json.Unmarshal([]byte(b), &vb); err != nil {
+		t.Fatalf("%q: %v", b, err)
+	}
+	return reflect.DeepEqual(va, vb)
 }
