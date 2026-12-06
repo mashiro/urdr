@@ -2587,7 +2587,8 @@ are compared and set and concurrent appends of which one wins, command
 outcomes recorded once, the log's order, a late commit that is not passed
 over, positions that move only forward, failures, retries and skips, the
 version of a projection's tables passed with its events as the round's
-transaction sees it, a rebuild that is seen whole or not at all, claims on scheduled commands
+transaction sees it, also while the projection is reset, a rebuild that
+is seen whole or not at all, claims on scheduled commands
 and requests taken once, the last change to a timer winning, notices,
 and, with `OpenWith`, that the adapter uses a Signal and Leases that work
 (`coordtest.Hub`: a notice the Signal brings is told of as that notice,

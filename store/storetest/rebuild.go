@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mashiro/urdr/store"
@@ -155,6 +156,65 @@ var rebuildTests = map[string]func(*env){
 		}
 		if v, at := round(true); v == nil || *v != two || at != log[0] {
 			e.Errorf("after a reset the round at %d was passed the version %+v, want %+v at %d", at, v, two, log[0])
+		}
+	},
+
+	// The version a round is passed is the one its transaction sees,
+	// also while other processes reset the projection: a round reads it
+	// once it is the only one working on the projection.
+	"ARoundIsPassedTheVersionItsTransactionSees": func(e *env) {
+		const resets = 12
+		e.log(6)
+		record := func(s store.Store, version int64) func(context.Context, *sql.Tx) error {
+			return func(ctx context.Context, tx *sql.Tx) error {
+				return s.SetProjectionVersion(ctx, tx, "ledger", store.ProjectionVersion{Version: version, Digest: fmt.Sprint(version)})
+			}
+		}
+		if err := e.s.Reset(e.ctx, "ledger", nil, record(e.s, 1)); err != nil {
+			e.Fatalf("Reset: %v", err)
+		}
+		stores := e.processes(4)
+		var wg sync.WaitGroup
+		var done atomic.Bool
+		var rounds atomic.Int64
+		wg.Go(func() {
+			defer done.Store(true)
+			for v := int64(2); v <= resets; v++ {
+				if err := stores[0].Reset(e.ctx, "ledger", nil, record(stores[0], v)); err != nil {
+					e.Errorf("Reset: %v", err)
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+		})
+		for _, s := range stores[1:] {
+			wg.Go(func() {
+				for {
+					last := done.Load()
+					n, _, err := s.Advance(e.ctx, "ledger", 2, true, func(ctx context.Context, tx *sql.Tx, _ []store.Record, v *store.ProjectionVersion) error {
+						rounds.Add(1)
+						recorded, ok, err := s.ProjectionVersion(ctx, tx, "ledger")
+						if err == nil && (!ok || v == nil || recorded != *v) {
+							err = fmt.Errorf("the round was passed the version %+v, and ProjectionVersion returns %+v, %v in its transaction", v, recorded, ok)
+						}
+						return err
+					})
+					if err != nil {
+						e.Errorf("Advance: %v", err)
+						return
+					}
+					if n == 0 && last {
+						return
+					}
+				}
+			})
+		}
+		wg.Wait()
+		if rounds.Load() == 0 {
+			e.Error("no round applied an event")
+		}
+		if v, _ := e.ledgerVersion(); v.Version != resets {
+			e.Errorf("version = %+v, want %d", v, resets)
 		}
 	},
 
