@@ -235,7 +235,7 @@ var coordTests = map[string]func(*env){
 			// listening process applies it.
 			applied := 0
 			e.eventually("the projection reads the event", func() bool {
-				n, _, err := listening.Advance(e.ctx, "ledger-"+c.name, 100, none)
+				n, _, err := listening.Advance(e.ctx, "ledger-"+c.name, 100, false, versionless(none))
 				if err != nil {
 					e.Fatalf("%s: Advance: %v", c.name, err)
 				}

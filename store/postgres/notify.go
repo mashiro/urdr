@@ -10,7 +10,6 @@ import (
 
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/internal/relay"
-	"github.com/mashiro/urdr/internal/tracing"
 )
 
 // Changes are announced once the transaction making them has committed,
@@ -197,10 +196,9 @@ func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 		case err := <-failed:
 			return ended(ctx, err)
 		case <-inbox.Arrived:
-			// Only what the Signal brought has a span ("urdr.notified"):
-			// the snapshot changes with any transaction on the server,
-			// another database's too.
-			tracing.Notified(ctx, s.tracer, inbox.Take(), notify)
+			for _, n := range inbox.Take() {
+				notify(n)
+			}
 		case <-found.Arrived:
 			for _, n := range found.Take() {
 				notify(n)

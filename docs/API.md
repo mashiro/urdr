@@ -840,6 +840,15 @@ it honours the context's deadline, and a position with no event is
 `InvalidArgument`. For both kinds of query, an error that is not a
 `*connect.Error` is `Internal`, as for a command.
 
+`Await` looks at the projection's position in the database, then waits
+and looks again when a notice says a projection advanced. When the
+process that waits also runs the projection, and a round of it there
+reads the event meanwhile, `Await` waits for that round to end instead.
+A round that recorded its events has passed them, and `Await` returns
+without another look; after a round that failed, or that another
+process got ahead of, it looks at the database again. A projection
+another process advances is found by the looks, as before.
+
 **Lists, a page at a time**: `urdr.Paginate` reads one page of a list
 ordered by a key that tells its items apart (keyset pagination), from the
 request's page token and page size (`page_token`, `page_size` and
@@ -1400,13 +1409,12 @@ long as the process.
 
 | Span | What it spans, and where it sits | Attributes |
 | --- | --- | --- |
-| `urdr.advance <name>` | one round of a background projection, a reactor partition or a relay partition that has events to read, under the name it records its position by (`ledger`, `mailer#0/4`): the lock or lease, the read, the handlers, recording the position, the commit. Linked to the commands that appended the events it read (up to 32). The `urdr.project` and `urdr.react` spans of its events stay the children of their commands and link to it; `urdr.publish` is its child, and so is an event's span whose command stored no trace context | `urdr.projection`, or `urdr.reactor` and `urdr.partition`; `urdr.events` (read), `urdr.position` (of the last one read), `urdr.held` (when committed events are held back) |
+| `urdr.advance <name>` | one round of a background projection, a reactor partition or a relay partition that has events to read, under the name it records its position by (`ledger`, `mailer#0/4`): the lock or lease, the read, the handlers, recording the position, the commit. Linked to the commands that appended the events it read (up to 32). The `urdr.project` and `urdr.react` spans of its events stay the children of their commands and link to it; `urdr.publish` is its child, and so is an event's span whose command stored no trace context | `urdr.projection`, or `urdr.reactor` and `urdr.partition`; `urdr.events` (read), `urdr.position` (of the last one read), `urdr.held` (when committed events are held back); the event `urdr.notified`, with `urdr.notices` and `urdr.waited` |
 | `urdr.sequence` | one round of the default adapter's sequencer (`store/sql`, `store/mysql`): the sequencing connection's guard, numbering the committed events, the commit. A child of the command when the process does not listen and sequences its own events as it commits | `urdr.events` (numbered) |
 | `urdr.sequence.bound`, `urdr.sequence.release` | the default adapter moving up the bound of the sequencer's low watermark (the round that then moves the watermark is its child), and giving the sequencing connection back to the pool with its limit (a child of `urdr.sequence` in a process that does not listen) | |
 | `urdr.notify` | one call of the adapter's Signal publishing notices (`store/postgres`'s `pg_notify`, `coord/redis`'s `PUBLISH`), linked to the spans whose changes it announces (up to 32). An adapter without a Signal (`store/sqlite`, the default adapter by itself) tells its own process without one | `urdr.notices` |
-| `urdr.notified` | the notices an adapter's Signal brought its `Listen` (`store/postgres`'s `LISTEN`, `coord/redis`'s subscription), handed to what waits for them. What `Listen` finds by looking at the database, or is told within the process, has no span, so `store/sqlite` and the default adapter by itself have none | `urdr.notices` |
 | `urdr.lease.acquire`, `urdr.lease.release` | waiting for one of the `coord.Leases` given to an adapter, and releasing it: children of the round they are for, or of the `urdr.retry` or `urdr.skip` that waits for a reaction in progress | `urdr.lease`; `urdr.lease.held` (on `urdr.lease.acquire`: whether the lease was taken) |
-| `urdr.await <projection>` | `AwaitQuery` and `Background.Await` waiting for a projection: the looks at its position and the waits between them. A child of the request | `urdr.projection`, `urdr.position`, `urdr.polls` (looks) |
+| `urdr.await <projection>` | `AwaitQuery` and `Background.Await` waiting for a projection: the looks at its position and the waits between them. A child of the request | `urdr.projection`, `urdr.position`, `urdr.polls` (looks at the database), `urdr.local` (when a round of the projection in this process told that it passed the event); the event `urdr.notified`, with `urdr.notices` |
 | `urdr.schedule` | running the scheduled commands a look found due: running each, then clearing it or putting it off. Each command's `urdr.scheduled` stays in the trace that scheduled it and links to it | `urdr.due` (commands) |
 | `urdr.request <kind> <name>` | running a request an operator made (a rebuild, a retry): the work, extending the claim meanwhile, recording how it ended. A request left to the processes that run the projection's version ends with the event `urdr.request.left`, before this process waits | `urdr.request` (its id), `urdr.request.kind`, `urdr.request.name`, `urdr.position` |
 | `urdr.migrate` | `App.Migrate`, in the span it was called in; the builds of new projections' tables are its children | |
@@ -1418,6 +1426,25 @@ long as the process.
 | `urdr.stopped <projection>` | a stopped projection looking whether it was resumed, at each notice of it and every minute | `urdr.projection`, `urdr.position` |
 | `urdr.seed <reactor>`, `urdr.register`, `urdr.purge` | what `Run` does as it starts and then every so often: moving a reactor onto its partitions' names (once), recording what the application registered (every ten minutes), purging expired command ids and old requests (every hour, or as often as the command ids' retention, down to a minute) | `urdr.reactor` |
 | `urdr.observe` | the gauges reading the status from the database, each time the metrics are collected | |
+
+A notice arriving has no span: it would be a trace of one span for each
+notice. It is an event, `urdr.notified`, of the work it woke: of the
+`urdr.advance` of the round that a wait for events ended with, and of a
+`urdr.await` that was waiting. The event names the notice in
+`urdr.notices`: `events`, `advanced`, or `listening` when one of
+`Listen`'s looks at the database found that something changed. When
+several notices came while the work waited, the event is the first of
+them, the one that woke it. A `urdr.await` has the event at the time the
+notice reached the process. A round's span starts after the notice
+came, and an event before its span's start is one some backends do not
+show, so `urdr.advance` has the event at its start, with the time from
+the notice reaching the process to that start in the event's
+`urdr.waited` (seconds). Either way the time from the `urdr.notify`
+that published the notice to the work it woke shows on that work. A
+round or a wait that no notice woke has no such event: a round that
+runs at once because the one before had more to read or failed,
+whatever notice came meanwhile, and a round or a look that checks again
+by the clock.
 
 A span fails (its status is an error, with the error recorded) when the
 work does. Work that looks for something to do and finds nothing leaves
@@ -1442,12 +1469,13 @@ check that is not traced, and the span starts after it:
   its lease every second, untraced;
 - `Listen`'s looks at the database (`store/postgres`'s snapshot every
   second, the default adapter's poll every 100 ms, `store/sqlite`'s
-  `PRAGMA data_version` every 200 ms) are not traced, and neither is
-  what they find: PostgreSQL's snapshot changes with any transaction on
-  the server, another database's too, so a span for it would be one a
-  second in an application with nothing to do. `urdr.notified` is only
-  for what a Signal brought, which another process published for a
-  change it made;
+  `PRAGMA data_version` every 200 ms) are not traced, and what they
+  find has no span either: PostgreSQL's snapshot changes with any
+  transaction on the server, another database's too, so a span for it
+  would be one a second in an application with nothing to do. A look
+  that found a change tells the process `listening`, which shows only
+  as the `urdr.notified` event of a round it woke that had events to
+  read, or of a `urdr.await` it woke;
 - `urdr.schedule` and `urdr.request` start once the statement that claims
   due commands, or a request, returned one: they begin when it began, and
   it is not under them.
@@ -2416,16 +2444,17 @@ it: `store/sql` does, for a `Dialect` ("The default adapter" below).
 - Create urdr's tables, safely when several processes start at once, and
   pass the same transaction to the application; give the database to the
   application through `database/sql`. Read and record, in a transaction
-  given, the version of a projection's tables.
+  given, the version of a projection's tables, and pass it to what
+  applies a projection's events (`Advance`, when asked), read in the
+  round's transaction after its lock.
 - Take a tracer provider (`Trace`, which `urdr.New` calls when an
   extension set one; the global one otherwise) and start spans with it
   for the work no request's span is around, passing each span's context
   to the statements the work runs: a round of `Advance` or `React` once
   there are events to read (`urdr.advance <name>`, with the context
-  given to `apply` and `react` inside it), the notices published and
-  those a Signal brings `Listen` (not what its looks at the database
-  find), and what else the adapter does by itself (§9). A round that
-  finds nothing to read starts none.
+  given to `apply` and `react` inside it), the notices published (one
+  that `Listen` tells of has no span), and what else the adapter does by
+  itself (§9). A round that finds nothing to read starts none.
 - Load a stream's events in a version range, oldest or newest first, up
   to a limit the database applies, with every field or only the version
   and data that folding a state reads, as a sequence read while it is
@@ -2556,8 +2585,9 @@ contract says, grouped by component
 (`go test -run 'TestStore/Timers/TheLastTimerChangeWins'`): versions that
 are compared and set and concurrent appends of which one wins, command
 outcomes recorded once, the log's order, a late commit that is not passed
-over, positions that move only forward, failures, retries and skips, a
-rebuild that is seen whole or not at all, claims on scheduled commands
+over, positions that move only forward, failures, retries and skips, the
+version of a projection's tables passed with its events as the round's
+transaction sees it, a rebuild that is seen whole or not at all, claims on scheduled commands
 and requests taken once, the last change to a timer winning, notices,
 and, with `OpenWith`, that the adapter uses a Signal and Leases that work
 (`coordtest.Hub`: a notice the Signal brings is told of as that notice,
@@ -2677,6 +2707,21 @@ gives statements that arrive so. The lock is a statement of its own
 because a statement sees the database as it was when it began: taken
 inside the position's statement, it would be waited for without seeing
 the failure its holder then records.
+
+A projection's round sends its first statements together in the same
+way on PostgreSQL: the transaction's advisory lock, the version of the
+projection's tables (for one with `WithSchema` or `WithVersion`) and
+the read of the events, in one round trip rather than three. They stay
+statements of their own, so the reads begin once the lock is held and
+see what the process that held it before recorded: its position and,
+after a rebuild, the version. A round is then four round trips and its
+handlers': `BEGIN`, those statements, the position, `COMMIT`. On the
+default adapter the statement that reads the events returns the version
+with them, after the one that locks the projection's row; `store/sqlite`
+reads it in a statement of its own, which is no round trip there. The
+application checks the version before the handlers run, so a process
+with another version of the projection than the database's still
+applies nothing.
 
 Tests: package `coord/coordtest` tests a Signal and Leases, the
 adapters' own or another service's: `coordtest.TestSignal(t,

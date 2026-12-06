@@ -56,6 +56,9 @@ type Engine struct {
 	listening atomic.Bool
 	// tails shares reads between the Tails at the same position.
 	tails sharedReads
+	// rounds are the projections' rounds in this process, which Await
+	// learns from.
+	rounds rounds
 }
 
 // New returns an Engine on the store.
@@ -99,15 +102,15 @@ func (e *Engine) Listen(ctx context.Context) {
 			e.listening.Store(true)
 			switch n {
 			case coord.NoticeListening:
-				e.wake.broadcast()
-				e.advanced.broadcast()
+				e.wake.tell(n)
+				e.advanced.tell(n)
 				e.due.broadcast()
 				e.resumed.broadcast()
 				e.requested.broadcast()
 			case coord.NoticeEvents:
-				e.wake.broadcast()
+				e.wake.tell(n)
 			case coord.NoticeAdvanced:
-				e.advanced.broadcast()
+				e.advanced.tell(n)
 			case coord.NoticeScheduled:
 				e.due.broadcast()
 			case coord.NoticeResumed:
@@ -206,26 +209,63 @@ func Sleep(ctx context.Context, d time.Duration) bool {
 // signal wakes every waiter at once.
 type signal struct {
 	mu sync.Mutex
-	ch chan struct{}
+	// next is what the next broadcast ends; nil when nothing waits.
+	next *wakeup
 	// gen counts the broadcasts.
 	gen uint64
 }
 
-// wait returns a channel closed by the next broadcast.
-func (s *signal) wait() <-chan struct{} {
-	ch, _ := s.waitGen()
-	return ch
+// wakeup is one broadcast of a signal, for those that began to wait
+// before it.
+type wakeup struct {
+	// done is closed by the broadcast.
+	done chan struct{}
+	// notice is the notice the broadcast was for, which came at the time
+	// at, when by is true; they are set before done is closed. A
+	// broadcast that no notice made leaves by false.
+	notice coord.Notice
+	at     time.Time
+	by     bool
 }
 
-// waitGen returns a channel closed by the next broadcast, and how many
-// broadcasts there were before it.
-func (s *signal) waitGen() (<-chan struct{}, uint64) {
+// told returns the notice that ended the wait and when it came; ok is
+// false while the wait has not ended, and when no notice ended it. It is
+// the first notice since the wait began: later ones end later waits.
+func (w *wakeup) told() (n coord.Notice, at time.Time, ok bool) {
+	select {
+	case <-w.done:
+		return w.notice, w.at, w.by
+	default:
+		return 0, time.Time{}, false
+	}
+}
+
+// tell is broadcast for a notice the store's Listen brought, which the
+// spans of the work it wakes then name (tracing.Notified).
+func (s *signal) tell(n coord.Notice) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ch == nil {
-		s.ch = make(chan struct{})
+	if s.next != nil {
+		s.next.notice, s.next.at, s.next.by = n, time.Now(), true
 	}
-	return s.ch, s.gen
+	s.end()
+}
+
+// wait returns a channel closed by the next broadcast.
+func (s *signal) wait() <-chan struct{} {
+	w, _ := s.waitGen()
+	return w.done
+}
+
+// waitGen returns the next broadcast, and how many broadcasts there were
+// before it.
+func (s *signal) waitGen() (*wakeup, uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.next == nil {
+		s.next = &wakeup{done: make(chan struct{})}
+	}
+	return s.next, s.gen
 }
 
 // generation returns how many broadcasts there were.
@@ -238,10 +278,15 @@ func (s *signal) generation() uint64 {
 func (s *signal) broadcast() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.end()
+}
+
+// end ends the wait of everything that waits, with s.mu held.
+func (s *signal) end() {
 	s.gen++
-	if s.ch != nil {
-		close(s.ch)
-		s.ch = nil
+	if s.next != nil {
+		close(s.next.done)
+		s.next = nil
 	}
 }
 

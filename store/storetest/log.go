@@ -146,7 +146,7 @@ var logTests = map[string]func(*env){
 		// has one writer at a time).
 		advanced := make(chan error, 1)
 		go func() {
-			_, _, err := other.Advance(e.ctx, "ledger", 100, seeRecords("ledger"))
+			_, _, err := other.Advance(e.ctx, "ledger", 100, false, versionless(seeRecords("ledger")))
 			advanced <- err
 		}()
 		select {
@@ -248,7 +248,7 @@ var logTests = map[string]func(*env){
 			advancing.Go(func() {
 				s := stores[p]
 				for ctx.Err() == nil {
-					n, _, err := s.Advance(ctx, "ledger", 1+p*4, seeRecords("ledger"))
+					n, _, err := s.Advance(ctx, "ledger", 1+p*4, false, versionless(seeRecords("ledger")))
 					if err != nil {
 						if ctx.Err() == nil {
 							e.Errorf("Advance: %v", err)
@@ -292,7 +292,7 @@ var logTests = map[string]func(*env){
 func (e *env) advanceAll(s store.Store, projection string) {
 	e.Helper()
 	for {
-		n, _, err := s.Advance(e.ctx, projection, 100, seeRecords(projection))
+		n, _, err := s.Advance(e.ctx, projection, 100, false, versionless(seeRecords(projection)))
 		if err != nil {
 			e.Fatalf("Advance: %v", err)
 		}

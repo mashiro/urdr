@@ -152,7 +152,7 @@ func (e *env) changes(s, listening store.Store, found bool) {
 	change(coord.NoticeAdvanced, func() {
 		passed := false
 		e.eventually("the projection passes the event", func() bool {
-			n, _, err := s.Advance(e.ctx, "ledger", 10, none)
+			n, _, err := s.Advance(e.ctx, "ledger", 10, false, versionless(none))
 			if err != nil {
 				e.Fatalf("Advance: %v", err)
 			}

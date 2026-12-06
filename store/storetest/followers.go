@@ -34,14 +34,14 @@ var followersTests = map[string]func(*env){
 	// Advance passes the projection its next events, in the log's order,
 	// and records how far it is in the transaction of what it applied.
 	"AdvanceMovesAProjectionAlongTheLog": func(e *env) {
-		if n, held, err := e.s.Advance(e.ctx, "ledger", 10, seeRecords("ledger")); err != nil || n != 0 || held {
+		if n, held, err := e.s.Advance(e.ctx, "ledger", 10, false, versionless(seeRecords("ledger"))); err != nil || n != 0 || held {
 			e.Fatalf("Advance on an empty log = %d, held %v, %v", n, held, err)
 		}
 		log := positions(e.log(5))
 		if p, err := e.s.Progress(e.ctx, "ledger"); err != nil || p.Position != 0 || p.Behind != 5 || p.Oldest.IsZero() {
 			e.Errorf("progress before advancing = %+v, %v; want 5 events behind, the oldest's time", p, err)
 		}
-		if n, _, err := e.s.Advance(e.ctx, "ledger", 2, seeRecords("ledger")); err != nil || n != 2 {
+		if n, _, err := e.s.Advance(e.ctx, "ledger", 2, false, versionless(seeRecords("ledger"))); err != nil || n != 2 {
 			e.Fatalf("Advance(2) = %d, %v", n, err)
 		}
 		if got := e.seen("ledger"); !slices.Equal(got, log[:2]) {
@@ -59,7 +59,7 @@ var followersTests = map[string]func(*env){
 		// A handler that fails: nothing it wrote is kept, and the
 		// projection is where it was.
 		unlucky := errors.New("unlucky")
-		n, _, err := e.s.Advance(e.ctx, "ledger", 2, func(ctx context.Context, tx *sql.Tx, rs []store.Record) error {
+		n, _, err := e.s.Advance(e.ctx, "ledger", 2, false, func(ctx context.Context, tx *sql.Tx, rs []store.Record, _ *store.ProjectionVersion) error {
 			if err := see(ctx, tx, "ledger", positions(rs)...); err != nil {
 				return err
 			}
@@ -74,16 +74,16 @@ var followersTests = map[string]func(*env){
 		// Another process goes on from there; another projection from the
 		// beginning.
 		other := e.h.Open()
-		if n, _, err := other.Advance(e.ctx, "ledger", 100, seeRecords("ledger")); err != nil || n != 3 {
+		if n, _, err := other.Advance(e.ctx, "ledger", 100, false, versionless(seeRecords("ledger"))); err != nil || n != 3 {
 			e.Fatalf("Advance in another process = %d, %v; want the 3 events left", n, err)
 		}
 		if got := e.seen("ledger"); !slices.Equal(got, log) {
 			e.Errorf("applied %v, want the log's %v", got, log)
 		}
-		if n, _, err := e.s.Advance(e.ctx, "ledger", 100, seeRecords("ledger")); err != nil || n != 0 {
+		if n, _, err := e.s.Advance(e.ctx, "ledger", 100, false, versionless(seeRecords("ledger"))); err != nil || n != 0 {
 			e.Errorf("Advance with nothing left = %d, %v", n, err)
 		}
-		if n, _, err := e.s.Advance(e.ctx, "other", 100, seeRecords("other")); err != nil || n != 5 {
+		if n, _, err := e.s.Advance(e.ctx, "other", 100, false, versionless(seeRecords("other"))); err != nil || n != 5 {
 			e.Errorf("Advance of another projection = %d, %v; want all 5", n, err)
 		}
 		if p, err := e.s.Progress(e.ctx, "ledger"); err != nil || p.Position != log[4] || p.Behind != 0 || !p.Oldest.IsZero() {
@@ -102,7 +102,7 @@ var followersTests = map[string]func(*env){
 			s := e.h.Open()
 			wg.Go(func() {
 				for {
-					n, _, err := s.Advance(e.ctx, "ledger", 1+i, func(ctx context.Context, tx *sql.Tx, rs []store.Record) error {
+					n, _, err := s.Advance(e.ctx, "ledger", 1+i, false, func(ctx context.Context, tx *sql.Tx, rs []store.Record, _ *store.ProjectionVersion) error {
 						if inside.Add(1) > 1 {
 							overlapped.Add(1)
 						}
@@ -316,7 +316,7 @@ var followersTests = map[string]func(*env){
 			}
 			passed += done
 		}
-		if n, _, err := other.Advance(ctx, "ledger", 10, none); err != nil || n != 2 {
+		if n, _, err := other.Advance(ctx, "ledger", 10, false, versionless(none)); err != nil || n != 2 {
 			e.Errorf("Advance while a reaction runs = %d, %v; want 2", n, err)
 		}
 		finish()
@@ -329,7 +329,7 @@ var followersTests = map[string]func(*env){
 	// retried.
 	"ASkippedEventIsKeptUntilRetried": func(e *env) {
 		log := e.log(3)
-		n, _, err := e.s.Advance(e.ctx, "ledger", 10, func(ctx context.Context, tx *sql.Tx, rs []store.Record) error {
+		n, _, err := e.s.Advance(e.ctx, "ledger", 10, false, func(ctx context.Context, tx *sql.Tx, rs []store.Record, _ *store.ProjectionVersion) error {
 			// Gives up on the second and third.
 			if err := e.s.Skip(ctx, tx, "ledger", rs[2].Position, "later"); err != nil {
 				return err
@@ -352,7 +352,7 @@ var followersTests = map[string]func(*env){
 		e.append("more", 0, 1)
 		more := e.readable(4)[3]
 		e.eventually("the event is read", func() bool {
-			n, _, err := e.s.Advance(e.ctx, "ledger", 10, func(ctx context.Context, tx *sql.Tx, rs []store.Record) error {
+			n, _, err := e.s.Advance(e.ctx, "ledger", 10, false, func(ctx context.Context, tx *sql.Tx, rs []store.Record, _ *store.ProjectionVersion) error {
 				if err := e.s.Skip(ctx, tx, "ledger", rs[0].Position, "unlucky"); err != nil {
 					return err
 				}

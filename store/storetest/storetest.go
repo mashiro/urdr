@@ -223,6 +223,14 @@ func positions(records []store.Record) []uint64 {
 // none is a handler that does nothing.
 func none(context.Context, *sql.Tx, []store.Record) error { return nil }
 
+// versionless is apply as Advance takes it, for a projection that is
+// not passed the version of its tables.
+func versionless(apply func(context.Context, *sql.Tx, []store.Record) error) store.AdvanceFunc {
+	return func(ctx context.Context, tx *sql.Tx, records []store.Record, _ *store.ProjectionVersion) error {
+		return apply(ctx, tx, records)
+	}
+}
+
 func ref(id string) store.StreamRef { return store.StreamRef{Type: "account", ID: id} }
 
 // events is n events to append to the account with the id, after the
@@ -292,7 +300,7 @@ func (e *env) advance(projection string, n int, apply func(context.Context, *sql
 	e.Helper()
 	passed := 0
 	e.eventually(fmt.Sprintf("%s passes %d events", projection, n), func() bool {
-		got, _, err := e.s.Advance(e.ctx, projection, n-passed, apply)
+		got, _, err := e.s.Advance(e.ctx, projection, n-passed, false, versionless(apply))
 		if err != nil {
 			e.Fatalf("Advance: %v", err)
 		}

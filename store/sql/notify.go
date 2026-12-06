@@ -11,7 +11,6 @@ import (
 
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/internal/relay"
-	"github.com/mashiro/urdr/internal/tracing"
 )
 
 // Changes this process makes are announced to its Listen calls once their
@@ -139,9 +138,9 @@ func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 				notify(n)
 			}
 		case <-heard.Arrived:
-			// Only what the Signal brought has a span ("urdr.notified"):
-			// a poll finds a change whenever something was written.
-			tracing.Notified(ctx, s.tracer, heard.Take(), notify)
+			for _, n := range heard.Take() {
+				notify(n)
+			}
 		case <-tick.C:
 			now, err := s.poll(ctx)
 			if err != nil {

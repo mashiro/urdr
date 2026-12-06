@@ -33,7 +33,7 @@ var errLost = errors.New("postgres: another process moved the position")
 // projection wait, and then read after the position this one recorded;
 // the position is still written compare-and-set, from the place the
 // events were read after.
-func (s *Store) Advance(ctx context.Context, projection string, limit int, apply func(context.Context, *sql.Tx, []store.Record) error) (n int, held bool, err error) {
+func (s *Store) Advance(ctx context.Context, projection string, limit int, versioned bool, apply store.AdvanceFunc) (n int, held bool, err error) {
 	if ok, held, err := s.ahead(ctx, projection); err != nil || !ok {
 		return 0, held, err
 	}
@@ -41,14 +41,15 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 	// reads them first: the round has a span.
 	ctx, round := tracing.Advance(ctx, s.tracer, tracing.KindProjection, projection, time.Time{})
 	defer func() { round.End(err) }()
-	err = s.inTx(ctx, func(tx *sql.Tx) error {
-		// An advisory lock rather than a row lock: a row lock would give
-		// this transaction an id before it reads, and hold back the events
-		// of transactions that started after it.
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+followerLock+`)`, projection); err != nil {
-			return err
-		}
-		records, txIDs, from, h, err := readFollower(ctx, tx, projection, limit)
+	// On a connection of its own, for lockedRead to send its statements
+	// together on.
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	defer func() { _ = conn.Close() }()
+	err = s.inConnTx(ctx, conn, func(tx *sql.Tx) error {
+		records, txIDs, from, h, version, err := lockedRead(ctx, conn, projection, limit, versioned)
 		if err != nil {
 			return err
 		}
@@ -58,7 +59,7 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 		if n == 0 {
 			return nil
 		}
-		if err := apply(ctx, tx, records); err != nil {
+		if err := apply(ctx, tx, records, version); err != nil {
 			return err
 		}
 		resumed, err := setFollower(ctx, tx, projection, from, txIDs[n-1], records[n-1].Position)
@@ -71,6 +72,62 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 		return 0, held, nil
 	}
 	return n, held, err
+}
+
+// lockedRead takes the projection's advisory lock for the transaction
+// open on the connection, then reads the version of its tables (with
+// versioned; nil when none is recorded) and up to limit events after its
+// position, as readFollower does. The statements are sent together and
+// answered together, which costs one round trip rather than three. They
+// stay statements of their own, run one after the other, because a
+// statement sees the database as it was when it began: the reads begin
+// once the lock is held, and so see what the process that held it
+// before recorded, the position and, after a rebuild, the version.
+//
+// An advisory lock rather than a row lock: a row lock would give the
+// transaction an id before it reads, and hold back the events of
+// transactions that started after it.
+func lockedRead(ctx context.Context, conn *sql.Conn, projection string, limit int, versioned bool) (records []store.Record, txIDs []string, from place, held bool, version *store.ProjectionVersion, err error) {
+	err = conn.Raw(func(dc any) error {
+		c, ok := dc.(*stdlib.Conn)
+		if !ok {
+			return errors.New("postgres: the connection is not pgx's")
+		}
+		batch := &pgx.Batch{}
+		batch.Queue(`SELECT pg_advisory_xact_lock(`+followerLock+`)`, projection)
+		if versioned {
+			batch.Queue(projectionVersionSQL, projection)
+		}
+		batch.Queue(followerRead, limit, projection)
+		results := c.Conn().SendBatch(ctx, batch)
+		if _, err := results.Exec(); err != nil {
+			_ = results.Close()
+			return err
+		}
+		if versioned {
+			var v store.ProjectionVersion
+			switch err := results.QueryRow().Scan(&v.Version, &v.Digest); {
+			case err == nil:
+				version = &v
+			case !errors.Is(err, pgx.ErrNoRows):
+				_ = results.Close()
+				return err
+			}
+		}
+		rows, err := results.Query()
+		if err != nil {
+			_ = results.Close()
+			return err
+		}
+		records, txIDs, held, from, _, err = scanAfter(rows)
+		rows.Close()
+		if err != nil {
+			_ = results.Close()
+			return err
+		}
+		return results.Close()
+	})
+	return records, txIDs, from, held, version, err
 }
 
 // React implements store.Store. It holds the reactor's lease rather than a
@@ -310,7 +367,7 @@ func (s *Store) ahead(ctx context.Context, name string) (bool, bool, error) {
 // readFollower reads up to limit events after the projection's or
 // reactor's position, as readAfter does, and returns that position too.
 func readFollower(ctx context.Context, q querier, name string, limit int) ([]store.Record, []string, place, bool, error) {
-	records, txIDs, held, from, _, err := readAfter(ctx, q, followerFrom, limit, name)
+	records, txIDs, held, from, _, err := readAfter(ctx, q, followerRead, limit, name)
 	return records, txIDs, from, held, err
 }
 

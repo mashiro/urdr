@@ -20,6 +20,7 @@ import (
 
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/coord/coordtest"
+	"github.com/mashiro/urdr/internal/tracing"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
@@ -179,9 +180,10 @@ func sequenced(t *testing.T, s *urdrsql.Store, n int) {
 }
 
 // What a store publishes to its Signal has a span, "urdr.notify", linked
-// to the span the change was made in, and what the Signal brings a
-// Listen has one, "urdr.notified": each a trace of its own.
-func TestNoticesAreTracedWhenPublishedAndReceived(t *testing.T) {
+// to the span the change was made in: a trace of its own. What the
+// Signal brings a Listen has none: a notice is an event of the round it
+// wakes (TestARoundsSpanNamesTheNoticeThatWokeIt).
+func TestNoticesAreTracedWhenPublished(t *testing.T) {
 	each(t, func(t *testing.T, d database) {
 		tr := newTraced()
 		hub := &coordtest.Hub{}
@@ -211,10 +213,6 @@ func TestNoticesAreTracedWhenPublishedAndReceived(t *testing.T) {
 			t.Errorf("urdr.notify has the parent %v, the kind %v and the links %v, want none, a producer and a link to the span of the change",
 				sent.Parent(), sent.SpanKind(), sent.Links())
 		}
-		received := tr.span(t, "urdr.notified", tells(coord.NoticeRequested))
-		if !isRoot(received) || received.SpanKind() != trace.SpanKindConsumer {
-			t.Errorf("urdr.notified has the parent %v and the kind %v, want none and a consumer", received.Parent(), received.SpanKind())
-		}
 		// The events are announced once they are sequenced, by the
 		// process that sequenced them, and the transaction that appended
 		// them tells the sequencer's process through the Signal: neither
@@ -224,19 +222,64 @@ func TestNoticesAreTracedWhenPublishedAndReceived(t *testing.T) {
 				t.Errorf("urdr.notify of %v has the parent %v, want none", n, sent.Parent())
 			}
 		}
-		tr.span(t, "urdr.notified", tells(coord.NoticeEvents))
-		for _, s := range tr.named("urdr.notified") {
-			ns := attr(s, "urdr.notices").AsStringSlice()
-			if len(ns) == 0 || slices.Contains(ns, coord.NoticeCommitted.String()) {
-				t.Errorf("a urdr.notified span names the notices %v, want what Listen told of", ns)
-			}
+		// The Signal brought Listen both notices, with no span.
+		if received := tr.named("urdr.notified"); len(received) > 0 {
+			t.Errorf("%d spans named urdr.notified, want none: a notice is an event of the work it wakes", len(received))
 		}
 	})
 }
 
-// Only what a Signal brought has a span: with a Signal that loses every
-// notice, the polls find what another process changed, and what they
-// find is told of without one.
+// A round started in a context that holds the notice that woke it, as
+// urdr's Run starts it, has the notice as an event of its span, at the
+// span's start, with how long the notice waited; the next round in the
+// context it was called in does not.
+func TestARoundsSpanNamesTheNoticeThatWokeIt(t *testing.T) {
+	each(t, func(t *testing.T, d database) {
+		tr := newTraced()
+		s := migrated(t, d)
+		s.Trace(tr.tp)
+		listen(t, s)
+		first := appendOne(t, s, "a", 0)
+		sequenced(t, s, 1)
+		came := time.Now().Add(-time.Second)
+		woken := tracing.WithNotice(t.Context(), coord.NoticeEvents, came)
+		if n, _, err := s.Advance(woken, "ledger", 10, false, versionless(none)); err != nil || n != 1 {
+			t.Fatalf("Advance = %d, %v", n, err)
+		}
+		second := appendOne(t, s, "a", 1)
+		sequenced(t, s, 2)
+		if n, _, err := s.Advance(t.Context(), "ledger", 10, false, versionless(none)); err != nil || n != 1 {
+			t.Fatalf("Advance = %d, %v", n, err)
+		}
+		at := func(r store.Record) func(sdktrace.ReadOnlySpan) bool {
+			return func(s sdktrace.ReadOnlySpan) bool { return attr(s, "urdr.position").AsInt64() == int64(r.Position) }
+		}
+		round := tr.span(t, "urdr.advance ledger", at(first))
+		events := round.Events()
+		if len(events) != 1 || events[0].Name != "urdr.notified" || !events[0].Time.Equal(round.StartTime()) {
+			t.Fatalf("the round woken by a notice has the events %+v, want urdr.notified at its start %v", events, round.StartTime())
+		}
+		var notices []string
+		var waited float64
+		for _, kv := range events[0].Attributes {
+			switch kv.Key {
+			case "urdr.notices":
+				notices = kv.Value.AsStringSlice()
+			case "urdr.waited":
+				waited = kv.Value.AsFloat64()
+			}
+		}
+		if !slices.Equal(notices, []string{coord.NoticeEvents.String()}) || waited < 1 {
+			t.Errorf("urdr.notified names the notices %v and waited %vs, want events and at least 1s", notices, waited)
+		}
+		if events := tr.span(t, "urdr.advance ledger", at(second)).Events(); len(events) > 0 {
+			t.Errorf("a round no notice woke has the events %+v, want none", events)
+		}
+	})
+}
+
+// With a Signal that loses every notice, the polls find what another
+// process changed; what the store published is traced all the same.
 func TestWhatAPollFindsHasNoNotifiedSpan(t *testing.T) {
 	each(t, func(t *testing.T, d database) {
 		tr := newTraced()
@@ -258,7 +301,7 @@ func TestWhatAPollFindsHasNoNotifiedSpan(t *testing.T) {
 			t.Fatal("nothing was published to the Signal: the store did not use it")
 		}
 		if received := tr.named("urdr.notified"); len(received) > 0 {
-			t.Errorf("%d urdr.notified spans, the first of %v, with a Signal that brought nothing: want none", len(received), attr(received[0], "urdr.notices").AsStringSlice())
+			t.Errorf("%d urdr.notified spans, the first of %v, want none", len(received), attr(received[0], "urdr.notices").AsStringSlice())
 		}
 	})
 }
@@ -302,7 +345,7 @@ func TestARoundsSpanIsTheParentOfItsStatements(t *testing.T) {
 	listen(t, s)
 	r := appendOne(t, s, "a", 0)
 	sequenced(t, s, 1)
-	if n, _, err := s.Advance(t.Context(), "ledger", 10, none); err != nil || n != 1 {
+	if n, _, err := s.Advance(t.Context(), "ledger", 10, false, versionless(none)); err != nil || n != 1 {
 		t.Fatalf("Advance = %d, %v", n, err)
 	}
 	_, done, _, err := s.React(t.Context(), "bonus", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {

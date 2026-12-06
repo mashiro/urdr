@@ -185,13 +185,21 @@ type Round struct {
 // span ctx holds. An adapter starts it once it knows there are events to
 // read, so that the rounds that find none leave no span; since is when
 // the round began when that was before (the read that found the
-// events), or zero.
+// events), or zero. The notice that woke the round (WithNotice) is an
+// event of the span, at the span's start, since it came before.
 func Advance(ctx context.Context, t *Tracer, kind Kind, name string, since time.Time) (context.Context, Round) {
 	spanName, opts := Named("urdr.advance", kind, name, true)
+	w, woken := ctx.Value(noticeKey{}).(told)
+	if woken && since.IsZero() {
+		since = time.Now()
+	}
 	if !since.IsZero() {
 		opts = append(opts, trace.WithTimestamp(since))
 	}
 	ctx, span := t.Start(ctx, spanName, opts...)
+	if woken {
+		Notified(span, w.notice, w.at, since)
+	}
 	return ctx, Round{span: span}
 }
 
@@ -240,26 +248,51 @@ func Notices(ns []coord.Notice) attribute.KeyValue {
 	return attribute.StringSlice("urdr.notices", names)
 }
 
-// notifiedOpts are how "urdr.notified" starts.
-var notifiedOpts = []trace.SpanStartOption{trace.WithSpanKind(trace.SpanKindConsumer), trace.WithNewRoot()}
+// noticeKey is the context key of the notice WithNotice put there.
+type noticeKey struct{}
 
-// Notified passes the notices a Signal brought a Listen call to notify,
-// in a span: "urdr.notified", a trace of its own. What a Listen call
-// finds by looking at the database, or is told within the process, has
-// no span: a look finds a change whenever anything was written, however
-// little it has to do with the application.
-func Notified(ctx context.Context, t *Tracer, ns []coord.Notice, notify func(coord.Notice)) {
-	if len(ns) == 0 {
+// told is a notice and when it came.
+type told struct {
+	notice coord.Notice
+	at     time.Time
+}
+
+// WithNotice returns ctx with the notice that woke the work about to
+// run in it, which came at the time at: the round Advance then starts in
+// it has the event Notified adds.
+func WithNotice(ctx context.Context, n coord.Notice, at time.Time) context.Context {
+	return context.WithValue(ctx, noticeKey{}, told{notice: n, at: at})
+}
+
+// WithoutNotice returns ctx without the notice WithNotice put there: for
+// another round in the same step, which the notice did not wake.
+func WithoutNotice(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(noticeKey{}).(told); !ok {
+		return ctx
+	}
+	return context.WithValue(ctx, noticeKey{}, nil)
+}
+
+// Notified adds the event "urdr.notified" to the span of work a notice
+// woke: the notice, at the time it came. A notice has no span of its
+// own, which would be a trace of one span for each; where it shows is on
+// the work it woke, after the "urdr.notify" that published it.
+//
+// A span that started at the time start, after the notice came, has the
+// event at its start, since some backends do not show an event outside
+// its span, and the time from the notice to the start, in seconds, in
+// the event's "urdr.waited". Pass the zero time for a span the notice
+// came in.
+func Notified(span trace.Span, n coord.Notice, at, start time.Time) {
+	if !span.IsRecording() {
 		return
 	}
-	_, span := t.Start(ctx, "urdr.notified", notifiedOpts...)
-	defer span.End()
-	if span.IsRecording() {
-		span.SetAttributes(Notices(ns))
+	attrs := []attribute.KeyValue{Notices([]coord.Notice{n})}
+	if at.Before(start) {
+		attrs = append(attrs, attribute.Float64("urdr.waited", start.Sub(at).Seconds()))
+		at = start
 	}
-	for _, n := range ns {
-		notify(n)
-	}
+	span.AddEvent("urdr.notified", trace.WithTimestamp(at), trace.WithAttributes(attrs...))
 }
 
 // Links collects the spans that asked for work done later for them all,

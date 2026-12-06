@@ -94,7 +94,7 @@ var databaseTests = map[string]func(*env){
 			return len(rs), nil, nil
 		}
 		for range 3 {
-			if _, _, err := s.Advance(e.ctx, "ledger", 10, none); err != nil {
+			if _, _, err := s.Advance(e.ctx, "ledger", 10, false, versionless(none)); err != nil {
 				e.Fatalf("Advance: %v", err)
 			}
 			if _, _, _, err := s.React(e.ctx, "mailer", 10, react); err != nil {
@@ -105,7 +105,7 @@ var databaseTests = map[string]func(*env){
 			e.Errorf("rounds with nothing to read left the spans %q", got)
 		}
 		e.log(1)
-		if n, _, err := s.Advance(e.ctx, "ledger", 10, none); err != nil || n != 1 {
+		if n, _, err := s.Advance(e.ctx, "ledger", 10, false, versionless(none)); err != nil || n != 1 {
 			e.Fatalf("Advance = %d, %v", n, err)
 		}
 		advanced := len(spans.names())

@@ -101,6 +101,63 @@ var rebuildTests = map[string]func(*env){
 		})
 	},
 
+	// Advance passes a projection that asks for it the version of its
+	// tables with the events, as ProjectionVersion returns it in the
+	// round's transaction: none before one is recorded, and never to a
+	// projection that does not ask.
+	"AdvancePassesTheVersionOfTheTables": func(e *env) {
+		log := positions(e.log(4))
+		// round is one round of one event, and what it was passed.
+		round := func(versioned bool) (passed *store.ProjectionVersion, position uint64) {
+			e.Helper()
+			n, _, err := e.s.Advance(e.ctx, "ledger", 1, versioned, func(ctx context.Context, tx *sql.Tx, rs []store.Record, v *store.ProjectionVersion) error {
+				passed, position = v, rs[0].Position
+				if !versioned {
+					return nil
+				}
+				recorded, ok, err := e.s.ProjectionVersion(ctx, tx, "ledger")
+				if err == nil && (ok != (v != nil) || ok && recorded != *v) {
+					err = fmt.Errorf("the round was passed the version %+v, and ProjectionVersion returns %+v, %v in its transaction", v, recorded, ok)
+				}
+				return err
+			})
+			if err != nil || n != 1 {
+				e.Fatalf("Advance = %d, %v", n, err)
+			}
+			return passed, position
+		}
+		if v, _ := round(true); v != nil {
+			e.Errorf("the version passed with none recorded = %+v, want nil", *v)
+		}
+		one := store.ProjectionVersion{Version: 3, Digest: "abc"}
+		e.inTx(func(ctx context.Context, tx *sql.Tx) error { return e.s.SetProjectionVersion(ctx, tx, "ledger", one) })
+		if v, at := round(true); v == nil || *v != one || at != log[1] {
+			e.Errorf("the round at %d was passed the version %+v, want %+v at %d", at, v, one, log[1])
+		}
+		if v, _ := round(false); v != nil {
+			e.Errorf("the version passed to a projection that did not ask = %+v, want nil", *v)
+		}
+		// Another projection's version is not this one's.
+		n, _, err := e.s.Advance(e.ctx, "other", 10, true, func(_ context.Context, _ *sql.Tx, _ []store.Record, v *store.ProjectionVersion) error {
+			if v != nil {
+				return fmt.Errorf("another projection was passed the version %+v", *v)
+			}
+			return nil
+		})
+		if err != nil || n != 4 {
+			e.Errorf("Advance of another projection = %d, %v", n, err)
+		}
+		// A reset records another version: the next round is passed it,
+		// with the first event.
+		two := store.ProjectionVersion{Version: 4, Digest: "def"}
+		if err := e.s.Reset(e.ctx, "ledger", ledgerTables, resetLedger(e.s, &two)); err != nil {
+			e.Fatalf("Reset: %v", err)
+		}
+		if v, at := round(true); v == nil || *v != two || at != log[0] {
+			e.Errorf("after a reset the round at %d was passed the version %+v, want %+v at %d", at, v, two, log[0])
+		}
+	},
+
 	// Reset empties the projection's tables and starts it over, with the
 	// events it skipped and its failure forgotten.
 	"ResetStartsTheProjectionOver": func(e *env) {
@@ -108,7 +165,7 @@ var rebuildTests = map[string]func(*env){
 		if err := e.s.Reset(e.ctx, "ledger", ledgerTables, resetLedger(e.s, &store.ProjectionVersion{Version: 1})); err != nil {
 			e.Fatalf("Reset: %v", err)
 		}
-		n, _, err := e.s.Advance(e.ctx, "ledger", 2, func(ctx context.Context, tx *sql.Tx, rs []store.Record) error {
+		n, _, err := e.s.Advance(e.ctx, "ledger", 2, false, func(ctx context.Context, tx *sql.Tx, rs []store.Record, _ *store.ProjectionVersion) error {
 			if err := e.s.Skip(ctx, tx, "ledger", rs[1].Position, "broken"); err != nil {
 				return err
 			}
@@ -153,7 +210,7 @@ var rebuildTests = map[string]func(*env){
 		if v, _ := e.ledgerVersion(); v.Version != 2 {
 			e.Errorf("version = %+v, want 2", v)
 		}
-		if n, _, err := e.s.Advance(e.ctx, "ledger", 10, fillLedger(2)); err != nil || n != 3 {
+		if n, _, err := e.s.Advance(e.ctx, "ledger", 10, false, versionless(fillLedger(2))); err != nil || n != 3 {
 			e.Fatalf("Advance = %d, %v; want every event again", n, err)
 		}
 		if n := e.count(`SELECT count(*) FROM storetest_ledger WHERE generation = 2`); n != 3 {

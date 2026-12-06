@@ -366,13 +366,27 @@ func (t *tables) current(ctx context.Context, tx *sql.Tx) error {
 	switch {
 	case err != nil:
 		return err
-	case !ok || recorded != t.version:
-		return outdated{name: t.name, missing: !ok, recorded: recorded.Version, version: t.version.Version}
+	case !ok:
+		return t.holds(nil)
+	}
+	return t.holds(&recorded)
+}
+
+// holds returns an outdated error unless recorded, the version of the
+// tables the database holds (nil for none), is this process's.
+func (t *tables) holds(recorded *store.ProjectionVersion) error {
+	switch {
+	case !t.versioned:
+		return nil
+	case recorded == nil:
+		return outdated{name: t.name, missing: true, version: t.version.Version}
+	case *recorded != t.version:
+		return outdated{name: t.name, recorded: recorded.Version, version: t.version.Version}
 	}
 	return nil
 }
 
-// outdated is current's error for a process running another version of
+// outdated is holds's error for a process running another version of
 // the projection than the one in the database.
 type outdated struct {
 	name string
@@ -570,7 +584,7 @@ func (p *Background) run(ctx context.Context) {
 		var stopped store.Failure
 		var recorded bool
 		var resumed <-chan struct{}
-		p.app.engine.Project(ctx, p.name, p.apply, func(failing uint64, err error) {
+		p.app.engine.Project(ctx, p.name, p.tables.versioned, p.apply, func(failing uint64, err error) {
 			// Taken first, so that a resume after the failure is recorded
 			// is not missed.
 			resumed = p.app.engine.Resumed()
@@ -660,8 +674,10 @@ func (p *Background) resumedFrom(ctx context.Context, stopped store.Failure) boo
 	return true
 }
 
-func (p *Background) apply(ctx context.Context, tx *sql.Tx, records []store.Record) error {
-	if err := p.tables.current(ctx, tx); err != nil {
+// apply is the projection's store.AdvanceFunc: version is the version of
+// its tables the round read.
+func (p *Background) apply(ctx context.Context, tx *sql.Tx, records []store.Record, version *store.ProjectionVersion) error {
+	if err := p.tables.holds(version); err != nil {
 		return err
 	}
 	for i, run := range p.handlers.runs(records) {
