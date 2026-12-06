@@ -422,13 +422,13 @@ type RequestQueue interface {
 type Notices interface {
 	// Listen calls notify with coord.NoticeListening once it is
 	// listening, then with what changed, until ctx ends or the database
-	// fails. Once ctx ends it returns ctx's error. It learns of changes from the adapter's Signal and, since a
-	// Signal may lose notices or fail, by looking at the database every so
-	// often as well: a change no notice told of is found then, later. It
-	// is listening once its Signal is, so that a change made after
-	// coord.NoticeListening is told of at once, or after a second when the
-	// Signal is not listening by then: the looks at the database are what
-	// it has until it is.
+	// fails. Once ctx ends it returns ctx's error. It learns of changes
+	// from the adapter's Signal and, since a Signal may lose notices or
+	// fail, by looking at the database every so often as well: a change no
+	// notice told of is found then, later. It is listening once its Signal
+	// is, so that a change made after coord.NoticeListening is told of at
+	// once, or after a second when the Signal is not listening by then: the
+	// looks at the database are what it has until it is.
 	Listen(ctx context.Context, notify func(coord.Notice)) error
 }
 

@@ -562,9 +562,9 @@ func (s listenSpy) Listen(ctx context.Context, notify func(coord.Notice)) error 
 
 // What an adapter does for as long as it listens is not under the span
 // Run was called in either: Run calls the Store's Listen with a context
-// that holds no span, so the spans of the rounds an adapter runs
-// meanwhile (store/sql's sequencer and its "urdr.sequence") are traces of
-// their own, on every adapter.
+// that holds no span, which this checks on PostgreSQL. That the spans of
+// the rounds an adapter runs meanwhile are then traces of their own is
+// checked where there are such rounds (store/sql/trace_test.go).
 func TestRunListensOutsideTheSpanItWasCalledIn(t *testing.T) {
 	t.Parallel()
 	spans := tracetest.NewSpanRecorder()

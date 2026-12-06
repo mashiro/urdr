@@ -41,9 +41,10 @@ type Signal interface {
 	// from then on reach it, then with each of them, until ctx ends or it
 	// fails. Once ctx ends it returns ctx's error. It may call notify
 	// from any one goroutine at a time, and calls it no more once it has
-	// returned. The adapter calls Listen again a while after it failed. A Listen that can listen again by
-	// itself may go on instead of failing, with NoticeListening each time
-	// it listens again: notices may have been lost meanwhile.
+	// returned. The adapter calls Listen again a while after it failed. A
+	// Listen that can listen again by itself may go on instead of failing,
+	// with NoticeListening each time it listens again: notices may have
+	// been lost meanwhile.
 	Listen(ctx context.Context, notify func(Notice)) error
 }
 

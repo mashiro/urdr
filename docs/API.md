@@ -2474,10 +2474,10 @@ it: `store/sql` does, for a `Dialect` ("The default adapter" below).
   commands and when the next one is due, by the database's clock,
   claiming the due ones for a while so two processes do not both run them;
   put off a command that failed, from a second doubling up to an hour,
-  and delete one that ran, either only while the claim that returned it stands, so that a run
-  ending after its command was canceled, scheduled again under its key or
-  claimed again changes nothing. List them, the next to
-  run first, and cancel one by its key, recording a request that
+  and delete one that ran, either only while the claim that returned it
+  stands, so that a run ending after its command was canceled, scheduled
+  again under its key or claimed again changes nothing. List them, the
+  next to run first, and cancel one by its key, recording a request that
   succeeded in the same transaction when an operator cancels it.
 - Tell apart, when announcing, appended events (which wake projections,
   reactors and subscriptions) from projections advancing (which wake only
@@ -2547,26 +2547,26 @@ The subtests run in parallel after `TestStore` has returned, so what the
 function opens is released with `t.Cleanup`, not with a `defer` in the
 test that calls `TestStore` (the same holds for `coordtest.TestSignal`,
 `coordtest.TestLeases` and `publishtest.TestPublisher`). `OpenWith` is for
-an adapter that takes a Signal and Leases (a nil one leaves its own), `Lapse` makes the claims on
-scheduled commands and requests run out, since the contract has no clock
-to turn, and `OneProcess` says that the adapter is for one process
-(`store/sqlite`); the tests that need what is not given are skipped.
-`TestStore` runs one subtest for each thing the contract says, grouped by
-component (`go test -run 'TestStore/Timers/TheLastTimerChangeWins'`):
-versions that are compared and set and concurrent appends of which one
-wins, command outcomes recorded once, the log's order, a late commit that
-is not passed over, positions that move only forward, failures, retries
-and skips, a rebuild that is seen whole or not at all, claims on
-scheduled commands and requests taken once, the last change to a timer
-winning, notices, and, with `OpenWith`, that the adapter uses a Signal
-and Leases that work (`coordtest.Hub`: a notice the Signal brings is
-told of as that notice, what a store changes is published to it, and
-processes that all listen append to one log
-under the shared Leases, and when every lease is lost), and that a
-Signal that loses every notice, Leases that every process holds and
-Leases that fail only delay.
-`store/postgres`, `store/sql` (with PostgreSQL's dialect), `store/mysql`
-and `store/sqlite` run it, beside the tests of what only each does.
+an adapter that takes a Signal and Leases (a nil one leaves its own),
+`Lapse` makes the claims on scheduled commands and requests run out,
+since the contract has no clock to turn, and `OneProcess` says that the
+adapter is for one process (`store/sqlite`); the tests that need what is
+not given are skipped. `TestStore` runs one subtest for each thing the
+contract says, grouped by component
+(`go test -run 'TestStore/Timers/TheLastTimerChangeWins'`): versions that
+are compared and set and concurrent appends of which one wins, command
+outcomes recorded once, the log's order, a late commit that is not passed
+over, positions that move only forward, failures, retries and skips, a
+rebuild that is seen whole or not at all, claims on scheduled commands
+and requests taken once, the last change to a timer winning, notices,
+and, with `OpenWith`, that the adapter uses a Signal and Leases that work
+(`coordtest.Hub`: a notice the Signal brings is told of as that notice,
+what a store changes is published to it, and processes that all listen
+append to one log under the shared Leases, and when every lease is lost),
+and that a Signal that loses every notice, Leases that every process
+holds and Leases that fail only delay. `store/postgres`, `store/sql`
+(with PostgreSQL's dialect), `store/mysql` and `store/sqlite` run it,
+beside the tests of what only each does.
 
 The `urdr` package's tests (`tests/`) run on one adapter, PostgreSQL's:
 they test what urdr does with a store that keeps the contract, so
@@ -2606,15 +2606,15 @@ type Signal interface {
 - `Listen` calls `notify` with `NoticeListening` once what is published
   from then on reaches it, then with each notice, and no more once it
   has returned; once its context ends it returns the context's error,
-  as an adapter's own `Listen` does. The adapter's own `Listen` says it is listening only
-  then, so that a change made after its `NoticeListening` is told of at
-  once; it waits a second at most, and has its looks at the database
-  until the Signal listens. A later `NoticeListening` (the Signal
-  listening again) is passed on as "anything may have changed". When
-  the Signal's `Listen` returns an error the adapter logs one warning,
-  goes on polling, and calls it again every second; a Signal that can
-  listen again by itself may go on instead (`coord/redis`'s does, to keep
-  telling the process of its own changes meanwhile).
+  as an adapter's own `Listen` does. The adapter's own `Listen` says it is
+  listening only then, so that a change made after its `NoticeListening`
+  is told of at once; it waits a second at most, and has its looks at the
+  database until the Signal listens. A later `NoticeListening` (the Signal
+  listening again) is passed on as "anything may have changed". When the
+  Signal's `Listen` returns an error the adapter logs one warning, goes on
+  polling, and calls it again every second; a Signal that can listen again
+  by itself may go on instead (`coord/redis`'s does, to keep telling the
+  process of its own changes meanwhile).
 - A notice may be lost, repeated or late. The kinds are `NoticeEvents`,
   `NoticeAdvanced`, `NoticeScheduled`, `NoticeResumed`,
   `NoticeRequested`, and `NoticeCommitted` (a transaction that appended
@@ -2684,21 +2684,21 @@ makeSignals)` takes two Signals of two processes on one service and
 checks that a notice published reaches every process (a Signal may
 repeat one or say again that it is listening, so the others are passed
 over), that every notice is carried, and that `Listen` ends with its
-context, returning the context's error, and tells nothing afterwards; `coordtest.TestLeases(t, makeLeases)` that a lease is
-one holder's until it is released. `coord/redis`'s tests run both
-against a Redis server, and its own against a server that accepts
-connections and never answers; `store/postgres` runs `TestSignal` on its
-`NOTIFY`. The package also has a Signal and Leases that work, in the
-test's memory (`Hub`, which passes both tests itself), and the ones that
-fail: `LostSignal` loses
-every notice, `DownSignal` and `DownLeases` fail with `ErrDown`,
-`SharedLeases` gives every process every lease, `HeldLeases` are never
-free, and `RevokedLeases` gives a lease that is lost when the test says
-(`Revoke`); the zero value of each is ready to use. `storetest` gives
-them to each adapter that takes them and
-has two stores that both hold a reactor's lease react to the same events
-at once, alone and against `ReportFailure`, `SkipReaction` and `Seed`;
-`tests/components_test.go` runs the application with them.
+context, returning the context's error, and tells nothing afterwards;
+`coordtest.TestLeases(t, makeLeases)` that a lease is one holder's until
+it is released. `coord/redis`'s tests run both against a Redis server, and
+its own against a server that accepts connections and never answers;
+`store/postgres` runs `TestSignal` on its `NOTIFY`. The package also has a
+Signal and Leases that work, in the test's memory (`Hub`, which passes
+both tests itself), and the ones that fail: `LostSignal` loses every
+notice, `DownSignal` and `DownLeases` fail with `ErrDown`, `SharedLeases`
+gives every process every lease, `HeldLeases` are never free, and
+`RevokedLeases` gives a lease that is lost when the test says (`Revoke`);
+the zero value of each is ready to use. `storetest` gives them to each
+adapter that takes them and has two stores that both hold a reactor's
+lease react to the same events at once, alone and against `ReportFailure`,
+`SkipReaction` and `Seed`; `tests/components_test.go` runs the application
+with them.
 
 ### The default adapter
 
