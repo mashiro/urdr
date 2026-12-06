@@ -28,6 +28,7 @@ type Store interface {
 	Events
 	Log
 	Followers
+	Steps
 	Rebuild
 	Overview
 	Timers
@@ -107,11 +108,12 @@ type Events interface {
 	// records, in the order of the writes.
 	Append(ctx context.Context, a Append, inline func(context.Context, *sql.Tx, []Record) error) ([]Record, error)
 
-	// Delete, in one transaction: deletes a stream's events and snapshots,
-	// and records that it was deleted, so that Append refuses it from then
-	// on (ErrDeleted). It is ErrBehind, with nothing deleted, while one of
-	// the named projections or reactors has not passed the stream's last
-	// event. Deleting a stream with no events records it all the same.
+	// Delete, in one transaction: deletes a stream's events and snapshots
+	// and the steps recorded for its events (Steps), and records that it
+	// was deleted, so that Append refuses it from then on (ErrDeleted). It
+	// is ErrBehind, with nothing deleted, while one of the named
+	// projections or reactors has not passed the stream's last event.
+	// Deleting a stream with no events records it all the same.
 	Delete(ctx context.Context, stream StreamRef, followers []string) error
 
 	// Reject records a rejected command's outcome (ErrDuplicateCommand when
@@ -185,11 +187,13 @@ type Followers interface {
 	// was done with is recorded even when ctx has ended, within
 	// RecordTimeout.
 	// The lease (a lock of the database, or one of the adapter's Leases)
-	// spares other processes the reactions; an adapter that takes Leases
-	// records the position only if it is still where the events were read
-	// after, so that of two processes that held the lease at once, one
-	// records, with its write, and the other's write is rolled back and
-	// its events count as not done.
+	// spares other processes the reactions; React records the position
+	// only if it is still where the events were read after, so that of
+	// two processes that reacted to the events at once (two that held the
+	// lease, or two on the database of an adapter meant for one), one
+	// records, with its write, and the other's write (its timer changes,
+	// what it gave up on, the steps it forgets) is rolled back and its
+	// events count as not done.
 	// The events are those after the position recorded under partition:
 	// the reactor's own name, or one of its partitions' (Seed). While the
 	// reactor is paused (Pause) React reads nothing and reports paused,
@@ -214,7 +218,8 @@ type Followers interface {
 	// transaction forgets that it gave up on it and runs the write react
 	// returns (ErrNotSkipped, with nothing written, when another process
 	// forgot it meanwhile). When the event's stream was deleted since, react is not
-	// called and the entry is only forgotten. An error from react is
+	// called and the entry is only forgotten, with the steps recorded for
+	// the reactor's reaction to the event (Steps). An error from react is
 	// returned as is, with nothing changed.
 	RetryReaction(ctx context.Context, name string, position uint64, react RetryFunc) error
 
@@ -349,6 +354,29 @@ type Followers interface {
 	// Paused returns the names of the reactors that are paused, in the
 	// byte order of the names.
 	Paused(ctx context.Context) ([]string, error)
+}
+
+// Steps keeps the results of the steps of reactions (urdr.Step), so that
+// a reaction that runs again for its event goes on after the steps done.
+// A step is recorded under its reactor's name, whatever its partitions,
+// its event's position and its own name.
+type Steps interface {
+	// Steps returns the steps recorded for the named reactor's reaction
+	// to the event at the position, in the byte order of their names.
+	Steps(ctx context.Context, reactor string, position uint64) ([]Step, error)
+
+	// RecordStep records the step, in a transaction of its own, unless
+	// one is recorded for its reactor, position and name, which then
+	// stays as it is: of two processes that record the same step, the
+	// first one's is recorded. It returns the step recorded: s, or the
+	// earlier one (s too when the earlier one was forgotten meanwhile).
+	RecordStep(ctx context.Context, s Step) (Step, error)
+
+	// ForgetSteps deletes, in the transaction (the one that records the
+	// reactor's position past the event, or forgets that it gave up on
+	// it), the steps recorded for the named reactor's reaction to the
+	// event at the position.
+	ForgetSteps(ctx context.Context, tx *sql.Tx, reactor string, position uint64) error
 }
 
 // Rebuild records which version of a projection's tables is built, and
@@ -670,6 +698,27 @@ type RequestFilter struct {
 	Before uint64
 	Limit  int
 	Open   bool
+}
+
+// MaxStepName is how many characters a step's name may have: urdr refuses
+// a longer one before the step runs, so that an adapter can key a table
+// by it.
+const MaxStepName = 500
+
+// Step is a step of a reaction, done: what it returned, recorded so that
+// the reaction does not do it again.
+type Step struct {
+	// Reactor is the reactor's name, not a partition's, and Position the
+	// position of the event reacted to.
+	Reactor  string
+	Position uint64
+	// Name is the step's name within the reaction, the application's:
+	// not empty, and of at most MaxStepName characters.
+	Name string
+	// Type is the full name of the result's message, and Data the result
+	// in binary protobuf; both are empty for a step with no result.
+	Type string
+	Data []byte
 }
 
 // Scheduled is a command to run when due.

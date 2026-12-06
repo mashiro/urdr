@@ -29,9 +29,9 @@ subscriptions over Connect, and telemetry.
   client's command, wired from an option as commands are; lists are read
   a page at a time by key.
 - **Reactors** for side effects and process managers: at-least-once
-  delivery, commands with ids derived from the event, timers, optional
-  partitions by stream, and a new reactor that can start at the new
-  events only.
+  delivery, steps that a retried reaction does not do again, commands
+  with ids derived from the event, timers, optional partitions by
+  stream, and a new reactor that can start at the new events only.
 - **Any web framework**: commands and queries are plain Go functions;
   `httpjson` answers them over plain HTTP with JSON from an Echo, Gin,
   chi or `net/http` handler, as a Connect server would.

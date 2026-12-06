@@ -75,6 +75,26 @@ CREATE TABLE IF NOT EXISTS urdr_skipped (
     PRIMARY KEY (name, position)
 );
 
+-- The steps of reactions that are done (urdr.Step): what each returned,
+-- for the reaction to go on after it when it runs again for the event.
+-- The rows of an event are deleted when its reaction has succeeded. recorded_at is in Unix microseconds.
+CREATE TABLE IF NOT EXISTS urdr_steps (
+    -- The reactor's name, whatever its partitions.
+    reactor TEXT NOT NULL,
+    -- The position of the event reacted to.
+    position INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    -- The full name of the result's message and the result in binary
+    -- protobuf; both empty for a step with no result.
+    type TEXT NOT NULL,
+    data BLOB NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    PRIMARY KEY (reactor, position, name)
+);
+
+-- Deleting a stream deletes the steps of its events by their positions.
+CREATE INDEX IF NOT EXISTS urdr_steps_position ON urdr_steps (position);
+
 -- What a projection or reactor partition fails on: an event it stopped
 -- on (until resumed), or one it retries. Recording a position at or past
 -- the event forgets it.

@@ -105,6 +105,7 @@ func TestStore(t *testing.T, newHarness func(t *testing.T) Harness) {
 	run("Events", eventsTests)
 	run("Log", logTests)
 	run("Followers", followersTests)
+	run("Steps", stepsTests)
 	run("Rebuild", rebuildTests)
 	run("Overview", overviewTests)
 	run("Timers", timersTests)

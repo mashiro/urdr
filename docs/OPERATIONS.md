@@ -20,8 +20,9 @@ the process stopped on.
 | A command, before its transaction commits (deciding, or inside the transaction, inline projections included) | Nothing of it: no events on any of its streams, no outcome under its id, no row of an inline projection | The client got no response and sends the command again with its id; it runs once |
 | A command, after its transaction commits and before the client got the response | Its events, its outcome under its id and the inline projections' rows, together | Sent again with its id, it returns the recorded outcome (the same versions, position and state, or the same rejection) and does not run again |
 | A background projection, applying a batch | Its tables and its position change in one transaction: both or neither | It applies the batch again from its last position |
-| A reaction, after its side effects and before its progress is stored | The commands it sent (each in its own transaction), not its timers, nor its position. A reactor partition stores its position once for a run of reactions of one batch (up to 100 events), sooner after a reaction that changes timers or gives up, and once 100 ms have passed, so the reactions since then are not stored either. A process that stops (its `Run` context ends) stores the reactions done, within 5 s, and begins no more | The reactor reacts to those events again: their side effects outside the database are repeated (§3), the commands they send replay their outcomes, and their timer changes are stored once |
-| A reaction's progress, inside its transaction | Nothing of that transaction: the timer changes and the position go together | As above |
+| A reaction, after its side effects and before its progress is stored | The commands it sent (each in its own transaction) and the steps it did (`urdr.Step`, each recorded as it was done), not its timers, nor its position. A reactor partition stores its position once for a run of reactions of one batch (up to 100 events), sooner after a reaction that changes timers or gives up, and once 100 ms have passed, so the reactions since then are not stored either. A process that stops (its `Run` context ends) stores the reactions done, within 5 s, and begins no more | The reactor reacts to those events again: their side effects outside the database are repeated (§3), except the steps recorded, which return what they recorded; the commands they send replay their outcomes, and their timer changes are stored once |
+| A step of a reaction, after its effect and before it is recorded | Nothing of the step | The reaction runs again and does the step again (§3) |
+| A reaction's progress, inside its transaction | Nothing of that transaction: the timer changes, the event's steps being deleted and the position go together | As above |
 | A timer's (or a scheduled) command, after its transaction commits and before it is cleared | The command's events and outcome; the scheduled command, claimed by the stopped process | The claim runs out after a minute; then the command runs again under its id, replays its outcome, and is cleared. If the timer was moved or canceled meanwhile, the old command is gone and only the new one runs |
 | `Migrate` recording where a new reactor starts (one nothing is recorded for: its names and, registered `WithNewEventsOnly`, the last event stored), or `Run` doing that in a process that did not migrate, or moving a reactor onto other partitions | The names and their positions change in one transaction: all of them or none. `Migrate` changes nothing for a reactor that something is recorded for, whatever partitions it is registered with: the processes still running it go on as they were, with their failures | The next `Migrate` or `Run` records them. A new reactor registered `WithNewEventsOnly` then starts after the events stored by that later moment, so the events stored between the two are not reacted to: store none before `Migrate` has returned. A reactor whose partitions changed is moved by the first `Run` with the new ones, from the earliest position of the old ones then |
 | `Migrate`, building a projection's new version of its tables | The tables, the version recorded, and a background projection's position change in one transaction (an inline projection's events applied too): the old version or the new | The next start builds it again |
@@ -242,6 +243,43 @@ derived from the event, so they run once however often the reaction runs;
 a handler (`Decide`) does nothing but decide; and timers are changed with
 the reaction's progress.
 
+### Steps
+
+An effect a reaction does as a step (`urdr.Step`, `urdr.StepResult`) is
+recorded in `urdr_steps` as soon as it is done, with what it returned,
+and is not done again in any of the cases above while it is recorded:
+the reaction that runs again for the event goes on after it, with its
+result. That narrows when the effect can repeat to:
+
+- the process stops, or the database fails, after the effect and before
+  the step is recorded, a window of one statement rather than of the
+  rest of the reaction; a reaction whose write of the step failed fails,
+  and is retried from that step;
+- two processes react to the same event at once (the last case above):
+  both may do the step, and both go on with the result recorded first;
+- the step is no longer recorded: its event's reaction succeeded (the
+  steps are deleted with the reactor's progress) and the reactor reacts
+  to the event again all the same, as after its partitions changed, it
+  was renamed, or its position was lost;
+- the step's name changed between two versions of the application, or
+  its row was deleted by hand.
+
+So an idempotency key (below) is still what makes the effect itself safe
+to repeat; a step spares the calls and keeps the result.
+
+What is left recorded:
+
+| When | What `urdr_steps` holds | What to do |
+| --- | --- | --- |
+| A reaction is failing on an event, or the process stopped in it | The steps done so far | Nothing: the retry goes on after them, and deletes them when it succeeds |
+| The reactor gave up on the event (`urdr.Skip`, `SkipFailed`, `WithGiveUpAfter`) | The event's steps, for as long as it is skipped | `Retry` goes on after them and deletes them when it succeeds |
+| A step's result is recorded as another message than the reaction now reads (the type changed while the event was retried or skipped) | The step; the reaction fails with `step "…" is recorded with …` and does not do the effect again | Deploy a version that reads the recorded message, or rename the step to do the effect again; skipping the event keeps the step |
+| Two processes reacted to an event at once, and the one that lost recorded a step after the other had passed the event; or a reaction's steps were recorded and the version that then succeeded on the event calls no step | The step, of an event the reactor has passed | Nothing is wrong: the step is returned if the reactor reacts to the event again, and deleted when that reaction succeeds. The row can be deleted by hand |
+
+Deleting a stream (`Delete`) deletes the steps of its events. The table
+is part of the database's one consistent copy (§4): restored without
+it, reactions that were in progress do their steps again.
+
 ### Idempotency keys
 
 An external service that takes an idempotency key drops a request whose
@@ -295,6 +333,7 @@ apart from the others.
 | `urdr_paused` | The reactors an operator paused | A paused reactor reacts again |
 | `urdr_schedule` | Scheduled commands and timers' commands | They never run |
 | `urdr_timers` | Each timer's last change | Reacting to events again brings back canceled timers |
+| `urdr_steps` | The steps done by reactions that have not succeeded yet, or that gave up on their event, with their results (§3) | The reactions do those steps again, and their results are gone |
 | `urdr_projection_versions` | The version of each projection's tables (`WithVersion`, and its `WithSchema`'s digest) | The next start builds every projection's tables again |
 | `urdr_skipped`, `urdr_failures` | What projections and reactors gave up on or fail on | Skipped events are no longer listed to retry |
 | `urdr_schema` (PostgreSQL, MySQL) | The digest of urdr's schema as `Migrate` last created it | The next start runs urdr's schema again |

@@ -27,7 +27,7 @@ const appliedTable = `CREATE TABLE applied (position bigint NOT NULL, process te
 // database: its own store, the account stream with its commands, a
 // background projection that records each event it applies in applied
 // (which has no key, so an event applied twice is two rows), and a
-// reactor that deposits 100 into each account opened.
+// reactor that deposits 100, a step's result, into each account opened.
 type replica struct {
 	app     *urdr.App
 	open    *urdr.Command[Account, *testv1.OpenRequest]
@@ -56,7 +56,16 @@ func newReplica(f *fixture, name string, seen *reactionCounts, opts ...urdr.Reac
 		seen.mu.Unlock()
 		switch r.Event.WhichEvent() {
 		case testv1.AccountEvent_Opened_case:
-			_, _, err := deposit.Send(ctx, r, depositReq(r.ID, 100))
+			// What it deposits is a step's result: of the processes that
+			// run the step at once, the first one's is recorded, and all
+			// of them go on with it.
+			bonus, err := urdr.StepResult(ctx, r, "bonus", func(context.Context) (*testv1.DepositRequest, error) {
+				return depositReq(r.ID, 100), nil
+			})
+			if err != nil {
+				return err
+			}
+			_, _, err = deposit.Send(ctx, r, bonus)
 			return err
 		case testv1.AccountEvent_Deposited_case, testv1.AccountEvent_Withdrawn_case, testv1.AccountEvent_MoneyIn_case:
 		}

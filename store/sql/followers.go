@@ -212,8 +212,9 @@ func (s *Store) RetryReaction(ctx context.Context, name string, position uint64,
 		}
 		r, err := s.event(ctx, conn, position)
 		var write func(context.Context, *sql.Tx) error
+		deleted := errors.Is(err, sql.ErrNoRows)
 		switch {
-		case errors.Is(err, sql.ErrNoRows): // its stream was deleted: nothing is left to react to
+		case deleted: // its stream was deleted: nothing is left to react to
 		case err != nil:
 			return err
 		default:
@@ -229,6 +230,9 @@ func (s *Store) RetryReaction(ctx context.Context, name string, position uint64,
 			if n == 0 {
 				// Another process retried it meanwhile.
 				return store.ErrNotSkipped
+			}
+			if deleted {
+				return s.ForgetSteps(ctx, tx, name, position)
 			}
 			if write == nil {
 				return nil

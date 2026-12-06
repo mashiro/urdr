@@ -246,12 +246,19 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 	if n := c.count(t, `SELECT (SELECT count(*) FROM urdr_failures) + (SELECT count(*) FROM urdr_skipped)`); n != 0 {
 		t.Errorf("%d failures or skipped events are recorded, want none", n)
 	}
+	if n := c.count(t, `SELECT count(*) FROM urdr_steps`); n != 0 {
+		t.Errorf("%d steps are recorded once every reaction succeeded, want none", n)
+	}
 
 	// The inline projection matches the events, and every deposit on the
-	// load's accounts was copied once and mailed.
+	// load's accounts was copied once and mailed, in a step too.
 	receipts := map[string]bool{}
 	for _, m := range mails(t, c.mails) {
 		receipts[m] = true
+	}
+	notices := map[string]bool{}
+	for _, m := range mails(t, noticesPath(c.mails)) {
+		notices[m] = true
 	}
 	var deposited int64
 	var unmailed []uint64
@@ -266,6 +273,9 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 				if !receipts[e.IdempotencyKey("receipt")] {
 					t.Errorf("the deposit at %d was not mailed", e.Position)
 					unmailed = append(unmailed, e.Position)
+				}
+				if !notices[e.IdempotencyKey("notice")] {
+					t.Errorf("the step of the deposit at %d was not done", e.Position)
 				}
 			}
 		}

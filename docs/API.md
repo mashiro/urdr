@@ -919,7 +919,8 @@ projections remove the stream's rows, then
 err := carts.Delete(ctx, "42")
 ```
 
-deletes its events and snapshots. Commands on it are refused from then on
+deletes its events and snapshots, and the steps reactions recorded for
+its events (§6). Commands on it are refused from then on
 (`FailedPrecondition`), so the id is not reused. `Delete` refuses, deleting
 nothing, until every background projection and reactor has passed the
 stream's last event; subscribers are not waited for. To archive a stream
@@ -942,8 +943,11 @@ fulfilment := urdr.NewReactor(app, "fulfilment")
 urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv1.OrderEvent]) error {
 	switch r.Event.WhichEvent() {
 	case orderv1.OrderEvent_Placed_case:
-		// A side effect: retried until it succeeds.
-		if err := mailer.SendConfirmation(ctx, r.ID); err != nil {
+		// A side effect, as a step: retried until it succeeds, and not
+		// done again once it has, whatever fails after it.
+		if err := urdr.Step(ctx, r, "confirmation-mail", func(ctx context.Context) error {
+			return mailer.SendConfirmation(ctx, r.ID, r.IdempotencyKey("confirmation-mail"))
+		}); err != nil {
 			return err
 		}
 		// A process manager: a command on another stream...
@@ -982,6 +986,105 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
   the event's run, stream and version, not its position, which a restored
   database gives to new events. [OPERATIONS.md](OPERATIONS.md) §3 lists
   when an effect can repeat.
+- **A step** records that a side effect is done, with what it returned,
+  so that the reaction goes on after it when it runs again for the
+  event. A reaction is retried whole: without steps, the mail sent
+  before the payment failed is sent again, and the receipt of a payment
+  made before the mail failed is gone. `urdr.Step(ctx, r, name, fn)`
+  runs `fn` the first time the reaction calls the step for its event
+  and, when `fn` returns no error, records the step in the database at
+  once, in a write of its own, not with the reaction's progress.
+  `urdr.StepResult` does the same for an `fn` that returns a message,
+  which it records in binary protobuf and returns:
+
+  ```go
+  urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
+  	func(ctx context.Context, r urdr.Reaction[*orderv1.OrderEvent], placed *orderv1.Placed) error {
+  		// Charged once: when the reaction runs again, it gets the
+  		// receipt recorded.
+  		receipt, err := urdr.StepResult(ctx, r, "charge", func(ctx context.Context) (*paymentv1.Receipt, error) {
+  			return payments.Charge(ctx, r.IdempotencyKey("charge"), placed.GetTotal())
+  		})
+  		if err != nil {
+  			return err
+  		}
+  		if err := urdr.Step(ctx, r, "confirmation-mail", func(ctx context.Context) error {
+  			return mailer.SendConfirmation(ctx, r.ID, r.IdempotencyKey("confirmation-mail"))
+  		}); err != nil {
+  			return err // retried: the charge is not made again
+  		}
+  		// Commands are sent after the steps, with their results.
+  		_, _, err = s.recordPayment.Send(ctx, r, orderv1.RecordPaymentRequest_builder{
+  			OrderId: r.ID, ReceiptId: receipt.GetId(),
+  		}.Build())
+  		return err
+  	})
+  ```
+
+  - When the reaction runs again for the event (a retry after a later
+    step or command failed, a process that stopped before the reactor's
+    position was recorded, a `Retry` of a skipped event, another process
+    taking the reactor over), a step that is recorded does not call
+    `fn`: `Step` returns nil, and `StepResult` the result recorded. An
+    error from `fn` is returned as it is and nothing is recorded, so the
+    reaction fails, or skips the event, as it does without steps, and
+    the step runs again on the next try.
+  - A step is recorded under the reactor's name, the event's position
+    and the step's name, which is not empty and has at most 500
+    characters (`InvalidArgument`, before `fn` runs). The reactor's
+    name is the same whatever its partitions, so changing
+    `WithPartitions` keeps the steps. A name called again in one
+    reaction is the same step: once a call's `fn` has succeeded,
+    another call returns what it did without running `fn`, so a loop
+    names its steps (`"ship/"+id`). A call made while `fn` runs in
+    another goroutine waits for it (or for its own context to end), and
+    runs `fn` itself when that call failed (its `fn`, or the step's
+    write). A step called with its own name inside its `fn`, which
+    would wait for itself, is `FailedPrecondition`.
+    Steps are not numbered as commands are: a reaction may call them in
+    another order on another try, or at the same time from goroutines
+    it waits for.
+  - Commands stay outside the steps: `Send`, `Schedule` and `Cancel`
+    fail when they are called with the context `fn` is passed
+    (`FailedPrecondition`, which fails the reaction, to be retried like
+    any other error, until the code is fixed or the event skipped). Their
+    ids count the commands the reaction issues, and a step that is not
+    run again would issue none. A command uses a step's result after
+    the step, as above.
+  - **A step is still done at least once.** A process that stops after
+    `fn`'s effect and before the step is recorded does it again, and so
+    does a reaction whose write of the step failed; two processes that
+    react to the event at once (OPERATIONS.md §3) may both run `fn`,
+    and both go on with the step that was recorded first. The write is
+    made even when the reaction's context has ended, as the process
+    stops. `r.IdempotencyKey` is still what makes the effect itself
+    safe to repeat; a step spares the calls, and keeps a result the
+    service would not return again.
+  - Once a reaction that called a step has succeeded, the event's
+    steps are deleted in the transaction that records the reactor's
+    position past it; a reaction with steps is therefore recorded right
+    away, as one that changes a timer is, rather than with those begun
+    within 100 ms. A reaction that calls no step deletes none: when the
+    version of the application that succeeds on the event no longer
+    calls the steps an earlier try recorded, they stay, harmless, until
+    the stream is deleted or the rows by hand (OPERATIONS.md §3). The
+    steps of an event the reactor gave up on (`urdr.Skip`, `SkipFailed`,
+    `WithGiveUpAfter`) stay recorded (`urdr_steps`), so that `Retry`
+    goes on after them, and are deleted when the retry succeeds.
+    Deleting a stream (`Delete`, §5) deletes the steps of its events.
+  - A result is recorded with its message's full name. A step recorded
+    with another message, or by `Step` with none, or whose result
+    cannot be decoded, fails the reaction without running `fn`: the
+    type changed between two versions of the application while the
+    event was retried or skipped. The effect is done, so it is not
+    silently done again; a version that reads the recorded type lets
+    the reaction go on, and a step under a new name does the effect
+    again.
+  - A reaction that calls no step costs no statement more. The first
+    step a reaction calls reads the event's steps, in one statement;
+    each step that runs is one write; and forgetting them is one
+    statement in the transaction of the position. The read and the
+    writes each take a connection of the pool for their statement.
 - `Send` and `Schedule` take the reaction as their `urdr.Cause`: the
   commands get ids derived from the event (reactor, position, and their
   order in the reaction), so a retried reaction does not run them twice.
@@ -1043,12 +1146,14 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
   records it in `urdr_skipped`, runs the event's other handlers, and moves
   on. `Err()` returns the error being retried. `Skipped(ctx)` lists what
   the reactor gave up on, and `Retry(ctx, position)` reacts to one again
-  once the cause is fixed (commands it sent before keep their ids).
+  once the cause is fixed (commands it sent before keep their ids, and
+  the steps it recorded are not done again).
 - `SkipFailed(ctx, position)` is the operator's way to give up on an event
   a reaction keeps failing on (one the handler did not `Skip`): it records
   it as skipped, as `urdr.Skip` does, and the partition goes on after it at
   once, in every process. What the failed reaction scheduled is not
-  stored; the commands it sent stay sent. With position 0 it skips the
+  stored; the commands it sent stay sent, and its steps recorded. With
+  position 0 it skips the
   event the reactor fails on when one partition does. AdminService's
   `SkipFailedEvent` does it for a partition by its name (§9).
 - `urdr.NewReactor(app, "mail", urdr.WithGiveUpAfter(time.Hour))` gives
@@ -1141,9 +1246,10 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
   side (a rolling deploy), the first one decides. To have a reactor that
   has already run start over, give it a new name.
 - A reaction holds a database connection while it runs, and the commands
-  it sends take another: size the pool for it (§10). Nothing is written in
-  that connection until the reaction ends, so a slow external call holds
-  no lock and does not hold back other followers' events.
+  it sends and the steps it records take another: size the pool for it
+  (§10). Nothing is written in that connection until the reaction ends,
+  and a step's write is a statement by itself, so a slow external call
+  holds no lock and does not hold back other followers' events.
 - `urdr.NewReactor(app, "mail", urdr.WithPartitions(8))` runs a reactor in
   partitions by stream: a stream's events stay in order, partitions react
   at the same time, and a failing reaction holds up only its partition.
@@ -1489,6 +1595,7 @@ Spans:
 | --- | --- | --- |
 | `urdr.command <message>` | inside the request (or reaction) that ran it | `urdr.command`, `urdr.stream`, `urdr.outcome` (`accepted`, `rejected`, `denied` for a denial by `WithAuthorization`, `replayed` for a command returning the outcome recorded for its id, `stale` for one refused because its stream was not at the version it expects, or the failure's code), `urdr.version`, `urdr.position`, `urdr.attempts` |
 | `urdr.react <reactor>` | one per event of the stream types a reactor has a handler for, a child of the command that appended it, linked to the round that ran it (`urdr.advance`) or to the `urdr.retry` that ran it again | `urdr.reactor`, `urdr.partition` (of a reactor in partitions), `urdr.stream`, `urdr.event`, `urdr.position` |
+| `urdr.step <reactor>` | one per call of a reaction's step (`urdr.Step`, `urdr.StepResult`), inside its `urdr.react`, in the span the handler called it in; the statements that read the event's steps and that record the step are its children, and what `fn` does is inside it. The step's name, which can hold an id (`"ship/"+id`), is an attribute, not part of the span's name | `urdr.reactor`, `urdr.step` (the step's name), `urdr.outcome` (`ran` when it called `fn`, whose error fails the span, or `replayed` when it returned what was recorded without calling it) |
 | `urdr.scheduled <message>` | a child of the reaction that scheduled it, linked to the `urdr.schedule` that ran it | `urdr.command` |
 | `urdr.project <projection>` | one per event of the stream types a background projection has a handler for (per run of events for `OnBatch`), a child of the command that appended it (the run's first, linked to the others' commands), linked to the round that applied it (`urdr.advance`) or to the `urdr.retry` that applied it again | `urdr.projection`, `urdr.stream`, `urdr.event`, `urdr.event` and `urdr.position` (of the run's first event), `urdr.events` (a run's events, when more than one) |
 | `urdr.deliver <stream type>` | one per event `EventService` sends, a child of the subscription's request, linked to the command that appended the event | `urdr.stream`, `urdr.event`, `urdr.position` |
@@ -2526,7 +2633,14 @@ commands of type `C` sent, in order, and `ThenSent` compares them;
 `Canceled[C]` whether a timer was canceled; `Reacted.Err` is the error
 the reaction failed with (the commands it sent before are still listed,
 as they are sent at runtime) and `Reacted.Skipped` what it gave up on
-(`urdr.Skip`). The envelope is the event as the handlers see it: its
+(`urdr.Skip`). The reaction's steps (`urdr.Step`, `urdr.StepResult`)
+run their functions, and nothing is recorded: `Reacted.Steps` names the
+steps whose functions ran, in order. To test what the reaction does when
+it runs again after a step was done,
+`urdrtest.RecordedResult("charge", receipt)` gives the step as recorded
+with that result, and `urdrtest.Recorded("confirmation-mail")` one with
+no result: the step returns it without running its function, and is not
+among `Reacted.Steps`. The envelope is the event as the handlers see it: its
 position derives the ids of the commands sent, its run id and version
 the idempotency keys, and `Metadata.Actor` is the actor the reaction
 acts as (`urdr.ActorFrom`). A test whose handlers reach the store only
@@ -2582,6 +2696,7 @@ that the test binary starts), with `redistest.Prefix(t)` for
 | `Execute`'s result read as another state type | compiler (`Result[S]`) |
 | A reaction handles another stream type's event | compiler (`Reaction[E]`) |
 | A command is sent or scheduled without the event causing it | compiler (`Cause`) |
+| A step given something other than a reaction as its cause, or a result type that is not a message | compiler (`Step(ctx, Cause, …)`: only a `Reaction` is a `Cause`; `StepResult[T proto.Message]`). A nil `Cause`, a zero `Reaction{}` and `StepResult[proto.Message]` compile, and panic when called |
 | A relay publishes something that is not a stream type, or with something that is not a Publisher; a reactor's handler given to a relay | compiler (`Publish(*Relay, ...Exposed)`, `NewRelay(app, name, publish.Publisher)`, `React(*Reactor, …)`) |
 | A Redis stream's length given to the Kafka publisher, or a lease's or signal's option to the Redis publisher | compiler (`urdrredis.WithMaxLen` is `publish/redis`'s `Option`; `kafka.New` takes none) |
 | A subscription exposes something that is not a stream type, or authorizes with a check leaving a denial and an outage alike | compiler (`Exposed`, `Authorized(Exposed, func(context.Context) *connect.Error)`) |
@@ -2613,14 +2728,14 @@ with `coord/redis`; `publish`, publishing the events to a broker, with
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `Procedures`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `ExecuteWith`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `OnBatch`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor` (`Err`, `SkipFailed`, `Skipped`, `Retry`, `Pause`, `Resume`), `WithPartitions`, `WithGiveUpAfter`, `WithNewEventsOnly`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose`, `Authorized`; `Relay` (`Err`, `SkipFailed`, `Skipped`, `Retry`, `Pause`, `Resume`), `NewRelay`, `Publish` |
+| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `Procedures`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `ExecuteWith`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `OnBatch`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor` (`Err`, `SkipFailed`, `Skipped`, `Retry`, `Pause`, `Resume`), `WithPartitions`, `WithGiveUpAfter`, `WithNewEventsOnly`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`, `Step`, `StepResult`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose`, `Authorized`; `Relay` (`Err`, `SkipFailed`, `Skipped`, `Retry`, `Pause`, `Resume`), `NewRelay`, `Publish` |
 | `github.com/mashiro/urdr/store` | The adapter contract, the database that holds the events: `Store`, its components (`Database`, `Events`, `Log`, `Followers`, `Rebuild`, `Overview`, `Timers`, `RequestQueue`, `Notices`) and the types they exchange, `Collect`; and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
 | `github.com/mashiro/urdr/coord` | What an adapter may take from another service: `Signal` and `Leases` with `Lease`, and `Notice` (`NoticeListening`, `NoticeEvents`, …) with `ParseNotice`. They cost latency or work done twice when they fail, never correctness |
 | `github.com/mashiro/urdr/publish` | What a relay publishes with (§7): `Publisher`, `Message`, `Header`, and the headers' names (`HeaderID`, `HeaderStreamType`, `HeaderEvent`, `HeaderTraceparent`). Publishing is at least once, a stream's events in order |
 | `github.com/mashiro/urdr/store/storetest` | The adapter contract's tests, which every adapter's tests run (§13): `TestStore`, `Harness` |
 | `github.com/mashiro/urdr/coord/coordtest` | A Signal's and Leases' tests (`TestSignal`, `TestLeases`), and, for testing what is given them (§13), ones that work in the test's memory (`Hub`) and the ones that fail: `LostSignal`, `DownSignal`, `SharedLeases`, `DownLeases`, `HeldLeases`, `RevokedLeases`, `ErrDown` |
 | `github.com/mashiro/urdr/publish/publishtest` | A Publisher's tests (§7): `TestPublisher`, `Broker` |
-| `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `WithActor`, `WithIDs`, `React`, `Reacted`, `ReactOption`, `Rejecting`, `Sent`, `ThenSent`, `Scheduled`, `Canceled`, `Run`, `RunContext`, `Settle` |
+| `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `WithActor`, `WithIDs`, `React`, `Reacted`, `ReactOption`, `Rejecting`, `Recorded`, `RecordedResult`, `Sent`, `ThenSent`, `Scheduled`, `Canceled`, `Run`, `RunContext`, `Settle` |
 | `github.com/mashiro/urdr/httpjson` | Calling commands and queries from another web framework's handler over plain HTTP with JSON, as a Connect server answers them (§10): `Handle`, `HandleQuery`, `Status`, `MaxBytes` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode`, `IdempotencyKey` |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
@@ -2655,7 +2770,8 @@ and `otel` only when it wants the OpenTelemetry SDK set up for it (§9).
 What a database adapter implements: the `store.Store` interface (not used by
 application developers, who only pass an adapter to `urdr.New`), made of
 one interface for each component: `Database`, `Events`, `Log`, `Followers`,
-`Rebuild`, `Overview`, `Timers`, `RequestQueue` and `Notices`. It is a public
+`Steps`, `Rebuild`, `Overview`, `Timers`, `RequestQueue` and `Notices`. It
+is a public
 package so that adapters for other databases can live outside this module.
 An adapter for a SQL database with concurrent writers need not implement
 it: `store/sql` does, for a `Dialect` ("The default adapter" below).
@@ -2766,6 +2882,20 @@ it: `store/sql` does, for a `Dialect` ("The default adapter" below).
   default adapter, whose statements that record return nothing), and at
   the latest when the batch is done. The reactions done by then stay
   recorded. `Paused` lists the paused reactors, for `Status`.
+- Keep the steps of reactions (`Steps`): the ones recorded for a
+  reactor's reaction to an event, by the reactor's name (not a
+  partition's), the event's position and the step's name (of at most
+  `store.MaxStepName` characters, which urdr checks), each with the
+  full name of its result's message and the result. Record one in a
+  transaction of the adapter's own, leaving one that is recorded as it
+  is and returning it, so that of the processes recording a step at once
+  the first one's stays (`RecordStep`: one statement when no other
+  process recorded it). Forget an event's steps of a reactor in a
+  transaction given (`ForgetSteps`), the reactor's: the one that records
+  its position past the event, or that forgets a skip. `Delete` deletes
+  the steps of the stream's events, and `RetryReaction` those of a
+  deleted stream's event that it only forgets. Nothing else forgets
+  steps: not a skip, a pause, a `Seed` or a failure.
 - Move a reactor onto its partitions' names (`Seed`), from the earliest
   position of the names it had; or, when it is asked to start a reactor
   nothing is recorded for at the new events only (`WithNewEventsOnly`),
@@ -2841,7 +2971,11 @@ contract says, grouped by component
 (`go test -run 'TestStore/Timers/TheLastTimerChangeWins'`): versions that
 are compared and set and concurrent appends of which one wins, command
 outcomes recorded once, the log's order, a late commit that is not passed
-over, positions that move only forward, failures, retries and skips, a
+over, positions that move only forward, failures, retries and skips,
+a reaction's steps of which the first recorded stays, also when several
+are recorded at once, and which are forgotten with the reactor's
+position or not at all, kept for a skipped event until its retry
+forgets them, and deleted with their stream, a
 paused reactor that reads nothing until it is resumed, in any process,
 stops a batch it was reacting to, also when another process paused it
 and under a lease, and has no failure recorded, a skip that takes turns
@@ -3080,7 +3214,8 @@ the registration returns the database's error.
 | A projection's or reactor's name, with `#` and the partition's number for a reactor in partitions | 255 |
 | A command id (`WithCommandID`, `ExecuteWith`'s id, a scheduled command's id) | 764 (768 with the `app/` urdr puts before it) |
 | A reactor's timer: the reactor's name, the command's full name and the timer's id together | 766 (768 with the two `/` between them) |
-| A command's or event union's full name | 512 |
+| A step's name (`urdr.Step`) | 500, on every adapter: urdr refuses a longer one before the step runs |
+| A command's or event union's full name, or that of a step's result | 512 |
 | An event's case name, a trace context | 255 |
 | A snapshot's state version (`SnapshotEvery`) | 64 |
 | A correlation id, an actor | 65,535 bytes |

@@ -148,6 +148,12 @@ message ContendedDepositRequest {
   int64 amount = 2;
 }
 
+// What a payment service returns for a charge: the result of a
+// reaction's step.
+message Receipt {
+  string id = 1;
+}
+
 message AccountEvent {
   option (urdr.v1.events) = true;
 

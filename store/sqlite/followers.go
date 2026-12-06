@@ -13,6 +13,10 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
+// errMoved is a reactor's position having moved since its events were
+// read: another process reacted to them.
+var errMoved = errors.New("sqlite: another process moved the position")
+
 // Advance implements store.Store. Positions are in commit order, so reading
 // after the projection's position never passes over an event, and none is
 // ever held back.
@@ -65,7 +69,7 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, versi
 // write lock. It is exclusive within the process; another process on the
 // same file (not the intended use) may react to the same events, and then
 // only the first to finish moves the position, since it moves only from
-// where it was read (what the reactions wrote is kept either way).
+// where it was read, and the other's write is rolled back.
 //
 // Whether the reactor is paused is read with its position: before the
 // events are read, and in each transaction that records a position, after
@@ -101,7 +105,6 @@ func (s *Store) React(ctx context.Context, reactor, partition string, limit int,
 		if n == 0 {
 			return read, done, false, paused, rerr
 		}
-		moved := false
 		// Recorded even when ctx ends, as the process stops: the reactions
 		// are done.
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.RecordTimeout)
@@ -117,18 +120,19 @@ func (s *Store) React(ctx context.Context, reactor, partition string, limit int,
 			}
 			paused = p
 			if at != from {
-				moved = true // another process reacted to them meanwhile
-				return nil
+				// Another process reacted to them meanwhile: what write
+				// did is rolled back.
+				return errMoved
 			}
 			from = int64(records[done+n-1].Position)
 			return s.setPosition(ctx, tx, partition, records[done+n-1].Position)
 		})
 		cancel()
+		if errors.Is(err, errMoved) {
+			return read, done, false, paused, rerr
+		}
 		if err != nil {
 			return read, done, false, paused, err
-		}
-		if moved {
-			return read, done, false, paused, rerr
 		}
 		done += n
 		if rerr != nil || paused {
@@ -168,6 +172,9 @@ func (s *Store) RetryReaction(ctx context.Context, name string, position uint64,
 	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := s.on(tx).ExecContext(ctx, `DELETE FROM urdr_skipped WHERE name = ? AND position = ?`, name, int64(position)); err != nil {
 			return err
+		}
+		if len(records) == 0 {
+			return s.ForgetSteps(ctx, tx, name, position)
 		}
 		if write == nil {
 			return nil

@@ -134,6 +134,26 @@ CREATE TABLE IF NOT EXISTS urdr_skipped (
     PRIMARY KEY (name, position)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_bin;
 
+-- The steps of reactions that are done (urdr.Step): what each returned,
+-- for the reaction to go on after it when it runs again for the event.
+-- The rows of an event are deleted when its reaction has succeeded. recorded_at is in Unix microseconds.
+CREATE TABLE IF NOT EXISTS urdr_steps (
+    -- The reactor's name, whatever its partitions.
+    reactor VARCHAR(255) NOT NULL,
+    -- The position of the event reacted to.
+    position BIGINT NOT NULL,
+    name VARCHAR(500) NOT NULL,
+    -- The full name of the result's message and the result in binary
+    -- protobuf; both empty for a step with no result.
+    type VARCHAR(512) NOT NULL,
+    data LONGBLOB NOT NULL,
+    recorded_at BIGINT NOT NULL,
+    PRIMARY KEY (reactor, position, name),
+    -- Deleting a stream deletes the steps of its events by their
+    -- positions.
+    KEY urdr_steps_position (position)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_bin;
+
 -- What a projection or reactor partition fails on: an event it stopped
 -- on (until resumed), or one it retries. Recording a position at or past
 -- the event forgets it.
