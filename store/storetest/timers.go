@@ -198,7 +198,7 @@ var timersTests = map[string]func(*env){
 	},
 
 	// A command put off waits a second, then twice as long each time it
-	// is put off again, and does not hold up the others.
+	// is put off again, up to an hour, and does not hold up the others.
 	"APutOffCommandWaitsAndDoesNotHoldUpTheOthers": func(e *env) {
 		past := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
 		e.schedule(command("failing", past))
@@ -208,38 +208,38 @@ var timersTests = map[string]func(*env){
 		}
 		e.schedule(command("fine", past))
 		// putOff puts the command off and checks that it then waits for
-		// the delay: counted from some time during the call, by the
-		// clock of the test, which the database's may differ from a
-		// little.
-		const skew = 250 * time.Millisecond
+		// the delay, by what Due says of the next command then: the
+		// delay, less the time since PutOff, both by the database's
+		// clock, which the test's may differ from. It returns what was
+		// due meanwhile.
+		const rounding = time.Millisecond
 		attempts := 0
-		putOff := func(sc store.Scheduled, delay time.Duration) {
+		putOff := func(sc store.Scheduled, delay time.Duration) []store.Scheduled {
 			e.Helper()
 			before := time.Now()
 			if err := e.s.PutOff(e.ctx, sc); err != nil {
 				e.Fatalf("PutOff: %v", err)
 			}
-			after := time.Now()
+			due, next, err := e.s.Due(e.ctx, 10)
+			if err != nil {
+				e.Fatalf("Due: %v", err)
+			}
+			elapsed := time.Since(before)
 			attempts++
 			all := e.schedules(store.ScheduleFilter{Command: sc.Command})
 			i := slices.IndexFunc(all, func(s store.Scheduled) bool { return s.Key == sc.Key })
 			if i < 0 || all[i].Attempts != attempts || !all[i].Due.Equal(past) {
 				e.Fatalf("schedules = %+v, want %s put off %d times, due as it was", all, sc.Key, attempts)
 			}
-			if least, most := all[i].Next.Sub(after), all[i].Next.Sub(before); delay < least-skew || delay > most+skew {
-				e.Errorf("put off %d times, the command waits between %v and %v, want %v", attempts, least, most, delay)
+			if next < delay-elapsed-rounding || next > delay+rounding {
+				e.Errorf("put off %d times, the command is due in %v, %v after it was put off at most; want it to wait %v",
+					attempts, next, elapsed, delay)
 			}
+			return due
 		}
-		putOff(failing[0], time.Second)
-		due, next, err := e.s.Due(e.ctx, 10)
-		if err != nil {
-			e.Fatal(err)
-		}
+		due := putOff(failing[0], time.Second)
 		if !slices.Equal(keys(due), []string{"fine"}) {
 			e.Fatalf("due = %v, want only the command not put off", keys(due))
-		}
-		if next <= 0 || next > time.Second+skew {
-			e.Errorf("next due in %v, want the put-off command within its second", next)
 		}
 		if err := e.s.Done(e.ctx, due[0]); err != nil {
 			e.Fatalf("Done: %v", err)
@@ -248,17 +248,18 @@ var timersTests = map[string]func(*env){
 			e.Skip("the adapter's tests cannot make a delay run out (Harness.Lapse)")
 		}
 		// It is due again once the delay has passed, which the test
-		// does not wait for, and waits twice as long each time.
-		for _, delay := range []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second} {
+		// does not wait for, and waits twice as long each time, until
+		// that is more than an hour: from the thirteenth time on it
+		// waits an hour.
+		for delay := 2 * time.Second; attempts < 15; delay = min(2*delay, time.Hour) {
 			e.h.Lapse()
 			again := e.due(10)
 			if len(again) != 1 || again[0].Key != "failing" {
 				e.Fatalf("due = %v, want the put-off command once its delay has passed", keys(again))
 			}
-			putOff(again[0], delay)
-		}
-		if _, next, err := e.s.Due(e.ctx, 10); err != nil || next <= 0 || next > 8*time.Second+skew {
-			e.Errorf("next due in %v, %v; want the put-off command within its eight seconds", next, err)
+			if due := putOff(again[0], delay); len(due) != 0 {
+				e.Fatalf("due = %v, want nothing while the command waits", keys(due))
+			}
 		}
 	},
 

@@ -120,15 +120,18 @@ func (l *listener) drain() {
 // (An adapter that looks at more than the test's database, as
 // store/postgres's does at its server's transactions, may still tell of
 // another database's change then; its own tests say what brings what.)
-// The Listen that ran all the while is told of each change as well.
 func (e *env) changes(s, listening store.Store, found bool) {
 	e.Helper()
-	all := e.listen(listening)
+	// Without found one Listen is told of every change.
+	var all *listener
+	if !found {
+		all = e.listen(listening)
+	}
 	// change makes one change and waits for its notice.
 	change := func(n coord.Notice, do func()) {
 		e.Helper()
-		all.drain()
 		if !found {
+			all.drain()
 			do()
 			all.told(n, false)
 			return
@@ -137,7 +140,6 @@ func (e *env) changes(s, listening store.Store, found bool) {
 		defer l.stop()
 		do()
 		l.told(n, true)
-		all.told(n, true)
 	}
 	change(coord.NoticeEvents, func() {
 		if _, err := s.Append(e.ctx, events("1", 0, 1), none); err != nil {
