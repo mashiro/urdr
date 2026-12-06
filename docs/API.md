@@ -843,9 +843,11 @@ it honours the context's deadline, and a position with no event is
 `Await` looks at the projection's position in the database, then waits
 and looks again when a notice says a projection advanced. When the
 process that waits also runs the projection, and a round of it there
-reads the event meanwhile, `Await` waits for that round to end instead
-and looks no more: a round that recorded its events has passed them. A
-projection another process advances is found by the looks, as before.
+reads the event meanwhile, `Await` waits for that round to end instead.
+A round that recorded its events has passed them, and `Await` returns
+without another look; after a round that failed, or that another
+process got ahead of, it looks at the database again. A projection
+another process advances is found by the looks, as before.
 
 **Lists, a page at a time**: `urdr.Paginate` reads one page of a list
 ordered by a key that tells its items apart (keyset pagination), from the
@@ -1399,12 +1401,12 @@ long as the process.
 
 | Span | What it spans, and where it sits | Attributes |
 | --- | --- | --- |
-| `urdr.advance <name>` | one round of a background projection, a reactor partition or a relay partition that has events to read, under the name it records its position by (`ledger`, `mailer#0/4`): the lock or lease, the read, the handlers, recording the position, the commit. Linked to the commands that appended the events it read (up to 32). The `urdr.project` and `urdr.react` spans of its events stay the children of their commands and link to it; `urdr.publish` is its child, and so is an event's span whose command stored no trace context | `urdr.projection`, or `urdr.reactor` and `urdr.partition`; `urdr.events` (read), `urdr.position` (of the last one read), `urdr.held` (when committed events are held back); the event `urdr.notified` |
+| `urdr.advance <name>` | one round of a background projection, a reactor partition or a relay partition that has events to read, under the name it records its position by (`ledger`, `mailer#0/4`): the lock or lease, the read, the handlers, recording the position, the commit. Linked to the commands that appended the events it read (up to 32). The `urdr.project` and `urdr.react` spans of its events stay the children of their commands and link to it; `urdr.publish` is its child, and so is an event's span whose command stored no trace context | `urdr.projection`, or `urdr.reactor` and `urdr.partition`; `urdr.events` (read), `urdr.position` (of the last one read), `urdr.held` (when committed events are held back); the event `urdr.notified`, with `urdr.notices` and `urdr.waited` |
 | `urdr.sequence` | one round of the default adapter's sequencer (`store/sql`, `store/mysql`): the sequencing connection's guard, numbering the committed events, the commit. A child of the command when the process does not listen and sequences its own events as it commits | `urdr.events` (numbered) |
 | `urdr.sequence.bound`, `urdr.sequence.release` | the default adapter moving up the bound of the sequencer's low watermark (the round that then moves the watermark is its child), and giving the sequencing connection back to the pool with its limit (a child of `urdr.sequence` in a process that does not listen) | |
 | `urdr.notify` | one call of the adapter's Signal publishing notices (`store/postgres`'s `pg_notify`, `coord/redis`'s `PUBLISH`), linked to the spans whose changes it announces (up to 32). An adapter without a Signal (`store/sqlite`, the default adapter by itself) tells its own process without one | `urdr.notices` |
 | `urdr.lease.acquire`, `urdr.lease.release` | waiting for one of the `coord.Leases` given to an adapter, and releasing it: children of the round they are for, or of the `urdr.retry` or `urdr.skip` that waits for a reaction in progress | `urdr.lease`; `urdr.lease.held` (on `urdr.lease.acquire`: whether the lease was taken) |
-| `urdr.await <projection>` | `AwaitQuery` and `Background.Await` waiting for a projection: the looks at its position and the waits between them. A child of the request | `urdr.projection`, `urdr.position`, `urdr.polls` (looks at the database), `urdr.local` (when a round of the projection in this process told that it passed the event); the event `urdr.notified` |
+| `urdr.await <projection>` | `AwaitQuery` and `Background.Await` waiting for a projection: the looks at its position and the waits between them. A child of the request | `urdr.projection`, `urdr.position`, `urdr.polls` (looks at the database), `urdr.local` (when a round of the projection in this process told that it passed the event); the event `urdr.notified`, with `urdr.notices` |
 | `urdr.schedule` | running the scheduled commands a look found due: running each, then clearing it or putting it off. Each command's `urdr.scheduled` stays in the trace that scheduled it and links to it | `urdr.due` (commands) |
 | `urdr.request <kind> <name>` | running a request an operator made (a rebuild, a retry): the work, extending the claim meanwhile, recording how it ended. A request left to the processes that run the projection's version ends with the event `urdr.request.left`, before this process waits | `urdr.request` (its id), `urdr.request.kind`, `urdr.request.name`, `urdr.position` |
 | `urdr.migrate` | `App.Migrate`, in the span it was called in; the builds of new projections' tables are its children | |
@@ -1419,13 +1421,22 @@ long as the process.
 
 A notice arriving has no span: it would be a trace of one span for each
 notice. It is an event, `urdr.notified`, of the work it woke: of the
-`urdr.advance` of a round that began after it, and of a `urdr.await`
-that was waiting. The event has the time the notice reached the process
-and names it in `urdr.notices` (`events`, `advanced`, or `listening`
-when a look at the database found that something changed), so the time
-from the `urdr.notify` that published it to the work it woke shows on
-that work. A round or a wait that no notice woke (it had more to read at
-once, or checked again by the clock) has no such event.
+`urdr.advance` of the round that a wait for events ended with, and of a
+`urdr.await` that was waiting. The event names the notice in
+`urdr.notices`: `events`, `advanced`, or `listening` when one of
+`Listen`'s looks at the database found that something changed. When
+several notices came while the work waited, the event is the first of
+them, the one that woke it. A `urdr.await` has the event at the time the
+notice reached the process. A round's span starts after the notice
+came, and an event before its span's start is one some backends do not
+show, so `urdr.advance` has the event at its start, with the time from
+the notice reaching the process to that start in the event's
+`urdr.waited` (seconds). Either way the time from the `urdr.notify`
+that published the notice to the work it woke shows on that work. A
+round or a wait that no notice woke has no such event: a round that
+runs at once because the one before had more to read or failed,
+whatever notice came meanwhile, and a round or a look that checks again
+by the clock.
 
 A span fails (its status is an error, with the error recorded) when the
 work does. Work that looks for something to do and finds nothing leaves
@@ -1450,10 +1461,13 @@ check that is not traced, and the span starts after it:
   its lease every second, untraced;
 - `Listen`'s looks at the database (`store/postgres`'s snapshot every
   second, the default adapter's poll every 100 ms, `store/sqlite`'s
-  `PRAGMA data_version` every 200 ms) are not traced, and neither is
-  what they find: PostgreSQL's snapshot changes with any transaction on
-  the server, another database's too, so a span for it would be one a
-  second in an application with nothing to do;
+  `PRAGMA data_version` every 200 ms) are not traced, and what they
+  find has no span either: PostgreSQL's snapshot changes with any
+  transaction on the server, another database's too, so a span for it
+  would be one a second in an application with nothing to do. A look
+  that found a change tells the process `listening`, which shows only
+  as the `urdr.notified` event of a round it woke that had events to
+  read, or of a `urdr.await` it woke;
 - `urdr.schedule` and `urdr.request` start once the statement that claims
   due commands, or a request, returned one: they begin when it began, and
   it is not under them.

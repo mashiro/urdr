@@ -186,15 +186,19 @@ type Round struct {
 // read, so that the rounds that find none leave no span; since is when
 // the round began when that was before (the read that found the
 // events), or zero. The notice that woke the round (WithNotice) is an
-// event of the span.
+// event of the span, at the span's start, since it came before.
 func Advance(ctx context.Context, t *Tracer, kind Kind, name string, since time.Time) (context.Context, Round) {
 	spanName, opts := Named("urdr.advance", kind, name, true)
+	w, woken := ctx.Value(noticeKey{}).(told)
+	if woken && since.IsZero() {
+		since = time.Now()
+	}
 	if !since.IsZero() {
 		opts = append(opts, trace.WithTimestamp(since))
 	}
 	ctx, span := t.Start(ctx, spanName, opts...)
-	if w, ok := ctx.Value(noticeKey{}).(told); ok {
-		Notified(span, w.notice, w.at)
+	if woken {
+		Notified(span, w.notice, w.at, since)
 	}
 	return ctx, Round{span: span}
 }
@@ -264,11 +268,22 @@ func WithNotice(ctx context.Context, n coord.Notice, at time.Time) context.Conte
 // woke: the notice, at the time it came. A notice has no span of its
 // own, which would be a trace of one span for each; where it shows is on
 // the work it woke, after the "urdr.notify" that published it.
-func Notified(span trace.Span, n coord.Notice, at time.Time) {
+//
+// A span that started at the time start, after the notice came, has the
+// event at its start, since some backends do not show an event outside
+// its span, and the time from the notice to the start, in seconds, in
+// the event's "urdr.waited". Pass the zero time for a span the notice
+// came in.
+func Notified(span trace.Span, n coord.Notice, at, start time.Time) {
 	if !span.IsRecording() {
 		return
 	}
-	span.AddEvent("urdr.notified", trace.WithTimestamp(at), trace.WithAttributes(Notices([]coord.Notice{n})))
+	attrs := []attribute.KeyValue{Notices([]coord.Notice{n})}
+	if at.Before(start) {
+		attrs = append(attrs, attribute.Float64("urdr.waited", start.Sub(at).Seconds()))
+		at = start
+	}
+	span.AddEvent("urdr.notified", trace.WithTimestamp(at), trace.WithAttributes(attrs...))
 }
 
 // Links collects the spans that asked for work done later for them all,

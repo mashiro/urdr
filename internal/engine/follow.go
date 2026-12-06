@@ -266,19 +266,18 @@ func (e *Engine) backOff(ctx context.Context, name string, kind tracing.Kind, po
 // follow advances the named projection or reactor with step until ctx
 // ends; step reports whether there may be more to read at once. When it
 // fails on an event, failed decides whether to keep going; ok is called
-// after each success. step's ctx carries the notice that came since the
-// step before, for its round's span to name (tracing.WithNotice).
+// after each success. The ctx of a step that a notice woke carries the
+// notice, for its round's span to name (tracing.WithNotice): the first
+// one that came since the step before began. A step that runs for
+// another reason (the one before had more to read, failed, or the wait
+// ended by the clock) carries none.
 func (e *Engine) follow(ctx context.Context, name string, step func(context.Context) (more, held bool, err error), failed func(ApplyError) bool, ok func()) {
 	w := waiter{e: e}
-	seen := time.Now()
+	sctx := ctx
 	for {
-		woken := e.wake.wait()
-		sctx := ctx
-		if n, at := e.wake.told(); at.After(seen) {
-			seen = at
-			sctx = tracing.WithNotice(ctx, n, at)
-		}
+		woken, _ := e.wake.waitGen()
 		more, held, err := step(sctx)
+		sctx = ctx
 		if ctx.Err() != nil {
 			return
 		}
@@ -299,8 +298,11 @@ func (e *Engine) follow(ctx context.Context, name string, step func(context.Cont
 		if more {
 			continue
 		}
-		if !w.wait(ctx, woken, held) {
+		if !w.wait(ctx, woken.done, held) {
 			return
+		}
+		if n, at, ok := woken.told(); ok {
+			sctx = tracing.WithNotice(ctx, n, at)
 		}
 	}
 }
@@ -318,8 +320,18 @@ func (e *Engine) follow(ctx context.Context, name string, step func(context.Cont
 // When a round of the projection in this process reads the event while
 // Await waits, Await waits for that round to end instead of looking at
 // the database again: the round recording its events is the projection
-// passing them. What other processes' rounds pass, the looks find.
+// passing them. A round that ends without recording them tells nothing,
+// and Await looks at the database as before. What other processes'
+// rounds pass, the looks find.
 func (e *Engine) Await(ctx context.Context, name string, position uint64, stopped func() error) (err error) {
+	// A round that ended before the wait began says nothing of where the
+	// projection is now: it may have been rebuilt since. It is read before
+	// the span starts, so that a round that ends once the span shows is
+	// one the wait learns from.
+	before := e.rounds.of(name)
+	if before != nil && !before.ended() {
+		before = nil
+	}
 	spanName, opts := tracing.Named("urdr.await", tracing.KindProjection, name, false)
 	ctx, span := e.Tracer.Start(ctx, spanName, opts...)
 	polls, here := 0, false
@@ -332,28 +344,20 @@ func (e *Engine) Await(ctx context.Context, name string, position uint64, stoppe
 		}
 		tracing.End(span, err)
 	}()
-	// A round that ended before the wait began says nothing of where the
-	// projection is now: it may have been rebuilt since.
-	before := e.rounds.of(name)
-	if before != nil && !before.ended() {
-		before = nil
-	}
 	w := waiter{e: e}
-	seen := time.Now()
 	for {
-		woken := e.advanced.wait()
-		if span.IsRecording() {
-			if n, at := e.advanced.told(); at.After(seen) {
-				seen = at
-				tracing.Notified(span, n, at)
-			}
-		}
+		woken, _ := e.advanced.waitGen()
 		if err := stopped(); err != nil {
 			return err
 		}
-		if r := e.rounds.of(name); r != nil && r != before && r.passes(ctx, position) {
-			here = true
-			return nil
+		if r := e.rounds.of(name); r != nil && r != before {
+			if r.passes(ctx, position) {
+				here = true
+				return nil
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 		}
 		polls++
 		reached, err := e.Store.Reached(ctx, name, position)
@@ -361,8 +365,11 @@ func (e *Engine) Await(ctx context.Context, name string, position uint64, stoppe
 			return err
 		}
 		// Events this projection waits on may be held back too.
-		if !w.wait(ctx, woken, true) {
+		if !w.wait(ctx, woken.done, true) {
 			return ctx.Err()
+		}
+		if n, at, ok := woken.told(); ok {
+			tracing.Notified(span, n, at, time.Time{})
 		}
 	}
 }
@@ -390,7 +397,7 @@ func (e *Engine) Tail(ctx context.Context, after uint64, send func(store.Record)
 		if len(records) == BatchSize {
 			continue
 		}
-		if !w.wait(ctx, woken, held) {
+		if !w.wait(ctx, woken.done, held) {
 			return ctx.Err()
 		}
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/exaring/otelpgx"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -255,6 +256,24 @@ func TestANoticeIsAnEventOfTheWorkItWakes(t *testing.T) {
 	}
 	eventually(t, "a notice wakes a round of the projection", woken("urdr.advance ledger"))
 	eventually(t, "a notice wakes a query waiting for the projection", woken("urdr.await ledger"))
+	// The event is in its span: a round's, which began after the notice
+	// came, has it at its start, with how long the notice waited.
+	for _, name := range []string{"urdr.advance ledger", "urdr.await ledger"} {
+		for _, s := range tr.named(name) {
+			for _, e := range s.Events() {
+				if e.Name != "urdr.notified" {
+					continue
+				}
+				if e.Time.Before(s.StartTime()) || e.Time.After(s.EndTime()) {
+					t.Errorf("%s from %v to %v has urdr.notified at %v, want it in the span", name, s.StartTime(), s.EndTime(), e.Time)
+				}
+				waited := slices.IndexFunc(e.Attributes, func(kv attribute.KeyValue) bool { return kv.Key == "urdr.waited" })
+				if name == "urdr.advance ledger" && (waited < 0 || !e.Time.Equal(s.StartTime()) || e.Attributes[waited].Value.AsFloat64() <= 0) {
+					t.Errorf("the round's urdr.notified is at %v with %v, want it at the round's start %v with urdr.waited", e.Time, e.Attributes, s.StartTime())
+				}
+			}
+		}
+	}
 	// A notice has no span of its own.
 	if spans := tr.named("urdr.notified"); len(spans) > 0 {
 		t.Errorf("%d spans named urdr.notified, want none: a notice is an event of the work it wakes", len(spans))
