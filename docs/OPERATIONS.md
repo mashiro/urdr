@@ -111,7 +111,13 @@ Tests: `tests/outage_test.go` fails the database before and after a
 commit, fails recording a rejection, cuts a PostgreSQL connection inside a
 command's transaction, fails `Load` and
 handlers in requests, and fails `Load` in reactions and scheduled
-commands.
+commands. Each adapter's own tests hold what its database does:
+`store/sqlite/busy_test.go` holds SQLite's write lock on another
+connection while an append waits for it and fails, and
+`store/mysql/mysql_test.go` kills the session of an append's
+transaction; both check that nothing is stored and that the store
+appends afterwards. The put-off's delays are in the adapters' contract
+(`store.Timers`' `PutOff`), which `store/storetest` checks.
 
 ### A Signal or Leases outside the database
 
