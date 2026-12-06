@@ -436,12 +436,12 @@ func TestARoundWithNothingToReadLeavesNoSpan(t *testing.T) {
 	s := tr.another()
 	s.Trace(tr.tp)
 	ctx := t.Context()
-	apply := func(context.Context, *sql.Tx, []store.Record) error { return nil }
+	apply := func(context.Context, *sql.Tx, []store.Record, *store.ProjectionVersion) error { return nil }
 	react := func(_ context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 		return len(records), nil, nil
 	}
 	// Nothing stored: neither round has anything to read.
-	if _, _, err := s.Advance(ctx, "ledger", 10, apply); err != nil {
+	if _, _, err := s.Advance(ctx, "ledger", 10, false, apply); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, _, err := s.React(ctx, "bonus", 10, react); err != nil {
@@ -457,7 +457,7 @@ func TestARoundWithNothingToReadLeavesNoSpan(t *testing.T) {
 	// One round each reads the event, and the next finds nothing again.
 	for range 2 {
 		eventually(t, "the projection reads the event", func() bool {
-			_, _, err := s.Advance(ctx, "ledger", 10, apply)
+			_, _, err := s.Advance(ctx, "ledger", 10, false, apply)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -490,7 +490,8 @@ func TestARoundsSpanIsTheParentOfItsStatements(t *testing.T) {
 		t.Skip("the statements are recorded with otelpgx, on the adapters that run on a pgx pool")
 	}
 	tr := newTracedOn(t, sqlTraced)
-	ledger := urdr.NewBackground(tr.app, "ledger")
+	// With a schema, so that its rounds check the version of its tables.
+	ledger := urdr.NewBackground(tr.app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
 	urdr.On(ledger, tr.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
 	urdr.React(urdr.NewReactor(tr.app, "bonus"), tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error { return nil })
 	tr.migrate(t)
@@ -520,8 +521,18 @@ func TestARoundsSpanIsTheParentOfItsStatements(t *testing.T) {
 	for _, name := range names {
 		round := tr.spanWhere(t, name, at)
 		// The lock or lease, the read, and what records the position.
-		if got := statements(round); len(got) < 2 {
+		got := statements(round)
+		if len(got) < 2 {
 			t.Errorf("%s is the parent of the statements %q, want those of its round", name, got)
+		}
+		if storeKind() == "" && name == "urdr.advance ledger" {
+			// The lock, the version of the tables and the read are sent
+			// together: the round takes four round trips, and its
+			// handlers'.
+			got = slices.DeleteFunc(got, func(name string) bool { return name == "pool.acquire" })
+			if want := []string{"BEGIN", "batch start", "WITH", "COMMIT"}; !slices.Equal(got, want) {
+				t.Errorf("%s is the parent of the statements %q, want %q", name, got, want)
+			}
 		}
 	}
 	if migrate := tr.span(t, "urdr.migrate"); len(statements(migrate)) == 0 {
@@ -650,7 +661,8 @@ func TestAnIdleAppsStatementsAreNotUnderTheSpanRunWasCalledIn(t *testing.T) {
 			cfg.ConnConfig.Tracer = statements
 		}}
 	})
-	ledger := urdr.NewBackground(tr.app, "ledger")
+	// With a schema, so that its rounds check the version of its tables.
+	ledger := urdr.NewBackground(tr.app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
 	urdr.On(ledger, tr.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
 	urdr.React(urdr.NewReactor(tr.app, "bonus"), tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error { return nil })
 	tr.migrate(t)

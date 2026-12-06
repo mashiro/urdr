@@ -40,6 +40,14 @@ func write(stream string, expected uint64) store.Append {
 
 func none(context.Context, *sql.Tx, []store.Record) error { return nil }
 
+// versionless is apply as Advance takes it, for a projection without a
+// version.
+func versionless(apply func(context.Context, *sql.Tx, []store.Record) error) store.AdvanceFunc {
+	return func(ctx context.Context, tx *sql.Tx, records []store.Record, _ *store.ProjectionVersion) error {
+		return apply(ctx, tx, records)
+	}
+}
+
 func count(t *testing.T, s *mysql.Store, query string, args ...any) int {
 	t.Helper()
 	var n int
@@ -236,7 +244,7 @@ func TestMigrateWithPrimaryKeysRequired(t *testing.T) {
 	if err := s.Reset(ctx, "ledger", []string{"ledger"}, resetLedger(&store.ProjectionVersion{Version: 1, Digest: "one"}, s)); err != nil {
 		t.Fatal(err)
 	}
-	if n, _, err := s.Advance(ctx, "ledger", 10, fillLedger(1)); err != nil || n != 1 {
+	if n, _, err := s.Advance(ctx, "ledger", 10, false, versionless(fillLedger(1))); err != nil || n != 1 {
 		t.Fatalf("Advance = %d, %v", n, err)
 	}
 }
@@ -391,7 +399,7 @@ func TestResetStartsTheProjectionOver(t *testing.T) {
 	if err := s.Reset(ctx, "ledger", tables, resetLedger(nil, s)); err != nil {
 		t.Fatal(err)
 	}
-	if n, _, err := s.Advance(ctx, "ledger", 10, fillLedger(1)); err != nil || n != 2 {
+	if n, _, err := s.Advance(ctx, "ledger", 10, false, versionless(fillLedger(1))); err != nil || n != 2 {
 		t.Fatalf("Advance = %d, %v", n, err)
 	}
 	if err := s.Reset(ctx, "ledger", tables, resetLedger(nil, s)); err != nil {
@@ -403,7 +411,7 @@ func TestResetStartsTheProjectionOver(t *testing.T) {
 	if p, err := s.Progress(ctx, "ledger"); err != nil || p.Position != 0 || p.Behind != 2 {
 		t.Fatalf("progress = %+v, %v; want it started over", p, err)
 	}
-	if n, _, err := s.Advance(ctx, "ledger", 10, fillLedger(2)); err != nil || n != 2 {
+	if n, _, err := s.Advance(ctx, "ledger", 10, false, versionless(fillLedger(2))); err != nil || n != 2 {
 		t.Fatalf("Advance = %d, %v", n, err)
 	}
 	if n := count(t, s, `SELECT count(*) FROM ledger WHERE generation = 2`); n != 2 {
@@ -427,7 +435,7 @@ func TestWhatARebuildLeftIsFinished(t *testing.T) {
 	if err := s.Replay(ctx, "ledger", []string{"account"}, tables, resetLedger(&store.ProjectionVersion{Version: 1, Digest: "one"}, s), fillLedger(1)); err != nil {
 		t.Fatal(err)
 	}
-	if n, _, err := s.Advance(ctx, "ledger", 10, none); err != nil || n != 2 {
+	if n, _, err := s.Advance(ctx, "ledger", 10, false, versionless(none)); err != nil || n != 2 {
 		t.Fatalf("Advance = %d, %v", n, err)
 	}
 	leave := func(token string, swapped bool) {
@@ -466,7 +474,7 @@ func TestWhatARebuildLeftIsFinished(t *testing.T) {
 	if n := count(t, s, `SELECT count(*) FROM urdr_rebuilds`) + count(t, s, `SELECT count(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name LIKE 'urdr\_swapped\_%'`); n != 0 {
 		t.Fatalf("%d rows and marks left", n)
 	}
-	if n, _, err := s.Advance(ctx, "ledger", 10, none); err != nil || n != 2 {
+	if n, _, err := s.Advance(ctx, "ledger", 10, false, versionless(none)); err != nil || n != 2 {
 		t.Fatalf("Advance = %d, %v; want the events again", n, err)
 	}
 }
@@ -484,7 +492,7 @@ func built(t *testing.T) *mysql.Store {
 	if err := s.Reset(ctx, "ledger", []string{"ledger"}, resetLedger(&store.ProjectionVersion{Version: 1, Digest: "one"}, s)); err != nil {
 		t.Fatal(err)
 	}
-	if n, _, err := s.Advance(ctx, "ledger", 10, fillLedger(1)); err != nil || n != 2 {
+	if n, _, err := s.Advance(ctx, "ledger", 10, false, versionless(fillLedger(1))); err != nil || n != 2 {
 		t.Fatalf("Advance = %d, %v", n, err)
 	}
 	return s
@@ -596,7 +604,7 @@ func TestACancelledSwapHappensWholeOrNotAtAll(t *testing.T) {
 	}
 	// The projection goes on, from wherever it is.
 	for {
-		n, busy, err := s.Advance(ctx, "ledger", 10, fillLedger(2))
+		n, busy, err := s.Advance(ctx, "ledger", 10, false, versionless(fillLedger(2)))
 		if err != nil || busy {
 			t.Fatalf("Advance = %d, busy %v, %v", n, busy, err)
 		}
@@ -620,7 +628,7 @@ func TestAResetWaitsForTheBatchBeingApplied(t *testing.T) {
 		t.Fatal(err)
 	}
 	reset := make(chan error, 1)
-	n, _, err := s.Advance(ctx, "ledger", 10, func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+	n, _, err := s.Advance(ctx, "ledger", 10, false, func(ctx context.Context, tx *sql.Tx, records []store.Record, _ *store.ProjectionVersion) error {
 		// The projection's row is locked, and nothing is written yet.
 		go func() {
 			reset <- s.Reset(ctx, "ledger", []string{"ledger"}, resetLedger(&store.ProjectionVersion{Version: 2, Digest: "two"}, s))
@@ -656,7 +664,7 @@ func TestAResetWaitsForTheBatchBeingApplied(t *testing.T) {
 	rebuilt(t, s)
 	// From the first event, each one once: the ledger's key refuses a
 	// second row for a position.
-	if n, _, err := s.Advance(ctx, "ledger", 10, fillLedger(2)); err != nil || n != 3 {
+	if n, _, err := s.Advance(ctx, "ledger", 10, false, versionless(fillLedger(2))); err != nil || n != 3 {
 		t.Fatalf("Advance = %d, %v; want the 3 events again", n, err)
 	}
 	if n := count(t, s, `SELECT count(*) FROM ledger WHERE generation = 2`); n != 3 {
@@ -798,7 +806,7 @@ func TestAdvanceFindsTheRebuildRecordedWhileItWaited(t *testing.T) {
 	go func() {
 		var a advanced
 		a.rebuilds = -1
-		a.n, _, a.err = s.Advance(ctx, "ledger", 10, func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+		a.n, _, a.err = s.Advance(ctx, "ledger", 10, false, func(ctx context.Context, tx *sql.Tx, records []store.Record, _ *store.ProjectionVersion) error {
 			a.aerr = s.DB().QueryRowContext(ctx, `SELECT count(*) FROM urdr_rebuilds`).Scan(&a.rebuilds)
 			return fillLedger(1)(ctx, tx, records)
 		})
@@ -957,7 +965,7 @@ func TestARebuildWhoseLastAnswerWasLostIsDone(t *testing.T) {
 	if err := s.Reset(ctx, "ledger", []string{"ledger"}, resetLedger(&store.ProjectionVersion{Version: 1, Digest: "one"}, s)); err != nil {
 		t.Fatal(err)
 	}
-	if n, _, err := s.Advance(ctx, "ledger", 10, fillLedger(1)); err != nil || n != 2 {
+	if n, _, err := s.Advance(ctx, "ledger", 10, false, versionless(fillLedger(1))); err != nil || n != 2 {
 		t.Fatalf("Advance = %d, %v", n, err)
 	}
 	err = s.Reset(ctx, "ledger", []string{"ledger"}, func(ctx context.Context, tx *sql.Tx) error {

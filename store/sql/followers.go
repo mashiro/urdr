@@ -22,12 +22,12 @@ func followerLock(name string) string { return "urdr:follower:" + name }
 // row first, so that another process advancing it waits and then reads
 // after the place this one recorded; the place is still written
 // compare-and-set, from the seq the events were read after.
-func (s *Store) Advance(ctx context.Context, projection string, limit int, apply func(context.Context, *sql.Tx, []store.Record) error) (int, bool, error) {
+func (s *Store) Advance(ctx context.Context, projection string, limit int, versioned bool, apply store.AdvanceFunc) (int, bool, error) {
 	for {
 		if ok, err := s.ahead(ctx, projection); err != nil || !ok {
 			return 0, false, err
 		}
-		n, err := s.advance(ctx, projection, limit, apply)
+		n, err := s.advance(ctx, projection, limit, versioned, apply)
 		switch {
 		case errors.Is(err, errRebuilding):
 			// Its tables are being put in place: finish that when the
@@ -48,7 +48,7 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 
 // advance is one round of Advance, once there are events to read (unless
 // another process reads them first), in a span.
-func (s *Store) advance(ctx context.Context, projection string, limit int, apply func(context.Context, *sql.Tx, []store.Record) error) (n int, err error) {
+func (s *Store) advance(ctx context.Context, projection string, limit int, versioned bool, apply store.AdvanceFunc) (n int, err error) {
 	ctx, round := tracing.Advance(ctx, s.tracer, tracing.KindProjection, projection, time.Time{})
 	defer func() {
 		// Neither is the round failing: the tables are put in place and
@@ -65,7 +65,17 @@ func (s *Store) advance(ctx context.Context, projection string, limit int, apply
 		if err != nil {
 			return err
 		}
-		records, seqs, err := s.readAfter(ctx, tx, from, limit)
+		// The version is read with the events, once the row is locked:
+		// the tables stay in place, with the version recorded, until
+		// the transaction ends, since a rebuild waits for it.
+		var records []store.Record
+		var seqs []int64
+		var version *store.ProjectionVersion
+		if versioned {
+			records, seqs, version, err = s.readVersioned(ctx, tx, projection, from, limit)
+		} else {
+			records, seqs, err = s.readAfter(ctx, tx, from, limit)
+		}
 		if err != nil {
 			return err
 		}
@@ -74,7 +84,7 @@ func (s *Store) advance(ctx context.Context, projection string, limit int, apply
 		if n == 0 {
 			return nil
 		}
-		if err := apply(ctx, tx, records); err != nil {
+		if err := apply(ctx, tx, records, version); err != nil {
 			return err
 		}
 		resumed, err := s.setFollower(ctx, tx, projection, from, seqs[n-1], records[n-1].Position)

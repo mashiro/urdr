@@ -195,7 +195,7 @@ func TestListenTellsWhatChanged(t *testing.T) {
 	// A transaction running elsewhere on the server can hold the event back
 	// for a moment.
 	for {
-		n, _, err := s.Advance(ctx, "p", 10, func(context.Context, *sql.Tx, []store.Record) error { return nil })
+		n, _, err := s.Advance(ctx, "p", 10, false, func(context.Context, *sql.Tx, []store.Record, *store.ProjectionVersion) error { return nil })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -642,7 +642,7 @@ func TestEventsAreReadInTransactionIDOrderWhenTheIDsGainADigit(t *testing.T) {
 	// over for good.
 	var projected, reacted, replayed []uint64
 	for {
-		n, _, err := s.Advance(ctx, "projection", 3, func(_ context.Context, _ *sql.Tx, records []store.Record) error {
+		n, _, err := s.Advance(ctx, "projection", 3, false, func(_ context.Context, _ *sql.Tx, records []store.Record, _ *store.ProjectionVersion) error {
 			projected = append(projected, positions(records)...)
 			return nil
 		})

@@ -266,7 +266,7 @@ func TestAFailureOnAnEventPassedIsNotRecorded(t *testing.T) {
 	advance := func() {
 		t.Helper()
 		eventually(t, "the projection passes an event", func() bool {
-			n, _, err := s.Advance(ctx, "p", 1, func(context.Context, *sql.Tx, []store.Record) error { return nil })
+			n, _, err := s.Advance(ctx, "p", 1, false, func(context.Context, *sql.Tx, []store.Record, *store.ProjectionVersion) error { return nil })
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -70,16 +70,46 @@ func (s *Store) readAfter(ctx context.Context, q Querier, seq int64, limit int) 
 		return nil, nil, err
 	}
 	defer func() { _ = rows.Close() }()
+	var at int64
+	return scanAfter(rows, &at, &at)
+}
+
+// readVersioned is readAfter that also returns the version of the
+// projection's tables, or nil when none is recorded, as the statement
+// that reads the events sees it: each row carries it, so that it costs
+// no statement of its own. It is nil too when there is no event.
+func (s *Store) readVersioned(ctx context.Context, q Querier, projection string, seq int64, limit int) ([]store.Record, []int64, *store.ProjectionVersion, error) {
+	rows, err := s.query(ctx, q, `
+		SELECT (SELECT v.version FROM urdr_projection_versions v WHERE v.name = ?),
+		       (SELECT v.digest FROM urdr_projection_versions v WHERE v.name = ?),
+		       seq, `+recordColumns+`
+		FROM urdr_events WHERE seq > ? ORDER BY seq LIMIT ?`, projection, projection, seq, limit)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var version sql.NullInt64
+	var digest sql.NullString
+	var at int64
+	records, seqs, err := scanAfter(rows, &at, &version, &digest, &at)
+	if err != nil || !version.Valid {
+		return records, seqs, nil, err
+	}
+	return records, seqs, &store.ProjectionVersion{Version: version.Int64, Digest: digest.String}, nil
+}
+
+// scanAfter reads rows of the columns scanned into before, the last of
+// them the event's seq, scanned into seq, and then recordColumns.
+func scanAfter(rows *sql.Rows, seq *int64, before ...any) ([]store.Record, []int64, error) {
 	var records []store.Record
 	var seqs []int64
-	var at int64
-	sc := newRecordScanner(&at)
+	sc := newRecordScanner(before...)
 	for rows.Next() {
 		if err := sc.scan(rows); err != nil {
 			return nil, nil, err
 		}
 		records = append(records, sc.rec)
-		seqs = append(seqs, at)
+		seqs = append(seqs, *seq)
 	}
 	return records, seqs, rows.Err()
 }

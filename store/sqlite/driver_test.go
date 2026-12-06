@@ -106,7 +106,7 @@ func TestAWrappedDriverRunsTheStatementsInTheStoresSpans(t *testing.T) {
 		t.Fatal("a statement ran in a round's span before any round")
 	}
 
-	n, _, err := s.Advance(ctx, "ledger", 10, func(context.Context, *sql.Tx, []store.Record) error { return nil })
+	n, _, err := s.Advance(ctx, "ledger", 10, false, func(context.Context, *sql.Tx, []store.Record, *store.ProjectionVersion) error { return nil })
 	if err != nil || n != 1 {
 		t.Fatalf("Advance read %d events, %v, want 1", n, err)
 	}

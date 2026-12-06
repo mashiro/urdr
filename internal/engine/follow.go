@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"log/slog"
 	"sync"
@@ -47,27 +46,25 @@ type ApplyError struct {
 func (e ApplyError) Error() string { return e.Err.Error() }
 func (e ApplyError) Unwrap() error { return e.Err }
 
-// Apply applies a batch of events in a transaction.
-type Apply func(ctx context.Context, tx *sql.Tx, records []store.Record) error
-
 // Project runs a background projection until ctx ends or it fails on an
 // event: then it applies the events before that one and calls stop with
 // the event's position. A failure that is the database's for a while
 // (Store.IsTransient), or that the handler says is temporary
 // (Unavailable), is retried with backoff instead, after the events before
 // it are applied; setErr is given the error being retried and its event's
-// position, then nil.
-func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop, setErr func(uint64, error)) {
+// position, then nil. With versioned, apply is passed the version of the
+// projection's tables the database holds (store.AdvanceFunc).
+func (e *Engine) Project(ctx context.Context, name string, versioned bool, apply store.AdvanceFunc, stop, setErr func(uint64, error)) {
 	var backoff time.Duration
 	step := func(ctx context.Context) (bool, bool, error) {
-		n, held, err := e.Store.Advance(ctx, name, BatchSize, apply)
+		n, held, err := e.Store.Advance(ctx, name, BatchSize, versioned, apply)
 		return n == BatchSize, held, err
 	}
 	e.follow(ctx, name, step, func(ae ApplyError) bool {
 		// The batch rolled back; apply the events before the failing one,
 		// so that it is the next one (which SkipFailed skips).
 		if ae.Index > 0 {
-			if _, _, err := e.Store.Advance(ctx, name, ae.Index, apply); err != nil && ctx.Err() == nil && !e.Store.IsTransient(err) {
+			if _, _, err := e.Store.Advance(ctx, name, ae.Index, versioned, apply); err != nil && ctx.Err() == nil && !e.Store.IsTransient(err) {
 				slog.WarnContext(ctx, "urdr: applying the events before a failing one failed", "projection", name, "err", err)
 			}
 		}
@@ -79,7 +76,7 @@ func (e *Engine) Project(ctx context.Context, name string, apply Apply, stop, se
 			// projection stops on the one it fails on.
 			one, found := ApplyError{}, false
 			for range ae.Run {
-				_, _, err := e.Store.Advance(ctx, name, 1, apply)
+				_, _, err := e.Store.Advance(ctx, name, 1, versioned, apply)
 				if ctx.Err() != nil {
 					return false
 				}

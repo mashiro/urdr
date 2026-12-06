@@ -16,7 +16,7 @@ import (
 // Advance implements store.Store. Positions are in commit order, so reading
 // after the projection's position never passes over an event, and none is
 // ever held back.
-func (s *Store) Advance(ctx context.Context, projection string, limit int, apply func(context.Context, *sql.Tx, []store.Record) error) (n int, held bool, err error) {
+func (s *Store) Advance(ctx context.Context, projection string, limit int, versioned bool, apply store.AdvanceFunc) (n int, held bool, err error) {
 	// Checked first without the write lock: wakeups with nothing to read
 	// are common (every poll after a write), and the lock is the
 	// database's only one.
@@ -41,7 +41,17 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, apply
 		if n == 0 {
 			return nil
 		}
-		if err := apply(ctx, tx, records); err != nil {
+		var version *store.ProjectionVersion
+		if versioned {
+			v, ok, err := s.ProjectionVersion(ctx, tx, projection)
+			if err != nil {
+				return err
+			}
+			if ok {
+				version = &v
+			}
+		}
+		if err := apply(ctx, tx, records, version); err != nil {
 			return err
 		}
 		s.announce(ctx, coord.NoticeAdvanced)

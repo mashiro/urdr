@@ -31,12 +31,16 @@ func (s *Store) Reset(ctx context.Context, projection string, _ []string, reset 
 // ProjectionVersion implements store.Store.
 func (s *Store) ProjectionVersion(ctx context.Context, tx *sql.Tx, projection string) (store.ProjectionVersion, bool, error) {
 	var v store.ProjectionVersion
-	err := tx.QueryRowContext(ctx, `SELECT version, digest FROM urdr_projection_versions WHERE name = $1`, projection).Scan(&v.Version, &v.Digest)
+	err := tx.QueryRowContext(ctx, projectionVersionSQL, projection).Scan(&v.Version, &v.Digest)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.ProjectionVersion{}, false, nil
 	}
 	return v, err == nil, err
 }
+
+// projectionVersionSQL reads the version of the tables of the projection
+// named by $1.
+const projectionVersionSQL = `SELECT version, digest FROM urdr_projection_versions WHERE name = $1`
 
 // SetProjectionVersion implements store.Store.
 func (s *Store) SetProjectionVersion(ctx context.Context, tx *sql.Tx, projection string, v store.ProjectionVersion) error {

@@ -2412,7 +2412,9 @@ it: `store/sql` does, for a `Dialect` ("The default adapter" below).
 - Create urdr's tables, safely when several processes start at once, and
   pass the same transaction to the application; give the database to the
   application through `database/sql`. Read and record, in a transaction
-  given, the version of a projection's tables.
+  given, the version of a projection's tables, and pass it to what
+  applies a projection's events (`Advance`, when asked), read in the
+  round's transaction after its lock.
 - Take a tracer provider (`Trace`, which `urdr.New` calls when an
   extension set one; the global one otherwise) and start spans with it
   for the work no request's span is around, passing each span's context
@@ -2612,6 +2614,21 @@ gives statements that arrive so. The lock is a statement of its own
 because a statement sees the database as it was when it began: taken
 inside the position's statement, it would be waited for without seeing
 the failure its holder then records.
+
+A projection's round sends its first statements together in the same
+way on PostgreSQL: the transaction's advisory lock, the version of the
+projection's tables (for one with `WithSchema` or `WithVersion`) and
+the read of the events, in one round trip rather than three. They stay
+statements of their own, so the reads begin once the lock is held and
+see what the process that held it before recorded: its position and,
+after a rebuild, the version. A round is then four round trips and its
+handlers': `BEGIN`, those statements, the position, `COMMIT`. On the
+default adapter the statement that reads the events returns the version
+with them, after the one that locks the projection's row; `store/sqlite`
+reads it in a statement of its own, which is no round trip there. The
+application checks the version before the handlers run, so a process
+with another version of the projection than the database's still
+applies nothing.
 
 Tests: `tests/components_test.go` runs the application with a Signal
 that loses every notice and one that fails, with Leases that give every

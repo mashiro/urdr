@@ -148,14 +148,17 @@ type Followers interface {
 	// Advance, in one transaction and exclusively for the projection: reads
 	// up to limit events after the projection's position, passes them to
 	// apply, and records the new position. It never passes over an event
-	// whose transaction has not committed, so no event is skipped. It
+	// whose transaction has not committed, so no event is skipped. With
+	// versioned, apply is also passed the version of the projection's
+	// tables as ProjectionVersion would return it in the transaction, so
+	// that checking it costs the round no statement of its own. It
 	// returns how many events it read, and whether committed events are
 	// held back until an older transaction ends (which Listen may not
 	// announce); an error from apply is returned as is, with nothing
 	// recorded. Recording the position forgets the projection's failure
 	// (ReportFailure) unless the event it failed on is still ahead, and
 	// announces coord.NoticeResumed when the failure had stopped it.
-	Advance(ctx context.Context, projection string, limit int, apply func(context.Context, *sql.Tx, []Record) error) (n int, held bool, err error)
+	Advance(ctx context.Context, projection string, limit int, versioned bool, apply AdvanceFunc) (n int, held bool, err error)
 
 	// React, while the process holds the reactor's lease among the
 	// processes the adapter serves (one, for an adapter meant for one
@@ -434,6 +437,12 @@ type Notices interface {
 // with after its context ends, as the process stops: the reactions are
 // done, and repeating them is what recording avoids.
 const RecordTimeout = 5 * time.Second
+
+// AdvanceFunc applies the events Advance read, in its transaction.
+// version is the version of the projection's tables recorded
+// (SetProjectionVersion), or nil when none is; it is nil too when
+// Advance was not asked for it.
+type AdvanceFunc func(ctx context.Context, tx *sql.Tx, records []Record, version *ProjectionVersion) error
 
 // ReactFunc reacts to events read by React, returning how many of them it is
 // done with and what to write for them, or nil when there is nothing; with
