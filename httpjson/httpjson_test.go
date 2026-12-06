@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 
 	"connectrpc.com/connect/v2"
@@ -168,10 +170,21 @@ func TestHandleAnswersAsAConnectServerDoes(t *testing.T) {
 		t.Errorf("POST: %d %v, want 200 with version 7", got.status, got.body)
 	}
 
-	var gzipped bytes.Buffer
-	zw := gzip.NewWriter(&gzipped)
-	_, _ = zw.Write([]byte(ok))
-	_ = zw.Close()
+	gz := func(data []byte) string {
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		_, _ = zw.Write(data)
+		_ = zw.Close()
+		return buf.String()
+	}
+	gzipped := gz([]byte(ok))
+	bomb := gz(append([]byte(`{"cartId":"c1","sku":"`), bytes.Repeat([]byte("x"), httpjson.MaxBytes)...)) // over MaxBytes decompressed
+	random := make([]byte, httpjson.MaxBytes+1)                                                           // does not compress
+	_, _ = rand.NewChaCha8([32]byte{}).Read(random)
+	big := gz(random) // over MaxBytes compressed
+	if len(big) <= httpjson.MaxBytes {
+		t.Fatalf("the incompressible body compressed to %d bytes", len(big))
+	}
 	for _, c := range []struct {
 		name, method, contentType, body string
 		header                          []string
@@ -190,7 +203,12 @@ func TestHandleAnswersAsAConnectServerDoes(t *testing.T) {
 		{"HEAD", http.MethodHead, "", "", nil, 405},
 		{"PUT", http.MethodPut, "application/json", ok, nil, 405},
 		// A compressed body.
-		{"gzip", http.MethodPost, "application/json", gzipped.String(), []string{"Content-Encoding", "gzip"}, 200},
+		{"gzip", http.MethodPost, "application/json", gzipped, []string{"Content-Encoding", "gzip"}, 200},
+		{"zip bomb", http.MethodPost, "application/json", bomb, []string{"Content-Encoding", "gzip"}, 429},
+		{"big gzip", http.MethodPost, "application/json", big, []string{"Content-Encoding", "gzip"}, 429},
+		{"truncated gzip", http.MethodPost, "application/json", gzipped[:len(gzipped)-6], []string{"Content-Encoding", "gzip"}, 400},
+		{"bad gzip header", http.MethodPost, "application/json", "\x1f\x8bnot gzip at all", []string{"Content-Encoding", "gzip"}, 400},
+		{"empty gzip", http.MethodPost, "application/json", "", []string{"Content-Encoding", "gzip"}, 400},
 		{"brotli", http.MethodPost, "application/json", ok, []string{"Content-Encoding", "br"}, 501},
 	} {
 		want := send(t, c.method, overConnect, c.contentType, c.body, c.header...)
@@ -249,6 +267,11 @@ func TestHandleFillsTheRequestBeforeCheckingIt(t *testing.T) {
 	mux.HandleFunc("/carts/{id}/items/{sku}", func(w http.ResponseWriter, r *http.Request) {
 		httpjson.Handle(w, r, h, fill(r)...)
 	})
+	mux.HandleFunc("/twice/{id}/items/{sku}", func(w http.ResponseWriter, r *http.Request) {
+		httpjson.Handle(w, r, h, append(fill(r),
+			func(q *cartv1.AddItemRequest) { q.SetQuantity(5) },
+			func(q *cartv1.AddItemRequest) { q.SetQuantity(q.GetQuantity() * 2) })...)
+	})
 	mux.HandleFunc("/query/{id}/items/{sku}", func(w http.ResponseWriter, r *http.Request) {
 		httpjson.HandleQuery(w, r, h, fill(r)...)
 	})
@@ -268,6 +291,9 @@ func TestHandleFillsTheRequestBeforeCheckingIt(t *testing.T) {
 	}
 	if seen.GetCartId() != "c2" || seen.GetSku() != "pear" || seen.GetQuantity() != 3 {
 		t.Errorf("POST made %v, want c2, pear, 3", seen)
+	}
+	if got := send(t, http.MethodPost, ts.URL+"/twice/c2/items/pear", "application/json", `{}`); got.status != http.StatusOK || seen.GetQuantity() != 10 {
+		t.Errorf("POST with fills in order: %d %v (made %v), want 200 with quantity 10", got.status, got.body, seen)
 	}
 	got := send(t, http.MethodPost, ts.URL+"/carts/c3/items/pear", "application/json", `{"quantity":-1}`)
 	if got.status != http.StatusBadRequest || got.body["code"] != "invalid_argument" {
@@ -303,6 +329,66 @@ func TestHandleFillsTheRequestBeforeCheckingIt(t *testing.T) {
 	}
 	if seen != nil {
 		t.Errorf("a refused request was handled: %v", seen)
+	}
+	// A GET of unknown length: with a body, and without.
+	for _, c := range []struct {
+		body   string
+		status int
+	}{{`{"quantity":2}`, 415}, {"", 200}} {
+		req, err := http.NewRequest(http.MethodGet, ts.URL+"/query/c7/items/plum", io.NopCloser(strings.NewReader(c.body)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.ContentLength = -1
+		req.TransferEncoding = []string{"chunked"}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != c.status {
+			t.Errorf("a chunked GET with %q: %d, want %d", c.body, res.StatusCode, c.status)
+		}
+	}
+}
+
+// failingBody is a request body failing with err.
+type failingBody struct{ err error }
+
+func (b failingBody) Read([]byte) (int, error) { return 0, b.err }
+
+func TestHandleAnswersAFailedReadAsConnectDoes(t *testing.T) {
+	t.Parallel()
+	h := errorsBySKU(nil)
+	for _, c := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{os.ErrDeadlineExceeded, 504, "deadline_exceeded"},
+		{fmt.Errorf("read: %w", context.DeadlineExceeded), 504, "deadline_exceeded"},
+		{fmt.Errorf("read: %w", syscall.ECONNRESET), 499, "canceled"},
+		{errors.New("the network is on fire"), 500, "unknown"},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/items", io.NopCloser(failingBody{c.err}))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		httpjson.Handle(rec, req, h)
+		var body map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		if rec.Code != c.status || body["code"] != c.code {
+			t.Errorf("a read failing with %v: %d %v, want %d %s", c.err, rec.Code, body, c.status, c.code)
+		}
+	}
+	// The client went away: the request's context is canceled.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/items", io.NopCloser(failingBody{io.ErrUnexpectedEOF}))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	httpjson.Handle(rec, req, h)
+	if rec.Code != 499 {
+		t.Errorf("a read failing after the client left: %d %s, want 499", rec.Code, rec.Body)
 	}
 }
 

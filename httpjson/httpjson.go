@@ -12,7 +12,6 @@ package httpjson
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -22,16 +21,18 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"syscall"
 
 	"buf.build/go/protovalidate"
 	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connectgzip"
 	"connectrpc.com/connect/v2/connectproto"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
 )
 
-// MaxBytes is the largest request message Handle reads, after
+// MaxBytes is the largest request body Handle reads, before and after
 // decompressing it: Connect's default limit on a message.
 const MaxBytes = 4 << 20
 
@@ -43,14 +44,15 @@ var codec = connectproto.NewJSONCodec()
 // (urdr.Respond, or the generated Respond<Service><RPC>, makes one of a
 // command), as a Connect server answers the same request. It reads the
 // body as the request message's JSON (protojson, unknown fields ignored,
-// at most MaxBytes; gzip when Content-Encoding says so), sets fields with
-// the fill functions in order (from the path, say), checks the message
-// against its protovalidate rules, calls h with the request's context,
-// and writes the response message's JSON with 200. A failure is answered
-// with Status's status and Connect's JSON error ({"code": "not_found",
-// "message": "..."}, with its details), without the message where a
-// Connect server sends none: another service's error, and an error that
-// is not a *connect.Error.
+// at most MaxBytes; gzip when Content-Encoding says so, though a body
+// marked gzip that is not is read as it is, for a framework's middleware
+// that decompressed it), sets fields with the fill functions in order
+// (from the path, say), checks the message against its protovalidate
+// rules, calls h with the request's context, and writes the response
+// message's JSON with 200. A failure is answered with Status's status and
+// Connect's JSON error ({"code": "not_found", "message": "..."}, with its
+// details), without the message where a Connect server sends none: another
+// service's error, and an error that is not a *connect.Error.
 //
 // As Connect does, it answers another method 405, and a body sent as
 // anything but application/json (UTF-8) 415, so that a page of another
@@ -262,16 +264,8 @@ func read(w http.ResponseWriter, r *http.Request, msg proto.Message) error {
 	// A framework's middleware may have decompressed the body and left the
 	// header: JSON never begins with gzip's magic bytes.
 	if gzipped && bytes.HasPrefix(data, []byte{0x1f, 0x8b}) {
-		zr, err := gzip.NewReader(bytes.NewReader(data))
-		if err != nil {
-			return connect.Errorf(connect.CodeInvalidArgument, "decompress message: %s", err).WithCause(err)
-		}
-		data, err = io.ReadAll(io.LimitReader(zr, MaxBytes+1))
-		if err != nil {
-			return connect.Errorf(connect.CodeInvalidArgument, "decompress message: %s", err).WithCause(err)
-		}
-		if len(data) > MaxBytes {
-			return connect.Errorf(connect.CodeResourceExhausted, "message is larger than configured max %d", MaxBytes)
+		if data, err = decompress(data); err != nil {
+			return err
 		}
 	}
 	if err := codec.UnmarshalRead(r.Context(), bytes.NewReader(data), msg); err != nil {
@@ -280,12 +274,37 @@ func read(w http.ResponseWriter, r *http.Request, msg proto.Message) error {
 	return nil
 }
 
+// decompress decompresses a gzip body as a Connect server does, with its
+// error texts, to at most MaxBytes.
+func decompress(data []byte) ([]byte, error) {
+	zr, err := connectgzip.New().Decompress(bytes.NewReader(data))
+	if err != nil {
+		return nil, connect.Errorf(connect.CodeInvalidArgument, "get decompressor: %s", err).WithCause(err)
+	}
+	defer func() { _ = zr.Close() }()
+	out, err := io.ReadAll(io.LimitReader(zr, MaxBytes+1))
+	if err != nil {
+		return nil, connect.Errorf(connect.CodeInvalidArgument, "decompress: %s", err).WithCause(err)
+	}
+	if len(out) > MaxBytes {
+		return nil, connect.Errorf(connect.CodeResourceExhausted, "message is larger than configured max %d", MaxBytes)
+	}
+	return out, nil
+}
+
 // readFailure is a failure to read the request body, as Connect answers
-// it: a body over the limit is ResourceExhausted, one the client stopped
-// sending Canceled (or DeadlineExceeded), and any other Unknown.
+// it: a body over the limit is ResourceExhausted, one that timed out
+// DeadlineExceeded, one the client stopped sending Canceled, and any
+// other Unknown.
 func readFailure(r *http.Request, err error) error {
 	if mbe, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		return connect.Errorf(connect.CodeResourceExhausted, "message is larger than configured max %d", mbe.Limit)
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded):
+		return connect.NewError(connect.CodeDeadlineExceeded, err.Error()).WithCause(err)
+	case errors.Is(err, context.Canceled), errors.Is(err, syscall.EPIPE), errors.Is(err, syscall.ECONNRESET):
+		return connect.NewError(connect.CodeCanceled, err.Error()).WithCause(err)
 	}
 	switch ctxErr := r.Context().Err(); {
 	case errors.Is(ctxErr, context.Canceled):
