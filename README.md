@@ -33,17 +33,21 @@ subscriptions over Connect, and telemetry.
   partitions by stream.
 - **Subscriptions**: other services follow the events over a Connect
   streaming RPC, with a Go `subscriber` package doing the bookkeeping.
+- **Relays to a broker**: the same events published to Kafka
+  (`publish/kafka`) or a Redis stream (`publish/redis`), at least once
+  and each stream's in order, keyed by stream; another broker is one
+  method (`publish.Publisher`).
 - **Operations**: rebuilding, resuming and skipping projections, lag and
   health, an admin service with a web console (also served from the
   database alone, `admin.Serve`), and the `urdr` command calling it, gRPC server
   reflection, snapshots, stream
   history and deletion, and spans and metrics through OpenTelemetry, set
-  up by the `urdrotel` extension.
+  up by the `otel` extension.
 - **PostgreSQL, SQLite and MySQL** adapters behind one `store.Store`
-  contract, with a default adapter in portable SQL (`store/sqlstore`) for
+  contract, with a default adapter in portable SQL (`store/sql`) for
   other SQL databases. What tells the processes of a change, and what
   keeps a reactor to one process at a time, can be given to Redis
-  (`redisstore`); the database's transactions alone keep the data right,
+  (`coord/redis`); the database's transactions alone keep the data right,
   so a Redis outage only slows things down.
 - **Types over conventions**: generics carry the stream's state, event
   union, command and response, so most wiring mistakes are compile errors
@@ -167,25 +171,25 @@ protovalidate's `validate.proto` is kept in `proto/buf/validate`, so buf
 fetches nothing; the first run still needs network access to fetch Go
 modules.
 
-The tools (Go, buf, golangci-lint, k6, MySQL, Redis) are pinned in [mise.toml](mise.toml),
+The tools (Go, buf, golangci-lint, k6, MySQL, Redis, PostgreSQL) are pinned in [mise.toml](mise.toml),
 which also names the latest releases of
 [pgmem](https://github.com/shibukawa/pgmem) (PostgreSQL in memory, for the
 tests) and of the OpenTelemetry viewer
 [otelop](https://github.com/mashiro/otelop); `mise install` installs them,
 and `mise upgrade github:mashiro/otelop` updates otelop to a newer release.
-The benchmarks, the load test and the crash test need Docker for
-PostgreSQL. The `otelop-inspect` agent skill in
+The benchmarks, the load test and the crash test run on that PostgreSQL
+(`db:up`). The `otelop-inspect` agent skill in
 `.claude/skills` comes from otelop's repository (`skills-lock.json`);
 `npx skills update` updates it.
 
 | Task | What it does |
 | --- | --- |
 | `mise run check` | Every check below, in parallel |
-| `mise run test [packages]` | Runs the tests on PostgreSQL in memory (pgmem), then `./tests` again on SQLite, on the default adapter with PostgreSQL, on MySQL (a throwaway `mysqld`), and with `redisstore`'s Signal and Leases in place of the adapters' own (`URDR_TEST_STORE=postgres-redis`, `mysql-redis`; a throwaway `redis-server`) |
-| `mise run test:redis [stores]` | Only the part of `test` that needs Redis: `redisstore`'s tests, and `./tests` with `redisstore`'s Signal and Leases (`postgres-redis` and `mysql-redis`, or the stores named) |
-| `mise run bench [flags]` | Runs the benchmarks in `tests/bench_test.go` on the Docker PostgreSQL (`db:up`) and on SQLite (not part of `check`); flags go to `go test`, e.g. `-bench=Execute -count=6` |
-| `mise run load [postgres\|sqlite] [flags]` | Starts the example on a fresh database of the Docker PostgreSQL and on SQLite (or the one named) and load-tests it over HTTP with k6 (`tests/load/cart.js`; not part of `check`); flags go to `k6 run`, e.g. `-e VUS=1,16 -e DURATION=1m` |
-| `mise run crash [rounds]` | Kills the application again and again (50 times by default) while it runs commands, reactions and timers, on the Docker PostgreSQL (both adapters), on SQLite and on MySQL, then checks that nothing was lost or done twice (`tests/crash_load_test.go`; not part of `check`) |
+| `mise run test [packages]` | Runs the tests on PostgreSQL in memory (pgmem), then `./tests` again on SQLite, on the default adapter with PostgreSQL, on MySQL (a throwaway `mysqld`), and with `coord/redis`'s Signal and Leases in place of the adapters' own (`URDR_TEST_STORE=postgres-redis`, `mysql-redis`; a throwaway `redis-server`) |
+| `mise run test:redis [stores]` | Only the part of `test` that needs Redis: `coord/redis`'s tests, and `./tests` with `coord/redis`'s Signal and Leases (`postgres-redis` and `mysql-redis`, or the stores named) |
+| `mise run bench [flags]` | Runs the benchmarks in `tests/bench_test.go` on the PostgreSQL that `db:up` starts and on SQLite (not part of `check`); flags go to `go test`, e.g. `-bench=Execute -count=6` |
+| `mise run load [postgres\|sqlite] [flags]` | Starts the example on a fresh database of that PostgreSQL and on SQLite (or the one named) and load-tests it over HTTP with k6 (`tests/load/cart.js`; not part of `check`); flags go to `k6 run`, e.g. `-e VUS=1,16 -e DURATION=1m` |
+| `mise run crash [rounds]` | Kills the application again and again (50 times by default) while it runs commands, reactions and timers, on that PostgreSQL (both adapters), on SQLite and on MySQL, then checks that nothing was lost or done twice (`tests/crash_load_test.go`; not part of `check`) |
 | `mise run gen` | Writes `examples/starter` from `urdr new`'s templates, and generates the Go code from the protos (`buf generate`; the plugins run locally with `go tool`) |
 | `mise run gen:check` | Fails if the generated code is not what the protos generate, or `examples/starter` not what `urdr new` writes |
 | `mise run lint:go` | golangci-lint: vet, formatting, and exhaustive switches over event unions |
@@ -196,7 +200,7 @@ PostgreSQL. The `otelop-inspect` agent skill in
 | `mise run lint:tidy` | Fails if `mise run tidy` would change a file |
 | `mise run console:build` | Generates the web console's AdminService client and builds the console into `admin/dist` (Node, `npm ci`) |
 | `mise run console:check` | Fails if building the console again changes `admin/dist` or its client, or if it does not type-check |
-| `mise run db:up`, `mise run db:down` | Starts or removes the PostgreSQL that `bench`, `load` and `crash` use (`127.0.0.1:55432`, without fsync) |
+| `mise run db:up`, `mise run db:down` | Starts, or stops and removes, the PostgreSQL that `bench`, `load` and `crash` use (mise.toml's, on `127.0.0.1:55432`, without fsync; its data is in `$XDG_STATE_HOME/urdr/postgres`, by default `~/.local/state/urdr/postgres`) |
 
 To run the example on that database:
 
@@ -225,22 +229,28 @@ links no database driver.
 
 The repository is one Go module, `github.com/mashiro/urdr`, tagged
 `v0.x.y`. An application gets only the dependencies of the packages it
-imports: the database drivers, the Redis client and the OpenTelemetry
-SDK come with `postgres`, `sqlite`, `mysql`, `redisstore` and `urdrotel`,
-and stay out of an application that does not import them.
+imports: the database drivers, the Redis client, the Kafka client and
+the OpenTelemetry SDK come with `store/postgres`, `store/sqlite`,
+`store/mysql`, `coord/redis`, `publish/redis`, `publish/kafka` and
+`otel`, and stay out of an application that does not import them. A contract is a package, and its implementations are
+the packages under it, as `image/png` is under `image`.
 
 | Path | Contents |
 | --- | --- |
 | `*.go` | The `urdr` package: the API applications use |
-| `store/` | The adapter contract |
+| `store/` | The adapter contract: the database that holds the events |
+| `store/sql/` | The default adapter, in portable SQL for a dialect |
+| `store/postgres/` | The PostgreSQL adapter, with `postgrestest` for tests |
+| `store/mysql/` | The MySQL adapter (the default adapter with MySQL's dialect), with `mysqltest` for tests |
+| `store/sqlite/` | The SQLite adapter, with `sqlitetest` for tests |
+| `coord/` | The contract of what coordinates the processes: a Signal and Leases |
+| `coord/redis/` | A Signal and Leases on Redis for the adapters that take them, with `redistest` for tests |
+| `publish/` | The contract of what publishes the events to a message broker: a Publisher |
+| `publish/kafka/` | A Publisher to a Kafka topic |
+| `publish/redis/` | A Publisher to a Redis stream |
 | `urdrtest/` | Testing an application: `Decide`, `React`, `Run`, `Settle` |
 | `subscriber/` | Following an application's events from Go |
-| `postgres/` | The PostgreSQL adapter, with `pgtest` for tests |
-| `sqlite/` | The SQLite adapter, with `sqlitetest` for tests |
-| `store/sqlstore/` | The default adapter, in portable SQL for a dialect |
-| `mysql/` | The MySQL adapter (the default adapter with MySQL's dialect), with `mysqltest` for tests |
-| `redisstore/` | A Signal and Leases on Redis for the adapters that take them, with `redistest` for tests |
-| `urdrotel/` | The OpenTelemetry extension |
+| `otel/` | The OpenTelemetry extension |
 | `cmd/protoc-gen-urdr/` | The protoc plugin writing command wiring and event wrapping methods |
 | `admin/` | The web console, and the admin service from an application's database alone (`admin.Serve`) |
 | `admin/web/` | The console's source: SvelteKit and shadcn-svelte, built into `admin/dist` (committed, embedded) |

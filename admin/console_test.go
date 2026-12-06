@@ -11,7 +11,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/admin"
-	"github.com/mashiro/urdr/sqlite/sqlitetest"
+	"github.com/mashiro/urdr/store/sqlite/sqlitetest"
 )
 
 // get returns the response to a GET of the URL, with its body read.

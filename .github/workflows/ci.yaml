@@ -13,8 +13,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       # otelop, a viewer used while developing, is left out so that its
-      # releases cannot break CI.
-      MISE_DISABLE_TOOLS: github:mashiro/otelop
+      # releases cannot break CI, and PostgreSQL, which only bench, load
+      # and crash use, so that CI does not download it.
+      MISE_DISABLE_TOOLS: github:mashiro/otelop,postgres
     steps:
       - uses: actions/checkout@v7
       # Installs the tools pinned in mise.toml.
@@ -28,9 +29,11 @@ jobs:
       # saved once per dependency change would soon hold nothing. Each
       # push to main saves its caches under its own key; other runs
       # restore the newest one saved with the same dependencies and
-      # tools. The build cache holds test results too, so a run tests
-      # again only the packages whose code, or whose dependencies' code,
-      # changed since the saved run.
+      # tools, or after a dependency changed the newest with the same
+      # tools (Go's caches are keyed by content, so an older one is only
+      # less useful). The build cache holds test results too, so a run
+      # tests again only the packages whose code, or whose dependencies'
+      # code, changed since the saved run.
       - uses: actions/cache/restore@v6
         id: cache
         with:
@@ -41,6 +44,7 @@ jobs:
           key: ${{ runner.os }}-${{ steps.tools.outputs.hash }}-${{ hashFiles('go.mod', 'go.sum', 'admin/web/package-lock.json') }}-${{ github.sha }}
           restore-keys: |
             ${{ runner.os }}-${{ steps.tools.outputs.hash }}-${{ hashFiles('go.mod', 'go.sum', 'admin/web/package-lock.json') }}-
+            ${{ runner.os }}-${{ steps.tools.outputs.hash }}-
       # mise.toml's mysqld loads libaio, which the runner may not have.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libaio1t64
       # The tests start PostgreSQL in memory (pgmem), a throwaway mysqld

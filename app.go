@@ -84,6 +84,12 @@ func New(s store.Store, opts ...Option) *App {
 	}
 	a.extend()
 	a.telemetry = newTelemetry(a.tracerProvider, a.meterProvider)
+	// The background work's spans go where the App's do: the engine's,
+	// and the adapter's.
+	a.engine.Tracer = a.telemetry.tracer
+	if a.tracerProvider != nil {
+		s.Trace(a.tracerProvider)
+	}
 	a.observeStatus(a.telemetry.meter)
 	return a
 }
@@ -111,9 +117,11 @@ type versioned interface {
 // when the database holds a later version of a projection's tables than
 // the application, or the same version with another WithSchema. Tables
 // without a projection's WithSchema are the application's to create.
-func (a *App) Migrate(ctx context.Context) error {
+func (a *App) Migrate(ctx context.Context) (err error) {
+	ctx, end := a.telemetry.start(ctx, "urdr.migrate")
+	defer func() { end(err) }()
 	var stale []versioned
-	err := a.engine.Store.Migrate(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	err = a.engine.Store.Migrate(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		stale = stale[:0]
 		for _, p := range a.versioned {
 			ok, err := p.projectionTables().stale(ctx, tx)
@@ -142,8 +150,8 @@ func (a *App) DB() *sql.DB {
 	return a.engine.Store.DB()
 }
 
-// Follower is background work Run runs: a *Background, a *Reactor, or
-// Schedules.
+// Follower is background work Run runs: a *Background, a *Reactor, a
+// *Relay, or Schedules.
 type Follower interface {
 	follower()
 }
@@ -164,8 +172,8 @@ type runConfig struct {
 }
 
 // Only makes Run run the followers alone: the named background
-// projections and reactors, and the scheduled commands when Schedules is
-// among them. With none, Run runs nothing but still serves what the
+// projections, reactors and relays, and the scheduled commands when
+// Schedules is among them. With none, Run runs nothing but still serves what the
 // requests wait for (Await). What a process does not run, another may:
 // positions are the database's.
 func Only(followers ...Follower) RunOption {
@@ -194,10 +202,10 @@ func (c *runConfig) runs(f Follower) bool {
 	return (c.only == nil || c.only[f]) && !c.except[f]
 }
 
-// Run runs the background projections, the reactors and the scheduled
-// commands (all of them, or what Only and Except say, so that a process
-// serving requests and one doing the background work can be separate),
-// and purges expired command ids when a retention is set, until ctx ends.
+// Run runs the background projections, the reactors, the relays and the
+// scheduled commands (all of them, or what Only and Except say, so that a
+// process serving requests and one doing the background work can be
+// separate), and purges expired command ids when a retention is set, until ctx ends.
 // When it starts, and every ten minutes while it runs, it records what the
 // App registered in the database, for a console reading the database
 // alone. It runs the operators' requests
@@ -219,7 +227,7 @@ func (a *App) Run(ctx context.Context, opts ...RunOption) {
 		}
 	}
 	for _, r := range a.reactors {
-		if c.runs(r) {
+		if c.runs(r.asFollower()) {
 			followers = append(followers, r.runners()...)
 		}
 	}
@@ -229,8 +237,8 @@ func (a *App) Run(ctx context.Context, opts ...RunOption) {
 // checkPoolSize warns when the store's connection pool cannot serve Run:
 // listening holds one connection, running a request one and extending its
 // claim another, each background projection one, each reactor one plus
-// one for the commands its reactions send, and scheduled commands one;
-// requests need more on top.
+// one for the commands its reactions send, each relay one, and scheduled
+// commands one; requests need more on top.
 func (a *App) checkPoolSize(ctx context.Context, c *runConfig) {
 	sized, ok := a.engine.Store.(interface{ MaxConns() int })
 	if !ok {
@@ -246,7 +254,11 @@ func (a *App) checkPoolSize(ctx context.Context, c *runConfig) {
 		}
 	}
 	for _, r := range a.reactors {
-		if c.runs(r) {
+		switch {
+		case !c.runs(r.asFollower()):
+		case r.relay != nil:
+			need += r.partitions
+		default:
 			need += 2 * r.partitions
 		}
 	}

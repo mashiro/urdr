@@ -14,8 +14,8 @@ import (
 // Status is how an application's background work is doing.
 type Status struct {
 	// Projections are the background projections and Reactors the
-	// reactors, in the order they were registered; a partitioned reactor's
-	// partitions are each named "<reactor>#<i>/<n>".
+	// reactors and relays, in the order they were registered; a
+	// partitioned reactor's partitions are each named "<reactor>#<i>/<n>".
 	Projections []Progress
 	Reactors    []Progress
 	// Overdue counts the scheduled commands that are due and not yet run.
@@ -134,7 +134,11 @@ func (a *App) observeStatus(meter metric.Meter) {
 		}
 		ctx, cancel := context.WithTimeout(ctx, statusTimeout)
 		defer cancel()
+		// What the gauges read from the database, each time they are
+		// collected.
+		ctx, end := a.telemetry.startRoot(ctx, "urdr.observe")
 		s, err := a.Status(ctx)
+		end(err)
 		if err != nil {
 			return err
 		}

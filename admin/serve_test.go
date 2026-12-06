@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -15,8 +16,8 @@ import (
 	"github.com/mashiro/urdr/admin"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
-	"github.com/mashiro/urdr/sqlite/sqlitetest"
 	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/store/sqlite/sqlitetest"
 )
 
 // migrated returns a store on a migrated SQLite database, as an
@@ -44,33 +45,58 @@ func freeAddr(t *testing.T) string {
 
 // serve runs admin.Serve at a free loopback address until the returned
 // function is called, which returns what Serve returned, and waits until
-// it accepts connections.
+// it accepts connections. Another process can take freeAddr's port
+// before Serve listens on it (mise run test runs several test binaries
+// at once), so it tries other ports then.
 func serve(t *testing.T, s store.Store, opts ...admin.Option) (addr string, stop func() error) {
 	t.Helper()
-	addr = freeAddr(t)
 	ctx, cancel := context.WithCancel(t.Context())
-	served := make(chan error, 1)
-	go func() { served <- admin.Serve(ctx, addr, s, opts...) }()
 	t.Cleanup(cancel)
+	for {
+		addr = freeAddr(t)
+		served := make(chan error, 1)
+		go func() { served <- admin.Serve(ctx, addr, s, opts...) }()
+		if accepts(t, addr, served) {
+			return addr, func() error {
+				cancel()
+				return <-served
+			}
+		}
+	}
+}
+
+// accepts waits until something accepts connections at addr, and reports
+// false if Serve failed because the address was taken.
+func accepts(t *testing.T, addr string, served chan error) bool {
+	t.Helper()
+	failed := func(err error) bool {
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatalf("Serve returned %v before serving", err)
+		}
+		return false
+	}
 	for deadline := time.Now().Add(10 * time.Second); ; {
 		c, err := net.Dial("tcp", addr)
 		if err == nil {
 			_ = c.Close()
-			break
+			// What accepted may be another process's listener on the
+			// port, before Serve failed to listen on it.
+			select {
+			case err := <-served:
+				return failed(err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			return true
 		}
 		select {
 		case err := <-served:
-			t.Fatalf("Serve returned %v before serving", err)
+			return failed(err)
 		default:
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("Serve does not accept connections at %s: %v", addr, err)
 		}
 		time.Sleep(10 * time.Millisecond)
-	}
-	return addr, func() error {
-		cancel()
-		return <-served
 	}
 }
 

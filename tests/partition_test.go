@@ -10,12 +10,12 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/postgres/pgtest"
+	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
 // partitioned sizes a test's pool for Run with reactors in partitions,
 // and for two processes on it: each partition takes two connections.
-var partitioned = []pgtest.Option{pgtest.MaxConns(16)}
+var partitioned = []postgrestest.Option{postgrestest.MaxConns(16)}
 
 func TestAPartitionedReactorIsHeldUpOnlyInTheFailingPartition(t *testing.T) {
 	t.Parallel()

@@ -1,5 +1,5 @@
-// Package relay is what the adapters share for a store.Signal and
-// store.Leases given to them: publishing notices off the goroutine that
+// Package relay is what the adapters share for a coord.Signal and
+// coord.Leases given to them: publishing notices off the goroutine that
 // committed, listening for as long as the Signal can, and falling back to
 // the database's locks while the Leases fail.
 package relay
@@ -12,7 +12,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/mashiro/urdr/store"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/mashiro/urdr/coord"
+	"github.com/mashiro/urdr/internal/tracing"
 )
 
 // callTimeout bounds one call of a Signal or of Leases given to an
@@ -23,24 +27,33 @@ const callTimeout = time.Second
 // Sender publishes notices to a Signal soon, off the caller's goroutine:
 // the notices sent while one Publish runs go together in the next, each
 // kind once. A Publish that fails loses its notices, which the listeners
-// make up for the next time they look at the database.
+// make up for the next time they look at the database. Each Publish is in
+// a span, "urdr.notify", linked to the spans that sent its notices.
 type Sender struct {
-	Signal store.Signal
+	Signal coord.Signal
 	// Timeout bounds one Publish; callTimeout when it is zero.
 	Timeout time.Duration
+	// Tracer starts the spans; the global provider's when it is nil.
+	Tracer *tracing.Tracer
 
 	mu      sync.Mutex
-	unsent  []store.Notice
+	unsent  []coord.Notice
+	causes  tracing.Links
 	sending bool
 }
 
-// Send publishes the notices soon.
-func (s *Sender) Send(ns ...store.Notice) {
+// notifyOpts are how "urdr.notify" starts when it has no links.
+var notifyOpts = []trace.SpanStartOption{trace.WithSpanKind(trace.SpanKindProducer)}
+
+// Send publishes the notices soon. ctx is only looked at for the span
+// that made the change.
+func (s *Sender) Send(ctx context.Context, ns ...coord.Notice) {
 	if len(ns) == 0 {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.causes.Add(ctx)
 	for _, n := range ns {
 		if !slices.Contains(s.unsent, n) {
 			s.unsent = append(s.unsent, n)
@@ -63,13 +76,25 @@ func (s *Sender) send() {
 			s.mu.Unlock()
 			return
 		}
+		causes := s.causes.Take()
 		s.mu.Unlock()
 		timeout := s.Timeout
 		if timeout == 0 {
 			timeout = callTimeout
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		// Most notices are sent with no recording span around: the
+		// options are made only for the links there are.
+		opts := notifyOpts
+		if len(causes) > 0 {
+			opts = []trace.SpanStartOption{notifyOpts[0], trace.WithLinks(causes...)}
+		}
+		ctx, span := s.Tracer.Start(ctx, "urdr.notify", opts...)
+		if span.IsRecording() {
+			span.SetAttributes(tracing.Notices(ns))
+		}
 		err := s.Signal.Publish(ctx, ns...)
+		tracing.End(span, err)
 		cancel()
 		if err != nil {
 			slog.Debug("urdr: announcing changes failed", "err", err)
@@ -84,7 +109,7 @@ type Inbox struct {
 	Arrived chan struct{}
 
 	mu      sync.Mutex
-	pending []store.Notice
+	pending []coord.Notice
 }
 
 // NewInbox returns an empty Inbox.
@@ -93,7 +118,7 @@ func NewInbox() *Inbox {
 }
 
 // Add puts a notice in the inbox; it never blocks.
-func (b *Inbox) Add(n store.Notice) {
+func (b *Inbox) Add(n coord.Notice) {
 	b.mu.Lock()
 	if !slices.Contains(b.pending, n) {
 		b.pending = append(b.pending, n)
@@ -107,7 +132,7 @@ func (b *Inbox) Add(n store.Notice) {
 
 // Take empties the inbox and returns what it held, in the order it
 // arrived.
-func (b *Inbox) Take() []store.Notice {
+func (b *Inbox) Take() []coord.Notice {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	pending := b.pending
@@ -133,7 +158,7 @@ const ListenWait = time.Second
 // then find the changes until the Signal listens. The NoticeListening
 // Follow waited for is not passed to notify; a later one is, since
 // notices may have been lost before it.
-func Follow(ctx context.Context, sig store.Signal, notify func(store.Notice)) <-chan struct{} {
+func Follow(ctx context.Context, sig coord.Signal, notify func(coord.Notice)) <-chan struct{} {
 	settled := make(chan struct{})
 	var once sync.Once
 	// settle reports whether it is the first to say the wait is over.
@@ -147,8 +172,8 @@ func Follow(ctx context.Context, sig store.Signal, notify func(store.Notice)) <-
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		listen(ctx, sig, func(n store.Notice) {
-			if n == store.NoticeListening && settle() {
+		listen(ctx, sig, func(n coord.Notice) {
+			if n == coord.NoticeListening && settle() {
 				return
 			}
 			notify(n)
@@ -170,11 +195,11 @@ func Follow(ctx context.Context, sig store.Signal, notify func(store.Notice)) <-
 // each time it has: the caller goes on looking at the database
 // meanwhile, so a Signal that is down only makes it learn of changes
 // later.
-func listen(ctx context.Context, sig store.Signal, notify func(store.Notice), failed func()) {
+func listen(ctx context.Context, sig coord.Signal, notify func(coord.Notice), failed func()) {
 	failing := false
 	for {
-		err := sig.Listen(ctx, func(n store.Notice) {
-			if n == store.NoticeListening && failing {
+		err := sig.Listen(ctx, func(n coord.Notice) {
+			if n == coord.NoticeListening && failing {
 				failing = false
 				slog.InfoContext(ctx, "urdr: the signal is listening again")
 			}
@@ -219,7 +244,10 @@ const BriefWait = time.Second
 // so that the caller uses its database's locks meanwhile rather than wait
 // for an answer each time.
 type Leaser struct {
-	Leases store.Leases
+	Leases coord.Leases
+	// Tracer starts the spans of Acquire and Release; the global
+	// provider's when it is nil.
+	Tracer *tracing.Tracer
 
 	// downUntil is until when the Leases are not asked, in Unix
 	// nanoseconds.
@@ -231,8 +259,15 @@ type Leaser struct {
 // is zero, and for that long otherwise. It reports false, with no error,
 // when the Leases cannot be asked or the lease was another's for the
 // whole of within: the caller then takes its database's lock instead.
-// The error is ctx's.
-func (l *Leaser) Acquire(ctx context.Context, name string, within time.Duration) (store.Lease, bool, error) {
+// The error is ctx's. The wait is in a span, "urdr.lease.acquire".
+func (l *Leaser) Acquire(ctx context.Context, name string, within time.Duration) (lease coord.Lease, held bool, err error) {
+	ctx, span := l.Tracer.Start(ctx, "urdr.lease.acquire", trace.WithAttributes(attribute.String("urdr.lease", name)))
+	defer func() {
+		if span.IsRecording() {
+			span.SetAttributes(attribute.Bool("urdr.lease.held", held))
+		}
+		tracing.End(span, err)
+	}()
 	var deadline <-chan time.Time
 	if within > 0 {
 		t := time.NewTimer(within)
@@ -265,7 +300,7 @@ func (l *Leaser) Acquire(ctx context.Context, name string, within time.Duration)
 // TryAcquire takes the named lease if it is free: held reports whether
 // it did, and asked whether the Leases could be asked at all (when not,
 // the caller tries its database's lock instead).
-func (l *Leaser) TryAcquire(ctx context.Context, name string) (lease store.Lease, held, asked bool) {
+func (l *Leaser) TryAcquire(ctx context.Context, name string) (lease coord.Lease, held, asked bool) {
 	if l.down() {
 		return nil, false, false
 	}
@@ -293,9 +328,17 @@ func (l *Leaser) failed(ctx context.Context, err error) {
 	}
 }
 
+// Release releases a lease the Leaser acquired, in a span,
+// "urdr.lease.release".
+func (l *Leaser) Release(ctx context.Context, name string, lease coord.Lease) {
+	ctx, span := l.Tracer.Start(ctx, "urdr.lease.release", trace.WithAttributes(attribute.String("urdr.lease", name)))
+	defer span.End()
+	Release(ctx, lease)
+}
+
 // Release releases a lease, within a time of its own: the work is done
 // whether or not its context has ended.
-func Release(ctx context.Context, lease store.Lease) {
+func Release(ctx context.Context, lease coord.Lease) {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), callTimeout)
 	defer cancel()
 	if err := lease.Release(rctx); err != nil {

@@ -26,10 +26,10 @@ import (
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/admin"
-	"github.com/mashiro/urdr/postgres"
-	"github.com/mashiro/urdr/sqlite"
+	"github.com/mashiro/urdr/otel"
 	"github.com/mashiro/urdr/store"
-	"github.com/mashiro/urdr/urdrotel"
+	"github.com/mashiro/urdr/store/postgres"
+	"github.com/mashiro/urdr/store/sqlite"
 
 	"github.com/mashiro/urdr/examples/starter/gen/tasks/v1/tasksv1connect"
 	"github.com/mashiro/urdr/examples/starter/tasks"
@@ -55,7 +55,7 @@ func run(ctx context.Context) error {
 	defer closeStore()
 	var opts []urdr.Option
 	if os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "" {
-		opts = append(opts, urdr.WithExtensions(urdrotel.New(urdrotel.WithServiceName("starter"))))
+		opts = append(opts, urdr.WithExtensions(otel.New(otel.WithServiceName("starter"))))
 	}
 	app, server, err := tasks.New(ctx, s, opts...)
 	if err != nil {

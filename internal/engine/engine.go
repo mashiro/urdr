@@ -9,6 +9,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -17,6 +18,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/mashiro/urdr/coord"
+	"github.com/mashiro/urdr/internal/tracing"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -34,6 +40,11 @@ type Engine struct {
 	// Retention is how long command outcomes are kept; 0 keeps them
 	// forever.
 	Retention time.Duration
+	// Tracer starts the spans of the background work that is the
+	// engine's own (waiting for a projection, running the due scheduled
+	// commands, backing off, purging); the global provider's unless set
+	// before the engine is used.
+	Tracer trace.Tracer
 
 	// commands runs scheduled commands by message name.
 	commands map[string]func(ctx context.Context, s store.Scheduled) (context.Context, error)
@@ -52,14 +63,19 @@ func New(s store.Store) *Engine {
 	return &Engine{
 		Store:       s,
 		MaxAttempts: 5,
+		Tracer:      otel.GetTracerProvider().Tracer(tracing.Scope),
 		commands:    map[string]func(context.Context, store.Scheduled) (context.Context, error){},
 	}
 }
 
 // Run listens for changes, runs the followers and, when schedules says
 // so, the scheduled commands, and purges expired command outcomes and old
-// requests, until ctx ends.
+// requests, until ctx ends. None of it is in the span Run was called in,
+// which lasts as long as the process: the work that has a span is a
+// trace of its own, and the looks that find nothing to do have none
+// around their statements.
 func (e *Engine) Run(ctx context.Context, schedules bool, followers ...func(context.Context)) {
+	ctx = tracing.Detached(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() { e.Listen(ctx) })
 	for _, f := range followers {
@@ -74,29 +90,31 @@ func (e *Engine) Run(ctx context.Context, schedules bool, followers ...func(cont
 
 // Listen wakes what waits on the store's notices, retrying while
 // listening fails, until ctx ends. Run listens; a process that only tails
-// events listens itself.
+// events listens itself. As Run's work, the listening is not in the
+// span Listen was called in.
 func (e *Engine) Listen(ctx context.Context) {
+	ctx = tracing.Detached(ctx)
 	for {
-		err := e.Store.Listen(ctx, func(n store.Notice) {
+		err := e.Store.Listen(ctx, func(n coord.Notice) {
 			e.listening.Store(true)
 			switch n {
-			case store.NoticeListening:
+			case coord.NoticeListening:
 				e.wake.broadcast()
 				e.advanced.broadcast()
 				e.due.broadcast()
 				e.resumed.broadcast()
 				e.requested.broadcast()
-			case store.NoticeEvents:
+			case coord.NoticeEvents:
 				e.wake.broadcast()
-			case store.NoticeAdvanced:
+			case coord.NoticeAdvanced:
 				e.advanced.broadcast()
-			case store.NoticeScheduled:
+			case coord.NoticeScheduled:
 				e.due.broadcast()
-			case store.NoticeResumed:
+			case coord.NoticeResumed:
 				e.resumed.broadcast()
-			case store.NoticeRequested:
+			case coord.NoticeRequested:
 				e.requested.broadcast()
-			case store.NoticeCommitted:
+			case coord.NoticeCommitted:
 				// The adapter's own: nothing to read yet.
 			}
 		})
@@ -126,29 +144,44 @@ func (e *Engine) purge(ctx context.Context) {
 		every = max(min(e.Retention, every), time.Minute)
 	}
 	for {
-		if e.Retention > 0 {
-			if err := e.Store.Purge(ctx, e.Retention); err != nil && ctx.Err() == nil {
-				slog.WarnContext(ctx, "urdr: purging expired command ids failed", "err", err)
-			}
-		}
-		if err := e.Store.PurgeRequests(ctx, RequestRetention); err != nil && ctx.Err() == nil {
-			slog.WarnContext(ctx, "urdr: purging old requests failed", "err", err)
-		}
+		e.purgeOnce(ctx)
 		if !Sleep(ctx, every) {
 			return
 		}
 	}
 }
 
+// rootOpts start a span that is a trace of its own, whatever span Run
+// was called in.
+var rootOpts = []trace.SpanStartOption{trace.WithNewRoot()}
+
+// purgeOnce purges what is old enough, in a span of its own trace, which
+// fails when either purge does.
+func (e *Engine) purgeOnce(ctx context.Context) {
+	ctx, span := e.Tracer.Start(ctx, "urdr.purge", rootOpts...)
+	var failed []error
+	defer func() { tracing.End(span, errors.Join(failed...)) }()
+	if e.Retention > 0 {
+		if err := e.Store.Purge(ctx, e.Retention); err != nil && ctx.Err() == nil {
+			failed = append(failed, err)
+			slog.WarnContext(ctx, "urdr: purging expired command ids failed", "err", err)
+		}
+	}
+	if err := e.Store.PurgeRequests(ctx, RequestRetention); err != nil && ctx.Err() == nil {
+		failed = append(failed, err)
+		slog.WarnContext(ctx, "urdr: purging old requests failed", "err", err)
+	}
+}
+
 // Resumed returns a channel closed when a stopped projection's failure may
 // have been forgotten, or a failure being retried skipped
-// (store.NoticeResumed).
+// (coord.NoticeResumed).
 func (e *Engine) Resumed() <-chan struct{} {
 	return e.resumed.wait()
 }
 
 // Requested returns a channel closed when work may have been requested
-// (store.NoticeRequested).
+// (coord.NoticeRequested).
 func (e *Engine) Requested() <-chan struct{} {
 	return e.requested.wait()
 }

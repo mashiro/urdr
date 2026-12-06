@@ -7,15 +7,15 @@ import (
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/examples/cart"
 	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
-	"github.com/mashiro/urdr/postgres"
-	"github.com/mashiro/urdr/postgres/pgtest"
+	"github.com/mashiro/urdr/store/postgres"
+	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
 // An audit view reads a cart's latest events a page at a time, newest
 // first, without loading the whole stream.
 func TestHistoryBeforePagesTheLatestEvents(t *testing.T) {
 	t.Parallel()
-	app := urdr.New(postgres.New(pgtest.Pool(t)))
+	app := urdr.New(postgres.New(postgrestest.Pool(t)))
 	carts := urdr.NewStream[cart.Cart, *cartv1.CartEvent](app, "cart")
 	add := cartv1.NewCartServiceAddItemCommand(carts, cart.Cart.AddItem)
 	if err := app.Migrate(t.Context()); err != nil {

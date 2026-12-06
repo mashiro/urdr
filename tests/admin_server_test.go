@@ -45,12 +45,9 @@ func TestServeServesAdminServiceOnTheAdminAddressAlone(t *testing.T) {
 	f.migrate(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	addr, adminAddr := freeAddr(t), freeAddr(t)
-	served := make(chan error, 1)
-	go func() {
-		served <- f.app.Serve(ctx, addr, urdr.AdminServer(adminAddr, urdr.AdminStreams(f.accounts)))
-	}()
-	awaitServing(t, addr)
+	addr, adminAddr, served := serve(ctx, t, f, func(adminAddr string) []urdr.ServeOption {
+		return []urdr.ServeOption{urdr.AdminServer(adminAddr, urdr.AdminStreams(f.accounts))}
+	})
 	awaitServing(t, adminAddr)
 
 	if _, err := adminClientAt("http://"+adminAddr).GetStatus(awaitCtx(t), &urdrv1.GetStatusRequest{}); err != nil {
@@ -87,12 +84,11 @@ func TestAdminServerRunsTheExtensionsInterceptorsAndItsOwn(t *testing.T) {
 	f := newFixture(t, urdr.WithExtensions(func(x *urdr.Extender) { x.Interceptors(named("extension")) }))
 	f.migrate(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	addr, adminAddr := freeAddr(t), freeAddr(t)
-	served := make(chan error, 1)
-	go func() {
-		served <- f.app.Serve(ctx, addr, urdr.Interceptors(named("public")),
-			urdr.AdminServer(adminAddr, urdr.Interceptors(named("admin"))))
-	}()
+	defer cancel()
+	_, adminAddr, served := serve(ctx, t, f, func(adminAddr string) []urdr.ServeOption {
+		return []urdr.ServeOption{urdr.Interceptors(named("public")),
+			urdr.AdminServer(adminAddr, urdr.Interceptors(named("admin")))}
+	})
 	defer func() {
 		cancel()
 		<-served

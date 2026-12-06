@@ -265,7 +265,8 @@ func newCommand[S any, C proto.Message](app *App, opts []CommandOption[C], types
 	}
 	// Lets Run send scheduled commands of this message type.
 	ok := c.app.engine.Register(c.name, func(ctx context.Context, s store.Scheduled) (context.Context, error) {
-		ctx, span := c.app.telemetry.tracer.Start(continuing(ctx, s.TraceContext), "urdr.scheduled "+c.name,
+		ctx, links := continuing(ctx, s.TraceContext)
+		ctx, span := c.app.telemetry.tracer.Start(ctx, "urdr.scheduled "+c.name, trace.WithLinks(links...),
 			trace.WithSpanKind(trace.SpanKindConsumer), trace.WithAttributes(attribute.String("urdr.command", c.name)))
 		defer span.End()
 		m := msg.New().Interface().(C)

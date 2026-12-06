@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
@@ -47,7 +49,7 @@ func (a *App) requestWork(c *runConfig) map[string]func(context.Context, store.R
 		}
 	}
 	for _, rc := range a.reactors {
-		if c.runs(rc) {
+		if c.runs(rc.asFollower()) {
 			work[rc.name] = func(ctx context.Context, r store.Request) error {
 				if r.Kind != store.RequestRetry {
 					return connect.Errorf(connect.CodeFailedPrecondition, "a reactor is not rebuilt")
@@ -80,6 +82,7 @@ func (a *App) serveRequests(ctx context.Context, c *runConfig) {
 	st := a.engine.Store
 	for {
 		requested := a.engine.Requested()
+		looked := time.Now()
 		claimed, err := st.ClaimRequests(ctx, names, 1)
 		if ctx.Err() != nil {
 			return
@@ -92,7 +95,11 @@ func (a *App) serveRequests(ctx context.Context, c *runConfig) {
 			continue
 		}
 		if len(claimed) == 1 {
-			a.runRequest(ctx, claimed[0], work[claimed[0].Name])
+			if left := a.runRequest(ctx, claimed[0], work[claimed[0].Name], looked); left {
+				// Left to the processes running the projection's version,
+				// once the claim runs out: this one waits as long again.
+				engine.Sleep(ctx, 2*store.RequestClaim)
+			}
 			continue
 		}
 		// A claim of a process that stopped runs out without a notice.
@@ -107,8 +114,17 @@ func (a *App) serveRequests(ctx context.Context, c *runConfig) {
 
 // runRequest runs a claimed request, extending its claim while it runs,
 // and records how it finished. When ctx ends first, it records nothing:
-// the claim runs out and another process runs the request.
-func (a *App) runRequest(ctx context.Context, r store.Request, do func(context.Context, store.Request) error) {
+// the claim runs out and another process runs the request. It is in a
+// span, "urdr.request <kind> <name>", since claimed: the claim is what
+// tells that there is a request, so the span begins with it but is
+// started after it, and a look that claims none leaves no span. The span
+// is a trace of its own. It reports whether the request is left to
+// other processes, for which the caller then waits, after the span.
+func (a *App) runRequest(ctx context.Context, r store.Request, do func(context.Context, store.Request) error, claimed time.Time) (left bool) {
+	ctx, span := a.telemetry.tracer.Start(ctx, "urdr.request "+string(r.Kind)+" "+r.Name, trace.WithNewRoot(), trace.WithTimestamp(claimed), trace.WithAttributes(
+		attribute.Int64("urdr.request", int64(r.ID)), attribute.String("urdr.request.kind", string(r.Kind)),
+		attribute.String("urdr.request.name", r.Name), positionAttr(r.Position)))
+	defer span.End()
 	st := a.engine.Store
 	slog.InfoContext(ctx, "urdr: running a request", "request", r.ID, "kind", r.Kind, "name", r.Name, "position", r.Position, "actor", r.Actor)
 	began := time.Now()
@@ -125,19 +141,21 @@ func (a *App) runRequest(ctx context.Context, r store.Request, do func(context.C
 	stop()
 	wg.Wait()
 	if ctx.Err() != nil {
-		return
+		return false
 	}
 	if errors.As(err, new(outdated)) {
 		// This process runs another version of the projection than the
 		// database's, as an older one does during a deploy: the request is
 		// left to the processes running that version once the claim runs
-		// out, after which this one waits as long again.
+		// out. The span says why, and ends before the caller's wait:
+		// nothing is done for the request meanwhile.
 		slog.WarnContext(ctx, "urdr: leaving a request to the processes running the projection's version", "request", r.ID, "err", err)
-		engine.Sleep(ctx, 2*store.RequestClaim)
-		return
+		span.AddEvent("urdr.request.left", trace.WithAttributes(attribute.String("urdr.reason", err.Error())))
+		return true
 	}
 	var failure string
 	if err != nil {
+		fail(span, err)
 		failure = err.Error()
 		slog.ErrorContext(ctx, "urdr: a request failed", "request", r.ID, "kind", r.Kind, "name", r.Name, "took", time.Since(began), "err", err)
 	} else {
@@ -146,4 +164,5 @@ func (a *App) runRequest(ctx context.Context, r store.Request, do func(context.C
 	if err := st.FinishRequest(ctx, r.ID, failure); err != nil {
 		slog.WarnContext(ctx, "urdr: recording that a request finished failed", "request", r.ID, "err", err)
 	}
+	return false
 }

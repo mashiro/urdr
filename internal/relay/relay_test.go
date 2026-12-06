@@ -10,7 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/coord"
 )
 
 // recorder is a Signal that records what is published, each Publish
@@ -20,10 +20,10 @@ type recorder struct {
 	fail error
 
 	mu        sync.Mutex
-	published [][]store.Notice
+	published [][]coord.Notice
 }
 
-func (r *recorder) Publish(_ context.Context, ns ...store.Notice) error {
+func (r *recorder) Publish(_ context.Context, ns ...coord.Notice) error {
 	if r.gate != nil {
 		<-r.gate
 	}
@@ -33,7 +33,7 @@ func (r *recorder) Publish(_ context.Context, ns ...store.Notice) error {
 	return r.fail
 }
 
-func (*recorder) Listen(context.Context, func(store.Notice)) error {
+func (*recorder) Listen(context.Context, func(coord.Notice)) error {
 	return errors.New("not listening")
 }
 
@@ -43,15 +43,15 @@ func TestSenderPublishesTogetherWhatWasSentMeanwhile(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := &recorder{gate: make(chan struct{}), fail: errors.New("lost")}
 		s := &Sender{Signal: r}
-		s.Send(store.NoticeEvents)
+		s.Send(context.Background(), coord.NoticeEvents)
 		synctest.Wait() // the first Publish waits at the gate
-		s.Send(store.NoticeEvents, store.NoticeAdvanced)
-		s.Send(store.NoticeAdvanced, store.NoticeEvents, store.NoticeResumed)
-		s.Send()
+		s.Send(context.Background(), coord.NoticeEvents, coord.NoticeAdvanced)
+		s.Send(context.Background(), coord.NoticeAdvanced, coord.NoticeEvents, coord.NoticeResumed)
+		s.Send(context.Background())
 		close(r.gate)
 		synctest.Wait()
-		want := [][]store.Notice{{store.NoticeEvents}, {store.NoticeEvents, store.NoticeAdvanced, store.NoticeResumed}}
-		if !slices.EqualFunc(r.published, want, slices.Equal[[]store.Notice]) {
+		want := [][]coord.Notice{{coord.NoticeEvents}, {coord.NoticeEvents, coord.NoticeAdvanced, coord.NoticeResumed}}
+		if !slices.EqualFunc(r.published, want, slices.Equal[[]coord.Notice]) {
 			t.Errorf("published %v, want %v", r.published, want)
 		}
 	})
@@ -63,15 +63,15 @@ type flaky struct {
 	calls    int
 }
 
-func (*flaky) Publish(context.Context, ...store.Notice) error { return nil }
+func (*flaky) Publish(context.Context, ...coord.Notice) error { return nil }
 
-func (f *flaky) Listen(ctx context.Context, notify func(store.Notice)) error {
+func (f *flaky) Listen(ctx context.Context, notify func(coord.Notice)) error {
 	f.calls++
 	if f.calls <= f.failures {
 		return errors.New("down")
 	}
-	notify(store.NoticeListening)
-	notify(store.NoticeEvents)
+	notify(coord.NoticeListening)
+	notify(coord.NoticeEvents)
 	<-ctx.Done()
 	return ctx.Err()
 }
@@ -82,14 +82,14 @@ func TestListenListensAgainAfterAFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := &flaky{failures: 3}
 		ctx, cancel := context.WithCancel(t.Context())
-		var got []store.Notice
+		var got []coord.Notice
 		failed := 0
 		done, heard := make(chan struct{}), make(chan struct{})
 		start := time.Now()
 		go func() {
-			listen(ctx, f, func(n store.Notice) {
+			listen(ctx, f, func(n coord.Notice) {
 				got = append(got, n)
-				if n == store.NoticeEvents {
+				if n == coord.NoticeEvents {
 					close(heard)
 				}
 			}, func() { failed++ })
@@ -99,7 +99,7 @@ func TestListenListensAgainAfterAFailure(t *testing.T) {
 		if waited := time.Since(start); waited != 3*listenRetry {
 			t.Errorf("listening after %v, want %v: a wait after each failure", waited, 3*listenRetry)
 		}
-		if want := []store.Notice{store.NoticeListening, store.NoticeEvents}; !slices.Equal(got, want) {
+		if want := []coord.Notice{coord.NoticeListening, coord.NoticeEvents}; !slices.Equal(got, want) {
 			t.Errorf("heard %v, want %v", got, want)
 		}
 		cancel()
@@ -120,9 +120,9 @@ type slow struct {
 	fail  bool
 }
 
-func (*slow) Publish(context.Context, ...store.Notice) error { return nil }
+func (*slow) Publish(context.Context, ...coord.Notice) error { return nil }
 
-func (s *slow) Listen(ctx context.Context, notify func(store.Notice)) error {
+func (s *slow) Listen(ctx context.Context, notify func(coord.Notice)) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -131,8 +131,8 @@ func (s *slow) Listen(ctx context.Context, notify func(store.Notice)) error {
 	if s.fail {
 		return errors.New("down")
 	}
-	notify(store.NoticeListening)
-	notify(store.NoticeEvents)
+	notify(coord.NoticeListening)
+	notify(coord.NoticeEvents)
 	<-ctx.Done()
 	return ctx.Err()
 }
@@ -143,21 +143,21 @@ func (s *slow) Listen(ctx context.Context, notify func(store.Notice)) error {
 // later.
 func TestFollowWaitsForTheSignalToListen(t *testing.T) {
 	for name, c := range map[string]struct {
-		signal store.Signal
+		signal coord.Signal
 		waited time.Duration
-		want   []store.Notice
+		want   []coord.Notice
 	}{
-		"listening":   {&slow{after: ListenWait / 2}, ListenWait / 2, []store.Notice{store.NoticeEvents}},
+		"listening":   {&slow{after: ListenWait / 2}, ListenWait / 2, []coord.Notice{coord.NoticeEvents}},
 		"failing":     {&slow{after: ListenWait / 4, fail: true}, ListenWait / 4, nil},
-		"not by then": {&slow{after: 3 * ListenWait}, ListenWait, []store.Notice{store.NoticeListening, store.NoticeEvents}},
+		"not by then": {&slow{after: 3 * ListenWait}, ListenWait, []coord.Notice{coord.NoticeListening, coord.NoticeEvents}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				var mu sync.Mutex
-				var got []store.Notice
+				var got []coord.Notice
 				start := time.Now()
-				stopped := Follow(ctx, c.signal, func(n store.Notice) {
+				stopped := Follow(ctx, c.signal, func(n coord.Notice) {
 					mu.Lock()
 					defer mu.Unlock()
 					got = append(got, n)
@@ -166,7 +166,7 @@ func TestFollowWaitsForTheSignalToListen(t *testing.T) {
 					t.Errorf("Follow returned after %v, want %v", waited, c.waited)
 				}
 				mu.Lock()
-				if len(got) != 0 && got[0] == store.NoticeListening {
+				if len(got) != 0 && got[0] == coord.NoticeListening {
 					t.Errorf("heard %v before Follow returned: the NoticeListening it waited for was passed on", got)
 				}
 				mu.Unlock()
@@ -188,15 +188,15 @@ func TestFollowWaitsForTheSignalToListen(t *testing.T) {
 
 func TestInboxKeepsEachNoticeOnce(t *testing.T) {
 	b := NewInbox()
-	b.Add(store.NoticeEvents)
-	b.Add(store.NoticeAdvanced)
-	b.Add(store.NoticeEvents)
+	b.Add(coord.NoticeEvents)
+	b.Add(coord.NoticeAdvanced)
+	b.Add(coord.NoticeEvents)
 	select {
 	case <-b.Arrived:
 	default:
 		t.Fatal("the inbox did not tell that notices arrived")
 	}
-	if got, want := b.Take(), []store.Notice{store.NoticeEvents, store.NoticeAdvanced}; !slices.Equal(got, want) {
+	if got, want := b.Take(), []coord.Notice{coord.NoticeEvents, coord.NoticeAdvanced}; !slices.Equal(got, want) {
 		t.Errorf("took %v, want %v", got, want)
 	}
 	if got := b.Take(); len(got) != 0 {
@@ -215,7 +215,7 @@ type held struct{}
 func (held) Lost() <-chan struct{}         { return nil }
 func (held) Release(context.Context) error { return nil }
 
-func (o *outage) TryAcquire(context.Context, string) (store.Lease, bool, error) {
+func (o *outage) TryAcquire(context.Context, string) (coord.Lease, bool, error) {
 	o.asked++
 	if o.down {
 		return nil, false, errors.New("down")
@@ -275,7 +275,7 @@ type busy struct {
 	asked atomic.Int64
 }
 
-func (b *busy) TryAcquire(ctx context.Context, _ string) (store.Lease, bool, error) {
+func (b *busy) TryAcquire(ctx context.Context, _ string) (coord.Lease, bool, error) {
 	b.asked.Add(1)
 	if b.slow > 0 {
 		select {
@@ -347,14 +347,14 @@ func TestLeaserGivesLeasesThatDoNotAnswerUp(t *testing.T) {
 // ends.
 type stuck struct{ waited chan time.Duration }
 
-func (s *stuck) Publish(ctx context.Context, _ ...store.Notice) error {
+func (s *stuck) Publish(ctx context.Context, _ ...coord.Notice) error {
 	start := time.Now()
 	<-ctx.Done()
 	s.waited <- time.Since(start)
 	return ctx.Err()
 }
 
-func (*stuck) Listen(ctx context.Context, _ func(store.Notice)) error {
+func (*stuck) Listen(ctx context.Context, _ func(coord.Notice)) error {
 	<-ctx.Done()
 	return ctx.Err()
 }
@@ -364,11 +364,11 @@ func (*stuck) Listen(ctx context.Context, _ func(store.Notice)) error {
 func TestSenderGivesAPublishUp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		sig := &stuck{waited: make(chan time.Duration, 1)}
-		(&Sender{Signal: sig}).Send(store.NoticeEvents)
+		(&Sender{Signal: sig}).Send(context.Background(), coord.NoticeEvents)
 		if waited := <-sig.waited; waited != callTimeout {
 			t.Errorf("Publish was given %v, want %v", waited, callTimeout)
 		}
-		(&Sender{Signal: sig, Timeout: time.Minute}).Send(store.NoticeEvents)
+		(&Sender{Signal: sig, Timeout: time.Minute}).Send(context.Background(), coord.NoticeEvents)
 		if waited := <-sig.waited; waited != time.Minute {
 			t.Errorf("Publish was given %v, want the Sender's minute", waited)
 		}

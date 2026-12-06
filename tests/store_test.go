@@ -8,28 +8,33 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/mashiro/urdr/postgres"
-	"github.com/mashiro/urdr/redisstore"
-	"github.com/mashiro/urdr/redisstore/redistest"
-	"github.com/mashiro/urdr/store"
-	"github.com/mashiro/urdr/store/sqlstore"
+	"github.com/mashiro/urdr/coord"
+	urdrredis "github.com/mashiro/urdr/coord/redis"
+	"github.com/mashiro/urdr/coord/redis/redistest"
+	"github.com/mashiro/urdr/store/postgres"
+	urdrsql "github.com/mashiro/urdr/store/sql"
 )
 
 // storeKind is the store the tests run on (URDR_TEST_STORE): sqlite,
-// sqlstore-postgres or mysql, or empty for the PostgreSQL adapter
+// sql-postgres or mysql, or empty for the PostgreSQL adapter
 // (postgres names it too). With -redis after it (postgres-redis,
-// mysql-redis, sqlstore-postgres-redis), the stores take their Signal
-// and Leases from redisstore: see components.
+// mysql-redis, sql-postgres-redis), the stores take their Signal
+// and Leases from coord/redis: see components.
+// It panics on another value, so that a misspelt store does not test
+// the PostgreSQL adapter instead.
 func storeKind() string {
 	kind := strings.TrimSuffix(os.Getenv("URDR_TEST_STORE"), "-redis")
-	if kind == "postgres" {
+	switch kind {
+	case "postgres":
 		return ""
+	case "", "sqlite", "sql-postgres", "mysql":
+		return kind
 	}
-	return kind
+	panic("URDR_TEST_STORE names no store: " + os.Getenv("URDR_TEST_STORE"))
 }
 
 // onRedis reports whether the tests' stores take their Signal and Leases
-// from redisstore.
+// from coord/redis.
 func onRedis() bool { return strings.HasSuffix(os.Getenv("URDR_TEST_STORE"), "-redis") }
 
 // Variables that tell a child process (the crash tests') the Redis
@@ -38,13 +43,13 @@ const envRedisPrefix = "URDR_TEST_REDIS_PREFIX"
 
 // components makes the Signal and Leases of each store a test opens:
 // both nil for the adapter's own.
-type components func() (store.Signal, store.Leases)
+type components func() (coord.Signal, coord.Leases)
 
 // own is the adapter's own Signal and Leases.
-func own() (store.Signal, store.Leases) { return nil, nil }
+func own() (coord.Signal, coord.Leases) { return nil, nil }
 
 // testComponents returns the components of the test's stores, as
-// URDR_TEST_STORE says: redisstore's on a prefix of the test's own, each
+// URDR_TEST_STORE says: coord/redis's on a prefix of the test's own, each
 // store with a Signal of its own as each process has, or the adapter's.
 func testComponents(t testing.TB) components {
 	t.Helper()
@@ -54,14 +59,14 @@ func testComponents(t testing.TB) components {
 	return redisComponents(redistest.Client(t), redistest.Prefix(t))
 }
 
-// redisComponents returns redisstore's components on the prefix. The
+// redisComponents returns coord/redis's components on the prefix. The
 // leases last 2 seconds without their holder, not the default 15: a
 // process the crash tests kill leaves its leases to run out, and the
 // tests wait 10 seconds for the next process's work.
 func redisComponents(c redis.UniversalClient, prefix string) components {
-	return func() (store.Signal, store.Leases) {
-		p := redisstore.WithPrefix(prefix)
-		return redisstore.Signal(c, p), redisstore.Leases(c, p, redisstore.WithTTL(2*time.Second))
+	return func() (coord.Signal, coord.Leases) {
+		p := urdrredis.WithPrefix(prefix)
+		return urdrredis.Signal(c, p), urdrredis.Leases(c, p, urdrredis.WithTTL(2*time.Second))
 	}
 }
 
@@ -78,15 +83,15 @@ func (c components) postgres() []postgres.Option {
 	return opts
 }
 
-// sqlstore returns the default adapter's options for the components.
-func (c components) sqlstore() []sqlstore.Option {
-	var opts []sqlstore.Option
+// urdrsql returns the default adapter's options for the components.
+func (c components) urdrsql() []urdrsql.Option {
+	var opts []urdrsql.Option
 	signal, leases := c()
 	if signal != nil {
-		opts = append(opts, sqlstore.WithSignal(signal))
+		opts = append(opts, urdrsql.WithSignal(signal))
 	}
 	if leases != nil {
-		opts = append(opts, sqlstore.WithLeases(leases))
+		opts = append(opts, urdrsql.WithLeases(leases))
 	}
 	return opts
 }
@@ -95,8 +100,8 @@ func (c components) sqlstore() []sqlstore.Option {
 func onSQLite() bool { return storeKind() == "sqlite" }
 
 // onDefault reports whether the tests run on the default adapter
-// (store/sqlstore), on PostgreSQL or MySQL.
-func onDefault() bool { return storeKind() == "sqlstore-postgres" || storeKind() == "mysql" }
+// (store/sql), on PostgreSQL or MySQL.
+func onDefault() bool { return storeKind() == "sql-postgres" || storeKind() == "mysql" }
 
 // onMySQL reports whether the tests run on MySQL.
 func onMySQL() bool { return storeKind() == "mysql" }

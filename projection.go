@@ -22,6 +22,7 @@ import (
 
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/idempotency"
+	"github.com/mashiro/urdr/internal/tracing"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -476,7 +477,19 @@ func (p *Inline) replay(ctx context.Context, reset func(context.Context, *sql.Tx
 	for typ := range p.handlers {
 		types = append(types, typ)
 	}
-	return p.app.engine.Store.Replay(ctx, p.name, types, p.tables.names, reset, p.apply)
+	ctx, end := p.app.telemetry.start(ctx, "urdr.rebuild "+p.name, attribute.String("urdr.projection", p.name))
+	err := p.app.engine.Store.Replay(ctx, p.name, types, p.tables.names, reset, p.apply)
+	end(built(err))
+	return err
+}
+
+// built is a rebuild's error for its span: none when another process
+// built the tables meanwhile.
+func built(err error) error {
+	if errors.Is(err, errBuilt) {
+		return nil
+	}
+	return err
 }
 
 // Background is a projection applied by Run after the command, in global
@@ -552,7 +565,7 @@ func (p *Background) Err() error {
 // run projects until ctx ends. A stopped projection records its failure
 // and waits until it is resumed, here or in another process.
 func (p *Background) run(ctx context.Context) {
-	rep := &reporter{store: p.app.engine.Store, name: p.name}
+	rep := &reporter{store: p.app.engine.Store, telemetry: p.app.telemetry, name: p.name, who: tracing.Projection(p.name)}
 	for {
 		var stopped store.Failure
 		var recorded bool
@@ -630,7 +643,9 @@ func (p *Background) awaitResume(ctx context.Context, stopped store.Failure, res
 // gone or another than stopped: a process that stops on the same event
 // again keeps the failure's Since, and one resumed in between does not.
 func (p *Background) resumedFrom(ctx context.Context, stopped store.Failure) bool {
+	ctx, end := p.app.telemetry.startRoot(ctx, "urdr.stopped "+p.name, attribute.String("urdr.projection", p.name), positionAttr(stopped.Position))
 	failures, err := p.app.engine.Store.Failures(ctx)
+	end(err)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.WarnContext(ctx, "urdr: reading a stopped projection's failure failed", "projection", p.name, "err", err)
@@ -672,7 +687,13 @@ func (p *Background) apply(ctx context.Context, tx *sql.Tx, records []store.Reco
 // stopped. The requests (AdminService.ListRequests) list it as done by
 // ctx's actor (WithActor).
 func (p *Background) Resume(ctx context.Context) error {
+	ctx, end := p.app.telemetry.start(ctx, "urdr.resume "+p.name, attribute.String("urdr.projection", p.name))
 	err := p.app.engine.Store.Resume(ctx, p.name, ActorFrom(ctx))
+	if errors.Is(err, store.ErrNotStopped) {
+		end(nil)
+	} else {
+		end(err)
+	}
 	switch {
 	case errors.Is(err, store.ErrNotStopped):
 		// Stopped here without its failure recorded (the database
@@ -717,7 +738,9 @@ func (p *Background) SkipFailed(ctx context.Context) error {
 // skipFailed is SkipFailed for the event at the position, or for any when
 // it is 0.
 func (p *Background) skipFailed(ctx context.Context, position uint64) error {
+	ctx, end := p.app.telemetry.start(ctx, "urdr.skip "+p.name, attribute.String("urdr.projection", p.name), positionAttr(position))
 	err := p.app.engine.Store.SkipFailed(ctx, p.name, position, ActorFrom(ctx))
+	end(err)
 	if err != nil {
 		return skipFailedErr(err, "projection "+p.name, position)
 	}
@@ -738,7 +761,7 @@ func (p *Background) Rebuild(ctx context.Context) error {
 	if p.tables.reset == nil {
 		return errNoReset(p.name)
 	}
-	err := p.app.engine.Store.Reset(ctx, p.name, p.tables.names, func(ctx context.Context, tx *sql.Tx) error {
+	err := p.reset(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if err := p.tables.current(ctx, tx); err != nil {
 			return err
 		}
@@ -755,11 +778,20 @@ func (p *Background) Rebuild(ctx context.Context) error {
 // and makes it start over from the first event, unless another process
 // did meanwhile.
 func (p *Background) build(ctx context.Context) error {
-	if err := p.app.engine.Store.Reset(ctx, p.name, p.tables.names, p.tables.build); err != nil {
+	if err := p.reset(ctx, p.tables.build); err != nil {
 		return err
 	}
 	p.resumeHere()
 	return nil
+}
+
+// reset runs reset and makes the projection start over from the first
+// event, in a span.
+func (p *Background) reset(ctx context.Context, reset func(context.Context, *sql.Tx) error) error {
+	ctx, end := p.app.telemetry.start(ctx, "urdr.rebuild "+p.name, attribute.String("urdr.projection", p.name))
+	err := p.app.engine.Store.Reset(ctx, p.name, p.tables.names, reset)
+	end(built(err))
+	return err
 }
 
 func (p *Background) projectionTables() *tables { return p.tables }
@@ -810,8 +842,9 @@ func (p *Background) project(ctx context.Context, tx *sql.Tx, run []store.Record
 		}
 	}
 	t := p.app.telemetry
-	ctx, span := t.tracer.Start(continuing(ctx, r.TraceContext), "urdr.project "+p.name, trace.WithSpanKind(trace.SpanKindConsumer),
-		trace.WithAttributes(attrs...), trace.WithLinks(links...))
+	ctx, round := continuing(ctx, r.TraceContext)
+	ctx, span := t.tracer.Start(ctx, "urdr.project "+p.name, trace.WithSpanKind(trace.SpanKindConsumer),
+		trace.WithAttributes(attrs...), trace.WithLinks(append(links, round...)...))
 	defer func() {
 		if err != nil {
 			fail(span, err)
@@ -877,7 +910,9 @@ func retryFailed(err error) error {
 // retry applies a skipped event with apply, which returns the handler's
 // error as an engine.ApplyError.
 func retry(ctx context.Context, app *App, name string, position uint64, apply func(context.Context, *sql.Tx, store.Record) error) error {
+	ctx, end := app.telemetry.start(ctx, "urdr.retry "+name, attribute.String("urdr.projection", name), positionAttr(position))
 	err := app.engine.Store.Retry(ctx, name, position, apply)
+	end(err)
 	switch {
 	case err == nil:
 		app.engine.Advanced()

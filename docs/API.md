@@ -1208,7 +1208,94 @@ out: any other error (an outage) ends the subscription, so that a
 subscriber does not pass over the events for good. Wrapping in
 `Authorized` again adds a check, which runs first.
 
-A relay to Kafka or similar is built on this RPC; urdr does not ship one.
+### Publishing to a broker
+
+Subscribing is the default way out, and needs nothing but the
+application. For the services that read from a message broker instead, a
+**relay** publishes the events there: `urdr.NewRelay` takes a
+`publish.Publisher`, the contract of package `publish`, whose
+implementations are the packages under it, `publish/kafka` (franz-go) and
+`publish/redis` (Redis Streams).
+
+```go
+client, err := kgo.NewClient(kgo.SeedBrokers("localhost:9092"))
+relay := urdr.NewRelay(app, "kafka", kafka.New(client, "cart-events"))
+urdr.Publish(relay, urdr.Expose(carts, publicCart)) // or carts, as it is
+```
+
+`urdr.Publish` names what the relay publishes as `ServeEvents` names what
+is served: stream types as they are or translated (`Expose`), each once
+per relay; `Authorized`'s check is for subscribers and does not apply. A
+relay publishes to one destination (a topic, a Redis stream); for
+several, register a relay for each, with its own stream types.
+
+Each event becomes one `publish.Message`:
+
+| Field | Contents |
+| --- | --- |
+| `Key` | The event's stream, `<stream type>-<stream id>` (`cart-42`), which a broker keeps in one partition |
+| `ID` | The event's position in decimal: the same each time the event is published |
+| `Value` | The serialized `urdr.v1.Event` that `Subscribe` sends: stream, version, position, metadata, and the union or its translation in an `Any` |
+| `Headers` | `urdr-stream-type`, `urdr-event` (the union's case, `item_added`), and `traceparent` when the command was traced |
+
+A relay runs as a reactor does (§6), in `Run`: under a lease, from the
+position it recorded in the database, a batch of events for each call of
+`Publish`, recording the position once the Publisher has the batch. It
+takes a reactor's options: `WithPartitions(n)` publishes in n partitions
+at once, each the events of its own streams, and `WithGiveUpAfter` gives
+up on an event that could not be published for that long. `Status`, the
+console and the `urdr` command list it among the reactors, and
+`relay.Err`, `SkipFailed`, `Skipped` and `Retry` are a reactor's; `Only`
+and `Except` take it.
+
+What a consumer can rely on:
+
+- **At least once.** When `Publish` fails, or the process stops before
+  the position is recorded, the same events are published again with the
+  same `ID`s. Kafka records carry the id in the `urdr-id` header and
+  Redis entries in the `urdr-id` field.
+- **A stream's events in order.** The messages of one key are published
+  in the order of their versions, and repeated in that order: a consumer
+  may see versions 1 2 3 2 3, never 3 before 2 for the first time. So a
+  consumer that keeps, for each key, the last version it handled, and
+  passes by a version not above it, handles each event once; one that
+  remembers `ID`s does too. Positions do not increase in the order
+  events are published (as for subscribers, above), so do not compare
+  them. The events of different streams keep no order.
+- **A failing batch does not lose its place.** After a failed call the
+  relay publishes the batch's messages again one at a time, so the event
+  it reports failing on (`Status`) is the one the broker refuses, such as a
+  message over the broker's size limit: `SkipFailed` passes it, and
+  `Retry` publishes it later, after later events of its stream (a
+  consumer that goes by versions passes it by, so retry only what
+  consumers can take out of order).
+
+A broker being down only makes the relay fall behind (`Status` shows its
+lag and the error); commands and everything else go on. A call of
+`Publish` that has not returned after 30 seconds fails, and is retried.
+Nothing a broker does changes what is stored.
+
+`kafka.New(client, topic)` produces with a franz-go client the
+application makes, and waits for the brokers' acknowledgement of each
+batch. Keep the client's idempotent producer (its default), which keeps
+a partition's records in order when a request is sent again, and its
+partitioner by key. `urdrredis.New(client, stream)` (package
+`publish/redis`, imported under another name beside go-redis) adds each
+batch with `XADD` in one `MULTI`; Redis gives the entries their ids, and
+`WithMaxLen(n)` trims the stream to about its last n entries. A Redis
+stream is one log, in order for a consumer reading it alone.
+
+Another broker is a type with one method:
+
+```go
+type Publisher interface {
+	Publish(ctx context.Context, messages []publish.Message) error
+}
+```
+
+It returns nil once the broker has every message, keeps the messages of
+one key in order, and is called again with the same messages after an
+error; the relay calls it from one goroutine for each partition.
 
 ## 8. Changing events and snapshots
 
@@ -1248,11 +1335,13 @@ snapshotted.
 ## 9. Telemetry
 
 urdr reports through the OpenTelemetry API, to the global providers unless
-an extension gives others. Setting the SDK up is the `urdrotel`
-extension's, so an application not using it does not depend on the SDK:
+an extension gives others. Setting the SDK up is the `otel`
+extension's (`github.com/mashiro/urdr/otel`), so an application not using
+it does not depend on the SDK. A file that also imports OpenTelemetry's
+`otel` imports urdr's as `urdrotel`:
 
 ```go
-app := urdr.New(store, urdr.WithExtensions(urdrotel.New(urdrotel.WithServiceName("cart"))))
+app := urdr.New(store, urdr.WithExtensions(otel.New(otel.WithServiceName("cart"))))
 ```
 
 When `app.Serve` starts (or `app.StartExtensions`, §10), the extension:
@@ -1271,7 +1360,7 @@ When `app.Serve` starts (or `app.StartExtensions`, §10), the extension:
 It traces and measures each RPC (`otelconnect`) outside the application's
 interceptors, and when `Serve` returns it flushes what is buffered.
 
-| `urdrotel` option | Does |
+| `otel` option | Does |
 | --- | --- |
 | `WithServiceName(name)` | Names the service; `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` override it |
 | `WithTracerProvider(tp)`, `WithMeterProvider(mp)`, `WithLoggerProvider(lp)` | Sends that signal to the provider instead of setting it up |
@@ -1284,13 +1373,136 @@ Spans:
 | Span | Where it sits | Attributes |
 | --- | --- | --- |
 | `urdr.command <message>` | inside the request (or reaction) that ran it | `urdr.command`, `urdr.stream`, `urdr.outcome` (`accepted`, `rejected`, `denied` for a denial by `WithAuthorization`, `replayed` for a command returning the outcome recorded for its id, `stale` for one refused because its stream was not at the version it expects, or the failure's code), `urdr.version`, `urdr.position`, `urdr.attempts` |
-| `urdr.react <reactor>` | one per event of the stream types a reactor has a handler for, a child of the command that appended it | `urdr.reactor`, `urdr.partition` (of a reactor in partitions), `urdr.stream`, `urdr.event`, `urdr.position` |
-| `urdr.scheduled <message>` | a child of the reaction that scheduled it | `urdr.command` |
-| `urdr.project <projection>` | one per event of the stream types a background projection has a handler for (per run of events for `OnBatch`), a child of the command that appended it (the run's first, linked to the others' commands) | `urdr.projection`, `urdr.stream`, `urdr.event`, `urdr.event` and `urdr.position` (of the run's first event), `urdr.events` (a run's events, when more than one) |
+| `urdr.react <reactor>` | one per event of the stream types a reactor has a handler for, a child of the command that appended it, linked to the round that ran it (`urdr.advance`) or to the `urdr.retry` that ran it again | `urdr.reactor`, `urdr.partition` (of a reactor in partitions), `urdr.stream`, `urdr.event`, `urdr.position` |
+| `urdr.scheduled <message>` | a child of the reaction that scheduled it, linked to the `urdr.schedule` that ran it | `urdr.command` |
+| `urdr.project <projection>` | one per event of the stream types a background projection has a handler for (per run of events for `OnBatch`), a child of the command that appended it (the run's first, linked to the others' commands), linked to the round that applied it (`urdr.advance`) or to the `urdr.retry` that applied it again | `urdr.projection`, `urdr.stream`, `urdr.event`, `urdr.event` and `urdr.position` (of the run's first event), `urdr.events` (a run's events, when more than one) |
 | `urdr.deliver <stream type>` | one per event `EventService` sends, a child of the subscription's request, linked to the command that appended the event | `urdr.stream`, `urdr.event`, `urdr.position` |
+| `urdr.publish <relay>` | one per call of a relay's Publisher, a child of the relay's round (`urdr.advance`) | `urdr.reactor`, `urdr.partition`, `urdr.messages` |
 
 `urdr.event` is the event union's case the event was stored as (e.g.
 `item_added`), and `urdr.partition` the partition's number, from 0.
+
+What urdr does with no request around it has spans of its own, so that
+its statements show too: these spans are the parents of the statements
+the work runs, and a database instrumented as "Statements" below says
+reports a statement only under a span. Each is a trace of its own unless
+the table says otherwise, whatever span `Run` was called in: `Run` takes
+that span out of the context of everything it does, since it lasts as
+long as the process.
+
+| Span | What it spans, and where it sits | Attributes |
+| --- | --- | --- |
+| `urdr.advance <name>` | one round of a background projection, a reactor partition or a relay partition that has events to read, under the name it records its position by (`ledger`, `mailer#0/4`): the lock or lease, the read, the handlers, recording the position, the commit. Linked to the commands that appended the events it read (up to 32). The `urdr.project` and `urdr.react` spans of its events stay the children of their commands and link to it; `urdr.publish` is its child, and so is an event's span whose command stored no trace context | `urdr.projection`, or `urdr.reactor` and `urdr.partition`; `urdr.events` (read), `urdr.position` (of the last one read), `urdr.held` (when committed events are held back) |
+| `urdr.sequence` | one round of the default adapter's sequencer (`store/sql`, `store/mysql`): the sequencing connection's guard, numbering the committed events, the commit. A child of the command when the process does not listen and sequences its own events as it commits | `urdr.events` (numbered) |
+| `urdr.sequence.bound`, `urdr.sequence.release` | the default adapter moving up the bound of the sequencer's low watermark (the round that then moves the watermark is its child), and giving the sequencing connection back to the pool with its limit (a child of `urdr.sequence` in a process that does not listen) | |
+| `urdr.notify` | one call of the adapter's Signal publishing notices (`store/postgres`'s `pg_notify`, `coord/redis`'s `PUBLISH`), linked to the spans whose changes it announces (up to 32). An adapter without a Signal (`store/sqlite`, the default adapter by itself) tells its own process without one | `urdr.notices` |
+| `urdr.notified` | the notices an adapter's Signal brought its `Listen` (`store/postgres`'s `LISTEN`, `coord/redis`'s subscription), handed to what waits for them. What `Listen` finds by looking at the database, or is told within the process, has no span, so `store/sqlite` and the default adapter by itself have none | `urdr.notices` |
+| `urdr.lease.acquire`, `urdr.lease.release` | waiting for one of the `coord.Leases` given to an adapter, and releasing it: children of the round they are for, or of the `urdr.retry` or `urdr.skip` that waits for a reaction in progress | `urdr.lease`; `urdr.lease.held` (on `urdr.lease.acquire`: whether the lease was taken) |
+| `urdr.await <projection>` | `AwaitQuery` and `Background.Await` waiting for a projection: the looks at its position and the waits between them. A child of the request | `urdr.projection`, `urdr.position`, `urdr.polls` (looks) |
+| `urdr.schedule` | running the scheduled commands a look found due: running each, then clearing it or putting it off. Each command's `urdr.scheduled` stays in the trace that scheduled it and links to it | `urdr.due` (commands) |
+| `urdr.request <kind> <name>` | running a request an operator made (a rebuild, a retry): the work, extending the claim meanwhile, recording how it ended. A request left to the processes that run the projection's version ends with the event `urdr.request.left`, before this process waits | `urdr.request` (its id), `urdr.request.kind`, `urdr.request.name`, `urdr.position` |
+| `urdr.migrate` | `App.Migrate`, in the span it was called in; the builds of new projections' tables are its children | |
+| `urdr.rebuild <projection>` | `Rebuild`, or `Migrate` building the tables: emptying them and, for an inline projection, applying every event. A child of what asked for it (a request, `urdr.migrate`) | `urdr.projection` |
+| `urdr.delete <stream type>` | `Stream.Delete`, in the span it was called in | `urdr.stream` |
+| `urdr.retry <name>`, `urdr.skip <name>`, `urdr.resume <projection>` | `Retry`, `SkipFailed` and `Resume`, in the span they were called in; a reactor giving up on an event after `WithGiveUpAfter` is a `urdr.skip` that is a trace of its own | `urdr.projection` or `urdr.reactor`; `urdr.position` (not `urdr.resume`); `urdr.partition` on the `urdr.skip` of a reactor with partitions, once the failing one is found |
+| `urdr.report <name>` | recording that a projection or reactor partition fails on an event | `urdr.projection`, or `urdr.reactor` and `urdr.partition`; `urdr.position`, `urdr.stopped` |
+| `urdr.backoff <name>` | a projection or reactor partition waiting before it tries an event again, with its looks at whether the event was skipped meanwhile | `urdr.projection`, or `urdr.reactor` and `urdr.partition`; `urdr.position`, `urdr.backoff` (seconds) |
+| `urdr.stopped <projection>` | a stopped projection looking whether it was resumed, at each notice of it and every minute | `urdr.projection`, `urdr.position` |
+| `urdr.seed <reactor>`, `urdr.register`, `urdr.purge` | what `Run` does as it starts and then every so often: moving a reactor onto its partitions' names (once), recording what the application registered (every ten minutes), purging expired command ids and old requests (every hour, or as often as the command ids' retention, down to a minute) | `urdr.reactor` |
+| `urdr.observe` | the gauges reading the status from the database, each time the metrics are collected | |
+
+A span fails (its status is an error, with the error recorded) when the
+work does. Work that looks for something to do and finds nothing leaves
+no span, however often it looks: a follower is woken by every commit and
+usually has nothing to read. An application with nothing to do has only
+the spans of what goes by the clock: `urdr.register` every ten minutes,
+`urdr.purge` every hour (or as often as the command ids' retention),
+`urdr.stopped` every minute for each projection that is stopped, and
+`urdr.observe` each time the metrics are collected. What decides is a
+check that is not traced, and the span starts after it:
+
+- a round of a projection or reactor begins with one statement that asks
+  whether an event is after its position; `urdr.advance` starts once
+  there is one, before the lock. On `store/sqlite` a reactor's round has
+  no such statement: the read itself tells, and the span, started after
+  the read, begins when the read began but is not the parent of its two
+  statements. A round that another process got ahead of reads nothing
+  and has `urdr.events` 0;
+- the sequencer looks for unnumbered events every 50 ms and
+  `urdr.sequence` runs when there are some, or when a transaction that
+  appended committed; a process that is not the sequencer tries to take
+  its lease every second, untraced;
+- `Listen`'s looks at the database (`store/postgres`'s snapshot every
+  second, the default adapter's poll every 100 ms, `store/sqlite`'s
+  `PRAGMA data_version` every 200 ms) are not traced, and neither is
+  what they find: PostgreSQL's snapshot changes with any transaction on
+  the server, another database's too, so a span for it would be one a
+  second in an application with nothing to do. `urdr.notified` is only
+  for what a Signal brought, which another process published for a
+  change it made;
+- `urdr.schedule` and `urdr.request` start once the statement that claims
+  due commands, or a request, returned one: they begin when it began, and
+  it is not under them.
+
+Also untraced, since they repeat for as long as something is held and
+say nothing new: `coord/redis` keeping its leases alive and its
+subscription, and the default adapter's keep-alive of the sequencer's
+connection. `GET /readyz` and `App.Check` and `App.Status` start no span
+of their own; nor do `EventService`'s reads, which run in the
+subscription's request.
+
+### Statements
+
+The spans above are in the context of every statement the work runs, so
+instrumenting the database's driver puts the statements under them (and
+under `urdr.command`, `urdr.project` and the rest, as before). urdr does
+not instrument the driver itself. The checks that find nothing to do run
+with no span around them, not the one `Run` was called in either, so the
+instrumentation has to leave out a statement that has none: one that
+makes a span for every statement turns each check (the default adapter's
+poll every 100 ms and its sequencer's look every 50 ms, a follower
+asking whether an event is ahead, `store/sqlite`'s `PRAGMA data_version`
+every 200 ms) into a trace of one span, many a second in an application
+with nothing to do. `otelpgx` leaves such statements out by itself;
+`otelsql` does not, and needs a filter:
+
+- `store/postgres`, and the default adapter on a pgx pool: give the pool
+  a tracer, as the example does with `otelpgx`
+  (`cfg.ConnConfig.Tracer = otelpgx.NewTracer()`). It reports a statement
+  only when its context holds a recording span, so nothing more is
+  needed.
+- `store/mysql`: wrap the connector, e.g. with `github.com/XSAM/otelsql`
+  (`mysql.New(otelsql.OpenDB(connector, underSpans))`, the connector
+  from `mysql.Connector(dsn)`). `otelsql` starts a span for every
+  statement, with or without a parent, unless its `SpanFilter` says not
+  to:
+
+  ```go
+  // underSpans makes otelsql report a statement only under a recording
+  // span, as otelpgx does.
+  var underSpans = otelsql.WithSpanOptions(otelsql.SpanOptions{
+      SpanFilter: func(ctx context.Context, _ otelsql.Method, _ string, _ []driver.NamedValue) bool {
+          return trace.SpanFromContext(ctx).IsRecording()
+      },
+  })
+  ```
+
+- `store/sqlite` opens its database itself:
+  `sqlite.Open(path, sqlite.WithDriver(wrap))` opens it with the driver
+  `wrap` returns for SQLite's, e.g.
+  `func(d driver.Driver) driver.Driver { return otelsql.WrapDriver(d, underSpans) }`,
+  with the same filter. The statements the store prepares once and keeps
+  are reported by a wrapper that reports prepared statements' executions.
+- `coord/redis`, `publish/redis` and `publish/kafka` are called inside
+  `urdr.notify`, `urdr.lease.acquire`, `urdr.lease.release` and
+  `urdr.publish`: hooks on the client given to them (go-redis's
+  `redisotel`, franz-go's `kotel`) report their commands there.
+
+The adapter's spans go where the App's do: `urdr.New` hands the adapter
+the tracer provider an extension set (`store.Database`'s `Trace`), and
+an adapter that was not told, as one used without an App
+(`admin.Standalone`), uses the global provider. With no SDK set up the
+spans are the API's no-ops.
 
 So a request, its command, the background projections and reactions of
 its events, the commands they send and the ones they schedule form one
@@ -1311,10 +1523,10 @@ reported by the process it happens in; `Progress.Stopped`, and `stopped`
 in the admin API, tells them apart) and `urdr.skipped`; and
 `urdr.scheduled.overdue` counts scheduled commands due and not yet run.
 They are read from the database when collected. urdr logs through `slog`;
-bridging `slog` to OpenTelemetry (as `urdrotel` does) puts the logs in the
+bridging `slog` to OpenTelemetry (as `otel` does) puts the logs in the
 traces they belong to: what it logs of a scheduled command's outcome is in
-the `urdr.scheduled` span's. Instrumenting pgx (`otelpgx`) is the application's
-choice; the example does it.
+the `urdr.scheduled` span's. Instrumenting the database's driver is the
+application's choice ("Statements" above); the example does it.
 
 ### Status and health
 
@@ -1738,7 +1950,7 @@ func main() {
 	pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
 	// ...
 	app := urdr.New(postgres.New(pool),
-		urdr.WithExtensions(urdrotel.New(urdrotel.WithServiceName("cart"))), // OpenTelemetry (§9)
+		urdr.WithExtensions(otel.New(otel.WithServiceName("cart"))), // OpenTelemetry (§9)
 	)
 	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
 	urdr.On(urdr.NewInline(app, "cart_lines", urdr.WithSchema(linesSchema, "cart_lines")), carts, projectCartLines)
@@ -1851,7 +2063,7 @@ records a new one, which is then the one in use.
 ### Extensions
 
 An extension adds to an App what urdr leaves to other packages, as
-`urdrotel` adds OpenTelemetry. It is a function `urdr.New` calls with an
+`otel` adds OpenTelemetry. It is a function `urdr.New` calls with an
 `*urdr.Extender`, through which it sets the tracer and meter providers
 urdr reports to, adds Connect interceptors around every RPC (outside the
 application's, in the order the extensions were given), and registers what
@@ -1870,7 +2082,7 @@ func Audit(log *AuditLog) urdr.Extension {
 	}
 }
 
-app := urdr.New(store, urdr.WithExtensions(urdrotel.New(), Audit(auditLog)))
+app := urdr.New(store, urdr.WithExtensions(otel.New(), Audit(auditLog)))
 ```
 
 `app.Serve` starts the extensions in order before serving and stops them
@@ -1906,23 +2118,31 @@ processes what changed, and keeps a reactor's partition to one process
 at a time, with what its database has: `NOTIFY` and advisory locks on
 PostgreSQL; on the default adapter (MySQL), within the process and by
 polling every 100 ms, and session locks. Both can be given to another
-service instead, which `redisstore` does with Redis:
+service instead (a `coord.Signal` and `coord.Leases`), which
+`coord/redis` does with Redis. It is imported under another name beside
+go-redis:
 
 ```go
-c := redis.NewClient(&redis.Options{Addr: "localhost:6379"}) // github.com/redis/go-redis/v9
-store := mysql.New(db,
-	sqlstore.WithSignal(redisstore.Signal(c)), // notices over pub/sub
-	sqlstore.WithLeases(redisstore.Leases(c)), // leases as keys that expire
+import (
+	"github.com/redis/go-redis/v9"
+	urdrredis "github.com/mashiro/urdr/coord/redis"
+	"github.com/mashiro/urdr/store/mysql"
 )
-// or: postgres.New(pool, postgres.WithSignal(redisstore.Signal(c)), postgres.WithLeases(redisstore.Leases(c)))
+
+c := redis.NewClient(&redis.Options{Addr: "localhost:6379"})
+store := mysql.New(db,
+	mysql.WithSignal(urdrredis.Signal(c)), // notices over pub/sub
+	mysql.WithLeases(urdrredis.Leases(c)), // leases as keys that expire
+)
+// or: postgres.New(pool, postgres.WithSignal(urdrredis.Signal(c)), postgres.WithLeases(urdrredis.Leases(c)))
 app := urdr.New(store)
 ```
 
 | Option | With it | Without it |
 | --- | --- | --- |
-| `sqlstore.WithSignal` (`mysql.New`, `mysql.Open`) | Another process's changes arrive at once, and the process that numbers events hears of another's commit at once | Another process's changes are found within 100 ms, its events numbered within 50 ms |
+| `mysql.WithSignal`, `urdrsql.WithSignal` | Another process's changes arrive at once, and the process that numbers events hears of another's commit at once | Another process's changes are found within 100 ms, its events numbered within 50 ms |
 | `postgres.WithSignal` | No `NOTIFY` after commits (PostgreSQL commits notifying transactions one at a time, server-wide) and no connection kept for `LISTEN` | `NOTIFY`/`LISTEN` |
-| `sqlstore.WithLeases` | A reactor's partition while it reacts, and the sequencer, keep no database connection for their lock | A session lock each, on a connection of its own |
+| `mysql.WithLeases`, `urdrsql.WithLeases` | A reactor's partition while it reacts, and the sequencer, keep no database connection for their lock | A session lock each, on a connection of its own |
 | `postgres.WithLeases` | A reactor's partition holds no advisory lock of a session while it reacts; recording a reaction takes the lock in its transaction instead: one more statement in the transaction of what the reaction writes, and with nothing to write, a statement sent together with the position's, in the same round trip | A session's advisory lock while it reacts |
 
 The options are the adapters', not `urdr.New`'s: the adapter is what
@@ -1950,15 +2170,15 @@ lease, which a busy reactor may never leave free for long enough, and
 then goes on under the database's lock. A projection's batch, a rebuild
 and `Migrate` keep the database's locks always.
 
-`redisstore.Signal(c, opts...)` publishes on the channel `urdr:notices`
-and `redisstore.Leases(c, opts...)` keeps keys `urdr:lease:<name>`;
-`redisstore.WithPrefix("cart")` replaces `urdr` in both, which each
+`urdrredis.Signal(c, opts...)` publishes on the channel `urdr:notices`
+and `urdrredis.Leases(c, opts...)` keeps keys `urdr:lease:<name>`;
+`urdrredis.WithPrefix("cart")` replaces `urdr` in both, which each
 application sharing a Redis sets to its own (with the same one they
 would wake each other for nothing and wait for each other's leases). A
 lease is `SET NX PX` with a token of its holder's, extended by the holder
 every third of its time and deleted on release only while it holds that
 token; a holder that could not extend it for two thirds of its time
-takes it for lost, a third before the key expires. `redisstore.WithTTL`
+takes it for lost, a third before the key expires. `urdrredis.WithTTL`
 sets how long it lasts without its holder
 (15 s by default), which is how long a reactor's partition waits for
 another process after the one reacting was killed, where a session lock
@@ -1975,9 +2195,9 @@ serving the console from the database, is heard by their polls: a
 request it records is taken up within a second on PostgreSQL, within
 100 ms on the default adapter.
 
-Another service takes the place of Redis by implementing `store.Signal`
-(`Publish`, `Listen`) or `store.Leases` (`TryAcquire`, and a `Lease`
-with `Lost` and `Release`); `store`'s documentation is the contract.
+Another service takes the place of Redis by implementing `coord.Signal`
+(`Publish`, `Listen`) or `coord.Leases` (`TryAcquire`, and a `Lease`
+with `Lost` and `Release`); `coord`'s documentation is the contract.
 
 **SQLite** instead of PostgreSQL, for an application that runs as one
 process with its database in a file:
@@ -2070,24 +2290,24 @@ handlers call `Execute`, read a stream or schedule with `ScheduleAt`
 needs an App with a store.
 
 Projections, reactors and queries are tested against a real database:
-`pgtest.Pool(t)` (package `postgres/pgtest`) creates an empty PostgreSQL
+`postgrestest.Pool(t)` (package `store/postgres/postgrestest`) creates an empty PostgreSQL
 database for the test and drops it afterwards, on the server
-`URDR_TEST_DATABASE_URL` names or else on a
+`URDR_TEST_POSTGRES_URL` names or else on a
 [pgmem](https://github.com/shibukawa/pgmem) server (PostgreSQL in memory)
-that the test binary starts from the `pgmem` command on PATH (`pgtest.MaxConns(n)` for a test whose `Run` needs more
-than its 8 connections, such as reactors in partitions), and `sqlitetest.Store(t)` (package `sqlite/sqlitetest`) an
+that the test binary starts from the `pgmem` command on PATH (`postgrestest.MaxConns(n)` for a test whose `Run` needs more
+than its 8 connections, such as reactors in partitions), and `sqlitetest.Store(t)` (package `store/sqlite/sqlitetest`) an
 empty SQLite file, for an application on SQLite or SQL both understand; `urdrtest.Run(t, app)` runs the background work until the
 test ends (`urdrtest.RunContext(ctx, t, app)` with ctx's values, such as
 a web framework's application that the reactions use); and `urdrtest.Settle(t, app)` waits until every background
 projection and reactor has passed every event and no scheduled command is
 overdue, so the test can read the tables without passing positions around.
 The example's tests (`examples/cart`) use all of them. An application
-that gives its store `redisstore`'s Signal or Leases need not test with
+that gives its store `coord/redis`'s Signal or Leases need not test with
 them (they change when things happen, not what happens); one that does
-gets a Redis from `redistest.Client(t)` (package `redisstore/redistest`:
+gets a Redis from `redistest.Client(t)` (package `coord/redis/redistest`:
 the server `URDR_TEST_REDIS_URL` names, or else a `redis-server` on PATH
 that the test binary starts), with `redistest.Prefix(t)` for
-`redisstore.WithPrefix` so that tests sharing the server stay apart.
+`urdrredis.WithPrefix` so that tests sharing the server stay apart.
 
 ## 11. What the compiler checks
 
@@ -2108,6 +2328,8 @@ that the test binary starts), with `redistest.Prefix(t)` for
 | `Execute`'s result read as another state type | compiler (`Result[S]`) |
 | A reaction handles another stream type's event | compiler (`Reaction[E]`) |
 | A command is sent or scheduled without the event causing it | compiler (`Cause`) |
+| A relay publishes something that is not a stream type, or with something that is not a Publisher; a reactor's handler given to a relay | compiler (`Publish(*Relay, ...Exposed)`, `NewRelay(app, name, publish.Publisher)`, `React(*Reactor, …)`) |
+| A Redis stream's length given to the Kafka publisher, or a lease's or signal's option to the Redis publisher | compiler (`urdrredis.WithMaxLen` is `publish/redis`'s `Option`; `kafka.New` takes none) |
 | A subscription exposes something that is not a stream type, or authorizes with a check leaving a denial and an outage alike | compiler (`Exposed`, `Authorized(Exposed, func(context.Context) *connect.Error)`) |
 | A translation turns events into something that is not a message, or reads another stream type's | compiler (`Expose(*Stream[S, E], func(Envelope[E]) (P, bool))`) |
 | An admin server reads a translation instead of the stream type | compiler (`Readable`) |
@@ -2116,8 +2338,8 @@ that the test binary starts), with `redistest.Prefix(t)` for
 | A page's token holds another key than the next page reads | compiler (`Paginate[T, K]`: `fetch` takes `*K`, `key` returns `K`) |
 | A handler is given another `Load`'s input | compiler (`Load[C, I]`, `DecideWith[S, E, C, I]`) |
 | An admin server option given to the application's server (`AdminStreams`, `AllowHosts`, `admin.Authenticate`), or `RunWith`, `CORS` or `AdminServer` to the admin server | compiler (`ServeOption`, `AdminOption`) |
-| A Signal or Leases given to an adapter that takes none (`sqlite`), or one adapter's option to another | compiler (`postgres.Option`, `sqlstore.Option`; `sqlite` has no such option) |
-| A lease's lifetime given to the Redis signal | compiler (`redisstore.WithTTL` is a `LeasesOption`) |
+| A Signal or Leases given to an adapter that takes none (`sqlite`), or one adapter's option to another | compiler (`postgres.Option`, `mysql.Option` (`urdrsql.Option`); `sqlite` has no such option) |
+| A lease's lifetime given to the Redis signal | compiler (`urdrredis.WithTTL` is a `LeasesOption`) |
 | An event left out of a `switch` | `exhaustive` linter |
 
 Not checkable by types: that a handler calls no external service (a `Load`
@@ -2127,13 +2349,20 @@ is where that goes), and that a `Load` only reads.
 
 Everything is one Go module, `github.com/mashiro/urdr`. An application
 gets only the dependencies of the packages it imports: the database
-drivers, the Redis client and the OpenTelemetry SDK come with `postgres`,
-`sqlite`, `mysql`, `redisstore` and `urdrotel`.
+drivers, the Redis client, the Kafka client and the OpenTelemetry SDK
+come with `store/postgres`, `store/sqlite`, `store/mysql`, `coord/redis`,
+`publish/redis`, `publish/kafka` and `otel`. A contract is a package
+and its implementations are the packages under it: `store`, the database
+that holds the events, with its adapters; `coord`, a Signal and Leases,
+with `coord/redis`; `publish`, publishing the events to a broker, with
+`publish/kafka` and `publish/redis`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `Procedures`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `ExecuteWith`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `OnBatch`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `WithGiveUpAfter`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose`, `Authorized` |
-| `github.com/mashiro/urdr/store` | The adapter contract: `Store`, its components (`Database`, `Events`, `Log`, `Followers`, `Rebuild`, `Overview`, `Timers`, `RequestQueue`, `Notices`) and the types they exchange, `Collect`; the parts an adapter may take from another service, `Signal` and `Leases` with `Lease`, and `Notice` with `ParseNotice`; and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
+| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `Procedures`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `ExecuteWith`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `OnBatch`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `WithGiveUpAfter`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose`, `Authorized`; `Relay` (`Err`, `SkipFailed`, `Skipped`, `Retry`), `NewRelay`, `Publish` |
+| `github.com/mashiro/urdr/store` | The adapter contract, the database that holds the events: `Store`, its components (`Database`, `Events`, `Log`, `Followers`, `Rebuild`, `Overview`, `Timers`, `RequestQueue`, `Notices`) and the types they exchange, `Collect`; and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
+| `github.com/mashiro/urdr/coord` | What an adapter may take from another service: `Signal` and `Leases` with `Lease`, and `Notice` (`NoticeListening`, `NoticeEvents`, …) with `ParseNotice`. They cost latency or work done twice when they fail, never correctness |
+| `github.com/mashiro/urdr/publish` | What a relay publishes with (§7): `Publisher`, `Message`, `Header`, and the headers' names (`HeaderID`, `HeaderStreamType`, `HeaderEvent`, `HeaderTraceparent`). Publishing is at least once, a stream's events in order |
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `WithActor`, `WithIDs`, `React`, `Reacted`, `ReactOption`, `Rejecting`, `Sent`, `ThenSent`, `Scheduled`, `Canceled`, `Run`, `RunContext`, `Settle` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode`, `IdempotencyKey` |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
@@ -2142,23 +2371,26 @@ drivers, the Redis client and the OpenTelemetry SDK come with `postgres`,
 | `github.com/mashiro/urdr/admin` | The web console: `Console`, `ConsoleHandler`; `AdminService` and the console from an application's database alone: `Standalone`, `Serve`, `Option`, `WithActor`, `WithAuth`, `WithHosts`, `WithOnlyHosts`, `WithReadOnly`; authentication on either: `Auth`, `BasicAuth`, `OIDCAuth`, `OIDC`, `AuthFunc`, `User`, `Authenticate` (§9) |
 | `github.com/mashiro/urdr/internal/engine` | What runs behind the API: command execution, following events, timers |
 | `github.com/mashiro/urdr/internal/adminsvc` | `AdminService` over a store, shared by the admin server and `admin.Standalone` |
-| `github.com/mashiro/urdr/internal/relay` | What the adapters share for a `store.Signal` and `store.Leases` given to them: publishing off the committing goroutine, waiting for the Signal to listen and listening again after a failure, waiting for a lease, a second for each call, the database's locks while the leases fail |
+| `github.com/mashiro/urdr/internal/relay` | What the adapters share for a `coord.Signal` and `coord.Leases` given to them: publishing off the committing goroutine, waiting for the Signal to listen and listening again after a failure, waiting for a lease, a second for each call, the database's locks while the leases fail |
+| `github.com/mashiro/urdr/internal/tracing` | What urdr and the adapters share for the spans of background work (§9): the tracer an adapter is handed after it was made, a round's span, the notices' |
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService`, `AdminService` and the options |
-| `github.com/mashiro/urdr/store/sqlstore` | The default adapter, for a SQL database with concurrent writers that speaks a `Dialect` (§13): `New`, `Store`, `Dialect`, `Querier`, `Option`, `WithSequenceAfter`, `WithSignal`, `WithLeases`, and `Rebuilder` with `Shadow` for a database whose DDL commits |
-| `github.com/mashiro/urdr/postgres` | The PostgreSQL adapter (pgx): `New`, `Store`, `Option`, `WithSignal`, `WithLeases`; `ErrTxIDsBehind`; `Dialect`, PostgreSQL for the default adapter |
-| `github.com/mashiro/urdr/postgres/pgtest` | An empty PostgreSQL database per test |
-| `github.com/mashiro/urdr/sqlite` | The SQLite adapter (modernc.org/sqlite) |
-| `github.com/mashiro/urdr/sqlite/sqlitetest` | An empty SQLite database per test |
-| `github.com/mashiro/urdr/mysql` | The MySQL adapter (go-sql-driver/mysql), the default adapter with MySQL's dialect: `Open`, `Connector`, `New`, `Store`, `Dialect`, and `RebuildPrefix`, which begins the names of the databases a database's projections are rebuilt in |
-| `github.com/mashiro/urdr/mysql/mysqltest` | An empty MySQL database per test, on a throwaway `mysqld` or the server `URDR_TEST_MYSQL_URL` names: `Open`, `OpenDSN`, `DSN` |
-| `github.com/mashiro/urdr/redisstore` | A `store.Signal` and `store.Leases` on Redis (redis/go-redis v9), for the adapters that take them: `Signal`, `Leases`, `Option`, `SignalOption`, `LeasesOption`, `WithPrefix`, `WithTTL` |
-| `github.com/mashiro/urdr/redisstore/redistest` | A Redis for tests, a throwaway `redis-server` or the server `URDR_TEST_REDIS_URL` names: `Client`, `URL`, `Prefix` |
-| `github.com/mashiro/urdr/urdrotel` | The OpenTelemetry extension: `New` and its options (§9), with the SDK and exporters |
+| `github.com/mashiro/urdr/store/sql` | The default adapter, for a SQL database with concurrent writers that speaks a `Dialect` (§13), imported under another name beside `database/sql` (`urdrsql`): `New`, `Store`, `Dialect`, `Querier`, `Option`, `WithSequenceAfter`, `WithSignal`, `WithLeases`, and `Rebuilder` with `Shadow` for a database whose DDL commits |
+| `github.com/mashiro/urdr/store/postgres` | The PostgreSQL adapter (pgx): `New`, `Store`, `Option`, `WithSignal`, `WithLeases`; `ErrTxIDsBehind`; `Dialect`, PostgreSQL for the default adapter |
+| `github.com/mashiro/urdr/store/postgres/postgrestest` | An empty PostgreSQL database per test, on a pgmem server or the server `URDR_TEST_POSTGRES_URL` names |
+| `github.com/mashiro/urdr/store/mysql` | The MySQL adapter (go-sql-driver/mysql), the default adapter with MySQL's dialect: `Open`, `Connector`, `New`, `Store`, `Dialect`; `Option` (the default adapter's), `WithSignal`, `WithLeases`, `WithSequenceAfter`; and `RebuildPrefix`, which begins the names of the databases a database's projections are rebuilt in |
+| `github.com/mashiro/urdr/store/mysql/mysqltest` | An empty MySQL database per test, on a throwaway `mysqld` or the server `URDR_TEST_MYSQL_URL` names: `Open`, `OpenDSN`, `DSN` |
+| `github.com/mashiro/urdr/store/sqlite` | The SQLite adapter (modernc.org/sqlite): `Open`, `Store`, `Option`, `WithExisting`, `WithDriver` (a wrapped driver, for instrumenting its statements, §9) |
+| `github.com/mashiro/urdr/store/sqlite/sqlitetest` | An empty SQLite database per test |
+| `github.com/mashiro/urdr/coord/redis` | A `coord.Signal` and `coord.Leases` on Redis (redis/go-redis v9), for the adapters that take them, imported under another name beside go-redis (`urdrredis`): `Signal`, `Leases`, `Option`, `SignalOption`, `LeasesOption`, `WithPrefix`, `WithTTL` |
+| `github.com/mashiro/urdr/coord/redis/redistest` | A Redis for tests, a throwaway `redis-server` or the server `URDR_TEST_REDIS_URL` names: `Client`, `URL`, `Prefix` |
+| `github.com/mashiro/urdr/publish/kafka` | A `publish.Publisher` to a Kafka topic (twmb/franz-go): `New` |
+| `github.com/mashiro/urdr/publish/redis` | A `publish.Publisher` to a Redis stream (redis/go-redis v9), imported under another name beside go-redis (`urdrredis`): `New`, `Option`, `WithMaxLen`, and the entries' fields (`FieldID`, `FieldKey`, `FieldValue`) |
+| `github.com/mashiro/urdr/otel` | The OpenTelemetry extension, imported under another name beside OpenTelemetry's `otel` (`urdrotel`): `New` and its options (§9), with the SDK and exporters |
 | `github.com/mashiro/urdr/tests` | The `urdr` package's tests, on every adapter |
 | `github.com/mashiro/urdr/examples/cart` | The shopping-cart example |
 
 An application imports `github.com/mashiro/urdr` and the adapter it uses,
-and `urdrotel` only when it wants the OpenTelemetry SDK set up for it (§9).
+and `otel` only when it wants the OpenTelemetry SDK set up for it (§9).
 
 ## 13. The adapter contract
 
@@ -2168,12 +2400,21 @@ one interface for each component: `Database`, `Events`, `Log`, `Followers`,
 `Rebuild`, `Overview`, `Timers`, `RequestQueue` and `Notices`. It is a public
 package so that adapters for other databases can live outside this module.
 An adapter for a SQL database with concurrent writers need not implement
-it: `store/sqlstore` does, for a `Dialect` ("The default adapter" below).
+it: `store/sql` does, for a `Dialect` ("The default adapter" below).
 
 - Create urdr's tables, safely when several processes start at once, and
   pass the same transaction to the application; give the database to the
   application through `database/sql`. Read and record, in a transaction
   given, the version of a projection's tables.
+- Take a tracer provider (`Trace`, which `urdr.New` calls when an
+  extension set one; the global one otherwise) and start spans with it
+  for the work no request's span is around, passing each span's context
+  to the statements the work runs: a round of `Advance` or `React` once
+  there are events to read (`urdr.advance <name>`, with the context
+  given to `apply` and `react` inside it), the notices published and
+  those a Signal brings `Listen` (not what its looks at the database
+  find), and what else the adapter does by itself (§9). A round that
+  finds nothing to read starts none.
 - Load a stream's events in a version range, oldest or newest first, up
   to a limit the database applies, with every field or only the version
   and data that folding a state reads, as a sequence read while it is
@@ -2204,7 +2445,7 @@ it: `store/sqlstore` does, for a `Dialect` ("The default adapter" below).
   (PostgreSQL: LISTEN/NOTIFY in a transaction of its own after the
   commit, checking every second for a change left unannounced). An
   adapter for several processes sends its announcements through a
-  `store.Signal`, its own unless it is given another, after the commit
+  `coord.Signal`, its own unless it is given another, after the commit
   and never from inside the transaction, and looks at the database every
   so often whatever the Signal does ("Signal and leases" below).
 - Store a projection's position in the same transaction as its writes.
@@ -2265,14 +2506,16 @@ same transaction, preserving command IDs and their original outcomes.
 ### Signal and leases
 
 Two parts of an adapter work outside its database's transactions, and an
-adapter may take either from another service: `postgres` and `sqlstore`
-do (`WithSignal`, `WithLeases`), `sqlite`, for one process, does not.
-The rule for both is the same: correctness comes only from the
-transactions of the database that holds the events. These parts make
-things sooner or spare work, and when they fail, lose something or
-disagree, things get slower and are never wrong.
+adapter may take either from another service: `postgres`, `mysql` and
+`store/sql` do (`WithSignal`, `WithLeases`), `sqlite`, for one process,
+does not. Their contract is the package `coord`, apart from `store`,
+since what implements it is not a database that holds events
+(`coord/redis` is Redis). The rule for both is the same: correctness
+comes only from the transactions of the database that holds the events.
+These parts make things sooner or spare work, and when they fail, lose
+something or disagree, things get slower and are never wrong.
 
-`store.Signal` carries `store.Notice`s between processes:
+`coord.Signal` carries `coord.Notice`s between processes:
 
 ```go
 type Signal interface {
@@ -2298,7 +2541,7 @@ type Signal interface {
   listening again) is passed on as "anything may have changed". When
   the Signal's `Listen` returns an error the adapter logs one warning,
   goes on polling, and calls it again every second; a Signal that can
-  listen again by itself may go on instead (`redisstore`'s does, to keep
+  listen again by itself may go on instead (`coord/redis`'s does, to keep
   telling the process of its own changes meanwhile).
 - A notice may be lost, repeated or late. The kinds are `NoticeEvents`,
   `NoticeAdvanced`, `NoticeScheduled`, `NoticeResumed`,
@@ -2308,7 +2551,7 @@ type Signal interface {
   give the names a Signal sends, so that processes of different versions
   understand each other; a name a process does not know, it ignores.
 
-`store.Leases` gives the work a name stands for to one process at a
+`coord.Leases` gives the work a name stands for to one process at a
 time, as well as it can:
 
 ```go
@@ -2326,7 +2569,7 @@ type Lease interface {
 - An adapter takes Leases only where two holders at once are harmless:
   what the work records is recorded compare-and-set in the database, so
   the second holder's transaction finds the position moved and rolls
-  back. `postgres` and `sqlstore` both record a reactor's position that
+  back. `postgres` and `store/sql` both record a reactor's position that
   way, from the place its events were read after; `RetryReaction`
   forgets the skipped event in the transaction of its write and the
   second finds nothing to forget.
@@ -2369,24 +2612,26 @@ process every lease, Leases that fail, Leases that are never free and a
 lease that is lost, and has two stores that both hold a reactor's lease
 react to the same events at once, alone and against `ReportFailure`,
 `SkipReaction` and `Seed`, on PostgreSQL, the default adapter and MySQL;
-`redisstore`'s tests run against a Redis server, and against a server
+`coord/redis`'s tests run against a Redis server, and against a server
 that accepts connections and never answers.
 
 ### The default adapter
 
-`store/sqlstore` implements the whole contract in portable SQL, for any
+`store/sql` implements the whole contract in portable SQL, for any
 SQL database with concurrent writers, row locks (`FOR UPDATE`, `FOR
 SHARE`, `SKIP LOCKED`, `NOWAIT`), lateral joins and transactions at READ
 COMMITTED:
 
 ```go
-s := sqlstore.New(db, dialect) // db is a *sql.DB
+import urdrsql "github.com/mashiro/urdr/store/sql" // beside database/sql
+
+s := urdrsql.New(db, dialect) // db is a *sql.DB
 app := urdr.New(s)
 ```
 
 The `postgres` and `sqlite` adapters are written for their databases and
 are the faster ones there; `postgres.Dialect` exists so that the default
-adapter is tested on a second database (`sqlstore.New(db,
+adapter is tested on a second database (`urdrsql.New(db,
 postgres.Dialect)` with pgx's `database/sql` driver), and `mysql` is the
 default adapter with MySQL's dialect:
 

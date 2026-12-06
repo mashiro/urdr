@@ -220,8 +220,19 @@ the background work has caught up.
   left out with it. Each exposed stream type can let only some
   subscribers in, checked when a subscription starts; one asking for
   every stream type gets those it is let in to. A Go package does a subscriber's bookkeeping (its
-  position, resubscribing, retrying its handler). A relay to Kafka or similar can
-  be built on it; the framework does not ship one.
+  position, resubscribing, retrying its handler). Subscribing is the
+  default way for another service to get the events.
+- **Relays** publish the events to a message broker, for the services
+  that read them there: the same events as a subscription sends, as they
+  are or translated, each as one message keyed by its stream. A relay
+  runs like a reactor (a lease, a position recorded in the database once
+  the broker has a batch, retries, optional partitions by stream), so
+  publishing is at least once, a message published again has the same
+  id, and a stream's events are published in order. What publishes is a
+  contract of one method, a package apart from the core, with an
+  implementation for Kafka and one for Redis Streams, each in a package
+  of its own so that only the applications using it get its client. A
+  broker failing makes a relay fall behind and changes nothing stored.
 
 ## 7. Snapshots
 
@@ -232,7 +243,7 @@ snapshots are ignored and the state is rebuilt from events.
 ## 8. Telemetry
 
 urdr reports spans and metrics through the OpenTelemetry API. An
-extension, urdrotel, sets the SDK up when the application starts serving:
+extension, the `otel` package, sets the SDK up when the application starts serving:
 traces, metrics and logs go over OTLP as the standard `OTEL_*` environment
 variables say, each RPC is traced, and the application can bring its own
 providers or set the SDK up itself. Without the extension urdr does not
@@ -240,7 +251,12 @@ depend on the SDK. A command's trace
 continues into the background projections and reactions of its events, the
 commands they send and the commands they schedule. An event sent to a
 subscriber is traced in the subscription's request, linked to the command
-that appended it.
+that appended it. What runs with no request around it (the rounds of
+projections, reactors and relays, the default adapter's sequencer, the
+notices, the scheduled commands' runs, operators' requests, migrating
+and rebuilding) has spans of its own, linked to the commands whose
+events it handles, which are the parents of the statements it runs;
+looking for work and finding none leaves no span.
 
 Each process records what the application registered (its stream types
 with their event unions' descriptors, projections, reactors and
@@ -292,7 +308,7 @@ as `grpcurl` call its services without a copy of the protos.
 Operation on several nodes is not built ("Not in scope"). Several
 processes of an application on one database work, and the design keeps
 the rest open as follows. One part of it is built: an adapter's Signal
-and Leases, described below, can be another service's, and `redisstore`
+and Leases, described below, can be another service's, and `coord/redis`
 is them on Redis.
 
 - Application processes hold no state that another process would need: a
@@ -309,8 +325,9 @@ is them on Redis.
   announcing it or a failure to send, is noticed within a second. The
   default adapter, by itself, announces a process's changes within the
   process and finds the others' by polling; given a Signal
-  (`sqlstore.WithSignal`), it announces them through the Signal to every
-  process, its own included, and polls for what the Signal lost.
+  (`mysql.WithSignal`, `store/sql`'s `WithSignal`), it announces them
+  through the Signal to every process, its own included, and polls for
+  what the Signal lost.
 - Where the adapter needs one process to do something for all (the
   default adapter's numbering of committed events), any process can do it
   and a row lock in the database decides which; locks held outside a
@@ -322,13 +339,14 @@ is them on Redis.
   transaction that reads it. Two parts work outside those transactions,
   and only make things sooner or spare work, so each can be given to
   another service by an adapter that takes it (`postgres.WithSignal`,
-  `postgres.WithLeases`, `sqlstore.WithSignal`, `sqlstore.WithLeases`);
-  `redisstore` is both on Redis:
+  `postgres.WithLeases`, `mysql.WithSignal`, `mysql.WithLeases`, and
+  `store/sql`'s). Their contract is the package `coord`, apart from the
+  database's (`store`), and `coord/redis` is both on Redis:
 
   | Part | What it does | Its own | When it fails, loses or disagrees |
   | --- | --- | --- | --- |
-  | Signal (`store.Signal`) | Carries what changed (events, a projection advancing, a schedule, a resume, a request, events waiting to be numbered) from the process that committed it to the others, after the commit | PostgreSQL: `NOTIFY`. Default adapter: within the process, the other processes polling. SQLite: within the process (it takes no other) | The change is found by the next look at the database (every second on PostgreSQL, 100 ms on the default adapter): later, never lost. A service that does not answer costs a call a second at most |
-  | Leases (`store.Leases`) | Give a reactor's partition, and the default adapter's sequencing, to one process at a time | A lock of a database session | Two processes that both hold a lease do the work twice, and the database records it once: the other's transaction finds the position moved and rolls back. Reactions' side effects outside the database are repeated, as after any retry. A holder that can no longer keep its lease stops before the lease runs out. While the service fails, or gives no answer within a second, the adapter takes its database's locks |
+  | Signal (`coord.Signal`) | Carries what changed (events, a projection advancing, a schedule, a resume, a request, events waiting to be numbered) from the process that committed it to the others, after the commit | PostgreSQL: `NOTIFY`. Default adapter: within the process, the other processes polling. SQLite: within the process (it takes no other) | The change is found by the next look at the database (every second on PostgreSQL, 100 ms on the default adapter): later, never lost. A service that does not answer costs a call a second at most |
+  | Leases (`coord.Leases`) | Give a reactor's partition, and the default adapter's sequencing, to one process at a time | A lock of a database session | Two processes that both hold a lease do the work twice, and the database records it once: the other's transaction finds the position moved and rolls back. Reactions' side effects outside the database are repeated, as after any retry. A holder that can no longer keep its lease stops before the lease runs out. While the service fails, or gives no answer within a second, the adapter takes its database's locks |
 
   What is correct only while no one else does it keeps the database's
   locks whatever the Leases: a projection's batch (its transaction's
@@ -347,7 +365,7 @@ Everything urdr stores, it stores in one transaction with what depends on
 it, so a process stopping at any point leaves each command and
 projection batch done or not done at all, and a reaction whose progress
 was not stored to be reacted to again, its side effects outside the
-database with it; the application goes on from there when it runs
+database with it, as a relay's events are published again; the application goes on from there when it runs
 again. A failure to decide (an outage, a lost race) is never recorded as
 a command's outcome. A backup is one consistent copy of the whole
 database, urdr's tables and the application's together; on PostgreSQL, a
@@ -360,6 +378,7 @@ dump restores anywhere.
 ## Not in scope
 
 Multiple nodes, replication, partitioning, a control plane (a list of the
-processes, or a way to command a process directly), a Kafka relay,
-and any mechanism whose only purpose is to enforce how applications are
+processes, or a way to command a process directly), exactly-once
+publishing to a broker (transactions with the broker), brokers other
+than those above, and any mechanism whose only purpose is to enforce how applications are
 written.
