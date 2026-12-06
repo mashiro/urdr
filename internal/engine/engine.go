@@ -56,6 +56,9 @@ type Engine struct {
 	listening atomic.Bool
 	// tails shares reads between the Tails at the same position.
 	tails sharedReads
+	// rounds are the projections' rounds in this process, which Await
+	// learns from.
+	rounds rounds
 }
 
 // New returns an Engine on the store.

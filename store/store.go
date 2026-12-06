@@ -155,7 +155,11 @@ type Followers interface {
 	// returns how many events it read, and whether committed events are
 	// held back until an older transaction ends (which Listen may not
 	// announce); an error from apply is returned as is, with nothing
-	// recorded. Recording the position forgets the projection's failure
+	// recorded. It returns events read and no error only once its
+	// transaction committed, with the projection past the events it
+	// passed to apply: when another process recorded them first, or
+	// whether it committed is not known, it returns none read or an
+	// error. Recording the position forgets the projection's failure
 	// (ReportFailure) unless the event it failed on is still ahead, and
 	// announces coord.NoticeResumed when the failure had stopped it.
 	Advance(ctx context.Context, projection string, limit int, versioned bool, apply AdvanceFunc) (n int, held bool, err error)

@@ -2,8 +2,10 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -57,14 +59,14 @@ func (e ApplyError) Unwrap() error { return e.Err }
 func (e *Engine) Project(ctx context.Context, name string, versioned bool, apply store.AdvanceFunc, stop, setErr func(uint64, error)) {
 	var backoff time.Duration
 	step := func(ctx context.Context) (bool, bool, error) {
-		n, held, err := e.Store.Advance(ctx, name, BatchSize, versioned, apply)
+		n, held, err := e.advance(ctx, name, BatchSize, versioned, apply)
 		return n == BatchSize, held, err
 	}
 	e.follow(ctx, name, step, func(ae ApplyError) bool {
 		// The batch rolled back; apply the events before the failing one,
 		// so that it is the next one (which SkipFailed skips).
 		if ae.Index > 0 {
-			if _, _, err := e.Store.Advance(ctx, name, ae.Index, versioned, apply); err != nil && ctx.Err() == nil && !e.Store.IsTransient(err) {
+			if _, _, err := e.advance(ctx, name, ae.Index, versioned, apply); err != nil && ctx.Err() == nil && !e.Store.IsTransient(err) {
 				slog.WarnContext(ctx, "urdr: applying the events before a failing one failed", "projection", name, "err", err)
 			}
 		}
@@ -76,7 +78,7 @@ func (e *Engine) Project(ctx context.Context, name string, versioned bool, apply
 			// projection stops on the one it fails on.
 			one, found := ApplyError{}, false
 			for range ae.Run {
-				_, _, err := e.Store.Advance(ctx, name, 1, versioned, apply)
+				_, _, err := e.advance(ctx, name, 1, versioned, apply)
 				if ctx.Err() != nil {
 					return false
 				}
@@ -110,6 +112,102 @@ func (e *Engine) Project(ctx context.Context, name string, versioned bool, apply
 		backoff = 0
 		setErr(0, nil)
 	})
+}
+
+// advance is Store.Advance for a projection this process runs, keeping
+// the round for the queries that wait for the projection here (Await).
+func (e *Engine) advance(ctx context.Context, name string, limit int, versioned bool, apply store.AdvanceFunc) (n int, held bool, err error) {
+	var r *round
+	recorded := false
+	defer func() {
+		// Ended when apply panics too, since queries wait for it.
+		if r != nil {
+			r.end(recorded)
+		}
+	}()
+	n, held, err = e.Store.Advance(ctx, name, limit, versioned, func(ctx context.Context, tx *sql.Tx, records []store.Record, version *store.ProjectionVersion) error {
+		if r != nil {
+			r.end(false)
+		}
+		r = e.rounds.begin(name, records)
+		return apply(ctx, tx, records, version)
+	})
+	recorded = err == nil && n > 0
+	return n, held, err
+}
+
+// rounds holds, for each projection this process advances, its round in
+// progress, or else its last one.
+type rounds struct {
+	mu sync.Mutex
+	m  map[string]*round
+}
+
+// round is a round of a projection in this process, from when its events
+// are passed to their handlers.
+type round struct {
+	// positions are the positions of the events it read, in order.
+	positions []uint64
+	// done is closed once the round ended; recorded then tells whether
+	// its transaction committed, with the projection past its events.
+	done     chan struct{}
+	recorded bool
+}
+
+// begin makes the round that read the records the projection's.
+func (rs *rounds) begin(name string, records []store.Record) *round {
+	r := &round{positions: make([]uint64, len(records)), done: make(chan struct{})}
+	for i, rec := range records {
+		r.positions[i] = rec.Position
+	}
+	// Read in the log's order, which is not always the positions'.
+	slices.Sort(r.positions)
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	if rs.m == nil {
+		rs.m = map[string]*round{}
+	}
+	rs.m[name] = r
+	return r
+}
+
+// of returns the projection's round in progress, or else its last one,
+// or nil.
+func (rs *rounds) of(name string) *round {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	return rs.m[name]
+}
+
+// end ends the round.
+func (r *round) end(recorded bool) {
+	r.recorded = recorded
+	close(r.done)
+}
+
+// ended reports whether the round has ended.
+func (r *round) ended() bool {
+	select {
+	case <-r.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// passes waits for the round to end if it read the event at the position,
+// and reports whether it did and recorded it: the projection has then
+// passed the event. It reports false if ctx ends first.
+func (r *round) passes(ctx context.Context, position uint64) bool {
+	if _, ok := slices.BinarySearch(r.positions, position); !ok {
+		return false
+	}
+	select {
+	case <-r.done:
+		return r.recorded
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // React runs a reactor until ctx ends, reading limit events at a time:
@@ -216,16 +314,30 @@ func (e *Engine) follow(ctx context.Context, name string, step func(context.Cont
 // here, so the span's name and options are made once for the projection
 // and the rest is set only on a span that records: without an SDK the
 // span costs what the API's no-op does.
+//
+// When a round of the projection in this process reads the event while
+// Await waits, Await waits for that round to end instead of looking at
+// the database again: the round recording its events is the projection
+// passing them. What other processes' rounds pass, the looks find.
 func (e *Engine) Await(ctx context.Context, name string, position uint64, stopped func() error) (err error) {
 	spanName, opts := tracing.Named("urdr.await", tracing.KindProjection, name, false)
 	ctx, span := e.Tracer.Start(ctx, spanName, opts...)
-	polls := 0
+	polls, here := 0, false
 	defer func() {
 		if span.IsRecording() {
 			span.SetAttributes(attribute.Int64("urdr.position", int64(position)), attribute.Int("urdr.polls", polls))
+			if here {
+				span.SetAttributes(attribute.Bool("urdr.local", true))
+			}
 		}
 		tracing.End(span, err)
 	}()
+	// A round that ended before the wait began says nothing of where the
+	// projection is now: it may have been rebuilt since.
+	before := e.rounds.of(name)
+	if before != nil && !before.ended() {
+		before = nil
+	}
 	w := waiter{e: e}
 	seen := time.Now()
 	for {
@@ -238,6 +350,10 @@ func (e *Engine) Await(ctx context.Context, name string, position uint64, stoppe
 		}
 		if err := stopped(); err != nil {
 			return err
+		}
+		if r := e.rounds.of(name); r != nil && r != before && r.passes(ctx, position) {
+			here = true
+			return nil
 		}
 		polls++
 		reached, err := e.Store.Reached(ctx, name, position)

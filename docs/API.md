@@ -840,6 +840,13 @@ it honours the context's deadline, and a position with no event is
 `InvalidArgument`. For both kinds of query, an error that is not a
 `*connect.Error` is `Internal`, as for a command.
 
+`Await` looks at the projection's position in the database, then waits
+and looks again when a notice says a projection advanced. When the
+process that waits also runs the projection, and a round of it there
+reads the event meanwhile, `Await` waits for that round to end instead
+and looks no more: a round that recorded its events has passed them. A
+projection another process advances is found by the looks, as before.
+
 **Lists, a page at a time**: `urdr.Paginate` reads one page of a list
 ordered by a key that tells its items apart (keyset pagination), from the
 request's page token and page size (`page_token`, `page_size` and
@@ -1397,7 +1404,7 @@ long as the process.
 | `urdr.sequence.bound`, `urdr.sequence.release` | the default adapter moving up the bound of the sequencer's low watermark (the round that then moves the watermark is its child), and giving the sequencing connection back to the pool with its limit (a child of `urdr.sequence` in a process that does not listen) | |
 | `urdr.notify` | one call of the adapter's Signal publishing notices (`store/postgres`'s `pg_notify`, `coord/redis`'s `PUBLISH`), linked to the spans whose changes it announces (up to 32). An adapter without a Signal (`store/sqlite`, the default adapter by itself) tells its own process without one | `urdr.notices` |
 | `urdr.lease.acquire`, `urdr.lease.release` | waiting for one of the `coord.Leases` given to an adapter, and releasing it: children of the round they are for, or of the `urdr.retry` or `urdr.skip` that waits for a reaction in progress | `urdr.lease`; `urdr.lease.held` (on `urdr.lease.acquire`: whether the lease was taken) |
-| `urdr.await <projection>` | `AwaitQuery` and `Background.Await` waiting for a projection: the looks at its position and the waits between them. A child of the request | `urdr.projection`, `urdr.position`, `urdr.polls` (looks); the event `urdr.notified` |
+| `urdr.await <projection>` | `AwaitQuery` and `Background.Await` waiting for a projection: the looks at its position and the waits between them. A child of the request | `urdr.projection`, `urdr.position`, `urdr.polls` (looks at the database), `urdr.local` (when a round of the projection in this process told that it passed the event); the event `urdr.notified` |
 | `urdr.schedule` | running the scheduled commands a look found due: running each, then clearing it or putting it off. Each command's `urdr.scheduled` stays in the trace that scheduled it and links to it | `urdr.due` (commands) |
 | `urdr.request <kind> <name>` | running a request an operator made (a rebuild, a retry): the work, extending the claim meanwhile, recording how it ended. A request left to the processes that run the projection's version ends with the event `urdr.request.left`, before this process waits | `urdr.request` (its id), `urdr.request.kind`, `urdr.request.name`, `urdr.position` |
 | `urdr.migrate` | `App.Migrate`, in the span it was called in; the builds of new projections' tables are its children | |

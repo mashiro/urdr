@@ -337,9 +337,68 @@ func TestAwaitingAProjectionIsTracedInsideTheRequest(t *testing.T) {
 	if await.Parent().SpanID() != request.SpanContext().SpanID() {
 		t.Error("urdr.await is not a child of the request")
 	}
+	// It looked at the database, unless the projection's round told it.
 	if attr(await, "urdr.projection").AsString() != "ledger" || attr(await, "urdr.position").AsInt64() != int64(res.Position) ||
-		attr(await, "urdr.polls").AsInt64() < 1 {
+		attr(await, "urdr.polls").AsInt64() < 1 && !attr(await, "urdr.local").AsBool() {
 		t.Errorf("urdr.await's attributes = %v, want the projection, the position and at least one look", await.Attributes())
+	}
+}
+
+// A query waiting for a projection while a round of it in the same
+// process applies the event learns from the round that the projection
+// passed it, without looking at the database.
+func TestAwaitLearnsFromARoundInItsProcess(t *testing.T) {
+	t.Parallel()
+	tr := newTraced(t)
+	applying, release := make(chan struct{}, 1), make(chan struct{})
+	ledger := urdr.NewBackground(tr.app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
+	urdr.On(ledger, tr.accounts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+		select {
+		case applying <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return projectLedger(ctx, tx, e)
+	})
+	tr.migrate(t)
+	list := testv1.NewAccountServiceListLedgerQuery(ledger, listLedger(tr.db))
+	urdrtest.Run(t, tr.app)
+
+	res, err := tr.deposit.Execute(t.Context(), depositReq("1", 5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The round is applying the event: the query begins to wait, and
+	// only then does the round go on.
+	<-applying
+	listed := make(chan error, 1)
+	go func() {
+		_, err := list(awaitCtx(t), listLedgerReq("1", res.Position, "", 0))
+		listed <- err
+	}()
+	eventually(t, "the query waits for the projection", func() bool {
+		return slices.ContainsFunc(tr.spans.Started(), func(s sdktrace.ReadWriteSpan) bool { return s.Name() == "urdr.await ledger" })
+	})
+	close(release)
+	if err := <-listed; err != nil {
+		t.Fatal(err)
+	}
+	await := tr.span(t, "urdr.await ledger")
+	if !attr(await, "urdr.local").AsBool() || attr(await, "urdr.polls").AsInt64() != 0 {
+		t.Errorf("urdr.await's attributes = %v, want urdr.local and no look at the database", await.Attributes())
+	}
+
+	// Once the round has ended, a query finds the place in the database.
+	if _, err := list(awaitCtx(t), listLedgerReq("1", res.Position, "", 0)); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the second wait ends", func() bool { return len(tr.named("urdr.await ledger")) == 2 })
+	if again := tr.named("urdr.await ledger")[1]; attr(again, "urdr.local").AsBool() || attr(again, "urdr.polls").AsInt64() != 1 {
+		t.Errorf("the second urdr.await's attributes = %v, want one look at the database", again.Attributes())
 	}
 }
 
