@@ -16,7 +16,9 @@ on the use case, let the application choose.**
 - **Scale-out stays possible**: nothing in the design may prevent running
   more application processes later. Multi-node operation is not built now.
 - **Go**.
-- **Clients call commands and queries over Connect** (connect-go v2).
+- **Clients call commands and queries over Connect** (connect-go v2), or
+  through another web framework's handlers, which call them as Go
+  functions and answer with the HTTP status Connect gives each error.
 - **Commands and events are types defined in `.proto`.**
 - **The database sits behind an adapter**, so another database can be
   plugged in; supporting more than one is welcome but not required. The

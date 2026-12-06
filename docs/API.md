@@ -405,8 +405,9 @@ message AddItemRequest {
 `connectrpc.com/validate` answers a request breaking a rule with
 `InvalidArgument` and the violations as error details. `urdr proto`
 writes the rules' proto with urdr's own (below). A command a reactor sends or
-schedules does not pass through RPC interceptors, so a rule it must keep
-belongs in the handler too.
+schedules, or that another framework's handler calls (§10), does not
+pass through RPC interceptors, so a rule it must keep belongs in the
+handler too.
 
 ### Generating the wiring
 
@@ -2053,6 +2054,57 @@ both. So `AdminStreams` outside the admin server, or `RunWith`, `CORS` or
 twice, panics; to serve the admin server only when an address is set,
 append `AdminServer` to the options only then.
 
+**Calling urdr from another framework's handler.** Serving over Connect
+is one way to call commands and queries, not the only one. A command's
+`Execute` and a query's `Handler` are plain Go functions, so a handler
+of another web framework (Echo, Gin, chi, `net/http`) can call them with
+a request message it decoded itself, and answer with
+`urdr.HTTPStatus(err)`: the HTTP status a Connect server answers the
+error with. `FailedPrecondition` and `InvalidArgument`, a rejection's
+usual codes, are 400; `NotFound` 404; `AlreadyExists` and `Aborted` (a
+stale expected version, a lost race) 409; `Unavailable` 503; a failure
+(`Internal`) 500, as is an error from another service the handler
+called; 499 and 504 a canceled or expired context; nil is 200. Here
+`addItem` is the `*urdr.Command` the application made once, which a
+Connect service may serve as well (a message binds to one command):
+
+```go
+e.POST("/carts/:id/items", func(c *echo.Context) error {
+	req := &cartv1.AddItemRequest{}
+	body, err := io.ReadAll(c.Request().Body)
+	if err == nil {
+		err = protojson.Unmarshal(body, req)
+	}
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
+	req.SetCartId(c.Param("id"))
+	if err := protovalidate.Validate(req); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
+	res, err := addItem.Execute(c.Request().Context(), req)
+	if err != nil {
+		return echo.NewHTTPError(urdr.HTTPStatus(err), err.Error())
+	}
+	return c.JSON(http.StatusOK, map[string]uint64{"version": res.Version})
+})
+```
+
+Such a call goes through none of what serving adds around an RPC: the
+protovalidate check (which the example makes itself), the interceptors
+(the extensions' too, such as `otel`'s span of each RPC), and
+`urdr.Middleware` and CORS. What belongs to the command still runs:
+`WithAuthorization`'s check, and the command's `urdr.command` span, in
+the trace of the context it is given (the framework's own OpenTelemetry
+middleware, such as `otelhttp`, puts the caller's trace there). Who
+acts, and the correlation id, are the framework's to set, with
+`urdr.WithActor` and `urdr.WithCorrelationID` on the request's context,
+as an interceptor would. Without `app.Serve`, start the extensions with
+`app.StartExtensions(ctx)` and run `go app.Run(ctx)` beside the
+framework's server, as for serving `app.Handler` with a server of your
+own (below): the extensions set up telemetry, and `Run` does the
+background work, which `AwaitQuery` waits for.
+
 `app.DB()` is the store's database through `database/sql`, on the same
 pool, for queries' SQL. `app.Serve` runs the background work (`app.Run`:
 projections, reactors, scheduled commands; database outages are retried)
@@ -2395,7 +2447,7 @@ with `coord/redis`; `publish`, publishing the events to a broker, with
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `Procedures`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `ExecuteWith`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `OnBatch`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `WithGiveUpAfter`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose`, `Authorized`; `Relay` (`Err`, `SkipFailed`, `Skipped`, `Retry`), `NewRelay`, `Publish` |
+| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `Procedures`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `ExecuteWith`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `OnBatch`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `WithGiveUpAfter`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `HTTPStatus`; `EventService`, `Exposed`, `Expose`, `Authorized`; `Relay` (`Err`, `SkipFailed`, `Skipped`, `Retry`), `NewRelay`, `Publish` |
 | `github.com/mashiro/urdr/store` | The adapter contract, the database that holds the events: `Store`, its components (`Database`, `Events`, `Log`, `Followers`, `Rebuild`, `Overview`, `Timers`, `RequestQueue`, `Notices`) and the types they exchange, `Collect`; and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
 | `github.com/mashiro/urdr/coord` | What an adapter may take from another service: `Signal` and `Leases` with `Lease`, and `Notice` (`NoticeListening`, `NoticeEvents`, …) with `ParseNotice`. They cost latency or work done twice when they fail, never correctness |
 | `github.com/mashiro/urdr/publish` | What a relay publishes with (§7): `Publisher`, `Message`, `Header`, and the headers' names (`HeaderID`, `HeaderStreamType`, `HeaderEvent`, `HeaderTraceparent`). Publishing is at least once, a stream's events in order |
