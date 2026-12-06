@@ -391,6 +391,7 @@ func (s *Store) Delete(ctx context.Context, stream store.StreamRef, followers []
 		for _, q := range []string{
 			`INSERT INTO urdr_deleted (stream_type, stream_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
 			`INSERT INTO urdr_gone (position, tx_id) SELECT position, tx_id FROM urdr_events WHERE stream_type = $1 AND stream_id = $2`,
+			`DELETE FROM urdr_steps WHERE position IN (SELECT position FROM urdr_events WHERE stream_type = $1 AND stream_id = $2)`,
 			`DELETE FROM urdr_events WHERE stream_type = $1 AND stream_id = $2`,
 			`DELETE FROM urdr_snapshots WHERE stream_type = $1 AND stream_id = $2`,
 		} {

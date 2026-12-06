@@ -265,6 +265,7 @@ func (s *Store) Delete(ctx context.Context, stream store.StreamRef, followers []
 			return err
 		}
 		for _, q := range []string{
+			`DELETE FROM urdr_steps WHERE position IN (SELECT position FROM urdr_events WHERE stream_type = ? AND stream_id = ?)`,
 			`DELETE FROM urdr_events WHERE stream_type = ? AND stream_id = ?`,
 			`DELETE FROM urdr_snapshots WHERE stream_type = ? AND stream_id = ?`,
 		} {

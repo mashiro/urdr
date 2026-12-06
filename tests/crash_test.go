@@ -107,8 +107,9 @@ func TestMain(m *testing.M) {
 // balances projected inline, and a mailer reacting to each deposit on an
 // account named without a dash by depositing as much on copy-<id> (a
 // command it sends), mailing a receipt (a line in a file, outside the
-// database) and setting a timer to deposit 1 on bonus-<id> (later,
-// unless bonusAfter is 0); a withdrawal cancels the timer. A relay
+// database), mailing a notice as a step (a line in another file) and
+// setting a timer to deposit 1 on bonus-<id> (later, unless bonusAfter
+// is 0); a withdrawal cancels the timer. A relay
 // publishes every event's ID as a line in a file beside the mailer's.
 type crashApp struct {
 	app      *urdr.App
@@ -156,6 +157,12 @@ func newCrashApp(kind string, s store.Store, mails string, bonusAfter time.Durat
 			if err := mail(mails, r.IdempotencyKey("receipt")); err != nil {
 				return err
 			}
+			// The same as a step, which is recorded once it is done.
+			if err := urdr.Step(ctx, r, "notice", func(context.Context) error {
+				return mail(noticesPath(mails), r.IdempotencyKey("notice"))
+			}); err != nil {
+				return err
+			}
 			if err := a.deposit.Schedule(ctx, r, "bonus/"+r.ID, r.RecordedAt.Add(bonusAfter), depositReq("bonus-"+r.ID, 1)); err != nil {
 				return err
 			}
@@ -187,6 +194,10 @@ func projectBalancesMySQL(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*test
 		ON DUPLICATE KEY UPDATE balance = balance + VALUES(balance)`, e.ID, change)
 	return err
 }
+
+// noticesPath is the file the mailer's step writes to, beside the
+// mailer's.
+func noticesPath(mails string) string { return mails + ".notices" }
 
 // publishedPath is the file the relay's Publisher writes to, beside the
 // mailer's.
@@ -540,7 +551,8 @@ func TestACrashInsideACommandLeavesNothingOfIt(t *testing.T) {
 // A reaction cut short by its process stopping, after its side effects
 // and before its progress is stored, or while it is stored, is reacted to
 // again: its external side effect is repeated with the same idempotency
-// key, the command it sent runs once, and its timer is set once.
+// key, the one it did as a step is not, the command it sent runs once,
+// and its timer is set once.
 func TestAReactionCutShortByACrashIsReactedToAgain(t *testing.T) {
 	t.Parallel()
 	for _, at := range []string{crashAfterReaction, crashInProgress} {
@@ -562,6 +574,10 @@ func reactionCutShort(t *testing.T, c *crashed, at string) {
 	if got := c.count(t, `SELECT count(*) FROM urdr_schedule`); got != 0 {
 		t.Errorf("scheduled = %d, want nothing stored for the reaction", got)
 	}
+	// The step is recorded, though the reaction's progress is not.
+	if notices, steps := mails(t, noticesPath(c.mails)), c.count(t, `SELECT count(*) FROM urdr_steps`); len(notices) != 1 || steps != 1 {
+		t.Fatalf("notices %v and %d steps recorded, want the reaction's one step", notices, steps)
+	}
 	a := c.app(time.Hour)
 	urdrtest.Run(t, a.app)
 	urdrtest.Settle(t, a.app)
@@ -576,6 +592,13 @@ func reactionCutShort(t *testing.T, c *crashed, at string) {
 	}
 	if c.events(t, "copy-a") != 1 || c.balance(t, "copy-a") != 5 {
 		t.Errorf("copy-a: %d events, balance %d; want the command sent once", c.events(t, "copy-a"), c.balance(t, "copy-a"))
+	}
+	// The step is not done again, and is forgotten with the progress.
+	if got := mails(t, noticesPath(c.mails)); len(got) != 1 || got[0] != history.Events[0].IdempotencyKey("notice") {
+		t.Errorf("notices = %v, want the one the step sent before the crash", got)
+	}
+	if got := c.count(t, `SELECT count(*) FROM urdr_steps`); got != 0 {
+		t.Errorf("%d steps are recorded once the reaction succeeded, want none", got)
 	}
 	bonus := timers(t, c.another())["mailer/urdrtest.v1.DepositRequest/bonus/a"]
 	if want := fmt.Sprintf("reaction/mailer/%d/2", history.Events[0].Position); bonus.Key != want || c.count(t, `SELECT count(*) FROM urdr_schedule`) != 1 {

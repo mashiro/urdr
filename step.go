@@ -1,0 +1,226 @@
+package urdr
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"unicode/utf8"
+
+	"connectrpc.com/connect/v2"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/mashiro/urdr/store"
+)
+
+// Step runs fn as a step of the reaction: a side effect that is not done
+// again once it is done. The first time the reaction calls the step for
+// its event, fn runs, and when it returns no error that is recorded in the
+// database at once, in a write of its own. When the reaction runs again
+// for the event (a retry after something later in it failed, a process
+// that stopped before the reactor's position was recorded, a Retry of an
+// event the reactor gave up on, another process taking the reactor
+// over), Step does not call fn and returns nil. An error from fn is
+// returned as it is, with nothing recorded, for the reaction to return.
+//
+// A step is recorded under the reactor's name, whatever its partitions,
+// the event's position and its own name, which is the application's, not
+// empty and of at most 500 characters (InvalidArgument otherwise, before
+// fn runs): another call with the name in the same reaction returns as
+// the first did without running fn again, so a loop names its steps
+// ("ship/"+id). The steps of an event are forgotten in the transaction
+// that records the reactor's position past it once the reaction has
+// succeeded; those of an event the reaction gave up on (Skip, SkipFailed,
+// WithGiveUpAfter) stay until a Retry of it succeeds.
+//
+// A step is still done at least once: a process that stops after fn's
+// effect and before the step is recorded does it again, as does one whose
+// write of it fails, and two processes that react to the event at once
+// (a lease lost, OPERATIONS.md §3) may both run fn, of which the first
+// one's step is recorded. Envelope.IdempotencyKey makes the effect itself
+// safe to repeat. The write is made even when ctx has ended, as the
+// process stops: the effect is done.
+//
+// fn's context is ctx inside the step's span. The reaction sends,
+// schedules and cancels its commands outside fn (Send, Schedule and
+// Cancel fail with fn's context): their ids count the commands the
+// reaction issues, and a step that is not run again would issue none. A
+// reaction may run steps at the same time, from goroutines it waits for.
+// A reaction that calls no step costs no statement; the first call reads
+// the event's steps, and each step that runs is one write.
+func Step(ctx context.Context, c Cause, name string, fn func(context.Context) error) error {
+	_, _, err := reactionOf(c).step(ctx, name, "", func(ctx context.Context) ([]byte, error) { return nil, fn(ctx) })
+	return err
+}
+
+// StepResult is Step for a side effect with a result, a message, which
+// is recorded with the step in binary protobuf: the first time it returns
+// what fn returned, and when the reaction runs again for the event, the
+// result recorded, without calling fn. A nil result is recorded, and
+// returned, as an empty message.
+//
+// The result is recorded with its message's full name. When the step is
+// recorded with another (the type changed between two versions of the
+// application, or the name is one of a Step), or the result cannot be
+// decoded, StepResult returns an error and does not run fn: the effect is
+// done, and the reaction fails until the step can be read, or the event
+// is skipped. Step fails likewise on a step recorded with a result.
+func StepResult[T proto.Message](ctx context.Context, c Cause, name string, fn func(context.Context) (T, error)) (T, error) {
+	var zero, result T
+	typ := zero.ProtoReflect().Descriptor().FullName()
+	empty := func() T { return zero.ProtoReflect().Type().New().Interface().(T) }
+	data, own, err := reactionOf(c).step(ctx, name, string(typ), func(ctx context.Context) ([]byte, error) {
+		var err error
+		if result, err = fn(ctx); err != nil {
+			return nil, err
+		}
+		if !result.ProtoReflect().IsValid() {
+			result = empty()
+		}
+		return proto.Marshal(result)
+	})
+	if err != nil {
+		return zero, err
+	}
+	if own {
+		return result, nil
+	}
+	result = empty()
+	if err := proto.Unmarshal(data, result); err != nil {
+		return zero, fmt.Errorf("step %q: decoding the %s recorded: %w", name, typ, err)
+	}
+	return result, nil
+}
+
+// stepKey is the context key of the mark a step's function runs with.
+type stepKey struct{}
+
+// outsideSteps returns an error when ctx is one a step's function runs
+// with: what (Send, Schedule or Cancel) is the reaction's, not a step's.
+func outsideSteps(ctx context.Context, what string) error {
+	if ctx.Value(stepKey{}) == nil {
+		return nil
+	}
+	return fmt.Errorf("urdr: %s was called in a step's function: a reaction sends, schedules and cancels its commands outside its steps, "+
+		"since a step that is not run again would issue none", what)
+}
+
+// step runs one step of the reaction, in a span of its own: it returns
+// the result recorded under the name when there is one, and otherwise
+// runs fn and records what it returns with typ, the full name of the
+// result's message (empty for none). own reports whether the result
+// returned is the one fn returned in this call.
+func (c *cause) step(ctx context.Context, name, typ string, fn func(context.Context) ([]byte, error)) (data []byte, own bool, err error) {
+	if name == "" {
+		return nil, false, connect.NewError(connect.CodeInvalidArgument, "a step needs a name")
+	}
+	if utf8.RuneCountInString(name) > store.MaxStepName {
+		return nil, false, connect.Errorf(connect.CodeInvalidArgument, "a step's name has at most %d characters", store.MaxStepName)
+	}
+	ctx, span := c.app.telemetry.tracer.Start(ctx, "urdr.step "+name, trace.WithAttributes(
+		attribute.String("urdr.reactor", c.reactor), attribute.String("urdr.step", name)))
+	defer func() {
+		if err != nil {
+			fail(span, err)
+		}
+		span.End()
+	}()
+	st, ok, err := c.recorded(ctx, name)
+	if err != nil {
+		return nil, false, err
+	}
+	span.SetAttributes(attribute.String("urdr.outcome", stepOutcome(ok)))
+	if !ok {
+		if c.test != nil {
+			c.test.run(name)
+		}
+		if data, err = fn(context.WithValue(ctx, stepKey{}, true)); err != nil {
+			return nil, false, err
+		}
+		if st, err = c.record(ctx, store.Step{Reactor: c.reactor, Position: c.position, Name: name, Type: typ, Data: data}); err != nil {
+			return nil, false, err
+		}
+		// Unless another process recorded the step first.
+		own = st.Type == typ && bytes.Equal(st.Data, data)
+	}
+	if st.Type != typ {
+		return nil, false, fmt.Errorf("step %q is recorded with %s, not %s", name, resultName(st.Type), resultName(typ))
+	}
+	return st.Data, own, nil
+}
+
+// stepOutcome names what a step did, for its span: it ran its function,
+// or replayed the result recorded.
+func stepOutcome(recorded bool) string {
+	if recorded {
+		return "replayed"
+	}
+	return "ran"
+}
+
+// resultName names a step's result for an error, from its message's full
+// name.
+func resultName(typ string) string {
+	if typ == "" {
+		return "no result"
+	}
+	return "a " + typ
+}
+
+// recorded returns the step recorded under the name for the reaction's
+// event. The first call reads the event's steps from the database, once
+// for the reaction; a test's are the ones it gave.
+func (c *cause) recorded(ctx context.Context, name string) (store.Step, bool, error) {
+	c.stepMu.Lock()
+	defer c.stepMu.Unlock()
+	if c.steps == nil {
+		steps := map[string]store.Step{}
+		if c.test != nil {
+			for name, st := range c.test.recorded {
+				steps[name] = store.Step{Reactor: c.reactor, Position: c.position, Name: name, Type: st.Type, Data: st.Data}
+			}
+		} else {
+			recorded, err := c.app.engine.Store.Steps(ctx, c.reactor, c.position)
+			if err != nil {
+				return store.Step{}, false, err
+			}
+			for _, st := range recorded {
+				steps[st.Name] = st
+			}
+		}
+		c.steps = steps
+	}
+	st, ok := c.steps[name]
+	return st, ok, nil
+}
+
+// record records a step that ran, and returns the one recorded: another
+// process's when it recorded the step first. It is written even when ctx
+// has ended, within store.RecordTimeout: the step is done, and doing it
+// again is what recording avoids. A test's step is only kept for the
+// reaction.
+func (c *cause) record(ctx context.Context, st store.Step) (store.Step, error) {
+	if c.test == nil {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.RecordTimeout)
+		recorded, err := c.app.engine.Store.RecordStep(rctx, st)
+		cancel()
+		if err != nil {
+			return store.Step{}, err
+		}
+		st = recorded
+	}
+	c.stepMu.Lock()
+	defer c.stepMu.Unlock()
+	c.steps[st.Name] = st
+	return st, nil
+}
+
+// stepped reports whether steps are recorded for the reaction's event, as
+// far as the reaction knows: it called one that was recorded or that it
+// recorded.
+func (c *cause) stepped() bool {
+	c.stepMu.Lock()
+	defer c.stepMu.Unlock()
+	return len(c.steps) > 0
+}

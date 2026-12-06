@@ -29,7 +29,9 @@ import (
 // stored. Each event is handled at least once: a reaction that fails is
 // retried, and the reactor moves past an event only once its reaction
 // succeeds. Commands a reaction sends or schedules carry ids derived from
-// the event, so a retried reaction does not run them twice.
+// the event, so a retried reaction does not run them twice, and a side
+// effect it does as a step (Step) is not done again once its result is
+// recorded.
 type Reactor struct {
 	app      *App
 	name     string
@@ -154,9 +156,21 @@ type Reaction[E proto.Message] struct {
 func (r Reaction[E]) reaction() *cause { return r.c }
 
 // Cause is what derives the ids of the commands a reaction sends or
-// schedules: a Reaction.
+// schedules, and what its steps are recorded for: a Reaction.
 type Cause interface {
 	reaction() *cause
+}
+
+// reactionOf returns the reaction a Cause is. It panics for one that no
+// reactor made (a nil Cause, or a Reaction that is not the one a handler
+// was passed), which has no event to derive anything from.
+func reactionOf(c Cause) *cause {
+	if c != nil {
+		if rc := c.reaction(); rc != nil {
+			return rc
+		}
+	}
+	panic("urdr: the Cause is not a Reaction a reactor passed to its handler (urdrtest.React runs a handler in a test)")
 }
 
 // cause numbers the commands one reaction to one event issues; a retried
@@ -173,17 +187,29 @@ type cause struct {
 	// is written while it runs.
 	timers  map[string]store.TimerChange
 	skipped string
-	// test records the commands sent when urdrtest.React runs the
-	// reaction, instead of running them; nil otherwise.
+	// app is the reactor's: its store keeps the reaction's steps, and
+	// its tracer makes their spans.
+	app *App
+	// steps are the steps recorded for the event (Step), by name: read
+	// from the database when the reaction first calls one, and nil until
+	// then. stepMu guards them, as a reaction may run steps at once.
+	stepMu sync.Mutex
+	steps  map[string]store.Step
+	// test records the commands sent and the steps run when urdrtest.React
+	// runs the reaction, instead of running or recording them; nil
+	// otherwise.
 	test *testReaction
 }
 
 // write stores the reaction's timer changes and what it gave up on (under
-// the reactor's name, whatever its partition). It is nil when there is
-// nothing to store, so that the store can record the reactor's position
-// alone.
+// the reactor's name, whatever its partition), and forgets the event's
+// steps. It is nil when there is nothing to store, so that the store can
+// record the reactor's position alone.
 func (c *cause) write(s store.Store) func(context.Context, *sql.Tx) error {
-	if len(c.timers) == 0 && c.skipped == "" {
+	// The steps of an event the reaction gave up on stay, for a retry to
+	// go on after them.
+	forget := c.stepped() && c.skipped == ""
+	if len(c.timers) == 0 && c.skipped == "" && !forget {
 		return nil
 	}
 	return func(ctx context.Context, tx *sql.Tx) error {
@@ -196,6 +222,9 @@ func (c *cause) write(s store.Store) func(context.Context, *sql.Tx) error {
 		}
 		if c.skipped != "" {
 			return s.Skip(ctx, tx, c.reactor, c.position, c.skipped)
+		}
+		if forget {
+			return s.ForgetSteps(ctx, tx, c.reactor, c.position)
 		}
 		return nil
 	}
@@ -264,7 +293,8 @@ func (r *Reactor) Skipped(ctx context.Context) ([]Skipped, error) {
 // Retry reacts to an event the reactor gave up on, now, and forgets that it
 // did when the reaction succeeds; a reaction that skips it again records
 // the new error. It is NotFound when the event was not skipped. Commands
-// the reaction sent before keep their ids, so they do not run again, and
+// the reaction sent before keep their ids, so they do not run again, the
+// steps it recorded (Step) are not done again, and
 // its changes to a timer that the skipped reaction or a later event
 // changed are ignored. As in
 // Run, nothing is written while the reaction runs, and two retries of the
@@ -633,7 +663,7 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, test *testReactio
 		}
 		span.End()
 	}()
-	c = &cause{reactor: r.name, position: rec.Position, origin: following(rec), test: test}
+	c = &cause{reactor: r.name, position: rec.Position, origin: following(rec), app: r.app, test: test}
 	// A command run with ctx, sent or not, follows from the event.
 	ctx = withOrigin(ctx, c.origin)
 	for _, h := range r.handlers[rec.Stream.Type] {
@@ -653,10 +683,16 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, test *testReactio
 }
 
 // testReaction is a reaction urdrtest.React runs: the commands it sent,
-// and the codes to reject commands with, by their message's full name.
+// the codes to reject commands with, by their message's full name, the
+// steps the test gives as recorded, by name, and the names of the steps
+// whose functions ran.
 type testReaction struct {
 	rejections map[string]connect.Code
 	sent       []testreact.Sent
+	recorded   map[string]testreact.Step
+	// mu guards ran: a reaction may run steps at once.
+	mu  sync.Mutex
+	ran []string
 }
 
 // record records a command a reaction sent.
@@ -669,6 +705,13 @@ func (t *testReaction) record(command string, cmd proto.Message) error {
 	return nil
 }
 
+// run records that a step's function ran.
+func (t *testReaction) run(step string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.ran = append(t.ran, step)
+}
+
 // rejection is the rejection the test gives a command, or nil.
 func (t *testReaction) rejection(command string) *connect.Error {
 	if code, ok := t.rejections[command]; ok {
@@ -678,15 +721,15 @@ func (t *testReaction) rejection(command string) *connect.Error {
 }
 
 func init() {
-	testreact.React = func(ctx context.Context, reactor, stream any, rec store.Record, rejections map[string]connect.Code) testreact.Result {
+	testreact.React = func(ctx context.Context, reactor, stream any, rec store.Record, given testreact.Given) testreact.Result {
 		r := reactor.(*Reactor)
 		rec.Stream.Type = stream.(interface{ streamType() string }).streamType()
 		if len(r.handlers[rec.Stream.Type]) == 0 {
 			return testreact.Result{Err: fmt.Errorf("%w: reactor %s has no handler for %s events", testreact.ErrNoHandler, r.name, rec.Stream.Type)}
 		}
-		test := &testReaction{rejections: rejections}
+		test := &testReaction{rejections: given.Rejections, recorded: given.Steps}
 		c, err := r.react(ctx, rec, test)
-		out := testreact.Result{Sent: test.sent, Err: err}
+		out := testreact.Result{Sent: test.sent, Steps: test.ran, Err: err}
 		if err != nil {
 			return out
 		}

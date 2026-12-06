@@ -29,11 +29,28 @@ type Timer struct {
 	Canceled bool
 }
 
-// Result is what a reaction did: the commands it sent (even when it then
-// failed), its timer changes and what it gave up on (only when it did not
-// fail), and its error.
+// Step is a step's recorded result: the full name of its message and its
+// data, both empty for a step with no result.
+type Step struct {
+	Type string
+	Data []byte
+}
+
+// Given is what a test gives a reaction: the codes the commands it sends
+// are rejected with, by their message's full name (the others are
+// accepted), and the steps that are recorded for its event, by name.
+type Given struct {
+	Rejections map[string]connect.Code
+	Steps      map[string]Step
+}
+
+// Result is what a reaction did: the commands it sent and the names of
+// the steps whose functions it ran, in order (even when it then failed),
+// its timer changes and what it gave up on (only when it did not fail),
+// and its error.
 type Result struct {
 	Sent    []Sent
+	Steps   []string
 	Timers  []Timer
 	Skipped string
 	Err     error
@@ -45,6 +62,7 @@ var ErrNoHandler = errors.New("no handler")
 
 // React runs the reactor's (a *urdr.Reactor) handlers of the stream's (a
 // *urdr.Stream) type on the record, whose stream type it sets. The
-// commands they send are recorded instead of run: those whose full name
-// rejections holds are rejected with its code, and the others accepted.
-var React func(ctx context.Context, reactor, stream any, rec store.Record, rejections map[string]connect.Code) Result
+// commands they send are recorded instead of run, and rejected as given
+// says; a step given as recorded returns its result, and the others run
+// and record nothing.
+var React func(ctx context.Context, reactor, stream any, rec store.Record, given Given) Result

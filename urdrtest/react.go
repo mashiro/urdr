@@ -26,7 +26,12 @@ type Reacted struct {
 	// Skipped is the message of the error a handler gave up on the event
 	// with (urdr.Skip), or empty.
 	Skipped string
-	result  testreact.Result
+	// Steps are the names of the steps (urdr.Step, urdr.StepResult) whose
+	// functions the reaction ran, in order, also one whose function
+	// failed. A step given as recorded (Recorded, RecordedResult) is not
+	// among them, nor a second call of a name in the reaction.
+	Steps  []string
+	result testreact.Result
 }
 
 // React runs the reactor's handlers of the stream's events on the event,
@@ -37,7 +42,11 @@ type Reacted struct {
 // by WithAuthorization) or Rejecting says otherwise; Send's result for
 // an accepted command names the streams, with the ids WithNewID made, and its versions, position
 // and state are zero. The timers it sets or cancels (Command.Schedule and
-// Cancel) are recorded. Read them with Sent, Scheduled and Canceled. A
+// Cancel) are recorded. Read them with Sent, Scheduled and Canceled. Its
+// steps (urdr.Step, urdr.StepResult) run their functions, and nothing is
+// recorded: Reacted.Steps names the ones that ran. Recorded and
+// RecordedResult give a step as recorded already, as it is when the
+// reaction runs again for the event, so that its function does not run. A
 // handler that reaches the App's store another way (Execute, a stream's
 // History or StateAt, ScheduleAt) needs an App with a store.
 //
@@ -61,11 +70,11 @@ func React[S urdr.State[S, E], E proto.Message](t testing.TB, r *urdr.Reactor, s
 	res := testreact.React(t.Context(), r, stream, store.Record{
 		Stream: store.StreamRef{ID: e.ID}, Version: e.Version, Position: e.Position, RecordedAt: e.RecordedAt, Data: data,
 		Metadata: store.Metadata{Command: m.Command, RunID: m.RunID, CausedBy: m.CausedBy, CorrelationID: m.CorrelationID, Actor: m.Actor},
-	}, o.rejections)
+	}, testreact.Given{Rejections: o.rejections, Steps: o.steps})
 	if errors.Is(res.Err, testreact.ErrNoHandler) {
 		t.Fatal(res.Err)
 	}
-	return Reacted{t: t, Err: res.Err, Skipped: res.Skipped, result: res}
+	return Reacted{t: t, Err: res.Err, Skipped: res.Skipped, Steps: res.Steps, result: res}
 }
 
 // ReactOption configures React.
@@ -75,6 +84,36 @@ type reactSettings struct {
 	// rejections are the codes the commands sent are rejected with, by
 	// their message's full name.
 	rejections map[string]connect.Code
+	// steps are the steps recorded for the event, by name.
+	steps map[string]testreact.Step
+}
+
+// Recorded gives the step with the name as recorded for the event, as it
+// is when the reaction runs again after the step was done: urdr.Step
+// returns nil without running its function. The reaction fails when it
+// calls the step with urdr.StepResult, as it does on a step recorded with
+// another result.
+func Recorded(name string) ReactOption {
+	return func(o *reactSettings) { o.record(name, testreact.Step{}) }
+}
+
+// RecordedResult is Recorded for a step with a result: urdr.StepResult
+// returns the result without running its function. It panics for a
+// result that cannot be encoded.
+func RecordedResult[T proto.Message](name string, result T) ReactOption {
+	data, err := proto.Marshal(result)
+	if err != nil {
+		panic(fmt.Sprintf("urdrtest: RecordedResult(%q): %v", name, err))
+	}
+	return func(o *reactSettings) { o.record(name, testreact.Step{Type: string(messageName[T]()), Data: data}) }
+}
+
+// record gives a step as recorded.
+func (o *reactSettings) record(name string, st testreact.Step) {
+	if o.steps == nil {
+		o.steps = map[string]testreact.Step{}
+	}
+	o.steps[name] = st
 }
 
 // Rejecting makes the commands of type C that a reaction React runs sends

@@ -262,8 +262,9 @@ func (s *Store) RetryReaction(ctx context.Context, name string, position uint64,
 		var r store.Record
 		err := scanRecord(conn.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM urdr_events WHERE position = $1`, int64(position)), &r)
 		var write func(context.Context, *sql.Tx) error
+		deleted := errors.Is(err, sql.ErrNoRows)
 		switch {
-		case errors.Is(err, sql.ErrNoRows): // its stream was deleted: nothing is left to react to
+		case deleted: // its stream was deleted: nothing is left to react to
 		case err != nil:
 			return err
 		default:
@@ -281,6 +282,9 @@ func (s *Store) RetryReaction(ctx context.Context, name string, position uint64,
 			} else if n == 0 {
 				// Another process retried it meanwhile.
 				return store.ErrNotSkipped
+			}
+			if deleted {
+				return s.ForgetSteps(ctx, tx, name, position)
 			}
 			if write == nil {
 				return nil

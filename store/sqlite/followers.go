@@ -169,6 +169,9 @@ func (s *Store) RetryReaction(ctx context.Context, name string, position uint64,
 		if _, err := s.on(tx).ExecContext(ctx, `DELETE FROM urdr_skipped WHERE name = ? AND position = ?`, name, int64(position)); err != nil {
 			return err
 		}
+		if len(records) == 0 {
+			return s.ForgetSteps(ctx, tx, name, position)
+		}
 		if write == nil {
 			return nil
 		}

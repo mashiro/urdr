@@ -51,7 +51,9 @@ USERS=alice:dev-token go run ./cmd/server
   recorded: the client may send the command again.
 - **Side effects belong in a reactor** (`notifier` in `tasks.New`),
   which handles each event at least once: give an outside service
-  `r.IdempotencyKey(name)`. A reaction sends a command (kept in a
+  `r.IdempotencyKey(name)`, and do an effect in `urdr.Step` (or
+  `urdr.StepResult`, for what it returns) so that a retried reaction
+  does not do it again once it is done. A reaction sends a command (kept in a
   variable in `tasks.New`) with its `Send` or `Schedule`, which give it an
   id from the event; `Send` returns a rejection as a value to handle.
 - **Projections.** `tasks` is kept by an inline projection

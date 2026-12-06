@@ -484,8 +484,13 @@ func (c *Command[S, C]) authorized(ctx context.Context, cmd C) error {
 // so the reaction decides what it means; err is an outage, a lost race, a
 // cancellation or an error from the command's handler that is not a
 // *connect.Error (Internal), which the reaction returns to be retried.
+// A reaction sends its commands outside its steps: Send fails with the
+// context of a step's function (Step).
 func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Result[S], rejected *connect.Error, err error) {
-	rc := cause.reaction()
+	rc := reactionOf(cause)
+	if err := outsideSteps(ctx, "Send"); err != nil {
+		return Result[S]{}, nil, err
+	}
 	if rc.test != nil {
 		rc.nextKey()
 		return c.sendInTest(withOrigin(ctx, rc.origin), rc.test, cmd)
@@ -590,8 +595,13 @@ func (c *Command[S, C]) Unschedule(ctx context.Context, id string) error {
 // is ignored, so
 // reacting to events again does not undo later changes; within one
 // reaction the last change wins. A command the timer already started to
-// send is not stopped.
+// send is not stopped. As Send, it fails with the context of a step's
+// function.
 func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at time.Time, cmd C) error {
+	rc := reactionOf(cause)
+	if err := outsideSteps(ctx, "Schedule"); err != nil {
+		return err
+	}
 	if id == "" {
 		return connect.NewError(connect.CodeInvalidArgument, "a timer needs an id")
 	}
@@ -599,7 +609,6 @@ func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at
 	if err != nil {
 		return err
 	}
-	rc := cause.reaction()
 	rc.changeTimer(c.name, id, &store.Scheduled{
 		Key: rc.nextKey(), Command: c.name, Data: data, Due: at, TraceContext: traceparent(ctx), Origin: rc.origin,
 	})
@@ -613,10 +622,15 @@ func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at
 // one from an event read before the one of the timer's last change, or
 // the same event again, is ignored. A command the timer already started to send is not stopped,
 // and what it did is not undone, but it is not tried again if it fails.
-func (c *Command[S, C]) Cancel(_ context.Context, cause Cause, id string) error {
+// As Send, it fails with the context of a step's function.
+func (c *Command[S, C]) Cancel(ctx context.Context, cause Cause, id string) error {
+	rc := reactionOf(cause)
+	if err := outsideSteps(ctx, "Cancel"); err != nil {
+		return err
+	}
 	if id == "" {
 		return connect.NewError(connect.CodeInvalidArgument, "a timer needs an id")
 	}
-	cause.reaction().changeTimer(c.name, id, nil)
+	rc.changeTimer(c.name, id, nil)
 	return nil
 }

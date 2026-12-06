@@ -204,6 +204,32 @@ the background work has caught up.
   restore. A reactor can run in partitions by stream, so that streams are
   reacted to at the same time and a failing reaction holds up only its
   own partition.
+- **Steps**: a reaction is retried whole, so of two side effects the
+  first would be done again when the second fails. A reaction can do a
+  side effect as a named step instead: once the effect is done, the
+  step is recorded in the database, with what it returned, in a write of
+  its own. When the reaction runs again for the event (a retry after
+  something later failed, a process that stopped before the position
+  was recorded, a retry of an event the reactor gave up on, another
+  process taking over), a recorded step is not done again and returns
+  what was recorded, so the reaction goes on after the steps done and
+  still has their results (a payment's receipt). A step that fails
+  records nothing. A step is still done at least once: the process can
+  stop between the effect and the write, and two processes reacting to
+  one event at once may both do it, the first one's result being the
+  one recorded for both; the idempotency key is what makes the effect
+  itself safe to repeat. Steps are recorded under the reactor's name,
+  the event's position and the step's name, so they outlast a change of
+  partitions. They are deleted in the transaction that records the
+  reactor past the event once its reaction has succeeded, kept for an
+  event the reactor gave up on until its retry succeeds, and deleted
+  with their stream. A result is recorded with its message's name, and
+  one recorded as another message fails the reaction rather than doing
+  the effect again. A reaction that calls no step costs no statement
+  more; the first step called reads the event's steps once, and each
+  step done is one write. Steps are inside one reaction to one event:
+  what spans several events stays events, reactions and timers
+  (process managers, below).
 - **Pausing a reactor**: an operator can pause a reactor, a relay
   included, and resume it, from any process, the admin API, the console
   or the command line. The pause is recorded in the database under the
@@ -432,5 +458,7 @@ dump restores anywhere.
 Multiple nodes, replication, partitioning, a control plane (a list of the
 processes, or a way to command a process directly), exactly-once
 publishing to a broker (transactions with the broker), brokers other
-than those above, and any mechanism whose only purpose is to enforce how applications are
+than those above, workflows written as one function that waits for
+events or sleeps across them (a reaction records its steps, and no
+more), and any mechanism whose only purpose is to enforce how applications are
 written.
