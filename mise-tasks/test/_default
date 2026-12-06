@@ -11,11 +11,13 @@ if [ -z "${URDR_TEST_REDIS_URL:-}" ] && ! command -v redis-server >/dev/null; th
     exit 1
 fi
 # Every run writes a coverage profile. The tests in ./tests cover the
-# other packages (most of the urdr package's code), so their runs
-# measure the coverage of every package they link (-coverpkg). The other
+# other packages (most of the urdr package's code), so their run
+# measures the coverage of every package it links (-coverpkg). The other
 # packages' tests measure only their own package's: go test with
 # -coverpkg and several packages tests every package again after any
-# package changes, which its cache otherwise spares.
+# package changes, which its cache otherwise spares. An implementation's
+# package runs its contract's tests (store/storetest, coord/coordtest,
+# publish/publishtest) beside its own, so they count for it as they are.
 profiles="$(mktemp -d)"
 trap 'rm -rf "$profiles"' EXIT
 cover() {
@@ -35,9 +37,11 @@ else
 fi
 # One profile of every run, merged as go test merges those of several
 # packages (go tool cover counts a block once however many runs list
-# it), without the generated code and the examples.
+# it), without the generated code, the examples and the contracts'
+# tests, which are tests and not what they test.
 {
     echo "mode: set"
-    tail -q -n +2 "$profiles"/*.out | grep -v -e '/gen/' -e '/examples/'
+    tail -q -n +2 "$profiles"/*.out |
+        grep -v -e '/gen/' -e '/examples/' -e '/storetest/' -e '/coordtest/' -e '/publishtest/'
 } >coverage.out
 go tool cover -func=coverage.out | tail -n 1
