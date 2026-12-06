@@ -1,14 +1,14 @@
 # AGENTS.md
 
 Guidance for coding agents working on {{.Name}}, a web service on
-[urdr](https://github.com/mashiro/urdr). Its commands, events and queries
-are defined in `.proto`; the state, the command handlers, the projection
-and the reactor are Go on urdr. urdr's documentation is in its repository:
-`docs/API.md` is the developer API, and `docs/SPEC.md` says what urdr does
-and why. [README.md](README.md) says how to set this application up.
+[urdr](https://github.com/mashiro/urdr). urdr's `docs/API.md` is the
+developer API and `docs/SPEC.md` says what urdr does and why; besides its
+repository, they are, at the version this application builds with, in
+the directory `go list -m -f '{{"{{"}}.Dir{{"}}"}}' github.com/mashiro/urdr` prints.
+[README.md](README.md) says how to set this application up.
 
 - `proto/tasks/v1/tasks.proto`: the service, its requests and responses,
-  and a task's events (`TaskEvent`, a `oneof`).
+  and a task's events (`TaskEvent`, a message with a `oneof`).
 - `tasks/tasks.go`: the state (`Task` and its `Apply`), the handlers, the
   projection keeping the `tasks` table, and `New`, which wires them and
   the reactor. `tasks/auth.go` is the bearer-token check.
@@ -29,41 +29,51 @@ USERS=alice:dev-token go run ./cmd/server
   is Go's Opaque API: build with `X_builder{...}.Build()` (an event with
   `Created_builder{...}.TaskEvent()`) and read with getters. A command
   RPC has a `(urdr.v1.command)` option and is wired in `tasks.New`.
-- **Stored events stay as written**, and later code reads them. Add a
-  field to an event or a case to `TaskEvent`; never change a field's or a
-  case's number, or what an existing event means. For a new shape, add a
-  case, keep the old one and register an upcaster (the stream's `Upcast`).
-  A `switch` over `WhichEvent()` names every case, as `Apply` and
-  `projectTasks` do: the `exhaustive` linter reports one that does not.
+  protovalidate rules check an RPC's request before the handler, not a
+  command a reactor sends or schedules: a rule it must keep is in the
+  handler too.
+- **Stored events stay as written.** Add a field to an event or a case
+  to `TaskEvent`; never change a field's or a case's number, or what an
+  event means. For a new shape, add a case, keep the old one and register
+  an upcaster (the stream's `Upcast`). A `switch` over `WhichEvent()`
+  names every case, as `Apply` and `projectTasks` do: the `exhaustive`
+  linter reports one that does not.
 - **A handler only decides** events from the state, the command and the
   actor (`urdr.ActorFrom`). It may run more than once, so it does no I/O:
   what it needs from outside the task, a `urdr.Load` reads first and the
   handler takes as its last argument (`NewTaskService<RPC>CommandWith`).
-- **Side effects belong in a reactor** (`notifier` in `tasks.New`), which
-  handles each event at least once, so a reaction must tolerate a repeat:
-  give an outside service `r.IdempotencyKey(name)`, and send commands with
-  `Send` or `Schedule`, whose ids come from the event.
-- **A rejection is a `*connect.Error`** (`FailedPrecondition`, `NotFound`,
-  `AlreadyExists`): the command's decision, recorded under its command id.
-  Any other error is a failure, not a decision: the client gets `Internal`
-  and may send the command again. Returning no events succeeds. The
-  proto's protovalidate rules check a request's shape before the handler.
+- **A rejection** is a `*connect.Error` whose code says what the handler
+  decided (`FailedPrecondition`, `NotFound`, `AlreadyExists`,
+  `InvalidArgument`): the command's decision, which a request with the
+  same command id gets again. One with `Unavailable`, `Aborted`,
+  `Internal`, `Unknown`, `Canceled` or `DeadlineExceeded`, any other
+  error (the client gets `Internal`) and what `owned` refuses are not
+  recorded: the client may send the command again.
+- **Side effects belong in a reactor** (`notifier` in `tasks.New`),
+  which handles each event at least once: give an outside service
+  `r.IdempotencyKey(name)`. A reaction sends a command (kept in a
+  variable in `tasks.New`) with its `Send` or `Schedule`, which give it an
+  id from the event; `Send` returns a rejection as a value to handle.
 - **Projections.** `tasks` is kept by an inline projection
-  (`urdr.NewInline`), in the command's transaction, so it is current when
-  the command returns. A background one (`urdr.NewBackground`) may lag; a
-  query waits for it with `urdr.AwaitQuery`. All SQL here runs on SQLite
-  and on PostgreSQL. When the schema or what `projectTasks` writes
-  changes, raise `urdr.WithVersion` (0 now): `app.Migrate` then builds the
-  table again from every event, and fails on a schema changed without it.
-- **Command ids and expected versions.** Each command's request has an
-  optional `command_id` (a UUID the client makes: a request sent again
-  with it gets the first outcome). A command on an existing task has an
-  optional `expected_version` (the version `GetTask` returned: at another
-  one the command is `Aborted`, undecided) and takes `owned`, the check
-  that the task is the user's: it runs on every attempt, while a handler
-  does not run when a recorded outcome is replayed.
+  (`urdr.NewInline`) in the command's transaction, so it is current when
+  the command returns; a background one (`urdr.NewBackground`) may lag
+  (`urdr.AwaitQuery` waits for it). SQL here must run on both SQLite and
+  PostgreSQL; the tests run it on SQLite only. When the schema or what
+  `projectTasks` writes changes, give `urdr.NewInline` in `tasks.New` a
+  `urdr.WithVersion(1)` (none is version 0), raised at each later change:
+  `app.Migrate` then builds the table again from every event. Without
+  it, a database holding the table fails `Migrate` on a new schema and
+  keeps old rows on a new `projectTasks`; the tests' empty ones do not.
+- **Command ids and expected versions.** A command's optional
+  `command_id` is a UUID the client makes: a request sent again with it
+  gets the recorded outcome, if any. On an existing task, the optional
+  `expected_version` is the version `GetTask` or the last command
+  returned (0 expects nothing); at another, the command is `Aborted`,
+  undecided. `owned`, the check that the task is the user's, runs on
+  every attempt; a handler does not run when an outcome is replayed.
 - **Tests.** `urdrtest.Decide(...).Then(events...)` or
-  `.ThenRejected(code)` tests a handler without a database. The rest runs
-  on an empty SQLite database (`sqlitetest.Store(t)`), with
-  `urdrtest.Run(t, app)` for the background work; before reading what a
-  reactor did, call `urdrtest.Settle(t, app)` instead of sleeping.
+  `.ThenRejected(code)` tests a handler without a database, with
+  `urdrtest.WithActor("alice")`: the handlers decide by the actor. The
+  rest runs on an empty SQLite database (`sqlitetest.Store(t)`) with
+  `urdrtest.Run(t, app)`; before reading what a reactor or a background
+  projection did, call `urdrtest.Settle(t, app)` instead of sleeping.
