@@ -192,9 +192,12 @@ type cause struct {
 	app *App
 	// steps are the steps recorded for the event (Step), by name: read
 	// from the database when the reaction first calls one, and nil until
-	// then. stepMu guards them, as a reaction may run steps at once.
-	stepMu sync.Mutex
-	steps  map[string]store.Step
+	// then. running holds, by name, the steps whose functions run, each
+	// a channel closed when it is done. stepMu guards both, as a reaction
+	// may run steps at once.
+	stepMu  sync.Mutex
+	steps   map[string]store.Step
+	running map[string]chan struct{}
 	// test records the commands sent and the steps run when urdrtest.React
 	// runs the reaction, instead of running or recording them; nil
 	// otherwise.

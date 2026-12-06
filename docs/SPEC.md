@@ -221,7 +221,9 @@ the background work has caught up.
   itself safe to repeat. Steps are recorded under the reactor's name,
   the event's position and the step's name, so they outlast a change of
   partitions. They are deleted in the transaction that records the
-  reactor past the event once its reaction has succeeded, kept for an
+  reactor past the event once a reaction to it that called a step has
+  succeeded (one that calls none, as a later version's may, leaves
+  those an earlier try recorded), kept for an
   event the reactor gave up on until its retry succeeds, and deleted
   with their stream. A result is recorded with its message's name, and
   one recorded as another message fails the reaction rather than doing

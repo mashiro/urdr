@@ -29,7 +29,9 @@ type Reacted struct {
 	// Steps are the names of the steps (urdr.Step, urdr.StepResult) whose
 	// functions the reaction ran, in order, also one whose function
 	// failed. A step given as recorded (Recorded, RecordedResult) is not
-	// among them, nor a second call of a name in the reaction.
+	// among them, nor a call of a name whose function already ran in the
+	// reaction without an error; a call after one that failed runs the
+	// function again, and is listed again.
 	Steps  []string
 	result testreact.Result
 }

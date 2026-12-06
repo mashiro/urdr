@@ -187,11 +187,13 @@ type Followers interface {
 	// was done with is recorded even when ctx has ended, within
 	// RecordTimeout.
 	// The lease (a lock of the database, or one of the adapter's Leases)
-	// spares other processes the reactions; an adapter that takes Leases
-	// records the position only if it is still where the events were read
-	// after, so that of two processes that held the lease at once, one
-	// records, with its write, and the other's write is rolled back and
-	// its events count as not done.
+	// spares other processes the reactions; React records the position
+	// only if it is still where the events were read after, so that of
+	// two processes that reacted to the events at once (two that held the
+	// lease, or two on the database of an adapter meant for one), one
+	// records, with its write, and the other's write (its timer changes,
+	// what it gave up on, the steps it forgets) is rolled back and its
+	// events count as not done.
 	// The events are those after the position recorded under partition:
 	// the reactor's own name, or one of its partitions' (Seed). While the
 	// reactor is paused (Pause) React reads nothing and reports paused,

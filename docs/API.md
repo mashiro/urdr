@@ -1034,13 +1034,18 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
     characters (`InvalidArgument`, before `fn` runs). The reactor's
     name is the same whatever its partitions, so changing
     `WithPartitions` keeps the steps. A name called again in one
-    reaction is the same step: it returns what the first call did
-    without running `fn`, so a loop names its steps (`"ship/"+id`).
+    reaction is the same step: once a call's `fn` has succeeded,
+    another call returns what it did without running `fn`, so a loop
+    names its steps (`"ship/"+id`). A call made while `fn` runs in
+    another goroutine waits for it (or for its own context to end), and
+    runs `fn` itself when that call failed.
     Steps are not numbered as commands are: a reaction may call them in
     another order on another try, or at the same time from goroutines
     it waits for.
   - Commands stay outside the steps: `Send`, `Schedule` and `Cancel`
-    fail when they are called with the context `fn` is passed. Their
+    fail when they are called with the context `fn` is passed
+    (`FailedPrecondition`, which fails the reaction, to be retried like
+    any other error, until the code is fixed or the event skipped). Their
     ids count the commands the reaction issues, and a step that is not
     run again would issue none. A command uses a step's result after
     the step, as above.
@@ -1053,10 +1058,14 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
     stops. `r.IdempotencyKey` is still what makes the effect itself
     safe to repeat; a step spares the calls, and keeps a result the
     service would not return again.
-  - Once the reaction has succeeded, the event's steps are deleted in
-    the transaction that records the reactor's position past it; a
-    reaction with steps is therefore recorded right away, as one that
-    changes a timer is, rather than with those begun within 100 ms. The
+  - Once a reaction that called a step has succeeded, the event's
+    steps are deleted in the transaction that records the reactor's
+    position past it; a reaction with steps is therefore recorded right
+    away, as one that changes a timer is, rather than with those begun
+    within 100 ms. A reaction that calls no step deletes none: when the
+    version of the application that succeeds on the event no longer
+    calls the steps an earlier try recorded, they stay, harmless, until
+    the stream is deleted or the rows by hand (OPERATIONS.md §3). The
     steps of an event the reactor gave up on (`urdr.Skip`, `SkipFailed`,
     `WithGiveUpAfter`) stay recorded (`urdr_steps`), so that `Retry`
     goes on after them, and are deleted when the retry succeeds.
@@ -1584,7 +1593,7 @@ Spans:
 | --- | --- | --- |
 | `urdr.command <message>` | inside the request (or reaction) that ran it | `urdr.command`, `urdr.stream`, `urdr.outcome` (`accepted`, `rejected`, `denied` for a denial by `WithAuthorization`, `replayed` for a command returning the outcome recorded for its id, `stale` for one refused because its stream was not at the version it expects, or the failure's code), `urdr.version`, `urdr.position`, `urdr.attempts` |
 | `urdr.react <reactor>` | one per event of the stream types a reactor has a handler for, a child of the command that appended it, linked to the round that ran it (`urdr.advance`) or to the `urdr.retry` that ran it again | `urdr.reactor`, `urdr.partition` (of a reactor in partitions), `urdr.stream`, `urdr.event`, `urdr.position` |
-| `urdr.step <name>` | one per call of a reaction's step (`urdr.Step`, `urdr.StepResult`), inside its `urdr.react`, in the span the handler called it in; the statements that read the event's steps and that record the step are its children, and what `fn` does is inside it | `urdr.reactor`, `urdr.step`, `urdr.outcome` (`ran` when it called `fn`, whose error fails the span, or `replayed` when it returned what was recorded without calling it) |
+| `urdr.step <reactor>` | one per call of a reaction's step (`urdr.Step`, `urdr.StepResult`), inside its `urdr.react`, in the span the handler called it in; the statements that read the event's steps and that record the step are its children, and what `fn` does is inside it. The step's name, which can hold an id (`"ship/"+id`), is an attribute, not part of the span's name | `urdr.reactor`, `urdr.step` (the step's name), `urdr.outcome` (`ran` when it called `fn`, whose error fails the span, or `replayed` when it returned what was recorded without calling it) |
 | `urdr.scheduled <message>` | a child of the reaction that scheduled it, linked to the `urdr.schedule` that ran it | `urdr.command` |
 | `urdr.project <projection>` | one per event of the stream types a background projection has a handler for (per run of events for `OnBatch`), a child of the command that appended it (the run's first, linked to the others' commands), linked to the round that applied it (`urdr.advance`) or to the `urdr.retry` that applied it again | `urdr.projection`, `urdr.stream`, `urdr.event`, `urdr.event` and `urdr.position` (of the run's first event), `urdr.events` (a run's events, when more than one) |
 | `urdr.deliver <stream type>` | one per event `EventService` sends, a child of the subscription's request, linked to the command that appended the event | `urdr.stream`, `urdr.event`, `urdr.position` |
@@ -2685,7 +2694,7 @@ that the test binary starts), with `redistest.Prefix(t)` for
 | `Execute`'s result read as another state type | compiler (`Result[S]`) |
 | A reaction handles another stream type's event | compiler (`Reaction[E]`) |
 | A command is sent or scheduled without the event causing it | compiler (`Cause`) |
-| A step run without the reaction it is a step of, or with a result that is not a message | compiler (`Step(ctx, Cause, …)`, `StepResult[T proto.Message]`) |
+| A step given something other than a reaction as its cause, or a result type that is not a message | compiler (`Step(ctx, Cause, …)`: only a `Reaction` is a `Cause`; `StepResult[T proto.Message]`). A nil `Cause`, a zero `Reaction{}` and `StepResult[proto.Message]` compile, and panic when called |
 | A relay publishes something that is not a stream type, or with something that is not a Publisher; a reactor's handler given to a relay | compiler (`Publish(*Relay, ...Exposed)`, `NewRelay(app, name, publish.Publisher)`, `React(*Reactor, …)`) |
 | A Redis stream's length given to the Kafka publisher, or a lease's or signal's option to the Redis publisher | compiler (`urdrredis.WithMaxLen` is `publish/redis`'s `Option`; `kafka.New` takes none) |
 | A subscription exposes something that is not a stream type, or authorizes with a check leaving a denial and an outage alike | compiler (`Exposed`, `Authorized(Exposed, func(context.Context) *connect.Error)`) |

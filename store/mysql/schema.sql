@@ -148,7 +148,10 @@ CREATE TABLE IF NOT EXISTS urdr_steps (
     type VARCHAR(512) NOT NULL,
     data LONGBLOB NOT NULL,
     recorded_at BIGINT NOT NULL,
-    PRIMARY KEY (reactor, position, name)
+    PRIMARY KEY (reactor, position, name),
+    -- Deleting a stream deletes the steps of its events by their
+    -- positions.
+    KEY urdr_steps_position (position)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_bin;
 
 -- What a projection or reactor partition fails on: an event it stopped

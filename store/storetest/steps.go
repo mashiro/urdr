@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/mashiro/urdr/coord/coordtest"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -162,6 +164,76 @@ var stepsTests = map[string]func(*env){
 		}
 		e.wantSteps("mailer", second, later)
 		e.wantSteps("billing", first, billing)
+	},
+
+	// A React whose position another process moved while it reacted
+	// records nothing of its write: the event's steps stay, it is not
+	// skipped, and no timer changes.
+	"AReactThatLostWritesNothing": func(e *env) {
+		// Two processes that both react: two that hold the lease at once,
+		// or, for an adapter meant for one process, two Stores, whose
+		// locks are their own.
+		open := e.h.Open
+		if e.h.OpenWith != nil {
+			leases := &coordtest.SharedLeases{}
+			open = func() store.Store { return e.h.OpenWith(nil, leases) }
+		}
+		log := e.log(2)
+		first, second := log[0].Position, log[1].Position
+		charge := step(first, "charge", "receipt")
+		e.record(charge)
+		a, b := open(), open()
+
+		reading, moved := make(chan struct{}), make(chan struct{})
+		// The React goes on when the test gives up, too.
+		release := sync.OnceFunc(func() { close(moved) })
+		defer release()
+		type result struct {
+			done int
+			err  error
+		}
+		lost := make(chan result, 1)
+		go func() {
+			_, done, _, _, err := b.React(e.ctx, "mailer", "mailer", 1, func(ctx context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+				close(reading)
+				select {
+				case <-moved:
+				case <-ctx.Done():
+					return 0, nil, ctx.Err()
+				}
+				return 1, func(ctx context.Context, tx *sql.Tx) error {
+					sc := command("lost", time.Now().Add(time.Hour))
+					if err := b.ChangeTimer(ctx, tx, store.TimerChange{Timer: "mailer/x.v1.Do/t", Position: rs[0].Position, Schedule: &sc}); err != nil {
+						return err
+					}
+					if err := b.ForgetSteps(ctx, tx, "mailer", rs[0].Position); err != nil {
+						return err
+					}
+					return b.Skip(ctx, tx, "mailer", rs[0].Position, "down")
+				}, nil
+			})
+			lost <- result{done, err}
+		}()
+		select {
+		case <-reading:
+		case r := <-lost:
+			e.Fatalf("React returned before it reacted: %+v", r)
+		}
+		e.reactTo(a, "mailer", 1)
+		release()
+		if r := <-lost; r.err != nil || r.done != 0 {
+			e.Fatalf("the React that lost was done with %d, %v; want none and no error", r.done, r.err)
+		}
+		if !e.reached("mailer", first) || e.reached("mailer", second) {
+			e.Error("the reactor is not past the first event alone")
+		}
+		e.wantSteps("mailer", first, charge)
+		if skipped, err := e.s.Skipped(e.ctx, "mailer"); err != nil || len(skipped) != 0 {
+			e.Errorf("skipped = %+v, %v; want none", skipped, err)
+		}
+		if timers := e.timers(); len(timers) != 0 {
+			e.Errorf("timers = %+v, want none", timers)
+		}
 	},
 
 	// The steps of an event a reactor gave up on stay until a retry's

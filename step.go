@@ -27,11 +27,16 @@ import (
 // A step is recorded under the reactor's name, whatever its partitions,
 // the event's position and its own name, which is the application's, not
 // empty and of at most 500 characters (InvalidArgument otherwise, before
-// fn runs): another call with the name in the same reaction returns as
-// the first did without running fn again, so a loop names its steps
-// ("ship/"+id). The steps of an event are forgotten in the transaction
-// that records the reactor's position past it once the reaction has
-// succeeded; those of an event the reaction gave up on (Skip, SkipFailed,
+// fn runs). Once a call's fn has succeeded, another call with the name in
+// the same reaction returns as that one did without running fn, so a loop
+// names its steps ("ship/"+id); a call made while fn runs in another
+// waits for it (or for ctx to end), and runs fn itself when that one
+// failed. The steps of an event are forgotten in the transaction that
+// records the reactor's position past it once a reaction to it that
+// called a step has succeeded; a reaction that calls none (a version of
+// the application whose handler no longer calls them) leaves those
+// recorded before, until it reacts to the event again or the stream is
+// deleted. Those of an event the reaction gave up on (Skip, SkipFailed,
 // WithGiveUpAfter) stay until a Retry of it succeeds.
 //
 // A step is still done at least once: a process that stops after fn's
@@ -98,11 +103,13 @@ type stepKey struct{}
 
 // outsideSteps returns an error when ctx is one a step's function runs
 // with: what (Send, Schedule or Cancel) is the reaction's, not a step's.
+// It is FailedPrecondition, which a reaction's error is not a decision
+// for: the reaction fails, and is retried.
 func outsideSteps(ctx context.Context, what string) error {
 	if ctx.Value(stepKey{}) == nil {
 		return nil
 	}
-	return fmt.Errorf("urdr: %s was called in a step's function: a reaction sends, schedules and cancels its commands outside its steps, "+
+	return connect.Errorf(connect.CodeFailedPrecondition, "urdr: %s was called in a step's function: a reaction sends, schedules and cancels its commands outside its steps, "+
 		"since a step that is not run again would issue none", what)
 }
 
@@ -118,7 +125,7 @@ func (c *cause) step(ctx context.Context, name, typ string, fn func(context.Cont
 	if utf8.RuneCountInString(name) > store.MaxStepName {
 		return nil, false, connect.Errorf(connect.CodeInvalidArgument, "a step's name has at most %d characters", store.MaxStepName)
 	}
-	ctx, span := c.app.telemetry.tracer.Start(ctx, "urdr.step "+name, trace.WithAttributes(
+	ctx, span := c.app.telemetry.tracer.Start(ctx, "urdr.step "+c.reactor, trace.WithAttributes(
 		attribute.String("urdr.reactor", c.reactor), attribute.String("urdr.step", name)))
 	defer func() {
 		if err != nil {
@@ -126,19 +133,13 @@ func (c *cause) step(ctx context.Context, name, typ string, fn func(context.Cont
 		}
 		span.End()
 	}()
-	st, ok, err := c.recorded(ctx, name)
+	st, ok, err := c.claim(ctx, name)
 	if err != nil {
 		return nil, false, err
 	}
 	span.SetAttributes(attribute.String("urdr.outcome", stepOutcome(ok)))
 	if !ok {
-		if c.test != nil {
-			c.test.run(name)
-		}
-		if data, err = fn(context.WithValue(ctx, stepKey{}, true)); err != nil {
-			return nil, false, err
-		}
-		if st, err = c.record(ctx, store.Step{Reactor: c.reactor, Position: c.position, Name: name, Type: typ, Data: data}); err != nil {
+		if data, st, err = c.run(ctx, name, typ, fn); err != nil {
 			return nil, false, err
 		}
 		// Unless another process recorded the step first.
@@ -168,31 +169,79 @@ func resultName(typ string) string {
 	return "a " + typ
 }
 
-// recorded returns the step recorded under the name for the reaction's
-// event. The first call reads the event's steps from the database, once
-// for the reaction; a test's are the ones it gave.
-func (c *cause) recorded(ctx context.Context, name string) (store.Step, bool, error) {
-	c.stepMu.Lock()
-	defer c.stepMu.Unlock()
-	if c.steps == nil {
-		steps := map[string]store.Step{}
-		if c.test != nil {
-			for name, st := range c.test.recorded {
-				steps[name] = store.Step{Reactor: c.reactor, Position: c.position, Name: name, Type: st.Type, Data: st.Data}
+// claim returns the step recorded under the name for the reaction's
+// event, or, when there is none, claims the name for the call, which then
+// runs the step (run). A call of a name another call has claimed waits
+// until that one is done, or ctx ends, and then looks again: it finds the
+// step recorded, or, when the other one failed, claims the name itself.
+// The first call reads the event's steps from the database, once for the
+// reaction; a test's are the ones it gave.
+func (c *cause) claim(ctx context.Context, name string) (store.Step, bool, error) {
+	for {
+		c.stepMu.Lock()
+		if c.steps == nil {
+			steps := map[string]store.Step{}
+			if c.test != nil {
+				for name, st := range c.test.recorded {
+					steps[name] = store.Step{Reactor: c.reactor, Position: c.position, Name: name, Type: st.Type, Data: st.Data}
+				}
+			} else {
+				recorded, err := c.app.engine.Store.Steps(ctx, c.reactor, c.position)
+				if err != nil {
+					c.stepMu.Unlock()
+					return store.Step{}, false, err
+				}
+				for _, st := range recorded {
+					steps[st.Name] = st
+				}
 			}
-		} else {
-			recorded, err := c.app.engine.Store.Steps(ctx, c.reactor, c.position)
-			if err != nil {
-				return store.Step{}, false, err
-			}
-			for _, st := range recorded {
-				steps[st.Name] = st
-			}
+			c.steps, c.running = steps, map[string]chan struct{}{}
 		}
-		c.steps = steps
+		if st, ok := c.steps[name]; ok {
+			c.stepMu.Unlock()
+			return st, true, nil
+		}
+		running, ok := c.running[name]
+		if !ok {
+			c.running[name] = make(chan struct{})
+			c.stepMu.Unlock()
+			return store.Step{}, false, nil
+		}
+		c.stepMu.Unlock()
+		select {
+		case <-running:
+		case <-ctx.Done():
+			return store.Step{}, false, ctx.Err()
+		}
 	}
-	st, ok := c.steps[name]
-	return st, ok, nil
+}
+
+// run runs the function of a step whose name the call claimed, records
+// what it returns with typ, and returns that and the step recorded:
+// another process's when it recorded the step first. Done, whether it
+// failed or not, it lets the calls that wait for the name go on.
+func (c *cause) run(ctx context.Context, name, typ string, fn func(context.Context) ([]byte, error)) (data []byte, st store.Step, err error) {
+	recorded := false
+	defer func() {
+		c.stepMu.Lock()
+		defer c.stepMu.Unlock()
+		if recorded {
+			c.steps[name] = st
+		}
+		close(c.running[name])
+		delete(c.running, name)
+	}()
+	if c.test != nil {
+		c.test.run(name)
+	}
+	if data, err = fn(context.WithValue(ctx, stepKey{}, true)); err != nil {
+		return nil, store.Step{}, err
+	}
+	if st, err = c.record(ctx, store.Step{Reactor: c.reactor, Position: c.position, Name: name, Type: typ, Data: data}); err != nil {
+		return nil, store.Step{}, err
+	}
+	recorded = true
+	return data, st, nil
 }
 
 // record records a step that ran, and returns the one recorded: another
@@ -201,19 +250,12 @@ func (c *cause) recorded(ctx context.Context, name string) (store.Step, bool, er
 // again is what recording avoids. A test's step is only kept for the
 // reaction.
 func (c *cause) record(ctx context.Context, st store.Step) (store.Step, error) {
-	if c.test == nil {
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.RecordTimeout)
-		recorded, err := c.app.engine.Store.RecordStep(rctx, st)
-		cancel()
-		if err != nil {
-			return store.Step{}, err
-		}
-		st = recorded
+	if c.test != nil {
+		return st, nil
 	}
-	c.stepMu.Lock()
-	defer c.stepMu.Unlock()
-	c.steps[st.Name] = st
-	return st, nil
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.RecordTimeout)
+	defer cancel()
+	return c.app.engine.Store.RecordStep(rctx, st)
 }
 
 // stepped reports whether steps are recorded for the reaction's event, as

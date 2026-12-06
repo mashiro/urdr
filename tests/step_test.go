@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -552,12 +553,14 @@ func TestAStepIsTracedInsideItsReaction(t *testing.T) {
 	}
 	steps := func(reaction sdktrace.ReadOnlySpan, name string) []step {
 		var out []step
-		for _, s := range tr.named("urdr.step " + name) {
-			if s.Parent().SpanID() != reaction.SpanContext().SpanID() {
+		// The span is named for the reactor, and the step's name is an
+		// attribute.
+		for _, s := range tr.named("urdr.step billing") {
+			if s.Parent().SpanID() != reaction.SpanContext().SpanID() || attr(s, "urdr.step").AsString() != name {
 				continue
 			}
-			if attr(s, "urdr.reactor").AsString() != "billing" || attr(s, "urdr.step").AsString() != name {
-				t.Errorf("urdr.step %s has the attributes %v, want its reactor and name", name, s.Attributes())
+			if attr(s, "urdr.reactor").AsString() != "billing" {
+				t.Errorf("urdr.step billing has the attributes %v, want its reactor", s.Attributes())
 			}
 			out = append(out, step{attr(s, "urdr.outcome").AsString(), s.Status().Description != "", statements(s)})
 		}
@@ -606,4 +609,227 @@ func TestAStepIsTracedInsideItsReaction(t *testing.T) {
 // the position, and the unlock.
 func reactorRound(record ...string) []string {
 	return slices.Concat([]string{"SELECT", "WITH"}, record, []string{"SELECT"})
+}
+
+// A call of a step's name made while the step's function runs in another
+// goroutine waits for it: it returns what the first one recorded, or runs
+// the function itself when the first one failed.
+func TestAStepCalledWhileItRunsWaitsForIt(t *testing.T) {
+	t.Parallel()
+	// Two reactors need more connections than the default pool has.
+	f := newFixtureOn(t, partitioned)
+	type outcome struct {
+		first, ended, waited, after error
+		runs                        int32
+	}
+	// react has the reactor call its step from two goroutines at once,
+	// the first one's function failing when fails says so, and passes
+	// what each call returned to out.
+	react := func(name string, fails bool, out chan<- outcome) {
+		var runs atomic.Int32
+		urdr.ReactTo(urdr.NewReactor(f.app, name), f.accounts, (*testv1.AccountEvent).GetOpened,
+			func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
+				started, release := make(chan struct{}), make(chan struct{})
+				fn := func(context.Context) error {
+					if runs.Add(1) > 1 {
+						return nil
+					}
+					close(started)
+					<-release
+					if fails {
+						return errors.New("the mail server is down")
+					}
+					return nil
+				}
+				first := make(chan error, 1)
+				go func() { first <- urdr.Step(ctx, r, "mail", fn) }()
+				<-started
+				// A call whose context ends while it waits returns without
+				// running the function: here it has ended already, and the
+				// first call still runs.
+				ended, cancel := context.WithCancel(ctx)
+				cancel()
+				var o outcome
+				o.ended = urdr.Step(ended, r, "mail", fn)
+				waited := make(chan error, 1)
+				go func() { waited <- urdr.Step(ctx, r, "mail", fn) }()
+				close(release)
+				o.first, o.waited = <-first, <-waited
+				o.after = urdr.Step(ctx, r, "mail", fn)
+				o.runs = runs.Load()
+				out <- o
+				return nil
+			})
+	}
+	mailed, faxed := make(chan outcome, 1), make(chan outcome, 1)
+	react("mailer", false, mailed)
+	react("faxer", true, faxed)
+	f.migrate(t)
+	urdrtest.Run(t, f.app)
+	if _, err := f.open.Execute(t.Context(), openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, f.app)
+
+	o := <-mailed
+	if !errors.Is(o.ended, context.Canceled) {
+		t.Errorf("a call whose context ended while the step ran = %v, want context.Canceled", o.ended)
+	}
+	if o.first != nil || o.waited != nil || o.after != nil || o.runs != 1 {
+		t.Errorf("the calls = %v, %v, %v with %d runs; want the function run once, by the first", o.first, o.waited, o.after, o.runs)
+	}
+	o = <-faxed
+	if !errors.Is(o.ended, context.Canceled) {
+		t.Errorf("a call whose context ended while the step ran = %v, want context.Canceled", o.ended)
+	}
+	if o.first == nil || o.waited != nil || o.after != nil || o.runs != 2 {
+		t.Errorf("the calls = %v, %v, %v with %d runs; want the first to fail and the next to run the function again", o.first, o.waited, o.after, o.runs)
+	}
+}
+
+// The steps of an event the reactor gave up on, whether an operator
+// skipped it or the reactor gave up on its own, stay recorded, and a
+// Retry goes on after them.
+func TestAnEventGivenUpOnKeepsItsStepsForItsRetry(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"SkipFailed", "WithGiveUpAfter"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			ctx := awaitCtx(t)
+			f := newFixture(t)
+			var pay payments
+			var down atomic.Bool
+			down.Store(true)
+			var opts []urdr.ReactorOption
+			if how == "WithGiveUpAfter" {
+				opts = append(opts, urdr.WithGiveUpAfter(time.Millisecond))
+			}
+			billing := urdr.NewReactor(f.app, "billing", opts...)
+			urdr.ReactTo(billing, f.accounts, (*testv1.AccountEvent).GetOpened,
+				func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
+					if _, err := urdr.StepResult(ctx, r, "charge", pay.charge); err != nil {
+						return err
+					}
+					if down.Load() {
+						return errors.New("the ledger is down")
+					}
+					return nil
+				})
+			f.migrate(t)
+			urdrtest.Run(t, f.app)
+			res, err := f.open.Execute(ctx, openReq("1", "a@example.com"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if how == "SkipFailed" {
+				eventually(t, "the reactor fails on the event", func() bool { return reactor(t, f.app, "billing").Failing == res.Position })
+				if err := billing.SkipFailed(ctx, res.Position); err != nil {
+					t.Fatal(err)
+				}
+			}
+			eventually(t, "the reactor gives up on the event", func() bool {
+				skipped, err := billing.Skipped(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return len(skipped) == 1
+			})
+			urdrtest.Settle(t, f.app)
+			if left := stepsRecorded(t, f.db, "billing"); !slices.Equal(left, []string{"charge"}) {
+				t.Fatalf("the steps recorded = %q, want the skipped event's charge", left)
+			}
+			down.Store(false)
+			if err := billing.Retry(ctx, res.Position); err != nil {
+				t.Fatal(err)
+			}
+			if n := pay.charges.Load(); n != 1 {
+				t.Errorf("the account was charged %d times, want once", n)
+			}
+			if left := stepsRecorded(t, f.db, "billing"); len(left) != 0 {
+				t.Errorf("the steps %q are still recorded once the retry succeeded", left)
+			}
+		})
+	}
+}
+
+// A reaction that does a step and changes a timer stores both: the
+// timer change and the step's deletion go in the transaction of its
+// position, and a try that failed stored neither the timer nor lost the
+// step.
+func TestAReactionWithStepsAndTimersStoresBoth(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	var pay payments
+	var failed atomic.Bool
+	due := time.Now().Add(time.Hour)
+	urdr.ReactTo(urdr.NewReactor(f.app, "billing"), f.accounts, (*testv1.AccountEvent).GetOpened,
+		func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
+			if _, err := urdr.StepResult(ctx, r, "charge", pay.charge); err != nil {
+				return err
+			}
+			if err := f.deposit.Schedule(ctx, r, "fee/"+r.ID, due, depositReq(r.ID, 1)); err != nil {
+				return err
+			}
+			if !failed.Swap(true) {
+				return errors.New("failed after the step and the timer")
+			}
+			return nil
+		})
+	f.migrate(t)
+	urdrtest.Run(t, f.app)
+	if _, err := f.open.Execute(t.Context(), openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, f.app)
+	if n := pay.charges.Load(); n != 1 {
+		t.Errorf("the account was charged %d times, want once", n)
+	}
+	var timers int
+	if err := f.db.QueryRowContext(t.Context(), `SELECT count(*) FROM urdr_schedule`).Scan(&timers); err != nil {
+		t.Fatal(err)
+	}
+	if timers != 1 {
+		t.Errorf("%d commands scheduled, want the reaction's timer", timers)
+	}
+	if left := stepsRecorded(t, f.db, "billing"); len(left) != 0 {
+		t.Errorf("the steps %q are still recorded once the reaction succeeded", left)
+	}
+}
+
+// Send, Schedule and Cancel fail in a step's function as the reactor
+// runs it, not only in urdrtest.React: FailedPrecondition, which fails
+// the reaction, so that it is retried.
+func TestSendInAStepsFunctionFailsTheReaction(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	var errs []error
+	var tries atomic.Int32
+	urdr.ReactTo(urdr.NewReactor(f.app, "billing"), f.accounts, (*testv1.AccountEvent).GetOpened,
+		func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
+			return urdr.Step(ctx, r, "deposit", func(ctx context.Context) error {
+				if tries.Add(1) > 1 {
+					return nil
+				}
+				_, _, err := f.deposit.Send(ctx, r, depositReq(r.ID, 1))
+				errs = append(errs, err, f.deposit.Schedule(ctx, r, "fee", time.Now().Add(time.Hour), depositReq(r.ID, 1)), f.deposit.Cancel(ctx, r, "fee"))
+				return errors.Join(errs...)
+			})
+		})
+	f.migrate(t)
+	urdrtest.Run(t, f.app)
+	if _, err := f.open.Execute(t.Context(), openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, f.app)
+	for i, what := range []string{"Send", "Schedule", "Cancel"} {
+		if connect.CodeOf(errs[i]) != connect.CodeFailedPrecondition || !strings.Contains(errs[i].Error(), what+" was called in a step's function") {
+			t.Errorf("%s in a step's function = %v, want FailedPrecondition", what, errs[i])
+		}
+	}
+	if n := tries.Load(); n != 2 {
+		t.Errorf("the step ran %d times, want twice: the failed try recorded nothing", n)
+	}
+	if got := f.balance(t, "1"); got != 0 {
+		t.Errorf("balance = %d, want no deposit", got)
+	}
 }
