@@ -269,8 +269,8 @@ func (e *Engine) backOff(ctx context.Context, name string, kind tracing.Kind, po
 // after each success. The ctx of a step that a notice woke carries the
 // notice, for its round's span to name (tracing.WithNotice): the first
 // one that came since the step before began. A step that runs for
-// another reason (the one before had more to read, failed, or the wait
-// ended by the clock) carries none.
+// another reason (the one before had more to read, or failed) carries
+// none, and so does one the clock woke, unless a notice came as it did.
 func (e *Engine) follow(ctx context.Context, name string, step func(context.Context) (more, held bool, err error), failed func(ApplyError) bool, ok func()) {
 	w := waiter{e: e}
 	sctx := ctx
@@ -312,7 +312,7 @@ func (e *Engine) follow(ctx context.Context, name string, step func(context.Cont
 // store.ErrUnknownPosition when no event has the position. The wait is in
 // a span, "urdr.await <name>", around the looks at the projection's
 // position and the waits between them, with an event, "urdr.notified",
-// for each notice that came meanwhile. Every AwaitQuery comes through
+// for each wait a notice ended: the first notice of that wait. Every AwaitQuery comes through
 // here, so the span's name and options are made once for the projection
 // and the rest is set only on a span that records: without an SDK the
 // span costs what the API's no-op does.

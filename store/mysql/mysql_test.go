@@ -808,7 +808,8 @@ func leaveRebuild(t *testing.T, s *mysql.Store, token string) {
 // recorded that new tables are to be put in place does not apply events:
 // it finds the rebuild's row, although that was committed after its
 // statement began. A round that is passed the version (versioned) is
-// passed the one the holder of the row committed while it waited.
+// passed, once the rebuild is resolved, the one the holder of the row
+// committed.
 func TestAdvanceFindsTheRebuildRecordedWhileItWaited(t *testing.T) {
 	t.Parallel()
 	t.Run("versionless", func(t *testing.T) { t.Parallel(); testAdvanceFindsTheRebuildRecordedWhileItWaited(t, false) })

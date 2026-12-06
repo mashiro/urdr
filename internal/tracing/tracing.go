@@ -264,6 +264,15 @@ func WithNotice(ctx context.Context, n coord.Notice, at time.Time) context.Conte
 	return context.WithValue(ctx, noticeKey{}, told{notice: n, at: at})
 }
 
+// WithoutNotice returns ctx without the notice WithNotice put there: for
+// another round in the same step, which the notice did not wake.
+func WithoutNotice(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(noticeKey{}).(told); !ok {
+		return ctx
+	}
+	return context.WithValue(ctx, noticeKey{}, nil)
+}
+
 // Notified adds the event "urdr.notified" to the span of work a notice
 // woke: the notice, at the time it came. A notice has no span of its
 // own, which would be a trace of one span for each; where it shows is on

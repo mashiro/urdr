@@ -36,6 +36,8 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, versi
 			if err != nil || busy {
 				return 0, busy, err
 			}
+			// The next round is not the one the notice woke.
+			ctx = tracing.WithoutNotice(ctx)
 			continue
 		case errors.Is(err, errLost):
 			return 0, false, nil
