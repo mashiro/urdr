@@ -286,7 +286,16 @@ type Followers interface {
 	// for an event it has passed, nor a stop on an event that is not the
 	// next it reads (it was reset, or passed it, meanwhile). It returns the
 	// failure recorded, or a zero Failure when it recorded none.
-	ReportFailure(ctx context.Context, f Failure) (Failure, error)
+	//
+	// reactor is the name of the reactor f names a partition of, and empty
+	// for a projection. While that reactor is paused (Pause) nothing is
+	// recorded, and ReportFailure reports paused: the failure is one the
+	// pause forgets. Of a ReportFailure and a Pause of its reactor at the
+	// same time, either the failure is recorded first and the pause
+	// forgets it, or the pause is first and nothing is recorded: no
+	// failure of a reactor's partition is left recorded by a transaction
+	// that began before the reactor was paused.
+	ReportFailure(ctx context.Context, reactor string, f Failure) (recorded Failure, paused bool, err error)
 
 	// Failures returns the failures recorded, by name.
 	Failures(ctx context.Context) ([]Failure, error)
@@ -301,19 +310,20 @@ type Followers interface {
 	// (ErrPaused when it already is), so that React reads nothing for it,
 	// under any of its names and in any process, until Unpause; forgets
 	// the failures recorded under its name and under its name followed by
-	// "#" (its partitions', whatever their number); records a
-	// RequestPause of the reactor by the actor that succeeded; and
-	// announces coord.NoticeResumed, for the processes to look again. It
-	// does not wait for a reaction in progress, whose position React
-	// records as usual. A reactor nothing else is recorded for can be
-	// paused, before it is seeded.
+	// "#" (its partitions', whatever their number), and ReportFailure
+	// records none for them until Unpause; records a RequestPause of the
+	// reactor by the actor that succeeded; and announces
+	// coord.NoticeResumed, for the processes to look again. It does not
+	// wait for a reaction in progress, whose position React records as
+	// usual. A reactor nothing else is recorded for can be paused, before
+	// it is seeded.
 	Pause(ctx context.Context, reactor, actor string) error
 
 	// Unpause, in one transaction: forgets that the named reactor is
-	// paused (ErrNotPaused when it is not) and the failures recorded
-	// since under the names Pause forgets them under, so that a failure
-	// after it counts from then; records a RequestResume of the reactor
-	// by the actor that succeeded; and announces coord.NoticeResumed.
+	// paused (ErrNotPaused when it is not), so that a failure after it is
+	// recorded, and counts from then; records a RequestResume of the
+	// reactor by the actor that succeeded; and announces
+	// coord.NoticeResumed.
 	Unpause(ctx context.Context, reactor, actor string) error
 
 	// Paused returns the names of the reactors that are paused, in the

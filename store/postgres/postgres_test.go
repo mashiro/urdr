@@ -830,7 +830,7 @@ func TestAFailureReportedWhileALeasedReactRecordsIsNotLeftBehind(t *testing.T) {
 			}
 			reported := make(chan error, 1)
 			go func() {
-				_, err := a.ReportFailure(ctx, store.Failure{Name: "racer", Position: positions[1], Error: "boom"})
+				_, _, err := a.ReportFailure(ctx, "racer", store.Failure{Name: "racer", Position: positions[1], Error: "boom"})
 				reported <- err
 			}()
 			// Time for the report to be made, if nothing makes it wait.

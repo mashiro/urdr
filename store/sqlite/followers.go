@@ -522,10 +522,18 @@ func scanFailure(row interface{ Scan(...any) error }, f *store.Failure) error {
 	return err
 }
 
-// ReportFailure implements store.Store.
-func (s *Store) ReportFailure(ctx context.Context, f store.Failure) (store.Failure, error) {
+// ReportFailure implements store.Store. Its transaction holds the write
+// lock, so it and a Pause do not overlap.
+func (s *Store) ReportFailure(ctx context.Context, reactor string, f store.Failure) (store.Failure, bool, error) {
 	var out store.Failure
+	var paused bool
 	err := s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		out, paused = store.Failure{}, false
+		if reactor != "" {
+			if err := s.on(tx).QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM urdr_paused WHERE name = ?)`, reactor).Scan(&paused); err != nil || paused {
+				return err
+			}
+		}
 		// Only for an event still ahead, and for a stop, the next one read:
 		// another process may have passed it, or reset the projection,
 		// since this one failed on it.
@@ -547,7 +555,10 @@ func (s *Store) ReportFailure(ctx context.Context, f store.Failure) (store.Failu
 		}
 		return err
 	})
-	return out, err
+	if err != nil {
+		return store.Failure{}, false, err
+	}
+	return out, paused, nil
 }
 
 // Failures implements store.Store.
@@ -599,7 +610,14 @@ func (s *Store) Pause(ctx context.Context, reactor, actor string) error {
 		} else if n == 0 {
 			return store.ErrPaused
 		}
-		return s.pausing(ctx, tx, store.RequestPause, reactor, actor)
+		if _, err := s.on(tx).ExecContext(ctx, `DELETE FROM urdr_failures WHERE `+partitionsOf, reactor); err != nil {
+			return err
+		}
+		if err := recordDone(ctx, s.on(tx), store.RequestPause, reactor, 0, actor); err != nil {
+			return err
+		}
+		s.announce(ctx, coord.NoticeResumed)
+		return nil
 	})
 }
 
@@ -615,22 +633,12 @@ func (s *Store) Unpause(ctx context.Context, reactor, actor string) error {
 		} else if n == 0 {
 			return store.ErrNotPaused
 		}
-		return s.pausing(ctx, tx, store.RequestResume, reactor, actor)
+		if err := recordDone(ctx, s.on(tx), store.RequestResume, reactor, 0, actor); err != nil {
+			return err
+		}
+		s.announce(ctx, coord.NoticeResumed)
+		return nil
 	})
-}
-
-// pausing is what Pause and Unpause do alike, in their transaction: it
-// forgets the failures of the reactor's partitions, records the request,
-// and announces the change.
-func (s *Store) pausing(ctx context.Context, tx *sql.Tx, kind store.RequestKind, reactor, actor string) error {
-	if _, err := s.on(tx).ExecContext(ctx, `DELETE FROM urdr_failures WHERE `+partitionsOf, reactor); err != nil {
-		return err
-	}
-	if err := recordDone(ctx, s.on(tx), kind, reactor, 0, actor); err != nil {
-		return err
-	}
-	s.announce(ctx, coord.NoticeResumed)
-	return nil
 }
 
 // Paused implements store.Store.

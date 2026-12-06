@@ -369,6 +369,13 @@ func discard(conn *sql.Conn) {
 // reactor named by $1.
 const followerLock = `hashtextextended('urdr:projection:' || $1, 0)`
 
+// reactorLock is the SQL naming the advisory lock of the reactor named by
+// $1, whatever its partitions: what the transactions that must not
+// overlap for a reactor take turns on, the ones that seed it (Seed), the
+// one that pauses it (Pause), and, sharing it with each other, the ones
+// that record a failure of one of its partitions (ReportFailure).
+const reactorLock = `hashtextextended('urdr:reactor:' || $1, 0)`
+
 // ahead reports whether there is an event to read after the projection's
 // position, and whether events are held back, in one statement outside a
 // transaction: a follower is woken by every commit and often has nothing
@@ -675,7 +682,7 @@ func (s *Store) Reached(ctx context.Context, projection string, position uint64)
 // Seed implements store.Store.
 func (s *Store) Seed(ctx context.Context, reactor string, current []string, newEventsOnly bool) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('urdr:reactor:' || $1, 0))`, reactor); err != nil {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+reactorLock+`)`, reactor); err != nil {
 			return err
 		}
 		var before []string
@@ -802,11 +809,30 @@ func scanFailure(row interface{ Scan(...any) error }, f *store.Failure) error {
 
 // ReportFailure implements store.Store. It takes the follower's lock, so
 // that it sees the position of a process that passed the event meanwhile.
-func (s *Store) ReportFailure(ctx context.Context, f store.Failure) (store.Failure, error) {
+// For a reactor's partition it then shares the reactor's lock, which
+// Pause takes alone: it sees a pause that committed, and a pause that
+// comes after it sees the failure, and forgets it. The reactor's lock is
+// taken after the partition's, which a reaction in progress in another
+// process holds, so that a Pause does not wait for that reaction behind
+// this transaction.
+func (s *Store) ReportFailure(ctx context.Context, reactor string, f store.Failure) (store.Failure, bool, error) {
 	var out store.Failure
+	var paused bool
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		out, paused = store.Failure{}, false
 		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+followerLock+`)`, f.Name); err != nil {
 			return err
+		}
+		if reactor != "" {
+			// Statements of their own: one sees the database as it was
+			// when it began, so a pause that the lock waited for is seen
+			// only by the statement after it.
+			if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(`+reactorLock+`)`, reactor); err != nil {
+				return err
+			}
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM urdr_paused WHERE name = $1)`, reactor).Scan(&paused); err != nil || paused {
+				return err
+			}
 		}
 		// Only for an event still ahead, and for a stop, the next one read:
 		// below the horizon, so that no transaction still running can
@@ -831,7 +857,10 @@ func (s *Store) ReportFailure(ctx context.Context, f store.Failure) (store.Failu
 		}
 		return err
 	})
-	return out, err
+	if err != nil {
+		return store.Failure{}, false, err
+	}
+	return out, paused, nil
 }
 
 // Failures implements store.Store.
@@ -874,9 +903,14 @@ func (s *Store) Resume(ctx context.Context, projection, actor string) error {
 // reactor named by $1 records under: its own, or one of its partitions'.
 const partitionsOf = `(name = $1 OR left(name, length($1) + 1) = $1 || '#')`
 
-// Pause implements store.Store.
+// Pause implements store.Store. It takes the reactor's lock, which
+// ReportFailure shares for one of its partitions, so that no failure of
+// theirs is recorded as it forgets them.
 func (s *Store) Pause(ctx context.Context, reactor, actor string) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+reactorLock+`)`, reactor); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `INSERT INTO urdr_paused (name) VALUES ($1) ON CONFLICT DO NOTHING`, reactor)
 		if err != nil {
 			return err
@@ -907,9 +941,6 @@ func (s *Store) Unpause(ctx context.Context, reactor, actor string) error {
 			return err
 		} else if n == 0 {
 			return store.ErrNotPaused
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_failures WHERE `+partitionsOf, reactor); err != nil {
-			return err
 		}
 		if err := recordDone(ctx, tx, store.RequestResume, reactor, 0, actor); err != nil {
 			return err

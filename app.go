@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -117,6 +118,14 @@ type versioned interface {
 // when the database holds a later version of a projection's tables than
 // the application, or the same version with another WithSchema. Tables
 // without a projection's WithSchema are the application's to create.
+//
+// Once urdr's tables are there, and before it builds any projection's,
+// it records under which names each reactor and relay registered keeps
+// its positions (its own, or its partitions'), as Run does for the ones
+// it runs: a new reactor's place is then decided, at the first event or
+// with WithNewEventsOnly after the last one, before the application
+// stores an event, and a reactor whose partitions changed goes on under
+// its new names from here.
 func (a *App) Migrate(ctx context.Context) (err error) {
 	ctx, end := a.telemetry.start(ctx, "urdr.migrate")
 	defer func() { end(err) }()
@@ -136,6 +145,11 @@ func (a *App) Migrate(ctx context.Context) (err error) {
 	})
 	if err != nil {
 		return err
+	}
+	for _, r := range a.reactors {
+		if err := r.seed(ctx, a.telemetry.start); err != nil {
+			return fmt.Errorf("%s %s: %w", r.kind(), r.name, err)
+		}
 	}
 	for _, p := range stale {
 		if err := p.build(ctx); err != nil && !errors.Is(err, errBuilt) {
@@ -276,8 +290,16 @@ func (a *App) register(what string) {
 	}
 }
 
+// addProjection registers the name of a projection, a reactor or a
+// relay, which share their names. It panics on a name another has, and on
+// one that holds a #: a reactor's partitions record under its name
+// followed by "#", so such a name could be taken for a partition of the
+// reactor named by what is before the #.
 func (a *App) addProjection(name string) {
 	a.register("registering " + name)
+	if strings.Contains(name, "#") {
+		panic(fmt.Sprintf("urdr: the name %q holds a #, which the names of a reactor's partitions use", name))
+	}
 	if a.projections[name] {
 		panic(fmt.Sprintf("urdr: projection %q is already registered", name))
 	}

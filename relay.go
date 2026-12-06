@@ -105,9 +105,11 @@ func (l *Relay) SkipFailed(ctx context.Context, position uint64) error {
 
 // Pause makes the relay publish no more events, in every process running
 // it, until Resume, as Reactor.Pause does: while the broker is down, say.
-// A call of the Publisher in progress finishes, and the events it took
-// are recorded. The events wait in the database meanwhile, and Retry
-// still publishes a skipped one.
+// A batch being published is finished: the call of the Publisher in
+// progress and, when a call with the whole batch has failed, the calls
+// that publish its messages again one at a time, up to the first that
+// fails. The events the Publisher took are recorded. The events wait in
+// the database meanwhile, and Retry still publishes a skipped one.
 func (l *Relay) Pause(ctx context.Context) error {
 	return l.r.Pause(ctx)
 }

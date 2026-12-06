@@ -480,6 +480,18 @@ var coordTests = map[string]func(*env){
 		}
 	},
 
+	// A pause made while a reactor has events under one of the store's
+	// Leases stops the batch as it does under the database's lock: the
+	// reactions it is done with are recorded, and it is passed no more of
+	// the events it read.
+	"APauseWhileReactingUnderALeaseStopsTheBatch": func(e *env) {
+		hub := &coordtest.Hub{}
+		e.pauseWhileReacting(e.coordinated(hub, hub)())
+		if hub.Granted.Load() == 0 {
+			e.Error("no lease was given: the store did not react under the Leases")
+		}
+	},
+
 	// A process that holds a reactor's lease with another reads three
 	// events and is still reacting when the reactor's position moves to
 	// the first (the other process records it, an operator skips it, or
@@ -541,7 +553,7 @@ var coordTests = map[string]func(*env){
 				case "react":
 					e.reactTo(a, reactor, 1)
 				case "skip":
-					if _, err := a.ReportFailure(e.ctx, store.Failure{Name: reactor, Position: log[0], Error: "unlucky"}); err != nil {
+					if _, _, err := a.ReportFailure(e.ctx, name, store.Failure{Name: reactor, Position: log[0], Error: "unlucky"}); err != nil {
 						e.Fatal(err)
 					}
 					if err := a.SkipReaction(e.ctx, name, reactor, log[0], "tester"); err != nil {
@@ -555,7 +567,7 @@ var coordTests = map[string]func(*env){
 				if !e.reached(reactor, log[0]) || e.reached(reactor, log[1]) {
 					e.Fatalf("%s: the reactor's position did not move to the first event", name)
 				}
-				reported, err := a.ReportFailure(e.ctx, store.Failure{Name: reactor, Position: log[1], Error: "boom"})
+				reported, _, err := a.ReportFailure(e.ctx, name, store.Failure{Name: reactor, Position: log[1], Error: "boom"})
 				if err != nil || reported.Position != log[1] {
 					e.Fatalf("%s: ReportFailure on the second event: %+v, %v", name, reported, err)
 				}
@@ -584,7 +596,7 @@ var coordTests = map[string]func(*env){
 		open := e.coordinated(nil, coordtest.HeldLeases{})
 		log := positions(e.log(1))
 		s := open()
-		if _, err := s.ReportFailure(e.ctx, store.Failure{Name: "racer", Position: log[0], Error: "unlucky"}); err != nil {
+		if _, _, err := s.ReportFailure(e.ctx, "racer", store.Failure{Name: "racer", Position: log[0], Error: "unlucky"}); err != nil {
 			e.Fatal(err)
 		}
 		start := time.Now()

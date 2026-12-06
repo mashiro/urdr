@@ -28,7 +28,9 @@
 	const skipped = $derived(ps.reduce((n, p) => n + p.skipped, 0));
 	// A reactor is paused as a whole: each of its partitions says so.
 	const paused = $derived(ps.some((p) => p.paused));
-	const waiting = $derived(ps.reduce((n, p) => n + p.behind, 0n));
+	// Each partition counts every event after its position, the other
+	// partitions' too: the one furthest behind tells how many wait.
+	const waiting = $derived(ps.reduce((n, p) => (p.behind > n ? p.behind : n), 0n));
 	const types = $derived((live.app?.streamTypes ?? []).map((t) => t.name));
 
 	// timersShown is how many of the commands its timers scheduled the page
@@ -67,6 +69,8 @@
 	async function onPause() {
 		const n = name;
 		if ((await pause.run(() => admin.pauseReactor({ name: n }))) !== undefined) {
+			// A resume that failed before is no longer what happened last.
+			resume.error = undefined;
 			toast.success(`Paused ${n}`, { description: 'It begins no reaction until it is resumed.' });
 			await live.refresh();
 		}
@@ -74,6 +78,8 @@
 	async function onResume() {
 		const n = name;
 		if ((await resume.run(() => admin.resumeReactor({ name: n }))) !== undefined) {
+			// A pause that failed before is no longer what happened last.
+			pause.error = undefined;
 			toast.success(`Resumed ${n}`, { description: 'It goes on from the event it was at.' });
 			await live.refresh();
 		}

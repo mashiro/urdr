@@ -126,16 +126,16 @@ func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	notify(coord.NoticeListening)
 	tell := notify
 	notify = func(n coord.Notice) {
-		if n == coord.NoticeResumed {
-			// A reactor may have been paused: one that has events looks
-			// (React).
+		if n == coord.NoticeResumed || n == coord.NoticeListening {
+			// A reactor may have been paused, also while nothing
+			// listened here: one that has events looks (React).
 			s.changed.Add(1)
 		}
 		tell(n)
 	}
+	notify(coord.NoticeListening)
 	tick := time.NewTicker(pollInterval)
 	defer tick.Stop()
 	for {

@@ -209,23 +209,39 @@ the background work has caught up.
   or the command line. The pause is recorded in the database under the
   reactor's name, so it holds in every process and across restarts.
   While paused, a reactor begins no reaction: one in progress finishes
-  and is recorded, the reactions of a batch already read stop beginning
-  at the next record of the position, and the events wait in the
-  database. A paused reactor reports no error and fails no readiness
-  check; the status and a metric show it. Resumed, it goes on from where
-  it was, missing and repeating nothing it recorded, and a failure it
-  was retrying is counted from then. A pause only keeps reactions from
-  beginning: commands the reactor's timers already scheduled still run
-  when due, a retry of a skipped event still reacts, and a stream still
-  cannot be deleted before the reactor has passed its events. A round of
-  a reactor that is not paused costs no statement more for it.
+  and is recorded, a round that begins after the pause reads nothing,
+  and the events wait in the database. The reactions of a batch already
+  read stop beginning where the adapter learns of the pause: on
+  PostgreSQL and SQLite at the next record of the position (the
+  statement tells of the pause), and on the default adapter (MySQL) when
+  the notice of the pause reaches the process, which is at once in the
+  process that paused and with a Signal, and otherwise within the 100 ms
+  between its looks at the database; a process that learns of it later
+  than its batch takes finishes the batch. A paused reactor reports no
+  error and fails no readiness check; the status and a metric show it.
+  Pausing forgets the failures recorded for the reactor and none is
+  recorded while it is paused, so a reaction in progress that fails
+  after the pause is not retried until the resume. Resumed, the reactor
+  goes on from where it was, missing and repeating nothing it recorded,
+  and a failure is counted from the first one after the resume. A pause
+  only keeps reactions from beginning: commands the reactor's timers
+  already scheduled still run when due, a retry of a skipped event still
+  reacts, and a stream still cannot be deleted before the reactor has
+  passed its events. A round of a reactor that is not paused costs no
+  statement more for it: the pause is read by a statement the round runs
+  anyway, and besides only by the transaction that records a failure
+  and, after a notice of a pause or a resume, by a partition waiting to
+  retry.
 - **A new reactor** starts from the first event, so that it reacts to
   the whole history, unless it is registered to start at the new events
-  only: then the first process to run it records it after the events
-  that can be read at that moment (one that commits later, or is held
-  back then, is reacted to), and a reactor that has run before is left
-  where it is. In a rolling deploy the first process to run a new
-  reactor decides where it starts.
+  only: then it is recorded after the events that can be read at that
+  moment (one that commits later, or is held back then, is reacted to),
+  and a reactor that has run before is left where it is. The moment is
+  when the application migrates, so that an application that migrates
+  before it serves reacts to every event stored from then on, or, for
+  one that runs without migrating, when a process first runs the
+  reactor. In a rolling deploy the first process to migrate with a new
+  reactor, or to run it, decides where it starts.
 - **Process managers** react to events by issuing commands, possibly after
   a timer (e.g. after an order is placed, reduce the stock). The commands
   carry ids derived from the triggering event, so a retried reaction does
