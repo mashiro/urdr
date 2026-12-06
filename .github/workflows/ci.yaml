@@ -11,6 +11,13 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # For octocov, which comments on pull requests and keeps its
+      # reports and coverage pages in the repository's artifacts,
+      # deleting those they replace.
+      pull-requests: write
+      actions: write
     env:
       # otelop, a viewer used while developing, is left out so that its
       # releases cannot break CI, and PostgreSQL, which only bench, load
@@ -18,6 +25,10 @@ jobs:
       MISE_DISABLE_TOOLS: github:mashiro/otelop,postgres
     steps:
       - uses: actions/checkout@v7
+        # No step needs the token in .git/config, which the tests and
+        # npm's scripts could read.
+        with:
+          persist-credentials: false
       # Installs the tools pinned in mise.toml.
       - uses: jdx/mise-action@v5
       # The versions mise installed, some of them a pinned prefix or the
@@ -58,3 +69,8 @@ jobs:
             ~/.cache/go-build
             ~/.npm
           key: ${{ steps.cache.outputs.cache-primary-key }}
+      # Reports the coverage that the tests wrote to coverage.out
+      # (.octocov.yml). Pinned, so that its releases cannot break CI.
+      - uses: k1LoW/octocov-action@v1
+        with:
+          version: v0.83.5

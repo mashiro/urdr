@@ -185,7 +185,7 @@ The benchmarks, the load test and the crash test run on that PostgreSQL
 | Task | What it does |
 | --- | --- |
 | `mise run check` | Every check below, in parallel |
-| `mise run test [packages]` | Runs the tests, once: each adapter's with its contract's tests (`store/storetest`, `coord/coordtest`, `publish/publishtest`) on PostgreSQL in memory (pgmem), SQLite, a throwaway `mysqld` and a throwaway `redis-server`, and the `urdr` package's, in `tests/`, on the PostgreSQL adapter |
+| `mise run test [packages]` | Runs the tests, once: each adapter's with its contract's tests (`store/storetest`, `coord/coordtest`, `publish/publishtest`) on PostgreSQL in memory (pgmem), SQLite, a throwaway `mysqld` and a throwaway `redis-server`, and the `urdr` package's, in `tests/`, on the PostgreSQL adapter; writes the runs' coverage of urdr's code (generated code and examples left out) to `coverage.out` and prints the total; `go tool cover -html=coverage.out` shows it by line |
 | `mise run test:redis` | Only the part of `test` that needs Redis: `coord/redis`'s and `publish/redis`'s tests |
 | `mise run bench [flags]` | Runs the benchmarks in `tests/bench_test.go` on the PostgreSQL that `db:up` starts and on SQLite (not part of `check`); flags go to `go test`, e.g. `-bench=Execute -count=6` |
 | `mise run load [postgres\|sqlite] [flags]` | Starts the example on a fresh database of that PostgreSQL and on SQLite (or the one named) and load-tests it over HTTP with k6 (`tests/load/cart.js`; not part of `check`); flags go to `k6 run`, e.g. `-e VUS=1,16 -e DURATION=1m` |

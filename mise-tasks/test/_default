@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Runs the tests (or the given packages): each adapter's, coord/redis's and each publisher's with its contract's tests (store/storetest, coord/coordtest, publish/publishtest), and urdr's own, in tests/, once, on PostgreSQL in memory (pgmem); go test's cache skips unchanged packages"
+#MISE description="Runs the tests (or the given packages): each adapter's, coord/redis's and each publisher's with its contract's tests (store/storetest, coord/coordtest, publish/publishtest), and urdr's own, in tests/, once, on PostgreSQL in memory (pgmem); writes their coverage of urdr's code to coverage.out; go test's cache skips unchanged packages"
 #USAGE arg "[packages]..." help="the packages to test; all of them by default"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
@@ -10,11 +10,34 @@ if [ -z "${URDR_TEST_REDIS_URL:-}" ] && ! command -v redis-server >/dev/null; th
     echo "test: redis-server is not on PATH and URDR_TEST_REDIS_URL is not set: run mise install, which installs mise.toml's Redis" >&2
     exit 1
 fi
+# Every run writes a coverage profile. The tests in ./tests cover the
+# other packages (most of the urdr package's code), so their runs
+# measure the coverage of every package they link (-coverpkg). The other
+# packages' tests measure only their own package's: go test with
+# -coverpkg and several packages tests every package again after any
+# package changes, which its cache otherwise spares.
+profiles="$(mktemp -d)"
+trap 'rm -rf "$profiles"' EXIT
+cover() {
+    local name="$1"
+    shift
+    go test -coverprofile="$profiles/$name.out" "$@"
+}
 # Each test binary that uses postgrestest starts its own pgmem server, each one
 # that uses mysqltest its own mysqld, and each one that uses redistest
 # its own redis-server.
 if [ $# -gt 0 ]; then
-    go test "$@"
+    # The packages named are few, and measured like ./tests.
+    cover packages -coverpkg=./... "$@"
 else
-    go test ./...
+    cover packages $(go list ./... | grep -v '/tests$')
+    cover tests -coverpkg=./... ./tests
 fi
+# One profile of every run, merged as go test merges those of several
+# packages (go tool cover counts a block once however many runs list
+# it), without the generated code and the examples.
+{
+    echo "mode: set"
+    tail -q -n +2 "$profiles"/*.out | grep -v -e '/gen/' -e '/examples/'
+} >coverage.out
+go tool cover -func=coverage.out | tail -n 1

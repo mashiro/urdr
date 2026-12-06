@@ -50,7 +50,9 @@ they are scripts in `mise-tasks/`.
   package runs its contract's tests (`store/storetest`,
   `coord/coordtest`, `publish/publishtest`) beside its own, and the
   `urdr` package's tests, in `tests/`, run on the PostgreSQL adapter.
-  `postgrestest` starts a pgmem
+  It writes the coverage of every run, merged, to `coverage.out`; CI
+  reports it with octocov (`.octocov.yml`), comparing a pull request
+  with main. `postgrestest` starts a pgmem
   server (PostgreSQL in memory) in each test binary that uses it, so plain
   `go test` works too; with `URDR_TEST_POSTGRES_URL` set it uses that
   server instead. `mysqltest` starts a throwaway `mysqld` (from `PATH`,
