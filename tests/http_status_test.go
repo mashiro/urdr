@@ -34,6 +34,8 @@ func TestHTTPStatusIsConnectsStatus(t *testing.T) {
 		"remote":                connect.NewError(connect.CodeNotFound, "not here").WithRemote(),
 		"code over its context": connect.NewError(connect.CodeUnavailable, "the database is away").WithCause(context.Canceled),
 		"unknown code":          connect.NewError(connect.Code(99), "failed"),
+		"typed nil":             (*connect.Error)(nil),
+		"nil before canceled":   errors.Join((*connect.Error)(nil), context.Canceled),
 	}
 	for code := connect.CodeCanceled; code <= connect.CodeUnauthenticated; code++ {
 		errs[code.String()] = connect.NewError(code, "failed")

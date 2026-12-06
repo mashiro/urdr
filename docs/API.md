@@ -2064,8 +2064,9 @@ error with. `FailedPrecondition` and `InvalidArgument`, a rejection's
 usual codes, are 400; `Unauthenticated` 401 and `PermissionDenied` 403,
 an authorization check's; `NotFound` 404; `AlreadyExists` and `Aborted`
 (a stale expected version, a lost race) 409; `Unavailable` 503; a failure
-(`Internal`) 500, as is an error from another service the handler
-called; 499 and 504 a canceled or expired context; nil is 200. Here
+(`Internal`) 500, as is an error another service answered (one the
+application got from an RPC it made); 499 and 504 a canceled or expired
+context; nil is 200. Here
 `addItem` is the `*urdr.Command` the application made once, which a
 Connect service may serve as well (a message binds to one command):
 
@@ -2084,7 +2085,7 @@ e.POST("/carts/:id/items", func(c *echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
 	res, err := addItem.Execute(c.Request().Context(), req)
-	if status := urdr.HTTPStatus(err); status >= 500 {
+	if status := urdr.HTTPStatus(err); status >= 500 || status == 499 {
 		return echo.NewHTTPError(status, http.StatusText(status)).Wrap(err) // no failure's details
 	} else if err != nil {
 		return echo.NewHTTPError(status, err.Error())
@@ -2104,13 +2105,13 @@ acts, and the correlation id, are the framework's to set, with
 `urdr.WithActor` and `urdr.WithCorrelationID` on the request's context,
 as an interceptor or middleware would. A failure's message is for logs:
 Connect sends none for another service's error or an error that is not a
-Connect error, and the example sends none for any status from 500 up.
-Without `app.Serve`, start the extensions with `stop, err :=
-app.StartExtensions(ctx)` (and `stop(ctx)` at the end) and run `go
-app.Run(ctx)` beside the
-framework's server, as for serving `app.Handler` with a server of your
-own (below): the extensions set up telemetry, and `Run` does the
-background work, which `AwaitQuery` waits for.
+Connect error, and the example sends none for 499 or a status from 500
+up. Without `app.Serve`, start the extensions with
+`stop, err := app.StartExtensions(ctx)` (and `stop(ctx)` at the end) and
+run `go app.Run(ctx)` beside the framework's server, as for serving
+`app.Handler` with a server of your own (below): the extensions set up
+telemetry, and `Run` does the background work, which `AwaitQuery` waits
+for.
 
 `app.DB()` is the store's database through `database/sql`, on the same
 pool, for queries' SQL. `app.Serve` runs the background work (`app.Run`:
