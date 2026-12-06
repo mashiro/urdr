@@ -405,9 +405,9 @@ message AddItemRequest {
 `connectrpc.com/validate` answers a request breaking a rule with
 `InvalidArgument` and the violations as error details. `urdr proto`
 writes the rules' proto with urdr's own (below). A command a reactor sends or
-schedules, or that another framework's handler calls (§10), does not
-pass through RPC interceptors, so a rule it must keep belongs in the
-handler too.
+schedules, or that another framework's handler calls (§10) without
+`httpjson.Handle`, does not pass through RPC interceptors, so a rule it
+must keep belongs in the handler too.
 
 ### Generating the wiring
 
@@ -2056,57 +2056,57 @@ append `AdminServer` to the options only then.
 
 **Calling urdr from another framework's handler.** Serving over Connect
 is one way to call commands and queries, not the only one. A command's
-`Execute` and a query's `Handler` are plain Go functions, so a handler
-of another web framework (Echo, Gin, chi, `net/http`) can call them with
-a request message it decoded itself, and answer with
-`urdr.HTTPStatus(err)`: the HTTP status a Connect server answers the
-error with. `FailedPrecondition` and `InvalidArgument`, a rejection's
-usual codes, are 400; `Unauthenticated` 401 and `PermissionDenied` 403,
-an authorization check's; `NotFound` 404; `AlreadyExists` and `Aborted`
-(a stale expected version, a lost race) 409; `Unavailable` 503; a failure
-(`Internal`) 500, as is an error another service answered (one the
-application got from an RPC it made); 499 and 504 a canceled or expired
-context; nil is 200. Here
+`Execute` and a query's `Handler` are plain Go functions that know
+nothing of HTTP, so a handler of another web framework (Echo, Gin, chi,
+`net/http`) can call them, and the HTTP side stays apart from urdr in
+package `httpjson`, which needs only `net/http`.
+`httpjson.Handle(w, r, handler, fill...)` answers a request as a Connect
+server would answer the same JSON: it reads the body as the request
+message's JSON (protojson, unknown fields ignored, at most
+`httpjson.MaxBytes`), sets fields with the fill functions (from the
+path, say), checks the protovalidate rules, calls the handler with the
+request's context, and writes the response's JSON, or Connect's JSON
+error (`{"code": "not_found", "message": "..."}`, with the details) with
+its status. A GET has no body, and the fill functions make the whole
+request; any other method must send `application/json`, else 415, as
+Connect answers, so that a page of another site cannot send one without
+a CORS preflight. A command becomes a handler with `urdr.Respond`; here
 `addItem` is the `*urdr.Command` the application made once, which a
 Connect service may serve as well (a message binds to one command):
 
 ```go
+addItemRPC := urdr.Respond(addItem, func(res urdr.Result[Cart]) *cartv1.AddItemResponse {
+	return cartv1.AddItemResponse_builder{Version: res.Version}.Build()
+})
 e.POST("/carts/:id/items", func(c *echo.Context) error {
-	req := &cartv1.AddItemRequest{}
-	body, err := io.ReadAll(c.Request().Body)
-	if err == nil {
-		err = protojson.Unmarshal(body, req)
-	}
-	if err != nil {
-		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
-	}
-	req.SetCartId(c.Param("id"))
-	if err := protovalidate.Validate(req); err != nil {
-		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
-	}
-	res, err := addItem.Execute(c.Request().Context(), req)
-	if status := urdr.HTTPStatus(err); status >= 500 || status == 499 {
-		return echo.NewHTTPError(status, http.StatusText(status)).Wrap(err) // no failure's details
-	} else if err != nil {
-		return echo.NewHTTPError(status, err.Error())
-	}
-	return c.JSON(http.StatusOK, map[string]uint64{"version": res.Version})
+	httpjson.Handle(c.Response(), c.Request(), addItemRPC,
+		func(q *cartv1.AddItemRequest) { q.SetCartId(c.Param("id")) })
+	return nil
 })
 ```
 
+A handler that reads the request itself answers with
+`httpjson.Status(err)`, the HTTP status a Connect server gives the
+error: `FailedPrecondition` and `InvalidArgument`, a rejection's usual
+codes, are 400; `Unauthenticated` 401 and `PermissionDenied` 403, an
+authorization check's; `NotFound` 404; `AlreadyExists` and `Aborted` (a
+stale expected version, a lost race) 409; `Unavailable` 503; a failure
+(`Internal`) 500, as is an error another service answered (one the
+application got from an RPC it made); 499 and 504 a canceled or expired
+context; nil is 200. A failure's message is for logs: Connect, and
+`Handle`, send none for another service's error or an error that is not
+a Connect error.
+
 Such a call goes through none of what serving adds around an RPC: the
-protovalidate check (which the example makes itself), the interceptors
-(the extensions' too, such as `otel`'s span of each RPC), and
-`urdr.Middleware` and CORS. What belongs to the command still runs:
-`WithAuthorization`'s check, and the command's `urdr.command` span, in
-the trace of the context it is given (the framework's own OpenTelemetry
-middleware, such as `otelhttp`, puts the caller's trace there). Who
-acts, and the correlation id, are the framework's to set, with
-`urdr.WithActor` and `urdr.WithCorrelationID` on the request's context,
-as an interceptor or middleware would. A failure's message is for logs:
-Connect sends none for another service's error or an error that is not a
-Connect error, and the example sends none for 499 or a status from 500
-up. Without `app.Serve`, start the extensions with
+interceptors (the extensions' too, such as `otel`'s span of each RPC),
+`urdr.Middleware` and CORS (`Handle` checks the protovalidate rules
+itself). What belongs to the command still runs: `WithAuthorization`'s
+check, and the command's `urdr.command` span, in the trace of the
+context it is given (the framework's own OpenTelemetry middleware, such
+as `otelhttp`, puts the caller's trace there). Who acts, and the
+correlation id, are the framework's to set, with `urdr.WithActor` and
+`urdr.WithCorrelationID` on the request's context, as an interceptor or
+middleware would. Without `app.Serve`, start the extensions with
 `stop, err := app.StartExtensions(ctx)` (and `stop(ctx)` at the end) and
 run `go app.Run(ctx)` beside the framework's server, as for serving
 `app.Handler` with a server of your own (below): the extensions set up
@@ -2455,7 +2455,7 @@ with `coord/redis`; `publish`, publishing the events to a broker, with
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `Procedures`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `ExecuteWith`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `OnBatch`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `WithGiveUpAfter`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `HTTPStatus`; `EventService`, `Exposed`, `Expose`, `Authorized`; `Relay` (`Err`, `SkipFailed`, `Skipped`, `Retry`), `NewRelay`, `Publish` |
+| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `Procedures`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `ExecuteWith`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `OnBatch`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `WithGiveUpAfter`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose`, `Authorized`; `Relay` (`Err`, `SkipFailed`, `Skipped`, `Retry`), `NewRelay`, `Publish` |
 | `github.com/mashiro/urdr/store` | The adapter contract, the database that holds the events: `Store`, its components (`Database`, `Events`, `Log`, `Followers`, `Rebuild`, `Overview`, `Timers`, `RequestQueue`, `Notices`) and the types they exchange, `Collect`; and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
 | `github.com/mashiro/urdr/coord` | What an adapter may take from another service: `Signal` and `Leases` with `Lease`, and `Notice` (`NoticeListening`, `NoticeEvents`, …) with `ParseNotice`. They cost latency or work done twice when they fail, never correctness |
 | `github.com/mashiro/urdr/publish` | What a relay publishes with (§7): `Publisher`, `Message`, `Header`, and the headers' names (`HeaderID`, `HeaderStreamType`, `HeaderEvent`, `HeaderTraceparent`). Publishing is at least once, a stream's events in order |
@@ -2463,6 +2463,7 @@ with `coord/redis`; `publish`, publishing the events to a broker, with
 | `github.com/mashiro/urdr/coord/coordtest` | A Signal's and Leases' tests (`TestSignal`, `TestLeases`), and, for testing what is given them (§13), ones that work in the test's memory (`Hub`) and the ones that fail: `LostSignal`, `DownSignal`, `SharedLeases`, `DownLeases`, `HeldLeases`, `RevokedLeases`, `ErrDown` |
 | `github.com/mashiro/urdr/publish/publishtest` | A Publisher's tests (§7): `TestPublisher`, `Broker` |
 | `github.com/mashiro/urdr/urdrtest` | Testing an application: `Decide`, `DecideWith`, `Decide2`, `Decide2With`, `Upcast`, `WithActor`, `WithIDs`, `React`, `Reacted`, `ReactOption`, `Rejecting`, `Sent`, `ThenSent`, `Scheduled`, `Canceled`, `Run`, `RunContext`, `Settle` |
+| `github.com/mashiro/urdr/httpjson` | Calling commands and queries from another web framework's handler over plain HTTP with JSON, as a Connect server answers them (§10): `Handle`, `Status`, `MaxBytes` |
 | `github.com/mashiro/urdr/subscriber` | Following another application's events from Go: `Run`, `Checkpoint`, `Of`, `Decode`, `IdempotencyKey` |
 | `github.com/mashiro/urdr/cmd/protoc-gen-urdr` | The protoc plugin writing `New<Service><RPC>Command`, `Respond<Service><RPC>` and command wiring from `(urdr.v1.command)` options, and events' wrapping methods from `(urdr.v1.events)` |
 | `github.com/mashiro/urdr/cmd/urdr` | The `urdr` command, operating an application through `AdminService` (it links no database driver), `urdr proto` writing the protos an application imports (§3), and `urdr new` starting an application (above §1) |

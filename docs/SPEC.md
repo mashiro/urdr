@@ -18,8 +18,8 @@ on the use case, let the application choose.**
 - **Go**.
 - **Clients call commands and queries over Connect** (connect-go v2), or
   through another web framework's handlers, which call them as Go
-  functions and answer with the HTTP status the Connect protocol gives
-  each error.
+  functions; a package apart from urdr's own (`httpjson`) reads the
+  request and answers it over plain HTTP as a Connect server would.
 - **Commands and events are types defined in `.proto`.**
 - **The database sits behind an adapter**, so another database can be
   plugged in; supporting more than one is welcome but not required. The

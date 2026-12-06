@@ -31,6 +31,9 @@ subscriptions over Connect, and telemetry.
 - **Reactors** for side effects and process managers: at-least-once
   delivery, commands with ids derived from the event, timers, optional
   partitions by stream.
+- **Any web framework**: commands and queries are plain Go functions;
+  `httpjson` answers them over plain HTTP with JSON from an Echo, Gin,
+  chi or `net/http` handler, as a Connect server would.
 - **Subscriptions**: other services follow the events over a Connect
   streaming RPC, with a Go `subscriber` package doing the bookkeeping.
 - **Relays to a broker**: the same events published to Kafka
@@ -249,6 +252,7 @@ the packages under it, as `image/png` is under `image`.
 | `publish/kafka/` | A Publisher to a Kafka topic |
 | `publish/redis/` | A Publisher to a Redis stream |
 | `urdrtest/` | Testing an application: `Decide`, `React`, `Run`, `Settle` |
+| `httpjson/` | Calling commands and queries from another web framework's handler over plain HTTP with JSON |
 | `subscriber/` | Following an application's events from Go |
 | `otel/` | The OpenTelemetry extension |
 | `cmd/protoc-gen-urdr/` | The protoc plugin writing command wiring and event wrapping methods |
