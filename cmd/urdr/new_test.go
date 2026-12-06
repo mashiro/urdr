@@ -90,6 +90,7 @@ func TestNewWritesAnApplication(t *testing.T) {
 	files := readTree(t, dir)
 	for _, path := range []string{
 		"go.mod", "mise.toml", "buf.yaml", ".gitignore", ".golangci.yml", "buf.gen.yaml", "README.md",
+		"AGENTS.md", "CLAUDE.md",
 		"proto/tasks/v1/tasks.proto", "tasks/tasks.go", "tasks/auth.go", "tasks/tasks_test.go", "cmd/server/main.go",
 		"third_party/proto/urdr/v1/options.proto", "third_party/proto/buf/validate/validate.proto",
 	} {
@@ -100,6 +101,28 @@ func TestNewWritesAnApplication(t *testing.T) {
 	// The module is named after the directory without --module.
 	if !strings.HasPrefix(files["go.mod"], "module todo\n") || !strings.Contains(files["tasks/tasks.go"], `"todo/gen/tasks/v1"`) {
 		t.Errorf("go.mod = %q, want module todo", files["go.mod"])
+	}
+	// AGENTS.md is for the application, CLAUDE.md has Claude Code read it,
+	// and the commands and files it names are the README's and the ones
+	// written.
+	if !strings.Contains(files["AGENTS.md"], "working on todo,") {
+		t.Errorf("AGENTS.md does not name the application:\n%s", files["AGENTS.md"])
+	}
+	if files["CLAUDE.md"] != "@AGENTS.md\n" {
+		t.Errorf("CLAUDE.md = %q, want @AGENTS.md", files["CLAUDE.md"])
+	}
+	for _, command := range []string{
+		"buf generate    # gen/ from proto/\n", "go test ./...\n", "golangci-lint run\n",
+		"USERS=alice:dev-token go run ./cmd/server\n", "go tool urdr proto third_party/proto",
+	} {
+		if !strings.Contains(files["AGENTS.md"], command) || !strings.Contains(files["README.md"], command) {
+			t.Errorf("AGENTS.md and README.md do not both give the command %q", command)
+		}
+	}
+	for _, path := range []string{"README.md", "proto/tasks/v1/tasks.proto", "tasks/tasks.go", "tasks/auth.go", "cmd/server/main.go"} {
+		if _, ok := files[path]; !ok || !strings.Contains(files["AGENTS.md"], path) {
+			t.Errorf("AGENTS.md does not name %s, or it is not written", path)
+		}
 	}
 	// mise.toml pins the Go, buf and golangci-lint urdr is built with.
 	repo, err := os.ReadFile(filepath.Join("..", "..", "mise.toml"))

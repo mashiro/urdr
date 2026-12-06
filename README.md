@@ -149,7 +149,8 @@ go run github.com/mashiro/urdr/cmd/urdr@latest new myservice --module example.co
 writes a small web service to grow from: tasks that belong to their
 users, with commands, queries, a projection, a reactor, authentication,
 tests and a server, and the buf workspace that generates its code. Its
-README says what to run next. [examples/starter](examples/starter) is
+README says what to run next, and its `AGENTS.md` tells coding agents
+the rules a change must keep. [examples/starter](examples/starter) is
 what it writes.
 
 ## Documentation
