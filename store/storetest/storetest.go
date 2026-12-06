@@ -132,9 +132,14 @@ var tables = []string{
 
 func start(t *testing.T, newHarness func(t *testing.T) Harness) *env {
 	t.Helper()
+	h := newHarness(t)
+	// The context ends before what newHarness opened is closed (Cleanup
+	// runs the last one registered first): a call a failed test left
+	// waiting on it gives its connection back, which closing a pool
+	// waits for.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	t.Cleanup(cancel)
-	e := &env{T: t, h: newHarness(t), ctx: ctx}
+	e := &env{T: t, h: h, ctx: ctx}
 	e.s = e.h.Open()
 	if err := e.s.Migrate(ctx, nil); err != nil {
 		t.Fatalf("Migrate: %v", err)

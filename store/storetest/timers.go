@@ -197,8 +197,8 @@ var timersTests = map[string]func(*env){
 		}
 	},
 
-	// A command put off waits, longer each time, and does not hold up
-	// the others.
+	// A command put off waits a second, then twice as long each time it
+	// is put off again, and does not hold up the others.
 	"APutOffCommandWaitsAndDoesNotHoldUpTheOthers": func(e *env) {
 		past := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
 		e.schedule(command("failing", past))
@@ -207,45 +207,58 @@ var timersTests = map[string]func(*env){
 			e.Fatalf("due = %v; want the failing command", keys(failing))
 		}
 		e.schedule(command("fine", past))
-		if err := e.s.PutOff(e.ctx, failing[0]); err != nil {
-			e.Fatalf("PutOff: %v", err)
+		// putOff puts the command off and checks that it then waits for
+		// the delay: counted from some time during the call, by the
+		// clock of the test, which the database's may differ from a
+		// little.
+		const skew = 250 * time.Millisecond
+		attempts := 0
+		putOff := func(sc store.Scheduled, delay time.Duration) {
+			e.Helper()
+			before := time.Now()
+			if err := e.s.PutOff(e.ctx, sc); err != nil {
+				e.Fatalf("PutOff: %v", err)
+			}
+			after := time.Now()
+			attempts++
+			all := e.schedules(store.ScheduleFilter{Command: sc.Command})
+			i := slices.IndexFunc(all, func(s store.Scheduled) bool { return s.Key == sc.Key })
+			if i < 0 || all[i].Attempts != attempts || !all[i].Due.Equal(past) {
+				e.Fatalf("schedules = %+v, want %s put off %d times, due as it was", all, sc.Key, attempts)
+			}
+			if least, most := all[i].Next.Sub(after), all[i].Next.Sub(before); delay < least-skew || delay > most+skew {
+				e.Errorf("put off %d times, the command waits between %v and %v, want %v", attempts, least, most, delay)
+			}
 		}
+		putOff(failing[0], time.Second)
 		due, next, err := e.s.Due(e.ctx, 10)
 		if err != nil {
 			e.Fatal(err)
 		}
 		if !slices.Equal(keys(due), []string{"fine"}) {
-			e.Errorf("due = %v, want only the command not put off", keys(due))
+			e.Fatalf("due = %v, want only the command not put off", keys(due))
 		}
-		if next <= 0 || next > 2*time.Second {
-			e.Errorf("next due in %v, want the put-off command within a couple of seconds", next)
+		if next <= 0 || next > time.Second+skew {
+			e.Errorf("next due in %v, want the put-off command within its second", next)
 		}
-		all := e.schedules(store.ScheduleFilter{})
-		if len(all) != 2 || all[0].Key != "failing" || all[0].Attempts != 1 || !all[0].Due.Equal(past) || !all[0].Next.After(time.Now().Add(-time.Second)) {
-			e.Errorf("schedules = %+v, want the command put off once, due as it was, next in a moment", all)
+		if err := e.s.Done(e.ctx, due[0]); err != nil {
+			e.Fatalf("Done: %v", err)
 		}
-		// It is due again once the delay has passed, and waits longer
-		// when put off again.
-		var again []store.Scheduled
-		e.eventually("the put-off command is due again", func() bool {
-			again = e.due(10)
-			return len(again) == 1
-		})
-		if again[0].Key != "failing" {
-			e.Fatalf("due = %v, want the put-off command", keys(again))
+		if e.h.Lapse == nil {
+			e.Skip("the adapter's tests cannot make a delay run out (Harness.Lapse)")
 		}
-		if err := e.s.PutOff(e.ctx, again[0]); err != nil {
-			e.Fatalf("PutOff: %v", err)
+		// It is due again once the delay has passed, which the test
+		// does not wait for, and waits twice as long each time.
+		for _, delay := range []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second} {
+			e.h.Lapse()
+			again := e.due(10)
+			if len(again) != 1 || again[0].Key != "failing" {
+				e.Fatalf("due = %v, want the put-off command once its delay has passed", keys(again))
+			}
+			putOff(again[0], delay)
 		}
-		// How long it waits is the store's to choose, and some of it has
-		// passed by the time Due answers: the command waits until later
-		// than it did the first time, and Due says when.
-		if _, next, err := e.s.Due(e.ctx, 10); err != nil || next <= 0 || next > 3*time.Second {
-			e.Errorf("next due in %v, %v; want a couple of seconds at most after a second put-off", next, err)
-		}
-		twice := e.schedules(store.ScheduleFilter{})
-		if len(twice) != 2 || twice[0].Key != "failing" || twice[0].Attempts != 2 || !twice[0].Next.After(all[0].Next) {
-			e.Errorf("schedules = %+v, want the command put off twice, next later than %v", twice, all[0].Next)
+		if _, next, err := e.s.Due(e.ctx, 10); err != nil || next <= 0 || next > 8*time.Second+skew {
+			e.Errorf("next due in %v, %v; want the put-off command within its eight seconds", next, err)
 		}
 	},
 
@@ -441,11 +454,11 @@ var timersTests = map[string]func(*env){
 		}
 
 		all := e.schedules(store.ScheduleFilter{})
-		// Due at, then by key; c was put off, to a second from now.
+		// Due at, then by key; c was put off, to later than now.
 		if !slices.Equal(keys(all), []string{"c", "b", "d", "a"}) {
 			e.Fatalf("schedules = %v, want c (put off), b, d, a", keys(all))
 		}
-		if c := all[0]; c.Attempts != 1 || !c.Due.Equal(claimed[0].Due) || c.Next.After(time.Now().Add(time.Minute)) || string(c.Data) != "c" ||
+		if c := all[0]; c.Attempts != 1 || !c.Due.Equal(claimed[0].Due) || !c.Next.After(time.Now()) || string(c.Data) != "c" ||
 			c.Origin.CausedBy != 7 || c.Origin.CorrelationID != "corr" || c.Origin.Actor != "app" {
 			e.Errorf("c = %+v", c)
 		}

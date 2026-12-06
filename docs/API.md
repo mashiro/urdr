@@ -2473,8 +2473,8 @@ it: `store/sql` does, for a `Dialect` ("The default adapter" below).
   request schedules, in one of the adapter's own); return due
   commands and when the next one is due, by the database's clock,
   claiming the due ones for a while so two processes do not both run them;
-  put off a command that failed, longer each time, and delete one that
-  ran, either only while the claim that returned it stands, so that a run
+  put off a command that failed, from a second doubling up to an hour,
+  and delete one that ran, either only while the claim that returned it stands, so that a run
   ending after its command was canceled, scheduled again under its key or
   claimed again changes nothing. List them, the next to
   run first, and cancel one by its key, recording a request that
@@ -2559,8 +2559,9 @@ is not passed over, positions that move only forward, failures, retries
 and skips, a rebuild that is seen whole or not at all, claims on
 scheduled commands and requests taken once, the last change to a timer
 winning, notices, and, with `OpenWith`, that the adapter uses a Signal
-and Leases that work (`coordtest.Hub`: a notice from another process
-arrives as that notice, and processes that all listen append to one log
+and Leases that work (`coordtest.Hub`: a notice the Signal brings is
+told of as that notice, what a store changes is published to it, and
+processes that all listen append to one log
 under the shared Leases, and when every lease is lost), and that a
 Signal that loses every notice, Leases that every process holds and
 Leases that fail only delay.
@@ -2604,7 +2605,8 @@ type Signal interface {
   process nothing by itself.
 - `Listen` calls `notify` with `NoticeListening` once what is published
   from then on reaches it, then with each notice, and no more once it
-  has returned. The adapter's own `Listen` says it is listening only
+  has returned; once its context ends it returns the context's error,
+  as an adapter's own `Listen` does. The adapter's own `Listen` says it is listening only
   then, so that a change made after its `NoticeListening` is told of at
   once; it waits a second at most, and has its looks at the database
   until the Signal listens. A later `NoticeListening` (the Signal
@@ -2682,7 +2684,7 @@ makeSignals)` takes two Signals of two processes on one service and
 checks that a notice published reaches every process (a Signal may
 repeat one or say again that it is listening, so the others are passed
 over), that every notice is carried, and that `Listen` ends with its
-context and tells nothing afterwards; `coordtest.TestLeases(t, makeLeases)` that a lease is
+context, returning the context's error, and tells nothing afterwards; `coordtest.TestLeases(t, makeLeases)` that a lease is
 one holder's until it is released. `coord/redis`'s tests run both
 against a Redis server, and its own against a server that accepts
 connections and never answers; `store/postgres` runs `TestSignal` on its

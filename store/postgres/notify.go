@@ -140,7 +140,7 @@ func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 	}
 	seen, err := snapshot(ctx)
 	if err != nil {
-		return err
+		return ended(ctx, err)
 	}
 	wctx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -195,7 +195,7 @@ func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case err := <-failed:
-			return err
+			return ended(ctx, err)
 		case <-inbox.Arrived:
 			// Only what the Signal brought has a span ("urdr.notified"):
 			// the snapshot changes with any transaction on the server,
@@ -207,6 +207,15 @@ func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 			}
 		}
 	}
+}
+
+// ended returns ctx's error once ctx has ended, which is what Listen
+// returns then whatever the failure that told it was, and err otherwise.
+func ended(ctx context.Context, err error) error {
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr
+	}
+	return err
 }
 
 // notifier is the store's own Signal: NOTIFY and LISTEN on its database,
@@ -231,19 +240,19 @@ func (n notifier) Publish(ctx context.Context, ns ...coord.Notice) error {
 func (n notifier) Listen(ctx context.Context, notify func(coord.Notice)) error {
 	pooled, err := n.pool.Acquire(ctx)
 	if err != nil {
-		return err
+		return ended(ctx, err)
 	}
 	// A listening connection must not go back to the pool.
 	conn := pooled.Hijack()
 	defer func() { _ = conn.Close(context.Background()) }()
 	if _, err := conn.Exec(ctx, "LISTEN "+channel); err != nil {
-		return err
+		return ended(ctx, err)
 	}
 	notify(coord.NoticeListening)
 	for {
 		got, err := conn.WaitForNotification(ctx)
 		if err != nil {
-			return err
+			return ended(ctx, err)
 		}
 		notify(notice(got.Payload))
 	}

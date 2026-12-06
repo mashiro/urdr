@@ -44,6 +44,15 @@ func reactAll(ctx context.Context, s store.Store, reactor string, limit int) (re
 	}
 }
 
+// said puts a value in the channel unless it is full: the first values
+// are the ones waited for.
+func said(c chan<- struct{}) {
+	select {
+	case c <- struct{}{}:
+	default:
+	}
+}
+
 // appendWhileListening has three processes, opened with open and all
 // listening, append ten events each at once, calling during in the
 // middle of it, and checks that the log has each event once. It returns
@@ -87,27 +96,73 @@ func (e *env) appendWhileListening(open func() store.Store, during func()) ([]st
 }
 
 var coordTests = map[string]func(*env){
-	// With a Signal that works, a process is told of what another
-	// changed with the notice of the change, and the Signal is what
-	// brought it.
+	// With a Signal that works, a process's Listen tells of exactly what
+	// the Signal brings, and the stores publish what they change to it.
 	"AWorkingSignalBringsAnotherProcesssNotices": func(e *env) {
 		hub := &coordtest.Hub{}
 		open := e.coordinated(hub, hub)
 		listening, writing := open(), open()
-		l, own := e.listen(listening), e.listen(writing)
-		e.changes(writing, l, false)
-		// The process that made the changes is told of them as well.
-		for _, n := range []coord.Notice{coord.NoticeEvents, coord.NoticeAdvanced, coord.NoticeScheduled, coord.NoticeRequested, coord.NoticeResumed} {
-			own.told(n, false)
+		l := e.listen(listening)
+		// Nothing has changed in the database, so only the Signal can be
+		// what a notice comes from: a look at the database finds no
+		// change to tell of. Each notice published is told of, as itself.
+		for _, n := range []coord.Notice{coord.NoticeScheduled, coord.NoticeRequested, coord.NoticeResumed, coord.NoticeAdvanced, coord.NoticeEvents} {
+			l.drain()
+			// NoticeCommitted is for the adapter, not for its Listen.
+			if err := hub.Publish(e.ctx, coord.NoticeCommitted, n); err != nil {
+				e.Fatalf("Publish: %v", err)
+			}
+			l.only(n)
 		}
-		if hub.Published.Load() == 0 || hub.Delivered.Load() == 0 {
-			e.Errorf("the Signal was published to %d times and told of %d notices: the stores did not use it", hub.Published.Load(), hub.Delivered.Load())
+		// What a store changes it publishes: a listener of the Signal
+		// itself is brought each change's notice.
+		heard := make(chan coord.Notice, 1024)
+		ctx, cancel := context.WithCancel(e.ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = hub.Listen(ctx, func(n coord.Notice) {
+				select {
+				case heard <- n:
+				default:
+				}
+			})
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+		if n := <-heard; n != coord.NoticeListening {
+			e.Fatalf("the Hub's first notice is %v, want NoticeListening", n)
 		}
+		brought := map[coord.Notice]bool{}
+		e.changes(writing, listening, false)
+		e.eventually("the Signal is published every change's notice", func() bool {
+			for {
+				select {
+				case n := <-heard:
+					brought[n] = true
+					continue
+				default:
+				}
+				break
+			}
+			for _, n := range []coord.Notice{coord.NoticeEvents, coord.NoticeAdvanced, coord.NoticeScheduled, coord.NoticeRequested, coord.NoticeResumed} {
+				if !brought[n] {
+					return false
+				}
+			}
+			return true
+		})
 	},
 
 	// With a Signal and Leases that work, processes that all listen and
 	// append at once leave one log with each event once, and a reactor
-	// reacts in one process at a time: to each event once.
+	// reacts in one process at a time: to each event once. What the
+	// Signal's notices have an adapter do sooner for the log (store/sql's
+	// sequencer is woken by NoticeCommitted) does not show in what is
+	// stored, which comes out the same without them; the adapter's own
+	// tests check it.
 	"ListeningProcessesAppendUnderWorkingLeases": func(e *env) {
 		hub := &coordtest.Hub{}
 		stores, log := e.appendWhileListening(e.coordinated(hub, hub), nil)
@@ -167,12 +222,15 @@ var coordTests = map[string]func(*env){
 		}{{"lost", lost, &lost.Published}, {"down", down, &down.Published}} {
 			open := e.coordinated(c.signal, nil)
 			listening, writing := open(), open()
+			// Each change is told by a Listen that began after the
+			// changes before it, as in changes: what a look at the
+			// database finds may be an earlier change, found late.
 			l := e.listen(listening)
-			l.drain()
 			if _, err := writing.Append(e.ctx, events(c.name, 0, 1), none); err != nil {
 				e.Fatalf("%s: Append: %v", c.name, err)
 			}
 			l.told(coord.NoticeEvents, true)
+			l.stop()
 			// The event is there to read, and a projection in the
 			// listening process applies it.
 			applied := 0
@@ -186,16 +244,18 @@ var coordTests = map[string]func(*env){
 			})
 			// Earlier than what is scheduled already: a scheduler waits
 			// for the earliest command, and is told of no later one.
-			l.drain()
+			l = e.listen(listening)
 			if err := writing.Schedule(e.ctx, command(c.name, time.Now().Add(time.Hour-time.Duration(i)*time.Minute))); err != nil {
 				e.Fatalf("%s: Schedule: %v", c.name, err)
 			}
 			l.told(coord.NoticeScheduled, true)
-			l.drain()
+			l.stop()
+			l = e.listen(listening)
 			if _, err := writing.Request(e.ctx, store.Request{Kind: store.RequestRebuild, Name: "p"}); err != nil {
 				e.Fatalf("%s: Request: %v", c.name, err)
 			}
 			l.told(coord.NoticeRequested, true)
+			l.stop()
 			e.eventually("the store publishes to the Signal", func() bool { return c.published.Load() > 0 })
 		}
 	},
@@ -276,11 +336,15 @@ var coordTests = map[string]func(*env){
 		for _, writes := range []bool{true, false} {
 			reactor := "racer-" + strconv.FormatBool(writes)
 			// Both have read the events before either records them.
-			var reading sync.WaitGroup
-			reading.Add(2)
+			// Each React says it has read, or that it returned without
+			// reacting; the reactions go on once both have, or once the
+			// test gives up.
+			read := make(chan struct{}, 2)
 			both := make(chan struct{})
+			release := sync.OnceFunc(func() { close(both) })
+			defer release()
 			react := func(ctx context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
-				reading.Done()
+				said(read)
 				select {
 				case <-both:
 				case <-ctx.Done():
@@ -298,13 +362,17 @@ var coordTests = map[string]func(*env){
 			results := make(chan result, 2)
 			for _, s := range []store.Store{open(), open()} {
 				go func() {
-					read, done, _, err := s.React(e.ctx, reactor, 100, react)
-					results <- result{read, done, err}
+					n, done, _, err := s.React(e.ctx, reactor, 100, react)
+					// A React that returned without reacting keeps the
+					// other from waiting for it.
+					said(read)
+					results <- result{n, done, err}
 				}()
 			}
 			go func() {
-				reading.Wait()
-				close(both)
+				<-read
+				<-read
+				release()
 			}()
 			recorded := 0
 			for range 2 {
@@ -341,11 +409,13 @@ var coordTests = map[string]func(*env){
 		log := positions(e.log(1))
 		a, b := open(), open()
 		e.inTx(func(ctx context.Context, tx *sql.Tx) error { return a.Skip(ctx, tx, "racer", log[0], "unlucky") })
-		var reading sync.WaitGroup
-		reading.Add(2)
+		// As in ReactRecordsOnceWhenTwoProcessesHoldTheLease.
+		read := make(chan struct{}, 2)
 		both := make(chan struct{})
+		release := sync.OnceFunc(func() { close(both) })
+		defer release()
 		react := func(ctx context.Context, r store.Record) (func(context.Context, *sql.Tx) error, error) {
-			reading.Done()
+			said(read)
 			select {
 			case <-both:
 			case <-ctx.Done():
@@ -355,11 +425,16 @@ var coordTests = map[string]func(*env){
 		}
 		errs := make(chan error, 2)
 		for _, s := range []store.Store{a, b} {
-			go func() { errs <- s.RetryReaction(e.ctx, "racer", log[0], react) }()
+			go func() {
+				err := s.RetryReaction(e.ctx, "racer", log[0], react)
+				said(read)
+				errs <- err
+			}()
 		}
 		go func() {
-			reading.Wait()
-			close(both)
+			<-read
+			<-read
+			release()
 		}()
 		retried, forgotten := 0, 0
 		for range 2 {
@@ -433,6 +508,9 @@ var coordTests = map[string]func(*env){
 				}
 
 				reading, moved := make(chan struct{}), make(chan struct{})
+				// The React goes on when the test gives up, too.
+				release := sync.OnceFunc(func() { close(moved) })
+				defer release()
 				type result struct {
 					read, done int
 					err        error
@@ -482,7 +560,7 @@ var coordTests = map[string]func(*env){
 					e.Fatalf("%s: ReportFailure on the second event: %+v, %v", name, reported, err)
 				}
 
-				close(moved)
+				release()
 				r := <-lost
 				if r.err != nil || r.read != 3 || r.done != 0 {
 					e.Fatalf("%s: the React that lost read %d events, was done with %d, %v; want 3, 0 and no error", name, r.read, r.done, r.err)

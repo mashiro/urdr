@@ -357,8 +357,10 @@ type Timers interface {
 	Done(ctx context.Context, s Scheduled) error
 
 	// PutOff makes a scheduled command that Due returned due again later,
-	// longer after each time it is put off, while Due's claim on it stands,
-	// as Done does.
+	// while Due's claim on it stands, as Done does: a second after the
+	// first time it is put off, and twice as long after each time since,
+	// up to an hour. The delays are what urdr tells an operator a failing
+	// command waits (docs/OPERATIONS.md), so every adapter has the same.
 	PutOff(ctx context.Context, s Scheduled) error
 
 	// Unschedule deletes a scheduled command, whether or not it is claimed.
@@ -420,7 +422,7 @@ type RequestQueue interface {
 type Notices interface {
 	// Listen calls notify with coord.NoticeListening once it is
 	// listening, then with what changed, until ctx ends or the database
-	// fails. It learns of changes from the adapter's Signal and, since a
+	// fails. Once ctx ends it returns ctx's error. It learns of changes from the adapter's Signal and, since a
 	// Signal may lose notices or fail, by looking at the database every so
 	// often as well: a change no notice told of is found then, later. It
 	// is listening once its Signal is, so that a change made after
