@@ -12,19 +12,20 @@ import (
 // HTTPStatus returns the HTTP status code for an error that a command's
 // Execute, a query's Handler or another urdr call returned, for a handler
 // of another web framework that calls them: the status a Connect server
-// answers the error with. A *connect.Error has its code's status
-// (FailedPrecondition and InvalidArgument, a rejection's usual codes, are
-// 400; NotFound 404; AlreadyExists and Aborted 409; Unavailable 503;
-// Internal, a failure, 500), unless it came from a service urdr called
-// (IsRemote), which is 500. Any other error is 499 when it is
-// context.Canceled, 504 when it is context.DeadlineExceeded or
-// os.ErrDeadlineExceeded, and 500 otherwise. A nil error is 200.
+// answers the error with in the Connect protocol. A *connect.Error has its
+// code's status (FailedPrecondition and InvalidArgument, a rejection's
+// usual codes, are 400; NotFound 404; AlreadyExists and Aborted 409;
+// Unavailable 503; Internal, a failure, 500), unless another service
+// answered it (IsRemote): an error the application got from an RPC it
+// made is 500. Any other error is 499 when it is context.Canceled, 504
+// when it is context.DeadlineExceeded or os.ErrDeadlineExceeded, and 500
+// otherwise. A nil error is 200.
 func HTTPStatus(err error) int {
 	if err == nil {
 		return http.StatusOK
 	}
-	if ce := (*connect.Error)(nil); errors.As(err, &ce) {
-		if ce == nil || ce.IsRemote() {
+	if ce, ok := errors.AsType[*connect.Error](err); ok && ce != nil {
+		if ce.IsRemote() {
 			return http.StatusInternalServerError
 		}
 		return httpStatus(ce.Code())

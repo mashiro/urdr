@@ -23,49 +23,54 @@ import (
 
 func TestHTTPStatusIsConnectsStatus(t *testing.T) {
 	t.Parallel()
-	// https://connectrpc.com/docs/protocol/#error-codes
-	codes := map[connect.Code]int{
-		connect.CodeCanceled:           499,
-		connect.CodeUnknown:            500,
-		connect.CodeInvalidArgument:    400,
-		connect.CodeDeadlineExceeded:   504,
-		connect.CodeNotFound:           404,
-		connect.CodeAlreadyExists:      409,
-		connect.CodePermissionDenied:   403,
-		connect.CodeResourceExhausted:  429,
-		connect.CodeFailedPrecondition: 400,
-		connect.CodeAborted:            409,
-		connect.CodeOutOfRange:         400,
-		connect.CodeUnimplemented:      501,
-		connect.CodeInternal:           500,
-		connect.CodeUnavailable:        503,
-		connect.CodeDataLoss:           500,
-		connect.CodeUnauthenticated:    401,
-		connect.Code(99):               500,
+	// A Connect server answering GetAccount with the error the request
+	// names, to compare HTTPStatus with.
+	errs := map[string]error{
+		"nil":                   nil,
+		"plain":                 errors.New("the disk is on fire"),
+		"canceled":              context.Canceled,
+		"deadline":              fmt.Errorf("query: %w", context.DeadlineExceeded),
+		"os deadline":           os.ErrDeadlineExceeded,
+		"remote":                connect.NewError(connect.CodeNotFound, "not here").WithRemote(),
+		"code over its context": connect.NewError(connect.CodeUnavailable, "the database is away").WithCause(context.Canceled),
+		"unknown code":          connect.NewError(connect.Code(99), "failed"),
 	}
-	for code, want := range codes {
-		err := connect.NewError(code, "failed")
-		if got := urdr.HTTPStatus(err); got != want {
-			t.Errorf("HTTPStatus(%v) = %d, want %d", code, got, want)
+	for code := connect.CodeCanceled; code <= connect.CodeUnauthenticated; code++ {
+		errs[code.String()] = connect.NewError(code, "failed")
+		errs["wrapped "+code.String()] = fmt.Errorf("wrapped: %w", connect.NewError(code, "failed"))
+	}
+	rpcs := accountRPCs{get: func(_ context.Context, r *testv1.GetAccountRequest) (*testv1.GetAccountResponse, error) {
+		if err := errs[r.GetAccountId()]; err != nil {
+			return nil, err
 		}
-		if got := urdr.HTTPStatus(fmt.Errorf("wrapped: %w", err)); got != want {
-			t.Errorf("HTTPStatus(wrapped %v) = %d, want %d", code, got, want)
+		return &testv1.GetAccountResponse{}, nil
+	}}
+	srv := connect.NewServer()
+	urdrtestv1connect.RegisterAccountServiceHandler(srv, rpcs)
+	mux := http.NewServeMux()
+	connecthttp.Mount(mux, srv)
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+
+	for name, err := range errs {
+		body, _ := protojson.Marshal(getAccountReq(name))
+		res, postErr := http.Post(ts.URL+"/urdrtest.v1.AccountService/GetAccount", "application/json", bytes.NewReader(body))
+		if postErr != nil {
+			t.Fatal(postErr)
+		}
+		_ = res.Body.Close()
+		if got := urdr.HTTPStatus(err); got != res.StatusCode {
+			t.Errorf("HTTPStatus(%s: %v) = %d, Connect answers %d", name, err, got, res.StatusCode)
 		}
 	}
-	for _, c := range []struct {
-		err  error
-		want int
-	}{
-		{nil, 200},
-		{errors.New("the disk is on fire"), 500},
-		{context.Canceled, 499},
-		{fmt.Errorf("query: %w", context.DeadlineExceeded), 504},
-		{os.ErrDeadlineExceeded, 504},
-		// A Connect error's own code wins over the context error it wraps.
-		{connect.NewError(connect.CodeUnavailable, "the database is away").WithCause(context.Canceled), 503},
+	// The protocol's table (https://connectrpc.com/docs/protocol/#error-codes),
+	// for a few codes, in case the server above changes.
+	for code, want := range map[connect.Code]int{
+		connect.CodeCanceled: 499, connect.CodeFailedPrecondition: 400, connect.CodeNotFound: 404,
+		connect.CodeAborted: 409, connect.CodeUnavailable: 503, connect.CodeInternal: 500,
 	} {
-		if got := urdr.HTTPStatus(c.err); got != c.want {
-			t.Errorf("HTTPStatus(%v) = %d, want %d", c.err, got, c.want)
+		if got := urdr.HTTPStatus(connect.NewError(code, "failed")); got != want {
+			t.Errorf("HTTPStatus(%v) = %d, want %d", code, got, want)
 		}
 	}
 }
@@ -148,8 +153,8 @@ func TestHTTPStatusOfAPlainHandlerIsWhatConnectServingAnswers(t *testing.T) {
 		// error: a remote NotFound.
 		withdraw: func(ctx context.Context, _ *testv1.WithdrawRequest) (*testv1.WithdrawResponse, error) {
 			_, err := self.GetAccount(ctx, getAccountReq("missing"))
-			if connect.CodeOf(err) != connect.CodeNotFound {
-				return nil, fmt.Errorf("GetAccount of a missing account: %w, want NotFound", err)
+			if ce, ok := errors.AsType[*connect.Error](err); !ok || ce.Code() != connect.CodeNotFound || !ce.IsRemote() {
+				t.Errorf("GetAccount of a missing account: %v, want a remote NotFound", err)
 			}
 			return nil, err
 		},

@@ -2061,8 +2061,9 @@ of another web framework (Echo, Gin, chi, `net/http`) can call them with
 a request message it decoded itself, and answer with
 `urdr.HTTPStatus(err)`: the HTTP status a Connect server answers the
 error with. `FailedPrecondition` and `InvalidArgument`, a rejection's
-usual codes, are 400; `NotFound` 404; `AlreadyExists` and `Aborted` (a
-stale expected version, a lost race) 409; `Unavailable` 503; a failure
+usual codes, are 400; `Unauthenticated` 401 and `PermissionDenied` 403,
+an authorization check's; `NotFound` 404; `AlreadyExists` and `Aborted`
+(a stale expected version, a lost race) 409; `Unavailable` 503; a failure
 (`Internal`) 500, as is an error from another service the handler
 called; 499 and 504 a canceled or expired context; nil is 200. Here
 `addItem` is the `*urdr.Command` the application made once, which a
@@ -2083,8 +2084,10 @@ e.POST("/carts/:id/items", func(c *echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
 	res, err := addItem.Execute(c.Request().Context(), req)
-	if err != nil {
-		return echo.NewHTTPError(urdr.HTTPStatus(err), err.Error())
+	if status := urdr.HTTPStatus(err); status >= 500 {
+		return echo.NewHTTPError(status, http.StatusText(status)).Wrap(err) // no failure's details
+	} else if err != nil {
+		return echo.NewHTTPError(status, err.Error())
 	}
 	return c.JSON(http.StatusOK, map[string]uint64{"version": res.Version})
 })
@@ -2099,8 +2102,12 @@ the trace of the context it is given (the framework's own OpenTelemetry
 middleware, such as `otelhttp`, puts the caller's trace there). Who
 acts, and the correlation id, are the framework's to set, with
 `urdr.WithActor` and `urdr.WithCorrelationID` on the request's context,
-as an interceptor would. Without `app.Serve`, start the extensions with
-`app.StartExtensions(ctx)` and run `go app.Run(ctx)` beside the
+as an interceptor or middleware would. A failure's message is for logs:
+Connect sends none for another service's error or an error that is not a
+Connect error, and the example sends none for any status from 500 up.
+Without `app.Serve`, start the extensions with `stop, err :=
+app.StartExtensions(ctx)` (and `stop(ctx)` at the end) and run `go
+app.Run(ctx)` beside the
 framework's server, as for serving `app.Handler` with a server of your
 own (below): the extensions set up telemetry, and `Run` does the
 background work, which `AwaitQuery` waits for.
