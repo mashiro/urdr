@@ -12,7 +12,7 @@ if [ -z "${URDR_TEST_REDIS_URL:-}" ] && ! command -v redis-server >/dev/null; th
 fi
 # Every run writes a coverage profile. The tests in ./tests cover the
 # other packages (most of the urdr package's code), so their runs
-# measure the coverage of all the packages (-coverpkg). The other
+# measure the coverage of every package they link (-coverpkg). The other
 # packages' tests measure only their own package's: go test with
 # -coverpkg and several packages tests every package again after any
 # package changes, which its cache otherwise spares.
