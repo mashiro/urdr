@@ -143,7 +143,8 @@ type Log interface {
 
 // Followers moves projections and reactors along the log, records how far
 // each one is, what each fails on and the events each gave up on, and
-// carries out operators' answers to a failure.
+// carries out operators' answers to a failure and their pausing of a
+// reactor.
 type Followers interface {
 	// Advance, in one transaction and exclusively for the projection: reads
 	// up to limit events after the projection's position, passes them to
@@ -189,7 +190,18 @@ type Followers interface {
 	// after, so that of two processes that held the lease at once, one
 	// records, with its write, and the other's write is rolled back and
 	// its events count as not done.
-	React(ctx context.Context, reactor string, limit int, react ReactFunc) (read, done int, held bool, err error)
+	// The events are those after the position recorded under partition:
+	// the reactor's own name, or one of its partitions' (Seed). While the
+	// reactor is paused (Pause) React reads nothing and reports paused,
+	// which costs it no statement beside the ones it runs anyway. A pause
+	// made while react has events is found by the statement that next
+	// records a position, when that statement can tell, and otherwise
+	// when a notice of it comes (the adapter's look at the database for
+	// what its Signal lost too) or, at the latest, once react is done
+	// with the events read: React then reports paused, or fewer events
+	// done than read, and passes react no more of them. What react was
+	// done with before stays recorded, and its error is returned as is.
+	React(ctx context.Context, reactor, partition string, limit int, react ReactFunc) (read, done int, held, paused bool, err error)
 
 	// Reached reports whether the projection or reactor partition has
 	// passed the event at the position (ErrUnknownPosition when there is
@@ -243,7 +255,17 @@ type Followers interface {
 	// reactor has no names recorded, the earlier ones are its name and its
 	// name followed by "#", but not current. It forgets the earlier names'
 	// failures. Seeding the names recorded does nothing.
-	Seed(ctx context.Context, reactor string, current []string) error
+	//
+	// With newEventsOnly, a reactor nothing is recorded for (no names,
+	// and no position under its name or under its name followed by "#")
+	// starts after the events that can be read as Seed runs instead of
+	// from the first: each current name is recorded at the last event
+	// Advance would read then. An event whose transaction had not
+	// committed, or that was held back, is after that place, and is
+	// reacted to. Its names are recorded with it, so that of the
+	// processes seeding a new reactor at once, with and without
+	// newEventsOnly, the first decides where it starts.
+	Seed(ctx context.Context, reactor string, current []string, newEventsOnly bool) error
 
 	// Progress reports how far the named projection or reactor is.
 	Progress(ctx context.Context, name string) (Progress, error)
@@ -274,6 +296,29 @@ type Followers interface {
 	// RequestResume by the actor that succeeded, at the failure's
 	// position, and announces coord.NoticeResumed.
 	Resume(ctx context.Context, projection, actor string) error
+
+	// Pause, in one transaction: records that the named reactor is paused
+	// (ErrPaused when it already is), so that React reads nothing for it,
+	// under any of its names and in any process, until Unpause; forgets
+	// the failures recorded under its name and under its name followed by
+	// "#" (its partitions', whatever their number); records a
+	// RequestPause of the reactor by the actor that succeeded; and
+	// announces coord.NoticeResumed, for the processes to look again. It
+	// does not wait for a reaction in progress, whose position React
+	// records as usual. A reactor nothing else is recorded for can be
+	// paused, before it is seeded.
+	Pause(ctx context.Context, reactor, actor string) error
+
+	// Unpause, in one transaction: forgets that the named reactor is
+	// paused (ErrNotPaused when it is not) and the failures recorded
+	// since under the names Pause forgets them under, so that a failure
+	// after it counts from then; records a RequestResume of the reactor
+	// by the actor that succeeded; and announces coord.NoticeResumed.
+	Unpause(ctx context.Context, reactor, actor string) error
+
+	// Paused returns the names of the reactors that are paused, in the
+	// byte order of the names.
+	Paused(ctx context.Context) ([]string, error)
 }
 
 // Rebuild records which version of a projection's tables is built, and
@@ -525,9 +570,13 @@ const (
 	// RequestResume and RequestSkipFailed are no work: Resume and
 	// SkipFailed record them as they resume the background projection
 	// Name, which had stopped on the event at Position, so that the
-	// requests list them.
+	// requests list them. Unpause records a RequestResume too, of the
+	// reactor Name it resumes, with no Position.
 	RequestResume     RequestKind = "resume"
 	RequestSkipFailed RequestKind = "skip_failed"
+	// RequestPause is no work either: Pause records it as it pauses the
+	// reactor Name.
+	RequestPause RequestKind = "pause"
 	// RequestUnschedule is no work either: CancelScheduled records it as
 	// it deletes the scheduled command whose key is Name.
 	RequestUnschedule RequestKind = "unschedule"
@@ -563,9 +612,9 @@ const (
 )
 
 // Request is work requested of the processes running the application, for
-// an operator: the one that runs Name runs it. A RequestResume or
-// RequestSkipFailed is a record of what was done at once, succeeded when
-// made.
+// an operator: the one that runs Name runs it. A RequestResume,
+// RequestSkipFailed, RequestPause or RequestUnschedule is a record of
+// what was done at once, succeeded when made.
 type Request struct {
 	ID       uint64
 	Kind     RequestKind
@@ -920,6 +969,10 @@ var (
 	// ErrNotStopped is returned by Resume when the projection has not
 	// stopped.
 	ErrNotStopped = errors.New("urdr: the projection has not stopped")
+	// ErrPaused is returned by Pause when the reactor is already paused.
+	ErrPaused = errors.New("urdr: the reactor is already paused")
+	// ErrNotPaused is returned by Unpause when the reactor is not paused.
+	ErrNotPaused = errors.New("urdr: the reactor is not paused")
 	// ErrNotFailing is returned by SkipFailed and SkipReaction when the
 	// projection or reactor partition does not fail on the event.
 	ErrNotFailing = errors.New("urdr: it does not fail on the event")

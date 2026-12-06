@@ -19,6 +19,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/mashiro/urdr/internal/adminsvc"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/internal/testreact"
 	"github.com/mashiro/urdr/internal/tracing"
@@ -40,6 +41,9 @@ type Reactor struct {
 	// giveUpAfter is how long a partition retries an event before it
 	// gives up on it (WithGiveUpAfter); 0 retries for ever.
 	giveUpAfter time.Duration
+	// newEventsOnly is whether the reactor, when nothing is recorded for
+	// it, starts after the events stored by then (WithNewEventsOnly).
+	newEventsOnly bool
 	// relay is the relay the reactor runs for, which publishes the events
 	// a batch at a time in place of reacting to each; nil for a reactor
 	// of the application's.
@@ -88,6 +92,23 @@ func WithGiveUpAfter(d time.Duration) ReactorOption {
 		panic(fmt.Sprintf("urdr: WithGiveUpAfter(%v): give up after a positive duration", d))
 	}
 	return func(r *Reactor) { r.giveUpAfter = d }
+}
+
+// WithNewEventsOnly makes a reactor that is new start at the events
+// stored from then on, instead of reacting to every event there is: when
+// nothing is recorded for the reactor (no position under its name or its
+// partitions' names, and no names), the first Run that runs it records
+// each of its partitions at the last event a projection could read at
+// that moment, so that adding a reactor to an application with a history
+// does not send its mails for all of it. An event whose transaction had
+// not committed by then, or that was still held back, is reacted to. For
+// a reactor that has run before, also one whose partitions changed, it
+// does nothing: the reactor goes on from where it was. Where it starts is
+// decided once, by the first process to run it: while processes with and
+// without the option run side by side (a rolling deploy), the one that
+// runs the new reactor first decides.
+func WithNewEventsOnly() ReactorOption {
+	return func(r *Reactor) { r.newEventsOnly = true }
 }
 
 // giveUpActor is the actor recorded for an event a reactor gave up on
@@ -306,6 +327,45 @@ func (r *Reactor) SkipFailed(ctx context.Context, position uint64) (err error) {
 	return nil
 }
 
+// Pause makes the reactor begin no more reactions, in every process
+// running it, until Resume: while what its reactions call is down, say,
+// when retrying only adds to it. It is recorded in the database under
+// the reactor's name, for all its partitions, so it holds across
+// restarts, and any process can call it, also one whose Run does not run
+// the reactor. A reaction in progress finishes and is recorded as usual;
+// the reactions of a batch already read stop beginning once the
+// partition next records its position, within 100 ms or so. Events are
+// stored meanwhile as ever: the reactor falls behind (Status shows it
+// Paused, and Settle does not wait for it), reports no error, and goes on
+// from where it was when resumed. Pausing forgets the failures recorded
+// for the reactor, so that WithGiveUpAfter counts from the first failure
+// after the Resume.
+//
+// What does not pause: the commands the reactor's timers have scheduled
+// run when they are due, since Run sends them, not a reaction
+// (AdminService's CancelScheduledCommand cancels one); Retry still reacts
+// to a skipped event, which is an operator's own request; and a stream
+// is not deleted (Stream.Delete) while the reactor has not passed its
+// events.
+//
+// It is FailedPrecondition when the reactor is already paused. The
+// requests (AdminService.ListRequests) list it as done by ctx's actor
+// (WithActor).
+func (r *Reactor) Pause(ctx context.Context) (err error) {
+	ctx, end := r.app.telemetry.start(ctx, "urdr.pause "+r.name, attribute.String("urdr.reactor", r.name))
+	defer func() { end(err) }()
+	return adminsvc.PauseError(r.app.engine.Store.Pause(ctx, r.name, ActorFrom(ctx)), r.name)
+}
+
+// Resume makes a paused reactor go on from where it was, in every process
+// running it. It is FailedPrecondition when the reactor is not paused.
+// The requests list it as Pause's are.
+func (r *Reactor) Resume(ctx context.Context) (err error) {
+	ctx, end := r.app.telemetry.start(ctx, "urdr.resume "+r.name, attribute.String("urdr.reactor", r.name))
+	defer func() { end(err) }()
+	return adminsvc.PauseError(r.app.engine.Store.Unpause(ctx, r.name, ActorFrom(ctx)), r.name)
+}
+
 // Err returns an error the reactor is retrying in this process, or nil.
 func (r *Reactor) Err() error {
 	r.mu.Lock()
@@ -376,7 +436,7 @@ func (r *Reactor) seed(ctx context.Context) bool {
 	defer r.seedMu.Unlock()
 	for !r.seeded {
 		sctx, end := r.app.telemetry.startRoot(ctx, "urdr.seed "+r.name, attribute.String("urdr.reactor", r.name))
-		err := r.app.engine.Store.Seed(sctx, r.name, r.followerNames())
+		err := r.app.engine.Store.Seed(sctx, r.name, r.followerNames(), r.newEventsOnly)
 		end(err)
 		if err == nil {
 			r.seeded = true
@@ -436,7 +496,7 @@ func (r *Reactor) run(ctx context.Context, i int) {
 	if r.relay != nil {
 		react = r.relay.batch(i)
 	}
-	r.app.engine.React(ctx, name, engine.BatchSize, react, func(failing uint64, err error) {
+	r.app.engine.React(ctx, r.name, name, engine.BatchSize, react, func(failing uint64, err error) {
 		// Recorded before Err reports it, so that Status shows it then.
 		if err == nil {
 			rep.passed()

@@ -59,8 +59,8 @@ CREATE TABLE IF NOT EXISTS urdr_gate (
     id INT NOT NULL PRIMARY KEY
 ) ENGINE = InnoDB;
 
--- One row, counting the changes that resume a stopped projection, for the
--- processes' polls.
+-- One row, counting the changes that resume a stopped projection, and
+-- the reactors paused and resumed, for the processes' polls.
 CREATE TABLE IF NOT EXISTS urdr_resumes (
     id INT NOT NULL PRIMARY KEY,
     n BIGINT NOT NULL
@@ -119,6 +119,13 @@ CREATE TABLE IF NOT EXISTS urdr_reactors (
     partitions MEDIUMTEXT
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_bin;
 
+-- The reactors an operator paused: while a reactor's name is here, none
+-- of its partitions begins a reaction. paused_at is in Unix microseconds.
+CREATE TABLE IF NOT EXISTS urdr_paused (
+    name VARCHAR(255) NOT NULL PRIMARY KEY,
+    paused_at BIGINT NOT NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_bin;
+
 CREATE TABLE IF NOT EXISTS urdr_skipped (
     name VARCHAR(255) NOT NULL,
     position BIGINT NOT NULL,
@@ -164,7 +171,8 @@ CREATE TABLE IF NOT EXISTS urdr_registry (
 -- projection or reactor claims and runs it.
 CREATE TABLE IF NOT EXISTS urdr_requests (
     id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    -- rebuild or retry; resume, skip_failed or unschedule, done when made.
+    -- rebuild or retry; resume, skip_failed, pause or unschedule, done when
+    -- made.
     kind VARCHAR(32) NOT NULL,
     -- The projection's or reactor's name, or the key of the command
     -- unscheduled.

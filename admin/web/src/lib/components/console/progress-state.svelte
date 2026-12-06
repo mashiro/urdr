@@ -4,6 +4,7 @@ with detail, the error it fails with shows when the badge is hovered. -->
 	import CircleAlertIcon from '@lucide/svelte/icons/circle-alert';
 	import CircleCheckIcon from '@lucide/svelte/icons/circle-check';
 	import ClockIcon from '@lucide/svelte/icons/clock';
+	import PauseIcon from '@lucide/svelte/icons/pause';
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import * as HoverCard from '#lib/components/ui/hover-card/index.js';
@@ -19,6 +20,8 @@ with detail, the error it fails with shows when the badge is hovered. -->
 {#snippet badge()}
 	{#if progress.stopped}
 		<Badge variant="destructive"><CircleAlertIcon />Stopped{since}</Badge>
+	{:else if progress.paused}
+		<Badge variant="outline"><PauseIcon />Paused</Badge>
 	{:else if progress.error}
 		<Badge variant="outline" class="border-warning/50 bg-warning/10 text-foreground">
 			<RefreshCwIcon class="text-warning" />Retrying{since}

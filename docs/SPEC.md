@@ -204,6 +204,28 @@ the background work has caught up.
   restore. A reactor can run in partitions by stream, so that streams are
   reacted to at the same time and a failing reaction holds up only its
   own partition.
+- **Pausing a reactor**: an operator can pause a reactor, a relay
+  included, and resume it, from any process, the admin API, the console
+  or the command line. The pause is recorded in the database under the
+  reactor's name, so it holds in every process and across restarts.
+  While paused, a reactor begins no reaction: one in progress finishes
+  and is recorded, the reactions of a batch already read stop beginning
+  at the next record of the position, and the events wait in the
+  database. A paused reactor reports no error and fails no readiness
+  check; the status and a metric show it. Resumed, it goes on from where
+  it was, missing and repeating nothing it recorded, and a failure it
+  was retrying is counted from then. A pause only keeps reactions from
+  beginning: commands the reactor's timers already scheduled still run
+  when due, a retry of a skipped event still reacts, and a stream still
+  cannot be deleted before the reactor has passed its events. A round of
+  a reactor that is not paused costs no statement more for it.
+- **A new reactor** starts from the first event, so that it reacts to
+  the whole history, unless it is registered to start at the new events
+  only: then the first process to run it records it after the events
+  that can be read at that moment (one that commits later, or is held
+  back then, is reacted to), and a reactor that has run before is left
+  where it is. In a rolling deploy the first process to run a new
+  reactor decides where it starts.
 - **Process managers** react to events by issuing commands, possibly after
   a timer (e.g. after an order is placed, reduce the stock). The commands
   carry ids derived from the triggering event, so a retried reaction does
@@ -229,7 +251,8 @@ the background work has caught up.
   that read them there: the same events as a subscription sends, as they
   are or translated, each as one message keyed by its stream. A relay
   runs like a reactor (a lease, a position recorded in the database once
-  the broker has a batch, retries, optional partitions by stream), so
+  the broker has a batch, retries, optional partitions by stream, pausing
+  and resuming, starting at the new events only), so
   publishing is at least once, a message published again has the same
   id, and a stream's events are published in order. What publishes is a
   contract of one method, a package apart from the core, with an
@@ -271,11 +294,12 @@ taken as gone, as after a deploy renamed it; an event union and a command
 stay, and while the application is down, what it last ran stays.
 
 Operators see how far each background projection and reactor is (events
-behind, and how old the oldest of them is), whether one stopped, what was
+behind, and how old the oldest of them is), whether one stopped, whether
+a reactor is paused, what was
 skipped and how many scheduled commands are overdue, as metrics, from Go,
 and through a Connect admin service that also counts the events stored
 lately by stream type and case, rebuilds, resumes and
-retries, lists and cancels scheduled commands, lists the streams of a
+retries, pauses and resumes reactors, lists and cancels scheduled commands, lists the streams of a
 type by the beginning of their ids, sends the events as they are
 appended and shows a stream's state at a version and what that version's
 event changed in it, that the `urdr`
@@ -283,7 +307,8 @@ command calls from a terminal, and that a web console, served beside it,
 shows in a browser. Rebuilding and retrying need the application's code,
 so the admin service records them as requests in the database, which a
 process running the projection or reactor claims and runs: no process is
-reached directly. Resumes and skips, and canceling a scheduled command,
+reached directly. Resumes and skips, pausing and resuming a reactor, and
+canceling a scheduled command,
 are done at once and recorded with the requests, so that the requests show
 who did what. The admin service is served on an address of its own, apart
 from the application's services, so that a mistake in the application's
@@ -348,7 +373,7 @@ is them on Redis.
 
   | Part | What it does | Its own | When it fails, loses or disagrees |
   | --- | --- | --- | --- |
-  | Signal (`coord.Signal`) | Carries what changed (events, a projection advancing, a schedule, a resume, a request, events waiting to be numbered) from the process that committed it to the others, after the commit | PostgreSQL: `NOTIFY`. Default adapter: within the process, the other processes polling. SQLite: within the process (it takes no other) | The change is found by the next look at the database (every second on PostgreSQL, 100 ms on the default adapter): later, never lost. A service that does not answer costs a call a second at most |
+  | Signal (`coord.Signal`) | Carries what changed (events, a projection advancing, a schedule, a resume or a pause, a request, events waiting to be numbered) from the process that committed it to the others, after the commit | PostgreSQL: `NOTIFY`. Default adapter: within the process, the other processes polling. SQLite: within the process (it takes no other) | The change is found by the next look at the database (every second on PostgreSQL, 100 ms on the default adapter): later, never lost. A service that does not answer costs a call a second at most |
   | Leases (`coord.Leases`) | Give a reactor's partition, and the default adapter's sequencing, to one process at a time | A lock of a database session | Two processes that both hold a lease do the work twice, and the database records it once: the other's transaction finds the position moved and rolls back. Reactions' side effects outside the database are repeated, as after any retry. A holder that can no longer keep its lease stops before the lease runs out. While the service fails, or gives no answer within a second, the adapter takes its database's locks |
 
   What is correct only while no one else does it keeps the database's

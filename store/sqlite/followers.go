@@ -66,36 +66,40 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, versi
 // same file (not the intended use) may react to the same events, and then
 // only the first to finish moves the position, since it moves only from
 // where it was read (what the reactions wrote is kept either way).
-func (s *Store) React(ctx context.Context, reactor string, limit int, react store.ReactFunc) (read, done int, held bool, err error) {
-	unlock, err := s.lock(ctx, reactor)
+//
+// Whether the reactor is paused is read with its position: before the
+// events are read, and in each transaction that records a position, after
+// which react is passed no more events.
+func (s *Store) React(ctx context.Context, reactor, partition string, limit int, react store.ReactFunc) (read, done int, held, paused bool, err error) {
+	unlock, err := s.lock(ctx, partition)
 	if err != nil {
-		return 0, 0, false, err
+		return 0, 0, false, false, err
 	}
 	defer unlock()
 	began := time.Now()
-	from, err := projectionPosition(ctx, s.reader(ctx), reactor)
-	if err != nil {
-		return 0, 0, false, err
+	from, paused, err := reactorPosition(ctx, s.reader(ctx), reactor, partition)
+	if err != nil || paused {
+		return 0, 0, false, paused, err
 	}
 	records, err := queryRecords(ctx, s.reader(ctx), 0, `SELECT `+recordColumns+` FROM urdr_events WHERE position > ? ORDER BY position`+limitTo(limit),
 		from)
 	if err != nil {
-		return 0, 0, false, err
+		return 0, 0, false, false, err
 	}
 	read = len(records)
 	if read == 0 {
-		return 0, 0, false, nil
+		return 0, 0, false, false, nil
 	}
 	// The read is what tells that there are events, so the round's span
 	// begins with it but is started after it: a round that reads nothing
 	// leaves none, and the two statements above are not under it.
-	ctx, round := tracing.Advance(ctx, s.tracer, tracing.KindReactor, reactor, began)
+	ctx, round := tracing.Advance(ctx, s.tracer, tracing.KindReactor, partition, began)
 	defer func() { round.End(err) }()
 	round.Read(records, false)
 	for done < read {
 		n, write, rerr := react(ctx, records[done:])
 		if n == 0 {
-			return read, done, false, rerr
+			return read, done, false, paused, rerr
 		}
 		moved := false
 		// Recorded even when ctx ends, as the process stops: the reactions
@@ -107,30 +111,33 @@ func (s *Store) React(ctx context.Context, reactor string, limit int, react stor
 					return err
 				}
 			}
-			at, err := projectionPosition(ctx, s.on(tx), reactor)
+			at, p, err := reactorPosition(ctx, s.on(tx), reactor, partition)
 			if err != nil {
 				return err
 			}
+			paused = p
 			if at != from {
 				moved = true // another process reacted to them meanwhile
 				return nil
 			}
 			from = int64(records[done+n-1].Position)
-			return s.setPosition(ctx, tx, reactor, records[done+n-1].Position)
+			return s.setPosition(ctx, tx, partition, records[done+n-1].Position)
 		})
 		cancel()
 		if err != nil {
-			return read, done, false, err
+			return read, done, false, paused, err
 		}
 		if moved {
-			return read, done, false, rerr
+			return read, done, false, paused, rerr
 		}
 		done += n
-		if rerr != nil {
-			return read, done, false, rerr
+		if rerr != nil || paused {
+			// Failed, or paused since the events were read: no more
+			// reactions begin.
+			return read, done, false, paused, rerr
 		}
 	}
-	return read, done, false, nil
+	return read, done, false, paused, nil
 }
 
 // RetryReaction implements store.Store.
@@ -203,6 +210,15 @@ func projectionPosition(ctx context.Context, q querier, name string) (int64, err
 		return 0, nil
 	}
 	return position, err
+}
+
+// reactorPosition is projectionPosition for a reactor's partition, in a
+// statement that also tells whether the reactor is paused.
+func reactorPosition(ctx context.Context, q querier, reactor, partition string) (position int64, paused bool, err error) {
+	err = q.QueryRowContext(ctx, `
+		SELECT coalesce((SELECT position FROM urdr_projections WHERE name = ?), 0),
+		       EXISTS (SELECT 1 FROM urdr_paused WHERE name = ?)`, partition, reactor).Scan(&position, &paused)
+	return position, paused, err
 }
 
 // setPosition records a projection's or reactor's position, forgetting its
@@ -369,7 +385,7 @@ func (s *Store) SkipReaction(ctx context.Context, reactor, partition string, pos
 }
 
 // Seed implements store.Store.
-func (s *Store) Seed(ctx context.Context, reactor string, current []string) error {
+func (s *Store) Seed(ctx context.Context, reactor string, current []string, newEventsOnly bool) error {
 	list, err := json.Marshal(current)
 	if err != nil {
 		return err
@@ -381,11 +397,12 @@ func (s *Store) Seed(ctx context.Context, reactor string, current []string) erro
 		if err == nil {
 			err = json.Unmarshal([]byte(stored), &before)
 		}
+		// fresh is whether nothing is recorded for the reactor.
+		fresh := false
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			// Recorded before reactors' names were: every earlier name.
-			rows, err := s.on(tx).QueryContext(ctx, `
-				SELECT name FROM urdr_projections WHERE name = ?1 OR substr(name, 1, length(?1) + 1) = ?1 || '#'`, reactor)
+			rows, err := s.on(tx).QueryContext(ctx, `SELECT name FROM urdr_projections WHERE `+partitionsOf, reactor)
 			if err != nil {
 				return err
 			}
@@ -400,6 +417,7 @@ func (s *Store) Seed(ctx context.Context, reactor string, current []string) erro
 			if err := rows.Close(); err != nil {
 				return err
 			}
+			fresh = len(before) == 0
 		case err != nil:
 			return err
 		case slices.Equal(before, current):
@@ -425,12 +443,29 @@ func (s *Store) Seed(ctx context.Context, reactor string, current []string) erro
 			string(earlier), string(list)); err != nil {
 			return err
 		}
+		if fresh && newEventsOnly {
+			// The last event stored: positions are in commit order, and
+			// this transaction holds the write lock, so every event
+			// stored later is after it.
+			if _, err := s.on(tx).ExecContext(ctx, `
+				INSERT INTO urdr_projections (name, position)
+				SELECT c.value, e.position FROM json_each(?) c
+				CROSS JOIN (SELECT max(position) AS position FROM urdr_events) e
+				WHERE e.position IS NOT NULL
+				ON CONFLICT (name) DO NOTHING`, string(list)); err != nil {
+				return err
+			}
+		}
 		_, err = s.on(tx).ExecContext(ctx, `
 			INSERT INTO urdr_reactors (name, partitions) VALUES (?, ?)
 			ON CONFLICT (name) DO UPDATE SET partitions = excluded.partitions`, reactor, string(list))
 		return err
 	})
 }
+
+// partitionsOf is the SQL that tells whether a row's name is one the
+// reactor named by ?1 records under: its own, or one of its partitions'.
+const partitionsOf = `(name = ?1 OR substr(name, 1, length(?1) + 1) = ?1 || '#')`
 
 // Progress implements store.Store.
 func (s *Store) Progress(ctx context.Context, name string) (store.Progress, error) {
@@ -550,4 +585,68 @@ func (s *Store) Resume(ctx context.Context, projection, actor string) error {
 		s.announce(ctx, coord.NoticeResumed)
 		return nil
 	})
+}
+
+// Pause implements store.Store.
+func (s *Store) Pause(ctx context.Context, reactor, actor string) error {
+	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		res, err := s.on(tx).ExecContext(ctx, `INSERT INTO urdr_paused (name, paused_at) VALUES (?, ?) ON CONFLICT DO NOTHING`, reactor, now())
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return store.ErrPaused
+		}
+		return s.pausing(ctx, tx, store.RequestPause, reactor, actor)
+	})
+}
+
+// Unpause implements store.Store.
+func (s *Store) Unpause(ctx context.Context, reactor, actor string) error {
+	return s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		res, err := s.on(tx).ExecContext(ctx, `DELETE FROM urdr_paused WHERE name = ?`, reactor)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return store.ErrNotPaused
+		}
+		return s.pausing(ctx, tx, store.RequestResume, reactor, actor)
+	})
+}
+
+// pausing is what Pause and Unpause do alike, in their transaction: it
+// forgets the failures of the reactor's partitions, records the request,
+// and announces the change.
+func (s *Store) pausing(ctx context.Context, tx *sql.Tx, kind store.RequestKind, reactor, actor string) error {
+	if _, err := s.on(tx).ExecContext(ctx, `DELETE FROM urdr_failures WHERE `+partitionsOf, reactor); err != nil {
+		return err
+	}
+	if err := recordDone(ctx, s.on(tx), kind, reactor, 0, actor); err != nil {
+		return err
+	}
+	s.announce(ctx, coord.NoticeResumed)
+	return nil
+}
+
+// Paused implements store.Store.
+func (s *Store) Paused(ctx context.Context) ([]string, error) {
+	rows, err := s.reader(ctx).QueryContext(ctx, `SELECT name FROM urdr_paused ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		names = append(names, name)
+	}
+	return names, rows.Err()
 }

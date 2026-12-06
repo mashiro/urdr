@@ -40,6 +40,10 @@ const (
 	// AdminServiceSkipFailedEventProcedure is the procedure name of the AdminService's SkipFailedEvent
 	// RPC.
 	AdminServiceSkipFailedEventProcedure = "/urdr.v1.AdminService/SkipFailedEvent"
+	// AdminServicePauseReactorProcedure is the procedure name of the AdminService's PauseReactor RPC.
+	AdminServicePauseReactorProcedure = "/urdr.v1.AdminService/PauseReactor"
+	// AdminServiceResumeReactorProcedure is the procedure name of the AdminService's ResumeReactor RPC.
+	AdminServiceResumeReactorProcedure = "/urdr.v1.AdminService/ResumeReactor"
 	// AdminServiceListSkippedEventsProcedure is the procedure name of the AdminService's
 	// ListSkippedEvents RPC.
 	AdminServiceListSkippedEventsProcedure = "/urdr.v1.AdminService/ListSkippedEvents"
@@ -112,6 +116,20 @@ var (
 			StreamType: connect.StreamTypeUnary,
 			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("SkipFailedEvent"),
 			Procedure:  AdminServiceSkipFailedEventProcedure,
+		}
+	})
+	adminServicePauseReactorSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("PauseReactor"),
+			Procedure:  AdminServicePauseReactorProcedure,
+		}
+	})
+	adminServiceResumeReactorSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("ResumeReactor"),
+			Procedure:  AdminServiceResumeReactorProcedure,
 		}
 	})
 	adminServiceListSkippedEventsSpec = sync.OnceValue(func() connect.Spec {
@@ -217,13 +235,18 @@ type AdminServiceClient interface {
 	// Gives up on the event a background projection or a reactor partition
 	// fails on, stopped on it or retrying it, and goes on after it.
 	SkipFailedEvent(context.Context, *v1.SkipFailedEventRequest) (*v1.SkipFailedEventResponse, error)
+	// Makes a reactor begin no more reactions, in every process running it,
+	// until ResumeReactor; the events wait for it.
+	PauseReactor(context.Context, *v1.PauseReactorRequest) (*v1.PauseReactorResponse, error)
+	// Makes a paused reactor go on from where it was.
+	ResumeReactor(context.Context, *v1.ResumeReactorRequest) (*v1.ResumeReactorResponse, error)
 	// The events a background projection or reactor gave up on.
 	ListSkippedEvents(context.Context, *v1.ListSkippedEventsRequest) (*v1.ListSkippedEventsResponse, error)
 	// Requests that a skipped event be applied, or reacted to, again, by a
 	// process running the background projection or reactor.
 	RetrySkippedEvent(context.Context, *v1.RetrySkippedEventRequest) (*v1.RetrySkippedEventResponse, error)
 	// The requests RebuildProjection and RetrySkippedEvent made, and the
-	// resumes, skips and unschedules done, newest first.
+	// resumes, skips, pauses and unschedules done, newest first.
 	ListRequests(context.Context, *v1.ListRequestsRequest) (*v1.ListRequestsResponse, error)
 	// A request, by its id.
 	GetRequest(context.Context, *v1.GetRequestRequest) (*v1.GetRequestResponse, error)
@@ -294,13 +317,18 @@ type AdminServiceHandler interface {
 	// Gives up on the event a background projection or a reactor partition
 	// fails on, stopped on it or retrying it, and goes on after it.
 	SkipFailedEvent(context.Context, *v1.SkipFailedEventRequest) (*v1.SkipFailedEventResponse, error)
+	// Makes a reactor begin no more reactions, in every process running it,
+	// until ResumeReactor; the events wait for it.
+	PauseReactor(context.Context, *v1.PauseReactorRequest) (*v1.PauseReactorResponse, error)
+	// Makes a paused reactor go on from where it was.
+	ResumeReactor(context.Context, *v1.ResumeReactorRequest) (*v1.ResumeReactorResponse, error)
 	// The events a background projection or reactor gave up on.
 	ListSkippedEvents(context.Context, *v1.ListSkippedEventsRequest) (*v1.ListSkippedEventsResponse, error)
 	// Requests that a skipped event be applied, or reacted to, again, by a
 	// process running the background projection or reactor.
 	RetrySkippedEvent(context.Context, *v1.RetrySkippedEventRequest) (*v1.RetrySkippedEventResponse, error)
 	// The requests RebuildProjection and RetrySkippedEvent made, and the
-	// resumes, skips and unschedules done, newest first.
+	// resumes, skips, pauses and unschedules done, newest first.
 	ListRequests(context.Context, *v1.ListRequestsRequest) (*v1.ListRequestsResponse, error)
 	// A request, by its id.
 	GetRequest(context.Context, *v1.GetRequestRequest) (*v1.GetRequestResponse, error)
@@ -338,6 +366,8 @@ func RegisterAdminServiceHandler(server *connect.Server, svc AdminServiceHandler
 		connect.Method{Spec: adminServiceRebuildProjectionSpec(), Handler: adapter.rebuildProjection},
 		connect.Method{Spec: adminServiceResumeProjectionSpec(), Handler: adapter.resumeProjection},
 		connect.Method{Spec: adminServiceSkipFailedEventSpec(), Handler: adapter.skipFailedEvent},
+		connect.Method{Spec: adminServicePauseReactorSpec(), Handler: adapter.pauseReactor},
+		connect.Method{Spec: adminServiceResumeReactorSpec(), Handler: adapter.resumeReactor},
 		connect.Method{Spec: adminServiceListSkippedEventsSpec(), Handler: adapter.listSkippedEvents},
 		connect.Method{Spec: adminServiceRetrySkippedEventSpec(), Handler: adapter.retrySkippedEvent},
 		connect.Method{Spec: adminServiceListRequestsSpec(), Handler: adapter.listRequests},
@@ -393,6 +423,14 @@ func (UnimplementedAdminServiceHandler) ResumeProjection(context.Context, *v1.Re
 
 func (UnimplementedAdminServiceHandler) SkipFailedEvent(context.Context, *v1.SkipFailedEventRequest) (*v1.SkipFailedEventResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.SkipFailedEvent is not implemented")
+}
+
+func (UnimplementedAdminServiceHandler) PauseReactor(context.Context, *v1.PauseReactorRequest) (*v1.PauseReactorResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.PauseReactor is not implemented")
+}
+
+func (UnimplementedAdminServiceHandler) ResumeReactor(context.Context, *v1.ResumeReactorRequest) (*v1.ResumeReactorResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.ResumeReactor is not implemented")
 }
 
 func (UnimplementedAdminServiceHandler) ListSkippedEvents(context.Context, *v1.ListSkippedEventsRequest) (*v1.ListSkippedEventsResponse, error) {
@@ -490,6 +528,22 @@ func (c *adminServiceClient) ResumeProjection(ctx context.Context, req *v1.Resum
 func (c *adminServiceClient) SkipFailedEvent(ctx context.Context, req *v1.SkipFailedEventRequest) (*v1.SkipFailedEventResponse, error) {
 	var res v1.SkipFailedEventResponse
 	if err := c.client.CallUnary(ctx, adminServiceSkipFailedEventSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *adminServiceClient) PauseReactor(ctx context.Context, req *v1.PauseReactorRequest) (*v1.PauseReactorResponse, error) {
+	var res v1.PauseReactorResponse
+	if err := c.client.CallUnary(ctx, adminServicePauseReactorSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *adminServiceClient) ResumeReactor(ctx context.Context, req *v1.ResumeReactorRequest) (*v1.ResumeReactorResponse, error) {
+	var res v1.ResumeReactorResponse
+	if err := c.client.CallUnary(ctx, adminServiceResumeReactorSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -659,6 +713,30 @@ func (h adminServiceHandler) skipFailedEvent(ctx context.Context, _ connect.Spec
 		return err
 	}
 	res, err := h.svc.SkipFailedEvent(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h adminServiceHandler) pauseReactor(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.PauseReactorRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.PauseReactor(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h adminServiceHandler) resumeReactor(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ResumeReactorRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ResumeReactor(ctx, &req)
 	if err != nil {
 		return err
 	}

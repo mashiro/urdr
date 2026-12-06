@@ -181,6 +181,17 @@ func (e *env) changes(s, listening store.Store, found bool) {
 			e.Fatalf("Resume: %v", err)
 		}
 	})
+	// A reactor is paused, and resumed.
+	change(coord.NoticeResumed, func() {
+		if err := s.Pause(e.ctx, "mailer", "ops"); err != nil {
+			e.Fatalf("Pause: %v", err)
+		}
+	})
+	change(coord.NoticeResumed, func() {
+		if err := s.Unpause(e.ctx, "mailer", "ops"); err != nil {
+			e.Fatalf("Unpause: %v", err)
+		}
+	})
 }
 
 var noticesTests = map[string]func(*env){

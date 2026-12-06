@@ -296,6 +296,16 @@ func (a *standalone) SkipFailed(ctx context.Context, projection string, position
 	return nil
 }
 
+// Pause implements adminsvc.App.
+func (a *standalone) Pause(ctx context.Context, reactor string) error {
+	return adminsvc.PauseError(a.store.Pause(ctx, reactor, a.Actor(ctx)), reactor)
+}
+
+// ResumeReactor implements adminsvc.App.
+func (a *standalone) ResumeReactor(ctx context.Context, reactor string) error {
+	return adminsvc.PauseError(a.store.Unpause(ctx, reactor, a.Actor(ctx)), reactor)
+}
+
 // Actor implements adminsvc.App: the user WithAuth authenticated, or
 // WithActor's name.
 func (a *standalone) Actor(ctx context.Context) string {

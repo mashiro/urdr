@@ -70,6 +70,7 @@ func (f *fakeAdmin) GetStatus(ctx context.Context, _ *urdrv1.GetStatusRequest) (
 		},
 		Reactors: []*urdrv1.Progress{
 			urdrv1.Progress_builder{Name: "mailer", Position: 15, Lag: durationpb.New(0)}.Build(),
+			urdrv1.Progress_builder{Name: "biller", Position: 14, Behind: 1, Lag: durationpb.New(time.Second), Paused: true}.Build(),
 		},
 		Overdue: 2,
 	}.Build(), nil
@@ -99,7 +100,29 @@ func (f *fakeAdmin) GetRequest(ctx context.Context, req *urdrv1.GetRequestReques
 
 func (f *fakeAdmin) ResumeProjection(ctx context.Context, req *urdrv1.ResumeProjectionRequest) (*urdrv1.ResumeProjectionResponse, error) {
 	f.record(ctx, "ResumeProjection "+req.GetName())
+	if req.GetName() != "ledger" {
+		return nil, connect.Errorf(connect.CodeNotFound, "no background projection is named %q", req.GetName())
+	}
 	return &urdrv1.ResumeProjectionResponse{}, nil
+}
+
+func (f *fakeAdmin) PauseReactor(ctx context.Context, req *urdrv1.PauseReactorRequest) (*urdrv1.PauseReactorResponse, error) {
+	f.record(ctx, "PauseReactor "+req.GetName())
+	if req.GetName() != "mailer" {
+		return nil, connect.Errorf(connect.CodeNotFound, "no reactor is named %q", req.GetName())
+	}
+	return &urdrv1.PauseReactorResponse{}, nil
+}
+
+func (f *fakeAdmin) ResumeReactor(ctx context.Context, req *urdrv1.ResumeReactorRequest) (*urdrv1.ResumeReactorResponse, error) {
+	f.record(ctx, "ResumeReactor "+req.GetName())
+	switch req.GetName() {
+	case "mailer":
+		return &urdrv1.ResumeReactorResponse{}, nil
+	case "idle":
+		return nil, connect.Errorf(connect.CodeFailedPrecondition, "reactor idle is not paused")
+	}
+	return nil, connect.Errorf(connect.CodeNotFound, "no reactor is named %q", req.GetName())
 }
 
 func (f *fakeAdmin) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFailedEventRequest) (*urdrv1.SkipFailedEventResponse, error) {
@@ -266,6 +289,7 @@ func TestStatusPrintsATable(t *testing.T) {
 		"KIND NAME POSITION BEHIND LAG SKIPPED STATE FAILING ERROR",
 		"projection ledger 12 3 1.5s 1 stopped 13 no table",
 		"reactor mailer 15 0 0s 0 - - -",
+		"reactor biller 14 1 1s 0 paused - -",
 		"",
 		"scheduled commands overdue: 2",
 	}
@@ -289,6 +313,7 @@ func TestStatusPrintsJSON(t *testing.T) {
 		Reactors []struct {
 			Name    string
 			Stopped *bool
+			Paused  *bool
 		}
 		Overdue int
 	}
@@ -296,7 +321,7 @@ func TestStatusPrintsJSON(t *testing.T) {
 		t.Fatalf("%v in %s", err, stdout)
 	}
 	if len(got.Projections) != 1 || got.Projections[0].Name != "ledger" || !got.Projections[0].Stopped ||
-		len(got.Reactors) != 1 || got.Reactors[0].Stopped == nil || got.Overdue != 2 {
+		len(got.Reactors) != 2 || got.Reactors[0].Stopped == nil || got.Reactors[0].Paused == nil || !*got.Reactors[1].Paused || got.Overdue != 2 {
 		t.Errorf("stdout = %s", stdout)
 	}
 }
@@ -308,6 +333,8 @@ func TestCommandsSendTheirRequestsWithTheHeaders(t *testing.T) {
 	for _, args := range [][]string{
 		{"rebuild", "ledger"},
 		{"resume", "ledger"},
+		{"pause", "mailer"},
+		{"resume", "mailer"},
 		{"skip", "ledger"},
 		{"skip", "--position", "13", "ledger"},
 		{"retry", "mailer", "7"},
@@ -318,7 +345,8 @@ func TestCommandsSendTheirRequestsWithTheHeaders(t *testing.T) {
 		}
 	}
 	want := []string{
-		"RebuildProjection ledger", "GetRequest 1", "GetRequest 1", "ResumeProjection ledger", "SkipFailedEvent ledger 0",
+		"RebuildProjection ledger", "GetRequest 1", "GetRequest 1", "ResumeProjection ledger", "PauseReactor mailer",
+		"ResumeProjection mailer", "ResumeReactor mailer", "SkipFailedEvent ledger 0",
 		"SkipFailedEvent ledger 13", "RetrySkippedEvent mailer 7", "GetRequest 2", "GetRequest 2",
 	}
 	if strings.Join(f.calls, "; ") != strings.Join(want, "; ") {
@@ -380,6 +408,24 @@ func TestAFailedCallExitsWithItsError(t *testing.T) {
 	code, stdout, stderr := urdr(t, "--addr", addr, "skipped", "nothing")
 	if code != 1 || stdout != "" || !strings.Contains(stderr, `not_found: no background projection is named "nothing"`) {
 		t.Errorf("exit code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestResumeSaysWhenNeitherAProjectionNorAReactorHasTheName(t *testing.T) {
+	t.Parallel()
+	addr := serve(t, &fakeAdmin{})
+	for name, want := range map[string]string{
+		"nothing": `not_found: no background projection or reactor is named "nothing"`,
+		"idle":    "failed_precondition: reactor idle is not paused",
+	} {
+		code, stdout, stderr := urdr(t, "--addr", addr, "resume", name)
+		if code != 1 || stdout != "" || !strings.Contains(stderr, want) {
+			t.Errorf("resume %s: exit code %d, stdout %q, stderr %q, want %q", name, code, stdout, stderr, want)
+		}
+	}
+	code, stdout, stderr := urdr(t, "--addr", addr, "pause", "ledger")
+	if code != 1 || stdout != "" || !strings.Contains(stderr, `not_found: no reactor is named "ledger"`) {
+		t.Errorf("pause ledger: exit code %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }
 

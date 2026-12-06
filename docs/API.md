@@ -1057,6 +1057,53 @@ urdr.React(fulfilment, orders, func(ctx context.Context, r urdr.Reaction[*orderv
   outlast: an event given up on is reacted to again only by `Retry`.
   Without it, a reactor retries until the reaction succeeds or an
   operator skips the event.
+- `fulfilment.Pause(ctx)` makes the reactor begin no more reactions, in
+  every process running it, until `fulfilment.Resume(ctx)`: for while
+  what its reactions call is down and retrying only adds to it, or while
+  a handler is being fixed. The pause is recorded in the database under
+  the reactor's name, for all its partitions, so it holds across restarts
+  and deploys, and any process that registers the reactor can call
+  either, whether its `Run` runs the reactor or not (AdminService's
+  `PauseReactor` and `ResumeReactor`, the console and `urdr pause` do it
+  too, §9). A reaction in progress finishes and is recorded as usual; of
+  a batch of events already read, no further reaction begins once the
+  partition has recorded its position, which it does within 100 ms or
+  when the reaction in progress ends, whichever is later. The events are
+  stored meanwhile as ever and wait for the reactor: it falls behind with
+  no error (`Err()` is nil, and nothing is retried or logged), and when
+  resumed goes on from where it was, as soon as its processes learn of
+  it: at once from a notice, and otherwise when the adapter next looks
+  at the database (§13). `Status` shows it `Paused` (§9). Pausing forgets
+  the failures recorded for the reactor, so the event it was failing on
+  is tried again after the resume, and `WithGiveUpAfter` counts from the
+  first failure after it. `Pause` on a paused reactor and `Resume` on
+  one that is not are `FailedPrecondition`; both are recorded among the
+  requests (§9) as done at once, by ctx's actor. A pause stops reactions
+  from beginning, and nothing else:
+  - The commands the reactor's timers have already scheduled run when
+    they are due: `Run` sends them, not a reaction.
+    `urdr unschedule` (AdminService's `CancelScheduledCommand`) cancels
+    one.
+  - `Retry` of a skipped event still reacts: it is an operator's own
+    request.
+  - A stream cannot be deleted (`Delete`, §5) until the reactor has
+    passed its events, which a paused one does not.
+- `urdr.NewReactor(app, "mail", urdr.WithNewEventsOnly())` starts a new
+  reactor at the events stored from then on, instead of from the first
+  event: for a reactor added to an application with a history that its
+  side effects should not go through (a mail for every order ever
+  placed). A reactor is new when nothing is recorded under its name: no
+  position of it or of a partition, and no partition names. The first
+  `Run` that runs it then records each partition at the last event that
+  could be read at that moment; an event whose transaction had not
+  committed by then, or that was still held back from readers, is
+  reacted to. For a reactor that has run before the option does nothing,
+  whatever its partitions are now: it goes on from where it was, and
+  removing the option later changes nothing either. Where a new reactor
+  starts is decided once, by the first process to run it: while
+  processes with and without the option run side by side (a rolling
+  deploy), the one that runs the reactor first decides. To have a
+  reactor that has already run start over, give it a new name.
 - A reaction holds a database connection while it runs, and the commands
   it sends take another: size the pool for it (§10). Nothing is written in
   that connection until the reaction ends, so a slow external call holds
@@ -1252,11 +1299,15 @@ A relay runs as a reactor does (§6), in `Run`: under a lease, from the
 position it recorded in the database, a batch of events for each call of
 `Publish`, recording the position once the Publisher has the batch. It
 takes a reactor's options: `WithPartitions(n)` publishes in n partitions
-at once, each the events of its own streams, and `WithGiveUpAfter` gives
-up on an event that could not be published for that long. `Status`, the
-console and the `urdr` command list it among the reactors, and
-`relay.Err`, `SkipFailed`, `Skipped` and `Retry` are a reactor's; `Only`
-and `Except` take it.
+at once, each the events of its own streams, `WithGiveUpAfter` gives
+up on an event that could not be published for that long, and
+`WithNewEventsOnly` has a new relay publish only the events stored from
+then on. `Status`, the console and the `urdr` command list it among the
+reactors, and `relay.Err`, `SkipFailed`, `Skipped`, `Retry`, `Pause` and
+`Resume` are a reactor's; `Only` and `Except` take it. A paused relay
+publishes nothing until it is resumed, in any process, and the events
+wait in the database: a call of `Publish` in progress finishes, and the
+events the broker took are recorded.
 
 What a consumer can rely on:
 
@@ -1421,7 +1472,7 @@ long as the process.
 | `urdr.migrate` | `App.Migrate`, in the span it was called in; the builds of new projections' tables are its children | |
 | `urdr.rebuild <projection>` | `Rebuild`, or `Migrate` building the tables: emptying them and, for an inline projection, applying every event. A child of what asked for it (a request, `urdr.migrate`) | `urdr.projection` |
 | `urdr.delete <stream type>` | `Stream.Delete`, in the span it was called in | `urdr.stream` |
-| `urdr.retry <name>`, `urdr.skip <name>`, `urdr.resume <projection>` | `Retry`, `SkipFailed` and `Resume`, in the span they were called in; a reactor giving up on an event after `WithGiveUpAfter` is a `urdr.skip` that is a trace of its own | `urdr.projection` or `urdr.reactor`; `urdr.position` (not `urdr.resume`); `urdr.partition` on the `urdr.skip` of a reactor with partitions, once the failing one is found |
+| `urdr.retry <name>`, `urdr.skip <name>`, `urdr.resume <name>`, `urdr.pause <reactor>` | `Retry`, `SkipFailed`, `Resume` (a projection's, or a paused reactor's or relay's) and `Pause`, in the span they were called in; a reactor giving up on an event after `WithGiveUpAfter` is a `urdr.skip` that is a trace of its own | `urdr.projection` or `urdr.reactor`; `urdr.position` (not `urdr.resume` or `urdr.pause`); `urdr.partition` on the `urdr.skip` of a reactor with partitions, once the failing one is found |
 | `urdr.report <name>` | recording that a projection or reactor partition fails on an event | `urdr.projection`, or `urdr.reactor` and `urdr.partition`; `urdr.position`, `urdr.stopped` |
 | `urdr.backoff <name>` | a projection or reactor partition waiting before it tries an event again, with its looks at whether the event was skipped meanwhile | `urdr.projection`, or `urdr.reactor` and `urdr.partition`; `urdr.position`, `urdr.backoff` (seconds) |
 | `urdr.stopped <projection>` | a stopped projection looking whether it was resumed, at each notice of it and every minute | `urdr.projection`, `urdr.position` |
@@ -1458,8 +1509,11 @@ the spans of what goes by the clock: `urdr.register` every ten minutes,
 check that is not traced, and the span starts after it:
 
 - a round of a projection or reactor begins with one statement that asks
-  whether an event is after its position; `urdr.advance` starts once
-  there is one, before the lock. On `store/sqlite` a reactor's round has
+  whether an event is after its position, and of a reactor whether it is
+  paused; `urdr.advance` starts once there is one and the reactor is not
+  paused, before the lock. A paused reactor waits to be resumed, and
+  asks again when a notice of a resume or a pause comes. On
+  `store/sqlite` a reactor's round has
   no such statement: the read itself tells, and the span, started after
   the read, begins when the read began but is not the parent of its two
   statements. A round that another process got ahead of reads nothing
@@ -1557,7 +1611,9 @@ each background projection and reactor (by `urdr.projection` or
 `urdr.lag` (seconds since the oldest of them was stored), `urdr.stopped`
 (1 when stopped, or retrying, in this process, so that each failure is
 reported by the process it happens in; `Progress.Stopped`, and `stopped`
-in the admin API, tells them apart) and `urdr.skipped`; and
+in the admin API, tells them apart) and `urdr.skipped`; each reactor
+also reports `urdr.paused` (1 while it is paused, in every process: it
+is the database's); and
 `urdr.scheduled.overdue` counts scheduled commands due and not yet run.
 They are read from the database when collected. urdr logs through `slog`;
 bridging `slog` to OpenTelemetry (as `otel` does) puts the logs in the
@@ -1568,7 +1624,7 @@ application's choice ("Statements" above); the example does it.
 ### Status and health
 
 ```go
-status, err := app.Status(ctx) // per background projection and reactor: Position, Behind, Lag, Skipped, Err, Failing, Since, Stopped; and Overdue
+status, err := app.Status(ctx) // per background projection and reactor: Position, Behind, Lag, Skipped, Err, Failing, Since, Stopped, Paused; and Overdue
 err = app.Check(ctx)           // the database is unreachable, or a projection stopped here
 ```
 
@@ -1588,7 +1644,11 @@ the same. `Check` and the `urdr.stopped` metric are the process's own: a
 projection stopped in one process fails only that process's check, and
 is reported once. A restarted process stops on the same event again, so
 `Check` is for readiness, not liveness: a liveness probe on it would
-restart the process over and over.
+restart the process over and over. A paused reactor (`Reactor.Pause`,
+§6) fails no check: an operator paused it, and its processes are
+healthy. `Status` shows each of its partitions `Paused`, with how far
+behind it is, and the `urdr.paused` metric is there to alert on one left
+paused.
 
 `urdr.AdminServer(addr, ...)` serves `urdr.v1.AdminService` over Connect
 for operators, on an address of its own apart from the application's
@@ -1603,7 +1663,8 @@ to a week, by stream type, case and bucket of a sixtieth of the window,
 or the `bucket` asked for, at least a minute and a thousandth of the
 window and at most the window; it counts only the latest 100,000
 events, and says so with `partial`),
-rebuilding, resuming and skipping projections, listing and retrying
+rebuilding, resuming and skipping projections, pausing and resuming
+reactors, listing and retrying
 skipped events, and reading the events of the stream types
 `urdr.AdminStreams(carts)` names (none without it): the streams of a type
 that have events (`ListStreams`, those whose ids begin with `id_prefix`,
@@ -1647,7 +1708,11 @@ rolling deploy. `SkipFailedEvent` gives up on the event a background
 projection, or a reactor partition (named as `GetStatus` names it), fails
 on, whether it stopped on it or retries it; it takes the position
 `GetStatus` reported it failing on, so that an event it fails on since is
-not skipped unseen.
+not skipped unseen. `PauseReactor` and `ResumeReactor` pause and resume
+a reactor or relay by its name, not a partition's, as `Reactor.Pause`
+and `Reactor.Resume` do (§6): NotFound for a name that is not a
+reactor's, FailedPrecondition when it already is paused, or is not.
+`GetStatus` reports each of a paused reactor's partitions `paused`.
 
 `RebuildProjection` and `RetrySkippedEvent` need the application's code
 (its `WithSchema` or `WithReset`, its handlers), so they record a request and return its
@@ -1668,7 +1733,10 @@ requests that succeeded (`RESUME` and `SKIP_FAILED`, at the event the
 projection or reactor partition failed on, by the actor `urdr.ActorFrom(ctx)` names),
 whether through AdminService or `Background.Resume`, `Background.SkipFailed`
 and `Reactor.SkipFailed`, and
-so is canceling a scheduled command through AdminService (`UNSCHEDULE`,
+so are pausing and resuming a reactor (`PAUSE` and `RESUME`, of the
+reactor's name with no position, through AdminService or `Reactor.Pause`
+and `Reactor.Resume`) and
+canceling a scheduled command through AdminService (`UNSCHEDULE`,
 named by its key; `Command.Unschedule` is the application's own and is not
 recorded), so that the requests show who did what (but for resuming a stop
 the database failed to record, which `Background.Resume` does in its own
@@ -1709,7 +1777,9 @@ of a type, a stream's events (and, on the admin server, what an event
 changed in the stream's state, field by field, and the state after it),
 the events as they are appended (`/live`), the scheduled
 commands and the requests, with rebuilding (after typing the projection's
-name), resuming, skipping, retrying, canceling and unscheduling. Ctrl+K
+name), resuming, skipping, retrying, canceling and unscheduling, and
+pausing and resuming a reactor on its page, which shows when it is
+paused. Ctrl+K
 (⌘K) finds a page, projection, reactor, stream type or event by its
 position; the console follows the system's light or dark setting unless
 the operator picks one, which the browser keeps. Its pages
@@ -1743,7 +1813,7 @@ request itself (sending the browser to sign in) and returns false; a user
 with no name is refused with Unauthenticated. The user is who acts
 (`urdr.ActorFrom`) in the admin server's interceptors and in the requests
 it records, and one who is not an operator is refused rebuilding,
-resuming, skipping, retrying and canceling with PermissionDenied. It is
+resuming, skipping, pausing, retrying and canceling with PermissionDenied. It is
 an `urdr.AdminOption`, so that the application's own server does not
 take it, made of `urdr.Middleware`, which wraps everything a server
 serves in HTTP middleware; on the admin server, after its host check.
@@ -1765,7 +1835,10 @@ by default), sending the headers `--header` (`-H`) names (e.g. the
 credentials the admin server's interceptor checks), and gives up after
 `--timeout` (a minute; `--timeout 0` for a long rebuild; `watch` runs
 until interrupted). `rebuild` and `retry` wait until the
-request finished, or with `--no-wait` print its id; `requests` lists the
+request finished, or with `--no-wait` print its id; `pause <reactor>`
+pauses a reactor and `resume <name>` resumes it, as it restarts a
+stopped projection of that name (the two share their names);
+`status` shows a paused reactor's state as `paused`; `requests` lists the
 requests, `scheduled` the scheduled commands and `unschedule <key>`
 cancels one. `streams` lists the streams of a type, those whose ids begin
 with `--prefix`. `watch` shows the events among the `--latest` latest and then
@@ -1778,6 +1851,7 @@ the events as the service decoded them:
 ```sh
 urdr status                          # every background projection and reactor
 urdr resume cart_totals              # also rebuild, skip, skipped, retry
+urdr pause fulfilment                # no reaction begins until: urdr resume fulfilment
 urdr streams --prefix 4 cart         # the cart streams whose ids begin with 4
 urdr read --after 10 cart 42         # a page of a stream's events; --newest for the last first
 urdr event 1234                      # the event at a position
@@ -1867,10 +1941,10 @@ those descriptors cannot decode; so it shows the scheduled commands. A
 stream's state is the application's code, so `GetStreamState` is
 Unimplemented there. While a watch runs, it listens for appended events
 on one connection to the database for all of them. Rebuilds and retries
-are requests the application's processes run; they, and the resumes and
-skips it does itself, are recorded as requested by `admin.WithActor`'s
+are requests the application's processes run; they, and the resumes,
+skips and pauses it does itself, are recorded as requested by `admin.WithActor`'s
 name, or by the user `admin.WithAuth` authenticated. `admin.WithReadOnly()`
-refuses rebuilding, resuming, skipping, retrying and canceling requests
+refuses rebuilding, resuming, skipping, pausing, retrying and canceling requests
 and scheduled commands with PermissionDenied. At a loopback address it
 answers IP addresses and `localhost`; `admin.WithHosts(names...)` names
 the hosts it answers too.
@@ -1966,11 +2040,11 @@ application's tables or the events:
 
 ```sql
 CREATE ROLE urdr_admin LOGIN;
-GRANT SELECT ON urdr_events, urdr_projections, urdr_reactors, urdr_skipped,
+GRANT SELECT ON urdr_events, urdr_projections, urdr_reactors, urdr_paused, urdr_skipped,
     urdr_failures, urdr_registry, urdr_requests, urdr_schedule TO urdr_admin;
 GRANT INSERT, UPDATE ON urdr_projections, urdr_requests TO urdr_admin; -- skipping, requests
-GRANT INSERT ON urdr_skipped TO urdr_admin;                            -- skipping
-GRANT DELETE ON urdr_failures, urdr_schedule TO urdr_admin;            -- resuming, skipping, unscheduling
+GRANT INSERT ON urdr_skipped, urdr_paused TO urdr_admin;               -- skipping, pausing
+GRANT DELETE ON urdr_failures, urdr_schedule, urdr_paused TO urdr_admin; -- resuming, skipping, pausing, unscheduling
 ```
 
 ```go
@@ -2402,6 +2476,9 @@ test ends (`urdrtest.RunContext(ctx, t, app)` with ctx's values, such as
 a web framework's application that the reactions use); and `urdrtest.Settle(t, app)` waits until every background
 projection and reactor has passed every event and no scheduled command is
 overdue, so the test can read the tables without passing positions around.
+It does not wait for a paused reactor (`Reactor.Pause`), which passes no
+event until it is resumed: a test of a pause settles the rest, and then
+finds the reactor where it was.
 The example's tests (`examples/cart`) use all of them. An application
 that gives its store `coord/redis`'s Signal or Leases need not test with
 them (they change when things happen, not what happens); one that does
@@ -2461,7 +2538,7 @@ with `coord/redis`; `publish`, publishing the events to a broker, with
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `Procedures`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `ExecuteWith`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `OnBatch`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor`, `WithPartitions`, `WithGiveUpAfter`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose`, `Authorized`; `Relay` (`Err`, `SkipFailed`, `Skipped`, `Retry`), `NewRelay`, `Publish` |
+| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `Procedures`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `ExecuteWith`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `OnBatch`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor` (`Err`, `SkipFailed`, `Skipped`, `Retry`, `Pause`, `Resume`), `WithPartitions`, `WithGiveUpAfter`, `WithNewEventsOnly`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose`, `Authorized`; `Relay` (`Err`, `SkipFailed`, `Skipped`, `Retry`, `Pause`, `Resume`), `NewRelay`, `Publish` |
 | `github.com/mashiro/urdr/store` | The adapter contract, the database that holds the events: `Store`, its components (`Database`, `Events`, `Log`, `Followers`, `Rebuild`, `Overview`, `Timers`, `RequestQueue`, `Notices`) and the types they exchange, `Collect`; and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
 | `github.com/mashiro/urdr/coord` | What an adapter may take from another service: `Signal` and `Leases` with `Lease`, and `Notice` (`NoticeListening`, `NoticeEvents`, …) with `ParseNotice`. They cost latency or work done twice when they fail, never correctness |
 | `github.com/mashiro/urdr/publish` | What a relay publishes with (§7): `Publisher`, `Message`, `Header`, and the headers' names (`HeaderID`, `HeaderStreamType`, `HeaderEvent`, `HeaderTraceparent`). Publishing is at least once, a stream's events in order |
@@ -2590,6 +2667,28 @@ it: `store/sql` does, for a `Dialect` ("The default adapter" below).
   each recording in the same transaction a request that succeeded.
   Announce each forgotten stop or skip, so that the processes stopped on
   it, or waiting to retry it, go on.
+- Record that a reactor is paused (`Pause`) and that it no longer is
+  (`Unpause`), under the reactor's name whatever its partitions, each in
+  one transaction that forgets the failures recorded for its partitions
+  and records a request that succeeded, and announce both
+  (`coord.NoticeResumed`, the notice of what a waiting follower looks
+  again for). While a reactor is paused `React` reads nothing for it and
+  says so, and it learns that in a statement the round runs anyway: a
+  round costs a reactor that is not paused no statement more. A pause
+  made while `react` has a batch stops the batch where the adapter can
+  tell: in the statement that records a position (`store/postgres`,
+  `store/sqlite`), or when a notice of it reaches the process (the
+  default adapter, whose statements that record return nothing), and at
+  the latest when the batch is done. The reactions done by then stay
+  recorded. `Paused` lists the paused reactors, for `Status`.
+- Move a reactor onto its partitions' names (`Seed`), from the earliest
+  position of the names it had; or, when it is asked to start a reactor
+  nothing is recorded for at the new events only (`WithNewEventsOnly`),
+  record each name at the last event a follower could read at that
+  moment, in the order followers read (PostgreSQL: the last event of the
+  transactions older than every running one), so that an event that
+  commits later, or is still held back, is after it. The names are
+  recorded with it, so that the first process to seed a reactor decides.
 - Record operators' requests, announcing each; claim pending ones for
   the names a process runs, exclusively and for a while, as scheduled
   commands are claimed; extend, finish and cancel them; report a request
@@ -2652,7 +2751,10 @@ contract says, grouped by component
 (`go test -run 'TestStore/Timers/TheLastTimerChangeWins'`): versions that
 are compared and set and concurrent appends of which one wins, command
 outcomes recorded once, the log's order, a late commit that is not passed
-over, positions that move only forward, failures, retries and skips, the
+over, positions that move only forward, failures, retries and skips, a
+paused reactor that reads nothing until it is resumed, in any process,
+and stops a batch it was reacting to, a new reactor seeded at the new
+events only and one seeded before left where it was, the
 version of a projection's tables passed with its events as the round's
 transaction sees it, also while the projection is reset, a rebuild that
 is seen whole or not at all, claims on scheduled commands
@@ -2962,7 +3064,7 @@ How it keeps the contract:
   once they commit, and events once they are sequenced; it finds other
   processes' changes by reading a few values every 100 ms (the log's
   head, the followers' places, the next due command, the last request, a
-  counter of resumes). So another process's projection or `Await` sees a
+  counter of resumes, skips and pauses). So another process's projection or `Await` sees a
   change up to about 100 ms later than with PostgreSQL's `NOTIFY`. With
   a Signal (`WithSignal`) the changes go through it to every process,
   the reads every 100 ms go on, and what they find twice is announced

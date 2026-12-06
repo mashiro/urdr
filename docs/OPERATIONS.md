@@ -119,6 +119,30 @@ transaction; both check that nothing is stored and that the store
 appends afterwards. The put-off's delays are in the adapters' contract
 (`store.Timers`' `PutOff`), which `store/storetest` checks.
 
+### A paused reactor
+
+Pausing a reactor or a relay (`Reactor.Pause`, `urdr pause`, the
+console; API.md §6) is an operator's answer to an outage of what its
+reactions call, or to a mistake in a handler: instead of every event
+being retried against it, the reactor waits, and the events wait in the
+database.
+
+| What | What it leaves | What happens meanwhile, and after |
+| --- | --- | --- |
+| The pause | A row of `urdr_paused` under the reactor's name, a request (`pause`) naming who asked, and no failure of the reactor's partitions: those recorded are forgotten | Every process running the reactor finds it: at once from the notice, and otherwise at its next look at the database (within a second on PostgreSQL, 100 ms on the default adapter, 200 ms on SQLite); a round that begins after the pause finds it in any case. A process that starts later finds it too. No reaction begins, nothing is retried or logged, and readiness (`Check`) is not failed. The events are stored as ever, so the reactor's lag grows: `Status`, the console and the metrics `urdr.lag` and `urdr.paused` show it |
+| A reaction in progress when the reactor is paused | Its side effects and the commands it sent; once it ends, its position and its timer changes, as for any reaction | It finishes. If it fails, the failure is not recorded, and the event is tried again after the resume. The other reactions of the batch read with it do not begin once the partition has recorded a position, which it does within 100 ms or when the reaction in progress ends; a batch whose reactions all end sooner than that may finish. On the default adapter, a pause made by another process while its notice is lost stops the batch at the next look at the database, or at the batch's end |
+| A process stopping, or starting, while the reactor is paused | The pause and the positions | The process that starts finds the reactor paused, and reacts to nothing |
+| The commands the reactor's timers scheduled before the pause | The scheduled commands (`urdr_schedule`) | They run when due: a pause keeps reactions from beginning, not the schedule. `urdr unschedule` cancels one |
+| An operator retries an event the reactor skipped (`Retry`, `urdr retry`) | Nothing more than a retry does | The event is reacted to, paused or not |
+| `Delete` of a stream whose events the reactor has not passed | The stream | Refused, as for any reactor behind, until the reactor is resumed and has passed them |
+| The resume | No row of `urdr_paused`, a request (`resume`), and no failure of its partitions | The partitions go on from their positions, in every process, once it learns of the resume as it does of a pause: every event stored meanwhile is reacted to, in the usual order, and none whose reaction was recorded is repeated. `WithGiveUpAfter` counts from the first failure after the resume |
+
+Tests: `tests/pause_test.go` pauses and resumes a reactor and a relay,
+from the process running it, from another, through AdminService, across
+a restart, with a reaction in progress, while it retries a failing
+event, and with a Signal that loses every notice; `store/storetest`
+holds every adapter to what `Pause`, `Unpause` and `React` promise.
+
 ### A Signal or Leases outside the database
 
 An adapter given a Signal or Leases of another service (API.md §10:
@@ -169,7 +193,10 @@ happen more than once for one event:
 - the reactor's partitions change (`WithPartitions`: some events are
   reacted to again), two versions of the application run side by side in
   a rolling deploy with different partitions, or the reactor is renamed
-  (a new name starts from the first event);
+  (a new name starts from the first event, unless the reactor is
+  registered `WithNewEventsOnly`: then the new name starts after the
+  events stored when it first runs, and the events between the old
+  name's position and that moment are not reacted to);
 - a process loses its database connection while it reacts, so that
   another process takes the reactor over and reacts to the same events.
 
@@ -257,8 +284,9 @@ apart from the others.
 | --- | --- | --- |
 | `urdr_events` | The events | Everything else is derived from them |
 | `urdr_commands` | Command ids' outcomes | Commands sent again run again; reactions' and timers' commands too |
-| `urdr_projections` | The positions of background projections and of reactors (and their partitions) | Projections apply events again onto their tables; reactors react to every event again, repeating their side effects |
+| `urdr_projections` | The positions of background projections and of reactors (and their partitions) | Projections apply events again onto their tables; reactors react to every event again, repeating their side effects, or, registered `WithNewEventsOnly` and with their row of `urdr_reactors` lost too, to none of the events stored by then |
 | `urdr_reactors` | The names a reactor records its positions under | Repartitioning starts from the wrong place |
+| `urdr_paused` | The reactors an operator paused | A paused reactor reacts again |
 | `urdr_schedule` | Scheduled commands and timers' commands | They never run |
 | `urdr_timers` | Each timer's last change | Reacting to events again brings back canceled timers |
 | `urdr_projection_versions` | The version of each projection's tables (`WithVersion`, and its `WithSchema`'s digest) | The next start builds every projection's tables again |
@@ -390,6 +418,8 @@ What has left the database since may disagree with it:
    urdr_events WHERE seq IS NULL` is 0 once it runs.
 2. `urdr status` (or the console): every background projection and
    reactor catches up, none stops, and the overdue scheduled commands run.
+   A reactor that was paused as of the backup is paused again, and waits
+   for `urdr resume <reactor>`.
    `urdr skipped <name>` and `urdr scheduled` list what was skipped and
    what is scheduled as of the backup.
 3. These queries return no rows (on MySQL the column `key` is named

@@ -9,6 +9,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -36,6 +37,8 @@ func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
 			switch {
 			case p.GetStopped():
 				state = "stopped"
+			case p.GetPaused():
+				state = "paused"
 			case p.GetError() != "":
 				state = "retrying"
 			}
@@ -62,8 +65,24 @@ func (c *cli) rebuild(ctx context.Context, cmd *ucli.Command) error {
 	return c.await(ctx, cmd, res.GetRequestId())
 }
 
+func (c *cli) pause(ctx context.Context, cmd *ucli.Command) error {
+	_, err := c.admin().PauseReactor(ctx, urdrv1.PauseReactorRequest_builder{Name: cmd.StringArg("reactor")}.Build())
+	return err
+}
+
+// resume restarts the background projection of the name, or, when the
+// application has none, resumes the reactor of the name: the two share
+// their names' namespace.
 func (c *cli) resume(ctx context.Context, cmd *ucli.Command) error {
-	_, err := c.admin().ResumeProjection(ctx, urdrv1.ResumeProjectionRequest_builder{Name: cmd.StringArg("projection")}.Build())
+	name := cmd.StringArg("name")
+	_, err := c.admin().ResumeProjection(ctx, urdrv1.ResumeProjectionRequest_builder{Name: name}.Build())
+	if connect.CodeOf(err) != connect.CodeNotFound {
+		return err
+	}
+	_, err = c.admin().ResumeReactor(ctx, urdrv1.ResumeReactorRequest_builder{Name: name}.Build())
+	if connect.CodeOf(err) == connect.CodeNotFound {
+		return connect.Errorf(connect.CodeNotFound, "no background projection or reactor is named %q", name)
+	}
 	return err
 }
 

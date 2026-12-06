@@ -253,8 +253,8 @@ func (s crashStore) Append(ctx context.Context, a store.Append, inline func(cont
 	return records, err
 }
 
-func (s crashStore) React(ctx context.Context, reactor string, limit int, react store.ReactFunc) (int, int, bool, error) {
-	return s.Store.React(ctx, reactor, limit, func(ctx context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+func (s crashStore) React(ctx context.Context, reactor, partition string, limit int, react store.ReactFunc) (int, int, bool, bool, error) {
+	return s.Store.React(ctx, reactor, partition, limit, func(ctx context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 		n, write, err := react(ctx, records)
 		if write == nil {
 			return n, nil, err

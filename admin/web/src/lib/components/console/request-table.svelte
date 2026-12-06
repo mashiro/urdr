@@ -63,6 +63,8 @@
 							Rebuild
 						{:else if r.kind === RequestKind.SKIP_FAILED}
 							Skip <a class="link text-muted-foreground font-mono" href={links.event(r.position)}>@{count(r.position)}</a>
+						{:else if r.kind === RequestKind.PAUSE}
+							Pause
 						{:else if r.kind === RequestKind.RESUME}
 							Resume
 						{:else if r.kind === RequestKind.UNSCHEDULE}
@@ -88,7 +90,7 @@
 							<span class="text-muted-foreground">
 								{r.error || 'No process ran it'}{r.finishedAt ? `, ${ago(r.finishedAt, live.now)}` : ''}
 							</span>
-						{:else if r.kind === RequestKind.RESUME || r.kind === RequestKind.SKIP_FAILED || r.kind === RequestKind.UNSCHEDULE}
+						{:else if r.kind === RequestKind.RESUME || r.kind === RequestKind.SKIP_FAILED || r.kind === RequestKind.PAUSE || r.kind === RequestKind.UNSCHEDULE}
 							<span class="text-muted-foreground">Done at once</span>
 						{:else if r.finishedAt}
 							<span class="text-muted-foreground">

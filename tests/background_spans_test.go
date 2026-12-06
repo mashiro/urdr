@@ -468,7 +468,7 @@ func TestARoundWithNothingToReadLeavesNoSpan(t *testing.T) {
 	if _, _, err := s.Advance(ctx, "ledger", 10, false, apply); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := s.React(ctx, "bonus", 10, react); err != nil {
+	if _, _, _, _, err := s.React(ctx, "bonus", "bonus", 10, react); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(tr.named("urdr.advance ledger")) + len(tr.named("urdr.advance bonus")); n > 0 {
@@ -488,7 +488,7 @@ func TestARoundWithNothingToReadLeavesNoSpan(t *testing.T) {
 			return len(tr.named("urdr.advance ledger")) > 0
 		})
 		eventually(t, "the reactor reads the event", func() bool {
-			_, _, _, err := s.React(ctx, "bonus", 10, react)
+			_, _, _, _, err := s.React(ctx, "bonus", "bonus", 10, react)
 			if err != nil {
 				t.Fatal(err)
 			}

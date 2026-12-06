@@ -656,7 +656,7 @@ func TestEventsAreReadInTransactionIDOrderWhenTheIDsGainADigit(t *testing.T) {
 		t.Errorf("Advance applied %v, want %v", projected, want)
 	}
 	for {
-		read, _, _, err := s.React(ctx, "reactor", 3, func(_ context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		read, _, _, _, err := s.React(ctx, "reactor", "reactor", 3, func(_ context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 			reacted = append(reacted, records[0].Position)
 			return 1, nil, nil
 		})
@@ -772,7 +772,7 @@ func TestAFailureReportedWhileALeasedReactRecordsIsNotLeftBehind(t *testing.T) {
 			// transaction running elsewhere on the server can hold the
 			// events back for a moment.
 			for {
-				_, done, _, err := a.React(ctx, "racer", 1, one)
+				_, done, _, _, err := a.React(ctx, "racer", "racer", 1, one)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -803,7 +803,7 @@ func TestAFailureReportedWhileALeasedReactRecordsIsNotLeftBehind(t *testing.T) {
 			reacted := make(chan struct{})
 			recorded := make(chan error, 1)
 			go func() {
-				_, _, _, err := b.React(ctx, "racer", 100, func(_ context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+				_, _, _, _, err := b.React(ctx, "racer", "racer", 100, func(_ context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 					defer close(reacted)
 					if !writes {
 						return len(records), nil, nil
