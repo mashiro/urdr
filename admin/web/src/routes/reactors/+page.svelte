@@ -24,8 +24,9 @@
 	);
 	const standalone = served.mode === 'standalone';
 	const dot = (p: Progress) =>
-		p.stopped ? 'bg-destructive' : p.error ? 'bg-warning' : p.behind > 0n ? 'bg-info' : 'bg-success';
-	const state = (p: Progress) => (p.stopped ? 'stopped' : p.error ? 'retrying' : p.behind > 0n ? 'behind' : 'caught up');
+		p.stopped ? 'bg-destructive' : p.paused ? 'bg-muted-foreground' : p.error ? 'bg-warning' : p.behind > 0n ? 'bg-info' : 'bg-success';
+	const state = (p: Progress) =>
+		p.stopped ? 'stopped' : p.paused ? 'paused' : p.error ? 'retrying' : p.behind > 0n ? 'behind' : 'caught up';
 </script>
 
 <PageHeader

@@ -468,7 +468,7 @@ func TestARoundWithNothingToReadLeavesNoSpan(t *testing.T) {
 	if _, _, err := s.Advance(ctx, "ledger", 10, false, apply); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := s.React(ctx, "bonus", 10, react); err != nil {
+	if _, _, _, _, err := s.React(ctx, "bonus", "bonus", 10, react); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(tr.named("urdr.advance ledger")) + len(tr.named("urdr.advance bonus")); n > 0 {
@@ -488,7 +488,7 @@ func TestARoundWithNothingToReadLeavesNoSpan(t *testing.T) {
 			return len(tr.named("urdr.advance ledger")) > 0
 		})
 		eventually(t, "the reactor reads the event", func() bool {
-			_, _, _, err := s.React(ctx, "bonus", 10, react)
+			_, _, _, _, err := s.React(ctx, "bonus", "bonus", 10, react)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -551,8 +551,22 @@ func TestARoundsSpanIsTheParentOfItsStatements(t *testing.T) {
 			}
 		}
 	}
-	if migrate := tr.span(t, "urdr.migrate"); len(statements(migrate)) == 0 {
+	migrate := tr.span(t, "urdr.migrate")
+	if len(statements(migrate)) == 0 {
 		t.Error("urdr.migrate is the parent of no statement")
+	}
+	// Seeding the reactor is in a span of its own, in Migrate and in Run.
+	seeds := tr.named("urdr.seed bonus")
+	if len(seeds) != 2 {
+		t.Fatalf("%d urdr.seed spans, want Migrate's and Run's", len(seeds))
+	}
+	for _, seed := range seeds {
+		if !isRoot(seed) && seed.Parent().SpanID() != migrate.SpanContext().SpanID() {
+			t.Error("a urdr.seed is neither a child of urdr.migrate nor a trace of its own")
+		}
+		if len(statements(seed)) == 0 {
+			t.Error("urdr.seed is the parent of no statement")
+		}
 	}
 }
 
@@ -566,10 +580,18 @@ func TestWhatRunDoesBesidesFollowingIsTraced(t *testing.T) {
 	urdr.React(mailer, tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error { return failing })
 	tr.migrate(t)
 
-	// Migrating builds the new projection's tables, inside its span.
+	// Migrating records the reactor's names and builds the new
+	// projection's tables, inside its span.
 	migrate := tr.span(t, "urdr.migrate")
 	if build := tr.span(t, "urdr.rebuild ledger"); build.Parent().SpanID() != migrate.SpanContext().SpanID() {
 		t.Error("building a projection's tables is not a child of urdr.migrate")
+	}
+	seed := tr.span(t, "urdr.seed mailer")
+	if seed.Parent().SpanID() != migrate.SpanContext().SpanID() {
+		t.Error("seeding a reactor as the application migrates is not a child of urdr.migrate")
+	}
+	if attr(seed, "urdr.reactor").AsString() != "mailer" {
+		t.Errorf("urdr.seed's attributes = %v, want the reactor", seed.Attributes())
 	}
 
 	urdrtest.Run(t, tr.app)
@@ -577,12 +599,14 @@ func TestWhatRunDoesBesidesFollowingIsTraced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// What Run does once as it starts.
-	for _, name := range []string{"urdr.register", "urdr.purge", "urdr.seed mailer"} {
+	// What Run does once as it starts: each is a trace of its own, the
+	// seeding too, which Migrate did before in its span.
+	for _, name := range []string{"urdr.register", "urdr.purge"} {
 		if s := tr.span(t, name); !isRoot(s) {
 			t.Errorf("%s has a parent", name)
 		}
 	}
+	tr.spanWhere(t, "urdr.seed mailer", isRoot)
 	// The reaction fails: the failure is recorded, and the reactor waits
 	// before it tries again.
 	at := func(s sdktrace.ReadOnlySpan) bool { return attr(s, "urdr.position").AsInt64() == int64(res.Position) }
@@ -637,9 +661,11 @@ func TestWhatRunDoesIsNotUnderTheSpanRunWasCalledIn(t *testing.T) {
 	})
 	tr.span(t, "urdr.scheduled urdrtest.v1.DepositRequest")
 	for _, name := range []string{"urdr.advance ledger", "urdr.advance mailer", "urdr.backoff mailer", "urdr.schedule",
-		"urdr.register", "urdr.purge", "urdr.seed mailer"} {
+		"urdr.register", "urdr.purge"} {
 		tr.span(t, name)
 	}
+	// Run's own, not the one of the migration before it.
+	tr.spanWhere(t, "urdr.seed mailer", isRoot)
 	for _, s := range tr.spans.Ended() {
 		if s.SpanContext().TraceID() == process.SpanContext().TraceID() {
 			t.Errorf("%s is in the trace of the span Run was called in", s.Name())

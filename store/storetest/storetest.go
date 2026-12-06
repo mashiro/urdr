@@ -314,7 +314,7 @@ func (e *env) reactTo(s store.Store, reactor string, n int) {
 	e.Helper()
 	passed := 0
 	e.eventually(fmt.Sprintf("%s reacts to %d events", reactor, n), func() bool {
-		_, done, _, err := s.React(e.ctx, reactor, n-passed, func(_ context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		_, done, _, _, err := s.React(e.ctx, reactor, reactor, n-passed, func(_ context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 			return len(records), nil, nil
 		})
 		if err != nil {

@@ -287,8 +287,8 @@ func TestAFailingReactionBacksOffWhileOtherCommandsCommit(t *testing.T) {
 // database has turned read-only.
 type unrecorded struct{ store.Store }
 
-func (unrecorded) ReportFailure(context.Context, store.Failure) (store.Failure, error) {
-	return store.Failure{}, errors.New("the database is read-only")
+func (unrecorded) ReportFailure(context.Context, string, store.Failure) (store.Failure, bool, error) {
+	return store.Failure{}, false, errors.New("the database is read-only")
 }
 
 func TestAFailingReactionBacksOffWhenItsFailureCannotBeRecorded(t *testing.T) {

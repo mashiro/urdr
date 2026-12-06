@@ -1,9 +1,10 @@
 // Command urdr operates a running urdr application through its
 // AdminService (urdr.AdminServer): it shows how far the background
-// projections and reactors are, rebuilds and resumes projections, skips
-// the events projections and reactors fail on, lists and retries skipped
-// events, lists the requests made, lists and cancels scheduled commands,
-// reads streams, events and a stream's state, and watches the events
+// projections and reactors are, rebuilds and resumes projections, pauses
+// and resumes reactors, skips the events projections and reactors fail
+// on, lists and retries skipped events, lists the requests made, lists
+// and cancels scheduled commands, reads streams, events and a stream's
+// state, and watches the events
 // appended, which the service decodes. urdr proto writes the protos an
 // application imports, so that its buf workspace needs no Buf Schema
 // Registry, and urdr new starts an application. It links no database
@@ -18,11 +19,12 @@
 //
 //	status                          how far each background projection and reactor is
 //	rebuild <projection>            empties a projection's tables and applies every event again
-//	resume <projection>             restarts a background projection that stopped on an event
+//	pause <reactor>                 pauses a reactor in every process, until it is resumed: its events wait
+//	resume <name>                   restarts a background projection that stopped on an event, or resumes a paused reactor
 //	skip <name>                     gives up on the event a background projection or reactor partition fails on (at --position, if given), and goes on after it
 //	skipped <name>                  lists the events a background projection or reactor gave up on
 //	retry <name> <position>         applies, or reacts to, a skipped event again
-//	requests [name]                 lists the requests rebuild and retry made, and the resumes, skips and unschedules, newest first, before --before (an id), at most --limit
+//	requests [name]                 lists the requests rebuild and retry made, and the pauses, resumes, skips and unschedules, newest first, before --before (an id), at most --limit
 //	scheduled [command]             lists the commands scheduled to run later (of the command message's full name, if given), the soonest first, at most --limit
 //	unschedule <key>                deletes a scheduled command, by the key scheduled lists, so that it never runs
 //	read <stream-type> <stream-id>  a page of a stream's events, after --after and before --before (versions), at most --limit; --newest first
@@ -125,7 +127,8 @@ func (c *cli) command() *ucli.Command {
 				Name: "rebuild", Usage: "empties a projection's tables and applies every event again", Arguments: args("projection"), Action: c.rebuild,
 				Flags: []ucli.Flag{noWait()},
 			},
-			{Name: "resume", Usage: "restarts a background projection that stopped on an event", Arguments: args("projection"), Action: c.resume},
+			{Name: "pause", Usage: "pauses a reactor in every process, until it is resumed: its events wait", Arguments: args("reactor"), Action: c.pause},
+			{Name: "resume", Usage: "restarts a background projection that stopped on an event, or resumes a paused reactor", Arguments: args("name"), Action: c.resume},
 			{
 				Name: "skip", Usage: "gives up on the event a background projection or reactor partition fails on, and goes on after it", Arguments: args("name"), Action: c.skip,
 				Flags: []ucli.Flag{
@@ -139,7 +142,7 @@ func (c *cli) command() *ucli.Command {
 				Flags:     []ucli.Flag{noWait()},
 			},
 			{
-				Name: "requests", Usage: "lists the requests rebuild and retry made, and the resumes, skips and unschedules, newest first", Action: c.requests,
+				Name: "requests", Usage: "lists the requests rebuild and retry made, and the pauses, resumes, skips and unschedules, newest first", Action: c.requests,
 				Arguments: []ucli.Argument{&ucli.StringArg{Name: "name"}},
 				Flags: []ucli.Flag{
 					&ucli.Uint64Flag{Name: "before", Usage: "list the requests made before the one with this `id`"},

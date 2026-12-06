@@ -30,7 +30,8 @@ subscriptions over Connect, and telemetry.
   a page at a time by key.
 - **Reactors** for side effects and process managers: at-least-once
   delivery, commands with ids derived from the event, timers, optional
-  partitions by stream.
+  partitions by stream, and a new reactor that can start at the new
+  events only.
 - **Any web framework**: commands and queries are plain Go functions;
   `httpjson` answers them over plain HTTP with JSON from an Echo, Gin,
   chi or `net/http` handler, as a Connect server would.
@@ -40,7 +41,8 @@ subscriptions over Connect, and telemetry.
   (`publish/kafka`) or a Redis stream (`publish/redis`), at least once
   and each stream's in order, keyed by stream; another broker is one
   method (`publish.Publisher`).
-- **Operations**: rebuilding, resuming and skipping projections, lag and
+- **Operations**: rebuilding, resuming and skipping projections, pausing
+  and resuming reactors, lag and
   health, an admin service with a web console (also served from the
   database alone, `admin.Serve`), and the `urdr` command calling it, gRPC server
   reflection, snapshots, stream

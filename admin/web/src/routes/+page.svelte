@@ -36,7 +36,7 @@
 	const projections = $derived([...(status?.projections ?? [])].sort(byHealth));
 	const reactors = $derived([...(status?.reactors ?? [])].sort(byHealth));
 	const all = $derived([...projections, ...reactors]);
-	const running = $derived(all.filter((p) => !p.stopped && !p.error).length);
+	const running = $derived(all.filter((p) => !p.stopped && !p.error && !p.paused).length);
 	const stopped = $derived(all.some((p) => p.stopped));
 	const skipping = $derived(all.filter((p) => p.skipped > 0));
 	const skipped = $derived(skipping.reduce((n, p) => n + p.skipped, 0));
@@ -47,6 +47,7 @@
 		[RequestKind.RETRY]: 'Retry',
 		[RequestKind.RESUME]: 'Resume',
 		[RequestKind.SKIP_FAILED]: 'Skip',
+		[RequestKind.PAUSE]: 'Pause',
 		[RequestKind.UNSCHEDULE]: 'Unschedule'
 	};
 	let tab = $state('projections');

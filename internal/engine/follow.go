@@ -102,7 +102,7 @@ func (e *Engine) Project(ctx context.Context, name string, versioned bool, apply
 			setErr(ae.Position, ae.Err)
 			backoff = min(max(backoff*2, minRetry), maxRetry)
 			slog.WarnContext(ctx, "urdr: a projection failed for a while; retrying", "projection", name, "in", backoff, "err", ae.Err)
-			return e.backOff(ctx, name, tracing.KindProjection, ae.Position, backoff)
+			return e.backOff(ctx, name, tracing.KindProjection, ae.Position, backoff, nil, nil)
 		}
 		slog.ErrorContext(ctx, "urdr: a projection stopped on an event it cannot apply", "projection", name, "err", ae.Err)
 		stop(ae.Position, ae.Err)
@@ -111,7 +111,7 @@ func (e *Engine) Project(ctx context.Context, name string, versioned bool, apply
 	}, func() {
 		backoff = 0
 		setErr(0, nil)
-	})
+	}, nil)
 }
 
 // advance is Store.Advance for a projection this process runs, keeping
@@ -210,36 +210,70 @@ func (r *round) passes(ctx context.Context, position uint64) bool {
 	}
 }
 
-// React runs a reactor until ctx ends, reading limit events at a time:
-// react is done with some of them (a side effect cannot roll back with a
-// failing batch, so the reactions before a failing one are recorded as
-// done), and a failing reaction is retried with backoff. setErr is given the error being
-// retried and its event's position, then nil.
-func (e *Engine) React(ctx context.Context, name string, limit int, react store.ReactFunc, setErr func(uint64, error)) {
+// React runs the partition of a reactor that records its position under
+// name until ctx ends, reading limit events at a time: react is done with
+// some of them (a side effect cannot roll back with a failing batch, so
+// the reactions before a failing one are recorded as done), and a failing
+// reaction is retried with backoff. setErr is given the error being
+// retried and its event's position, then nil; given an error, it reports
+// whether it found the reactor paused as it recorded the failure
+// (Store.ReportFailure).
+//
+// While the reactor is paused (Store.Pause) it reads nothing, with no
+// error, and waits to be resumed. A reaction that fails as the reactor is
+// paused is not waited after when setErr finds the pause: it is tried
+// again once the reactor is resumed. setErr does not find it when it did
+// not record the failure again (it records one on the same event only
+// every so often): that failure is logged and waited after as any other,
+// until a notice of the pause ends the wait (backOff) and the next round
+// finds the reactor paused.
+func (e *Engine) React(ctx context.Context, reactor, name string, limit int, react store.ReactFunc, setErr func(uint64, error) (paused bool)) {
 	var backoff time.Duration
+	// paused is whether the last round, or the report of its failure,
+	// found the reactor paused.
+	paused := false
+	// noticed is closed by what announces a pause (coord.NoticeResumed)
+	// once one came since the last round began.
+	var noticed <-chan struct{}
 	step := func(ctx context.Context) (bool, bool, error) {
-		read, done, held, err := e.Store.React(ctx, name, limit, react)
+		noticed = e.Resumed()
+		read, done, held, p, err := e.Store.React(ctx, reactor, name, limit, react)
+		paused = p
 		return read == limit || done < read, held, err
 	}
 	e.follow(ctx, name, step, func(ae ApplyError) bool {
-		setErr(ae.Position, ae.Err)
+		// A round tells of a pause when it recorded a position, and the
+		// report of the failure when it did not: the next round then
+		// finds the reactor paused, and waits for the resume.
+		if paused || setErr(ae.Position, ae.Err) {
+			paused = true
+			return true
+		}
 		backoff = min(max(backoff*2, minRetry), maxRetry)
 		slog.WarnContext(ctx, "urdr: a reaction failed; retrying", "reactor", name, "in", backoff, "err", ae.Err)
-		return e.backOff(ctx, name, tracing.KindReactor, ae.Position, backoff)
+		return e.backOff(ctx, name, tracing.KindReactor, ae.Position, backoff, noticed, func(ctx context.Context) bool {
+			names, err := e.Store.Paused(ctx)
+			return err == nil && slices.Contains(names, reactor)
+		})
 	}, func() {
 		backoff = 0
 		setErr(0, nil)
-	})
+	}, func() bool { return paused })
 }
 
 // backOff waits for d before the named projection or reactor partition
 // tries the event at the position again, or until it has passed the event
-// (it was skipped), reporting false if ctx ends first. A notice
-// (coord.NoticeResumed, or any change on a store that cannot tell which)
-// only makes it check: while it has not passed the event, it keeps
-// waiting. The wait and its checks are in a span, "urdr.backoff <name>",
-// a trace of its own.
-func (e *Engine) backOff(ctx context.Context, name string, kind tracing.Kind, position uint64, d time.Duration) bool {
+// (it was skipped) or, with paused, its reactor is paused, reporting false
+// if ctx ends first. A notice (coord.NoticeResumed, or any change on a
+// store that cannot tell which) only makes it check: while it has not
+// passed the event, and is not paused, it keeps waiting. Whether the
+// reactor is paused is asked only after a notice, which a pause is
+// announced by: one that came while it waits, or that closed noticed
+// before, as the reaction that failed ran (the failure was then not
+// recorded again, or the database would have told). The wait and its
+// checks are in a span, "urdr.backoff <name>", a trace of its own.
+func (e *Engine) backOff(ctx context.Context, name string, kind tracing.Kind, position uint64, d time.Duration,
+	noticed <-chan struct{}, paused func(context.Context) bool) bool {
 	spanName, opts := tracing.Named("urdr.backoff", kind, name, true)
 	ctx, span := e.Tracer.Start(ctx, spanName, opts...)
 	defer span.End()
@@ -248,9 +282,20 @@ func (e *Engine) backOff(ctx context.Context, name string, kind tracing.Kind, po
 	}
 	t := time.NewTimer(d)
 	defer t.Stop()
-	for {
+	told := false
+	select {
+	case <-noticed:
+		told = true
+	default:
+	}
+	for ; ; told = true {
 		resumed := e.Resumed()
 		if passed, err := e.Store.Reached(ctx, name, position); err == nil && passed {
+			return true
+		}
+		// A notice may be of a pause: the reactor then tries again, and
+		// finds that it is paused.
+		if told && paused != nil && paused(ctx) {
 			return true
 		}
 		select {
@@ -266,16 +311,22 @@ func (e *Engine) backOff(ctx context.Context, name string, kind tracing.Kind, po
 // follow advances the named projection or reactor with step until ctx
 // ends; step reports whether there may be more to read at once. When it
 // fails on an event, failed decides whether to keep going; ok is called
-// after each success. The ctx of a step that a notice woke carries the
-// notice, for its round's span to name (tracing.WithNotice): the first
-// one that came since the step before began. A step that runs for
-// another reason (the one before had more to read, or failed) carries
-// none, and so does one the clock woke, unless a notice came as it did.
-func (e *Engine) follow(ctx context.Context, name string, step func(context.Context) (more, held bool, err error), failed func(ApplyError) bool, ok func()) {
+// after each success. After a step that leaves paused reporting true (a
+// reactor's; nil for a projection) it waits for what announces a resume
+// (coord.NoticeResumed) instead of for events, or, with nothing to
+// announce it, looks again every pollInterval. The ctx of a step that a
+// notice woke carries the notice, for its round's span to name
+// (tracing.WithNotice): the first one that came since the step before
+// began. A step that runs for another reason (the one before had more to
+// read, or failed) carries none, and so does one the clock woke, unless a
+// notice came as it did.
+func (e *Engine) follow(ctx context.Context, name string, step func(context.Context) (more, held bool, err error),
+	failed func(ApplyError) bool, ok func(), paused func() bool) {
 	w := waiter{e: e}
 	sctx := ctx
 	for {
 		woken, _ := e.wake.waitGen()
+		resumed := e.resumed.wait()
 		more, held, err := step(sctx)
 		sctx = ctx
 		if ctx.Err() != nil {
@@ -295,6 +346,14 @@ func (e *Engine) follow(ctx context.Context, name string, step func(context.Cont
 			continue
 		}
 		ok()
+		if paused != nil && paused() {
+			// Nothing is read until it is resumed, however many events
+			// are appended meanwhile.
+			if !w.resume(ctx, resumed) {
+				return
+			}
+			continue
+		}
 		if more {
 			continue
 		}
@@ -432,6 +491,26 @@ func (w *waiter) wait(ctx context.Context, woken <-chan struct{}, held bool) boo
 	case <-ctx.Done():
 		return false
 	case <-woken:
+	case <-timeout:
+	}
+	return true
+}
+
+// resume waits until resumed is closed, by what announces that a paused
+// reactor may have been resumed, or until a recheck is due while this
+// process is not listening, reporting false if ctx ends.
+func (w *waiter) resume(ctx context.Context, resumed <-chan struct{}) bool {
+	w.held = 0
+	var timeout <-chan time.Time
+	if !w.e.listening.Load() {
+		t := time.NewTimer(pollInterval)
+		defer t.Stop()
+		timeout = t.C
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-resumed:
 	case <-timeout:
 	}
 	return true

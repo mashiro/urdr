@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -21,13 +22,55 @@ func (e *env) stopOn(name string, position uint64, cause string) store.Failure {
 	var got store.Failure
 	e.eventually("the stop is recorded", func() bool {
 		var err error
-		got, err = e.s.ReportFailure(e.ctx, store.Failure{Name: name, Position: position, Error: cause, Stopped: true})
+		got, _, err = e.s.ReportFailure(e.ctx, "", store.Failure{Name: name, Position: position, Error: cause, Stopped: true})
 		if err != nil {
 			e.Fatalf("ReportFailure: %v", err)
 		}
 		return got.Name != ""
 	})
 	return got
+}
+
+// pauseWhileReacting pauses a reactor, through the store that reacts,
+// while it has a batch of events: once with reactions that write, once
+// with none, whose position is recorded alone. The reactions it is done
+// with are recorded, and it is passed no more of the events it read.
+func (e *env) pauseWhileReacting(s store.Store) {
+	e.Helper()
+	log := positions(e.log(5))
+	for _, reactor := range []string{"writes", "records"} {
+		calls := 0
+		read, done, _, _, err := s.React(e.ctx, reactor, reactor, 10, func(ctx context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+			if calls++; calls > 1 {
+				return len(rs), nil, nil
+			}
+			if err := s.Pause(ctx, reactor, "ops"); err != nil {
+				return 0, nil, err
+			}
+			if reactor == "records" {
+				// Nothing to write: the position is recorded alone.
+				return 2, nil, nil
+			}
+			return 2, func(ctx context.Context, tx *sql.Tx) error {
+				return see(ctx, tx, reactor, rs[0].Position, rs[1].Position)
+			}, nil
+		})
+		if err != nil || read != 5 || done != 2 || calls != 1 {
+			e.Fatalf("%s: React paused in its first reactions = read %d, done %d, %v, in %d calls; want 5 read, the 2 done recorded, and no more calls", reactor, read, done, err, calls)
+		}
+		if !e.reached(reactor, log[1]) || e.reached(reactor, log[2]) {
+			e.Errorf("%s is not at the second event, the last it was done with", reactor)
+		}
+		if read, done, _, paused, err := s.React(e.ctx, reactor, reactor, 10, func(context.Context, []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+			e.Errorf("%s: react was called for a paused reactor", reactor)
+			return 0, nil, nil
+		}); err != nil || read != 0 || done != 0 || !paused {
+			e.Errorf("%s: the next React = read %d, done %d, paused %v, %v; want nothing read, and paused", reactor, read, done, paused, err)
+		}
+	}
+	if got := e.seen("writes"); !slices.Equal(got, log[:2]) {
+		e.Errorf("the reactions wrote %v, want the two events done with before the pause", got)
+	}
 }
 
 var followersTests = map[string]func(*env){
@@ -135,7 +178,7 @@ var followersTests = map[string]func(*env){
 	"ReactRecordsWhatTheReactionIsDoneWith": func(e *env) {
 		log := positions(e.log(5))
 		var calls [][]uint64
-		read, done, _, err := e.s.React(e.ctx, "mailer", 4, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		read, done, _, _, err := e.s.React(e.ctx, "mailer", "mailer", 4, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 			calls = append(calls, positions(rs))
 			switch len(calls) {
 			case 1:
@@ -163,12 +206,12 @@ var followersTests = map[string]func(*env){
 		if p, err := e.s.Progress(e.ctx, "mailer"); err != nil || p.Position != log[3] || p.Behind != 1 {
 			e.Errorf("progress = %+v, %v; want at %d, 1 behind", p, err, log[3])
 		}
-		if read, done, _, err := e.s.React(e.ctx, "mailer", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		if read, done, _, _, err := e.s.React(e.ctx, "mailer", "mailer", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 			return len(rs), nil, nil
 		}); err != nil || read != 1 || done != 1 {
 			e.Errorf("React of the rest = read %d, done %d, %v; want 1 and 1", read, done, err)
 		}
-		if read, done, _, err := e.s.React(e.ctx, "mailer", 10, func(context.Context, []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		if read, done, _, _, err := e.s.React(e.ctx, "mailer", "mailer", 10, func(context.Context, []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 			e.Error("react was called with nothing to read")
 			return 0, nil, nil
 		}); err != nil || read != 0 || done != 0 {
@@ -181,7 +224,7 @@ var followersTests = map[string]func(*env){
 	"AFailingReactionKeepsWhatWasDone": func(e *env) {
 		log := positions(e.log(3))
 		unlucky := errors.New("unlucky")
-		read, done, _, err := e.s.React(e.ctx, "mailer", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		read, done, _, _, err := e.s.React(e.ctx, "mailer", "mailer", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 			return 2, func(ctx context.Context, tx *sql.Tx) error {
 				return see(ctx, tx, "mailer", rs[0].Position, rs[1].Position)
 			}, unlucky
@@ -193,14 +236,14 @@ var followersTests = map[string]func(*env){
 			e.Errorf("the reactions wrote %v, want the two events done with, and the reactor at the second", got)
 		}
 		// Failing on its first event, it records nothing.
-		read, done, _, err = e.s.React(e.ctx, "mailer", 10, func(context.Context, []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		read, done, _, _, err = e.s.React(e.ctx, "mailer", "mailer", 10, func(context.Context, []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 			return 0, nil, unlucky
 		})
 		if !errors.Is(err, unlucky) || read != 1 || done != 0 || e.reached("mailer", log[2]) {
 			e.Errorf("React = read %d, done %d, %v; want 1, 0, the error, and the reactor where it was", read, done, err)
 		}
 		// A write that fails records nothing of its events.
-		read, done, _, err = e.s.React(e.ctx, "mailer", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		read, done, _, _, err = e.s.React(e.ctx, "mailer", "mailer", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 			return 1, func(ctx context.Context, tx *sql.Tx) error {
 				if err := see(ctx, tx, "mailer", rs[0].Position); err != nil {
 					return err
@@ -222,7 +265,7 @@ var followersTests = map[string]func(*env){
 		log := positions(e.log(1))
 		ctx, cancel := context.WithCancel(e.ctx)
 		defer cancel()
-		_, done, _, err := e.s.React(ctx, "mailer", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		_, done, _, _, err := e.s.React(ctx, "mailer", "mailer", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 			cancel()
 			return 1, func(ctx context.Context, tx *sql.Tx) error { return see(ctx, tx, "mailer", rs[0].Position) }, nil
 		})
@@ -244,7 +287,7 @@ var followersTests = map[string]func(*env){
 		for i, s := range e.processes(3) {
 			wg.Go(func() {
 				for {
-					read, _, _, err := s.React(e.ctx, "mailer", 1+2*i, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+					read, _, _, _, err := s.React(e.ctx, "mailer", "mailer", 1+2*i, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 						if inside.Add(1) > 1 {
 							overlapped.Add(1)
 						}
@@ -282,7 +325,7 @@ var followersTests = map[string]func(*env){
 		reacting, release := make(chan struct{}), make(chan struct{})
 		slow := make(chan error, 1)
 		go func() {
-			_, _, _, err := e.s.React(e.ctx, "slow", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+			_, _, _, _, err := e.s.React(e.ctx, "slow", "slow", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 				close(reacting)
 				<-release
 				return len(rs), nil, nil
@@ -308,7 +351,7 @@ var followersTests = map[string]func(*env){
 		e.readable(2)
 		passed := 0
 		for passed < 2 && ctx.Err() == nil {
-			_, done, _, err := other.React(ctx, "quick", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+			_, done, _, _, err := other.React(ctx, "quick", "quick", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 				return len(rs), nil, nil
 			})
 			if err != nil {
@@ -528,17 +571,17 @@ var followersTests = map[string]func(*env){
 		first, second := log[0].Position, log[1].Position
 		e.advance("p", 1, none)
 
-		if got, err := e.s.ReportFailure(e.ctx, store.Failure{Name: "p", Position: first, Error: "late", Stopped: true}); err != nil || got.Name != "" {
+		if got, _, err := e.s.ReportFailure(e.ctx, "", store.Failure{Name: "p", Position: first, Error: "late", Stopped: true}); err != nil || got.Name != "" {
 			e.Errorf("ReportFailure on a passed event = %+v, %v; want nothing recorded", got, err)
 		}
-		retrying, err := e.s.ReportFailure(e.ctx, store.Failure{Name: "p", Position: second, Error: "a", Stopped: false})
+		retrying, _, err := e.s.ReportFailure(e.ctx, "", store.Failure{Name: "p", Position: second, Error: "a", Stopped: false})
 		if err != nil || retrying.Name != "p" || retrying.Position != second || retrying.Stopped || retrying.Since.IsZero() || retrying.UpdatedAt.IsZero() {
 			e.Fatalf("ReportFailure = %+v, %v", retrying, err)
 		}
 		if stopped := e.stopOn("p", second, "b"); !stopped.Stopped || stopped.Error != "b" || !stopped.Since.Equal(retrying.Since) {
 			e.Errorf("ReportFailure stopping = %+v; want stopped, since kept", stopped)
 		}
-		if got, err := e.s.ReportFailure(e.ctx, store.Failure{Name: "p", Position: second, Error: "c", Stopped: false}); err != nil || got.Name != "" {
+		if got, _, err := e.s.ReportFailure(e.ctx, "", store.Failure{Name: "p", Position: second, Error: "c", Stopped: false}); err != nil || got.Name != "" {
 			e.Errorf("ReportFailure retrying = %+v, %v; want nothing recorded over a stop", got, err)
 		}
 		if failures, err := e.s.Failures(e.ctx); err != nil || len(failures) != 1 || !failures[0].Stopped || failures[0].Error != "b" {
@@ -561,7 +604,7 @@ var followersTests = map[string]func(*env){
 	// reactor passes an earlier one.
 	"AFailureAheadIsKept": func(e *env) {
 		log := e.log(3)
-		if _, err := e.s.ReportFailure(e.ctx, store.Failure{Name: "r", Position: log[1].Position, Error: "down"}); err != nil {
+		if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: "r", Position: log[1].Position, Error: "down"}); err != nil {
 			e.Fatal(err)
 		}
 		e.reactTo(e.s, "r", 1)
@@ -577,7 +620,7 @@ var followersTests = map[string]func(*env){
 	// Resume forgets a projection's stop and records who resumed it.
 	"ResumeForgetsAStop": func(e *env) {
 		log := e.log(1)
-		if _, err := e.s.ReportFailure(e.ctx, store.Failure{Name: "p", Position: log[0].Position, Error: "retrying"}); err != nil {
+		if _, _, err := e.s.ReportFailure(e.ctx, "", store.Failure{Name: "p", Position: log[0].Position, Error: "retrying"}); err != nil {
 			e.Fatal(err)
 		}
 		if err := e.s.Resume(e.ctx, "p", "ops"); !errors.Is(err, store.ErrNotStopped) {
@@ -614,7 +657,7 @@ var followersTests = map[string]func(*env){
 			e.Errorf("SkipFailed without a failure = %v, want ErrNotFailing", err)
 		}
 		// A stop is recorded only on the next event the projection reads.
-		if got, err := e.s.ReportFailure(e.ctx, store.Failure{Name: "p", Position: second, Error: "x", Stopped: true}); err != nil || got.Name != "" {
+		if got, _, err := e.s.ReportFailure(e.ctx, "", store.Failure{Name: "p", Position: second, Error: "x", Stopped: true}); err != nil || got.Name != "" {
 			e.Errorf("ReportFailure stopping on a later event = %+v, %v; want nothing recorded", got, err)
 		}
 		stopped := e.stopOn("p", first, "w")
@@ -647,7 +690,7 @@ var followersTests = map[string]func(*env){
 			e.Error("the projection is not at the event skipped")
 		}
 		// One it retries is skipped the same way.
-		if _, err := e.s.ReportFailure(e.ctx, store.Failure{Name: "p", Position: second, Error: "down"}); err != nil {
+		if _, _, err := e.s.ReportFailure(e.ctx, "", store.Failure{Name: "p", Position: second, Error: "down"}); err != nil {
 			e.Fatal(err)
 		}
 		if err := e.s.SkipFailed(e.ctx, "p", second, "ops"); err != nil {
@@ -666,7 +709,7 @@ var followersTests = map[string]func(*env){
 		if err := e.s.SkipReaction(e.ctx, "r", "r#0/2", 0, "ops"); !errors.Is(err, store.ErrNotFailing) {
 			e.Errorf("SkipReaction without a failure = %v, want ErrNotFailing", err)
 		}
-		if _, err := e.s.ReportFailure(e.ctx, store.Failure{Name: "r#0/2", Position: failing, Error: "down"}); err != nil {
+		if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: "r#0/2", Position: failing, Error: "down"}); err != nil {
 			e.Fatal(err)
 		}
 		if err := e.s.SkipReaction(e.ctx, "r", "r#0/2", after, "ops"); !errors.Is(err, store.ErrNotFailing) {
@@ -692,7 +735,7 @@ var followersTests = map[string]func(*env){
 			e.Error("the partition is not at the skipped event")
 		}
 		// A failure recorded on an event the partition passed is not skipped.
-		if _, err := e.s.ReportFailure(e.ctx, store.Failure{Name: "r#0/2", Position: failing, Error: "late"}); err != nil {
+		if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: "r#0/2", Position: failing, Error: "late"}); err != nil {
 			e.Fatal(err)
 		}
 		if err := e.s.SkipReaction(e.ctx, "r", "r#0/2", failing, "ops"); !errors.Is(err, store.ErrNotFailing) {
@@ -704,12 +747,12 @@ var followersTests = map[string]func(*env){
 	// and back, without reacting again.
 	"SeedGoesOnFromWhereTheReactorWas": func(e *env) {
 		log := positions(e.log(4))
-		if err := e.s.Seed(e.ctx, "r", []string{"r"}); err != nil {
+		if err := e.s.Seed(e.ctx, "r", []string{"r"}, false); err != nil {
 			e.Fatalf("Seed: %v", err)
 		}
 		e.reactTo(e.s, "r", 2)
 		parts := []string{"r#0/2", "r#1/2"}
-		if err := e.s.Seed(e.ctx, "r", parts); err != nil {
+		if err := e.s.Seed(e.ctx, "r", parts, false); err != nil {
 			e.Fatalf("Seed: %v", err)
 		}
 		for _, part := range parts {
@@ -720,7 +763,7 @@ var followersTests = map[string]func(*env){
 		// Seeding the names recorded does nothing.
 		e.reactTo(e.s, "r#0/2", 2)
 		e.reactTo(e.s, "r#1/2", 1)
-		if err := e.s.Seed(e.ctx, "r", parts); err != nil {
+		if err := e.s.Seed(e.ctx, "r", parts, false); err != nil {
 			e.Fatalf("Seed: %v", err)
 		}
 		if !e.reached("r#0/2", log[3]) || !e.reached("r#1/2", log[2]) || e.reached("r#1/2", log[3]) {
@@ -733,7 +776,7 @@ var followersTests = map[string]func(*env){
 		}
 		// Back to one name: from the earliest of the partitions, since it
 		// is not further on itself.
-		if err := e.s.Seed(e.ctx, "r", []string{"r"}); err != nil {
+		if err := e.s.Seed(e.ctx, "r", []string{"r"}, false); err != nil {
 			e.Fatalf("Seed: %v", err)
 		}
 		if !e.reached("r", log[2]) || e.reached("r", log[3]) {
@@ -746,7 +789,7 @@ var followersTests = map[string]func(*env){
 	"SeedStartsFromAReactorsOwnName": func(e *env) {
 		log := positions(e.log(2))
 		e.reactTo(e.s, "r", 1)
-		if err := e.s.Seed(e.ctx, "r", []string{"r#0/2", "r#1/2"}); err != nil {
+		if err := e.s.Seed(e.ctx, "r", []string{"r#0/2", "r#1/2"}, false); err != nil {
 			e.Fatalf("Seed: %v", err)
 		}
 		for _, part := range []string{"r#0/2", "r#1/2"} {
@@ -755,7 +798,7 @@ var followersTests = map[string]func(*env){
 			}
 		}
 		// A reactor that is new starts at the beginning.
-		if err := e.s.Seed(e.ctx, "new", []string{"new#0/2", "new#1/2"}); err != nil {
+		if err := e.s.Seed(e.ctx, "new", []string{"new#0/2", "new#1/2"}, false); err != nil {
 			e.Fatalf("Seed: %v", err)
 		}
 		if e.reached("new#0/2", log[0]) {
@@ -766,20 +809,592 @@ var followersTests = map[string]func(*env){
 	// Seeding forgets the failures of the names the reactor had.
 	"SeedForgetsTheEarlierNamesFailures": func(e *env) {
 		log := e.log(1)
-		if err := e.s.Seed(e.ctx, "r", []string{"r"}); err != nil {
+		if err := e.s.Seed(e.ctx, "r", []string{"r"}, false); err != nil {
 			e.Fatal(err)
 		}
-		if _, err := e.s.ReportFailure(e.ctx, store.Failure{Name: "r", Position: log[0].Position, Error: "down"}); err != nil {
+		if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: "r", Position: log[0].Position, Error: "down"}); err != nil {
 			e.Fatal(err)
 		}
 		if got, ok := e.failure("r"); !ok || got.Position != log[0].Position || got.Error != "down" {
 			e.Fatalf("the failure before seeding = %+v (recorded: %v), want the one reported", got, ok)
 		}
-		if err := e.s.Seed(e.ctx, "r", []string{"r#0/2", "r#1/2"}); err != nil {
+		if err := e.s.Seed(e.ctx, "r", []string{"r#0/2", "r#1/2"}, false); err != nil {
 			e.Fatal(err)
 		}
 		if failures, err := e.s.Failures(e.ctx); err != nil || len(failures) != 0 {
 			e.Errorf("failures = %+v, %v after repartitioning; want none", failures, err)
+		}
+	},
+	// A paused reactor reads nothing, under any of its names and in any
+	// process, and goes on from where it was once it is resumed; the
+	// requests list who paused and resumed it.
+	"APausedReactorReadsNothingUntilItIsResumed": func(e *env) {
+		log := positions(e.log(4))
+		e.reactTo(e.s, "mailer", 1)
+		other := e.h.Open()
+		if paused, err := e.s.Paused(e.ctx); err != nil || len(paused) != 0 {
+			e.Fatalf("Paused before any pause = %v, %v; want none", paused, err)
+		}
+		if err := e.s.Unpause(e.ctx, "mailer", "ops"); !errors.Is(err, store.ErrNotPaused) {
+			e.Errorf("Unpause of a reactor that is not paused = %v, want ErrNotPaused", err)
+		}
+		if err := e.s.Pause(e.ctx, "mailer", "alice"); err != nil {
+			e.Fatalf("Pause: %v", err)
+		}
+		if err := other.Pause(e.ctx, "mailer", "bob"); !errors.Is(err, store.ErrPaused) {
+			e.Errorf("Pause of a paused reactor = %v, want ErrPaused", err)
+		}
+		// One that nothing is recorded for can be paused too.
+		if err := other.Pause(e.ctx, "later", "alice"); err != nil {
+			e.Fatalf("Pause of a reactor nothing is recorded for: %v", err)
+		}
+		for _, s := range []store.Store{e.s, other} {
+			if paused, err := s.Paused(e.ctx); err != nil || !slices.Equal(paused, []string{"later", "mailer"}) {
+				e.Errorf("Paused = %v, %v; want later and mailer", paused, err)
+			}
+			for _, partition := range []string{"mailer", "mailer#0/2"} {
+				read, done, _, paused, err := s.React(e.ctx, "mailer", partition, 10, func(context.Context, []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+					e.Error("react was called for a paused reactor")
+					return 0, nil, nil
+				})
+				if err != nil || read != 0 || done != 0 || !paused {
+					e.Errorf("React of %s while its reactor is paused = read %d, done %d, paused %v, %v; want nothing read, and paused", partition, read, done, paused, err)
+				}
+			}
+		}
+		if !e.reached("mailer", log[0]) || e.reached("mailer", log[1]) {
+			e.Error("pausing moved the reactor")
+		}
+		// Another reactor reacts, also one whose name begins with the
+		// paused one's.
+		for _, name := range []string{"sms", "mailers"} {
+			if read, done, _, paused, err := e.s.React(e.ctx, name, name, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+				return len(rs), nil, nil
+			}); err != nil || read != 4 || done != 4 || paused {
+				e.Errorf("React of %s = read %d, done %d, paused %v, %v; want 4, 4 and not paused", name, read, done, paused, err)
+			}
+		}
+		if err := other.Unpause(e.ctx, "mailer", "bob"); err != nil {
+			e.Fatalf("Unpause: %v", err)
+		}
+		if err := e.s.Unpause(e.ctx, "mailer", "bob"); !errors.Is(err, store.ErrNotPaused) {
+			e.Errorf("Unpause again = %v, want ErrNotPaused", err)
+		}
+		if paused, err := e.s.Paused(e.ctx); err != nil || !slices.Equal(paused, []string{"later"}) {
+			e.Errorf("Paused after resuming mailer = %v, %v; want later alone", paused, err)
+		}
+		var got []uint64
+		read, done, _, paused, err := e.s.React(e.ctx, "mailer", "mailer", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+			got = append(got, positions(rs)...)
+			return len(rs), nil, nil
+		})
+		if err != nil || read != 3 || done != 3 || paused || !slices.Equal(got, log[1:]) {
+			e.Errorf("React once resumed = read %d, done %d, paused %v, %v, of %v; want the three events after the first: %v", read, done, paused, err, got, log[1:])
+		}
+		rs := e.requests(store.RequestFilter{Name: "mailer"})
+		if len(rs) != 2 || rs[0].Kind != store.RequestResume || rs[0].Actor != "bob" || rs[1].Kind != store.RequestPause || rs[1].Actor != "alice" {
+			e.Fatalf("requests of mailer = %+v; want the resume by bob, then the pause by alice", rs)
+		}
+		for _, r := range rs {
+			if r.Position != 0 || r.State != store.RequestSucceeded || r.FinishedAt.IsZero() {
+				e.Errorf("request %+v; want it succeeded, with no position", r)
+			}
+		}
+	},
+
+	// A pause made while a reactor has events: the reactions it is done
+	// with are recorded, with what they write, and it is passed no more
+	// of the events it read.
+	"APauseWhileReactingStopsTheBatch": func(e *env) {
+		e.pauseWhileReacting(e.s)
+	},
+
+	// A pause another process makes while a reactor has events stops the
+	// batch too, at the latest once the reacting process, which listens,
+	// is told of it: by the notice, or by its own look at the database.
+	"APauseInAnotherProcessStopsTheBatchOnceItIsToldOf": func(e *env) {
+		log := positions(e.log(5))
+		other := e.h.Open()
+		l := e.listen(e.s)
+		calls := 0
+		read, done, _, _, err := e.s.React(e.ctx, "mailer", "mailer", 10, func(ctx context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+			if calls++; calls > 1 {
+				return len(rs), nil, nil
+			}
+			l.drain()
+			if err := other.Pause(ctx, "mailer", "ops"); err != nil {
+				return 0, nil, err
+			}
+			l.told(coord.NoticeResumed, true)
+			// Nothing to write: the position is recorded alone.
+			return 2, nil, nil
+		})
+		if err != nil || read != 5 || done != 2 || calls != 1 {
+			e.Fatalf("React paused by another process in its first reactions = read %d, done %d, %v, in %d calls; want 5 read, the 2 done recorded, and no more calls", read, done, err, calls)
+		}
+		if !e.reached("mailer", log[1]) || e.reached("mailer", log[2]) {
+			e.Error("the reactor is not at the second event, the last it was done with")
+		}
+		if read, done, _, paused, err := e.s.React(e.ctx, "mailer", "mailer", 10, func(context.Context, []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+			e.Error("react was called for a paused reactor")
+			return 0, nil, nil
+		}); err != nil || read != 0 || done != 0 || !paused {
+			e.Errorf("the next React = read %d, done %d, paused %v, %v; want nothing read, and paused", read, done, paused, err)
+		}
+	},
+
+	// Pausing forgets the failures recorded for the reactor's partitions,
+	// and none is recorded for them while it is paused: a failure after
+	// the resume counts from then.
+	"PausingForgetsTheReactorsFailuresAndNoneIsRecordedMeanwhile": func(e *env) {
+		log := e.log(1)
+		// report records that each name fails on the event, as a
+		// partition of the reactor, and returns when the last began
+		// failing.
+		report := func(reactor string, names ...string) time.Time {
+			e.Helper()
+			var since time.Time
+			for _, name := range names {
+				f, paused, err := e.s.ReportFailure(e.ctx, reactor, store.Failure{Name: name, Position: log[0].Position, Error: "down"})
+				if err != nil || paused || f.Name != name {
+					e.Fatalf("ReportFailure of %s = %+v, paused %v, %v; want it recorded", name, f, paused, err)
+				}
+				since = f.Since
+			}
+			return since
+		}
+		failing := func() []string {
+			e.Helper()
+			failures, err := e.s.Failures(e.ctx)
+			if err != nil {
+				e.Fatalf("Failures: %v", err)
+			}
+			names := make([]string, len(failures))
+			for i, f := range failures {
+				names[i] = f.Name
+			}
+			return names
+		}
+		// mailers is another reactor, whose name begins with mailer, and
+		// ledger a projection.
+		before := report("mailer", "mailer", "mailer#0/2", "mailer#1/2")
+		report("mailers", "mailers")
+		report("", "ledger")
+		if err := e.s.Pause(e.ctx, "mailer", "ops"); err != nil {
+			e.Fatalf("Pause: %v", err)
+		}
+		if got := failing(); !slices.Equal(got, []string{"ledger", "mailers"}) {
+			e.Errorf("failures after pausing mailer = %v, want those of the ledger and of mailers alone", got)
+		}
+		// While it is paused, in any process and under any of its names.
+		for _, s := range []store.Store{e.s, e.h.Open()} {
+			for _, name := range []string{"mailer", "mailer#1/2"} {
+				f, paused, err := s.ReportFailure(e.ctx, "mailer", store.Failure{Name: name, Position: log[0].Position, Error: "down"})
+				if err != nil || !paused || f.Name != "" {
+					e.Errorf("ReportFailure of %s while its reactor is paused = %+v, paused %v, %v; want nothing recorded, and paused", name, f, paused, err)
+				}
+			}
+		}
+		// Another reactor's failure, and a projection's, are recorded as
+		// ever.
+		report("mailers", "mailers")
+		report("", "ledger")
+		if got := failing(); !slices.Equal(got, []string{"ledger", "mailers"}) {
+			e.Errorf("failures while mailer is paused = %v, want those of the ledger and of mailers alone", got)
+		}
+		if err := e.s.Unpause(e.ctx, "mailer", "ops"); err != nil {
+			e.Fatalf("Unpause: %v", err)
+		}
+		if got := failing(); !slices.Equal(got, []string{"ledger", "mailers"}) {
+			e.Errorf("failures after resuming mailer = %v, want those of the ledger and of mailers alone", got)
+		}
+		// The failure the pause forgot begins again.
+		if after := report("mailer", "mailer#1/2"); !after.After(before) {
+			e.Errorf("a failure after the resume began at %v, want it after the one the pause forgot began, at %v", after, before)
+		}
+		if got := failing(); !slices.Equal(got, []string{"ledger", "mailer#1/2", "mailers"}) {
+			e.Errorf("failures after the resume = %v, want the one reported since too", got)
+		}
+	},
+
+	// A pause forgets the failure, so the event a paused reactor's
+	// partition was failing on is not skipped, and the partition stays
+	// where it is, also after the resume.
+	"ASkipOfAPausedReactorsEventIsNotFailing": func(e *env) {
+		log := positions(e.log(2))
+		for _, name := range []string{"r#0/2", "r#1/2"} {
+			if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: name, Position: log[0], Error: "down"}); err != nil {
+				e.Fatal(err)
+			}
+		}
+		if err := e.s.Pause(e.ctx, "r", "ops"); err != nil {
+			e.Fatalf("Pause: %v", err)
+		}
+		check := func(when string) {
+			e.Helper()
+			for _, s := range []store.Store{e.s, e.h.Open()} {
+				for _, position := range []uint64{0, log[0]} {
+					if err := s.SkipReaction(e.ctx, "r", "r#0/2", position, "ops"); !errors.Is(err, store.ErrNotFailing) {
+						e.Errorf("SkipReaction(%d) %s = %v, want ErrNotFailing", position, when, err)
+					}
+				}
+			}
+			if e.reached("r#0/2", log[0]) {
+				e.Errorf("the partition passed the event %s", when)
+			}
+			if skipped, err := e.s.Skipped(e.ctx, "r"); err != nil || len(skipped) != 0 {
+				e.Errorf("skipped %s = %+v, %v; want nothing", when, skipped, err)
+			}
+			if rs := e.requests(store.RequestFilter{}); slices.ContainsFunc(rs, func(r store.Request) bool { return r.Kind == store.RequestSkipFailed }) {
+				e.Errorf("requests %s = %+v; want no skip", when, rs)
+			}
+		}
+		check("while its reactor is paused")
+		if err := e.s.Unpause(e.ctx, "r", "ops"); err != nil {
+			e.Fatalf("Unpause: %v", err)
+		}
+		check("after the resume, before it fails again")
+		// A failure after the resume is skipped as ever.
+		if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: "r#0/2", Position: log[0], Error: "down"}); err != nil {
+			e.Fatal(err)
+		}
+		if err := e.s.SkipReaction(e.ctx, "r", "r#0/2", log[0], "ops"); err != nil {
+			e.Fatalf("SkipReaction after the resume: %v", err)
+		}
+		if !e.reached("r#0/2", log[0]) || e.reached("r#0/2", log[1]) {
+			e.Error("the partition is not at the event skipped after the resume")
+		}
+	},
+
+	// A skip and a pause of its reactor take turns: the skip is recorded
+	// before the pause, or it finds the failure forgotten and skips
+	// nothing. A skip that read the failure before the pause does not
+	// record the position of a paused reactor's partition after it.
+	"ASkipAndAPauseOfItsReactorTakeTurns": func(e *env) {
+		at := e.log(1)[0].Position
+		if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: "r", Position: at, Error: "down"}); err != nil {
+			e.Fatal(err)
+		}
+		// A transaction that has recorded the event as skipped, and has
+		// not ended, holds the skip up where it records the same: after
+		// it read the failure and before it records the position, or
+		// before it began on a database with one writer at a time.
+		tx, err := e.s.DB().BeginTx(e.ctx, nil)
+		if err != nil {
+			e.Fatal(err)
+		}
+		end := sync.OnceFunc(func() { _ = tx.Rollback() })
+		defer end()
+		if err := e.s.Skip(e.ctx, tx, "r", at, "held"); err != nil {
+			e.Fatalf("Skip: %v", err)
+		}
+		skipped := make(chan error, 1)
+		go func() { skipped <- e.s.SkipReaction(e.ctx, "r", "r", at, "ops") }()
+		select {
+		case err := <-skipped:
+			e.Fatalf("SkipReaction = %v while another transaction was recording the event as skipped; want it to wait", err)
+		case <-time.After(quiet):
+		}
+		// The pause, from another process: it waits for the skip, or
+		// commits now, and the skip must then find it.
+		paused := make(chan error, 1)
+		go func() { paused <- e.processes(2)[1].Pause(e.ctx, "r", "ops") }()
+		returned := false
+		select {
+		case err := <-paused:
+			if err != nil {
+				e.Fatalf("Pause: %v", err)
+			}
+			returned = true
+		case <-time.After(quiet):
+		}
+		end()
+		var serr error
+		select {
+		case serr = <-skipped:
+		case <-time.After(wait):
+			e.Fatal("SkipReaction did not return once the other transaction ended")
+		}
+		if !returned {
+			select {
+			case err := <-paused:
+				if err != nil {
+					e.Fatalf("Pause: %v", err)
+				}
+			case <-time.After(wait):
+				e.Fatal("Pause did not return once the skip had")
+			}
+		}
+		// The requests are numbered as they are recorded: which of the
+		// two came first.
+		requests := e.requests(store.RequestFilter{})
+		id := func(kind store.RequestKind) uint64 {
+			for _, r := range requests {
+				if r.Kind == kind {
+					return r.ID
+				}
+			}
+			return 0
+		}
+		skip, pause := id(store.RequestSkipFailed), id(store.RequestPause)
+		if pause == 0 {
+			e.Fatal("the pause is not among the requests")
+		}
+		list, err := e.s.Skipped(e.ctx, "r")
+		if err != nil {
+			e.Fatalf("Skipped: %v", err)
+		}
+		switch {
+		case errors.Is(serr, store.ErrNotFailing):
+			// The pause was first: nothing is skipped.
+			if e.reached("r", at) || len(list) != 0 || skip != 0 {
+				e.Errorf("after a skip that was ErrNotFailing: reached %v, skipped %+v, the skip's request %d; want the partition where it was and nothing recorded",
+					e.reached("r", at), list, skip)
+			}
+		case serr != nil:
+			e.Fatalf("SkipReaction: %v", serr)
+		case returned || skip == 0 || skip > pause:
+			e.Errorf("SkipReaction skipped the event of a reactor that was paused before it recorded the skip (the pause returned while it waited: %v; requests: skip %d, pause %d); want ErrNotFailing, or the skip recorded first",
+				returned, skip, pause)
+		default:
+			// The skip was first, and the pause waited for it.
+			if !e.reached("r", at) || len(list) != 1 || list[0].Error != "down" {
+				e.Errorf("after the skip: reached %v, skipped %+v; want the partition at the event, skipped with the failure's error", e.reached("r", at), list)
+			}
+		}
+		if _, ok := e.failure("r"); ok {
+			e.Error("a failure of the paused reactor is left recorded")
+		}
+	},
+
+	// SeedNew starts a reactor nothing is recorded for as Seed does, and
+	// leaves any other as it is: its names, its positions and its
+	// failures, whatever the names it is called with.
+	"SeedNewLeavesAReactorThatIsRecordedAsItIs": func(e *env) {
+		log := positions(e.log(3))
+		// New reactors: with newEventsOnly after the events there are,
+		// and without it at the beginning.
+		if err := e.s.SeedNew(e.ctx, "fresh", []string{"fresh#0/2", "fresh#1/2"}, true); err != nil {
+			e.Fatalf("SeedNew: %v", err)
+		}
+		if err := e.s.SeedNew(e.ctx, "whole", []string{"whole"}, false); err != nil {
+			e.Fatalf("SeedNew: %v", err)
+		}
+		for _, name := range []string{"fresh#0/2", "fresh#1/2"} {
+			if p, err := e.s.Progress(e.ctx, name); err != nil || p.Position != log[2] || p.Behind != 0 {
+				e.Errorf("progress of %s = %+v, %v; want it at the last event, %d, with none behind", name, p, err, log[2])
+			}
+		}
+		// Its names are recorded: it is no longer new, to Seed either.
+		if err := e.s.Seed(e.ctx, "whole", []string{"whole"}, true); err != nil {
+			e.Fatalf("Seed: %v", err)
+		}
+		if p, err := e.s.Progress(e.ctx, "whole"); err != nil || p.Position != 0 || p.Behind != 3 {
+			e.Errorf("progress of whole = %+v, %v; want it at the beginning, 3 behind", p, err)
+		}
+
+		// A reactor that runs under its own name and fails on an event,
+		// and one that has a position and no names recorded.
+		if err := e.s.Seed(e.ctx, "r", []string{"r"}, false); err != nil {
+			e.Fatalf("Seed: %v", err)
+		}
+		e.reactTo(e.s, "r", 2)
+		if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: "r", Position: log[2], Error: "down"}); err != nil {
+			e.Fatal(err)
+		}
+		e.reactTo(e.s, "old", 1)
+		parts := func(reactor string) []string { return []string{reactor + "#0/2", reactor + "#1/2"} }
+		for _, reactor := range []string{"r", "old"} {
+			for _, newEventsOnly := range []bool{true, false} {
+				if err := e.s.SeedNew(e.ctx, reactor, parts(reactor), newEventsOnly); err != nil {
+					e.Fatalf("SeedNew of %s: %v", reactor, err)
+				}
+			}
+			for _, part := range parts(reactor) {
+				if p, err := e.s.Progress(e.ctx, part); err != nil || p.Position != 0 {
+					e.Errorf("progress of %s = %+v, %v after SeedNew; want no position under a name the reactor does not run with", part, p, err)
+				}
+			}
+		}
+		if !e.reached("r", log[1]) || e.reached("r", log[2]) || !e.reached("old", log[0]) || e.reached("old", log[1]) {
+			e.Error("SeedNew moved a reactor that had a position")
+		}
+		if got, ok := e.failure("r"); !ok || got.Position != log[2] || got.Error != "down" {
+			e.Errorf("the failure after SeedNew = %+v (recorded: %v), want the one the running reactor reported", got, ok)
+		}
+		// The names recorded are the ones it runs with still: Seed moves
+		// it onto the others, from where it is, and forgets the failure.
+		for reactor, at := range map[string]int{"r": 1, "old": 0} {
+			if err := e.s.Seed(e.ctx, reactor, parts(reactor), true); err != nil {
+				e.Fatalf("Seed of %s: %v", reactor, err)
+			}
+			for _, part := range parts(reactor) {
+				if !e.reached(part, log[at]) || e.reached(part, log[at+1]) {
+					e.Errorf("%s is not where the reactor was when Seed moved it, at the event at %d", part, log[at])
+				}
+			}
+		}
+		if failures, err := e.s.Failures(e.ctx); err != nil || len(failures) != 0 {
+			e.Errorf("failures = %+v, %v after Seed moved the reactor; want none", failures, err)
+		}
+	},
+
+	// With newEventsOnly, Seed starts a reactor nothing is recorded for
+	// after the events there are, and leaves any other where it is.
+	"SeedStartsANewReactorAtTheNewEvents": func(e *env) {
+		// On an empty log there is nothing to start after.
+		if err := e.s.Seed(e.ctx, "early", []string{"early"}, true); err != nil {
+			e.Fatalf("Seed: %v", err)
+		}
+		log := positions(e.log(3))
+		// A reactor that has a position, and one that has names, are not
+		// new.
+		e.reactTo(e.s, "old", 1)
+		if err := e.s.Seed(e.ctx, "named", []string{"named"}, false); err != nil {
+			e.Fatalf("Seed: %v", err)
+		}
+		for reactor, names := range map[string][]string{
+			"fresh": {"fresh"},
+			"parts": {"parts#0/2", "parts#1/2"},
+			"old":   {"old#0/2", "old#1/2"},
+			"named": {"named#0/2", "named#1/2"},
+		} {
+			if err := e.s.Seed(e.ctx, reactor, names, true); err != nil {
+				e.Fatalf("Seed of %s: %v", reactor, err)
+			}
+		}
+		for _, name := range []string{"fresh", "parts#0/2", "parts#1/2"} {
+			if p, err := e.s.Progress(e.ctx, name); err != nil || p.Position != log[2] || p.Behind != 0 {
+				e.Errorf("progress of %s = %+v, %v; want it at the last event, %d, with none behind", name, p, err, log[2])
+			}
+		}
+		for _, name := range []string{"old#0/2", "old#1/2"} {
+			if !e.reached(name, log[0]) || e.reached(name, log[1]) {
+				e.Errorf("%s is not where the reactor was, at the first event", name)
+			}
+		}
+		for _, name := range []string{"early", "named#0/2", "named#1/2"} {
+			if p, err := e.s.Progress(e.ctx, name); err != nil || p.Position != 0 || p.Behind != 3 {
+				e.Errorf("progress of %s = %+v, %v; want it at the beginning, 3 behind", name, p, err)
+			}
+		}
+		// The first to seed decided: seeding again, with or without it,
+		// changes nothing.
+		if err := e.s.Seed(e.ctx, "fresh", []string{"fresh"}, false); err != nil {
+			e.Fatalf("Seed: %v", err)
+		}
+		if err := e.s.Seed(e.ctx, "early", []string{"early"}, true); err != nil {
+			e.Fatalf("Seed: %v", err)
+		}
+		if !e.reached("fresh", log[2]) || e.reached("early", log[0]) {
+			e.Error("seeding again moved a reactor")
+		}
+		// The events appended from then on are reacted to.
+		e.append("new", 0, 2)
+		after := positions(e.readable(5))[3:]
+		var got []uint64
+		e.eventually("the new reactor reacts to the new events", func() bool {
+			_, _, _, _, err := e.s.React(e.ctx, "fresh", "fresh", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+				got = append(got, positions(rs)...)
+				return len(rs), nil, nil
+			})
+			if err != nil {
+				e.Fatalf("React: %v", err)
+			}
+			return len(got) >= 2
+		})
+		if !slices.Equal(got, after) {
+			e.Errorf("the new reactor reacted to %v, want the events appended after it was seeded: %v", got, after)
+		}
+	},
+
+	// An event whose transaction is open when a new reactor is seeded
+	// with newEventsOnly is after where the reactor starts: it is
+	// reacted to once it commits.
+	"AnEventCommittedAfterANewReactorIsSeededIsReactedTo": func(e *env) {
+		e.log(2)
+		other := e.h.Open()
+		entered, release := make(chan struct{}), make(chan struct{})
+		late := make(chan error, 1)
+		go func() {
+			_, err := e.s.Append(e.ctx, events("late", 0, 1), func(context.Context, *sql.Tx, []store.Record) error {
+				close(entered)
+				<-release
+				return nil
+			})
+			late <- err
+		}()
+		select {
+		case <-entered:
+		case err := <-late:
+			e.Fatalf("Append returned %v before its inline handler ran", err)
+		case <-time.After(wait):
+			e.Fatal("Append did not call its inline handler")
+		}
+		// The open append ends with the test, whatever fails below.
+		open := sync.OnceFunc(func() { close(release) })
+		defer open()
+		// An adapter whose database has one writer at a time makes Seed
+		// wait for the append; the others seed now. A Seed that has not
+		// returned after a while may be either: only one that returned
+		// while the append was open is known to be before it.
+		seeded := make(chan error, 1)
+		go func() { seeded <- other.Seed(e.ctx, "fresh", []string{"fresh"}, true) }()
+		before := false
+		select {
+		case err := <-seeded:
+			if err != nil {
+				e.Fatalf("Seed: %v", err)
+			}
+			before = true
+		case <-time.After(quiet):
+		}
+		open()
+		if err := <-late; err != nil {
+			e.Fatalf("Append: %v", err)
+		}
+		if !before {
+			if err := <-seeded; err != nil {
+				e.Fatalf("Seed: %v", err)
+			}
+		}
+		log := positions(e.readable(3))
+		var got []uint64
+		react := func() {
+			e.Helper()
+			_, _, _, _, err := e.s.React(e.ctx, "fresh", "fresh", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+				got = append(got, positions(rs)...)
+				return len(rs), nil, nil
+			})
+			if err != nil {
+				e.Fatalf("React: %v", err)
+			}
+		}
+		// Where the reactor starts says which came first: at the last
+		// event before the append, whose event is then new, or at the
+		// append's, which was there when it was seeded. Seeded while the
+		// append was open, it is the first.
+		p, err := e.s.Progress(e.ctx, "fresh")
+		if err != nil {
+			e.Fatalf("Progress: %v", err)
+		}
+		last := log[len(log)-1]
+		switch {
+		case p.Position == last && !before:
+			// Seeded after the append committed: its event is not new.
+			if react(); len(got) != 0 {
+				e.Errorf("a reactor seeded after every event reacted to %v", got)
+			}
+			return
+		case p.Position != log[len(log)-2]:
+			e.Fatalf("the new reactor starts after the event at %d (seeded while the append was open: %v); want it after the last event that had committed, at %d", p.Position, before, log[len(log)-2])
+		}
+		e.eventually("the new reactor reacts to the late event", func() bool {
+			react()
+			return len(got) > 0
+		})
+		if !slices.Equal(got, []uint64{last}) {
+			e.Errorf("the new reactor reacted to %v, want the event that committed after it was seeded alone: %d", got, last)
 		}
 	},
 }

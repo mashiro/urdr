@@ -164,6 +164,8 @@ func TestStandaloneReadOnlyRefusesChanges(t *testing.T) {
 		"RebuildProjection":      true,
 		"ResumeProjection":       true,
 		"SkipFailedEvent":        true,
+		"PauseReactor":           true,
+		"ResumeReactor":          true,
 		"ListSkippedEvents":      false,
 		"RetrySkippedEvent":      true,
 		"ListRequests":           false,

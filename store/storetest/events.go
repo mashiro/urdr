@@ -97,7 +97,7 @@ var databaseTests = map[string]func(*env){
 			if _, _, err := s.Advance(e.ctx, "ledger", 10, false, versionless(none)); err != nil {
 				e.Fatalf("Advance: %v", err)
 			}
-			if _, _, _, err := s.React(e.ctx, "mailer", 10, react); err != nil {
+			if _, _, _, _, err := s.React(e.ctx, "mailer", "mailer", 10, react); err != nil {
 				e.Fatalf("React: %v", err)
 			}
 		}
@@ -112,7 +112,7 @@ var databaseTests = map[string]func(*env){
 		if advanced == 0 {
 			e.Error("a projection's round that read an event left no span")
 		}
-		if _, done, _, err := s.React(e.ctx, "mailer", 10, react); err != nil || done != 1 {
+		if _, done, _, _, err := s.React(e.ctx, "mailer", "mailer", 10, react); err != nil || done != 1 {
 			e.Fatalf("React = done %d, %v", done, err)
 		}
 		if len(spans.names()) == advanced {

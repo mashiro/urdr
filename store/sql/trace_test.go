@@ -348,7 +348,7 @@ func TestARoundsSpanIsTheParentOfItsStatements(t *testing.T) {
 	if n, _, err := s.Advance(t.Context(), "ledger", 10, false, versionless(none)); err != nil || n != 1 {
 		t.Fatalf("Advance = %d, %v", n, err)
 	}
-	_, done, _, err := s.React(t.Context(), "bonus", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+	_, done, _, _, err := s.React(t.Context(), "bonus", "bonus", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 		return len(rs), nil, nil
 	})
 	if err != nil || done != 1 {

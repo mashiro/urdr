@@ -64,6 +64,13 @@ CREATE TABLE IF NOT EXISTS urdr_reactors (
     partitions text[] NOT NULL
 );
 
+-- The reactors an operator paused: while a reactor's name is here, none
+-- of its partitions begins a reaction.
+CREATE TABLE IF NOT EXISTS urdr_paused (
+    name text PRIMARY KEY,
+    paused_at timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS urdr_skipped (
     name text NOT NULL,
     position bigint NOT NULL,
@@ -109,7 +116,8 @@ CREATE TABLE IF NOT EXISTS urdr_registry (
 -- projection or reactor claims and runs it.
 CREATE TABLE IF NOT EXISTS urdr_requests (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    -- rebuild or retry; resume, skip_failed or unschedule, done when made.
+    -- rebuild or retry; resume, skip_failed, pause or unschedule, done when
+    -- made.
     kind text NOT NULL,
     -- The projection's or reactor's name, or the key of the command
     -- unscheduled.

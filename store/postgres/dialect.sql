@@ -57,8 +57,8 @@ CREATE TABLE IF NOT EXISTS urdr_gate (
     id integer PRIMARY KEY
 );
 
--- One row, counting the changes that resume a stopped projection, for the
--- processes' polls.
+-- One row, counting the changes that resume a stopped projection, and
+-- the reactors paused and resumed, for the processes' polls.
 CREATE TABLE IF NOT EXISTS urdr_resumes (
     id integer PRIMARY KEY,
     n bigint NOT NULL
@@ -102,6 +102,13 @@ CREATE TABLE IF NOT EXISTS urdr_projection_versions (
 CREATE TABLE IF NOT EXISTS urdr_reactors (
     name text COLLATE "C" PRIMARY KEY,
     partitions text
+);
+
+-- The reactors an operator paused: while a reactor's name is here, none
+-- of its partitions begins a reaction. paused_at is in Unix microseconds.
+CREATE TABLE IF NOT EXISTS urdr_paused (
+    name text COLLATE "C" PRIMARY KEY,
+    paused_at bigint NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS urdr_skipped (
@@ -149,7 +156,8 @@ CREATE TABLE IF NOT EXISTS urdr_registry (
 -- projection or reactor claims and runs it.
 CREATE TABLE IF NOT EXISTS urdr_requests (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    -- rebuild or retry; resume, skip_failed or unschedule, done when made.
+    -- rebuild or retry; resume, skip_failed, pause or unschedule, done when
+    -- made.
     kind text NOT NULL,
     -- The projection's or reactor's name, or the key of the command
     -- unscheduled.
