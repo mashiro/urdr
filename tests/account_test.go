@@ -136,6 +136,22 @@ func newFixtureFor(db *sql.DB, another func() store.Store, opts ...urdr.Option) 
 	}
 }
 
+// readable waits until the log has n events to read. On PostgreSQL a
+// transaction open elsewhere on the server (another test's) holds
+// committed events back from the log's readers for a moment; a test
+// that counts on what one read of the log returns waits for them first.
+func (f *fixture) readable(t *testing.T, n int) {
+	t.Helper()
+	log := f.another()
+	eventually(t, "the log has the events to read", func() bool {
+		records, _, err := log.ReadAfter(t.Context(), 0, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(records) >= n
+	})
+}
+
 const balancesTable = `CREATE TABLE balances (account_id text PRIMARY KEY, balance bigint NOT NULL)`
 
 func projectBalances(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {

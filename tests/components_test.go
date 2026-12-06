@@ -182,8 +182,7 @@ func TestASignalThatLosesEveryNoticeOnlyDelays(t *testing.T) {
 }
 
 // With Leases that give every process the lease, the processes all do the
-// reactors' work and the sequencing at once, and the database records it
-// once.
+// reactors' work at once, and the database records it once.
 func TestProcessesThatAllHoldALeaseRecordOnce(t *testing.T) {
 	t.Parallel()
 	leases := &coordtest.SharedLeases{}

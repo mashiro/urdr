@@ -15,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mashiro/urdr"
@@ -541,6 +542,47 @@ func TestWhatRunDoesIsNotUnderTheSpanRunWasCalledIn(t *testing.T) {
 		if s.SpanContext().TraceID() == process.SpanContext().TraceID() {
 			t.Errorf("%s is in the trace of the span Run was called in", s.Name())
 		}
+	}
+}
+
+// listenSpy is a Store that records whether its Listen was called, and
+// whether a call's context held a span.
+type listenSpy struct {
+	store.Store
+	calls, spans *atomic.Int64
+}
+
+func (s listenSpy) Listen(ctx context.Context, notify func(coord.Notice)) error {
+	s.calls.Add(1)
+	if trace.SpanContextFromContext(ctx).IsValid() {
+		s.spans.Add(1)
+	}
+	return s.Store.Listen(ctx, notify)
+}
+
+// What an adapter does for as long as it listens is not under the span
+// Run was called in either: Run calls the Store's Listen with a context
+// that holds no span, so the spans of the rounds an adapter runs
+// meanwhile (store/sql's sequencer and its "urdr.sequence") are traces of
+// their own, on every adapter.
+func TestRunListensOutsideTheSpanItWasCalledIn(t *testing.T) {
+	t.Parallel()
+	spans := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
+	db, another := testStore(t)
+	var calls, inSpan atomic.Int64
+	f := newFixtureFor(db, func() store.Store { return listenSpy{Store: another(), calls: &calls, spans: &inSpan} },
+		urdr.WithExtensions(func(x *urdr.Extender) { x.TracerProvider(tp) }))
+	f.migrate(t)
+	ctx, process := tp.Tracer("test").Start(t.Context(), "process")
+	defer process.End()
+	urdrtest.RunContext(ctx, t, f.app)
+	if _, err := f.open.Execute(t.Context(), openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "Run listens to the store", func() bool { return calls.Load() > 0 })
+	if n := inSpan.Load(); n > 0 {
+		t.Errorf("%d of %d calls of the Store's Listen were in a span, want none: Run was called in one", n, calls.Load())
 	}
 }
 
