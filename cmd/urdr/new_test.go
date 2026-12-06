@@ -90,6 +90,7 @@ func TestNewWritesAnApplication(t *testing.T) {
 	files := readTree(t, dir)
 	for _, path := range []string{
 		"go.mod", "mise.toml", "buf.yaml", ".gitignore", ".golangci.yml", "buf.gen.yaml", "README.md",
+		"AGENTS.md", "CLAUDE.md",
 		"proto/tasks/v1/tasks.proto", "tasks/tasks.go", "tasks/auth.go", "tasks/tasks_test.go", "cmd/server/main.go",
 		"third_party/proto/urdr/v1/options.proto", "third_party/proto/buf/validate/validate.proto",
 	} {
@@ -101,6 +102,15 @@ func TestNewWritesAnApplication(t *testing.T) {
 	if !strings.HasPrefix(files["go.mod"], "module todo\n") || !strings.Contains(files["tasks/tasks.go"], `"todo/gen/tasks/v1"`) {
 		t.Errorf("go.mod = %q, want module todo", files["go.mod"])
 	}
+	// AGENTS.md is for the application, and CLAUDE.md has Claude Code read
+	// it.
+	if !strings.Contains(files["AGENTS.md"], "working on todo,") {
+		t.Errorf("AGENTS.md does not name the application:\n%s", files["AGENTS.md"])
+	}
+	if files["CLAUDE.md"] != "@AGENTS.md\n" {
+		t.Errorf("CLAUDE.md = %q, want @AGENTS.md", files["CLAUDE.md"])
+	}
+	checkAgentsMD(t, files)
 	// mise.toml pins the Go, buf and golangci-lint urdr is built with.
 	repo, err := os.ReadFile(filepath.Join("..", "..", "mise.toml"))
 	if err != nil {
@@ -127,6 +137,90 @@ func TestNewWritesAnApplication(t *testing.T) {
 	if code, _, _ := urdr(t, "new"); code == 0 {
 		t.Error("urdr new without a directory succeeded")
 	}
+}
+
+// checkAgentsMD checks that what the AGENTS.md urdr new writes names is
+// there: each line of its sh block is in README.md; each backticked path
+// or file name is a file or directory urdr new wrote, except urdr's docs/
+// and the gen/ buf generate writes; each backticked name of the
+// starter's code (tasks.X, or a lower-case name but the proto's oneof and
+// the exhaustive linter) is in tasks/tasks.go or tasks/tasks_test.go;
+// and each name of one of urdr's packages (urdr.X, urdrtest.X,
+// sqlitetest.X) is a function or type that package declares. Other names
+// (methods, error codes, proto fields) are not checked.
+func checkAgentsMD(t *testing.T, files map[string]string) {
+	t.Helper()
+	agents := files["AGENTS.md"]
+	fence := regexp.MustCompile("(?s)```sh\n(.*?)```")
+	block := fence.FindStringSubmatch(agents)
+	if block == nil {
+		t.Fatal("AGENTS.md has no sh block")
+	}
+	for line := range strings.Lines(block[1]) {
+		if !strings.Contains(files["README.md"], line) {
+			t.Errorf("README.md lacks the line %q of AGENTS.md's sh block", line)
+		}
+	}
+
+	code := files["tasks/tasks.go"] + files["tasks/tasks_test.go"]
+	packages := map[string]string{"urdr": "../..", "urdrtest": "../../urdrtest", "sqlitetest": "../../store/sqlite/sqlitetest"}
+	name := regexp.MustCompile(`^(?:([a-z]+)\.)?([A-Za-z][A-Za-z0-9]*)$`)
+	fileName := regexp.MustCompile(`\.(proto|go|md|ya?ml)$`)
+	text := fence.ReplaceAllString(agents, "")
+	for _, m := range regexp.MustCompile("`([^`]+)`").FindAllStringSubmatch(text, -1) {
+		token, _, _ := strings.Cut(m[1], "(") // urdrtest.Settle(t, app) names urdrtest.Settle
+		switch n := name.FindStringSubmatch(token); {
+		case !strings.Contains(token, " ") && (strings.Contains(token, "/") || fileName.MatchString(token)):
+			if strings.HasPrefix(token, "docs/") || token == "gen/" {
+				continue
+			}
+			if !written(files, token) {
+				t.Errorf("AGENTS.md names %s, which urdr new does not write", token)
+			}
+		case n == nil:
+		case n[1] == "tasks" || n[1] == "" && n[2][0] >= 'a' && n[2] != "oneof" && n[2] != "exhaustive":
+			if !regexp.MustCompile(`\b` + n[2] + `\b`).MatchString(code) {
+				t.Errorf("AGENTS.md names %s, which tasks/tasks.go and tasks/tasks_test.go lack", token)
+			}
+		case packages[n[1]] != "":
+			if !declares(t, packages[n[1]], n[2]) {
+				t.Errorf("AGENTS.md names %s, which %s does not declare", token, n[1])
+			}
+		}
+	}
+}
+
+// written reports whether path is a file in files or a directory holding
+// one, or, without a slash, the name of a file in files.
+func written(files map[string]string, path string) bool {
+	dir := strings.TrimSuffix(path, "/") + "/"
+	for f := range files {
+		if f == path || strings.HasPrefix(f, dir) || !strings.Contains(path, "/") && filepath.Base(f) == path {
+			return true
+		}
+	}
+	return false
+}
+
+// declares reports whether the package in dir declares a function or a
+// type named name.
+func declares(t *testing.T, dir, name string) bool {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decl := regexp.MustCompile(`(?m)^(?:func|type) ` + name + `\b`)
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if decl.Match(data) {
+			return true
+		}
+	}
+	return false
 }
 
 // What urdr new writes builds, on this urdr, and passes its tests, go vet
