@@ -1,9 +1,11 @@
 package storetest
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/mashiro/urdr/store"
 )
@@ -119,6 +121,53 @@ var requestTests = map[string]func(*env){
 		}
 		if len(got) != requests {
 			e.Errorf("%d requests were claimed, want %d", len(got), requests)
+		}
+	},
+
+	// A claim gets the pending request whatever other processes do with
+	// the requests meanwhile: claiming for other names and purging look
+	// at its row (and, in a database that locks the rows a statement
+	// looks at, lock it for a moment) without taking it. The others pause
+	// between their looks, so as not to keep the tests beside this one
+	// from the processors.
+	"AClaimIsNotMissedWhileOthersLook": func(e *env) {
+		ctx, stop := context.WithCancel(e.ctx)
+		var wg sync.WaitGroup
+		defer wg.Wait()
+		defer stop()
+		for range 2 {
+			s := e.h.Open()
+			wg.Go(func() {
+				for ctx.Err() == nil {
+					if _, err := s.ClaimRequests(ctx, []string{"q"}, 1); err != nil && ctx.Err() == nil {
+						e.Errorf("ClaimRequests for another name: %v", err)
+						return
+					}
+					time.Sleep(time.Millisecond)
+				}
+			})
+			wg.Go(func() {
+				for ctx.Err() == nil {
+					if err := s.PurgeRequests(ctx, time.Hour); err != nil && ctx.Err() == nil {
+						e.Errorf("PurgeRequests: %v", err)
+						return
+					}
+					time.Sleep(time.Millisecond)
+				}
+			})
+		}
+		for range 100 {
+			id := e.request(store.Request{Kind: store.RequestRebuild, Name: "p"})
+			claimed, err := e.s.ClaimRequests(e.ctx, []string{"p"}, 1)
+			if err != nil {
+				e.Fatalf("ClaimRequests: %v", err)
+			}
+			if len(claimed) != 1 || claimed[0].ID != id {
+				e.Fatalf("claimed = %+v, want request %d, which is pending", claimed, id)
+			}
+			if err := e.s.FinishRequest(e.ctx, id, ""); err != nil {
+				e.Fatalf("FinishRequest: %v", err)
+			}
 		}
 	},
 

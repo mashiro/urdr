@@ -741,3 +741,69 @@ func TestAFailureReportedWhileALeasedReactRecordsIsNotLeftBehind(t *testing.T) {
 		}
 	})
 }
+
+// A claim waits for no row that is not its own to claim: neither a
+// request another transaction is making for another name, nor a pending
+// one a session keeps locked, as one that went away inside a claim does
+// until the database ends it. The requests behind that one are claimed,
+// and it is once its lock is gone.
+func TestAClaimDoesNotWaitForWhatOtherSessionsLocked(t *testing.T) {
+	each(t, func(t *testing.T, d database) {
+		s := migrated(t, d)
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		request := func(name string) uint64 {
+			t.Helper()
+			id, err := s.Request(ctx, store.Request{Kind: store.RequestRebuild, Name: name})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
+		claim := func(want ...uint64) {
+			t.Helper()
+			began := time.Now()
+			claimed, err := d.open().ClaimRequests(ctx, []string{"p"}, 2)
+			if err != nil {
+				t.Fatalf("ClaimRequests: %v", err)
+			}
+			var got []uint64
+			for _, r := range claimed {
+				got = append(got, r.ID)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("claimed %v, want %v", got, want)
+			}
+			if took := time.Since(began); took > 10*time.Second {
+				t.Fatalf("the claim took %v", took)
+			}
+		}
+
+		making, err := s.DB().BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = making.Rollback() }()
+		if _, err := making.ExecContext(ctx, `INSERT INTO urdr_requests (kind, name, position, actor, requested_at) VALUES ('rebuild', 'q', 0, '', 0)`); err != nil {
+			t.Fatal(err)
+		}
+		claim()
+
+		first, second := request("p"), request("p")
+		gone, err := s.DB().BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = gone.Rollback() }()
+		var id uint64
+		if err := gone.QueryRowContext(ctx, d.rebind(`SELECT id FROM urdr_requests WHERE id = ? FOR UPDATE`), first).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		claim(second)
+		claim()
+		if err := gone.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		claim(first)
+	})
+}
