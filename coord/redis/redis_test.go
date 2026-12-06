@@ -156,6 +156,29 @@ func TestLeases(t *testing.T) {
 	})
 }
 
+// The Signal tells each Listen of a published notice once, the
+// publisher's own included: package coord allows a Signal to repeat one,
+// and this one does not while its Redis is up.
+func TestSignalTellsOfANoticeOnce(t *testing.T) {
+	t.Parallel()
+	c := client(t)
+	prefix := urdrredis.WithPrefix(redistest.Prefix(t))
+	a, b := urdrredis.Signal(c, prefix), urdrredis.Signal(c, prefix)
+	ha, _ := listen(t, a)
+	hb, _ := listen(t, b)
+	if err := a.Publish(t.Context(), coord.NoticeEvents, coord.NoticeAdvanced); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	for name, h := range map[string]*heard{"the publisher's own": ha, "the other process's": hb} {
+		got := map[coord.Notice]int{h.next(t): 1}
+		got[h.next(t)]++
+		if got[coord.NoticeEvents] != 1 || got[coord.NoticeAdvanced] != 1 {
+			t.Fatalf("%s Listen heard %v, want events and advanced, each once", name, got)
+		}
+		h.quiet(t, 200*time.Millisecond)
+	}
+}
+
 // Applications that share a Redis keep apart by their prefixes: what one
 // publishes the other does not hear, and a name is a lease of each.
 func TestAPrefixKeepsApplicationsApart(t *testing.T) {

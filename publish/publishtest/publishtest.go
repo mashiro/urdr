@@ -42,6 +42,10 @@ type Broker struct {
 // other goroutines publish other keys; that messages published again
 // come again with the same IDs; and that Publish returns an error for a
 // context that has ended.
+//
+// The subtests run in parallel, after TestPublisher has returned:
+// release what makeBroker's Brokers share (a client, a server) with
+// t.Cleanup, not with a defer in the test that calls TestPublisher.
 func TestPublisher(t *testing.T, makeBroker func(t *testing.T) Broker) {
 	t.Run("EachKeysMessagesStayInOrder", func(t *testing.T) {
 		t.Parallel()
