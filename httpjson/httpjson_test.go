@@ -383,6 +383,7 @@ func TestHandleAnswersAFailedReadAsConnectDoes(t *testing.T) {
 		{"HTTP/2 stream closed", t.Context(), errors.New("http2: stream closed"), 499},
 		{"another limit", t.Context(), &http.MaxBytesError{Limit: 100}, 429},
 		{"plain", t.Context(), errors.New("the network is on fire"), 500},
+		{"a Connect error", t.Context(), connect.NewError(connect.CodeUnavailable, "the proxy is away"), 503},
 		{"after the client left", canceled, io.ErrUnexpectedEOF, 499},
 	} {
 		serve := func(h http.Handler, path string) *httptest.ResponseRecorder {
@@ -411,4 +412,45 @@ func jsonEqual(t *testing.T, a, b string) bool {
 		t.Fatalf("%q: %v", b, err)
 	}
 	return reflect.DeepEqual(va, vb)
+}
+
+func TestStatusIsConnectsStatus(t *testing.T) {
+	t.Parallel()
+	errs := map[string]error{
+		"plain":                 errors.New("the disk is on fire"),
+		"canceled":              context.Canceled,
+		"deadline":              fmt.Errorf("query: %w", context.DeadlineExceeded),
+		"os-deadline":           os.ErrDeadlineExceeded,
+		"remote":                connect.NewError(connect.CodeNotFound, "not here").WithRemote(),
+		"code-over-its-context": connect.NewError(connect.CodeUnavailable, "the database is away").WithCause(context.Canceled),
+		"unknown-code":          connect.NewError(connect.Code(99), "failed"),
+		"typed-nil":             (*connect.Error)(nil),
+		"nil-before-canceled":   errors.Join((*connect.Error)(nil), context.Canceled),
+	}
+	for code := connect.CodeCanceled; code <= connect.CodeUnauthenticated; code++ {
+		errs[code.String()] = connect.NewError(code, "failed")
+		errs["wrapped-"+code.String()] = fmt.Errorf("wrapped: %w", connect.NewError(code, "failed"))
+	}
+	overConnect, plain := servers(t, errorsBySKU(errs))
+	errs["ok"] = nil
+	for sku, err := range errs {
+		body, _ := json.Marshal(map[string]any{"cartId": "c1", "sku": sku, "quantity": 1})
+		want := send(t, http.MethodPost, overConnect, "application/json", string(body))
+		if got := httpjson.Status(err); got != want.status {
+			t.Errorf("Status(%s: %v) = %d, Connect answers %d", sku, err, got, want.status)
+		}
+		if got := send(t, http.MethodPost, plain, "application/json", string(body)); got.status != want.status || !reflect.DeepEqual(got.body, want.body) {
+			t.Errorf("%s: Handle answers %d %v, Connect %d %v", sku, got.status, got.body, want.status, want.body)
+		}
+	}
+	// The protocol's table (https://connectrpc.com/docs/protocol/#error-codes),
+	// for a few codes, in case the server above changes.
+	for code, want := range map[connect.Code]int{
+		connect.CodeCanceled: 499, connect.CodeFailedPrecondition: 400, connect.CodeNotFound: 404,
+		connect.CodeAborted: 409, connect.CodeUnavailable: 503, connect.CodeInternal: 500,
+	} {
+		if got := httpjson.Status(connect.NewError(code, "failed")); got != want {
+			t.Errorf("Status(%v) = %d, want %d", code, got, want)
+		}
+	}
 }

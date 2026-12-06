@@ -303,6 +303,9 @@ func decompress(data []byte) ([]byte, error) {
 // ResourceExhausted, one that timed out DeadlineExceeded, one the client
 // stopped sending Canceled, and any other Unknown.
 func readFailure(r *http.Request, err error, n int) error {
+	if ce, ok := errors.AsType[*connect.Error](err); ok && ce != nil {
+		return ce
+	}
 	if mbe, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		return connect.Errorf(connect.CodeResourceExhausted, "read first %d bytes of message: exceeded %d byte http.MaxBytesReader limit", n, mbe.Limit)
 	}
