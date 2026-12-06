@@ -2063,23 +2063,23 @@ package in `httpjson`, which needs no web framework, only `net/http`.
 `httpjson.Handle(w, r, handler, fill...)` answers a POST as a Connect
 server answers the same JSON request: it reads the body as the request
 message's JSON (protojson, unknown fields ignored, at most
-`httpjson.MaxBytes`, gzip when `Content-Encoding` says so, though a
-body marked gzip that is not is read as it is, for a framework's
-middleware that decompressed it), sets fields with the fill functions
-(from the path, say), checks the protovalidate rules, calls the handler
-with the request's context, and writes the response's JSON, or
-Connect's JSON error (`{"code": "not_found", "message": "..."}`, with
-the details) with its status. As Connect does,
-it answers another method 405 and a body sent as anything but
-`application/json` 415, so that a page of another site cannot run a
-command without a CORS preflight. `httpjson.HandleQuery` is the same for
-a query, and answers a GET too, which has no body: the fill functions
-make the request from the path and the query string. Serve no command
-with it, since any page can send a GET. Connect's own headers, such as a
-timeout, are not read. A command becomes a handler with `urdr.Respond`,
-or the generated `Respond<Service><RPC>` (§3); here `addItem` is the
-`*urdr.Command` the application made once, which a Connect service may
-serve as well (a message binds to one command):
+`httpjson.MaxBytes`, gzip when `Content-Encoding` says so, though a body
+marked gzip that is not is read as it is, for a framework's middleware
+that decompressed it), sets fields with the fill functions (from the
+path, say), checks the protovalidate rules, calls the handler with the
+request's context, and writes the response's JSON, or Connect's JSON
+error (`{"code": "not_found", "message": "..."}`, with the details) with
+its status. As Connect does, it answers another method 405 and a body
+sent as anything but `application/json` 415, so that a page of another
+site cannot run a command without a CORS preflight.
+`httpjson.HandleQuery` is the same for a query, and answers a GET too,
+which has no body: the fill functions make the request from the path and
+the query string. Serve no command with it, since any page can send a
+GET. Connect's own headers, such as a timeout, are not read. A command
+becomes a handler with `urdr.Respond`, or the generated
+`Respond<Service><RPC>` (§3); here `addItem` is the `*urdr.Command` the
+application made once, which a Connect service may serve as well (a
+message binds to one command):
 
 ```go
 addItemRPC := cartv1.RespondCartServiceAddItem(addItem)
@@ -2421,7 +2421,7 @@ that the test binary starts), with `redistest.Prefix(t)` for
 | An RPC passes a request of another command type | compiler (`Handler[C, R]`) |
 | An RPC returns another RPC's response | compiler (`Handler[C, R]`) |
 | The stream id comes from another message's field | compiler (`func(C) string`) |
-| `httpjson.Handle` fills another message than the handler's request | compiler (`fill ...func(Q)` with `Handler[Q, R]`) |
+| `httpjson.Handle` or `HandleQuery` fills another message than the handler's request | compiler (`fill ...func(Q)` with `Handler[Q, R]`) |
 | `OnEvent`/`ReactTo` handle another event than the getter's | compiler (`func(E) V`) |
 | Waiting on an inline projection | compiler (`Await` only on `Background`) |
 | The command id comes from another message's field | compiler (`WithCommandID(func(C) string)`) |

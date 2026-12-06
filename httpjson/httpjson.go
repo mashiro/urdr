@@ -32,8 +32,9 @@ import (
 	"github.com/mashiro/urdr"
 )
 
-// MaxBytes is the largest request body Handle reads, before and after
-// decompressing it: Connect's default limit on a message.
+// MaxBytes is the largest request body Handle and HandleQuery read,
+// before and after decompressing it: Connect's default limit on a
+// message.
 const MaxBytes = 4 << 20
 
 // codec reads and writes messages as a Connect server does: protojson,
@@ -98,7 +99,7 @@ func handle[Q, R proto.Message](w http.ResponseWriter, r *http.Request, h urdr.H
 		return
 	}
 	req := newMessage[Q]()
-	if err := read(w, r, req); err != nil {
+	if err := read(r, req); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -247,8 +248,7 @@ func isJSON(contentType string) bool {
 
 // read reads the request body into the message, as a Connect server
 // reads a unary request's.
-func read(w http.ResponseWriter, r *http.Request, msg proto.Message) error {
-	var body io.Reader = http.MaxBytesReader(w, r.Body, MaxBytes)
+func read(r *http.Request, msg proto.Message) error {
 	gzipped := false
 	switch encoding := r.Header.Get("Content-Encoding"); encoding {
 	case "", "identity":
@@ -257,9 +257,12 @@ func read(w http.ResponseWriter, r *http.Request, msg proto.Message) error {
 	default:
 		return connect.Errorf(connect.CodeUnimplemented, "unknown compression %q: supported encodings are gzip", encoding)
 	}
-	data, err := io.ReadAll(body)
+	data, err := io.ReadAll(io.LimitReader(r.Body, MaxBytes+1))
 	if err != nil {
-		return readFailure(r, err)
+		return readFailure(r, err, len(data))
+	}
+	if len(data) > MaxBytes {
+		return connect.Errorf(connect.CodeResourceExhausted, "message is larger than configured max %d", MaxBytes)
 	}
 	// A framework's middleware may have decompressed the body and left the
 	// header: JSON never begins with gzip's magic bytes.
@@ -274,10 +277,13 @@ func read(w http.ResponseWriter, r *http.Request, msg proto.Message) error {
 	return nil
 }
 
+// gzipCodec decompresses request bodies, reusing its readers.
+var gzipCodec = connectgzip.New()
+
 // decompress decompresses a gzip body as a Connect server does, with its
 // error texts, to at most MaxBytes.
 func decompress(data []byte) ([]byte, error) {
-	zr, err := connectgzip.New().Decompress(bytes.NewReader(data))
+	zr, err := gzipCodec.Decompress(bytes.NewReader(data))
 	if err != nil {
 		return nil, connect.Errorf(connect.CodeInvalidArgument, "get decompressor: %s", err).WithCause(err)
 	}
@@ -292,19 +298,20 @@ func decompress(data []byte) ([]byte, error) {
 	return out, nil
 }
 
-// readFailure is a failure to read the request body, as Connect answers
-// it: a body over the limit is ResourceExhausted, one that timed out
-// DeadlineExceeded, one the client stopped sending Canceled, and any
-// other Unknown.
-func readFailure(r *http.Request, err error) error {
+// readFailure is a failure to read the request body after n bytes, as
+// Connect answers it: a body over a limit an http.MaxBytesReader set is
+// ResourceExhausted, one that timed out DeadlineExceeded, one the client
+// stopped sending Canceled, and any other Unknown.
+func readFailure(r *http.Request, err error, n int) error {
 	if mbe, ok := errors.AsType[*http.MaxBytesError](err); ok {
-		return connect.Errorf(connect.CodeResourceExhausted, "message is larger than configured max %d", mbe.Limit)
+		return connect.Errorf(connect.CodeResourceExhausted, "read first %d bytes of message: exceeded %d byte http.MaxBytesReader limit", n, mbe.Limit)
 	}
-	switch {
+	switch msg := err.Error(); {
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded):
-		return connect.NewError(connect.CodeDeadlineExceeded, err.Error()).WithCause(err)
-	case errors.Is(err, context.Canceled), errors.Is(err, syscall.EPIPE), errors.Is(err, syscall.ECONNRESET):
-		return connect.NewError(connect.CodeCanceled, err.Error()).WithCause(err)
+		return connect.NewError(connect.CodeDeadlineExceeded, msg).WithCause(err)
+	case errors.Is(err, context.Canceled), errors.Is(err, syscall.EPIPE), errors.Is(err, syscall.ECONNRESET),
+		msg == "client disconnected", msg == "http2: stream closed": // HTTP/2's, as Connect tells them
+		return connect.NewError(connect.CodeCanceled, msg).WithCause(err)
 	}
 	switch ctxErr := r.Context().Err(); {
 	case errors.Is(ctxErr, context.Canceled):

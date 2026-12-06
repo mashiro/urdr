@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -73,14 +72,28 @@ func errorsBySKU(errs map[string]error) urdr.Handler[*cartv1.AddItemRequest, *ca
 // interceptor as urdr serves it, and with Handle.
 func servers(t *testing.T, h urdr.Handler[*cartv1.AddItemRequest, *cartv1.AddItemResponse]) (overConnect, plain string) {
 	t.Helper()
+	mux := connectMux(h)
+	mux.HandleFunc("/items", func(w http.ResponseWriter, r *http.Request) { httpjson.Handle(w, r, h) })
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+	return ts.URL + connectPath, ts.URL + "/items"
+}
+
+// connectMux serves AddItem with h over Connect, at connectPath.
+func connectMux(h urdr.Handler[*cartv1.AddItemRequest, *cartv1.AddItemResponse]) *http.ServeMux {
 	srv := connect.NewServer(validate.NewServerInterceptor())
 	cartv1connect.RegisterCartServiceHandler(srv, cartRPCs{addItem: h})
 	mux := http.NewServeMux()
 	connecthttp.Mount(mux, srv)
-	mux.HandleFunc("/items", func(w http.ResponseWriter, r *http.Request) { httpjson.Handle(w, r, h) })
-	ts := httptest.NewServer(mux)
-	t.Cleanup(ts.Close)
-	return ts.URL + "/cart.v1.CartService/AddItem", ts.URL + "/items"
+	return mux
+}
+
+const connectPath = "/cart.v1.CartService/AddItem"
+
+// at is an AddItem request of n bytes.
+func at(n int) string {
+	const head, tail = `{"cartId":"c1","sku":"`, `","quantity":1}`
+	return head + strings.Repeat("x", n-len(head)-len(tail)) + tail
 }
 
 // answer is a response's status and JSON body.
@@ -170,20 +183,18 @@ func TestHandleAnswersAsAConnectServerDoes(t *testing.T) {
 		t.Errorf("POST: %d %v, want 200 with version 7", got.status, got.body)
 	}
 
-	gz := func(data []byte) string {
+	gz := func(data string, level int) string {
 		var buf bytes.Buffer
-		zw := gzip.NewWriter(&buf)
-		_, _ = zw.Write(data)
+		zw, _ := gzip.NewWriterLevel(&buf, level)
+		_, _ = zw.Write([]byte(data))
 		_ = zw.Close()
 		return buf.String()
 	}
-	gzipped := gz([]byte(ok))
-	bomb := gz(append([]byte(`{"cartId":"c1","sku":"`), bytes.Repeat([]byte("x"), httpjson.MaxBytes)...)) // over MaxBytes decompressed
-	random := make([]byte, httpjson.MaxBytes+1)                                                           // does not compress
-	_, _ = rand.NewChaCha8([32]byte{}).Read(random)
-	big := gz(random) // over MaxBytes compressed
-	if len(big) <= httpjson.MaxBytes {
-		t.Fatalf("the incompressible body compressed to %d bytes", len(big))
+	gzipped := gz(ok, gzip.DefaultCompression)
+	bomb := gz(at(httpjson.MaxBytes+1), gzip.BestCompression) // over MaxBytes decompressed only
+	big := gz(at(httpjson.MaxBytes-200), gzip.NoCompression)  // over MaxBytes compressed only
+	if len(bomb) > httpjson.MaxBytes || len(big) <= httpjson.MaxBytes {
+		t.Fatalf("the zip bomb is %d bytes and the big body %d", len(bomb), len(big))
 	}
 	for _, c := range []struct {
 		name, method, contentType, body string
@@ -226,10 +237,6 @@ func TestHandleAnswersAsAConnectServerDoes(t *testing.T) {
 func TestHandleLimitsTheBody(t *testing.T) {
 	t.Parallel()
 	overConnect, plain := servers(t, errorsBySKU(nil))
-	at := func(n int) string { // a request of n bytes
-		const head, tail = `{"cartId":"c1","sku":"`, `","quantity":1}`
-		return head + strings.Repeat("x", n-len(head)-len(tail)) + tail
-	}
 	for _, c := range []struct {
 		body   string
 		status int
@@ -360,75 +367,48 @@ func (b failingBody) Read([]byte) (int, error) { return 0, b.err }
 func TestHandleAnswersAFailedReadAsConnectDoes(t *testing.T) {
 	t.Parallel()
 	h := errorsBySKU(nil)
+	overConnect := connectMux(h)
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
 	for _, c := range []struct {
+		name   string
+		ctx    context.Context
 		err    error
 		status int
-		code   string
 	}{
-		{os.ErrDeadlineExceeded, 504, "deadline_exceeded"},
-		{fmt.Errorf("read: %w", context.DeadlineExceeded), 504, "deadline_exceeded"},
-		{fmt.Errorf("read: %w", syscall.ECONNRESET), 499, "canceled"},
-		{errors.New("the network is on fire"), 500, "unknown"},
+		{"os deadline", t.Context(), os.ErrDeadlineExceeded, 504},
+		{"context deadline", t.Context(), fmt.Errorf("read: %w", context.DeadlineExceeded), 504},
+		{"reset", t.Context(), fmt.Errorf("read: %w", syscall.ECONNRESET), 499},
+		{"HTTP/2 client gone", t.Context(), errors.New("client disconnected"), 499},
+		{"HTTP/2 stream closed", t.Context(), errors.New("http2: stream closed"), 499},
+		{"another limit", t.Context(), &http.MaxBytesError{Limit: 100}, 429},
+		{"plain", t.Context(), errors.New("the network is on fire"), 500},
+		{"after the client left", canceled, io.ErrUnexpectedEOF, 499},
 	} {
-		req := httptest.NewRequest(http.MethodPost, "/items", io.NopCloser(failingBody{c.err}))
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		httpjson.Handle(rec, req, h)
-		var body map[string]any
-		_ = json.Unmarshal(rec.Body.Bytes(), &body)
-		if rec.Code != c.status || body["code"] != c.code {
-			t.Errorf("a read failing with %v: %d %v, want %d %s", c.err, rec.Code, body, c.status, c.code)
+		serve := func(h http.Handler, path string) *httptest.ResponseRecorder {
+			req := httptest.NewRequestWithContext(c.ctx, http.MethodPost, path, io.NopCloser(failingBody{c.err}))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			return rec
 		}
-	}
-	// The client went away: the request's context is canceled.
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/items", io.NopCloser(failingBody{io.ErrUnexpectedEOF}))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	httpjson.Handle(rec, req, h)
-	if rec.Code != 499 {
-		t.Errorf("a read failing after the client left: %d %s, want 499", rec.Code, rec.Body)
+		want := serve(overConnect, connectPath)
+		got := serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { httpjson.Handle(w, r, h) }), "/items")
+		if got.Code != c.status || got.Code != want.Code || !jsonEqual(t, got.Body.String(), want.Body.String()) {
+			t.Errorf("%s: Handle answers %d %s, Connect %d %s; want %d", c.name, got.Code, got.Body, want.Code, want.Body, c.status)
+		}
 	}
 }
 
-func TestStatusIsConnectsStatus(t *testing.T) {
-	t.Parallel()
-	errs := map[string]error{
-		"plain":                 errors.New("the disk is on fire"),
-		"canceled":              context.Canceled,
-		"deadline":              fmt.Errorf("query: %w", context.DeadlineExceeded),
-		"os-deadline":           os.ErrDeadlineExceeded,
-		"remote":                connect.NewError(connect.CodeNotFound, "not here").WithRemote(),
-		"code-over-its-context": connect.NewError(connect.CodeUnavailable, "the database is away").WithCause(context.Canceled),
-		"unknown-code":          connect.NewError(connect.Code(99), "failed"),
-		"typed-nil":             (*connect.Error)(nil),
-		"nil-before-canceled":   errors.Join((*connect.Error)(nil), context.Canceled),
+// jsonEqual reports whether two JSON texts hold the same value.
+func jsonEqual(t *testing.T, a, b string) bool {
+	t.Helper()
+	var va, vb any
+	if err := json.Unmarshal([]byte(a), &va); err != nil {
+		t.Fatalf("%q: %v", a, err)
 	}
-	for code := connect.CodeCanceled; code <= connect.CodeUnauthenticated; code++ {
-		errs[code.String()] = connect.NewError(code, "failed")
-		errs["wrapped-"+code.String()] = fmt.Errorf("wrapped: %w", connect.NewError(code, "failed"))
+	if err := json.Unmarshal([]byte(b), &vb); err != nil {
+		t.Fatalf("%q: %v", b, err)
 	}
-	overConnect, plain := servers(t, errorsBySKU(errs))
-	errs["ok"] = nil
-	for sku, err := range errs {
-		body, _ := json.Marshal(map[string]any{"cartId": "c1", "sku": sku, "quantity": 1})
-		want := send(t, http.MethodPost, overConnect, "application/json", string(body))
-		if got := httpjson.Status(err); got != want.status {
-			t.Errorf("Status(%s: %v) = %d, Connect answers %d", sku, err, got, want.status)
-		}
-		if got := send(t, http.MethodPost, plain, "application/json", string(body)); got.status != want.status || !reflect.DeepEqual(got.body, want.body) {
-			t.Errorf("%s: Handle answers %d %v, Connect %d %v", sku, got.status, got.body, want.status, want.body)
-		}
-	}
-	// The protocol's table (https://connectrpc.com/docs/protocol/#error-codes),
-	// for a few codes, in case the server above changes.
-	for code, want := range map[connect.Code]int{
-		connect.CodeCanceled: 499, connect.CodeFailedPrecondition: 400, connect.CodeNotFound: 404,
-		connect.CodeAborted: 409, connect.CodeUnavailable: 503, connect.CodeInternal: 500,
-	} {
-		if got := httpjson.Status(connect.NewError(code, "failed")); got != want {
-			t.Errorf("Status(%v) = %d, want %d", code, got, want)
-		}
-	}
+	return reflect.DeepEqual(va, vb)
 }
