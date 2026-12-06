@@ -76,14 +76,16 @@ func (s *Store) readAfter(ctx context.Context, q Querier, seq int64, limit int) 
 
 // readVersioned is readAfter that also returns the version of the
 // projection's tables, or nil when none is recorded, as the statement
-// that reads the events sees it: each row carries it, so that it costs
-// no statement of its own. It is nil too when there is no event.
+// that reads the events sees it: each row carries it, joined from the
+// one row that records it, so that it costs no statement of its own. It
+// is nil too when there is no event.
 func (s *Store) readVersioned(ctx context.Context, q Querier, projection string, seq int64, limit int) ([]store.Record, []int64, *store.ProjectionVersion, error) {
 	rows, err := s.query(ctx, q, `
-		SELECT (SELECT v.version FROM urdr_projection_versions v WHERE v.name = ?),
-		       (SELECT v.digest FROM urdr_projection_versions v WHERE v.name = ?),
-		       seq, `+recordColumns+`
-		FROM urdr_events WHERE seq > ? ORDER BY seq LIMIT ?`, projection, projection, seq, limit)
+		SELECT v.tables_version, v.tables_digest, seq, `+recordColumns+`
+		FROM urdr_events
+		LEFT JOIN (SELECT version AS tables_version, digest AS tables_digest
+		           FROM urdr_projection_versions WHERE name = ?) v ON TRUE
+		WHERE seq > ? ORDER BY seq LIMIT ?`, projection, seq, limit)
 	if err != nil {
 		return nil, nil, nil, err
 	}
