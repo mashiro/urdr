@@ -2,6 +2,7 @@ package httpjson_test
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -83,10 +84,11 @@ func servers(t *testing.T, h urdr.Handler[*cartv1.AddItemRequest, *cartv1.AddIte
 // answer is a response's status and JSON body.
 type answer struct {
 	status int
+	allow  string
 	body   map[string]any
 }
 
-func send(t *testing.T, method, url, contentType, body string) answer {
+func send(t *testing.T, method, url, contentType, body string, header ...string) answer {
 	t.Helper()
 	req, err := http.NewRequest(method, url, strings.NewReader(body))
 	if err != nil {
@@ -94,6 +96,9 @@ func send(t *testing.T, method, url, contentType, body string) answer {
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
+	}
+	for i := 0; i+1 < len(header); i += 2 {
+		req.Header.Set(header[i], header[i+1])
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -104,7 +109,7 @@ func send(t *testing.T, method, url, contentType, body string) answer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := answer{status: res.StatusCode}
+	a := answer{status: res.StatusCode, allow: res.Header.Get("Allow")}
 	if len(b) > 0 {
 		if err := json.Unmarshal(b, &a.body); err != nil {
 			t.Fatalf("%s %s: body %q is not JSON: %v", method, url, b, err)
@@ -153,39 +158,72 @@ func TestHandleAnswersAsAConnectServerDoes(t *testing.T) {
 			t.Errorf("%s: Handle answers %d %v, Connect %d %v", body, got.status, got.body, want.status, want.body)
 			continue
 		}
-		// The text of a malformed body's error is each decoder's own.
-		if strings.HasPrefix(body, `{"cartId":"c1","sku":"ok","quantity":"`) || body == `{"cartId":` || body == "" {
-			if got.body["code"] != want.body["code"] {
-				t.Errorf("%s: Handle answers %v, Connect %v", body, got.body, want.body)
-			}
-			continue
-		}
 		if !reflect.DeepEqual(got.body, want.body) {
 			t.Errorf("%s: Handle answers %v, Connect %v", body, got.body, want.body)
 		}
 	}
 
-	// Another content type is refused, as Connect does.
-	for _, ct := range []string{"text/plain", "application/x-www-form-urlencoded", ""} {
-		want := send(t, http.MethodPost, overConnect, ct, `{"cartId":"c1","sku":"ok","quantity":1}`)
-		got := send(t, http.MethodPost, plain, ct, `{"cartId":"c1","sku":"ok","quantity":1}`)
-		if got.status != http.StatusUnsupportedMediaType || want.status != got.status {
-			t.Errorf("POST as %q: Handle answers %d, Connect %d, want 415", ct, got.status, want.status)
+	ok := `{"cartId":"c1","sku":"ok","quantity":1}`
+	if got := send(t, http.MethodPost, plain, "application/json", ok); got.status != http.StatusOK || !reflect.DeepEqual(got.body, map[string]any{"version": "7"}) {
+		t.Errorf("POST: %d %v, want 200 with version 7", got.status, got.body)
+	}
+
+	var gzipped bytes.Buffer
+	zw := gzip.NewWriter(&gzipped)
+	_, _ = zw.Write([]byte(ok))
+	_ = zw.Close()
+	for _, c := range []struct {
+		name, method, contentType, body string
+		header                          []string
+		status                          int
+	}{
+		// Another content type is refused, so that a page of another site
+		// cannot send one without a preflight.
+		{"text", http.MethodPost, "text/plain", ok, nil, 415},
+		{"form", http.MethodPost, "application/x-www-form-urlencoded", ok, nil, 415},
+		{"no type", http.MethodPost, "", ok, nil, 415},
+		{"latin-1", http.MethodPost, "application/json; charset=iso-8859-1", ok, nil, 415},
+		{"another parameter", http.MethodPost, "application/json; foo=bar", ok, nil, 415},
+		{"utf-8", http.MethodPost, "application/json; charset=UTF-8", ok, nil, 200},
+		// A command answers no other method.
+		{"GET", http.MethodGet, "", "", nil, 405},
+		{"HEAD", http.MethodHead, "", "", nil, 405},
+		{"PUT", http.MethodPut, "application/json", ok, nil, 405},
+		// A compressed body.
+		{"gzip", http.MethodPost, "application/json", gzipped.String(), []string{"Content-Encoding", "gzip"}, 200},
+		{"brotli", http.MethodPost, "application/json", ok, []string{"Content-Encoding", "br"}, 501},
+	} {
+		want := send(t, c.method, overConnect, c.contentType, c.body, c.header...)
+		got := send(t, c.method, plain, c.contentType, c.body, c.header...)
+		if got.status != c.status || want.status != got.status || want.allow != got.allow || !reflect.DeepEqual(got.body, want.body) {
+			t.Errorf("%s: Handle answers %d %q %v, Connect %d %q %v; want %d", c.name, got.status, got.allow, got.body, want.status, want.allow, want.body, c.status)
 		}
 	}
-	got := send(t, http.MethodPost, plain, "application/json; charset=utf-8", `{"cartId":"c1","sku":"ok","quantity":1}`)
-	if got.status != http.StatusOK || got.body["version"] != "7" {
-		t.Errorf("POST as JSON with a charset: %d %v, want 200 with version 7", got.status, got.body)
+	// A body a framework's middleware decompressed, leaving the header.
+	if got := send(t, http.MethodPost, plain, "application/json", ok, "Content-Encoding", "gzip"); got.status != http.StatusOK {
+		t.Errorf("a decompressed body still marked gzip: %d %v, want 200", got.status, got.body)
 	}
 }
 
 func TestHandleLimitsTheBody(t *testing.T) {
 	t.Parallel()
-	_, plain := servers(t, errorsBySKU(nil))
-	body := `{"cartId":"c1","sku":"` + strings.Repeat("x", httpjson.MaxBytes) + `","quantity":1}`
-	got := send(t, http.MethodPost, plain, "application/json", body)
-	if got.status != http.StatusTooManyRequests || got.body["code"] != "resource_exhausted" {
-		t.Errorf("a body over MaxBytes: %d %v, want 429 resource_exhausted", got.status, got.body)
+	overConnect, plain := servers(t, errorsBySKU(nil))
+	at := func(n int) string { // a request of n bytes
+		const head, tail = `{"cartId":"c1","sku":"`, `","quantity":1}`
+		return head + strings.Repeat("x", n-len(head)-len(tail)) + tail
+	}
+	for _, c := range []struct {
+		body   string
+		status int
+	}{
+		{at(httpjson.MaxBytes), 200},
+		{at(httpjson.MaxBytes + 1), 429},
+	} {
+		want := send(t, http.MethodPost, overConnect, "application/json", c.body)
+		got := send(t, http.MethodPost, plain, "application/json", c.body)
+		if got.status != c.status || want.status != got.status || !reflect.DeepEqual(got.body, want.body) {
+			t.Errorf("a body of %d bytes: Handle answers %d %v, Connect %d %v; want %d", len(c.body), got.status, got.body, want.status, want.body, c.status)
+		}
 	}
 }
 
@@ -196,38 +234,75 @@ func TestHandleFillsTheRequestBeforeCheckingIt(t *testing.T) {
 		seen = r
 		return cartv1.AddItemResponse_builder{Version: 1}.Build(), nil
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/carts/{id}/items/{sku}", func(w http.ResponseWriter, r *http.Request) {
-		httpjson.Handle(w, r, h,
+	fill := func(r *http.Request) []func(*cartv1.AddItemRequest) {
+		return []func(*cartv1.AddItemRequest){
 			func(q *cartv1.AddItemRequest) { q.SetCartId(r.PathValue("id")) },
 			func(q *cartv1.AddItemRequest) { q.SetSku(r.PathValue("sku")) },
 			func(q *cartv1.AddItemRequest) {
 				if q.GetQuantity() == 0 {
 					q.SetQuantity(1)
 				}
-			})
+			},
+		}
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/carts/{id}/items/{sku}", func(w http.ResponseWriter, r *http.Request) {
+		httpjson.Handle(w, r, h, fill(r)...)
+	})
+	mux.HandleFunc("/query/{id}/items/{sku}", func(w http.ResponseWriter, r *http.Request) {
+		httpjson.HandleQuery(w, r, h, fill(r)...)
 	})
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
 
-	// A GET has no body: the fill functions make the whole request.
-	if got := send(t, http.MethodGet, ts.URL+"/carts/c1/items/apple", "", ""); got.status != http.StatusOK {
-		t.Fatalf("GET: %d %v, want 200", got.status, got.body)
+	// The path's fields fill in what the body leaves out, in order, and
+	// the rules are checked after: the empty body breaks them.
+	if got := send(t, http.MethodPost, ts.URL+"/carts/c1/items/apple", "application/json", `{}`); got.status != http.StatusOK {
+		t.Fatalf("POST: %d %v, want 200", got.status, got.body)
 	}
 	if seen.GetCartId() != "c1" || seen.GetSku() != "apple" || seen.GetQuantity() != 1 {
-		t.Errorf("GET made %v, want c1, apple, 1", seen)
+		t.Errorf("POST made %v, want c1, apple, 1", seen)
 	}
-	// The path's fields fill in what the body leaves out, in order.
 	if got := send(t, http.MethodPost, ts.URL+"/carts/c2/items/pear", "application/json", `{"quantity":3}`); got.status != http.StatusOK {
 		t.Fatalf("POST: %d %v, want 200", got.status, got.body)
 	}
 	if seen.GetCartId() != "c2" || seen.GetSku() != "pear" || seen.GetQuantity() != 3 {
 		t.Errorf("POST made %v, want c2, pear, 3", seen)
 	}
-	// The rules are checked on the filled request.
 	got := send(t, http.MethodPost, ts.URL+"/carts/c3/items/pear", "application/json", `{"quantity":-1}`)
 	if got.status != http.StatusBadRequest || got.body["code"] != "invalid_argument" {
 		t.Errorf("POST breaking a rule: %d %v, want 400 invalid_argument", got.status, got.body)
+	}
+
+	// A query answers GET, which has no body: the fill functions make the
+	// whole request.
+	seen = nil
+	if got := send(t, http.MethodGet, ts.URL+"/query/c4/items/plum", "", ""); got.status != http.StatusOK {
+		t.Fatalf("GET: %d %v, want 200", got.status, got.body)
+	}
+	if seen.GetCartId() != "c4" || seen.GetSku() != "plum" || seen.GetQuantity() != 1 {
+		t.Errorf("GET made %v, want c4, plum, 1", seen)
+	}
+	if got := send(t, http.MethodPost, ts.URL+"/query/c5/items/plum", "application/json", `{"quantity":2}`); got.status != http.StatusOK || seen.GetQuantity() != 2 {
+		t.Errorf("POST to a query: %d %v (made %v), want 200 with quantity 2", got.status, got.body, seen)
+	}
+	seen = nil
+	for _, c := range []struct {
+		method, body string
+		status       int
+		allow        string
+	}{
+		{http.MethodGet, `{"quantity":2}`, 415, ""},
+		{http.MethodHead, "", 405, "GET, POST"},
+		{http.MethodDelete, "", 405, "GET, POST"},
+	} {
+		got := send(t, c.method, ts.URL+"/query/c6/items/plum", "", c.body)
+		if got.status != c.status || got.allow != c.allow {
+			t.Errorf("%s to a query: %d (Allow %q), want %d (Allow %q)", c.method, got.status, got.allow, c.status, c.allow)
+		}
+	}
+	if seen != nil {
+		t.Errorf("a refused request was handled: %v", seen)
 	}
 }
 
@@ -248,17 +323,16 @@ func TestStatusIsConnectsStatus(t *testing.T) {
 		errs[code.String()] = connect.NewError(code, "failed")
 		errs["wrapped-"+code.String()] = fmt.Errorf("wrapped: %w", connect.NewError(code, "failed"))
 	}
-	overConnect, _ := servers(t, errorsBySKU(errs))
+	overConnect, plain := servers(t, errorsBySKU(errs))
 	errs["ok"] = nil
 	for sku, err := range errs {
 		body, _ := json.Marshal(map[string]any{"cartId": "c1", "sku": sku, "quantity": 1})
-		res, postErr := http.Post(overConnect, "application/json", bytes.NewReader(body))
-		if postErr != nil {
-			t.Fatal(postErr)
+		want := send(t, http.MethodPost, overConnect, "application/json", string(body))
+		if got := httpjson.Status(err); got != want.status {
+			t.Errorf("Status(%s: %v) = %d, Connect answers %d", sku, err, got, want.status)
 		}
-		_ = res.Body.Close()
-		if got := httpjson.Status(err); got != res.StatusCode {
-			t.Errorf("Status(%s: %v) = %d, Connect answers %d", sku, err, got, res.StatusCode)
+		if got := send(t, http.MethodPost, plain, "application/json", string(body)); got.status != want.status || !reflect.DeepEqual(got.body, want.body) {
+			t.Errorf("%s: Handle answers %d %v, Connect %d %v", sku, got.status, got.body, want.status, want.body)
 		}
 	}
 	// The protocol's table (https://connectrpc.com/docs/protocol/#error-codes),

@@ -3,11 +3,14 @@ package urdr_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect/v2"
@@ -116,7 +119,25 @@ func TestHTTPJSONAnswersCommandsAndQueriesAsConnectServingDoes(t *testing.T) {
 		plain, plainBody := post(plainSrv.URL+"/"+c.method, fmt.Sprintf(c.body, "p"))
 		overConnect, connectBody := post(connectSrv.URL+"/urdrtest.v1.AccountService/"+c.method, fmt.Sprintf(c.body, "c"))
 		if plain != c.want || overConnect != c.want {
-			t.Errorf("%s %s: plain %d %s, over Connect %d %s; want %d", c.method, c.body, plain, plainBody, overConnect, connectBody, c.want)
+			t.Errorf("%s %s: through httpjson %d %s, over Connect %d %s; want %d", c.method, c.body, plain, plainBody, overConnect, connectBody, c.want)
+		}
+		// The bodies are the same but for the accounts' names.
+		plainBody = strings.NewReplacer("p1", "c1", "p2", "c2").Replace(plainBody)
+		if !jsonEqual(t, plainBody, connectBody) {
+			t.Errorf("%s %s: through httpjson %s, over Connect %s", c.method, c.body, plainBody, connectBody)
 		}
 	}
+}
+
+// jsonEqual reports whether two JSON texts hold the same value.
+func jsonEqual(t *testing.T, a, b string) bool {
+	t.Helper()
+	var va, vb any
+	if err := json.Unmarshal([]byte(a), &va); err != nil {
+		t.Fatalf("%q: %v", a, err)
+	}
+	if err := json.Unmarshal([]byte(b), &vb); err != nil {
+		t.Fatalf("%q: %v", b, err)
+	}
+	return reflect.DeepEqual(va, vb)
 }

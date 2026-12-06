@@ -4,12 +4,15 @@
 // application whose domain urdr holds, apart from urdr itself.
 //
 // A command's Execute and a query's urdr.Handler are plain Go functions;
-// Handle reads the request message from the body, checks it, calls one
-// and writes its answer, and Status gives the HTTP status of an error for
-// a handler that does those steps itself.
+// Handle reads the request message from a POST's body, checks it, calls
+// one and writes its answer, HandleQuery does the same for a query that
+// may be read with GET too, and Status gives the HTTP status of an error
+// for a handler that does those steps itself.
 package httpjson
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -18,47 +21,91 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"strings"
 
 	"buf.build/go/protovalidate"
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connectproto"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr"
 )
 
-// MaxBytes is the largest request body Handle reads: Connect's default
-// limit on a message.
+// MaxBytes is the largest request message Handle reads, after
+// decompressing it: Connect's default limit on a message.
 const MaxBytes = 4 << 20
 
-// Handle answers an HTTP request with a command's or a query's handler
-// (urdr.Respond makes one of a command). It reads the request body as the
-// request message's JSON, as a Connect server does (protojson, unknown
-// fields ignored, at most MaxBytes; an empty body is not JSON), sets
-// fields with the fill functions in order (from the path, say), checks
-// the message against its protovalidate rules, calls h with the request's
-// context, and writes the response message's JSON with 200. A GET or HEAD
-// request has no body to read; any other must be sent as
-// application/json, or Handle answers 415, as Connect does, so that a
-// page of another site cannot send one without asking first (CORS). A
-// failure is answered with Status's status and Connect's JSON error
-// ({"code": "not_found", "message": "..."}), without the message where a
+// codec reads and writes messages as a Connect server does: protojson,
+// with unknown fields ignored when reading.
+var codec = connectproto.NewJSONCodec()
+
+// Handle answers a POST request with a command's or a query's handler
+// (urdr.Respond, or the generated Respond<Service><RPC>, makes one of a
+// command), as a Connect server answers the same request. It reads the
+// body as the request message's JSON (protojson, unknown fields ignored,
+// at most MaxBytes; gzip when Content-Encoding says so), sets fields with
+// the fill functions in order (from the path, say), checks the message
+// against its protovalidate rules, calls h with the request's context,
+// and writes the response message's JSON with 200. A failure is answered
+// with Status's status and Connect's JSON error ({"code": "not_found",
+// "message": "..."}, with its details), without the message where a
 // Connect server sends none: another service's error, and an error that
 // is not a *connect.Error.
+//
+// As Connect does, it answers another method 405, and a body sent as
+// anything but application/json (UTF-8) 415, so that a page of another
+// site cannot run a command without a CORS preflight. A query that may
+// also be read with GET is served with HandleQuery.
 func Handle[Q, R proto.Message](w http.ResponseWriter, r *http.Request, h urdr.Handler[Q, R], fill ...func(Q)) {
-	var zero Q
-	req := zero.ProtoReflect().Type().New().Interface().(Q)
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		if !isJSON(r.Header.Get("Content-Type")) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	handle(w, r, h, fill)
+}
+
+// HandleQuery is Handle for a query, which has no side effects: it
+// answers a GET request too, which has no body, the fill functions making
+// the whole request message (from the path and the query string, say).
+// A GET with a body is answered 415, and another method than GET and POST
+// 405. Serve no command with it: a page of another site can send a GET
+// without asking first.
+func HandleQuery[Q, R proto.Message](w http.ResponseWriter, r *http.Request, h urdr.Handler[Q, R], fill ...func(Q)) {
+	switch r.Method {
+	case http.MethodPost:
+		handle(w, r, h, fill)
+	case http.MethodGet:
+		if hasBody(r) {
 			w.WriteHeader(http.StatusUnsupportedMediaType)
 			return
 		}
-		if err := read(w, r, req); err != nil {
-			writeError(w, err)
-			return
-		}
+		respond(w, r, newMessage[Q](), h, fill)
+	default:
+		w.Header().Set("Allow", http.MethodGet+", "+http.MethodPost)
+		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
+}
+
+// handle answers a POST request: it reads the message from the body and
+// responds.
+func handle[Q, R proto.Message](w http.ResponseWriter, r *http.Request, h urdr.Handler[Q, R], fill []func(Q)) {
+	if !isJSON(r.Header.Get("Content-Type")) {
+		w.Header().Set("Accept-Post", "application/json")
+		w.WriteHeader(http.StatusUnsupportedMediaType)
+		return
+	}
+	req := newMessage[Q]()
+	if err := read(w, r, req); err != nil {
+		writeError(w, err)
+		return
+	}
+	respond(w, r, req, h, fill)
+}
+
+// respond fills and checks the request message, calls h and writes what
+// it answered.
+func respond[Q, R proto.Message](w http.ResponseWriter, r *http.Request, req Q, h urdr.Handler[Q, R], fill []func(Q)) {
 	for _, f := range fill {
 		f(req)
 	}
@@ -71,14 +118,31 @@ func Handle[Q, R proto.Message](w http.ResponseWriter, r *http.Request, h urdr.H
 		writeError(w, err)
 		return
 	}
-	body, err := protojson.Marshal(res)
-	if err != nil {
-		writeError(w, connect.NewError(connect.CodeInternal, "the response could not be marshaled").WithCause(err))
+	var body bytes.Buffer
+	if err := codec.MarshalWrite(r.Context(), &body, res); err != nil {
+		writeError(w, connect.Errorf(connect.CodeInternal, "marshal message: %s", err).WithCause(err))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(body)
+	_, _ = w.Write(body.Bytes())
+}
+
+// newMessage returns a new, empty message of the type Q points to.
+func newMessage[Q proto.Message]() Q {
+	var zero Q
+	return zero.ProtoReflect().Type().New().Interface().(Q)
+}
+
+// hasBody reports whether a request has a body, reading one byte when
+// its length is unknown, as Connect does for a GET.
+func hasBody(r *http.Request) bool {
+	if r.ContentLength >= 0 {
+		return r.ContentLength > 0
+	}
+	var b [1]byte
+	n, _ := r.Body.Read(b[:])
+	return n > 0
 }
 
 // Status returns the HTTP status code for an error that a command's
@@ -164,28 +228,72 @@ func httpStatus(code connect.Code) int {
 	return http.StatusInternalServerError
 }
 
-// isJSON reports whether a Content-Type header names JSON.
+// isJSON reports whether a Content-Type header names JSON as Connect
+// takes it: application/json, with no parameter but a UTF-8 charset.
 func isJSON(contentType string) bool {
-	t, _, err := mime.ParseMediaType(contentType)
-	return err == nil && t == "application/json"
+	t, params, err := mime.ParseMediaType(contentType)
+	if err != nil || t != "application/json" {
+		return false
+	}
+	for name, value := range params {
+		if name != "charset" || !strings.EqualFold(value, "utf-8") {
+			return false
+		}
+	}
+	return true
 }
 
-// read reads the request body into the message.
+// read reads the request body into the message, as a Connect server
+// reads a unary request's.
 func read(w http.ResponseWriter, r *http.Request, msg proto.Message) error {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxBytes))
-	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-		return connect.Errorf(connect.CodeResourceExhausted, "the request body is larger than %d bytes", MaxBytes)
+	var body io.Reader = http.MaxBytesReader(w, r.Body, MaxBytes)
+	gzipped := false
+	switch encoding := r.Header.Get("Content-Encoding"); encoding {
+	case "", "identity":
+	case "gzip":
+		gzipped = true
+	default:
+		return connect.Errorf(connect.CodeUnimplemented, "unknown compression %q: supported encodings are gzip", encoding)
 	}
+	data, err := io.ReadAll(body)
 	if err != nil {
-		return err
+		return readFailure(r, err)
 	}
-	if len(body) == 0 {
-		return connect.NewError(connect.CodeInvalidArgument, "the request body is empty, not the message's JSON")
+	// A framework's middleware may have decompressed the body and left the
+	// header: JSON never begins with gzip's magic bytes.
+	if gzipped && bytes.HasPrefix(data, []byte{0x1f, 0x8b}) {
+		zr, err := gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return connect.Errorf(connect.CodeInvalidArgument, "decompress message: %s", err).WithCause(err)
+		}
+		data, err = io.ReadAll(io.LimitReader(zr, MaxBytes+1))
+		if err != nil {
+			return connect.Errorf(connect.CodeInvalidArgument, "decompress message: %s", err).WithCause(err)
+		}
+		if len(data) > MaxBytes {
+			return connect.Errorf(connect.CodeResourceExhausted, "message is larger than configured max %d", MaxBytes)
+		}
 	}
-	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, msg); err != nil {
-		return connect.NewError(connect.CodeInvalidArgument, "the request body is not the message's JSON: "+err.Error()).WithCause(err)
+	if err := codec.UnmarshalRead(r.Context(), bytes.NewReader(data), msg); err != nil {
+		return connect.Errorf(connect.CodeInvalidArgument, "unmarshal message: %s", err).WithCause(err)
 	}
 	return nil
+}
+
+// readFailure is a failure to read the request body, as Connect answers
+// it: a body over the limit is ResourceExhausted, one the client stopped
+// sending Canceled (or DeadlineExceeded), and any other Unknown.
+func readFailure(r *http.Request, err error) error {
+	if mbe, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		return connect.Errorf(connect.CodeResourceExhausted, "message is larger than configured max %d", mbe.Limit)
+	}
+	switch ctxErr := r.Context().Err(); {
+	case errors.Is(ctxErr, context.Canceled):
+		return connect.NewError(connect.CodeCanceled, err.Error()).WithCause(err)
+	case errors.Is(ctxErr, context.DeadlineExceeded):
+		return connect.NewError(connect.CodeDeadlineExceeded, err.Error()).WithCause(err)
+	}
+	return connect.Errorf(connect.CodeUnknown, "read message: %s", err).WithCause(err)
 }
 
 // writeError answers with the error as a Connect server does: the status
@@ -218,13 +326,16 @@ type wireDetail struct {
 	Debug json.RawMessage `json:"debug,omitempty"`
 }
 
+// newWireDetail is the detail as the Connect protocol's JSON error holds
+// it.
 func newWireDetail(d *connect.ErrorDetail) wireDetail {
 	wire := wireDetail{Type: d.Type, Value: base64.RawStdEncoding.EncodeToString(d.Value)}
 	if json.Valid(d.Debug) {
 		wire.Debug = d.Debug
 	} else if msg, err := connectproto.ErrorDetailToAny(d).UnmarshalNew(); err == nil {
-		if debug, err := protojson.Marshal(msg); err == nil {
-			wire.Debug = debug
+		var debug bytes.Buffer
+		if err := codec.MarshalWrite(context.Background(), &debug, msg); err == nil {
+			wire.Debug = debug.Bytes()
 		}
 	}
 	return wire
