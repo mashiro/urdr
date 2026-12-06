@@ -2067,8 +2067,9 @@ message's JSON (protojson, unknown fields ignored, at most
 body marked gzip that is not is read as it is, for a framework's
 middleware that decompressed it), sets fields with the fill functions
 (from the path, say), checks the protovalidate rules, calls the handler
-with the request's context, and writes the response's JSON, or Connect's JSON error (`{"code": "not_found",
-"message": "..."}`, with the details) with its status. As Connect does,
+with the request's context, and writes the response's JSON, or
+Connect's JSON error (`{"code": "not_found", "message": "..."}`, with
+the details) with its status. As Connect does,
 it answers another method 405 and a body sent as anything but
 `application/json` 415, so that a page of another site cannot run a
 command without a CORS preflight. `httpjson.HandleQuery` is the same for
