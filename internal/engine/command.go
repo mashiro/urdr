@@ -117,8 +117,10 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 	// checks each stream's version, so a decision with events for every
 	// stream is refused when one has moved on, and decided again on what
 	// the database holds. What appending does not check is decided again
-	// on the database's state before it counts: a rejection, a stream
-	// left without an event, and a version other than the one expected.
+	// on the database's state before it counts: a handler's error, a
+	// stream left without an event, a version other than the one
+	// expected, and a stream deleted since. Each happens once at most, as
+	// fresh stays set.
 	fresh := false
 	for attempt := 1; attempt <= e.MaxAttempts; attempt++ {
 		state, versions, cached, err := c.Fold(ctx, c.Streams, nil, fresh)
@@ -135,7 +137,8 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 		}
 		events, next, err := c.Decide(ctx, state)
 		if err != nil {
-			if cached && IsDecision(Rejection(err).Code()) {
+			// Any error, a retried one too, may come of the stale state.
+			if cached && ctx.Err() == nil {
 				fresh = true
 				attempt--
 				continue
@@ -187,6 +190,12 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 			continue
 		case errors.Is(err, store.ErrDuplicateCommand):
 			return replayRecorded(ctx, e, c)
+		case errors.Is(err, store.ErrDeleted) && cached:
+			// Kept from before the stream was deleted: decided again on
+			// what the database holds, which may expect another version.
+			attempt--
+			fresh = true
+			continue
 		case errors.Is(err, store.ErrDeleted):
 			return reject(ctx, e, c, connect.NewError(connect.CodeFailedPrecondition, "a stream of the command was deleted"))
 		case err != nil && e.Store.IsUniqueViolation(err):

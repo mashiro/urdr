@@ -164,7 +164,7 @@ func (s *Stream[S, E]) foldAt(ctx context.Context, id string, upTo uint64, fresh
 			return state, version, true, err
 		}
 	}
-	state, version, err = s.fold(ctx, id, upTo)
+	state, version, err = s.foldKeeping(ctx, id, upTo, fresh)
 	return state, version, false, err
 }
 
@@ -192,9 +192,16 @@ func (s *Stream[S, E]) foldEvents(id string, events [][]byte) (S, uint64, error)
 
 // fold builds a stream's state up to and including version upTo (every
 // event when upTo is 0), from its latest snapshot when there is one,
-// returning the state and its version. The latest state's events are kept
-// in memory, when the App keeps the stream type's.
+// returning the state and its version.
 func (s *Stream[S, E]) fold(ctx context.Context, id string, upTo uint64) (S, uint64, error) {
+	return s.foldKeeping(ctx, id, upTo, false)
+}
+
+// foldKeeping is fold, which also has the App keep the latest state's
+// events, when it keeps the stream type's and they are few enough: in
+// place of the ones kept with replace, for a state read again because
+// those may be wrong, or else unless more are kept.
+func (s *Stream[S, E]) foldKeeping(ctx context.Context, id string, upTo uint64, replace bool) (S, uint64, error) {
 	var state S
 	var version uint64
 	ref := s.ref(id)
@@ -217,9 +224,10 @@ func (s *Stream[S, E]) fold(ctx context.Context, id string, upTo uint64) (S, uin
 		r.Before = upTo + 1
 	}
 	var kept [][]byte
+	var size int64
 	keep := upTo == 0 && s.cacheable()
 	// Each event is applied as it is read, so a long stream is not held in
-	// memory, unless it is kept.
+	// memory: one too long to keep is not.
 	for r, err := range st.Load(ctx, ref, r) {
 		if err != nil {
 			return state, 0, err
@@ -232,10 +240,14 @@ func (s *Stream[S, E]) fold(ctx context.Context, id string, upTo uint64) (S, uin
 		version = r.Version
 		if keep {
 			kept = append(kept, r.Data)
+			size += int64(len(r.Data))
+			if !s.app.cache.fits(size) {
+				keep, kept = false, nil
+			}
 		}
 	}
 	if keep && uint64(len(kept)) == version {
-		s.app.cache.put(ref, kept)
+		s.app.cache.put(ref, kept, replace)
 	}
 	return state, version, nil
 }
@@ -244,7 +256,7 @@ func (s *Stream[S, E]) fold(ctx context.Context, id string, upTo uint64) (S, uin
 // whose id a command just made up, so that the command does not read it.
 func (s *Stream[S, E]) seed(id string) {
 	if s.cacheable() {
-		s.app.cache.put(s.ref(id), nil)
+		s.app.cache.put(s.ref(id), nil, false)
 	}
 }
 

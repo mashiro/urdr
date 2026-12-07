@@ -58,9 +58,9 @@ the background work has caught up.
   them without reading the stream. They may be behind the database when
   another process appended since: the append's version check refuses such
   a decision and the command is decided again on the database's events. A
-  rejection, a stream left without an event and a version other than the
-  one expected are what the append does not check, so they count only once
-  decided on the database's events. Nothing kept is needed by another
+  handler's error, a stream left without an event, a version other than
+  the one expected and a stream deleted since are what the append does not
+  check, so they count only once decided on the database's events. Nothing kept is needed by another
   process.
 - **Handlers only decide**: a handler decides events from the state and the
   command; it does not call external services. This is what makes

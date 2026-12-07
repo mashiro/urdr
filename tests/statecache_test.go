@@ -3,6 +3,7 @@ package urdr_test
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 
 	"connectrpc.com/connect/v2"
@@ -181,5 +182,123 @@ func TestACommandOnADeletedStreamIsRefused(t *testing.T) {
 		if connect.CodeOf(err) != connect.CodeFailedPrecondition {
 			t.Errorf("deposit on deleted %s: %v, want FailedPrecondition", id, err)
 		}
+	}
+}
+
+func TestAnErrorOnAStaleStateIsDecidedAgainOnTheDatabase(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.migrate(t)
+	// Fails, as an outage would, until the account is open: a retry must
+	// see the account another process opened.
+	needsOpen := urdr.NewCommand(f.accounts, (*testv1.NoopRequest).GetAccountId,
+		func(a Account, ctx context.Context, _ *testv1.NoopRequest) ([]*testv1.AccountEvent, error) {
+			if !a.Open {
+				return nil, connect.NewError(connect.CodeUnavailable, "not open yet")
+			}
+			return a.Deposit(ctx, testv1.DepositRequest_builder{Amount: 1}.Build())
+		})
+	other := f.anotherProcess()
+	req := testv1.NoopRequest_builder{AccountId: "1"}.Build()
+	if _, err := needsOpen.Execute(t.Context(), req); connect.CodeOf(err) != connect.CodeUnavailable {
+		t.Fatalf("before the account is open: %v, want Unavailable", err)
+	}
+	if _, err := other.open.Execute(t.Context(), openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	res, err := needsOpen.Execute(t.Context(), req)
+	if err != nil {
+		t.Fatalf("after another process opened the account: %v", err)
+	}
+	if res.Version != 2 {
+		t.Errorf("version %d, want 2", res.Version)
+	}
+}
+
+func TestAStaleStateIsNotALostRace(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, urdr.WithMaxAttempts(1))
+	f.migrate(t)
+	other := f.anotherProcess()
+	deposit(t, f, "1", 10)
+	deposit(t, other, "1", 5)
+	// One attempt is all there is, and the stale state does not use it.
+	if res := deposit(t, f, "1", 1); res.Version != 3 || res.State.Balance != 16 {
+		t.Errorf("version %d, balance %d; want 3 and 16", res.Version, res.State.Balance)
+	}
+}
+
+func TestACommandOnTwoStreamsKeepsBothAndChecksTheOneWithoutEvents(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.migrate(t)
+	move := newTransfer(f)
+	other := f.anotherProcess()
+	deposit(t, f, "a", 10)
+	deposit(t, f, "b", 10)
+	res, err := move.Execute(t.Context(), transferReq("a", "b", 3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Versions[0] != 2 || res.Versions[1] != 2 {
+		t.Fatalf("versions %v, want [2 2]", res.Versions)
+	}
+	// Both streams' events were kept: another process's deposit to b is
+	// found when appending to both.
+	deposit(t, other, "b", 100)
+	res, err = move.Execute(t.Context(), transferReq("a", "b", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Versions[0] != 3 || res.Versions[1] != 4 || res.State.B.Balance != 114 {
+		t.Errorf("versions %v, b's balance %d; want [3 4] and 114", res.Versions, res.State.B.Balance)
+	}
+	// In a third process, a command deciding events for a only is decided
+	// on b's state in the database, which another process changed after
+	// this one kept it.
+	third := f.anotherProcess()
+	onlyA := urdr.NewCommand2(third.accounts, (*testv1.TransferRequest).GetFromId, third.accounts, (*testv1.TransferRequest).GetToId,
+		func(s urdr.Both[Account, Account], ctx context.Context, cmd *testv1.TransferRequest) ([]*testv1.AccountEvent, []*testv1.AccountEvent, error) {
+			if s.B.Balance < 1000 {
+				return nil, nil, connect.NewError(connect.CodeFailedPrecondition, "b is too poor")
+			}
+			withdrawn, err := s.A.Withdraw(ctx, testv1.WithdrawRequest_builder{Amount: cmd.GetAmount()}.Build())
+			return withdrawn, nil, err
+		})
+	deposit(t, third, "a", 1)
+	deposit(t, third, "b", 1)
+	deposit(t, other, "b", 1000)
+	res, err = onlyA.Execute(t.Context(), testv1.TransferRequest_builder{FromId: "a", ToId: "b", Amount: 1}.Build())
+	if err != nil {
+		t.Fatalf("decided on b's stale state: %v", err)
+	}
+	if res.Versions[0] != 5 || res.Versions[1] != 6 {
+		t.Errorf("versions %v, want [5 6]", res.Versions)
+	}
+}
+
+func TestConcurrentCommandsOnAKeptStreamAddUp(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.migrate(t)
+	deposit(t, f, "1", 1)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 5 {
+				if _, err := f.deposit.Execute(t.Context(), testv1.DepositRequest_builder{AccountId: "1", Amount: 1}.Build()); err != nil &&
+					connect.CodeOf(err) != connect.CodeAborted {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	res := deposit(t, f, "1", 1)
+	if res.State.Balance != int64(res.Version) {
+		t.Errorf("version %d has balance %d", res.Version, res.State.Balance)
+	}
+	if b := f.balance(t, "1"); b != res.State.Balance {
+		t.Errorf("balance projected = %d, the state's %d", b, res.State.Balance)
 	}
 }

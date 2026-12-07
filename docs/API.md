@@ -2590,9 +2590,10 @@ memory (`WithStateCache`): the streams commands used last, without those
 of a stream type with `SnapshotEvery`. Another process may have appended
 since; the append then fails on the stream's version, and the command is
 decided again on the database's events, as after a lost race. A
-rejection, a stream left without an event and a version other than
-`WithExpectedVersion`'s are decided again on the database's events
-before they count, so a stale state never decides them. Each process
+handler's error, a stream left without an event, a version other than
+`WithExpectedVersion`'s and a stream deleted since are decided again on
+the database's events before they count, so a stale state never decides
+them. Each process
 keeps its own; with several processes writing to the same streams, more
 commands are decided twice.
 

@@ -21,9 +21,10 @@ const defaultStateCache = 64 << 20
 // the database. A command decided on it is still checked: appending its
 // events fails when the stream has moved on, and the command is decided
 // again on what the database holds, as when another command appended
-// first. A command that rejects, decides no event for a stream, or finds
-// its stream at another version than WithExpectedVersion's is decided
-// again on the database's state before that counts.
+// first. A command whose handler fails, that decides no event for a
+// stream, that finds its stream at another version than
+// WithExpectedVersion's, or whose stream was deleted, is decided again on
+// the database's state before that counts.
 func WithStateCache(bytes int64) Option {
 	return func(a *App) { a.cache = newStateCache(bytes) }
 }
@@ -88,18 +89,24 @@ func (c *stateCache) get(ref store.StreamRef) ([][]byte, bool) {
 }
 
 // put keeps a stream's events from the first to the last, read from the
-// database, unless more of them are kept already. The cache owns events
-// from then on.
-func (c *stateCache) put(ref store.StreamRef, events [][]byte) {
+// database: in place of the ones kept with replace, or else unless more of
+// them are kept already. The cache owns events from then on.
+func (c *stateCache) put(ref store.StreamRef, events [][]byte, replace bool) {
 	if c == nil {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if el, ok := c.streams[ref]; ok && el.Value.(*cachedStream).version() >= uint64(len(events)) {
+	if el, ok := c.streams[ref]; ok && !replace && el.Value.(*cachedStream).version() >= uint64(len(events)) {
 		return
 	}
 	c.set(newCachedStream(ref, events))
+}
+
+// fits reports whether a stream whose events' data is size bytes may be
+// kept (see set).
+func (c *stateCache) fits(size int64) bool {
+	return c != nil && size <= c.limit/8
 }
 
 // appended adds the events a command appended to a stream, in version
