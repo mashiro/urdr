@@ -265,9 +265,11 @@ func (s *cartServer) RemoveItem(ctx context.Context, req *cartv1.RemoveItemReque
 }
 ```
 
-The command loads `cart-<id>`, runs the handler, appends with optimistic
-concurrency (re-deciding on a lost race), runs inline projections in the
-same transaction, and the response is built from its `urdr.Result[S]`:
+The command loads `cart-<id>` (from the events the App keeps in memory
+when it has them, `WithStateCache`), runs the handler, appends with
+optimistic concurrency (re-deciding on a lost race), runs inline
+projections in the same transaction, and the response is built from its
+`urdr.Result[S]`:
 `Type` and `ID` (the stream, named as in `Envelope`), `Version`, `Position`
 and the new `State`.
 
@@ -1593,7 +1595,7 @@ Spans:
 
 | Span | Where it sits | Attributes |
 | --- | --- | --- |
-| `urdr.command <message>` | inside the request (or reaction) that ran it | `urdr.command`, `urdr.stream`, `urdr.outcome` (`accepted`, `rejected`, `denied` for a denial by `WithAuthorization`, `replayed` for a command returning the outcome recorded for its id, `stale` for one refused because its stream was not at the version it expects, or the failure's code), `urdr.version`, `urdr.position`, `urdr.attempts` |
+| `urdr.command <message>` | inside the request (or reaction) that ran it | `urdr.command`, `urdr.stream`, `urdr.outcome` (`accepted`, `rejected`, `denied` for a denial by `WithAuthorization`, `replayed` for a command returning the outcome recorded for its id, `stale` for one refused because its stream was not at the version it expects, or the failure's code), `urdr.version`, `urdr.position`, `urdr.attempts`, `urdr.cached` (decided on the events the App keeps in memory, `WithStateCache`) |
 | `urdr.react <reactor>` | one per event of the stream types a reactor has a handler for, a child of the command that appended it, linked to the round that ran it (`urdr.advance`) or to the `urdr.retry` that ran it again | `urdr.reactor`, `urdr.partition` (of a reactor in partitions), `urdr.stream`, `urdr.event`, `urdr.position` |
 | `urdr.step <reactor>` | one per call of a reaction's step (`urdr.Step`, `urdr.StepResult`), inside its `urdr.react`, in the span the handler called it in; the statements that read the event's steps and that record the step are its children, and what `fn` does is inside it. The step's name, which can hold an id (`"ship/"+id`), is an attribute, not part of the span's name | `urdr.reactor`, `urdr.step` (the step's name), `urdr.outcome` (`ran` when it called `fn`, whose error fails the span, or `replayed` when it returned what was recorded without calling it) |
 | `urdr.scheduled <message>` | a child of the reaction that scheduled it, linked to the `urdr.schedule` that ran it | `urdr.command` |
@@ -2579,8 +2581,21 @@ Options on `urdr.New`, each with a default:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `urdr.WithMaxAttempts(n)` | 5 | Decisions per command before `Aborted` (at least 1) |
+| `urdr.WithMaxAttempts(n)` | 5 | Decisions per command before `Aborted` (at least 1; one made again on stale kept events does not count) |
 | `urdr.WithCommandIDRetention(d)` | forever | How long command ids' outcomes are kept |
+| `urdr.WithStateCache(bytes)` | 64 MiB | Streams' events kept in memory for commands (0 keeps none) |
+
+A command builds its stream's state from the events the App keeps in
+memory (`WithStateCache`): the streams commands used last, without those
+of a stream type with `SnapshotEvery`. Another process may have appended
+since; the append then fails on the stream's version, and the command is
+decided again on the database's events, as after a lost race. A
+handler's error, a stream left without an event, a version other than
+`WithExpectedVersion`'s and a stream deleted since are decided again on
+the database's events before they count, so a stale state never decides
+them. Each process
+keeps its own; with several processes writing to the same streams, more
+commands are decided twice.
 
 ### Testing
 
@@ -2728,7 +2743,7 @@ with `coord/redis`; `publish`, publishing the events to a broker, with
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `Procedures`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options; `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `ExecuteWith`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `OnBatch`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor` (`Err`, `SkipFailed`, `Skipped`, `Retry`, `Pause`, `Resume`), `WithPartitions`, `WithGiveUpAfter`, `WithNewEventsOnly`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`, `Step`, `StepResult`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose`, `Authorized`; `Relay` (`Err`, `SkipFailed`, `Skipped`, `Retry`, `Pause`, `Resume`), `NewRelay`, `Publish` |
+| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `Procedures`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options (`WithMaxAttempts`, `WithCommandIDRetention`, `WithStateCache`); `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `ExecuteWith`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `OnBatch`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor` (`Err`, `SkipFailed`, `Skipped`, `Retry`, `Pause`, `Resume`), `WithPartitions`, `WithGiveUpAfter`, `WithNewEventsOnly`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`, `Step`, `StepResult`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose`, `Authorized`; `Relay` (`Err`, `SkipFailed`, `Skipped`, `Retry`, `Pause`, `Resume`), `NewRelay`, `Publish` |
 | `github.com/mashiro/urdr/store` | The adapter contract, the database that holds the events: `Store`, its components (`Database`, `Events`, `Log`, `Followers`, `Rebuild`, `Overview`, `Timers`, `RequestQueue`, `Notices`) and the types they exchange, `Collect`; and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
 | `github.com/mashiro/urdr/coord` | What an adapter may take from another service: `Signal` and `Leases` with `Lease`, and `Notice` (`NoticeListening`, `NoticeEvents`, …) with `ParseNotice`. They cost latency or work done twice when they fail, never correctness |
 | `github.com/mashiro/urdr/publish` | What a relay publishes with (§7): `Publisher`, `Message`, `Header`, and the headers' names (`HeaderID`, `HeaderStreamType`, `HeaderEvent`, `HeaderTraceparent`). Publishing is at least once, a stream's events in order |
@@ -2790,6 +2805,11 @@ it: `store/sql` does, for a `Dialect` ("The default adapter" below).
   given to `apply` and `react` inside it), the notices published (one
   that `Listen` tells of has no span), and what else the adapter does by
   itself (§9). A round that finds nothing to read starts none.
+- Tell whether a context carries a transaction of the adapter's that a
+  call joins (`InTransaction`): the App keeps no events read or appended
+  in one, since it may still roll back. SQLite's does, for the
+  transaction it passes to inline projections, `ExecuteWith`'s function
+  and reactions; the others pass none and answer false.
 - Load a stream's events in a version range, oldest or newest first, up
   to a limit the database applies, with every field or only the version
   and data that folding a state reads, as a sequence read while it is

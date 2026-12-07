@@ -456,6 +456,14 @@ What has left the database since may disagree with it:
   positions, and a subscriber past them goes on from its position once it
   is handed out again, missing the new events before it.
 
+- **Processes** keep the events of the streams their commands used in
+  memory (`WithStateCache`), and a command decides on them when its
+  append finds the stream at the version they end at. Restore with every
+  process stopped, and start them again afterwards, so that none decides
+  on events the restored database does not hold. The same holds after a
+  PostgreSQL or MySQL failover that lost commits (asynchronous
+  replication): restart the processes.
+
 ### Checking a restored database
 
 1. Start the application. `Migrate` succeeds (on PostgreSQL, after the

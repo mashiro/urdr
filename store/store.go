@@ -48,6 +48,13 @@ type Database interface {
 	// queries.
 	DB() *sql.DB
 
+	// InTransaction reports whether a call with ctx joins a transaction
+	// of the adapter's that ctx carries and that has not committed, as a
+	// SQLite reaction's commands join the reaction's: what such a call
+	// reads or appends may still be rolled back. It is false for a context
+	// that carries none.
+	InTransaction(ctx context.Context) bool
+
 	// Trace sends the adapter's spans to the provider's tracer from then
 	// on: those of the work no request's span is around (the rounds of
 	// projections and reactors that have events to read, the notices

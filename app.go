@@ -31,6 +31,9 @@ import (
 type App struct {
 	engine    *engine.Engine
 	telemetry telemetry
+	// cache keeps streams' events for commands (WithStateCache); nil
+	// keeps none.
+	cache *stateCache
 	// streams are the stream types' event unions' oneofs, by name.
 	streams map[string]protoreflect.OneofDescriptor
 	// commands are the commands bound, by their messages' full names.
@@ -59,6 +62,8 @@ type Option func(*App)
 
 // WithMaxAttempts sets how many times a command is decided before losing
 // the race for its stream is reported as Aborted (5 by default, at least 1).
+// A decision made again because the events the App kept were stale
+// (WithStateCache) does not count.
 func WithMaxAttempts(n int) Option {
 	return func(a *App) { a.engine.MaxAttempts = n }
 }
@@ -76,6 +81,7 @@ func New(s store.Store, opts ...Option) *App {
 		streams:     map[string]protoreflect.OneofDescriptor{},
 		commands:    map[string]boundCommand{},
 		projections: map[string]bool{},
+		cache:       newStateCache(defaultStateCache),
 	}
 	for _, opt := range opts {
 		opt(a)

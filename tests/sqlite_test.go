@@ -2,11 +2,15 @@ package urdr_test
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+
+	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
@@ -164,5 +168,40 @@ func TestMigratePreservesRecordedCommandOutcomesOnSQLite(t *testing.T) {
 	_, err = f.open.Execute(ctx, rejected)
 	if err == nil || !strings.Contains(err.Error(), "already open") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+// On SQLite, a command run in another command's transaction (from
+// ExecuteWith's function) appends in it, and when that transaction rolls
+// back, so do its events. The app keeps no events read or appended in a
+// transaction that has not committed: a later command decides on what
+// the database holds, not on the events that were rolled back.
+func TestEventsRolledBackWithTheirTransactionAreNotKeptOnSQLite(t *testing.T) {
+	t.Parallel()
+	f := newSQLiteFixture(t)
+	f.migrate(t)
+	ctx := t.Context()
+	failed := errors.New("failed")
+	_, err := f.deposit.ExecuteWith(ctx, depositReq("a", 1), func(ctx context.Context, _ *sql.Tx, _ urdr.Result[Account]) error {
+		if _, err := f.deposit.Execute(ctx, depositReq("b", 100)); err != nil {
+			t.Fatal(err)
+		}
+		return failed
+	})
+	if !errors.Is(err, failed) {
+		t.Fatalf("ExecuteWith = %v, want %v", err, failed)
+	}
+	// Another process appends the stream's first event, as the
+	// rolled-back one was.
+	if _, err := f.anotherProcess().deposit.Execute(ctx, depositReq("b", 5)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.withdraw.Execute(ctx, withdrawReq("b", 50))
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("withdrawing 50 of 5 = %v, want FailedPrecondition", err)
+	}
+	res := deposit(t, f, "b", 1)
+	if res.Version != 2 || res.State.Balance != 6 {
+		t.Errorf("after the deposits: version %d, balance %d; want 2 and 6", res.Version, res.State.Balance)
 	}
 }

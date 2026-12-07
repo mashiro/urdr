@@ -110,6 +110,10 @@ func (s *Store) DB() *sql.DB {
 	return s.db
 }
 
+// InTransaction implements store.Store: false, since every call runs in
+// a transaction of its own.
+func (s *Store) InTransaction(context.Context) bool { return false }
+
 // Migrate implements store.Store.
 func (s *Store) Migrate(ctx context.Context, also func(context.Context, *sql.Tx) error) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {

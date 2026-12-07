@@ -53,6 +53,15 @@ the background work has caught up.
 - **Execution**: loads the stream's state from its events, runs the
   handler, and appends the new events. On success the response carries the
   stream's new version and the events' global position.
+- **Events kept in memory**: a process keeps the events of the streams its
+  commands used last (a bounded amount), and builds a command's state from
+  them without reading the stream. They may be behind the database when
+  another process appended since: the append's version check refuses such
+  a decision and the command is decided again on the database's events. A
+  handler's error, a stream left without an event, a version other than
+  the one expected and a stream deleted since are what the append does not
+  check, so they count only once decided on the database's events. Nothing kept is needed by another
+  process.
 - **Handlers only decide**: a handler decides events from the state and the
   command; it does not call external services. This is what makes
   re-decision (below) safe. Side effects belong in reactors (§6).
