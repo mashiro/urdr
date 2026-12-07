@@ -323,6 +323,10 @@ func New(db *sql.DB, d Dialect, opts ...Option) *Store {
 // DB implements store.Store.
 func (s *Store) DB() *sql.DB { return s.db }
 
+// InTransaction implements store.Store: false, since every call runs in
+// a transaction of its own.
+func (s *Store) InTransaction(context.Context) bool { return false }
+
 // Trace implements store.Store. The store's spans are the parents of
 // the statements they run, which an instrumented *sql.DB (otelsql, or
 // otelpgx on a pgx pool) reports under them.

@@ -225,7 +225,9 @@ func (s *Stream[S, E]) foldKeeping(ctx context.Context, id string, upTo uint64, 
 	}
 	var kept [][]byte
 	var size int64
-	keep := upTo == 0 && s.cacheable()
+	// Not what a transaction not committed yet reads: it may be rolled
+	// back.
+	keep := upTo == 0 && s.cacheable() && !st.InTransaction(ctx)
 	// Each event is applied as it is read, so a long stream is not held in
 	// memory: one too long to keep is not.
 	for r, err := range st.Load(ctx, ref, r) {
@@ -240,7 +242,7 @@ func (s *Stream[S, E]) foldKeeping(ctx context.Context, id string, upTo uint64, 
 		version = r.Version
 		if keep {
 			kept = append(kept, r.Data)
-			size += int64(len(r.Data))
+			size += eventSize(r.Data)
 			if !s.app.cache.fits(size) {
 				keep, kept = false, nil
 			}

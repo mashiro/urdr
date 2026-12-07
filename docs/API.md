@@ -2581,7 +2581,7 @@ Options on `urdr.New`, each with a default:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `urdr.WithMaxAttempts(n)` | 5 | Decisions per command before `Aborted` (at least 1) |
+| `urdr.WithMaxAttempts(n)` | 5 | Decisions per command before `Aborted` (at least 1; one made again on stale kept events does not count) |
 | `urdr.WithCommandIDRetention(d)` | forever | How long command ids' outcomes are kept |
 | `urdr.WithStateCache(bytes)` | 64 MiB | Streams' events kept in memory for commands (0 keeps none) |
 
@@ -2805,6 +2805,11 @@ it: `store/sql` does, for a `Dialect` ("The default adapter" below).
   given to `apply` and `react` inside it), the notices published (one
   that `Listen` tells of has no span), and what else the adapter does by
   itself (§9). A round that finds nothing to read starts none.
+- Tell whether a context carries a transaction of the adapter's that a
+  call joins (`InTransaction`): the App keeps no events read or appended
+  in one, since it may still roll back. SQLite's does, for the
+  transaction it passes to inline projections, `ExecuteWith`'s function
+  and reactions; the others pass none and answer false.
 - Load a stream's events in a version range, oldest or newest first, up
   to a limit the database applies, with every field or only the version
   and data that folding a state reads, as a sequence read while it is

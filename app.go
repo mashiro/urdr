@@ -62,6 +62,8 @@ type Option func(*App)
 
 // WithMaxAttempts sets how many times a command is decided before losing
 // the race for its stream is reported as Aborted (5 by default, at least 1).
+// A decision made again because the events the App kept were stale
+// (WithStateCache) does not count.
 func WithMaxAttempts(n int) Option {
 	return func(a *App) { a.engine.MaxAttempts = n }
 }

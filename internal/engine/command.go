@@ -137,8 +137,12 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 		}
 		events, next, err := c.Decide(ctx, state)
 		if err != nil {
-			// Any error, a retried one too, may come of the stale state.
-			if cached && ctx.Err() == nil {
+			// Any error, a retried one too, may come of the stale state,
+			// so none counts unless decided on the database's.
+			if cached {
+				if ctx.Err() != nil {
+					return Result[S]{}, Failure(ctx.Err())
+				}
 				fresh = true
 				attempt--
 				continue
@@ -203,7 +207,9 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 		case err != nil:
 			return Result[S]{}, Failure(err)
 		}
-		if c.Appended != nil {
+		// Events appended in a transaction that is not committed yet may
+		// be rolled back with it.
+		if c.Appended != nil && !e.Store.InTransaction(ctx) {
 			c.Appended(records)
 		}
 		res := Result[S]{Streams: c.Streams, Before: versions, Attempts: attempt, Versions: after, State: next, Cached: cached}

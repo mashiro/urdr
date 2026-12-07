@@ -140,6 +140,12 @@ func (s *Store) DB() *sql.DB {
 	return s.db
 }
 
+// InTransaction implements store.Store: whether ctx carries a
+// transaction of the store's, which a call joins.
+func (s *Store) InTransaction(ctx context.Context) bool {
+	return s.stateFrom(ctx) != nil
+}
+
 // Close closes the database.
 func (s *Store) Close() error {
 	s.stmts.close()

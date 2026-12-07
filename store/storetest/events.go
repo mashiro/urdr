@@ -45,6 +45,32 @@ var databaseTests = map[string]func(*env){
 		e.readable(1)
 	},
 
+	// InTransaction is true only for a context carrying a transaction
+	// of the adapter's not committed yet: what a call with it reads
+	// includes that transaction's writes.
+	"InTransactionMeansReadingWhatIsNotCommitted": func(e *env) {
+		if e.s.InTransaction(e.ctx) {
+			e.Fatalf("InTransaction is true for a context carrying no transaction")
+		}
+		e.append("1", 0, 1)
+		_, err := e.s.Append(e.ctx, events("1", 1, 1), func(ctx context.Context, _ *sql.Tx, _ []store.Record) error {
+			n := 0
+			for _, err := range e.s.Load(ctx, ref("1"), store.Range{}) {
+				if err != nil {
+					return err
+				}
+				n++
+			}
+			if in := e.s.InTransaction(ctx); in != (n == 2) {
+				e.Errorf("in an append's transaction, InTransaction = %v, and a read finds %d events", in, n)
+			}
+			return nil
+		})
+		if err != nil {
+			e.Fatalf("Append: %v", err)
+		}
+	},
+
 	// What Migrate is given fails: nothing it wrote is kept.
 	"MigrateRollsBackWhatFails": func(e *env) {
 		unlucky := errors.New("unlucky")

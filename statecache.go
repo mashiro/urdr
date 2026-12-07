@@ -68,7 +68,7 @@ const entryOverhead = 128
 func newCachedStream(ref store.StreamRef, events [][]byte) *cachedStream {
 	size := int64(entryOverhead + len(ref.Type) + len(ref.ID))
 	for _, e := range events {
-		size += int64(len(e)) + 24
+		size += eventSize(e)
 	}
 	return &cachedStream{ref: ref, events: events, size: size}
 }
@@ -103,8 +103,11 @@ func (c *stateCache) put(ref store.StreamRef, events [][]byte, replace bool) {
 	c.set(newCachedStream(ref, events))
 }
 
-// fits reports whether a stream whose events' data is size bytes may be
-// kept (see set).
+// eventSize is what keeping an event's data costs.
+func eventSize(data []byte) int64 { return int64(len(data)) + 24 }
+
+// fits reports whether a stream whose events cost size bytes
+// (eventSize) may be kept (see set).
 func (c *stateCache) fits(size int64) bool {
 	return c != nil && size <= c.limit/8
 }
