@@ -53,8 +53,12 @@ type Command[S any, C proto.Message] struct {
 	// streams returns the streams a message names.
 	streams func(C) []store.StreamRef
 	// fold builds the streams' state, each up to its version in upTo (all
-	// events when upTo is nil; none for a version of 0 in it).
-	fold func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, error)
+	// events when upTo is nil; none for a version of 0 in it), from the
+	// events the App keeps unless fresh (engine.Command's Fold).
+	fold func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (S, []uint64, bool, error)
+	// kept are the command's stream types, in the order of its streams,
+	// whose events the App keeps.
+	kept []keptStream
 	// load loads the handler's input (nothing, for a handler without one).
 	load func(ctx context.Context, cmd C) (any, error)
 	// decide runs the handler on the input load loaded, returning each
@@ -62,6 +66,12 @@ type Command[S any, C proto.Message] struct {
 	decide func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error)
 	// snapshot stores the streams' snapshots after the command.
 	snapshot func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state S)
+}
+
+// keptStream is a stream type, for keeping its events in memory.
+type keptStream interface {
+	seed(id string)
+	appended(ref store.StreamRef, records []store.Record)
 }
 
 // Result is what a command did.
@@ -168,10 +178,10 @@ func NewCommand[S State[S, E], E, C proto.Message](stream *Stream[S, E], id func
 // outside its stream: load loads it once per run of the command, before the
 // handler is decided, and the handler gets it as its last argument.
 func NewCommandWith[S State[S, E], E, C proto.Message, I any](stream *Stream[S, E], id func(C) string, load Load[C, I], decide DecideWith[S, E, C, I], opts ...CommandOption[C]) *Command[S, C] {
-	return newCommand(stream.app, opts, []string{stream.typ}, func(m C) []store.StreamRef { return []store.StreamRef{stream.ref(id(m))} },
-		func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, error) {
-			state, version, err := stream.foldAt(ctx, refs[0].ID, at(upTo, 0))
-			return state, []uint64{version}, err
+	return newCommand(stream.app, opts, []string{stream.typ}, []keptStream{stream}, func(m C) []store.StreamRef { return []store.StreamRef{stream.ref(id(m))} },
+		func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (S, []uint64, bool, error) {
+			state, version, cached, err := stream.foldAt(ctx, refs[0].ID, at(upTo, 0), fresh)
+			return state, []uint64{version}, cached, err
 		},
 		loader(load),
 		func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error) {
@@ -236,8 +246,8 @@ func apply[S State[S, E], E proto.Message](stream *Stream[S, E], state S, events
 
 // newCommand binds a command message type C, whose streams, of the types,
 // have the state S.
-func newCommand[S any, C proto.Message](app *App, opts []CommandOption[C], types []string, streams func(C) []store.StreamRef,
-	fold func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (S, []uint64, error),
+func newCommand[S any, C proto.Message](app *App, opts []CommandOption[C], types []string, kept []keptStream, streams func(C) []store.StreamRef,
+	fold func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (S, []uint64, bool, error),
 	load func(ctx context.Context, cmd C) (any, error),
 	decide func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error),
 	snapshot func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state S)) *Command[S, C] {
@@ -256,6 +266,7 @@ func newCommand[S any, C proto.Message](app *App, opts []CommandOption[C], types
 		authorize: o.authorize,
 		streams:   streams,
 		fold:      fold,
+		kept:      kept,
 		load:      load,
 		decide:    decide,
 		snapshot:  snapshot,
@@ -355,6 +366,8 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		}
 		refs[i].ID = c.newID()
 		generated[i] = true
+		// A new id: the stream has no event to read.
+		c.kept[i].seed(refs[i].ID)
 	}
 	t := c.app.telemetry
 	start := time.Now()
@@ -424,6 +437,19 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 			return err
 		},
 		Fold: c.fold,
+		Appended: func(records []store.Record) {
+			for i, ref := range refs {
+				from := slices.IndexFunc(records, func(r store.Record) bool { return r.Stream == ref })
+				if from < 0 {
+					continue
+				}
+				to := from + 1
+				for to < len(records) && records[to].Stream == ref {
+					to++
+				}
+				c.kept[i].appended(ref, records[from:to])
+			}
+		},
 		Decide: func(ctx context.Context, state S) ([][]store.NewEvent, S, error) {
 			return c.decide(ctx, state, cmd, in)
 		},
@@ -442,7 +468,7 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		span.SetAttributes(attribute.String("urdr.stream.other", refs[1].String()))
 	}
 	span.SetAttributes(attribute.Int64("urdr.version", int64(res.Versions[0])), attribute.Int64("urdr.position", int64(res.Position)),
-		attribute.Int("urdr.attempts", res.Attempts))
+		attribute.Int("urdr.attempts", res.Attempts), attribute.Bool("urdr.cached", res.Cached))
 	c.snapshot(ctx, refs, res.Before, res.Versions, res.State)
 	return result(res), nil
 }

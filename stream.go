@@ -150,18 +150,50 @@ func (s *Stream[S, E]) decode(r store.Record) (E, error) {
 // noVersion asks foldAt for a stream's state before its first event.
 const noVersion = ^uint64(0)
 
-// foldAt is fold, with noVersion for the empty state.
-func (s *Stream[S, E]) foldAt(ctx context.Context, id string, upTo uint64) (S, uint64, error) {
+// foldAt is fold, with noVersion for the empty state. Unless fresh, the
+// latest state (upTo 0) is built from the events the App keeps in memory
+// when it has the stream's, which may be behind the database: cached
+// reports that it was.
+func (s *Stream[S, E]) foldAt(ctx context.Context, id string, upTo uint64, fresh bool) (state S, version uint64, cached bool, err error) {
 	if upTo == noVersion {
-		var zero S
-		return zero, 0, nil
+		return state, 0, false, nil
 	}
-	return s.fold(ctx, id, upTo)
+	if upTo == 0 && !fresh && s.cacheable() {
+		if events, ok := s.app.cache.get(s.ref(id)); ok {
+			state, version, err := s.foldEvents(id, events)
+			return state, version, true, err
+		}
+	}
+	state, version, err = s.fold(ctx, id, upTo)
+	return state, version, false, err
+}
+
+// cacheable reports whether the App keeps the stream type's events in
+// memory: not those of a type with snapshots, which are for streams too
+// long to keep.
+func (s *Stream[S, E]) cacheable() bool {
+	return s.app.cache != nil && s.snapshotEvery == 0
+}
+
+// foldEvents builds a stream's state from its events from the first on,
+// as stored.
+func (s *Stream[S, E]) foldEvents(id string, events [][]byte) (S, uint64, error) {
+	var state S
+	ref := s.ref(id)
+	for i, data := range events {
+		e, err := s.decode(store.Record{Stream: ref, Version: uint64(i) + 1, Data: data})
+		if err != nil {
+			return state, 0, err
+		}
+		state = state.Apply(e)
+	}
+	return state, uint64(len(events)), nil
 }
 
 // fold builds a stream's state up to and including version upTo (every
 // event when upTo is 0), from its latest snapshot when there is one,
-// returning the state and its version.
+// returning the state and its version. The latest state's events are kept
+// in memory, when the App keeps the stream type's.
 func (s *Stream[S, E]) fold(ctx context.Context, id string, upTo uint64) (S, uint64, error) {
 	var state S
 	var version uint64
@@ -184,8 +216,10 @@ func (s *Stream[S, E]) fold(ctx context.Context, id string, upTo uint64) (S, uin
 	if upTo != 0 {
 		r.Before = upTo + 1
 	}
+	var kept [][]byte
+	keep := upTo == 0 && s.cacheable()
 	// Each event is applied as it is read, so a long stream is not held in
-	// memory.
+	// memory, unless it is kept.
 	for r, err := range st.Load(ctx, ref, r) {
 		if err != nil {
 			return state, 0, err
@@ -196,8 +230,30 @@ func (s *Stream[S, E]) fold(ctx context.Context, id string, upTo uint64) (S, uin
 		}
 		state = state.Apply(e)
 		version = r.Version
+		if keep {
+			kept = append(kept, r.Data)
+		}
+	}
+	if keep && uint64(len(kept)) == version {
+		s.app.cache.put(ref, kept)
 	}
 	return state, version, nil
+}
+
+// seed has the App keep a stream known to have no event yet, such as one
+// whose id a command just made up, so that the command does not read it.
+func (s *Stream[S, E]) seed(id string) {
+	if s.cacheable() {
+		s.app.cache.put(s.ref(id), nil)
+	}
+}
+
+// appended adds the records a command appended to the stream to the
+// events the App keeps of it.
+func (s *Stream[S, E]) appended(ref store.StreamRef, records []store.Record) {
+	if s.cacheable() {
+		s.app.cache.appended(ref, records)
+	}
 }
 
 // snapshot stores the state when the command crossed a snapshot interval.
@@ -310,6 +366,7 @@ func (s *Stream[S, E]) Delete(ctx context.Context, id string) error {
 	ctx, end := s.app.telemetry.start(ctx, "urdr.delete "+s.typ, streamAttr(s.ref(id).String()))
 	err := s.app.engine.Store.Delete(ctx, s.ref(id), followers)
 	end(err)
+	s.app.cache.forget(s.ref(id))
 	if errors.Is(err, store.ErrBehind) {
 		return connect.Errorf(connect.CodeFailedPrecondition, "a projection or reactor has not passed the events of %s yet", s.ref(id))
 	}

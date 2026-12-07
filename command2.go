@@ -47,19 +47,20 @@ func NewCommand2[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.Mess
 // outside its streams, as NewCommandWith is for NewCommand.
 func NewCommand2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.Message, C proto.Message, I any](a *Stream[A, EA], aID func(C) string, b *Stream[B, EB], bID func(C) string,
 	load Load[C, I], decide Decide2With[A, EA, B, EB, C, I], opts ...CommandOption[C]) *Command[Both[A, B], C] {
-	return newCommand(a.app, opts, []string{a.typ, b.typ},
+	return newCommand(a.app, opts, []string{a.typ, b.typ}, []keptStream{a, b},
 		func(m C) []store.StreamRef { return []store.StreamRef{a.ref(aID(m)), b.ref(bID(m))} },
-		func(ctx context.Context, refs []store.StreamRef, upTo []uint64) (Both[A, B], []uint64, error) {
+		func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (Both[A, B], []uint64, bool, error) {
 			both := Both[A, B]{AID: refs[0].ID, BID: refs[1].ID}
 			var va, vb uint64
+			var ca, cb bool
 			var err error
-			if both.A, va, err = a.foldAt(ctx, refs[0].ID, at(upTo, 0)); err != nil {
-				return both, nil, err
+			if both.A, va, ca, err = a.foldAt(ctx, refs[0].ID, at(upTo, 0), fresh); err != nil {
+				return both, nil, false, err
 			}
-			if both.B, vb, err = b.foldAt(ctx, refs[1].ID, at(upTo, 1)); err != nil {
-				return both, nil, err
+			if both.B, vb, cb, err = b.foldAt(ctx, refs[1].ID, at(upTo, 1), fresh); err != nil {
+				return both, nil, false, err
 			}
-			return both, []uint64{va, vb}, nil
+			return both, []uint64{va, vb}, ca || cb, nil
 		},
 		loader(load),
 		func(ctx context.Context, state Both[A, B], cmd C, in any) ([][]store.NewEvent, Both[A, B], error) {

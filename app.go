@@ -31,6 +31,9 @@ import (
 type App struct {
 	engine    *engine.Engine
 	telemetry telemetry
+	// cache keeps streams' events for commands (WithStateCache); nil
+	// keeps none.
+	cache *stateCache
 	// streams are the stream types' event unions' oneofs, by name.
 	streams map[string]protoreflect.OneofDescriptor
 	// commands are the commands bound, by their messages' full names.
@@ -76,6 +79,7 @@ func New(s store.Store, opts ...Option) *App {
 		streams:     map[string]protoreflect.OneofDescriptor{},
 		commands:    map[string]boundCommand{},
 		projections: map[string]bool{},
+		cache:       newStateCache(defaultStateCache),
 	}
 	for _, opt := range opts {
 		opt(a)

@@ -45,8 +45,13 @@ type Command[S any] struct {
 	StaleDecides bool
 	// Fold builds the streams' state, each up to and including its version
 	// in upTo (every event when upTo is nil), returning the state and each
-	// stream's version.
-	Fold func(ctx context.Context, streams []store.StreamRef, upTo []uint64) (S, []uint64, error)
+	// stream's version. Unless fresh, it may build the latest state from
+	// events kept in memory, which may be behind the database: it reports
+	// whether it did.
+	Fold func(ctx context.Context, streams []store.StreamRef, upTo []uint64, fresh bool) (state S, versions []uint64, cached bool, err error)
+	// Appended, when not nil, is told of the records the command appended,
+	// once they are committed.
+	Appended func(records []store.Record)
 	// Decide runs the handler on the state, returning the encoded events
 	// for each stream and the state after them. Its error is a decision
 	// only when it is a *connect.Error with a decision's code (IsDecision).
@@ -85,6 +90,9 @@ type Result[S any] struct {
 	// Position is the global position of the command's last event, or 0.
 	Position uint64
 	State    S
+	// Cached reports that the command was decided on a state built from
+	// events kept in memory rather than read from the database.
+	Cached bool
 }
 
 // Execute runs the command: it replays a recorded outcome for its key;
@@ -105,17 +113,39 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 			return decided(ctx, e, c, err)
 		}
 	}
+	// A state built from memory may be behind the database. Appending
+	// checks each stream's version, so a decision with events for every
+	// stream is refused when one has moved on, and decided again on what
+	// the database holds. What appending does not check is decided again
+	// on the database's state before it counts: a rejection, a stream
+	// left without an event, and a version other than the one expected.
+	fresh := false
 	for attempt := 1; attempt <= e.MaxAttempts; attempt++ {
-		state, versions, err := c.Fold(ctx, c.Streams, nil)
+		state, versions, cached, err := c.Fold(ctx, c.Streams, nil, fresh)
 		if err != nil {
 			return Result[S]{}, Failure(err)
 		}
 		if c.Expected != 0 && versions[0] != c.Expected {
+			if cached {
+				fresh = true
+				attempt--
+				continue
+			}
 			return stale(ctx, e, c, versions[0])
 		}
 		events, next, err := c.Decide(ctx, state)
 		if err != nil {
+			if cached && IsDecision(Rejection(err).Code()) {
+				fresh = true
+				attempt--
+				continue
+			}
 			return decided(ctx, e, c, err)
+		}
+		if cached && slices.ContainsFunc(events, func(es []store.NewEvent) bool { return len(es) == 0 }) {
+			fresh = true
+			attempt--
+			continue
 		}
 		a := store.Append{Retention: e.Retention, TraceContext: c.TraceContext, Metadata: c.Metadata}
 		after := make([]uint64, len(c.Streams))
@@ -132,7 +162,7 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 				if err := c.Inline(ctx, tx, records); err != nil {
 					return err
 				}
-				res := Result[S]{Streams: c.Streams, Before: versions, Attempts: attempt, Versions: after, State: next}
+				res := Result[S]{Streams: c.Streams, Before: versions, Attempts: attempt, Versions: after, State: next, Cached: cached}
 				for _, r := range records {
 					res.Position = max(res.Position, r.Position)
 				}
@@ -148,6 +178,12 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 		case errors.As(err, &also):
 			return Result[S]{}, also.err
 		case errors.Is(err, store.ErrVersionConflict):
+			// A stale state is not a lost race: only a conflict on the
+			// database's state counts as an attempt.
+			if cached {
+				attempt--
+			}
+			fresh = true
 			continue
 		case errors.Is(err, store.ErrDuplicateCommand):
 			return replayRecorded(ctx, e, c)
@@ -158,7 +194,10 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 		case err != nil:
 			return Result[S]{}, Failure(err)
 		}
-		res := Result[S]{Streams: c.Streams, Before: versions, Attempts: attempt, Versions: after, State: next}
+		if c.Appended != nil {
+			c.Appended(records)
+		}
+		res := Result[S]{Streams: c.Streams, Before: versions, Attempts: attempt, Versions: after, State: next, Cached: cached}
 		for _, r := range records {
 			res.Position = max(res.Position, r.Position)
 		}
@@ -296,7 +335,7 @@ func replay[S any](ctx context.Context, c Command[S], o store.Outcome) (Result[S
 		versions[i] = s.Version
 	}
 	res := Result[S]{Streams: streams, Before: versions, Versions: versions, Position: o.Position, Replayed: true}
-	state, _, err := c.Fold(ctx, streams, versions)
+	state, _, _, err := c.Fold(ctx, streams, versions, true)
 	if err != nil {
 		return Result[S]{}, Failure(err)
 	}
