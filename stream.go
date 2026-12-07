@@ -164,7 +164,7 @@ func (s *Stream[S, E]) foldAt(ctx context.Context, id string, upTo uint64, fresh
 			return state, version, true, err
 		}
 	}
-	state, version, err = s.foldKeeping(ctx, id, upTo, fresh)
+	state, version, err = s.foldKeeping(ctx, id, upTo, true, fresh)
 	return state, version, false, err
 }
 
@@ -192,16 +192,17 @@ func (s *Stream[S, E]) foldEvents(id string, events [][]byte) (S, uint64, error)
 
 // fold builds a stream's state up to and including version upTo (every
 // event when upTo is 0), from its latest snapshot when there is one,
-// returning the state and its version.
+// returning the state and its version. It keeps nothing in memory:
+// queries do not read what the App keeps, which is for commands.
 func (s *Stream[S, E]) fold(ctx context.Context, id string, upTo uint64) (S, uint64, error) {
-	return s.foldKeeping(ctx, id, upTo, false)
+	return s.foldKeeping(ctx, id, upTo, false, false)
 }
 
-// foldKeeping is fold, which also has the App keep the latest state's
-// events, when it keeps the stream type's and they are few enough: in
-// place of the ones kept with replace, for a state read again because
-// those may be wrong, or else unless more are kept.
-func (s *Stream[S, E]) foldKeeping(ctx context.Context, id string, upTo uint64, replace bool) (S, uint64, error) {
+// foldKeeping is fold, which with keep also has the App keep the latest
+// state's events, when it keeps the stream type's and they are few
+// enough: in place of the ones kept with replace, for a state read again
+// because those may be wrong, or else unless more are kept.
+func (s *Stream[S, E]) foldKeeping(ctx context.Context, id string, upTo uint64, keep, replace bool) (S, uint64, error) {
 	var state S
 	var version uint64
 	ref := s.ref(id)
@@ -227,7 +228,7 @@ func (s *Stream[S, E]) foldKeeping(ctx context.Context, id string, upTo uint64, 
 	var size int64
 	// Not what a transaction not committed yet reads: it may be rolled
 	// back.
-	keep := upTo == 0 && s.cacheable() && !st.InTransaction(ctx)
+	keep = keep && upTo == 0 && s.cacheable() && !st.InTransaction(ctx)
 	// Each event is applied as it is read, so a long stream is not held in
 	// memory: one too long to keep is not.
 	for r, err := range st.Load(ctx, ref, r) {
