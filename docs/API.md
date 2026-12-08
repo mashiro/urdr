@@ -372,9 +372,11 @@ no one can take a client's id before it is sent.
 
 A command with an id is decided and appended as one without: the append
 reserves the id (§13), so that a new id costs the command no round trip
-of its own, and a rejection is recorded with one statement. Only when the
-append or the rejection finds the id recorded does the command read the
-outcome and return it, so a repeat gets the recorded result or rejection
+of its own, and a rejection is recorded with one statement. Each app keeps a bounded table of hashes of recently recorded ids.
+On a match it reads the outcome before deciding. If the record expired,
+the command proceeds. On a miss, the append or rejection still detects a
+recorded id and the command reads its outcome then. A repeat therefore
+gets the recorded result or rejection
 even when deciding on the stream's state now would give another (an
 accepted command that would now be rejected returns its acceptance). A
 command with a `Load`, or one a reaction sends or a timer runs with a

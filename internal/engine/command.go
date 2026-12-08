@@ -34,9 +34,7 @@ type Command[S any] struct {
 	// a recorded outcome is ruled out: it loads what the decision needs
 	// from outside. Its error ends the command as a Decide error does. A
 	// command with a key and a Prepare reads its recorded outcome before
-	// it prepares, so that a repeat does not prepare again; one without
-	// a Prepare learns that its key is taken from its append, which costs
-	// a new key no statement of its own.
+	// it prepares, so that a repeat does not prepare again.
 	Prepare func(ctx context.Context) error
 	// Expected is the version the first stream must be at for the command
 	// to be decided, or 0 for no expectation: at another version, the
@@ -105,12 +103,13 @@ type Result[S any] struct {
 // is one. The append reserves the key, and finds it taken
 // (store.ErrDuplicateCommand) before it appends anything, so a new key
 // costs no statement of its own; so does recording a rejection (Reject).
-// The outcome is read only then, or before Prepare runs (Prepare), or
+// For a recently recorded key, Execute reads the outcome before deciding.
+// It also reads it on a duplicate, before Prepare runs, or
 // when the command ends in what is not a decision (an outage, a handler's
 // failure, a stale version), so that a repeat gets the recorded outcome
 // whatever deciding again on today's state would give.
 func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], error) {
-	if c.Key != "" && c.Prepare != nil {
+	if c.Key != "" && (c.Prepare != nil || e.recentKey(c.Key)) {
 		o, ok, err := e.Store.Outcome(ctx, c.Key, e.Retention)
 		if err != nil {
 			return Result[S]{}, Failure(err)
@@ -220,6 +219,9 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 		case err != nil:
 			return Result[S]{}, Failure(err)
 		}
+		if c.Key != "" {
+			e.rememberKey(c.Key)
+		}
 		// Events appended in a transaction that is not committed yet may
 		// be rolled back with it.
 		if c.Appended != nil && !e.Store.InTransaction(ctx) {
@@ -321,6 +323,7 @@ func reject[S any](ctx context.Context, e *Engine, c Command[S], rej *connect.Er
 	if err != nil {
 		return Result[S]{}, Failure(err)
 	}
+	e.rememberKey(c.Key)
 	return Result[S]{}, rej
 }
 
@@ -332,6 +335,7 @@ func replayRecorded[S any](ctx context.Context, e *Engine, c Command[S]) (Result
 	if !ok {
 		return Result[S]{}, Failure(fmt.Errorf("urdr: the outcome of %s is missing", c.Key))
 	}
+	e.rememberKey(c.Key)
 	return replay(ctx, c, o)
 }
 

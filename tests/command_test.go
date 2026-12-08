@@ -487,6 +487,28 @@ func (s *outcomeRaceStore) Outcome(ctx context.Context, key string, retention ti
 	return o, ok, err
 }
 
+// A retry with an id this app just committed only reads the outcome.
+func TestRecentCommandIDReplaysWithoutAppending(t *testing.T) {
+	t.Parallel()
+	_, another := testStore(t)
+	st := &outcomeRaceStore{Store: another()}
+	f := newFixtureFor(st.DB(), func() store.Store { return st })
+	f.migrate(t)
+	req := withID(depositReq("1", 10), "recent")
+	first, err := f.deposit.Execute(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.beforeAppend = func() { t.Error("retried an append for a recently committed id") }
+	again, err := f.deposit.Execute(t.Context(), req)
+	if err != nil || again.Position != first.Position || again.State != first.State {
+		t.Fatalf("repeat = %+v, %v, want %+v", again, err, first)
+	}
+	if n := st.lookups.Load(); n != 1 {
+		t.Errorf("outcome lookups = %d, want one for the retry", n)
+	}
+}
+
 // A repeat that decided on the state before the first run committed finds
 // its id taken when it appends, and returns the first run's outcome.
 func TestConcurrentRepeatReplaysTheOutcomeItsAppendFinds(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -46,6 +47,11 @@ type Engine struct {
 	// before the engine is used.
 	Tracer trace.Tracer
 
+	// recent holds fingerprints of recently recorded command ids. A match
+	// only selects which database operation to try first.
+	recent  [1024]atomic.Uint64
+	keySeed maphash.Seed
+
 	// commands runs scheduled commands by message name.
 	commands map[string]func(ctx context.Context, s store.Scheduled) (context.Context, error)
 	// wake announces appended events; advanced, projections that advanced
@@ -65,10 +71,27 @@ type Engine struct {
 func New(s store.Store) *Engine {
 	return &Engine{
 		Store:       s,
+		keySeed:     maphash.MakeSeed(),
 		MaxAttempts: 5,
 		Tracer:      otel.GetTracerProvider().Tracer(tracing.Scope),
 		commands:    map[string]func(context.Context, store.Scheduled) (context.Context, error){},
 	}
+}
+
+// keySlot selects the slot shared by ids with the same low hash bits.
+func (e *Engine) keySlot(key string) (*atomic.Uint64, uint64) {
+	hash := maphash.String(e.keySeed, key)
+	return &e.recent[hash%uint64(len(e.recent))], hash
+}
+
+func (e *Engine) recentKey(key string) bool {
+	slot, hash := e.keySlot(key)
+	return slot.Load() == hash
+}
+
+func (e *Engine) rememberKey(key string) {
+	slot, hash := e.keySlot(key)
+	slot.Store(hash)
 }
 
 // Run listens for changes, runs the followers and, when schedules says

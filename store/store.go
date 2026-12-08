@@ -107,9 +107,7 @@ type Events interface {
 	// Append, in one transaction: refuses a deleted stream (ErrDeleted),
 	// reserves the command's outcome when there is one
 	// (ErrDuplicateCommand when its key is already recorded and not older
-	// than the retention, also when a stream has moved on: urdr appends a
-	// command with a key without reading its outcome first, and replays
-	// the outcome on ErrDuplicateCommand), appends each write's events at
+	// than the retention, even when a stream has moved on), appends each write's events at
 	// the versions after its expected one (ErrVersionConflict when a
 	// stream has moved on), runs what inline gives for the appended records (none when the
 	// writes have no event): the statements inline.Queue returns, in
