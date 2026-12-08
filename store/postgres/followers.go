@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/mashiro/urdr/coord"
@@ -716,47 +717,63 @@ const followerLock = `hashtextextended('urdr:projection:' || $1, 0)`
 // them waits for another in a circle.
 const reactorLock = `hashtextextended('urdr:reactor:' || $1, 0)`
 
+// aheadSQL and aheadReactorSQL check whether there is an event to read
+// after a projection's or reactor partition's position with a single
+// Index Only Scan (LIMIT 1) on urdr_events_order: the first event after
+// the position is either absent (ready IS NULL -> neither has nor held),
+// below the snapshot horizon (ready = true -> has), or at/above the
+// horizon (ready = false -> held, since every event after it is also at
+// or above the horizon).
+const (
+	aheadSQL = `
+		SELECT e.tx_id < pg_snapshot_xmin(pg_current_snapshot())
+		FROM (SELECT) AS one
+		LEFT JOIN urdr_projections p ON p.name = $1
+		LEFT JOIN LATERAL (
+			SELECT e.tx_id FROM urdr_events e
+			WHERE (e.tx_id, e.position) > (coalesce(p.tx_id, '0'::xid8), coalesce(p.position, 0))
+			ORDER BY e.tx_id, e.position
+			LIMIT 1
+		) e ON true`
+	aheadReactorSQL = `
+		SELECT r.name IS NOT NULL, e.tx_id < pg_snapshot_xmin(pg_current_snapshot())
+		FROM (SELECT) AS one
+		LEFT JOIN urdr_projections p ON p.name = $1
+		LEFT JOIN urdr_paused r ON r.name = $2
+		LEFT JOIN LATERAL (
+			SELECT e.tx_id FROM urdr_events e
+			WHERE r.name IS NULL AND (e.tx_id, e.position) > (coalesce(p.tx_id, '0'::xid8), coalesce(p.position, 0))
+			ORDER BY e.tx_id, e.position
+			LIMIT 1
+		) e ON true`
+)
+
 // ahead reports whether there is an event to read after the projection's
 // position, and whether events are held back, in one index-only statement
 // outside a transaction: a follower is woken by every commit and often has
 // nothing to read, which then costs neither a transaction nor its lock.
 func (s *Store) ahead(ctx context.Context, name string) (has, held bool, err error) {
-	err = s.pool.QueryRow(ctx, `
-		WITH f AS MATERIALIZED (
-			SELECT coalesce(p.tx_id, '0'::xid8) AS tx_id, coalesce(p.position, 0) AS position,
-			       pg_snapshot_xmin(pg_current_snapshot()) AS horizon
-			FROM (SELECT) AS one LEFT JOIN urdr_projections p ON p.name = $1
-		)
-		SELECT EXISTS (
-			SELECT 1 FROM urdr_events e
-			WHERE (e.tx_id, e.position) > (f.tx_id, f.position) AND e.tx_id < f.horizon
-		), EXISTS (
-			SELECT 1 FROM urdr_events h
-			WHERE (h.tx_id, h.position) > (greatest(f.horizon, f.tx_id), CASE WHEN f.horizon > f.tx_id THEN 0 ELSE f.position END)
-		)
-		FROM f`, name).Scan(&has, &held)
-	return has, held, err
+	var ready pgtype.Bool
+	if err = s.pool.QueryRow(ctx, aheadSQL, name).Scan(&ready); err != nil {
+		return false, false, err
+	}
+	if !ready.Valid {
+		return false, false, nil
+	}
+	return ready.Bool, !ready.Bool, nil
 }
 
 // aheadReactor is ahead for a reactor's partition, also reporting whether
 // the reactor is paused.
 func (s *Store) aheadReactor(ctx context.Context, reactor, partition string) (has, held, paused bool, err error) {
-	err = s.pool.QueryRow(ctx, `
-		WITH f AS MATERIALIZED (
-			SELECT coalesce(p.tx_id, '0'::xid8) AS tx_id, coalesce(p.position, 0) AS position,
-			       pg_snapshot_xmin(pg_current_snapshot()) AS horizon,
-			       EXISTS (SELECT 1 FROM urdr_paused WHERE name = $2) AS paused
-			FROM (SELECT) AS one LEFT JOIN urdr_projections p ON p.name = $1
-		)
-		SELECT NOT f.paused AND EXISTS (
-			SELECT 1 FROM urdr_events e
-			WHERE (e.tx_id, e.position) > (f.tx_id, f.position) AND e.tx_id < f.horizon
-		), EXISTS (
-			SELECT 1 FROM urdr_events h
-			WHERE (h.tx_id, h.position) > (greatest(f.horizon, f.tx_id), CASE WHEN f.horizon > f.tx_id THEN 0 ELSE f.position END)
-		), f.paused
-		FROM f`, partition, reactor).Scan(&has, &held, &paused)
-	return has, held, paused, err
+	var ready pgtype.Bool
+	if err = s.pool.QueryRow(ctx, aheadReactorSQL, partition, reactor).Scan(&paused, &ready); err != nil {
+		return false, false, false, err
+	}
+	if paused || !ready.Valid {
+		return false, false, paused, nil
+	}
+	return ready.Bool, !ready.Bool, false, nil
 }
 
 // readReactor is readFollower for a reactor's partition, in a statement
