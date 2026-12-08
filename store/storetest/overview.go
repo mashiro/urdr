@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/mashiro/urdr/store"
@@ -120,25 +121,36 @@ var overviewTests = map[string]func(*env){
 	},
 
 	// The latest events are counted whichever process appended them, and
-	// whatever positions they have.
+	// whatever positions they have: the latest are the last appended (in
+	// the order the log is read), and Head is the last one's position.
 	"ActivityCountsTheLatestEventsOfEveryProcess": func(e *env) {
 		stores := e.processes(2)
-		for i := range 6 {
-			if _, err := stores[i%2].Append(e.ctx, events(fmt.Sprint(i), 0, 1), store.Inline{}); err != nil {
+		var last []store.Record
+		for i := range 5 {
+			a := events(fmt.Sprint(i), 0, 1)
+			a.Writes[0].Events[0].Case = fmt.Sprint("e", i)
+			records, err := stores[i%2].Append(e.ctx, a, store.Inline{})
+			if err != nil {
 				e.Fatal(err)
 			}
+			last = records
 		}
-		e.readable(6)
-		a, err := e.s.Activity(e.ctx, time.Now().Add(-time.Hour), 2*time.Hour, 4)
-		if err != nil {
-			e.Fatalf("Activity: %v", err)
-		}
-		total := 0
-		for _, c := range a.Counts {
-			total += c.Count
-		}
-		if total != 4 || !a.Partial {
-			e.Errorf("activity among the latest 4 = %+v, want 4 events counted, partial", a)
+		e.readable(5)
+		for limit, want := range map[int][]string{1: {"e4"}, 2: {"e3", "e4"}, 5: {"e0", "e1", "e2", "e3", "e4"}} {
+			a, err := e.s.Activity(e.ctx, time.Now().Add(-time.Hour), 2*time.Hour, limit)
+			if err != nil {
+				e.Fatalf("Activity: %v", err)
+			}
+			var counted []string
+			for _, c := range a.Counts {
+				for range c.Count {
+					counted = append(counted, c.Event)
+				}
+			}
+			slices.Sort(counted)
+			if !slices.Equal(counted, want) || a.Partial != (limit < 5) || a.Head != last[0].Position {
+				e.Errorf("activity among the latest %d = %+v, want %v counted, partial %v, head %d", limit, a, want, limit < 5, last[0].Position)
+			}
 		}
 	},
 }

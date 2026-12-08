@@ -55,28 +55,44 @@ func (s *Store) RegistryData(ctx context.Context, entries []store.RegistryEntry)
 	return nil
 }
 
-// Activity implements store.Store.
+// Activity implements store.Store. The latest events are the last in
+// the order the log is read in, transaction id then position: a process
+// takes its events' positions from blocks it reserved (Append), so a
+// later event may have a smaller position than an earlier one.
 func (s *Store) Activity(ctx context.Context, since time.Time, bucket time.Duration, limit int) (store.Activity, error) {
 	var a store.Activity
-	// The latest limit events are those after from. Positions skip the
-	// numbers that the processes reserved and did not use (Append), so
-	// from is not head - limit.
-	var head, from int64
+	// The latest event, and the earliest of the latest limit events,
+	// from which on they are counted.
+	var head int64
+	var fromTx sql.NullString
+	var from sql.NullInt64
 	if err := s.db.QueryRowContext(ctx, `
-		SELECT h.head, coalesce((SELECT min(position) FROM (SELECT position FROM urdr_events ORDER BY position DESC LIMIT $1) l), h.head + 1) - 1
-		FROM (SELECT coalesce(max(position), 0) AS head FROM urdr_events) h`, max(limit, 0)).Scan(&head, &from); err != nil {
+		WITH latest AS (
+			SELECT tx_id, position FROM urdr_events ORDER BY tx_id DESC, position DESC LIMIT $1)
+		SELECT
+			coalesce((SELECT position FROM urdr_events ORDER BY tx_id DESC, position DESC LIMIT 1), 0),
+			(SELECT tx_id::text FROM latest ORDER BY tx_id, position LIMIT 1),
+			(SELECT position FROM latest ORDER BY tx_id, position LIMIT 1)`, max(limit, 0)).Scan(&head, &fromTx, &from); err != nil {
 		return a, err
 	}
 	a.Head = uint64(head)
+	if !from.Valid {
+		// No event counted: whether the latest was stored since.
+		err := s.db.QueryRowContext(ctx, `
+			SELECT coalesce((SELECT recorded_at >= $1 FROM urdr_events ORDER BY tx_id DESC, position DESC LIMIT 1), false)`,
+			since).Scan(&a.Partial)
+		return a, err
+	}
 	if err := s.db.QueryRowContext(ctx, `
-		SELECT coalesce((SELECT recorded_at >= $2 FROM urdr_events WHERE position <= $1 ORDER BY position DESC LIMIT 1), false)`,
-		from, since).Scan(&a.Partial); err != nil {
+		SELECT coalesce((SELECT recorded_at >= $3 FROM urdr_events WHERE (tx_id, position) < ($1::xid8, $2)
+			ORDER BY tx_id DESC, position DESC LIMIT 1), false)`,
+		fromTx.String, from.Int64, since).Scan(&a.Partial); err != nil {
 		return a, err
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT (extract(epoch FROM recorded_at - $2) * 1000000)::bigint / $3, stream_type, event, count(*)
-		FROM urdr_events WHERE position > $1 AND position <= $4 AND recorded_at >= $2
-		GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`, from, since, bucket.Microseconds(), head)
+		FROM urdr_events WHERE (tx_id, position) >= ($1::xid8, $4) AND recorded_at >= $2
+		GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`, fromTx.String, since, bucket.Microseconds(), from.Int64)
 	if err != nil {
 		return a, err
 	}
