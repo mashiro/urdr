@@ -16,8 +16,9 @@ import (
 // Changes this process makes are announced to its Listen calls once their
 // transaction has committed; events, once they are sequenced. Changes
 // other processes make are found by polling. With a Signal (WithSignal)
-// the changes are published to it instead, for every process's Listen
-// calls, this one's included, and the polls find what it lost.
+// the changes are also published to it, for the other processes' Listen
+// calls, at most once every notifyInterval, and the polls find what it
+// lost.
 
 // pollInterval is how often Listen looks for changes other processes
 // made.
@@ -183,14 +184,19 @@ func ended(ctx context.Context, err error) error {
 	return err
 }
 
-// announce tells the listeners what changed: every process's through the
-// store's Signal, or this process's without one.
+// notifyInterval is how long after one announcement through the Signal
+// the next may go: the changes committed meanwhile go together, so that
+// a busy process publishes at most this often, and the other processes
+// learn of a change up to this much later.
+const notifyInterval = 5 * time.Millisecond
+
+// announce tells this process's listeners what changed at once, and the
+// other processes' through the store's Signal, when it has one.
 func (s *Store) announce(ctx context.Context, ns ...coord.Notice) {
+	s.broadcast(ns...)
 	if s.sender != nil {
 		s.sender.Send(ctx, ns...)
-		return
 	}
-	s.broadcast(ns...)
 }
 
 // broadcast tells this process's listeners what changed.

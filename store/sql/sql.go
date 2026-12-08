@@ -277,14 +277,14 @@ func WithSequenceAfter(d time.Duration) Option {
 	return func(s *Store) { s.sequenceAfter = d }
 }
 
-// WithSignal makes the store announce its changes through the signal,
-// and learn of the other processes' from it, in place of telling only
-// this process's Listen calls: with a signal that reaches every process,
+// WithSignal makes the store announce its changes through the signal
+// too, and learn of the other processes' from it: with a signal that
+// reaches every process,
 // such as coord/redis's, a process learns of another's changes at
 // once rather than on its next poll. The polls go on all the same, so a
 // signal that loses notices, or fails, only delays what they tell.
 func WithSignal(signal coord.Signal) Option {
-	return func(s *Store) { s.sender = &relay.Sender{Signal: signal} }
+	return func(s *Store) { s.sender = &relay.Sender{Signal: signal, Interval: notifyInterval} }
 }
 
 // WithLeases makes the store take the leases of what one process at a

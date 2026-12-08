@@ -1668,7 +1668,7 @@ long as the process.
 | `urdr.advance <name>` | one round of a background projection, a reactor partition or a relay partition that has events to read, under the name it records its position by (`ledger`, `mailer#0/4`): the lock or lease, the read, the handlers, recording the position, the commit. Linked to the commands that appended the events it read (up to 32). The `urdr.project` and `urdr.react` spans of its events stay the children of their commands and link to it; `urdr.publish` is its child, and so is an event's span whose command stored no trace context | `urdr.projection`, or `urdr.reactor` and `urdr.partition`; `urdr.events` (read), `urdr.position` (of the last one read), `urdr.held` (when committed events are held back); the event `urdr.notified`, with `urdr.notices` and `urdr.waited` |
 | `urdr.sequence` | one round of the default adapter's sequencer (`store/sql`, `store/mysql`): the sequencing connection's guard, numbering the committed events, the commit. A child of the command when the process does not listen and sequences its own events as it commits | `urdr.events` (numbered) |
 | `urdr.sequence.bound`, `urdr.sequence.release` | the default adapter moving up the bound of the sequencer's low watermark (the round that then moves the watermark is its child), and giving the sequencing connection back to the pool with its limit (a child of `urdr.sequence` in a process that does not listen) | |
-| `urdr.notify` | one call of the adapter's Signal publishing notices (`store/postgres`'s `pg_notify`, `coord/redis`'s `PUBLISH`), linked to the spans whose changes it announces (up to 32). An adapter without a Signal (`store/sqlite`, the default adapter by itself) tells its own process without one | `urdr.notices` |
+| `urdr.notify` | one call of the adapter's Signal publishing notices to the other processes (`store/postgres`'s `pg_notify`, `coord/redis`'s `PUBLISH`), at most one every 5 ms, linked to the spans whose changes it announces (up to 32). The process's own `Listen` calls are told without one | `urdr.notices` |
 | `urdr.lease.acquire`, `urdr.lease.release` | waiting for one of the `coord.Leases` given to an adapter, and releasing it: children of the round they are for, or of the `urdr.retry` or `urdr.skip` that waits for a reaction in progress | `urdr.lease`; `urdr.lease.held` (on `urdr.lease.acquire`: whether the lease was taken) |
 | `urdr.await <projection>` | `AwaitQuery` and `Background.Await` waiting for a projection: the looks at its position and the waits between them. A child of the request | `urdr.projection`, `urdr.position`, `urdr.polls` (looks at the database), `urdr.local` (when a round of the projection in this process told that it passed the event); the event `urdr.notified`, with `urdr.notices` |
 | `urdr.schedule` | running the scheduled commands a look found due: running each, then clearing it or putting it off. Each command's `urdr.scheduled` stays in the trace that scheduled it and links to it | `urdr.due` (commands) |
@@ -2900,13 +2900,16 @@ it: `store/sql` does, for a `Dialect` ("The default adapter" below).
   that commits late, and report events held back by an older transaction.
   (PostgreSQL: events are read in transaction-id order, only from
   transactions older than every running one.)
-- Announce appended events and advanced projections once they commit
-  (PostgreSQL: LISTEN/NOTIFY in a transaction of its own after the
-  commit, checking every second for a change left unannounced). An
-  adapter for several processes sends its announcements through a
-  `coord.Signal`, its own unless it is given another, after the commit
-  and never from inside the transaction, and looks at the database every
-  so often whatever the Signal does ("Signal and leases" below).
+- Announce appended events and advanced projections once they commit:
+  to the process's own `Listen` calls at once, in memory, and to the
+  other processes (PostgreSQL: LISTEN/NOTIFY in a transaction of its own
+  after the commit, at most one every 5 ms, the changes committed
+  meanwhile going together, and checking every second for a change left
+  unannounced). An adapter for several processes sends its
+  announcements through a `coord.Signal`, its own unless it is given
+  another, after the commit and never from inside the transaction, and
+  looks at the database every so often whatever the Signal does
+  ("Signal and leases" below).
 - Store a projection's position in the same transaction as its writes.
 - Empty a projection's tables and start it over (`Reset`), and apply every
   event to them again while appends wait (`Replay`), each as one step:
@@ -3457,9 +3460,9 @@ How it keeps the contract:
   head, the followers' places, the next due command, the last request, a
   counter of resumes, skips and pauses). So another process's projection or `Await` sees a
   change up to about 100 ms later than with PostgreSQL's `NOTIFY`. With
-  a Signal (`WithSignal`) the changes go through it to every process,
-  the reads every 100 ms go on, and what they find twice is announced
-  twice.
+  a Signal (`WithSignal`) the changes also go through it to the other
+  processes, at most one publish every 5 ms, the reads every 100 ms go
+  on, and what they find twice is announced twice.
 - **Listing streams.** `urdr_events.first_id`, a column the database
   computes, is the stream's id on the stream's first event and `NULL` on
   the others, and is indexed after the stream's type (MySQL has no index

@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"sync"
 	"time"
 
@@ -12,10 +13,12 @@ import (
 	"github.com/mashiro/urdr/internal/relay"
 )
 
-// Changes are announced once the transaction making them has committed,
+// Changes are announced once the transaction making them has committed:
+// to the store's own Listen calls at once, and to the other processes
 // through the store's Signal. The store's own is pg_notify in a
-// transaction of its own, the announcements made while one is being sent
-// going together in the next. A transaction that notifies holds a lock of
+// transaction of its own, at most one every notifyInterval, the
+// announcements made meanwhile going together in the next; its payloads
+// name the store, whose own Listen calls skip them. A transaction that notifies holds a lock of
 // the whole server from its commit until it is durable, so notifying in
 // each command's transaction would let one command commit at a time,
 // however many processes run them; the announcing transaction writes
@@ -65,9 +68,53 @@ func (s *Store) later(ctx context.Context, tx *sql.Tx, ns ...coord.Notice) error
 	return nil
 }
 
-// announce tells the processes listening, this one too, of the notices
-// soon.
+// notifyInterval is how long after one announcement to the other
+// processes the next may go: the changes committed meanwhile are
+// announced together, so that a busy process notifies at most this
+// often, and the other processes learn of a change up to this much
+// later. The process's own listeners are told at once.
+const notifyInterval = 5 * time.Millisecond
+
+// localListeners are a store's Listen calls running.
+type localListeners struct {
+	mu    sync.Mutex
+	boxes map[*relay.Inbox]struct{}
+	// token names the store in the payloads of its notifications; empty
+	// when its Signal is not NOTIFY.
+	token string
+}
+
+// add registers a Listen call's inbox; the function it returns removes
+// it.
+func (l *localListeners) add(b *relay.Inbox) func() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.boxes == nil {
+		l.boxes = map[*relay.Inbox]struct{}{}
+	}
+	l.boxes[b] = struct{}{}
+	return func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		delete(l.boxes, b)
+	}
+}
+
+// tell passes the notices to every Listen call running.
+func (l *localListeners) tell(ns ...coord.Notice) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for b := range l.boxes {
+		for _, n := range ns {
+			b.Add(n)
+		}
+	}
+}
+
+// announce tells this process's listeners of the notices at once, and
+// the other processes soon, through the store's Signal.
 func (s *Store) announce(ctx context.Context, ns ...coord.Notice) {
+	s.local.tell(ns...)
 	s.sender.Send(ctx, ns...)
 }
 
@@ -145,11 +192,19 @@ func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 	defer stop()
 	// What the Signal brought, and what the polls found.
 	inbox, found := relay.NewInbox(), relay.NewInbox()
+	// What the store's own transactions announced.
+	own := relay.NewInbox()
+	defer s.local.add(own)()
 	// The Signal's notices do not wait on the pool, which the poll does.
 	// Listening is announced once the Signal is, so that what changes
 	// from then on is told of at once; a Signal that is not listening
 	// within a while is not waited for, the poll being there meanwhile.
-	listened := relay.Follow(wctx, s.sender.Signal, func(n coord.Notice) {
+	sig := s.sender.Signal
+	if own, ok := sig.(notifier); ok {
+		own.skipOwn = true
+		sig = own
+	}
+	listened := relay.Follow(wctx, sig, func(n coord.Notice) {
 		if n != coord.NoticeCommitted {
 			inbox.Add(n)
 		}
@@ -195,6 +250,10 @@ func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 			return ctx.Err()
 		case err := <-failed:
 			return ended(ctx, err)
+		case <-own.Arrived:
+			for _, n := range own.Take() {
+				notify(n)
+			}
 		case <-inbox.Arrived:
 			for _, n := range inbox.Take() {
 				notify(n)
@@ -221,6 +280,13 @@ func ended(ctx context.Context, err error) error {
 type notifier struct {
 	pool *pgxpool.Pool
 	db   *sql.DB
+	// token names the store in the payloads it sends.
+	token string
+	// skipOwn leaves out the notifications whose payloads carry token:
+	// the store's Listen calls were told of those already. A Signal's
+	// Listen passes on every notification (coord.Signal), so only the
+	// store's own Listen sets it.
+	skipOwn bool
 }
 
 // Publish implements coord.Signal, in a transaction of its own (see the
@@ -228,7 +294,7 @@ type notifier struct {
 func (n notifier) Publish(ctx context.Context, ns ...coord.Notice) error {
 	sent := make([]string, len(ns))
 	for i, x := range ns {
-		sent[i] = x.String()
+		sent[i] = x.String() + payloadSeparator + n.token
 	}
 	_, err := n.db.ExecContext(ctx, `SELECT pg_notify($1, p) FROM unnest($2::text[]) AS p`, channel, sent)
 	return err
@@ -252,15 +318,25 @@ func (n notifier) Listen(ctx context.Context, notify func(coord.Notice)) error {
 		if err != nil {
 			return ended(ctx, err)
 		}
-		notify(notice(got.Payload))
+		x, from := notice(got.Payload)
+		if n.skipOwn && from == n.token {
+			continue
+		}
+		notify(x)
 	}
 }
 
-// notice is the notice a notification's payload stands for; one that
-// names none, as from a transaction notifying by hand, is NoticeEvents.
-func notice(payload string) coord.Notice {
-	if n, ok := coord.ParseNotice(payload); ok && n != coord.NoticeListening {
-		return n
+// payloadSeparator separates a notification's notice from the token of
+// the store that sent it.
+const payloadSeparator = "/"
+
+// notice is the notice a notification's payload stands for, and the
+// token of the store that sent it; a payload that names no notice, as
+// from a transaction notifying by hand, is NoticeEvents.
+func notice(payload string) (coord.Notice, string) {
+	name, from, _ := strings.Cut(payload, payloadSeparator)
+	if n, ok := coord.ParseNotice(name); ok && n != coord.NoticeListening {
+		return n, from
 	}
-	return coord.NoticeEvents
+	return coord.NoticeEvents, from
 }

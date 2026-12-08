@@ -5,6 +5,7 @@ package postgres
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"database/sql/driver"
@@ -46,6 +47,10 @@ type Store struct {
 	// one it was given. notifies is whether it is NOTIFY.
 	sender   *relay.Sender
 	notifies bool
+	// local are the store's Listen calls running, which its own
+	// transactions tell of their changes as they commit, without waiting
+	// for the Signal.
+	local localListeners
 	// leaser asks the Leases the store was given; nil without them.
 	leaser *relay.Leaser
 	// tracer starts the store's spans (Trace).
@@ -93,11 +98,17 @@ func WithLeases(leases coord.Leases) Option {
 func New(pool *pgxpool.Pool, opts ...Option) *Store {
 	s := &Store{pool: pool, db: stdlib.OpenDBFromPool(pool), notices: newNotices(), tracer: &tracing.Tracer{}}
 	// NOTIFY waits for a connection of the pool, as any statement does.
-	s.sender, s.notifies = &relay.Sender{Signal: notifier{pool: pool, db: s.db}, Timeout: 10 * time.Second}, true
+	// The store's own notifications come back to it through LISTEN:
+	// their payloads name the store, so that it does not hear twice what
+	// it already told its listeners.
+	token := rand.Text()
+	s.local.token = token
+	s.sender, s.notifies = &relay.Sender{Signal: notifier{pool: pool, db: s.db, token: token}, Timeout: 10 * time.Second}, true
 	for _, opt := range opts {
 		opt(s)
 	}
 	s.sender.Tracer = s.tracer
+	s.sender.Interval = notifyInterval
 	if s.leaser != nil {
 		s.leaser.Tracer = s.tracer
 	}

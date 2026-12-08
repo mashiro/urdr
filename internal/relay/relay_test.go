@@ -375,3 +375,43 @@ func TestSenderGivesAPublishUp(t *testing.T) {
 		synctest.Wait()
 	})
 }
+
+// With an Interval, a Publish begins no sooner than Interval after the
+// one before, the notices sent meanwhile going together in it, while the
+// first notice after a quiet while is published at once.
+func TestSenderPublishesAtMostOnceAnInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &recorder{}
+		s := &Sender{Signal: r, Interval: 5 * time.Millisecond}
+		published := func() int {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return len(r.published)
+		}
+		s.Send(context.Background(), coord.NoticeEvents)
+		synctest.Wait()
+		if got := published(); got != 1 {
+			t.Fatalf("published %d times at once, want 1", got)
+		}
+		s.Send(context.Background(), coord.NoticeEvents)
+		s.Send(context.Background(), coord.NoticeAdvanced)
+		time.Sleep(4 * time.Millisecond)
+		synctest.Wait()
+		if got := published(); got != 1 {
+			t.Fatalf("published %d times within the interval, want 1", got)
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		want := [][]coord.Notice{{coord.NoticeEvents}, {coord.NoticeEvents, coord.NoticeAdvanced}}
+		if !slices.EqualFunc(r.published, want, slices.Equal[[]coord.Notice]) {
+			t.Fatalf("published %v, want %v", r.published, want)
+		}
+		time.Sleep(time.Second)
+		s.Send(context.Background(), coord.NoticeResumed)
+		synctest.Wait()
+		if got := published(); got != 3 {
+			t.Errorf("published %d times after a quiet while, want 3", got)
+		}
+		time.Sleep(time.Second) // the sender's goroutine ends
+	})
+}

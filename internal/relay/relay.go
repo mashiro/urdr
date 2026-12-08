@@ -25,14 +25,19 @@ import (
 const callTimeout = time.Second
 
 // Sender publishes notices to a Signal soon, off the caller's goroutine:
-// the notices sent while one Publish runs go together in the next, each
-// kind once. A Publish that fails loses its notices, which the listeners
+// the notices sent while one Publish runs, or within Interval of its
+// start, go together in the next, each kind once. A Publish that fails loses its notices, which the listeners
 // make up for the next time they look at the database. Each Publish is in
 // a span, "urdr.notify", linked to the spans that sent its notices.
 type Sender struct {
 	Signal coord.Signal
 	// Timeout bounds one Publish; callTimeout when it is zero.
 	Timeout time.Duration
+	// Interval is how long after one Publish began the next may begin:
+	// the notices sent meanwhile go together in it, so that a busy
+	// process publishes at most once an Interval, while the first notice
+	// after a quiet while goes at once.
+	Interval time.Duration
 	// Tracer starts the spans; the global provider's when it is nil.
 	Tracer *tracing.Tracer
 
@@ -67,7 +72,13 @@ func (s *Sender) Send(ctx context.Context, ns ...coord.Notice) {
 
 // send publishes what is unsent until nothing is.
 func (s *Sender) send() {
+	var last time.Time
 	for {
+		if !last.IsZero() {
+			if wait := s.Interval - time.Since(last); wait > 0 {
+				time.Sleep(wait)
+			}
+		}
 		s.mu.Lock()
 		ns := s.unsent
 		s.unsent = nil
@@ -78,6 +89,7 @@ func (s *Sender) send() {
 		}
 		causes := s.causes.Take()
 		s.mu.Unlock()
+		last = time.Now()
 		timeout := s.Timeout
 		if timeout == 0 {
 			timeout = callTimeout
