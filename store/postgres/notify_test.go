@@ -18,7 +18,7 @@ func TestOwnSignal(t *testing.T) {
 	t.Parallel()
 	coordtest.TestSignal(t, func(t *testing.T) (a, b coord.Signal) {
 		pool := postgrestest.Pool(t)
-		return notifier{pool: pool, db: New(pool).db, token: "a"}, notifier{pool: pool, db: New(pool).db, token: "b"}
+		return notifier{pool: pool, token: "a"}, notifier{pool: pool, token: "b"}
 	})
 }
 
@@ -72,8 +72,8 @@ func TestNotifierPassesOnOtherStoresNotificationsOnly(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	pool := postgrestest.Pool(t)
-	own := notifier{pool: pool, db: New(pool).db, token: "own", skipOwn: true}
-	other := notifier{pool: pool, db: New(pool).db, token: "other"}
+	own := notifier{pool: pool, token: "own", skipOwn: true}
+	other := notifier{pool: pool, token: "other"}
 	notices := make(chan coord.Notice, 16)
 	go func() { _ = own.Listen(ctx, func(n coord.Notice) { notices <- n }) }()
 	if n := <-notices; n != coord.NoticeListening {

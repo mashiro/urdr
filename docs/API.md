@@ -2818,7 +2818,7 @@ with `coord/redis`; `publish`, publishing the events to a broker, with
 | Package | Contents |
 | --- | --- |
 | `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `Procedures`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options (`WithMaxAttempts`, `WithCommandIDRetention`, `WithStateCache`); `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `ExecuteWith`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `OnBatch`, `OnTx`, `OnEventTx`, `OnBatchTx`, `Writes` (`Exec`), `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor` (`Err`, `SkipFailed`, `Skipped`, `Retry`, `Pause`, `Resume`), `WithPartitions`, `WithGiveUpAfter`, `WithNewEventsOnly`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`, `Step`, `StepResult`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose`, `Authorized`; `Relay` (`Err`, `SkipFailed`, `Skipped`, `Retry`, `Pause`, `Resume`), `NewRelay`, `Publish` |
-| `github.com/mashiro/urdr/store` | The adapter contract, the database that holds the events: `Store`, its components (`Database`, `Events`, `Log`, `Followers`, `Rebuild`, `Overview`, `Timers`, `RequestQueue`, `Notices`) and the types they exchange (an append's `Inline` with its `Statement`s, `Exec`), `Collect`; and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
+| `github.com/mashiro/urdr/store` | The adapter contract, the database that holds the events: `Store`, its components (`Database`, `Events`, `Log`, `Followers`, `Rebuild`, `Overview`, `Timers`, `RequestQueue`, `Notices`) and the types they exchange (an append's `Inline` and a projection round's `Apply`, with their `Statement`s, `Exec`), `Collect`; and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
 | `github.com/mashiro/urdr/coord` | What an adapter may take from another service: `Signal` and `Leases` with `Lease`, and `Notice` (`NoticeListening`, `NoticeEvents`, …) with `ParseNotice`. They cost latency or work done twice when they fail, never correctness |
 | `github.com/mashiro/urdr/publish` | What a relay publishes with (§7): `Publisher`, `Message`, `Header`, and the headers' names (`HeaderID`, `HeaderStreamType`, `HeaderEvent`, `HeaderTraceparent`). Publishing is at least once, a stream's events in order |
 | `github.com/mashiro/urdr/store/storetest` | The adapter contract's tests, which every adapter's tests run (§13): `TestStore`, `Harness` |
@@ -3245,10 +3245,15 @@ the same way, together with the compare-and-set of the position, in
 the round's transaction: a statement that fails, or a position another
 process moved meanwhile, rolls the round back with none of them
 applied, and a statement's error names the projection and the event
-that queued it. A round is then four round trips: `BEGIN`, those first
-statements, the handlers' statements with the position, `COMMIT` (and
-one more for each statement of a projection with an `OnTx` handler,
-whose statements run one at a time). On the
+that queued it. When every handler of the projection queues its
+statements (no `OnTx`), `store/postgres` runs the round on a native pgx
+connection in two round trips: `BEGIN`, the advisory lock, the optional
+version check and the read in the first batch, and the handlers'
+statements, `urdr_set_follower` (which raises SQLSTATE `UR004` when
+another process moved the position so a pipelined `COMMIT` does not
+apply) and `COMMIT` in the second. With an `OnTx` handler, the round
+opens a `database/sql` transaction and runs `OnTx`'s statements one at
+a time. On the
 default adapter the statement that reads the events returns the version
 with them, after the one that locks the projection's row; `store/sqlite`
 reads it in a statement of its own, which is no round trip there. The
@@ -3257,7 +3262,9 @@ with another version of the projection than the database's still
 applies nothing.
 
 A command's append on PostgreSQL is one statement besides its inline
-projections': a call of `urdr_append`, a
+projections': a call of `urdr_append` (or its scalar fast paths
+`urdr_append_one` and `urdr_append_one_key` when appending one event to
+one stream), a
 PL/pgSQL function `Migrate` creates, which reserves the outcome under
 the command's id, checks that none of the command's streams was
 deleted, those it appends nothing to too, and inserts the events. It
@@ -3268,7 +3275,7 @@ stream that moved on; `Append` returns them as `ErrDuplicateCommand`,
 `ErrDeleted` and `ErrVersionConflict`. It reads nothing back: the
 process reserves the events' positions beforehand from the identity
 sequence of `urdr_events.position`, a block at a time (from 8 up to
-1024, larger while appends use a block up within a second), and gives
+4096, larger while appends use a block up within a second), and gives
 them in the order of the command's streams and events, and the time the
 events were recorded is the process's clock. So positions skip the
 numbers a process reserved and did not use, and the processes' events
@@ -3281,15 +3288,18 @@ streams wait for each other's versions without a deadlock, and `Delete`
 records the stream deleted before it waits for the transactions
 running, each of which took its transaction id before it checked for
 deleted streams. Its transaction is `READ COMMITTED`, so that the check
-sees what committed after the transaction took its id.
+sees what committed after the transaction took its id. Loading a
+snapshotted stream (`LoadFromSnapshot`) reads the latest snapshot and
+the events after it in one statement (one round trip).
 
 When the inline projections' statements are all queued (no `Tx`), the
 append sends `urdr_append`'s call and the statements as one pipeline on
 a connection of the pool, ending in one `Sync`: they run in the implicit
 transaction PostgreSQL gives the statements before a `Sync`, which a
 failing one rolls back, and are answered together, so the command is
-one round trip (pgx prepares a statement it has not seen on the
-connection first, once). A statement's error is the statement's,
+one round trip (pgx prepares the append call and fixed inline statements
+explicitly once per connection so a version conflict or duplicate
+command does not invalidate them). A statement's error is the statement's,
 naming its projection, also when pgx could not prepare it or encode its
 arguments. The implicit transaction is of the sessions' default level:
 `urdr_append` refuses one that is not `READ COMMITTED` with `UR003`, and

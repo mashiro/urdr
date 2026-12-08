@@ -585,15 +585,15 @@ func TestAStepIsTracedInsideItsReaction(t *testing.T) {
 	}
 
 	// The round that records a reaction with steps forgets them in its
-	// transaction; the one of a reaction without steps is the one
-	// statement it was.
+	// transaction; the one of a reaction without steps pipelines the
+	// position update with the unlock in one batch.
 	at := func(s sdktrace.ReadOnlySpan) bool {
 		return attr(s, "urdr.position").AsInt64() == int64(res.Position) && s.Status().Description == ""
 	}
 	if got, want := statements(tr.spanWhere(t, "urdr.advance billing", at)), reactorRound("BEGIN", "DELETE", "WITH", "COMMIT"); !slices.Equal(got, want) {
 		t.Errorf("the round of a reaction with steps ran %q, want %q", got, want)
 	}
-	if got, want := statements(tr.spanWhere(t, "urdr.advance bonus", at)), reactorRound("WITH"); !slices.Equal(got, want) {
+	if got, want := statements(tr.spanWhere(t, "urdr.advance bonus", at)), []string{"batch start", "batch start"}; !slices.Equal(got, want) {
 		t.Errorf("the round of a reaction without steps ran %q, want %q", got, want)
 	}
 	if got := statements(tr.span(t, "urdr.react bonus")); len(got) != 0 {
@@ -605,10 +605,11 @@ func TestAStepIsTracedInsideItsReaction(t *testing.T) {
 }
 
 // reactorRound is the statements of a reactor's round on store/postgres
-// that reacts to one event: the session's lock, the read, what records
-// the position, and the unlock.
+// that reacts to one event with a write callback: the pipelined session
+// lock and read ("batch start"), what records the write and position,
+// and the unlock.
 func reactorRound(record ...string) []string {
-	return slices.Concat([]string{"SELECT", "WITH"}, record, []string{"SELECT"})
+	return slices.Concat([]string{"batch start"}, record, []string{"SELECT"})
 }
 
 // A call of a step's name made while the step's function runs in another

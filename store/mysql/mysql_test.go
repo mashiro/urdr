@@ -43,10 +43,10 @@ func none(context.Context, *sql.Tx, []store.Record) error { return nil }
 
 // versionless is apply as Advance takes it, for a projection without a
 // version.
-func versionless(apply func(context.Context, *sql.Tx, []store.Record) error) store.AdvanceFunc {
-	return func(ctx context.Context, tx *sql.Tx, records []store.Record, _ *store.ProjectionVersion) ([]store.Statement, error) {
-		return nil, apply(ctx, tx, records)
-	}
+func versionless(apply func(context.Context, *sql.Tx, []store.Record) error) store.Apply {
+	return store.Apply{Tx: func(ctx context.Context, tx *sql.Tx, records []store.Record, _ *store.ProjectionVersion) error {
+		return apply(ctx, tx, records)
+	}}
 }
 
 func count(t *testing.T, s *mysql.Store, query string, args ...any) int {
@@ -613,9 +613,9 @@ func testAResetWaitsForTheBatchBeingApplied(t *testing.T, versioned bool) {
 		t.Fatal(err)
 	}
 	reset := make(chan error, 1)
-	n, _, err := s.Advance(ctx, "ledger", 10, versioned, func(ctx context.Context, tx *sql.Tx, records []store.Record, read *store.ProjectionVersion) ([]store.Statement, error) {
+	n, _, err := s.Advance(ctx, "ledger", 10, versioned, store.Apply{Tx: func(ctx context.Context, tx *sql.Tx, records []store.Record, read *store.ProjectionVersion) error {
 		if err := passed(versioned, read, 1); err != nil {
-			return nil, err
+			return err
 		}
 		// The projection's row is locked, and nothing is written yet.
 		go func() {
@@ -628,7 +628,7 @@ func testAResetWaitsForTheBatchBeingApplied(t *testing.T, versioned bool) {
 			if err := s.DB().QueryRowContext(ctx, `
 				SELECT count(*) FROM information_schema.tables
 				WHERE table_schema = DATABASE() AND table_name LIKE 'urdr\\_swapped\\_%'`).Scan(&swapped); err != nil {
-				return nil, err
+				return err
 			}
 			if swapped > 0 {
 				break
@@ -639,10 +639,10 @@ func testAResetWaitsForTheBatchBeingApplied(t *testing.T, versioned bool) {
 		// recorded, which it does not wait to read.
 		start := time.Now()
 		if v, ok, err := s.ProjectionVersion(ctx, tx, "ledger"); err != nil || !ok || v.Version != 1 || time.Since(start) > time.Second {
-			return nil, fmt.Errorf("ProjectionVersion = %+v, %v, %v after %v; want 1 at once", v, ok, err, time.Since(start))
+			return fmt.Errorf("ProjectionVersion = %+v, %v, %v after %v; want 1 at once", v, ok, err, time.Since(start))
 		}
-		return nil, fillLedger(1)(ctx, tx, records)
-	})
+		return fillLedger(1)(ctx, tx, records)
+	}})
 	if err != nil || n != 1 {
 		t.Fatalf("Advance = %d, %v", n, err)
 	}
@@ -652,12 +652,12 @@ func testAResetWaitsForTheBatchBeingApplied(t *testing.T, versioned bool) {
 	rebuilt(t, s)
 	// From the first event, each one once: the ledger's key refuses a
 	// second row for a position.
-	if n, _, err := s.Advance(ctx, "ledger", 10, versioned, func(ctx context.Context, tx *sql.Tx, records []store.Record, read *store.ProjectionVersion) ([]store.Statement, error) {
+	if n, _, err := s.Advance(ctx, "ledger", 10, versioned, store.Apply{Tx: func(ctx context.Context, tx *sql.Tx, records []store.Record, read *store.ProjectionVersion) error {
 		if err := passed(versioned, read, 2); err != nil {
-			return nil, err
+			return err
 		}
-		return nil, fillLedger(2)(ctx, tx, records)
-	}); err != nil || n != 3 {
+		return fillLedger(2)(ctx, tx, records)
+	}}); err != nil || n != 3 {
 		t.Fatalf("Advance = %d, %v; want the 3 events again", n, err)
 	}
 	if n := count(t, s, `SELECT count(*) FROM ledger WHERE generation = 2`); n != 3 {
@@ -806,13 +806,13 @@ func testAdvanceFindsTheRebuildRecordedWhileItWaited(t *testing.T, versioned boo
 	go func() {
 		var a advanced
 		a.rebuilds = -1
-		a.n, _, a.err = s.Advance(ctx, "ledger", 10, versioned, func(ctx context.Context, tx *sql.Tx, records []store.Record, read *store.ProjectionVersion) ([]store.Statement, error) {
+		a.n, _, a.err = s.Advance(ctx, "ledger", 10, versioned, store.Apply{Tx: func(ctx context.Context, tx *sql.Tx, records []store.Record, read *store.ProjectionVersion) error {
 			a.aerr = s.DB().QueryRowContext(ctx, `SELECT count(*) FROM urdr_rebuilds`).Scan(&a.rebuilds)
 			if err := passed(versioned, read, 3); err != nil {
-				return nil, err
+				return err
 			}
-			return nil, fillLedger(1)(ctx, tx, records)
-		})
+			return fillLedger(1)(ctx, tx, records)
+		}})
 		done <- a
 	}()
 	for deadline := time.Now().Add(20 * time.Second); count(t, s, `

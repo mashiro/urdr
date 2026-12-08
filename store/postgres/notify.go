@@ -181,7 +181,7 @@ func (s *Store) run(ctx context.Context, tx *sql.Tx, fn func(*sql.Tx) error) err
 func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 	snapshot := func(ctx context.Context) (string, error) {
 		var snap string
-		err := s.db.QueryRowContext(ctx, `SELECT pg_current_snapshot()::text`).Scan(&snap)
+		err := s.pool.QueryRow(ctx, `SELECT pg_current_snapshot()::text`).Scan(&snap)
 		return snap, err
 	}
 	seen, err := snapshot(ctx)
@@ -279,7 +279,6 @@ func ended(ctx context.Context, err error) error {
 // on a connection of the pool kept for listening.
 type notifier struct {
 	pool *pgxpool.Pool
-	db   *sql.DB
 	// token names the store in the payloads it sends.
 	token string
 	// skipOwn leaves out the notifications whose payloads carry token:
@@ -296,7 +295,7 @@ func (n notifier) Publish(ctx context.Context, ns ...coord.Notice) error {
 	for i, x := range ns {
 		sent[i] = x.String() + payloadSeparator + n.token
 	}
-	_, err := n.db.ExecContext(ctx, `SELECT pg_notify($1, p) FROM unnest($2::text[]) AS p`, channel, sent)
+	_, err := n.pool.Exec(ctx, `SELECT pg_notify($1, p) FROM unnest($2::text[]) AS p`, channel, sent)
 	return err
 }
 

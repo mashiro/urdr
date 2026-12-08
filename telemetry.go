@@ -2,13 +2,13 @@ package urdr
 
 import (
 	"context"
+	"encoding/hex"
 
 	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
-	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mashiro/urdr/internal/engine"
@@ -111,9 +111,22 @@ func positionAttr(position uint64) attribute.KeyValue {
 
 // traceparent returns the W3C traceparent of the span in ctx, or empty.
 func traceparent(ctx context.Context) string {
-	carrier := propagation.MapCarrier{}
-	propagation.TraceContext{}.Inject(ctx, carrier)
-	return carrier.Get("traceparent")
+	sc := trace.SpanContextFromContext(ctx)
+	if !sc.IsValid() {
+		return ""
+	}
+	var buf [55]byte
+	buf[0], buf[1], buf[2] = '0', '0', '-'
+	tid := sc.TraceID()
+	hex.Encode(buf[3:35], tid[:])
+	buf[35] = '-'
+	sid := sc.SpanID()
+	hex.Encode(buf[36:52], sid[:])
+	buf[52] = '-'
+	var flags [1]byte
+	flags[0] = byte(sc.TraceFlags())
+	hex.Encode(buf[53:55], flags[:])
+	return string(buf[:])
 }
 
 // remote returns the span a stored traceparent names.

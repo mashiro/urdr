@@ -22,7 +22,7 @@ func followerLock(name string) string { return "urdr:follower:" + name }
 // row first, so that another process advancing it waits and then reads
 // after the place this one recorded; the place is still written
 // compare-and-set, from the seq the events were read after.
-func (s *Store) Advance(ctx context.Context, projection string, limit int, versioned bool, apply store.AdvanceFunc) (int, bool, error) {
+func (s *Store) Advance(ctx context.Context, projection string, limit int, versioned bool, apply store.Apply) (int, bool, error) {
 	for {
 		if ok, err := s.ahead(ctx, projection); err != nil || !ok {
 			return 0, false, err
@@ -50,7 +50,7 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, versi
 
 // advance is one round of Advance, once there are events to read (unless
 // another process reads them first), in a span.
-func (s *Store) advance(ctx context.Context, projection string, limit int, versioned bool, apply store.AdvanceFunc) (n int, err error) {
+func (s *Store) advance(ctx context.Context, projection string, limit int, versioned bool, apply store.Apply) (n int, err error) {
 	ctx, round := tracing.Advance(ctx, s.tracer, tracing.KindProjection, projection, time.Time{})
 	defer func() {
 		// Neither is the round failing: the tables are put in place and
@@ -86,14 +86,11 @@ func (s *Store) advance(ctx context.Context, projection string, limit int, versi
 		if n == 0 {
 			return nil
 		}
-		stmts, err := apply(ctx, tx, records, version)
+		stmts, err := apply.Run(ctx, tx, records, version)
 		if err != nil {
 			return err
 		}
-		round.Statements(len(stmts))
-		if err := store.Exec(ctx, tx, stmts); err != nil {
-			return err
-		}
+		round.Statements(stmts)
 		resumed, err := s.setFollower(ctx, tx, projection, from, seqs[n-1], records[n-1].Position)
 		if err != nil {
 			return err

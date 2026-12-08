@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/mashiro/urdr/coord"
@@ -34,7 +35,7 @@ var errLost = errors.New("postgres: another process moved the position")
 // the position is still written compare-and-set, from the place the
 // events were read after. The statements apply returns are sent with
 // that compare-and-set, together (setFollowerAfter).
-func (s *Store) Advance(ctx context.Context, projection string, limit int, versioned bool, apply store.AdvanceFunc) (n int, held bool, err error) {
+func (s *Store) Advance(ctx context.Context, projection string, limit int, versioned bool, apply store.Apply) (n int, held bool, err error) {
 	if ok, held, err := s.ahead(ctx, projection); err != nil || !ok {
 		return 0, held, err
 	}
@@ -42,6 +43,20 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, versi
 	// reads them first: the round has a span.
 	ctx, round := tracing.Advance(ctx, s.tracer, tracing.KindProjection, projection, time.Time{})
 	defer func() { round.End(err) }()
+	if apply.Tx == nil {
+		var resumed bool
+		n, held, resumed, err = s.advanceQueued(ctx, round, projection, limit, versioned, apply.Queue)
+		if errors.Is(err, errLost) {
+			return 0, held, nil
+		}
+		if err != nil {
+			return 0, held, err
+		}
+		if n > 0 {
+			s.announce(ctx, followed(true, resumed)...)
+		}
+		return n, held, nil
+	}
 	// On a connection of its own, for lockedRead to send its statements
 	// together on.
 	conn, err := s.db.Conn(ctx)
@@ -60,17 +75,12 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, versi
 		if n == 0 {
 			return nil
 		}
-		stmts, err := apply(ctx, tx, records, version)
+		stmts, err := apply.Run(ctx, tx, records, version)
 		if err != nil {
 			return err
 		}
-		round.Statements(len(stmts))
-		var resumed bool
-		if len(stmts) == 0 {
-			resumed, err = setFollower(ctx, tx, projection, from, txIDs[n-1], records[n-1].Position)
-		} else {
-			resumed, err = setFollowerAfter(ctx, conn, stmts, projection, from, txIDs[n-1], records[n-1].Position)
-		}
+		round.Statements(stmts)
+		resumed, err := setFollower(ctx, tx, projection, from, txIDs[n-1], records[n-1].Position)
 		if err != nil {
 			return err
 		}
@@ -80,6 +90,156 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, versi
 		return 0, held, nil
 	}
 	return n, held, err
+}
+
+// setFollowerFnSQL calls urdr_set_follower, which raises UR004 when
+// another process moved the position so a pipelined COMMIT after it does
+// not apply.
+const setFollowerFnSQL = `SELECT urdr_set_follower($1, $2::xid8, $3, $4::xid8, $5)`
+
+// followerError maps urdr_set_follower's UR004 to errLost.
+func followerError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == codeLost {
+		return errLost
+	}
+	return err
+}
+
+// advanceQueued runs an Advance round whose handlers all queue statements
+// on a native pgx connection in two round trips: BEGIN + lock + [version]
+// + read in the first batch, and statements + urdr_set_follower + COMMIT
+// in the second.
+func (s *Store) advanceQueued(ctx context.Context, round tracing.Round, projection string, limit int, versioned bool,
+	queue func(context.Context, []store.Record, *store.ProjectionVersion) ([]store.Statement, error)) (n int, held, resumed bool, err error) {
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return 0, false, false, err
+	}
+	c := conn.Conn()
+	committed := false
+	defer func() {
+		if !committed && c.PgConn().TxStatus() != 'I' {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_, rerr := c.Exec(rctx, "ROLLBACK")
+			cancel()
+			if rerr != nil {
+				_ = c.Close(context.Background())
+			}
+		}
+		conn.Release()
+	}()
+	// Round trip 1: BEGIN, advisory lock, optional version check, read.
+	pbuf := getPipelineBuf()
+	defer putPipelineBuf(pbuf)
+	pbuf.qq[0] = pgx.QueuedQuery{SQL: "BEGIN"}
+	pbuf.ptrs[0] = &pbuf.qq[0]
+	pbuf.args[0] = projection
+	pbuf.qq[1] = pgx.QueuedQuery{SQL: `SELECT pg_advisory_xact_lock(` + followerLock + `)`, Arguments: pbuf.args[0:1]}
+	pbuf.ptrs[1] = &pbuf.qq[1]
+	idx := 2
+	if versioned {
+		pbuf.args[1] = projection
+		pbuf.qq[idx] = pgx.QueuedQuery{SQL: projectionVersionSQL, Arguments: pbuf.args[1:2]}
+		pbuf.ptrs[idx] = &pbuf.qq[idx]
+		idx++
+	}
+	pbuf.args[2] = limit
+	pbuf.args[3] = projection
+	pbuf.qq[idx] = pgx.QueuedQuery{SQL: followerRead, Arguments: pbuf.args[2:4]}
+	pbuf.ptrs[idx] = &pbuf.qq[idx]
+	pbuf.b.QueuedQueries = pbuf.ptrs[:idx+1]
+	results := c.SendBatch(ctx, &pbuf.b)
+	if _, err := results.Exec(); err != nil {
+		_ = results.Close()
+		return 0, false, false, err
+	}
+	if _, err := results.Exec(); err != nil {
+		_ = results.Close()
+		return 0, false, false, err
+	}
+	var version *store.ProjectionVersion
+	if versioned {
+		var v store.ProjectionVersion
+		switch err := results.QueryRow().Scan(&v.Version, &v.Digest); {
+		case err == nil:
+			version = &v
+		case !errors.Is(err, pgx.ErrNoRows):
+			_ = results.Close()
+			return 0, false, false, err
+		}
+	}
+	rows, err := results.Query()
+	if err != nil {
+		_ = results.Close()
+		return 0, false, false, err
+	}
+	records, txIDs, held, from, _, err := scanAfter(rows)
+	rows.Close()
+	if err != nil {
+		_ = results.Close()
+		return 0, false, false, err
+	}
+	if err := results.Close(); err != nil {
+		return 0, false, false, err
+	}
+	n = len(records)
+	round.Read(records, held)
+	if n == 0 {
+		return 0, held, false, nil
+	}
+	var stmts []store.Statement
+	if queue != nil {
+		stmts, err = queue(ctx, records, version)
+		if err != nil {
+			return 0, held, false, err
+		}
+	}
+	round.Statements(len(stmts))
+	// Round trip 2: queued statements, CAS position (raising UR004 on loss), COMMIT.
+	pbuf.args[0] = projection
+	pbuf.args[1] = txIDs[n-1]
+	pbuf.args[2] = int64(records[n-1].Position)
+	pbuf.args[3] = from.txID
+	pbuf.args[4] = from.position
+	if total := len(stmts) + 2; total <= len(pbuf.qq) {
+		for i, st := range stmts {
+			pbuf.qq[i] = pgx.QueuedQuery{SQL: st.Query, Arguments: st.Args}
+			pbuf.ptrs[i] = &pbuf.qq[i]
+		}
+		pbuf.qq[len(stmts)] = pgx.QueuedQuery{SQL: setFollowerFnSQL, Arguments: pbuf.args[0:5]}
+		pbuf.ptrs[len(stmts)] = &pbuf.qq[len(stmts)]
+		pbuf.qq[len(stmts)+1] = pgx.QueuedQuery{SQL: "COMMIT"}
+		pbuf.ptrs[len(stmts)+1] = &pbuf.qq[len(stmts)+1]
+		pbuf.b.QueuedQueries = pbuf.ptrs[:total]
+	} else {
+		pbuf.b.QueuedQueries = make([]*pgx.QueuedQuery, 0, total)
+		for _, st := range stmts {
+			pbuf.b.Queue(st.Query, st.Args...)
+		}
+		pbuf.b.Queue(setFollowerFnSQL, pbuf.args[0:5]...)
+		pbuf.b.Queue("COMMIT")
+	}
+	res2 := c.SendBatch(ctx, &pbuf.b)
+	for i := range stmts {
+		if _, err := res2.Exec(); err != nil {
+			_ = res2.Close()
+			return 0, held, false, statementError(err, i, stmts)
+		}
+	}
+	if err := res2.QueryRow().Scan(&resumed); err != nil {
+		_ = res2.Close()
+		return 0, held, false, followerError(statementError(err, len(stmts), stmts))
+	}
+	if _, err := res2.Exec(); err != nil {
+		_ = res2.Close()
+		return 0, held, false, err
+	}
+	if err := res2.Close(); err != nil {
+		return 0, held, false, err
+	}
+	committed = true
+	return n, held, resumed, nil
 }
 
 // lockedRead takes the projection's advisory lock for the transaction
@@ -138,46 +298,6 @@ func lockedRead(ctx context.Context, conn *sql.Conn, projection string, limit in
 	return records, txIDs, from, held, version, err
 }
 
-// setFollowerAfter is setFollower after the statements, in the
-// transaction open on the connection: they are sent together, and
-// answered together, which costs one round trip rather than one for each.
-// The first that fails, a statement as its Err makes its error, or the
-// position found moved (errLost), fails the transaction, so that none of
-// them applies.
-func setFollowerAfter(ctx context.Context, conn *sql.Conn, stmts []store.Statement, name string, from place, txID string, position uint64) (resumed bool, err error) {
-	err = conn.Raw(func(dc any) error {
-		c, ok := dc.(*stdlib.Conn)
-		if !ok {
-			return errors.New("postgres: the connection is not pgx's")
-		}
-		b := &pgx.Batch{QueuedQueries: make([]*pgx.QueuedQuery, 0, len(stmts)+1)}
-		for _, st := range stmts {
-			b.Queue(st.Query, st.Args...)
-		}
-		b.Queue(setFollowerSQL, name, txID, int64(position), from.txID, from.position)
-		results := c.Conn().SendBatch(ctx, b)
-		for i := range stmts {
-			if _, err := results.Exec(); err != nil {
-				_ = results.Close()
-				return statementError(err, i, stmts)
-			}
-		}
-		var recorded bool
-		if err := results.QueryRow().Scan(&recorded, &resumed); err != nil {
-			_ = results.Close()
-			return statementError(err, len(stmts), stmts)
-		}
-		if err := results.Close(); err != nil {
-			return err
-		}
-		if !recorded {
-			return errLost
-		}
-		return nil
-	})
-	return resumed, err
-}
-
 // React implements store.Store. It holds the reactor's lease rather than a
 // transaction, on a connection of its own: nothing is open while react
 // runs, so a reaction of any length neither holds back other
@@ -199,14 +319,18 @@ func setFollowerAfter(ctx context.Context, conn *sql.Conn, stmts []store.Stateme
 func (s *Store) React(ctx context.Context, reactor, partition string, limit int, react store.ReactFunc) (read, done int, held, paused bool, err error) {
 	// As ahead does for a projection: one statement, outside a
 	// transaction, which a paused reactor's round ends with too.
-	ahead, _, _, held, paused, err := readReactor(ctx, s.db, reactor, partition, 1)
-	if err != nil || paused || len(ahead) == 0 {
+	has, held, paused, err := s.aheadReactor(ctx, reactor, partition)
+	if err != nil || paused || !has {
 		return 0, 0, held && !paused, paused, err
 	}
 	// As Advance's: the lease, the read, the reactions and what records
 	// them are the round's.
 	ctx, round := tracing.Advance(ctx, s.tracer, tracing.KindReactor, partition, time.Time{})
 	defer func() { round.End(err) }()
+	if s.leaser == nil {
+		read, done, held, paused, err = s.reactLocked(ctx, round, reactor, partition, limit, react)
+		return read, done, held, paused, err
+	}
 	err = s.withLease(ctx, partition, 0, func(conn *sql.Conn, lease coord.Lease) error {
 		leased := lease != nil
 		records, txIDs, from, h, p, err := readReactor(ctx, conn, reactor, partition, limit)
@@ -292,6 +416,166 @@ func (s *Store) React(ctx context.Context, reactor, partition string, limit int,
 		return nil
 	})
 	return read, done, held, paused, err
+}
+
+// reactLocked runs React under a session advisory lock on a single
+// connection, using pgx directly to pipeline pg_advisory_lock +
+// reactorRead in one round trip and, when finishing with no write
+// callback, setReactor + pg_advisory_unlock in one round trip. When write
+// is non-nil it runs in a transaction on the same connection so it never
+// needs a second pool connection.
+func (s *Store) reactLocked(ctx context.Context, round tracing.Round, reactor, partition string, limit int, react store.ReactFunc) (read, done int, held, paused bool, err error) {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return 0, 0, false, false, err
+	}
+	defer func() { _ = conn.Close() }()
+	locked := false
+	defer func() {
+		if !locked {
+			return
+		}
+		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, uerr := conn.ExecContext(uctx, `SELECT pg_advisory_unlock(`+followerLock+`)`, partition); uerr != nil {
+			discard(conn)
+		}
+	}()
+	pbuf := getPipelineBuf()
+	defer putPipelineBuf(pbuf)
+	var records []store.Record
+	var txIDs []string
+	var from place
+	var h bool
+	// Round trip 1: acquire session advisory lock, then read events after
+	// the lock is held.
+	err = conn.Raw(func(dc any) error {
+		sc, ok := dc.(*stdlib.Conn)
+		if !ok {
+			return errors.New("postgres: the connection is not pgx's")
+		}
+		c := sc.Conn()
+		pbuf.args[0] = partition
+		pbuf.qq[0] = pgx.QueuedQuery{SQL: `SELECT pg_advisory_lock(` + followerLock + `)`, Arguments: pbuf.args[0:1]}
+		pbuf.ptrs[0] = &pbuf.qq[0]
+		pbuf.args[1] = limit
+		pbuf.args[2] = partition
+		pbuf.args[3] = reactor
+		pbuf.qq[1] = pgx.QueuedQuery{SQL: reactorRead, Arguments: pbuf.args[1:4]}
+		pbuf.ptrs[1] = &pbuf.qq[1]
+		pbuf.b.QueuedQueries = pbuf.ptrs[:2]
+		results := c.SendBatch(ctx, &pbuf.b)
+		if _, err := results.Exec(); err != nil {
+			_ = results.Close()
+			// Cancelled, it may have taken the lock all the same: close
+			// the session so it does not go back to the pool locked.
+			_ = c.Close(context.Background())
+			return driver.ErrBadConn
+		}
+		locked = true
+		rows, err := results.Query()
+		if err != nil {
+			_ = results.Close()
+			return err
+		}
+		records, txIDs, h, from, _, err = scanAfter(rows, &paused)
+		rows.Close()
+		if err != nil {
+			_ = results.Close()
+			return err
+		}
+		return results.Close()
+	})
+	if err != nil {
+		if ctx.Err() != nil && errors.Is(err, driver.ErrBadConn) {
+			return 0, 0, false, false, ctx.Err()
+		}
+		return 0, 0, false, false, err
+	}
+	read, held = len(records), h && !paused
+	round.Read(records, held)
+	for done < read {
+		n, write, rerr := react(ctx, records[done:])
+		if n == 0 {
+			return read, done, held, paused, rerr
+		}
+		done += n
+		txID, position := txIDs[done-1], records[done-1].Position
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.RecordTimeout)
+		to := place{txID, int64(position)}
+		var p bool
+		if write == nil {
+			var recorded, resumed bool
+			finish := done == read || rerr != nil
+			err = conn.Raw(func(dc any) error {
+				sc, ok := dc.(*stdlib.Conn)
+				if !ok {
+					return errors.New("postgres: the connection is not pgx's")
+				}
+				c := sc.Conn()
+				if finish {
+					pbuf.args[0] = partition
+					pbuf.args[1] = txID
+					pbuf.args[2] = int64(position)
+					pbuf.args[3] = from.txID
+					pbuf.args[4] = from.position
+					pbuf.args[5] = reactor
+					pbuf.qq[0] = pgx.QueuedQuery{SQL: setReactorSQL, Arguments: pbuf.args[0:6]}
+					pbuf.ptrs[0] = &pbuf.qq[0]
+					pbuf.args[6] = partition
+					pbuf.qq[1] = pgx.QueuedQuery{SQL: `SELECT pg_advisory_unlock(` + followerLock + `)`, Arguments: pbuf.args[6:7]}
+					pbuf.ptrs[1] = &pbuf.qq[1]
+					pbuf.b.QueuedQueries = pbuf.ptrs[:2]
+					res2 := c.SendBatch(rctx, &pbuf.b)
+					serr := res2.QueryRow().Scan(&recorded, &resumed, &p)
+					if serr == nil {
+						if _, uerr := res2.Exec(); uerr == nil {
+							locked = false
+						}
+					}
+					if cerr := res2.Close(); serr == nil && cerr != nil {
+						serr = cerr
+					}
+					return serr
+				}
+				return c.QueryRow(rctx, setReactorSQL, partition, txID, int64(position), from.txID, from.position, reactor).Scan(&recorded, &resumed, &p)
+			})
+			if err == nil && !recorded {
+				err = errLost
+			}
+			if err == nil {
+				s.announce(ctx, followed(false, resumed)...)
+			}
+		} else {
+			err = s.inConnTx(rctx, conn, func(tx *sql.Tx) error {
+				if err := write(rctx, tx); err != nil {
+					return err
+				}
+				resumed, was, err := setReactor(rctx, tx, reactor, partition, from, txID, position)
+				if err != nil {
+					return err
+				}
+				p = was
+				return s.later(rctx, tx, followed(false, resumed)...)
+			})
+		}
+		cancel()
+		if err != nil {
+			done -= n
+			if errors.Is(err, errLost) {
+				return read, done, held, paused, rerr
+			}
+			return read, done, held, paused, err
+		}
+		from, paused = to, p
+		if rerr != nil {
+			return read, done, held, paused, rerr
+		}
+		if paused {
+			return read, done, held, paused, nil
+		}
+	}
+	return read, done, held, paused, nil
 }
 
 // RetryReaction implements store.Store. The lease spares another process
@@ -433,19 +717,46 @@ const followerLock = `hashtextextended('urdr:projection:' || $1, 0)`
 const reactorLock = `hashtextextended('urdr:reactor:' || $1, 0)`
 
 // ahead reports whether there is an event to read after the projection's
-// position, and whether events are held back, in one statement outside a
-// transaction: a follower is woken by every commit and often has nothing
-// to read, which then costs neither a transaction nor its lock.
-func (s *Store) ahead(ctx context.Context, name string) (bool, bool, error) {
-	records, _, _, held, err := readFollower(ctx, s.db, name, 1)
-	return len(records) > 0, held, err
+// position, and whether events are held back, in one index-only statement
+// outside a transaction: a follower is woken by every commit and often has
+// nothing to read, which then costs neither a transaction nor its lock.
+func (s *Store) ahead(ctx context.Context, name string) (has, held bool, err error) {
+	err = s.pool.QueryRow(ctx, `
+		WITH f AS MATERIALIZED (
+			SELECT coalesce(p.tx_id, '0'::xid8) AS tx_id, coalesce(p.position, 0) AS position,
+			       pg_snapshot_xmin(pg_current_snapshot()) AS horizon
+			FROM (SELECT) AS one LEFT JOIN urdr_projections p ON p.name = $1
+		)
+		SELECT EXISTS (
+			SELECT 1 FROM urdr_events e
+			WHERE (e.tx_id, e.position) > (f.tx_id, f.position) AND e.tx_id < f.horizon
+		), EXISTS (
+			SELECT 1 FROM urdr_events h
+			WHERE (h.tx_id, h.position) > (greatest(f.horizon, f.tx_id), CASE WHEN f.horizon > f.tx_id THEN 0 ELSE f.position END)
+		)
+		FROM f`, name).Scan(&has, &held)
+	return has, held, err
 }
 
-// readFollower reads up to limit events after the projection's
-// position, as readAfter does, and returns that position too.
-func readFollower(ctx context.Context, q querier, name string, limit int) ([]store.Record, []string, place, bool, error) {
-	records, txIDs, held, from, _, err := readAfter(ctx, q, followerRead, limit, name)
-	return records, txIDs, from, held, err
+// aheadReactor is ahead for a reactor's partition, also reporting whether
+// the reactor is paused.
+func (s *Store) aheadReactor(ctx context.Context, reactor, partition string) (has, held, paused bool, err error) {
+	err = s.pool.QueryRow(ctx, `
+		WITH f AS MATERIALIZED (
+			SELECT coalesce(p.tx_id, '0'::xid8) AS tx_id, coalesce(p.position, 0) AS position,
+			       pg_snapshot_xmin(pg_current_snapshot()) AS horizon,
+			       EXISTS (SELECT 1 FROM urdr_paused WHERE name = $2) AS paused
+			FROM (SELECT) AS one LEFT JOIN urdr_projections p ON p.name = $1
+		)
+		SELECT NOT f.paused AND EXISTS (
+			SELECT 1 FROM urdr_events e
+			WHERE (e.tx_id, e.position) > (f.tx_id, f.position) AND e.tx_id < f.horizon
+		), EXISTS (
+			SELECT 1 FROM urdr_events h
+			WHERE (h.tx_id, h.position) > (greatest(f.horizon, f.tx_id), CASE WHEN f.horizon > f.tx_id THEN 0 ELSE f.position END)
+		), f.paused
+		FROM f`, partition, reactor).Scan(&has, &held, &paused)
+	return has, held, paused, err
 }
 
 // readReactor is readFollower for a reactor's partition, in a statement
@@ -734,16 +1045,16 @@ func (s *Store) SkipReaction(ctx context.Context, reactor, partition string, pos
 
 // Reached implements store.Store.
 func (s *Store) Reached(ctx context.Context, projection string, position uint64) (bool, error) {
-	var reached sql.NullBool
-	err := s.db.QueryRowContext(ctx, `
+	var reached *bool
+	err := s.pool.QueryRow(ctx, `
 		SELECT (p.tx_id, p.position) >= (e.tx_id, e.position)
 		FROM (SELECT tx_id, position FROM urdr_events WHERE position = $2
 		      UNION ALL SELECT tx_id, position FROM urdr_gone WHERE position = $2) e
 		LEFT JOIN urdr_projections p ON p.name = $1`, projection, int64(position)).Scan(&reached)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return false, store.ErrUnknownPosition
 	}
-	return reached.Bool, err
+	return reached != nil && *reached, err
 }
 
 // Seed implements store.Store.

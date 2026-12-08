@@ -838,6 +838,60 @@ var eventsTests = map[string]func(*env){
 		}
 	},
 
+	// LoadFromSnapshot reads the latest snapshot for the state version at
+	// or before upTo followed by the events after it, falling back to every
+	// event when onSnapshot declines the snapshot.
+	"LoadFromSnapshotReadsSnapshotAndEventsAfterIt": func(e *env) {
+		e.append("1", 0, 5)
+		collect := func(stateVersion string, upTo uint64, accept bool) (store.Snapshot, bool, []uint64) {
+			e.Helper()
+			var gotSnap store.Snapshot
+			var hadSnap bool
+			var versions []uint64
+			for rec, err := range e.s.LoadFromSnapshot(e.ctx, ref("1"), stateVersion, upTo, func(snap store.Snapshot) bool {
+				gotSnap, hadSnap = store.Snapshot{Version: snap.Version, Data: slices.Clone(snap.Data)}, true
+				return accept
+			}) {
+				if err != nil {
+					e.Fatalf("LoadFromSnapshot: %v", err)
+				}
+				versions = append(versions, rec.Version)
+			}
+			return gotSnap, hadSnap, versions
+		}
+		// No snapshot yet: every event from version 1.
+		if _, had, vers := collect("v1", 0, true); had || !slices.Equal(vers, []uint64{1, 2, 3, 4, 5}) {
+			e.Fatalf("without snapshot = had %v, vers %v; want false, [1 2 3 4 5]", had, vers)
+		}
+		if err := e.s.SaveSnapshot(e.ctx, ref("1"), "v1", store.Snapshot{Version: 3, Data: []byte("three")}); err != nil {
+			e.Fatalf("SaveSnapshot: %v", err)
+		}
+		// Snapshot at 3: snapshot plus events 4, 5.
+		if snap, had, vers := collect("v1", 0, true); !had || snap.Version != 3 || string(snap.Data) != "three" || !slices.Equal(vers, []uint64{4, 5}) {
+			e.Errorf("with snapshot = %+v, had %v, vers %v; want v3 'three' + [4 5]", snap, had, vers)
+		}
+		// upTo equal to snapshot: snapshot and no events.
+		if snap, had, vers := collect("v1", 3, true); !had || snap.Version != 3 || len(vers) != 0 {
+			e.Errorf("upTo 3 = %+v, had %v, vers %v; want v3 + []", snap, had, vers)
+		}
+		// upTo before snapshot: no snapshot, events 1..2.
+		if _, had, vers := collect("v1", 2, true); had || !slices.Equal(vers, []uint64{1, 2}) {
+			e.Errorf("upTo 2 = had %v, vers %v; want false, [1 2]", had, vers)
+		}
+		// Different stateVersion: no snapshot, events 1..5.
+		if _, had, vers := collect("v2", 0, true); had || !slices.Equal(vers, []uint64{1, 2, 3, 4, 5}) {
+			e.Errorf("v2 = had %v, vers %v; want false, [1 2 3 4 5]", had, vers)
+		}
+		// Rejected (corrupt) snapshot: falls back to every event 1..5.
+		if _, had, vers := collect("v1", 0, false); !had || !slices.Equal(vers, []uint64{1, 2, 3, 4, 5}) {
+			e.Errorf("rejected snapshot = had %v, vers %v; want true, [1 2 3 4 5]", had, vers)
+		}
+		// Rejected snapshot with upTo=4: falls back to events 1..4.
+		if _, had, vers := collect("v1", 4, false); !had || !slices.Equal(vers, []uint64{1, 2, 3, 4}) {
+			e.Errorf("rejected snapshot upTo 4 = had %v, vers %v; want true, [1 2 3 4]", had, vers)
+		}
+	},
+
 	// A deleted stream's events and snapshots are gone, and it takes no
 	// more.
 	"DeleteRemovesAStreamForGood": func(e *env) {

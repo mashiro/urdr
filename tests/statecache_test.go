@@ -302,3 +302,69 @@ func TestConcurrentCommandsOnAKeptStreamAddUp(t *testing.T) {
 		t.Errorf("balance projected = %d, the state's %d", b, res.State.Balance)
 	}
 }
+
+// mapState is a non-value state holding a map, which the state cache must
+// keep as decoded events rather than aliasing one mutable map across
+// commands.
+type mapState struct {
+	Counts map[int64]int
+}
+
+func (m mapState) Apply(e *testv1.AccountEvent) mapState {
+	if m.Counts == nil {
+		m.Counts = map[int64]int{}
+	}
+	if e.WhichEvent() == testv1.AccountEvent_Deposited_case {
+		m.Counts[e.GetDeposited().GetAmount()]++
+	}
+	return m
+}
+
+func TestStateCacheRefStateWithUpcastDoesNotAliasMaps(t *testing.T) {
+	t.Parallel()
+	_, open := testStore(t)
+	app := urdr.New(open())
+	accounts := urdr.NewStream[mapState, *testv1.AccountEvent](app, "account")
+	// Upcast doubles deposited amounts, verifying both cached decoded
+	// events and inline projections receive the upcast event.
+	accounts.Upcast(func(e *testv1.AccountEvent) *testv1.AccountEvent {
+		if e.WhichEvent() == testv1.AccountEvent_Deposited_case {
+			return testv1.AccountEvent_builder{
+				Deposited: testv1.Deposited_builder{Amount: e.GetDeposited().GetAmount() * 2}.Build(),
+			}.Build()
+		}
+		return e
+	})
+	var inlineSeen []int64
+	urdr.On(urdr.NewInline(app, "seen"), accounts, func(_ context.Context, _ *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
+		if e.Event.WhichEvent() == testv1.AccountEvent_Deposited_case {
+			inlineSeen = append(inlineSeen, e.Event.GetDeposited().GetAmount())
+		}
+		return nil
+	})
+	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId,
+		func(_ mapState, _ context.Context, cmd *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {
+			return urdr.Events(testv1.AccountEvent_builder{
+				Deposited: testv1.Deposited_builder{Amount: cmd.GetAmount()}.Build(),
+			}.Build()), nil
+		})
+	if err := app.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r1, err := deposit.Execute(t.Context(), testv1.DepositRequest_builder{AccountId: "1", Amount: 5}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Mutating the returned state's map must not corrupt subsequent commands.
+	r1.State.Counts[10] = 999
+	r2, err := deposit.Execute(t.Context(), testv1.DepositRequest_builder{AccountId: "1", Amount: 5}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r2.State.Counts[10] != 2 {
+		t.Errorf("second command saw Counts[10] = %d, want 2 (mutated caller map leaked)", r2.State.Counts[10])
+	}
+	if len(inlineSeen) != 2 || inlineSeen[0] != 10 || inlineSeen[1] != 10 {
+		t.Errorf("inline projection saw amounts %v, want [10 10]", inlineSeen)
+	}
+}

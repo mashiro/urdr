@@ -20,7 +20,7 @@ var errMoved = errors.New("sqlite: another process moved the position")
 // Advance implements store.Store. Positions are in commit order, so reading
 // after the projection's position never passes over an event, and none is
 // ever held back.
-func (s *Store) Advance(ctx context.Context, projection string, limit int, versioned bool, apply store.AdvanceFunc) (n int, held bool, err error) {
+func (s *Store) Advance(ctx context.Context, projection string, limit int, versioned bool, apply store.Apply) (n int, held bool, err error) {
 	// Checked first without the write lock: wakeups with nothing to read
 	// are common (every poll after a write), and the lock is the
 	// database's only one.
@@ -55,14 +55,11 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, versi
 				version = &v
 			}
 		}
-		stmts, err := apply(ctx, tx, records, version)
+		stmts, err := apply.Run(ctx, tx, records, version)
 		if err != nil {
 			return err
 		}
-		round.Statements(len(stmts))
-		if err := store.Exec(ctx, tx, stmts); err != nil {
-			return err
-		}
+		round.Statements(stmts)
 		s.announce(ctx, coord.NoticeAdvanced)
 		return s.setPosition(ctx, tx, projection, records[n-1].Position)
 	})

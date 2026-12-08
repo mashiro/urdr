@@ -78,9 +78,7 @@ func TestDeleteBehindAnAppendInProgressLeavesTheStreamDeleted(t *testing.T) {
 		t.Helper()
 		deadline := time.Now().Add(20 * time.Second)
 		for passed := 0; passed < n; {
-			got, _, err := s.Advance(ctx, "ledger", n-passed, false, func(context.Context, *sql.Tx, []store.Record, *store.ProjectionVersion) ([]store.Statement, error) {
-				return nil, nil
-			})
+			got, _, err := s.Advance(ctx, "ledger", n-passed, false, store.Apply{})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -43,6 +43,13 @@ type DecideWith[S State[S, E], E, C proto.Message, I any] func(state S, ctx cont
 type Command[S any, C proto.Message] struct {
 	app       *App
 	name      string
+	spanName  string
+	cmdAttr   attribute.KeyValue
+	mAccepted metric.MeasurementOption
+	mRejected metric.MeasurementOption
+	mReplayed metric.MeasurementOption
+	mDenied   metric.MeasurementOption
+	mStale    metric.MeasurementOption
 	commandID func(C) string
 	authorize func(context.Context, C) *connect.Error
 	// newID makes a stream id for a message naming none, or is nil.
@@ -55,18 +62,21 @@ type Command[S any, C proto.Message] struct {
 	// fold builds the streams' state, each up to its version in upTo (all
 	// events when upTo is nil; none for a version of 0 in it), from the
 	// events the App keeps unless fresh (engine.Command's Fold).
-	fold func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (S, []uint64, bool, error)
+	fold func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (S, [2]uint64, bool, error)
 	// kept are the command's stream types, in the order of its streams,
 	// whose events the App keeps.
 	kept []keptStream
+	// appendedOne is the pre-bound Appended callback for single-stream
+	// commands, avoiding a per-command closure.
+	appendedOne func([]store.Record)
 	// load loads the handler's input, or is nil for a handler without
 	// one (which gets the input's zero value).
 	load func(ctx context.Context, cmd C) (any, error)
 	// decide runs the handler on the input load loaded, returning each
 	// stream's encoded events.
-	decide func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error)
+	decide func(ctx context.Context, state S, cmd C, in any) ([2][]store.NewEvent, S, error)
 	// snapshot stores the streams' snapshots after the command.
-	snapshot func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state S)
+	snapshot func(ctx context.Context, refs []store.StreamRef, before [2]uint64, after []uint64, state S)
 }
 
 // keptStream is a stream type, for keeping its events in memory.
@@ -180,22 +190,22 @@ func NewCommand[S State[S, E], E, C proto.Message](stream *Stream[S, E], id func
 // handler is decided, and the handler gets it as its last argument.
 func NewCommandWith[S State[S, E], E, C proto.Message, I any](stream *Stream[S, E], id func(C) string, load Load[C, I], decide DecideWith[S, E, C, I], opts ...CommandOption[C]) *Command[S, C] {
 	return newCommand(stream.app, opts, []string{stream.typ}, []keptStream{stream}, func(m C) []store.StreamRef { return []store.StreamRef{stream.ref(id(m))} },
-		func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (S, []uint64, bool, error) {
+		func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (S, [2]uint64, bool, error) {
 			state, version, cached, err := stream.foldAt(ctx, refs[0].ID, at(upTo, 0), fresh)
-			return state, []uint64{version}, cached, err
+			return state, [2]uint64{version}, cached, err
 		},
 		loader(load),
-		func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error) {
+		func(ctx context.Context, state S, cmd C, in any) ([2][]store.NewEvent, S, error) {
 			// The zero value when there is no load.
 			input, _ := in.(I)
 			events, err := decide(state, ctx, cmd, input)
 			if err != nil {
-				return nil, state, err
+				return [2][]store.NewEvent{}, state, err
 			}
 			out, state, err := apply(stream, state, events)
-			return [][]store.NewEvent{out}, state, err
+			return [2][]store.NewEvent{out}, state, err
 		},
-		func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state S) {
+		func(ctx context.Context, refs []store.StreamRef, before [2]uint64, after []uint64, state S) {
 			stream.snapshot(ctx, refs[0], before[0], after[0], state)
 		})
 }
@@ -241,7 +251,9 @@ func apply[S State[S, E], E proto.Message](stream *Stream[S, E], state S, events
 		if out[i], err = stream.encode(e); err != nil {
 			return nil, state, err
 		}
-		state = state.Apply(stream.current(e))
+		cur := stream.current(e)
+		out[i].Decoded = cur
+		state = state.Apply(cur)
 	}
 	return out, state, nil
 }
@@ -249,10 +261,10 @@ func apply[S State[S, E], E proto.Message](stream *Stream[S, E], state S, events
 // newCommand binds a command message type C, whose streams, of the types,
 // have the state S.
 func newCommand[S any, C proto.Message](app *App, opts []CommandOption[C], types []string, kept []keptStream, streams func(C) []store.StreamRef,
-	fold func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (S, []uint64, bool, error),
+	fold func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (S, [2]uint64, bool, error),
 	load func(ctx context.Context, cmd C) (any, error),
-	decide func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error),
-	snapshot func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state S)) *Command[S, C] {
+	decide func(ctx context.Context, state S, cmd C, in any) ([2][]store.NewEvent, S, error),
+	snapshot func(ctx context.Context, refs []store.StreamRef, before [2]uint64, after []uint64, state S)) *Command[S, C] {
 	var zero C
 	msg := zero.ProtoReflect().Type()
 	app.register("binding " + string(msg.Descriptor().FullName()))
@@ -260,9 +272,21 @@ func newCommand[S any, C proto.Message](app *App, opts []CommandOption[C], types
 	for _, opt := range opts {
 		opt(&o)
 	}
+	name := string(msg.Descriptor().FullName())
+	cmdAttr := attribute.String("urdr.command", name)
+	optFor := func(res string) metric.MeasurementOption {
+		return metric.WithAttributeSet(attribute.NewSet(cmdAttr, attribute.String("urdr.outcome", res)))
+	}
 	c := &Command[S, C]{
 		app:       app,
-		name:      string(msg.Descriptor().FullName()),
+		name:      name,
+		spanName:  "urdr.command " + name,
+		cmdAttr:   cmdAttr,
+		mAccepted: optFor("accepted"),
+		mRejected: optFor("rejected"),
+		mReplayed: optFor("replayed"),
+		mDenied:   optFor("denied"),
+		mStale:    optFor("stale"),
 		newID:     o.newID,
 		expected:  o.expected,
 		authorize: o.authorize,
@@ -275,6 +299,14 @@ func newCommand[S any, C proto.Message](app *App, opts []CommandOption[C], types
 	}
 	if o.commandID != nil {
 		c.commandID = o.commandID
+	}
+	if len(kept) == 1 {
+		k0 := kept[0]
+		c.appendedOne = func(records []store.Record) {
+			if len(records) > 0 {
+				k0.appended(records[0].Stream, records)
+			}
+		}
 	}
 	// Lets Run send scheduled commands of this message type.
 	ok := c.app.engine.Register(c.name, func(ctx context.Context, s store.Scheduled) (context.Context, error) {
@@ -352,13 +384,30 @@ func reactionKey(reactor string, position uint64, n int) string {
 	return fmt.Sprintf("reaction/%s/%d/%d", reactor, position, n)
 }
 
+func (c *Command[S, C]) metricAttr(result string) metric.MeasurementOption {
+	switch result {
+	case "accepted":
+		return c.mAccepted
+	case "rejected":
+		return c.mRejected
+	case "replayed":
+		return c.mReplayed
+	case "denied":
+		return c.mDenied
+	case "stale":
+		return c.mStale
+	default:
+		return metric.WithAttributes(c.cmdAttr, attribute.String("urdr.outcome", result))
+	}
+}
+
 // execute runs the command under a command id (none when key is empty).
 // With authorizeOnce, the authorization check runs only when there is no
 // recorded outcome, as Load does, and a denial is recorded; otherwise it
 // runs before a recorded outcome is replayed, and a denial is not recorded.
 func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authorizeOnce bool, also func(context.Context, *sql.Tx, Result[S]) error) (_ Result[S], err error) {
 	refs := c.streams(cmd)
-	generated := make([]bool, len(refs))
+	var generated [2]bool
 	for i, ref := range refs {
 		if ref.ID != "" {
 			continue
@@ -373,14 +422,16 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 	}
 	t := c.app.telemetry
 	start := time.Now()
-	ctx, span := t.tracer.Start(ctx, "urdr.command "+c.name, trace.WithAttributes(
-		attribute.String("urdr.command", c.name), streamAttr(refs[0].String())))
-	replayed, denied, stale := false, false, false
-	authorize := func(ctx context.Context) error {
-		err := c.authorized(ctx, cmd)
-		denied = err != nil
-		return err
+	ctx, span := t.tracer.Start(ctx, c.spanName)
+	recording := span.IsRecording()
+	if recording {
+		if len(refs) == 2 {
+			span.SetAttributes(c.cmdAttr, streamAttr(refs[0].String()), attribute.String("urdr.stream.other", refs[1].String()))
+		} else {
+			span.SetAttributes(c.cmdAttr, streamAttr(refs[0].String()))
+		}
 	}
+	replayed, denied, stale := false, false, false
 	defer func() {
 		result := outcome(err)
 		switch {
@@ -391,23 +442,23 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		case stale:
 			result = "stale"
 		}
-		span.SetAttributes(attribute.String("urdr.outcome", result))
-		if err != nil && !stale && !engine.IsDecision(connect.CodeOf(err)) {
-			fail(span, err)
+		if recording {
+			span.SetAttributes(attribute.String("urdr.outcome", result))
+			if err != nil && !stale && !engine.IsDecision(connect.CodeOf(err)) {
+				fail(span, err)
+			}
 		}
 		span.End()
-		attrs := metric.WithAttributes(attribute.String("urdr.command", c.name), attribute.String("urdr.outcome", result))
+		attrs := c.metricAttr(result)
 		t.commands.Add(ctx, 1, attrs)
 		t.duration.Record(ctx, time.Since(start).Seconds(), attrs)
 	}()
 	if len(refs) == 2 && refs[0] == refs[1] {
 		return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names %s twice", refs[0])
 	}
-	if len(refs) == 2 {
-		span.SetAttributes(attribute.String("urdr.stream.other", refs[1].String()))
-	}
-	if !authorizeOnce {
-		if err := authorize(ctx); err != nil {
+	if !authorizeOnce && c.authorize != nil {
+		if err := c.authorized(ctx, cmd); err != nil {
+			denied = true
 			return Result[S]{}, err
 		}
 	}
@@ -419,67 +470,76 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 	if c.expected != nil {
 		expected = c.expected(cmd)
 	}
-	var in any
 	// Something to do before deciding, which a command run again with its
 	// id does not do: it reads the recorded outcome first, while one with
 	// nothing to prepare learns of it from its append.
-	var prepare func(context.Context) error
+	var prepare func(context.Context) (any, error)
 	if (authorizeOnce && c.authorize != nil) || c.load != nil {
-		prepare = func(ctx context.Context) (err error) {
-			if authorizeOnce {
-				if err := authorize(ctx); err != nil {
-					return err
+		prepare = func(ctx context.Context) (in any, err error) {
+			if authorizeOnce && c.authorize != nil {
+				if err := c.authorized(ctx, cmd); err != nil {
+					denied = true
+					return nil, err
 				}
 			}
 			if c.load != nil {
 				in, err = c.load(ctx, cmd)
 			}
-			return err
+			return in, err
 		}
 	}
-	res, err := engine.Execute(ctx, c.app.engine, engine.Command[S]{
+	var appended func([]store.Record)
+	if c.app.cache != nil {
+		if c.appendedOne != nil {
+			appended = c.appendedOne
+		} else {
+			appended = func(records []store.Record) {
+				for i, ref := range refs {
+					from := slices.IndexFunc(records, func(r store.Record) bool { return r.Stream == ref })
+					if from < 0 {
+						continue
+					}
+					to := from + 1
+					for to < len(records) && records[to].Stream == ref {
+						to++
+					}
+					c.kept[i].appended(ref, records[from:to])
+				}
+			}
+		}
+	}
+	res, err := engine.Execute(ctx, c.app.engine, engine.Command[S, C]{
 		Streams:      refs,
 		Expected:     expected,
 		StaleDecides: authorizeOnce,
 		Name:         c.name,
 		Key:          key,
+		Cmd:          cmd,
 		Generated:    generated,
 		TraceContext: traceparent(ctx),
 		Metadata:     meta,
 		Prepare:      prepare,
 		Fold:         c.fold,
-		Appended: func(records []store.Record) {
-			for i, ref := range refs {
-				from := slices.IndexFunc(records, func(r store.Record) bool { return r.Stream == ref })
-				if from < 0 {
-					continue
-				}
-				to := from + 1
-				for to < len(records) && records[to].Stream == ref {
-					to++
-				}
-				c.kept[i].appended(ref, records[from:to])
-			}
-		},
-		Decide: func(ctx context.Context, state S) ([][]store.NewEvent, S, error) {
-			return c.decide(ctx, state, cmd, in)
-		},
-		Inline: c.app.inline(refs),
-		Also:   c.also(also),
+		Appended:     appended,
+		Decide:       c.decide,
+		Inline:       c.app.inline(refs),
+		Also:         c.also(also),
 	})
 	replayed, stale = res.Replayed, res.Stale
 	if err != nil {
 		return Result[S]{}, err
 	}
 	refs = res.Streams
-	if generated[0] {
-		span.SetAttributes(streamAttr(refs[0].String()))
+	if recording {
+		if generated[0] {
+			span.SetAttributes(streamAttr(refs[0].String()))
+		}
+		if len(refs) == 2 && generated[1] {
+			span.SetAttributes(attribute.String("urdr.stream.other", refs[1].String()))
+		}
+		span.SetAttributes(attribute.Int64("urdr.version", int64(res.Versions[0])), attribute.Int64("urdr.position", int64(res.Position)),
+			attribute.Int("urdr.attempts", res.Attempts), attribute.Bool("urdr.cached", res.Cached))
 	}
-	if len(refs) == 2 && generated[1] {
-		span.SetAttributes(attribute.String("urdr.stream.other", refs[1].String()))
-	}
-	span.SetAttributes(attribute.Int64("urdr.version", int64(res.Versions[0])), attribute.Int64("urdr.position", int64(res.Position)),
-		attribute.Int("urdr.attempts", res.Attempts), attribute.Bool("urdr.cached", res.Cached))
 	c.snapshot(ctx, refs, res.Before, res.Versions, res.State)
 	return result(res), nil
 }

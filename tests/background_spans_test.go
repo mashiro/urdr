@@ -464,9 +464,7 @@ func TestARoundWithNothingToReadLeavesNoSpan(t *testing.T) {
 	s := tr.another()
 	s.Trace(tr.tp)
 	ctx := t.Context()
-	apply := func(context.Context, *sql.Tx, []store.Record, *store.ProjectionVersion) ([]store.Statement, error) {
-		return nil, nil
-	}
+	apply := store.Apply{}
 	react := func(_ context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 		return len(records), nil, nil
 	}
@@ -548,11 +546,11 @@ func TestARoundsSpanIsTheParentOfItsStatements(t *testing.T) {
 			t.Errorf("%s is the parent of the statements %q, want those of its round", name, got)
 		}
 		if name == "urdr.advance ledger" {
-			// The lock, the version of the tables and the read are sent
-			// together: the round takes four round trips, and its
-			// handlers'.
+			// BEGIN, the lock, the version of the tables and the read go
+			// in one batch, and the queued statements, the position update
+			// and COMMIT in the second: two round trips.
 			got = slices.DeleteFunc(got, func(name string) bool { return name == "pool.acquire" })
-			if want := []string{"BEGIN", "batch start", "WITH", "COMMIT"}; !slices.Equal(got, want) {
+			if want := []string{"batch start", "batch start"}; !slices.Equal(got, want) {
 				t.Errorf("%s is the parent of the statements %q, want %q", name, got, want)
 			}
 		}

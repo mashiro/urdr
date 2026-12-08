@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"math"
 	"reflect"
@@ -31,10 +32,12 @@ func Events[E proto.Message](events ...E) []E {
 // Stream is a stream type: its streams are named "<type>-<id>", their state
 // is S and their events are E.
 type Stream[S State[S, E], E proto.Message] struct {
-	app    *App
-	typ    string
-	oneof  protoreflect.OneofDescriptor
-	upcast func(E) E
+	app        *App
+	typ        string
+	oneof      protoreflect.OneofDescriptor
+	msgType    protoreflect.MessageType
+	valueState bool
+	upcast     func(E) E
 	// snapshotEvery is 0 without snapshots.
 	snapshotEvery   uint64
 	snapshotVersion string
@@ -46,25 +49,39 @@ type Stream[S State[S, E], E proto.Message] struct {
 // registered or E is not a message whose fields are all in one oneof.
 func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, E] {
 	app.register("registering stream type " + typ)
-	if t := reflect.TypeFor[S](); t.Kind() == reflect.Pointer || t.Kind() == reflect.Interface {
-		panic(fmt.Sprintf("urdr: stream type %q has the state %v, whose zero value is nil; use a struct type", typ, t))
+	st := reflect.TypeFor[S]()
+	if st.Kind() == reflect.Pointer || st.Kind() == reflect.Interface {
+		panic(fmt.Sprintf("urdr: stream type %q has the state %v, whose zero value is nil; use a struct type", typ, st))
 	}
 	if _, ok := app.streams[typ]; ok {
 		panic(fmt.Sprintf("urdr: stream type %q is already registered", typ))
 	}
-	oneof := unionOf(descriptorOf[E]())
+	msgType := messageTypeOf[E]()
+	oneof := unionOf(msgType.Descriptor())
 	app.streams[typ] = oneof
-	return &Stream[S, E]{app: app, typ: typ, oneof: oneof}
+	return &Stream[S, E]{
+		app:        app,
+		typ:        typ,
+		oneof:      oneof,
+		msgType:    msgType,
+		valueState: isValueType(st),
+	}
+}
+
+// messageTypeOf returns the MessageType of the message type M. It panics if
+// M is an interface, such as proto.Message, rather than a message type.
+func messageTypeOf[M proto.Message]() protoreflect.MessageType {
+	var zero M
+	if any(zero) == nil {
+		panic(fmt.Sprintf("urdr: %v is not a message type", reflect.TypeFor[M]()))
+	}
+	return zero.ProtoReflect().Type()
 }
 
 // descriptorOf returns the descriptor of the message type M. It panics if
 // M is an interface, such as proto.Message, rather than a message type.
 func descriptorOf[M proto.Message]() protoreflect.MessageDescriptor {
-	var zero M
-	if any(zero) == nil {
-		panic(fmt.Sprintf("urdr: %v is not a message type", reflect.TypeFor[M]()))
-	}
-	return zero.ProtoReflect().Descriptor()
+	return messageTypeOf[M]().Descriptor()
 }
 
 // unionOf returns the oneof of an event union, a message whose fields are
@@ -137,11 +154,16 @@ func (s *Stream[S, E]) encode(e E) (store.NewEvent, error) {
 	return engine.EncodeEvent(s.oneof, e)
 }
 
-// decode reads a stored event, upcast.
+// decode reads a stored event, upcast. When the record already carries its
+// decoded (and upcast) event from Append, it returns it without
+// unmarshaling.
 func (s *Stream[S, E]) decode(r store.Record) (E, error) {
-	var zero E
-	e := zero.ProtoReflect().Type().New().Interface().(E)
+	if e, ok := r.Decoded.(E); ok {
+		return e, nil
+	}
+	e := s.msgType.New().Interface().(E)
 	if err := proto.Unmarshal(r.Data, e); err != nil {
+		var zero E
 		return zero, fmt.Errorf("urdr: decoding %s version %d: %w", r.Stream, r.Version, err)
 	}
 	return s.current(e), nil
@@ -151,17 +173,22 @@ func (s *Stream[S, E]) decode(r store.Record) (E, error) {
 const noVersion = ^uint64(0)
 
 // foldAt is fold, with noVersion for the empty state. Unless fresh, the
-// latest state (upTo 0) is built from the events the App keeps in memory
-// when it has the stream's, which may be behind the database: cached
-// reports that it was.
+// latest state (upTo 0) is built from the events (or value state) the App
+// keeps in memory when it has the stream's, which may be behind the
+// database: cached reports that it was.
 func (s *Stream[S, E]) foldAt(ctx context.Context, id string, upTo uint64, fresh bool) (state S, version uint64, cached bool, err error) {
 	if upTo == noVersion {
 		return state, 0, false, nil
 	}
 	if upTo == 0 && !fresh && s.cacheable() {
-		if events, ok := s.app.cache.get(s.ref(id)); ok {
-			state, version, err := s.foldEvents(id, events)
-			return state, version, true, err
+		if st, ver, events, hasState, ok := s.app.cache.get(s.ref(id)); ok {
+			if hasState {
+				return st.(S), ver, true, nil
+			}
+			for _, ev := range events {
+				state = state.Apply(ev.(E))
+			}
+			return state, ver, true, nil
 		}
 	}
 	state, version, err = s.foldKeeping(ctx, id, upTo, true, fresh)
@@ -175,21 +202,6 @@ func (s *Stream[S, E]) cacheable() bool {
 	return s.app.cache != nil && s.snapshotEvery == 0
 }
 
-// foldEvents builds a stream's state from its events from the first on,
-// as stored.
-func (s *Stream[S, E]) foldEvents(id string, events [][]byte) (S, uint64, error) {
-	var state S
-	ref := s.ref(id)
-	for i, data := range events {
-		e, err := s.decode(store.Record{Stream: ref, Version: uint64(i) + 1, Data: data})
-		if err != nil {
-			return state, 0, err
-		}
-		state = state.Apply(e)
-	}
-	return state, uint64(len(events)), nil
-}
-
 // fold builds a stream's state up to and including version upTo (every
 // event when upTo is 0), from its latest snapshot when there is one,
 // returning the state and its version. It keeps nothing in memory:
@@ -199,58 +211,82 @@ func (s *Stream[S, E]) fold(ctx context.Context, id string, upTo uint64) (S, uin
 }
 
 // foldKeeping is fold, which with keep also has the App keep the latest
-// state's events, when it keeps the stream type's and they are few
-// enough: in place of the ones kept with replace, for a state read again
-// because those may be wrong, or else unless more are kept.
+// state's events (or value state), when it keeps the stream type's and
+// they are few enough: in place of the ones kept with replace, for a state
+// read again because those may be wrong, or else unless more are kept.
 func (s *Stream[S, E]) foldKeeping(ctx context.Context, id string, upTo uint64, keep, replace bool) (S, uint64, error) {
 	var state S
 	var version uint64
 	ref := s.ref(id)
 	st := s.app.engine.Store
+	var seq iter.Seq2[store.Record, error]
 	if s.snapshotEvery > 0 {
-		snap, ok, err := st.LoadSnapshot(ctx, ref, s.snapshotVersion, upTo)
-		if err != nil {
-			return state, 0, err
-		}
-		if ok {
-			if decoded, err := s.decodeState(snap.Data); err != nil {
+		seq = st.LoadFromSnapshot(ctx, ref, s.snapshotVersion, upTo, func(snap store.Snapshot) bool {
+			decoded, err := s.decodeState(snap.Data)
+			if err != nil {
 				slog.WarnContext(ctx, "urdr: ignoring a snapshot that does not decode", "stream", ref, "err", err)
-			} else {
-				state, version = decoded, snap.Version
+				return false
 			}
+			state, version = decoded, snap.Version
+			return true
+		})
+	} else {
+		r := store.Range{After: version, DataOnly: true, ReuseData: true}
+		if upTo != 0 {
+			r.Before = upTo + 1
 		}
+		seq = st.Load(ctx, ref, r)
 	}
-	r := store.Range{After: version, DataOnly: true}
-	if upTo != 0 {
-		r.Before = upTo + 1
-	}
-	var kept [][]byte
+	var kept []any
 	var size int64
 	// Not what a transaction not committed yet reads: it may be rolled
 	// back.
 	keep = keep && upTo == 0 && s.cacheable() && !st.InTransaction(ctx)
+	var count uint64
+	// For pure-value state types, reuse one outer event message across the
+	// loop: Apply copies only value fields out of it, and proto.Unmarshal
+	// resets it before decoding each event.
+	var reusable E
+	reuseMsg := s.valueState
 	// Each event is applied as it is read, so a long stream is not held in
 	// memory: one too long to keep is not.
-	for r, err := range st.Load(ctx, ref, r) {
+	for r, err := range seq {
 		if err != nil {
 			return state, 0, err
 		}
-		e, err := s.decode(r)
-		if err != nil {
-			return state, 0, err
+		var e E
+		if reuseMsg {
+			if any(reusable) == nil || !reusable.ProtoReflect().IsValid() {
+				reusable = s.msgType.New().Interface().(E)
+			}
+			if err := proto.Unmarshal(r.Data, reusable); err != nil {
+				return state, 0, fmt.Errorf("urdr: decoding %s version %d: %w", r.Stream, r.Version, err)
+			}
+			e = s.current(reusable)
+		} else {
+			e, err = s.decode(r)
+			if err != nil {
+				return state, 0, err
+			}
 		}
 		state = state.Apply(e)
 		version = r.Version
 		if keep {
-			kept = append(kept, r.Data)
+			count++
 			size += eventSize(r.Data)
-			if !s.app.cache.fits(size) {
+			if !s.app.cache.fits(baseSize(ref) + size) {
 				keep, kept = false, nil
+			} else if !s.valueState {
+				kept = append(kept, e)
 			}
 		}
 	}
-	if keep && uint64(len(kept)) == version {
-		s.app.cache.put(ref, kept, replace)
+	if keep && count == version {
+		if s.valueState {
+			s.app.cache.putState(ref, state, version, size, replace)
+		} else {
+			s.app.cache.putEvents(ref, kept, size, replace)
+		}
 	}
 	return state, version, nil
 }
@@ -258,17 +294,60 @@ func (s *Stream[S, E]) foldKeeping(ctx context.Context, id string, upTo uint64, 
 // seed has the App keep a stream known to have no event yet, such as one
 // whose id a command just made up, so that the command does not read it.
 func (s *Stream[S, E]) seed(id string) {
-	if s.cacheable() {
-		s.app.cache.put(s.ref(id), nil, false)
+	if !s.cacheable() {
+		return
+	}
+	if s.valueState {
+		var zero S
+		s.app.cache.putState(s.ref(id), zero, 0, 0, false)
+	} else {
+		s.app.cache.putEvents(s.ref(id), nil, 0, false)
 	}
 }
 
 // appended adds the records a command appended to the stream to the
-// events the App keeps of it.
+// events (or value state) the App keeps of it.
 func (s *Stream[S, E]) appended(ref store.StreamRef, records []store.Record) {
-	if s.cacheable() {
-		s.app.cache.appended(ref, records)
+	if !s.cacheable() || len(records) == 0 {
+		return
 	}
+	if s.valueState {
+		s.app.cache.appendedState(ref, records, func(cur any, rs []store.Record) (any, bool) {
+			var state S
+			if cur != nil {
+				state = cur.(S)
+			}
+			for _, r := range rs {
+				e, err := s.decode(r)
+				if err != nil {
+					return nil, false
+				}
+				state = state.Apply(e)
+			}
+			return state, true
+		})
+		return
+	}
+	var decoded []any
+	if len(records) == 1 {
+		e, err := s.decode(records[0])
+		if err != nil {
+			s.app.cache.forget(ref)
+			return
+		}
+		decoded = []any{e}
+	} else {
+		decoded = make([]any, len(records))
+		for i, r := range records {
+			e, err := s.decode(r)
+			if err != nil {
+				s.app.cache.forget(ref)
+				return
+			}
+			decoded[i] = e
+		}
+	}
+	s.app.cache.appendedEvents(ref, records, decoded)
 }
 
 // snapshot stores the state when the command crossed a snapshot interval.
@@ -323,21 +402,26 @@ func (s *Stream[S, E]) history(ctx context.Context, id string, from uint64, r st
 	if limit > 0 && limit < math.MaxInt {
 		r.Limit++
 	}
-	records, err := store.Collect(s.app.engine.Store.Load(ctx, s.ref(id), r))
-	if err != nil {
-		return HistoryPage[E]{}, engine.Failure(err)
-	}
+	r.ReuseData = true
 	page := HistoryPage[E]{Next: from}
-	if limit > 0 && len(records) > limit {
-		records, page.More = records[:limit], true
+	if limit > 0 {
+		page.Events = make([]Envelope[E], 0, min(limit, 1024))
+	} else {
+		page.Events = []Envelope[E]{}
 	}
-	page.Events = make([]Envelope[E], len(records))
-	for i, rec := range records {
+	for rec, err := range s.app.engine.Store.Load(ctx, s.ref(id), r) {
+		if err != nil {
+			return HistoryPage[E]{}, engine.Failure(err)
+		}
+		if limit > 0 && len(page.Events) == limit {
+			page.More = true
+			break
+		}
 		event, err := s.decode(rec)
 		if err != nil {
 			return HistoryPage[E]{}, engine.Failure(err)
 		}
-		page.Events[i] = envelope(rec, event)
+		page.Events = append(page.Events, envelope(rec, event))
 	}
 	if n := len(page.Events); n > 0 {
 		page.Next = page.Events[n-1].Version

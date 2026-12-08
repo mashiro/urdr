@@ -56,7 +56,7 @@ func (e ApplyError) Unwrap() error { return e.Err }
 // it are applied; setErr is given the error being retried and its event's
 // position, then nil. With versioned, apply is passed the version of the
 // projection's tables the database holds (store.AdvanceFunc).
-func (e *Engine) Project(ctx context.Context, name string, versioned bool, apply store.AdvanceFunc, stop, setErr func(uint64, error)) {
+func (e *Engine) Project(ctx context.Context, name string, versioned bool, apply store.Apply, stop, setErr func(uint64, error)) {
 	var backoff time.Duration
 	step := func(ctx context.Context) (bool, bool, error) {
 		n, held, err := e.advance(ctx, name, BatchSize, versioned, apply)
@@ -116,7 +116,7 @@ func (e *Engine) Project(ctx context.Context, name string, versioned bool, apply
 
 // advance is Store.Advance for a projection this process runs, keeping
 // the round for the queries that wait for the projection here (Await).
-func (e *Engine) advance(ctx context.Context, name string, limit int, versioned bool, apply store.AdvanceFunc) (n int, held bool, err error) {
+func (e *Engine) advance(ctx context.Context, name string, limit int, versioned bool, apply store.Apply) (n int, held bool, err error) {
 	var r *round
 	recorded := false
 	defer func() {
@@ -125,13 +125,28 @@ func (e *Engine) advance(ctx context.Context, name string, limit int, versioned 
 			r.end(recorded)
 		}
 	}()
-	n, held, err = e.Store.Advance(ctx, name, limit, versioned, func(ctx context.Context, tx *sql.Tx, records []store.Record, version *store.ProjectionVersion) ([]store.Statement, error) {
+	begin := func(records []store.Record) {
 		if r != nil {
 			r.end(false)
 		}
 		r = e.rounds.begin(name, records)
-		return apply(ctx, tx, records, version)
-	})
+	}
+	var wrapped store.Apply
+	if apply.Queue != nil {
+		wrapped.Queue = func(ctx context.Context, records []store.Record, version *store.ProjectionVersion) ([]store.Statement, error) {
+			begin(records)
+			return apply.Queue(ctx, records, version)
+		}
+	}
+	if apply.Tx != nil {
+		wrapped.Tx = func(ctx context.Context, tx *sql.Tx, records []store.Record, version *store.ProjectionVersion) error {
+			if apply.Queue == nil {
+				begin(records)
+			}
+			return apply.Tx(ctx, tx, records, version)
+		}
+	}
+	n, held, err = e.Store.Advance(ctx, name, limit, versioned, wrapped)
 	recorded = err == nil && n > 0
 	return n, held, err
 }

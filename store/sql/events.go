@@ -139,6 +139,30 @@ func (s *Store) Event(ctx context.Context, position uint64) (store.Record, error
 	return rec, err
 }
 
+// LoadFromSnapshot implements store.Store.
+func (s *Store) LoadFromSnapshot(ctx context.Context, stream store.StreamRef, stateVersion string, upTo uint64, onSnapshot func(store.Snapshot) bool) iter.Seq2[store.Record, error] {
+	return func(yield func(store.Record, error) bool) {
+		var after uint64
+		snap, ok, err := s.LoadSnapshot(ctx, stream, stateVersion, upTo)
+		if err != nil {
+			yield(store.Record{}, err)
+			return
+		}
+		if ok && onSnapshot(snap) {
+			after = snap.Version
+		}
+		r := store.Range{After: after, DataOnly: true, ReuseData: true}
+		if upTo != 0 {
+			r.Before = upTo + 1
+		}
+		for rec, err := range s.Load(ctx, stream, r) {
+			if !yield(rec, err) {
+				return
+			}
+		}
+	}
+}
+
 // LoadSnapshot implements store.Store.
 func (s *Store) LoadSnapshot(ctx context.Context, stream store.StreamRef, stateVersion string, upTo uint64) (store.Snapshot, bool, error) {
 	q := `SELECT version, data FROM urdr_snapshots WHERE stream_type = ? AND stream_id = ? AND state_version = ?`
@@ -282,7 +306,7 @@ func (s *Store) insertEvents(ctx context.Context, tx *sql.Tx, w store.Write, tra
 	}
 	records := make([]store.Record, len(w.Events))
 	for i, e := range w.Events {
-		records[i] = store.Record{Stream: w.Stream, Version: w.Expected + uint64(i) + 1, Data: e.Data, Case: e.Case,
+		records[i] = store.Record{Stream: w.Stream, Version: w.Expected + uint64(i) + 1, Data: e.Data, Decoded: e.Decoded, Case: e.Case,
 			TraceContext: trace, Metadata: m}
 	}
 	// By this process's clock, so that the events need not be read back.

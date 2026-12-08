@@ -81,9 +81,14 @@ type Projection interface {
 // runs with ExecuteWith.
 type Writes struct {
 	stmts []store.Statement
+	// projection, stream and version name where an inline statement came
+	// from without allocating a closure per command.
+	projection string
+	stream     store.StreamRef
+	version    uint64
 	// fail makes a statement's error the projection's, naming where it
-	// failed; nil when the statements run in the handler's transaction,
-	// whose caller names it.
+	// failed; nil when projection/stream/version suffice or when the
+	// statements run in the handler's transaction.
 	fail func(error) error
 }
 
@@ -91,7 +96,14 @@ type Writes struct {
 // arguments as database/sql takes them. A statement that fails fails the
 // handler, as its error would.
 func (w *Writes) Exec(query string, args ...any) {
-	w.stmts = append(w.stmts, store.Statement{Query: query, Args: args, Fail: w.fail})
+	w.stmts = append(w.stmts, store.Statement{
+		Query:      query,
+		Args:       args,
+		Projection: w.projection,
+		Stream:     w.stream,
+		Version:    w.version,
+		Fail:       w.fail,
+	})
 }
 
 // On makes the projection apply the stream type's events with fn, one at a
@@ -224,15 +236,25 @@ func (hs handlers) runs(records []store.Record) iter.Seq2[int, []store.Record] {
 				i++
 				continue
 			}
-			run := []store.Record{r}
+			var run []store.Record
+			contiguous := true
 			j := i + 1
 			for ; j < len(records); j++ {
 				t := records[j].Stream.Type
 				if t == r.Stream.Type {
-					run = append(run, records[j])
+					if !contiguous {
+						run = append(run, records[j])
+					}
 				} else if len(hs[t]) > 0 {
 					break
+				} else if contiguous {
+					contiguous = false
+					run = make([]store.Record, j-i, len(records)-i)
+					copy(run, records[i:j])
 				}
+			}
+			if contiguous {
+				run = records[i:j]
 			}
 			if !yield(i, run) {
 				return
@@ -580,8 +602,21 @@ func (p *Inline) apply(ctx context.Context, tx *sql.Tx, records []store.Record) 
 // queue queues on w the statements that apply the records of the
 // projection's stream types, whose handlers all queue them.
 func (p *Inline) queue(ctx context.Context, w *Writes, records []store.Record) error {
+	if len(records) == 1 {
+		hs := p.handlers[records[0].Stream.Type]
+		if len(hs) == 0 {
+			return nil
+		}
+		w.projection, w.stream, w.version = p.name, records[0].Stream, records[0].Version
+		for _, h := range hs {
+			if err := h.queue(ctx, w, records); err != nil {
+				return p.failed(records, err)
+			}
+		}
+		return nil
+	}
 	for _, run := range p.handlers.runs(records) {
-		w.fail = func(err error) error { return p.failed(run, err) }
+		w.projection, w.stream, w.version = p.name, run[0].Stream, run[0].Version
 		if err := p.handlers.queue(ctx, w, run); err != nil {
 			return p.failed(run, err)
 		}
@@ -648,10 +683,13 @@ func built(err error) error {
 // Background is a projection applied by Run after the command, in global
 // order; its tables may lag.
 type Background struct {
-	app      *App
-	name     string
-	tables   *tables
-	handlers handlers
+	app        *App
+	name       string
+	spanName   string
+	projAttr   attribute.KeyValue
+	metricAttr metric.MeasurementOption
+	tables     *tables
+	handlers   handlers
 	// resume restarts the projection in this process after it stopped.
 	resume chan struct{}
 
@@ -669,8 +707,17 @@ func (*Background) follower() {}
 // as NewInline does.
 func NewBackground(app *App, name string, opts ...ProjectionOption) *Background {
 	app.addProjection(name)
-	b := &Background{app: app, name: name, tables: newTables(app, name, projectionOpts(name, opts)), handlers: handlers{},
-		resume: make(chan struct{}, 1)}
+	projAttr := attribute.String("urdr.projection", name)
+	b := &Background{
+		app:        app,
+		name:       name,
+		spanName:   "urdr.project " + name,
+		projAttr:   projAttr,
+		metricAttr: metric.WithAttributeSet(attribute.NewSet(projAttr)),
+		tables:     newTables(app, name, projectionOpts(name, opts)),
+		handlers:   handlers{},
+		resume:     make(chan struct{}, 1),
+	}
 	app.background = append(app.background, b)
 	if b.tables.versioned {
 		app.versioned = append(app.versioned, b)
@@ -724,7 +771,7 @@ func (p *Background) run(ctx context.Context) {
 		var stopped store.Failure
 		var recorded bool
 		var resumed <-chan struct{}
-		p.app.engine.Project(ctx, p.name, p.tables.versioned, p.apply, func(failing uint64, err error) {
+		p.app.engine.Project(ctx, p.name, p.tables.versioned, p.advanceApply(), func(failing uint64, err error) {
 			// Taken first, so that a resume after the failure is recorded
 			// is not missed.
 			resumed = p.app.engine.Resumed()
@@ -814,32 +861,48 @@ func (p *Background) resumedFrom(ctx context.Context, stopped store.Failure) boo
 	return true
 }
 
-// apply is the projection's store.AdvanceFunc: version is the version of
-// its tables the round read. When every handler of the projection queues
-// its statements, it returns them all, for the adapter to send with the
-// round's position; a statement that fails names its run as the handler's
-// error would. Otherwise each run's statements run in the transaction
-// once its handlers have returned, in order with the OnTx handlers'.
-func (p *Background) apply(ctx context.Context, tx *sql.Tx, records []store.Record, version *store.ProjectionVersion) ([]store.Statement, error) {
+// advanceApply returns the store.Apply for a round of this projection:
+// Queue alone when every handler queues its statements, so the adapter can
+// pipeline the round without opening a database/sql transaction; Tx
+// otherwise.
+func (p *Background) advanceApply() store.Apply {
+	if p.handlers.allQueued() {
+		return store.Apply{Queue: p.queue}
+	}
+	return store.Apply{Tx: p.applyTx}
+}
+
+// queue applies the events of a projection whose handlers all queue their
+// statements, returning them for the adapter to send with the round's
+// position and COMMIT.
+func (p *Background) queue(ctx context.Context, records []store.Record, version *store.ProjectionVersion) ([]store.Statement, error) {
 	if err := p.tables.holds(version); err != nil {
 		return nil, err
 	}
-	queued := p.handlers.allQueued()
 	var w Writes
 	for i, run := range p.handlers.runs(records) {
 		failed := func(err error) error { return p.applyError(records, i, run, err) }
-		var err error
-		if queued {
-			w.fail = failed
-			err = p.project(ctx, run, func(ctx context.Context) error { return p.handlers.queue(ctx, &w, run) })
-		} else {
-			err = p.project(ctx, run, func(ctx context.Context) error { return p.handlers.apply(ctx, tx, run) })
-		}
-		if err != nil {
+		w.fail = failed
+		if err := p.project(ctx, run, func(ctx context.Context) error { return p.handlers.queue(ctx, &w, run) }); err != nil {
 			return nil, failed(err)
 		}
 	}
 	return w.stmts, nil
+}
+
+// applyTx applies the events of a projection that has at least one Tx
+// handler, running each run's queued statements in order with its Tx
+// handlers in tx.
+func (p *Background) applyTx(ctx context.Context, tx *sql.Tx, records []store.Record, version *store.ProjectionVersion) error {
+	if err := p.tables.holds(version); err != nil {
+		return err
+	}
+	for i, run := range p.handlers.runs(records) {
+		if err := p.project(ctx, run, func(ctx context.Context) error { return p.handlers.apply(ctx, tx, run) }); err != nil {
+			return p.applyError(records, i, run, err)
+		}
+	}
+	return nil
 }
 
 // applyError is the error of the run of the records from index i failing
@@ -997,18 +1060,25 @@ func (p *Background) Retry(ctx context.Context, position uint64) error {
 	})
 }
 
+// consumerSpanOpts avoids allocating a []trace.SpanStartOption slice when
+// a project span has no links.
+var consumerSpanOpts = []trace.SpanStartOption{trace.WithSpanKind(trace.SpanKindConsumer)}
+
 // project applies a run of events with apply, in the trace of the
 // command that appended the first; a span of several events links to the
 // commands of the others.
 func (p *Background) project(ctx context.Context, run []store.Record, apply func(context.Context) error) (err error) {
 	r := run[0]
-	attrs := []attribute.KeyValue{attribute.String("urdr.projection", p.name), streamAttr(r.Stream.String()), eventAttr(r),
-		attribute.Int64("urdr.position", int64(r.Position))}
 	var links []trace.Link
 	if len(run) > 1 {
-		attrs = append(attrs, attribute.Int("urdr.events", len(run)))
-		seen := map[string]bool{r.TraceContext: true}
+		var seen map[string]bool
 		for _, o := range run[1:] {
+			if o.TraceContext == "" || o.TraceContext == r.TraceContext {
+				continue
+			}
+			if seen == nil {
+				seen = map[string]bool{r.TraceContext: true}
+			}
 			if seen[o.TraceContext] {
 				continue
 			}
@@ -1020,13 +1090,25 @@ func (p *Background) project(ctx context.Context, run []store.Record, apply func
 	}
 	t := p.app.telemetry
 	ctx, round := continuing(ctx, r.TraceContext)
-	ctx, span := t.tracer.Start(ctx, "urdr.project "+p.name, trace.WithSpanKind(trace.SpanKindConsumer),
-		trace.WithAttributes(attrs...), trace.WithLinks(append(links, round...)...))
+	opts := consumerSpanOpts
+	if len(links) > 0 || len(round) > 0 {
+		opts = []trace.SpanStartOption{consumerSpanOpts[0], trace.WithLinks(append(links, round...)...)}
+	}
+	ctx, span := t.tracer.Start(ctx, p.spanName, opts...)
+	if span.IsRecording() {
+		if len(run) > 1 {
+			span.SetAttributes(p.projAttr, streamAttr(r.Stream.String()), eventAttr(r),
+				attribute.Int64("urdr.position", int64(r.Position)), attribute.Int("urdr.events", len(run)))
+		} else {
+			span.SetAttributes(p.projAttr, streamAttr(r.Stream.String()), eventAttr(r),
+				attribute.Int64("urdr.position", int64(r.Position)))
+		}
+	}
 	defer func() {
 		if err != nil {
 			fail(span, err)
 		} else {
-			t.applied.Add(ctx, int64(len(run)), metric.WithAttributes(attribute.String("urdr.projection", p.name)))
+			t.applied.Add(ctx, int64(len(run)), p.metricAttr)
 		}
 		span.End()
 	}()

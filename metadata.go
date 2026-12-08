@@ -2,8 +2,12 @@ package urdr
 
 import (
 	"context"
-
-	"github.com/google/uuid"
+	crand "crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
+	"math/rand/v2"
+	"sync"
+	"time"
 
 	"github.com/mashiro/urdr/store"
 )
@@ -76,7 +80,45 @@ func following(r store.Record) store.Origin {
 	return store.Origin{CausedBy: r.Position, CorrelationID: r.Metadata.CorrelationID, Actor: r.Metadata.Actor}
 }
 
-// newRunID returns an id for a command's run.
+var uuidRNGPool = sync.Pool{
+	New: func() any {
+		var seed [32]byte
+		if _, err := crand.Read(seed[:]); err != nil {
+			panic("urdr: crypto/rand failed: " + err.Error())
+		}
+		return rand.NewChaCha8(seed)
+	},
+}
+
+// newRunID returns an RFC 9562 UUIDv7 (48-bit Unix millisecond timestamp
+// followed by 74 ChaCha8 CSPRNG bits), avoiding per-call syscalls and
+// global mutex contention.
 func newRunID() string {
-	return uuid.Must(uuid.NewV7()).String()
+	rng := uuidRNGPool.Get().(*rand.ChaCha8)
+	var b [16]byte
+	ms := uint64(time.Now().UnixMilli())
+	b[0] = byte(ms >> 40)
+	b[1] = byte(ms >> 32)
+	b[2] = byte(ms >> 24)
+	b[3] = byte(ms >> 16)
+	b[4] = byte(ms >> 8)
+	b[5] = byte(ms)
+	r1, r2 := rng.Uint64(), rng.Uint64()
+	uuidRNGPool.Put(rng)
+	binary.BigEndian.PutUint64(b[8:16], r2)
+	b[6] = byte(r1>>8)&0x0f | 0x70 // version 7
+	b[7] = byte(r1)
+	b[8] = b[8]&0x3f | 0x80 // RFC 9562 variant
+
+	var dst [36]byte
+	hex.Encode(dst[0:8], b[0:4])
+	dst[8] = '-'
+	hex.Encode(dst[9:13], b[4:6])
+	dst[13] = '-'
+	hex.Encode(dst[14:18], b[6:8])
+	dst[18] = '-'
+	hex.Encode(dst[19:23], b[8:10])
+	dst[23] = '-'
+	hex.Encode(dst[24:36], b[10:16])
+	return string(dst[:])
 }

@@ -47,9 +47,10 @@ type Engine struct {
 	// before the engine is used.
 	Tracer trace.Tracer
 
-	// recent holds fingerprints of recently recorded command ids. A match
-	// only selects which database operation to try first.
-	recent  [1024]atomic.Uint64
+	// recent holds fingerprints of recently recorded command ids. Each slot
+	// is padded to a cache line to avoid false sharing across concurrent
+	// commands. A match only selects which database operation to try first.
+	recent  [1024]paddedUint64
 	keySeed maphash.Seed
 
 	// commands runs scheduled commands by message name.
@@ -78,10 +79,15 @@ func New(s store.Store) *Engine {
 	}
 }
 
+type paddedUint64 struct {
+	v atomic.Uint64
+	_ [56]byte
+}
+
 // keySlot selects the slot shared by ids with the same low hash bits.
 func (e *Engine) keySlot(key string) (*atomic.Uint64, uint64) {
 	hash := maphash.String(e.keySeed, key)
-	return &e.recent[hash%uint64(len(e.recent))], hash
+	return &e.recent[hash&uint64(len(e.recent)-1)].v, hash
 }
 
 func (e *Engine) recentKey(key string) bool {

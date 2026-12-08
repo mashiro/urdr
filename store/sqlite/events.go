@@ -129,6 +129,30 @@ func (s *Store) Event(ctx context.Context, position uint64) (store.Record, error
 	return rec, err
 }
 
+// LoadFromSnapshot implements store.Store.
+func (s *Store) LoadFromSnapshot(ctx context.Context, stream store.StreamRef, stateVersion string, upTo uint64, onSnapshot func(store.Snapshot) bool) iter.Seq2[store.Record, error] {
+	return func(yield func(store.Record, error) bool) {
+		var after uint64
+		snap, ok, err := s.LoadSnapshot(ctx, stream, stateVersion, upTo)
+		if err != nil {
+			yield(store.Record{}, err)
+			return
+		}
+		if ok && onSnapshot(snap) {
+			after = snap.Version
+		}
+		r := store.Range{After: after, DataOnly: true, ReuseData: true}
+		if upTo != 0 {
+			r.Before = upTo + 1
+		}
+		for rec, err := range s.Load(ctx, stream, r) {
+			if !yield(rec, err) {
+				return
+			}
+		}
+	}
+}
+
 // LoadSnapshot implements store.Store.
 func (s *Store) LoadSnapshot(ctx context.Context, stream store.StreamRef, stateVersion string, upTo uint64) (store.Snapshot, bool, error) {
 	var snap store.Snapshot
@@ -183,7 +207,7 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline store.Inline)
 		at := now()
 		for _, w := range a.Writes {
 			for i, e := range w.Events {
-				records = append(records, store.Record{Stream: w.Stream, Version: w.Expected + uint64(i) + 1, Data: e.Data, Case: e.Case,
+				records = append(records, store.Record{Stream: w.Stream, Version: w.Expected + uint64(i) + 1, Data: e.Data, Decoded: e.Decoded, Case: e.Case,
 					TraceContext: a.TraceContext, Metadata: a.Metadata, RecordedAt: fromMicros(at)})
 			}
 		}

@@ -16,9 +16,11 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -61,6 +63,104 @@ type Store struct {
 	// transactions are not READ COMMITTED by default, so that appends no
 	// longer go in a pipeline's implicit transaction.
 	notReadCommitted atomic.Bool
+	// simpleProtocol is whether the pool's connections use pgx's simple
+	// protocol (checked once in New, avoiding conn.Config()'s copy per call).
+	simpleProtocol bool
+	// prepared tracks which fixed urdr statements and inline SQL strings
+	// have been explicitly prepared on each *pgx.Conn, so pgx keeps them
+	// in c.preparedStatements and never invalidates them on batch errors.
+	prepared      sync.Map // *pgx.Conn -> *connPrepared
+	preparedCount atomic.Int32
+}
+
+type connPrepared struct {
+	bits   atomic.Uint32
+	mu     sync.RWMutex
+	inline map[string]struct{}
+}
+
+const (
+	prepAppend uint32 = 1 << iota
+	prepAppendOne
+	prepAppendOneKey
+	prepSetFollower
+)
+
+// maxPreparedInline caps explicitly prepared inline SQL statements per
+// connection so dynamic SQL cannot grow memory without bound.
+const maxPreparedInline = 64
+
+func (s *Store) connPrepared(conn *pgx.Conn) *connPrepared {
+	if v, ok := s.prepared.Load(conn); ok {
+		return v.(*connPrepared)
+	}
+	cp := &connPrepared{}
+	if actual, loaded := s.prepared.LoadOrStore(conn, cp); loaded {
+		return actual.(*connPrepared)
+	}
+	if s.preparedCount.Add(1) > 256 {
+		var removed int32
+		s.prepared.Range(func(k, _ any) bool {
+			if c := k.(*pgx.Conn); c.IsClosed() {
+				if _, existed := s.prepared.LoadAndDelete(c); existed {
+					removed++
+				}
+			}
+			return true
+		})
+		s.preparedCount.Add(-removed)
+	}
+	return cp
+}
+
+// ensurePrepared explicitly prepares sql (keyed by sql) once per pgx
+// connection, unless the connection uses the simple protocol. Explicit
+// prepared statements stay in pgx's preparedStatements map and are not
+// invalidated when a batch fails (e.g. duplicate command or version conflict).
+func (s *Store) ensurePrepared(ctx context.Context, conn *pgx.Conn, bit uint32, sql string) error {
+	if s.simpleProtocol {
+		return nil
+	}
+	cp := s.connPrepared(conn)
+	if cp.bits.Load()&bit != 0 {
+		return nil
+	}
+	if _, err := conn.Prepare(ctx, sql, sql); err != nil {
+		return err
+	}
+	cp.bits.Or(bit)
+	return nil
+}
+
+// ensurePreparedInline explicitly prepares a fixed inline projection SQL
+// statement once per connection (up to maxPreparedInline statements), so
+// version conflicts and duplicate commands do not invalidate it in pgx's
+// statement cache and force a DEALLOCATE+Parse round trip on the next append.
+// Errors are ignored here so SendBatch reports them with the same ordering
+// and wrapping as an uncached statement.
+func (s *Store) ensurePreparedInline(ctx context.Context, conn *pgx.Conn, sql string) {
+	if s.simpleProtocol {
+		return
+	}
+	cp := s.connPrepared(conn)
+	cp.mu.RLock()
+	_, ok := cp.inline[sql]
+	full := len(cp.inline) >= maxPreparedInline
+	cp.mu.RUnlock()
+	if ok || full {
+		return
+	}
+	if _, err := conn.Prepare(ctx, sql, sql); err != nil {
+		return
+	}
+	cp.mu.Lock()
+	if cp.inline == nil {
+		cp.inline = make(map[string]struct{}, 8)
+	}
+	if len(cp.inline) < maxPreparedInline {
+		cp.inline[sql] = struct{}{}
+	}
+	cp.mu.Unlock()
 }
 
 var _ store.Store = (*Store)(nil)
@@ -96,14 +196,20 @@ func WithLeases(leases coord.Leases) Option {
 
 // New returns a Store on the database.
 func New(pool *pgxpool.Pool, opts ...Option) *Store {
-	s := &Store{pool: pool, db: stdlib.OpenDBFromPool(pool), notices: newNotices(), tracer: &tracing.Tracer{}}
+	s := &Store{
+		pool:           pool,
+		db:             stdlib.OpenDBFromPool(pool),
+		notices:        newNotices(),
+		tracer:         &tracing.Tracer{},
+		simpleProtocol: pool.Config().ConnConfig.DefaultQueryExecMode == pgx.QueryExecModeSimpleProtocol,
+	}
 	// NOTIFY waits for a connection of the pool, as any statement does.
 	// The store's own notifications come back to it through LISTEN:
 	// their payloads name the store, so that it does not hear twice what
 	// it already told its listeners.
 	token := rand.Text()
 	s.local.token = token
-	s.sender, s.notifies = &relay.Sender{Signal: notifier{pool: pool, db: s.db, token: token}, Timeout: 10 * time.Second}, true
+	s.sender, s.notifies = &relay.Sender{Signal: notifier{pool: pool, token: token}, Timeout: 10 * time.Second}, true
 	for _, opt := range opts {
 		opt(s)
 	}

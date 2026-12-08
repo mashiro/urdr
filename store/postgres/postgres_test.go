@@ -175,9 +175,7 @@ func TestListenTellsWhatChanged(t *testing.T) {
 	// A transaction running elsewhere on the server can hold the event back
 	// for a moment.
 	for {
-		n, _, err := s.Advance(ctx, "p", 10, false, func(context.Context, *sql.Tx, []store.Record, *store.ProjectionVersion) ([]store.Statement, error) {
-			return nil, nil
-		})
+		n, _, err := s.Advance(ctx, "p", 10, false, store.Apply{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -207,14 +205,14 @@ func TestAdvanceRollsBackQueuedWritesWhenThePositionMoves(t *testing.T) {
 	}
 	var applied bool
 	for !applied {
-		n, _, err := s.Advance(ctx, "p", 1, false, func(ctx context.Context, _ *sql.Tx, records []store.Record, _ *store.ProjectionVersion) ([]store.Statement, error) {
+		n, _, err := s.Advance(ctx, "p", 1, false, store.Apply{Queue: func(ctx context.Context, records []store.Record, _ *store.ProjectionVersion) ([]store.Statement, error) {
 			applied = true
 			pos := records[0].Position
 			// Commit from another connection between the read and the CAS.
 			_, err := s.DB().ExecContext(ctx, `INSERT INTO urdr_projections (name, tx_id, position)
 				SELECT 'p', tx_id, position FROM urdr_events WHERE position = $1`, pos)
 			return []store.Statement{{Query: `INSERT INTO seen VALUES ($1)`, Args: []any{pos}}}, err
-		})
+		}})
 		if err != nil || n != 0 {
 			t.Fatalf("Advance = %d, %v, want zero events and no error", n, err)
 		}
@@ -251,12 +249,12 @@ func TestAdvanceReadsTheVersionRecordedWhileItWaited(t *testing.T) {
 	// Past the first event, with the first version. A transaction running
 	// elsewhere on the server can hold the event back for a moment.
 	for {
-		n, _, err := s.Advance(ctx, "p", 1, true, func(_ context.Context, _ *sql.Tx, _ []store.Record, v *store.ProjectionVersion) ([]store.Statement, error) {
+		n, _, err := s.Advance(ctx, "p", 1, true, store.Apply{Queue: func(_ context.Context, _ []store.Record, v *store.ProjectionVersion) ([]store.Statement, error) {
 			if v == nil || v.Version != 1 {
 				return nil, fmt.Errorf("the round was passed the version %+v, want 1", v)
 			}
 			return nil, nil
-		})
+		}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -293,10 +291,10 @@ func TestAdvanceReadsTheVersionRecordedWhileItWaited(t *testing.T) {
 	done := make(chan advanced, 1)
 	go func() {
 		var a advanced
-		a.n, _, a.err = s.Advance(ctx, "p", 10, true, func(_ context.Context, _ *sql.Tx, records []store.Record, v *store.ProjectionVersion) ([]store.Statement, error) {
+		a.n, _, a.err = s.Advance(ctx, "p", 10, true, store.Apply{Queue: func(_ context.Context, records []store.Record, v *store.ProjectionVersion) ([]store.Statement, error) {
 			a.version, a.first = v, records[0].Position
 			return nil, nil
-		})
+		}})
 		done <- a
 	}()
 	for {
@@ -677,10 +675,10 @@ func TestEventsAreReadInTransactionIDOrderWhenTheIDsGainADigit(t *testing.T) {
 	// over for good.
 	var projected, reacted, replayed []uint64
 	for {
-		n, _, err := s.Advance(ctx, "projection", 3, false, func(_ context.Context, _ *sql.Tx, records []store.Record, _ *store.ProjectionVersion) ([]store.Statement, error) {
+		n, _, err := s.Advance(ctx, "projection", 3, false, store.Apply{Queue: func(_ context.Context, records []store.Record, _ *store.ProjectionVersion) ([]store.Statement, error) {
 			projected = append(projected, positions(records)...)
 			return nil, nil
-		})
+		}})
 		if err != nil {
 			t.Fatal(err)
 		}

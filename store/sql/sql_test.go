@@ -79,10 +79,10 @@ func none(context.Context, *sql.Tx, []store.Record) error { return nil }
 
 // versionless is apply as Advance takes it, for a projection without a
 // version.
-func versionless(apply func(context.Context, *sql.Tx, []store.Record) error) store.AdvanceFunc {
-	return func(ctx context.Context, tx *sql.Tx, records []store.Record, _ *store.ProjectionVersion) ([]store.Statement, error) {
-		return nil, apply(ctx, tx, records)
-	}
+func versionless(apply func(context.Context, *sql.Tx, []store.Record) error) store.Apply {
+	return store.Apply{Tx: func(ctx context.Context, tx *sql.Tx, records []store.Record, _ *store.ProjectionVersion) error {
+		return apply(ctx, tx, records)
+	}}
 }
 
 func appendOne(t *testing.T, s *urdrsql.Store, stream string, expected uint64) store.Record {

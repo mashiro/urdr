@@ -49,38 +49,38 @@ func NewCommand2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.
 	load Load[C, I], decide Decide2With[A, EA, B, EB, C, I], opts ...CommandOption[C]) *Command[Both[A, B], C] {
 	return newCommand(a.app, opts, []string{a.typ, b.typ}, []keptStream{a, b},
 		func(m C) []store.StreamRef { return []store.StreamRef{a.ref(aID(m)), b.ref(bID(m))} },
-		func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (Both[A, B], []uint64, bool, error) {
+		func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (Both[A, B], [2]uint64, bool, error) {
 			both := Both[A, B]{AID: refs[0].ID, BID: refs[1].ID}
 			var va, vb uint64
 			var ca, cb bool
 			var err error
 			if both.A, va, ca, err = a.foldAt(ctx, refs[0].ID, at(upTo, 0), fresh); err != nil {
-				return both, nil, false, err
+				return both, [2]uint64{}, false, err
 			}
 			if both.B, vb, cb, err = b.foldAt(ctx, refs[1].ID, at(upTo, 1), fresh); err != nil {
-				return both, nil, false, err
+				return both, [2]uint64{}, false, err
 			}
-			return both, []uint64{va, vb}, ca || cb, nil
+			return both, [2]uint64{va, vb}, ca || cb, nil
 		},
 		loader(load),
-		func(ctx context.Context, state Both[A, B], cmd C, in any) ([][]store.NewEvent, Both[A, B], error) {
+		func(ctx context.Context, state Both[A, B], cmd C, in any) ([2][]store.NewEvent, Both[A, B], error) {
 			// The zero value when there is no load.
 			input, _ := in.(I)
 			ea, eb, err := decide(state, ctx, cmd, input)
 			if err != nil {
-				return nil, state, err
+				return [2][]store.NewEvent{}, state, err
 			}
 			outA, sa, err := apply(a, state.A, ea)
 			if err != nil {
-				return nil, state, err
+				return [2][]store.NewEvent{}, state, err
 			}
 			outB, sb, err := apply(b, state.B, eb)
 			if err != nil {
-				return nil, state, err
+				return [2][]store.NewEvent{}, state, err
 			}
-			return [][]store.NewEvent{outA, outB}, Both[A, B]{A: sa, B: sb, AID: state.AID, BID: state.BID}, nil
+			return [2][]store.NewEvent{outA, outB}, Both[A, B]{A: sa, B: sb, AID: state.AID, BID: state.BID}, nil
 		},
-		func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state Both[A, B]) {
+		func(ctx context.Context, refs []store.StreamRef, before [2]uint64, after []uint64, state Both[A, B]) {
 			a.snapshot(ctx, refs[0], before[0], after[0], state.A)
 			b.snapshot(ctx, refs[1], before[1], after[1], state.B)
 		})

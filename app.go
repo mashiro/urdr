@@ -55,6 +55,9 @@ type App struct {
 	starts         []func(context.Context) (func(context.Context) error, error)
 	// running is set once Run starts.
 	running atomic.Bool
+	// Pre-bound method values for inline(), avoiding per-command allocations.
+	queueInlineFn func(context.Context, []store.Record) ([]store.Statement, error)
+	applyInlineFn func(context.Context, *sql.Tx, []store.Record) error
 }
 
 // Option configures an App.
@@ -97,6 +100,8 @@ func New(s store.Store, opts ...Option) *App {
 	if a.tracerProvider != nil {
 		s.Trace(a.tracerProvider)
 	}
+	a.queueInlineFn = a.queueInline
+	a.applyInlineFn = a.applyInline
 	a.observeStatus(a.telemetry.meter)
 	return a
 }
@@ -325,11 +330,11 @@ func (a *App) inline(streams []store.StreamRef) store.Inline {
 	for _, p := range a.inlines {
 		for _, s := range streams {
 			if !p.handlers.queued(s.Type) {
-				return store.Inline{Tx: a.applyInline}
+				return store.Inline{Tx: a.applyInlineFn}
 			}
 		}
 	}
-	return store.Inline{Queue: a.queueInline}
+	return store.Inline{Queue: a.queueInlineFn}
 }
 
 // queueInline returns the statements of the inline projections of the
@@ -339,7 +344,7 @@ func (a *App) queueInline(ctx context.Context, records []store.Record) ([]store.
 	if len(records) == 0 {
 		return nil, nil
 	}
-	var w Writes
+	w := Writes{stmts: make([]store.Statement, 0, len(records))}
 	for _, p := range a.inlines {
 		if err := p.queue(ctx, &w, records); err != nil {
 			return nil, err

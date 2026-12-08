@@ -11,6 +11,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"iter"
 	"strings"
 	"time"
@@ -100,6 +101,15 @@ type Events interface {
 	// 0).
 	LoadSnapshot(ctx context.Context, stream StreamRef, stateVersion string, upTo uint64) (Snapshot, bool, error)
 
+	// LoadFromSnapshot reads the stream's latest snapshot written for
+	// stateVersion at or before version upTo (any when upTo is 0), followed
+	// by every event after it up to and including upTo (DataOnly, ReuseData),
+	// in one round trip when supported. If a snapshot exists it calls
+	// onSnapshot before yielding events; if onSnapshot returns false (e.g.
+	// the snapshot could not be decoded), it falls back to yielding every
+	// event from the beginning up to upTo.
+	LoadFromSnapshot(ctx context.Context, stream StreamRef, stateVersion string, upTo uint64, onSnapshot func(Snapshot) bool) iter.Seq2[Record, error]
+
 	// SaveSnapshot stores a stream's snapshot for the state version unless
 	// a later one is stored.
 	SaveSnapshot(ctx context.Context, stream StreamRef, stateVersion string, s Snapshot) error
@@ -170,14 +180,15 @@ type Log interface {
 type Followers interface {
 	// Advance, in one transaction and exclusively for the projection: reads
 	// up to limit events after the projection's position, passes them to
-	// apply, runs the statements apply returns, in order, and records the
-	// new position. It never passes over an event whose transaction has
-	// not committed, so no event is skipped. With versioned, apply is
-	// also passed the version of the projection's tables as
-	// ProjectionVersion would return it in the transaction, so that
-	// checking it costs the round no statement of its own. An adapter may
-	// send the statements and what records the position together, without
-	// waiting for each one's answer. It returns how many events it read,
+	// apply (apply.Queue's statements, in order, then apply.Tx), and
+	// records the new position. It never passes over an event whose
+	// transaction has not committed, so no event is skipped. With
+	// versioned, apply is also passed the version of the projection's
+	// tables as ProjectionVersion would return it in the transaction, so
+	// that checking it costs the round no statement of its own. With no
+	// apply.Tx, an adapter may pipeline BEGIN, the lock and read, and the
+	// statements, position update and COMMIT together, without waiting for
+	// each one's answer. It returns how many events it read,
 	// and whether committed events are held back until an older
 	// transaction ends (which Listen may not announce); an error from
 	// apply, or a statement's as its Err makes it, is returned as is,
@@ -188,7 +199,7 @@ type Followers interface {
 	// error. Recording the position forgets the projection's failure
 	// (ReportFailure) unless the event it failed on is still ahead, and
 	// announces coord.NoticeResumed when the failure had stopped it.
-	Advance(ctx context.Context, projection string, limit int, versioned bool, apply AdvanceFunc) (n int, held bool, err error)
+	Advance(ctx context.Context, projection string, limit int, versioned bool, apply Apply) (n int, held bool, err error)
 
 	// React, while the process holds the reactor's lease among the
 	// processes the adapter serves (one, for an adapter meant for one
@@ -570,13 +581,41 @@ type Notices interface {
 // done, and repeating them is what recording avoids.
 const RecordTimeout = 5 * time.Second
 
-// AdvanceFunc applies the events Advance read, in its transaction: what
-// it runs itself in tx, and the statements it returns (nil for none),
-// which Advance runs after it, in order, in the transaction, before it
-// records the position. version is the version of the projection's
-// tables recorded (SetProjectionVersion), or nil when none is; it is nil
-// too when Advance was not asked for it.
-type AdvanceFunc func(ctx context.Context, tx *sql.Tx, records []Record, version *ProjectionVersion) ([]Statement, error)
+// Apply is what Advance runs for the events it reads, in its transaction,
+// before recording the projection's new position. version is the version
+// of the projection's tables recorded (SetProjectionVersion), or nil when
+// none is or Advance was not asked for it.
+type Apply struct {
+	// Queue, when not nil, returns the statements to run for the records.
+	// When Tx is nil, an adapter may run the round without opening a
+	// database/sql transaction and pipeline the statements with the
+	// position update and COMMIT.
+	Queue func(ctx context.Context, records []Record, version *ProjectionVersion) ([]Statement, error)
+	// Tx, when not nil, runs in the transaction after Queue's statements.
+	Tx func(ctx context.Context, tx *sql.Tx, records []Record, version *ProjectionVersion) error
+}
+
+// Run runs, in the transaction, the statements Queue returns for the
+// records and then Tx, returning how many statements Queue returned.
+func (a Apply) Run(ctx context.Context, tx *sql.Tx, records []Record, version *ProjectionVersion) (int, error) {
+	n := 0
+	if a.Queue != nil {
+		stmts, err := a.Queue(ctx, records, version)
+		if err != nil {
+			return 0, err
+		}
+		n = len(stmts)
+		if err := Exec(ctx, tx, stmts); err != nil {
+			return n, err
+		}
+	}
+	if a.Tx != nil {
+		if err := a.Tx(ctx, tx, records, version); err != nil {
+			return n, err
+		}
+	}
+	return n, nil
+}
 
 // ReactFunc reacts to events read by React, returning how many of them it is
 // done with and what to write for them, or nil when there is nothing; with
@@ -976,6 +1015,10 @@ type Range struct {
 	// DataOnly reads only each event's Version and Data, which is all that
 	// building a state needs, and leaves the other fields zero but Stream.
 	DataOnly bool
+	// ReuseData lets an adapter hand out a Record.Data slice backed by a
+	// buffer that the next iteration may overwrite. Callers that retain
+	// Record.Data past the loop iteration must leave this false.
+	ReuseData bool
 }
 
 // StreamRef names a stream.
@@ -994,6 +1037,10 @@ type Record struct {
 	Position   uint64
 	RecordedAt time.Time
 	Data       []byte
+	// Decoded optionally carries the already-decoded (and upcast) event
+	// from Append's NewEvent to inline projections and the state cache,
+	// avoiding an immediate unmarshal; nil for records read from the store.
+	Decoded any
 	// Case is the event union's case the event was stored as.
 	Case string
 	// TraceContext is the W3C traceparent of the command that appended
@@ -1008,6 +1055,9 @@ type NewEvent struct {
 	// the event for reading the table by hand.
 	Case string
 	Data []byte
+	// Decoded optionally carries the already-decoded (and upcast) event to
+	// the Record Append builds.
+	Decoded any
 }
 
 // Append is what a command appends.
@@ -1060,6 +1110,11 @@ func (in Inline) Run(ctx context.Context, tx *sql.Tx, records []Record) error {
 type Statement struct {
 	Query string
 	Args  []any
+	// Projection, Stream and Version name where a queued inline statement
+	// came from when Fail is nil, avoiding a per-command closure.
+	Projection string
+	Stream     StreamRef
+	Version    uint64
 	// Fail, when not nil, makes the error Append or Advance returns of
 	// the statement's, e.g. naming the projection and the event that
 	// queued it.
@@ -1068,10 +1123,13 @@ type Statement struct {
 
 // Err is the error Append or Advance returns for the statement's error.
 func (s Statement) Err(err error) error {
-	if s.Fail == nil {
-		return err
+	if s.Fail != nil {
+		return s.Fail(err)
 	}
-	return s.Fail(err)
+	if s.Projection != "" {
+		return fmt.Errorf("projection %s at %s version %d: %w", s.Projection, s.Stream, s.Version, err)
+	}
+	return err
 }
 
 // Exec runs the statements in order in the transaction, returning the

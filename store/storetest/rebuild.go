@@ -111,17 +111,17 @@ var rebuildTests = map[string]func(*env){
 		// round is one round of one event, and what it was passed.
 		round := func(versioned bool) (passed *store.ProjectionVersion, position uint64) {
 			e.Helper()
-			n, _, err := e.s.Advance(e.ctx, "ledger", 1, versioned, func(ctx context.Context, tx *sql.Tx, rs []store.Record, v *store.ProjectionVersion) ([]store.Statement, error) {
+			n, _, err := e.s.Advance(e.ctx, "ledger", 1, versioned, store.Apply{Tx: func(ctx context.Context, tx *sql.Tx, rs []store.Record, v *store.ProjectionVersion) error {
 				passed, position = v, rs[0].Position
 				if !versioned {
-					return nil, nil
+					return nil
 				}
 				recorded, ok, err := e.s.ProjectionVersion(ctx, tx, "ledger")
 				if err == nil && (ok != (v != nil) || ok && recorded != *v) {
 					err = fmt.Errorf("the round was passed the version %+v, and ProjectionVersion returns %+v, %v in its transaction", v, recorded, ok)
 				}
-				return nil, err
-			})
+				return err
+			}})
 			if err != nil || n != 1 {
 				e.Fatalf("Advance = %d, %v", n, err)
 			}
@@ -139,12 +139,12 @@ var rebuildTests = map[string]func(*env){
 			e.Errorf("the version passed to a projection that did not ask = %+v, want nil", *v)
 		}
 		// Another projection's version is not this one's.
-		n, _, err := e.s.Advance(e.ctx, "other", 10, true, func(_ context.Context, _ *sql.Tx, _ []store.Record, v *store.ProjectionVersion) ([]store.Statement, error) {
+		n, _, err := e.s.Advance(e.ctx, "other", 10, true, store.Apply{Queue: func(_ context.Context, _ []store.Record, v *store.ProjectionVersion) ([]store.Statement, error) {
 			if v != nil {
 				return nil, fmt.Errorf("another projection was passed the version %+v", *v)
 			}
 			return nil, nil
-		})
+		}})
 		if err != nil || n != 4 {
 			e.Errorf("Advance of another projection = %d, %v", n, err)
 		}
@@ -191,14 +191,14 @@ var rebuildTests = map[string]func(*env){
 			wg.Go(func() {
 				for {
 					last := done.Load()
-					n, _, err := s.Advance(e.ctx, "ledger", 2, true, func(ctx context.Context, tx *sql.Tx, _ []store.Record, v *store.ProjectionVersion) ([]store.Statement, error) {
+					n, _, err := s.Advance(e.ctx, "ledger", 2, true, store.Apply{Tx: func(ctx context.Context, tx *sql.Tx, _ []store.Record, v *store.ProjectionVersion) error {
 						rounds.Add(1)
 						recorded, ok, err := s.ProjectionVersion(ctx, tx, "ledger")
 						if err == nil && (!ok || v == nil || recorded != *v) {
 							err = fmt.Errorf("the round was passed the version %+v, and ProjectionVersion returns %+v, %v in its transaction", v, recorded, ok)
 						}
-						return nil, err
-					})
+						return err
+					}})
 					if err != nil {
 						e.Errorf("Advance: %v", err)
 						return
@@ -225,12 +225,12 @@ var rebuildTests = map[string]func(*env){
 		if err := e.s.Reset(e.ctx, "ledger", ledgerTables, resetLedger(e.s, &store.ProjectionVersion{Version: 1})); err != nil {
 			e.Fatalf("Reset: %v", err)
 		}
-		n, _, err := e.s.Advance(e.ctx, "ledger", 2, false, func(ctx context.Context, tx *sql.Tx, rs []store.Record, _ *store.ProjectionVersion) ([]store.Statement, error) {
+		n, _, err := e.s.Advance(e.ctx, "ledger", 2, false, store.Apply{Tx: func(ctx context.Context, tx *sql.Tx, rs []store.Record, _ *store.ProjectionVersion) error {
 			if err := e.s.Skip(ctx, tx, "ledger", rs[1].Position, "broken"); err != nil {
-				return nil, err
+				return err
 			}
-			return nil, fillLedger(1)(ctx, tx, rs[:1])
-		})
+			return fillLedger(1)(ctx, tx, rs[:1])
+		}})
 		if err != nil || n != 2 {
 			e.Fatalf("Advance = %d, %v", n, err)
 		}

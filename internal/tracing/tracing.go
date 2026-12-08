@@ -6,6 +6,7 @@ package tracing
 
 import (
 	"context"
+	"encoding/hex"
 	"strconv"
 	"strings"
 	"sync"
@@ -82,6 +83,25 @@ func Detached(ctx context.Context) context.Context {
 func Remote(traceparent string) trace.SpanContext {
 	if traceparent == "" {
 		return trace.SpanContext{}
+	}
+	// Fast path for standard 55-byte W3C traceparent: 00-<32hex>-<16hex>-<2hex>.
+	if len(traceparent) == 55 && traceparent[0] == '0' && traceparent[1] == '0' &&
+		traceparent[2] == '-' && traceparent[35] == '-' && traceparent[52] == '-' {
+		var tid trace.TraceID
+		var sid trace.SpanID
+		var flags [1]byte
+		if _, err := hex.Decode(tid[:], []byte(traceparent[3:35])); err == nil && tid.IsValid() {
+			if _, err := hex.Decode(sid[:], []byte(traceparent[36:52])); err == nil && sid.IsValid() {
+				if _, err := hex.Decode(flags[:], []byte(traceparent[53:55])); err == nil {
+					return trace.NewSpanContext(trace.SpanContextConfig{
+						TraceID:    tid,
+						SpanID:     sid,
+						TraceFlags: trace.TraceFlags(flags[0]),
+						Remote:     true,
+					})
+				}
+			}
+		}
 	}
 	ctx := propagation.TraceContext{}.Extract(context.Background(), propagation.MapCarrier{"traceparent": traceparent})
 	return trace.SpanContextFromContext(ctx)
@@ -237,7 +257,9 @@ func (r Round) Read(records []store.Record, held bool) {
 // Statements records how many statements the round's handlers queued,
 // which the adapter runs after them, before it records the position.
 func (r Round) Statements(n int) {
-	r.span.SetAttributes(attribute.Int("urdr.statements", n))
+	if r.span.IsRecording() {
+		r.span.SetAttributes(attribute.Int("urdr.statements", n))
+	}
 }
 
 // End ends the round's span, failed when err is not nil.
