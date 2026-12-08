@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"iter"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/mashiro/urdr/coord"
@@ -159,42 +161,36 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 	var records []store.Record
 	err := s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		records = nil
+		// Every stream written in one statement, those with no event too.
+		q := `SELECT EXISTS (SELECT 1 FROM urdr_deleted WHERE (stream_type, stream_id) IN (VALUES ` +
+			strings.TrimSuffix(strings.Repeat(`(?, ?), `, len(a.Writes)), `, `) + `))`
+		args := make([]any, 0, 2*len(a.Writes))
 		for _, w := range a.Writes {
-			var deleted bool
-			if err := s.on(tx).QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM urdr_deleted WHERE stream_type = ? AND stream_id = ?)`,
-				w.Stream.Type, w.Stream.ID).Scan(&deleted); err != nil {
-				return err
-			}
-			if deleted {
-				return store.ErrDeleted
-			}
+			args = append(args, w.Stream.Type, w.Stream.ID)
+		}
+		var deleted bool
+		if err := s.on(tx).QueryRowContext(ctx, q, args...).Scan(&deleted); err != nil {
+			return err
+		}
+		if deleted {
+			return store.ErrDeleted
 		}
 		if a.Outcome != nil {
 			if err := reserve(ctx, s.on(tx), *a.Outcome, a.Retention); err != nil {
 				return err
 			}
 		}
-		m := a.Metadata
 		at := now()
-		var position uint64
 		for _, w := range a.Writes {
 			for i, e := range w.Events {
-				r := store.Record{Stream: w.Stream, Version: w.Expected + uint64(i) + 1, Data: e.Data, Case: e.Case,
-					TraceContext: a.TraceContext, Metadata: m, RecordedAt: fromMicros(at)}
-				err := s.on(tx).QueryRowContext(ctx, `
-					INSERT INTO urdr_events (stream_type, stream_id, version, event, data, recorded_at, trace_context,
-						command, run_id, caused_by, correlation_id, actor)
-					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING position`,
-					w.Stream.Type, w.Stream.ID, int64(r.Version), e.Case, e.Data, at, a.TraceContext,
-					m.Command, m.RunID, int64(m.CausedBy), m.CorrelationID, m.Actor).Scan(&r.Position)
-				if isConstraint(err, "urdr_events.") {
-					return store.ErrVersionConflict
-				}
-				if err != nil {
-					return err
-				}
-				records = append(records, r)
-				position = r.Position
+				records = append(records, store.Record{Stream: w.Stream, Version: w.Expected + uint64(i) + 1, Data: e.Data, Case: e.Case,
+					TraceContext: a.TraceContext, Metadata: a.Metadata, RecordedAt: fromMicros(at)})
+			}
+		}
+		// In the order of the writes, so that the positions grow in it.
+		for from := 0; from < len(records); from += insertBatch {
+			if err := s.insert(ctx, tx, records[from:min(from+insertBatch, len(records))], at); err != nil {
+				return err
 			}
 		}
 		if err := inline(ctx, tx, records); err != nil {
@@ -212,6 +208,10 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 			if err != nil {
 				return err
 			}
+			var position uint64
+			if len(records) > 0 {
+				position = records[len(records)-1].Position
+			}
 			_, err = s.on(tx).ExecContext(ctx, `UPDATE urdr_commands SET version = ?, position = ?, others = ? WHERE key = ?`,
 				int64(versions[0].Version), int64(position), others, a.Outcome.Key)
 			return err
@@ -222,6 +222,72 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 		return nil, err
 	}
 	return records, nil
+}
+
+// insertBatch is how many events one statement inserts at most, which
+// keeps it within SQLite's limit on a statement's variables.
+const insertBatch = 500
+
+// insert inserts the records' events in their order, in one statement,
+// setting their positions.
+func (s *Store) insert(ctx context.Context, tx *sql.Tx, records []store.Record, at int64) error {
+	var b strings.Builder
+	b.WriteString(`INSERT INTO urdr_events (stream_type, stream_id, version, event, data, recorded_at, trace_context,
+		command, run_id, caused_by, correlation_id, actor) VALUES `)
+	args := make([]any, 0, 12*len(records))
+	for i, r := range records {
+		if i > 0 {
+			b.WriteString(`, `)
+		}
+		b.WriteString(`(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		m := r.Metadata
+		args = append(args, r.Stream.Type, r.Stream.ID, int64(r.Version), r.Case, r.Data, at, r.TraceContext,
+			m.Command, m.RunID, int64(m.CausedBy), m.CorrelationID, m.Actor)
+	}
+	b.WriteString(` RETURNING stream_type, stream_id, version, position`)
+	rows, err := s.on(tx).QueryContext(ctx, b.String(), args...)
+	if err != nil {
+		return insertError(err)
+	}
+	defer func() { _ = rows.Close() }()
+	// RETURNING gives the rows in no order it promises.
+	byVersion := make(map[store.StreamRef]map[uint64]*store.Record, 2)
+	for i := range records {
+		r := &records[i]
+		if byVersion[r.Stream] == nil {
+			byVersion[r.Stream] = map[uint64]*store.Record{}
+		}
+		byVersion[r.Stream][r.Version] = r
+	}
+	n := 0
+	for rows.Next() {
+		var ref store.StreamRef
+		var version, position int64
+		if err := rows.Scan(&ref.Type, &ref.ID, &version, &position); err != nil {
+			return err
+		}
+		r := byVersion[ref][uint64(version)]
+		if r == nil {
+			return fmt.Errorf("sqlite: an insert returned version %d of %s", version, ref)
+		}
+		r.Position = uint64(position)
+		n++
+	}
+	if err := rows.Err(); err != nil {
+		return insertError(err)
+	}
+	if n != len(records) {
+		return fmt.Errorf("sqlite: an insert of %d events returned %d", len(records), n)
+	}
+	return nil
+}
+
+// insertError is ErrVersionConflict for a version taken.
+func insertError(err error) error {
+	if isConstraint(err, "urdr_events.") {
+		return store.ErrVersionConflict
+	}
+	return err
 }
 
 // other is how a command's streams after its first are stored.
@@ -284,24 +350,29 @@ func (s *Store) Reject(ctx context.Context, o store.Outcome, retention time.Dura
 	})
 }
 
-// reserve records an outcome, replacing an expired one with the same key.
+// reserve records an outcome, replacing an expired one with the same key,
+// in one statement.
 func reserve(ctx context.Context, q querier, o store.Outcome, retention time.Duration) error {
-	if retention > 0 {
-		if _, err := q.ExecContext(ctx, `DELETE FROM urdr_commands WHERE key = ? AND recorded_at < ?`,
-			o.Key, now()-retention.Microseconds()); err != nil {
-			return err
-		}
-	}
 	others, err := encodeOthers(o.Streams)
 	if err != nil {
 		return err
 	}
 	first := o.Streams[0]
-	_, err = q.ExecContext(ctx, `
+	at := now()
+	res, err := q.ExecContext(ctx, `
 		INSERT INTO urdr_commands (key, stream_type, stream_id, command, version, position, rejection, others, recorded_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		o.Key, first.Stream.Type, first.Stream.ID, o.Command, int64(first.Version), int64(o.Position), o.Rejection, others, now())
-	if isConstraint(err, "urdr_commands.key") {
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (key) DO UPDATE SET stream_type = excluded.stream_type, stream_id = excluded.stream_id,
+			command = excluded.command, version = excluded.version, position = excluded.position,
+			rejection = excluded.rejection, others = excluded.others, recorded_at = excluded.recorded_at
+		WHERE ? > 0 AND urdr_commands.recorded_at < ?`,
+		o.Key, first.Stream.Type, first.Stream.ID, o.Command, int64(first.Version), int64(o.Position), o.Rejection, others, at,
+		retention.Microseconds(), at-retention.Microseconds())
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
 		return store.ErrDuplicateCommand
 	}
 	return err

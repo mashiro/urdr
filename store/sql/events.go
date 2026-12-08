@@ -269,7 +269,7 @@ const eventColumns = `stream_type, stream_id, version, event, data, recorded_at,
 // between the check and the insert.
 func (s *Store) insertEvents(ctx context.Context, tx *sql.Tx, w store.Write, trace string, m store.Metadata) ([]store.Record, error) {
 	const deleted = `SELECT 1 FROM urdr_deleted WHERE stream_type = ? AND stream_id = ?`
-	if len(w.Events) != 1 {
+	if len(w.Events) == 0 {
 		var n int
 		if err := s.row(ctx, tx, `SELECT count(*) FROM urdr_deleted WHERE stream_type = ? AND stream_id = ?`,
 			w.Stream.Type, w.Stream.ID).Scan(&n); err != nil {
@@ -278,9 +278,7 @@ func (s *Store) insertEvents(ctx context.Context, tx *sql.Tx, w store.Write, tra
 		if n > 0 {
 			return nil, store.ErrDeleted
 		}
-		if len(w.Events) == 0 {
-			return nil, nil
-		}
+		return nil, nil
 	}
 	records := make([]store.Record, len(w.Events))
 	for i, e := range w.Events {
@@ -312,8 +310,10 @@ func (s *Store) insertEvents(ctx context.Context, tx *sql.Tx, w store.Write, tra
 		return records, nil
 	}
 	// Several rows in one statement, then their positions read back by
-	// their versions: the keys of one statement's rows need not be
-	// consecutive.
+	// their versions (the keys of one statement's rows need not be
+	// consecutive) with whether the stream was deleted (a row of version
+	// 0), which no Delete changes while the transaction holds the
+	// barrier: a deleted stream's events are inserted, and rolled back.
 	var b strings.Builder
 	b.WriteString(`INSERT INTO urdr_events (` + eventColumns + `) VALUES `)
 	args := make([]any, 0, 12*len(records))
@@ -333,8 +333,9 @@ func (s *Store) insertEvents(ctx context.Context, tx *sql.Tx, w store.Write, tra
 	}
 	rows, err := s.query(ctx, tx, `
 		SELECT version, position FROM urdr_events
-		WHERE stream_type = ? AND stream_id = ? AND version > ? AND version <= ?`,
-		w.Stream.Type, w.Stream.ID, int64(w.Expected), int64(w.Expected)+int64(len(records)))
+		WHERE stream_type = ? AND stream_id = ? AND version > ? AND version <= ?
+		UNION ALL SELECT 0, 0 FROM urdr_deleted WHERE stream_type = ? AND stream_id = ?`,
+		w.Stream.Type, w.Stream.ID, int64(w.Expected), int64(w.Expected)+int64(len(records)), w.Stream.Type, w.Stream.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -344,6 +345,9 @@ func (s *Store) insertEvents(ctx context.Context, tx *sql.Tx, w store.Write, tra
 		var version, position int64
 		if err := rows.Scan(&version, &position); err != nil {
 			return nil, err
+		}
+		if version == 0 {
+			return nil, store.ErrDeleted
 		}
 		i := int(uint64(version) - w.Expected - 1)
 		if i < 0 || i >= len(records) {
@@ -424,27 +428,42 @@ func (s *Store) Reject(ctx context.Context, o store.Outcome, retention time.Dura
 }
 
 // reserve records an outcome, replacing one older than the retention
-// with the same key: ErrDuplicateCommand when the key is taken.
+// with the same key: ErrDuplicateCommand when the key is taken. Unless
+// the key is taken, that is one statement, which waits for a transaction
+// recording the key at once and then finds it taken, or free if that
+// transaction rolled back.
 func (s *Store) reserve(ctx context.Context, tx *sql.Tx, o store.Outcome, retention time.Duration) error {
-	if retention > 0 {
-		if _, err := s.exec(ctx, tx, `DELETE FROM urdr_commands WHERE command_key = ? AND recorded_at < `+s.now()+` - ?`,
-			o.Key, retention.Microseconds()); err != nil {
-			return err
-		}
-	}
 	others, err := encodeOthers(o.Streams)
 	if err != nil {
 		return err
 	}
 	first := o.Streams[0]
-	_, err = s.exec(ctx, tx, `
-		INSERT INTO urdr_commands (command_key, stream_type, stream_id, command, version, position, rejection, others, recorded_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, `+s.now()+`)`,
-		o.Key, first.Stream.Type, first.Stream.ID, o.Command, int64(first.Version), int64(o.Position), o.Rejection, others)
-	if err != nil && s.d.IsUniqueViolation(err) {
-		return store.ErrDuplicateCommand
+	insert := func() (bool, error) {
+		n, err := s.exec(ctx, tx, s.d.InsertIgnore(`
+			INSERT INTO urdr_commands (command_key, stream_type, stream_id, command, version, position, rejection, others, recorded_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, `+s.now()+`)`),
+			o.Key, first.Stream.Type, first.Stream.ID, o.Command, int64(first.Version), int64(o.Position), o.Rejection, others)
+		return n > 0, err
 	}
-	return err
+	recorded, err := insert()
+	if err != nil || recorded {
+		return err
+	}
+	if retention > 0 {
+		// The key is taken: by an outcome older than the retention, which
+		// gives way.
+		n, err := s.exec(ctx, tx, `DELETE FROM urdr_commands WHERE command_key = ? AND recorded_at < `+s.now()+` - ?`,
+			o.Key, retention.Microseconds())
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			if recorded, err = insert(); err != nil || recorded {
+				return err
+			}
+		}
+	}
+	return store.ErrDuplicateCommand
 }
 
 // Outcome implements store.Store.
