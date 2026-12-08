@@ -344,7 +344,9 @@ back and is returned as it is, recording no outcome under the command id.
 It runs once (with `Result.Position` 0 for a command that decides no
 event), and not at all for a rejection or a replayed outcome. Another
 command appending to the same streams waits for it; a command that
-decides no event holds nothing, so its result may be stale by then.
+decides no event holds nothing, so its result may be stale by then. Its
+append waits for each statement's answer before the next, as a command
+with an inline projection's `OnTx` handler does (§4).
 
 ```go
 res, err := createOrder.ExecuteWith(ctx, req, func(ctx context.Context, tx *sql.Tx, res urdr.Result[Order]) error {
@@ -600,37 +602,69 @@ against git builds the committed protos, which import it.
 A projection is created as inline (`urdr.NewInline`, in the command's
 transaction) or background (`urdr.NewBackground`); the two are distinct
 types. It handles each stream type it reads with a function typed by that
-stream's event union.
+stream's event union, which queues the statements that apply an event on
+`*urdr.Writes` (`w.Exec(query, args...)`, in the application's SQL
+dialect, with arguments as `database/sql` takes them):
 
 ```go
 lines := urdr.NewInline(app, "cart_lines")
 
-urdr.On(lines, carts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*cartv1.CartEvent]) error {
+urdr.On(lines, carts, func(_ context.Context, w *urdr.Writes, e urdr.Envelope[*cartv1.CartEvent]) error {
 	switch e.Event.WhichEvent() {
 	case cartv1.CartEvent_ItemAdded_case:
 		ev := e.Event.GetItemAdded()
-		_, err := tx.ExecContext(ctx, `
+		w.Exec(`
 			INSERT INTO cart_lines (cart_id, sku, quantity) VALUES ($1, $2, $3)
 			ON CONFLICT (cart_id, sku) DO UPDATE SET quantity = cart_lines.quantity + $3`,
 			e.ID, ev.GetSku(), ev.GetQuantity())
-		return err
 	case cartv1.CartEvent_ItemRemoved_case:
-		_, err := tx.ExecContext(ctx, `DELETE FROM cart_lines WHERE cart_id = $1 AND sku = $2`,
-			e.ID, e.Event.GetItemRemoved().GetSku())
-		return err
+		w.Exec(`DELETE FROM cart_lines WHERE cart_id = $1 AND sku = $2`, e.ID, e.Event.GetItemRemoved().GetSku())
+	case cartv1.CartEvent_Created_case:
 	}
 	return nil
 })
 ```
+
+The statements run once the handler has returned, in the order queued,
+in the transaction that applies the event: a statement that fails fails
+the handler, as its error would. Since a queued handler reads nothing,
+a command does not wait for its statements one at a time: on PostgreSQL
+the command's events and its inline projections' statements are sent
+together, one pipeline in one transaction, and answered together, so
+storing a command with its inline projections' rows is one round trip
+(§13). In a background projection's round they run one after another
+in its transaction. The envelope a handler gets is complete, with the
+event's position and time.
+
+A handler that must read in the transaction, or run its statements
+itself, is registered with `urdr.OnTx` (`OnBatchTx`, `OnEventTx`) and
+gets the `*sql.Tx` instead:
+
+```go
+urdr.OnTx(lines, carts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*cartv1.CartEvent]) error {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM cart_lines WHERE cart_id = $1`, e.ID).Scan(&n); err != nil {
+		return err
+	}
+	...
+})
+```
+
+A command on a stream type that an inline projection has an `OnTx`
+handler for, and one run with `ExecuteWith` (§3), sends its statements
+one at a time in a transaction, each waiting for the one before: on
+PostgreSQL a round trip for each, `BEGIN` and `COMMIT` too. Handlers of
+both kinds run in the order they were registered, so an `OnTx` handler
+reads what the handlers before it queued.
 
 - A handler for one event of the union takes it from the union's getter,
   and the stream's other events pass it by, so it needs no `switch`:
 
   ```go
   urdr.OnEvent(lines, carts, (*cartv1.CartEvent).GetItemRemoved,
-  	func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*cartv1.CartEvent], ev *cartv1.ItemRemoved) error {
-  		_, err := tx.ExecContext(ctx, `DELETE FROM cart_lines WHERE cart_id = $1 AND sku = $2`, e.ID, ev.GetSku())
-  		return err
+  	func(_ context.Context, w *urdr.Writes, e urdr.Envelope[*cartv1.CartEvent], ev *cartv1.ItemRemoved) error {
+  		w.Exec(`DELETE FROM cart_lines WHERE cart_id = $1 AND sku = $2`, e.ID, ev.GetSku())
+  		return nil
   	})
   ```
 
@@ -643,20 +677,22 @@ urdr.On(lines, carts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*car
   of another stream type the projection handles. A projection that writes
   them with one statement keeps up with many concurrent commands, where
   one writing a row per event falls behind: on PostgreSQL each statement
-  is a round trip on the projection's one connection.
+  of a background projection's round is a round trip on the projection's
+  one connection.
 
   ```go
-  urdr.OnBatch(totals, carts, func(ctx context.Context, tx *sql.Tx, es []urdr.Envelope[*cartv1.CartEvent]) error {
+  urdr.OnBatch(totals, carts, func(_ context.Context, w *urdr.Writes, es []urdr.Envelope[*cartv1.CartEvent]) error {
   	// One row per cart, since one statement cannot change a row twice.
   	...
-  	_, err := tx.ExecContext(ctx, `INSERT INTO cart_totals (cart_id, items) VALUES ($1, $2), ($3, $4), ...
+  	w.Exec(`INSERT INTO cart_totals (cart_id, items) VALUES ($1, $2), ($3, $4), ...
   		ON CONFLICT (cart_id) DO UPDATE SET items = cart_totals.items + excluded.items`, args...)
-  	return err
+  	return nil
   })
   ```
 
-  A projection's handlers for a stream type are either `OnBatch`'s or
-  `On`'s and `OnEvent`'s; mixing them panics. When the function fails, a
+  A projection's handlers for a stream type are either `OnBatch`'s and
+  `OnBatchTx`'s or those of `On`, `OnTx`, `OnEvent` and `OnEventTx`;
+  mixing them panics. When the function fails, a
   background projection applies the events before the run, then, if it
   is to stop, the run's events one at a time, so that it stops on the
   event the function fails on (which `SkipFailed` skips); one it retries
@@ -668,6 +704,8 @@ urdr.On(lines, carts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*car
   were registered.
 - A unique-constraint violation in an inline projection fails the command
   with `AlreadyExists`; that is how a value is kept unique across streams.
+  Any other failure of a handler or of its statement fails the command
+  with `Internal`, its cause naming the projection and the event.
 - A projection creates its tables with `urdr.WithSchema`, which takes the
   SQL and the names of the tables it creates, and says what version of
   the tables the projection writes with `urdr.WithVersion` (0 by default):
@@ -1639,7 +1677,8 @@ long as the process.
 | `urdr.rebuild <projection>` | `Rebuild`, or `Migrate` building the tables: emptying them and, for an inline projection, applying every event. A child of what asked for it (a request, `urdr.migrate`) | `urdr.projection` |
 | `urdr.delete <stream type>` | `Stream.Delete`, in the span it was called in | `urdr.stream` |
 | `urdr.delete.wait` | `store/postgres`'s `Delete` waiting, once it recorded the stream deleted, for the transactions of the database that were running then: its looks at them. A child of `urdr.delete` | `urdr.polls` (looks at the database) |
-| `urdr.positions` | `store/postgres` reserving a block of positions for the events its process appends, one statement every so many events (up to 1024). A child of the command whose append needed them | `urdr.positions` (how many) |
+| `urdr.append` | `store/postgres` appending a command's events with its inline projections' statements (§13). A child of the command | `urdr.statements` (the inline projections' statements sent after `urdr_append`), `urdr.pipelined` (whether they went with it in one pipeline, rather than one at a time in a transaction) |
+| `urdr.positions` | `store/postgres` reserving a block of positions for the events its process appends, one statement every so many events (up to 1024). A child of the `urdr.append` that needed them | `urdr.positions` (how many) |
 | `urdr.retry <name>`, `urdr.skip <name>`, `urdr.resume <name>`, `urdr.pause <reactor>` | `Retry`, `SkipFailed`, `Resume` (a projection's, or a paused reactor's or relay's) and `Pause`, in the span they were called in; a reactor giving up on an event after `WithGiveUpAfter` is a `urdr.skip` that is a trace of its own | `urdr.projection` or `urdr.reactor`; `urdr.position` (not `urdr.resume` or `urdr.pause`); `urdr.partition` on the `urdr.skip` of a reactor with partitions, once the failing one is found |
 | `urdr.report <name>` | recording that a projection or reactor partition fails on an event | `urdr.projection`, or `urdr.reactor` and `urdr.partition`; `urdr.position`, `urdr.stopped` |
 | `urdr.backoff <name>` | a projection or reactor partition waiting before it tries an event again, with its looks at whether the event was skipped meanwhile | `urdr.projection`, or `urdr.reactor` and `urdr.partition`; `urdr.position`, `urdr.backoff` (seconds) |
@@ -2714,6 +2753,7 @@ the server `URDR_TEST_REDIS_URL` names), with `redistest.Prefix(t)` for
 | The stream id comes from another message's field | compiler (`func(C) string`) |
 | `httpjson.Handle` or `HandleQuery` fills another message than the handler's request | compiler (`fill ...func(Q)` with `Handler[Q, R]`) |
 | `OnEvent`/`ReactTo` handle another event than the getter's | compiler (`func(E) V`) |
+| A queued handler (`On`, `OnBatch`, `OnEvent`) reads in the transaction | compiler (it gets `*Writes`, which only queues; `OnTx` and the other `…Tx` forms get the `*sql.Tx`) |
 | Waiting on an inline projection | compiler (`Await` only on `Background`) |
 | The command id comes from another message's field | compiler (`WithCommandID(func(C) string)`) |
 | The expected version comes from another message's field, or is not a `uint64` | compiler (`WithExpectedVersion(func(C) uint64)`) |
@@ -2753,8 +2793,8 @@ with `coord/redis`; `publish`, publishing the events to a broker, with
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `Procedures`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options (`WithMaxAttempts`, `WithCommandIDRetention`, `WithStateCache`); `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `ExecuteWith`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `OnBatch`, `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor` (`Err`, `SkipFailed`, `Skipped`, `Retry`, `Pause`, `Resume`), `WithPartitions`, `WithGiveUpAfter`, `WithNewEventsOnly`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`, `Step`, `StepResult`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose`, `Authorized`; `Relay` (`Err`, `SkipFailed`, `Skipped`, `Retry`, `Pause`, `Resume`), `NewRelay`, `Publish` |
-| `github.com/mashiro/urdr/store` | The adapter contract, the database that holds the events: `Store`, its components (`Database`, `Events`, `Log`, `Followers`, `Rebuild`, `Overview`, `Timers`, `RequestQueue`, `Notices`) and the types they exchange, `Collect`; and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
+| `github.com/mashiro/urdr` | `App` (`Migrate`, `Run`, `Serve`, `Handler`, `AdminHandler`, `Procedures`, `StartExtensions`, `DB`, `Status`, `Check`) and `New`'s options (`WithMaxAttempts`, `WithCommandIDRetention`, `WithStateCache`); `Follower`, `Schedules`, `Only`, `Except`, `RunWith`; `Extension`, `WithExtensions`, `Extender`; `State`, `Stream` (`Upcast`, `SnapshotEvery`, `SnapshotWith`, `History`, `HistoryBefore`, `StateAt`, `Delete`), `HistoryPage`, `Events`; `Decide`, `Load`, `DecideWith`, `Command` (`Execute`, `ExecuteWith`, `Send`, `Schedule`, `Cancel`, `ScheduleAt`, `Unschedule`), `NewCommand`, `NewCommandWith`, `WithCommandID`, `WithExpectedVersion`, `WithAuthorization`, `WithNewID`, `NewID`, `Result`, `Respond`, `Handler`; `Read`, `StateQuery`, `QueryOption`, `WithResponseVersion`, `AwaitQuery`, `Paginate`, `Page`, `PageOption`, `WithPageSize`; `Both`, `Decide2`, `Decide2With`, `NewCommand2`, `NewCommand2With`; `Inline`, `Background`, `On`, `OnEvent`, `OnBatch`, `OnTx`, `OnEventTx`, `OnBatchTx`, `Writes` (`Exec`), `WithSchema`, `WithReset`, `WithVersion`, `Envelope` (`IdempotencyKey`), `Metadata`, `Skipped`; `Reactor` (`Err`, `SkipFailed`, `Skipped`, `Retry`, `Pause`, `Resume`), `WithPartitions`, `WithGiveUpAfter`, `WithNewEventsOnly`, `React`, `ReactTo`, `Reaction`, `Cause`, `Skip`, `Step`, `StepResult`; `WithActor`, `WithCorrelationID`, `ActorFrom`; `Status`, `Progress`; the serve options, `ServeOption`, `AdminOption`, `HandlerOption`, `Readable`; `EventService`, `Exposed`, `Expose`, `Authorized`; `Relay` (`Err`, `SkipFailed`, `Skipped`, `Retry`, `Pause`, `Resume`), `NewRelay`, `Publish` |
+| `github.com/mashiro/urdr/store` | The adapter contract, the database that holds the events: `Store`, its components (`Database`, `Events`, `Log`, `Followers`, `Rebuild`, `Overview`, `Timers`, `RequestQueue`, `Notices`) and the types they exchange (an append's `Inline` with its `Statement`s, `Exec`), `Collect`; and how a reactor's timers are named: `TimerName`, `TimerPrefix`, `ParseTimer` |
 | `github.com/mashiro/urdr/coord` | What an adapter may take from another service: `Signal` and `Leases` with `Lease`, and `Notice` (`NoticeListening`, `NoticeEvents`, …) with `ParseNotice`. They cost latency or work done twice when they fail, never correctness |
 | `github.com/mashiro/urdr/publish` | What a relay publishes with (§7): `Publisher`, `Message`, `Header`, and the headers' names (`HeaderID`, `HeaderStreamType`, `HeaderEvent`, `HeaderTraceparent`). Publishing is at least once, a stream's events in order |
 | `github.com/mashiro/urdr/store/storetest` | The adapter contract's tests, which every adapter's tests run (§13): `TestStore`, `Harness` |
@@ -2835,12 +2875,17 @@ it: `store/sql` does, for a `Dialect` ("The default adapter" below).
   with the events and the due commands.
 - In one transaction: check the expected version, append events (assigning
   versions and global positions, which grow within a stream's events of
-  one append), record the command id and its result,
-  and give the transaction to inline projections (with no event too, for
-  `ExecuteWith`); a version mismatch is a
-  distinct error so the command can be re-decided, and a unique violation
-  is recognised so it maps to `AlreadyExists`. A refused append stores
-  nothing.
+  one append), record the command id and its result, and run what the
+  inline projections give (`store.Inline`, with no event too, for
+  `ExecuteWith`): the statements `Queue` returns for the appended
+  records, in order, then `Tx` with the transaction (`Inline.Run` does
+  both); a version mismatch is a distinct error so the command can be
+  re-decided, and a unique violation is recognised so it maps to
+  `AlreadyExists`. A statement's error is returned as its `Err` makes it
+  (naming the projection). A refused append stores nothing and runs none
+  of the statements. With no `Tx`, nothing the statements do needs an
+  answer before the next is sent, so an adapter may send them with the
+  events at once, as `store/postgres` does.
 - Delete a stream so that no append that has not committed when `Delete`
   returns leaves an event of it: by holding appends back (`store/sql`,
   `store/sqlite`), or, as `store/postgres` does, by recording the stream
@@ -3177,8 +3222,8 @@ application checks the version before the handlers run, so a process
 with another version of the projection than the database's still
 applies nothing.
 
-A command's append on PostgreSQL is one statement besides `BEGIN`,
-`COMMIT` and its inline projections': a call of `urdr_append`, a
+A command's append on PostgreSQL is one statement besides its inline
+projections': a call of `urdr_append`, a
 PL/pgSQL function `Migrate` creates, which reserves the outcome under
 the command's id, checks that none of the command's streams was
 deleted, those it appends nothing to too, and inserts the events. It
@@ -3201,9 +3246,25 @@ are inserted in the order of their streams, so two commands on the same
 streams wait for each other's versions without a deadlock, and `Delete`
 records the stream deleted before it waits for the transactions
 running, each of which took its transaction id before it checked for
-deleted streams. Its transaction is `READ COMMITTED`, whatever the
-database's default, so that the check sees what committed after the
-transaction took its id.
+deleted streams. Its transaction is `READ COMMITTED`, so that the check
+sees what committed after the transaction took its id.
+
+When the inline projections' statements are all queued (no `Tx`), the
+append sends `urdr_append`'s call and the statements as one pipeline on
+a connection of the pool, ending in one `Sync`: they run in the implicit
+transaction PostgreSQL gives the statements before a `Sync`, which a
+failing one rolls back, and are answered together, so the command is
+one round trip (pgx prepares a statement it has not seen on the
+connection first, once). A statement's error is the statement's,
+naming its projection, also when pgx could not prepare it or encode its
+arguments. The implicit transaction is of the sessions' default level:
+`urdr_append` refuses one that is not `READ COMMITTED` with `UR003`, and
+the store then sends the append again in a `READ COMMITTED` transaction
+and every later one that way. With `Tx` (an `OnTx` handler of the
+command's stream types, or `ExecuteWith`), the append runs in a
+transaction begun with `BEGIN ... READ COMMITTED`: `urdr_append`'s call,
+the statements one at a time, `Tx`, `COMMIT`. Either way the events are
+announced once it committed.
 
 Tests: package `coord/coordtest` tests a Signal and Leases, the
 adapters' own or another service's: `coordtest.TestSignal(t,

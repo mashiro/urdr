@@ -2,7 +2,6 @@ package postgres_test
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"math/rand/v2"
 	"sync"
@@ -34,7 +33,7 @@ func TestBackgroundProjectionSeesEveryEventOnceInOrderUnderInterleavedCommits(t 
 	var mu sync.Mutex
 	var seen []seenEvent
 	projection := urdr.NewBackground(app, "seen")
-	urdr.On(projection, accounts, func(_ context.Context, _ *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.On(projection, accounts, func(_ context.Context, _ *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
 		seen = append(seen, seenEvent{e.ID, e.Version})

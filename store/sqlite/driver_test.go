@@ -101,8 +101,7 @@ func TestAWrappedDriverRunsTheStatementsInTheStoresSpans(t *testing.T) {
 		t.Fatalf("journal_mode = %q, %v, want wal", mode, err)
 	}
 	ref := store.StreamRef{Type: "account", ID: "1"}
-	if _, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Events: []store.NewEvent{{Case: "opened", Data: []byte{}}}}}},
-		func(context.Context, *sql.Tx, []store.Record) error { return nil }); err != nil {
+	if _, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Events: []store.NewEvent{{Case: "opened", Data: []byte{}}}}}}, store.Inline{Tx: func(context.Context, *sql.Tx, []store.Record) error { return nil }}); err != nil {
 		t.Fatal(err)
 	}
 	if in.has("urdr.advance ledger") {
@@ -144,8 +143,7 @@ func TestARoundsSpanNamesTheNoticeThatWokeIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	ref := store.StreamRef{Type: "account", ID: "1"}
-	if _, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Events: []store.NewEvent{{Case: "opened", Data: []byte{}}}}}},
-		func(context.Context, *sql.Tx, []store.Record) error { return nil }); err != nil {
+	if _, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Events: []store.NewEvent{{Case: "opened", Data: []byte{}}}}}}, store.Inline{Tx: func(context.Context, *sql.Tx, []store.Record) error { return nil }}); err != nil {
 		t.Fatal(err)
 	}
 	woken := tracing.WithNotice(ctx, coord.NoticeEvents, time.Now().Add(-time.Second))

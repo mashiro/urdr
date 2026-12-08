@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -165,22 +166,32 @@ func (s *Store) SaveSnapshot(ctx context.Context, stream store.StreamRef, stateV
 
 // Append implements store.Store.
 //
-// It is one statement besides BEGIN, COMMIT and inline (urdr_append, in
-// schema.sql): the outcome's reservation, the check that no stream
-// written was deleted, and the events' insert, which fails when a
-// stream has moved on. The events' positions are reserved beforehand
-// (positions) and their time is the process's clock, so the statement
-// reads nothing back. It takes no lock of its own: Delete waits for the
-// appends that may not have seen the stream deleted. The events are
-// announced once the transaction commits.
-func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.Context, *sql.Tx, []store.Record) error) ([]store.Record, error) {
+// It is one statement besides inline's (urdr_append, in schema.sql): the
+// outcome's reservation, the check that no stream written was deleted,
+// and the events' insert, which fails when a stream has moved on. The
+// events' positions are reserved beforehand (positions) and their time
+// is the process's clock, so the statement reads nothing back and inline
+// is passed the records before anything is sent. With no inline.Tx, the
+// statement and inline's statements are sent together as one pipeline,
+// in the implicit transaction that ends at its one Sync, so that the
+// append costs one round trip (pipeline); otherwise they run in a READ
+// COMMITTED transaction, followed by inline.Tx. It takes no lock of its
+// own: Delete waits for the appends that may not have seen the stream
+// deleted. The events are announced once the transaction commits.
+func (s *Store) Append(ctx context.Context, a store.Append, inline store.Inline) (_ []store.Record, err error) {
+	ctx, span := s.tracer.Start(ctx, "urdr.append")
+	pipelined := inline.Tx == nil && !s.notReadCommitted.Load()
+	var stmts []store.Statement
+	defer func() {
+		span.SetAttributes(attribute.Int("urdr.statements", len(stmts)), attribute.Bool("urdr.pipelined", pipelined))
+		tracing.End(span, err)
+	}()
 	n := 0
 	for _, w := range a.Writes {
 		n += len(w.Events)
 	}
 	var reserved []int64
 	if n > 0 {
-		var err error
 		if reserved, err = s.positions.take(ctx, s, n); err != nil {
 			return nil, err
 		}
@@ -224,7 +235,6 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 	var position int64
 	others := []byte("[]")
 	if a.Outcome != nil {
-		var err error
 		if others, err = encodeOthers(versions); err != nil {
 			return nil, err
 		}
@@ -232,6 +242,31 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 		if n > 0 {
 			position = int64(records[n-1].Position)
 		}
+	}
+	args := []any{key, versions[0].Stream.Type, versions[0].Stream.ID, command, int64(versions[0].Version), position, others,
+		a.Retention.Microseconds(),
+		streamTypes, streamIDs, positions, types, ids, eventVersions, cases, data,
+		at, a.TraceContext, m.Command, m.RunID, int64(m.CausedBy), m.CorrelationID, m.Actor}
+	if inline.Queue != nil {
+		if stmts, err = inline.Queue(ctx, records); err != nil {
+			return nil, err
+		}
+	}
+	if pipelined {
+		err := s.pipeline(ctx, args, stmts)
+		if !errors.Is(err, errNotReadCommitted) {
+			if err != nil {
+				return nil, err
+			}
+			if n > 0 {
+				s.announce(ctx, coord.NoticeEvents)
+			}
+			return records, nil
+		}
+		// The sessions' transactions are not READ COMMITTED by default:
+		// rolled back, and from now on appended in a transaction that is.
+		s.notReadCommitted.Store(true)
+		pipelined = false
 	}
 	// READ COMMITTED whatever the database's default, so that the check
 	// for deleted streams sees what committed after the transaction took
@@ -241,13 +276,7 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 		return nil, err
 	}
 	err = s.run(ctx, tx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `SELECT urdr_append($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-			$15, $16, $17, $18, $19, $20, $21, $22, $23)`,
-			key, versions[0].Stream.Type, versions[0].Stream.ID, command, int64(versions[0].Version), position, others,
-			a.Retention.Microseconds(),
-			streamTypes, streamIDs, positions, types, ids, eventVersions, cases, data,
-			at, a.TraceContext, m.Command, m.RunID, int64(m.CausedBy), m.CorrelationID, m.Actor)
-		if err != nil {
+		if _, err := tx.ExecContext(ctx, appendSQL, args...); err != nil {
 			return appendError(err)
 		}
 		if n > 0 {
@@ -255,7 +284,13 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 				return err
 			}
 		}
-		return inline(ctx, tx, records)
+		if err := store.Exec(ctx, tx, stmts); err != nil {
+			return err
+		}
+		if inline.Tx != nil {
+			return inline.Tx(ctx, tx, records)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -263,11 +298,64 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 	return records, nil
 }
 
+// appendSQL calls urdr_append.
+const appendSQL = `SELECT urdr_append($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+	$15, $16, $17, $18, $19, $20, $21, $22, $23)`
+
+// pipeline sends urdr_append's call with args and the statements after
+// it as one pipeline on a connection of the pool, with one Sync: they run
+// in one implicit transaction, which a failing one rolls back, and are
+// answered together. It returns urdr_append's error as Append does
+// (errNotReadCommitted when the session's transactions are not READ
+// COMMITTED), and a statement's as its Err makes it.
+func (s *Store) pipeline(ctx context.Context, args []any, stmts []store.Statement) error {
+	b := &pgx.Batch{QueuedQueries: make([]*pgx.QueuedQuery, 0, 1+len(stmts))}
+	b.Queue(appendSQL, args...)
+	for _, st := range stmts {
+		b.Queue(st.Query, st.Args...)
+	}
+	results := s.pool.SendBatch(ctx, b)
+	for i := range b.Len() {
+		if _, err := results.Exec(); err != nil {
+			_ = results.Close()
+			return pipelineError(err, i, stmts)
+		}
+	}
+	return results.Close()
+}
+
+// pipelineError is Append's error for the pipeline's error at its i-th
+// statement (0 for urdr_append's). An error found before anything was
+// sent (preparing a statement, encoding its arguments) is the statement's
+// it names.
+func pipelineError(err error, i int, stmts []store.Statement) error {
+	var pre pgx.ErrPreprocessingBatch
+	if errors.As(err, &pre) {
+		i = 0
+		for j, st := range stmts {
+			if st.Query == pre.SQL() {
+				i = j + 1
+				break
+			}
+		}
+	}
+	if i == 0 {
+		return appendError(err)
+	}
+	return stmts[i-1].Err(err)
+}
+
 // The SQLSTATEs urdr_append raises.
 const (
-	codeDeleted   = "UR001"
-	codeDuplicate = "UR002"
+	codeDeleted          = "UR001"
+	codeDuplicate        = "UR002"
+	codeNotReadCommitted = "UR003"
 )
+
+// errNotReadCommitted is urdr_append's error in a transaction that is not
+// READ COMMITTED, which the pipeline's implicit one is not when the
+// session's default is another level.
+var errNotReadCommitted = errors.New("postgres: the transaction is not READ COMMITTED")
 
 // appendError is the store's error for urdr_append's.
 func appendError(err error) error {
@@ -279,6 +367,8 @@ func appendError(err error) error {
 		return store.ErrDeleted
 	case pgErr.Code == codeDuplicate:
 		return store.ErrDuplicateCommand
+	case pgErr.Code == codeNotReadCommitted:
+		return errNotReadCommitted
 	case isUniqueViolation(err, "urdr_events_stream_version"):
 		return store.ErrVersionConflict
 	}

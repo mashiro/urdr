@@ -142,7 +142,7 @@ func (e *env) changes(s, listening store.Store, found bool) {
 		l.told(n, true)
 	}
 	change(coord.NoticeEvents, func() {
-		if _, err := s.Append(e.ctx, events("1", 0, 1), none); err != nil {
+		if _, err := s.Append(e.ctx, events("1", 0, 1), store.Inline{}); err != nil {
 			e.Fatalf("Append: %v", err)
 		}
 	})
@@ -171,7 +171,7 @@ func (e *env) changes(s, listening store.Store, found bool) {
 		}
 	})
 	// A projection stopped on its next event is resumed.
-	if _, err := s.Append(e.ctx, events("2", 0, 1), none); err != nil {
+	if _, err := s.Append(e.ctx, events("2", 0, 1), store.Inline{}); err != nil {
 		e.Fatalf("Append: %v", err)
 	}
 	next := e.readable(2)[1]
@@ -210,7 +210,7 @@ var noticesTests = map[string]func(*env){
 	"ListenHearsNothingOfARollback": func(e *env) {
 		l := e.listen(e.s)
 		failed := errors.New("inline failed")
-		if _, err := e.s.Append(e.ctx, events("1", 0, 1), func(context.Context, *sql.Tx, []store.Record) error { return failed }); !errors.Is(err, failed) {
+		if _, err := e.s.Append(e.ctx, events("1", 0, 1), store.Inline{Tx: func(context.Context, *sql.Tx, []store.Record) error { return failed }}); !errors.Is(err, failed) {
 			e.Fatalf("Append = %v, want inline's error", err)
 		}
 		timeout := time.After(quiet)

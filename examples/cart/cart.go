@@ -82,19 +82,16 @@ CREATE TABLE cart_totals (
 )`
 )
 
-func projectLines(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*cartv1.CartEvent]) error {
+func projectLines(_ context.Context, w *urdr.Writes, e urdr.Envelope[*cartv1.CartEvent]) error {
 	switch e.Event.WhichEvent() {
 	case cartv1.CartEvent_ItemAdded_case:
 		ev := e.Event.GetItemAdded()
-		_, err := tx.ExecContext(ctx, `
+		w.Exec(`
 			INSERT INTO cart_lines (cart_id, sku, quantity) VALUES ($1, $2, $3)
 			ON CONFLICT (cart_id, sku) DO UPDATE SET quantity = cart_lines.quantity + $3`,
 			e.ID, ev.GetSku(), ev.GetQuantity())
-		return err
 	case cartv1.CartEvent_ItemRemoved_case:
-		_, err := tx.ExecContext(ctx, `DELETE FROM cart_lines WHERE cart_id = $1 AND sku = $2`,
-			e.ID, e.Event.GetItemRemoved().GetSku())
-		return err
+		w.Exec(`DELETE FROM cart_lines WHERE cart_id = $1 AND sku = $2`, e.ID, e.Event.GetItemRemoved().GetSku())
 	case cartv1.CartEvent_Created_case:
 	}
 	return nil
@@ -103,7 +100,7 @@ func projectLines(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*cartv1.CartE
 // projectTotals counts carts' items, from 0 when a cart is created. It
 // takes the events several at a time and writes them with one statement,
 // so that it keeps up with many carts changing at once.
-func projectTotals(ctx context.Context, tx *sql.Tx, es []urdr.Envelope[*cartv1.CartEvent]) error {
+func projectTotals(_ context.Context, w *urdr.Writes, es []urdr.Envelope[*cartv1.CartEvent]) error {
 	// One row per cart: one statement cannot change a row twice.
 	var carts []string
 	changes := map[string]int32{}
@@ -130,11 +127,11 @@ func projectTotals(ctx context.Context, tx *sql.Tx, es []urdr.Envelope[*cartv1.C
 		fmt.Fprintf(&values, "($%d, $%d)", 2*i+1, 2*i+2)
 		args = append(args, id, changes[id])
 	}
-	_, err := tx.ExecContext(ctx, `
+	w.Exec(`
 		INSERT INTO cart_totals (cart_id, items) VALUES `+values.String()+`
 		ON CONFLICT (cart_id) DO UPDATE SET items = cart_totals.items + excluded.items`,
 		args...)
-	return err
+	return nil
 }
 
 // Server implements the CartService.

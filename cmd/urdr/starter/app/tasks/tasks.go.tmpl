@@ -139,19 +139,17 @@ CREATE TABLE tasks (
 );
 CREATE INDEX tasks_owner ON tasks (owner, task_id)`
 
-func projectTasks(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*tasksv1.TaskEvent]) error {
-	var err error
+func projectTasks(_ context.Context, w *urdr.Writes, e urdr.Envelope[*tasksv1.TaskEvent]) error {
 	switch e.Event.WhichEvent() {
 	case tasksv1.TaskEvent_Created_case:
 		ev := e.Event.GetCreated()
-		_, err = tx.ExecContext(ctx, `INSERT INTO tasks (task_id, owner, title, done) VALUES ($1, $2, $3, false)`,
-			e.ID, ev.GetOwner(), ev.GetTitle())
+		w.Exec(`INSERT INTO tasks (task_id, owner, title, done) VALUES ($1, $2, $3, false)`, e.ID, ev.GetOwner(), ev.GetTitle())
 	case tasksv1.TaskEvent_Renamed_case:
-		_, err = tx.ExecContext(ctx, `UPDATE tasks SET title = $2 WHERE task_id = $1`, e.ID, e.Event.GetRenamed().GetTitle())
+		w.Exec(`UPDATE tasks SET title = $2 WHERE task_id = $1`, e.ID, e.Event.GetRenamed().GetTitle())
 	case tasksv1.TaskEvent_Completed_case:
-		_, err = tx.ExecContext(ctx, `UPDATE tasks SET done = true WHERE task_id = $1`, e.ID)
+		w.Exec(`UPDATE tasks SET done = true WHERE task_id = $1`, e.ID)
 	}
-	return err
+	return nil
 }
 
 // Server implements TaskService.

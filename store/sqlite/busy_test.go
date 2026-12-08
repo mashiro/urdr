@@ -30,7 +30,6 @@ func TestAnAppendFailsWhileTheDatabaseStaysLocked(t *testing.T) {
 		Stream: store.StreamRef{Type: "account", ID: "1"},
 		Events: []store.NewEvent{{Case: "deposited", Data: []byte{1}}},
 	}}}
-	none := func(context.Context, *sql.Tx, []store.Record) error { return nil }
 
 	// Another process's connection takes the write lock and keeps it.
 	conn, err := sqlitetest.Open(t, path).DB().Conn(ctx)
@@ -46,7 +45,7 @@ func TestAnAppendFailsWhileTheDatabaseStaysLocked(t *testing.T) {
 	}
 
 	began := time.Now()
-	_, err = s.Append(ctx, one, none)
+	_, err = s.Append(ctx, one, store.Inline{})
 	if err == nil {
 		t.Fatal("Append succeeded while another connection held the write lock")
 	}
@@ -64,7 +63,7 @@ func TestAnAppendFailsWhileTheDatabaseStaysLocked(t *testing.T) {
 	}
 
 	// The lock released, the same append goes through.
-	if records, err := s.Append(ctx, one, none); err != nil || len(records) != 1 {
+	if records, err := s.Append(ctx, one, store.Inline{}); err != nil || len(records) != 1 {
 		t.Fatalf("Append after the lock was released = %v, %v; want its event", records, err)
 	}
 	if records, _, err := s.ReadAfter(ctx, 0, 10); err != nil || len(records) != 1 {

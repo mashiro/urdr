@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"sync"
 	"testing"
 	"time"
@@ -18,7 +17,7 @@ type seen struct {
 	meta map[uint64]urdr.Metadata
 }
 
-func (s *seen) project(_ context.Context, _ *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+func (s *seen) project(_ context.Context, _ *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.meta[e.Version] = e.Metadata

@@ -243,6 +243,7 @@ WHERE tx_id = '0';
 -- when it succeeded: it fails with SQLSTATE UR002 when the command's key
 -- (p_key, NULL when the command has none) is recorded and not older than
 -- the retention (p_retention, in microseconds; 0 keeps every outcome),
+-- with UR003 in a transaction that is not READ COMMITTED,
 -- with UR001 when one of the streams written (p_stream_types, p_stream_ids,
 -- those with no event too) was deleted, and with a unique violation of
 -- urdr_events_stream_version when a stream has moved on. The events come
@@ -261,12 +262,16 @@ RETURNS void LANGUAGE plpgsql
 SET plan_cache_mode = force_generic_plan
 AS $$
 BEGIN
-    -- Each statement here sees what was committed when it began (the
-    -- transaction is READ COMMITTED). The transaction takes its id before
-    -- the check for deleted streams begins (the outcome's insert takes it
-    -- too), so that a Delete that records a stream deleted after that
-    -- check began finds this transaction running once it has committed,
-    -- and waits for it.
+    -- Each statement here sees what was committed when it began, in a
+    -- READ COMMITTED transaction: an implicit one (a pipeline's) is of the
+    -- session's default level, which may be another.
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'urdr: the transaction is not READ COMMITTED' USING ERRCODE = 'UR003';
+    END IF;
+    -- The transaction takes its id before the check for deleted streams
+    -- begins (the outcome's insert takes it too), so that a Delete that
+    -- records a stream deleted after that check began finds this
+    -- transaction running once it has committed, and waits for it.
     IF p_key IS NULL THEN
         PERFORM pg_current_xact_id();
     ELSE

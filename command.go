@@ -453,7 +453,7 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		Decide: func(ctx context.Context, state S) ([][]store.NewEvent, S, error) {
 			return c.decide(ctx, state, cmd, in)
 		},
-		Inline: c.app.applyInline,
+		Inline: c.app.inline(refs),
 		Also:   c.also(also),
 	})
 	replayed, stale = res.Replayed, res.Stale

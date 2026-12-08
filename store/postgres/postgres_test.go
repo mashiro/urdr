@@ -53,7 +53,7 @@ func TestBackgroundProjectionDoesNotSkipALateCommit(t *testing.T) {
 		return slices.Clone(seen)
 	}
 	projection := urdr.NewBackground(app, "seen")
-	urdr.On(projection, accounts, func(_ context.Context, _ *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.On(projection, accounts, func(_ context.Context, _ *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
 		seen = append(seen, e.Position)
@@ -168,8 +168,7 @@ func TestListenTellsWhatChanged(t *testing.T) {
 	want(coord.NoticeListening)
 
 	ref := store.StreamRef{Type: "account", ID: "1"}
-	if _, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Events: []store.NewEvent{{Case: "deposited", Data: []byte{}}}}}},
-		func(context.Context, *sql.Tx, []store.Record) error { return nil }); err != nil {
+	if _, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Events: []store.NewEvent{{Case: "deposited", Data: []byte{}}}}}}, store.Inline{Tx: func(context.Context, *sql.Tx, []store.Record) error { return nil }}); err != nil {
 		t.Fatal(err)
 	}
 	want(coord.NoticeEvents)
@@ -200,8 +199,7 @@ func TestAdvanceReadsTheVersionRecordedWhileItWaited(t *testing.T) {
 		t.Fatal(err)
 	}
 	ref := store.StreamRef{Type: "account", ID: "1"}
-	if _, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Events: []store.NewEvent{{Case: "deposited", Data: []byte{}}, {Case: "deposited", Data: []byte{}}}}}},
-		func(context.Context, *sql.Tx, []store.Record) error { return nil }); err != nil {
+	if _, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Events: []store.NewEvent{{Case: "deposited", Data: []byte{}}, {Case: "deposited", Data: []byte{}}}}}}, store.Inline{Tx: func(context.Context, *sql.Tx, []store.Record) error { return nil }}); err != nil {
 		t.Fatal(err)
 	}
 	record := func(version int64) func(context.Context, *sql.Tx) error {
@@ -436,7 +434,7 @@ func TestBackgroundProjectionRetriesATransientFailure(t *testing.T) {
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, account.Deposit)
 	var recovered atomic.Bool
 	projection := urdr.NewBackground(app, "flaky")
-	urdr.On(projection, accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.On(projection, accounts, func(context.Context, *urdr.Writes, urdr.Envelope[*testv1.AccountEvent]) error {
 		if !recovered.Load() {
 			return fmt.Errorf("writing: %w", &pgconn.PgError{Code: "40P01", Message: "deadlock detected"})
 		}
@@ -758,8 +756,7 @@ func TestAFailureReportedWhileALeasedReactRecordsIsNotLeftBehind(t *testing.T) {
 			var positions []uint64
 			for i := range uint64(2) {
 				records, err := a.Append(ctx, store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "account", ID: "1"}, Expected: i,
-					Events: []store.NewEvent{{Case: "deposited", Data: []byte{}}}}}},
-					func(context.Context, *sql.Tx, []store.Record) error { return nil })
+					Events: []store.NewEvent{{Case: "deposited", Data: []byte{}}}}}}, store.Inline{Tx: func(context.Context, *sql.Tx, []store.Record) error { return nil }})
 				if err != nil {
 					t.Fatal(err)
 				}

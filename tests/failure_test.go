@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"sync/atomic"
 	"testing"
@@ -245,7 +244,7 @@ func TestAStopIsRecordedOnTheEventItStoppedOn(t *testing.T) {
 	// before the failing one are applied again on their own.
 	var calls atomic.Int32
 	ledger := urdr.NewBackground(f.app, "ledger")
-	urdr.On(ledger, f.accounts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.On(ledger, f.accounts, func(ctx context.Context, w *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
 		switch e.Event.GetDeposited().GetAmount() {
 		case 13:
 			return errors.New("unlucky")
@@ -254,7 +253,7 @@ func TestAStopIsRecordedOnTheEventItStoppedOn(t *testing.T) {
 				return errors.New("once")
 			}
 		}
-		return projectLedger(ctx, tx, e)
+		return projectLedger(ctx, w, e)
 	})
 	f.migrate(t, ledgerTable)
 	first := deposits(t, f, 7)

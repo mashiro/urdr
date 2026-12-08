@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"sync"
 	"testing"
 	"time"
@@ -29,7 +28,7 @@ func TestUpcastRewritesOldEventsWhereverTheyAreRead(t *testing.T) {
 	f.accounts.Upcast(depositsInCents)
 	var mu sync.Mutex
 	var projected []bool // whether each projected event was a MoneyIn
-	urdr.On(urdr.NewInline(f.app, "cases"), f.accounts, func(_ context.Context, _ *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.On(urdr.NewInline(f.app, "cases"), f.accounts, func(_ context.Context, _ *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
 		projected = append(projected, e.Event.WhichEvent() == testv1.AccountEvent_MoneyIn_case)

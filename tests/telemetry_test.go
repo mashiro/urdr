@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"hash/fnv"
 	"log"
@@ -187,7 +186,7 @@ func TestABackgroundProjectionContinuesTheTraceOfTheCommandThatWroteTheEvent(t *
 	t.Parallel()
 	tr := newTraced(t)
 	ledger := urdr.NewBackground(tr.app, "ledger")
-	urdr.On(ledger, tr.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
+	urdr.On(ledger, tr.accounts, func(context.Context, *urdr.Writes, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
 	tr.migrate(t)
 	// Both events before the projection runs, so they come in one batch.
 	for _, id := range []string{"1", "2"} {
@@ -407,7 +406,7 @@ func TestADeliveredEventLinksToTheCommandThatAppendedIt(t *testing.T) {
 func TestHowFarProjectionsAreIsAMetric(t *testing.T) {
 	t.Parallel()
 	tr := newTraced(t)
-	urdr.On(urdr.NewBackground(tr.app, "stuck"), tr.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.On(urdr.NewBackground(tr.app, "stuck"), tr.accounts, func(context.Context, *urdr.Writes, urdr.Envelope[*testv1.AccountEvent]) error {
 		return errors.New("stuck")
 	})
 	tr.migrate(t)
@@ -559,7 +558,7 @@ func TestEventsWithNoHandlerAreNotTraced(t *testing.T) {
 		reacted = append(reacted, r.Position)
 		return nil
 	})
-	urdr.On(urdr.NewBackground(tr.app, "seen"), tr.accounts, func(_ context.Context, _ *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.On(urdr.NewBackground(tr.app, "seen"), tr.accounts, func(_ context.Context, _ *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
 		projected = append(projected, e.Position)

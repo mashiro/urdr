@@ -143,10 +143,10 @@ func TestConnectorSetsWhatTheStoreNeeds(t *testing.T) {
 
 	// Two ids that differ after the column's length are not one stream.
 	long := strings.Repeat("x", 512)
-	if _, err := s.Append(ctx, write(long, 0), none); err != nil {
+	if _, err := s.Append(ctx, write(long, 0), store.Inline{}); err != nil {
 		t.Fatalf("a stream id of 512 characters: %v", err)
 	}
-	if _, err := s.Append(ctx, write(long+"a", 0), none); err == nil || errors.Is(err, store.ErrVersionConflict) {
+	if _, err := s.Append(ctx, write(long+"a", 0), store.Inline{}); err == nil || errors.Is(err, store.ErrVersionConflict) {
 		t.Fatalf("Append to a stream id of 513 characters = %v, want it refused for its length", err)
 	}
 	if n := count(t, s, `SELECT count(*) FROM urdr_events`); n != 1 {
@@ -239,7 +239,7 @@ func TestMigrateWithPrimaryKeysRequired(t *testing.T) {
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Append(ctx, write("a", 0), none); err != nil {
+	if _, err := s.Append(ctx, write("a", 0), store.Inline{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Reset(ctx, "ledger", []string{"ledger"}, resetLedger(&store.ProjectionVersion{Version: 1, Digest: "one"}, s)); err != nil {
@@ -257,7 +257,7 @@ func TestKeysCompareByteByByte(t *testing.T) {
 	ctx := t.Context()
 	s := migrated(t)
 	for _, id := range []string{"a", "A", "á", "a "} {
-		if _, err := s.Append(ctx, write(id, 0), none); err != nil {
+		if _, err := s.Append(ctx, write(id, 0), store.Inline{}); err != nil {
 			t.Fatalf("stream %q: %v", id, err)
 		}
 	}
@@ -273,7 +273,7 @@ func TestKeysCompareByteByByte(t *testing.T) {
 			t.Fatalf("stream %q holds %+v; want its one event", id, records)
 		}
 	}
-	if _, err := s.Append(ctx, write("a", 0), none); !errors.Is(err, store.ErrVersionConflict) {
+	if _, err := s.Append(ctx, write("a", 0), store.Inline{}); !errors.Is(err, store.ErrVersionConflict) {
 		t.Fatalf("Append at a taken version = %v, want ErrVersionConflict", err)
 	}
 }
@@ -326,7 +326,7 @@ func TestReplayPutsTheTablesInPlaceAtOnce(t *testing.T) {
 	ctx := t.Context()
 	s := migrated(t)
 	for i := range uint64(3) {
-		if _, err := s.Append(ctx, write("a", i), none); err != nil {
+		if _, err := s.Append(ctx, write("a", i), store.Inline{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -377,7 +377,7 @@ func TestReplayPutsTheTablesInPlaceAtOnce(t *testing.T) {
 		t.Fatalf("%d marks left of the tables put in place", n)
 	}
 	// Appends go on, and the events are read.
-	if _, err := s.Append(ctx, write("a", 3), none); err != nil {
+	if _, err := s.Append(ctx, write("a", 3), store.Inline{}); err != nil {
 		t.Fatal(err)
 	}
 	if records, _, err := s.ReadAfter(ctx, 0, 10); err != nil || len(records) != 4 {
@@ -393,7 +393,7 @@ func TestWhatARebuildLeftIsFinished(t *testing.T) {
 	ctx := t.Context()
 	s := migrated(t)
 	for i := range uint64(2) {
-		if _, err := s.Append(ctx, write("a", i), none); err != nil {
+		if _, err := s.Append(ctx, write("a", i), store.Inline{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -451,7 +451,7 @@ func built(t *testing.T) *mysql.Store {
 	ctx := t.Context()
 	s := migrated(t)
 	for i := range uint64(2) {
-		if _, err := s.Append(ctx, write("a", i), none); err != nil {
+		if _, err := s.Append(ctx, write("a", i), store.Inline{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -609,7 +609,7 @@ func passed(versioned bool, v *store.ProjectionVersion, want int64) error {
 func testAResetWaitsForTheBatchBeingApplied(t *testing.T, versioned bool) {
 	ctx := t.Context()
 	s := built(t)
-	if _, err := s.Append(ctx, write("a", 2), none); err != nil {
+	if _, err := s.Append(ctx, write("a", 2), store.Inline{}); err != nil {
 		t.Fatal(err)
 	}
 	reset := make(chan error, 1)
@@ -785,7 +785,7 @@ func TestAdvanceFindsTheRebuildRecordedWhileItWaited(t *testing.T) {
 func testAdvanceFindsTheRebuildRecordedWhileItWaited(t *testing.T, versioned bool) {
 	ctx := t.Context()
 	s := built(t)
-	if _, err := s.Append(ctx, write("a", 2), none); err != nil {
+	if _, err := s.Append(ctx, write("a", 2), store.Inline{}); err != nil {
 		t.Fatal(err)
 	}
 	holder, err := s.DB().BeginTx(ctx, nil)
@@ -966,7 +966,7 @@ func TestARebuildWhoseLastAnswerWasLostIsDone(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := range uint64(2) {
-		if _, err := s.Append(ctx, write("a", i), none); err != nil {
+		if _, err := s.Append(ctx, write("a", i), store.Inline{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1038,7 +1038,7 @@ func TestARebuildKeepsItsLockWhileItBuilds(t *testing.T) {
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Append(ctx, write("a", 0), none); err != nil {
+	if _, err := s.Append(ctx, write("a", 0), store.Inline{}); err != nil {
 		t.Fatal(err)
 	}
 	err = s.Reset(ctx, "ledger", []string{"ledger"}, func(ctx context.Context, tx *sql.Tx) error {
@@ -1136,7 +1136,7 @@ func TestStreamsDoesNotReadTheEvents(t *testing.T) {
 		for range 199 {
 			a.Writes[0].Events = append(a.Writes[0].Events, a.Writes[0].Events[0])
 		}
-		if _, err := s.Append(ctx, a, none); err != nil {
+		if _, err := s.Append(ctx, a, store.Inline{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1287,7 +1287,7 @@ func TestAnAppendWhoseConnectionIsKilledStoresNothing(t *testing.T) {
 	// The events are written, and the inline projection's row: the
 	// session is killed before the transaction commits.
 	killed := false
-	_, err := s.Append(ctx, write("a", 0), func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+	_, err := s.Append(ctx, write("a", 0), store.Inline{Tx: func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO inline_rows (position) VALUES (?)`, records[0].Position); err != nil {
 			return err
 		}
@@ -1300,7 +1300,7 @@ func TestAnAppendWhoseConnectionIsKilledStoresNothing(t *testing.T) {
 		}
 		killed = true
 		return nil
-	})
+	}})
 	if !killed {
 		t.Fatalf("the append's session was not killed: %v", err)
 	}
@@ -1311,10 +1311,10 @@ func TestAnAppendWhoseConnectionIsKilledStoresNothing(t *testing.T) {
 		t.Fatalf("%d events and %d rows of the inline projection are stored, want none", events, rows)
 	}
 	// The same append again, as a command run again makes it.
-	records, err := s.Append(ctx, write("a", 0), func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+	records, err := s.Append(ctx, write("a", 0), store.Inline{Tx: func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO inline_rows (position) VALUES (?)`, records[0].Position)
 		return err
-	})
+	}})
 	if err != nil || len(records) != 1 || records[0].Version != 1 {
 		t.Fatalf("Append afterwards = %v, %v; want the stream's first event", records, err)
 	}

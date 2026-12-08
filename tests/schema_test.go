@@ -16,14 +16,14 @@ import (
 
 const depositsTable = `CREATE TABLE deposits (account_id text PRIMARY KEY, total bigint NOT NULL)`
 
-func projectDeposits(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+func projectDeposits(_ context.Context, w *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
 	if e.Event.WhichEvent() != testv1.AccountEvent_Deposited_case {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `
+	w.Exec(`
 		INSERT INTO deposits (account_id, total) VALUES ($1, $2)
 		ON CONFLICT (account_id) DO UPDATE SET total = deposits.total + $2`, e.ID, e.Event.GetDeposited().GetAmount())
-	return err
+	return nil
 }
 
 // depositsV1Table is the deposits' second version: it counts them too, and
@@ -35,15 +35,15 @@ CREATE INDEX deposits_count ON deposits (count)`
 
 // projectDepositsV1 projects the deposits' second version, with totals in
 // cents.
-func projectDepositsV1(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+func projectDepositsV1(_ context.Context, w *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
 	if e.Event.WhichEvent() != testv1.AccountEvent_Deposited_case {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `
+	w.Exec(`
 		INSERT INTO deposits (account_id, total, count) VALUES ($1, $2, 1)
 		ON CONFLICT (account_id) DO UPDATE SET total = deposits.total + $2, count = deposits.count + 1`,
 		e.ID, e.Event.GetDeposited().GetAmount()*100)
-	return err
+	return nil
 }
 
 // depositsApp is another process on the fixture's database with the
@@ -235,14 +235,14 @@ func TestRaisingTheVersionResetsTablesMadeElsewhere(t *testing.T) {
 	// Doubling what the projection writes, without touching the table.
 	app := urdr.New(f.another())
 	urdr.On(urdr.NewInline(app, "deposits", reset, urdr.WithVersion(1)), urdr.NewStream[Account, *testv1.AccountEvent](app, "account"),
-		func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+		func(_ context.Context, w *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
 			if e.Event.WhichEvent() != testv1.AccountEvent_Deposited_case {
 				return nil
 			}
-			_, err := tx.ExecContext(ctx, `
+			w.Exec(`
 				INSERT INTO deposits (account_id, total) VALUES ($1, $2)
 				ON CONFLICT (account_id) DO UPDATE SET total = deposits.total + $2`, e.ID, 2*e.Event.GetDeposited().GetAmount())
-			return err
+			return nil
 		})
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)

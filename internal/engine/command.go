@@ -57,7 +57,7 @@ type Command[S any] struct {
 	// only when it is a *connect.Error with a decision's code (IsDecision).
 	Decide func(ctx context.Context, state S) ([][]store.NewEvent, S, error)
 	// Inline applies the inline projections.
-	Inline func(ctx context.Context, tx *sql.Tx, records []store.Record) error
+	Inline store.Inline
 	// Also, when not nil, runs in the transaction that appends the
 	// command's events, after Inline, with what the command did. Its error
 	// rolls the transaction back and is returned as it is, unrecorded.
@@ -165,9 +165,11 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 		}
 		inline := c.Inline
 		if c.Also != nil {
-			inline = func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
-				if err := c.Inline(ctx, tx, records); err != nil {
-					return err
+			inline.Tx = func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
+				if c.Inline.Tx != nil {
+					if err := c.Inline.Tx(ctx, tx, records); err != nil {
+						return err
+					}
 				}
 				res := Result[S]{Streams: c.Streams, Before: versions, Attempts: attempt, Versions: after, State: next, Cached: cached}
 				for _, r := range records {

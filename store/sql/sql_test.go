@@ -89,7 +89,7 @@ func appendOne(t *testing.T, s *urdrsql.Store, stream string, expected uint64) s
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	records, err := s.Append(ctx, write(stream, expected), none)
+	records, err := s.Append(ctx, write(stream, expected), store.Inline{})
 	if err != nil || len(records) != 1 {
 		t.Fatalf("Append = %v, %v", records, err)
 	}
@@ -165,11 +165,11 @@ func TestTheLogIsInCommitOrder(t *testing.T) {
 		}
 		late := make(chan result, 1)
 		go func() {
-			records, err := s.Append(ctx, write("late", 0), func(context.Context, *sql.Tx, []store.Record) error {
+			records, err := s.Append(ctx, write("late", 0), store.Inline{Tx: func(context.Context, *sql.Tx, []store.Record) error {
 				close(entered)
 				<-release
 				return nil
-			})
+			}})
 			late <- result{records, err}
 		}()
 		<-entered
@@ -244,7 +244,7 @@ func TestProcessesApplyEachEventOnceInOrder(t *testing.T) {
 			appending.Go(func() {
 				s := stores[i%len(stores)]
 				for v := range uint64(each) {
-					if _, err := s.Append(ctx, write(fmt.Sprintf("s%d", i), v), none); err != nil {
+					if _, err := s.Append(ctx, write(fmt.Sprintf("s%d", i), v), store.Inline{}); err != nil {
 						errs <- err
 						return
 					}
@@ -324,12 +324,12 @@ func TestTheLowWatermarkWaitsForOpenAppends(t *testing.T) {
 		late := make(chan error, 1)
 		var latePosition uint64
 		go func() {
-			records, err := s.Append(ctx, write("late", 0), func(_ context.Context, _ *sql.Tx, records []store.Record) error {
+			records, err := s.Append(ctx, write("late", 0), store.Inline{Tx: func(_ context.Context, _ *sql.Tx, records []store.Record) error {
 				latePosition = records[0].Position
 				close(entered)
 				<-release
 				return nil
-			})
+			}})
 			_ = records
 			late <- err
 		}()
@@ -414,7 +414,7 @@ func TestDeleteHoldsAppendsBack(t *testing.T) {
 			appendOne(t, s, id, 0)
 			var wg sync.WaitGroup
 			var appendErr, deleteErr error
-			wg.Go(func() { _, appendErr = s.Append(ctx, write(id, 1), none) })
+			wg.Go(func() { _, appendErr = s.Append(ctx, write(id, 1), store.Inline{}) })
 			wg.Go(func() { deleteErr = s.Delete(ctx, ref, nil) })
 			wg.Wait()
 			if deleteErr != nil {
@@ -468,11 +468,11 @@ func TestALongAppendHoldsNoOtherBack(t *testing.T) {
 			entered := make(chan struct{})
 			release, done = make(chan struct{}), make(chan error, 1)
 			go func() {
-				_, err := s.Append(ctx, write(stream, 0), func(context.Context, *sql.Tx, []store.Record) error {
+				_, err := s.Append(ctx, write(stream, 0), store.Inline{Tx: func(context.Context, *sql.Tx, []store.Record) error {
 					close(entered)
 					<-release
 					return nil
-				})
+				}})
 				done <- err
 			}()
 			<-entered
@@ -602,7 +602,7 @@ func TestTheSequencersRoundIsTraced(t *testing.T) {
 		}
 		// Appended in a span, as a command's events are.
 		cctx, command := tp.Tracer("test").Start(ctx, "command")
-		_, err := s.Append(cctx, write("a", 0), none)
+		_, err := s.Append(cctx, write("a", 0), store.Inline{})
 		command.End()
 		if err != nil {
 			t.Fatal(err)

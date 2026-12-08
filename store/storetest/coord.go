@@ -75,7 +75,7 @@ func (e *env) appendWhileListening(open func() store.Store, during func()) ([]st
 				if p == 0 && i == each/2 && during != nil {
 					during()
 				}
-				if _, err := s.Append(e.ctx, events(strconv.Itoa(p)+"-"+strconv.Itoa(i), 0, 1), none); err != nil {
+				if _, err := s.Append(e.ctx, events(strconv.Itoa(p)+"-"+strconv.Itoa(i), 0, 1), store.Inline{}); err != nil {
 					e.Errorf("Append: %v", err)
 					return
 				}
@@ -226,7 +226,7 @@ var coordTests = map[string]func(*env){
 			// changes before it, as in changes: what a look at the
 			// database finds may be an earlier change, found late.
 			l := e.listen(listening)
-			if _, err := writing.Append(e.ctx, events(c.name, 0, 1), none); err != nil {
+			if _, err := writing.Append(e.ctx, events(c.name, 0, 1), store.Inline{}); err != nil {
 				e.Fatalf("%s: Append: %v", c.name, err)
 			}
 			l.told(coord.NoticeEvents, true)
