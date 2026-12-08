@@ -104,7 +104,9 @@ func newFaultyFixture(t *testing.T) (*fixture, *faultyStore) {
 // decision: the client gets an error that is not one (Internal), nothing
 // is recorded under the command's id, and sent again with the id once the
 // database is back, the command runs once, or, if it had committed, is
-// replayed.
+// replayed. The outcome is read only for a repeat, whose append finds
+// the id taken: its read failing is Internal too, and the repeat after
+// it is replayed.
 func TestADatabaseFailureIsNotRecordedAsTheCommandsOutcome(t *testing.T) {
 	t.Parallel()
 	for _, fault := range []string{faultOutcome, faultAppend, faultAck} {
@@ -114,10 +116,15 @@ func TestADatabaseFailureIsNotRecordedAsTheCommandsOutcome(t *testing.T) {
 			f, fs := newFaultyFixture(t)
 			req := withID(depositReq("1", 5), "k")
 
+			if fault == faultOutcome {
+				if _, err := f.deposit.Execute(ctx, req); err != nil {
+					t.Fatal(err)
+				}
+			}
 			fs.failNext(fault, 1)
 			_, err := f.deposit.Execute(ctx, req)
 			wantCode(t, err, connect.CodeInternal)
-			if fault != faultAck {
+			if fault == faultAppend {
 				if got := countEvents(t, f.db); got != 0 {
 					t.Fatalf("events = %d after the failure, want none", got)
 				}

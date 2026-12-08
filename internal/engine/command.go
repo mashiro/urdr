@@ -32,7 +32,11 @@ type Command[S any] struct {
 	Generated []bool
 	// Prepare, when not nil, runs once before the command is decided, after
 	// a recorded outcome is ruled out: it loads what the decision needs
-	// from outside. Its error ends the command as a Decide error does.
+	// from outside. Its error ends the command as a Decide error does. A
+	// command with a key and a Prepare reads its recorded outcome before
+	// it prepares, so that a repeat does not prepare again; one without
+	// a Prepare learns that its key is taken from its append, which costs
+	// a new key no statement of its own.
 	Prepare func(ctx context.Context) error
 	// Expected is the version the first stream must be at for the command
 	// to be decided, or 0 for no expectation: at another version, the
@@ -95,11 +99,18 @@ type Result[S any] struct {
 	Cached bool
 }
 
-// Execute runs the command: it replays a recorded outcome for its key;
-// otherwise decides on the streams' state and appends, deciding again when
-// another command appended first, up to MaxAttempts times.
+// Execute runs the command: it decides on the streams' state and appends,
+// deciding again when another command appended first, up to MaxAttempts
+// times, and replays the outcome recorded for its key instead when there
+// is one. The append reserves the key, and finds it taken
+// (store.ErrDuplicateCommand) before it appends anything, so a new key
+// costs no statement of its own; so does recording a rejection (Reject).
+// The outcome is read only then, or before Prepare runs (Prepare), or
+// when the command ends in what is not a decision (an outage, a handler's
+// failure, a stale version), so that a repeat gets the recorded outcome
+// whatever deciding again on today's state would give.
 func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], error) {
-	if c.Key != "" {
+	if c.Key != "" && c.Prepare != nil {
 		o, ok, err := e.Store.Outcome(ctx, c.Key, e.Retention)
 		if err != nil {
 			return Result[S]{}, Failure(err)
@@ -263,7 +274,13 @@ func stale[S any](ctx context.Context, e *Engine, c Command[S], version uint64) 
 func decided[S any](ctx context.Context, e *Engine, c Command[S], err error) (Result[S], error) {
 	rej := Rejection(err)
 	if !IsDecision(rej.Code()) {
-		// An outage or a cancellation: the command may run again.
+		// An outage or a cancellation: the command may run again, unless
+		// it ran already, which the outcome recorded for its key tells.
+		if _, canceled := ContextCode(err); c.Key != "" && !canceled && ctx.Err() == nil {
+			if o, ok, err := e.Store.Outcome(ctx, c.Key, e.Retention); err == nil && ok {
+				return replay(ctx, c, o)
+			}
+		}
 		return Result[S]{}, rej
 	}
 	return reject(ctx, e, c, rej)

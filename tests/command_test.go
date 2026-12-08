@@ -459,14 +459,26 @@ func TestACommandWithoutAStreamIDIsInvalid(t *testing.T) {
 	}
 }
 
-// outcomeRaceStore lets another request finish after the initial lookup
-// but before this request loads the stream.
+// outcomeRaceStore lets another request finish after this request's
+// first lookup of its outcome (a command with a Load reads it before it
+// loads), or before its first append, and counts the lookups.
 type outcomeRaceStore struct {
 	store.Store
-	afterLookup func()
+	afterLookup  func()
+	beforeAppend func()
+	lookups      atomic.Int32
+}
+
+func (s *outcomeRaceStore) Append(ctx context.Context, a store.Append, inline store.Inline) ([]store.Record, error) {
+	if fn := s.beforeAppend; fn != nil {
+		s.beforeAppend = nil
+		fn()
+	}
+	return s.Store.Append(ctx, a, inline)
 }
 
 func (s *outcomeRaceStore) Outcome(ctx context.Context, key string, retention time.Duration) (store.Outcome, bool, error) {
+	s.lookups.Add(1)
 	o, ok, err := s.Store.Outcome(ctx, key, retention)
 	if fn := s.afterLookup; fn != nil {
 		s.afterLookup = nil
@@ -475,7 +487,9 @@ func (s *outcomeRaceStore) Outcome(ctx context.Context, key string, retention ti
 	return o, ok, err
 }
 
-func TestConcurrentRejectionReplaysSuccessfulOutcome(t *testing.T) {
+// A repeat that decided on the state before the first run committed finds
+// its id taken when it appends, and returns the first run's outcome.
+func TestConcurrentRepeatReplaysTheOutcomeItsAppendFinds(t *testing.T) {
 	t.Parallel()
 	_, another := testStore(t)
 	st := &outcomeRaceStore{Store: another()}
@@ -488,7 +502,7 @@ func TestConcurrentRejectionReplaysSuccessfulOutcome(t *testing.T) {
 	}
 	req := withID(openReq("1", "a@example.com"), "race")
 	var first urdr.Result[Account]
-	st.afterLookup = func() {
+	st.beforeAppend = func() {
 		var err error
 		first, err = open.Execute(t.Context(), req)
 		if err != nil {
@@ -501,6 +515,59 @@ func TestConcurrentRejectionReplaysSuccessfulOutcome(t *testing.T) {
 	}
 	if again.Version != first.Version || again.Position != first.Position || again.State != first.State {
 		t.Fatalf("repeat = %+v, want %+v", again, first)
+	}
+	if n := countEvents(t, st.DB()); n != 1 {
+		t.Errorf("events = %d, want 1", n)
+	}
+}
+
+// A repeat is answered from the outcome recorded for its id, whatever
+// deciding on the state now would give: an accepted command the state
+// now rejects returns its acceptance, and a rejected one the state now
+// accepts its rejection. A new id reads no outcome before it appends.
+func TestARepeatIsAnsweredFromTheRecordWhenTheStateChanged(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	_, another := testStore(t)
+	st := &outcomeRaceStore{Store: another()}
+	f := newFixtureFor(st.DB(), func() store.Store { return st })
+	f.migrate(t)
+
+	if _, err := f.deposit.Execute(ctx, depositReq("1", 10)); err != nil {
+		t.Fatal(err)
+	}
+	first, err := f.withdraw.Execute(ctx, withID(withdrawReq("1", 10), "w"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := st.lookups.Load(); n != 0 {
+		t.Errorf("a new id read its outcome %d times before appending, want none", n)
+	}
+	// Deciding again would reject it: the balance is 0.
+	again, err := f.withdraw.Execute(ctx, withID(withdrawReq("1", 10), "w"))
+	if err != nil {
+		t.Fatalf("repeat = %v, want the recorded acceptance", err)
+	}
+	if again.Version != first.Version || again.Position != first.Position || again.State != first.State {
+		t.Errorf("repeat = %+v, want %+v", again, first)
+	}
+	if n := st.lookups.Load(); n != 1 {
+		t.Errorf("the repeat read its outcome %d times, want once", n)
+	}
+
+	// Rejected for the balance of 0; deciding again would accept it.
+	_, err = f.withdraw.Execute(ctx, withID(withdrawReq("1", 5), "r"))
+	wantCode(t, err, connect.CodeFailedPrecondition)
+	if _, err := f.deposit.Execute(ctx, depositReq("1", 100)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.withdraw.Execute(ctx, withID(withdrawReq("1", 5), "r"))
+	wantCode(t, err, connect.CodeFailedPrecondition)
+	if got := f.balance(t, "1"); got != 100 {
+		t.Errorf("balance = %d, want 100", got)
+	}
+	if n := countEvents(t, st.DB()); n != 3 {
+		t.Errorf("events = %d, want 3", n)
 	}
 }
 
@@ -562,7 +629,11 @@ func TestRepeatedRejectionPreservesDetails(t *testing.T) {
 		command := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId,
 			func(_ Account, _ context.Context, _ *testv1.OpenRequest) ([]*testv1.AccountEvent, error) {
 				if i > 0 {
-					t.Fatal("a recorded rejection was decided again")
+					// Decided again on a repeat, but discarded: the
+					// recorded rejection is returned.
+					return urdr.Events(testv1.AccountEvent_builder{
+						Opened: testv1.Opened_builder{Email: "taken"}.Build(),
+					}.Build()), nil
 				}
 				return nil, rejection
 			}, urdr.WithCommandID((*testv1.OpenRequest).GetCommandId))

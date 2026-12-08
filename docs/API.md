@@ -315,8 +315,9 @@ by hand it is `urdr.WithNewID[*cartv1.CreateCartRequest](urdr.NewID)`; the
 plugin writes it from the option's `new_id` (below). A request naming an
 empty id without the option is `InvalidArgument`.
 
-**Authorization on every attempt.** `Load` and `Decide` do not run on a
-recorded outcome. Use an interceptor or
+**Authorization on every attempt.** `Load` does not run on a recorded
+outcome, and what `Decide` decides on one is discarded (below). Use an
+interceptor or
 `urdr.WithAuthorization(func(ctx context.Context, cmd *cartv1.AddItemRequest) *connect.Error { ... })`
 for permissions that must be checked on retries too. The check returns nil
 to allow the command, or the error to return: its code tells a denial
@@ -368,6 +369,20 @@ already used gets that request's outcome, or `InvalidArgument` when it is
 another command or on other streams. Clients therefore make ids that
 cannot be guessed, such as UUIDs (`string.uuid` in protovalidate), so that
 no one can take a client's id before it is sent.
+
+A command with an id is decided and appended as one without: the append
+reserves the id (§13), so that a new id costs the command no round trip
+of its own, and a rejection is recorded with one statement. Only when the
+append or the rejection finds the id recorded does the command read the
+outcome and return it, so a repeat gets the recorded result or rejection
+even when deciding on the stream's state now would give another (an
+accepted command that would now be rejected returns its acceptance). A
+command with a `Load`, or one a reaction sends or a timer runs with a
+`WithAuthorization` check (which runs once, as `Load` does), reads the
+outcome before it loads or checks instead, so that a repeat does neither.
+A command that ends in what is not a decision (its handler's error that
+is not a `*connect.Error`, its stream not at the version it expects)
+reads the outcome then, and returns it when there is one.
 
 **Expected versions**: `urdr.WithExpectedVersion` names the request field
 holding the stream version the client expects, typically the version it

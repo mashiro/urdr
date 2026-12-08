@@ -112,8 +112,12 @@ the background work has caught up.
   and at scheduled execution it runs once and a denial is recorded, so a
   retried reaction, or the same id scheduled again, gets the same
   outcome. Handlers receive the request
-  context for state-dependent rules, but do not run when replaying a
-  recorded outcome.
+  context for state-dependent rules. A repeated command is answered from
+  its recorded outcome, whatever a handler would decide now: a command
+  without an input to load is decided and appends as a new one would,
+  and the append, finding the id recorded, stores nothing, so that a new
+  id costs no statement of its own; one with an input reads the outcome
+  first, and loads nothing for a repeat.
 
 ## 4. Events
 

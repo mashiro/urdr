@@ -59,7 +59,8 @@ type Command[S any, C proto.Message] struct {
 	// kept are the command's stream types, in the order of its streams,
 	// whose events the App keeps.
 	kept []keptStream
-	// load loads the handler's input (nothing, for a handler without one).
+	// load loads the handler's input, or is nil for a handler without
+	// one (which gets the input's zero value).
 	load func(ctx context.Context, cmd C) (any, error)
 	// decide runs the handler on the input load loaded, returning each
 	// stream's encoded events.
@@ -185,7 +186,9 @@ func NewCommandWith[S State[S, E], E, C proto.Message, I any](stream *Stream[S, 
 		},
 		loader(load),
 		func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error) {
-			events, err := decide(state, ctx, cmd, in.(I))
+			// The zero value when there is no load.
+			input, _ := in.(I)
+			events, err := decide(state, ctx, cmd, input)
 			if err != nil {
 				return nil, state, err
 			}
@@ -201,8 +204,7 @@ func NewCommandWith[S State[S, E], E, C proto.Message, I any](stream *Stream[S, 
 // is not a *connect.Error is Unavailable, with the error as its cause.
 func loader[C proto.Message, I any](load Load[C, I]) func(ctx context.Context, cmd C) (any, error) {
 	if load == nil {
-		var zero I
-		return func(context.Context, C) (any, error) { return zero, nil }
+		return nil
 	}
 	return func(ctx context.Context, cmd C) (any, error) {
 		in, err := load(ctx, cmd)
@@ -418,6 +420,23 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		expected = c.expected(cmd)
 	}
 	var in any
+	// Something to do before deciding, which a command run again with its
+	// id does not do: it reads the recorded outcome first, while one with
+	// nothing to prepare learns of it from its append.
+	var prepare func(context.Context) error
+	if (authorizeOnce && c.authorize != nil) || c.load != nil {
+		prepare = func(ctx context.Context) (err error) {
+			if authorizeOnce {
+				if err := authorize(ctx); err != nil {
+					return err
+				}
+			}
+			if c.load != nil {
+				in, err = c.load(ctx, cmd)
+			}
+			return err
+		}
+	}
 	res, err := engine.Execute(ctx, c.app.engine, engine.Command[S]{
 		Streams:      refs,
 		Expected:     expected,
@@ -427,16 +446,8 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		Generated:    generated,
 		TraceContext: traceparent(ctx),
 		Metadata:     meta,
-		Prepare: func(ctx context.Context) (err error) {
-			if authorizeOnce {
-				if err := authorize(ctx); err != nil {
-					return err
-				}
-			}
-			in, err = c.load(ctx, cmd)
-			return err
-		},
-		Fold: c.fold,
+		Prepare:      prepare,
+		Fold:         c.fold,
 		Appended: func(records []store.Record) {
 			for i, ref := range refs {
 				from := slices.IndexFunc(records, func(r store.Record) bool { return r.Stream == ref })

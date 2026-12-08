@@ -511,8 +511,10 @@ var eventsTests = map[string]func(*env){
 			len(o.Streams) != 1 || o.Streams[0] != (store.StreamVersion{Stream: ref("1"), Version: 2}) {
 			e.Errorf("outcome = %+v, want the command's stream at version 2 and its last event's position %d", o, records[1].Position)
 		}
-		// Sent again, on the stream as it is now or on another.
-		for _, again := range []store.Append{events("1", 2, 1), events("2", 0, 1)} {
+		// Sent again, on the stream as it is now, at a version it has
+		// moved on from (the key is found taken first, so that urdr
+		// replays the outcome rather than deciding again), or on another.
+		for _, again := range []store.Append{events("1", 2, 1), events("1", 0, 1), events("2", 0, 1)} {
 			if _, err := e.s.Append(e.ctx, keyed(again, "app/k"), store.Inline{Tx: seeRecords("again")}); !errors.Is(err, store.ErrDuplicateCommand) {
 				e.Errorf("Append with a recorded key = %v, want ErrDuplicateCommand", err)
 			}

@@ -64,7 +64,9 @@ func NewCommand2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.
 		},
 		loader(load),
 		func(ctx context.Context, state Both[A, B], cmd C, in any) ([][]store.NewEvent, Both[A, B], error) {
-			ea, eb, err := decide(state, ctx, cmd, in.(I))
+			// The zero value when there is no load.
+			input, _ := in.(I)
+			ea, eb, err := decide(state, ctx, cmd, input)
 			if err != nil {
 				return nil, state, err
 			}
