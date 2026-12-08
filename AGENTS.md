@@ -66,6 +66,12 @@ they are scripts in `mise-tasks/`.
   on the one named), and drives it over HTTP with the k6 script
   `tests/load/cart.js`, printing each operation's req/s and latency
   percentiles at each concurrency level. `test` and `check` do not run it.
+  Telemetry is disabled by default (`OTEL_SDK_DISABLED=true`) so it does
+  not skew throughput; when investigating latency, database round trips or
+  span breakdowns, start `otelop` (`otelop start`), run with
+  `OTEL_SDK_DISABLED=false` (e.g. `OTEL_SDK_DISABLED=false mise run load
+  postgres -e VUS=1 -e DURATION=5s`), and inspect the recorded traces,
+  spans and metrics with `otelop` (the `otelop-inspect` skill).
 - `mise run crash [rounds]`: kills a child process running commands,
   reactions and timers again and again, on PostgreSQL (both adapters), on
   SQLite and on MySQL, and
