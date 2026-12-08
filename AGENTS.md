@@ -240,8 +240,8 @@ These rules are in docs/API.md; keep new API consistent with them:
   the type of its main change (`feat/otel-extension`, `fix/reactor-retry`,
   `docs/agents-commits`). Rename the branch before opening the pull
   request if it is named otherwise.
-- Commits made by an agent have `Claude <noreply@anthropic.com>` as both
-  author and committer, and a `Co-Authored-By: <name> <address>` trailer
+- Use the name and email of the agent that made the commit for both
+  the Git author and committer. Include a `Co-Authored-By: <name> <address>` trailer
   naming the person who asked for the work, with the git identity that
   person uses in this repository (see earlier commits). Commit messages
   carry nothing else about the agent: no session URL and no other
