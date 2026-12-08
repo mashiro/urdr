@@ -53,7 +53,7 @@ var databaseTests = map[string]func(*env){
 			e.Fatalf("InTransaction is true for a context carrying no transaction")
 		}
 		e.append("1", 0, 1)
-		_, err := e.s.Append(e.ctx, events("1", 1, 1), func(ctx context.Context, _ *sql.Tx, _ []store.Record) error {
+		_, err := e.s.Append(e.ctx, events("1", 1, 1), store.Inline{Tx: func(ctx context.Context, _ *sql.Tx, _ []store.Record) error {
 			n := 0
 			for _, err := range e.s.Load(ctx, ref("1"), store.Range{}) {
 				if err != nil {
@@ -65,7 +65,7 @@ var databaseTests = map[string]func(*env){
 				e.Errorf("in an append's transaction, InTransaction = %v, and a read finds %d events", in, n)
 			}
 			return nil
-		})
+		}})
 		if err != nil {
 			e.Fatalf("Append: %v", err)
 		}
@@ -201,10 +201,10 @@ var eventsTests = map[string]func(*env){
 				CausedBy: 7, CorrelationID: "corr", Actor: "alice"}},
 		}
 		var inlined []store.Record
-		records, err := e.s.Append(e.ctx, a, func(_ context.Context, _ *sql.Tx, rs []store.Record) error {
+		records, err := e.s.Append(e.ctx, a, store.Inline{Tx: func(_ context.Context, _ *sql.Tx, rs []store.Record) error {
 			inlined = slices.Clone(rs)
 			return nil
-		})
+		}})
 		if err != nil {
 			e.Fatalf("Append: %v", err)
 		}
@@ -272,7 +272,7 @@ var eventsTests = map[string]func(*env){
 	"AppendRefusesAStreamThatMovedOn": func(e *env) {
 		e.append("1", 0, 2)
 		for _, expected := range []uint64{0, 1} {
-			if _, err := e.s.Append(e.ctx, events("1", expected, 1), none); !errors.Is(err, store.ErrVersionConflict) {
+			if _, err := e.s.Append(e.ctx, events("1", expected, 1), store.Inline{}); !errors.Is(err, store.ErrVersionConflict) {
 				e.Errorf("Append after version %d of a stream at 2 = %v, want ErrVersionConflict", expected, err)
 			}
 		}
@@ -292,7 +292,7 @@ var eventsTests = map[string]func(*env){
 			errs := make([]error, writers)
 			for i := range writers {
 				wg.Go(func() {
-					_, errs[i] = stores[i%len(stores)].Append(e.ctx, events("1", round, 1), seeRecords(fmt.Sprintf("writer-%d", i)))
+					_, errs[i] = stores[i%len(stores)].Append(e.ctx, events("1", round, 1), store.Inline{Tx: seeRecords(fmt.Sprintf("writer-%d", i))})
 				})
 			}
 			wg.Wait()
@@ -322,12 +322,12 @@ var eventsTests = map[string]func(*env){
 	// What inline writes is stored with the events or not at all.
 	"InlineIsInTheAppendsTransaction": func(e *env) {
 		unlucky := errors.New("unlucky")
-		_, err := e.s.Append(e.ctx, events("1", 0, 2), func(ctx context.Context, tx *sql.Tx, rs []store.Record) error {
+		_, err := e.s.Append(e.ctx, events("1", 0, 2), store.Inline{Tx: func(ctx context.Context, tx *sql.Tx, rs []store.Record) error {
 			if err := see(ctx, tx, "inline", positions(rs)...); err != nil {
 				return err
 			}
 			return unlucky
-		})
+		}})
 		if !errors.Is(err, unlucky) {
 			e.Fatalf("Append = %v, want inline's error as it is", err)
 		}
@@ -337,7 +337,7 @@ var eventsTests = map[string]func(*env){
 		if got := e.seen("inline"); len(got) != 0 {
 			e.Errorf("after inline failed its rows are kept: %v", got)
 		}
-		records, err := e.s.Append(e.ctx, events("1", 0, 2), seeRecords("inline"))
+		records, err := e.s.Append(e.ctx, events("1", 0, 2), store.Inline{Tx: seeRecords("inline")})
 		if err != nil {
 			e.Fatalf("Append: %v", err)
 		}
@@ -346,15 +346,116 @@ var eventsTests = map[string]func(*env){
 		}
 		// A duplicate unique value in inline is told as one.
 		e.exec(`INSERT INTO storetest_once (id) VALUES (1)`)
-		_, err = e.s.Append(e.ctx, events("1", 2, 1), func(ctx context.Context, tx *sql.Tx, _ []store.Record) error {
+		_, err = e.s.Append(e.ctx, events("1", 2, 1), store.Inline{Tx: func(ctx context.Context, tx *sql.Tx, _ []store.Record) error {
 			_, err := tx.ExecContext(ctx, `INSERT INTO storetest_once (id) VALUES (1)`)
 			return err
-		})
+		}})
 		if err == nil || !e.s.IsUniqueViolation(err) {
 			e.Errorf("Append whose inline breaks a unique key = %v, want an error IsUniqueViolation tells", err)
 		}
 		if got, err := store.Collect(e.s.Load(e.ctx, ref("1"), store.Range{})); err != nil || len(got) != 2 {
 			e.Errorf("the stream has %d events, %v; want 2", len(got), err)
+		}
+	},
+
+	// The statements inline queues run after the events, in order, before
+	// inline.Tx, and are stored with the events or not at all: a statement
+	// that fails, or Queue failing, stores nothing, and a refused append
+	// runs none of them.
+	"QueuedStatementsAreInTheAppendsTransaction": func(e *env) {
+		var queued []store.Record
+		in := store.Inline{
+			Queue: func(_ context.Context, rs []store.Record) ([]store.Statement, error) {
+				queued = slices.Clone(rs)
+				return queueSee("queued", nil, positions(rs)...), nil
+			},
+			// It sees the statements' rows, and writes after them.
+			Tx: func(ctx context.Context, tx *sql.Tx, rs []store.Record) error {
+				var n int
+				if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM storetest_seen WHERE tag = 'queued'`).Scan(&n); err != nil {
+					return err
+				}
+				if n != len(rs) {
+					return fmt.Errorf("inline.Tx sees %d of the queued statements' rows, want %d", n, len(rs))
+				}
+				return see(ctx, tx, "queued", 0)
+			},
+		}
+		records, err := e.s.Append(e.ctx, keyed(events("1", 0, 2), "app/queued"), in)
+		if err != nil {
+			e.Fatalf("Append: %v", err)
+		}
+		if len(queued) != 2 || !slices.EqualFunc(queued, records, func(a, b store.Record) bool {
+			return a.Stream == b.Stream && a.Version == b.Version && a.Position == b.Position && a.RecordedAt.Equal(b.RecordedAt) && a.Case == b.Case
+		}) {
+			e.Errorf("Queue was passed %+v, want the records Append returns, %+v", queued, records)
+		}
+		if got, want := e.seen("queued"), append(positions(records), 0); !slices.Equal(got, want) {
+			e.Errorf("the rows are %v, want the queued statements' %v then inline.Tx's", got, want)
+		}
+		// Queued statements alone, as an adapter may send them with the
+		// events.
+		records, err = e.s.Append(e.ctx, events("2", 0, 3), queueRecords("alone"))
+		if err != nil {
+			e.Fatalf("Append: %v", err)
+		}
+		if got := e.seen("alone"); !slices.Equal(got, positions(records)) {
+			e.Errorf("the queued statements wrote %v, want the events' positions %v in order", got, positions(records))
+		}
+
+		// A statement that fails, after one that did not: its error as its
+		// Err makes it, and nothing stored, the outcome neither.
+		failed := errors.New("the projection failed")
+		fail := func(err error) error { return fmt.Errorf("%w: %w", failed, err) }
+		e.exec(`INSERT INTO storetest_once (id) VALUES (1)`)
+		for name, bad := range map[string]string{
+			"a unique violation": `INSERT INTO storetest_once (id) VALUES (1)`,
+			"no such table":      `INSERT INTO storetest_no_such_table (id) VALUES (1)`,
+		} {
+			_, err := e.s.Append(e.ctx, keyed(events("3", 0, 1), "app/bad"), store.Inline{
+				Queue: func(_ context.Context, rs []store.Record) ([]store.Statement, error) {
+					return append(queueSee("bad", fail, positions(rs)...), store.Statement{Query: bad, Fail: fail}), nil
+				}})
+			if !errors.Is(err, failed) {
+				e.Errorf("Append whose queued statement fails on %s = %v, want the error the statement's Err makes", name, err)
+			}
+			if name == "a unique violation" && !e.s.IsUniqueViolation(err) {
+				e.Errorf("Append whose queued statement breaks a unique key = %v, want an error IsUniqueViolation tells", err)
+			}
+		}
+		// Queue failing: its error as it is.
+		_, err = e.s.Append(e.ctx, keyed(events("3", 0, 1), "app/bad"), store.Inline{
+			Queue: func(context.Context, []store.Record) ([]store.Statement, error) { return nil, failed }})
+		if !errors.Is(err, failed) {
+			e.Errorf("Append whose Queue fails = %v, want its error", err)
+		}
+		if got, err := store.Collect(e.s.Load(e.ctx, ref("3"), store.Range{})); err != nil || len(got) != 0 {
+			e.Errorf("after a queued statement failed the stream has %d events, %v; want none", len(got), err)
+		}
+		if got := e.seen("bad"); len(got) != 0 {
+			e.Errorf("after a queued statement failed the ones before it are kept: %v", got)
+		}
+		if _, ok, err := e.s.Outcome(e.ctx, "app/bad", 0); err != nil || ok {
+			e.Errorf("Outcome of an append whose statement failed = %v, %v; want none", ok, err)
+		}
+
+		// A refused append runs none of them: a stream moved on, a key
+		// recorded, a stream deleted.
+		e.append("deleted", 0, 1)
+		if err := e.s.Delete(e.ctx, ref("deleted"), nil); err != nil {
+			e.Fatalf("Delete: %v", err)
+		}
+		for want, a := range map[error]store.Append{
+			store.ErrVersionConflict:  events("1", 0, 1),
+			store.ErrDuplicateCommand: keyed(events("4", 0, 1), "app/queued"),
+			store.ErrDeleted:          events("deleted", 1, 1),
+		} {
+			if _, err := e.s.Append(e.ctx, a, queueRecords("refused")); !errors.Is(err, want) {
+				e.Errorf("Append = %v, want %v", err, want)
+			}
+		}
+		if got := e.seen("refused"); len(got) != 0 {
+			e.Errorf("refused appends ran their queued statements: %v", got)
 		}
 	},
 
@@ -368,13 +469,13 @@ var eventsTests = map[string]func(*env){
 				{Stream: ref("b"), Expected: b, Events: []store.NewEvent{{Case: "deposited", Data: []byte{2}}, {Case: "deposited", Data: []byte{3}}}},
 			}}
 		}
-		if _, err := e.s.Append(e.ctx, two(0, 0), none); !errors.Is(err, store.ErrVersionConflict) {
+		if _, err := e.s.Append(e.ctx, two(0, 0), store.Inline{}); !errors.Is(err, store.ErrVersionConflict) {
 			e.Fatalf("Append with one stream moved on = %v, want ErrVersionConflict", err)
 		}
 		if got, err := store.Collect(e.s.Load(e.ctx, ref("z"), store.Range{})); err != nil || len(got) != 0 {
 			e.Errorf("the other stream has %d events, %v; want none", len(got), err)
 		}
-		records, err := e.s.Append(e.ctx, two(0, 1), none)
+		records, err := e.s.Append(e.ctx, two(0, 1), store.Inline{})
 		if err != nil || len(records) != 3 {
 			e.Fatalf("Append = %v, %v; want 3 records", records, err)
 		}
@@ -388,17 +489,17 @@ var eventsTests = map[string]func(*env){
 		// stream.
 		none2 := store.Append{Writes: []store.Write{{Stream: ref("z"), Expected: 1}}}
 		var passed []store.Record
-		if rs, err := e.s.Append(e.ctx, none2, func(_ context.Context, _ *sql.Tx, rs []store.Record) error {
+		if rs, err := e.s.Append(e.ctx, none2, store.Inline{Tx: func(_ context.Context, _ *sql.Tx, rs []store.Record) error {
 			passed = rs
 			return nil
-		}); err != nil || len(rs) != 0 || len(passed) != 0 {
+		}}); err != nil || len(rs) != 0 || len(passed) != 0 {
 			e.Errorf("Append of no event = %v, %v (inline got %v); want nothing", rs, err, passed)
 		}
 	},
 
 	// A command's key is recorded once, with what it decided.
 	"ACommandsOutcomeIsRecordedOnce": func(e *env) {
-		records, err := e.s.Append(e.ctx, keyed(events("1", 0, 2), "app/k"), none)
+		records, err := e.s.Append(e.ctx, keyed(events("1", 0, 2), "app/k"), store.Inline{})
 		if err != nil {
 			e.Fatalf("Append: %v", err)
 		}
@@ -412,7 +513,7 @@ var eventsTests = map[string]func(*env){
 		}
 		// Sent again, on the stream as it is now or on another.
 		for _, again := range []store.Append{events("1", 2, 1), events("2", 0, 1)} {
-			if _, err := e.s.Append(e.ctx, keyed(again, "app/k"), seeRecords("again")); !errors.Is(err, store.ErrDuplicateCommand) {
+			if _, err := e.s.Append(e.ctx, keyed(again, "app/k"), store.Inline{Tx: seeRecords("again")}); !errors.Is(err, store.ErrDuplicateCommand) {
 				e.Errorf("Append with a recorded key = %v, want ErrDuplicateCommand", err)
 			}
 		}
@@ -426,7 +527,7 @@ var eventsTests = map[string]func(*env){
 			e.Errorf("Outcome of a key not recorded = %v, %v", ok, err)
 		}
 		// An append that fails records no outcome: the command runs again.
-		if _, err := e.s.Append(e.ctx, keyed(events("1", 0, 1), "app/stale"), none); !errors.Is(err, store.ErrVersionConflict) {
+		if _, err := e.s.Append(e.ctx, keyed(events("1", 0, 1), "app/stale"), store.Inline{}); !errors.Is(err, store.ErrVersionConflict) {
 			e.Fatalf("Append = %v, want ErrVersionConflict", err)
 		}
 		if _, ok, err := e.s.Outcome(e.ctx, "app/stale", 0); err != nil || ok {
@@ -439,7 +540,7 @@ var eventsTests = map[string]func(*env){
 		e.append("second", 0, 1)
 		pair := events("the-first", 0, 2)
 		pair.Writes = append(pair.Writes, store.Write{Stream: ref("second"), Expected: 1})
-		records, err = e.s.Append(e.ctx, keyed(pair, "app/pair"), none)
+		records, err = e.s.Append(e.ctx, keyed(pair, "app/pair"), store.Inline{})
 		if err != nil || len(records) != 2 {
 			e.Fatalf("Append of a command on two streams = %v, %v; want its 2 events", records, err)
 		}
@@ -451,7 +552,7 @@ var eventsTests = map[string]func(*env){
 		// And one that appends to both.
 		both := events("the-first", 2, 1)
 		both.Writes = append(both.Writes, events("second", 1, 2).Writes...)
-		records, err = e.s.Append(e.ctx, keyed(both, "app/both"), none)
+		records, err = e.s.Append(e.ctx, keyed(both, "app/both"), store.Inline{})
 		if err != nil || len(records) != 3 {
 			e.Fatalf("Append to two streams = %v, %v; want its 3 events", records, err)
 		}
@@ -463,7 +564,7 @@ var eventsTests = map[string]func(*env){
 		if err != nil || !ok || !slices.Equal(o.Streams, want) || o.Position != last {
 			e.Errorf("outcome of an append to two streams = %+v, %v, %v; want the streams %+v and its last event's position %d", o, ok, err, want, last)
 		}
-		if _, err := e.s.Append(e.ctx, keyed(pair, "app/pair"), none); !errors.Is(err, store.ErrDuplicateCommand) {
+		if _, err := e.s.Append(e.ctx, keyed(pair, "app/pair"), store.Inline{}); !errors.Is(err, store.ErrDuplicateCommand) {
 			e.Errorf("Append of the command on two streams again = %v, want ErrDuplicateCommand", err)
 		}
 	},
@@ -484,7 +585,7 @@ var eventsTests = map[string]func(*env){
 			len(got.Streams) != 1 || got.Streams[0] != o.Streams[0] {
 			e.Errorf("outcome = %+v, %v, %v; want the rejection", got, ok, err)
 		}
-		if _, err := e.s.Append(e.ctx, keyed(events("1", 0, 1), "app/r"), none); !errors.Is(err, store.ErrDuplicateCommand) {
+		if _, err := e.s.Append(e.ctx, keyed(events("1", 0, 1), "app/r"), store.Inline{}); !errors.Is(err, store.ErrDuplicateCommand) {
 			e.Errorf("Append with a rejected key = %v, want ErrDuplicateCommand", err)
 		}
 		// A rejected command on two streams has both, in its order.
@@ -515,7 +616,7 @@ var eventsTests = map[string]func(*env){
 					errs[i] = stores[0].Reject(e.ctx, store.Outcome{Key: "app/k", Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("0")}}, Rejection: []byte{8, 9}}, 0)
 					return
 				}
-				_, errs[i] = stores[i%len(stores)].Append(e.ctx, keyed(events(fmt.Sprint(i), 0, 1), "app/k"), none)
+				_, errs[i] = stores[i%len(stores)].Append(e.ctx, keyed(events(fmt.Sprint(i), 0, 1), "app/k"), store.Inline{})
 			})
 		}
 		wg.Wait()
@@ -550,7 +651,7 @@ var eventsTests = map[string]func(*env){
 	"OutcomesLastForTheRetention": func(e *env) {
 		a := keyed(events("1", 0, 1), "app/old")
 		a.Retention = time.Hour
-		if _, err := e.s.Append(e.ctx, a, none); err != nil {
+		if _, err := e.s.Append(e.ctx, a, store.Inline{}); err != nil {
 			e.Fatal(err)
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -563,7 +664,7 @@ var eventsTests = map[string]func(*env){
 		// A key whose outcome is older than the retention is free again.
 		again := keyed(events("1", 1, 1), "app/old")
 		again.Retention = 10 * time.Millisecond
-		if _, err := e.s.Append(e.ctx, again, none); err != nil {
+		if _, err := e.s.Append(e.ctx, again, store.Inline{}); err != nil {
 			e.Errorf("Append with a key older than the retention = %v", err)
 		}
 		if err := e.s.Reject(e.ctx, store.Outcome{Key: "app/new", Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("1")}}, Rejection: []byte{8, 9}}, 0); err != nil {
@@ -646,7 +747,7 @@ var eventsTests = map[string]func(*env){
 		}
 		last := e.append("a/1", 1, 2)[1]
 		if _, err := e.s.Append(e.ctx, store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "savings", ID: "a/3"},
-			Events: []store.NewEvent{{Case: "opened", Data: []byte{1}}}}}}, none); err != nil {
+			Events: []store.NewEvent{{Case: "opened", Data: []byte{1}}}}}}, store.Inline{}); err != nil {
 			e.Fatal(err)
 		}
 		list := func(f store.StreamFilter) []string {
@@ -743,7 +844,7 @@ var eventsTests = map[string]func(*env){
 		if err := e.s.SaveSnapshot(e.ctx, ref("1"), "v1", store.Snapshot{Version: 2, Data: []byte("two")}); err != nil {
 			e.Fatal(err)
 		}
-		if _, err := e.s.Append(e.ctx, keyed(events("3", 0, 1), "app/k"), none); err != nil {
+		if _, err := e.s.Append(e.ctx, keyed(events("3", 0, 1), "app/k"), store.Inline{}); err != nil {
 			e.Fatal(err)
 		}
 		e.readable(4)
@@ -771,7 +872,7 @@ var eventsTests = map[string]func(*env){
 			}
 		}
 		for _, expected := range []uint64{0, 2} {
-			if _, err := e.s.Append(e.ctx, events("1", expected, 1), none); !errors.Is(err, store.ErrDeleted) {
+			if _, err := e.s.Append(e.ctx, events("1", expected, 1), store.Inline{}); !errors.Is(err, store.ErrDeleted) {
 				e.Errorf("Append to a deleted stream after version %d = %v, want ErrDeleted", expected, err)
 			}
 		}
@@ -779,7 +880,7 @@ var eventsTests = map[string]func(*env){
 			{Stream: ref("2"), Expected: 1, Events: []store.NewEvent{{Case: "deposited", Data: []byte{1}}}},
 			{Stream: ref("1"), Expected: 0},
 		}}
-		if _, err := e.s.Append(e.ctx, both, none); !errors.Is(err, store.ErrDeleted) {
+		if _, err := e.s.Append(e.ctx, both, store.Inline{}); !errors.Is(err, store.ErrDeleted) {
 			e.Errorf("Append of no event to a deleted stream = %v, want ErrDeleted", err)
 		}
 		// The other streams are as they were, and the log goes on past
@@ -798,7 +899,7 @@ var eventsTests = map[string]func(*env){
 		if err := e.s.Delete(e.ctx, ref("never"), nil); err != nil {
 			e.Fatalf("Delete of a stream with no events: %v", err)
 		}
-		if _, err := e.s.Append(e.ctx, events("never", 0, 1), none); !errors.Is(err, store.ErrDeleted) {
+		if _, err := e.s.Append(e.ctx, events("never", 0, 1), store.Inline{}); !errors.Is(err, store.ErrDeleted) {
 			e.Errorf("Append to a stream deleted before its first event = %v, want ErrDeleted", err)
 		}
 		// Deleting again is nothing new.
@@ -815,11 +916,11 @@ var eventsTests = map[string]func(*env){
 		inserted, release := make(chan struct{}), make(chan struct{})
 		appended := make(chan error, 1)
 		go func() {
-			_, err := e.s.Append(e.ctx, events("1", 1, 2), func(context.Context, *sql.Tx, []store.Record) error {
+			_, err := e.s.Append(e.ctx, events("1", 1, 2), store.Inline{Tx: func(context.Context, *sql.Tx, []store.Record) error {
 				close(inserted)
 				<-release
 				return nil
-			})
+			}})
 			appended <- err
 		}()
 		<-inserted
@@ -845,7 +946,7 @@ var eventsTests = map[string]func(*env){
 		if got, err := store.Collect(e.s.Load(e.ctx, ref("1"), store.Range{})); err != nil || len(got) != 0 {
 			e.Errorf("after Delete the stream has %d events, %v; want none", len(got), err)
 		}
-		if _, err := e.s.Append(e.ctx, events("1", 3, 1), none); !errors.Is(err, store.ErrDeleted) {
+		if _, err := e.s.Append(e.ctx, events("1", 3, 1), store.Inline{}); !errors.Is(err, store.ErrDeleted) {
 			e.Errorf("Append after Delete = %v, want ErrDeleted", err)
 		}
 	},
@@ -870,7 +971,7 @@ var eventsTests = map[string]func(*env){
 					if len(rs) > 0 {
 						version = rs[0].Version
 					}
-					_, err = s.Append(e.ctx, events("1", version, 1), none)
+					_, err = s.Append(e.ctx, events("1", version, 1), store.Inline{})
 					switch {
 					case errors.Is(err, store.ErrDeleted):
 						return

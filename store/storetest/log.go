@@ -105,11 +105,11 @@ var logTests = map[string]func(*env){
 		entered, release := make(chan struct{}), make(chan struct{})
 		late := make(chan error, 1)
 		go func() {
-			_, err := e.s.Append(e.ctx, events("late", 0, 1), func(context.Context, *sql.Tx, []store.Record) error {
+			_, err := e.s.Append(e.ctx, events("late", 0, 1), store.Inline{Tx: func(context.Context, *sql.Tx, []store.Record) error {
 				close(entered)
 				<-release
 				return nil
-			})
+			}})
 			late <- err
 		}()
 		select {
@@ -124,7 +124,7 @@ var logTests = map[string]func(*env){
 		defer open()
 		early := make(chan error, 1)
 		go func() {
-			_, err := other.Append(e.ctx, events("early", 0, 1), none)
+			_, err := other.Append(e.ctx, events("early", 0, 1), store.Inline{})
 			early <- err
 		}()
 		// An adapter whose database has one writer at a time makes the
@@ -200,12 +200,12 @@ var logTests = map[string]func(*env){
 					// Some transactions stay open for a while, so that
 					// later positions commit first.
 					slow := (w+i)%3 == 0
-					_, err := s.Append(ctx, events(fmt.Sprintf("%d-%d", w, i), 0, 1), func(context.Context, *sql.Tx, []store.Record) error {
+					_, err := s.Append(ctx, events(fmt.Sprintf("%d-%d", w, i), 0, 1), store.Inline{Tx: func(context.Context, *sql.Tx, []store.Record) error {
 						if slow {
 							time.Sleep(3 * time.Millisecond)
 						}
 						return nil
-					})
+					}})
 					if err != nil {
 						e.Errorf("Append: %v", err)
 						return

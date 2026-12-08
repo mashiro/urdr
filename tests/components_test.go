@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -46,9 +45,9 @@ func newReplica(f *fixture, name string, seen *reactionCounts, opts ...urdr.Reac
 	urdr.On(urdr.NewInline(app, "balances"), accounts, projectBalances)
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
 	applied := urdr.NewBackground(app, "applied")
-	urdr.On(applied, accounts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO applied (position, process) VALUES ($1, $2)`, e.Position, name)
-		return err
+	urdr.On(applied, accounts, func(_ context.Context, w *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
+		w.Exec(`INSERT INTO applied (position, process) VALUES ($1, $2)`, e.Position, name)
+		return nil
 	})
 	urdr.React(urdr.NewReactor(app, "bonus", opts...), accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
 		seen.mu.Lock()

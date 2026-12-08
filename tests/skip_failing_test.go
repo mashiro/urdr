@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"sync"
@@ -55,11 +54,11 @@ func TestAPlainErrorFromAHandlerIsNotRecordedUnderTheCommandID(t *testing.T) {
 // while down holds.
 type rates struct{ down atomic.Bool }
 
-func (r *rates) project(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+func (r *rates) project(ctx context.Context, w *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
 	if r.down.Load() && e.Event.GetDeposited().GetAmount() == 13 {
 		return outage
 	}
-	return projectLedger(ctx, tx, e)
+	return projectLedger(ctx, w, e)
 }
 
 func TestAProjectionRetriesAnUnavailableEventUntilItPasses(t *testing.T) {

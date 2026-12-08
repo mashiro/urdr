@@ -311,7 +311,7 @@ var rebuildTests = map[string]func(*env){
 	"ReplayRebuildsTheTablesAtOnce": func(e *env) {
 		e.log(3)
 		if _, err := e.s.Append(e.ctx, store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "savings", ID: "1"},
-			Events: []store.NewEvent{{Case: "opened", Data: []byte{1}}}}}}, none); err != nil {
+			Events: []store.NewEvent{{Case: "opened", Data: []byte{1}}}}}}, store.Inline{}); err != nil {
 			e.Fatal(err)
 		}
 		log := e.readable(4)
@@ -427,7 +427,7 @@ var rebuildTests = map[string]func(*env){
 		// then writes to the tables the rebuild put in place.
 		appended := make(chan error, 1)
 		go func() {
-			_, err := other.Append(e.ctx, events("during", 0, 1), fillLedger(2))
+			_, err := other.Append(e.ctx, events("during", 0, 1), store.Inline{Tx: fillLedger(2)})
 			appended <- err
 		}()
 		select {

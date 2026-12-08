@@ -59,8 +59,12 @@ USERS=alice:dev-token go run ./cmd/server
 - **Projections.** `tasks` is kept by an inline projection
   (`urdr.NewInline`) in the command's transaction, so it is current when
   the command returns; a background one (`urdr.NewBackground`) may lag
-  (`urdr.AwaitQuery` waits for it). SQL here must run on both SQLite and
-  PostgreSQL; the tests run it on SQLite only. When the schema or what
+  (`urdr.AwaitQuery` waits for it). A handler queues its statements with
+  `w.Exec` (`urdr.On`), which PostgreSQL gets with the command's events
+  in one round trip; one that must read in the transaction is
+  `urdr.OnTx`, and makes every command on its stream type wait for each
+  statement. SQL here must run on both SQLite and PostgreSQL; the tests
+  run it on SQLite only. When the schema or what
   `projectTasks` writes changes, give `urdr.NewInline` in `tasks.New` a
   `urdr.WithVersion(1)` (none is version 0), raised at each later change:
   `app.Migrate` then builds the table again from every event. Without

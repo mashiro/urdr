@@ -73,9 +73,47 @@ type Projection interface {
 	on(streamType string, h handler)
 }
 
+// Writes are the statements a projection's handler queues with Exec. They
+// run once the handler has returned, in order, in the transaction that
+// applies the events: for an inline projection, the command's, where
+// store/postgres sends them with the events in one round trip, unless a
+// handler of the command's needs the transaction (OnTx) or the command
+// runs with ExecuteWith.
+type Writes struct {
+	stmts []store.Statement
+	// fail makes a statement's error the projection's, naming where it
+	// failed; nil when the statements run in the handler's transaction,
+	// whose caller names it.
+	fail func(error) error
+}
+
+// Exec queues a statement: SQL in the application's dialect, with its
+// arguments as database/sql takes them. A statement that fails fails the
+// handler, as its error would.
+func (w *Writes) Exec(query string, args ...any) {
+	w.stmts = append(w.stmts, store.Statement{Query: query, Args: args, Fail: w.fail})
+}
+
 // On makes the projection apply the stream type's events with fn, one at a
-// time.
-func On[S State[S, E], E proto.Message](p Projection, stream *Stream[S, E], fn func(ctx context.Context, tx *sql.Tx, e Envelope[E]) error) {
+// time: fn queues the statements that apply the event on w, and reads
+// nothing (OnTx is for a handler that reads, or needs the transaction).
+func On[S State[S, E], E proto.Message](p Projection, stream *Stream[S, E], fn func(ctx context.Context, w *Writes, e Envelope[E]) error) {
+	p.on(stream.typ, handler{queue: func(ctx context.Context, w *Writes, records []store.Record) error {
+		e, err := stream.decode(records[0])
+		if err != nil {
+			return err
+		}
+		return fn(ctx, w, envelope(records[0], e))
+	}})
+}
+
+// OnTx is On for a handler that runs its statements itself, in the
+// transaction that applies the event, e.g. to read what it changes. An
+// inline projection's OnTx handler for a command's stream type makes the
+// command's append wait for the answer of each statement before the
+// next: on PostgreSQL a round trip for each, where On's statements go in
+// one with the events.
+func OnTx[S State[S, E], E proto.Message](p Projection, stream *Stream[S, E], fn func(ctx context.Context, tx *sql.Tx, e Envelope[E]) error) {
 	p.on(stream.typ, handler{apply: func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
 		e, err := stream.decode(records[0])
 		if err != nil {
@@ -90,30 +128,55 @@ func On[S State[S, E], E proto.Message](p Projection, stream *Stream[S, E], fn f
 // background projection's batch, a command's events, a rebuild's), in
 // order, up to an event of another stream type the projection handles.
 // It suits a projection that writes them with one statement: on
-// PostgreSQL each statement is a round trip, and a background projection
-// writing one row per event falls behind many concurrent commands. A
-// projection's handlers for a stream type are either OnBatch's or On's
-// and OnEvent's; mixing them panics. When fn fails, a background
-// projection that stops applies the run's events one at a time, to stop
-// on the one fn fails on; one that retries (Unavailable, the database
-// failing) retries the run, named by its first event.
-func OnBatch[S State[S, E], E proto.Message](p Projection, stream *Stream[S, E], fn func(ctx context.Context, tx *sql.Tx, es []Envelope[E]) error) {
+// PostgreSQL each statement a background projection runs is a round
+// trip, and one writing one row per event falls behind many concurrent
+// commands. fn queues the statements on w, as On's does. A projection's
+// handlers for a stream type are either OnBatch's and OnBatchTx's or
+// those of On, OnTx, OnEvent and OnEventTx; mixing them panics. When fn
+// fails, a background projection that stops applies the run's events one
+// at a time, to stop on the one fn fails on; one that retries
+// (Unavailable, the database failing) retries the run, named by its first
+// event.
+func OnBatch[S State[S, E], E proto.Message](p Projection, stream *Stream[S, E], fn func(ctx context.Context, w *Writes, es []Envelope[E]) error) {
+	p.on(stream.typ, handler{batch: true, queue: func(ctx context.Context, w *Writes, records []store.Record) error {
+		es, err := envelopes(stream, records)
+		if err != nil {
+			return err
+		}
+		return fn(ctx, w, es)
+	}})
+}
+
+// OnBatchTx is OnBatch for a handler that runs its statements itself, in
+// the transaction, as OnTx's does.
+func OnBatchTx[S State[S, E], E proto.Message](p Projection, stream *Stream[S, E], fn func(ctx context.Context, tx *sql.Tx, es []Envelope[E]) error) {
 	p.on(stream.typ, handler{batch: true, apply: func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
-		es := make([]Envelope[E], len(records))
-		for i, r := range records {
-			e, err := stream.decode(r)
-			if err != nil {
-				return fmt.Errorf("at position %d: %w", r.Position, err)
-			}
-			es[i] = envelope(r, e)
+		es, err := envelopes(stream, records)
+		if err != nil {
+			return err
 		}
 		return fn(ctx, tx, es)
 	}})
 }
 
+// envelopes decodes a run of the stream's records.
+func envelopes[S State[S, E], E proto.Message](stream *Stream[S, E], records []store.Record) ([]Envelope[E], error) {
+	es := make([]Envelope[E], len(records))
+	for i, r := range records {
+		e, err := stream.decode(r)
+		if err != nil {
+			return nil, fmt.Errorf("at position %d: %w", r.Position, err)
+		}
+		es[i] = envelope(r, e)
+	}
+	return es, nil
+}
+
 // handler applies stored events of one stream type to a projection: one
-// (On's), or a run of them (OnBatch's).
+// (On's), or a run of them (OnBatch's). It either queues statements
+// (queue) or runs them in the transaction (apply).
 type handler struct {
+	queue func(ctx context.Context, w *Writes, records []store.Record) error
 	apply func(ctx context.Context, tx *sql.Tx, records []store.Record) error
 	batch bool
 }
@@ -124,9 +187,20 @@ type handlers map[string][]handler
 
 func (hs handlers) add(projection, streamType string, h handler) {
 	if have := hs[streamType]; len(have) > 0 && have[0].batch != h.batch {
-		panic(fmt.Sprintf("urdr: projection %s has both OnBatch and On or OnEvent handlers for %s", projection, streamType))
+		panic(fmt.Sprintf("urdr: projection %s has both OnBatch or OnBatchTx and other handlers for %s", projection, streamType))
 	}
 	hs[streamType] = append(hs[streamType], h)
+}
+
+// queued reports whether every handler of the stream type queues its
+// statements.
+func (hs handlers) queued(streamType string) bool {
+	for _, h := range hs[streamType] {
+		if h.queue == nil {
+			return false
+		}
+	}
+	return true
 }
 
 // runs yields what the handlers apply at once, with the index of its
@@ -168,10 +242,32 @@ func (hs handlers) runs(records []store.Record) iter.Seq2[int, []store.Record] {
 	}
 }
 
-// apply runs the handlers of a run's stream type on it.
+// apply runs the handlers of a run's stream type on it in the
+// transaction, each queued handler's statements once it has returned.
 func (hs handlers) apply(ctx context.Context, tx *sql.Tx, run []store.Record) error {
 	for _, h := range hs[run[0].Stream.Type] {
-		if err := h.apply(ctx, tx, run); err != nil {
+		if h.apply != nil {
+			if err := h.apply(ctx, tx, run); err != nil {
+				return err
+			}
+			continue
+		}
+		var w Writes
+		if err := h.queue(ctx, &w, run); err != nil {
+			return err
+		}
+		if err := store.Exec(ctx, tx, w.stmts); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// queue runs the handlers of a run's stream type on it, which all queue
+// their statements, on w.
+func (hs handlers) queue(ctx context.Context, w *Writes, run []store.Record) error {
+	for _, h := range hs[run[0].Stream.Type] {
+		if err := h.queue(ctx, w, run); err != nil {
 			return err
 		}
 	}
@@ -180,11 +276,24 @@ func (hs handlers) apply(ctx context.Context, tx *sql.Tx, run []store.Record) er
 
 // OnEvent makes the projection apply one of the stream type's events with
 // fn, passing the others by: get is the union's getter for that event, e.g.
-// (*cartv1.CartEvent).GetItemAdded. A projection's handlers for a stream
-// type run in the order they were registered.
+// (*cartv1.CartEvent).GetItemAdded. fn queues the statements on w, as
+// On's does. A projection's handlers for a stream type run in the order
+// they were registered.
 func OnEvent[S State[S, E], E, V proto.Message](p Projection, stream *Stream[S, E], get func(E) V,
+	fn func(ctx context.Context, w *Writes, e Envelope[E], event V) error) {
+	On(p, stream, func(ctx context.Context, w *Writes, e Envelope[E]) error {
+		if v := get(e.Event); v.ProtoReflect().IsValid() {
+			return fn(ctx, w, e, v)
+		}
+		return nil
+	})
+}
+
+// OnEventTx is OnEvent for a handler that runs its statements itself, in
+// the transaction, as OnTx's does.
+func OnEventTx[S State[S, E], E, V proto.Message](p Projection, stream *Stream[S, E], get func(E) V,
 	fn func(ctx context.Context, tx *sql.Tx, e Envelope[E], event V) error) {
-	On(p, stream, func(ctx context.Context, tx *sql.Tx, e Envelope[E]) error {
+	OnTx(p, stream, func(ctx context.Context, tx *sql.Tx, e Envelope[E]) error {
 		if v := get(e.Event); v.ProtoReflect().IsValid() {
 			return fn(ctx, tx, e, v)
 		}
@@ -451,10 +560,27 @@ func (p *Inline) on(streamType string, h handler) {
 func (p *Inline) apply(ctx context.Context, tx *sql.Tx, records []store.Record) error {
 	for _, run := range p.handlers.runs(records) {
 		if err := p.handlers.apply(ctx, tx, run); err != nil {
-			return fmt.Errorf("projection %s at %s version %d: %w", p.name, run[0].Stream, run[0].Version, err)
+			return p.failed(run, err)
 		}
 	}
 	return nil
+}
+
+// queue queues on w the statements that apply the records of the
+// projection's stream types, whose handlers all queue them.
+func (p *Inline) queue(ctx context.Context, w *Writes, records []store.Record) error {
+	for _, run := range p.handlers.runs(records) {
+		w.fail = func(err error) error { return p.failed(run, err) }
+		if err := p.handlers.queue(ctx, w, run); err != nil {
+			return p.failed(run, err)
+		}
+	}
+	return nil
+}
+
+// failed is the projection's error for a run's.
+func (p *Inline) failed(run []store.Record, err error) error {
+	return fmt.Errorf("projection %s at %s version %d: %w", p.name, run[0].Stream, run[0].Version, err)
 }
 
 // Rebuild empties the projection's tables (WithSchema or WithReset) and

@@ -154,7 +154,7 @@ func (f *fixture) readable(t *testing.T, n int) {
 
 const balancesTable = `CREATE TABLE balances (account_id text PRIMARY KEY, balance bigint NOT NULL)`
 
-func projectBalances(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+func projectBalances(_ context.Context, w *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
 	var change int64
 	switch e.Event.WhichEvent() {
 	case testv1.AccountEvent_Opened_case:
@@ -165,10 +165,10 @@ func projectBalances(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.Ac
 	case testv1.AccountEvent_MoneyIn_case:
 		change = e.Event.GetMoneyIn().GetCents() / 100
 	}
-	_, err := tx.ExecContext(ctx, `
+	w.Exec(`
 		INSERT INTO balances (account_id, balance) VALUES ($1, $2)
 		ON CONFLICT (account_id) DO UPDATE SET balance = balances.balance + $2`, e.ID, change)
-	return err
+	return nil
 }
 
 // balance reads an account's balance from the inline projection.

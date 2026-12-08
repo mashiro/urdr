@@ -345,7 +345,7 @@ var followersTests = map[string]func(*env){
 		other := e.h.Open()
 		ctx, cancel := context.WithTimeout(e.ctx, wait)
 		defer cancel()
-		if _, err := other.Append(ctx, events("more", 0, 1), none); err != nil {
+		if _, err := other.Append(ctx, events("more", 0, 1), store.Inline{}); err != nil {
 			e.Errorf("Append while a reaction runs: %v", err)
 		}
 		e.readable(2)
@@ -1317,11 +1317,11 @@ var followersTests = map[string]func(*env){
 		entered, release := make(chan struct{}), make(chan struct{})
 		late := make(chan error, 1)
 		go func() {
-			_, err := e.s.Append(e.ctx, events("late", 0, 1), func(context.Context, *sql.Tx, []store.Record) error {
+			_, err := e.s.Append(e.ctx, events("late", 0, 1), store.Inline{Tx: func(context.Context, *sql.Tx, []store.Record) error {
 				close(entered)
 				<-release
 				return nil
-			})
+			}})
 			late <- err
 		}()
 		select {

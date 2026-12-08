@@ -78,7 +78,7 @@ var overviewTests = map[string]func(*env){
 		if _, err := e.s.Append(e.ctx, store.Append{Writes: []store.Write{
 			{Stream: store.StreamRef{Type: "savings", ID: "1"}, Events: []store.NewEvent{{Case: "opened", Data: []byte{1}}}},
 			{Stream: ref("2"), Events: []store.NewEvent{{Case: "opened", Data: []byte{1}}}},
-		}}, none); err != nil {
+		}}, store.Inline{}); err != nil {
 			e.Fatal(err)
 		}
 		log := e.readable(5)
@@ -124,7 +124,7 @@ var overviewTests = map[string]func(*env){
 	"ActivityCountsTheLatestEventsOfEveryProcess": func(e *env) {
 		stores := e.processes(2)
 		for i := range 6 {
-			if _, err := stores[i%2].Append(e.ctx, events(fmt.Sprint(i), 0, 1), none); err != nil {
+			if _, err := stores[i%2].Append(e.ctx, events(fmt.Sprint(i), 0, 1), store.Inline{}); err != nil {
 				e.Fatal(err)
 			}
 		}

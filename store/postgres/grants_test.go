@@ -3,7 +3,6 @@ package postgres_test
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -77,14 +76,13 @@ func TestTheConsolesRoleCanDoWhatTheConsoleDoes(t *testing.T) {
 		return store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "account", ID: id},
 			Events: []store.NewEvent{{Case: "deposited", Data: []byte{}}}}}}
 	}
-	none := func(context.Context, *sql.Tx, []store.Record) error { return nil }
 
 	// What the application left: events, a reactor failing on one, two
 	// projections stopped on one, a scheduled command and what it
 	// registered.
 	var first uint64
 	for i, id := range []string{"a", "b"} {
-		records, err := owner.Append(ctx, write(id), none)
+		records, err := owner.Append(ctx, write(id), store.Inline{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -176,7 +174,7 @@ func TestTheConsolesRoleCanDoWhatTheConsoleDoes(t *testing.T) {
 			t.Errorf("%s as the console's role: %v", op.what, err)
 		}
 	}
-	if _, err := console.Append(ctx, write("c"), none); err == nil {
+	if _, err := console.Append(ctx, write("c"), store.Inline{}); err == nil {
 		t.Error("the console's role appended an event")
 	}
 }

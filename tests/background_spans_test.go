@@ -75,7 +75,7 @@ func TestABackgroundProjectionsRoundIsTraced(t *testing.T) {
 	t.Parallel()
 	tr := newTraced(t)
 	ledger := urdr.NewBackground(tr.app, "ledger")
-	urdr.On(ledger, tr.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
+	urdr.On(ledger, tr.accounts, func(context.Context, *urdr.Writes, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
 	tr.migrate(t)
 	urdrtest.Run(t, tr.app)
 	ctx, request := tr.tracer.Start(context.Background(), "request")
@@ -309,7 +309,7 @@ func TestWhatAPollFindsHasNoNotifiedSpan(t *testing.T) {
 	signal := &coordtest.LostSignal{}
 	tr := newTracedWith(t, func() (coord.Signal, coord.Leases) { return signal, nil }, nil)
 	ledger := urdr.NewBackground(tr.app, "ledger")
-	urdr.On(ledger, tr.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
+	urdr.On(ledger, tr.accounts, func(context.Context, *urdr.Writes, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
 	tr.migrate(t)
 	urdrtest.Run(t, tr.app)
 	res, err := tr.open.Execute(t.Context(), openReq("1", "a@example.com"))
@@ -371,7 +371,7 @@ func TestAwaitLearnsFromARoundInItsProcess(t *testing.T) {
 	tr := newTraced(t)
 	applying, release := make(chan struct{}, 1), make(chan struct{})
 	ledger := urdr.NewBackground(tr.app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
-	urdr.On(ledger, tr.accounts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.On(ledger, tr.accounts, func(ctx context.Context, w *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
 		select {
 		case applying <- struct{}{}:
 		default:
@@ -381,7 +381,7 @@ func TestAwaitLearnsFromARoundInItsProcess(t *testing.T) {
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		return projectLedger(ctx, tx, e)
+		return projectLedger(ctx, w, e)
 	})
 	tr.migrate(t)
 	list := testv1.NewAccountServiceListLedgerQuery(ledger, listLedger(tr.db))
@@ -513,7 +513,7 @@ func TestARoundsSpanIsTheParentOfItsStatements(t *testing.T) {
 	tr := newTracedOn(t, sqlTraced)
 	// With a schema, so that its rounds check the version of its tables.
 	ledger := urdr.NewBackground(tr.app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
-	urdr.On(ledger, tr.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
+	urdr.On(ledger, tr.accounts, func(context.Context, *urdr.Writes, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
 	urdr.React(urdr.NewReactor(tr.app, "bonus"), tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error { return nil })
 	tr.migrate(t)
 	urdrtest.Run(t, tr.app)
@@ -637,7 +637,7 @@ func TestWhatRunDoesIsNotUnderTheSpanRunWasCalledIn(t *testing.T) {
 	t.Parallel()
 	tr := newTraced(t)
 	ledger := urdr.NewBackground(tr.app, "ledger")
-	urdr.On(ledger, tr.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
+	urdr.On(ledger, tr.accounts, func(context.Context, *urdr.Writes, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
 	urdr.React(urdr.NewReactor(tr.app, "later"), tr.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
 		if r.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
 			return nil
@@ -740,7 +740,7 @@ func TestAnIdleAppsStatementsAreNotUnderTheSpanRunWasCalledIn(t *testing.T) {
 	})
 	// With a schema, so that its rounds check the version of its tables.
 	ledger := urdr.NewBackground(tr.app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
-	urdr.On(ledger, tr.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
+	urdr.On(ledger, tr.accounts, func(context.Context, *urdr.Writes, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
 	urdr.React(urdr.NewReactor(tr.app, "bonus"), tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error { return nil })
 	tr.migrate(t)
 	ctx, process := tr.tracer.Start(t.Context(), "process")

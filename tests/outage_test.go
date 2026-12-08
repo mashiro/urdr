@@ -65,7 +65,7 @@ func (s *faultyStore) Outcome(ctx context.Context, key string, retention time.Du
 	return s.Store.Outcome(ctx, key, retention)
 }
 
-func (s *faultyStore) Append(ctx context.Context, a store.Append, inline func(context.Context, *sql.Tx, []store.Record) error) ([]store.Record, error) {
+func (s *faultyStore) Append(ctx context.Context, a store.Append, inline store.Inline) ([]store.Record, error) {
 	if s.fails(faultAppend) {
 		return nil, errLost
 	}
@@ -287,7 +287,8 @@ func TestARealDatabaseFailureLeavesTheCommandToRunAgain(t *testing.T) {
 	reached := make(chan struct{})
 	release := make(chan struct{})
 	var once sync.Once
-	urdr.On(urdr.NewInline(f.app, "gate"), f.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error {
+	// In the transaction, which OnTx's handler runs in.
+	urdr.OnTx(urdr.NewInline(f.app, "gate"), f.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error {
 		once.Do(func() {
 			close(reached)
 			<-release

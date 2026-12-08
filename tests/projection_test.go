@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,12 +21,10 @@ import (
 const emailsTable = `CREATE TABLE emails (email text PRIMARY KEY, account_id text NOT NULL)`
 
 // projectEmails keeps account emails unique across streams.
-func projectEmails(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+func projectEmails(_ context.Context, w *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
 	switch e.Event.WhichEvent() {
 	case testv1.AccountEvent_Opened_case:
-		_, err := tx.ExecContext(ctx, `INSERT INTO emails (email, account_id) VALUES ($1, $2)`,
-			e.Event.GetOpened().GetEmail(), e.ID)
-		return err
+		w.Exec(`INSERT INTO emails (email, account_id) VALUES ($1, $2)`, e.Event.GetOpened().GetEmail(), e.ID)
 	case testv1.AccountEvent_Deposited_case, testv1.AccountEvent_Withdrawn_case,
 		testv1.AccountEvent_MoneyIn_case:
 	}
@@ -41,7 +41,7 @@ const ledgerTable = `CREATE TABLE ledger (
 
 // projectLedger records every movement; its primary key makes a repeated
 // event an error.
-func projectLedger(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+func projectLedger(_ context.Context, w *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
 	var amount int64
 	switch e.Event.WhichEvent() {
 	case testv1.AccountEvent_Deposited_case:
@@ -53,9 +53,9 @@ func projectLedger(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.Acco
 	case testv1.AccountEvent_Opened_case:
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO ledger (position, account_id, version, amount, recorded_at) VALUES ($1, $2, $3, $4, $5)`,
+	w.Exec(`INSERT INTO ledger (position, account_id, version, amount, recorded_at) VALUES ($1, $2, $3, $4, $5)`,
 		e.Position, e.ID, e.Version, amount, e.RecordedAt)
-	return err
+	return nil
 }
 
 func ledgerRows(t *testing.T, db *sql.DB) int {
@@ -136,13 +136,59 @@ func TestFailingInlineProjectionFailsTheCommand(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	urdr.On(urdr.NewInline(f.app, "broken"), f.accounts,
-		func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return errors.New("broken") })
+		func(context.Context, *urdr.Writes, urdr.Envelope[*testv1.AccountEvent]) error {
+			return errors.New("broken")
+		})
 	f.migrate(t)
 
 	_, err := f.deposit.Execute(ctx, depositReq("1", 10))
 	wantCode(t, err, connect.CodeInternal)
 	if got := countEvents(t, f.db); got != 0 {
 		t.Errorf("events = %d, want 0", got)
+	}
+}
+
+func TestAFailingStatementOfAnInlineProjectionFailsTheCommand(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	urdr.On(urdr.NewInline(f.app, "broken"), f.accounts, func(_ context.Context, w *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
+		w.Exec(`INSERT INTO no_such_table (account_id) VALUES ($1)`, e.ID)
+		return nil
+	})
+	f.migrate(t)
+
+	_, err := f.deposit.Execute(ctx, withID(depositReq("1", 10), "k1"))
+	wantCode(t, err, connect.CodeInternal)
+	if cause := errors.Unwrap(err); cause == nil || !strings.Contains(cause.Error(), "projection broken at ") {
+		t.Errorf("the failure's cause = %v, want one naming the projection and the event", cause)
+	}
+	if got := countEvents(t, f.db); got != 0 {
+		t.Errorf("events = %d, want 0", got)
+	}
+}
+
+// A projection's OnTx handler runs after the handlers registered before
+// it, and reads what their statements wrote.
+func TestOnTxReadsWhatTheHandlersBeforeItWrote(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ledger := urdr.NewInline(f.app, "ledger")
+	urdr.On(ledger, f.accounts, projectLedger)
+	var counts []int
+	urdr.OnTx(ledger, f.accounts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM ledger WHERE account_id = $1`, e.ID).Scan(&n); err != nil {
+			return err
+		}
+		counts = append(counts, n)
+		return nil
+	})
+	f.migrate(t, ledgerTable)
+
+	deposits(t, f, 1, 2)
+	if !slices.Equal(counts, []int{1, 2}) {
+		t.Errorf("OnTx saw %v ledger rows, want 1 then 2", counts)
 	}
 }
 
@@ -212,11 +258,11 @@ func TestBackgroundProjectionStopsOnAnEventItCannotApply(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	ledger := urdr.NewBackground(f.app, "ledger")
-	urdr.On(ledger, f.accounts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.On(ledger, f.accounts, func(ctx context.Context, w *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
 		if e.Event.GetDeposited().GetAmount() == 13 {
 			return errors.New("unlucky")
 		}
-		return projectLedger(ctx, tx, e)
+		return projectLedger(ctx, w, e)
 	})
 	f.migrate(t, ledgerTable)
 
@@ -354,9 +400,9 @@ func TestOnEventAppliesOnlyItsEvent(t *testing.T) {
 	f := newFixture(t)
 	emails := urdr.NewInline(f.app, "emails")
 	urdr.OnEvent(emails, f.accounts, (*testv1.AccountEvent).GetOpened,
-		func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent], opened *testv1.Opened) error {
-			_, err := tx.ExecContext(ctx, `INSERT INTO emails (email, account_id) VALUES ($1, $2)`, opened.GetEmail(), e.ID)
-			return err
+		func(_ context.Context, w *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent], opened *testv1.Opened) error {
+			w.Exec(`INSERT INTO emails (email, account_id) VALUES ($1, $2)`, opened.GetEmail(), e.ID)
+			return nil
 		})
 	f.migrate(t, emailsTable)
 

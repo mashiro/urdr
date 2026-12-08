@@ -179,7 +179,7 @@ func (s *Store) SaveSnapshot(ctx context.Context, stream store.StreamRef, stateV
 // each stream's events: two appends to a stream at the same version meet
 // in the unique index of the stream's versions. The events are sequenced
 // once it has committed.
-func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.Context, *sql.Tx, []store.Record) error) ([]store.Record, error) {
+func (s *Store) Append(ctx context.Context, a store.Append, inline store.Inline) ([]store.Record, error) {
 	// Inserted in one order whatever the command's order, so that two
 	// commands on the same streams do not deadlock on each other's
 	// versions.
@@ -226,7 +226,7 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 			if len(records) > 0 {
 				s.state(tx).appended = true
 			}
-			if err := inline(ctx, tx, records); err != nil {
+			if err := inline.Run(ctx, tx, records); err != nil {
 				return err
 			}
 			if a.Outcome == nil || position == 0 {

@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -79,13 +78,13 @@ func TestBatchHandlersGetRunsUpToAnotherHandledStreamType(t *testing.T) {
 	var mu sync.Mutex
 	var calls []string
 	p := urdr.NewBackground(f.app, "runs")
-	urdr.OnBatch(p, f.accounts, func(_ context.Context, _ *sql.Tx, es []urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.OnBatch(p, f.accounts, func(_ context.Context, _ *urdr.Writes, es []urdr.Envelope[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
 		calls = append(calls, fmt.Sprint("account ", amounts(es)))
 		return nil
 	})
-	urdr.On(p, savings, func(_ context.Context, _ *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.On(p, savings, func(_ context.Context, _ *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
 		calls = append(calls, fmt.Sprint("savings ", e.Event.GetDeposited().GetAmount()))
@@ -122,7 +121,7 @@ func TestAFailingBatchIsAppliedAgainFromItsFirstEvent(t *testing.T) {
 	var runs [][]int64
 	failed := false
 	p := urdr.NewBackground(f.app, "ledger")
-	urdr.OnBatch(p, f.accounts, func(ctx context.Context, tx *sql.Tx, es []urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.OnBatch(p, f.accounts, func(_ context.Context, w *urdr.Writes, es []urdr.Envelope[*testv1.AccountEvent]) error {
 		mu.Lock()
 		runs = append(runs, amounts(es))
 		fail := !failed && slices.Contains(amounts(es), 3)
@@ -131,7 +130,7 @@ func TestAFailingBatchIsAppliedAgainFromItsFirstEvent(t *testing.T) {
 		if fail {
 			return connect.Errorf(connect.CodeUnavailable, "down for a moment")
 		}
-		return insertLedger(ctx, tx, es)
+		return insertLedger(w, es)
 	})
 	urdr.On(p, savings, projectLedger)
 	f.migrate(t, ledgerTable)
@@ -165,15 +164,15 @@ func TestAFailingBatchIsAppliedAgainFromItsFirstEvent(t *testing.T) {
 
 // insertLedger writes the deposits to the ledger with one statement; the
 // ledger's key refuses an event applied twice.
-func insertLedger(ctx context.Context, tx *sql.Tx, es []urdr.Envelope[*testv1.AccountEvent]) error {
+func insertLedger(w *urdr.Writes, es []urdr.Envelope[*testv1.AccountEvent]) error {
 	var values []string
 	var args []any
 	for i, e := range es {
 		values = append(values, fmt.Sprintf("($%d, $%d, $%d, $%d, $%d)", 5*i+1, 5*i+2, 5*i+3, 5*i+4, 5*i+5))
 		args = append(args, e.Position, e.ID, e.Version, e.Event.GetDeposited().GetAmount(), e.RecordedAt)
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO ledger (position, account_id, version, amount, recorded_at) VALUES `+strings.Join(values, ", "), args...)
-	return err
+	w.Exec(`INSERT INTO ledger (position, account_id, version, amount, recorded_at) VALUES `+strings.Join(values, ", "), args...)
+	return nil
 }
 
 func TestAFailingBatchStopsOnTheEventItFailsOn(t *testing.T) {
@@ -182,11 +181,11 @@ func TestAFailingBatchStopsOnTheEventItFailsOn(t *testing.T) {
 	f := newFixture(t)
 	_, _, toOther := batchStreams(f)
 	ledger := urdr.NewBackground(f.app, "ledger")
-	urdr.OnBatch(ledger, f.accounts, func(ctx context.Context, tx *sql.Tx, es []urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.OnBatch(ledger, f.accounts, func(_ context.Context, w *urdr.Writes, es []urdr.Envelope[*testv1.AccountEvent]) error {
 		if slices.Contains(amounts(es), 13) {
 			return errors.New("unlucky")
 		}
-		return insertLedger(ctx, tx, es)
+		return insertLedger(w, es)
 	})
 	f.migrate(t, ledgerTable)
 	// Stored before Run, so that the projection reads them in one run.
@@ -223,7 +222,7 @@ func TestAnInlineBatchHandlerGetsACommandsEventsTogether(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	var calls [][]int64
-	urdr.OnBatch(urdr.NewInline(f.app, "batches"), f.accounts, func(_ context.Context, _ *sql.Tx, es []urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.OnBatch(urdr.NewInline(f.app, "batches"), f.accounts, func(_ context.Context, _ *urdr.Writes, es []urdr.Envelope[*testv1.AccountEvent]) error {
 		calls = append(calls, amounts(es))
 		return nil
 	})
@@ -250,9 +249,9 @@ func TestMixingBatchAndSingleHandlersPanics(t *testing.T) {
 	p := urdr.NewBackground(f.app, "mixed")
 	urdr.On(p, f.accounts, projectLedger)
 	v := panics(func() {
-		urdr.OnBatch(p, f.accounts, func(context.Context, *sql.Tx, []urdr.Envelope[*testv1.AccountEvent]) error { return nil })
+		urdr.OnBatch(p, f.accounts, func(context.Context, *urdr.Writes, []urdr.Envelope[*testv1.AccountEvent]) error { return nil })
 	})
-	if s, _ := v.(string); !strings.Contains(s, "both OnBatch and On") {
+	if s, _ := v.(string); !strings.Contains(s, "both OnBatch or OnBatchTx and other") {
 		t.Errorf("panic = %v, want one naming the mix", v)
 	}
 }

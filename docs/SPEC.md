@@ -152,8 +152,15 @@ the background work has caught up.
 ## 5. Projections and queries
 
 - The developer writes the read-model tables' DDL and SQL; the framework
-  passes the transaction and owns only its own tables (events, projection
-  positions, command ids, snapshots).
+  runs it in its transaction and owns only its own tables (events,
+  projection positions, command ids, snapshots). A projection's handler
+  queues the statements that apply an event, which run once it has
+  returned, so that a command costs no more than the same writes made by
+  hand: on PostgreSQL the command's events and its inline projections'
+  statements go to the database together and are answered together, one
+  round trip for the whole command. A handler that must read in the
+  transaction is given it instead, and then a command on its stream type
+  waits for the answer of each statement.
 - **Changing a read model**: a projection names the version of its tables.
   When the application starts with a projection that is new, or whose
   version is higher than the one recorded, its tables are created again

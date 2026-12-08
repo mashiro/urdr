@@ -314,6 +314,40 @@ func (a *App) addProjection(name string) {
 	a.projections[name] = true
 }
 
+// inline is what a command on the streams runs for the inline
+// projections: their queued statements, when every handler of the
+// streams' types queues them, so that the store may send them with the
+// events; otherwise every handler in the transaction.
+func (a *App) inline(streams []store.StreamRef) store.Inline {
+	if len(a.inlines) == 0 {
+		return store.Inline{}
+	}
+	for _, p := range a.inlines {
+		for _, s := range streams {
+			if !p.handlers.queued(s.Type) {
+				return store.Inline{Tx: a.applyInline}
+			}
+		}
+	}
+	return store.Inline{Queue: a.queueInline}
+}
+
+// queueInline returns the statements of the inline projections of the
+// records' stream types, one projection's after another in the order
+// they were registered.
+func (a *App) queueInline(ctx context.Context, records []store.Record) ([]store.Statement, error) {
+	if len(records) == 0 {
+		return nil, nil
+	}
+	var w Writes
+	for _, p := range a.inlines {
+		if err := p.queue(ctx, &w, records); err != nil {
+			return nil, err
+		}
+	}
+	return w.stmts, nil
+}
+
 // applyInline applies the inline projections of the records' stream
 // types, one after another in the order they were registered.
 func (a *App) applyInline(ctx context.Context, tx *sql.Tx, records []store.Record) error {

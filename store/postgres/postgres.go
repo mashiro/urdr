@@ -15,6 +15,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -51,6 +52,10 @@ type Store struct {
 	tracer *tracing.Tracer
 	// positions are the positions reserved for the events Append appends.
 	positions positions
+	// notReadCommitted is set once an append found that the sessions'
+	// transactions are not READ COMMITTED by default, so that appends no
+	// longer go in a pipeline's implicit transaction.
+	notReadCommitted atomic.Bool
 }
 
 var _ store.Store = (*Store)(nil)

@@ -166,7 +166,7 @@ func TestAnInlineProjectionIsRebuiltByAnyProcessRunning(t *testing.T) {
 	urdr.On(urdr.NewInline(f.app, "totals", urdr.WithReset(func(context.Context, *sql.Tx) error {
 		rebuilt <- struct{}{}
 		return nil
-	})), f.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
+	})), f.accounts, func(context.Context, *urdr.Writes, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
 	f.migrate(t)
 	run(t, f.app, urdr.Only())
 	client := adminClient(t, f)
@@ -187,7 +187,7 @@ func TestARetryWhoseHandlerFindsNothingFails(t *testing.T) {
 	ctx := awaitCtx(t)
 	f := newFixture(t)
 	ledger := urdr.NewBackground(f.app, "ledger")
-	urdr.On(ledger, f.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.On(ledger, f.accounts, func(context.Context, *urdr.Writes, urdr.Envelope[*testv1.AccountEvent]) error {
 		return connect.Errorf(connect.CodeNotFound, "no such row")
 	})
 	f.migrate(t)

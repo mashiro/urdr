@@ -202,7 +202,7 @@ func TestNoticesAreTracedWhenPublished(t *testing.T) {
 		if _, err := writing.Request(ctx, store.Request{Kind: store.RequestRebuild, Name: "p"}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := writing.Append(ctx, write("a", 0), none); err != nil {
+		if _, err := writing.Append(ctx, write("a", 0), store.Inline{}); err != nil {
 			t.Fatal(err)
 		}
 		request.End()

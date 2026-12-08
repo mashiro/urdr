@@ -22,11 +22,11 @@ func resetLedger(ctx context.Context, tx *sql.Tx) error {
 // fixed.
 type unlucky struct{ fixed atomic.Bool }
 
-func (u *unlucky) project(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+func (u *unlucky) project(ctx context.Context, w *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
 	if !u.fixed.Load() && e.Event.GetDeposited().GetAmount() == 13 {
 		return errors.New("unlucky")
 	}
-	return projectLedger(ctx, tx, e)
+	return projectLedger(ctx, w, e)
 }
 
 // deposits deposits the amounts into account 1, returning the last result.
@@ -122,11 +122,11 @@ func TestABackgroundProjectionRebuilds(t *testing.T) {
 	f := newFixture(t)
 	var doubled atomic.Bool
 	ledger := urdr.NewBackground(f.app, "ledger", urdr.WithReset(resetLedger))
-	urdr.On(ledger, f.accounts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.On(ledger, f.accounts, func(ctx context.Context, w *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
 		if doubled.Load() {
 			e.Event = testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 2 * e.Event.GetDeposited().GetAmount()}.Build()}.Build()
 		}
-		return projectLedger(ctx, tx, e)
+		return projectLedger(ctx, w, e)
 	})
 	without := urdr.NewBackground(f.app, "without")
 	f.migrate(t, ledgerTable)
@@ -160,11 +160,11 @@ func TestAnInlineProjectionRebuilds(t *testing.T) {
 	f := newFixture(t)
 	var doubled atomic.Bool
 	ledger := urdr.NewInline(f.app, "ledger", urdr.WithReset(resetLedger))
-	urdr.On(ledger, f.accounts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.On(ledger, f.accounts, func(ctx context.Context, w *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
 		if doubled.Load() {
 			e.Event = testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 2 * e.Event.GetDeposited().GetAmount()}.Build()}.Build()
 		}
-		return projectLedger(ctx, tx, e)
+		return projectLedger(ctx, w, e)
 	})
 	f.migrate(t, ledgerTable)
 

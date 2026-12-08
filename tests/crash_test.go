@@ -129,10 +129,10 @@ func newCrashApp(kind string, s store.Store, mails string, bonusAfter time.Durat
 	if kind == crashMySQL {
 		project = projectBalancesMySQL
 	}
-	urdr.On(urdr.NewInline(app, "balances"), a.accounts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
-		if err := project(ctx, tx, e); err != nil {
-			return err
-		}
+	balances := urdr.NewInline(app, "balances")
+	urdr.On(balances, a.accounts, project)
+	// In the transaction, once the balances' statements ran in it.
+	urdr.OnTx(balances, a.accounts, func(_ context.Context, _ *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
 		if e.Event.WhichEvent() == testv1.AccountEvent_Withdrawn_case && e.Metadata.Command == "urdrtest.v1.TransferRequest" {
 			crash(crashInAppend)
 		}
@@ -178,7 +178,7 @@ func newCrashApp(kind string, s store.Store, mails string, bonusAfter time.Durat
 }
 
 // projectBalancesMySQL is projectBalances in MySQL's dialect.
-func projectBalancesMySQL(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+func projectBalancesMySQL(_ context.Context, w *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
 	var change int64
 	switch e.Event.WhichEvent() {
 	case testv1.AccountEvent_Opened_case:
@@ -189,10 +189,10 @@ func projectBalancesMySQL(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*test
 	case testv1.AccountEvent_MoneyIn_case:
 		change = e.Event.GetMoneyIn().GetCents() / 100
 	}
-	_, err := tx.ExecContext(ctx, `
+	w.Exec(`
 		INSERT INTO balances (account_id, balance) VALUES (?, ?)
 		ON DUPLICATE KEY UPDATE balance = balance + VALUES(balance)`, e.ID, change)
-	return err
+	return nil
 }
 
 // noticesPath is the file the mailer's step writes to, beside the
@@ -251,7 +251,7 @@ type crashStore struct {
 	crash func(at string)
 }
 
-func (s crashStore) Append(ctx context.Context, a store.Append, inline func(context.Context, *sql.Tx, []store.Record) error) ([]store.Record, error) {
+func (s crashStore) Append(ctx context.Context, a store.Append, inline store.Inline) ([]store.Record, error) {
 	records, err := s.Store.Append(ctx, a, inline)
 	if err == nil && a.Outcome != nil {
 		switch {

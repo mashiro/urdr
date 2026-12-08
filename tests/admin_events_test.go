@@ -1,8 +1,6 @@
 package urdr_test
 
 import (
-	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -155,8 +153,7 @@ func TestAdminServiceListsTheStreamsOfAType(t *testing.T) {
 	}
 	// A stream of another type, and a deleted one, are not listed.
 	other := store.Write{Stream: store.StreamRef{Type: "other", ID: "a3"}, Events: []store.NewEvent{{Case: "x", Data: []byte{}}}}
-	if _, err := f.another().Append(ctx, store.Append{Writes: []store.Write{other}},
-		func(context.Context, *sql.Tx, []store.Record) error { return nil }); err != nil {
+	if _, err := f.another().Append(ctx, store.Append{Writes: []store.Write{other}}, store.Inline{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.accounts.Delete(ctx, "a2"); err != nil {

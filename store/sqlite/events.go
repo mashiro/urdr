@@ -157,7 +157,7 @@ func (s *Store) SaveSnapshot(ctx context.Context, stream store.StreamRef, stateV
 }
 
 // Append implements store.Store.
-func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.Context, *sql.Tx, []store.Record) error) ([]store.Record, error) {
+func (s *Store) Append(ctx context.Context, a store.Append, inline store.Inline) ([]store.Record, error) {
 	var records []store.Record
 	err := s.inTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		records = nil
@@ -193,7 +193,7 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 				return err
 			}
 		}
-		if err := inline(ctx, tx, records); err != nil {
+		if err := inline.Run(ctx, tx, records); err != nil {
 			return err
 		}
 		if len(records) > 0 {

@@ -109,12 +109,17 @@ type Events interface {
 	// (ErrDuplicateCommand when its key is already recorded and not older
 	// than the retention), appends each write's events at the versions
 	// after its expected one (ErrVersionConflict when a stream has moved
-	// on), passes the transaction and the appended records (none when the
-	// writes have no event) to inline, and
-	// records the outcome's versions and position. It returns the appended
-	// records, in the order of the writes; the positions of a write's
-	// events grow in its order. A refused append stores nothing.
-	Append(ctx context.Context, a Append, inline func(context.Context, *sql.Tx, []Record) error) ([]Record, error)
+	// on), runs what inline gives for the appended records (none when the
+	// writes have no event): the statements inline.Queue returns, in
+	// order, then inline.Tx, and records the outcome's versions and
+	// position. It returns the appended records, in the order of the
+	// writes; the positions of a write's events grow in its order. A
+	// refused append stores nothing and runs none of inline's statements,
+	// and an error of inline's (Queue's, a statement's as the statement's
+	// Err makes it, Tx's) stores nothing either and is returned as it is.
+	// With no inline.Tx, an adapter may send the statements with the
+	// events, without waiting for the events' answer.
+	Append(ctx context.Context, a Append, inline Inline) ([]Record, error)
 
 	// Delete deletes a stream's events and snapshots and the steps
 	// recorded for its events (Steps), and records that it was deleted, so
@@ -1012,6 +1017,66 @@ type Append struct {
 	TraceContext string
 	// Metadata is stored with each event.
 	Metadata Metadata
+}
+
+// Inline is what an append runs for the command's inline projections,
+// in its transaction, after the events.
+type Inline struct {
+	// Queue, when not nil, returns the statements to run for the appended
+	// records, which it is passed once they have their positions and
+	// time: in the transaction, or before anything is sent when the
+	// adapter decides those beforehand.
+	Queue func(ctx context.Context, records []Record) ([]Statement, error)
+	// Tx, when not nil, runs in the transaction after Queue's statements.
+	Tx func(ctx context.Context, tx *sql.Tx, records []Record) error
+}
+
+// Run runs, in the transaction, the statements Queue returns for the
+// records and then Tx: what an adapter that sends no statement ahead of
+// another's answer does after appending the records.
+func (in Inline) Run(ctx context.Context, tx *sql.Tx, records []Record) error {
+	if in.Queue != nil {
+		stmts, err := in.Queue(ctx, records)
+		if err != nil {
+			return err
+		}
+		if err := Exec(ctx, tx, stmts); err != nil {
+			return err
+		}
+	}
+	if in.Tx != nil {
+		return in.Tx(ctx, tx, records)
+	}
+	return nil
+}
+
+// Statement is a statement an inline projection queued: SQL in the
+// database's dialect, with its arguments as database/sql takes them.
+type Statement struct {
+	Query string
+	Args  []any
+	// Fail, when not nil, makes the error Append returns of the
+	// statement's, e.g. naming the projection that queued it.
+	Fail func(error) error
+}
+
+// Err is the error Append returns for the statement's error.
+func (s Statement) Err(err error) error {
+	if s.Fail == nil {
+		return err
+	}
+	return s.Fail(err)
+}
+
+// Exec runs the statements in order in the transaction, returning the
+// first one's error that fails as its Err makes it.
+func Exec(ctx context.Context, tx *sql.Tx, stmts []Statement) error {
+	for _, s := range stmts {
+		if _, err := tx.ExecContext(ctx, s.Query, s.Args...); err != nil {
+			return s.Err(err)
+		}
+	}
+	return nil
 }
 
 // Write is what a command appends to one stream.

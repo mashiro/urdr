@@ -90,7 +90,7 @@ func TestTheConsolesRoleCanDoWhatTheConsoleDoes(t *testing.T) {
 	// registered.
 	var first uint64
 	for i, id := range []string{"a", "b"} {
-		records, err := owner.Append(ctx, write(id, 0), none)
+		records, err := owner.Append(ctx, write(id, 0), store.Inline{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -183,7 +183,7 @@ func TestTheConsolesRoleCanDoWhatTheConsoleDoes(t *testing.T) {
 			t.Errorf("%s as the console's role: %v", op.what, err)
 		}
 	}
-	if _, err := console.Append(ctx, write("c", 0), none); err == nil {
+	if _, err := console.Append(ctx, write("c", 0), store.Inline{}); err == nil {
 		t.Error("the console's role appended an event")
 	}
 }

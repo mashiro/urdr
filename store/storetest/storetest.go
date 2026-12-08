@@ -205,6 +205,26 @@ func see(ctx context.Context, tx *sql.Tx, tag string, positions ...uint64) error
 	return nil
 }
 
+// queueSee is see as queued statements, each failing with fail when it
+// is not nil.
+func queueSee(tag string, fail func(error) error, positions ...uint64) []store.Statement {
+	out := make([]store.Statement, len(positions))
+	for i, p := range positions {
+		out[i] = store.Statement{Query: fmt.Sprintf(
+			`INSERT INTO storetest_seen (position, ord, tag) SELECT %d, coalesce(max(ord), 0) + 1, '%s' FROM storetest_seen`, p, tag),
+			Fail: fail}
+	}
+	return out
+}
+
+// queueRecords is an inline that queues see's statements for the records
+// under the tag.
+func queueRecords(tag string) store.Inline {
+	return store.Inline{Queue: func(_ context.Context, records []store.Record) ([]store.Statement, error) {
+		return queueSee(tag, nil, positions(records)...), nil
+	}}
+}
+
 // seeRecords is a projection's handler that records what it is passed
 // under the tag.
 func seeRecords(tag string) func(context.Context, *sql.Tx, []store.Record) error {
@@ -247,7 +267,7 @@ func events(id string, expected uint64, n int) store.Append {
 // append appends n events to the account with the id, after the version.
 func (e *env) append(id string, expected uint64, n int) []store.Record {
 	e.Helper()
-	records, err := e.s.Append(e.ctx, events(id, expected, n), none)
+	records, err := e.s.Append(e.ctx, events(id, expected, n), store.Inline{})
 	if err != nil || len(records) != n {
 		e.Fatalf("Append of %d events to %s after version %d = %v, %v", n, id, expected, records, err)
 	}
