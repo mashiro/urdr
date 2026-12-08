@@ -189,6 +189,42 @@ func TestListenTellsWhatChanged(t *testing.T) {
 	want(coord.NoticeAdvanced)
 }
 
+// A competing position committed after a round's read wins the CAS.
+func TestAdvanceRollsBackQueuedWritesWhenThePositionMoves(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	s := postgres.New(postgrestest.Pool(t))
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().ExecContext(ctx, `CREATE TABLE seen (position bigint PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	w := store.Write{Stream: store.StreamRef{Type: "account", ID: "1"}, Events: []store.NewEvent{{Case: "deposited", Data: []byte{1}}}}
+	if _, err := s.Append(ctx, store.Append{Writes: []store.Write{w}}, store.Inline{}); err != nil {
+		t.Fatal(err)
+	}
+	var applied bool
+	for !applied {
+		n, _, err := s.Advance(ctx, "p", 1, false, func(ctx context.Context, _ *sql.Tx, records []store.Record, _ *store.ProjectionVersion) ([]store.Statement, error) {
+			applied = true
+			pos := records[0].Position
+			// Commit from another connection between the read and the CAS.
+			_, err := s.DB().ExecContext(ctx, `INSERT INTO urdr_projections (name, tx_id, position)
+				SELECT 'p', tx_id, position FROM urdr_events WHERE position = $1`, pos)
+			return []store.Statement{{Query: `INSERT INTO seen VALUES ($1)`, Args: []any{pos}}}, err
+		})
+		if err != nil || n != 0 {
+			t.Fatalf("Advance = %d, %v, want zero events and no error", n, err)
+		}
+	}
+	var rows int
+	if err := s.DB().QueryRowContext(ctx, `SELECT count(*) FROM seen`).Scan(&rows); err != nil || rows != 0 {
+		t.Errorf("queued rows = %d, %v, want zero", rows, err)
+	}
+}
+
 // A round that waited for the projection's lock while its tables were
 // reset is passed the version the reset recorded, and reads from the
 // first event: its statements begin once the lock is held.
