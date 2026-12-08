@@ -11,9 +11,15 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/mashiro/urdr/coord"
+	"github.com/mashiro/urdr/internal/tracing"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -159,107 +165,97 @@ func (s *Store) SaveSnapshot(ctx context.Context, stream store.StreamRef, stateV
 
 // Append implements store.Store.
 //
-// It takes few statements, since each is a round trip: the streams' locks
-// in one, with the outcome's reservation, each stream's events inserted
-// with the check for its deletion, and the outcome's position recorded at
-// the end. The events are announced once the transaction commits.
+// It is one statement besides BEGIN, COMMIT and inline (urdr_append, in
+// schema.sql): the outcome's reservation, the check that no stream
+// written was deleted, and the events' insert, which fails when a
+// stream has moved on. The events' positions are reserved beforehand
+// (positions) and their time is the process's clock, so the statement
+// reads nothing back. It takes no lock of its own: Delete waits for the
+// appends that may not have seen the stream deleted. The events are
+// announced once the transaction commits.
 func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.Context, *sql.Tx, []store.Record) error) ([]store.Record, error) {
-	// Locked in one order whatever the command's order, so that two
+	n := 0
+	for _, w := range a.Writes {
+		n += len(w.Events)
+	}
+	var reserved []int64
+	if n > 0 {
+		var err error
+		if reserved, err = s.positions.take(ctx, s, n); err != nil {
+			return nil, err
+		}
+	}
+	// The records in the order of the writes, and their positions in that
+	// order too.
+	at := time.UnixMicro(time.Now().UnixMicro())
+	m := a.Metadata
+	records := make([]store.Record, 0, n)
+	streamTypes, streamIDs := make([]string, len(a.Writes)), make([]string, len(a.Writes))
+	versions := make([]store.StreamVersion, len(a.Writes))
+	for i, w := range a.Writes {
+		streamTypes[i], streamIDs[i] = w.Stream.Type, w.Stream.ID
+		versions[i] = store.StreamVersion{Stream: w.Stream, Version: w.Expected + uint64(len(w.Events))}
+		for j, e := range w.Events {
+			records = append(records, store.Record{Stream: w.Stream, Version: w.Expected + uint64(j) + 1,
+				Position: uint64(reserved[len(records)]), RecordedAt: at, Data: e.Data, Case: e.Case,
+				TraceContext: a.TraceContext, Metadata: m})
+		}
+	}
+	// Inserted in one order whatever the command's order, so that two
 	// commands on the same streams do not deadlock on each other's
-	// versions, and inserted in that order too.
-	order := make([]int, len(a.Writes))
+	// versions in the unique index: by stream, then version.
+	order := make([]int, n)
 	for i := range order {
 		order[i] = i
 	}
-	slices.SortFunc(order, func(i, j int) int {
-		return cmp.Or(cmp.Compare(a.Writes[i].Stream.Type, a.Writes[j].Stream.Type), cmp.Compare(a.Writes[i].Stream.ID, a.Writes[j].Stream.ID))
+	slices.SortStableFunc(order, func(i, j int) int {
+		return cmp.Or(cmp.Compare(records[i].Stream.Type, records[j].Stream.Type), cmp.Compare(records[i].Stream.ID, records[j].Stream.ID))
 	})
-	locks := make([]string, len(order))
-	notify := false
-	for i, w := range order {
-		locks[i] = streamLock(a.Writes[w].Stream)
-		notify = notify || len(a.Writes[w].Events) > 0
+	positions, types, ids := make([]int64, n), make([]string, n), make([]string, n)
+	eventVersions, cases, data := make([]int64, n), make([]string, n), make([][]byte, n)
+	for k, i := range order {
+		r := &records[i]
+		positions[k], types[k], ids[k] = int64(r.Position), r.Stream.Type, r.Stream.ID
+		eventVersions[k], cases[k], data[k] = int64(r.Version), r.Case, r.Data
 	}
-	versions := make([]store.StreamVersion, len(a.Writes))
-	for i, w := range a.Writes {
-		versions[i] = store.StreamVersion{Stream: w.Stream, Version: w.Expected + uint64(len(w.Events))}
+	// The outcome, recorded unless the key (NULL without one) is taken.
+	var key sql.NullString
+	var command string
+	var position int64
+	others := []byte("[]")
+	if a.Outcome != nil {
+		var err error
+		if others, err = encodeOthers(versions); err != nil {
+			return nil, err
+		}
+		key, command = sql.NullString{String: a.Outcome.Key, Valid: true}, a.Outcome.Command
+		if n > 0 {
+			position = int64(records[n-1].Position)
+		}
 	}
-	var records []store.Record
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		records = nil
-		// Shared with other appends, exclusive with Delete.
-		if a.Outcome == nil {
-			if _, err := tx.ExecContext(ctx, `
-				SELECT pg_advisory_xact_lock_shared(hashtextextended(l, 0)) FROM unnest($1::text[]) AS l`, locks); err != nil {
-				return err
-			}
-		} else {
-			// The outcome is reserved in the same statement, before any
-			// event: a concurrent repeat of the command waits here for
-			// this transaction, then finds the key taken. Its position is
-			// recorded once the events have one.
-			o := *a.Outcome
-			o.Streams = versions
-			args, err := reserveArgs(o, a.Retention)
-			if err != nil {
-				return err
-			}
-			var reserved bool
-			if err := tx.QueryRowContext(ctx, `
-				WITH reserved AS (`+reserveSQL+`),
-				locked AS (
-					SELECT pg_advisory_xact_lock_shared(hashtextextended(l, 0)) FROM unnest($10::text[]) AS l)
-				SELECT EXISTS (SELECT FROM reserved) FROM (SELECT count(*) FROM locked) AS done`,
-				append(args, locks)...).Scan(&reserved); err != nil {
-				return err
-			}
-			if !reserved {
-				return store.ErrDuplicateCommand
-			}
+	// READ COMMITTED whatever the database's default, so that the check
+	// for deleted streams sees what committed after the transaction took
+	// its id (urdr_append).
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	err = s.run(ctx, tx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `SELECT urdr_append($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+			$15, $16, $17, $18, $19, $20, $21, $22, $23)`,
+			key, versions[0].Stream.Type, versions[0].Stream.ID, command, int64(versions[0].Version), position, others,
+			a.Retention.Microseconds(),
+			streamTypes, streamIDs, positions, types, ids, eventVersions, cases, data,
+			at, a.TraceContext, m.Command, m.RunID, int64(m.CausedBy), m.CorrelationID, m.Actor)
+		if err != nil {
+			return appendError(err)
 		}
-		written := make([][]store.Record, len(a.Writes))
-		m := a.Metadata
-		for _, w := range order {
-			write := a.Writes[w]
-			if len(write.Events) == 0 {
-				// A statement of its own, after the lock: a statement sees
-				// what was committed when it began.
-				var deleted bool
-				if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM urdr_deleted WHERE stream_type = $1 AND stream_id = $2)`,
-					write.Stream.Type, write.Stream.ID).Scan(&deleted); err != nil {
-					return err
-				}
-				if deleted {
-					return store.ErrDeleted
-				}
-				continue
-			}
-			rs, err := insertEvents(ctx, tx, write, a.TraceContext, m)
-			if err != nil {
-				return err
-			}
-			written[w] = rs
-		}
-		var position uint64
-		for _, rs := range written {
-			for _, r := range rs {
-				records = append(records, r)
-				position = max(position, r.Position)
-			}
-		}
-		if notify {
+		if n > 0 {
 			if err := s.later(ctx, tx, coord.NoticeEvents); err != nil {
 				return err
 			}
 		}
-		if err := inline(ctx, tx, records); err != nil {
-			return err
-		}
-		if a.Outcome == nil || position == 0 {
-			return nil
-		}
-		_, err := tx.ExecContext(ctx, `UPDATE urdr_commands SET position = $2 WHERE key = $1`, a.Outcome.Key, int64(position))
-		return err
+		return inline(ctx, tx, records)
 	})
 	if err != nil {
 		return nil, err
@@ -267,85 +263,105 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 	return records, nil
 }
 
-// insertEvents inserts a write's events, unless its stream was deleted
-// (ErrDeleted), which the statement, after the lock's, sees: one event
-// with VALUES, several with one statement too, from arrays.
-func insertEvents(ctx context.Context, tx *sql.Tx, w store.Write, trace string, m store.Metadata) ([]store.Record, error) {
-	records := make([]store.Record, len(w.Events))
-	for i, e := range w.Events {
-		records[i] = store.Record{Stream: w.Stream, Version: w.Expected + uint64(i) + 1, Data: e.Data, Case: e.Case,
-			TraceContext: trace, Metadata: m}
-	}
-	var err error
-	if len(w.Events) == 1 {
-		r := &records[0]
-		err = tx.QueryRowContext(ctx, `
-			INSERT INTO urdr_events (stream_type, stream_id, version, event, data, trace_context,
-				command, run_id, caused_by, correlation_id, actor)
-			SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
-			WHERE NOT EXISTS (SELECT FROM urdr_deleted WHERE stream_type = $1 AND stream_id = $2)
-			RETURNING position, recorded_at`,
-			w.Stream.Type, w.Stream.ID, int64(r.Version), r.Case, r.Data, trace,
-			m.Command, m.RunID, int64(m.CausedBy), m.CorrelationID, m.Actor).Scan(&r.Position, &r.RecordedAt)
-	} else {
-		err = insertMany(ctx, tx, w, trace, m, records)
-	}
+// The SQLSTATEs urdr_append raises.
+const (
+	codeDeleted   = "UR001"
+	codeDuplicate = "UR002"
+)
+
+// appendError is the store's error for urdr_append's.
+func appendError(err error) error {
+	var pgErr *pgconn.PgError
 	switch {
+	case !errors.As(err, &pgErr):
+		return err
+	case pgErr.Code == codeDeleted:
+		return store.ErrDeleted
+	case pgErr.Code == codeDuplicate:
+		return store.ErrDuplicateCommand
 	case isUniqueViolation(err, "urdr_events_stream_version"):
-		return nil, store.ErrVersionConflict
-	case errors.Is(err, sql.ErrNoRows):
-		return nil, store.ErrDeleted
-	case err != nil:
-		return nil, err
+		return store.ErrVersionConflict
 	}
-	return records, nil
+	return err
 }
 
-// insertMany inserts the records' events in their order, setting each
-// one's position and when it was recorded; sql.ErrNoRows when the stream
-// was deleted.
-func insertMany(ctx context.Context, tx *sql.Tx, w store.Write, trace string, m store.Metadata, records []store.Record) error {
-	cases := make([]string, len(records))
-	data := make([][]byte, len(records))
-	for i, r := range records {
-		cases[i], data[i] = r.Case, r.Data
+// positions hands out the positions of the events the store appends,
+// reserved from urdr_events' identity sequence a block at a time, so that
+// an append knows its events' positions before it sends anything and
+// costs a statement only when a block is used up. The positions of one
+// block grow, and a later block's are above an earlier one's; those of
+// a block the process does not use (it stops, or an append fails) are
+// never used. A block holds more positions while appends use them up
+// within a second, and fewer when they last longer than ten.
+type positions struct {
+	mu    sync.Mutex
+	free  []int64
+	block int
+	last  time.Time
+}
+
+// The least and most positions a block holds.
+const (
+	minBlock = 8
+	maxBlock = 1024
+)
+
+// take returns n positions, growing, reserving a block first when fewer
+// are left.
+func (p *positions) take(ctx context.Context, s *Store, n int) ([]int64, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.free) < n {
+		now := time.Now()
+		switch {
+		case p.block == 0:
+			p.block = minBlock
+		case now.Sub(p.last) < time.Second:
+			p.block = min(p.block*2, maxBlock)
+		case now.Sub(p.last) > 10*time.Second:
+			p.block = max(p.block/2, minBlock)
+		}
+		more, err := s.reservePositions(ctx, max(p.block, n-len(p.free)))
+		if err != nil {
+			return nil, err
+		}
+		p.last = now
+		p.free = append(p.free, more...)
 	}
-	rows, err := tx.QueryContext(ctx, `
-		INSERT INTO urdr_events (stream_type, stream_id, version, event, data, trace_context,
-			command, run_id, caused_by, correlation_id, actor)
-		SELECT $1, $2, $3::bigint + e.i, e.event, e.data, $6, $7, $8, $9, $10, $11
-		FROM unnest($4::text[], $5::bytea[]) WITH ORDINALITY AS e(event, data, i)
-		WHERE NOT EXISTS (SELECT FROM urdr_deleted WHERE stream_type = $1 AND stream_id = $2)
-		ORDER BY e.i
-		RETURNING version, position, recorded_at`,
-		w.Stream.Type, w.Stream.ID, int64(w.Expected), cases, data, trace,
-		m.Command, m.RunID, int64(m.CausedBy), m.CorrelationID, m.Actor)
+	taken := p.free[:n:n]
+	p.free = p.free[n:]
+	return taken, nil
+}
+
+// reservePositions takes n positions from urdr_events' identity sequence,
+// in a span of its own (urdr.positions): the sequence's next values,
+// which grow, though another process's may come between them.
+func (s *Store) reservePositions(ctx context.Context, n int) (_ []int64, err error) {
+	ctx, span := s.tracer.Start(ctx, "urdr.positions", trace.WithAttributes(attribute.Int("urdr.positions", n)))
+	defer func() { tracing.End(span, err) }()
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT nextval(q.seq) FROM (SELECT pg_get_serial_sequence('urdr_events', 'position')::regclass AS seq) q
+		CROSS JOIN generate_series(1, $1)`, n)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	n := 0
+	out := make([]int64, 0, n)
 	for rows.Next() {
-		var version int64
-		var position uint64
-		var at time.Time
-		if err := rows.Scan(&version, &position, &at); err != nil {
-			return err
+		var p int64
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
 		}
-		i := int(uint64(version) - w.Expected - 1)
-		if i < 0 || i >= len(records) {
-			return fmt.Errorf("postgres: an insert returned version %d of %s", version, w.Stream)
-		}
-		records[i].Position, records[i].RecordedAt = position, at
-		n++
+		out = append(out, p)
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return nil, err
 	}
-	if n == 0 {
-		return sql.ErrNoRows
+	if len(out) != n {
+		return nil, fmt.Errorf("postgres: reserved %d positions, want %d", len(out), n)
 	}
-	return nil
+	slices.Sort(out)
+	return out, nil
 }
 
 // other is how a command's streams after its first are stored.
@@ -364,33 +380,38 @@ func encodeOthers(streams []store.StreamVersion) ([]byte, error) {
 	return json.Marshal(others)
 }
 
-// streamLock names a stream's advisory lock.
-func streamLock(ref store.StreamRef) string {
-	return "urdr:stream:" + strconv.Itoa(len(ref.Type)) + ":" + ref.Type + ref.ID
-}
-
-// Delete implements store.Store.
+// Delete implements store.Store, taking no lock that appends take, in
+// three steps. It first records the stream deleted, in a statement of
+// its own, unless a follower is behind already: every append statement
+// that begins after that fails (ErrDeleted). It then waits until every
+// transaction of the database that was running when that committed has
+// ended, since one may have been appending to the stream unaware
+// (awaitTransactions).
+// Last, in a transaction, it deletes the stream's events, their steps and
+// its snapshots, unless a follower has not passed an event appended
+// meanwhile: ErrBehind then leaves the stream recorded deleted with its
+// events, for a later Delete to delete once the followers have passed
+// them. A Delete that stops between the steps leaves the same, and so
+// does one that fails in the wait.
 func (s *Store) Delete(ctx context.Context, stream store.StreamRef, followers []string) error {
+	if behind, err := isBehind(ctx, s.db, stream, followers); err != nil || behind {
+		return cmp.Or(err, store.ErrBehind)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO urdr_deleted (stream_type, stream_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+		stream.Type, stream.ID); err != nil {
+		return err
+	}
+	if err := s.awaitTransactions(ctx); err != nil {
+		return err
+	}
 	return s.inTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, streamLock(stream)); err != nil {
-			return err
-		}
-		var behind bool
-		if err := tx.QueryRowContext(ctx, `
-			SELECT EXISTS (
-				SELECT FROM urdr_events e CROSS JOIN unnest($3::text[]) AS f(name)
-				LEFT JOIN urdr_projections p ON p.name = f.name
-				WHERE e.stream_type = $1 AND e.stream_id = $2
-				AND (p.name IS NULL OR (p.tx_id, p.position) < (e.tx_id, e.position)))`,
-			stream.Type, stream.ID, followers).Scan(&behind); err != nil {
-			return err
-		}
-		if behind {
-			return store.ErrBehind
+		if behind, err := isBehind(ctx, tx, stream, followers); err != nil || behind {
+			return cmp.Or(err, store.ErrBehind)
 		}
 		for _, q := range []string{
-			`INSERT INTO urdr_deleted (stream_type, stream_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-			`INSERT INTO urdr_gone (position, tx_id) SELECT position, tx_id FROM urdr_events WHERE stream_type = $1 AND stream_id = $2`,
+			// Another Delete of the stream may have got here first.
+			`INSERT INTO urdr_gone (position, tx_id) SELECT position, tx_id FROM urdr_events WHERE stream_type = $1 AND stream_id = $2
+				ON CONFLICT DO NOTHING`,
 			`DELETE FROM urdr_steps WHERE position IN (SELECT position FROM urdr_events WHERE stream_type = $1 AND stream_id = $2)`,
 			`DELETE FROM urdr_events WHERE stream_type = $1 AND stream_id = $2`,
 			`DELETE FROM urdr_snapshots WHERE stream_type = $1 AND stream_id = $2`,
@@ -401,6 +422,63 @@ func (s *Store) Delete(ctx context.Context, stream store.StreamRef, followers []
 		}
 		return nil
 	})
+}
+
+// isBehind reports whether one of the followers has not passed an event
+// of the stream.
+func isBehind(ctx context.Context, q querier, stream store.StreamRef, followers []string) (bool, error) {
+	var behind bool
+	err := q.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT FROM urdr_events e CROSS JOIN unnest($3::text[]) AS f(name)
+			LEFT JOIN urdr_projections p ON p.name = f.name
+			WHERE e.stream_type = $1 AND e.stream_id = $2
+			AND (p.name IS NULL OR (p.tx_id, p.position) < (e.tx_id, e.position)))`,
+		stream.Type, stream.ID, followers).Scan(&behind)
+	return behind, err
+}
+
+// awaitTransactions waits, in a span of its own (urdr.delete.wait), until
+// the transactions of the database that are running now have ended: the
+// running ones of the current snapshot whose session is on this database
+// (pg_stat_activity, which shows every role's transaction ids). An
+// append takes its transaction's id before it checks for deleted streams
+// (urdr_append), so one that did not see a stream recorded deleted before
+// this began is among them. It looks again after 1 ms, doubling up to
+// 100 ms, and waits for a long transaction too.
+func (s *Store) awaitTransactions(ctx context.Context) (err error) {
+	ctx, span := s.tracer.Start(ctx, "urdr.delete.wait")
+	polls := 0
+	defer func() {
+		span.SetAttributes(attribute.Int("urdr.polls", polls))
+		tracing.End(span, err)
+	}()
+	// The 32-bit ids pg_stat_activity shows are the snapshot's 64-bit ones
+	// without their epoch.
+	const running = `EXISTS (
+		SELECT FROM pg_stat_activity a JOIN pg_snapshot_xip(snap) x
+		ON a.backend_xid::text::bigint = x::text::bigint % 4294967296
+		WHERE a.datname = current_database())`
+	var snap string
+	var busy bool
+	polls++
+	if err := s.db.QueryRowContext(ctx, `SELECT snap::text, `+running+` FROM pg_current_snapshot() AS snap`).Scan(&snap, &busy); err != nil {
+		return err
+	}
+	for delay := time.Millisecond; busy; delay = min(2*delay, 100*time.Millisecond) {
+		t := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return ctx.Err()
+		case <-t.C:
+		}
+		polls++
+		if err := s.db.QueryRowContext(ctx, `SELECT `+running+` FROM CAST($1 AS pg_snapshot) AS snap`, snap).Scan(&busy); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Reject implements store.Store.

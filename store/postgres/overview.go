@@ -58,11 +58,16 @@ func (s *Store) RegistryData(ctx context.Context, entries []store.RegistryEntry)
 // Activity implements store.Store.
 func (s *Store) Activity(ctx context.Context, since time.Time, bucket time.Duration, limit int) (store.Activity, error) {
 	var a store.Activity
+	// The latest limit events are those after from. Positions skip the
+	// numbers that the processes reserved and did not use (Append), so
+	// from is not head - limit.
 	var head, from int64
-	if err := s.db.QueryRowContext(ctx, `SELECT coalesce(max(position), 0) FROM urdr_events`).Scan(&head); err != nil {
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT h.head, coalesce((SELECT min(position) FROM (SELECT position FROM urdr_events ORDER BY position DESC LIMIT $1) l), h.head + 1) - 1
+		FROM (SELECT coalesce(max(position), 0) AS head FROM urdr_events) h`, max(limit, 0)).Scan(&head, &from); err != nil {
 		return a, err
 	}
-	a.Head, from = uint64(head), head-int64(limit)
+	a.Head = uint64(head)
 	if err := s.db.QueryRowContext(ctx, `
 		SELECT coalesce((SELECT recorded_at >= $2 FROM urdr_events WHERE position <= $1 ORDER BY position DESC LIMIT 1), false)`,
 		from, since).Scan(&a.Partial); err != nil {

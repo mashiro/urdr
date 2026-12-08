@@ -238,6 +238,65 @@ UPDATE urdr_timers t SET tx_id = coalesce(
     (SELECT tx_id FROM urdr_gone WHERE position = t.position), '0')
 WHERE tx_id = '0';
 
+-- urdr_append is a command's append, in one statement so that it is one
+-- round trip, and so that what follows it in the transaction applies only
+-- when it succeeded: it fails with SQLSTATE UR002 when the command's key
+-- (p_key, NULL when the command has none) is recorded and not older than
+-- the retention (p_retention, in microseconds; 0 keeps every outcome),
+-- with UR001 when one of the streams written (p_stream_types, p_stream_ids,
+-- those with no event too) was deleted, and with a unique violation of
+-- urdr_events_stream_version when a stream has moved on. The events come
+-- with their positions, which the process reserved from the identity's
+-- sequence (nextval), and are inserted in the order given.
+CREATE OR REPLACE FUNCTION urdr_append(
+    p_key text, p_type text, p_id text, p_command text, p_version bigint, p_position bigint,
+    p_others jsonb, p_retention bigint,
+    p_stream_types text[], p_stream_ids text[],
+    p_positions bigint[], p_types text[], p_ids text[], p_versions bigint[], p_cases text[], p_data bytea[],
+    p_recorded_at timestamptz, p_trace_context text, p_command_name text, p_run_id text, p_caused_by bigint,
+    p_correlation_id text, p_actor text)
+RETURNS void LANGUAGE plpgsql
+-- Its statements' plans depend on no argument's value, and planning them
+-- for each call would cost more than running them.
+SET plan_cache_mode = force_generic_plan
+AS $$
+BEGIN
+    -- Each statement here sees what was committed when it began (the
+    -- transaction is READ COMMITTED). The transaction takes its id before
+    -- the check for deleted streams begins (the outcome's insert takes it
+    -- too), so that a Delete that records a stream deleted after that
+    -- check began finds this transaction running once it has committed,
+    -- and waits for it.
+    IF p_key IS NULL THEN
+        PERFORM pg_current_xact_id();
+    ELSE
+        -- Before any event: a concurrent repeat of the command waits here
+        -- for this transaction, then finds the key taken.
+        INSERT INTO urdr_commands AS c (key, stream_type, stream_id, command, version, position, rejection, others)
+        VALUES (p_key, p_type, p_id, p_command, p_version, p_position, NULL, p_others)
+        ON CONFLICT (key) DO UPDATE SET stream_type = excluded.stream_type, stream_id = excluded.stream_id,
+            command = excluded.command, version = excluded.version, position = excluded.position,
+            rejection = excluded.rejection, others = excluded.others, recorded_at = now()
+        WHERE p_retention > 0 AND c.recorded_at < now() - p_retention * interval '1 microsecond';
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'urdr: the command''s key is already recorded' USING ERRCODE = 'UR002';
+        END IF;
+    END IF;
+    IF EXISTS (SELECT FROM urdr_deleted d JOIN unnest(p_stream_types, p_stream_ids) AS s(stream_type, stream_id)
+               ON d.stream_type = s.stream_type AND d.stream_id = s.stream_id) THEN
+        RAISE EXCEPTION 'urdr: the stream was deleted' USING ERRCODE = 'UR001';
+    END IF;
+    INSERT INTO urdr_events (position, stream_type, stream_id, version, event, data, recorded_at, trace_context,
+        command, run_id, caused_by, correlation_id, actor)
+    OVERRIDING SYSTEM VALUE
+    SELECT e.position, e.stream_type, e.stream_id, e.version, e.event, e.data, p_recorded_at, p_trace_context,
+        p_command_name, p_run_id, p_caused_by, p_correlation_id, p_actor
+    FROM unnest(p_positions, p_types, p_ids, p_versions, p_cases, p_data)
+        WITH ORDINALITY AS e(position, stream_type, stream_id, version, event, data, i)
+    ORDER BY e.i;
+END
+$$;
+
 -- The digest of this file, recorded once it ran, so that Migrate runs it
 -- again only when it changed.
 CREATE TABLE IF NOT EXISTS urdr_schema (
