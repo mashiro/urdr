@@ -201,7 +201,7 @@ The `otelop-inspect` agent skill in
 | `mise run test [packages]` | Runs the tests, once: each adapter's with its contract's tests (`store/storetest`, `coord/coordtest`, `publish/publishtest`) on PostgreSQL, SQLite, MySQL and Redis, and the `urdr` package's, in `tests/`, on the PostgreSQL adapter; writes the runs' coverage of urdr's code (generated code, examples and the contracts' tests left out) to `coverage.out` and prints the total; `go tool cover -html=coverage.out` shows it by line |
 | `mise run test:redis` | Only the part of `test` that needs Redis: `coord/redis`'s and `publish/redis`'s tests |
 | `mise run bench [flags]` | Runs the benchmarks in `tests/bench_test.go` on the PostgreSQL that `db:up` starts and on SQLite (not part of `check`); flags go to `go test`, e.g. `-bench=Execute -count=6` |
-| `mise run load [postgres\|sqlite] [flags]` | Starts the example on a fresh database of that PostgreSQL and on SQLite (or the one named) and load-tests it over HTTP with k6 (`tests/load/cart.js`; not part of `check`); flags go to `k6 run`, e.g. `-e VUS=1,16 -e DURATION=1m` |
+| `mise run load [postgres\|sqlite] [flags]` | Starts the example on a fresh database of that PostgreSQL and on SQLite (or the one named) and load-tests it over HTTP with k6 (`tests/load/cart.js`; not part of `check`); flags go to `k6 run`, e.g. `-e VUS=1,16 -e DURATION=1m`. Disables telemetry by default; set `OTEL_SDK_DISABLED=false` with `otelop` running to capture traces and metrics for measurement |
 | `mise run crash [rounds]` | Kills the application again and again (50 times by default) while it runs commands, reactions and timers, on that PostgreSQL (both adapters), on SQLite and on MySQL, then checks that nothing was lost or done twice (`tests/crash_load_test.go`; not part of `check`) |
 | `mise run gen` | Writes `examples/starter` from `urdr new`'s templates, and generates the Go code from the protos (`buf generate`; the plugins run locally with `go tool`) |
 | `mise run gen:check` | Fails if the generated code is not what the protos generate, or `examples/starter` not what `urdr new` writes |
@@ -232,6 +232,11 @@ curl -H 'Content-Type: application/json' \
 Without the `OTEL_*_EXPORTER=none` variables it sends traces, metrics and
 logs over OTLP to `OTEL_EXPORTER_OTLP_ENDPOINT`; `otelop start` runs
 otelop on the default OTLP ports and shows them at http://127.0.0.1:4319/.
+To inspect spans, database statements and latency breakdowns during a load
+test, start `otelop` and run `OTEL_SDK_DISABLED=false mise run load postgres
+-e VUS=1 -e DURATION=5s`, then query the recorded telemetry with `otelop
+query` or open the web UI; keep telemetry disabled when measuring raw
+throughput.
 Its admin server serves the web console at http://127.0.0.1:9090/.
 `admin.Serve` serves the same console from the database alone, while the
 application runs or not, in a small command of the application's own
