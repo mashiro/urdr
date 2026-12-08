@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/mashiro/urdr/store"
@@ -115,6 +116,29 @@ var overviewTests = map[string]func(*env){
 		// Events stored before the time are not counted.
 		if a, err := e.s.Activity(e.ctx, time.Now().Add(time.Hour), time.Minute, 100); err != nil || len(a.Counts) != 0 || a.Head != head {
 			e.Errorf("activity since a time after every event = %+v, %v; want no counts, the head all the same", a, err)
+		}
+	},
+
+	// The latest events are counted whichever process appended them, and
+	// whatever positions they have.
+	"ActivityCountsTheLatestEventsOfEveryProcess": func(e *env) {
+		stores := e.processes(2)
+		for i := range 6 {
+			if _, err := stores[i%2].Append(e.ctx, events(fmt.Sprint(i), 0, 1), none); err != nil {
+				e.Fatal(err)
+			}
+		}
+		e.readable(6)
+		a, err := e.s.Activity(e.ctx, time.Now().Add(-time.Hour), 2*time.Hour, 4)
+		if err != nil {
+			e.Fatalf("Activity: %v", err)
+		}
+		total := 0
+		for _, c := range a.Counts {
+			total += c.Count
+		}
+		if total != 4 || !a.Partial {
+			e.Errorf("activity among the latest 4 = %+v, want 4 events counted, partial", a)
 		}
 	},
 }

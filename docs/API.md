@@ -928,6 +928,17 @@ nothing, until every background projection and reactor has passed the
 stream's last event; subscribers are not waited for. To archive a stream
 instead, read its `History` into cold storage, then delete it.
 
+Commands take no lock that `Delete` waits for. On PostgreSQL `Delete`
+records the stream deleted first, so that every command that appends
+from then on is refused, then waits for the transactions of the
+database that were running, and then deletes the events. When one of
+those commands appended to the stream, a projection or reactor may not
+have passed its event: `Delete` is then `FailedPrecondition` with the
+stream already refusing commands and its events kept, and called again
+once they have passed it, deletes them. A `Delete` that fails or stops
+in the middle leaves the same (OPERATIONS.md §1). The other adapters
+hold appends back while they delete.
+
 ## 6. Reacting to events
 
 A reactor runs in the background like a background projection, but for
@@ -1627,6 +1638,8 @@ long as the process.
 | `urdr.migrate` | `App.Migrate`, in the span it was called in; the builds of new projections' tables, and a `urdr.seed` for each reactor, which places one that is new, are its children | |
 | `urdr.rebuild <projection>` | `Rebuild`, or `Migrate` building the tables: emptying them and, for an inline projection, applying every event. A child of what asked for it (a request, `urdr.migrate`) | `urdr.projection` |
 | `urdr.delete <stream type>` | `Stream.Delete`, in the span it was called in | `urdr.stream` |
+| `urdr.delete.wait` | `store/postgres`'s `Delete` waiting, once it recorded the stream deleted, for the transactions of the database that were running then: its looks at them. A child of `urdr.delete` | `urdr.polls` (looks at the database) |
+| `urdr.positions` | `store/postgres` reserving a block of positions for the events its process appends, one statement every so many events (up to 1024). A child of the command whose append needed them | `urdr.positions` (how many) |
 | `urdr.retry <name>`, `urdr.skip <name>`, `urdr.resume <name>`, `urdr.pause <reactor>` | `Retry`, `SkipFailed`, `Resume` (a projection's, or a paused reactor's or relay's) and `Pause`, in the span they were called in; a reactor giving up on an event after `WithGiveUpAfter` is a `urdr.skip` that is a trace of its own | `urdr.projection` or `urdr.reactor`; `urdr.position` (not `urdr.resume` or `urdr.pause`); `urdr.partition` on the `urdr.skip` of a reactor with partitions, once the failing one is found |
 | `urdr.report <name>` | recording that a projection or reactor partition fails on an event | `urdr.projection`, or `urdr.reactor` and `urdr.partition`; `urdr.position`, `urdr.stopped` |
 | `urdr.backoff <name>` | a projection or reactor partition waiting before it tries an event again, with its looks at whether the event was skipped meanwhile | `urdr.projection`, or `urdr.reactor` and `urdr.partition`; `urdr.position`, `urdr.backoff` (seconds) |
@@ -2821,11 +2834,20 @@ it: `store/sql` does, for a `Dialect` ("The default adapter" below).
 - Store the trace context a command and a schedule carry, and give it back
   with the events and the due commands.
 - In one transaction: check the expected version, append events (assigning
-  versions and global positions), record the command id and its result,
+  versions and global positions, which grow within a stream's events of
+  one append), record the command id and its result,
   and give the transaction to inline projections (with no event too, for
   `ExecuteWith`); a version mismatch is a
   distinct error so the command can be re-decided, and a unique violation
-  is recognised so it maps to `AlreadyExists`.
+  is recognised so it maps to `AlreadyExists`. A refused append stores
+  nothing.
+- Delete a stream so that no append that has not committed when `Delete`
+  returns leaves an event of it: by holding appends back (`store/sql`,
+  `store/sqlite`), or, as `store/postgres` does, by recording the stream
+  deleted, which every append that begins after sees, then waiting for
+  the transactions running then before deleting the events, which may
+  leave the stream deleted with its events (`ErrBehind`) for a later
+  `Delete`.
 - Look up a command id's recorded result.
 - Read the latest events in the order a projection reads them, so that
   reading after the last of them misses none.
@@ -2987,7 +3009,8 @@ not given are skipped. `TestStore` runs one subtest for each thing the
 contract says, grouped by component
 (`go test -run 'TestStore/Timers/TheLastTimerChangeWins'`): versions that
 are compared and set and concurrent appends of which one wins, command
-outcomes recorded once, the log's order, a late commit that is not passed
+outcomes recorded once, a `Delete` after which no append in progress
+leaves an event, the log's order, a late commit that is not passed
 over, positions that move only forward, failures, retries and skips,
 a reaction's steps of which the first recorded stays, also when several
 are recorded at once, and which are forgotten with the reactor's
@@ -3153,6 +3176,34 @@ reads it in a statement of its own, which is no round trip there. The
 application checks the version before the handlers run, so a process
 with another version of the projection than the database's still
 applies nothing.
+
+A command's append on PostgreSQL is one statement besides `BEGIN`,
+`COMMIT` and its inline projections': a call of `urdr_append`, a
+PL/pgSQL function `Migrate` creates, which reserves the outcome under
+the command's id, checks that none of the command's streams was
+deleted, those it appends nothing to too, and inserts the events. It
+fails, so that nothing after it in the transaction applies, with
+SQLSTATE `UR002` for an id already recorded, `UR001` for a deleted
+stream, and a unique violation of `urdr_events_stream_version` for a
+stream that moved on; `Append` returns them as `ErrDuplicateCommand`,
+`ErrDeleted` and `ErrVersionConflict`. It reads nothing back: the
+process reserves the events' positions beforehand from the identity
+sequence of `urdr_events.position`, a block at a time (from 8 up to
+1024, larger while appends use a block up within a second), and gives
+them in the order of the command's streams and events, and the time the
+events were recorded is the process's clock. So positions skip the
+numbers a process reserved and did not use, and the processes' events
+interleave out of the positions' order, which readers do not count on:
+they read in transaction id order. A role that appends without owning
+urdr's tables needs `USAGE` on that sequence
+(`pg_get_serial_sequence('urdr_events', 'position')`). The append takes no lock: the events
+are inserted in the order of their streams, so two commands on the same
+streams wait for each other's versions without a deadlock, and `Delete`
+records the stream deleted before it waits for the transactions
+running, each of which took its transaction id before it checked for
+deleted streams. Its transaction is `READ COMMITTED`, whatever the
+database's default, so that the check sees what committed after the
+transaction took its id.
 
 Tests: package `coord/coordtest` tests a Signal and Leases, the
 adapters' own or another service's: `coordtest.TestSignal(t,

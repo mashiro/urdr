@@ -369,7 +369,11 @@ func (s *Stream[S, E]) StateAt(ctx context.Context, id string, version uint64) (
 // event that makes them remove the stream's rows (e.g. CartClosed). Delete
 // is FailedPrecondition, deleting nothing, until every background
 // projection and reactor has passed the stream's last event; subscribers
-// that have not are not waited for and miss the events.
+// that have not are not waited for and miss the events. On PostgreSQL,
+// Delete waits for the commands running as it begins; when one of them
+// appended to the stream, the stream may be left refusing commands with
+// its events (FailedPrecondition too), which Delete called again deletes
+// once the projections and reactors have passed them.
 func (s *Stream[S, E]) Delete(ctx context.Context, id string) error {
 	var followers []string
 	for _, b := range s.app.background {

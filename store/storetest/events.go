@@ -381,6 +381,9 @@ var eventsTests = map[string]func(*env){
 		if records[0].Stream != ref("z") || records[0].Version != 1 || records[1].Stream != ref("b") || records[1].Version != 2 || records[2].Version != 3 {
 			e.Errorf("records = %+v, want z's event then b's two, in the order of the writes", records)
 		}
+		if records[1].Position >= records[2].Position {
+			e.Errorf("the positions of a write's events, %d and %d, do not grow", records[1].Position, records[2].Position)
+		}
 		// A write with no event appends nothing and still checks the
 		// stream.
 		none2 := store.Append{Writes: []store.Write{{Stream: ref("z"), Expected: 1}}}
@@ -801,6 +804,101 @@ var eventsTests = map[string]func(*env){
 		// Deleting again is nothing new.
 		if err := e.s.Delete(e.ctx, ref("1"), []string{"ledger"}); err != nil {
 			e.Errorf("Delete again: %v", err)
+		}
+	},
+
+	// An append that has not committed when Delete begins is either
+	// deleted with the stream or refused: no event is left once Delete
+	// has succeeded.
+	"DeleteWaitsForAnAppendInProgress": func(e *env) {
+		e.append("1", 0, 1)
+		inserted, release := make(chan struct{}), make(chan struct{})
+		appended := make(chan error, 1)
+		go func() {
+			_, err := e.s.Append(e.ctx, events("1", 1, 2), func(context.Context, *sql.Tx, []store.Record) error {
+				close(inserted)
+				<-release
+				return nil
+			})
+			appended <- err
+		}()
+		<-inserted
+		deleted := make(chan error, 1)
+		go func() { deleted <- e.s.Delete(e.ctx, ref("1"), nil) }()
+		select {
+		case err := <-deleted:
+			// An adapter whose Delete waits for no append in progress
+			// may only have refused it.
+			if err != nil {
+				e.Fatalf("Delete during an append = %v", err)
+			}
+			close(release)
+		case <-time.After(quiet):
+			close(release)
+			if err := <-deleted; err != nil {
+				e.Fatalf("Delete: %v", err)
+			}
+		}
+		if err := <-appended; err != nil && !errors.Is(err, store.ErrDeleted) {
+			e.Errorf("the append in progress = %v, want it stored or ErrDeleted", err)
+		}
+		if got, err := store.Collect(e.s.Load(e.ctx, ref("1"), store.Range{})); err != nil || len(got) != 0 {
+			e.Errorf("after Delete the stream has %d events, %v; want none", len(got), err)
+		}
+		if _, err := e.s.Append(e.ctx, events("1", 3, 1), none); !errors.Is(err, store.ErrDeleted) {
+			e.Errorf("Append after Delete = %v, want ErrDeleted", err)
+		}
+	},
+
+	// Of appends racing a Delete, none leaves an event behind once Delete
+	// has succeeded, and none succeeds after it.
+	"DeleteRacingAppendsLeavesNoEvent": func(e *env) {
+		const writers = 4
+		stores := e.processes(2)
+		var wg sync.WaitGroup
+		errs := make(chan error, writers)
+		for i := range writers {
+			wg.Go(func() {
+				s := stores[i%len(stores)]
+				for {
+					rs, err := store.Collect(s.Load(e.ctx, ref("1"), store.Range{Newest: true, Limit: 1}))
+					if err != nil {
+						errs <- err
+						return
+					}
+					var version uint64
+					if len(rs) > 0 {
+						version = rs[0].Version
+					}
+					_, err = s.Append(e.ctx, events("1", version, 1), none)
+					switch {
+					case errors.Is(err, store.ErrDeleted):
+						return
+					case err != nil && !errors.Is(err, store.ErrVersionConflict):
+						errs <- err
+						return
+					}
+				}
+			})
+		}
+		e.eventually("the writers append", func() bool {
+			rs, err := store.Collect(e.s.Load(e.ctx, ref("1"), store.Range{}))
+			return err == nil && len(rs) >= 10
+		})
+		if err := e.s.Delete(e.ctx, ref("1"), nil); err != nil {
+			e.Fatalf("Delete: %v", err)
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			e.Errorf("a writer: %v", err)
+		}
+		if got, err := store.Collect(e.s.Load(e.ctx, ref("1"), store.Range{})); err != nil || len(got) != 0 {
+			e.Errorf("after Delete the stream has %d events, %v; want none", len(got), err)
+		}
+		rest, _, err := e.s.ReadAfter(e.ctx, 0, 1000)
+		if err != nil || len(rest) != 0 {
+			e.Errorf("ReadAfter after Delete = %d events, %v; want none", len(rest), err)
 		}
 	},
 }

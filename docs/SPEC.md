@@ -137,7 +137,13 @@ the background work has caught up.
 - **Deleting a stream**: a stream's events and snapshots can be deleted
   for good, once every background projection and reactor has passed them;
   its id is not reused. Projections learn of it from an event the
-  application appends first.
+  application appends first. Deleting takes no lock that commands take:
+  on PostgreSQL it records the stream deleted, which every command that
+  appends from then on sees and is refused by, waits for the commands
+  that were running, and then deletes the events. A command among those
+  that appended to the stream can leave a projection behind again: the
+  stream then stays deleted with its events until a later `Delete`,
+  once the projections have passed them.
 - **Personal data** (a user asks to be forgotten, but their name is inside
   stored events) is the application's to design: it encrypts the fields it
   chooses itself, and a field that can be deleted is modelled as optional.

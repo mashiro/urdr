@@ -112,14 +112,22 @@ type Events interface {
 	// on), passes the transaction and the appended records (none when the
 	// writes have no event) to inline, and
 	// records the outcome's versions and position. It returns the appended
-	// records, in the order of the writes.
+	// records, in the order of the writes; the positions of a write's
+	// events grow in its order. A refused append stores nothing.
 	Append(ctx context.Context, a Append, inline func(context.Context, *sql.Tx, []Record) error) ([]Record, error)
 
-	// Delete, in one transaction: deletes a stream's events and snapshots
-	// and the steps recorded for its events (Steps), and records that it
-	// was deleted, so that Append refuses it from then on (ErrDeleted). It
-	// is ErrBehind, with nothing deleted, while one of the named
-	// projections or reactors has not passed the stream's last event.
+	// Delete deletes a stream's events and snapshots and the steps
+	// recorded for its events (Steps), and records that it was deleted, so
+	// that Append refuses it from then on (ErrDeleted); no append that
+	// has not committed when Delete returns leaves an event of the stream.
+	// It is ErrBehind while one of the named projections or reactors has
+	// not passed the stream's last event: with nothing changed when one
+	// had not when Delete began, and otherwise (an event appended while
+	// Delete ran, on an adapter that does not hold appends back) with the
+	// stream recorded deleted and its events kept, which a later Delete
+	// deletes once they are passed. An adapter may record the stream
+	// deleted before it deletes the events, in another transaction: a
+	// Delete that fails or stops between the two leaves the same.
 	// Deleting a stream with no events records it all the same.
 	Delete(ctx context.Context, stream StreamRef, followers []string) error
 

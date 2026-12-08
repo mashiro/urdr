@@ -49,6 +49,8 @@ type Store struct {
 	leaser *relay.Leaser
 	// tracer starts the store's spans (Trace).
 	tracer *tracing.Tracer
+	// positions are the positions reserved for the events Append appends.
+	positions positions
 }
 
 var _ store.Store = (*Store)(nil)
