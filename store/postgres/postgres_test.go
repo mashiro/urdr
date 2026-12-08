@@ -175,7 +175,9 @@ func TestListenTellsWhatChanged(t *testing.T) {
 	// A transaction running elsewhere on the server can hold the event back
 	// for a moment.
 	for {
-		n, _, err := s.Advance(ctx, "p", 10, false, func(context.Context, *sql.Tx, []store.Record, *store.ProjectionVersion) error { return nil })
+		n, _, err := s.Advance(ctx, "p", 10, false, func(context.Context, *sql.Tx, []store.Record, *store.ProjectionVersion) ([]store.Statement, error) {
+			return nil, nil
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -213,11 +215,11 @@ func TestAdvanceReadsTheVersionRecordedWhileItWaited(t *testing.T) {
 	// Past the first event, with the first version. A transaction running
 	// elsewhere on the server can hold the event back for a moment.
 	for {
-		n, _, err := s.Advance(ctx, "p", 1, true, func(_ context.Context, _ *sql.Tx, _ []store.Record, v *store.ProjectionVersion) error {
+		n, _, err := s.Advance(ctx, "p", 1, true, func(_ context.Context, _ *sql.Tx, _ []store.Record, v *store.ProjectionVersion) ([]store.Statement, error) {
 			if v == nil || v.Version != 1 {
-				return fmt.Errorf("the round was passed the version %+v, want 1", v)
+				return nil, fmt.Errorf("the round was passed the version %+v, want 1", v)
 			}
-			return nil
+			return nil, nil
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -255,9 +257,9 @@ func TestAdvanceReadsTheVersionRecordedWhileItWaited(t *testing.T) {
 	done := make(chan advanced, 1)
 	go func() {
 		var a advanced
-		a.n, _, a.err = s.Advance(ctx, "p", 10, true, func(_ context.Context, _ *sql.Tx, records []store.Record, v *store.ProjectionVersion) error {
+		a.n, _, a.err = s.Advance(ctx, "p", 10, true, func(_ context.Context, _ *sql.Tx, records []store.Record, v *store.ProjectionVersion) ([]store.Statement, error) {
 			a.version, a.first = v, records[0].Position
-			return nil
+			return nil, nil
 		})
 		done <- a
 	}()
@@ -639,9 +641,9 @@ func TestEventsAreReadInTransactionIDOrderWhenTheIDsGainADigit(t *testing.T) {
 	// over for good.
 	var projected, reacted, replayed []uint64
 	for {
-		n, _, err := s.Advance(ctx, "projection", 3, false, func(_ context.Context, _ *sql.Tx, records []store.Record, _ *store.ProjectionVersion) error {
+		n, _, err := s.Advance(ctx, "projection", 3, false, func(_ context.Context, _ *sql.Tx, records []store.Record, _ *store.ProjectionVersion) ([]store.Statement, error) {
 			projected = append(projected, positions(records)...)
-			return nil
+			return nil, nil
 		})
 		if err != nil {
 			t.Fatal(err)

@@ -125,7 +125,7 @@ func (e *Engine) advance(ctx context.Context, name string, limit int, versioned 
 			r.end(recorded)
 		}
 	}()
-	n, held, err = e.Store.Advance(ctx, name, limit, versioned, func(ctx context.Context, tx *sql.Tx, records []store.Record, version *store.ProjectionVersion) error {
+	n, held, err = e.Store.Advance(ctx, name, limit, versioned, func(ctx context.Context, tx *sql.Tx, records []store.Record, version *store.ProjectionVersion) ([]store.Statement, error) {
 		if r != nil {
 			r.end(false)
 		}

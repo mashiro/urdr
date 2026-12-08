@@ -263,6 +263,17 @@ func (hs handlers) apply(ctx context.Context, tx *sql.Tx, run []store.Record) er
 	return nil
 }
 
+// allQueued reports whether every handler, of every stream type, queues
+// its statements.
+func (hs handlers) allQueued() bool {
+	for t := range hs {
+		if !hs.queued(t) {
+			return false
+		}
+	}
+	return true
+}
+
 // queue runs the handlers of a run's stream type on it, which all queue
 // their statements, on w.
 func (hs handlers) queue(ctx context.Context, w *Writes, run []store.Record) error {
@@ -804,26 +815,46 @@ func (p *Background) resumedFrom(ctx context.Context, stopped store.Failure) boo
 }
 
 // apply is the projection's store.AdvanceFunc: version is the version of
-// its tables the round read.
-func (p *Background) apply(ctx context.Context, tx *sql.Tx, records []store.Record, version *store.ProjectionVersion) error {
+// its tables the round read. When every handler of the projection queues
+// its statements, it returns them all, for the adapter to send with the
+// round's position; a statement that fails names its run as the handler's
+// error would. Otherwise each run's statements run in the transaction
+// once its handlers have returned, in order with the OnTx handlers'.
+func (p *Background) apply(ctx context.Context, tx *sql.Tx, records []store.Record, version *store.ProjectionVersion) ([]store.Statement, error) {
 	if err := p.tables.holds(version); err != nil {
-		return err
+		return nil, err
 	}
+	queued := p.handlers.allQueued()
+	var w Writes
 	for i, run := range p.handlers.runs(records) {
-		if err := p.project(ctx, tx, run); err != nil {
-			r := run[0]
-			ae := engine.ApplyError{Index: i, Position: r.Position, Err: fmt.Errorf("projection %s at position %d (%s version %d): %w", p.name, r.Position, r.Stream, r.Version, err)}
-			if len(run) > 1 {
-				// The records the run spans, those of stream types the
-				// projection does not handle too.
-				last := run[len(run)-1].Position
-				ae.Run = slices.IndexFunc(records[i:], func(r store.Record) bool { return r.Position == last }) + 1
-				ae.Err = fmt.Errorf("projection %s at a run of %d events from position %d (%s version %d): %w", p.name, len(run), r.Position, r.Stream, r.Version, err)
-			}
-			return ae
+		failed := func(err error) error { return p.applyError(records, i, run, err) }
+		var err error
+		if queued {
+			w.fail = failed
+			err = p.project(ctx, run, func(ctx context.Context) error { return p.handlers.queue(ctx, &w, run) })
+		} else {
+			err = p.project(ctx, run, func(ctx context.Context) error { return p.handlers.apply(ctx, tx, run) })
+		}
+		if err != nil {
+			return nil, failed(err)
 		}
 	}
-	return nil
+	return w.stmts, nil
+}
+
+// applyError is the error of the run of the records from index i failing
+// with err.
+func (p *Background) applyError(records []store.Record, i int, run []store.Record, err error) error {
+	r := run[0]
+	ae := engine.ApplyError{Index: i, Position: r.Position, Err: fmt.Errorf("projection %s at position %d (%s version %d): %w", p.name, r.Position, r.Stream, r.Version, err)}
+	if len(run) > 1 {
+		// The records the run spans, those of stream types the
+		// projection does not handle too.
+		last := run[len(run)-1].Position
+		ae.Run = slices.IndexFunc(records[i:], func(r store.Record) bool { return r.Position == last }) + 1
+		ae.Err = fmt.Errorf("projection %s at a run of %d events from position %d (%s version %d): %w", p.name, len(run), r.Position, r.Stream, r.Version, err)
+	}
+	return ae
 }
 
 // Resume restarts the projection after it stopped on an event, in every
@@ -958,17 +989,18 @@ func (p *Background) Retry(ctx context.Context, position uint64) error {
 		if len(p.handlers[r.Stream.Type]) == 0 {
 			return nil
 		}
-		if err := p.project(ctx, tx, []store.Record{r}); err != nil {
+		run := []store.Record{r}
+		if err := p.project(ctx, run, func(ctx context.Context) error { return p.handlers.apply(ctx, tx, run) }); err != nil {
 			return engine.ApplyError{Position: r.Position, Err: err}
 		}
 		return nil
 	})
 }
 
-// project applies a run of events, in the trace of the command that
-// appended the first; a span of several events links to the commands of
-// the others.
-func (p *Background) project(ctx context.Context, tx *sql.Tx, run []store.Record) (err error) {
+// project applies a run of events with apply, in the trace of the
+// command that appended the first; a span of several events links to the
+// commands of the others.
+func (p *Background) project(ctx context.Context, run []store.Record, apply func(context.Context) error) (err error) {
 	r := run[0]
 	attrs := []attribute.KeyValue{attribute.String("urdr.projection", p.name), streamAttr(r.Stream.String()), eventAttr(r),
 		attribute.Int64("urdr.position", int64(r.Position))}
@@ -998,7 +1030,7 @@ func (p *Background) project(ctx context.Context, tx *sql.Tx, run []store.Record
 		}
 		span.End()
 	}()
-	return p.handlers.apply(ctx, tx, run)
+	return apply(ctx)
 }
 
 // Skipped is an event a background projection or a reactor gave up on.

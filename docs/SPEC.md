@@ -162,9 +162,12 @@ the background work has caught up.
   returned, so that a command costs no more than the same writes made by
   hand: on PostgreSQL the command's events and its inline projections'
   statements go to the database together and are answered together, one
-  round trip for the whole command. A handler that must read in the
-  transaction is given it instead, and then a command on its stream type
-  waits for the answer of each statement.
+  round trip for the whole command. A background projection's round
+  sends the statements its handlers queued for its events together with
+  the statement that records its position, in its transaction. A handler
+  that must read in the transaction is given it instead, and then a
+  command on its stream type, or a round of its projection, waits for
+  the answer of each statement.
 - **Changing a read model**: a projection names the version of its tables.
   When the application starts with a projection that is new, or whose
   version is higher than the one recorded, its tables are created again

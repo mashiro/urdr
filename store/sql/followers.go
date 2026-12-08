@@ -86,7 +86,12 @@ func (s *Store) advance(ctx context.Context, projection string, limit int, versi
 		if n == 0 {
 			return nil
 		}
-		if err := apply(ctx, tx, records, version); err != nil {
+		stmts, err := apply(ctx, tx, records, version)
+		if err != nil {
+			return err
+		}
+		round.Statements(len(stmts))
+		if err := store.Exec(ctx, tx, stmts); err != nil {
 			return err
 		}
 		resumed, err := s.setFollower(ctx, tx, projection, from, seqs[n-1], records[n-1].Position)

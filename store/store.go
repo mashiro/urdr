@@ -172,15 +172,18 @@ type Log interface {
 type Followers interface {
 	// Advance, in one transaction and exclusively for the projection: reads
 	// up to limit events after the projection's position, passes them to
-	// apply, and records the new position. It never passes over an event
-	// whose transaction has not committed, so no event is skipped. With
-	// versioned, apply is also passed the version of the projection's
-	// tables as ProjectionVersion would return it in the transaction, so
-	// that checking it costs the round no statement of its own. It
-	// returns how many events it read, and whether committed events are
-	// held back until an older transaction ends (which Listen may not
-	// announce); an error from apply is returned as is, with nothing
-	// recorded. It returns events read and no error only once its
+	// apply, runs the statements apply returns, in order, and records the
+	// new position. It never passes over an event whose transaction has
+	// not committed, so no event is skipped. With versioned, apply is
+	// also passed the version of the projection's tables as
+	// ProjectionVersion would return it in the transaction, so that
+	// checking it costs the round no statement of its own. An adapter may
+	// send the statements and what records the position together, without
+	// waiting for each one's answer. It returns how many events it read,
+	// and whether committed events are held back until an older
+	// transaction ends (which Listen may not announce); an error from
+	// apply, or a statement's as its Err makes it, is returned as is,
+	// with nothing recorded and none of the statements applied. It returns events read and no error only once its
 	// transaction committed, with the projection past the events it
 	// passed to apply: when another process recorded them first, or
 	// whether it committed is not known, it returns none read or an
@@ -569,11 +572,13 @@ type Notices interface {
 // done, and repeating them is what recording avoids.
 const RecordTimeout = 5 * time.Second
 
-// AdvanceFunc applies the events Advance read, in its transaction.
-// version is the version of the projection's tables recorded
-// (SetProjectionVersion), or nil when none is; it is nil too when
-// Advance was not asked for it.
-type AdvanceFunc func(ctx context.Context, tx *sql.Tx, records []Record, version *ProjectionVersion) error
+// AdvanceFunc applies the events Advance read, in its transaction: what
+// it runs itself in tx, and the statements it returns (nil for none),
+// which Advance runs after it, in order, in the transaction, before it
+// records the position. version is the version of the projection's
+// tables recorded (SetProjectionVersion), or nil when none is; it is nil
+// too when Advance was not asked for it.
+type AdvanceFunc func(ctx context.Context, tx *sql.Tx, records []Record, version *ProjectionVersion) ([]Statement, error)
 
 // ReactFunc reacts to events read by React, returning how many of them it is
 // done with and what to write for them, or nil when there is nothing; with
@@ -1052,17 +1057,18 @@ func (in Inline) Run(ctx context.Context, tx *sql.Tx, records []Record) error {
 	return nil
 }
 
-// Statement is a statement an inline projection queued: SQL in the
-// database's dialect, with its arguments as database/sql takes them.
+// Statement is a statement a projection queued: SQL in the database's
+// dialect, with its arguments as database/sql takes them.
 type Statement struct {
 	Query string
 	Args  []any
-	// Fail, when not nil, makes the error Append returns of the
-	// statement's, e.g. naming the projection that queued it.
+	// Fail, when not nil, makes the error Append or Advance returns of
+	// the statement's, e.g. naming the projection and the event that
+	// queued it.
 	Fail func(error) error
 }
 
-// Err is the error Append returns for the statement's error.
+// Err is the error Append or Advance returns for the statement's error.
 func (s Statement) Err(err error) error {
 	if s.Fail == nil {
 		return err

@@ -75,7 +75,10 @@ func TestABackgroundProjectionsRoundIsTraced(t *testing.T) {
 	t.Parallel()
 	tr := newTraced(t)
 	ledger := urdr.NewBackground(tr.app, "ledger")
-	urdr.On(ledger, tr.accounts, func(context.Context, *urdr.Writes, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
+	urdr.On(ledger, tr.accounts, func(_ context.Context, w *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
+		w.Exec(`SELECT $1::bigint`, int64(e.Position))
+		return nil
+	})
 	tr.migrate(t)
 	urdrtest.Run(t, tr.app)
 	ctx, request := tr.tracer.Start(context.Background(), "request")
@@ -98,8 +101,9 @@ func TestABackgroundProjectionsRoundIsTraced(t *testing.T) {
 	if !linksTo(round, command.SpanContext()) {
 		t.Errorf("the round has the links %v, want one to the command that appended its event", round.Links())
 	}
-	if attr(round, "urdr.projection").AsString() != "ledger" || attr(round, "urdr.events").AsInt64() != 1 {
-		t.Errorf("the round's attributes = %v, want the projection and one event", round.Attributes())
+	if attr(round, "urdr.projection").AsString() != "ledger" || attr(round, "urdr.events").AsInt64() != 1 ||
+		attr(round, "urdr.statements").AsInt64() != 1 {
+		t.Errorf("the round's attributes = %v, want the projection, one event and the statement its handler queued", round.Attributes())
 	}
 	// The event's span stays the command's child, and links to the round
 	// it was applied in.
@@ -460,7 +464,9 @@ func TestARoundWithNothingToReadLeavesNoSpan(t *testing.T) {
 	s := tr.another()
 	s.Trace(tr.tp)
 	ctx := t.Context()
-	apply := func(context.Context, *sql.Tx, []store.Record, *store.ProjectionVersion) error { return nil }
+	apply := func(context.Context, *sql.Tx, []store.Record, *store.ProjectionVersion) ([]store.Statement, error) {
+		return nil, nil
+	}
 	react := func(_ context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
 		return len(records), nil, nil
 	}

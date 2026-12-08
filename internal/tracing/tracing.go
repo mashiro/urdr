@@ -234,6 +234,12 @@ func (r Round) Read(records []store.Record, held bool) {
 	}
 }
 
+// Statements records how many statements the round's handlers queued,
+// which the adapter runs after them, before it records the position.
+func (r Round) Statements(n int) {
+	r.span.SetAttributes(attribute.Int("urdr.statements", n))
+}
+
 // End ends the round's span, failed when err is not nil.
 func (r Round) End(err error) {
 	End(r.span, err)

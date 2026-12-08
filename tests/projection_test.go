@@ -296,6 +296,52 @@ func TestBackgroundProjectionStopsOnAnEventItCannotApply(t *testing.T) {
 	}
 }
 
+// A background projection whose handlers all queue their statements has
+// a round's statements sent with its position: a statement that fails
+// rolls back the round, those of the events before it too, and the
+// projection then applies the events before the event that queued it
+// and stops on that one, naming it.
+func TestBackgroundProjectionStopsOnTheEventWhoseStatementFails(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	ledger := urdr.NewBackground(f.app, "ledger")
+	urdr.On(ledger, f.accounts, func(ctx context.Context, w *urdr.Writes, e urdr.Envelope[*testv1.AccountEvent]) error {
+		if e.Event.GetDeposited().GetAmount() == 13 {
+			w.Exec(`INSERT INTO no_such_table (account_id) VALUES ($1)`, e.ID)
+			return nil
+		}
+		return projectLedger(ctx, w, e)
+	})
+	f.migrate(t, ledgerTable)
+
+	var positions []uint64
+	for _, amount := range []int64{1, 2, 13, 3} {
+		res, err := f.deposit.Execute(ctx, depositReq("1", amount))
+		if err != nil {
+			t.Fatal(err)
+		}
+		positions = append(positions, res.Position)
+	}
+	f.readable(t, 4)
+	run(t, f.app)
+	err := ledger.Await(awaitCtx(t), positions[3])
+	wantCode(t, err, connect.CodeInternal)
+	if err := ledger.Err(); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("projection ledger at position %d ", positions[2])) {
+		t.Errorf("Err() = %v, want the error naming the projection and the event whose statement failed", err)
+	}
+	if got := ledgerRows(t, f.db); got != 2 {
+		t.Errorf("ledger rows = %d, want the 2 before the failing event", got)
+	}
+	var position uint64
+	if err := f.db.QueryRow(`SELECT position FROM urdr_projections WHERE name = 'ledger'`).Scan(&position); err != nil {
+		t.Fatal(err)
+	}
+	if position != positions[1] {
+		t.Errorf("the projection stopped at %d, want %d", position, positions[1])
+	}
+}
+
 func TestBackgroundProjectionResumesWhereItStopped(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

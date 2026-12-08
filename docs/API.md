@@ -647,9 +647,13 @@ a command does not wait for its statements one at a time: on PostgreSQL
 the command's events and its inline projections' statements are sent
 together, one pipeline in one transaction, and answered together, so
 storing a command with its inline projections' rows is one round trip
-(§13). In a background projection's round they run one after another
-in its transaction. The envelope a handler gets is complete, with the
-event's position and time.
+(§13). A background projection whose handlers all queue their
+statements has the statements of its whole round (up to 100 events)
+sent together with the statement that records its position, and
+answered together, also one round trip on PostgreSQL; one with an
+`OnTx` handler runs each run's statements once its handlers have
+returned, one after another. The envelope a handler gets is complete,
+with the event's position and time.
 
 A handler that must read in the transaction, or run its statements
 itself, is registered with `urdr.OnTx` (`OnBatchTx`, `OnEventTx`) and
@@ -668,9 +672,10 @@ urdr.OnTx(lines, carts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*c
 A command on a stream type that an inline projection has an `OnTx`
 handler for, and one run with `ExecuteWith` (§3), sends its statements
 one at a time in a transaction, each waiting for the one before: on
-PostgreSQL a round trip for each, `BEGIN` and `COMMIT` too. Handlers of
-both kinds run in the order they were registered, so an `OnTx` handler
-reads what the handlers before it queued.
+PostgreSQL a round trip for each, `BEGIN` and `COMMIT` too. So does a
+round of a background projection with an `OnTx` handler of any stream
+type. Handlers of both kinds run in the order they were registered, so
+an `OnTx` handler reads what the handlers before it queued.
 
 - A handler for one event of the union takes it from the union's getter,
   and the stream's other events pass it by, so it needs no `switch`:
@@ -691,9 +696,11 @@ reads what the handlers before it queued.
   to 100, a command's events, a rebuild's batch), in order, up to an event
   of another stream type the projection handles. A projection that writes
   them with one statement keeps up with many concurrent commands, where
-  one writing a row per event falls behind: on PostgreSQL each statement
-  of a background projection's round is a round trip on the projection's
-  one connection.
+  one writing a row per event falls behind: the database runs each
+  statement of a background projection's round on the projection's one
+  connection, one after another, even when they are sent together (and
+  on PostgreSQL each is a round trip of its own for a projection with an
+  `OnTx` handler).
 
   ```go
   urdr.OnBatch(totals, carts, func(_ context.Context, w *urdr.Writes, es []urdr.Envelope[*cartv1.CartEvent]) error {
@@ -1680,7 +1687,7 @@ long as the process.
 
 | Span | What it spans, and where it sits | Attributes |
 | --- | --- | --- |
-| `urdr.advance <name>` | one round of a background projection, a reactor partition or a relay partition that has events to read, under the name it records its position by (`ledger`, `mailer#0/4`): the lock or lease, the read, the handlers, recording the position, the commit. Linked to the commands that appended the events it read (up to 32). The `urdr.project` and `urdr.react` spans of its events stay the children of their commands and link to it; `urdr.publish` is its child, and so is an event's span whose command stored no trace context | `urdr.projection`, or `urdr.reactor` and `urdr.partition`; `urdr.events` (read), `urdr.position` (of the last one read), `urdr.held` (when committed events are held back); the event `urdr.notified`, with `urdr.notices` and `urdr.waited` |
+| `urdr.advance <name>` | one round of a background projection, a reactor partition or a relay partition that has events to read, under the name it records its position by (`ledger`, `mailer#0/4`): the lock or lease, the read, the handlers, the statements they queued, recording the position, the commit. Linked to the commands that appended the events it read (up to 32). The `urdr.project` and `urdr.react` spans of its events stay the children of their commands and link to it; `urdr.publish` is its child, and so is an event's span whose command stored no trace context. A projection whose handlers all queue their statements runs them after its `urdr.project` spans have ended, so one that fails fails `urdr.advance`, with an error naming the projection and the event | `urdr.projection`, or `urdr.reactor` and `urdr.partition`; `urdr.events` (read), `urdr.position` (of the last one read), `urdr.held` (when committed events are held back), `urdr.statements` (a projection's round: the statements its handlers queued, which the adapter runs after them, on PostgreSQL sent together with the position; 0 for a projection with an `OnTx` handler, whose statements run as its handlers return); the event `urdr.notified`, with `urdr.notices` and `urdr.waited` |
 | `urdr.sequence` | one round of the default adapter's sequencer (`store/sql`, `store/mysql`): the sequencing connection's guard, numbering the committed events, the commit. A child of the command when the process does not listen and sequences its own events as it commits | `urdr.events` (numbered) |
 | `urdr.sequence.bound`, `urdr.sequence.release` | the default adapter moving up the bound of the sequencer's low watermark (the round that then moves the watermark is its child), and giving the sequencing connection back to the pool with its limit (a child of `urdr.sequence` in a process that does not listen) | |
 | `urdr.notify` | one call of the adapter's Signal publishing notices to the other processes (`store/postgres`'s `pg_notify`, `coord/redis`'s `PUBLISH`), at most one every 5 ms, linked to the spans whose changes it announces (up to 32). The process's own `Listen` calls are told without one | `urdr.notices` |
@@ -3231,8 +3238,15 @@ projection's tables (for one with `WithSchema` or `WithVersion`) and
 the read of the events, in one round trip rather than three. They stay
 statements of their own, so the reads begin once the lock is held and
 see what the process that held it before recorded: its position and,
-after a rebuild, the version. A round is then four round trips and its
-handlers': `BEGIN`, those statements, the position, `COMMIT`. On the
+after a rebuild, the version. The statements the handlers queued go
+the same way, together with the compare-and-set of the position, in
+the round's transaction: a statement that fails, or a position another
+process moved meanwhile, rolls the round back with none of them
+applied, and a statement's error names the projection and the event
+that queued it. A round is then four round trips: `BEGIN`, those first
+statements, the handlers' statements with the position, `COMMIT` (and
+one more for each statement of a projection with an `OnTx` handler,
+whose statements run one at a time). On the
 default adapter the statement that reads the events returns the version
 with them, after the one that locks the projection's row; `store/sqlite`
 reads it in a statement of its own, which is no round trip there. The

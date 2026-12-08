@@ -80,8 +80,8 @@ func none(context.Context, *sql.Tx, []store.Record) error { return nil }
 // versionless is apply as Advance takes it, for a projection without a
 // version.
 func versionless(apply func(context.Context, *sql.Tx, []store.Record) error) store.AdvanceFunc {
-	return func(ctx context.Context, tx *sql.Tx, records []store.Record, _ *store.ProjectionVersion) error {
-		return apply(ctx, tx, records)
+	return func(ctx context.Context, tx *sql.Tx, records []store.Record, _ *store.ProjectionVersion) ([]store.Statement, error) {
+		return nil, apply(ctx, tx, records)
 	}
 }
 

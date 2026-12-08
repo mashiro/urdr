@@ -315,34 +315,49 @@ func (s *Store) pipeline(ctx context.Context, args []any, stmts []store.Statemen
 		b.Queue(st.Query, st.Args...)
 	}
 	results := s.pool.SendBatch(ctx, b)
-	for i := range b.Len() {
+	if _, err := results.Exec(); err != nil {
+		_ = results.Close()
+		if i, ok := preprocessed(err, stmts); ok {
+			return stmts[i].Err(err)
+		}
+		return appendError(err)
+	}
+	for i := range stmts {
 		if _, err := results.Exec(); err != nil {
 			_ = results.Close()
-			return pipelineError(err, i, stmts)
+			return statementError(err, i, stmts)
 		}
 	}
 	return results.Close()
 }
 
-// pipelineError is Append's error for the pipeline's error at its i-th
-// statement (0 for urdr_append's). An error found before anything was
-// sent (preparing a statement, encoding its arguments) is the statement's
-// it names.
-func pipelineError(err error, i int, stmts []store.Statement) error {
+// statementError is the error of the i-th of the statements queued in a
+// batch, as its Err makes it (the error of what follows them when i is
+// len(stmts)). An error found before anything was sent (preparing a
+// statement, encoding its arguments) is the statement's it names.
+func statementError(err error, i int, stmts []store.Statement) error {
+	if j, ok := preprocessed(err, stmts); ok {
+		i = j
+	}
+	if i < len(stmts) {
+		return stmts[i].Err(err)
+	}
+	return err
+}
+
+// preprocessed reports which of the statements an error found before
+// the batch was sent names, if it names one.
+func preprocessed(err error, stmts []store.Statement) (int, bool) {
 	var pre pgx.ErrPreprocessingBatch
-	if errors.As(err, &pre) {
-		i = 0
-		for j, st := range stmts {
-			if st.Query == pre.SQL() {
-				i = j + 1
-				break
-			}
+	if !errors.As(err, &pre) {
+		return 0, false
+	}
+	for i, st := range stmts {
+		if st.Query == pre.SQL() {
+			return i, true
 		}
 	}
-	if i == 0 {
-		return appendError(err)
-	}
-	return stmts[i-1].Err(err)
+	return 0, false
 }
 
 // The SQLSTATEs urdr_append raises.

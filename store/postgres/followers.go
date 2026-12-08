@@ -32,7 +32,8 @@ var errLost = errors.New("postgres: another process moved the position")
 // The transaction's advisory lock makes another process advancing the
 // projection wait, and then read after the position this one recorded;
 // the position is still written compare-and-set, from the place the
-// events were read after.
+// events were read after. The statements apply returns are sent with
+// that compare-and-set, together (setFollowerAfter).
 func (s *Store) Advance(ctx context.Context, projection string, limit int, versioned bool, apply store.AdvanceFunc) (n int, held bool, err error) {
 	if ok, held, err := s.ahead(ctx, projection); err != nil || !ok {
 		return 0, held, err
@@ -59,10 +60,17 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, versi
 		if n == 0 {
 			return nil
 		}
-		if err := apply(ctx, tx, records, version); err != nil {
+		stmts, err := apply(ctx, tx, records, version)
+		if err != nil {
 			return err
 		}
-		resumed, err := setFollower(ctx, tx, projection, from, txIDs[n-1], records[n-1].Position)
+		round.Statements(len(stmts))
+		var resumed bool
+		if len(stmts) == 0 {
+			resumed, err = setFollower(ctx, tx, projection, from, txIDs[n-1], records[n-1].Position)
+		} else {
+			resumed, err = setFollowerAfter(ctx, conn, stmts, projection, from, txIDs[n-1], records[n-1].Position)
+		}
 		if err != nil {
 			return err
 		}
@@ -128,6 +136,46 @@ func lockedRead(ctx context.Context, conn *sql.Conn, projection string, limit in
 		return results.Close()
 	})
 	return records, txIDs, from, held, version, err
+}
+
+// setFollowerAfter is setFollower after the statements, in the
+// transaction open on the connection: they are sent together, and
+// answered together, which costs one round trip rather than one for each.
+// The first that fails, a statement as its Err makes its error, or the
+// position found moved (errLost), fails the transaction, so that none of
+// them applies.
+func setFollowerAfter(ctx context.Context, conn *sql.Conn, stmts []store.Statement, name string, from place, txID string, position uint64) (resumed bool, err error) {
+	err = conn.Raw(func(dc any) error {
+		c, ok := dc.(*stdlib.Conn)
+		if !ok {
+			return errors.New("postgres: the connection is not pgx's")
+		}
+		b := &pgx.Batch{QueuedQueries: make([]*pgx.QueuedQuery, 0, len(stmts)+1)}
+		for _, st := range stmts {
+			b.Queue(st.Query, st.Args...)
+		}
+		b.Queue(setFollowerSQL, name, txID, int64(position), from.txID, from.position)
+		results := c.Conn().SendBatch(ctx, b)
+		for i := range stmts {
+			if _, err := results.Exec(); err != nil {
+				_ = results.Close()
+				return statementError(err, i, stmts)
+			}
+		}
+		var recorded bool
+		if err := results.QueryRow().Scan(&recorded, &resumed); err != nil {
+			_ = results.Close()
+			return statementError(err, len(stmts), stmts)
+		}
+		if err := results.Close(); err != nil {
+			return err
+		}
+		if !recorded {
+			return errLost
+		}
+		return nil
+	})
+	return resumed, err
 }
 
 // React implements store.Store. It holds the reactor's lease rather than a

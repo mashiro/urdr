@@ -108,7 +108,9 @@ func TestAWrappedDriverRunsTheStatementsInTheStoresSpans(t *testing.T) {
 		t.Fatal("a statement ran in a round's span before any round")
 	}
 
-	n, _, err := s.Advance(ctx, "ledger", 10, false, func(context.Context, *sql.Tx, []store.Record, *store.ProjectionVersion) error { return nil })
+	n, _, err := s.Advance(ctx, "ledger", 10, false, func(context.Context, *sql.Tx, []store.Record, *store.ProjectionVersion) ([]store.Statement, error) {
+		return nil, nil
+	})
 	if err != nil || n != 1 {
 		t.Fatalf("Advance read %d events, %v, want 1", n, err)
 	}
@@ -147,7 +149,9 @@ func TestARoundsSpanNamesTheNoticeThatWokeIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	woken := tracing.WithNotice(ctx, coord.NoticeEvents, time.Now().Add(-time.Second))
-	n, _, err := s.Advance(woken, "ledger", 10, false, func(context.Context, *sql.Tx, []store.Record, *store.ProjectionVersion) error { return nil })
+	n, _, err := s.Advance(woken, "ledger", 10, false, func(context.Context, *sql.Tx, []store.Record, *store.ProjectionVersion) ([]store.Statement, error) {
+		return nil, nil
+	})
 	if err != nil || n != 1 {
 		t.Fatalf("Advance read %d events, %v, want 1", n, err)
 	}

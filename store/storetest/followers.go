@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -74,6 +75,67 @@ func (e *env) pauseWhileReacting(s store.Store) {
 }
 
 var followersTests = map[string]func(*env){
+	// The statements apply returns run after what it ran itself, in
+	// order, in the round's transaction, with the position: a statement
+	// that fails, in the middle of them, applies none of them, nor what
+	// apply ran, nor the position, and is returned as its Err makes it.
+	"AdvanceRunsTheStatementsApplyReturnsWithThePosition": func(e *env) {
+		log := positions(e.log(3))
+		queue := func(tag string, extra ...store.Statement) store.AdvanceFunc {
+			return func(ctx context.Context, tx *sql.Tx, rs []store.Record, _ *store.ProjectionVersion) ([]store.Statement, error) {
+				if err := see(ctx, tx, tag, 0); err != nil {
+					return nil, err
+				}
+				stmts := queueSee(tag, nil, positions(rs)...)
+				// The extra ones in the middle.
+				return slices.Concat(stmts[:1], extra, stmts[1:]), nil
+			}
+		}
+		if n, _, err := e.s.Advance(e.ctx, "ledger", 2, false, queue("ledger")); err != nil || n != 2 {
+			e.Fatalf("Advance = %d, %v", n, err)
+		}
+		if got, want := e.seen("ledger"), []uint64{0, log[0], log[1]}; !slices.Equal(got, want) {
+			e.Errorf("applied %v, want apply's own row then its statements' %v", got, want)
+		}
+		if !e.reached("ledger", log[1]) || e.reached("ledger", log[2]) {
+			e.Error("the projection is not at the second event, the last it applied")
+		}
+
+		e.append("more", 0, 2)
+		more := positions(e.readable(5))[3:]
+		failed := errors.New("the projection failed")
+		fail := func(err error) error { return fmt.Errorf("%w: %w", failed, err) }
+		e.exec(`INSERT INTO storetest_once (id) VALUES (1)`)
+		for name, bad := range map[string]string{
+			"a unique violation": `INSERT INTO storetest_once (id) VALUES (1)`,
+			"no such table":      `INSERT INTO storetest_no_such_table (id) VALUES (1)`,
+		} {
+			_, _, err := e.s.Advance(e.ctx, "ledger", 10, false, queue("bad", store.Statement{Query: bad, Fail: fail}))
+			if !errors.Is(err, failed) {
+				e.Errorf("Advance whose statement fails on %s = %v; want the error the statement's Err makes", name, err)
+			}
+			if name == "a unique violation" && !e.s.IsUniqueViolation(err) {
+				e.Errorf("Advance whose statement breaks a unique key = %v, want an error IsUniqueViolation tells", err)
+			}
+		}
+		if got := e.seen("bad"); len(got) != 0 {
+			e.Errorf("after a statement failed, %v are kept: want none of the round's rows", got)
+		}
+		if e.reached("ledger", log[2]) {
+			e.Error("after a statement failed the projection moved")
+		}
+		// The next round applies them all.
+		if n, _, err := e.s.Advance(e.ctx, "ledger", 10, false, queue("again")); err != nil || n != 3 {
+			e.Fatalf("Advance = %d, %v; want the 3 events left", n, err)
+		}
+		if got, want := e.seen("again"), []uint64{0, log[2], more[0], more[1]}; !slices.Equal(got, want) {
+			e.Errorf("applied %v, want %v", got, want)
+		}
+		if !e.reached("ledger", more[1]) {
+			e.Error("the projection is not at the last event")
+		}
+	},
+
 	// Advance passes the projection its next events, in the log's order,
 	// and records how far it is in the transaction of what it applied.
 	"AdvanceMovesAProjectionAlongTheLog": func(e *env) {
@@ -102,11 +164,11 @@ var followersTests = map[string]func(*env){
 		// A handler that fails: nothing it wrote is kept, and the
 		// projection is where it was.
 		unlucky := errors.New("unlucky")
-		n, _, err := e.s.Advance(e.ctx, "ledger", 2, false, func(ctx context.Context, tx *sql.Tx, rs []store.Record, _ *store.ProjectionVersion) error {
+		n, _, err := e.s.Advance(e.ctx, "ledger", 2, false, func(ctx context.Context, tx *sql.Tx, rs []store.Record, _ *store.ProjectionVersion) ([]store.Statement, error) {
 			if err := see(ctx, tx, "ledger", positions(rs)...); err != nil {
-				return err
+				return nil, err
 			}
-			return unlucky
+			return nil, unlucky
 		})
 		if !errors.Is(err, unlucky) {
 			e.Fatalf("Advance = %d, %v; want the handler's error as it is", n, err)
@@ -145,13 +207,13 @@ var followersTests = map[string]func(*env){
 			s := e.h.Open()
 			wg.Go(func() {
 				for {
-					n, _, err := s.Advance(e.ctx, "ledger", 1+i, false, func(ctx context.Context, tx *sql.Tx, rs []store.Record, _ *store.ProjectionVersion) error {
+					n, _, err := s.Advance(e.ctx, "ledger", 1+i, false, func(ctx context.Context, tx *sql.Tx, rs []store.Record, _ *store.ProjectionVersion) ([]store.Statement, error) {
 						if inside.Add(1) > 1 {
 							overlapped.Add(1)
 						}
 						defer inside.Add(-1)
 						time.Sleep(time.Millisecond)
-						return see(ctx, tx, "ledger", positions(rs)...)
+						return nil, see(ctx, tx, "ledger", positions(rs)...)
 					})
 					if err != nil {
 						e.Errorf("Advance: %v", err)
@@ -372,12 +434,12 @@ var followersTests = map[string]func(*env){
 	// retried.
 	"ASkippedEventIsKeptUntilRetried": func(e *env) {
 		log := e.log(3)
-		n, _, err := e.s.Advance(e.ctx, "ledger", 10, false, func(ctx context.Context, tx *sql.Tx, rs []store.Record, _ *store.ProjectionVersion) error {
+		n, _, err := e.s.Advance(e.ctx, "ledger", 10, false, func(ctx context.Context, tx *sql.Tx, rs []store.Record, _ *store.ProjectionVersion) ([]store.Statement, error) {
 			// Gives up on the second and third.
 			if err := e.s.Skip(ctx, tx, "ledger", rs[2].Position, "later"); err != nil {
-				return err
+				return nil, err
 			}
-			return e.s.Skip(ctx, tx, "ledger", rs[1].Position, "broken")
+			return nil, e.s.Skip(ctx, tx, "ledger", rs[1].Position, "broken")
 		})
 		if err != nil || n != 3 {
 			e.Fatalf("Advance = %d, %v", n, err)
@@ -395,11 +457,11 @@ var followersTests = map[string]func(*env){
 		e.append("more", 0, 1)
 		more := e.readable(4)[3]
 		e.eventually("the event is read", func() bool {
-			n, _, err := e.s.Advance(e.ctx, "ledger", 10, false, func(ctx context.Context, tx *sql.Tx, rs []store.Record, _ *store.ProjectionVersion) error {
+			n, _, err := e.s.Advance(e.ctx, "ledger", 10, false, func(ctx context.Context, tx *sql.Tx, rs []store.Record, _ *store.ProjectionVersion) ([]store.Statement, error) {
 				if err := e.s.Skip(ctx, tx, "ledger", rs[0].Position, "unlucky"); err != nil {
-					return err
+					return nil, err
 				}
-				return unlucky
+				return nil, unlucky
 			})
 			if err != nil && !errors.Is(err, unlucky) {
 				e.Fatalf("Advance: %v", err)

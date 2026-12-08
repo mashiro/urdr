@@ -55,7 +55,12 @@ func (s *Store) Advance(ctx context.Context, projection string, limit int, versi
 				version = &v
 			}
 		}
-		if err := apply(ctx, tx, records, version); err != nil {
+		stmts, err := apply(ctx, tx, records, version)
+		if err != nil {
+			return err
+		}
+		round.Statements(len(stmts))
+		if err := store.Exec(ctx, tx, stmts); err != nil {
 			return err
 		}
 		s.announce(ctx, coord.NoticeAdvanced)
