@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Run a command with the named test services, reusing explicit test URLs.
+set -euo pipefail
+services=()
+while [[ $1 != -- ]]; do
+    case "$1" in
+        postgres) url=${URDR_TEST_POSTGRES_URL:-} ;;
+        mysql) url=${URDR_TEST_MYSQL_URL:-} ;;
+        redis) url=${URDR_TEST_REDIS_URL:-} ;;
+        *) echo "unknown test service: $1" >&2; exit 2 ;;
+    esac
+    if [[ -z $url ]]; then services+=("$1"); fi
+    shift
+done
+shift
+if [[ ${#services[@]} -eq 0 ]]; then exec "$@"; fi
+
+project=$(mktemp -d "${TMPDIR:-/tmp}/urdr-test-XXXXXXXX")
+compose=(docker compose -f "$(dirname "$0")/../compose.yaml" -p "$(basename "$project" | tr '[:upper:]' '[:lower:]')")
+cleanup() {
+    "${compose[@]}" down --volumes
+    rmdir "$project"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+export URDR_POSTGRES_PORT=0
+"${compose[@]}" up -d --wait "${services[@]}"
+for service in "${services[@]}"; do
+    case "$service" in
+        postgres)
+            addr=$("${compose[@]}" port postgres 5432)
+            export URDR_TEST_POSTGRES_URL="postgres://postgres:postgres@$addr/postgres?sslmode=disable"
+            ;;
+        mysql)
+            addr=$("${compose[@]}" port mysql 3306)
+            export URDR_TEST_MYSQL_URL="root:urdr@tcp($addr)/"
+            ;;
+        redis)
+            addr=$("${compose[@]}" port redis 6379)
+            export URDR_TEST_REDIS_URL="redis://$addr/0"
+            ;;
+    esac
+done
+"$@"

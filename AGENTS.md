@@ -38,10 +38,9 @@ Follow these unless the owner says otherwise:
 
 ## Commands
 
-The tools are pinned in `mise.toml` (Go, buf, golangci-lint, k6, MySQL,
-Redis, PostgreSQL for `bench`, `load` and `crash`, and pgmem at its
-latest release), with the latest otelop for
-looking at telemetry (the `otelop-inspect` skill). Run tasks with mise;
+The development tools are in `mise.toml`, including the latest otelop for
+looking at telemetry (the `otelop-inspect` skill). Docker Compose runs
+the database services defined in `compose.yaml`. Run tasks with mise;
 they are scripts in `mise-tasks/`.
 
 - `mise run check`: everything (lint, generated-code check, breaking-change
@@ -52,17 +51,11 @@ they are scripts in `mise-tasks/`.
   `urdr` package's tests, in `tests/`, run on the PostgreSQL adapter.
   It writes the coverage of every run, merged, to `coverage.out`; CI
   reports it with octocov (`.octocov.yml`), comparing a pull request
-  with main. `postgrestest` starts a pgmem
-  server (PostgreSQL in memory) in each test binary that uses it, so plain
-  `go test` works too; with `URDR_TEST_POSTGRES_URL` set it uses that
-  server instead. `mysqltest` starts a throwaway `mysqld` (from `PATH`,
-  which mise sets) the same way, or uses the server whose
-  go-sql-driver data source name `URDR_TEST_MYSQL_URL` holds.
-  `redistest` starts a throwaway `redis-server` (from `PATH`) the same
-  way, or uses the server `URDR_TEST_REDIS_URL` names. Without either,
-  `coord/redis`'s and `publish/redis`'s own tests are skipped, so that a
-  plain `go test ./...` needs no Redis; `mise run test` fails instead, so `check` and CI
-  always run them.
+  with main. The task starts PostgreSQL, MySQL and Redis in disposable
+  containers on ephemeral loopback ports. To use an existing service,
+  set `URDR_TEST_POSTGRES_URL`, `URDR_TEST_MYSQL_URL` (go-sql-driver
+  DSN) or `URDR_TEST_REDIS_URL`. Direct `go test` invocations can use
+  `scripts/with-test-db postgres mysql redis -- go test ./...`.
 - `mise run test:redis`: only the part of `test` that needs Redis:
   `coord/redis`'s and `publish/redis`'s tests.
 - `mise run bench [flags]`: runs the benchmarks of urdr's main paths

@@ -20,13 +20,11 @@ import (
 	"github.com/mashiro/urdr/internal/relay"
 )
 
-// client returns a client of the tests' Redis, or skips the test when
-// there is none, so that go test ./... needs no Redis: mise.toml installs
-// one, and mise run test fails without it.
+// client skips tests that need Redis unless a server URL is set.
 func client(t *testing.T) *redis.Client {
 	t.Helper()
 	if !redistest.Available() {
-		t.Skipf("no Redis to test against: %s is not set and redis-server is not on PATH (mise install installs one)", redistest.EnvURL)
+		t.Skipf("%s is not set; mise run test:redis starts Redis in Docker", redistest.EnvURL)
 	}
 	return redistest.Client(t)
 }

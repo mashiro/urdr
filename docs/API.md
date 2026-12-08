@@ -2666,9 +2666,7 @@ needs an App with a store.
 Projections, reactors and queries are tested against a real database:
 `postgrestest.Pool(t)` (package `store/postgres/postgrestest`) creates an empty PostgreSQL
 database for the test and drops it afterwards, on the server
-`URDR_TEST_POSTGRES_URL` names or else on a
-[pgmem](https://github.com/shibukawa/pgmem) server (PostgreSQL in memory)
-that the test binary starts from the `pgmem` command on PATH (`postgrestest.MaxConns(n)` for a test whose `Run` needs more
+`URDR_TEST_POSTGRES_URL` names (`postgrestest.MaxConns(n)` for a test whose `Run` needs more
 than its 8 connections, such as reactors in partitions), and `sqlitetest.Store(t)` (package `store/sqlite/sqlitetest`) an
 empty SQLite file, for an application on SQLite or SQL both understand; `urdrtest.Run(t, app)` runs the background work until the
 test ends (`urdrtest.RunContext(ctx, t, app)` with ctx's values, such as
@@ -2687,8 +2685,7 @@ The example's tests (`examples/cart`) use all of them. An application
 that gives its store `coord/redis`'s Signal or Leases need not test with
 them (they change when things happen, not what happens); one that does
 gets a Redis from `redistest.Client(t)` (package `coord/redis/redistest`:
-the server `URDR_TEST_REDIS_URL` names, or else a `redis-server` on PATH
-that the test binary starts), with `redistest.Prefix(t)` for
+the server `URDR_TEST_REDIS_URL` names), with `redistest.Prefix(t)` for
 `urdrredis.WithPrefix` so that tests sharing the server stay apart.
 
 ## 11. What the compiler checks
@@ -2764,13 +2761,13 @@ with `coord/redis`; `publish`, publishing the events to a broker, with
 | `github.com/mashiro/urdr/gen/urdr/v1` | Generated `EventService`, `AdminService` and the options |
 | `github.com/mashiro/urdr/store/sql` | The default adapter, for a SQL database with concurrent writers that speaks a `Dialect` (§13), imported under another name beside `database/sql` (`urdrsql`): `New`, `Store`, `Dialect`, `Querier`, `Option`, `WithSequenceAfter`, `WithSignal`, `WithLeases`, and `Rebuilder` with `Shadow` for a database whose DDL commits |
 | `github.com/mashiro/urdr/store/postgres` | The PostgreSQL adapter (pgx): `New`, `Store`, `Option`, `WithSignal`, `WithLeases`; `ErrTxIDsBehind`; `Dialect`, PostgreSQL for the default adapter |
-| `github.com/mashiro/urdr/store/postgres/postgrestest` | An empty PostgreSQL database per test, on a pgmem server or the server `URDR_TEST_POSTGRES_URL` names |
+| `github.com/mashiro/urdr/store/postgres/postgrestest` | An empty PostgreSQL database per test, on the server `URDR_TEST_POSTGRES_URL` names |
 | `github.com/mashiro/urdr/store/mysql` | The MySQL adapter (go-sql-driver/mysql), the default adapter with MySQL's dialect: `Open`, `Connector`, `New`, `Store`, `Dialect`; `Option` (the default adapter's), `WithSignal`, `WithLeases`, `WithSequenceAfter`; and `RebuildPrefix`, which begins the names of the databases a database's projections are rebuilt in |
-| `github.com/mashiro/urdr/store/mysql/mysqltest` | An empty MySQL database per test, on a throwaway `mysqld` or the server `URDR_TEST_MYSQL_URL` names: `Open`, `OpenDSN`, `DSN` |
+| `github.com/mashiro/urdr/store/mysql/mysqltest` | An empty MySQL database per test, on the server `URDR_TEST_MYSQL_URL` names: `Open`, `OpenDSN`, `DSN` |
 | `github.com/mashiro/urdr/store/sqlite` | The SQLite adapter (modernc.org/sqlite): `Open`, `Store`, `Option`, `WithExisting`, `WithDriver` (a wrapped driver, for instrumenting its statements, §9) |
 | `github.com/mashiro/urdr/store/sqlite/sqlitetest` | An empty SQLite database per test |
 | `github.com/mashiro/urdr/coord/redis` | A `coord.Signal` and `coord.Leases` on Redis (redis/go-redis v9), for the adapters that take them, imported under another name beside go-redis (`urdrredis`): `Signal`, `Leases`, `Option`, `SignalOption`, `LeasesOption`, `WithPrefix`, `WithTTL` |
-| `github.com/mashiro/urdr/coord/redis/redistest` | A Redis for tests, a throwaway `redis-server` or the server `URDR_TEST_REDIS_URL` names: `Client`, `URL`, `Prefix` |
+| `github.com/mashiro/urdr/coord/redis/redistest` | A Redis for tests, the server `URDR_TEST_REDIS_URL` names: `Client`, `URL`, `Prefix` |
 | `github.com/mashiro/urdr/publish/kafka` | A `publish.Publisher` to a Kafka topic (twmb/franz-go): `New` |
 | `github.com/mashiro/urdr/publish/redis` | A `publish.Publisher` to a Redis stream (redis/go-redis v9), imported under another name beside go-redis (`urdrredis`): `New`, `Option`, `WithMaxLen`, and the entries' fields (`FieldID`, `FieldKey`, `FieldValue`) |
 | `github.com/mashiro/urdr/otel` | The OpenTelemetry extension, imported under another name beside OpenTelemetry's `otel` (`urdrotel`): `New` and its options (§9), with the SDK and exporters |
