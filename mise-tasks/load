@@ -22,7 +22,7 @@ if [[ " ${stores[*]} " == *" postgres "* ]]; then
     mise run db:up
 fi
 
-admin="postgres://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable"
+psql_admin() { docker compose -p urdr-dev exec -T postgres psql -U postgres -X -q "$@"; }
 
 # On disk, as the Postgres data is: /tmp is often in memory, which would
 # make SQLite's syncs free.
@@ -37,7 +37,7 @@ cleanup() {
         pid=
     fi
     if [ -n "$db" ]; then
-        psql -X -q "$admin" -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" >/dev/null ||
+        psql_admin -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" >/dev/null ||
             echo "load: could not drop the database $db" >&2
         db=
     fi
@@ -59,7 +59,7 @@ export OTEL_SDK_DISABLED="${OTEL_SDK_DISABLED:-true}"
 for s in "${stores[@]}"; do
     if [ "$s" = postgres ]; then
         db="urdr_load_$(date +%s)_$$"
-        psql -X -q "$admin" -c "CREATE DATABASE $db" >/dev/null
+        psql_admin -c "CREATE DATABASE $db" >/dev/null
         # Enough connections that requests do not queue for them.
         url="postgres://postgres:postgres@127.0.0.1:55432/$db?sslmode=disable&pool_max_conns=64"
     else

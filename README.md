@@ -177,21 +177,28 @@ protovalidate's `validate.proto` is kept in `proto/buf/validate`, so buf
 fetches nothing; the first run still needs network access to fetch Go
 modules.
 
-The tools (Go, buf, golangci-lint, k6, MySQL, Redis, PostgreSQL) are pinned in [mise.toml](mise.toml),
-which also names the latest releases of
-[pgmem](https://github.com/shibukawa/pgmem) (PostgreSQL in memory, for the
-tests) and of the OpenTelemetry viewer
-[otelop](https://github.com/mashiro/otelop); `mise install` installs them,
-and `mise upgrade github:mashiro/otelop` updates otelop to a newer release.
-The benchmarks, the load test and the crash test run on that PostgreSQL
-(`db:up`). The `otelop-inspect` agent skill in
+Install the development tools with `mise install` and start Docker with
+Compose v2 or later. `mise run test` starts PostgreSQL, MySQL and Redis
+in a separate Compose project for each run, waits for them to accept
+connections, and removes their containers and volumes on exit. They use
+random ports on loopback. SQLite uses a temporary file.
+
+To supply a server yourself, set `URDR_TEST_POSTGRES_URL` (admin database
+URL), `URDR_TEST_MYSQL_URL` (go-sql-driver DSN) or `URDR_TEST_REDIS_URL`
+(Redis URL). The task starts only the services without an override.
+For a direct Go test invocation, pass the URLs or use the same wrapper,
+for example `scripts/with-test-db postgres -- go test ./store/postgres`.
+
+[mise.toml](mise.toml) also installs the latest [otelop](https://github.com/mashiro/otelop)
+for viewing telemetry. Update it with `mise upgrade github:mashiro/otelop`.
+The `otelop-inspect` agent skill in
 `.claude/skills` comes from otelop's repository (`skills-lock.json`);
 `npx skills update` updates it.
 
 | Task | What it does |
 | --- | --- |
 | `mise run check` | Every check below, in parallel |
-| `mise run test [packages]` | Runs the tests, once: each adapter's with its contract's tests (`store/storetest`, `coord/coordtest`, `publish/publishtest`) on PostgreSQL in memory (pgmem), SQLite, a throwaway `mysqld` and a throwaway `redis-server`, and the `urdr` package's, in `tests/`, on the PostgreSQL adapter; writes the runs' coverage of urdr's code (generated code, examples and the contracts' tests left out) to `coverage.out` and prints the total; `go tool cover -html=coverage.out` shows it by line |
+| `mise run test [packages]` | Runs the tests, once: each adapter's with its contract's tests (`store/storetest`, `coord/coordtest`, `publish/publishtest`) on PostgreSQL, SQLite, MySQL and Redis, and the `urdr` package's, in `tests/`, on the PostgreSQL adapter; writes the runs' coverage of urdr's code (generated code, examples and the contracts' tests left out) to `coverage.out` and prints the total; `go tool cover -html=coverage.out` shows it by line |
 | `mise run test:redis` | Only the part of `test` that needs Redis: `coord/redis`'s and `publish/redis`'s tests |
 | `mise run bench [flags]` | Runs the benchmarks in `tests/bench_test.go` on the PostgreSQL that `db:up` starts and on SQLite (not part of `check`); flags go to `go test`, e.g. `-bench=Execute -count=6` |
 | `mise run load [postgres\|sqlite] [flags]` | Starts the example on a fresh database of that PostgreSQL and on SQLite (or the one named) and load-tests it over HTTP with k6 (`tests/load/cart.js`; not part of `check`); flags go to `k6 run`, e.g. `-e VUS=1,16 -e DURATION=1m` |
@@ -206,7 +213,7 @@ The benchmarks, the load test and the crash test run on that PostgreSQL
 | `mise run lint:tidy` | Fails if `mise run tidy` would change a file |
 | `mise run console:build` | Generates the web console's AdminService client and builds the console into `admin/dist` (Node, `npm ci`) |
 | `mise run console:check` | Fails if building the console again changes `admin/dist` or its client, or if it does not type-check |
-| `mise run db:up`, `mise run db:down` | Starts, or stops and removes, the PostgreSQL that `bench`, `load` and `crash` use (mise.toml's, on `127.0.0.1:55432`, without fsync; its data is in `$XDG_STATE_HOME/urdr/postgres`, by default `~/.local/state/urdr/postgres`) |
+| `mise run db:up`, `mise run db:down` | Starts, or stops and removes, the PostgreSQL that `bench`, `load` and `crash` use (Docker Compose project `urdr-dev`, on `127.0.0.1:55432`, with fsync disabled) |
 
 To run the example on that database:
 

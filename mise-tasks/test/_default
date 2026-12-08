@@ -1,14 +1,11 @@
 #!/usr/bin/env bash
-#MISE description="Runs the tests (or the given packages): each adapter's, coord/redis's and each publisher's with its contract's tests (store/storetest, coord/coordtest, publish/publishtest), and urdr's own, in tests/, once, on PostgreSQL in memory (pgmem); writes their coverage of urdr's code to coverage.out; go test's cache skips unchanged packages"
+#MISE description="Runs the tests (or the given packages): each adapter's, coord/redis's and each publisher's with its contract's tests (store/storetest, coord/coordtest, publish/publishtest), and urdr's own, in tests/, once, on PostgreSQL; writes their coverage of urdr's code to coverage.out; go test's cache skips unchanged packages"
 #USAGE arg "[packages]..." help="the packages to test; all of them by default"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 cd "$root"
-# coord/redis's and publish/redis's tests skip without a Redis, so that a
-# plain go test ./... needs none; here they must run.
-if [ -z "${URDR_TEST_REDIS_URL:-}" ] && ! command -v redis-server >/dev/null; then
-    echo "test: redis-server is not on PATH and URDR_TEST_REDIS_URL is not set: run mise install, which installs mise.toml's Redis" >&2
-    exit 1
+if [[ -z ${URDR_TEST_POSTGRES_URL:-} || -z ${URDR_TEST_MYSQL_URL:-} || -z ${URDR_TEST_REDIS_URL:-} ]]; then
+    exec scripts/with-test-db postgres mysql redis -- "$0" "$@"
 fi
 # Every run writes a coverage profile. The tests in ./tests cover the
 # other packages (most of the urdr package's code), so their run
@@ -23,11 +20,10 @@ trap 'rm -rf "$profiles"' EXIT
 cover() {
     local name="$1"
     shift
-    go test -coverprofile="$profiles/$name.out" "$@"
+    # All packages share the same database containers. Bound concurrent
+    # tests so database contention does not exhaust operation deadlines.
+    go test -p 2 -parallel 4 -coverprofile="$profiles/$name.out" "$@"
 }
-# Each test binary that uses postgrestest starts its own pgmem server, each one
-# that uses mysqltest its own mysqld, and each one that uses redistest
-# its own redis-server.
 if [ $# -gt 0 ]; then
     # The packages named are few, and measured like ./tests.
     cover packages -coverpkg=./... "$@"

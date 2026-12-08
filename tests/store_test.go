@@ -6,7 +6,7 @@ import (
 )
 
 // These tests are of urdr itself, and run on one adapter: the PostgreSQL
-// adapter (store/postgres), on PostgreSQL in memory (pgmem). What every
+// adapter (store/postgres). What every
 // adapter must do for urdr is package storetest's to check, in each
 // adapter's own tests, and what a Signal and Leases must do package
 // coordtest's; the crash tests, which check what a process that is

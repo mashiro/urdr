@@ -1,16 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Stops the PostgreSQL that bench, load and crash use and removes its data"
+#MISE description="Removes the PostgreSQL container for benchmarks, load tests and crash tests"
 set -euo pipefail
-dir="${XDG_STATE_HOME:-$HOME/.local/state}/urdr/postgres"
-# The data is removed only once no server uses it.
-status=0
-pg_ctl status -D "$dir" >/dev/null 2>&1 || status=$?
-case $status in
-0) pg_ctl stop -D "$dir" -m fast >/dev/null ;;
-3 | 4) ;; # No server runs, or there is no data directory.
-*)
-    echo "db:down: pg_ctl status -D $dir failed with status $status" >&2
-    exit 1
-    ;;
-esac
-rm -rf "$dir"
+cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+URDR_POSTGRES_PORT=55432 docker compose -p urdr-dev down --volumes

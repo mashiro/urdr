@@ -3,10 +3,4 @@
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 cd "$root"
-# Each test binary that uses redistest starts its own redis-server
-# (mise.toml's), unless URDR_TEST_REDIS_URL names a server.
-if [ -z "${URDR_TEST_REDIS_URL:-}" ] && ! command -v redis-server >/dev/null; then
-    echo "test:redis: redis-server is not on PATH and URDR_TEST_REDIS_URL is not set: run mise install, which installs mise.toml's Redis" >&2
-    exit 1
-fi
-go test ./coord/redis/... ./publish/redis/...
+exec scripts/with-test-db redis -- go test ./coord/redis/... ./publish/redis/...

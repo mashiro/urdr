@@ -8,4 +8,4 @@ export URDR_TEST_POSTGRES_URL="postgres://postgres:postgres@127.0.0.1:55432/post
 export URDR_TEST_CRASH_ROUNDS="${1:-50}"
 cd "$root"
 # The test kills the application on each database in turn.
-go test -run '^TestCrashesUnderLoad$' -count=1 -v -timeout 0 ./tests
+scripts/with-test-db mysql -- go test -run '^TestCrashesUnderLoad$' -count=1 -v -timeout 0 ./tests
