@@ -50,29 +50,31 @@ func (s *Store) AdvanceShards(ctx context.Context, projection string, shards []i
 				return err
 			}
 		}
-		var batch pgx.Batch
-		for _, sh := range shards {
-			batch.Queue(projectionEventsSQL, sh, projection, perShard)
-		}
-		br := tx.SendBatch(ctx, &batch)
-		var records []store.Record
-		for range shards {
-			rows, err := br.Query()
-			if err != nil {
-				_ = br.Close()
-				return err
-			}
-			rs, err := scanRecords(rows)
-			rows.Close()
-			if err != nil {
-				_ = br.Close()
-				return err
-			}
-			records = append(records, rs...)
-		}
-		if err := br.Close(); err != nil {
+		// One parameterized range per shard, returned as one ordered result.
+		// The inner LIMIT applies independently to each shard.
+		rows, err := tx.Query(ctx, `
+SELECT events.*
+FROM unnest($1::smallint[]) AS shards(shard)
+CROSS JOIN LATERAL (
+ SELECT e.shard, e.seq, e.stream_type, e.stream_id, e.version, e.event_case,
+        e.data, e.recorded_at, e.command, e.run_id, e.caused_by,
+        e.correlation_id, e.actor, e.trace_parent
+ FROM urdr_events e
+ WHERE e.shard=shards.shard AND e.seq>COALESCE((
+  SELECT f.seq FROM urdr_followers f WHERE f.name=$2 AND f.shard=shards.shard
+ ),0)
+ ORDER BY e.seq LIMIT $3
+) AS events
+ORDER BY events.shard, events.seq`, shards, projection, perShard)
+		if err != nil {
 			return err
 		}
+		records, err := scanRecords(rows)
+		rows.Close()
+		if err != nil {
+			return err
+		}
+
 		if len(records) == 0 {
 			return nil
 		}
@@ -82,34 +84,50 @@ func (s *Store) AdvanceShards(ctx context.Context, projection string, shards []i
 		if err := apply(rctx, &pgxTx{tx: tx}, records, version); err != nil {
 			return err
 		}
-		// The sorted records give deterministic checkpoint lock ordering too.
-		var writes pgx.Batch
+		// Advance every included checkpoint and clear its failures in one
+		// statement, retaining deterministic shard lock ordering.
+		appliedShards := make([]int16, 0, len(shards))
+		sequences := make([]int64, 0, len(shards))
 		for i, rec := range records {
 			if i+1 < len(records) && records[i+1].Shard == rec.Shard {
 				continue
 			}
-			writes.Queue(`WITH advanced AS (
-    INSERT INTO urdr_followers (name,shard,seq,updated_at) VALUES($1,$2,$3,now()) ON CONFLICT (name, shard) DO UPDATE SET seq = EXCLUDED.seq, updated_at = EXCLUDED.updated_at RETURNING seq
-   ) DELETE FROM urdr_failures WHERE name=$1 AND shard=$2 AND (seq=0 OR seq<=$3)
-    AND EXISTS(SELECT 1 FROM advanced) RETURNING stopped`, projection, rec.Shard, int64(rec.Seq))
+			appliedShards = append(appliedShards, rec.Shard)
+			sequences = append(sequences, int64(rec.Seq))
 		}
-		br = tx.SendBatch(rctx, &writes)
-		for range writes.Len() {
+		rows, err = tx.Query(rctx, `
+WITH advanced AS (
+ INSERT INTO urdr_followers (name,shard,seq,updated_at)
+ SELECT $1, p.shard, p.seq, now()
+ FROM unnest($2::smallint[], $3::bigint[]) AS p(shard,seq)
+ ORDER BY p.shard
+ ON CONFLICT (name,shard) DO UPDATE SET seq=EXCLUDED.seq, updated_at=EXCLUDED.updated_at
+ RETURNING shard,seq
+)
+DELETE FROM urdr_failures f USING advanced a
+WHERE f.name=$1 AND f.shard=a.shard AND (f.seq=0 OR f.seq<=a.seq)
+RETURNING f.stopped`, projection, appliedShards, sequences)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
 			var stopped bool
-			err := br.QueryRow().Scan(&stopped)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				_ = br.Close()
+			if err := rows.Scan(&stopped); err != nil {
+				rows.Close()
 				return err
 			}
 			resumed = resumed || stopped
 		}
-		if err := br.Close(); err != nil {
+		rows.Close()
+		if err := rows.Err(); err != nil {
 			return err
 		}
+
 		applied = len(records)
 		return nil
-	}, func(err error) {
+	}, func(err error, attempt int, elapsed time.Duration) {
 		if round != nil {
+			round.Transaction(attempt, elapsed)
 			round.End(err)
 			round = nil
 		}

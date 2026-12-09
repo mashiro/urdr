@@ -262,8 +262,9 @@ Multi-node operation is built in:
   membership assigns groups deterministically, rebalancing on joins and leaves.
   A process withdraws locally stopped projection groups so another deployment
   can take over. Membership failure falls back to lease arbitration.
-- Background projections batch lagging shards within an owned group in one
-  bounded transaction, including view writes and all affected checkpoints.
+- Background projections coalesce queued lagging shards across locally owned
+  groups in one bounded transaction, including view writes and all affected
+  checkpoints.
   Batch failures fall back to per-shard isolation. Concurrent query waiters
   share queued progress reads; snapshots are never cached across later calls.
 - Log pagination preserves per-shard sequence order even when event wall times

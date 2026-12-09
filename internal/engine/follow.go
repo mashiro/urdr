@@ -62,20 +62,24 @@ func ShardGroups(total, n int) [][]int16 {
 func (e *Engine) Project(ctx context.Context, name string, workers int, versioned bool,
 	apply store.AdvanceFunc, stop, setErr func(store.EventKey, error), onCaughtUp func(context.Context)) {
 	groups := ShardGroups(e.Store.Shards(), workers)
+	batches := &projectBatches{apply: apply, advance: func(ctx context.Context, shards []int16, apply store.AdvanceFunc) (int, error) {
+		return e.advanceShards(ctx, name, shards, BatchSize, versioned, apply)
+	}}
 	members, leave := e.joinWorkers(ctx, "urdr:proj:"+name, len(groups))
 	defer leave()
 	var wg sync.WaitGroup
 	for gi, group := range groups {
 		leaseName := fmt.Sprintf("urdr:proj:%s:g%d", name, gi)
 		wg.Go(func() {
-			e.runProjectGroup(ctx, members, gi, name, leaseName, group, versioned, apply, stop, setErr, onCaughtUp)
+			e.runProjectGroup(ctx, members, gi, name, leaseName, group, versioned, apply, batches, stop, setErr, onCaughtUp)
 		})
 	}
 	wg.Wait()
+	batches.wg.Wait()
 }
 
 func (e *Engine) runProjectGroup(ctx context.Context, members *membership, group int, name, leaseName string, shards []int16,
-	versioned bool, apply store.AdvanceFunc, stop, setErr func(store.EventKey, error), onCaughtUp func(context.Context)) {
+	versioned bool, apply store.AdvanceFunc, batches *projectBatches, stop, setErr func(store.EventKey, error), onCaughtUp func(context.Context)) {
 	stoppedShards := map[int16]bool{}
 	backoffs := map[int16]time.Duration{}
 	clearStopped := func(ctx context.Context) {
@@ -142,7 +146,7 @@ func (e *Engine) runProjectGroup(ctx context.Context, members *membership, group
 			}
 		}()
 
-		yieldDelay := e.projectLoop(lctx, name, shards, versioned, apply, stop, setErr, onCaughtUp, stoppedShards, backoffs, clearStopped)
+		yieldDelay := e.projectLoop(lctx, name, shards, versioned, apply, batches, stop, setErr, onCaughtUp, stoppedShards, backoffs, clearStopped)
 		cancel()
 		releaseAssignment()
 		_ = lease.Release(context.Background())
@@ -158,7 +162,7 @@ func (e *Engine) runProjectGroup(ctx context.Context, members *membership, group
 }
 
 func (e *Engine) projectLoop(ctx context.Context, name string, shards []int16, versioned bool,
-	apply store.AdvanceFunc, stop, setErr func(store.EventKey, error), onCaughtUp func(context.Context),
+	apply store.AdvanceFunc, batches *projectBatches, stop, setErr func(store.EventKey, error), onCaughtUp func(context.Context),
 	stoppedShards map[int16]bool, backoffs map[int16]time.Duration, clearStopped func(context.Context)) time.Duration {
 	w := waiter{e: e}
 	for ctx.Err() == nil {
@@ -168,7 +172,7 @@ func (e *Engine) projectLoop(ctx context.Context, name string, shards []int16, v
 		// Clear locally-stopped flags if resumed externally.
 		clearStopped(ctx)
 
-		behind, err := e.Store.BehindShards(ctx, name, shards)
+		behind, err := e.progress.behind(ctx, name, shards, e.Store.FollowerPositions)
 		if err != nil {
 			if ctx.Err() != nil {
 				return 0
@@ -183,8 +187,9 @@ func (e *Engine) projectLoop(ctx context.Context, name string, shards []int16, v
 		// Coalesce independent shards before falling back to per-shard error
 		// isolation. A failed group transaction leaves every checkpoint untouched.
 		behind = slices.DeleteFunc(behind, func(sh int16) bool { return stoppedShards[sh] })
-		if len(behind) > 1 {
-			n, err := e.advanceShards(ctx, name, behind, BatchSize, versioned, apply)
+		var batchFailure *ApplyError
+		if len(behind) > 0 {
+			n, err := batches.submit(ctx, behind)
 			if ctx.Err() != nil {
 				return 0
 			}
@@ -196,6 +201,11 @@ func (e *Engine) projectLoop(ctx context.Context, name string, shards []int16, v
 				didWork = n > 0
 				hadMore = n > 0
 				behind = nil
+			} else {
+				var failure ApplyError
+				if errors.As(err, &failure) && failure.Run <= 1 {
+					batchFailure = &failure
+				}
 			}
 		}
 		for _, sh := range behind {
@@ -205,7 +215,13 @@ func (e *Engine) projectLoop(ctx context.Context, name string, shards []int16, v
 			if stoppedShards[sh] {
 				continue
 			}
-			n, err := e.advanceShard(ctx, name, sh, BatchSize, versioned, apply)
+			var n int
+			var err error
+			if batchFailure != nil && batchFailure.Key.Shard == sh {
+				err = *batchFailure
+			} else {
+				n, err = e.advanceShard(ctx, name, sh, BatchSize, versioned, apply)
+			}
 			if ctx.Err() != nil {
 				return 0
 			}
@@ -484,7 +500,7 @@ func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, 
 			continue
 		}
 
-		behind, err := e.Store.BehindShards(ctx, reactor, shards)
+		behind, err := e.progress.behind(ctx, reactor, shards, e.Store.FollowerPositions)
 		if err != nil {
 			if ctx.Err() != nil {
 				return

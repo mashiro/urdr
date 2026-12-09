@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -132,6 +133,54 @@ func TestProgressStartsIdleReadWithoutCollectionDelay(t *testing.T) {
 		})
 		if err != nil || !reached {
 			t.Fatalf("reached=%v err=%v", reached, err)
+		}
+	})
+}
+
+func TestProgressSharesWorkerAndAwaitReads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var reads progressReads
+		var calls atomic.Int64
+		entered, release := make(chan struct{}), make(chan struct{})
+		read := func(_ context.Context, _ string, shards []int16) ([]store.FollowerPosition, error) {
+			if calls.Add(1) == 1 {
+				close(entered)
+				<-release
+			} else if !slices.Equal(shards, []int16{1, 2, 3}) {
+				t.Errorf("combined shards=%v", shards)
+			}
+			return []store.FollowerPosition{{Shard: 1, Head: 10, Seq: 10}, {Shard: 2, Head: 10, Seq: 5}}, nil
+		}
+		first := make(chan struct{})
+		go func() { defer close(first); _, _ = reads.behind(t.Context(), "v", []int16{1}, read) }()
+		<-entered
+		worker := make(chan []int16, 1)
+		go func() {
+			got, err := reads.behind(t.Context(), "v", []int16{1, 2, 3}, read)
+			if err != nil {
+				t.Error(err)
+			}
+			worker <- got
+		}()
+		waiter := make(chan bool, 1)
+		go func() {
+			got, err := reads.reached(t.Context(), "v", []store.EventKey{{Shard: 2, Seq: 5}}, read)
+			if err != nil {
+				t.Error(err)
+			}
+			waiter <- got
+		}()
+		synctest.Wait()
+		close(release)
+		<-first
+		if got := <-worker; !slices.Equal(got, []int16{2}) {
+			t.Errorf("behind=%v", got)
+		}
+		if !<-waiter {
+			t.Error("committed position was not reached")
+		}
+		if calls.Load() != 2 {
+			t.Errorf("queries=%d, want 2", calls.Load())
 		}
 	})
 }

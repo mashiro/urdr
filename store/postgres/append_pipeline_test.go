@@ -3,6 +3,7 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 
@@ -13,10 +14,14 @@ import (
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
-type appendCalls struct{ calls atomic.Int64 }
+type appendCalls struct {
+	calls      atomic.Int64
+	statements atomic.Int64
+}
 
 func (c *appendCalls) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
 	c.calls.Add(1)
+	c.statements.Add(1)
 	return ctx
 }
 func (*appendCalls) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
@@ -24,8 +29,10 @@ func (c *appendCalls) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.Tr
 	c.calls.Add(1)
 	return ctx
 }
-func (*appendCalls) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
-func (*appendCalls) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
+func (c *appendCalls) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {
+	c.statements.Add(1)
+}
+func (*appendCalls) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func TestAppendWithViewsBoundsDatabaseCallsAndRollsBack(t *testing.T) {
 	t.Parallel()
@@ -90,8 +97,8 @@ func TestAppendWithViewsBoundsDatabaseCallsAndRollsBack(t *testing.T) {
 	if _, err := s.Append(ctx, a, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := calls.calls.Load(); got > 7 {
-		t.Errorf("deduplicated append used %d database calls, want at most 7", got)
+	if got := calls.calls.Load(); got > 6 {
+		t.Errorf("deduplicated append used %d database calls, want at most 6", got)
 	}
 	if _, err := s.Append(ctx, a, nil); !errors.Is(err, store.ErrDuplicateCommand) {
 		t.Fatalf("repeated command: %v", err)
@@ -153,6 +160,7 @@ func TestAdvanceShardBoundsDatabaseCallsAndRollsBack(t *testing.T) {
 	}
 	shards := []int16{more[0].Shard, recs[0].Shard}
 	calls.calls.Store(0)
+	calls.statements.Store(0)
 	n, err = s.AdvanceShards(ctx, "totals", shards, 10, false, func(_ context.Context, _ store.Tx, got []store.Record, _ *store.ProjectionVersion) error {
 		if len(got) != 1 || got[0].Key() != more[0].Key() {
 			t.Fatalf("mixed checkpoints replayed or skipped records: %+v", got)
@@ -164,6 +172,9 @@ func TestAdvanceShardBoundsDatabaseCallsAndRollsBack(t *testing.T) {
 	}
 	if got := calls.calls.Load(); got > 4 {
 		t.Errorf("batch advance used %d database calls, want at most 4 excluding application writes", got)
+	}
+	if got := calls.statements.Load(); got > 4 {
+		t.Errorf("batch advance used %d SQL statements, want at most 4 excluding application writes", got)
 	}
 	n, err = s.AdvanceShards(ctx, "totals", shards, 10, false, func(context.Context, store.Tx, []store.Record, *store.ProjectionVersion) error {
 		t.Fatal("batch replayed committed events")
@@ -236,5 +247,195 @@ func TestAppendViewMutationsRemainAtomicAndOrdered(t *testing.T) {
 	}
 	if data, ok, err := s.GetView(ctx, "b", 1, "key"); err != nil || !ok || string(data) != "other" {
 		t.Fatalf("view after deleted stream append = %q, %v, %v", data, ok, err)
+	}
+}
+
+func TestAppendBatchReusesConnectionAfterRollback(t *testing.T) {
+	for _, retryable := range []bool{true, false} {
+		t.Run(fmt.Sprintf("retryable=%v", retryable), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			cfg := postgrestest.Pool(t).Config()
+			cfg.MaxConns = 1
+			pool, err := pgxpool.NewWithConfig(ctx, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pool.Close()
+			s := postgres.New(pool)
+			if err := s.Migrate(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			code := "23514"
+			if retryable {
+				code = "40001"
+			}
+			_, err = pool.Exec(ctx, fmt.Sprintf(`CREATE SEQUENCE fail_once;
+    CREATE FUNCTION reject_first() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+     IF nextval('fail_once')=1 THEN RAISE EXCEPTION 'injected append failure' USING ERRCODE='%s'; END IF;
+     RETURN NEW;
+    END $$;
+    CREATE TRIGGER reject_first BEFORE INSERT ON urdr_events FOR EACH ROW EXECUTE FUNCTION reject_first()`, code))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var before, after uint32
+			if err := pool.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "retry"}, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}}
+			records, err := s.Append(ctx, a, nil)
+			if retryable && err != nil {
+				t.Fatal(err)
+			}
+			if !retryable {
+				if err == nil {
+					t.Fatal("non-retryable error was swallowed")
+				}
+				records, err = s.Append(ctx, a, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(records) != 1 || records[0].Seq != 1 || records[0].Version != 1 {
+				t.Fatalf("rollback leaked writes: %+v", records)
+			}
+			if err := pool.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&after); err != nil {
+				t.Fatal(err)
+			}
+			if after != before {
+				t.Errorf("failed append discarded healthy connection: PID %d -> %d", before, after)
+			}
+		})
+	}
+}
+
+func TestAppendDoesNotPredicateLockOtherShards(t *testing.T) {
+	for _, events := range []int{1, 2} {
+		for _, callback := range []bool{false, true} {
+			t.Run(fmt.Sprintf("events=%d/callback=%v", events, callback), func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				cfg := postgrestest.Pool(t).Config()
+				// Tiny analyzed counter tables favor sequential scans. Force that plan
+				// preference so the regression does not depend on server cost settings.
+				cfg.ConnConfig.RuntimeParams["enable_indexscan"] = "off"
+				cfg.ConnConfig.RuntimeParams["enable_bitmapscan"] = "off"
+				pool, err := pgxpool.NewWithConfig(ctx, cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer pool.Close()
+				s := postgres.New(pool)
+				if err := s.Migrate(ctx, nil); err != nil {
+					t.Fatal(err)
+				}
+				_, err = pool.Exec(ctx, `ANALYZE urdr_shards;
+     CREATE FUNCTION check_shard_predicate() RETURNS trigger LANGUAGE plpgsql AS $$
+     BEGIN
+      IF EXISTS(SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND mode='SIReadLock'
+       AND locktype='relation' AND relation='urdr_shards'::regclass) THEN
+       RAISE EXCEPTION 'append acquired a predicate lock covering other shards';
+      END IF;
+      RETURN NEW;
+     END $$;
+     CREATE TRIGGER check_shard_predicate BEFORE INSERT ON urdr_events
+      FOR EACH ROW EXECUTE FUNCTION check_shard_predicate()`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "counter"}}}}
+				for range events {
+					a.Writes[0].Events = append(a.Writes[0].Events, store.NewEvent{Case: "added", Data: []byte("event")})
+				}
+				var apply func(context.Context, store.Tx, []store.Record) error
+				if callback {
+					apply = func(context.Context, store.Tx, []store.Record) error { return nil }
+				}
+				for batch := range 2 {
+					a.Writes[0].Expected = uint64(batch * events)
+					records, err := s.Append(ctx, a, apply)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(records) != events || records[len(records)-1].Seq != uint64((batch+1)*events) {
+						t.Fatalf("counter gap: %+v", records)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestCommandClaimDoesNotPredicateLockOtherKeys(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cfg := postgrestest.Pool(t).Config()
+	cfg.ConnConfig.RuntimeParams["enable_indexscan"] = "off"
+	cfg.ConnConfig.RuntimeParams["enable_bitmapscan"] = "off"
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	s := postgres.New(pool)
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, err = pool.Exec(ctx, `CREATE FUNCTION check_command_predicate() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN
+ IF EXISTS(SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND mode='SIReadLock'
+ AND relation='urdr_commands'::regclass) THEN
+ RAISE EXCEPTION 'command claim predicate locks unrelated keys';
+ END IF;
+ RETURN NEW;
+ END $$;
+ CREATE TRIGGER check_command_predicate BEFORE INSERT ON urdr_commands
+ FOR EACH ROW EXECUTE FUNCTION check_command_predicate()`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "claimed"}, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}, Outcome: &store.Outcome{Key: "append"}}
+	if _, err := s.Append(ctx, a, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reject(ctx, store.Outcome{Key: "reject", Rejection: []byte("rejected")}, 0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCommandClaimRollsBackWithInlineFailure(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := postgres.New(postgrestest.Pool(t))
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "rollback"}, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}, Outcome: &store.Outcome{Key: "claim", Command: "add"}}
+	failed := errors.New("inline failure")
+	_, err := s.Append(ctx, a, func(context.Context, store.Tx, []store.Record) error {
+		// Another connection must never observe the incomplete reservation.
+		if _, found, err := s.Outcome(ctx, "claim", 0); err != nil || found {
+			t.Errorf("uncommitted outcome visible: found=%v err=%v", found, err)
+		}
+		return failed
+	})
+	if !errors.Is(err, failed) {
+		t.Fatalf("Append = %v, want inline failure", err)
+	}
+	if _, found, err := s.Outcome(ctx, "claim", 0); err != nil || found {
+		t.Fatalf("rolled-back outcome visible: found=%v err=%v", found, err)
+	}
+	records, err := s.Append(ctx, a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 || records[0].Seq != 1 || records[0].Version != 1 {
+		t.Fatalf("rollback leaked writes: %+v", records)
+	}
+	outcome, found, err := s.Outcome(ctx, "claim", 0)
+	if err != nil || !found || outcome.Command != "add" || outcome.Token == "" {
+		t.Fatalf("completed outcome = %+v, found=%v err=%v", outcome, found, err)
 	}
 }

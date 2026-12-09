@@ -298,9 +298,9 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 		records = records[:0]
 		// 1. Deduplicate command key if provided.
 		if a.Outcome != nil && a.Outcome.Key != "" {
-			if dup, err := checkDuplicateTx(ctx, tx, a.Outcome.Key, a.Retention); err != nil {
+			if claimed, err := claimOutcomeTx(ctx, tx, a.Outcome.Key, a.Retention); err != nil {
 				return err
-			} else if dup {
+			} else if !claimed {
 				return store.ErrDuplicateCommand
 			}
 		}
@@ -341,11 +341,14 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 		}
 		slices.Sort(shards)
 		nextSeq := make(map[int16]uint64, len(shards))
+		// The unique-key conflict path targets just this counter. A plain
+		// UPDATE can become a sequential scan after ANALYZE and acquire a
+		// relation-wide SERIALIZABLE predicate lock across unrelated shards.
 		for _, sh := range shards {
 			cnt := shardMap[sh]
 			var endSeq int64
 			if err := tx.QueryRow(ctx,
-				`UPDATE urdr_shards SET seq = seq + $1 WHERE shard = $2 RETURNING seq`,
+				`INSERT INTO urdr_shards (shard, seq) VALUES ($2, $1) ON CONFLICT (shard) DO UPDATE SET seq = urdr_shards.seq + EXCLUDED.seq RETURNING seq`,
 				cnt, sh,
 			).Scan(&endSeq); err != nil {
 				return err
@@ -436,6 +439,12 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 		// Precomputed views do not need a read before their writes.
 		queueViews(&batch, a.Views)
 
+		if inline == nil && a.Outcome != nil && a.Outcome.Key != "" {
+			o := *a.Outcome
+			o.Token = store.FormatToken(keys...)
+			queueOutcome(&batch, o, now)
+		}
+
 		if batch.Len() > 0 {
 			br := tx.SendBatch(ctx, &batch)
 			for range batch.Len() {
@@ -456,8 +465,9 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 			}
 		}
 
-		// 7. Record command outcome if deduplicated.
-		if a.Outcome != nil && a.Outcome.Key != "" {
+		// 7. Complete the outcome after an inline callback. Without a callback,
+		// it was already queued with the event and view writes.
+		if inline != nil && a.Outcome != nil && a.Outcome.Key != "" {
 			o := *a.Outcome
 			o.Token = store.FormatToken(keys...)
 			if err := upsertOutcomeTx(ctx, tx, o, now); err != nil {
@@ -491,8 +501,9 @@ func (s *Store) appendFast(ctx context.Context, a store.Append) ([]store.Record,
 					del AS (SELECT 1 FROM urdr_deleted WHERE shard = $1 AND stream_type = $2 AND stream_id = $3),
 					ver AS (SELECT COALESCE((SELECT version FROM urdr_streams WHERE stream_type = $2 AND stream_id = $3), 0) AS v),
 					s AS (
-						UPDATE urdr_shards SET seq = seq + 1
-						WHERE shard = $1 AND NOT EXISTS (SELECT 1 FROM del) AND (SELECT v FROM ver) = $4
+						INSERT INTO urdr_shards (shard, seq)
+                        SELECT $1, 1 WHERE NOT EXISTS (SELECT 1 FROM del) AND (SELECT v FROM ver) = $4
+                        ON CONFLICT (shard) DO UPDATE SET seq = urdr_shards.seq + EXCLUDED.seq
 						RETURNING seq
 					),
 					st AS (
@@ -522,8 +533,9 @@ func (s *Store) appendFast(ctx context.Context, a store.Append) ([]store.Record,
 				del AS (SELECT 1 FROM urdr_deleted WHERE shard = $1 AND stream_type = $2 AND stream_id = $3),
 				ver AS (SELECT COALESCE((SELECT version FROM urdr_streams WHERE stream_type = $2 AND stream_id = $3), 0) AS v),
 				s AS (
-					UPDATE urdr_shards SET seq = seq + $5
-					WHERE shard = $1 AND NOT EXISTS (SELECT 1 FROM del) AND (SELECT v FROM ver) = $4
+					INSERT INTO urdr_shards (shard, seq)
+                    SELECT $1, $5 WHERE NOT EXISTS (SELECT 1 FROM del) AND (SELECT v FROM ver) = $4
+                    ON CONFLICT (shard) DO UPDATE SET seq = urdr_shards.seq + EXCLUDED.seq
 					RETURNING seq
 				),
 				st AS (
@@ -571,11 +583,26 @@ func (s *Store) appendFast(ctx context.Context, a store.Append) ([]store.Record,
 		query += viewSQL + appendResultSQL(n)
 		args = append(args, viewArgs...)
 		err = retryTx(ctx, func() error {
+			conn, err := s.pool.Acquire(ctx)
+			if err != nil {
+				return err
+			}
+			defer conn.Release()
+			// A failed pipelined statement can skip COMMIT and leave the
+			// transaction aborted. Roll back before pool release so retries
+			// reuse a healthy connection instead of reconnecting each time.
+			defer func() {
+				if !conn.Conn().IsClosed() && conn.Conn().PgConn().TxStatus() != 'I' {
+					cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+					defer cancel()
+					_, _ = conn.Exec(cleanup, "ROLLBACK")
+				}
+			}()
 			var batch pgx.Batch
 			batch.Queue("BEGIN ISOLATION LEVEL SERIALIZABLE")
 			batch.Queue(query, args...)
 			batch.Queue("COMMIT")
-			br := s.pool.SendBatch(ctx, &batch)
+			br := conn.SendBatch(ctx, &batch)
 			if _, err := br.Exec(); err != nil {
 				_ = br.Close()
 				return err
@@ -686,9 +713,9 @@ func (s *Store) Delete(ctx context.Context, stream store.StreamRef, followers []
 // Reject records a rejected command outcome under o.Key.
 func (s *Store) Reject(ctx context.Context, o store.Outcome, retention time.Duration) error {
 	return s.runTx(ctx, func(tx pgx.Tx) error {
-		if dup, err := checkDuplicateTx(ctx, tx, o.Key, retention); err != nil {
+		if claimed, err := claimOutcomeTx(ctx, tx, o.Key, retention); err != nil {
 			return err
-		} else if dup {
+		} else if !claimed {
 			return store.ErrDuplicateCommand
 		}
 		var now time.Time
@@ -760,22 +787,39 @@ func (s *Store) LookupUnique(ctx context.Context, namespace, value string) (stor
 	return ref, true, nil
 }
 
-func checkDuplicateTx(ctx context.Context, tx pgx.Tx, key string, retention time.Duration) (bool, error) {
-	var recordedAt time.Time
-	err := tx.QueryRow(ctx, `SELECT recorded_at FROM urdr_commands WHERE key = $1`, key).Scan(&recordedAt)
+// claimOutcomeTx reserves a key inside the outcome's transaction. An insert
+// avoids the broad predicate locks of reading an absent key before writing it.
+// The complete outcome replaces this reservation before commit.
+func claimOutcomeTx(ctx context.Context, tx pgx.Tx, key string, retention time.Duration) (bool, error) {
+	var cutoff *time.Time
+	if retention > 0 {
+		at := time.Now().Add(-retention)
+		cutoff = &at
+	}
+	var claimed string
+	err := tx.QueryRow(ctx, `INSERT INTO urdr_commands (key) VALUES ($1)
+ ON CONFLICT (key) DO UPDATE SET recorded_at = EXCLUDED.recorded_at
+ WHERE $2::timestamptz IS NOT NULL AND urdr_commands.recorded_at < $2
+ RETURNING key`, key, cutoff).Scan(&claimed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
-	if err != nil {
-		return false, err
-	}
-	if retention > 0 && time.Since(recordedAt) > retention {
-		return false, nil
-	}
-	return true, nil
+	return err == nil, err
 }
 
 func upsertOutcomeTx(ctx context.Context, tx pgx.Tx, o store.Outcome, now time.Time) error {
+	var batch pgx.Batch
+	queueOutcome(&batch, o, now)
+	br := tx.SendBatch(ctx, &batch)
+	_, err := br.Exec()
+	closeErr := br.Close()
+	if err != nil {
+		return err
+	}
+	return closeErr
+}
+
+func queueOutcome(batch *pgx.Batch, o store.Outcome, now time.Time) {
 	var st1, id1, st2, id2 string
 	var v1, v2 int64
 	if len(o.Streams) > 0 {
@@ -784,13 +828,12 @@ func upsertOutcomeTx(ctx context.Context, tx pgx.Tx, o store.Outcome, now time.T
 	if len(o.Streams) > 1 {
 		st2, id2, v2 = o.Streams[1].Stream.Type, o.Streams[1].Stream.ID, int64(o.Streams[1].Version)
 	}
-	_, err := tx.Exec(ctx, `
+	batch.Queue(`
 		INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
 			 version, second_ver, command, token, rejection, recorded_at, request_hash)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, command = EXCLUDED.command, token = EXCLUDED.token, rejection = EXCLUDED.rejection, recorded_at = EXCLUDED.recorded_at, request_hash = EXCLUDED.request_hash `,
 		o.Key, st1, id1, st2, id2, v1, v2, o.Command, o.Token, o.Rejection, now, bytesOrEmpty(o.RequestHash),
 	)
-	return err
 }
 
 func bytesOrEmpty(b []byte) []byte {

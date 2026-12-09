@@ -46,6 +46,14 @@ response or a transient error retries with the same id until it receives a
 decision. Command ids are shared across clients (use UUIDs). Commands
 without an id are not deduplicated.
 
+The store reserves a command id with a primary-key upsert inside the same
+transaction as its events and final outcome. Other transactions cannot see an
+incomplete reservation; a failure rolls it back. Expired outcomes can be replaced
+under the configured retention. This avoids a negative predicate read before
+inserting a new command id, which can cause serialization conflicts between
+otherwise unrelated commands.
+
+
 ### How durable a commit is
 
 With `fsync=on` and `synchronous_commit=on`, commits wait for local WAL flush.
@@ -187,18 +195,25 @@ callback combine event writes and independent single-row view upserts or deletes
 in one SQL statement. BEGIN SERIALIZABLE, that statement, and COMMIT travel in
 one pgx batch. View mutations are conditional on a successful append, and no
 success or notification is returned before the commit result has been read.
+A failed batch is drained and its aborted transaction rolled back before its
+connection returns to the pool. Successful batches need no cleanup query.
 Repeated mutations of one view table and multi-row upserts use the ordered
 transaction path. A new prepared statement can require additional protocol
 synchronization; one batch is not a promise of one network round trip for an
 entire command, which may also load state or check an outcome.
+Deduplicated appends without an inline callback queue their final outcome with
+the event and precomputed view writes, avoiding a separate outcome round trip.
 
-Background projections read their checkpoint before querying the event range,
-so PostgreSQL can constrain the event-index scan by both shard and sequence.
-They commit checkpoints and failure cleanup together with view changes. Both
+Background projections read their checkpoint and event range in one statement,
+with an indexed predicate on both shard and sequence.
+Multi-shard batches use one range-read statement and one checkpoint/failure-cleanup
+statement, independent of the number of included shards. They commit checkpoints
+and failure cleanup together with view changes. Both
 paths retain SERIALIZABLE isolation and retry complete transactions on SQLSTATE
-40001 or 40P01. Logical shards still share the primary's CPU, storage, and WAL;
+40001 or 40P01. Shard counters use primary-key upserts: a counter increment must
+not acquire a table-wide predicate lock if PostgreSQL favors a sequential scan after
+`ANALYZE`. Logical shards still share the primary's CPU, storage, and WAL;
 additional application processes are not additional database write capacity.
-
 
 ### Worker membership and local scale-out
 
@@ -218,7 +233,19 @@ cause overlapping attempts, so leases and serializable checkpoint transactions
 remain mandatory. More apps than configured groups do not increase background
 parallelism. Membership is scoped to each follower and group count.
 
+Queued projection groups owned by one process share bounded transactions. This
+reduces local serialization conflicts without reducing the distributed group
+budget. Work arriving during a transaction joins the next batch; an idle group
+starts immediately. Cancellation of any participating lease cancels the shared transaction;
+uncommitted work rolls back. Failed batches fall back to per-shard isolation, preserving the
+original failing event and rolling back every participating checkpoint. Reactors
+retain independent execution because their handlers may perform external I/O.
+
 Round spans end after commit or rollback, including transaction completion time.
+Projection round attributes `urdr.tx.attempt` (one-based) and
+`urdr.tx.elapsed_ms` include the transaction's earlier attempts and retry waits.
+A short successful span with a large cumulative duration indicates retry cost;
+inspect failed attempts before increasing worker counts.
 Client batch spans are not server-side SQL operator timings. Use traces and PostgreSQL query plans to distinguish waiting, transaction cost,
 and contention. Existing admin,
 resume/retry/rebuild and typed-view APIs continue to use the same checkpoints.

@@ -235,6 +235,24 @@ func TestABackgroundProjectionContinuesTheTraceOfTheCommandThatWroteTheEvent(t *
 		}
 		return len(completed) == 2
 	})
+	eventually(t, "the retried transaction is visible on its advance span", func() bool {
+		for _, span := range tr.spans.Ended() {
+			if span.Name() != "urdr.advance ledger" {
+				continue
+			}
+			attempt := attr(span, "urdr.tx.attempt").AsInt64()
+			if attempt < 1 {
+				t.Fatalf("advance has no transaction attempt: %v", span.Attributes())
+			}
+			if attr(span, "urdr.tx.elapsed_ms").AsFloat64() <= 0 {
+				t.Fatal("advance has no cumulative transaction duration")
+			}
+			if attempt >= 2 && span.Status().Code != codes.Error {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func TestAScheduledCommandContinuesTheTraceOfTheReactionThatScheduledIt(t *testing.T) {

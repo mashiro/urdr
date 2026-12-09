@@ -817,8 +817,13 @@ the supplied transaction. `AdvanceShard` remains the per-shard failure-isolation
 path. `HeartbeatWorker` registers expiring placement hints, and
 `FollowerPositions` returns shard heads and committed follower positions in one
 snapshot for only the requested shards. Unknown shards are omitted. The engine
-coalesces queued await reads without retaining results for later callers; each
-token retains its own unknown-position and cancellation semantics.
+coalesces concurrent worker progress checks and queued await reads without
+retaining results for later callers; each token retains its own unknown-position
+and cancellation semantics. Projection groups owned by one process coalesce
+queued work into bounded transactions while retaining their individual leases.
+The group count controls distributed placement, not a promise of simultaneous
+local projection transactions. A failed shared batch rolls back every included
+checkpoint before per-shard error isolation.
 
 `Log.ReadAfter` preserves increasing sequences within each shard. It chooses
 among shard heads by event time, but does not promise global timestamp order:

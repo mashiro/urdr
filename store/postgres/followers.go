@@ -328,8 +328,9 @@ func (s *Store) AdvanceShard(ctx context.Context, projection string, shard int16
 		}
 		applied = len(recs)
 		return nil
-	}, func(err error) {
+	}, func(err error, attempt int, elapsed time.Duration) {
 		if round != nil {
+			round.Transaction(attempt, elapsed)
 			round.End(err)
 			round = nil
 		}

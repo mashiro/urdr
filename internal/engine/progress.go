@@ -12,11 +12,13 @@ import (
 type progressReader func(context.Context, string, []int16) ([]store.FollowerPosition, error)
 type progressResult struct {
 	reached bool
+	behind  []int16
 	err     error
 }
 type progressRequest struct {
 	ctx    context.Context
 	keys   []store.EventKey
+	shards []int16
 	read   progressReader
 	result chan progressResult
 }
@@ -29,10 +31,22 @@ type progressReads struct {
 }
 
 func (p *progressReads) reached(ctx context.Context, name string, keys []store.EventKey, read progressReader) (bool, error) {
+	result := p.request(ctx, name, progressRequest{ctx: ctx, keys: slices.Clone(keys), read: read})
+	return result.reached, result.err
+}
+
+// behind shares fresh progress snapshots with other workers and token waiters.
+// Unknown shards are omitted, just as they are by Store.BehindShards.
+func (p *progressReads) behind(ctx context.Context, name string, shards []int16, read progressReader) ([]int16, error) {
+	result := p.request(ctx, name, progressRequest{ctx: ctx, shards: slices.Clone(shards), read: read})
+	return result.behind, result.err
+}
+
+func (p *progressReads) request(ctx context.Context, name string, r progressRequest) progressResult {
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return progressResult{err: err}
 	}
-	r := progressRequest{ctx: ctx, keys: slices.Clone(keys), read: read, result: make(chan progressResult, 1)}
+	r.result = make(chan progressResult, 1)
 	p.mu.Lock()
 	if p.pending == nil {
 		p.pending = map[string][]progressRequest{}
@@ -45,9 +59,9 @@ func (p *progressReads) reached(ctx context.Context, name string, keys []store.E
 	p.mu.Unlock()
 	select {
 	case result := <-r.result:
-		return result.reached, result.err
+		return result
 	case <-ctx.Done():
-		return false, ctx.Err()
+		return progressResult{err: ctx.Err()}
 	}
 }
 
@@ -71,6 +85,7 @@ func (p *progressReads) run(name string) {
 				continue
 			}
 			active = append(active, r)
+			shards = append(shards, r.shards...)
 			for _, k := range r.keys {
 				if k.Seq != 0 {
 					shards = append(shards, k.Shard)
@@ -94,6 +109,11 @@ func (p *progressReads) run(name string) {
 		for _, r := range active {
 			result := progressResult{reached: err == nil, err: err}
 			if err == nil {
+				for _, shard := range r.shards {
+					if pos, ok := byShard[shard]; ok && pos.Head > pos.Seq {
+						result.behind = append(result.behind, shard)
+					}
+				}
 				for _, k := range r.keys {
 					if k.Seq == 0 {
 						continue

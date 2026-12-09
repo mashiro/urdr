@@ -234,8 +234,10 @@ func (s *Store) runTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
 }
 
 // runObservedTx reports each attempt only after its commit or rollback finishes.
-func (s *Store) runObservedTx(ctx context.Context, fn func(tx pgx.Tx) error, finished func(error)) error {
+func (s *Store) runObservedTx(ctx context.Context, fn func(tx pgx.Tx) error, finished func(error, int, time.Duration)) error {
+	started, attempt := time.Now(), 0
 	return retryTx(ctx, func() error {
+		attempt++
 		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
 		if err != nil {
 			return err
@@ -248,7 +250,7 @@ func (s *Store) runObservedTx(ctx context.Context, fn func(tx pgx.Tx) error, fin
 			err = tx.Commit(ctx)
 		}
 		if finished != nil {
-			finished(err)
+			finished(err, attempt, time.Since(started))
 		}
 		return err
 	})

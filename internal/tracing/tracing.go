@@ -234,6 +234,14 @@ func (r Round) Read(records []store.Record, held bool) {
 	}
 }
 
+// Transaction records the attempt number and cumulative duration, including
+// earlier attempts and backoff, of the transaction producing this round.
+func (r Round) Transaction(attempt int, elapsed time.Duration) {
+	if r.span.IsRecording() {
+		r.span.SetAttributes(attribute.Int("urdr.tx.attempt", attempt), attribute.Float64("urdr.tx.elapsed_ms", float64(elapsed)/float64(time.Millisecond)))
+	}
+}
+
 // End ends the round's span, failed when err is not nil.
 func (r Round) End(err error) {
 	End(r.span, err)
