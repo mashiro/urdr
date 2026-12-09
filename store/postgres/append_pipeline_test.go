@@ -439,3 +439,118 @@ func TestCommandClaimRollsBackWithInlineFailure(t *testing.T) {
 		t.Fatalf("completed outcome = %+v, found=%v err=%v", outcome, found, err)
 	}
 }
+
+func TestProjectionDoesNotPredicateLockOtherCheckpoints(t *testing.T) {
+	for _, multi := range []bool{false, true} {
+		t.Run(fmt.Sprint(multi), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			cfg := postgrestest.Pool(t).Config()
+			cfg.ConnConfig.RuntimeParams["enable_indexscan"] = "off"
+			cfg.ConnConfig.RuntimeParams["enable_bitmapscan"] = "off"
+			pool, err := pgxpool.NewWithConfig(ctx, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pool.Close()
+			s := postgres.New(pool)
+			if err := s.Migrate(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			first := store.StreamRef{Type: "cart", ID: "first"}
+			second := store.StreamRef{Type: "cart", ID: "second"}
+			for store.Shard(first, s.Shards()) == store.Shard(second, s.Shards()) {
+				second.ID += "x"
+			}
+			var shards []int16
+			for _, ref := range []store.StreamRef{first, second} {
+				records, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}}, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				shards = append(shards, records[0].Shard)
+			}
+			apply := func(ctx context.Context, tx store.Tx, _ []store.Record, _ *store.ProjectionVersion) error {
+				var wide bool
+				err := postgres.Tx(tx).QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND mode='SIReadLock' AND locktype='relation' AND relation='urdr_followers'::regclass)`).Scan(&wide)
+				if wide {
+					t.Error("projection predicate locks unrelated checkpoints")
+				}
+				return err
+			}
+			var n int
+			if multi {
+				n, err = s.AdvanceShards(ctx, "totals", shards, 10, false, apply)
+			} else {
+				n, err = s.AdvanceShard(ctx, "totals", shards[0], 10, false, apply)
+			}
+			want := 1
+			if multi {
+				want = 2
+			}
+			if err != nil || n != want {
+				t.Fatalf("advance=%d,%v want %d", n, err, want)
+			}
+		})
+	}
+}
+
+func TestAdvanceShardRejectsUnknownShardWithoutCreatingCheckpoint(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := postgrestest.Pool(t)
+	s := postgres.New(pool)
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, sh := range []int16{-1, int16(s.Shards())} {
+		_, err := s.AdvanceShard(ctx, "unknown", sh, 1, false, func(context.Context, store.Tx, []store.Record, *store.ProjectionVersion) error {
+			t.Error("callback on unknown shard")
+			return nil
+		})
+		if !errors.Is(err, store.ErrUnknownPosition) {
+			t.Fatalf("invalid shard %d: %v", sh, err)
+		}
+	}
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM urdr_followers WHERE name='unknown'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("invalid checkpoint count=%d err=%v", count, err)
+	}
+}
+
+func TestEmptyProjectionDoesNotRewriteCheckpoints(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := postgrestest.Pool(t)
+	s := postgres.New(pool)
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO urdr_followers (name,shard,seq) VALUES ('empty',0,0)`); err != nil {
+		t.Fatal(err)
+	}
+	var before, after string
+	if err := pool.QueryRow(ctx, `SELECT xmin::text FROM urdr_followers WHERE name='empty' AND shard=0`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	apply := func(context.Context, store.Tx, []store.Record, *store.ProjectionVersion) error {
+		t.Error("empty projection invoked apply")
+		return nil
+	}
+	if n, err := s.AdvanceShard(ctx, "empty", 0, 10, false, apply); err != nil || n != 0 {
+		t.Fatalf("empty advance=%d,%v", n, err)
+	}
+	if n, err := s.AdvanceShards(ctx, "empty", []int16{0, 1}, 10, false, apply); err != nil || n != 0 {
+		t.Fatalf("empty multi advance=%d,%v", n, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT xmin::text FROM urdr_followers WHERE name='empty' AND shard=0`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if before != after {
+		t.Errorf("empty advance rewrote checkpoint: xmin %s -> %s", before, after)
+	}
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM urdr_followers WHERE name='empty'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("empty advance created checkpoints: %d,%v", count, err)
+	}
+}

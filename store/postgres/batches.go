@@ -53,16 +53,20 @@ func (s *Store) AdvanceShards(ctx context.Context, projection string, shards []i
 		// One parameterized range per shard, returned as one ordered result.
 		// The inner LIMIT applies independently to each shard.
 		rows, err := tx.Query(ctx, `
+WITH positions AS (
+ INSERT INTO urdr_followers (name,shard,seq)
+ SELECT $2, shard, 0 FROM unnest($1::smallint[]) AS shards(shard) ORDER BY shard
+ ON CONFLICT (name,shard) DO UPDATE SET seq=urdr_followers.seq
+ RETURNING shard,seq
+)
 SELECT events.*
-FROM unnest($1::smallint[]) AS shards(shard)
+FROM positions
 CROSS JOIN LATERAL (
  SELECT e.shard, e.seq, e.stream_type, e.stream_id, e.version, e.event_case,
         e.data, e.recorded_at, e.command, e.run_id, e.caused_by,
         e.correlation_id, e.actor, e.trace_parent
  FROM urdr_events e
- WHERE e.shard=shards.shard AND e.seq>COALESCE((
-  SELECT f.seq FROM urdr_followers f WHERE f.name=$2 AND f.shard=shards.shard
- ),0)
+ WHERE e.shard=positions.shard AND e.seq>positions.seq
  ORDER BY e.seq LIMIT $3
 ) AS events
 ORDER BY events.shard, events.seq`, shards, projection, perShard)
@@ -76,7 +80,7 @@ ORDER BY events.shard, events.seq`, shards, projection, perShard)
 		}
 
 		if len(records) == 0 {
-			return nil
+			return errEmptyProjection
 		}
 		rctx, r := tracing.Advance(ctx, &s.tracer, tracing.KindProjection, projection, started)
 		round = &r
@@ -132,6 +136,9 @@ RETURNING f.stopped`, projection, appliedShards, sequences)
 			round = nil
 		}
 	})
+	if errors.Is(err, errEmptyProjection) {
+		return 0, nil
+	}
 	if err != nil {
 		return 0, err
 	}

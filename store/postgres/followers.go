@@ -245,15 +245,22 @@ func (s *Store) BehindShards(ctx context.Context, name string, shards []int16) (
 	return out, rows.Err()
 }
 
-// projectionEventsSQL reads the checkpoint and bounded event range in one
-// statement. PostgreSQL evaluates the uncorrelated checkpoint subquery once;
-// the shard/sequence predicate can use the log index. Both reads still
-// belong to the transaction that applies the view and advances its checkpoint.
+// errEmptyProjection rolls back checkpoint claims when no work was available.
+var errEmptyProjection = errors.New("postgres: empty projection batch")
+
+// projectionEventsSQL claims only the requested checkpoint through its primary
+// key. A plain read can acquire a table-wide predicate lock on this small table.
+// The claim and bounded event read share the transaction applying the view.
 const projectionEventsSQL = `
+ WITH position AS (
+  INSERT INTO urdr_followers (name, shard, seq) VALUES ($2, $1, 0)
+  ON CONFLICT (name, shard) DO UPDATE SET seq=urdr_followers.seq
+  RETURNING seq
+ )
  SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
         command, run_id, caused_by, correlation_id, actor, trace_parent
  FROM urdr_events
- WHERE shard=$1 AND seq>COALESCE((SELECT seq FROM urdr_followers WHERE name=$2 AND shard=$1),0)
+ WHERE shard=$1 AND seq>(SELECT seq FROM position)
  ORDER BY seq LIMIT $3`
 
 // AdvanceShard reads up to limit events on shard after projection's recorded
@@ -261,6 +268,9 @@ const projectionEventsSQL = `
 func (s *Store) AdvanceShard(ctx context.Context, projection string, shard int16, limit int, versioned bool, apply store.AdvanceFunc) (int, error) {
 	if limit <= 0 {
 		return 0, nil
+	}
+	if shard < 0 || int(shard) >= s.shards {
+		return 0, store.ErrUnknownPosition
 	}
 	var applied int
 	var clearedStopped bool
@@ -294,7 +304,7 @@ func (s *Store) AdvanceShard(ctx context.Context, projection string, shard int16
 			return err
 		}
 		if len(recs) == 0 {
-			return nil
+			return errEmptyProjection
 		}
 
 		rctx, r := tracing.Advance(ctx, &s.tracer, tracing.KindProjection, projection, started)
@@ -335,6 +345,9 @@ func (s *Store) AdvanceShard(ctx context.Context, projection string, shard int16
 			round = nil
 		}
 	})
+	if errors.Is(err, errEmptyProjection) {
+		return 0, nil
+	}
 	if err != nil {
 		return 0, err
 	}

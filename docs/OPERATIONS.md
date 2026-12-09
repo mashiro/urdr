@@ -204,8 +204,13 @@ entire command, which may also load state or check an outcome.
 Deduplicated appends without an inline callback queue their final outcome with
 the event and precomputed view writes, avoiding a separate outcome round trip.
 
-Background projections read their checkpoint and event range in one statement,
-with an indexed predicate on both shard and sequence.
+Background projections claim their checkpoint through a primary-key upsert and
+read the event range in one statement, with a predicate on both shard and sequence.
+The claim avoids a table-wide SERIALIZABLE predicate lock when a small checkpoint
+table favors a sequential scan. It holds only the requested checkpoint rows until
+commit; groups claim rows in shard order. Missing checkpoints start at zero.
+An empty batch rolls back its claims instead of leaving no-op writes; a failed
+apply also rolls back the claims.
 Multi-shard batches use one range-read statement and one checkpoint/failure-cleanup
 statement, independent of the number of included shards. They commit checkpoints
 and failure cleanup together with view changes. Both
