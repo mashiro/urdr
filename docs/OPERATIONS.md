@@ -203,6 +203,11 @@ synchronization; one batch is not a promise of one network round trip for an
 entire command, which may also load state or check an outcome.
 Deduplicated appends without an inline callback queue their final outcome with
 the event and precomputed view writes, avoiding a separate outcome round trip.
+The general transaction path also claims new stream rows by primary key before
+appending their events, instead of reading absent stream keys. Claims follow
+stream type/id order. Zero-event commands do not create stream rows, and failed
+commands roll back their stream claims with the rest of the transaction.
+
 
 Background projections claim their checkpoint through a primary-key upsert and
 read the event range in one statement, with a predicate on both shard and sequence.

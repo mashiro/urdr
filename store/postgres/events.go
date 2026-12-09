@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -293,6 +294,19 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 		return recs, err
 	}
 
+	// New stream rows are claimed in a stable order across two-stream commands.
+	order := make([]int, len(a.Writes))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(i, j int) int {
+		x, y := a.Writes[i].Stream, a.Writes[j].Stream
+		if c := cmp.Compare(x.Type, y.Type); c != 0 {
+			return c
+		}
+		return cmp.Compare(x.ID, y.ID)
+	})
+
 	var records []store.Record
 	err := s.runTx(ctx, func(tx pgx.Tx) error {
 		records = records[:0]
@@ -309,17 +323,26 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 		var now time.Time
 		shardMap := map[int16]int64{}
 		writeShards := make([]int16, len(a.Writes))
-		for i, w := range a.Writes {
+		for _, i := range order {
+			w := a.Writes[i]
 			sh := store.Shard(w.Stream, s.shards)
 			writeShards[i] = sh
 			var deleted bool
 			var curVer int64
-			if err := tx.QueryRow(ctx, `
-				SELECT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard = $1 AND stream_type = $2 AND stream_id = $3),
-				       COALESCE((SELECT version FROM urdr_streams WHERE stream_type = $2 AND stream_id = $3), 0),
-				       now()`,
-				sh, w.Stream.Type, w.Stream.ID,
-			).Scan(&deleted, &curVer, &now); err != nil {
+			query := `SELECT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3),
+ COALESCE((SELECT version FROM urdr_streams WHERE stream_type=$2 AND stream_id=$3),0), now()`
+			if w.Expected == 0 && len(w.Events) > 0 {
+				// Claim a new stream without a negative predicate read. The
+				// zero-version row is never visible unless its events commit.
+				query = `WITH claimed AS (
+ INSERT INTO urdr_streams (stream_type,stream_id,shard,version) VALUES ($2,$3,$1,0)
+ ON CONFLICT (stream_type,stream_id) DO UPDATE SET version=urdr_streams.version
+ RETURNING version
+)
+SELECT EXISTS(SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3),
+ (SELECT version FROM claimed), now()`
+			}
+			if err := tx.QueryRow(ctx, query, sh, w.Stream.Type, w.Stream.ID).Scan(&deleted, &curVer, &now); err != nil {
 				return err
 			}
 			if deleted {

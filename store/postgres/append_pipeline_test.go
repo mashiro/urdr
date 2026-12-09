@@ -554,3 +554,33 @@ func TestEmptyProjectionDoesNotRewriteCheckpoints(t *testing.T) {
 		t.Fatalf("empty advance created checkpoints: %d,%v", count, err)
 	}
 }
+
+func TestKeyedNewStreamDoesNotPredicateLockOtherStreams(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cfg := postgrestest.Pool(t).Config()
+	cfg.ConnConfig.RuntimeParams["enable_indexscan"] = "off"
+	cfg.ConnConfig.RuntimeParams["enable_bitmapscan"] = "off"
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	s := postgres.New(pool)
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, err = pool.Exec(ctx, `CREATE FUNCTION check_stream_predicate() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN
+ IF EXISTS(SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND mode='SIReadLock' AND relation='urdr_streams'::regclass) THEN
+ RAISE EXCEPTION 'new stream predicate locks unrelated streams';
+ END IF; RETURN NEW; END $$;
+ CREATE TRIGGER check_stream_predicate BEFORE INSERT ON urdr_events FOR EACH ROW EXECUTE FUNCTION check_stream_predicate()`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "new"}, Events: []store.NewEvent{{Case: "created", Data: []byte("event")}}}}, Outcome: &store.Outcome{Key: "new"}}
+	if _, err := s.Append(ctx, a, nil); err != nil {
+		t.Fatal(err)
+	}
+}
