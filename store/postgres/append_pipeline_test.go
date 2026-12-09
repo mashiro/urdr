@@ -132,8 +132,8 @@ func TestAdvanceShardBoundsDatabaseCallsAndRollsBack(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Fatalf("advance = %d, %v", n, err)
 	}
-	if got := calls.calls.Load(); got > 5 {
-		t.Errorf("advance used %d database calls, want at most 5 excluding application writes", got)
+	if got := calls.calls.Load(); got > 4 {
+		t.Errorf("advance used %d database calls, want at most 4 excluding application writes", got)
 	}
 	n, err = s.AdvanceShard(ctx, "totals", recs[0].Shard, 10, false, func(context.Context, store.Tx, []store.Record, *store.ProjectionVersion) error {
 		t.Fatal("already applied")
@@ -141,6 +141,36 @@ func TestAdvanceShardBoundsDatabaseCallsAndRollsBack(t *testing.T) {
 	})
 	if err != nil || n != 0 {
 		t.Fatalf("empty advance = %d, %v", n, err)
+	}
+	// A mixed batch must use each shard's own checkpoint: the first is caught
+	// up, while the second has no checkpoint yet.
+	more, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "2"}, Events: []store.NewEvent{{Case: "added", Data: []byte("second")}}}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if more[0].Shard == recs[0].Shard {
+		t.Fatal("test streams must use different shards")
+	}
+	shards := []int16{more[0].Shard, recs[0].Shard}
+	calls.calls.Store(0)
+	n, err = s.AdvanceShards(ctx, "totals", shards, 10, false, func(_ context.Context, _ store.Tx, got []store.Record, _ *store.ProjectionVersion) error {
+		if len(got) != 1 || got[0].Key() != more[0].Key() {
+			t.Fatalf("mixed checkpoints replayed or skipped records: %+v", got)
+		}
+		return nil
+	})
+	if err != nil || n != 1 {
+		t.Fatalf("batch advance=%d,%v", n, err)
+	}
+	if got := calls.calls.Load(); got > 4 {
+		t.Errorf("batch advance used %d database calls, want at most 4 excluding application writes", got)
+	}
+	n, err = s.AdvanceShards(ctx, "totals", shards, 10, false, func(context.Context, store.Tx, []store.Record, *store.ProjectionVersion) error {
+		t.Fatal("batch replayed committed events")
+		return nil
+	})
+	if err != nil || n != 0 {
+		t.Fatalf("empty batch advance=%d,%v", n, err)
 	}
 }
 

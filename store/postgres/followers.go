@@ -245,6 +245,17 @@ func (s *Store) BehindShards(ctx context.Context, name string, shards []int16) (
 	return out, rows.Err()
 }
 
+// projectionEventsSQL reads the checkpoint and bounded event range in one
+// statement. PostgreSQL evaluates the uncorrelated checkpoint subquery once;
+// the shard/sequence predicate can use the log index. Both reads still
+// belong to the transaction that applies the view and advances its checkpoint.
+const projectionEventsSQL = `
+ SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
+        command, run_id, caused_by, correlation_id, actor, trace_parent
+ FROM urdr_events
+ WHERE shard=$1 AND seq>COALESCE((SELECT seq FROM urdr_followers WHERE name=$2 AND shard=$1),0)
+ ORDER BY seq LIMIT $3`
+
 // AdvanceShard reads up to limit events on shard after projection's recorded
 // seq, calls apply, and updates urdr_followers.seq in one SERIALIZABLE tx.
 func (s *Store) AdvanceShard(ctx context.Context, projection string, shard int16, limit int, versioned bool, apply store.AdvanceFunc) (int, error) {
@@ -258,17 +269,6 @@ func (s *Store) AdvanceShard(ctx context.Context, projection string, shard int16
 		started := time.Now()
 		applied = 0
 		clearedStopped = false
-
-		var curSeq int64
-		err := tx.QueryRow(ctx,
-			`SELECT seq FROM urdr_followers WHERE name = $1 AND shard = $2`,
-			projection, shard,
-		).Scan(&curSeq)
-		if errors.Is(err, pgx.ErrNoRows) {
-			curSeq = 0
-		} else if err != nil {
-			return err
-		}
 
 		var verPtr *store.ProjectionVersion
 		if versioned {
@@ -284,15 +284,7 @@ func (s *Store) AdvanceShard(ctx context.Context, projection string, shard int16
 			}
 		}
 
-		rows, err := tx.Query(ctx, `
-			SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-			       command, run_id, caused_by, correlation_id, actor, trace_parent
-			FROM urdr_events
-			WHERE shard = $1 AND seq > $2
-			ORDER BY seq ASC
-			LIMIT $3`,
-			shard, curSeq, limit,
-		)
+		rows, err := tx.Query(ctx, projectionEventsSQL, shard, projection, limit)
 		if err != nil {
 			return err
 		}

@@ -40,24 +40,6 @@ func (s *Store) AdvanceShards(ctx context.Context, projection string, shards []i
 		started := time.Now()
 		applied = 0
 		resumed = false
-		cursors := make(map[int16]int64, len(shards))
-		rows, err := tx.Query(ctx, `SELECT shard, seq FROM urdr_followers WHERE name=$1 AND shard=ANY($2)`, projection, shards)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var sh int16
-			var seq int64
-			if err := rows.Scan(&sh, &seq); err != nil {
-				rows.Close()
-				return err
-			}
-			cursors[sh] = seq
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
 		var version *store.ProjectionVersion
 		if versioned {
 			v := new(store.ProjectionVersion)
@@ -70,9 +52,7 @@ func (s *Store) AdvanceShards(ctx context.Context, projection string, shards []i
 		}
 		var batch pgx.Batch
 		for _, sh := range shards {
-			batch.Queue(`SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-    command, run_id, caused_by, correlation_id, actor, trace_parent
-    FROM urdr_events WHERE shard=$1 AND seq>$2 ORDER BY seq LIMIT $3`, sh, cursors[sh], perShard)
+			batch.Queue(projectionEventsSQL, sh, projection, perShard)
 		}
 		br := tx.SendBatch(ctx, &batch)
 		var records []store.Record

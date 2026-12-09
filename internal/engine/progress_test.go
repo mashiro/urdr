@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mashiro/urdr/store"
@@ -117,4 +118,20 @@ func TestProgressCallerCancellationDoesNotCancelOtherWaiters(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("other waiter was stranded")
 	}
+}
+
+func TestProgressStartsIdleReadWithoutCollectionDelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var reads progressReads
+		started := time.Now()
+		reached, err := reads.reached(t.Context(), "view", []store.EventKey{{Shard: 1, Seq: 1}}, func(context.Context, string, []int16) ([]store.FollowerPosition, error) {
+			if delay := time.Since(started); delay != 0 {
+				t.Errorf("idle read delayed by %s", delay)
+			}
+			return []store.FollowerPosition{{Shard: 1, Head: 1, Seq: 1}}, nil
+		})
+		if err != nil || !reached {
+			t.Fatalf("reached=%v err=%v", reached, err)
+		}
+	})
 }

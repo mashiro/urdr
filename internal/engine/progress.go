@@ -52,9 +52,8 @@ func (p *progressReads) reached(ctx context.Context, name string, keys []store.E
 }
 
 func (p *progressReads) run(name string) {
-	// Bound the collection delay; never turn this into a progress cache.
-	timer := time.NewTimer(time.Millisecond)
-	<-timer.C
+	// Start an idle read immediately. Requests queued while it is in flight
+	// share the next read, never a snapshot that predates their arrival.
 	for {
 		p.mu.Lock()
 		batch := p.pending[name]
