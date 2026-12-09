@@ -84,7 +84,9 @@ var timersTests = map[string]func(*env){
 			sc.Attempts != 0 || sc.Timer != "" || sc.TraceContext != first.TraceContext || sc.Origin != first.Origin {
 			e.Errorf("scheduled = %+v, want %+v", sc, first)
 		}
-		if due, next, err := e.s.Due(e.ctx, 10); err != nil || len(due) != 0 || next < 59*time.Minute || next > time.Hour {
+		// Due uses the database clock; allow the same one-minute tolerance on
+		// either side of the application clock used to schedule this command.
+		if due, next, err := e.s.Due(e.ctx, 10); err != nil || len(due) != 0 || next < 59*time.Minute || next > 61*time.Minute {
 			e.Errorf("Due = %+v, next %v, %v; want none due, next ~1h", due, next, err)
 		}
 		if n, err := e.s.Overdue(e.ctx); err != nil || n != 0 {
