@@ -201,12 +201,28 @@ Repeated mutations of one view table and multi-row upserts use the ordered
 transaction path. A new prepared statement can require additional protocol
 synchronization; one batch is not a promise of one network round trip for an
 entire command, which may also load state or check an outcome.
-Deduplicated appends without an inline callback queue their final outcome with
-the event and precomputed view writes, avoiding a separate outcome round trip.
-The general transaction path also claims new stream rows by primary key before
-appending their events, instead of reading absent stream keys. Claims follow
-stream type/id order. Zero-event commands do not create stream rows, and failed
-commands roll back their stream claims with the rest of the transaction.
+Every other single-stream append (a command id, unique claims, or an inline
+callback) sends its command-id claim, stream validation, shard sequence, stream
+row, events, unique claims, precomputed view writes and outcome as one pgx batch
+after BEGIN. The inline callback's own statements and COMMIT follow, so such a
+command costs BEGIN, one batch, the callback's SQL and COMMIT. The statements
+are sent before the first answer arrives: a refused command id, a deleted
+stream or a stale version is reported from its own statement's result, and the
+rollback discards whatever the later statements did. The validation statement
+also records its verdict in a transaction-local setting (`urdr.append`), and
+the statement that assigns the sequence and writes the events does nothing
+unless it is `true`. A stale command therefore takes no shard or stream lock
+and waits behind no other writer before it is refused; without this, commands
+racing on one stream queued for locks they would only roll back. The verdict
+travels in a setting because reading the stream row a second time can take a
+predicate lock on the whole stream table. The event statement's
+text does not depend on the number of events, so it is prepared once per
+connection. A command that decides no event still records its outcome in that
+batch. Commands on two streams keep the ordered statement-by-statement path.
+Both paths claim new stream rows by primary key before appending their events,
+instead of reading absent stream keys; two-stream claims follow stream type/id
+order. Zero-event commands do not create stream rows, and failed commands roll
+back their stream claims with the rest of the transaction.
 
 
 Background projections claim their checkpoint through a primary-key upsert and

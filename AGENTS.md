@@ -64,7 +64,11 @@ they are scripts in `mise-tasks/`.
 - `mise run load [k6 flags]`: builds and starts `examples/cart` on a fresh
   PostgreSQL database and drives it with `tests/load/cart.js`. Telemetry
   is off by default (`OTEL_SDK_DISABLED=true`); pass
-  `OTEL_SDK_DISABLED=false` when inspecting traces with `otelop`.
+  `OTEL_SDK_DISABLED=false` when inspecting traces with `otelop`. Set
+  `LOAD_ADDR` when something else serves `127.0.0.1:8080`, and pass
+  `-e COMMAND_IDS=1` to send a command id with each command. At full
+  rate the traces can overflow otelop; sample them
+  (`OTEL_TRACES_SAMPLER=parentbased_traceidratio`) when comparing runs.
 - `mise run crash [rounds]`: repeatedly kills a child process running
   commands, reactions, and timers on PostgreSQL (`tests/crash_load_test.go`).
 - `mise run build`: builds `urdr` and `protoc-gen-urdr` into `bin/`.

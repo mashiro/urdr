@@ -294,6 +294,14 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 		return recs, err
 	}
 
+	if len(a.Writes) == 1 {
+		records, err := s.appendOne(ctx, a, inline)
+		if err == nil && len(records) > 0 {
+			s.announce(coord.NoticeEvents)
+		}
+		return records, err
+	}
+
 	// New stream rows are claimed in a stable order across two-stream commands.
 	order := make([]int, len(a.Writes))
 	for i := range order {
@@ -329,18 +337,9 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 			writeShards[i] = sh
 			var deleted bool
 			var curVer int64
-			query := `SELECT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3),
- COALESCE((SELECT version FROM urdr_streams WHERE stream_type=$2 AND stream_id=$3),0), now()`
+			query := checkStreamSQL
 			if w.Expected == 0 && len(w.Events) > 0 {
-				// Claim a new stream without a negative predicate read. The
-				// zero-version row is never visible unless its events commit.
-				query = `WITH claimed AS (
- INSERT INTO urdr_streams (stream_type,stream_id,shard,version) VALUES ($2,$3,$1,0)
- ON CONFLICT (stream_type,stream_id) DO UPDATE SET version=urdr_streams.version
- RETURNING version
-)
-SELECT EXISTS(SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3),
- (SELECT version FROM claimed), now()`
+				query = checkNewStreamSQL
 			}
 			if err := tx.QueryRow(ctx, query, sh, w.Stream.Type, w.Stream.ID).Scan(&deleted, &curVer, &now); err != nil {
 				return err
@@ -432,32 +431,7 @@ SELECT EXISTS(SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND s
 		}
 
 		// 5. Queue Unique operations into the same batch.
-		for _, u := range a.Uniques {
-			if u.ReleaseAll {
-				batch.Queue(
-					`DELETE FROM urdr_unique WHERE stream_type = $1 AND stream_id = $2 AND namespace = $3`,
-					u.Stream.Type, u.Stream.ID, u.Namespace,
-				)
-			}
-			for _, v := range u.Release {
-				batch.Queue(
-					`DELETE FROM urdr_unique WHERE namespace = $1 AND value = $2 AND stream_type = $3 AND stream_id = $4`,
-					u.Namespace, v, u.Stream.Type, u.Stream.ID,
-				)
-			}
-			for _, v := range u.Claim {
-				// Re-claiming a value already owned by the same stream is idempotent,
-				// while claiming a value owned by another stream still triggers 23505.
-				batch.Queue(
-					`DELETE FROM urdr_unique WHERE namespace = $1 AND value = $2 AND stream_type = $3 AND stream_id = $4`,
-					u.Namespace, v, u.Stream.Type, u.Stream.ID,
-				)
-				batch.Queue(
-					`INSERT INTO urdr_unique (namespace, value, stream_type, stream_id) VALUES ($1, $2, $3, $4)`,
-					u.Namespace, v, u.Stream.Type, u.Stream.ID,
-				)
-			}
-		}
+		queueUniques(&batch, a.Uniques)
 
 		// Precomputed views do not need a read before their writes.
 		queueViews(&batch, a.Views)
@@ -465,7 +439,7 @@ SELECT EXISTS(SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND s
 		if inline == nil && a.Outcome != nil && a.Outcome.Key != "" {
 			o := *a.Outcome
 			o.Token = store.FormatToken(keys...)
-			queueOutcome(&batch, o, now)
+			queueOutcome(&batch, o)
 		}
 
 		if batch.Len() > 0 {
@@ -493,7 +467,7 @@ SELECT EXISTS(SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND s
 		if inline != nil && a.Outcome != nil && a.Outcome.Key != "" {
 			o := *a.Outcome
 			o.Token = store.FormatToken(keys...)
-			if err := upsertOutcomeTx(ctx, tx, o, now); err != nil {
+			if err := upsertOutcomeTx(ctx, tx, o); err != nil {
 				return err
 			}
 		}
@@ -506,6 +480,216 @@ SELECT EXISTS(SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND s
 		s.announce(coord.NoticeEvents)
 	}
 	return records, nil
+}
+
+// The check statements of a write report whether its stream was deleted, the
+// stream's version and the transaction time. checkNewStreamSQL claims a new
+// stream without a negative predicate read; the zero-version row is never
+// visible unless its events commit.
+const (
+	checkStreamSQL = `SELECT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3),
+ COALESCE((SELECT version FROM urdr_streams WHERE stream_type=$2 AND stream_id=$3),0), now()`
+	checkNewStreamSQL = `WITH claimed AS (
+ INSERT INTO urdr_streams (stream_type,stream_id,shard,version) VALUES ($2,$3,$1,0)
+ ON CONFLICT (stream_type,stream_id) DO UPDATE SET version=urdr_streams.version
+ RETURNING version
+)
+SELECT EXISTS(SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3),
+ (SELECT version FROM claimed), now()`
+)
+
+// appendCheckSQL and appendCheckNewSQL are the check statements of appendOne.
+// They also say, in a setting local to the transaction, whether the stream is
+// at the expected version and not deleted, so that the statements sent with
+// them can depend on the answer without reading the stream row again: a second
+// read of a new stream's row can take a predicate lock on the whole table.
+const (
+	appendCheckSQL = `SELECT d.deleted, v.version, now(),
+ set_config('urdr.append', (NOT d.deleted AND v.version = $4)::text, true)
+FROM (SELECT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3) AS deleted) d,
+ (SELECT COALESCE((SELECT version FROM urdr_streams WHERE stream_type=$2 AND stream_id=$3),0) AS version) v`
+	appendCheckNewSQL = `WITH claimed AS (
+ INSERT INTO urdr_streams (stream_type,stream_id,shard,version) VALUES ($2,$3,$1,0)
+ ON CONFLICT (stream_type,stream_id) DO UPDATE SET version=urdr_streams.version
+ RETURNING version
+)
+SELECT d.deleted, c.version, now(),
+ set_config('urdr.append', (NOT d.deleted AND c.version = $4)::text, true)
+FROM (SELECT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3) AS deleted) d, claimed c`
+)
+
+// appendEventsSQL assigns one stream's shard sequences and writes its stream
+// row and events in a single statement, so they need no result of an earlier
+// one. It writes only when the check statement before it accepted the stream
+// (appendCheckSQL): a stale command then takes no lock and waits for none
+// before its refusal is read. The shard counter is reached through its unique key: a plain UPDATE can
+// become a sequential scan and lock every shard's counter under SERIALIZABLE.
+// Its text does not depend on the number of events.
+const appendEventsSQL = `WITH s AS (
+ INSERT INTO urdr_shards (shard, seq)
+ SELECT $1, $5 WHERE current_setting('urdr.append', true) = 'true'
+ ON CONFLICT (shard) DO UPDATE SET seq = urdr_shards.seq + EXCLUDED.seq
+ RETURNING shard, seq
+), st AS (
+ INSERT INTO urdr_streams (stream_type, stream_id, shard, version, updated_at)
+ SELECT $2, $3, s.shard, $4 + $5, now() FROM s
+ ON CONFLICT (stream_type, stream_id) DO UPDATE SET shard = EXCLUDED.shard, version = EXCLUDED.version, updated_at = EXCLUDED.updated_at
+), ins AS (
+ INSERT INTO urdr_events
+  (shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
+   command, run_id, caused_by, correlation_id, actor, trace_parent)
+ SELECT s.shard, s.seq - $5 + ev.ord, $2, $3, $4 + ev.ord, ev.event_case, ev.data, now(),
+        $9, $10, $11, $12, $13, $14
+ FROM s CROSS JOIN UNNEST($6::INT8[], $7::TEXT[], $8::BYTEA[]) AS ev(ord, event_case, data)
+)`
+
+// appendOutcomeSQL completes appendEventsSQL with the command's outcome, whose
+// token names the last sequence the statement assigned.
+const appendOutcomeSQL = `, cmd AS (
+ INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
+  version, second_ver, command, token, rejection, recorded_at, request_hash)
+ SELECT $15, $16, $17, $18, $19, $20, $21, $22, s.shard::text || ':' || s.seq::text, $23, now(), $24 FROM s
+ ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, command = EXCLUDED.command, token = EXCLUDED.token, rejection = EXCLUDED.rejection, recorded_at = EXCLUDED.recorded_at, request_hash = EXCLUDED.request_hash
+)`
+
+// appendOne appends to a single stream. The key claim, the stream's
+// validation, the sequence, the events, the unique claims, the views and the
+// outcome travel as one batch after BEGIN; the inline callback and COMMIT
+// follow. Every statement is sent before the first answer arrives, so a
+// refused claim or a stale version is reported from its own result and the
+// transaction rolls back whatever the later statements did or failed to do.
+func (s *Store) appendOne(ctx context.Context, a store.Append, inline func(context.Context, store.Tx, []store.Record) error) ([]store.Record, error) {
+	w := a.Writes[0]
+	sh := store.Shard(w.Stream, s.shards)
+	n := len(w.Events)
+	keyed := a.Outcome != nil && a.Outcome.Key != ""
+	var records []store.Record
+	err := s.runTx(ctx, func(tx pgx.Tx) error {
+		records = nil
+		var batch pgx.Batch
+		if keyed {
+			queueOutcomeClaim(&batch, a.Outcome.Key, a.Retention)
+		}
+		check := appendCheckSQL
+		if w.Expected == 0 && n > 0 {
+			check = appendCheckNewSQL
+		}
+		batch.Queue(check, sh, w.Stream.Type, w.Stream.ID, int64(w.Expected))
+		switch {
+		case n > 0:
+			ords := make([]int64, n)
+			cases := make([]string, n)
+			datas := make([][]byte, n)
+			for i, ev := range w.Events {
+				ords[i], cases[i], datas[i] = int64(i+1), ev.Case, ev.Data
+			}
+			query := appendEventsSQL
+			args := []any{sh, w.Stream.Type, w.Stream.ID, int64(w.Expected), int64(n), ords, cases, datas,
+				a.Metadata.Command, a.Metadata.RunID, a.Metadata.CausedBy.String(), a.Metadata.CorrelationID, a.Metadata.Actor, a.TraceContext}
+			if keyed {
+				query += appendOutcomeSQL
+				args = append(args, outcomeArgs(*a.Outcome)...)
+			}
+			batch.Queue(query+` SELECT seq FROM s`, args...)
+		case keyed:
+			queueOutcome(&batch, *a.Outcome)
+		}
+		queueUniques(&batch, a.Uniques)
+		queueViews(&batch, a.Views)
+
+		br := tx.SendBatch(ctx, &batch)
+		read := batch.Len()
+		if keyed {
+			read--
+			var claimed string
+			if err := br.QueryRow().Scan(&claimed); err != nil {
+				_ = br.Close()
+				if errors.Is(err, pgx.ErrNoRows) {
+					return store.ErrDuplicateCommand
+				}
+				return err
+			}
+		}
+		read--
+		var deleted bool
+		var curVer int64
+		var now time.Time
+		var accepted string
+		if err := br.QueryRow().Scan(&deleted, &curVer, &now, &accepted); err != nil {
+			_ = br.Close()
+			return err
+		}
+		if deleted {
+			_ = br.Close()
+			return store.ErrDeleted
+		}
+		if uint64(curVer) != w.Expected {
+			_ = br.Close()
+			return store.ErrVersionConflict
+		}
+		if n > 0 {
+			read--
+			var endSeq int64
+			if err := br.QueryRow().Scan(&endSeq); err != nil {
+				_ = br.Close()
+				return err
+			}
+			records = make([]store.Record, n)
+			first := uint64(endSeq) - uint64(n) + 1
+			for i, ev := range w.Events {
+				records[i] = store.Record{Stream: w.Stream, Version: w.Expected + uint64(i) + 1,
+					Shard: sh, Seq: first + uint64(i), RecordedAt: now,
+					Data: ev.Data, Case: ev.Case, TraceContext: a.TraceContext, Metadata: a.Metadata, Decoded: ev.Decoded}
+			}
+		}
+		for range read {
+			if _, err := br.Exec(); err != nil {
+				_ = br.Close()
+				return err
+			}
+		}
+		if err := br.Close(); err != nil {
+			return err
+		}
+		if inline != nil {
+			return inline(ctx, &pgxTx{tx: tx}, records)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return records, nil
+}
+
+// queueUniques queues the releases and claims of unique values.
+func queueUniques(batch *pgx.Batch, uniques []store.UniqueOp) {
+	for _, u := range uniques {
+		if u.ReleaseAll {
+			batch.Queue(
+				`DELETE FROM urdr_unique WHERE stream_type = $1 AND stream_id = $2 AND namespace = $3`,
+				u.Stream.Type, u.Stream.ID, u.Namespace,
+			)
+		}
+		for _, v := range u.Release {
+			batch.Queue(
+				`DELETE FROM urdr_unique WHERE namespace = $1 AND value = $2 AND stream_type = $3 AND stream_id = $4`,
+				u.Namespace, v, u.Stream.Type, u.Stream.ID,
+			)
+		}
+		for _, v := range u.Claim {
+			// Re-claiming a value already owned by the same stream is idempotent,
+			// while claiming a value owned by another stream still triggers 23505.
+			batch.Queue(
+				`DELETE FROM urdr_unique WHERE namespace = $1 AND value = $2 AND stream_type = $3 AND stream_id = $4`,
+				u.Namespace, v, u.Stream.Type, u.Stream.ID,
+			)
+			batch.Queue(
+				`INSERT INTO urdr_unique (namespace, value, stream_type, stream_id) VALUES ($1, $2, $3, $4)`,
+				u.Namespace, v, u.Stream.Type, u.Stream.ID,
+			)
+		}
+	}
 }
 
 // appendFast validates a single stream and assigns its shard sequence in one
@@ -741,11 +925,7 @@ func (s *Store) Reject(ctx context.Context, o store.Outcome, retention time.Dura
 		} else if !claimed {
 			return store.ErrDuplicateCommand
 		}
-		var now time.Time
-		if err := tx.QueryRow(ctx, `SELECT now()`).Scan(&now); err != nil {
-			return err
-		}
-		return upsertOutcomeTx(ctx, tx, o, now)
+		return upsertOutcomeTx(ctx, tx, o)
 	})
 }
 
@@ -810,29 +990,40 @@ func (s *Store) LookupUnique(ctx context.Context, namespace, value string) (stor
 	return ref, true, nil
 }
 
-// claimOutcomeTx reserves a key inside the outcome's transaction. An insert
+// outcomeClaimSQL reserves a key inside the outcome's transaction. An insert
 // avoids the broad predicate locks of reading an absent key before writing it.
 // The complete outcome replaces this reservation before commit.
-func claimOutcomeTx(ctx context.Context, tx pgx.Tx, key string, retention time.Duration) (bool, error) {
-	var cutoff *time.Time
-	if retention > 0 {
-		at := time.Now().Add(-retention)
-		cutoff = &at
-	}
-	var claimed string
-	err := tx.QueryRow(ctx, `INSERT INTO urdr_commands (key) VALUES ($1)
+const outcomeClaimSQL = `INSERT INTO urdr_commands (key) VALUES ($1)
  ON CONFLICT (key) DO UPDATE SET recorded_at = EXCLUDED.recorded_at
  WHERE $2::timestamptz IS NOT NULL AND urdr_commands.recorded_at < $2
- RETURNING key`, key, cutoff).Scan(&claimed)
+ RETURNING key`
+
+func outcomeCutoff(retention time.Duration) *time.Time {
+	if retention <= 0 {
+		return nil
+	}
+	at := time.Now().Add(-retention)
+	return &at
+}
+
+// queueOutcomeClaim queues the claim of key; it returns no row when the key
+// is already recorded.
+func queueOutcomeClaim(batch *pgx.Batch, key string, retention time.Duration) {
+	batch.Queue(outcomeClaimSQL, key, outcomeCutoff(retention))
+}
+
+func claimOutcomeTx(ctx context.Context, tx pgx.Tx, key string, retention time.Duration) (bool, error) {
+	var claimed string
+	err := tx.QueryRow(ctx, outcomeClaimSQL, key, outcomeCutoff(retention)).Scan(&claimed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	return err == nil, err
 }
 
-func upsertOutcomeTx(ctx context.Context, tx pgx.Tx, o store.Outcome, now time.Time) error {
+func upsertOutcomeTx(ctx context.Context, tx pgx.Tx, o store.Outcome) error {
 	var batch pgx.Batch
-	queueOutcome(&batch, o, now)
+	queueOutcome(&batch, o)
 	br := tx.SendBatch(ctx, &batch)
 	_, err := br.Exec()
 	closeErr := br.Close()
@@ -842,7 +1033,9 @@ func upsertOutcomeTx(ctx context.Context, tx pgx.Tx, o store.Outcome, now time.T
 	return closeErr
 }
 
-func queueOutcome(batch *pgx.Batch, o store.Outcome, now time.Time) {
+// outcomeArgs returns o's columns without its token and time: key, the two
+// streams and their versions, command, rejection and request hash.
+func outcomeArgs(o store.Outcome) []any {
 	var st1, id1, st2, id2 string
 	var v1, v2 int64
 	if len(o.Streams) > 0 {
@@ -851,11 +1044,16 @@ func queueOutcome(batch *pgx.Batch, o store.Outcome, now time.Time) {
 	if len(o.Streams) > 1 {
 		st2, id2, v2 = o.Streams[1].Stream.Type, o.Streams[1].Stream.ID, int64(o.Streams[1].Version)
 	}
+	return []any{o.Key, st1, id1, st2, id2, v1, v2, o.Command, o.Rejection, bytesOrEmpty(o.RequestHash)}
+}
+
+// queueOutcome queues o's record at the transaction's time.
+func queueOutcome(batch *pgx.Batch, o store.Outcome) {
 	batch.Queue(`
 		INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
-			 version, second_ver, command, token, rejection, recorded_at, request_hash)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, command = EXCLUDED.command, token = EXCLUDED.token, rejection = EXCLUDED.rejection, recorded_at = EXCLUDED.recorded_at, request_hash = EXCLUDED.request_hash `,
-		o.Key, st1, id1, st2, id2, v1, v2, o.Command, o.Token, o.Rejection, now, bytesOrEmpty(o.RequestHash),
+			 version, second_ver, command, rejection, request_hash, token, recorded_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now()) ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, command = EXCLUDED.command, token = EXCLUDED.token, rejection = EXCLUDED.rejection, recorded_at = EXCLUDED.recorded_at, request_hash = EXCLUDED.request_hash `,
+		append(outcomeArgs(o), o.Token)...,
 	)
 }
 

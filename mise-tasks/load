@@ -28,7 +28,8 @@ trap 'rm -rf "$tmp"; cleanup' EXIT
 trap 'exit 130' INT TERM
 go build -o "$tmp/cart" ./examples/cart/cmd/cart
 
-addr=127.0.0.1:8080
+# LOAD_ADDR moves the server when something else serves the default address.
+addr="${LOAD_ADDR:-127.0.0.1:8080}"
 export ADDR=$addr
 serving() {
     curl -so /dev/null -H 'Content-Type: application/json' -d '{}' "http://$addr/cart.v1.CartService/GetCart"

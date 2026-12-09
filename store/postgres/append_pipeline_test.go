@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -97,8 +98,8 @@ func TestAppendWithViewsBoundsDatabaseCallsAndRollsBack(t *testing.T) {
 	if _, err := s.Append(ctx, a, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := calls.calls.Load(); got > 6 {
-		t.Errorf("deduplicated append used %d database calls, want at most 6", got)
+	if got := calls.calls.Load(); got > 3 {
+		t.Errorf("deduplicated append used %d database calls, want at most 3", got)
 	}
 	if _, err := s.Append(ctx, a, nil); !errors.Is(err, store.ErrDuplicateCommand) {
 		t.Fatalf("repeated command: %v", err)
@@ -582,5 +583,213 @@ func TestKeyedNewStreamDoesNotPredicateLockOtherStreams(t *testing.T) {
 	a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "new"}, Events: []store.NewEvent{{Case: "created", Data: []byte("event")}}}}, Outcome: &store.Outcome{Key: "new"}}
 	if _, err := s.Append(ctx, a, nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// tracedStore opens a migrated store whose database calls are counted.
+func tracedStore(t *testing.T) (*postgres.Store, *appendCalls) {
+	t.Helper()
+	ctx := t.Context()
+	cfg := postgrestest.Pool(t).Config()
+	calls := &appendCalls{}
+	cfg.ConnConfig.Tracer = calls
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	s := postgres.New(pool)
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	return s, calls
+}
+
+func keyedAppend(id string, expected uint64, key string, cases ...string) store.Append {
+	ref := store.StreamRef{Type: "cart", ID: id}
+	w := store.Write{Stream: ref, Expected: expected}
+	for _, c := range cases {
+		w.Events = append(w.Events, store.NewEvent{Case: c, Data: []byte(c)})
+	}
+	return store.Append{Writes: []store.Write{w}, Outcome: &store.Outcome{Key: key, Command: "x.v1.Do",
+		Streams: []store.StreamVersion{{Stream: ref, Version: expected + uint64(len(cases))}}}}
+}
+
+// A command with a command id sends its key claim, validation, sequence,
+// events, unique claims, views and outcome together: BEGIN, one batch, COMMIT.
+func TestKeyedAppendBoundsDatabaseCalls(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, calls := tracedStore(t)
+	if err := s.EnsureView(ctx, store.ViewSpec{Name: "summary", Version: 1}); err != nil {
+		t.Fatal(err)
+	}
+	noSQL := func(context.Context, store.Tx, []store.Record) error { return nil }
+	steps := []struct {
+		name   string
+		a      store.Append
+		inline func(context.Context, store.Tx, []store.Record) error
+		events int
+	}{
+		{"new stream", keyedAppend("1", 0, "k1", "added", "added"), nil, 2},
+		{"existing stream", keyedAppend("1", 2, "k2", "added"), nil, 1},
+		{"inline callback", keyedAppend("1", 3, "k3", "added"), noSQL, 1},
+		{"new stream with an inline callback", keyedAppend("2", 0, "k4", "added"), noSQL, 1},
+		{"no events", keyedAppend("1", 4, "k5"), nil, 0},
+		{"no events with an inline callback", keyedAppend("1", 4, "k6"), noSQL, 0},
+	}
+	withView := keyedAppend("1", 4, "k7", "added")
+	withView.Views = []store.ViewMutation{{View: "summary", Version: 1, Upserts: []store.ViewRow{{Key: "1", Data: []byte("v")}}}}
+	withView.Uniques = []store.UniqueOp{{Namespace: "sku", Stream: withView.Writes[0].Stream, Claim: []string{"a"}}}
+	steps = append(steps, struct {
+		name   string
+		a      store.Append
+		inline func(context.Context, store.Tx, []store.Record) error
+		events int
+	}{"views and unique claims", withView, nil, 1})
+	for _, step := range steps {
+		calls.calls.Store(0)
+		records, err := s.Append(ctx, step.a, step.inline)
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if got := calls.calls.Load(); got > 3 {
+			t.Errorf("%s: %d database calls, want at most 3 (BEGIN, one batch, COMMIT)", step.name, got)
+		}
+		if len(records) != step.events {
+			t.Fatalf("%s: %d records, want %d", step.name, len(records), step.events)
+		}
+		w := step.a.Writes[0]
+		keys := make([]store.EventKey, len(records))
+		for i, r := range records {
+			if r.Version != w.Expected+uint64(i)+1 || r.Case != w.Events[i].Case || r.RecordedAt.IsZero() ||
+				(i > 0 && r.Seq != records[i-1].Seq+1) {
+				t.Errorf("%s: record %d = %+v", step.name, i, r)
+			}
+			keys[i] = r.Key()
+		}
+		o, ok, err := s.Outcome(ctx, step.a.Outcome.Key, 0)
+		if err != nil || !ok {
+			t.Fatalf("%s: outcome = %v, %v", step.name, ok, err)
+		}
+		if want := store.FormatToken(keys...); o.Token != want || o.Command != "x.v1.Do" || o.Streams[0] != step.a.Outcome.Streams[0] {
+			t.Errorf("%s: outcome = %+v, want token %q", step.name, o, want)
+		}
+		var stored int
+		for rec, err := range s.Load(ctx, w.Stream, store.Range{}) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored = int(rec.Version)
+		}
+		if want := int(w.Expected) + step.events; stored != want {
+			t.Errorf("%s: stream is at version %d, want %d", step.name, stored, want)
+		}
+	}
+	if data, ok, err := s.GetView(ctx, "summary", 1, "1"); err != nil || !ok || string(data) != "v" {
+		t.Errorf("view = %q, %v, %v", data, ok, err)
+	}
+	if ref, ok, err := s.LookupUnique(ctx, "sku", "a"); err != nil || !ok || ref.ID != "1" {
+		t.Errorf("unique owner = %v, %v, %v", ref, ok, err)
+	}
+}
+
+// Statements sent with a refused claim or a stale version must not decide the
+// error: a unique violation among them would be recorded as a rejection.
+func TestKeyedAppendReportsItsOwnRefusal(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, _ := tracedStore(t)
+	taken := keyedAppend("1", 0, "k1", "added")
+	taken.Uniques = []store.UniqueOp{{Namespace: "sku", Stream: taken.Writes[0].Stream, Claim: []string{"a"}}}
+	if _, err := s.Append(ctx, taken, nil); err != nil {
+		t.Fatal(err)
+	}
+	claims := func(a store.Append) store.Append {
+		a.Uniques = []store.UniqueOp{{Namespace: "sku", Stream: a.Writes[0].Stream, Claim: []string{"a"}}}
+		return a
+	}
+	if err := s.Delete(ctx, store.StreamRef{Type: "cart", ID: "gone"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		a    store.Append
+		want error
+	}{
+		{"recorded key", claims(keyedAppend("2", 0, "k1", "added")), store.ErrDuplicateCommand},
+		{"recorded key on its stream", keyedAppend("1", 1, "k1", "added"), store.ErrDuplicateCommand},
+		{"stale version", claims(keyedAppend("2", 3, "k2", "added")), store.ErrVersionConflict},
+		{"existing stream claimed as new", claims(keyedAppend("1", 0, "k3", "added")), store.ErrVersionConflict},
+		{"stale version without events", keyedAppend("1", 5, "k4"), store.ErrVersionConflict},
+		{"deleted stream", claims(keyedAppend("gone", 0, "k5", "added")), store.ErrDeleted},
+	} {
+		_, err := s.Append(ctx, c.a, nil)
+		if !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, err, c.want)
+		}
+		if s.IsUniqueViolation(err) {
+			t.Errorf("%s: reported as a unique violation", c.name)
+		}
+		if c.a.Outcome.Key != "k1" {
+			if _, ok, err := s.Outcome(ctx, c.a.Outcome.Key, 0); err != nil || ok {
+				t.Errorf("%s: outcome recorded = %v, %v", c.name, ok, err)
+			}
+		}
+	}
+	o, ok, err := s.Outcome(ctx, "k1", 0)
+	if err != nil || !ok || o.Streams[0].Stream.ID != "1" || o.Streams[0].Version != 1 {
+		t.Errorf("first outcome = %+v, %v, %v", o, ok, err)
+	}
+	var n int
+	for _, err := range s.Load(ctx, store.StreamRef{Type: "cart", ID: "1"}, store.Range{}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		n++
+	}
+	if n != 1 {
+		t.Errorf("stream 1 has %d events, want 1", n)
+	}
+	other := claims(keyedAppend("2", 0, "k6", "added"))
+	if _, err := s.Append(ctx, other, nil); !s.IsUniqueViolation(err) {
+		t.Errorf("claim of a taken value = %v, want a unique violation", err)
+	}
+}
+
+// A stale command is refused from what it read. It must not queue behind the
+// writers of its shard for a sequence it would only roll back.
+func TestStaleAppendWaitsForNoLock(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, _ := tracedStore(t)
+	if _, err := s.Append(ctx, keyedAppend("1", 0, "k1", "added"), nil); err != nil {
+		t.Fatal(err)
+	}
+	ref := store.StreamRef{Type: "cart", ID: "1"}
+	writer, err := s.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(context.Background()) }()
+	if _, err := writer.Exec(ctx, `UPDATE urdr_shards SET seq = seq WHERE shard = $1`, store.Shard(ref, s.Shards())); err != nil {
+		t.Fatal(err)
+	}
+	noSQL := func(context.Context, store.Tx, []store.Record) error { return nil }
+	for _, c := range []struct {
+		name   string
+		a      store.Append
+		inline func(context.Context, store.Tx, []store.Record) error
+	}{
+		{"with a command id", keyedAppend("1", 5, "k2", "added"), nil},
+		{"with an inline callback", store.Append{Writes: keyedAppend("1", 5, "", "added").Writes}, noSQL},
+		{"claimed as new", keyedAppend("1", 0, "k3", "added"), noSQL},
+	} {
+		waited, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_, err := s.Append(waited, c.a, c.inline)
+		cancel()
+		if !errors.Is(err, store.ErrVersionConflict) {
+			t.Errorf("%s: %v, want ErrVersionConflict without waiting", c.name, err)
+		}
 	}
 }

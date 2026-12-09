@@ -15,6 +15,8 @@
 //	VUS       the concurrency levels, comma-separated (1,8,32)
 //	DURATION  how long each level runs, in seconds or minutes (20s)
 //	ITEMS     the items added to a cart before the next one (10)
+//	COMMAND_IDS  1 to send a command id with each command, as a client that
+//	             retries safely does; the server then records each outcome
 
 import http from "k6/http";
 import { check } from "k6";
@@ -23,6 +25,7 @@ const baseURL = __ENV.BASE_URL || "http://127.0.0.1:8080";
 const levels = (__ENV.VUS || "1,8,32").split(",").map(Number);
 const duration = __ENV.DURATION || "20s";
 const items = Number(__ENV.ITEMS || 10);
+const commandIDs = __ENV.COMMAND_IDS === "1";
 const ops = ["CreateCart", "AddItem", "GetCart", "GetTotals"];
 
 // seconds parses a duration such as 20s or 2m.
@@ -68,6 +71,9 @@ const params = {
 // call calls one of CartService's methods and returns the response, or
 // null when the call failed its check.
 function call(op, req, ok) {
+  if (commandIDs && (op === "CreateCart" || op === "AddItem")) {
+    req.commandId = `${__VU}-${__ITER}-${op}-${Date.now()}`;
+  }
   const res = http.post(`${baseURL}/cart.v1.CartService/${op}`, JSON.stringify(req), {
     ...params,
     tags: { op },

@@ -321,7 +321,9 @@ with **zero view read-before-write**. View mutations are batched; the
 command also validates and appends events and commits its transaction. A
 single-stream append without a command id, uniqueness claims or a stateful
 inline callback uses one CTE followed by the view batch in the same
-transaction. Returning `nil` deletes the row.
+transaction. Any other single-stream command sends its command-id claim,
+validation, events, unique claims, view writes and outcome as one batch
+between BEGIN and COMMIT. Returning `nil` deletes the row.
 
 ```go
 var ownerIndex = urdr.StringIndex("owner", (*tasksv1.Task).GetOwner)

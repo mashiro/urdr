@@ -42,6 +42,8 @@ type bench struct {
 	app      *urdr.App
 	accounts *urdr.Stream[Account, *testv1.AccountEvent]
 	deposit  *urdr.Command[Account, *testv1.DepositRequest]
+	// touch decides no event, so it only records its outcome.
+	touch *urdr.Command[Account, *testv1.NoopRequest]
 }
 
 // newBench sets up a bench on the store. Several may share a database.
@@ -55,6 +57,9 @@ func newBench(b *testing.B, s store.Store, opts ...func(*bench)) *bench {
 		accounts: accounts,
 		deposit: urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
 			urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId)),
+		touch: urdr.NewCommand(accounts, (*testv1.NoopRequest).GetAccountId,
+			func(Account, context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) { return nil, nil },
+			urdr.WithCommandID((*testv1.NoopRequest).GetCommandId, (*testv1.NoopRequest).SetCommandId)),
 	}
 	for _, opt := range opts {
 		opt(bn)
@@ -86,7 +91,9 @@ func (bn *bench) fill(b *testing.B, n int) string {
 	return id
 }
 
-// BenchmarkExecute runs deposits: each on a new stream, with StreamView
+// BenchmarkExecute runs deposits: each on a new stream, each with a new
+// command id on one existing stream, a command that decides no event and only
+// records its outcome, with StreamView
 // (batched inline materialized view with no view read-before-write), one repeated with
 // its command id (replaying the recorded outcome), on new streams from
 // GOMAXPROCS goroutines, and on one stream from GOMAXPROCS goroutines
@@ -100,6 +107,22 @@ func BenchmarkExecute(b *testing.B) {
 			for b.Loop() {
 				id := urdr.NewID()
 				if _, err := bn.deposit.Execute(ctx, withID(depositReq(id, 1), id)); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+		b.Run("existing-stream", func(b *testing.B) {
+			id := bn.fill(b, 1)
+			for b.Loop() {
+				if _, err := bn.deposit.Execute(ctx, withID(depositReq(id, 1), urdr.NewID())); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+		b.Run("no-op", func(b *testing.B) {
+			id := bn.fill(b, 1)
+			for b.Loop() {
+				if _, err := bn.touch.Execute(ctx, testv1.NoopRequest_builder{AccountId: id, CommandId: urdr.NewID()}.Build()); err != nil {
 					b.Fatal(err)
 				}
 			}
