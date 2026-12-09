@@ -34,9 +34,9 @@ func TestExecuteAppendsEventsAndReportsWhereTheyLanded(t *testing.T) {
 	if got := res.Version; got != 1 {
 		t.Errorf("version = %d, want 1", got)
 	}
-	first := res.Position
-	if first == 0 {
-		t.Error("position = 0, want the event's position")
+	first := res.Token
+	if first == "" {
+		t.Error("token = \"\", want the event's token")
 	}
 
 	res, err = f.deposit.Execute(ctx, depositReq("1", 10))
@@ -46,8 +46,16 @@ func TestExecuteAppendsEventsAndReportsWhereTheyLanded(t *testing.T) {
 	if got := res.Version; got != 2 {
 		t.Errorf("version = %d, want 2", got)
 	}
-	if res.Position <= first {
-		t.Errorf("position = %d, want after %d", res.Position, first)
+	k1, err := store.ParseEventKey(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k2, err := store.ParseEventKey(res.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k2.Shard != k1.Shard || k2.Seq <= k1.Seq {
+		t.Errorf("key = %s, want same shard and seq after %s", k2, k1)
 	}
 }
 
@@ -57,15 +65,15 @@ func TestRespondServesTheCommandAsAnRPC(t *testing.T) {
 	f := newFixture(t)
 	f.migrate(t)
 	open := urdr.Respond(f.open, func(r urdr.Result[Account]) *testv1.OpenResponse {
-		return testv1.OpenResponse_builder{Version: r.Version, Position: r.Position}.Build()
+		return testv1.OpenResponse_builder{Version: r.Version, Token: r.Token}.Build()
 	})
 
 	res, err := open(ctx, openReq("1", "a@example.com"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.GetVersion() != 1 || res.GetPosition() == 0 {
-		t.Errorf("response = %v, want version 1 and the event's position", res)
+	if res.GetVersion() != 1 || res.GetToken() == "" {
+		t.Errorf("response = %v, want version 1 and the event's token", res)
 	}
 	_, err = open(ctx, openReq("1", "a@example.com"))
 	wantCode(t, err, connect.CodeFailedPrecondition)
@@ -125,7 +133,7 @@ func TestExecuteReturnsTheNewState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.State.Balance != 15 || res.Version != 2 || res.ID != "1" || res.Position == 0 {
+	if res.State.Balance != 15 || res.Version != 2 || res.ID != "1" || res.Token == "" {
 		t.Errorf("result = %+v", res)
 	}
 
@@ -137,7 +145,7 @@ func TestExecuteReturnsTheNewState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.State.Balance != 15 || again.Version != 2 || again.Position != res.Position {
+	if again.State.Balance != 15 || again.Version != 2 || again.Token != res.Token {
 		t.Errorf("repeat = %+v, want %+v", again, res)
 	}
 }
@@ -156,8 +164,8 @@ func TestNoEventsIsASuccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Version != 0 || res.Position != 0 {
-		t.Errorf("result = %+v, want version 0 and no position", res)
+	if res.Version != 0 || res.Token != "" {
+		t.Errorf("result = %+v, want version 0 and no token", res)
 	}
 }
 
@@ -191,7 +199,7 @@ func TestRepeatedCommandGetsTheFirstResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Version != first.Version || again.Position != first.Position {
+	if again.Version != first.Version || again.Token != first.Token {
 		t.Errorf("repeat = %+v, want %+v", again, first)
 	}
 	if got := countEvents(t, f.db); got != 1 {
@@ -248,7 +256,7 @@ func TestConcurrentRepeatsRunOnce(t *testing.T) {
 	const rounds, n = 10, 8
 	for round := range rounds {
 		id, key := fmt.Sprint(round), fmt.Sprint("k", round)
-		results := make([]uint64, n)
+		results := make([]string, n)
 		errs := make([]error, n)
 		var wg sync.WaitGroup
 		for i := range n {
@@ -256,7 +264,7 @@ func TestConcurrentRepeatsRunOnce(t *testing.T) {
 				res, err := f.deposit.Execute(ctx, withID(depositReq(id, 10), key))
 				errs[i] = err
 				if err == nil {
-					results[i] = res.Position
+					results[i] = res.Token
 				}
 			})
 		}
@@ -266,7 +274,7 @@ func TestConcurrentRepeatsRunOnce(t *testing.T) {
 				t.Fatal(errs[i])
 			}
 			if results[i] != results[0] {
-				t.Errorf("round %d: result %d = position %d, want %d", round, i, results[i], results[0])
+				t.Errorf("round %d: result %d = token %q, want %q", round, i, results[i], results[0])
 			}
 		}
 	}
@@ -386,7 +394,7 @@ func TestAFailureThatIsNotADecisionIsNotRecordedUnderTheCommandID(t *testing.T) 
 				return nil, fmt.Errorf("looking up the price: %w", context.DeadlineExceeded)
 			}
 			return nil, nil
-		}, urdr.WithCommandID((*testv1.NoopRequest).GetCommandId))
+		}, urdr.WithCommandID((*testv1.NoopRequest).GetCommandId, (*testv1.NoopRequest).SetCommandId))
 	req := testv1.NoopRequest_builder{AccountId: "1", CommandId: "k"}.Build()
 
 	_, err := flaky.Execute(ctx, req)
@@ -425,7 +433,7 @@ func TestARepeatedCommandThatAppendedNothingReplaysTheStateAtItsVersion(t *testi
 	f.migrate(t)
 	noop := urdr.NewCommand(f.accounts, (*testv1.NoopRequest).GetAccountId,
 		func(Account, context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) { return nil, nil },
-		urdr.WithCommandID((*testv1.NoopRequest).GetCommandId))
+		urdr.WithCommandID((*testv1.NoopRequest).GetCommandId, (*testv1.NoopRequest).SetCommandId))
 	if _, err := f.deposit.Execute(ctx, depositReq("1", 5)); err != nil {
 		t.Fatal(err)
 	}
@@ -441,8 +449,8 @@ func TestARepeatedCommandThatAppendedNothingReplaysTheStateAtItsVersion(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Version != 1 || again.Position != 0 || again.State.Balance != 5 || again.Version != first.Version {
-		t.Errorf("repeat = %+v, want version 1, no position and the balance of 5", again)
+	if again.Version != 1 || again.Token != "" || again.State.Balance != 5 || again.Version != first.Version {
+		t.Errorf("repeat = %+v, want version 1, no token and the balance of 5", again)
 	}
 }
 
@@ -482,7 +490,7 @@ func TestConcurrentRejectionReplaysSuccessfulOutcome(t *testing.T) {
 	app := urdr.New(st)
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
-		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId))
+		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId))
 	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -499,7 +507,7 @@ func TestConcurrentRejectionReplaysSuccessfulOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Version != first.Version || again.Position != first.Position || again.State != first.State {
+	if again.Version != first.Version || again.Token != first.Token || again.State != first.State {
 		t.Fatalf("repeat = %+v, want %+v", again, first)
 	}
 }
@@ -522,7 +530,7 @@ func TestConcurrentLoadRejectionReplaysSuccessfulOutcome(t *testing.T) {
 		func(a Account, ctx context.Context, req *testv1.OpenRequest, _ struct{}) ([]*testv1.AccountEvent, error) {
 			return a.OpenAccount(ctx, req)
 		},
-		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId))
+		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId))
 	if err := app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -539,7 +547,7 @@ func TestConcurrentLoadRejectionReplaysSuccessfulOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Version != first.Version || again.Position != first.Position || again.State != first.State {
+	if again.Version != first.Version || again.Token != first.Token || again.State != first.State {
 		t.Fatalf("repeat = %+v, want %+v", again, first)
 	}
 }
@@ -565,7 +573,7 @@ func TestRepeatedRejectionPreservesDetails(t *testing.T) {
 					t.Fatal("a recorded rejection was decided again")
 				}
 				return nil, rejection
-			}, urdr.WithCommandID((*testv1.OpenRequest).GetCommandId))
+			}, urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId))
 		if err := app.Migrate(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -582,5 +590,19 @@ func TestRepeatedRejectionPreservesDetails(t *testing.T) {
 				t.Errorf("detail %d = %v, want %v", j, got.Details()[j], want)
 			}
 		}
+	}
+}
+
+func TestCommandIDRejectsChangedPayload(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.migrate(t)
+	if _, err := f.deposit.Execute(t.Context(), withID(depositReq("1", 10), "immutable")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.deposit.Execute(t.Context(), withID(depositReq("1", 20), "immutable"))
+	wantCode(t, err, connect.CodeInvalidArgument)
+	if got := countEvents(t, f.db); got != 1 {
+		t.Errorf("events = %d, want 1", got)
 	}
 }

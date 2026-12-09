@@ -857,7 +857,7 @@ func (b0 Projection_builder) Build() *Projection {
 type Reactor struct {
 	state                  protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Name        string                 `protobuf:"bytes,1,opt,name=name,proto3"`
-	xxx_hidden_Partitions  uint32                 `protobuf:"varint,2,opt,name=partitions,proto3"`
+	xxx_hidden_Workers     uint32                 `protobuf:"varint,2,opt,name=workers,proto3"`
 	xxx_hidden_LastSeenAt  *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=last_seen_at,json=lastSeenAt,proto3"`
 	xxx_hidden_StreamTypes []string               `protobuf:"bytes,4,rep,name=stream_types,json=streamTypes,proto3"`
 	unknownFields          protoimpl.UnknownFields
@@ -896,9 +896,9 @@ func (x *Reactor) GetName() string {
 	return ""
 }
 
-func (x *Reactor) GetPartitions() uint32 {
+func (x *Reactor) GetWorkers() uint32 {
 	if x != nil {
-		return x.xxx_hidden_Partitions
+		return x.xxx_hidden_Workers
 	}
 	return 0
 }
@@ -921,8 +921,8 @@ func (x *Reactor) SetName(v string) {
 	x.xxx_hidden_Name = v
 }
 
-func (x *Reactor) SetPartitions(v uint32) {
-	x.xxx_hidden_Partitions = v
+func (x *Reactor) SetWorkers(v uint32) {
+	x.xxx_hidden_Workers = v
 }
 
 func (x *Reactor) SetLastSeenAt(v *timestamppb.Timestamp) {
@@ -948,8 +948,8 @@ type Reactor_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	Name string
-	// How many partitions it runs in.
-	Partitions uint32
+	// How many shard worker groups it runs with.
+	Workers uint32
 	// When a process running the application last recorded it, for an
 	// application read from its database (admin.Standalone); unset when the
 	// application serving AdminService registered it.
@@ -963,7 +963,7 @@ func (b0 Reactor_builder) Build() *Reactor {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Name = b.Name
-	x.xxx_hidden_Partitions = b.Partitions
+	x.xxx_hidden_Workers = b.Workers
 	x.xxx_hidden_LastSeenAt = b.LastSeenAt
 	x.xxx_hidden_StreamTypes = b.StreamTypes
 	return m0
@@ -1201,15 +1201,15 @@ func (b0 GetActivityRequest_builder) Build() *GetActivityRequest {
 }
 
 type GetActivityResponse struct {
-	state              protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Head    uint64                 `protobuf:"varint,1,opt,name=head,proto3"`
-	xxx_hidden_Start   *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=start,proto3"`
-	xxx_hidden_Bucket  *durationpb.Duration   `protobuf:"bytes,3,opt,name=bucket,proto3"`
-	xxx_hidden_Buckets uint32                 `protobuf:"varint,6,opt,name=buckets,proto3"`
-	xxx_hidden_Counts  *[]*ActivityCount      `protobuf:"bytes,4,rep,name=counts,proto3"`
-	xxx_hidden_Partial bool                   `protobuf:"varint,5,opt,name=partial,proto3"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	state                  protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_TotalEvents uint64                 `protobuf:"varint,1,opt,name=total_events,json=totalEvents,proto3"`
+	xxx_hidden_Start       *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=start,proto3"`
+	xxx_hidden_Bucket      *durationpb.Duration   `protobuf:"bytes,3,opt,name=bucket,proto3"`
+	xxx_hidden_Buckets     uint32                 `protobuf:"varint,6,opt,name=buckets,proto3"`
+	xxx_hidden_Counts      *[]*ActivityCount      `protobuf:"bytes,4,rep,name=counts,proto3"`
+	xxx_hidden_Partial     bool                   `protobuf:"varint,5,opt,name=partial,proto3"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *GetActivityResponse) Reset() {
@@ -1237,9 +1237,9 @@ func (x *GetActivityResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-func (x *GetActivityResponse) GetHead() uint64 {
+func (x *GetActivityResponse) GetTotalEvents() uint64 {
 	if x != nil {
-		return x.xxx_hidden_Head
+		return x.xxx_hidden_TotalEvents
 	}
 	return 0
 }
@@ -1281,8 +1281,8 @@ func (x *GetActivityResponse) GetPartial() bool {
 	return false
 }
 
-func (x *GetActivityResponse) SetHead(v uint64) {
-	x.xxx_hidden_Head = v
+func (x *GetActivityResponse) SetTotalEvents(v uint64) {
+	x.xxx_hidden_TotalEvents = v
 }
 
 func (x *GetActivityResponse) SetStart(v *timestamppb.Timestamp) {
@@ -1330,8 +1330,8 @@ func (x *GetActivityResponse) ClearBucket() {
 type GetActivityResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	// The position of the latest event, or 0.
-	Head uint64
+	// Total events stored across all shards.
+	TotalEvents uint64
 	// When the first bucket begins, and how long each is; the last bucket
 	// ends now.
 	Start  *timestamppb.Timestamp
@@ -1349,7 +1349,7 @@ func (b0 GetActivityResponse_builder) Build() *GetActivityResponse {
 	m0 := &GetActivityResponse{}
 	b, x := &b0, m0
 	_, _ = b, x
-	x.xxx_hidden_Head = b.Head
+	x.xxx_hidden_TotalEvents = b.TotalEvents
 	x.xxx_hidden_Start = b.Start
 	x.xxx_hidden_Bucket = b.Bucket
 	x.xxx_hidden_Buckets = b.Buckets
@@ -1462,20 +1462,20 @@ func (b0 ActivityCount_builder) Build() *ActivityCount {
 
 // How far a background projection or a reactor is.
 type Progress struct {
-	state                protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Name      string                 `protobuf:"bytes,1,opt,name=name,proto3"`
-	xxx_hidden_Position  uint64                 `protobuf:"varint,2,opt,name=position,proto3"`
-	xxx_hidden_Behind    uint64                 `protobuf:"varint,3,opt,name=behind,proto3"`
-	xxx_hidden_Lag       *durationpb.Duration   `protobuf:"bytes,4,opt,name=lag,proto3"`
-	xxx_hidden_Skipped   uint32                 `protobuf:"varint,5,opt,name=skipped,proto3"`
-	xxx_hidden_Error     string                 `protobuf:"bytes,6,opt,name=error,proto3"`
-	xxx_hidden_Stopped   bool                   `protobuf:"varint,7,opt,name=stopped,proto3"`
-	xxx_hidden_Failing   uint64                 `protobuf:"varint,8,opt,name=failing,proto3"`
-	xxx_hidden_Since     *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=since,proto3"`
-	xxx_hidden_UpdatedAt *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=updated_at,json=updatedAt,proto3"`
-	xxx_hidden_Paused    bool                   `protobuf:"varint,11,opt,name=paused,proto3"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	state                  protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Name        string                 `protobuf:"bytes,1,opt,name=name,proto3"`
+	xxx_hidden_TotalEvents uint64                 `protobuf:"varint,2,opt,name=total_events,json=totalEvents,proto3"`
+	xxx_hidden_Behind      uint64                 `protobuf:"varint,3,opt,name=behind,proto3"`
+	xxx_hidden_Lag         *durationpb.Duration   `protobuf:"bytes,4,opt,name=lag,proto3"`
+	xxx_hidden_Skipped     uint32                 `protobuf:"varint,5,opt,name=skipped,proto3"`
+	xxx_hidden_Error       string                 `protobuf:"bytes,6,opt,name=error,proto3"`
+	xxx_hidden_Stopped     bool                   `protobuf:"varint,7,opt,name=stopped,proto3"`
+	xxx_hidden_Failing     string                 `protobuf:"bytes,8,opt,name=failing,proto3"`
+	xxx_hidden_Since       *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=since,proto3"`
+	xxx_hidden_UpdatedAt   *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=updated_at,json=updatedAt,proto3"`
+	xxx_hidden_Paused      bool                   `protobuf:"varint,11,opt,name=paused,proto3"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *Progress) Reset() {
@@ -1510,9 +1510,9 @@ func (x *Progress) GetName() string {
 	return ""
 }
 
-func (x *Progress) GetPosition() uint64 {
+func (x *Progress) GetTotalEvents() uint64 {
 	if x != nil {
-		return x.xxx_hidden_Position
+		return x.xxx_hidden_TotalEvents
 	}
 	return 0
 }
@@ -1552,11 +1552,11 @@ func (x *Progress) GetStopped() bool {
 	return false
 }
 
-func (x *Progress) GetFailing() uint64 {
+func (x *Progress) GetFailing() string {
 	if x != nil {
 		return x.xxx_hidden_Failing
 	}
-	return 0
+	return ""
 }
 
 func (x *Progress) GetSince() *timestamppb.Timestamp {
@@ -1584,8 +1584,8 @@ func (x *Progress) SetName(v string) {
 	x.xxx_hidden_Name = v
 }
 
-func (x *Progress) SetPosition(v uint64) {
-	x.xxx_hidden_Position = v
+func (x *Progress) SetTotalEvents(v uint64) {
+	x.xxx_hidden_TotalEvents = v
 }
 
 func (x *Progress) SetBehind(v uint64) {
@@ -1608,7 +1608,7 @@ func (x *Progress) SetStopped(v bool) {
 	x.xxx_hidden_Stopped = v
 }
 
-func (x *Progress) SetFailing(v uint64) {
+func (x *Progress) SetFailing(v string) {
 	x.xxx_hidden_Failing = v
 }
 
@@ -1661,8 +1661,8 @@ type Progress_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	Name string
-	// The position of the last event it passed, or 0.
-	Position uint64
+	// Total events passed across all shards.
+	TotalEvents uint64
 	// The events it has not passed yet, and how long ago the oldest of them
 	// was stored.
 	Behind uint64
@@ -1676,10 +1676,10 @@ type Progress_builder struct {
 	// for ResumeProjection, SkipFailedEvent or RebuildProjection, rather than
 	// retrying by itself.
 	Stopped bool
-	// The position of the event it fails on (0 when it is not known), when it
+	// The event_key ("<shard>:<seq>") it fails on (empty when unknown), when it
 	// began failing there, and when that was last recorded; unset when it
 	// runs fine.
-	Failing   uint64
+	Failing   string
 	Since     *timestamppb.Timestamp
 	UpdatedAt *timestamppb.Timestamp
 	// Whether a reactor is paused (PauseReactor) and begins no reaction
@@ -1692,7 +1692,7 @@ func (b0 Progress_builder) Build() *Progress {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Name = b.Name
-	x.xxx_hidden_Position = b.Position
+	x.xxx_hidden_TotalEvents = b.TotalEvents
 	x.xxx_hidden_Behind = b.Behind
 	x.xxx_hidden_Lag = b.Lag
 	x.xxx_hidden_Skipped = b.Skipped
@@ -1924,7 +1924,7 @@ func (b0 ResumeProjectionResponse_builder) Build() *ResumeProjectionResponse {
 type SkipFailedEventRequest struct {
 	state               protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Name     string                 `protobuf:"bytes,1,opt,name=name,proto3"`
-	xxx_hidden_Position uint64                 `protobuf:"varint,2,opt,name=position,proto3"`
+	xxx_hidden_EventKey string                 `protobuf:"bytes,2,opt,name=event_key,json=eventKey,proto3"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -1961,19 +1961,19 @@ func (x *SkipFailedEventRequest) GetName() string {
 	return ""
 }
 
-func (x *SkipFailedEventRequest) GetPosition() uint64 {
+func (x *SkipFailedEventRequest) GetEventKey() string {
 	if x != nil {
-		return x.xxx_hidden_Position
+		return x.xxx_hidden_EventKey
 	}
-	return 0
+	return ""
 }
 
 func (x *SkipFailedEventRequest) SetName(v string) {
 	x.xxx_hidden_Name = v
 }
 
-func (x *SkipFailedEventRequest) SetPosition(v uint64) {
-	x.xxx_hidden_Position = v
+func (x *SkipFailedEventRequest) SetEventKey(v string) {
+	x.xxx_hidden_EventKey = v
 }
 
 type SkipFailedEventRequest_builder struct {
@@ -1982,10 +1982,9 @@ type SkipFailedEventRequest_builder struct {
 	// A background projection's name, or a reactor partition's as GetStatus
 	// names it.
 	Name string
-	// The event it fails on, as GetStatus reports it (failing), so that an
-	// event it fails on since is not skipped unseen; 0 for whichever it
-	// fails on.
-	Position uint64
+	// The event_key ("<shard>:<seq>") it fails on, or empty for whichever
+	// failing shard comes first.
+	EventKey string
 }
 
 func (b0 SkipFailedEventRequest_builder) Build() *SkipFailedEventRequest {
@@ -1993,7 +1992,7 @@ func (b0 SkipFailedEventRequest_builder) Build() *SkipFailedEventRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Name = b.Name
-	x.xxx_hidden_Position = b.Position
+	x.xxx_hidden_EventKey = b.EventKey
 	return m0
 }
 
@@ -2362,7 +2361,7 @@ func (b0 ListSkippedEventsResponse_builder) Build() *ListSkippedEventsResponse {
 // An event a background projection or a reactor gave up on.
 type SkippedEvent struct {
 	state                 protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Position   uint64                 `protobuf:"varint,1,opt,name=position,proto3"`
+	xxx_hidden_EventKey   string                 `protobuf:"bytes,1,opt,name=event_key,json=eventKey,proto3"`
 	xxx_hidden_Error      string                 `protobuf:"bytes,2,opt,name=error,proto3"`
 	xxx_hidden_RecordedAt *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=recorded_at,json=recordedAt,proto3"`
 	unknownFields         protoimpl.UnknownFields
@@ -2394,11 +2393,11 @@ func (x *SkippedEvent) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-func (x *SkippedEvent) GetPosition() uint64 {
+func (x *SkippedEvent) GetEventKey() string {
 	if x != nil {
-		return x.xxx_hidden_Position
+		return x.xxx_hidden_EventKey
 	}
-	return 0
+	return ""
 }
 
 func (x *SkippedEvent) GetError() string {
@@ -2415,8 +2414,8 @@ func (x *SkippedEvent) GetRecordedAt() *timestamppb.Timestamp {
 	return nil
 }
 
-func (x *SkippedEvent) SetPosition(v uint64) {
-	x.xxx_hidden_Position = v
+func (x *SkippedEvent) SetEventKey(v string) {
+	x.xxx_hidden_EventKey = v
 }
 
 func (x *SkippedEvent) SetError(v string) {
@@ -2441,7 +2440,7 @@ func (x *SkippedEvent) ClearRecordedAt() {
 type SkippedEvent_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Position   uint64
+	EventKey   string
 	Error      string
 	RecordedAt *timestamppb.Timestamp
 }
@@ -2450,7 +2449,7 @@ func (b0 SkippedEvent_builder) Build() *SkippedEvent {
 	m0 := &SkippedEvent{}
 	b, x := &b0, m0
 	_, _ = b, x
-	x.xxx_hidden_Position = b.Position
+	x.xxx_hidden_EventKey = b.EventKey
 	x.xxx_hidden_Error = b.Error
 	x.xxx_hidden_RecordedAt = b.RecordedAt
 	return m0
@@ -2459,7 +2458,7 @@ func (b0 SkippedEvent_builder) Build() *SkippedEvent {
 type RetrySkippedEventRequest struct {
 	state               protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Name     string                 `protobuf:"bytes,1,opt,name=name,proto3"`
-	xxx_hidden_Position uint64                 `protobuf:"varint,2,opt,name=position,proto3"`
+	xxx_hidden_EventKey string                 `protobuf:"bytes,2,opt,name=event_key,json=eventKey,proto3"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -2496,26 +2495,26 @@ func (x *RetrySkippedEventRequest) GetName() string {
 	return ""
 }
 
-func (x *RetrySkippedEventRequest) GetPosition() uint64 {
+func (x *RetrySkippedEventRequest) GetEventKey() string {
 	if x != nil {
-		return x.xxx_hidden_Position
+		return x.xxx_hidden_EventKey
 	}
-	return 0
+	return ""
 }
 
 func (x *RetrySkippedEventRequest) SetName(v string) {
 	x.xxx_hidden_Name = v
 }
 
-func (x *RetrySkippedEventRequest) SetPosition(v uint64) {
-	x.xxx_hidden_Position = v
+func (x *RetrySkippedEventRequest) SetEventKey(v string) {
+	x.xxx_hidden_EventKey = v
 }
 
 type RetrySkippedEventRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	Name     string
-	Position uint64
+	EventKey string
 }
 
 func (b0 RetrySkippedEventRequest_builder) Build() *RetrySkippedEventRequest {
@@ -2523,7 +2522,7 @@ func (b0 RetrySkippedEventRequest_builder) Build() *RetrySkippedEventRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Name = b.Name
-	x.xxx_hidden_Position = b.Position
+	x.xxx_hidden_EventKey = b.EventKey
 	return m0
 }
 
@@ -2982,7 +2981,7 @@ type Request struct {
 	xxx_hidden_Id          uint64                 `protobuf:"varint,1,opt,name=id,proto3"`
 	xxx_hidden_Kind        RequestKind            `protobuf:"varint,2,opt,name=kind,proto3,enum=urdr.v1.RequestKind"`
 	xxx_hidden_Name        string                 `protobuf:"bytes,3,opt,name=name,proto3"`
-	xxx_hidden_Position    uint64                 `protobuf:"varint,4,opt,name=position,proto3"`
+	xxx_hidden_EventKey    string                 `protobuf:"bytes,4,opt,name=event_key,json=eventKey,proto3"`
 	xxx_hidden_Actor       string                 `protobuf:"bytes,5,opt,name=actor,proto3"`
 	xxx_hidden_State       RequestState           `protobuf:"varint,6,opt,name=state,proto3,enum=urdr.v1.RequestState"`
 	xxx_hidden_Error       string                 `protobuf:"bytes,7,opt,name=error,proto3"`
@@ -3038,11 +3037,11 @@ func (x *Request) GetName() string {
 	return ""
 }
 
-func (x *Request) GetPosition() uint64 {
+func (x *Request) GetEventKey() string {
 	if x != nil {
-		return x.xxx_hidden_Position
+		return x.xxx_hidden_EventKey
 	}
-	return 0
+	return ""
 }
 
 func (x *Request) GetActor() string {
@@ -3092,8 +3091,8 @@ func (x *Request) SetName(v string) {
 	x.xxx_hidden_Name = v
 }
 
-func (x *Request) SetPosition(v uint64) {
-	x.xxx_hidden_Position = v
+func (x *Request) SetEventKey(v string) {
+	x.xxx_hidden_EventKey = v
 }
 
 func (x *Request) SetActor(v string) {
@@ -3146,9 +3145,9 @@ type Request_builder struct {
 	// The projection's or reactor's name, or the key of the scheduled
 	// command an unschedule deleted.
 	Name string
-	// The event a retry applies again, a skip gave up on, or a resumed
-	// projection had stopped on.
-	Position uint64
+	// The event_key ("<shard>:<seq>") a retry applies again, a skip gave up
+	// on, or a resumed projection had stopped on.
+	EventKey string
 	// Who requested it, as the admin server's interceptors named them
 	// (urdr.WithActor), or as admin.Standalone authenticated or named them
 	// (admin.WithAuth, admin.WithActor).
@@ -3168,7 +3167,7 @@ func (b0 Request_builder) Build() *Request {
 	x.xxx_hidden_Id = b.Id
 	x.xxx_hidden_Kind = b.Kind
 	x.xxx_hidden_Name = b.Name
-	x.xxx_hidden_Position = b.Position
+	x.xxx_hidden_EventKey = b.EventKey
 	x.xxx_hidden_Actor = b.Actor
 	x.xxx_hidden_State = b.State
 	x.xxx_hidden_Error = b.Error
@@ -3647,7 +3646,7 @@ func (b0 ReadStreamResponse_builder) Build() *ReadStreamResponse {
 
 type GetEventRequest struct {
 	state               protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Position uint64                 `protobuf:"varint,1,opt,name=position,proto3"`
+	xxx_hidden_EventKey string                 `protobuf:"bytes,1,opt,name=event_key,json=eventKey,proto3"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -3677,28 +3676,28 @@ func (x *GetEventRequest) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-func (x *GetEventRequest) GetPosition() uint64 {
+func (x *GetEventRequest) GetEventKey() string {
 	if x != nil {
-		return x.xxx_hidden_Position
+		return x.xxx_hidden_EventKey
 	}
-	return 0
+	return ""
 }
 
-func (x *GetEventRequest) SetPosition(v uint64) {
-	x.xxx_hidden_Position = v
+func (x *GetEventRequest) SetEventKey(v string) {
+	x.xxx_hidden_EventKey = v
 }
 
 type GetEventRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Position uint64
+	EventKey string
 }
 
 func (b0 GetEventRequest_builder) Build() *GetEventRequest {
 	m0 := &GetEventRequest{}
 	b, x := &b0, m0
 	_, _ = b, x
-	x.xxx_hidden_Position = b.Position
+	x.xxx_hidden_EventKey = b.EventKey
 	return m0
 }
 
@@ -3950,7 +3949,7 @@ func (b0 GetStreamStateResponse_builder) Build() *GetStreamStateResponse {
 type WatchEventsRequest struct {
 	state                  protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_StreamTypes []string               `protobuf:"bytes,1,rep,name=stream_types,json=streamTypes,proto3"`
-	xxx_hidden_After       uint64                 `protobuf:"varint,2,opt,name=after,proto3"`
+	xxx_hidden_Cursor      string                 `protobuf:"bytes,2,opt,name=cursor,proto3"`
 	xxx_hidden_Latest      uint32                 `protobuf:"varint,3,opt,name=latest,proto3"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
@@ -3988,11 +3987,11 @@ func (x *WatchEventsRequest) GetStreamTypes() []string {
 	return nil
 }
 
-func (x *WatchEventsRequest) GetAfter() uint64 {
+func (x *WatchEventsRequest) GetCursor() string {
 	if x != nil {
-		return x.xxx_hidden_After
+		return x.xxx_hidden_Cursor
 	}
-	return 0
+	return ""
 }
 
 func (x *WatchEventsRequest) GetLatest() uint32 {
@@ -4006,8 +4005,8 @@ func (x *WatchEventsRequest) SetStreamTypes(v []string) {
 	x.xxx_hidden_StreamTypes = v
 }
 
-func (x *WatchEventsRequest) SetAfter(v uint64) {
-	x.xxx_hidden_After = v
+func (x *WatchEventsRequest) SetCursor(v string) {
+	x.xxx_hidden_Cursor = v
 }
 
 func (x *WatchEventsRequest) SetLatest(v uint32) {
@@ -4020,12 +4019,10 @@ type WatchEventsRequest_builder struct {
 	// The stream types to send the events of; every one it can read when
 	// empty.
 	StreamTypes []string
-	// Where to pick up: the position of the last event or checkpoint an
-	// earlier watch sent. 0 begins at the latest events.
-	After uint64
-	// With after 0, how many of the latest events of every stream type to
-	// look at first, sending those of the stream types asked for; at most
-	// 1000, and none when 0.
+	// Opaque cursor from an earlier watch response; empty begins at the latest.
+	Cursor string
+	// With empty cursor, how many of the latest events to look at first; at
+	// most 1000, and none when 0.
 	Latest uint32
 }
 
@@ -4034,17 +4031,17 @@ func (b0 WatchEventsRequest_builder) Build() *WatchEventsRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_StreamTypes = b.StreamTypes
-	x.xxx_hidden_After = b.After
+	x.xxx_hidden_Cursor = b.Cursor
 	x.xxx_hidden_Latest = b.Latest
 	return m0
 }
 
 type WatchEventsResponse struct {
-	state                 protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Event      *AdminEvent            `protobuf:"bytes,1,opt,name=event,proto3"`
-	xxx_hidden_Checkpoint uint64                 `protobuf:"varint,2,opt,name=checkpoint,proto3"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	state             protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Event  *AdminEvent            `protobuf:"bytes,1,opt,name=event,proto3"`
+	xxx_hidden_Cursor string                 `protobuf:"bytes,2,opt,name=cursor,proto3"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *WatchEventsResponse) Reset() {
@@ -4079,19 +4076,19 @@ func (x *WatchEventsResponse) GetEvent() *AdminEvent {
 	return nil
 }
 
-func (x *WatchEventsResponse) GetCheckpoint() uint64 {
+func (x *WatchEventsResponse) GetCursor() string {
 	if x != nil {
-		return x.xxx_hidden_Checkpoint
+		return x.xxx_hidden_Cursor
 	}
-	return 0
+	return ""
 }
 
 func (x *WatchEventsResponse) SetEvent(v *AdminEvent) {
 	x.xxx_hidden_Event = v
 }
 
-func (x *WatchEventsResponse) SetCheckpoint(v uint64) {
-	x.xxx_hidden_Checkpoint = v
+func (x *WatchEventsResponse) SetCursor(v string) {
+	x.xxx_hidden_Cursor = v
 }
 
 func (x *WatchEventsResponse) HasEvent() bool {
@@ -4110,14 +4107,8 @@ type WatchEventsResponse_builder struct {
 
 	// The next event; unset in a checkpoint.
 	Event *AdminEvent
-	// Set, without an event, when the watch begins (after the latest
-	// events), after passing 100 events in a row it leaves out, and every 30
-	// seconds without events, so that a proxy does not take the watch for
-	// idle: the position to pick up after. Events come in the order a
-	// projection reads them (transaction order on PostgreSQL), which is not
-	// always that of their positions, so a watch picks up after the last
-	// position it was sent, not the greatest.
-	Checkpoint uint64
+	// Opaque cursor updated past this event or checkpoint.
+	Cursor string
 }
 
 func (b0 WatchEventsResponse_builder) Build() *WatchEventsResponse {
@@ -4125,7 +4116,7 @@ func (b0 WatchEventsResponse_builder) Build() *WatchEventsResponse {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Event = b.Event
-	x.xxx_hidden_Checkpoint = b.Checkpoint
+	x.xxx_hidden_Cursor = b.Cursor
 	return m0
 }
 
@@ -4430,7 +4421,7 @@ type ScheduledCommand struct {
 	xxx_hidden_DueAt         *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=due_at,json=dueAt,proto3"`
 	xxx_hidden_NextAt        *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=next_at,json=nextAt,proto3"`
 	xxx_hidden_Attempts      uint32                 `protobuf:"varint,7,opt,name=attempts,proto3"`
-	xxx_hidden_CausedBy      uint64                 `protobuf:"varint,8,opt,name=caused_by,json=causedBy,proto3"`
+	xxx_hidden_CausedBy      string                 `protobuf:"bytes,8,opt,name=caused_by,json=causedBy,proto3"`
 	xxx_hidden_CorrelationId string                 `protobuf:"bytes,9,opt,name=correlation_id,json=correlationId,proto3"`
 	xxx_hidden_Actor         string                 `protobuf:"bytes,10,opt,name=actor,proto3"`
 	xxx_hidden_Reactor       string                 `protobuf:"bytes,12,opt,name=reactor,proto3"`
@@ -4513,11 +4504,11 @@ func (x *ScheduledCommand) GetAttempts() uint32 {
 	return 0
 }
 
-func (x *ScheduledCommand) GetCausedBy() uint64 {
+func (x *ScheduledCommand) GetCausedBy() string {
 	if x != nil {
 		return x.xxx_hidden_CausedBy
 	}
-	return 0
+	return ""
 }
 
 func (x *ScheduledCommand) GetCorrelationId() string {
@@ -4576,7 +4567,7 @@ func (x *ScheduledCommand) SetAttempts(v uint32) {
 	x.xxx_hidden_Attempts = v
 }
 
-func (x *ScheduledCommand) SetCausedBy(v uint64) {
+func (x *ScheduledCommand) SetCausedBy(v string) {
 	x.xxx_hidden_CausedBy = v
 }
 
@@ -4638,10 +4629,9 @@ type ScheduledCommand_builder struct {
 	NextAt *timestamppb.Timestamp
 	// How many times it failed and was put off.
 	Attempts uint32
-	// What it carries on to its events: the position of the event whose
-	// reaction scheduled it (0 for a request), the correlation id and the
-	// actor.
-	CausedBy      uint64
+	// The event_key ("<shard>:<seq>") of the event whose reaction scheduled
+	// it (empty for a request), the correlation id and the actor.
+	CausedBy      string
 	CorrelationId string
 	Actor         string
 	// The reactor whose timer it is scheduled under, and the id Schedule gave
@@ -4809,12 +4799,10 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\vrebuildable\x18\x03 \x01(\bR\vrebuildable\x12<\n" +
 	"\flast_seen_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"lastSeenAt\x12!\n" +
-	"\fstream_types\x18\x05 \x03(\tR\vstreamTypes\"\x9e\x01\n" +
+	"\fstream_types\x18\x05 \x03(\tR\vstreamTypes\"\x98\x01\n" +
 	"\aReactor\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1e\n" +
-	"\n" +
-	"partitions\x18\x02 \x01(\rR\n" +
-	"partitions\x12<\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
+	"\aworkers\x18\x02 \x01(\rR\aworkers\x12<\n" +
 	"\flast_seen_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"lastSeenAt\x12!\n" +
 	"\fstream_types\x18\x04 \x03(\tR\vstreamTypes\"\x12\n" +
@@ -4825,9 +4813,9 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\aoverdue\x18\x03 \x01(\rR\aoverdue\"z\n" +
 	"\x12GetActivityRequest\x121\n" +
 	"\x06window\x18\x01 \x01(\v2\x19.google.protobuf.DurationR\x06window\x121\n" +
-	"\x06bucket\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\x06bucket\"\xf2\x01\n" +
-	"\x13GetActivityResponse\x12\x12\n" +
-	"\x04head\x18\x01 \x01(\x04R\x04head\x120\n" +
+	"\x06bucket\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\x06bucket\"\x81\x02\n" +
+	"\x13GetActivityResponse\x12!\n" +
+	"\ftotal_events\x18\x01 \x01(\x04R\vtotalEvents\x120\n" +
 	"\x05start\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x05start\x121\n" +
 	"\x06bucket\x18\x03 \x01(\v2\x19.google.protobuf.DurationR\x06bucket\x12\x18\n" +
 	"\abuckets\x18\x06 \x01(\rR\abuckets\x12.\n" +
@@ -4838,16 +4826,16 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\vstream_type\x18\x02 \x01(\tR\n" +
 	"streamType\x12\x14\n" +
 	"\x05event\x18\x03 \x01(\tR\x05event\x12\x14\n" +
-	"\x05count\x18\x04 \x01(\rR\x05count\"\xe8\x02\n" +
+	"\x05count\x18\x04 \x01(\rR\x05count\"\xef\x02\n" +
 	"\bProgress\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
-	"\bposition\x18\x02 \x01(\x04R\bposition\x12\x16\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12!\n" +
+	"\ftotal_events\x18\x02 \x01(\x04R\vtotalEvents\x12\x16\n" +
 	"\x06behind\x18\x03 \x01(\x04R\x06behind\x12+\n" +
 	"\x03lag\x18\x04 \x01(\v2\x19.google.protobuf.DurationR\x03lag\x12\x18\n" +
 	"\askipped\x18\x05 \x01(\rR\askipped\x12\x14\n" +
 	"\x05error\x18\x06 \x01(\tR\x05error\x12\x18\n" +
 	"\astopped\x18\a \x01(\bR\astopped\x12\x18\n" +
-	"\afailing\x18\b \x01(\x04R\afailing\x120\n" +
+	"\afailing\x18\b \x01(\tR\afailing\x120\n" +
 	"\x05since\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\x05since\x129\n" +
 	"\n" +
 	"updated_at\x18\n" +
@@ -4860,10 +4848,10 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"request_id\x18\x01 \x01(\x04R\trequestId\"-\n" +
 	"\x17ResumeProjectionRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\"\x1a\n" +
-	"\x18ResumeProjectionResponse\"H\n" +
+	"\x18ResumeProjectionResponse\"I\n" +
 	"\x16SkipFailedEventRequest\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
-	"\bposition\x18\x02 \x01(\x04R\bposition\"\x19\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1b\n" +
+	"\tevent_key\x18\x02 \x01(\tR\beventKey\"\x19\n" +
 	"\x17SkipFailedEventResponse\")\n" +
 	"\x13PauseReactorRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\"\x16\n" +
@@ -4874,15 +4862,15 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x18ListSkippedEventsRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\"J\n" +
 	"\x19ListSkippedEventsResponse\x12-\n" +
-	"\x06events\x18\x01 \x03(\v2\x15.urdr.v1.SkippedEventR\x06events\"}\n" +
-	"\fSkippedEvent\x12\x1a\n" +
-	"\bposition\x18\x01 \x01(\x04R\bposition\x12\x14\n" +
+	"\x06events\x18\x01 \x03(\v2\x15.urdr.v1.SkippedEventR\x06events\"~\n" +
+	"\fSkippedEvent\x12\x1b\n" +
+	"\tevent_key\x18\x01 \x01(\tR\beventKey\x12\x14\n" +
 	"\x05error\x18\x02 \x01(\tR\x05error\x12;\n" +
 	"\vrecorded_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"recordedAt\"J\n" +
+	"recordedAt\"K\n" +
 	"\x18RetrySkippedEventRequest\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
-	"\bposition\x18\x02 \x01(\x04R\bposition\":\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1b\n" +
+	"\tevent_key\x18\x02 \x01(\tR\beventKey\":\n" +
 	"\x19RetrySkippedEventResponse\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\x04R\trequestId\"k\n" +
@@ -4899,12 +4887,12 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\arequest\x18\x01 \x01(\v2\x10.urdr.v1.RequestR\arequest\"&\n" +
 	"\x14CancelRequestRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\"\x17\n" +
-	"\x15CancelRequestResponse\"\xc8\x02\n" +
+	"\x15CancelRequestResponse\"\xc9\x02\n" +
 	"\aRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12(\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x14.urdr.v1.RequestKindR\x04kind\x12\x12\n" +
-	"\x04name\x18\x03 \x01(\tR\x04name\x12\x1a\n" +
-	"\bposition\x18\x04 \x01(\x04R\bposition\x12\x14\n" +
+	"\x04name\x18\x03 \x01(\tR\x04name\x12\x1b\n" +
+	"\tevent_key\x18\x04 \x01(\tR\beventKey\x12\x14\n" +
 	"\x05actor\x18\x05 \x01(\tR\x05actor\x12+\n" +
 	"\x05state\x18\x06 \x01(\x0e2\x15.urdr.v1.RequestStateR\x05state\x12\x14\n" +
 	"\x05error\x18\a \x01(\tR\x05error\x12=\n" +
@@ -4935,9 +4923,9 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x06before\x18\x05 \x01(\x04R\x06before\x12\x16\n" +
 	"\x06newest\x18\x06 \x01(\bR\x06newest\"A\n" +
 	"\x12ReadStreamResponse\x12+\n" +
-	"\x06events\x18\x01 \x03(\v2\x13.urdr.v1.AdminEventR\x06events\"-\n" +
-	"\x0fGetEventRequest\x12\x1a\n" +
-	"\bposition\x18\x01 \x01(\x04R\bposition\"=\n" +
+	"\x06events\x18\x01 \x03(\v2\x13.urdr.v1.AdminEventR\x06events\".\n" +
+	"\x0fGetEventRequest\x12\x1b\n" +
+	"\tevent_key\x18\x01 \x01(\tR\beventKey\"=\n" +
 	"\x10GetEventResponse\x12)\n" +
 	"\x05event\x18\x01 \x01(\v2\x13.urdr.v1.AdminEventR\x05event\"o\n" +
 	"\x15GetStreamStateRequest\x12\x1f\n" +
@@ -4948,16 +4936,14 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x16GetStreamStateResponse\x12\x12\n" +
 	"\x04json\x18\x01 \x01(\tR\x04json\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x04R\aversion\x12#\n" +
-	"\rprevious_json\x18\x03 \x01(\tR\fpreviousJson\"e\n" +
+	"\rprevious_json\x18\x03 \x01(\tR\fpreviousJson\"g\n" +
 	"\x12WatchEventsRequest\x12!\n" +
-	"\fstream_types\x18\x01 \x03(\tR\vstreamTypes\x12\x14\n" +
-	"\x05after\x18\x02 \x01(\x04R\x05after\x12\x16\n" +
-	"\x06latest\x18\x03 \x01(\rR\x06latest\"`\n" +
+	"\fstream_types\x18\x01 \x03(\tR\vstreamTypes\x12\x16\n" +
+	"\x06cursor\x18\x02 \x01(\tR\x06cursor\x12\x16\n" +
+	"\x06latest\x18\x03 \x01(\rR\x06latest\"X\n" +
 	"\x13WatchEventsResponse\x12)\n" +
-	"\x05event\x18\x01 \x01(\v2\x13.urdr.v1.AdminEventR\x05event\x12\x1e\n" +
-	"\n" +
-	"checkpoint\x18\x02 \x01(\x04R\n" +
-	"checkpoint\"^\n" +
+	"\x05event\x18\x01 \x01(\v2\x13.urdr.v1.AdminEventR\x05event\x12\x16\n" +
+	"\x06cursor\x18\x02 \x01(\tR\x06cursor\"^\n" +
 	"\n" +
 	"AdminEvent\x12$\n" +
 	"\x05event\x18\x01 \x01(\v2\x0e.urdr.v1.EventR\x05event\x12\x12\n" +
@@ -4979,7 +4965,7 @@ const file_urdr_v1_admin_proto_rawDesc = "" +
 	"\x06due_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x05dueAt\x123\n" +
 	"\anext_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\x06nextAt\x12\x1a\n" +
 	"\battempts\x18\a \x01(\rR\battempts\x12\x1b\n" +
-	"\tcaused_by\x18\b \x01(\x04R\bcausedBy\x12%\n" +
+	"\tcaused_by\x18\b \x01(\tR\bcausedBy\x12%\n" +
 	"\x0ecorrelation_id\x18\t \x01(\tR\rcorrelationId\x12\x14\n" +
 	"\x05actor\x18\n" +
 	" \x01(\tR\x05actor\x12\x18\n" +

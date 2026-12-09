@@ -39,7 +39,7 @@ const gracefulStop = 5;
 // stopped. The empty thresholds make k6 keep each operation's metrics at
 // each level for the summary.
 const scenarios = {};
-const thresholds = { checks: ["rate>0.99"] };
+const thresholds = { checks: ["rate==1"] };
 levels.forEach((vus, i) => {
   const name = `vus_${vus}`;
   scenarios[name] = {
@@ -92,10 +92,10 @@ export default function () {
   const result = call("AddItem", { cartId: cart, sku, quantity: 1 });
   if (result === null) return;
   added++;
-  // The inline projection is written with the event, so it includes it at
-  // once; GetTotals waits for the background projection to reach it.
+  // The inline view is written with the event, so it includes it at
+  // once; GetTotals waits for the background view to reach the token.
   call("GetCart", { cartId: cart }, (b) => Object.values(b.lines || {}).reduce((a, q) => a + q, 0) === added);
-  call("GetTotals", { cartId: cart, after: result.position }, (b) => (b.items || 0) === added);
+  call("GetTotals", { cartId: cart, after: result.token }, (b) => (b.items || 0) === added);
 }
 
 // handleSummary prints a table of each operation at each level: requests

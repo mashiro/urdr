@@ -22,15 +22,16 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/store"
 )
 
 // subscribePastTheEnd calls EventService.Subscribe on the server after a
-// position that does not exist, which the service refuses once the
+// cursor that does not exist, which the service refuses once the
 // interceptors have run.
 func subscribePastTheEnd(ctx context.Context, t *testing.T, srv *httptest.Server) {
 	t.Helper()
 	client := urdrv1connect.NewEventServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
-	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{After: 99}.Build())
+	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Cursor: store.Cursor{0: 99}.Encode()}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}

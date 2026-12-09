@@ -117,7 +117,7 @@ func (b0 UserServiceCreateRequest_builder) Build() *UserServiceCreateRequest {
 type UserServiceCreateResponse struct {
 	state                  protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Reset_      uint64                 `protobuf:"varint,1,opt,name=reset,proto3,oneof"`
-	xxx_hidden_String_     uint64                 `protobuf:"varint,2,opt,name=string,proto3"`
+	xxx_hidden_String_     string                 `protobuf:"bytes,2,opt,name=string,proto3"`
 	XXX_raceDetectHookData protoimpl.RaceDetectHookData
 	XXX_presence           [1]uint32
 	unknownFields          protoimpl.UnknownFields
@@ -156,11 +156,11 @@ func (x *UserServiceCreateResponse) GetReset() uint64 {
 	return 0
 }
 
-func (x *UserServiceCreateResponse) GetString() uint64 {
+func (x *UserServiceCreateResponse) GetString() string {
 	if x != nil {
 		return x.xxx_hidden_String_
 	}
-	return 0
+	return ""
 }
 
 func (x *UserServiceCreateResponse) SetReset(v uint64) {
@@ -168,7 +168,7 @@ func (x *UserServiceCreateResponse) SetReset(v uint64) {
 	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 0, 2)
 }
 
-func (x *UserServiceCreateResponse) SetString(v uint64) {
+func (x *UserServiceCreateResponse) SetString(v string) {
 	x.xxx_hidden_String_ = v
 }
 
@@ -188,7 +188,7 @@ type UserServiceCreateResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	Reset  *uint64
-	String uint64
+	String string
 }
 
 func (b0 UserServiceCreateResponse_builder) Build() *UserServiceCreateResponse {
@@ -261,11 +261,11 @@ func (b0 OrderServiceCreateRequest_builder) Build() *OrderServiceCreateRequest {
 }
 
 type OrderServiceCreateResponse struct {
-	state               protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Version  uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
-	xxx_hidden_Position uint64                 `protobuf:"varint,2,opt,name=position,proto3"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Version uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
+	xxx_hidden_Token   string                 `protobuf:"bytes,2,opt,name=token,proto3"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *OrderServiceCreateResponse) Reset() {
@@ -300,26 +300,26 @@ func (x *OrderServiceCreateResponse) GetVersion() uint64 {
 	return 0
 }
 
-func (x *OrderServiceCreateResponse) GetPosition() uint64 {
+func (x *OrderServiceCreateResponse) GetToken() string {
 	if x != nil {
-		return x.xxx_hidden_Position
+		return x.xxx_hidden_Token
 	}
-	return 0
+	return ""
 }
 
 func (x *OrderServiceCreateResponse) SetVersion(v uint64) {
 	x.xxx_hidden_Version = v
 }
 
-func (x *OrderServiceCreateResponse) SetPosition(v uint64) {
-	x.xxx_hidden_Position = v
+func (x *OrderServiceCreateResponse) SetToken(v string) {
+	x.xxx_hidden_Token = v
 }
 
 type OrderServiceCreateResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Version  uint64
-	Position uint64
+	Version uint64
+	Token   string
 }
 
 func (b0 OrderServiceCreateResponse_builder) Build() *OrderServiceCreateResponse {
@@ -327,7 +327,7 @@ func (b0 OrderServiceCreateResponse_builder) Build() *OrderServiceCreateResponse
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Version = b.Version
-	x.xxx_hidden_Position = b.Position
+	x.xxx_hidden_Token = b.Token
 	return m0
 }
 
@@ -512,13 +512,13 @@ const file_urdrtest_v1_naming_proto_rawDesc = "" +
 	"\x06_reset\"X\n" +
 	"\x19UserServiceCreateResponse\x12\x19\n" +
 	"\x05reset\x18\x01 \x01(\x04H\x00R\x05reset\x88\x01\x01\x12\x16\n" +
-	"\x06string\x18\x02 \x01(\x04R\x06stringB\b\n" +
+	"\x06string\x18\x02 \x01(\tR\x06stringB\b\n" +
 	"\x06_reset\"6\n" +
 	"\x19OrderServiceCreateRequest\x12\x19\n" +
-	"\border_id\x18\x01 \x01(\tR\aorderId\"R\n" +
+	"\border_id\x18\x01 \x01(\tR\aorderId\"L\n" +
 	"\x1aOrderServiceCreateResponse\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x1a\n" +
-	"\bposition\x18\x02 \x01(\x04R\bposition\"N\n" +
+	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
+	"\x05token\x18\x02 \x01(\tR\x05token\"N\n" +
 	"\vNamingEvent\x120\n" +
 	"\x05reset\x18\x01 \x01(\v2\x18.urdrtest.v1.NamingResetH\x00R\x05reset:\x04\xb8\xe1\x18\x01B\a\n" +
 	"\x05event\"\r\n" +

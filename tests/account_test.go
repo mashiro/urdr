@@ -2,11 +2,12 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"testing"
 
 	"connectrpc.com/connect/v2"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
@@ -67,18 +68,38 @@ func (a Account) Withdraw(_ context.Context, cmd *testv1.WithdrawRequest) ([]*te
 	}.Build()), nil
 }
 
-// testStore returns a fresh database for the test, and a way to open
-// stores on it: the PostgreSQL adapter's (see store_test.go).
-func testStore(t *testing.T, opts ...postgrestest.Option) (*sql.DB, func() store.Store) {
+// poolOption customizes a test database's pgxpool.Config.
+type poolOption func(*pgxpool.Config)
+
+func maxConns(n int32) poolOption {
+	return func(cfg *pgxpool.Config) { cfg.MaxConns = n }
+}
+
+// testStore returns a fresh PostgreSQL database for the test, and a way to
+// open stores on it.
+func testStore(t *testing.T, opts ...poolOption) (*pgxpool.Pool, func() store.Store) {
 	t.Helper()
 	return testStoreWith(t, own, opts...)
 }
 
 // testStoreWith is testStore with the stores' Signal and Leases.
-func testStoreWith(t *testing.T, c components, opts ...postgrestest.Option) (*sql.DB, func() store.Store) {
+func testStoreWith(t *testing.T, c components, opts ...poolOption) (*pgxpool.Pool, func() store.Store) {
 	t.Helper()
-	pool := postgrestest.Pool(t, opts...)
-	return postgres.New(pool).DB(), func() store.Store { return postgres.New(pool, c.options()...) }
+	pool := postgrestest.Pool(t)
+	if len(opts) > 0 {
+		cfg := pool.Config().Copy()
+		for _, opt := range opts {
+			opt(cfg)
+		}
+		custom, err := pgxpool.NewWithConfig(context.Background(), cfg)
+		if err != nil {
+			t.Fatalf("testStoreWith: open custom pool: %v", err)
+		}
+		pool.Close()
+		pool = custom
+		t.Cleanup(pool.Close)
+	}
+	return pool, func() store.Store { return postgres.New(pool, c.options()...) }
 }
 
 // fixture is an app on a fresh database with the account stream, its
@@ -86,7 +107,7 @@ func testStoreWith(t *testing.T, c components, opts ...postgrestest.Option) (*sq
 type fixture struct {
 	// another opens the database again, as another process would.
 	another  func() store.Store
-	db       *sql.DB
+	db       *pgxpool.Pool
 	app      *urdr.App
 	accounts *urdr.Stream[Account, *testv1.AccountEvent]
 	open     *urdr.Command[Account, *testv1.OpenRequest]
@@ -101,22 +122,21 @@ func newFixture(t *testing.T, opts ...urdr.Option) *fixture {
 
 // newFixtureOn is newFixture on a pool configured by pgOpts, for tests
 // whose Run needs more connections than the default pool has.
-func newFixtureOn(t *testing.T, pgOpts []postgrestest.Option, opts ...urdr.Option) *fixture {
+func newFixtureOn(t *testing.T, pgOpts []poolOption, opts ...urdr.Option) *fixture {
 	t.Helper()
 	return newFixtureWith(t, own, pgOpts, opts...)
 }
 
 // newFixtureWith is newFixtureOn with the stores' Signal and Leases.
-func newFixtureWith(t *testing.T, c components, pgOpts []postgrestest.Option, opts ...urdr.Option) *fixture {
+func newFixtureWith(t *testing.T, c components, pgOpts []poolOption, opts ...urdr.Option) *fixture {
 	t.Helper()
 	db, another := testStoreWith(t, c, pgOpts...)
 	return newFixtureFor(db, another, opts...)
 }
 
 // newFixtureFor is the fixture on the database db is a connection to,
-// which another opens. The tests of what only SQLite does
-// (sqlite_test.go) use it.
-func newFixtureFor(db *sql.DB, another func() store.Store, opts ...urdr.Option) *fixture {
+// which another opens.
+func newFixtureFor(db *pgxpool.Pool, another func() store.Store, opts ...urdr.Option) *fixture {
 	app := urdr.New(another(), opts...)
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	urdr.On(urdr.NewInline(app, "balances"), accounts, projectBalances)
@@ -129,22 +149,19 @@ func newFixtureFor(db *sql.DB, another func() store.Store, opts ...urdr.Option) 
 		// when the request names none.
 		open: testv1.NewAccountServiceOpenCommand(accounts, Account.OpenAccount),
 		deposit: urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
-			urdr.WithCommandID((*testv1.DepositRequest).GetCommandId)),
+			urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId)),
 		// From protoc-gen-urdr: with its command id and the version it
 		// expects.
 		withdraw: testv1.NewAccountServiceWithdrawCommand(accounts, Account.Withdraw),
 	}
 }
 
-// readable waits until the log has n events to read. On PostgreSQL a
-// transaction open elsewhere on the server (another test's) holds
-// committed events back from the log's readers for a moment; a test
-// that counts on what one read of the log returns waits for them first.
+// readable waits until the log has n events to read.
 func (f *fixture) readable(t *testing.T, n int) {
 	t.Helper()
 	log := f.another()
 	eventually(t, "the log has the events to read", func() bool {
-		records, _, err := log.ReadAfter(t.Context(), 0, n)
+		records, _, err := log.ReadAfter(t.Context(), nil, nil, n)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -154,7 +171,7 @@ func (f *fixture) readable(t *testing.T, n int) {
 
 const balancesTable = `CREATE TABLE balances (account_id text PRIMARY KEY, balance bigint NOT NULL)`
 
-func projectBalances(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+func projectBalances(ctx context.Context, tx store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
 	var change int64
 	switch e.Event.WhichEvent() {
 	case testv1.AccountEvent_Opened_case:
@@ -165,18 +182,17 @@ func projectBalances(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.Ac
 	case testv1.AccountEvent_MoneyIn_case:
 		change = e.Event.GetMoneyIn().GetCents() / 100
 	}
-	_, err := tx.ExecContext(ctx, `
+	return tx.Exec(ctx, `
 		INSERT INTO balances (account_id, balance) VALUES ($1, $2)
 		ON CONFLICT (account_id) DO UPDATE SET balance = balances.balance + $2`, e.ID, change)
-	return err
 }
 
 // balance reads an account's balance from the inline projection.
 func (f *fixture) balance(t *testing.T, id string) int64 {
 	t.Helper()
 	var b int64
-	err := f.db.QueryRow(`SELECT balance FROM balances WHERE account_id = $1`, id).Scan(&b)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	err := f.db.QueryRow(t.Context(), `SELECT balance FROM balances WHERE account_id = $1`, id).Scan(&b)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatal(err)
 	}
 	return b
@@ -191,7 +207,7 @@ func (f *fixture) migrate(t *testing.T, ddl ...string) {
 		t.Fatal(err)
 	}
 	for _, q := range append([]string{balancesTable}, ddl...) {
-		if _, err := f.db.ExecContext(ctx, q); err != nil {
+		if _, err := f.db.Exec(ctx, q); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -222,11 +238,29 @@ func wantCode(t *testing.T, err error, want connect.Code) {
 	}
 }
 
-func countEvents(t *testing.T, db *sql.DB) int {
+func countEvents(t *testing.T, db *pgxpool.Pool) int {
 	t.Helper()
 	var n int
-	if err := db.QueryRow(`SELECT count(*) FROM urdr_events`).Scan(&n); err != nil {
+	if err := db.QueryRow(t.Context(), `SELECT count(*) FROM urdr_events`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
+}
+
+func tokenKey(t *testing.T, token string) store.EventKey {
+	t.Helper()
+	k, err := store.ParseEventKey(token)
+	if err != nil {
+		t.Fatalf("ParseEventKey(%q): %v", token, err)
+	}
+	return k
+}
+
+// localToken is only for assertions about database-local keys and span attributes.
+func localToken(token string) string {
+	_, local, err := store.PositionSource(token)
+	if err != nil {
+		return token
+	}
+	return local
 }

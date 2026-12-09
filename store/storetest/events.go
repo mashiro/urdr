@@ -2,7 +2,6 @@ package storetest
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -16,16 +15,52 @@ import (
 )
 
 var databaseTests = map[string]func(*env){
-	// Migrate runs again, and from several processes at once, and runs
-	// what it is given in its transaction.
+	"SourceSurvivesReopenAndMigration": func(e *env) {
+		first, err := e.s.Source(e.ctx)
+		if err != nil || first == "" {
+			e.Fatalf("Source = %q, %v", first, err)
+		}
+		reopened := e.h.Open()
+		if err := reopened.Migrate(e.ctx, nil); err != nil {
+			e.Fatal(err)
+		}
+		second, err := reopened.Source(e.ctx)
+		if err != nil || first != second {
+			e.Fatalf("source changed: %q -> %q, %v", first, second, err)
+		}
+	},
+	// Shards returns a positive shard count, Ping succeeds, and store.Shard is
+	// deterministic and within range.
+	"ShardsAndPing": func(e *env) {
+		if err := e.s.Ping(e.ctx); err != nil {
+			e.Fatalf("Ping: %v", err)
+		}
+		shards := e.s.Shards()
+		if shards < 1 {
+			e.Fatalf("Shards() = %d, want >= 1", shards)
+		}
+		for i := range 50 {
+			r := ref(fmt.Sprintf("stream-%d", i))
+			sh := store.Shard(r, shards)
+			if sh < 0 || int(sh) >= shards {
+				e.Fatalf("Shard(%v, %d) = %d, out of range", r, shards, sh)
+			}
+			if again := store.Shard(r, shards); again != sh {
+				e.Fatalf("Shard(%v) not deterministic: %d vs %d", r, sh, again)
+			}
+		}
+	},
+
+	// Migrate runs again, and from several processes at once, and runs what it
+	// is given in its transaction.
 	"MigrateRunsRepeatedlyAndConcurrently": func(e *env) {
 		var wg sync.WaitGroup
 		errs := make([]error, 3)
 		for i := range errs {
 			s := e.h.Open()
 			wg.Go(func() {
-				errs[i] = s.Migrate(e.ctx, func(ctx context.Context, tx *sql.Tx) error {
-					return see(ctx, tx, "migrated", uint64(i))
+				errs[i] = s.Migrate(e.ctx, func(ctx context.Context, tx store.Tx) error {
+					return see(ctx, tx, "migrated", store.EventKey{Shard: 0, Seq: uint64(i + 1)})
 				})
 			})
 		}
@@ -45,37 +80,11 @@ var databaseTests = map[string]func(*env){
 		e.readable(1)
 	},
 
-	// InTransaction is true only for a context carrying a transaction
-	// of the adapter's not committed yet: what a call with it reads
-	// includes that transaction's writes.
-	"InTransactionMeansReadingWhatIsNotCommitted": func(e *env) {
-		if e.s.InTransaction(e.ctx) {
-			e.Fatalf("InTransaction is true for a context carrying no transaction")
-		}
-		e.append("1", 0, 1)
-		_, err := e.s.Append(e.ctx, events("1", 1, 1), func(ctx context.Context, _ *sql.Tx, _ []store.Record) error {
-			n := 0
-			for _, err := range e.s.Load(ctx, ref("1"), store.Range{}) {
-				if err != nil {
-					return err
-				}
-				n++
-			}
-			if in := e.s.InTransaction(ctx); in != (n == 2) {
-				e.Errorf("in an append's transaction, InTransaction = %v, and a read finds %d events", in, n)
-			}
-			return nil
-		})
-		if err != nil {
-			e.Fatalf("Append: %v", err)
-		}
-	},
-
 	// What Migrate is given fails: nothing it wrote is kept.
 	"MigrateRollsBackWhatFails": func(e *env) {
 		unlucky := errors.New("unlucky")
-		err := e.s.Migrate(e.ctx, func(ctx context.Context, tx *sql.Tx) error {
-			if err := see(ctx, tx, "migrated", 1); err != nil {
+		err := e.s.Migrate(e.ctx, func(ctx context.Context, tx store.Tx) error {
+			if err := see(ctx, tx, "migrated", store.EventKey{Shard: 0, Seq: 1}); err != nil {
 				return err
 			}
 			return unlucky
@@ -88,18 +97,22 @@ var databaseTests = map[string]func(*env){
 		}
 	},
 
-	// The database is reached through database/sql, and the adapter
-	// tells a duplicate unique value from other errors.
+	// IsUniqueViolation tells a duplicate unique value from other errors, and
+	// IsTransient rejects non-transient errors.
 	"IsUniqueViolation": func(e *env) {
 		e.exec(`INSERT INTO storetest_once (id) VALUES (1)`)
-		_, err := e.s.DB().ExecContext(e.ctx, `INSERT INTO storetest_once (id) VALUES (1)`)
+		err := e.s.Migrate(e.ctx, func(ctx context.Context, tx store.Tx) error {
+			return tx.Exec(ctx, `INSERT INTO storetest_once (id) VALUES (1)`)
+		})
 		if err == nil || !e.s.IsUniqueViolation(err) {
 			e.Errorf("IsUniqueViolation(%v) = false for a duplicate key", err)
 		}
 		if e.s.IsTransient(err) {
-			e.Errorf("IsTransient(%v) = true for a duplicate key, which doing again does not cure", err)
+			e.Errorf("IsTransient(%v) = true for a duplicate key, which retrying does not cure", err)
 		}
-		_, err = e.s.DB().ExecContext(e.ctx, `SELECT * FROM storetest_no_such_table`)
+		err = e.s.Migrate(e.ctx, func(ctx context.Context, tx store.Tx) error {
+			return tx.Exec(ctx, `SELECT * FROM storetest_no_such_table`)
+		})
 		if err == nil || e.s.IsUniqueViolation(err) {
 			e.Errorf("IsUniqueViolation(%v) = true for a missing table", err)
 		}
@@ -110,36 +123,37 @@ var databaseTests = map[string]func(*env){
 		}
 	},
 
-	// Trace sends the spans of the rounds that read events to the
-	// provider, and a round that finds nothing to do leaves none.
+	// Trace sends the spans of the rounds that read events to the provider,
+	// and a round that finds nothing to do leaves none.
 	"TraceGetsTheRoundsThatReadEvents": func(e *env) {
 		spans := &recorder{}
 		s := e.h.Open()
 		s.Trace(spans)
-		react := func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		react := func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
 			return len(rs), nil, nil
 		}
-		for range 3 {
-			if _, _, err := s.Advance(e.ctx, "ledger", 10, false, versionless(none)); err != nil {
-				e.Fatalf("Advance: %v", err)
+		for sh := range int16(s.Shards()) {
+			if _, err := s.AdvanceShard(e.ctx, "ledger", sh, 10, false, versionless(none)); err != nil {
+				e.Fatalf("AdvanceShard: %v", err)
 			}
-			if _, _, _, _, err := s.React(e.ctx, "mailer", "mailer", 10, react); err != nil {
-				e.Fatalf("React: %v", err)
+			if _, _, _, err := s.ReactShard(e.ctx, "mailer", sh, 10, react); err != nil {
+				e.Fatalf("ReactShard: %v", err)
 			}
 		}
 		if got := spans.names(); len(got) != 0 {
 			e.Errorf("rounds with nothing to read left the spans %q", got)
 		}
-		e.log(1)
-		if n, _, err := s.Advance(e.ctx, "ledger", 10, false, versionless(none)); err != nil || n != 1 {
-			e.Fatalf("Advance = %d, %v", n, err)
+		recs := e.append("traced", 0, 1)
+		sh := recs[0].Shard
+		if n, err := s.AdvanceShard(e.ctx, "ledger", sh, 10, false, versionless(none)); err != nil || n != 1 {
+			e.Fatalf("AdvanceShard = %d, %v", n, err)
 		}
 		advanced := len(spans.names())
 		if advanced == 0 {
 			e.Error("a projection's round that read an event left no span")
 		}
-		if _, done, _, _, err := s.React(e.ctx, "mailer", "mailer", 10, react); err != nil || done != 1 {
-			e.Fatalf("React = done %d, %v", done, err)
+		if _, done, _, err := s.ReactShard(e.ctx, "mailer", sh, 10, react); err != nil || done != 1 {
+			e.Fatalf("ReactShard = done %d, %v", done, err)
 		}
 		if len(spans.names()) == advanced {
 			e.Error("a reactor's round that read an event left no span")
@@ -147,8 +161,8 @@ var databaseTests = map[string]func(*env){
 	},
 }
 
-// recorder is a tracer provider that keeps the names of the spans
-// started with its tracers.
+// recorder is a tracer provider that keeps the names of the spans started
+// with its tracers.
 type recorder struct {
 	noop.TracerProvider
 	mu      sync.Mutex
@@ -175,12 +189,15 @@ func (t recordingTracer) Start(ctx context.Context, name string, opts ...trace.S
 	return t.Tracer.Start(ctx, name, opts...)
 }
 
-// keyed gives the append the command's key, as urdr does: with the
-// command's streams, whose versions Append records.
+// keyed attaches a deduplication Outcome to a, recording each write's resulting
+// version as urdr's command engine does.
 func keyed(a store.Append, key string) store.Append {
 	o := &store.Outcome{Key: key, Command: "x.v1.Do"}
 	for _, w := range a.Writes {
-		o.Streams = append(o.Streams, store.StreamVersion{Stream: w.Stream})
+		o.Streams = append(o.Streams, store.StreamVersion{
+			Stream:  w.Stream,
+			Version: w.Expected + uint64(len(w.Events)),
+		})
 	}
 	a.Outcome = o
 	return a
@@ -188,9 +205,10 @@ func keyed(a store.Append, key string) store.Append {
 
 var eventsTests = map[string]func(*env){
 	// Append gives the events the versions after the expected one and
-	// positions that grow, and stores what they came with.
+	// contiguous per-shard sequences, and stores what they came with.
 	"AppendStoresTheEvents": func(e *env) {
 		before := time.Now().Add(-time.Minute)
+		causedBy := store.EventKey{Shard: 0, Seq: 7}
 		a := store.Append{
 			Writes: []store.Write{{Stream: ref("1"), Events: []store.NewEvent{
 				{Case: "opened", Data: []byte("first")},
@@ -198,10 +216,10 @@ var eventsTests = map[string]func(*env){
 			}}},
 			TraceContext: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
 			Metadata: store.Metadata{Command: "x.v1.Open", RunID: "run", Origin: store.Origin{
-				CausedBy: 7, CorrelationID: "corr", Actor: "alice"}},
+				CausedBy: causedBy, CorrelationID: "corr", Actor: "alice"}},
 		}
 		var inlined []store.Record
-		records, err := e.s.Append(e.ctx, a, func(_ context.Context, _ *sql.Tx, rs []store.Record) error {
+		records, err := e.s.Append(e.ctx, a, func(_ context.Context, _ store.Tx, rs []store.Record) error {
 			inlined = slices.Clone(rs)
 			return nil
 		})
@@ -211,6 +229,7 @@ var eventsTests = map[string]func(*env){
 		if len(records) != 2 || len(inlined) != 2 {
 			e.Fatalf("Append returned %d records and passed %d to inline, want 2 and 2", len(records), len(inlined))
 		}
+		wantShard := store.Shard(ref("1"), e.s.Shards())
 		check := func(what string, got []store.Record, dataOnly bool) {
 			e.Helper()
 			if len(got) != 2 {
@@ -218,8 +237,8 @@ var eventsTests = map[string]func(*env){
 			}
 			for i, r := range got {
 				want := a.Writes[0].Events[i]
-				if r.Stream != ref("1") || r.Version != uint64(i+1) || string(r.Data) != string(want.Data) {
-					e.Errorf("%s: event %d is %+v, want version %d of account-1 with data %q", what, i, r, i+1, want.Data)
+				if r.Stream != ref("1") || r.Version != uint64(i+1) || r.Shard != wantShard || string(r.Data) != string(want.Data) {
+					e.Errorf("%s: event %d is %+v, want version %d shard %d of account-1 with data %q", what, i, r, i+1, wantShard, want.Data)
 				}
 				if dataOnly {
 					continue
@@ -227,8 +246,8 @@ var eventsTests = map[string]func(*env){
 				if r.Case != want.Case || r.TraceContext != a.TraceContext || r.Metadata != a.Metadata {
 					e.Errorf("%s: event %d is %+v, want the case, trace context and metadata it was appended with", what, i, r)
 				}
-				if r.Position != records[i].Position || r.Position == 0 {
-					e.Errorf("%s: event %d is at %d, want %d", what, i, r.Position, records[i].Position)
+				if r.Key() != records[i].Key() || r.Key().IsZero() {
+					e.Errorf("%s: event %d is at %v, want %v", what, i, r.Key(), records[i].Key())
 				}
 				if r.RecordedAt.Before(before) || r.RecordedAt.After(time.Now().Add(time.Minute)) {
 					e.Errorf("%s: event %d was recorded at %v, want now", what, i, r.RecordedAt)
@@ -237,8 +256,8 @@ var eventsTests = map[string]func(*env){
 		}
 		check("Append", records, false)
 		check("inline", inlined, false)
-		if records[0].Position >= records[1].Position {
-			e.Errorf("positions %d and %d do not grow", records[0].Position, records[1].Position)
+		if records[0].Seq != 1 || records[1].Seq != 2 {
+			e.Errorf("seqs = %d, %d; want contiguous 1, 2", records[0].Seq, records[1].Seq)
 		}
 		loaded, err := store.Collect(e.s.Load(e.ctx, ref("1"), store.Range{}))
 		if err != nil {
@@ -247,33 +266,53 @@ var eventsTests = map[string]func(*env){
 		check("Load", loaded, false)
 		dataOnly, err := store.Collect(e.s.Load(e.ctx, ref("1"), store.Range{DataOnly: true}))
 		if err != nil {
-			e.Fatalf("Load: %v", err)
+			e.Fatalf("Load(DataOnly): %v", err)
 		}
 		check("Load of the data only", dataOnly, true)
 		for i := range records {
-			r, err := e.s.Event(e.ctx, records[i].Position)
+			r, err := e.s.Event(e.ctx, records[i].Key())
 			if err != nil {
-				e.Fatalf("Event(%d): %v", records[i].Position, err)
+				e.Fatalf("Event(%v): %v", records[i].Key(), err)
 			}
-			check("Event", append(slices.Clone(records[:i]), append([]store.Record{r}, records[i+1:]...)...), false)
+			merged := slices.Clone(records)
+			merged[i] = r
+			check("Event", merged, false)
 		}
 		check("ReadAfter", e.readable(2), false)
-		if _, err := e.s.Event(e.ctx, records[1].Position+1000); !errors.Is(err, store.ErrUnknownPosition) {
-			e.Errorf("Event at a position no event has = %v, want ErrUnknownPosition", err)
+		if _, err := e.s.Event(e.ctx, store.EventKey{}); !errors.Is(err, store.ErrUnknownPosition) {
+			e.Errorf("Event(zero) = %v, want ErrUnknownPosition", err)
 		}
-		// Another stream of the same id, and another id, are other streams.
+		if _, err := e.s.Event(e.ctx, store.EventKey{Shard: wantShard, Seq: records[1].Seq + 1000}); !errors.Is(err, store.ErrUnknownPosition) {
+			e.Errorf("Event at an unknown key = %v, want ErrUnknownPosition", err)
+		}
+		// Another stream type with the same id is a different stream.
 		if got, err := store.Collect(e.s.Load(e.ctx, store.StreamRef{Type: "savings", ID: "1"}, store.Range{})); err != nil || len(got) != 0 {
 			e.Errorf("Load of another stream type = %v, %v; want nothing", got, err)
+		}
+		// Fast path (inline == nil): both single-event and multi-event.
+		fast1, err := e.s.Append(e.ctx, events("1", 2, 1), nil)
+		if err != nil || len(fast1) != 1 || fast1[0].Version != 3 || fast1[0].Seq != 3 {
+			e.Fatalf("fast 1-event Append = %+v, %v", fast1, err)
+		}
+		fast2, err := e.s.Append(e.ctx, events("1", 3, 2), nil)
+		if err != nil || len(fast2) != 2 || fast2[0].Version != 4 || fast2[1].Version != 5 || fast2[0].Seq != 4 || fast2[1].Seq != 5 {
+			e.Fatalf("fast multi-event Append = %+v, %v", fast2, err)
 		}
 	},
 
 	// An event is appended only at the version after the one the command
-	// decided on.
+	// decided on, on both the fast path (inline == nil) and the full path.
 	"AppendRefusesAStreamThatMovedOn": func(e *env) {
 		e.append("1", 0, 2)
 		for _, expected := range []uint64{0, 1} {
+			if _, err := e.s.Append(e.ctx, events("1", expected, 1), nil); !errors.Is(err, store.ErrVersionConflict) {
+				e.Errorf("fast Append after version %d of a stream at 2 = %v, want ErrVersionConflict", expected, err)
+			}
+			if _, err := e.s.Append(e.ctx, events("1", expected, 2), nil); !errors.Is(err, store.ErrVersionConflict) {
+				e.Errorf("fast multi-event Append after version %d = %v, want ErrVersionConflict", expected, err)
+			}
 			if _, err := e.s.Append(e.ctx, events("1", expected, 1), none); !errors.Is(err, store.ErrVersionConflict) {
-				e.Errorf("Append after version %d of a stream at 2 = %v, want ErrVersionConflict", expected, err)
+				e.Errorf("full Append after version %d of a stream at 2 = %v, want ErrVersionConflict", expected, err)
 			}
 		}
 		e.append("1", 2, 1)
@@ -282,8 +321,7 @@ var eventsTests = map[string]func(*env){
 		}
 	},
 
-	// Of the processes that append to a stream at one version at once,
-	// one does.
+	// Of the processes that append to a stream at one version at once, one wins.
 	"OneOfConcurrentAppendsWins": func(e *env) {
 		const writers, rounds = 8, 5
 		stores := []store.Store{e.s, e.h.Open()}
@@ -313,7 +351,6 @@ var eventsTests = map[string]func(*env){
 		if err != nil || len(got) != rounds {
 			e.Fatalf("the stream has %d events, %v; want %d", len(got), err, rounds)
 		}
-		// What the losers' inline handlers wrote went with their events.
 		if n := e.count(`SELECT count(*) FROM storetest_seen`); n != rounds {
 			e.Errorf("the inline handlers left %d rows, want the %d winners'", n, rounds)
 		}
@@ -322,8 +359,8 @@ var eventsTests = map[string]func(*env){
 	// What inline writes is stored with the events or not at all.
 	"InlineIsInTheAppendsTransaction": func(e *env) {
 		unlucky := errors.New("unlucky")
-		_, err := e.s.Append(e.ctx, events("1", 0, 2), func(ctx context.Context, tx *sql.Tx, rs []store.Record) error {
-			if err := see(ctx, tx, "inline", positions(rs)...); err != nil {
+		_, err := e.s.Append(e.ctx, events("1", 0, 2), func(ctx context.Context, tx store.Tx, rs []store.Record) error {
+			if err := see(ctx, tx, "inline", eventKeys(rs)...); err != nil {
 				return err
 			}
 			return unlucky
@@ -341,14 +378,13 @@ var eventsTests = map[string]func(*env){
 		if err != nil {
 			e.Fatalf("Append: %v", err)
 		}
-		if got := e.seen("inline"); !slices.Equal(got, positions(records)) {
-			e.Errorf("inline wrote %v, want the events' positions %v", got, positions(records))
+		if got := e.seen("inline"); !slices.Equal(got, eventKeys(records)) {
+			e.Errorf("inline wrote %v, want the events' keys %v", got, eventKeys(records))
 		}
-		// A duplicate unique value in inline is told as one.
+		// A duplicate unique value in inline is told as one and rolls back events.
 		e.exec(`INSERT INTO storetest_once (id) VALUES (1)`)
-		_, err = e.s.Append(e.ctx, events("1", 2, 1), func(ctx context.Context, tx *sql.Tx, _ []store.Record) error {
-			_, err := tx.ExecContext(ctx, `INSERT INTO storetest_once (id) VALUES (1)`)
-			return err
+		_, err = e.s.Append(e.ctx, events("1", 2, 1), func(ctx context.Context, tx store.Tx, _ []store.Record) error {
+			return tx.Exec(ctx, `INSERT INTO storetest_once (id) VALUES (1)`)
 		})
 		if err == nil || !e.s.IsUniqueViolation(err) {
 			e.Errorf("Append whose inline breaks a unique key = %v, want an error IsUniqueViolation tells", err)
@@ -358,54 +394,98 @@ var eventsTests = map[string]func(*env){
 		}
 	},
 
-	// A command on two streams appends to both or to neither, and its
-	// records come in the order of its writes.
+	// A command on two streams (including across different shards) appends to
+	// both or to neither, returns records in write order, and concurrent
+	// opposite-order cross-shard appends do not deadlock.
 	"AppendToSeveralStreamsIsAtomic": func(e *env) {
-		e.append("b", 0, 1)
-		two := func(a, b uint64) store.Append {
+		a, b := e.findDifferentShardStreams()
+		if _, err := e.s.Append(e.ctx, store.Append{Writes: []store.Write{
+			{Stream: b, Expected: 0, Events: []store.NewEvent{{Case: "deposited", Data: []byte{0}}}},
+		}}, nil); err != nil {
+			e.Fatal(err)
+		}
+		two := func(va, vb uint64) store.Append {
 			return store.Append{Writes: []store.Write{
-				{Stream: ref("z"), Expected: a, Events: []store.NewEvent{{Case: "withdrawn", Data: []byte{1}}}},
-				{Stream: ref("b"), Expected: b, Events: []store.NewEvent{{Case: "deposited", Data: []byte{2}}, {Case: "deposited", Data: []byte{3}}}},
+				{Stream: a, Expected: va, Events: []store.NewEvent{{Case: "withdrawn", Data: []byte{1}}}},
+				{Stream: b, Expected: vb, Events: []store.NewEvent{{Case: "deposited", Data: []byte{2}}, {Case: "deposited", Data: []byte{3}}}},
 			}}
 		}
-		if _, err := e.s.Append(e.ctx, two(0, 0), none); !errors.Is(err, store.ErrVersionConflict) {
+		if _, err := e.s.Append(e.ctx, two(0, 0), nil); !errors.Is(err, store.ErrVersionConflict) {
 			e.Fatalf("Append with one stream moved on = %v, want ErrVersionConflict", err)
 		}
-		if got, err := store.Collect(e.s.Load(e.ctx, ref("z"), store.Range{})); err != nil || len(got) != 0 {
+		if got, err := store.Collect(e.s.Load(e.ctx, a, store.Range{})); err != nil || len(got) != 0 {
 			e.Errorf("the other stream has %d events, %v; want none", len(got), err)
 		}
-		records, err := e.s.Append(e.ctx, two(0, 1), none)
+		records, err := e.s.Append(e.ctx, two(0, 1), nil)
 		if err != nil || len(records) != 3 {
 			e.Fatalf("Append = %v, %v; want 3 records", records, err)
 		}
-		if records[0].Stream != ref("z") || records[0].Version != 1 || records[1].Stream != ref("b") || records[1].Version != 2 || records[2].Version != 3 {
-			e.Errorf("records = %+v, want z's event then b's two, in the order of the writes", records)
+		if records[0].Stream != a || records[0].Version != 1 || records[1].Stream != b || records[1].Version != 2 || records[2].Version != 3 {
+			e.Errorf("records = %+v, want a's event then b's two, in write order", records)
 		}
-		// A write with no event appends nothing and still checks the
-		// stream.
-		none2 := store.Append{Writes: []store.Write{{Stream: ref("z"), Expected: 1}}}
+		// A write with no event appends nothing and still checks expected version.
+		if _, err := e.s.Append(e.ctx, store.Append{Writes: []store.Write{{Stream: a, Expected: 0}}}, nil); !errors.Is(err, store.ErrVersionConflict) {
+			e.Errorf("Append of no event with stale expected = %v, want ErrVersionConflict", err)
+		}
 		var passed []store.Record
-		if rs, err := e.s.Append(e.ctx, none2, func(_ context.Context, _ *sql.Tx, rs []store.Record) error {
+		if rs, err := e.s.Append(e.ctx, store.Append{Writes: []store.Write{{Stream: a, Expected: 1}}}, func(_ context.Context, _ store.Tx, rs []store.Record) error {
 			passed = rs
 			return nil
 		}); err != nil || len(rs) != 0 || len(passed) != 0 {
 			e.Errorf("Append of no event = %v, %v (inline got %v); want nothing", rs, err, passed)
 		}
+
+		// Concurrent opposite-order two-stream appends spanning two shards do
+		// not deadlock.
+		const rounds = 6
+		other := e.h.Open()
+		va, vb := uint64(1), uint64(3)
+		for range rounds {
+			var wg sync.WaitGroup
+			errs := make([]error, 2)
+			wg.Go(func() {
+				_, errs[0] = e.s.Append(e.ctx, store.Append{Writes: []store.Write{
+					{Stream: a, Expected: va, Events: []store.NewEvent{{Case: "x", Data: []byte{1}}}},
+					{Stream: b, Expected: vb, Events: []store.NewEvent{{Case: "y", Data: []byte{2}}}},
+				}}, nil)
+			})
+			wg.Go(func() {
+				_, errs[1] = other.Append(e.ctx, store.Append{Writes: []store.Write{
+					{Stream: b, Expected: vb, Events: []store.NewEvent{{Case: "y", Data: []byte{2}}}},
+					{Stream: a, Expected: va, Events: []store.NewEvent{{Case: "x", Data: []byte{1}}}},
+				}}, nil)
+			})
+			wg.Wait()
+			won := 0
+			for _, err := range errs {
+				if err == nil {
+					won++
+				} else if !errors.Is(err, store.ErrVersionConflict) {
+					e.Fatalf("concurrent cross-shard append error: %v", err)
+				}
+			}
+			if won != 1 {
+				e.Fatalf("expected exactly 1 winner in cross-shard race, got %d (%v)", won, errs)
+			}
+			va++
+			vb++
+		}
 	},
 
-	// A command's key is recorded once, with what it decided.
+	// A command's key is recorded once, with its token and stream versions.
 	"ACommandsOutcomeIsRecordedOnce": func(e *env) {
-		records, err := e.s.Append(e.ctx, keyed(events("1", 0, 2), "app/k"), none)
+		records, err := e.s.Append(e.ctx, keyed(events("1", 0, 2), "app/k"), nil)
 		if err != nil {
 			e.Fatalf("Append: %v", err)
 		}
+		wantToken := store.FormatToken(eventKeys(records)...)
 		o, ok, err := e.s.Outcome(e.ctx, "app/k", 0)
 		if err != nil || !ok {
 			e.Fatalf("Outcome = %v, %v", ok, err)
 		}
-		if o.Key != "app/k" || o.Command != "x.v1.Do" || o.Position != records[1].Position || len(o.Rejection) != 0 ||
+		if o.Key != "app/k" || o.Command != "x.v1.Do" || o.Token != wantToken || len(o.Rejection) != 0 ||
 			len(o.Streams) != 1 || o.Streams[0] != (store.StreamVersion{Stream: ref("1"), Version: 2}) {
-			e.Errorf("outcome = %+v, want the command's stream at version 2 and its last event's position %d", o, records[1].Position)
+			e.Errorf("outcome = %+v, want stream at version 2 and token %q", o, wantToken)
 		}
 		// Sent again, on the stream as it is now or on another.
 		for _, again := range []store.Append{events("1", 2, 1), events("2", 0, 1)} {
@@ -417,57 +497,53 @@ var eventsTests = map[string]func(*env){
 			e.Errorf("Reject with a recorded key = %v, want ErrDuplicateCommand", err)
 		}
 		if n := len(e.readable(2)); n != 2 || len(e.seen("again")) != 0 {
-			e.Errorf("the repeats left %d events and %d inline rows, want the first's 2 and none", n, len(e.seen("again")))
+			e.Errorf("the repeats left %d events and %d inline rows, want 2 and none", n, len(e.seen("again")))
 		}
 		if _, ok, err := e.s.Outcome(e.ctx, "app/other", 0); err != nil || ok {
 			e.Errorf("Outcome of a key not recorded = %v, %v", ok, err)
 		}
-		// An append that fails records no outcome: the command runs again.
-		if _, err := e.s.Append(e.ctx, keyed(events("1", 0, 1), "app/stale"), none); !errors.Is(err, store.ErrVersionConflict) {
+		// An append that fails records no outcome.
+		if _, err := e.s.Append(e.ctx, keyed(events("1", 0, 1), "app/stale"), nil); !errors.Is(err, store.ErrVersionConflict) {
 			e.Fatalf("Append = %v, want ErrVersionConflict", err)
 		}
 		if _, ok, err := e.s.Outcome(e.ctx, "app/stale", 0); err != nil || ok {
 			e.Errorf("Outcome of an append that failed = %v, %v; want none", ok, err)
 		}
 
-		// A command on two streams (urdr.NewCommand2) that appends to
-		// one of them only: the outcome has both, in the command's order,
-		// each at its version after the command.
+		// A command on two streams that appends to one of them only.
 		e.append("second", 0, 1)
 		pair := events("the-first", 0, 2)
 		pair.Writes = append(pair.Writes, store.Write{Stream: ref("second"), Expected: 1})
-		records, err = e.s.Append(e.ctx, keyed(pair, "app/pair"), none)
+		records, err = e.s.Append(e.ctx, keyed(pair, "app/pair"), nil)
 		if err != nil || len(records) != 2 {
-			e.Fatalf("Append of a command on two streams = %v, %v; want its 2 events", records, err)
+			e.Fatalf("Append of a command on two streams = %v, %v; want 2 events", records, err)
 		}
 		want := []store.StreamVersion{{Stream: ref("the-first"), Version: 2}, {Stream: ref("second"), Version: 1}}
+		wantToken = store.FormatToken(eventKeys(records)...)
 		o, ok, err = e.s.Outcome(e.ctx, "app/pair", 0)
-		if err != nil || !ok || !slices.Equal(o.Streams, want) || o.Position != records[1].Position || len(o.Rejection) != 0 {
-			e.Errorf("outcome of a command on two streams = %+v, %v, %v; want the streams %+v and its last event's position %d", o, ok, err, want, records[1].Position)
+		if err != nil || !ok || !slices.Equal(o.Streams, want) || o.Token != wantToken || len(o.Rejection) != 0 {
+			e.Errorf("outcome = %+v, %v, %v; want streams %+v and token %q", o, ok, err, want, wantToken)
 		}
-		// And one that appends to both.
+		// And one that appends to both streams.
 		both := events("the-first", 2, 1)
 		both.Writes = append(both.Writes, events("second", 1, 2).Writes...)
-		records, err = e.s.Append(e.ctx, keyed(both, "app/both"), none)
+		records, err = e.s.Append(e.ctx, keyed(both, "app/both"), nil)
 		if err != nil || len(records) != 3 {
-			e.Fatalf("Append to two streams = %v, %v; want its 3 events", records, err)
+			e.Fatalf("Append to two streams = %v, %v; want 3 events", records, err)
 		}
 		want = []store.StreamVersion{{Stream: ref("the-first"), Version: 3}, {Stream: ref("second"), Version: 3}}
+		wantToken = store.FormatToken(eventKeys(records)...)
 		o, ok, err = e.s.Outcome(e.ctx, "app/both", 0)
-		// The streams' events are in the log in the order the adapter
-		// wrote them, which need not be the command's.
-		last := slices.Max(positions(records))
-		if err != nil || !ok || !slices.Equal(o.Streams, want) || o.Position != last {
-			e.Errorf("outcome of an append to two streams = %+v, %v, %v; want the streams %+v and its last event's position %d", o, ok, err, want, last)
+		if err != nil || !ok || !slices.Equal(o.Streams, want) || o.Token != wantToken {
+			e.Errorf("outcome = %+v, %v, %v; want streams %+v and token %q", o, ok, err, want, wantToken)
 		}
-		if _, err := e.s.Append(e.ctx, keyed(pair, "app/pair"), none); !errors.Is(err, store.ErrDuplicateCommand) {
+		if _, err := e.s.Append(e.ctx, keyed(pair, "app/pair"), nil); !errors.Is(err, store.ErrDuplicateCommand) {
 			e.Errorf("Append of the command on two streams again = %v, want ErrDuplicateCommand", err)
 		}
 	},
 
 	// A rejection is recorded with its status, once.
 	"ARejectionIsRecordedOnce": func(e *env) {
-		// Binary google.rpc.Status with code 9 and message "no".
 		rejection := []byte{8, 9, 18, 2, 110, 111}
 		o := store.Outcome{Key: "app/r", Command: "x.v1.Withdraw", Streams: []store.StreamVersion{{Stream: ref("1")}}, Rejection: rejection}
 		if err := e.s.Reject(e.ctx, o, 0); err != nil {
@@ -477,21 +553,21 @@ var eventsTests = map[string]func(*env){
 			e.Errorf("Reject again = %v, want ErrDuplicateCommand", err)
 		}
 		got, ok, err := e.s.Outcome(e.ctx, "app/r", 0)
-		if err != nil || !ok || string(got.Rejection) != string(rejection) || got.Command != o.Command || got.Position != 0 ||
+		if err != nil || !ok || string(got.Rejection) != string(rejection) || got.Command != o.Command || got.Token != "" ||
 			len(got.Streams) != 1 || got.Streams[0] != o.Streams[0] {
 			e.Errorf("outcome = %+v, %v, %v; want the rejection", got, ok, err)
 		}
-		if _, err := e.s.Append(e.ctx, keyed(events("1", 0, 1), "app/r"), none); !errors.Is(err, store.ErrDuplicateCommand) {
+		if _, err := e.s.Append(e.ctx, keyed(events("1", 0, 1), "app/r"), nil); !errors.Is(err, store.ErrDuplicateCommand) {
 			e.Errorf("Append with a rejected key = %v, want ErrDuplicateCommand", err)
 		}
-		// A rejected command on two streams has both, in its order.
+		// A rejected command on two streams preserves both in order.
 		two := store.Outcome{Key: "app/r2", Command: "x.v1.Transfer", Rejection: rejection,
 			Streams: []store.StreamVersion{{Stream: ref("the-first")}, {Stream: ref("second")}}}
 		if err := e.s.Reject(e.ctx, two, 0); err != nil {
 			e.Fatalf("Reject of a command on two streams: %v", err)
 		}
 		got, ok, err = e.s.Outcome(e.ctx, "app/r2", 0)
-		if err != nil || !ok || string(got.Rejection) != string(rejection) || got.Position != 0 || !slices.Equal(got.Streams, two.Streams) {
+		if err != nil || !ok || string(got.Rejection) != string(rejection) || got.Token != "" || !slices.Equal(got.Streams, two.Streams) {
 			e.Errorf("outcome = %+v, %v, %v; want the rejection with its two streams %+v", got, ok, err, two.Streams)
 		}
 		if err := e.s.Reject(e.ctx, two, 0); !errors.Is(err, store.ErrDuplicateCommand) {
@@ -499,8 +575,7 @@ var eventsTests = map[string]func(*env){
 		}
 	},
 
-	// Of the processes that run a command with one key at once, on
-	// streams of their own, one records it.
+	// Of the processes that run a command with one key at once, one records it.
 	"OneOfConcurrentCommandsWithAKeyWins": func(e *env) {
 		const writers = 8
 		stores := []store.Store{e.s, e.h.Open()}
@@ -512,7 +587,7 @@ var eventsTests = map[string]func(*env){
 					errs[i] = stores[0].Reject(e.ctx, store.Outcome{Key: "app/k", Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("0")}}, Rejection: []byte{8, 9}}, 0)
 					return
 				}
-				_, errs[i] = stores[i%len(stores)].Append(e.ctx, keyed(events(fmt.Sprint(i), 0, 1), "app/k"), none)
+				_, errs[i] = stores[i%len(stores)].Append(e.ctx, keyed(events(fmt.Sprint(i), 0, 1), "app/k"), nil)
 			})
 		}
 		wg.Wait()
@@ -542,12 +617,11 @@ var eventsTests = map[string]func(*env){
 		}
 	},
 
-	// An outcome older than the retention is not one, and Purge deletes
-	// it.
+	// An outcome older than the retention expires, and Purge deletes it.
 	"OutcomesLastForTheRetention": func(e *env) {
 		a := keyed(events("1", 0, 1), "app/old")
 		a.Retention = time.Hour
-		if _, err := e.s.Append(e.ctx, a, none); err != nil {
+		if _, err := e.s.Append(e.ctx, a, nil); err != nil {
 			e.Fatal(err)
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -560,7 +634,7 @@ var eventsTests = map[string]func(*env){
 		// A key whose outcome is older than the retention is free again.
 		again := keyed(events("1", 1, 1), "app/old")
 		again.Retention = 10 * time.Millisecond
-		if _, err := e.s.Append(e.ctx, again, none); err != nil {
+		if _, err := e.s.Append(e.ctx, again, nil); err != nil {
 			e.Errorf("Append with a key older than the retention = %v", err)
 		}
 		if err := e.s.Reject(e.ctx, store.Outcome{Key: "app/new", Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("1")}}, Rejection: []byte{8, 9}}, 0); err != nil {
@@ -571,7 +645,7 @@ var eventsTests = map[string]func(*env){
 		}
 		for _, key := range []string{"app/old", "app/new"} {
 			if _, ok, err := e.s.Outcome(e.ctx, key, 0); err != nil || !ok {
-				e.Errorf("Outcome of %s after purging what is older than an hour = %v, %v", key, ok, err)
+				e.Errorf("Outcome of %s after purging >1h = %v, %v", key, ok, err)
 			}
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -622,8 +696,7 @@ var eventsTests = map[string]func(*env){
 				e.Errorf("Load(%+v) = versions %v, want %v", c.r, got, c.want)
 			}
 		}
-		// A loop that ends early gives its connection back: the store goes
-		// on working, however many loops ended so.
+		// Early break returns its connection cleanly.
 		for range 64 {
 			for _, err := range e.s.Load(e.ctx, ref("1"), store.Range{}) {
 				if err != nil {
@@ -635,7 +708,7 @@ var eventsTests = map[string]func(*env){
 		e.append("1", 5, 1)
 	},
 
-	// Streams lists the streams of a type in the byte order of their ids.
+	// Streams lists the streams of a type in UTF-8 byte order of their ids.
 	"StreamsListsTheStreamsOfAType": func(e *env) {
 		ids := []string{"b", "a/2", "a/1", "A", "é", "a"}
 		for _, id := range ids {
@@ -643,7 +716,7 @@ var eventsTests = map[string]func(*env){
 		}
 		last := e.append("a/1", 1, 2)[1]
 		if _, err := e.s.Append(e.ctx, store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "savings", ID: "a/3"},
-			Events: []store.NewEvent{{Case: "opened", Data: []byte{1}}}}}}, none); err != nil {
+			Events: []store.NewEvent{{Case: "opened", Data: []byte{1}}}}}}, nil); err != nil {
 			e.Fatal(err)
 		}
 		list := func(f store.StreamFilter) []string {
@@ -683,14 +756,21 @@ var eventsTests = map[string]func(*env){
 			e.Fatalf("Streams = %+v, %v", infos, err)
 		}
 		if infos[0].Version != 3 || !infos[0].UpdatedAt.Equal(last.RecordedAt) {
-			e.Errorf("a/1 = %+v, want version 3, updated when its last event was stored (%v)", infos[0], last.RecordedAt)
+			e.Errorf("a/1 = %+v, want version 3, updated at %v", infos[0], last.RecordedAt)
 		}
 	},
 
-	// A snapshot is kept for its state version, the latest stored.
-	"SnapshotsAreKeptByStateVersion": func(e *env) {
+	// Snapshots are kept per stateVersion (latest wins), and LoadFromSnapshot
+	// loads the snapshot together with its tail events in one round trip.
+	"SnapshotsAndLoadFromSnapshot": func(e *env) {
+		e.append("1", 0, 6)
 		if _, ok, err := e.s.LoadSnapshot(e.ctx, ref("1"), "v1", 0); err != nil || ok {
 			e.Fatalf("LoadSnapshot of none = %v, %v", ok, err)
+		}
+		// LoadFromSnapshot without a snapshot returns all events.
+		snap, ok, tail, err := e.s.LoadFromSnapshot(e.ctx, ref("1"), "v1", 0)
+		if err != nil || ok || len(tail) != 6 || tail[0].Version != 1 || tail[5].Version != 6 {
+			e.Fatalf("LoadFromSnapshot(no snap) = %+v, %v, len %d, %v", snap, ok, len(tail), err)
 		}
 		save := func(stateVersion string, version uint64, data string) {
 			e.Helper()
@@ -706,12 +786,12 @@ var eventsTests = map[string]func(*env){
 			}
 			if version == 0 {
 				if ok {
-					e.Errorf("LoadSnapshot(%s, up to %d) = %+v, want none", stateVersion, upTo, got)
+					e.Errorf("LoadSnapshot(%s, upTo %d) = %+v, want none", stateVersion, upTo, got)
 				}
 				return
 			}
 			if !ok || got.Version != version || string(got.Data) != data {
-				e.Errorf("LoadSnapshot(%s, up to %d) = %+v, %v; want %q at version %d", stateVersion, upTo, got, ok, data, version)
+				e.Errorf("LoadSnapshot(%s, upTo %d) = %+v, %v; want %q at version %d", stateVersion, upTo, got, ok, data, version)
 			}
 		}
 		save("v1", 4, "four")
@@ -719,11 +799,33 @@ var eventsTests = map[string]func(*env){
 		want("v1", 4, 4, "four")
 		want("v1", 3, 0, "")
 		want("v2", 0, 0, "")
-		// An earlier one does not replace it; a later one does.
+
+		// LoadFromSnapshot returns snapshot at v4 + tail versions 5 and 6.
+		snap, ok, tail, err = e.s.LoadFromSnapshot(e.ctx, ref("1"), "v1", 0)
+		if err != nil || !ok || snap.Version != 4 || string(snap.Data) != "four" ||
+			len(tail) != 2 || tail[0].Version != 5 || tail[1].Version != 6 {
+			e.Errorf("LoadFromSnapshot(upTo=0) = %+v, %v, %+v, %v", snap, ok, tail, err)
+		}
+		// upTo=5 returns snapshot at v4 + version 5 only.
+		snap, ok, tail, err = e.s.LoadFromSnapshot(e.ctx, ref("1"), "v1", 5)
+		if err != nil || !ok || snap.Version != 4 || len(tail) != 1 || tail[0].Version != 5 {
+			e.Errorf("LoadFromSnapshot(upTo=5) = %+v, %v, %+v, %v", snap, ok, tail, err)
+		}
+		// upTo=3 is before the v4 snapshot, so returns no snapshot + versions 1..3.
+		snap, ok, tail, err = e.s.LoadFromSnapshot(e.ctx, ref("1"), "v1", 3)
+		if err != nil || ok || len(tail) != 3 || tail[0].Version != 1 || tail[2].Version != 3 {
+			e.Errorf("LoadFromSnapshot(upTo=3) = %+v, %v, %+v, %v", snap, ok, tail, err)
+		}
+
+		// Earlier snapshot does not replace newer; newer replaces older.
 		save("v1", 2, "two")
 		want("v1", 0, 4, "four")
 		save("v1", 6, "six")
 		want("v1", 0, 6, "six")
+		snap, ok, tail, err = e.s.LoadFromSnapshot(e.ctx, ref("1"), "v1", 0)
+		if err != nil || !ok || snap.Version != 6 || len(tail) != 0 {
+			e.Errorf("LoadFromSnapshot(at head) = %+v, %v, len %d, %v", snap, ok, len(tail), err)
+		}
 		save("v2", 1, "other")
 		want("v2", 0, 1, "other")
 		want("v1", 0, 6, "six")
@@ -732,29 +834,39 @@ var eventsTests = map[string]func(*env){
 		}
 	},
 
-	// A deleted stream's events and snapshots are gone, and it takes no
-	// more.
+	// A deleted stream's events, snapshots, and unique claims are gone,
+	// future appends fail with ErrDeleted, and re-delete is idempotent.
 	"DeleteRemovesAStreamForGood": func(e *env) {
 		gone := e.append("1", 0, 2)
 		kept := e.append("2", 0, 1)
 		if err := e.s.SaveSnapshot(e.ctx, ref("1"), "v1", store.Snapshot{Version: 2, Data: []byte("two")}); err != nil {
 			e.Fatal(err)
 		}
-		if _, err := e.s.Append(e.ctx, keyed(events("3", 0, 1), "app/k"), none); err != nil {
+		if _, err := e.s.Append(e.ctx, keyed(events("3", 0, 1), "app/k"), nil); err != nil {
 			e.Fatal(err)
 		}
 		e.readable(4)
-		// Not while a projection or reactor named has events of it to read.
-		e.advance("ledger", 1, none)
+
+		// Refused while a named follower has not passed stream 1's last event
+		// on its shard.
+		sh := gone[0].Shard
+		e.advanceShard("ledger", sh, 1, none)
 		if err := e.s.Delete(e.ctx, ref("1"), []string{"ledger"}); !errors.Is(err, store.ErrBehind) {
-			e.Fatalf("Delete while a projection is behind = %v, want ErrBehind", err)
+			e.Fatalf("Delete while follower is behind = %v, want ErrBehind", err)
 		}
 		if got, err := store.Collect(e.s.Load(e.ctx, ref("1"), store.Range{})); err != nil || len(got) != 2 {
-			e.Fatalf("after a refused Delete the stream has %d events, %v; want 2", len(got), err)
+			e.Fatalf("after refused Delete the stream has %d events, %v; want 2", len(got), err)
 		}
-		e.advance("ledger", 1, none)
+		// Advance ledger past gone[1].Seq on sh, then Delete succeeds.
+		for !e.reached("ledger", gone[1].Key()) {
+			e.advanceShard("ledger", sh, 1, none)
+		}
 		if err := e.s.Delete(e.ctx, ref("1"), []string{"ledger"}); err != nil {
 			e.Fatalf("Delete: %v", err)
+		}
+		// Re-deleting an already-deleted stream is idempotent.
+		if err := e.s.Delete(e.ctx, ref("1"), []string{"ledger"}); err != nil {
+			e.Errorf("re-Delete = %v, want nil", err)
 		}
 		if got, err := store.Collect(e.s.Load(e.ctx, ref("1"), store.Range{})); err != nil || len(got) != 0 {
 			e.Errorf("the deleted stream has %d events, %v", len(got), err)
@@ -763,44 +875,45 @@ var eventsTests = map[string]func(*env){
 			e.Errorf("the deleted stream has a snapshot: %v, %v", ok, err)
 		}
 		for _, r := range gone {
-			if _, err := e.s.Event(e.ctx, r.Position); !errors.Is(err, store.ErrUnknownPosition) {
-				e.Errorf("Event at a deleted stream's position = %v, want ErrUnknownPosition", err)
+			if _, err := e.s.Event(e.ctx, r.Key()); !errors.Is(err, store.ErrUnknownPosition) {
+				e.Errorf("Event at a deleted stream's key = %v, want ErrUnknownPosition", err)
 			}
 		}
 		for _, expected := range []uint64{0, 2} {
+			if _, err := e.s.Append(e.ctx, events("1", expected, 1), nil); !errors.Is(err, store.ErrDeleted) {
+				e.Errorf("fast Append to deleted stream after version %d = %v, want ErrDeleted", expected, err)
+			}
+			if _, err := e.s.Append(e.ctx, events("1", expected, 2), nil); !errors.Is(err, store.ErrDeleted) {
+				e.Errorf("fast multi-event Append to deleted stream after version %d = %v, want ErrDeleted", expected, err)
+			}
 			if _, err := e.s.Append(e.ctx, events("1", expected, 1), none); !errors.Is(err, store.ErrDeleted) {
-				e.Errorf("Append to a deleted stream after version %d = %v, want ErrDeleted", expected, err)
+				e.Errorf("full Append to deleted stream after version %d = %v, want ErrDeleted", expected, err)
 			}
 		}
 		both := store.Append{Writes: []store.Write{
 			{Stream: ref("2"), Expected: 1, Events: []store.NewEvent{{Case: "deposited", Data: []byte{1}}}},
 			{Stream: ref("1"), Expected: 0},
 		}}
-		if _, err := e.s.Append(e.ctx, both, none); !errors.Is(err, store.ErrDeleted) {
+		if _, err := e.s.Append(e.ctx, both, nil); !errors.Is(err, store.ErrDeleted) {
 			e.Errorf("Append of no event to a deleted stream = %v, want ErrDeleted", err)
 		}
-		// The other streams are as they were, and the log goes on past
-		// what is gone.
+		// Other streams and outcomes are intact.
 		if got, err := store.Collect(e.s.Load(e.ctx, ref("2"), store.Range{})); err != nil || len(got) != 1 {
 			e.Errorf("another stream has %d events, %v; want 1", len(got), err)
 		}
-		rest, _, err := e.s.ReadAfter(e.ctx, 0, 100)
-		if err != nil || len(rest) != 2 || rest[0].Position != kept[0].Position {
-			e.Errorf("ReadAfter = %v, %v; want the 2 events of the streams not deleted", positions(rest), err)
+		rest, _, err := e.s.ReadAfter(e.ctx, nil, nil, 100)
+		if err != nil || len(rest) != 2 || !slices.ContainsFunc(rest, func(r store.Record) bool { return r.Key() == kept[0].Key() }) {
+			e.Errorf("ReadAfter = %v, %v; want the 2 remaining events", eventKeys(rest), err)
 		}
 		if _, ok, err := e.s.Outcome(e.ctx, "app/k", 0); err != nil || !ok {
 			e.Errorf("another stream's command outcome = %v, %v; want it kept", ok, err)
 		}
-		// A stream with no events is deleted all the same.
+		// Deleting a stream with no events still marks it deleted.
 		if err := e.s.Delete(e.ctx, ref("never"), nil); err != nil {
 			e.Fatalf("Delete of a stream with no events: %v", err)
 		}
-		if _, err := e.s.Append(e.ctx, events("never", 0, 1), none); !errors.Is(err, store.ErrDeleted) {
+		if _, err := e.s.Append(e.ctx, events("never", 0, 1), nil); !errors.Is(err, store.ErrDeleted) {
 			e.Errorf("Append to a stream deleted before its first event = %v, want ErrDeleted", err)
-		}
-		// Deleting again is nothing new.
-		if err := e.s.Delete(e.ctx, ref("1"), []string{"ledger"}); err != nil {
-			e.Errorf("Delete again: %v", err)
 		}
 	},
 }

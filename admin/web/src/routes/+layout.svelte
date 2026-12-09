@@ -52,8 +52,8 @@
 					];
 				return type ? [{ label: 'Streams', href: links.streams() }, { label: type, mono: true }] : [{ label: 'Streams' }];
 			}
-			case '/events/[position]':
-				return [{ label: 'Streams', href: links.streams() }, { label: `Event ${p.position ?? ''}`, mono: true }];
+			case '/events/[key]':
+				return [{ label: 'Streams', href: links.streams() }, { label: `Event ${p.key ?? ''}`, mono: true }];
 			case '/requests':
 				return [{ label: 'Requests' }];
 			case '/scheduled':

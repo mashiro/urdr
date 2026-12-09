@@ -26,44 +26,35 @@ message CommandOptions {
   string stream_id = 1;
   // The request's field holding the command id, if it has one.
   string command_id = 2;
-  // The response's uint64 fields for the stream's version after the command
-  // and the position of its last event, from which Respond<Service><RPC> answers
-  // ("version" and "position" when the response has them). They must be
-  // distinct fields and cannot belong to the same oneof.
+  // The response's uint64 field for the stream's version after the command
+  // ("version" when the response has one).
   string version = 3;
-  string position = 4;
-  // The response's string field for the stream's id, which Respond<RPC>
-  // answers with when the command made the id (urdr.WithNewID): the field
-  // named as the request's stream id field when the response has one.
+  // The response's string field for the command's consistency token
+  // ("token" when the response has one), which read-your-writes queries
+  // pass to await background views or projections.
+  string token = 4;
+  // The response's string field for the stream's id when the command made
+  // the id (urdr.WithNewID): defaults to the request's stream_id field name.
   string id = 5;
-  // Whether a request naming no stream id (an empty one) creates a stream
-  // with a new id (urdr.WithNewID with urdr.NewID).
+  // Whether an empty stream id creates a stream with a new id (urdr.WithNewID).
   bool new_id = 6;
   // The request's uint64 field holding the version the client expects the
-  // stream at, if it has one (urdr.WithExpectedVersion): at another version
-  // a client's command is Aborted, and a command a reaction sends or a
-  // scheduled one is rejected with FailedPrecondition; 0 sets no
-  // expectation.
+  // stream at (urdr.WithExpectedVersion); 0 sets no expectation.
   string expected_version = 7;
   // The request's string field naming a second stream, for a command
-  // deciding on two streams in one transaction (urdr.NewCommand2), e.g.
-  // "cart_id" for a checkout placing an order (stream_id) from a cart. With
-  // new_id, a request naming no id for either stream creates it.
-  // expected_version is the first stream's; the response's version and id
-  // are the first stream's too, and the response's string field named as
-  // this one, if it has one, gets the second stream's id.
+  // deciding on two streams in one transaction (urdr.NewCommand2).
   string second_stream_id = 8;
 }
 
-// How protoc-gen-urdr binds a query RPC: answering from the state of a
-// stream (stream_id), or from a background projection's tables once it has
-// applied a command's event (after). It names one of the two.
+// How protoc-gen-urdr binds a query RPC: answering from a stream's state
+// (stream_id), or from a background view/projection after awaiting a
+// command's consistency token (after).
 message QueryOptions {
   // The request's string field naming the stream whose state answers it,
   // e.g. "cart_id" (urdr.StateQuery).
   string stream_id = 1;
-  // The request's uint64 field holding the position to wait for, e.g.
-  // "after" (urdr.AwaitQuery).
+  // The request's string field holding the consistency token to await,
+  // e.g. "after" (urdr.AwaitQuery).
   string after = 2;
   // With stream_id, the response's uint64 field for the stream's version
   // ("version" when the response has one).

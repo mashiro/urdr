@@ -12,6 +12,7 @@
 	import EventDetail from '#lib/components/console/event-detail.svelte';
 	import Failure from '#lib/components/console/failure.svelte';
 	import PageHeader from '#lib/components/console/page-header.svelte';
+	import Term from '#lib/components/console/term.svelte';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Label } from '#lib/components/ui/label/index.js';
@@ -33,16 +34,16 @@
 	const type = $derived(page.url.searchParams.get('type') ?? '');
 
 	let events = $state.raw<AdminEvent[]>([]);
-	let open = $state<bigint>();
+	let open = $state<string>();
 	let paused = $state(false);
 	// The watch's state, and why it failed: a failure that waiting does not
 	// mend ends it.
 	let watching = $state<'connecting' | 'watching' | 'retrying' | 'failed'>('connecting');
 	let error = $state.raw<unknown>();
 	let retryAt = $state(0);
-	// The position of the last event or checkpoint the watch was sent, to
-	// pick up after; 0 begins at the latest events.
-	let after = 0n;
+	// The opaque cursor from the last event or checkpoint the watch was sent,
+	// to resume from; empty begins at the latest events.
+	let cursor = '';
 
 	// The events arrived since the page was last drawn, the oldest first,
 	// shown once a frame so that a burst of them does not draw the table
@@ -56,11 +57,11 @@
 	}
 	function show() {
 		frame = 0;
-		const shown = new Set(events.map((e) => e.event?.position));
+		const shown = new Set(events.map((e) => e.event?.eventKey));
 		const fresh = arrived
 			.filter((e) => {
-				const p = e.event?.position;
-				return !shown.has(p) && shown.add(p);
+				const k = e.event?.eventKey;
+				return k !== undefined && !shown.has(k) && shown.add(k);
 			})
 			.reverse();
 		arrived = [];
@@ -94,16 +95,14 @@
 		while (!signal.aborted) {
 			const began = Date.now();
 			try {
-				const req = { streamTypes: streamType ? [streamType] : [], after, latest: after ? 0 : latest };
+				const req = { streamTypes: streamType ? [streamType] : [], cursor, latest: cursor ? 0 : latest };
 				for await (const res of admin.watchEvents(req, { signal })) {
 					if (signal.aborted) return;
+					if (res.cursor) cursor = res.cursor;
 					if (res.event?.event) {
 						add(res.event);
-						after = res.event.event.position;
 						// Only an event shows the watch gets past where it failed.
 						delay = 1000;
-					} else {
-						after = res.checkpoint;
 					}
 					watching = 'watching';
 					error = undefined;
@@ -116,10 +115,10 @@
 					watching = 'failed';
 					return;
 				}
-				if (err instanceof ConnectError && err.code === Code.InvalidArgument && after) {
-					// The event to pick up after is gone (another database):
+				if (err instanceof ConnectError && err.code === Code.InvalidArgument && cursor) {
+					// The cursor is no longer valid (e.g. another database):
 					// begin again at the latest.
-					after = 0n;
+					cursor = '';
 					continue;
 				}
 			}
@@ -144,11 +143,11 @@
 			if (t !== shownFor) {
 				shownFor = t;
 				clear();
-				after = 0n;
+				cursor = '';
 			}
 		});
 		if (paused) {
-			untrack(() => (after = 0n));
+			untrack(() => (cursor = ''));
 			return;
 		}
 		const stop = new AbortController();
@@ -217,7 +216,7 @@
 				<Table.Header class="bg-muted">
 					<Table.Row>
 						<Table.Head class="w-8 ps-4"><span class="sr-only">Show</span></Table.Head>
-						<Table.Head class="text-end">Position</Table.Head>
+						<Table.Head class="text-end"><Term term="eventKey">Event key</Term></Table.Head>
 						<Table.Head>Stream</Table.Head>
 						<Table.Head class="text-end">Version</Table.Head>
 						<Table.Head>Recorded</Table.Head>
@@ -226,20 +225,20 @@
 					</Table.Row>
 				</Table.Header>
 				<Table.Body>
-					{#each events as a (a.event?.position)}
+					{#each events as a (a.event?.eventKey)}
 						{@const e = a.event}
 						{#if e}
 							<Table.Row
-								data-state={open === e.position ? 'selected' : undefined}
+								data-state={open === e.eventKey ? 'selected' : undefined}
 								class="cursor-pointer"
-								onclick={() => (open = open === e.position ? undefined : e.position)}
+								onclick={() => (open = open === e.eventKey ? undefined : e.eventKey)}
 							>
 								<Table.Cell class="ps-4">
-									<Button variant="ghost" size="icon-sm" aria-expanded={open === e.position} aria-label="Show the event">
-										<ChevronRightIcon class={open === e.position ? 'rotate-90 transition-transform' : 'transition-transform'} />
+									<Button variant="ghost" size="icon-sm" aria-expanded={open === e.eventKey} aria-label="Show the event">
+										<ChevronRightIcon class={open === e.eventKey ? 'rotate-90 transition-transform' : 'transition-transform'} />
 									</Button>
 								</Table.Cell>
-								<Table.Cell class="text-end font-mono tabular-nums">{count(e.position)}</Table.Cell>
+								<Table.Cell class="text-end font-mono tabular-nums">{e.eventKey}</Table.Cell>
 								<Table.Cell class="max-w-[16rem] truncate font-mono">
 									<a class="link" href={links.streams(e.streamType, e.streamId)} onclick={(ev) => ev.stopPropagation()}>
 										{e.streamType}
@@ -253,7 +252,7 @@
 								</Table.Cell>
 								<Table.Cell class="pe-4">{e.metadata?.actor || '–'}</Table.Cell>
 							</Table.Row>
-							{#if open === e.position}
+							{#if open === e.eventKey}
 								<Table.Row data-state="selected" class="hover:bg-muted">
 									<Table.Cell colspan={7} class="px-4 pt-0 pb-4 whitespace-normal">
 										<div class="bg-background rounded-lg border p-4"><EventDetail event={a} stream={false} /></div>

@@ -58,7 +58,8 @@ type Engine struct {
 	tails sharedReads
 	// rounds are the projections' rounds in this process, which Await
 	// learns from.
-	rounds rounds
+	rounds   rounds
+	progress progressReads
 }
 
 // New returns an Engine on the store.

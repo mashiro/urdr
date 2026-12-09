@@ -25,7 +25,7 @@ func TestRegisteringAfterRunPanics(t *testing.T) {
 	f.migrate(t, ledgerTable)
 	run(t, f.app)
 	// The ledger passing an event shows Run has started.
-	if err := ledger.Await(awaitCtx(t), deposits(t, f, 1).Position); err != nil {
+	if err := ledger.Await(awaitCtx(t), deposits(t, f, 1).Token); err != nil {
 		t.Fatal(err)
 	}
 	for what, fn := range map[string]func(){
@@ -64,13 +64,14 @@ func TestAPointerStatePanics(t *testing.T) {
 // failure.
 func TestANameHoldingThePartitionsMarkerPanics(t *testing.T) {
 	t.Parallel()
-	app := urdr.New(nil)
+	f := newFixture(t)
+	app := f.app
 	for what, register := range map[string]func(){
 		"an inline projection":    func() { urdr.NewInline(app, "mail#x") },
 		"a background projection": func() { urdr.NewBackground(app, "mail#0/2") },
 		"a reactor":               func() { urdr.NewReactor(app, "mail#") },
 	} {
-		if v := panics(register); v == nil || !strings.Contains(fmt.Sprint(v), "holds a #") {
+		if v := panics(register); v == nil || !strings.Contains(fmt.Sprint(v), "reserved character") {
 			t.Errorf("registering %s whose name holds a #: panic = %v, want one saying so", what, v)
 		}
 	}

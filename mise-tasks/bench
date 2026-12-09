@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
-#MISE description="Runs the benchmarks of urdr's main paths on the PostgreSQL that db:up starts and on SQLite; test and check do not run them"
+#MISE description="Runs the benchmarks of urdr's main paths on the PostgreSQL that db:up starts; test and check do not run them"
 #MISE depends=["db:up"]
 #USAGE arg "[flags]..." help="go test flags, such as -bench=Execute -count=6; every benchmark once by default"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
-export URDR_TEST_POSTGRES_URL="postgres://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable"
+export URDR_TEST_POSTGRES_URL="postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable"
 cd "$root"
-# -run matches no test, so only the benchmarks run; with -count the run can
-# take longer than go test's default timeout. Later flags win.
 go test -run '^$' -bench . -timeout 0 "$@" ./tests

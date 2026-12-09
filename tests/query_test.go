@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"math"
@@ -10,6 +9,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
@@ -72,10 +72,10 @@ func TestStateQueryAnswersFromTheStreamsState(t *testing.T) {
 }
 
 // listLedger lists an account's movements, a page at a time.
-func listLedger(db *sql.DB) urdr.Handler[*testv1.ListLedgerRequest, *testv1.ListLedgerResponse] {
+func listLedger(db *pgxpool.Pool) urdr.Handler[*testv1.ListLedgerRequest, *testv1.ListLedgerResponse] {
 	return func(ctx context.Context, q *testv1.ListLedgerRequest) (*testv1.ListLedgerResponse, error) {
 		type movement struct {
-			position, amount int64
+			version, amount int64
 		}
 		page, err := urdr.Paginate(ctx, q.GetPageToken(), q.GetPageSize(),
 			func(ctx context.Context, after *int64, limit int) ([]movement, error) {
@@ -83,24 +83,24 @@ func listLedger(db *sql.DB) urdr.Handler[*testv1.ListLedgerRequest, *testv1.List
 				if after != nil {
 					from = *after
 				}
-				rows, err := db.QueryContext(ctx, `
-					SELECT position, amount FROM ledger WHERE account_id = $1 AND position > $2
-					ORDER BY position LIMIT $3`, q.GetAccountId(), from, limit)
+				rows, err := db.Query(ctx, `
+					SELECT version, amount FROM ledger WHERE account_id = $1 AND version > $2
+					ORDER BY version LIMIT $3`, q.GetAccountId(), from, limit)
 				if err != nil {
 					return nil, err
 				}
-				defer func() { _ = rows.Close() }()
+				defer rows.Close()
 				var out []movement
 				for rows.Next() {
 					var m movement
-					if err := rows.Scan(&m.position, &m.amount); err != nil {
+					if err := rows.Scan(&m.version, &m.amount); err != nil {
 						return nil, err
 					}
 					out = append(out, m)
 				}
 				return out, rows.Err()
 			},
-			func(m movement) int64 { return m.position },
+			func(m movement) int64 { return m.version },
 			urdr.WithPageSize(2, 3))
 		if err != nil {
 			return nil, err
@@ -113,7 +113,7 @@ func listLedger(db *sql.DB) urdr.Handler[*testv1.ListLedgerRequest, *testv1.List
 	}
 }
 
-func listLedgerReq(id string, after uint64, token string, size int32) *testv1.ListLedgerRequest {
+func listLedgerReq(id, after, token string, size int32) *testv1.ListLedgerRequest {
 	return testv1.ListLedgerRequest_builder{AccountId: id, After: after, PageToken: token, PageSize: size}.Build()
 }
 
@@ -139,9 +139,9 @@ func TestAwaitQueryReadsAfterTheCommandsEvent(t *testing.T) {
 	var got []int64
 	token := ""
 	for i := 0; ; i++ {
-		after := uint64(0)
+		after := ""
 		if i == 0 {
-			after = last.Position
+			after = last.Token
 		}
 		page, err := list(ctx, listLedgerReq("1", after, token, 0))
 		if err != nil {
@@ -160,7 +160,7 @@ func TestAwaitQueryReadsAfterTheCommandsEvent(t *testing.T) {
 		t.Errorf("amounts = %v, want 1 to 5", got)
 	}
 	// A page size above the most is the most.
-	page, err := list(ctx, listLedgerReq("1", 0, "", 100))
+	page, err := list(ctx, listLedgerReq("1", "", "", 100))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,11 +168,11 @@ func TestAwaitQueryReadsAfterTheCommandsEvent(t *testing.T) {
 		t.Errorf("page = %v, want 3 amounts and a token", page)
 	}
 
-	_, err = list(ctx, listLedgerReq("1", 0, "", -1))
+	_, err = list(ctx, listLedgerReq("1", "", "", -1))
 	wantCode(t, err, connect.CodeInvalidArgument)
-	_, err = list(ctx, listLedgerReq("1", 0, "not a token", 0))
+	_, err = list(ctx, listLedgerReq("1", "", "not a token", 0))
 	wantCode(t, err, connect.CodeInvalidArgument)
-	_, err = list(ctx, listLedgerReq("1", last.Position+100, "", 0))
+	_, err = list(ctx, listLedgerReq("1", "0:9999", "", 0))
 	wantCode(t, err, connect.CodeInvalidArgument)
 }
 
@@ -359,7 +359,7 @@ func TestQueryErrors(t *testing.T) {
 	list := testv1.NewAccountServiceListLedgerQuery(ledger, listLedger(f.db))
 	short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
-	_, err = list(short, listLedgerReq("1", deposited.Position, "", 0))
+	_, err = list(short, listLedgerReq("1", deposited.Token, "", 0))
 	wantCode(t, err, connect.CodeDeadlineExceeded)
 	var ce *connect.Error
 	if !errors.As(err, &ce) {

@@ -217,7 +217,7 @@ func (r Round) Read(records []store.Record, held bool) {
 	if len(records) == 0 {
 		return
 	}
-	r.span.SetAttributes(attribute.Int64("urdr.position", int64(records[len(records)-1].Position)))
+	r.span.SetAttributes(attribute.String("urdr.event_key", records[len(records)-1].Key().String()))
 	seen, links := "", 0
 	for _, rec := range records {
 		// The events of one command follow each other.

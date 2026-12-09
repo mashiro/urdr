@@ -1,4 +1,4 @@
-<!-- How far background projections or reactor partitions are, as a table. -->
+<!-- How far background projections or reactors are, as a table. -->
 <script lang="ts">
 	import { Progress as Bar } from '#lib/components/ui/progress/index.js';
 	import * as Table from '#lib/components/ui/table/index.js';
@@ -19,7 +19,7 @@
 				<Table.Head class="ps-4">Name</Table.Head>
 				<Table.Head>State</Table.Head>
 				<Table.Head class="w-40">Progress</Table.Head>
-				<Table.Head class="text-end"><Term term="position">Position</Term></Table.Head>
+				<Table.Head class="text-end"><Term term="totalEvents">Total events</Term></Table.Head>
 				<Table.Head class="text-end"><Term term="behind">Behind</Term></Table.Head>
 				<Table.Head class="text-end"><Term term="lag">Oldest unseen</Term></Table.Head>
 				<Table.Head class="pe-4 text-end"><Term term="skipped">Skipped</Term></Table.Head>
@@ -39,7 +39,7 @@
 							aria-label="{p.name}: {done(p).toFixed(1)}% of the events passed"
 						/>
 					</Table.Cell>
-					<Table.Cell class="text-end font-mono tabular-nums">{count(p.position)}</Table.Cell>
+					<Table.Cell class="text-end font-mono tabular-nums">{count(p.totalEvents)}</Table.Cell>
 					<Table.Cell class={cn('text-end font-mono tabular-nums', p.behind > 0n && 'font-semibold')}>{count(p.behind)}</Table.Cell>
 					<Table.Cell class="text-end tabular-nums">
 						{#if p.behind > 0n}{lag(p.lag)}{:else}<span class="text-muted-foreground">–</span>{/if}

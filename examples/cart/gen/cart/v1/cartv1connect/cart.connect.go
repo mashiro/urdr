@@ -90,11 +90,11 @@ type CartServiceClient interface {
 	RemoveItem(context.Context, *v1.RemoveItemRequest) (*v1.RemoveItemResponse, error)
 	// Reads the cart's state: current once a command on it returned.
 	GetCart(context.Context, *v1.GetCartRequest) (*v1.GetCartResponse, error)
-	// Reads the totals the background projection keeps, after a command's
-	// event when the request names its position.
+	// Reads the totals the background view keeps, after a command's
+	// event when the request names its consistency token.
 	GetTotals(context.Context, *v1.GetTotalsRequest) (*v1.GetTotalsResponse, error)
-	// Lists the carts holding items, a page at a time, from the lines the
-	// inline projection keeps.
+	// Lists the carts holding items, a page at a time, from the inline stream
+	// view.
 	ListCarts(context.Context, *v1.ListCartsRequest) (*v1.ListCartsResponse, error)
 }
 
@@ -111,11 +111,11 @@ type CartServiceHandler interface {
 	RemoveItem(context.Context, *v1.RemoveItemRequest) (*v1.RemoveItemResponse, error)
 	// Reads the cart's state: current once a command on it returned.
 	GetCart(context.Context, *v1.GetCartRequest) (*v1.GetCartResponse, error)
-	// Reads the totals the background projection keeps, after a command's
-	// event when the request names its position.
+	// Reads the totals the background view keeps, after a command's
+	// event when the request names its consistency token.
 	GetTotals(context.Context, *v1.GetTotalsRequest) (*v1.GetTotalsResponse, error)
-	// Lists the carts holding items, a page at a time, from the lines the
-	// inline projection keeps.
+	// Lists the carts holding items, a page at a time, from the inline stream
+	// view.
 	ListCarts(context.Context, *v1.ListCartsRequest) (*v1.ListCartsResponse, error)
 }
 

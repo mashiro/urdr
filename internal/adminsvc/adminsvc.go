@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -42,7 +43,7 @@ type App interface {
 	// event, and SkipFailed gives up on the event it fails on (at the
 	// position, or any when it is 0), as urdr.Background's do.
 	Resume(ctx context.Context, projection string) error
-	SkipFailed(ctx context.Context, projection string, position uint64) error
+	SkipFailed(ctx context.Context, projection string, key store.EventKey) error
 	// Pause makes the reactor begin no more reactions until ResumeReactor
 	// makes it go on, as urdr.Reactor's Pause and Resume do.
 	Pause(ctx context.Context, reactor string) error
@@ -53,10 +54,9 @@ type App interface {
 	// the state before that version's event (the initial state for version
 	// 1), and the version it is at.
 	State(ctx context.Context, streamType, id string, version uint64) (json, previous string, at uint64, err error)
-	// Tail sends every event after the position, then each new one, until
-	// ctx ends or send fails (ErrUnknownPosition when no event has the
-	// position), as engine.Engine.Tail does.
-	Tail(ctx context.Context, after uint64, send func(store.Record) error) error
+	// Tail sends every event after cursor, then each new one, until ctx ends
+	// or send fails (ErrUnknownPosition when cursor is ahead of a shard head).
+	Tail(ctx context.Context, cursor store.Cursor, send func(store.Record, store.Cursor) error) error
 }
 
 // Events reads an application's stored events and scheduled commands.
@@ -116,9 +116,9 @@ func (s *Service) GetStatus(ctx context.Context, _ *urdrv1.GetStatusRequest) (*u
 			projections = append(projections, p.GetName())
 		}
 	}
-	var reactors []Follower
+	var reactors []string
 	for _, r := range app.GetReactors() {
-		reactors = append(reactors, Follower{Name: r.GetName(), Partitions: int(r.GetPartitions())})
+		reactors = append(reactors, r.GetName())
 	}
 	st, err := ReadStatus(ctx, s.store, projections, reactors)
 	if err != nil {
@@ -166,12 +166,12 @@ func (s *Service) GetActivity(ctx context.Context, req *urdrv1.GetActivityReques
 		}.Build())
 	}
 	return urdrv1.GetActivityResponse_builder{
-		Head:    a.Head,
-		Start:   timestamppb.New(start),
-		Bucket:  durationpb.New(bucket),
-		Buckets: uint32(n),
-		Counts:  counts,
-		Partial: a.Partial,
+		TotalEvents: a.TotalEvents,
+		Start:       timestamppb.New(start),
+		Bucket:      durationpb.New(bucket),
+		Buckets:     uint32(n),
+		Counts:      counts,
+		Partial:     a.Partial,
 	}.Build(), nil
 }
 
@@ -180,15 +180,15 @@ func progressMessages(ps []Progress) []*urdrv1.Progress {
 	for i, p := range ps {
 		f := p.Failure
 		b := urdrv1.Progress_builder{
-			Name:     p.Name,
-			Position: p.Position,
-			Behind:   p.Behind,
-			Lag:      durationpb.New(p.Lag),
-			Skipped:  uint32(p.Skipped),
-			Error:    f.Error,
-			Stopped:  f.Stopped,
-			Failing:  f.Position,
-			Paused:   p.Paused,
+			Name:        p.Name,
+			TotalEvents: p.TotalEvents,
+			Behind:      p.Behind,
+			Lag:         durationpb.New(p.Lag),
+			Skipped:     uint32(p.Skipped),
+			Error:       f.Error,
+			Stopped:     f.Stopped,
+			Failing:     f.Key.String(),
+			Paused:      p.Paused,
 		}
 		if f.Name != "" {
 			b.Since, b.UpdatedAt = timestamppb.New(f.Since), timestamppb.New(f.UpdatedAt)
@@ -235,31 +235,33 @@ func (s *Service) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFailedEve
 	if err != nil {
 		return nil, err
 	}
-	name, position := req.GetName(), req.GetPosition()
+	name := req.GetName()
+	key, err := s.eventKey(ctx, req.GetEventKey())
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid event key").WithCause(err)
+	}
 	for _, r := range app.GetReactors() {
-		for i := range max(int(r.GetPartitions()), 1) {
-			if engine.PartitionName(r.GetName(), i, max(int(r.GetPartitions()), 1)) != name {
-				continue
-			}
-			err := s.store.SkipReaction(ctx, r.GetName(), name, position, s.app.Actor(ctx))
-			switch {
-			case errors.Is(err, store.ErrNotFailing) && position != 0:
-				return nil, connect.Errorf(connect.CodeFailedPrecondition, "reactor %s does not fail on the event at %d", name, position)
-			case errors.Is(err, store.ErrNotFailing):
-				return nil, connect.Errorf(connect.CodeFailedPrecondition, "reactor %s does not fail on an event", name)
-			case err != nil:
-				return nil, engine.Failure(err)
-			}
-			return &urdrv1.SkipFailedEventResponse{}, nil
+		if r.GetName() != name {
+			continue
 		}
+		err := s.store.SkipReaction(ctx, r.GetName(), key, s.app.Actor(ctx))
+		switch {
+		case errors.Is(err, store.ErrNotFailing) && !key.IsZero():
+			return nil, connect.Errorf(connect.CodeFailedPrecondition, "reactor %s does not fail on event %s", name, key)
+		case errors.Is(err, store.ErrNotFailing):
+			return nil, connect.Errorf(connect.CodeFailedPrecondition, "reactor %s does not fail on an event", name)
+		case err != nil:
+			return nil, engine.Failure(err)
+		}
+		return &urdrv1.SkipFailedEventResponse{}, nil
 	}
 	if err := s.background(ctx, name); err != nil {
 		if connect.CodeOf(err) != connect.CodeNotFound {
 			return nil, err
 		}
-		return nil, connect.Errorf(connect.CodeNotFound, "no background projection or reactor partition is named %q", name)
+		return nil, connect.Errorf(connect.CodeNotFound, "no background projection or reactor is named %q", name)
 	}
-	return &urdrv1.SkipFailedEventResponse{}, s.app.SkipFailed(ctx, name, position)
+	return &urdrv1.SkipFailedEventResponse{}, s.app.SkipFailed(ctx, name, key)
 }
 
 // PauseReactor implements urdrv1connect.AdminServiceHandler.
@@ -286,21 +288,25 @@ func (s *Service) ListSkippedEvents(ctx context.Context, req *urdrv1.ListSkipped
 	}
 	events := make([]*urdrv1.SkippedEvent, len(skipped))
 	for i, sk := range skipped {
-		events[i] = urdrv1.SkippedEvent_builder{Position: sk.Position, Error: sk.Error, RecordedAt: timestamppb.New(sk.RecordedAt)}.Build()
+		events[i] = urdrv1.SkippedEvent_builder{EventKey: sk.Key.String(), Error: sk.Error, RecordedAt: timestamppb.New(sk.RecordedAt)}.Build()
 	}
 	return urdrv1.ListSkippedEventsResponse_builder{Events: events}.Build(), nil
 }
 
 // RetrySkippedEvent implements urdrv1connect.AdminServiceHandler.
 func (s *Service) RetrySkippedEvent(ctx context.Context, req *urdrv1.RetrySkippedEventRequest) (*urdrv1.RetrySkippedEventResponse, error) {
+	key, err := s.eventKey(ctx, req.GetEventKey())
+	if err != nil || key.IsZero() {
+		return nil, connect.Errorf(connect.CodeInvalidArgument, "invalid event key %q", req.GetEventKey())
+	}
 	skipped, err := s.skipped(ctx, req.GetName())
 	if err != nil {
 		return nil, err
 	}
-	if !slices.ContainsFunc(skipped, func(sk store.Skipped) bool { return sk.Position == req.GetPosition() }) {
-		return nil, connect.Errorf(connect.CodeNotFound, "%s did not skip the event at %d", req.GetName(), req.GetPosition())
+	if !slices.ContainsFunc(skipped, func(sk store.Skipped) bool { return sk.Key == key }) {
+		return nil, connect.Errorf(connect.CodeNotFound, "%s did not skip event %s", req.GetName(), key)
 	}
-	id, err := s.request(ctx, store.Request{Kind: store.RequestRetry, Name: req.GetName(), Position: req.GetPosition()})
+	id, err := s.request(ctx, store.Request{Kind: store.RequestRetry, Name: req.GetName(), Key: key})
 	if err != nil {
 		return nil, err
 	}
@@ -471,7 +477,7 @@ func (s *Service) ListScheduledCommands(ctx context.Context, req *urdrv1.ListSch
 			DueAt:         timestamppb.New(sc.Due),
 			NextAt:        timestamppb.New(sc.Next),
 			Attempts:      uint32(sc.Attempts),
-			CausedBy:      sc.Origin.CausedBy,
+			CausedBy:      sc.Origin.CausedBy.String(),
 			CorrelationId: sc.Origin.CorrelationID,
 			Actor:         sc.Origin.Actor,
 		}.Build()
@@ -517,7 +523,7 @@ func requestMessage(r store.Request) *urdrv1.Request {
 		Id:          r.ID,
 		Kind:        requestKinds[r.Kind],
 		Name:        r.Name,
-		Position:    r.Position,
+		EventKey:    r.Key.String(),
 		Actor:       r.Actor,
 		State:       requestStates[r.State],
 		Error:       r.Error,
@@ -586,7 +592,7 @@ func (s *Service) ReadStream(ctx context.Context, req *urdrv1.ReadStreamRequest)
 	}
 	events := make([]*urdrv1.AdminEvent, len(records))
 	for i, r := range records {
-		if events[i], err = reader.Event(r); err != nil {
+		if events[i], err = s.readEvent(ctx, reader, r); err != nil {
 			return nil, engine.Failure(err)
 		}
 	}
@@ -595,19 +601,22 @@ func (s *Service) ReadStream(ctx context.Context, req *urdrv1.ReadStreamRequest)
 
 // GetEvent implements urdrv1connect.AdminServiceHandler.
 func (s *Service) GetEvent(ctx context.Context, req *urdrv1.GetEventRequest) (*urdrv1.GetEventResponse, error) {
+	key, err := s.eventKey(ctx, req.GetEventKey())
+	if err != nil || key.IsZero() {
+		return nil, connect.Errorf(connect.CodeInvalidArgument, "invalid event key %q", req.GetEventKey())
+	}
 	reader, err := s.app.Events(ctx)
 	if err != nil {
 		return nil, err
 	}
-	r, err := s.store.Event(ctx, req.GetPosition())
+	r, err := s.store.Event(ctx, key)
 	switch {
 	case errors.Is(err, store.ErrUnknownPosition) || err == nil && !reader.Readable(r.Stream.Type):
-		// An event that cannot be read is not told apart from none.
-		return nil, connect.Errorf(connect.CodeNotFound, "no event that can be read is at %d", req.GetPosition())
+		return nil, connect.Errorf(connect.CodeNotFound, "no readable event is at %s", key)
 	case err != nil:
 		return nil, engine.Failure(err)
 	}
-	e, err := reader.Event(r)
+	e, err := s.readEvent(ctx, reader, r)
 	if err != nil {
 		return nil, engine.Failure(err)
 	}
@@ -645,6 +654,10 @@ func (s *Service) WatchEvents(ctx context.Context, req *urdrv1.WatchEventsReques
 	if req.GetLatest() > maxLatest {
 		return connect.Errorf(connect.CodeInvalidArgument, "latest is %d, more than %d", req.GetLatest(), maxLatest)
 	}
+	source, err := s.store.Source(ctx)
+	if err != nil {
+		return engine.Failure(err)
+	}
 	types := req.GetStreamTypes()
 	reader, err := s.watchReader(ctx, types)
 	if err != nil {
@@ -654,20 +667,16 @@ func (s *Service) WatchEvents(ctx context.Context, req *urdrv1.WatchEventsReques
 	defer cancel()
 	defer context.AfterFunc(s.stopped, cancel)()
 
-	// What sends holds mu: the events, and the checkpoints sent while it is
-	// quiet. passed is the position of the last event sent or left out.
 	var mu sync.Mutex
-	var passed uint64
+	var passed store.Cursor
 	var left int
 	sentAt := time.Now()
-	checkpoint := func(position uint64) error {
+	checkpoint := func(cur store.Cursor) error {
 		left, sentAt = 0, time.Now()
-		return stream.Send(urdrv1.WatchEventsResponse_builder{Checkpoint: position}.Build())
+		return stream.Send(urdrv1.WatchEventsResponse_builder{Cursor: store.ScopePosition(source, cur.Encode())}.Build())
 	}
-	// What reads the events is read again now and then, for the stream
-	// types a console reading the database learns of while it watches.
 	readAt := time.Now()
-	send := func(r store.Record) error {
+	send := func(r store.Record, cur store.Cursor) error {
 		mu.Lock()
 		defer mu.Unlock()
 		if time.Since(readAt) > time.Minute {
@@ -677,56 +686,56 @@ func (s *Service) WatchEvents(ctx context.Context, req *urdrv1.WatchEventsReques
 			readAt = time.Now()
 		}
 		if (len(types) == 0 || slices.Contains(types, r.Stream.Type)) && reader.Readable(r.Stream.Type) {
-			e, err := reader.Event(r)
+			e, err := s.readEvent(ctx, reader, r)
 			if err != nil {
 				return engine.Failure(err)
 			}
 			left, sentAt = 0, time.Now()
-			if err := stream.Send(urdrv1.WatchEventsResponse_builder{Event: e}.Build()); err != nil {
+			if err := stream.Send(urdrv1.WatchEventsResponse_builder{Event: e, Cursor: store.ScopePosition(source, cur.Encode())}.Build()); err != nil {
 				return err
 			}
-			passed = r.Position
+			passed = cur.Clone()
 			return nil
 		}
-		passed = r.Position
+		passed = cur.Clone()
 		if left++; left == checkpointEvery {
-			return checkpoint(r.Position)
+			return checkpoint(cur)
 		}
 		return nil
 	}
 
-	after := req.GetAfter()
-	if after != 0 {
-		if _, _, err := s.store.ReadAfter(ctx, after, 0); errors.Is(err, store.ErrUnknownPosition) {
-			return connect.Errorf(connect.CodeInvalidArgument, "no event at %d", after)
+	var startCursor store.Cursor
+	if req.GetCursor() != "" {
+		local, scopeErr := store.LocalPosition(source, req.GetCursor())
+		if scopeErr != nil {
+			return connect.NewError(connect.CodeInvalidArgument, scopeErr.Error())
+		}
+		startCursor, err = store.DecodeCursor(local)
+		if err != nil {
+			return connect.NewError(connect.CodeInvalidArgument, "invalid cursor").WithCause(err)
+		}
+		if _, _, err := s.store.ReadAfter(ctx, startCursor, nil, 0); errors.Is(err, store.ErrUnknownPosition) {
+			return connect.NewError(connect.CodeInvalidArgument, "cursor is ahead of the event store")
 		} else if err != nil {
 			return engine.Failure(err)
 		}
 	} else {
-		latest, err := s.store.ReadLatest(ctx, max(int(req.GetLatest()), 1))
+		latest, heads, err := s.store.ReadLatest(ctx, int(req.GetLatest()))
 		if err != nil {
 			return engine.Failure(err)
 		}
-		if len(latest) > 0 {
-			after = latest[len(latest)-1].Position
-		}
-		if req.GetLatest() == 0 {
-			latest = nil
-		}
+		startCursor = heads
 		for _, r := range latest {
-			if err := send(r); err != nil {
+			if err := send(r, heads); err != nil {
 				return err
 			}
 		}
 	}
-	passed = after
-	// A checkpoint tells the client the watch has begun.
-	if err := checkpoint(after); err != nil {
+	passed = startCursor.Clone()
+	if err := checkpoint(startCursor); err != nil {
 		return err
 	}
 
-	// A checkpoint goes out while it is quiet; one the client does not
-	// take ends the watch, as it has gone.
 	every := quietEvery
 	quieted := make(chan struct{})
 	defer func() {
@@ -755,13 +764,12 @@ func (s *Service) WatchEvents(ctx context.Context, req *urdrv1.WatchEventsReques
 			}
 		}
 	}()
-	err = s.app.Tail(ctx, after, send)
+	err = s.app.Tail(ctx, startCursor, send)
 	var ce *connect.Error
 	switch {
 	case errors.Is(err, store.ErrUnknownPosition):
-		return connect.Errorf(connect.CodeInvalidArgument, "no event at %d", after)
+		return connect.NewError(connect.CodeInvalidArgument, "cursor is ahead of the event store")
 	case ctx.Err() != nil:
-		// The client went, or the server stops.
 		return nil
 	case errors.As(err, &ce):
 		return err
@@ -789,53 +797,26 @@ func notReadable(streamType string) error {
 	return connect.Errorf(connect.CodeNotFound, "no stream type %q can be read", streamType)
 }
 
-// Follower is a reactor, with the partitions it runs in.
-type Follower struct {
-	Name       string
-	Partitions int
-}
-
-// Status is how an application's background work is doing.
+// Status summarizes background views, projections, reactors, and schedules.
 type Status struct {
-	// Projections are the background projections and Reactors the
-	// reactors' partitions, in the order given.
 	Projections, Reactors []Progress
-	// Overdue counts the scheduled commands that are due and not yet run.
-	Overdue int
+	Overdue               int
 }
 
-// Progress is how far a background projection or reactor partition is.
+// Progress summarizes one background view, projection, or reactor across all shards.
 type Progress struct {
-	Name     string
-	Position uint64
-	// Behind counts the events it has not passed yet, and Lag is how long
-	// ago the oldest of them was stored (0 when it is caught up).
-	Behind uint64
-	Lag    time.Duration
-	// Skipped counts the events it gave up on; a reactor's are all counted
-	// on its first partition.
-	Skipped int
-	// Failure is what it fails on; zero when it runs fine.
-	Failure store.Failure
-	// Paused is whether its reactor is paused.
-	Paused bool
+	Name        string
+	TotalEvents uint64
+	Behind      uint64
+	Lag         time.Duration
+	Skipped     int
+	Failure     store.Failure
+	Paused      bool
 }
 
-// ReadStatus reads from the database how far the background projections
-// and the reactors' partitions are, how they fail, which reactors are
-// paused, and how many scheduled commands are overdue.
-func ReadStatus(ctx context.Context, s store.Store, projections []string, reactors []Follower) (Status, error) {
+// ReadStatus reads aggregate follower status across all shards from store s.
+func ReadStatus(ctx context.Context, s store.Store, projections, reactors []string) (Status, error) {
 	var out Status
-	// Overdue is counted before and after the followers' progress, and
-	// the larger count reported. A due command runs and leaves the
-	// schedule after its events are stored, so the count before misses no
-	// command whose events the progress misses; a reactor schedules in the
-	// transaction that passes the event it reacts to, so the count after
-	// misses no command scheduled by a reaction the progress shows. A
-	// running command whose schedule is cancelled or replaced leaves it
-	// before its events are stored, which neither count sees; nor does
-	// one scheduled and run while the progress is read. urdrtest.Settle
-	// reads Status twice for those.
 	before, err := s.Overdue(ctx)
 	if err != nil {
 		return Status{}, engine.Failure(err)
@@ -846,10 +827,12 @@ func ReadStatus(ctx context.Context, s store.Store, projections []string, reacto
 	}
 	failures := map[string]store.Failure{}
 	for _, f := range list {
-		failures[f.Name] = f
+		if _, ok := failures[f.Name]; !ok || f.Stopped {
+			failures[f.Name] = f
+		}
 	}
 	for _, name := range projections {
-		p, err := progress(ctx, s, name, failures[name], name)
+		p, err := progress(ctx, s, name, failures[name])
 		if err != nil {
 			return Status{}, err
 		}
@@ -861,22 +844,13 @@ func ReadStatus(ctx context.Context, s store.Store, projections []string, reacto
 			return Status{}, engine.Failure(err)
 		}
 	}
-	for _, r := range reactors {
-		for i := range r.Partitions {
-			name := engine.PartitionName(r.Name, i, r.Partitions)
-			// What a reactor gave up on is recorded under its name, and
-			// counted on its first partition.
-			skippedAs := ""
-			if i == 0 {
-				skippedAs = r.Name
-			}
-			p, err := progress(ctx, s, name, failures[name], skippedAs)
-			if err != nil {
-				return Status{}, err
-			}
-			p.Paused = slices.Contains(paused, r.Name)
-			out.Reactors = append(out.Reactors, p)
+	for _, name := range reactors {
+		p, err := progress(ctx, s, name, failures[name])
+		if err != nil {
+			return Status{}, err
 		}
+		p.Paused = slices.Contains(paused, name)
+		out.Reactors = append(out.Reactors, p)
 	}
 	after, err := s.Overdue(ctx)
 	if err != nil {
@@ -886,25 +860,42 @@ func ReadStatus(ctx context.Context, s store.Store, projections []string, reacto
 	return out, nil
 }
 
-// progress reads how far the named projection or reactor partition is,
-// with its failure and the events skipped under skippedAs (none when it is
-// empty).
-func progress(ctx context.Context, s store.Store, name string, f store.Failure, skippedAs string) (Progress, error) {
+func progress(ctx context.Context, s store.Store, name string, f store.Failure) (Progress, error) {
 	p, err := s.Progress(ctx, name)
 	if err != nil {
 		return Progress{}, engine.Failure(fmt.Errorf("progress of %s: %w", name, err))
 	}
-	var skipped int
-	if skippedAs != "" {
-		list, err := s.Skipped(ctx, skippedAs)
-		if err != nil {
-			return Progress{}, engine.Failure(err)
-		}
-		skipped = len(list)
+	list, err := s.Skipped(ctx, name)
+	if err != nil {
+		return Progress{}, engine.Failure(err)
 	}
-	out := Progress{Name: name, Position: p.Position, Behind: p.Behind, Skipped: skipped, Failure: f}
+	out := Progress{Name: name, TotalEvents: p.TotalEvents, Behind: p.Behind, Skipped: len(list), Failure: f}
 	if !p.Oldest.IsZero() {
 		out.Lag = max(time.Since(p.Oldest), 0)
 	}
 	return out, nil
+}
+
+func (s *Service) eventKey(ctx context.Context, key string) (store.EventKey, error) {
+	if strings.HasPrefix(key, "s1.") {
+		source, err := s.store.Source(ctx)
+		if err != nil {
+			return store.EventKey{}, err
+		}
+		local, err := store.LocalPosition(source, key)
+		if err != nil {
+			return store.EventKey{}, err
+		}
+		key = local
+	}
+	return store.ParseEventKey(key)
+}
+
+func (s *Service) readEvent(ctx context.Context, reader Events, r store.Record) (*urdrv1.AdminEvent, error) {
+	source, err := s.store.Source(ctx)
+	if err != nil {
+		return nil, err
+	}
+	r.Source = source
+	return reader.Event(r)
 }

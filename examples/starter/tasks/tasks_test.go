@@ -9,7 +9,7 @@ import (
 	"connectrpc.com/connect/v2/connecthttp"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/store/sqlite/sqlitetest"
+	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/urdrtest"
 
 	tasksv1 "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
@@ -55,11 +55,11 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	return b.next.RoundTrip(r)
 }
 
-// serve serves the application on an empty SQLite database and returns
+// serve serves the application on a fresh PostgreSQL database and returns
 // clients sending a token.
 func serve(t *testing.T) func(token string) tasksv1connect.TaskServiceClient {
 	t.Helper()
-	app, server, err := tasks.New(t.Context(), sqlitetest.Store(t))
+	app, server, err := tasks.New(t.Context(), postgrestest.Open(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -45,9 +45,9 @@ func addItem(cartID, sku string, quantity int32) *cartv1.AddItemRequest {
 
 func TestCart(t *testing.T) {
 	t.Parallel()
+	c := client(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	c := client(t)
 
 	if _, err := c.AddItem(ctx, addItem("42", "apple", 2)); err != nil {
 		t.Fatal(err)
@@ -77,7 +77,7 @@ func TestCart(t *testing.T) {
 	}
 
 	// The totals are projected in the background: read after the command.
-	totals, err := c.GetTotals(ctx, cartv1.GetTotalsRequest_builder{CartId: "42", After: added.GetPosition()}.Build())
+	totals, err := c.GetTotals(ctx, cartv1.GetTotalsRequest_builder{CartId: "42", After: added.GetToken()}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestCart(t *testing.T) {
 	if v := removed.GetVersion(); v != 3 {
 		t.Errorf("version = %d, want 3", v)
 	}
-	totals, err = c.GetTotals(ctx, cartv1.GetTotalsRequest_builder{CartId: "42", After: removed.GetPosition()}.Build())
+	totals, err = c.GetTotals(ctx, cartv1.GetTotalsRequest_builder{CartId: "42", After: removed.GetToken()}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,9 +110,9 @@ func TestCart(t *testing.T) {
 // CreateCart makes up the cart's id, which a repeat of the request keeps.
 func TestCreateCartMakesUpAnID(t *testing.T) {
 	t.Parallel()
+	c := client(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	c := client(t)
 
 	req := cartv1.CreateCartRequest_builder{CommandId: "create-1"}.Build()
 	created, err := c.CreateCart(ctx, req)
@@ -130,7 +130,7 @@ func TestCreateCartMakesUpAnID(t *testing.T) {
 		t.Errorf("a repeat created %s, want %s again", again.GetCartId(), created.GetCartId())
 	}
 	// The cart is there: its totals start at 0, and creating it again is refused.
-	totals, err := c.GetTotals(ctx, cartv1.GetTotalsRequest_builder{CartId: created.GetCartId(), After: created.GetPosition()}.Build())
+	totals, err := c.GetTotals(ctx, cartv1.GetTotalsRequest_builder{CartId: created.GetCartId(), After: created.GetToken()}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,9 +145,9 @@ func TestCreateCartMakesUpAnID(t *testing.T) {
 
 func TestCartRejections(t *testing.T) {
 	t.Parallel()
+	c := client(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	c := client(t)
 
 	_, err := c.AddItem(ctx, addItem("42", "apple", 0))
 	if connect.CodeOf(err) != connect.CodeInvalidArgument {

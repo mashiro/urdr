@@ -154,11 +154,10 @@ func (a *standalone) State(context.Context, string, string, uint64) (string, str
 	return "", "", 0, connect.Errorf(connect.CodeUnimplemented, "this AdminService reads the database alone: a stream's state is the application's code, which its admin server has")
 }
 
-// Tail implements adminsvc.App, listening for appended events while it
-// runs.
-func (a *standalone) Tail(ctx context.Context, after uint64, send func(store.Record) error) error {
+// Tail implements adminsvc.App, listening for appended events while it runs.
+func (a *standalone) Tail(ctx context.Context, cursor store.Cursor, send func(store.Record, store.Cursor) error) error {
 	defer a.listen()()
-	return a.engine.Tail(ctx, after, send)
+	return a.engine.Tail(ctx, cursor, nil, send)
 }
 
 // listen has the engine listen until the returned function is called, on
@@ -283,11 +282,11 @@ func (a *standalone) Resume(ctx context.Context, projection string) error {
 }
 
 // SkipFailed implements adminsvc.App.
-func (a *standalone) SkipFailed(ctx context.Context, projection string, position uint64) error {
-	err := a.store.SkipFailed(ctx, projection, position, a.Actor(ctx))
+func (a *standalone) SkipFailed(ctx context.Context, projection string, key store.EventKey) error {
+	err := a.store.SkipFailed(ctx, projection, key, a.Actor(ctx))
 	switch {
-	case errors.Is(err, store.ErrNotFailing) && position != 0:
-		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s does not fail on the event at %d", projection, position)
+	case errors.Is(err, store.ErrNotFailing) && !key.IsZero():
+		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s does not fail on event %s", projection, key)
 	case errors.Is(err, store.ErrNotFailing):
 		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s does not fail on an event", projection)
 	case err != nil:

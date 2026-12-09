@@ -27,7 +27,7 @@ func (s *changingStore) Overdue(context.Context) (int, error) {
 func (s *changingStore) Failures(context.Context) ([]store.Failure, error) { return nil, nil }
 
 func (s *changingStore) Progress(context.Context, string) (store.Progress, error) {
-	return store.Progress{Position: 7}, nil
+	return store.Progress{TotalEvents: 7}, nil
 }
 
 func (s *changingStore) Skipped(context.Context, string) ([]store.Skipped, error) { return nil, nil }
@@ -47,7 +47,7 @@ func TestStatusCountsACommandThatRunsOrIsScheduledWhileTheProgressIsRead(t *test
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := &changingStore{overdue: overdue}
-			st, err := adminsvc.ReadStatus(t.Context(), s, []string{"projection"}, []adminsvc.Follower{{Name: "reactor", Partitions: 1}})
+			st, err := adminsvc.ReadStatus(t.Context(), s, []string{"projection"}, []string{"reactor"})
 			if err != nil {
 				t.Fatal(err)
 			}

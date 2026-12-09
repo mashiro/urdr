@@ -21,16 +21,16 @@
 //	rebuild <projection>            empties a projection's tables and applies every event again
 //	pause <reactor>                 pauses a reactor in every process, until it is resumed: its events wait
 //	resume <name>                   restarts a background projection that stopped on an event, or resumes a paused reactor
-//	skip <name>                     gives up on the event a background projection or reactor partition fails on (at --position, if given), and goes on after it
+//	skip <name>                     gives up on the event a background view, projection or reactor fails on (at --event, if given), and goes on after it
 //	skipped <name>                  lists the events a background projection or reactor gave up on
-//	retry <name> <position>         applies, or reacts to, a skipped event again
+//	retry <name> <event-key>        applies, or reacts to, a skipped event again
 //	requests [name]                 lists the requests rebuild and retry made, and the pauses, resumes, skips and unschedules, newest first, before --before (an id), at most --limit
 //	scheduled [command]             lists the commands scheduled to run later (of the command message's full name, if given), the soonest first, at most --limit
 //	unschedule <key>                deletes a scheduled command, by the key scheduled lists, so that it never runs
 //	read <stream-type> <stream-id>  a page of a stream's events, after --after and before --before (versions), at most --limit; --newest first
-//	event <position>                an event
+//	event <event-key>               an event
 //	state <stream-type> <stream-id> a stream's state at --version (the latest by default), as the application's admin server folds it
-//	watch [stream-type...]          the events of the stream types (all when none) among the --latest (10) latest, or after --after (a position), then each one appended, tab-separated, until interrupted or the server ends the watch (an error)
+//	watch [stream-type...]          the events of the stream types (all when none) among the --latest (10) latest, or after --cursor, then each one appended, tab-separated, until interrupted or the server ends the watch (an error)
 //	proto <dir>                     writes urdr's protos (urdr/v1) and protovalidate's (buf/validate) into dir, for the application's buf workspace
 //	new <dir>                       starts an application in a new directory: a module (--module, the directory's name by default) with a service of tasks, its buf workspace and urdr's protos
 //
@@ -130,15 +130,15 @@ func (c *cli) command() *ucli.Command {
 			{Name: "pause", Usage: "pauses a reactor in every process, until it is resumed: its events wait", Arguments: args("reactor"), Action: c.pause},
 			{Name: "resume", Usage: "restarts a background projection that stopped on an event, or resumes a paused reactor", Arguments: args("name"), Action: c.resume},
 			{
-				Name: "skip", Usage: "gives up on the event a background projection or reactor partition fails on, and goes on after it", Arguments: args("name"), Action: c.skip,
+				Name: "skip", Usage: "gives up on the event a background view, projection or reactor fails on, and goes on after it", Arguments: args("name"), Action: c.skip,
 				Flags: []ucli.Flag{
-					&ucli.Uint64Flag{Name: "position", Usage: "skip only if it fails on the event at this `position`, as status shows it (FAILING)"},
+					&ucli.StringFlag{Name: "event", Usage: "skip only if it fails on this `event-key` (shard:seq), as status shows it (FAILING)"},
 				},
 			},
 			{Name: "skipped", Usage: "lists the events a background projection or reactor gave up on", Arguments: args("name"), Action: c.skipped},
 			{
 				Name: "retry", Usage: "applies, or reacts to, a skipped event again", Action: c.retry,
-				Arguments: append(args("name"), &ucli.Uint64Arg{Name: "position", Required: true}),
+				Arguments: args("name", "event-key"),
 				Flags:     []ucli.Flag{noWait()},
 			},
 			{
@@ -177,7 +177,7 @@ func (c *cli) command() *ucli.Command {
 			},
 			{
 				Name: "event", Usage: "an event", Action: c.event,
-				Arguments: []ucli.Argument{&ucli.Uint64Arg{Name: "position", Required: true}},
+				Arguments: args("event-key"),
 			},
 			{
 				Name: "state", Usage: "a stream's state, as the application folds its events", Arguments: args("stream-type", "stream-id"), Action: c.state,
@@ -190,7 +190,7 @@ func (c *cli) command() *ucli.Command {
 				Arguments: []ucli.Argument{&ucli.StringArgs{Name: "stream-type", Max: -1, UsageText: "the stream types to show; all when none"}},
 				Flags: []ucli.Flag{
 					&ucli.Uint32Flag{Name: "latest", Value: 10, Usage: "first show the events of the stream types among the `n` latest of all"},
-					&ucli.Uint64Flag{Name: "after", Usage: "show the events after this `position` instead of the latest, as an earlier watch showed it"},
+					&ucli.StringFlag{Name: "cursor", Usage: "resume watching after this opaque `cursor`"},
 				},
 			},
 			c.protoCommand(),

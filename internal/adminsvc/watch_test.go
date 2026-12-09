@@ -14,7 +14,7 @@ import (
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
-	"github.com/mashiro/urdr/store/sqlite/sqlitetest"
+	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
 // quietApp is an application with no stream type to read, whose events
@@ -30,15 +30,15 @@ func (quietApp) Event(store.Record) (*urdrv1.AdminEvent, error) {
 	panic("no event is readable")
 }
 func (quietApp) Command(string, []byte) string { return "" }
-func (a quietApp) Tail(ctx context.Context, after uint64, send func(store.Record) error) error {
-	return a.engine.Tail(ctx, after, send)
+func (a quietApp) Tail(ctx context.Context, cursor store.Cursor, send func(store.Record, store.Cursor) error) error {
+	return a.engine.Tail(ctx, cursor, nil, send)
 }
 
 func TestWatchEventsSendsACheckpointWhileQuiet(t *testing.T) {
 	quiet := quietEvery
 	quietEvery = 50 * time.Millisecond
 	t.Cleanup(func() { quietEvery = quiet })
-	s := sqlitetest.Store(t)
+	s := postgrestest.Open(t)
 	if err := s.Migrate(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestWatchEventsSendsACheckpointWhileQuiet(t *testing.T) {
 
 func TestWatchEventsIsUnavailableOnceStopped(t *testing.T) {
 	t.Parallel()
-	s := sqlitetest.Store(t)
+	s := postgrestest.Open(t)
 	if err := s.Migrate(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}

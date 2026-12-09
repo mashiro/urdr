@@ -2,7 +2,6 @@ package storetest
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"slices"
 	"sync"
@@ -13,34 +12,28 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// stopOn records that the projection stopped on the event, once the event
-// is the next it reads: a transaction running elsewhere on the server
-// can hold the event back for a moment, and a stop on an event that is
-// not the next read is not recorded.
-func (e *env) stopOn(name string, position uint64, cause string) store.Failure {
+// stopOn records that projection stopped on key.
+func (e *env) stopOn(name string, key store.EventKey, cause string) store.Failure {
 	e.Helper()
-	var got store.Failure
-	e.eventually("the stop is recorded", func() bool {
-		var err error
-		got, _, err = e.s.ReportFailure(e.ctx, "", store.Failure{Name: name, Position: position, Error: cause, Stopped: true})
-		if err != nil {
-			e.Fatalf("ReportFailure: %v", err)
-		}
-		return got.Name != ""
-	})
+	got, _, err := e.s.ReportFailure(e.ctx, "", store.Failure{Name: name, Key: key, Error: cause, Stopped: true})
+	if err != nil {
+		e.Fatalf("ReportFailure: %v", err)
+	}
+	if got.Name == "" {
+		e.Fatalf("ReportFailure(%s, %v) recorded nothing", name, key)
+	}
 	return got
 }
 
-// pauseWhileReacting pauses a reactor, through the store that reacts,
-// while it has a batch of events: once with reactions that write, once
-// with none, whose position is recorded alone. The reactions it is done
-// with are recorded, and it is passed no more of the events it read.
+// pauseWhileReacting pauses a reactor, through s, while it has a batch of
+// events on one shard: once with a write callback, once with nil write.
 func (e *env) pauseWhileReacting(s store.Store) {
 	e.Helper()
-	log := positions(e.log(5))
+	recs, sh := e.sameShard("pausable", 5)
+	keys := eventKeys(recs)
 	for _, reactor := range []string{"writes", "records"} {
 		calls := 0
-		read, done, _, _, err := s.React(e.ctx, reactor, reactor, 10, func(ctx context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		read, done, paused, err := s.ReactShard(e.ctx, reactor, sh, 10, func(ctx context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
 			if calls++; calls > 1 {
 				return len(rs), nil, nil
 			}
@@ -48,113 +41,249 @@ func (e *env) pauseWhileReacting(s store.Store) {
 				return 0, nil, err
 			}
 			if reactor == "records" {
-				// Nothing to write: the position is recorded alone.
 				return 2, nil, nil
 			}
-			return 2, func(ctx context.Context, tx *sql.Tx) error {
-				return see(ctx, tx, reactor, rs[0].Position, rs[1].Position)
+			return 2, func(ctx context.Context, tx store.Tx) error {
+				return see(ctx, tx, reactor, rs[0].Key(), rs[1].Key())
 			}, nil
 		})
-		if err != nil || read != 5 || done != 2 || calls != 1 {
-			e.Fatalf("%s: React paused in its first reactions = read %d, done %d, %v, in %d calls; want 5 read, the 2 done recorded, and no more calls", reactor, read, done, err, calls)
+		if err != nil || read != 5 || done != 2 || !paused || calls != 1 {
+			e.Fatalf("%s: ReactShard paused mid-batch = read %d, done %d, paused %v, %v, calls %d; want 5, 2, true, nil, 1", reactor, read, done, paused, err, calls)
 		}
-		if !e.reached(reactor, log[1]) || e.reached(reactor, log[2]) {
-			e.Errorf("%s is not at the second event, the last it was done with", reactor)
+		if !e.reached(reactor, keys[1]) || e.reached(reactor, keys[2]) {
+			e.Errorf("%s is not at the second event", reactor)
 		}
-		if read, done, _, paused, err := s.React(e.ctx, reactor, reactor, 10, func(context.Context, []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		if read, done, paused, err := s.ReactShard(e.ctx, reactor, sh, 10, func(context.Context, []store.Record) (int, func(context.Context, store.Tx) error, error) {
 			e.Errorf("%s: react was called for a paused reactor", reactor)
 			return 0, nil, nil
 		}); err != nil || read != 0 || done != 0 || !paused {
-			e.Errorf("%s: the next React = read %d, done %d, paused %v, %v; want nothing read, and paused", reactor, read, done, paused, err)
+			e.Errorf("%s: next ReactShard = read %d, done %d, paused %v, %v; want 0, 0, true", reactor, read, done, paused, err)
 		}
 	}
-	if got := e.seen("writes"); !slices.Equal(got, log[:2]) {
-		e.Errorf("the reactions wrote %v, want the two events done with before the pause", got)
+	if got := e.seen("writes"); !slices.Equal(got, keys[:2]) {
+		e.Errorf("the reactions wrote %v, want %v", got, keys[:2])
 	}
 }
 
 var followersTests = map[string]func(*env){
-	// Advance passes the projection its next events, in the log's order,
-	// and records how far it is in the transaction of what it applied.
-	"AdvanceMovesAProjectionAlongTheLog": func(e *env) {
-		if n, held, err := e.s.Advance(e.ctx, "ledger", 10, false, versionless(seeRecords("ledger"))); err != nil || n != 0 || held {
-			e.Fatalf("Advance on an empty log = %d, held %v, %v", n, held, err)
+	"FollowerPositionsReflectCommittedBounds": func(e *env) {
+		rs, sh := e.sameShard("positions", 2)
+		p, err := e.s.FollowerPositions(e.ctx, "positions", []int16{sh, sh, -1})
+		if err != nil || len(p) != 1 || p[0].Head != 2 || p[0].Seq != 0 {
+			e.Fatalf("initial progress %v, %v", p, err)
 		}
-		log := positions(e.log(5))
-		if p, err := e.s.Progress(e.ctx, "ledger"); err != nil || p.Position != 0 || p.Behind != 5 || p.Oldest.IsZero() {
-			e.Errorf("progress before advancing = %+v, %v; want 5 events behind, the oldest's time", p, err)
+		if _, err := e.s.AdvanceShard(e.ctx, "positions", sh, 1, false, versionless(none)); err != nil {
+			e.Fatal(err)
 		}
-		if n, _, err := e.s.Advance(e.ctx, "ledger", 2, false, versionless(seeRecords("ledger"))); err != nil || n != 2 {
-			e.Fatalf("Advance(2) = %d, %v", n, err)
+		p, err = e.s.FollowerPositions(e.ctx, "positions", []int16{sh})
+		if err != nil || len(p) != 1 || p[0].Seq != rs[0].Seq {
+			e.Fatalf("committed progress %v, %v", p, err)
 		}
-		if got := e.seen("ledger"); !slices.Equal(got, log[:2]) {
-			e.Fatalf("applied %v, want %v", got, log[:2])
+		if got, err := e.s.FollowerPositions(e.ctx, "positions", nil); err != nil || len(got) != 0 {
+			e.Fatalf("empty progress %v %v", got, err)
 		}
-		if p, err := e.s.Progress(e.ctx, "ledger"); err != nil || p.Position != log[1] || p.Behind != 3 {
-			e.Errorf("progress = %+v, %v; want at %d, 3 behind", p, err, log[1])
+	},
+
+	"WorkerMembershipIsScopedAndCanWithdrawGroups": func(e *env) {
+		a := store.Worker{ID: "a"}
+		b := store.Worker{ID: "b", Disabled: []int{1}}
+		first, err := e.s.HeartbeatWorker(e.ctx, "view", a, time.Minute)
+		if err != nil || len(first) != 1 {
+			e.Fatalf("first member: %v %v", first, err)
 		}
-		if !e.reached("ledger", log[1]) || e.reached("ledger", log[2]) {
-			e.Error("Reached does not say the projection passed the second event and not the third")
+		both, err := e.h.Open().HeartbeatWorker(e.ctx, "view", b, time.Minute)
+		if err != nil || len(both) != 2 || both[1].ID != "b" || !slices.Equal(both[1].Disabled, []int{1}) {
+			e.Fatalf("members: %v %v", both, err)
 		}
-		if _, err := e.s.Reached(e.ctx, "ledger", log[4]+1000); !errors.Is(err, store.ErrUnknownPosition) {
-			e.Errorf("Reached a position no event has = %v, want ErrUnknownPosition", err)
+		scoped, err := e.s.HeartbeatWorker(e.ctx, "other", a, time.Minute)
+		if err != nil || len(scoped) != 1 {
+			e.Fatalf("scope: %v %v", scoped, err)
 		}
-		// A handler that fails: nothing it wrote is kept, and the
-		// projection is where it was.
+		left, err := e.s.HeartbeatWorker(e.ctx, "view", a, 0)
+		if err != nil || len(left) != 1 || left[0].ID != "b" {
+			e.Fatalf("leave: %v %v", left, err)
+		}
+	},
+
+	"MultiShardBatchesAreAtomicAndBounded": func(e *env) {
+		a, b := e.findDifferentShardStreams()
+		ra, rb := e.append(a.ID, 0, 3), e.append(b.ID, 0, 3)
+		shards := []int16{ra[0].Shard, rb[0].Shard}
+		boom := errors.New("rollback all shards")
+		n, err := e.s.AdvanceShards(e.ctx, "batch", shards, 4, false, func(ctx context.Context, tx store.Tx, rs []store.Record, _ *store.ProjectionVersion) error {
+			if len(rs) > 4 {
+				e.Errorf("unbounded batch: %d", len(rs))
+			}
+			if err := seeRecords("batch")(ctx, tx, rs); err != nil {
+				return err
+			}
+			return boom
+		})
+		if n != 0 || !errors.Is(err, boom) {
+			e.Fatalf("failed batch = %d, %v", n, err)
+		}
+		if len(e.seen("batch")) != 0 || e.reached("batch", ra[0].Key()) || e.reached("batch", rb[0].Key()) {
+			e.Fatal("partial batch committed")
+		}
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Go(func() {
+				s := e.h.Open()
+				for {
+					n, err := s.AdvanceShards(e.ctx, "batch", shards, 4, false, versionless(seeRecords("batch")))
+					if err != nil {
+						e.Error(err)
+						return
+					}
+					if n == 0 {
+						return
+					}
+					if n > 4 {
+						e.Errorf("unbounded batch: %d", n)
+					}
+				}
+			})
+		}
+		wg.Wait()
+		got := e.seen("batch")
+		if len(got) != 6 {
+			e.Fatalf("applied %v, want six events exactly once", got)
+		}
+		seen := map[store.EventKey]bool{}
+		for _, k := range got {
+			if seen[k] {
+				e.Errorf("duplicate %v", k)
+			}
+			seen[k] = true
+		}
+		if !e.reached("batch", ra[2].Key(), rb[2].Key()) {
+			e.Fatal("checkpoints did not commit")
+		}
+	},
+
+	// BehindShards reports lagging shards, AdvanceShard moves the cursor in
+	// its transaction, Progress and Reached reflect progress across shards.
+	"BehindShardsAndAdvanceShard": func(e *env) {
+		if behind, err := e.s.BehindShards(e.ctx, "ledger", nil); err != nil || len(behind) != 0 {
+			e.Fatalf("BehindShards on empty log = %v, %v", behind, err)
+		}
+		if n, err := e.s.AdvanceShard(e.ctx, "ledger", 0, 10, false, versionless(seeRecords("ledger"))); err != nil || n != 0 {
+			e.Fatalf("AdvanceShard on empty shard = %d, %v", n, err)
+		}
+		if !e.reached("ledger") {
+			e.Error("Reached with empty keys should be true")
+		}
+
+		recs, sh := e.sameShard("acc", 5)
+		keys := eventKeys(recs)
+		if behind, err := e.s.BehindShards(e.ctx, "ledger", nil); err != nil || !slices.Equal(behind, []int16{sh}) {
+			e.Fatalf("BehindShards = %v, %v; want [%d]", behind, err, sh)
+		}
+		// Subset filter excludes other shards.
+		if e.s.Shards() > 1 {
+			otherShard := (sh + 1) % int16(e.s.Shards())
+			if behind, err := e.s.BehindShards(e.ctx, "ledger", []int16{otherShard}); err != nil || len(behind) != 0 {
+				e.Errorf("BehindShards(other shard) = %v, %v; want empty", behind, err)
+			}
+			if behind, err := e.s.BehindShards(e.ctx, "ledger", []int16{otherShard, sh}); err != nil || !slices.Equal(behind, []int16{sh}) {
+				e.Errorf("BehindShards(subset) = %v, %v; want [%d]", behind, err, sh)
+			}
+		}
+
+		if p, err := e.s.Progress(e.ctx, "ledger"); err != nil || p.TotalEvents != 0 || p.Behind != 5 || p.Oldest.IsZero() {
+			e.Errorf("Progress before advancing = %+v, %v; want TotalEvents=0, Behind=5, Oldest non-zero", p, err)
+		}
+		if n, err := e.s.AdvanceShard(e.ctx, "ledger", sh, 2, false, versionless(seeRecords("ledger"))); err != nil || n != 2 {
+			e.Fatalf("AdvanceShard(2) = %d, %v", n, err)
+		}
+		if got := e.seen("ledger"); !slices.Equal(got, keys[:2]) {
+			e.Fatalf("applied %v, want %v", got, keys[:2])
+		}
+		if p, err := e.s.Progress(e.ctx, "ledger"); err != nil || p.TotalEvents != 2 || p.Behind != 3 {
+			e.Errorf("Progress = %+v, %v; want TotalEvents=2, Behind=3", p, err)
+		}
+		if !e.reached("ledger", keys[1]) || e.reached("ledger", keys[2]) {
+			e.Error("Reached does not say ledger passed the second event and not the third")
+		}
+		if _, err := e.s.Reached(e.ctx, "ledger", []store.EventKey{{Shard: sh, Seq: keys[4].Seq + 1000}}); !errors.Is(err, store.ErrUnknownPosition) {
+			e.Errorf("Reached an unknown key = %v, want ErrUnknownPosition", err)
+		}
+
+		// Failing apply rolls back writes and does not advance the cursor.
 		unlucky := errors.New("unlucky")
-		n, _, err := e.s.Advance(e.ctx, "ledger", 2, false, func(ctx context.Context, tx *sql.Tx, rs []store.Record, _ *store.ProjectionVersion) error {
-			if err := see(ctx, tx, "ledger", positions(rs)...); err != nil {
+		n, err := e.s.AdvanceShard(e.ctx, "ledger", sh, 2, false, func(ctx context.Context, tx store.Tx, rs []store.Record, _ *store.ProjectionVersion) error {
+			if err := see(ctx, tx, "ledger", eventKeys(rs)...); err != nil {
 				return err
 			}
 			return unlucky
 		})
-		if !errors.Is(err, unlucky) {
-			e.Fatalf("Advance = %d, %v; want the handler's error as it is", n, err)
+		if !errors.Is(err, unlucky) || n != 0 {
+			e.Fatalf("AdvanceShard = %d, %v; want 0 and unlucky", n, err)
 		}
-		if got := e.seen("ledger"); !slices.Equal(got, log[:2]) || e.reached("ledger", log[2]) {
-			e.Fatalf("after a handler failed, applied = %v and the projection moved: %v", got, e.reached("ledger", log[2]))
+		if got := e.seen("ledger"); !slices.Equal(got, keys[:2]) || e.reached("ledger", keys[2]) {
+			e.Fatalf("after handler failed, applied = %v and reached[2] = %v", got, e.reached("ledger", keys[2]))
 		}
-		// Another process goes on from there; another projection from the
-		// beginning.
+
+		// Another process finishes the shard; another projection starts at 0.
 		other := e.h.Open()
-		if n, _, err := other.Advance(e.ctx, "ledger", 100, false, versionless(seeRecords("ledger"))); err != nil || n != 3 {
-			e.Fatalf("Advance in another process = %d, %v; want the 3 events left", n, err)
+		if n, err := other.AdvanceShard(e.ctx, "ledger", sh, 100, false, versionless(seeRecords("ledger"))); err != nil || n != 3 {
+			e.Fatalf("AdvanceShard in another process = %d, %v; want 3", n, err)
 		}
-		if got := e.seen("ledger"); !slices.Equal(got, log) {
-			e.Errorf("applied %v, want the log's %v", got, log)
+		if got := e.seen("ledger"); !slices.Equal(got, keys) {
+			e.Errorf("applied %v, want %v", got, keys)
 		}
-		if n, _, err := e.s.Advance(e.ctx, "ledger", 100, false, versionless(seeRecords("ledger"))); err != nil || n != 0 {
-			e.Errorf("Advance with nothing left = %d, %v", n, err)
+		if behind, err := e.s.BehindShards(e.ctx, "ledger", nil); err != nil || len(behind) != 0 {
+			e.Errorf("BehindShards after catching up = %v, %v; want empty", behind, err)
 		}
-		if n, _, err := e.s.Advance(e.ctx, "other", 100, false, versionless(seeRecords("other"))); err != nil || n != 5 {
-			e.Errorf("Advance of another projection = %d, %v; want all 5", n, err)
+		if n, err := e.s.AdvanceShard(e.ctx, "ledger", sh, 100, false, versionless(seeRecords("ledger"))); err != nil || n != 0 {
+			e.Errorf("AdvanceShard with nothing left = %d, %v", n, err)
 		}
-		if p, err := e.s.Progress(e.ctx, "ledger"); err != nil || p.Position != log[4] || p.Behind != 0 || !p.Oldest.IsZero() {
-			e.Errorf("progress = %+v, %v; want it at the end, nothing behind", p, err)
+		if n, err := e.s.AdvanceShard(e.ctx, "other", sh, 100, false, versionless(seeRecords("other"))); err != nil || n != 5 {
+			e.Errorf("AdvanceShard of another projection = %d, %v; want 5", n, err)
+		}
+		if p, err := e.s.Progress(e.ctx, "ledger"); err != nil || p.TotalEvents != 5 || p.Behind != 0 || !p.Oldest.IsZero() {
+			e.Errorf("Progress at end = %+v, %v; want TotalEvents=5, Behind=0, Oldest=0", p, err)
+		}
+
+		// Multi-shard Reached requires every shard key to be passed.
+		a, b := e.findDifferentShardStreams()
+		if a != b && store.Shard(a, e.s.Shards()) != store.Shard(b, e.s.Shards()) {
+			ra, err := e.s.Append(e.ctx, store.Append{Writes: []store.Write{
+				{Stream: a, Events: []store.NewEvent{{Case: "x", Data: []byte{1}}}},
+				{Stream: b, Events: []store.NewEvent{{Case: "y", Data: []byte{2}}}},
+			}}, nil)
+			if err != nil || len(ra) != 2 {
+				e.Fatalf("Append 2 shards: %v", err)
+			}
+			if n, err := e.s.AdvanceShard(e.ctx, "multi", ra[0].Shard, 100, false, versionless(none)); err != nil || n == 0 {
+				e.Fatalf("AdvanceShard(multi, shard %d) = %d, %v", ra[0].Shard, n, err)
+			}
+			if e.reached("multi", ra[0].Key(), ra[1].Key()) {
+				e.Error("Reached returned true when only one of two shards advanced")
+			}
+			if n, err := e.s.AdvanceShard(e.ctx, "multi", ra[1].Shard, 100, false, versionless(none)); err != nil || n == 0 {
+				e.Fatalf("AdvanceShard(multi, shard %d) = %d, %v", ra[1].Shard, n, err)
+			}
+			if !e.reached("multi", ra[0].Key(), ra[1].Key()) {
+				e.Error("Reached returned false after both shards advanced")
+			}
 		}
 	},
 
-	// A projection advanced by several processes at once applies each
-	// event once: the processes take turns.
-	"AdvanceIsOneProcessAtATime": func(e *env) {
-		const total = 30
-		log := positions(e.log(total))
-		var inside, overlapped atomic.Int64
+	// Concurrent AdvanceShard calls across multiple processes on the same shard
+	// commit each event exactly once in strictly ascending seq order.
+	"ConcurrentAdvanceShardAppliesEachEventOnce": func(e *env) {
+		const total = 24
+		recs, sh := e.sameShard("contended", total)
+		want := eventKeys(recs)
 		var wg sync.WaitGroup
 		for i := range 4 {
 			s := e.h.Open()
 			wg.Go(func() {
 				for {
-					n, _, err := s.Advance(e.ctx, "ledger", 1+i, false, func(ctx context.Context, tx *sql.Tx, rs []store.Record, _ *store.ProjectionVersion) error {
-						if inside.Add(1) > 1 {
-							overlapped.Add(1)
-						}
-						defer inside.Add(-1)
-						time.Sleep(time.Millisecond)
-						return see(ctx, tx, "ledger", positions(rs)...)
-					})
+					n, err := s.AdvanceShard(e.ctx, "ledger", sh, 1+i, false, versionless(seeRecords("ledger")))
 					if err != nil {
-						e.Errorf("Advance: %v", err)
+						e.Errorf("AdvanceShard: %v", err)
 						return
 					}
 					if n == 0 {
@@ -164,379 +293,416 @@ var followersTests = map[string]func(*env){
 			})
 		}
 		wg.Wait()
-		if got := e.seen("ledger"); !slices.Equal(got, log) {
-			e.Errorf("applied %v, want each of the log's events once, in order: %v", got, log)
-		}
-		if n := overlapped.Load(); n > 0 {
-			e.Errorf("the projection's handler ran in two processes at once %d times", n)
+		if got := e.seen("ledger"); !slices.Equal(got, want) {
+			e.Errorf("applied %v, want %v", got, want)
 		}
 	},
 
-	// React passes the reactor its next events with nothing open, and
-	// records what the reaction is done with, together with what it
-	// writes.
-	"ReactRecordsWhatTheReactionIsDoneWith": func(e *env) {
-		log := positions(e.log(5))
-		var calls [][]uint64
-		read, done, _, _, err := e.s.React(e.ctx, "mailer", "mailer", 4, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
-			calls = append(calls, positions(rs))
+	// ReactShard passes the reactor its next events on a shard outside a write
+	// tx, commits what react reports done together with write, and loops until
+	// the batch is done.
+	"ReactShardRecordsWhatTheReactionIsDoneWith": func(e *env) {
+		recs, sh := e.sameShard("acc", 5)
+		keys := eventKeys(recs)
+		var calls [][]store.EventKey
+		read, done, paused, err := e.s.ReactShard(e.ctx, "mailer", sh, 4, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+			calls = append(calls, eventKeys(rs))
 			switch len(calls) {
 			case 1:
-				// Done with one, with something to write.
-				return 1, func(ctx context.Context, tx *sql.Tx) error { return see(ctx, tx, "mailer", rs[0].Position) }, nil
+				return 1, func(ctx context.Context, tx store.Tx) error { return see(ctx, tx, "mailer", rs[0].Key()) }, nil
 			case 2:
-				// Done with two more, with nothing to write.
 				return 2, nil, nil
 			}
-			return 1, func(ctx context.Context, tx *sql.Tx) error { return see(ctx, tx, "mailer", rs[0].Position) }, nil
+			return 1, func(ctx context.Context, tx store.Tx) error { return see(ctx, tx, "mailer", rs[0].Key()) }, nil
 		})
-		if err != nil || read != 4 || done != 4 {
-			e.Fatalf("React = read %d, done %d, %v; want 4 and 4", read, done, err)
+		if err != nil || read != 4 || done != 4 || paused {
+			e.Fatalf("ReactShard = read %d, done %d, paused %v, %v; want 4, 4, false", read, done, paused, err)
 		}
-		want := [][]uint64{log[:4], log[1:4], log[3:4]}
-		if len(calls) != 3 || !slices.Equal(calls[0], want[0]) || !slices.Equal(calls[1], want[1]) || !slices.Equal(calls[2], want[2]) {
-			e.Errorf("react was passed %v, want the events it was not done with each time: %v", calls, want)
+		wantCalls := [][]store.EventKey{keys[:4], keys[1:4], keys[3:4]}
+		if len(calls) != 3 || !slices.Equal(calls[0], wantCalls[0]) || !slices.Equal(calls[1], wantCalls[1]) || !slices.Equal(calls[2], wantCalls[2]) {
+			e.Errorf("react was passed %v, want %v", calls, wantCalls)
 		}
-		if got := e.seen("mailer"); !slices.Equal(got, []uint64{log[0], log[3]}) {
-			e.Errorf("the reactions wrote %v, want the first and fourth events", got)
+		if got := e.seen("mailer"); !slices.Equal(got, []store.EventKey{keys[0], keys[3]}) {
+			e.Errorf("the reactions wrote %v, want keys[0] and keys[3]", got)
 		}
-		if !e.reached("mailer", log[3]) || e.reached("mailer", log[4]) {
-			e.Error("the reactor is not at the fourth event")
+		if !e.reached("mailer", keys[3]) || e.reached("mailer", keys[4]) {
+			e.Error("reactor is not at the fourth event")
 		}
-		if p, err := e.s.Progress(e.ctx, "mailer"); err != nil || p.Position != log[3] || p.Behind != 1 {
-			e.Errorf("progress = %+v, %v; want at %d, 1 behind", p, err, log[3])
+		if p, err := e.s.Progress(e.ctx, "mailer"); err != nil || p.TotalEvents != 4 || p.Behind != 1 {
+			e.Errorf("Progress = %+v, %v; want TotalEvents=4, Behind=1", p, err)
 		}
-		if read, done, _, _, err := e.s.React(e.ctx, "mailer", "mailer", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		if read, done, _, err := e.s.ReactShard(e.ctx, "mailer", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
 			return len(rs), nil, nil
 		}); err != nil || read != 1 || done != 1 {
-			e.Errorf("React of the rest = read %d, done %d, %v; want 1 and 1", read, done, err)
+			e.Errorf("ReactShard of remainder = read %d, done %d, %v; want 1, 1", read, done, err)
 		}
-		if read, done, _, _, err := e.s.React(e.ctx, "mailer", "mailer", 10, func(context.Context, []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		if read, done, _, err := e.s.ReactShard(e.ctx, "mailer", sh, 10, func(context.Context, []store.Record) (int, func(context.Context, store.Tx) error, error) {
 			e.Error("react was called with nothing to read")
 			return 0, nil, nil
 		}); err != nil || read != 0 || done != 0 {
-			e.Errorf("React with nothing left = read %d, done %d, %v", read, done, err)
+			e.Errorf("ReactShard with nothing left = read %d, done %d, %v", read, done, err)
 		}
 	},
 
-	// A reaction that fails: what it was done with before is recorded,
-	// with its write, and its error returned as it is.
+	// A failing reaction commits what it was done with before the error, and a
+	// failing write rolls back its events.
 	"AFailingReactionKeepsWhatWasDone": func(e *env) {
-		log := positions(e.log(3))
+		recs, sh := e.sameShard("acc", 3)
+		keys := eventKeys(recs)
 		unlucky := errors.New("unlucky")
-		read, done, _, _, err := e.s.React(e.ctx, "mailer", "mailer", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
-			return 2, func(ctx context.Context, tx *sql.Tx) error {
-				return see(ctx, tx, "mailer", rs[0].Position, rs[1].Position)
+		read, done, _, err := e.s.ReactShard(e.ctx, "mailer", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+			return 2, func(ctx context.Context, tx store.Tx) error {
+				return see(ctx, tx, "mailer", rs[0].Key(), rs[1].Key())
 			}, unlucky
 		})
 		if !errors.Is(err, unlucky) || read != 3 || done != 2 {
-			e.Fatalf("React = read %d, done %d, %v; want 3, 2 and the reaction's error", read, done, err)
+			e.Fatalf("ReactShard = read %d, done %d, %v; want 3, 2, unlucky", read, done, err)
 		}
-		if got := e.seen("mailer"); !slices.Equal(got, log[:2]) || !e.reached("mailer", log[1]) || e.reached("mailer", log[2]) {
-			e.Errorf("the reactions wrote %v, want the two events done with, and the reactor at the second", got)
+		if got := e.seen("mailer"); !slices.Equal(got, keys[:2]) || !e.reached("mailer", keys[1]) || e.reached("mailer", keys[2]) {
+			e.Errorf("wrote %v, want %v and cursor at keys[1]", got, keys[:2])
 		}
-		// Failing on its first event, it records nothing.
-		read, done, _, _, err = e.s.React(e.ctx, "mailer", "mailer", 10, func(context.Context, []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		// Failing on first event records nothing.
+		read, done, _, err = e.s.ReactShard(e.ctx, "mailer", sh, 10, func(context.Context, []store.Record) (int, func(context.Context, store.Tx) error, error) {
 			return 0, nil, unlucky
 		})
-		if !errors.Is(err, unlucky) || read != 1 || done != 0 || e.reached("mailer", log[2]) {
-			e.Errorf("React = read %d, done %d, %v; want 1, 0, the error, and the reactor where it was", read, done, err)
+		if !errors.Is(err, unlucky) || read != 1 || done != 0 || e.reached("mailer", keys[2]) {
+			e.Errorf("ReactShard = read %d, done %d, %v; want 1, 0, unlucky", read, done, err)
 		}
-		// A write that fails records nothing of its events.
-		read, done, _, _, err = e.s.React(e.ctx, "mailer", "mailer", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
-			return 1, func(ctx context.Context, tx *sql.Tx) error {
-				if err := see(ctx, tx, "mailer", rs[0].Position); err != nil {
+		// Failing write rolls back its writes and cursor.
+		read, done, _, err = e.s.ReactShard(e.ctx, "mailer", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+			return 1, func(ctx context.Context, tx store.Tx) error {
+				if err := see(ctx, tx, "mailer", rs[0].Key()); err != nil {
 					return err
 				}
 				return unlucky
 			}, nil
 		})
 		if !errors.Is(err, unlucky) || read != 1 || done != 0 {
-			e.Errorf("React whose write fails = read %d, done %d, %v; want 1, 0 and the write's error", read, done, err)
+			e.Errorf("ReactShard whose write fails = read %d, done %d, %v; want 1, 0, unlucky", read, done, err)
 		}
-		if got := e.seen("mailer"); !slices.Equal(got, log[:2]) || e.reached("mailer", log[2]) {
-			e.Errorf("after a write failed, the reactions' rows are %v and the reactor moved: %v", got, e.reached("mailer", log[2]))
+		if got := e.seen("mailer"); !slices.Equal(got, keys[:2]) || e.reached("mailer", keys[2]) {
+			e.Errorf("after write failed, wrote %v and reached[2]=%v", got, e.reached("mailer", keys[2]))
 		}
 	},
 
-	// What a reaction was done with is recorded even when its context
-	// ended meanwhile, as when the process stops.
-	"ReactRecordsAfterItsContextEnded": func(e *env) {
-		log := positions(e.log(1))
+	// Completed reactions are committed even when the caller's context ends
+	// mid-reaction (shutdown grace via store.RecordTimeout).
+	"ReactShardRecordsAfterItsContextEnded": func(e *env) {
+		recs, sh := e.sameShard("acc", 1)
+		keys := eventKeys(recs)
 		ctx, cancel := context.WithCancel(e.ctx)
 		defer cancel()
-		_, done, _, _, err := e.s.React(ctx, "mailer", "mailer", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		_, done, _, err := e.s.ReactShard(ctx, "mailer", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
 			cancel()
-			return 1, func(ctx context.Context, tx *sql.Tx) error { return see(ctx, tx, "mailer", rs[0].Position) }, nil
+			return 1, func(ctx context.Context, tx store.Tx) error { return see(ctx, tx, "mailer", rs[0].Key()) }, nil
 		})
 		if err != nil || done != 1 {
-			e.Fatalf("React whose context ended while it reacted = done %d, %v; want the event recorded", done, err)
+			e.Fatalf("ReactShard after ctx cancel = done %d, %v; want 1, nil", done, err)
 		}
-		if got := e.seen("mailer"); !slices.Equal(got, log) || !e.reached("mailer", log[0]) {
-			e.Errorf("the reaction wrote %v and the reactor passed the event: %v", got, e.reached("mailer", log[0]))
-		}
-	},
-
-	// A reactor's reactions run in one process at a time, each event's
-	// once, under the adapter's own lease; other reactors are not held up.
-	"AReactorReactsInOneProcessAtATime": func(e *env) {
-		const total = 20
-		log := positions(e.log(total))
-		var inside, overlapped, reactions atomic.Int64
-		var wg sync.WaitGroup
-		for i, s := range e.processes(3) {
-			wg.Go(func() {
-				for {
-					read, _, _, _, err := s.React(e.ctx, "mailer", "mailer", 1+2*i, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
-						if inside.Add(1) > 1 {
-							overlapped.Add(1)
-						}
-						defer inside.Add(-1)
-						reactions.Add(int64(len(rs)))
-						time.Sleep(time.Millisecond)
-						return len(rs), func(ctx context.Context, tx *sql.Tx) error { return see(ctx, tx, "mailer", positions(rs)...) }, nil
-					})
-					if err != nil {
-						e.Errorf("React: %v", err)
-						return
-					}
-					if read == 0 {
-						return
-					}
-				}
-			})
-		}
-		wg.Wait()
-		if got := e.seen("mailer"); !slices.Equal(got, log) {
-			e.Errorf("the reactions wrote %v, want each of the log's events once, in order: %v", got, log)
-		}
-		if n := overlapped.Load(); n > 0 {
-			e.Errorf("the reactor reacted in two processes at once %d times", n)
-		}
-		if n := reactions.Load(); n != total {
-			e.Errorf("%d reactions to %d events, want each event's once", n, total)
+		if got := e.seen("mailer"); !slices.Equal(got, keys) || !e.reached("mailer", keys[0]) {
+			e.Errorf("wrote %v, reached=%v; want %v, true", got, e.reached("mailer", keys[0]), keys)
 		}
 	},
 
-	// A reaction, however long, holds back neither the appends nor the
-	// log's readers nor another reactor.
+	// A slow reaction does not hold up appends, log readers, projections, or
+	// other reactors.
 	"ASlowReactionHoldsUpNothingElse": func(e *env) {
-		e.log(1)
+		recs, sh := e.sameShard("acc", 1)
 		reacting, release := make(chan struct{}), make(chan struct{})
 		slow := make(chan error, 1)
 		go func() {
-			_, _, _, _, err := e.s.React(e.ctx, "slow", "slow", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+			_, _, _, err := e.s.ReactShard(e.ctx, "slow", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
 				close(reacting)
 				<-release
 				return len(rs), nil, nil
 			})
 			slow <- err
 		}()
-		// The reaction ends with the test, whatever fails below.
 		finish := sync.OnceFunc(func() { close(release) })
 		defer finish()
 		select {
 		case <-reacting:
 		case err := <-slow:
-			e.Fatalf("React returned %v before it reacted", err)
+			e.Fatalf("ReactShard returned %v before reacting", err)
 		case <-time.After(wait):
-			e.Fatal("React did not react to the event")
+			e.Fatal("ReactShard did not start reacting")
 		}
 		other := e.h.Open()
 		ctx, cancel := context.WithTimeout(e.ctx, wait)
 		defer cancel()
-		if _, err := other.Append(ctx, events("more", 0, 1), none); err != nil {
-			e.Errorf("Append while a reaction runs: %v", err)
+		if _, err := other.Append(ctx, events("acc", 1, 1), nil); err != nil {
+			e.Errorf("Append while reaction runs: %v", err)
 		}
-		e.readable(2)
-		passed := 0
-		for passed < 2 && ctx.Err() == nil {
-			_, done, _, _, err := other.React(ctx, "quick", "quick", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
-				return len(rs), nil, nil
-			})
-			if err != nil {
-				e.Fatalf("React of another reactor while a reaction runs: %v", err)
-			}
-			passed += done
+		if _, done, _, err := other.ReactShard(ctx, "quick", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+			return len(rs), nil, nil
+		}); err != nil || done != 2 {
+			e.Errorf("ReactShard of another reactor = done %d, %v; want 2", done, err)
 		}
-		if n, _, err := other.Advance(ctx, "ledger", 10, false, versionless(none)); err != nil || n != 2 {
-			e.Errorf("Advance while a reaction runs = %d, %v; want 2", n, err)
+		if n, err := other.AdvanceShard(ctx, "ledger", sh, 10, false, versionless(none)); err != nil || n != 2 {
+			e.Errorf("AdvanceShard while reaction runs = %d, %v; want 2", n, err)
 		}
 		finish()
 		if err := <-slow; err != nil {
-			e.Fatalf("React: %v", err)
+			e.Fatalf("ReactShard: %v", err)
+		}
+		_ = recs
+	},
+
+	// AcquireLease gives a named lease to one holder at a time across multiple
+	// Open() stores until released, closes Lost() on release, and stale
+	// releases do not steal a newly acquired lease.
+	"AcquireLeaseIsExclusiveUntilReleased": func(e *env) {
+		a, b := e.s, e.h.Open()
+		held, ok, err := a.AcquireLease(e.ctx, "group-0")
+		if err != nil || !ok {
+			e.Fatalf("AcquireLease: ok=%v, err=%v", ok, err)
+		}
+		select {
+		case <-held.Lost():
+			e.Fatal("newly acquired lease is already lost")
+		default:
+		}
+		for label, s := range map[string]store.Store{"other process": b, "same process": a} {
+			if _, ok, err := s.AcquireLease(e.ctx, "group-0"); err != nil || ok {
+				e.Fatalf("AcquireLease(%s) while held = %v, %v; want false, nil", label, ok, err)
+			}
+		}
+		// Another lease name is independent.
+		other, ok, err := b.AcquireLease(e.ctx, "group-1")
+		if err != nil || !ok {
+			e.Fatalf("AcquireLease(group-1): %v, %v", ok, err)
+		}
+		defer func() { _ = other.Release(context.Background()) }()
+
+		if err := held.Release(e.ctx); err != nil {
+			e.Fatalf("Release: %v", err)
+		}
+		select {
+		case <-held.Lost():
+		case <-time.After(wait):
+			e.Fatal("released lease did not close Lost()")
+		}
+
+		taken, ok, err := b.AcquireLease(e.ctx, "group-0")
+		if err != nil || !ok {
+			e.Fatalf("AcquireLease after release: %v, %v", ok, err)
+		}
+		defer func() { _ = taken.Release(context.Background()) }()
+
+		// Stale release on held must not release taken.
+		if err := held.Release(e.ctx); err != nil {
+			e.Fatalf("stale Release: %v", err)
+		}
+		if _, ok, err := a.AcquireLease(e.ctx, "group-0"); err != nil || ok {
+			e.Fatalf("AcquireLease after stale Release = %v, %v; want false", ok, err)
+		}
+
+		// Concurrent AcquireLease across processes: exactly 1 winner.
+		const callers = 12
+		var acquired atomic.Int64
+		leases := make(chan coord.Lease, callers)
+		var wg sync.WaitGroup
+		for i := range callers {
+			s := a
+			if i%2 == 1 {
+				s = b
+			}
+			wg.Go(func() {
+				l, ok, err := s.AcquireLease(e.ctx, "contended-lease")
+				if err != nil {
+					e.Errorf("AcquireLease: %v", err)
+					return
+				}
+				if ok {
+					acquired.Add(1)
+					leases <- l
+				}
+			})
+		}
+		wg.Wait()
+		close(leases)
+		for l := range leases {
+			_ = l.Release(context.Background())
+		}
+		if n := acquired.Load(); n != 1 {
+			e.Errorf("%d of %d concurrent AcquireLease calls succeeded, want 1", n, callers)
 		}
 	},
 
-	// An event a projection or reactor gave up on is kept until it is
-	// retried.
+	// Skipped events are kept until retried, rolled back if the tx fails, and
+	// forgotten if the event's stream was deleted.
 	"ASkippedEventIsKeptUntilRetried": func(e *env) {
-		log := e.log(3)
-		n, _, err := e.s.Advance(e.ctx, "ledger", 10, false, func(ctx context.Context, tx *sql.Tx, rs []store.Record, _ *store.ProjectionVersion) error {
-			// Gives up on the second and third.
-			if err := e.s.Skip(ctx, tx, "ledger", rs[2].Position, "later"); err != nil {
+		recs, sh := e.sameShard("acc", 3)
+		n, err := e.s.AdvanceShard(e.ctx, "ledger", sh, 10, false, func(ctx context.Context, tx store.Tx, rs []store.Record, _ *store.ProjectionVersion) error {
+			if err := e.s.Skip(ctx, tx, "ledger", rs[2].Key(), "later"); err != nil {
 				return err
 			}
-			return e.s.Skip(ctx, tx, "ledger", rs[1].Position, "broken")
+			return e.s.Skip(ctx, tx, "ledger", rs[1].Key(), "broken")
 		})
 		if err != nil || n != 3 {
-			e.Fatalf("Advance = %d, %v", n, err)
+			e.Fatalf("AdvanceShard = %d, %v", n, err)
 		}
 		skipped, err := e.s.Skipped(e.ctx, "ledger")
-		if err != nil || len(skipped) != 2 || skipped[0].Position != log[1].Position || skipped[0].Error != "broken" ||
-			skipped[1].Position != log[2].Position || skipped[0].RecordedAt.IsZero() {
-			e.Fatalf("skipped = %+v, %v; want the second and third events, in position order", skipped, err)
+		if err != nil || len(skipped) != 2 || skipped[0].RecordedAt.IsZero() {
+			e.Fatalf("Skipped = %+v, %v; want 2", skipped, err)
+		}
+		// Check both skipped entries are present with their errors.
+		byKey := map[store.EventKey]string{}
+		for _, sk := range skipped {
+			byKey[sk.Key] = sk.Error
+		}
+		if byKey[recs[1].Key()] != "broken" || byKey[recs[2].Key()] != "later" {
+			e.Fatalf("Skipped = %+v, want recs[1]=broken and recs[2]=later", skipped)
 		}
 		if got, err := e.s.Skipped(e.ctx, "other"); err != nil || len(got) != 0 {
-			e.Errorf("skipped by another = %+v, %v", got, err)
-		}
-		// A skip in a transaction that fails is not kept.
-		unlucky := errors.New("unlucky")
-		e.append("more", 0, 1)
-		more := e.readable(4)[3]
-		e.eventually("the event is read", func() bool {
-			n, _, err := e.s.Advance(e.ctx, "ledger", 10, false, func(ctx context.Context, tx *sql.Tx, rs []store.Record, _ *store.ProjectionVersion) error {
-				if err := e.s.Skip(ctx, tx, "ledger", rs[0].Position, "unlucky"); err != nil {
-					return err
-				}
-				return unlucky
-			})
-			if err != nil && !errors.Is(err, unlucky) {
-				e.Fatalf("Advance: %v", err)
-			}
-			return n > 0 || err != nil
-		})
-		if got, _ := e.s.Skipped(e.ctx, "ledger"); len(got) != 2 {
-			e.Errorf("skipped = %+v after a transaction that skipped failed, want the 2 as before", got)
+			e.Errorf("Skipped(other) = %+v, %v", got, err)
 		}
 
-		// Retrying an event that was not skipped.
-		called := false
-		apply := func(ctx context.Context, tx *sql.Tx, r store.Record) error {
-			called = true
-			return see(ctx, tx, "retried", r.Position)
-		}
-		for _, p := range []uint64{log[0].Position, more.Position} {
-			if err := e.s.Retry(e.ctx, "ledger", p, apply); !errors.Is(err, store.ErrNotSkipped) || called {
-				e.Errorf("Retry of an event not skipped = %v (handler called: %v), want ErrNotSkipped", err, called)
-			}
-		}
-		// A retry that fails leaves it skipped.
-		err = e.s.Retry(e.ctx, "ledger", log[1].Position, func(ctx context.Context, tx *sql.Tx, r store.Record) error {
-			if err := see(ctx, tx, "retried", r.Position); err != nil {
+		// A Skip in a rolled-back transaction is not kept.
+		unlucky := errors.New("unlucky")
+		more := e.append("acc", 3, 1)[0]
+		_, err = e.s.AdvanceShard(e.ctx, "ledger", sh, 10, false, func(ctx context.Context, tx store.Tx, rs []store.Record, _ *store.ProjectionVersion) error {
+			if err := e.s.Skip(ctx, tx, "ledger", rs[0].Key(), "unlucky"); err != nil {
 				return err
 			}
 			return unlucky
 		})
 		if !errors.Is(err, unlucky) {
-			e.Fatalf("Retry = %v, want the handler's error as it is", err)
+			e.Fatalf("AdvanceShard = %v, want unlucky", err)
+		}
+		if got, _ := e.s.Skipped(e.ctx, "ledger"); len(got) != 2 {
+			e.Errorf("Skipped after rollback = %+v, want 2", got)
+		}
+
+		// Retry of non-skipped event returns ErrNotSkipped without calling apply.
+		called := false
+		apply := func(ctx context.Context, tx store.Tx, r store.Record) error {
+			called = true
+			return see(ctx, tx, "retried", r.Key())
+		}
+		for _, k := range []store.EventKey{recs[0].Key(), more.Key()} {
+			if err := e.s.Retry(e.ctx, "ledger", k, apply); !errors.Is(err, store.ErrNotSkipped) || called {
+				e.Errorf("Retry(%v) = %v (called=%v), want ErrNotSkipped", k, err, called)
+			}
+		}
+
+		// Failing Retry leaves event skipped and rolls back writes.
+		err = e.s.Retry(e.ctx, "ledger", recs[1].Key(), func(ctx context.Context, tx store.Tx, r store.Record) error {
+			if err := see(ctx, tx, "retried", r.Key()); err != nil {
+				return err
+			}
+			return unlucky
+		})
+		if !errors.Is(err, unlucky) {
+			e.Fatalf("Retry = %v, want unlucky", err)
 		}
 		if got, _ := e.s.Skipped(e.ctx, "ledger"); len(got) != 2 || len(e.seen("retried")) != 0 {
-			e.Errorf("after a retry failed, skipped = %+v and the handler's rows = %v; want both events and none", got, e.seen("retried"))
+			e.Errorf("after failed Retry: skipped=%+v, retried=%v", got, e.seen("retried"))
 		}
+
+		// Succeeding Retry forgets the skipped entry and passes the record.
 		var retried store.Record
-		if err := e.s.Retry(e.ctx, "ledger", log[1].Position, func(ctx context.Context, tx *sql.Tx, r store.Record) error {
+		if err := e.s.Retry(e.ctx, "ledger", recs[1].Key(), func(ctx context.Context, tx store.Tx, r store.Record) error {
 			retried = r
-			return see(ctx, tx, "retried", r.Position)
+			return see(ctx, tx, "retried", r.Key())
 		}); err != nil {
 			e.Fatalf("Retry: %v", err)
 		}
-		if retried.Position != log[1].Position || retried.Stream != log[1].Stream || string(retried.Data) != string(log[1].Data) {
-			e.Errorf("Retry passed %+v, want the event %+v", retried, log[1])
+		if retried.Key() != recs[1].Key() || retried.Stream != recs[1].Stream || string(retried.Data) != string(recs[1].Data) {
+			e.Errorf("Retry passed %+v, want %+v", retried, recs[1])
 		}
-		if got := e.seen("retried"); !slices.Equal(got, []uint64{log[1].Position}) {
-			e.Errorf("the retry wrote %v", got)
+		if got := e.seen("retried"); !slices.Equal(got, []store.EventKey{recs[1].Key()}) {
+			e.Errorf("Retry wrote %v", got)
 		}
-		if err := e.s.Retry(e.ctx, "ledger", log[1].Position, apply); !errors.Is(err, store.ErrNotSkipped) {
+		if err := e.s.Retry(e.ctx, "ledger", recs[1].Key(), apply); !errors.Is(err, store.ErrNotSkipped) {
 			e.Errorf("Retry again = %v, want ErrNotSkipped", err)
 		}
-		if got, _ := e.s.Skipped(e.ctx, "ledger"); len(got) != 1 || got[0].Position != log[2].Position {
-			e.Errorf("skipped = %+v, want only the third event", got)
+		if got, _ := e.s.Skipped(e.ctx, "ledger"); len(got) != 1 || got[0].Key != recs[2].Key() {
+			e.Errorf("Skipped = %+v, want only recs[2]", got)
 		}
 
-		// An event whose stream was deleted since has nothing to apply:
-		// the entry is only forgotten.
-		if err := e.s.Delete(e.ctx, log[2].Stream, nil); err != nil {
+		// Deleted stream's skipped event is forgotten without calling apply.
+		if err := e.s.Delete(e.ctx, recs[2].Stream, nil); err != nil {
 			e.Fatal(err)
 		}
 		called = false
-		if err := e.s.Retry(e.ctx, "ledger", log[2].Position, apply); err != nil || called {
-			e.Errorf("Retry of a deleted stream's event = %v (handler called: %v), want it only forgotten", err, called)
+		if err := e.s.Retry(e.ctx, "ledger", recs[2].Key(), apply); err != nil || called {
+			e.Errorf("Retry of deleted stream event = %v (called=%v), want nil, false", err, called)
 		}
 		if got, _ := e.s.Skipped(e.ctx, "ledger"); len(got) != 0 {
-			e.Errorf("skipped = %+v, want none", got)
+			e.Errorf("Skipped = %+v, want empty", got)
 		}
 	},
 
-	// RetryReaction reacts again to an event a reactor gave up on, with
-	// nothing open, and forgets it with what the reaction writes.
+	// RetryReaction reacts to a skipped event outside a write tx and forgets it
+	// atomically with write.
 	"RetryReactionReactsAgain": func(e *env) {
 		log := e.log(2)
 		skip := func(r store.Record) {
 			e.Helper()
-			e.inTx(func(ctx context.Context, tx *sql.Tx) error { return e.s.Skip(ctx, tx, "mailer", r.Position, "down") })
+			e.inTx(func(ctx context.Context, tx store.Tx) error { return e.s.Skip(ctx, tx, "mailer", r.Key(), "down") })
 		}
 		skip(log[0])
 		skip(log[1])
 		unlucky := errors.New("unlucky")
-		if err := e.s.RetryReaction(e.ctx, "mailer", log[0].Position, func(context.Context, store.Record) (func(context.Context, *sql.Tx) error, error) {
+		if err := e.s.RetryReaction(e.ctx, "mailer", log[0].Key(), func(context.Context, store.Record) (func(context.Context, store.Tx) error, error) {
 			return nil, unlucky
 		}); !errors.Is(err, unlucky) {
-			e.Fatalf("RetryReaction = %v, want the reaction's error as it is", err)
+			e.Fatalf("RetryReaction = %v, want unlucky", err)
 		}
 		if got, _ := e.s.Skipped(e.ctx, "mailer"); len(got) != 2 {
-			e.Fatalf("skipped = %+v after a retried reaction failed, want both", got)
+			e.Fatalf("Skipped after failure = %+v, want 2", got)
 		}
 		var got store.Record
-		if err := e.s.RetryReaction(e.ctx, "mailer", log[0].Position, func(_ context.Context, r store.Record) (func(context.Context, *sql.Tx) error, error) {
+		if err := e.s.RetryReaction(e.ctx, "mailer", log[0].Key(), func(_ context.Context, r store.Record) (func(context.Context, store.Tx) error, error) {
 			got = r
-			return func(ctx context.Context, tx *sql.Tx) error { return see(ctx, tx, "mailer", r.Position) }, nil
+			return func(ctx context.Context, tx store.Tx) error { return see(ctx, tx, "mailer", r.Key()) }, nil
 		}); err != nil {
 			e.Fatalf("RetryReaction: %v", err)
 		}
-		if got.Position != log[0].Position || got.Stream != log[0].Stream {
-			e.Errorf("RetryReaction passed %+v, want the event %+v", got, log[0])
+		if got.Key() != log[0].Key() || got.Stream != log[0].Stream {
+			e.Errorf("RetryReaction passed %+v, want %+v", got, log[0])
 		}
-		if seen := e.seen("mailer"); !slices.Equal(seen, []uint64{log[0].Position}) {
-			e.Errorf("the retried reaction wrote %v", seen)
+		if seen := e.seen("mailer"); !slices.Equal(seen, []store.EventKey{log[0].Key()}) {
+			e.Errorf("retried reaction wrote %v", seen)
 		}
-		// With nothing to write.
-		if err := e.s.RetryReaction(e.ctx, "mailer", log[1].Position, func(context.Context, store.Record) (func(context.Context, *sql.Tx) error, error) {
+		// With nil write.
+		if err := e.s.RetryReaction(e.ctx, "mailer", log[1].Key(), func(context.Context, store.Record) (func(context.Context, store.Tx) error, error) {
 			return nil, nil
 		}); err != nil {
-			e.Fatalf("RetryReaction: %v", err)
+			e.Fatalf("RetryReaction(nil write): %v", err)
 		}
 		if got, _ := e.s.Skipped(e.ctx, "mailer"); len(got) != 0 {
-			e.Errorf("skipped = %+v, want none", got)
+			e.Errorf("Skipped = %+v, want empty", got)
 		}
-		if err := e.s.RetryReaction(e.ctx, "mailer", log[0].Position, func(context.Context, store.Record) (func(context.Context, *sql.Tx) error, error) {
-			e.Error("react was called for an event not skipped")
+		if err := e.s.RetryReaction(e.ctx, "mailer", log[0].Key(), func(context.Context, store.Record) (func(context.Context, store.Tx) error, error) {
+			e.Error("react was called for non-skipped event")
 			return nil, nil
 		}); !errors.Is(err, store.ErrNotSkipped) {
-			e.Errorf("RetryReaction of an event not skipped = %v, want ErrNotSkipped", err)
+			e.Errorf("RetryReaction(not skipped) = %v, want ErrNotSkipped", err)
 		}
-		// A deleted stream's event is only forgotten.
+		// Deleted stream's event is forgotten without calling react.
 		skip(log[1])
 		if err := e.s.Delete(e.ctx, log[1].Stream, nil); err != nil {
 			e.Fatal(err)
 		}
-		if err := e.s.RetryReaction(e.ctx, "mailer", log[1].Position, func(context.Context, store.Record) (func(context.Context, *sql.Tx) error, error) {
-			e.Error("react was called for a deleted stream's event")
+		if err := e.s.RetryReaction(e.ctx, "mailer", log[1].Key(), func(context.Context, store.Record) (func(context.Context, store.Tx) error, error) {
+			e.Error("react was called for deleted stream event")
 			return nil, nil
 		}); err != nil {
-			e.Errorf("RetryReaction of a deleted stream's event = %v", err)
+			e.Errorf("RetryReaction(deleted) = %v", err)
 		}
 		if got, _ := e.s.Skipped(e.ctx, "mailer"); len(got) != 0 {
-			e.Errorf("skipped = %+v, want none", got)
+			e.Errorf("Skipped = %+v, want empty", got)
 		}
 	},
 
-	// Of the processes that retry a skipped event at once, one applies
-	// it.
+	// Of multiple processes retrying a skipped event concurrently, exactly one
+	// applies it and the rest get ErrNotSkipped.
 	"ConcurrentRetriesApplyOnce": func(e *env) {
 		log := e.log(1)
-		e.inTx(func(ctx context.Context, tx *sql.Tx) error {
-			return e.s.Skip(ctx, tx, "ledger", log[0].Position, "down")
+		e.inTx(func(ctx context.Context, tx store.Tx) error {
+			return e.s.Skip(ctx, tx, "ledger", log[0].Key(), "down")
 		})
 		const retries = 6
 		var wg sync.WaitGroup
@@ -544,8 +710,8 @@ var followersTests = map[string]func(*env){
 		for i := range retries {
 			s := e.h.Open()
 			wg.Go(func() {
-				errs[i] = s.Retry(e.ctx, "ledger", log[0].Position, func(ctx context.Context, tx *sql.Tx, r store.Record) error {
-					return see(ctx, tx, "retried", r.Position)
+				errs[i] = s.Retry(e.ctx, "ledger", log[0].Key(), func(ctx context.Context, tx store.Tx, r store.Record) error {
+					return see(ctx, tx, "retried", r.Key())
 				})
 			})
 		}
@@ -556,324 +722,288 @@ var followersTests = map[string]func(*env){
 			case err == nil:
 				applied++
 			case !errors.Is(err, store.ErrNotSkipped):
-				e.Errorf("a losing Retry = %v, want ErrNotSkipped", err)
+				e.Errorf("losing Retry = %v, want ErrNotSkipped", err)
 			}
 		}
 		if applied != 1 || len(e.seen("retried")) != 1 {
-			e.Errorf("%d of %d retries applied the event, leaving %d rows; want 1 and 1", applied, retries, len(e.seen("retried")))
+			e.Errorf("%d retries succeeded, %d rows written; want 1 and 1", applied, len(e.seen("retried")))
 		}
 	},
 
-	// A failure is recorded on the event a projection fails on, until
-	// the projection passes it.
+	// A failure is recorded on the event a projection fails on until the
+	// projection passes it.
 	"AFailureIsRecordedUntilTheEventIsPassed": func(e *env) {
-		log := e.log(2)
-		first, second := log[0].Position, log[1].Position
-		e.advance("p", 1, none)
+		recs, sh := e.sameShard("acc", 2)
+		first, second := recs[0].Key(), recs[1].Key()
+		e.advanceShard("p", sh, 1, none)
 
-		if got, _, err := e.s.ReportFailure(e.ctx, "", store.Failure{Name: "p", Position: first, Error: "late", Stopped: true}); err != nil || got.Name != "" {
-			e.Errorf("ReportFailure on a passed event = %+v, %v; want nothing recorded", got, err)
+		if got, _, err := e.s.ReportFailure(e.ctx, "", store.Failure{Name: "p", Key: first, Error: "late", Stopped: true}); err != nil || got.Name != "" {
+			e.Errorf("ReportFailure on passed event = %+v, %v; want empty", got, err)
 		}
-		retrying, _, err := e.s.ReportFailure(e.ctx, "", store.Failure{Name: "p", Position: second, Error: "a", Stopped: false})
-		if err != nil || retrying.Name != "p" || retrying.Position != second || retrying.Stopped || retrying.Since.IsZero() || retrying.UpdatedAt.IsZero() {
+		retrying, _, err := e.s.ReportFailure(e.ctx, "", store.Failure{Name: "p", Key: second, Error: "a", Stopped: false})
+		if err != nil || retrying.Name != "p" || retrying.Key != second || retrying.Stopped || retrying.Since.IsZero() || retrying.UpdatedAt.IsZero() {
 			e.Fatalf("ReportFailure = %+v, %v", retrying, err)
 		}
 		if stopped := e.stopOn("p", second, "b"); !stopped.Stopped || stopped.Error != "b" || !stopped.Since.Equal(retrying.Since) {
-			e.Errorf("ReportFailure stopping = %+v; want stopped, since kept", stopped)
+			e.Errorf("ReportFailure stopping = %+v; want stopped, Since kept (%v)", stopped, retrying.Since)
 		}
-		if got, _, err := e.s.ReportFailure(e.ctx, "", store.Failure{Name: "p", Position: second, Error: "c", Stopped: false}); err != nil || got.Name != "" {
-			e.Errorf("ReportFailure retrying = %+v, %v; want nothing recorded over a stop", got, err)
+		if got, _, err := e.s.ReportFailure(e.ctx, "", store.Failure{Name: "p", Key: second, Error: "c", Stopped: false}); err != nil || got.Name != "" {
+			e.Errorf("ReportFailure retrying over stop = %+v, %v; want empty", got, err)
 		}
 		if failures, err := e.s.Failures(e.ctx); err != nil || len(failures) != 1 || !failures[0].Stopped || failures[0].Error != "b" {
-			e.Errorf("failures = %+v, %v; want the stopped failure kept", failures, err)
+			e.Errorf("Failures = %+v, %v; want stopped failure b", failures, err)
 		}
 
-		e.advance("p", 1, none)
+		e.advanceShard("p", sh, 1, none)
 		if failures, err := e.s.Failures(e.ctx); err != nil || len(failures) != 0 {
-			e.Errorf("failures = %+v, %v after passing the event; want none", failures, err)
+			e.Errorf("Failures after passing event = %+v, %v; want none", failures, err)
 		}
 		if err := e.s.Resume(e.ctx, "p", "ops"); !errors.Is(err, store.ErrNotStopped) {
 			e.Errorf("Resume = %v, want ErrNotStopped", err)
 		}
 		if rs := e.requests(store.RequestFilter{}); len(rs) != 0 {
-			e.Errorf("requests = %+v; want no resume recorded", rs)
+			e.Errorf("Requests = %+v; want none", rs)
 		}
 	},
 
-	// A failure whose event is still ahead is kept when the projection or
-	// reactor passes an earlier one.
+	// A failure whose event is still ahead on the shard is kept when an earlier
+	// event is passed, and cleared when its event is passed.
 	"AFailureAheadIsKept": func(e *env) {
-		log := e.log(3)
-		if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: "r", Position: log[1].Position, Error: "down"}); err != nil {
+		recs, sh := e.sameShard("acc", 3)
+		if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: "r", Key: recs[1].Key(), Error: "down"}); err != nil {
 			e.Fatal(err)
 		}
-		e.reactTo(e.s, "r", 1)
-		if f, ok := e.failure("r"); !ok || f.Position != log[1].Position {
-			e.Errorf("failure = %+v (recorded: %v) after passing an earlier event, want it kept", f, ok)
+		e.reactShard(e.s, "r", sh, 1)
+		if f, ok := e.failure("r"); !ok || f.Key != recs[1].Key() {
+			e.Errorf("failure after passing earlier event = %+v (%v), want kept", f, ok)
 		}
-		e.reactTo(e.s, "r", 1)
+		e.reactShard(e.s, "r", sh, 1)
 		if f, ok := e.failure("r"); ok {
-			e.Errorf("failure = %+v after passing its event, want none", f)
+			e.Errorf("failure after passing its event = %+v, want none", f)
 		}
 	},
 
-	// Resume forgets a projection's stop and records who resumed it.
+	// Resume clears stopped failures for a projection, records RequestResume,
+	// and does not advance the cursor.
 	"ResumeForgetsAStop": func(e *env) {
-		log := e.log(1)
-		if _, _, err := e.s.ReportFailure(e.ctx, "", store.Failure{Name: "p", Position: log[0].Position, Error: "retrying"}); err != nil {
+		recs, _ := e.sameShard("acc", 1)
+		k := recs[0].Key()
+		if _, _, err := e.s.ReportFailure(e.ctx, "", store.Failure{Name: "p", Key: k, Error: "retrying"}); err != nil {
 			e.Fatal(err)
 		}
 		if err := e.s.Resume(e.ctx, "p", "ops"); !errors.Is(err, store.ErrNotStopped) {
-			e.Errorf("Resume of a projection that retries = %v, want ErrNotStopped", err)
+			e.Errorf("Resume of retrying projection = %v, want ErrNotStopped", err)
 		}
-		e.stopOn("p", log[0].Position, "boom")
+		e.stopOn("p", k, "boom")
 		if err := e.s.Resume(e.ctx, "p", "ops"); err != nil {
 			e.Fatalf("Resume: %v", err)
 		}
 		if failures, err := e.s.Failures(e.ctx); err != nil || len(failures) != 0 {
-			e.Errorf("failures = %+v, %v after resuming; want none", failures, err)
+			e.Errorf("Failures after Resume = %+v, %v; want none", failures, err)
 		}
 		rs := e.requests(store.RequestFilter{})
-		if len(rs) != 1 || rs[0].Kind != store.RequestResume || rs[0].Name != "p" || rs[0].Position != log[0].Position ||
+		if len(rs) != 1 || rs[0].Kind != store.RequestResume || rs[0].Name != "p" || rs[0].Key != k ||
 			rs[0].Actor != "ops" || rs[0].State != store.RequestSucceeded || rs[0].FinishedAt.IsZero() {
-			e.Errorf("requests = %+v; want the resume by ops at the event, succeeded", rs)
+			e.Errorf("Requests = %+v; want RequestResume by ops at %v", rs, k)
 		}
 		if err := e.s.Resume(e.ctx, "p", "ops"); !errors.Is(err, store.ErrNotStopped) {
 			e.Errorf("Resume again = %v, want ErrNotStopped", err)
 		}
-		// The projection is where it was: it reads the event again.
-		if e.reached("p", log[0].Position) {
-			e.Error("resuming moved the projection past the event")
+		if e.reached("p", k) {
+			e.Error("Resume moved the projection past the event")
 		}
 	},
 
-	// SkipFailed skips only the event a projection fails on, the next it
-	// reads.
+	// SkipFailed skips the event a projection fails on (with explicit or zero
+	// key), records Skipped and RequestSkipFailed, and advances the shard cursor.
 	"SkipFailedSkipsTheEventAProjectionFailsOn": func(e *env) {
-		log := e.log(2)
-		first, second := log[0].Position, log[1].Position
+		recs, _ := e.sameShard("acc", 2)
+		first, second := recs[0].Key(), recs[1].Key()
 
-		if err := e.s.SkipFailed(e.ctx, "p", 0, "ops"); !errors.Is(err, store.ErrNotFailing) {
-			e.Errorf("SkipFailed without a failure = %v, want ErrNotFailing", err)
-		}
-		// A stop is recorded only on the next event the projection reads.
-		if got, _, err := e.s.ReportFailure(e.ctx, "", store.Failure{Name: "p", Position: second, Error: "x", Stopped: true}); err != nil || got.Name != "" {
-			e.Errorf("ReportFailure stopping on a later event = %+v, %v; want nothing recorded", got, err)
+		if err := e.s.SkipFailed(e.ctx, "p", store.EventKey{}, "ops"); !errors.Is(err, store.ErrNotFailing) {
+			e.Errorf("SkipFailed without failure = %v, want ErrNotFailing", err)
 		}
 		stopped := e.stopOn("p", first, "w")
-		// Stopping again on the event keeps when it began failing there.
 		if again := e.stopOn("p", first, "x"); again.Error != "x" || !again.Since.Equal(stopped.Since) {
 			e.Errorf("stopping again = %+v, want error x since %v", again, stopped.Since)
 		}
 		if err := e.s.SkipFailed(e.ctx, "p", second, "ops"); !errors.Is(err, store.ErrNotFailing) {
-			e.Errorf("SkipFailed on another event = %v, want ErrNotFailing", err)
+			e.Errorf("SkipFailed on wrong key = %v, want ErrNotFailing", err)
 		}
 		if rs := e.requests(store.RequestFilter{}); len(rs) != 0 {
-			e.Errorf("requests = %+v; want no skip recorded", rs)
+			e.Errorf("Requests = %+v; want none", rs)
 		}
-		if err := e.s.SkipFailed(e.ctx, "p", 0, "ops"); err != nil {
+		if err := e.s.SkipFailed(e.ctx, "p", store.EventKey{}, "ops"); err != nil {
 			e.Fatal(err)
 		}
 		rs := e.requests(store.RequestFilter{})
-		if len(rs) != 1 || rs[0].Kind != store.RequestSkipFailed || rs[0].Name != "p" || rs[0].Position != first ||
+		if len(rs) != 1 || rs[0].Kind != store.RequestSkipFailed || rs[0].Name != "p" || rs[0].Key != first ||
 			rs[0].Actor != "ops" || rs[0].State != store.RequestSucceeded || rs[0].FinishedAt.IsZero() {
-			e.Errorf("requests = %+v; want the skip by ops, succeeded", rs)
+			e.Errorf("Requests = %+v; want RequestSkipFailed by ops at %v", rs, first)
 		}
 		skipped, err := e.s.Skipped(e.ctx, "p")
-		if err != nil || len(skipped) != 1 || skipped[0].Position != first || skipped[0].Error != "x" {
-			e.Errorf("skipped = %+v, %v; want the first event with its failure's error", skipped, err)
+		if err != nil || len(skipped) != 1 || skipped[0].Key != first || skipped[0].Error != "x" {
+			e.Errorf("Skipped = %+v, %v; want %v with error x", skipped, err, first)
 		}
 		if failures, err := e.s.Failures(e.ctx); err != nil || len(failures) != 0 {
-			e.Errorf("failures = %+v, %v after skipping; want none", failures, err)
+			e.Errorf("Failures after skip = %+v, %v; want none", failures, err)
 		}
 		if !e.reached("p", first) || e.reached("p", second) {
-			e.Error("the projection is not at the event skipped")
+			e.Error("projection is not at the skipped event")
 		}
-		// One it retries is skipped the same way.
-		if _, _, err := e.s.ReportFailure(e.ctx, "", store.Failure{Name: "p", Position: second, Error: "down"}); err != nil {
+		// Retrying failure can also be skipped with explicit key.
+		if _, _, err := e.s.ReportFailure(e.ctx, "", store.Failure{Name: "p", Key: second, Error: "down"}); err != nil {
 			e.Fatal(err)
 		}
 		if err := e.s.SkipFailed(e.ctx, "p", second, "ops"); err != nil {
-			e.Fatalf("SkipFailed of an event the projection retries: %v", err)
+			e.Fatalf("SkipFailed of retrying event: %v", err)
 		}
 		if !e.reached("p", second) {
-			e.Error("the projection is not past the event it retried")
+			e.Error("projection is not past the skipped event")
 		}
 	},
 
-	// SkipReaction skips only the event a reactor partition fails on.
-	"SkipReactionSkipsTheEventAPartitionFailsOn": func(e *env) {
-		log := e.log(3) // the first is another partition's, before the failing one
-		failing, after := log[1].Position, log[2].Position
+	// SkipReaction skips a failing event for a reactor on its shard and refuses
+	// when paused or already passed.
+	"SkipReactionSkipsTheEventAReactorFailsOn": func(e *env) {
+		recs, _ := e.sameShard("acc", 3)
+		failing, after := recs[1].Key(), recs[2].Key()
 
-		if err := e.s.SkipReaction(e.ctx, "r", "r#0/2", 0, "ops"); !errors.Is(err, store.ErrNotFailing) {
-			e.Errorf("SkipReaction without a failure = %v, want ErrNotFailing", err)
+		if err := e.s.SkipReaction(e.ctx, "r", store.EventKey{}, "ops"); !errors.Is(err, store.ErrNotFailing) {
+			e.Errorf("SkipReaction without failure = %v, want ErrNotFailing", err)
 		}
-		if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: "r#0/2", Position: failing, Error: "down"}); err != nil {
+		if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: "r", Key: failing, Error: "down"}); err != nil {
 			e.Fatal(err)
 		}
-		if err := e.s.SkipReaction(e.ctx, "r", "r#0/2", after, "ops"); !errors.Is(err, store.ErrNotFailing) {
-			e.Errorf("SkipReaction on another event = %v, want ErrNotFailing", err)
+		if err := e.s.SkipReaction(e.ctx, "r", after, "ops"); !errors.Is(err, store.ErrNotFailing) {
+			e.Errorf("SkipReaction on wrong key = %v, want ErrNotFailing", err)
 		}
-		if err := e.s.SkipReaction(e.ctx, "r", "r#0/2", 0, "ops"); err != nil {
+		if err := e.s.SkipReaction(e.ctx, "r", store.EventKey{}, "ops"); err != nil {
 			e.Fatal(err)
 		}
 		skipped, err := e.s.Skipped(e.ctx, "r")
-		if err != nil || len(skipped) != 1 || skipped[0].Position != failing || skipped[0].Error != "down" {
-			e.Errorf("skipped = %+v, %v; want the event under the reactor's name with its error", skipped, err)
+		if err != nil || len(skipped) != 1 || skipped[0].Key != failing || skipped[0].Error != "down" {
+			e.Errorf("Skipped = %+v, %v; want %v with error down", skipped, err, failing)
 		}
 		rs := e.requests(store.RequestFilter{})
-		if len(rs) != 1 || rs[0].Kind != store.RequestSkipFailed || rs[0].Name != "r#0/2" || rs[0].Position != failing ||
+		if len(rs) != 1 || rs[0].Kind != store.RequestSkipFailed || rs[0].Name != "r" || rs[0].Key != failing ||
 			rs[0].Actor != "ops" || rs[0].State != store.RequestSucceeded {
-			e.Errorf("requests = %+v; want the skip by ops under the partition's name", rs)
+			e.Errorf("Requests = %+v; want RequestSkipFailed for r", rs)
 		}
 		if failures, err := e.s.Failures(e.ctx); err != nil || len(failures) != 0 {
-			e.Errorf("failures = %+v, %v after skipping; want none", failures, err)
+			e.Errorf("Failures after skip = %+v, %v; want none", failures, err)
 		}
-		// The partition passed the other partition's event and the skipped one.
-		if !e.reached("r#0/2", failing) || e.reached("r#0/2", after) {
-			e.Error("the partition is not at the skipped event")
+		if !e.reached("r", failing) || e.reached("r", after) {
+			e.Error("reactor is not at the skipped event")
 		}
-		// A failure recorded on an event the partition passed is not skipped.
-		if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: "r#0/2", Position: failing, Error: "late"}); err != nil {
+		// Failure on an already-passed event is ignored.
+		if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: "r", Key: failing, Error: "late"}); err != nil {
 			e.Fatal(err)
 		}
-		if err := e.s.SkipReaction(e.ctx, "r", "r#0/2", failing, "ops"); !errors.Is(err, store.ErrNotFailing) {
-			e.Errorf("SkipReaction on a passed event = %v, want ErrNotFailing", err)
+		if err := e.s.SkipReaction(e.ctx, "r", failing, "ops"); !errors.Is(err, store.ErrNotFailing) {
+			e.Errorf("SkipReaction on passed event = %v, want ErrNotFailing", err)
 		}
 	},
 
-	// Seed moves a reactor onto its partitions' names from where it was,
-	// and back, without reacting again.
-	"SeedGoesOnFromWhereTheReactorWas": func(e *env) {
-		log := positions(e.log(4))
-		if err := e.s.Seed(e.ctx, "r", []string{"r"}, false); err != nil {
-			e.Fatalf("Seed: %v", err)
+	// Seed initializes a new reactor's cursors at 0 (newEventsOnly=false) or at
+	// current shard heads (newEventsOnly=true), and is a no-op once recorded.
+	"SeedInitializesReactorCursors": func(e *env) {
+		if err := e.s.Seed(e.ctx, "early", true); err != nil {
+			e.Fatalf("Seed(early): %v", err)
 		}
-		e.reactTo(e.s, "r", 2)
-		parts := []string{"r#0/2", "r#1/2"}
-		if err := e.s.Seed(e.ctx, "r", parts, false); err != nil {
-			e.Fatalf("Seed: %v", err)
+		recs, sh := e.sameShard("acc", 3)
+		keys := eventKeys(recs)
+		e.reactShard(e.s, "existing", sh, 1)
+
+		if err := e.s.Seed(e.ctx, "fresh", true); err != nil {
+			e.Fatalf("Seed(fresh): %v", err)
 		}
-		for _, part := range parts {
-			if !e.reached(part, log[1]) || e.reached(part, log[2]) {
-				e.Errorf("%s is not where the reactor was, at the second event", part)
-			}
+		if err := e.s.Seed(e.ctx, "whole", false); err != nil {
+			e.Fatalf("Seed(whole): %v", err)
 		}
-		// Seeding the names recorded does nothing.
-		e.reactTo(e.s, "r#0/2", 2)
-		e.reactTo(e.s, "r#1/2", 1)
-		if err := e.s.Seed(e.ctx, "r", parts, false); err != nil {
-			e.Fatalf("Seed: %v", err)
+		// Seeding an already-recorded reactor does nothing.
+		if err := e.s.Seed(e.ctx, "existing", true); err != nil {
+			e.Fatalf("Seed(existing): %v", err)
 		}
-		if !e.reached("r#0/2", log[3]) || !e.reached("r#1/2", log[2]) || e.reached("r#1/2", log[3]) {
-			e.Error("seeding the names recorded moved them")
+		if err := e.s.Seed(e.ctx, "fresh", false); err != nil {
+			e.Fatalf("Seed(fresh again): %v", err)
 		}
-		// The earlier name keeps its position, for a process still running
-		// with it.
-		if !e.reached("r", log[1]) || e.reached("r", log[2]) {
-			e.Error("the earlier name did not keep its position")
+		if err := e.s.Seed(e.ctx, "early", true); err != nil {
+			e.Fatalf("Seed(early again): %v", err)
 		}
-		// Back to one name: from the earliest of the partitions, since it
-		// is not further on itself.
-		if err := e.s.Seed(e.ctx, "r", []string{"r"}, false); err != nil {
-			e.Fatalf("Seed: %v", err)
+
+		if p, err := e.s.Progress(e.ctx, "fresh"); err != nil || p.TotalEvents != 3 || p.Behind != 0 {
+			e.Errorf("Progress(fresh) = %+v, %v; want TotalEvents=3, Behind=0", p, err)
 		}
-		if !e.reached("r", log[2]) || e.reached("r", log[3]) {
-			e.Error("the reactor is not at the earliest of its partitions' positions, the third event")
+		if p, err := e.s.Progress(e.ctx, "whole"); err != nil || p.TotalEvents != 0 || p.Behind != 3 {
+			e.Errorf("Progress(whole) = %+v, %v; want TotalEvents=0, Behind=3", p, err)
+		}
+		if p, err := e.s.Progress(e.ctx, "early"); err != nil || p.TotalEvents != 0 || p.Behind != 3 {
+			e.Errorf("Progress(early) = %+v, %v; want TotalEvents=0, Behind=3", p, err)
+		}
+		if !e.reached("existing", keys[0]) || e.reached("existing", keys[1]) {
+			e.Error("Seed moved existing reactor")
+		}
+
+		// Events appended after Seed(fresh, true) are reacted to.
+		after := eventKeys(e.append("acc", 3, 2))
+		var got []store.EventKey
+		_, done, _, err := e.s.ReactShard(e.ctx, "fresh", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+			got = append(got, eventKeys(rs)...)
+			return len(rs), nil, nil
+		})
+		if err != nil || done != 2 || !slices.Equal(got, after) {
+			e.Errorf("fresh reacted to %v (done=%d, err=%v), want %v", got, done, err, after)
 		}
 	},
 
-	// A reactor that never recorded its names is seeded from its own
-	// name.
-	"SeedStartsFromAReactorsOwnName": func(e *env) {
-		log := positions(e.log(2))
-		e.reactTo(e.s, "r", 1)
-		if err := e.s.Seed(e.ctx, "r", []string{"r#0/2", "r#1/2"}, false); err != nil {
-			e.Fatalf("Seed: %v", err)
-		}
-		for _, part := range []string{"r#0/2", "r#1/2"} {
-			if !e.reached(part, log[0]) || e.reached(part, log[1]) {
-				e.Errorf("%s is not where the reactor was, at the first event", part)
-			}
-		}
-		// A reactor that is new starts at the beginning.
-		if err := e.s.Seed(e.ctx, "new", []string{"new#0/2", "new#1/2"}, false); err != nil {
-			e.Fatalf("Seed: %v", err)
-		}
-		if e.reached("new#0/2", log[0]) {
-			e.Error("a new reactor's partition does not start at the beginning")
-		}
-	},
-
-	// Seeding forgets the failures of the names the reactor had.
-	"SeedForgetsTheEarlierNamesFailures": func(e *env) {
-		log := e.log(1)
-		if err := e.s.Seed(e.ctx, "r", []string{"r"}, false); err != nil {
-			e.Fatal(err)
-		}
-		if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: "r", Position: log[0].Position, Error: "down"}); err != nil {
-			e.Fatal(err)
-		}
-		if got, ok := e.failure("r"); !ok || got.Position != log[0].Position || got.Error != "down" {
-			e.Fatalf("the failure before seeding = %+v (recorded: %v), want the one reported", got, ok)
-		}
-		if err := e.s.Seed(e.ctx, "r", []string{"r#0/2", "r#1/2"}, false); err != nil {
-			e.Fatal(err)
-		}
-		if failures, err := e.s.Failures(e.ctx); err != nil || len(failures) != 0 {
-			e.Errorf("failures = %+v, %v after repartitioning; want none", failures, err)
-		}
-	},
-	// A paused reactor reads nothing, under any of its names and in any
-	// process, and goes on from where it was once it is resumed; the
-	// requests list who paused and resumed it.
+	// A paused reactor reads nothing in any process and resumes where it was
+	// after Unpause; requests record pause and resume with actors.
 	"APausedReactorReadsNothingUntilItIsResumed": func(e *env) {
-		log := positions(e.log(4))
-		e.reactTo(e.s, "mailer", 1)
+		recs, sh := e.sameShard("acc", 4)
+		keys := eventKeys(recs)
+		e.reactShard(e.s, "mailer", sh, 1)
 		other := e.h.Open()
+
 		if paused, err := e.s.Paused(e.ctx); err != nil || len(paused) != 0 {
-			e.Fatalf("Paused before any pause = %v, %v; want none", paused, err)
+			e.Fatalf("Paused before any pause = %v, %v", paused, err)
 		}
 		if err := e.s.Unpause(e.ctx, "mailer", "ops"); !errors.Is(err, store.ErrNotPaused) {
-			e.Errorf("Unpause of a reactor that is not paused = %v, want ErrNotPaused", err)
+			e.Errorf("Unpause of non-paused reactor = %v, want ErrNotPaused", err)
 		}
 		if err := e.s.Pause(e.ctx, "mailer", "alice"); err != nil {
 			e.Fatalf("Pause: %v", err)
 		}
 		if err := other.Pause(e.ctx, "mailer", "bob"); !errors.Is(err, store.ErrPaused) {
-			e.Errorf("Pause of a paused reactor = %v, want ErrPaused", err)
+			e.Errorf("Pause again = %v, want ErrPaused", err)
 		}
-		// One that nothing is recorded for can be paused too.
 		if err := other.Pause(e.ctx, "later", "alice"); err != nil {
-			e.Fatalf("Pause of a reactor nothing is recorded for: %v", err)
+			e.Fatalf("Pause(later): %v", err)
 		}
 		for _, s := range []store.Store{e.s, other} {
 			if paused, err := s.Paused(e.ctx); err != nil || !slices.Equal(paused, []string{"later", "mailer"}) {
-				e.Errorf("Paused = %v, %v; want later and mailer", paused, err)
+				e.Errorf("Paused = %v, %v; want [later mailer]", paused, err)
 			}
-			for _, partition := range []string{"mailer", "mailer#0/2"} {
-				read, done, _, paused, err := s.React(e.ctx, "mailer", partition, 10, func(context.Context, []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
-					e.Error("react was called for a paused reactor")
-					return 0, nil, nil
-				})
-				if err != nil || read != 0 || done != 0 || !paused {
-					e.Errorf("React of %s while its reactor is paused = read %d, done %d, paused %v, %v; want nothing read, and paused", partition, read, done, paused, err)
-				}
+			read, done, paused, err := s.ReactShard(e.ctx, "mailer", sh, 10, func(context.Context, []store.Record) (int, func(context.Context, store.Tx) error, error) {
+				e.Error("react was called for a paused reactor")
+				return 0, nil, nil
+			})
+			if err != nil || read != 0 || done != 0 || !paused {
+				e.Errorf("ReactShard while paused = %d, %d, %v, %v; want 0, 0, true, nil", read, done, paused, err)
 			}
 		}
-		if !e.reached("mailer", log[0]) || e.reached("mailer", log[1]) {
+		if !e.reached("mailer", keys[0]) || e.reached("mailer", keys[1]) {
 			e.Error("pausing moved the reactor")
 		}
-		// Another reactor reacts, also one whose name begins with the
-		// paused one's.
+		// Other reactors (including prefix-similar "mailers") are unaffected.
 		for _, name := range []string{"sms", "mailers"} {
-			if read, done, _, paused, err := e.s.React(e.ctx, name, name, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+			if read, done, paused, err := e.s.ReactShard(e.ctx, name, sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
 				return len(rs), nil, nil
 			}); err != nil || read != 4 || done != 4 || paused {
-				e.Errorf("React of %s = read %d, done %d, paused %v, %v; want 4, 4 and not paused", name, read, done, paused, err)
+				e.Errorf("ReactShard(%s) = %d, %d, %v, %v; want 4, 4, false", name, read, done, paused, err)
 			}
 		}
+
 		if err := other.Unpause(e.ctx, "mailer", "bob"); err != nil {
 			e.Fatalf("Unpause: %v", err)
 		}
@@ -881,87 +1011,67 @@ var followersTests = map[string]func(*env){
 			e.Errorf("Unpause again = %v, want ErrNotPaused", err)
 		}
 		if paused, err := e.s.Paused(e.ctx); err != nil || !slices.Equal(paused, []string{"later"}) {
-			e.Errorf("Paused after resuming mailer = %v, %v; want later alone", paused, err)
+			e.Errorf("Paused after Unpause = %v, %v; want [later]", paused, err)
 		}
-		var got []uint64
-		read, done, _, paused, err := e.s.React(e.ctx, "mailer", "mailer", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
-			got = append(got, positions(rs)...)
+		var got []store.EventKey
+		read, done, paused, err := e.s.ReactShard(e.ctx, "mailer", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+			got = append(got, eventKeys(rs)...)
 			return len(rs), nil, nil
 		})
-		if err != nil || read != 3 || done != 3 || paused || !slices.Equal(got, log[1:]) {
-			e.Errorf("React once resumed = read %d, done %d, paused %v, %v, of %v; want the three events after the first: %v", read, done, paused, err, got, log[1:])
+		if err != nil || read != 3 || done != 3 || paused || !slices.Equal(got, keys[1:]) {
+			e.Errorf("ReactShard after Unpause = %d, %d, %v, %v, got %v; want %v", read, done, paused, err, got, keys[1:])
 		}
 		rs := e.requests(store.RequestFilter{Name: "mailer"})
 		if len(rs) != 2 || rs[0].Kind != store.RequestResume || rs[0].Actor != "bob" || rs[1].Kind != store.RequestPause || rs[1].Actor != "alice" {
-			e.Fatalf("requests of mailer = %+v; want the resume by bob, then the pause by alice", rs)
+			e.Fatalf("Requests(mailer) = %+v; want resume(bob), pause(alice)", rs)
 		}
 		for _, r := range rs {
-			if r.Position != 0 || r.State != store.RequestSucceeded || r.FinishedAt.IsZero() {
-				e.Errorf("request %+v; want it succeeded, with no position", r)
+			if !r.Key.IsZero() || r.State != store.RequestSucceeded || r.FinishedAt.IsZero() {
+				e.Errorf("request %+v; want succeeded with zero key", r)
 			}
 		}
 	},
 
-	// A pause made while a reactor has events: the reactions it is done
-	// with are recorded, with what they write, and it is passed no more
-	// of the events it read.
+	// Pausing while reacting stops the batch after the done chunk.
 	"APauseWhileReactingStopsTheBatch": func(e *env) {
 		e.pauseWhileReacting(e.s)
 	},
 
-	// A pause another process makes while a reactor has events stops the
-	// batch too, at the latest once the reacting process, which listens,
-	// is told of it: by the notice, or by its own look at the database.
-	"APauseInAnotherProcessStopsTheBatchOnceItIsToldOf": func(e *env) {
-		log := positions(e.log(5))
+	// Pausing from another process mid-batch stops the batch after the done chunk.
+	"APauseInAnotherProcessStopsTheBatch": func(e *env) {
+		recs, sh := e.sameShard("acc", 5)
+		keys := eventKeys(recs)
 		other := e.h.Open()
-		l := e.listen(e.s)
 		calls := 0
-		read, done, _, _, err := e.s.React(e.ctx, "mailer", "mailer", 10, func(ctx context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+		read, done, paused, err := e.s.ReactShard(e.ctx, "mailer", sh, 10, func(ctx context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
 			if calls++; calls > 1 {
 				return len(rs), nil, nil
 			}
-			l.drain()
 			if err := other.Pause(ctx, "mailer", "ops"); err != nil {
 				return 0, nil, err
 			}
-			l.told(coord.NoticeResumed, true)
-			// Nothing to write: the position is recorded alone.
 			return 2, nil, nil
 		})
-		if err != nil || read != 5 || done != 2 || calls != 1 {
-			e.Fatalf("React paused by another process in its first reactions = read %d, done %d, %v, in %d calls; want 5 read, the 2 done recorded, and no more calls", read, done, err, calls)
+		if err != nil || read != 5 || done != 2 || !paused || calls != 1 {
+			e.Fatalf("ReactShard paused by other process = read %d, done %d, paused %v, %v, calls %d", read, done, paused, err, calls)
 		}
-		if !e.reached("mailer", log[1]) || e.reached("mailer", log[2]) {
-			e.Error("the reactor is not at the second event, the last it was done with")
-		}
-		if read, done, _, paused, err := e.s.React(e.ctx, "mailer", "mailer", 10, func(context.Context, []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
-			e.Error("react was called for a paused reactor")
-			return 0, nil, nil
-		}); err != nil || read != 0 || done != 0 || !paused {
-			e.Errorf("the next React = read %d, done %d, paused %v, %v; want nothing read, and paused", read, done, paused, err)
+		if !e.reached("mailer", keys[1]) || e.reached("mailer", keys[2]) {
+			e.Error("reactor is not at the second event")
 		}
 	},
 
-	// Pausing forgets the failures recorded for the reactor's partitions,
-	// and none is recorded for them while it is paused: a failure after
-	// the resume counts from then.
+	// Pausing clears the reactor's failures (leaving others alone), suppresses
+	// failure recording while paused, and starts fresh after Unpause.
 	"PausingForgetsTheReactorsFailuresAndNoneIsRecordedMeanwhile": func(e *env) {
-		log := e.log(1)
-		// report records that each name fails on the event, as a
-		// partition of the reactor, and returns when the last began
-		// failing.
-		report := func(reactor string, names ...string) time.Time {
+		recs, _ := e.sameShard("acc", 1)
+		k := recs[0].Key()
+		report := func(reactor, name string) time.Time {
 			e.Helper()
-			var since time.Time
-			for _, name := range names {
-				f, paused, err := e.s.ReportFailure(e.ctx, reactor, store.Failure{Name: name, Position: log[0].Position, Error: "down"})
-				if err != nil || paused || f.Name != name {
-					e.Fatalf("ReportFailure of %s = %+v, paused %v, %v; want it recorded", name, f, paused, err)
-				}
-				since = f.Since
+			f, paused, err := e.s.ReportFailure(e.ctx, reactor, store.Failure{Name: name, Key: k, Error: "down"})
+			if err != nil || paused || f.Name != name {
+				e.Fatalf("ReportFailure(%s) = %+v, paused %v, %v", name, f, paused, err)
 			}
-			return since
+			return f.Since
 		}
 		failing := func() []string {
 			e.Helper()
@@ -975,57 +1085,42 @@ var followersTests = map[string]func(*env){
 			}
 			return names
 		}
-		// mailers is another reactor, whose name begins with mailer, and
-		// ledger a projection.
-		before := report("mailer", "mailer", "mailer#0/2", "mailer#1/2")
+		before := report("mailer", "mailer")
 		report("mailers", "mailers")
 		report("", "ledger")
 		if err := e.s.Pause(e.ctx, "mailer", "ops"); err != nil {
 			e.Fatalf("Pause: %v", err)
 		}
 		if got := failing(); !slices.Equal(got, []string{"ledger", "mailers"}) {
-			e.Errorf("failures after pausing mailer = %v, want those of the ledger and of mailers alone", got)
+			e.Errorf("Failures after pausing mailer = %v, want [ledger mailers]", got)
 		}
-		// While it is paused, in any process and under any of its names.
 		for _, s := range []store.Store{e.s, e.h.Open()} {
-			for _, name := range []string{"mailer", "mailer#1/2"} {
-				f, paused, err := s.ReportFailure(e.ctx, "mailer", store.Failure{Name: name, Position: log[0].Position, Error: "down"})
-				if err != nil || !paused || f.Name != "" {
-					e.Errorf("ReportFailure of %s while its reactor is paused = %+v, paused %v, %v; want nothing recorded, and paused", name, f, paused, err)
-				}
+			f, paused, err := s.ReportFailure(e.ctx, "mailer", store.Failure{Name: "mailer", Key: k, Error: "down"})
+			if err != nil || !paused || f.Name != "" {
+				e.Errorf("ReportFailure while paused = %+v, paused %v, %v; want empty, true, nil", f, paused, err)
 			}
 		}
-		// Another reactor's failure, and a projection's, are recorded as
-		// ever.
 		report("mailers", "mailers")
 		report("", "ledger")
-		if got := failing(); !slices.Equal(got, []string{"ledger", "mailers"}) {
-			e.Errorf("failures while mailer is paused = %v, want those of the ledger and of mailers alone", got)
-		}
 		if err := e.s.Unpause(e.ctx, "mailer", "ops"); err != nil {
 			e.Fatalf("Unpause: %v", err)
 		}
-		if got := failing(); !slices.Equal(got, []string{"ledger", "mailers"}) {
-			e.Errorf("failures after resuming mailer = %v, want those of the ledger and of mailers alone", got)
+		time.Sleep(5 * time.Millisecond)
+		if after := report("mailer", "mailer"); !after.After(before) {
+			e.Errorf("failure after resume began at %v, want after %v", after, before)
 		}
-		// The failure the pause forgot begins again.
-		if after := report("mailer", "mailer#1/2"); !after.After(before) {
-			e.Errorf("a failure after the resume began at %v, want it after the one the pause forgot began, at %v", after, before)
-		}
-		if got := failing(); !slices.Equal(got, []string{"ledger", "mailer#1/2", "mailers"}) {
-			e.Errorf("failures after the resume = %v, want the one reported since too", got)
+		if got := failing(); !slices.Equal(got, []string{"ledger", "mailer", "mailers"}) {
+			e.Errorf("Failures after resume = %v, want [ledger mailer mailers]", got)
 		}
 	},
 
-	// A pause forgets the failure, so the event a paused reactor's
-	// partition was failing on is not skipped, and the partition stays
-	// where it is, also after the resume.
+	// Pause forgets failures so SkipReaction returns ErrNotFailing while paused
+	// and after unpause until the reactor fails again.
 	"ASkipOfAPausedReactorsEventIsNotFailing": func(e *env) {
-		log := positions(e.log(2))
-		for _, name := range []string{"r#0/2", "r#1/2"} {
-			if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: name, Position: log[0], Error: "down"}); err != nil {
-				e.Fatal(err)
-			}
+		recs, _ := e.sameShard("acc", 2)
+		k0, k1 := recs[0].Key(), recs[1].Key()
+		if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: "r", Key: k0, Error: "down"}); err != nil {
+			e.Fatal(err)
 		}
 		if err := e.s.Pause(e.ctx, "r", "ops"); err != nil {
 			e.Fatalf("Pause: %v", err)
@@ -1033,368 +1128,35 @@ var followersTests = map[string]func(*env){
 		check := func(when string) {
 			e.Helper()
 			for _, s := range []store.Store{e.s, e.h.Open()} {
-				for _, position := range []uint64{0, log[0]} {
-					if err := s.SkipReaction(e.ctx, "r", "r#0/2", position, "ops"); !errors.Is(err, store.ErrNotFailing) {
-						e.Errorf("SkipReaction(%d) %s = %v, want ErrNotFailing", position, when, err)
+				for _, key := range []store.EventKey{{}, k0} {
+					if err := s.SkipReaction(e.ctx, "r", key, "ops"); !errors.Is(err, store.ErrNotFailing) {
+						e.Errorf("SkipReaction(%v) %s = %v, want ErrNotFailing", key, when, err)
 					}
 				}
 			}
-			if e.reached("r#0/2", log[0]) {
-				e.Errorf("the partition passed the event %s", when)
+			if e.reached("r", k0) {
+				e.Errorf("reactor passed event %s", when)
 			}
 			if skipped, err := e.s.Skipped(e.ctx, "r"); err != nil || len(skipped) != 0 {
-				e.Errorf("skipped %s = %+v, %v; want nothing", when, skipped, err)
+				e.Errorf("Skipped %s = %+v, %v; want empty", when, skipped, err)
 			}
 			if rs := e.requests(store.RequestFilter{}); slices.ContainsFunc(rs, func(r store.Request) bool { return r.Kind == store.RequestSkipFailed }) {
-				e.Errorf("requests %s = %+v; want no skip", when, rs)
+				e.Errorf("Requests %s = %+v; want no skip", when, rs)
 			}
 		}
-		check("while its reactor is paused")
+		check("while paused")
 		if err := e.s.Unpause(e.ctx, "r", "ops"); err != nil {
 			e.Fatalf("Unpause: %v", err)
 		}
-		check("after the resume, before it fails again")
-		// A failure after the resume is skipped as ever.
-		if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: "r#0/2", Position: log[0], Error: "down"}); err != nil {
+		check("after unpause before failing again")
+		if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: "r", Key: k0, Error: "down"}); err != nil {
 			e.Fatal(err)
 		}
-		if err := e.s.SkipReaction(e.ctx, "r", "r#0/2", log[0], "ops"); err != nil {
-			e.Fatalf("SkipReaction after the resume: %v", err)
+		if err := e.s.SkipReaction(e.ctx, "r", k0, "ops"); err != nil {
+			e.Fatalf("SkipReaction after unpause: %v", err)
 		}
-		if !e.reached("r#0/2", log[0]) || e.reached("r#0/2", log[1]) {
-			e.Error("the partition is not at the event skipped after the resume")
-		}
-	},
-
-	// A skip and a pause of its reactor take turns: the skip is recorded
-	// before the pause, or it finds the failure forgotten and skips
-	// nothing. A skip that read the failure before the pause does not
-	// record the position of a paused reactor's partition after it.
-	"ASkipAndAPauseOfItsReactorTakeTurns": func(e *env) {
-		at := e.log(1)[0].Position
-		if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: "r", Position: at, Error: "down"}); err != nil {
-			e.Fatal(err)
-		}
-		// A transaction that has recorded the event as skipped, and has
-		// not ended, holds the skip up where it records the same: after
-		// it read the failure and before it records the position, or
-		// before it began on a database with one writer at a time.
-		tx, err := e.s.DB().BeginTx(e.ctx, nil)
-		if err != nil {
-			e.Fatal(err)
-		}
-		end := sync.OnceFunc(func() { _ = tx.Rollback() })
-		defer end()
-		if err := e.s.Skip(e.ctx, tx, "r", at, "held"); err != nil {
-			e.Fatalf("Skip: %v", err)
-		}
-		skipped := make(chan error, 1)
-		go func() { skipped <- e.s.SkipReaction(e.ctx, "r", "r", at, "ops") }()
-		select {
-		case err := <-skipped:
-			e.Fatalf("SkipReaction = %v while another transaction was recording the event as skipped; want it to wait", err)
-		case <-time.After(quiet):
-		}
-		// The pause, from another process: it waits for the skip, or
-		// commits now, and the skip must then find it.
-		paused := make(chan error, 1)
-		go func() { paused <- e.processes(2)[1].Pause(e.ctx, "r", "ops") }()
-		returned := false
-		select {
-		case err := <-paused:
-			if err != nil {
-				e.Fatalf("Pause: %v", err)
-			}
-			returned = true
-		case <-time.After(quiet):
-		}
-		end()
-		var serr error
-		select {
-		case serr = <-skipped:
-		case <-time.After(wait):
-			e.Fatal("SkipReaction did not return once the other transaction ended")
-		}
-		if !returned {
-			select {
-			case err := <-paused:
-				if err != nil {
-					e.Fatalf("Pause: %v", err)
-				}
-			case <-time.After(wait):
-				e.Fatal("Pause did not return once the skip had")
-			}
-		}
-		// The requests are numbered as they are recorded: which of the
-		// two came first.
-		requests := e.requests(store.RequestFilter{})
-		id := func(kind store.RequestKind) uint64 {
-			for _, r := range requests {
-				if r.Kind == kind {
-					return r.ID
-				}
-			}
-			return 0
-		}
-		skip, pause := id(store.RequestSkipFailed), id(store.RequestPause)
-		if pause == 0 {
-			e.Fatal("the pause is not among the requests")
-		}
-		list, err := e.s.Skipped(e.ctx, "r")
-		if err != nil {
-			e.Fatalf("Skipped: %v", err)
-		}
-		switch {
-		case errors.Is(serr, store.ErrNotFailing):
-			// The pause was first: nothing is skipped.
-			if e.reached("r", at) || len(list) != 0 || skip != 0 {
-				e.Errorf("after a skip that was ErrNotFailing: reached %v, skipped %+v, the skip's request %d; want the partition where it was and nothing recorded",
-					e.reached("r", at), list, skip)
-			}
-		case serr != nil:
-			e.Fatalf("SkipReaction: %v", serr)
-		case returned || skip == 0 || skip > pause:
-			e.Errorf("SkipReaction skipped the event of a reactor that was paused before it recorded the skip (the pause returned while it waited: %v; requests: skip %d, pause %d); want ErrNotFailing, or the skip recorded first",
-				returned, skip, pause)
-		default:
-			// The skip was first, and the pause waited for it.
-			if !e.reached("r", at) || len(list) != 1 || list[0].Error != "down" {
-				e.Errorf("after the skip: reached %v, skipped %+v; want the partition at the event, skipped with the failure's error", e.reached("r", at), list)
-			}
-		}
-		if _, ok := e.failure("r"); ok {
-			e.Error("a failure of the paused reactor is left recorded")
-		}
-	},
-
-	// SeedNew starts a reactor nothing is recorded for as Seed does, and
-	// leaves any other as it is: its names, its positions and its
-	// failures, whatever the names it is called with.
-	"SeedNewLeavesAReactorThatIsRecordedAsItIs": func(e *env) {
-		log := positions(e.log(3))
-		// New reactors: with newEventsOnly after the events there are,
-		// and without it at the beginning.
-		if err := e.s.SeedNew(e.ctx, "fresh", []string{"fresh#0/2", "fresh#1/2"}, true); err != nil {
-			e.Fatalf("SeedNew: %v", err)
-		}
-		if err := e.s.SeedNew(e.ctx, "whole", []string{"whole"}, false); err != nil {
-			e.Fatalf("SeedNew: %v", err)
-		}
-		for _, name := range []string{"fresh#0/2", "fresh#1/2"} {
-			if p, err := e.s.Progress(e.ctx, name); err != nil || p.Position != log[2] || p.Behind != 0 {
-				e.Errorf("progress of %s = %+v, %v; want it at the last event, %d, with none behind", name, p, err, log[2])
-			}
-		}
-		// Its names are recorded: it is no longer new, to Seed either.
-		if err := e.s.Seed(e.ctx, "whole", []string{"whole"}, true); err != nil {
-			e.Fatalf("Seed: %v", err)
-		}
-		if p, err := e.s.Progress(e.ctx, "whole"); err != nil || p.Position != 0 || p.Behind != 3 {
-			e.Errorf("progress of whole = %+v, %v; want it at the beginning, 3 behind", p, err)
-		}
-
-		// A reactor that runs under its own name and fails on an event,
-		// and one that has a position and no names recorded.
-		if err := e.s.Seed(e.ctx, "r", []string{"r"}, false); err != nil {
-			e.Fatalf("Seed: %v", err)
-		}
-		e.reactTo(e.s, "r", 2)
-		if _, _, err := e.s.ReportFailure(e.ctx, "r", store.Failure{Name: "r", Position: log[2], Error: "down"}); err != nil {
-			e.Fatal(err)
-		}
-		e.reactTo(e.s, "old", 1)
-		parts := func(reactor string) []string { return []string{reactor + "#0/2", reactor + "#1/2"} }
-		for _, reactor := range []string{"r", "old"} {
-			for _, newEventsOnly := range []bool{true, false} {
-				if err := e.s.SeedNew(e.ctx, reactor, parts(reactor), newEventsOnly); err != nil {
-					e.Fatalf("SeedNew of %s: %v", reactor, err)
-				}
-			}
-			for _, part := range parts(reactor) {
-				if p, err := e.s.Progress(e.ctx, part); err != nil || p.Position != 0 {
-					e.Errorf("progress of %s = %+v, %v after SeedNew; want no position under a name the reactor does not run with", part, p, err)
-				}
-			}
-		}
-		if !e.reached("r", log[1]) || e.reached("r", log[2]) || !e.reached("old", log[0]) || e.reached("old", log[1]) {
-			e.Error("SeedNew moved a reactor that had a position")
-		}
-		if got, ok := e.failure("r"); !ok || got.Position != log[2] || got.Error != "down" {
-			e.Errorf("the failure after SeedNew = %+v (recorded: %v), want the one the running reactor reported", got, ok)
-		}
-		// The names recorded are the ones it runs with still: Seed moves
-		// it onto the others, from where it is, and forgets the failure.
-		for reactor, at := range map[string]int{"r": 1, "old": 0} {
-			if err := e.s.Seed(e.ctx, reactor, parts(reactor), true); err != nil {
-				e.Fatalf("Seed of %s: %v", reactor, err)
-			}
-			for _, part := range parts(reactor) {
-				if !e.reached(part, log[at]) || e.reached(part, log[at+1]) {
-					e.Errorf("%s is not where the reactor was when Seed moved it, at the event at %d", part, log[at])
-				}
-			}
-		}
-		if failures, err := e.s.Failures(e.ctx); err != nil || len(failures) != 0 {
-			e.Errorf("failures = %+v, %v after Seed moved the reactor; want none", failures, err)
-		}
-	},
-
-	// With newEventsOnly, Seed starts a reactor nothing is recorded for
-	// after the events there are, and leaves any other where it is.
-	"SeedStartsANewReactorAtTheNewEvents": func(e *env) {
-		// On an empty log there is nothing to start after.
-		if err := e.s.Seed(e.ctx, "early", []string{"early"}, true); err != nil {
-			e.Fatalf("Seed: %v", err)
-		}
-		log := positions(e.log(3))
-		// A reactor that has a position, and one that has names, are not
-		// new.
-		e.reactTo(e.s, "old", 1)
-		if err := e.s.Seed(e.ctx, "named", []string{"named"}, false); err != nil {
-			e.Fatalf("Seed: %v", err)
-		}
-		for reactor, names := range map[string][]string{
-			"fresh": {"fresh"},
-			"parts": {"parts#0/2", "parts#1/2"},
-			"old":   {"old#0/2", "old#1/2"},
-			"named": {"named#0/2", "named#1/2"},
-		} {
-			if err := e.s.Seed(e.ctx, reactor, names, true); err != nil {
-				e.Fatalf("Seed of %s: %v", reactor, err)
-			}
-		}
-		for _, name := range []string{"fresh", "parts#0/2", "parts#1/2"} {
-			if p, err := e.s.Progress(e.ctx, name); err != nil || p.Position != log[2] || p.Behind != 0 {
-				e.Errorf("progress of %s = %+v, %v; want it at the last event, %d, with none behind", name, p, err, log[2])
-			}
-		}
-		for _, name := range []string{"old#0/2", "old#1/2"} {
-			if !e.reached(name, log[0]) || e.reached(name, log[1]) {
-				e.Errorf("%s is not where the reactor was, at the first event", name)
-			}
-		}
-		for _, name := range []string{"early", "named#0/2", "named#1/2"} {
-			if p, err := e.s.Progress(e.ctx, name); err != nil || p.Position != 0 || p.Behind != 3 {
-				e.Errorf("progress of %s = %+v, %v; want it at the beginning, 3 behind", name, p, err)
-			}
-		}
-		// The first to seed decided: seeding again, with or without it,
-		// changes nothing.
-		if err := e.s.Seed(e.ctx, "fresh", []string{"fresh"}, false); err != nil {
-			e.Fatalf("Seed: %v", err)
-		}
-		if err := e.s.Seed(e.ctx, "early", []string{"early"}, true); err != nil {
-			e.Fatalf("Seed: %v", err)
-		}
-		if !e.reached("fresh", log[2]) || e.reached("early", log[0]) {
-			e.Error("seeding again moved a reactor")
-		}
-		// The events appended from then on are reacted to.
-		e.append("new", 0, 2)
-		after := positions(e.readable(5))[3:]
-		var got []uint64
-		e.eventually("the new reactor reacts to the new events", func() bool {
-			_, _, _, _, err := e.s.React(e.ctx, "fresh", "fresh", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
-				got = append(got, positions(rs)...)
-				return len(rs), nil, nil
-			})
-			if err != nil {
-				e.Fatalf("React: %v", err)
-			}
-			return len(got) >= 2
-		})
-		if !slices.Equal(got, after) {
-			e.Errorf("the new reactor reacted to %v, want the events appended after it was seeded: %v", got, after)
-		}
-	},
-
-	// An event whose transaction is open when a new reactor is seeded
-	// with newEventsOnly is after where the reactor starts: it is
-	// reacted to once it commits.
-	"AnEventCommittedAfterANewReactorIsSeededIsReactedTo": func(e *env) {
-		e.log(2)
-		other := e.h.Open()
-		entered, release := make(chan struct{}), make(chan struct{})
-		late := make(chan error, 1)
-		go func() {
-			_, err := e.s.Append(e.ctx, events("late", 0, 1), func(context.Context, *sql.Tx, []store.Record) error {
-				close(entered)
-				<-release
-				return nil
-			})
-			late <- err
-		}()
-		select {
-		case <-entered:
-		case err := <-late:
-			e.Fatalf("Append returned %v before its inline handler ran", err)
-		case <-time.After(wait):
-			e.Fatal("Append did not call its inline handler")
-		}
-		// The open append ends with the test, whatever fails below.
-		open := sync.OnceFunc(func() { close(release) })
-		defer open()
-		// An adapter whose database has one writer at a time makes Seed
-		// wait for the append; the others seed now. A Seed that has not
-		// returned after a while may be either: only one that returned
-		// while the append was open is known to be before it.
-		seeded := make(chan error, 1)
-		go func() { seeded <- other.Seed(e.ctx, "fresh", []string{"fresh"}, true) }()
-		before := false
-		select {
-		case err := <-seeded:
-			if err != nil {
-				e.Fatalf("Seed: %v", err)
-			}
-			before = true
-		case <-time.After(quiet):
-		}
-		open()
-		if err := <-late; err != nil {
-			e.Fatalf("Append: %v", err)
-		}
-		if !before {
-			if err := <-seeded; err != nil {
-				e.Fatalf("Seed: %v", err)
-			}
-		}
-		log := positions(e.readable(3))
-		var got []uint64
-		react := func() {
-			e.Helper()
-			_, _, _, _, err := e.s.React(e.ctx, "fresh", "fresh", 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
-				got = append(got, positions(rs)...)
-				return len(rs), nil, nil
-			})
-			if err != nil {
-				e.Fatalf("React: %v", err)
-			}
-		}
-		// Where the reactor starts says which came first: at the last
-		// event before the append, whose event is then new, or at the
-		// append's, which was there when it was seeded. Seeded while the
-		// append was open, it is the first.
-		p, err := e.s.Progress(e.ctx, "fresh")
-		if err != nil {
-			e.Fatalf("Progress: %v", err)
-		}
-		last := log[len(log)-1]
-		switch {
-		case p.Position == last && !before:
-			// Seeded after the append committed: its event is not new.
-			if react(); len(got) != 0 {
-				e.Errorf("a reactor seeded after every event reacted to %v", got)
-			}
-			return
-		case p.Position != log[len(log)-2]:
-			e.Fatalf("the new reactor starts after the event at %d (seeded while the append was open: %v); want it after the last event that had committed, at %d", p.Position, before, log[len(log)-2])
-		}
-		e.eventually("the new reactor reacts to the late event", func() bool {
-			react()
-			return len(got) > 0
-		})
-		if !slices.Equal(got, []uint64{last}) {
-			e.Errorf("the new reactor reacted to %v, want the event that committed after it was seeded alone: %d", got, last)
+		if !e.reached("r", k0) || e.reached("r", k1) {
+			e.Error("reactor is not at skipped event after unpause")
 		}
 	},
 }

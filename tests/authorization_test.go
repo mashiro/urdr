@@ -19,7 +19,7 @@ func TestAuthorizationRunsBeforeEveryReplay(t *testing.T) {
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	calls := 0
 	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
-		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId),
+		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId),
 		urdr.WithAuthorization(func(ctx context.Context, _ *testv1.OpenRequest) *connect.Error {
 			calls++
 			if urdr.ActorFrom(ctx) != "owner" {
@@ -44,7 +44,7 @@ func TestAuthorizationRunsBeforeEveryReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Position != again.Position || first.Version != again.Version || calls != 4 {
+	if first.Token != again.Token || first.Version != again.Version || calls != 4 {
 		t.Fatalf("first=%+v again=%+v authorization calls=%d", first, again, calls)
 	}
 }
@@ -56,7 +56,7 @@ func TestAuthorizationFailureIsNotRecorded(t *testing.T) {
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	failed := true
 	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
-		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId),
+		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId),
 		urdr.WithAuthorization(func(context.Context, *testv1.OpenRequest) *connect.Error {
 			if failed {
 				return connect.NewError(connect.CodeUnavailable, "the policy service is down")

@@ -209,10 +209,10 @@ func (c *cause) claim(ctx context.Context, name string) (store.Step, bool, error
 			steps := map[string]store.Step{}
 			if c.test != nil {
 				for name, st := range c.test.recorded {
-					steps[name] = store.Step{Reactor: c.reactor, Position: c.position, Name: name, Type: st.Type, Data: st.Data}
+					steps[name] = store.Step{Reactor: c.reactor, Key: c.key, Name: name, Type: st.Type, Data: st.Data}
 				}
 			} else {
-				recorded, err := c.app.engine.Store.Steps(ctx, c.reactor, c.position)
+				recorded, err := c.app.engine.Store.Steps(ctx, c.reactor, c.key)
 				if err != nil {
 					c.stepMu.Unlock()
 					return store.Step{}, false, err
@@ -264,7 +264,7 @@ func (c *cause) run(ctx context.Context, name, typ string, fn func(context.Conte
 	if data, err = fn(context.WithValue(ctx, stepKey{}, &stepScope{c: c, name: name, outer: outer})); err != nil {
 		return nil, store.Step{}, err
 	}
-	if st, err = c.record(ctx, store.Step{Reactor: c.reactor, Position: c.position, Name: name, Type: typ, Data: data}); err != nil {
+	if st, err = c.record(ctx, store.Step{Reactor: c.reactor, Key: c.key, Name: name, Type: typ, Data: data}); err != nil {
 		return nil, store.Step{}, err
 	}
 	recorded = true

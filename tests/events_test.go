@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +19,7 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/subscriber"
 )
 
@@ -59,10 +59,9 @@ func receive(t *testing.T, stream urdrv1connect.EventServiceSubscribeClientStrea
 
 func TestSubscriptionSendsStoredAndNewEvents(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	f := newFixture(t)
 	f.migrate(t)
+	ctx := awaitCtx(t)
 	run(t, f.app)
 	client := eventClient(t, f)
 
@@ -83,8 +82,8 @@ func TestSubscriptionSendsStoredAndNewEvents(t *testing.T) {
 	}
 	got = append(got, receive(t, stream, 1)...)
 
-	if got[0].GetPosition() != first.Position || got[1].GetPosition() != second.Position {
-		t.Fatalf("positions = %d, %d; want %d, %d", got[0].GetPosition(), got[1].GetPosition(), first.Position, second.Position)
+	if got[0].GetEventKey() != first.Token || got[1].GetEventKey() != second.Token {
+		t.Fatalf("event keys = %q, %q; want %q, %q", got[0].GetEventKey(), got[1].GetEventKey(), first.Token, second.Token)
 	}
 	e := got[1]
 	if e.GetStreamType() != "account" || e.GetStreamId() != "1" || e.GetVersion() != 2 || time.Since(e.GetRecordedAt().AsTime()) > time.Minute {
@@ -101,40 +100,49 @@ func TestSubscriptionSendsStoredAndNewEvents(t *testing.T) {
 
 func TestSubscriptionResumesAfterAPosition(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	f := newFixture(t)
 	f.migrate(t)
+	ctx := awaitCtx(t)
 	client := eventClient(t, f)
 
-	var positions []uint64
+	var tokens []string
 	for _, amount := range []int64{1, 2, 3} {
 		res, err := f.deposit.Execute(ctx, depositReq("1", amount))
 		if err != nil {
 			t.Fatal(err)
 		}
-		positions = append(positions, res.Position)
+		tokens = append(tokens, res.Token)
 	}
-	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{After: positions[0]}.Build())
+	firstStream, err := client.Subscribe(ctx, &urdrv1.SubscribeRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := firstStream.Receive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur0 := msg.GetCursor()
+	_ = firstStream.Close()
+
+	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Cursor: cur0}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = stream.Close() }()
 	got := receive(t, stream, 2)
-	if got[0].GetPosition() != positions[1] || got[1].GetPosition() != positions[2] {
-		t.Errorf("positions = %d, %d; want %d, %d", got[0].GetPosition(), got[1].GetPosition(), positions[1], positions[2])
+	if got[0].GetEventKey() != tokens[1] || got[1].GetEventKey() != tokens[2] {
+		t.Errorf("event keys = %q, %q; want %q, %q", got[0].GetEventKey(), got[1].GetEventKey(), tokens[1], tokens[2])
 	}
 }
 
 func TestSubscriptionAfterAnUnknownPositionIsRefused(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	f := newFixture(t)
 	f.migrate(t)
+	ctx := awaitCtx(t)
 	client := eventClient(t, f)
 
-	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{After: 99}.Build())
+	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Cursor: store.Cursor{0: 99}.Encode()}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,27 +153,28 @@ func TestSubscriptionAfterAnUnknownPositionIsRefused(t *testing.T) {
 
 func TestASubscriptionSendsOnlyTheEventsAskedFor(t *testing.T) {
 	t.Parallel()
-	ctx := awaitCtx(t)
 	f := newFixture(t)
 	f.migrate(t)
 	client := eventClient(t, f)
+	setupCtx := t.Context()
 
-	if _, err := f.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
+	if _, err := f.open.Execute(setupCtx, openReq("1", "a@example.com")); err != nil {
 		t.Fatal(err)
 	}
 	// Enough left out in a row for a checkpoint.
-	var last uint64
+	var last string
 	for range 100 {
-		res, err := f.withdraw.Execute(ctx, withdrawReq("1", 0))
+		res, err := f.withdraw.Execute(setupCtx, withdrawReq("1", 0))
 		if err != nil {
 			t.Fatal(err)
 		}
-		last = res.Position
+		last = res.Token
 	}
-	deposited, err := f.deposit.Execute(ctx, depositReq("1", 5))
+	deposited, err := f.deposit.Execute(setupCtx, depositReq("1", 5))
 	if err != nil {
 		t.Fatal(err)
 	}
+	ctx := awaitCtx(t)
 	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{
 		StreamTypes: []string{"account"}, Events: []string{"account.opened", "account.deposited"}}.Build())
 	if err != nil {
@@ -180,8 +189,16 @@ func TestASubscriptionSendsOnlyTheEventsAskedFor(t *testing.T) {
 		}
 		got = append(got, msg)
 	}
-	if got[0].GetEvent().GetVersion() != 1 || got[1].GetCheckpoint() != last || got[2].GetEvent().GetPosition() != deposited.Position {
-		t.Errorf("got %v; want the opening, a checkpoint at %d, and the deposit", got, last)
+	lastKey, err := store.ParseEventKey(last)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cpCur, err := store.DecodeCursor(got[1].GetCursor())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].GetEvent().GetVersion() != 1 || got[1].HasEvent() || cpCur[lastKey.Shard] != lastKey.Seq || got[2].GetEvent().GetEventKey() != deposited.Token {
+		t.Errorf("got %v; want the opening, a checkpoint at %s, and the deposit %s", got, last, deposited.Token)
 	}
 
 	for _, req := range []*urdrv1.SubscribeRequest{
@@ -198,13 +215,47 @@ func TestASubscriptionSendsOnlyTheEventsAskedFor(t *testing.T) {
 	}
 }
 
-// memoryCheckpoint keeps a subscriber's place in memory.
-type memoryCheckpoint struct{ position atomic.Uint64 }
+// memoryCheckpoint keeps a subscriber's cursor in memory.
+type memoryCheckpoint struct {
+	mu     sync.Mutex
+	cursor string
+}
 
-func (c *memoryCheckpoint) Load(context.Context) (uint64, error) { return c.position.Load(), nil }
-func (c *memoryCheckpoint) Save(_ context.Context, p uint64) error {
-	c.position.Store(p)
+func (c *memoryCheckpoint) Load(context.Context) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cursor, nil
+}
+
+func (c *memoryCheckpoint) Save(_ context.Context, cur string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cursor = cur
 	return nil
+}
+
+func (c *memoryCheckpoint) reached(t *testing.T, token string) bool {
+	t.Helper()
+	c.mu.Lock()
+	raw := c.cursor
+	c.mu.Unlock()
+	if raw == "" {
+		return false
+	}
+	cur, err := store.DecodeCursor(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := store.ParseToken(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range keys {
+		if cur[k.Shard] < k.Seq {
+			return false
+		}
+	}
+	return true
 }
 
 func TestASubscriberHandlesEachEventAndKeepsItsPlace(t *testing.T) {
@@ -236,7 +287,7 @@ func TestASubscriberHandlesEachEventAndKeepsItsPlace(t *testing.T) {
 			return nil
 		}), subscriber.Events("account.deposited"))
 	}()
-	eventually(t, "the subscriber reaches the last deposit", func() bool { return cp.position.Load() == last.Position })
+	eventually(t, "the subscriber reaches the last deposit", func() bool { return cp.reached(t, last.Token) })
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Errorf("Run() = %v, want context.Canceled", err)
@@ -256,6 +307,10 @@ func TestASubscriptionResumesAfterADeletedEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	goneKey, err := store.ParseEventKey(gone.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := f.accounts.Delete(ctx, "1"); err != nil {
 		t.Fatal(err)
 	}
@@ -263,12 +318,16 @@ func TestASubscriptionResumesAfterADeletedEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{After: gone.Position}.Build())
+	source, _, err := store.PositionSource(gone.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Cursor: store.ScopePosition(source, store.Cursor{goneKey.Shard: goneKey.Seq}.Encode())}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = stream.Close() }()
-	if got := receive(t, stream, 1); got[0].GetPosition() != kept.Position {
+	if got := receive(t, stream, 1); got[0].GetEventKey() != kept.Token {
 		t.Errorf("got %v, want the event after the deleted one", got)
 	}
 }
@@ -310,13 +369,13 @@ func TestAnExposedStreamTypeSendsItsTranslation(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Enough left out in a row by the translation for a checkpoint.
-	var last uint64
+	var last string
 	for range 100 {
 		res, err := f.withdraw.Execute(ctx, withdrawReq("1", 0))
 		if err != nil {
 			t.Fatal(err)
 		}
-		last = res.Position
+		last = res.Token
 	}
 	withdrawn, err := f.withdraw.Execute(ctx, withdrawReq("1", 2))
 	if err != nil {
@@ -341,19 +400,28 @@ func TestAnExposedStreamTypeSendsItsTranslation(t *testing.T) {
 		return testv1.PublicAccountEvent_builder{BalanceChanged: testv1.BalanceChanged_builder{Cents: cents}.Build()}.Build()
 	}
 	want := []struct {
-		position, version uint64
-		event             *testv1.PublicAccountEvent // nil for a checkpoint
+		key     string
+		version uint64
+		event   *testv1.PublicAccountEvent // nil for a checkpoint
 	}{
-		{opened.Position, 1, opening},
-		{deposited.Position, 2, change(500)},
+		{opened.Token, 1, opening},
+		{deposited.Token, 2, change(500)},
 		{last, 0, nil},
-		{withdrawn.Position, withdrawn.Version, change(-200)},
+		{withdrawn.Token, withdrawn.Version, change(-200)},
 	}
 	for i, msg := range got {
 		w := want[i]
 		if w.event == nil {
-			if msg.GetCheckpoint() != w.position || msg.HasEvent() {
-				t.Errorf("sent %d = %v, want a checkpoint at %d", i, msg, w.position)
+			k, err := store.ParseEventKey(w.key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cur, err := store.DecodeCursor(msg.GetCursor())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cur[k.Shard] != k.Seq || msg.HasEvent() {
+				t.Errorf("sent %d = %v, want a checkpoint at %s", i, msg, w.key)
 			}
 			continue
 		}
@@ -363,8 +431,8 @@ func TestAnExposedStreamTypeSendsItsTranslation(t *testing.T) {
 			t.Fatalf("sent %d = %v: %v", i, msg, err)
 		}
 		if e.GetEvent().GetTypeUrl() != "type.googleapis.com/urdrtest.v1.PublicAccountEvent" || e.GetStreamType() != "account" || e.GetStreamId() != "1" ||
-			e.GetPosition() != w.position || e.GetVersion() != w.version || !proto.Equal(event, w.event) {
-			t.Errorf("sent %d = %v, want %v at position %d, version %d", i, e, w.event, w.position, w.version)
+			e.GetEventKey() != w.key || e.GetVersion() != w.version || !proto.Equal(event, w.event) {
+			t.Errorf("sent %d = %v, want %v at %s, version %d", i, e, w.event, w.key, w.version)
 		}
 	}
 
@@ -374,7 +442,7 @@ func TestAnExposedStreamTypeSendsItsTranslation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = cases.Close() }()
-	if got := receive(t, cases, 1); got[0].GetPosition() != deposited.Position {
+	if got := receive(t, cases, 1); got[0].GetEventKey() != deposited.Token {
 		t.Errorf("got %v, want the deposit first", got)
 	}
 	refused, err := client.Subscribe(ctx, urdrv1.SubscribeRequest_builder{Events: []string{"account.deposited"}}.Build())
@@ -436,7 +504,7 @@ func TestATranslationLeavesOutTheCommandAndTheActor(t *testing.T) {
 			t.Errorf("metadata translated = %v, want no command or actor", m)
 		}
 		if m.GetCorrelationId() != "request-1" || m.GetRunId() == "" {
-			t.Errorf("metadata = %v, want the correlation id and the run (event at %d)", m, deposited.Position)
+			t.Errorf("metadata = %v, want the correlation id and the run (event at %s)", m, deposited.Token)
 		}
 	}
 }

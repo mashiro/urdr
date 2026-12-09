@@ -1,0 +1,120 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/mashiro/urdr/store"
+)
+
+func TestProgressSharesSnapshotButValidatesEachToken(t *testing.T) {
+	var reads progressReads
+	var calls atomic.Int64
+	entered, release := make(chan struct{}), make(chan struct{})
+	read := func(ctx context.Context, _ string, shards []int16) ([]store.FollowerPosition, error) {
+		if calls.Add(1) == 1 {
+			close(entered)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return []store.FollowerPosition{{Shard: 1, Head: 10, Seq: 5}}, nil
+	}
+	first := make(chan error, 1)
+	go func() {
+		_, err := reads.reached(t.Context(), "v", []store.EventKey{{Shard: 1, Seq: 1}}, read)
+		first <- err
+	}()
+	<-entered
+	results := make(chan error, 32)
+	for i := range 32 {
+		go func() {
+			seq := uint64(5)
+			if i%2 == 1 {
+				seq = 11
+			}
+			ok, err := reads.reached(t.Context(), "v", []store.EventKey{{Shard: 1, Seq: seq}}, read)
+			if seq == 11 {
+				if !errors.Is(err, store.ErrUnknownPosition) {
+					results <- errors.New("invalid token accepted")
+					return
+				}
+			} else if err != nil || !ok {
+				results <- errors.New("valid token rejected")
+				return
+			}
+			results <- nil
+		}()
+	}
+	// Keep the first query in flight until all later requests are queued.
+	deadline := time.NewTimer(time.Second)
+	defer deadline.Stop()
+	for {
+		reads.mu.Lock()
+		n := len(reads.pending["v"])
+		reads.mu.Unlock()
+		if n == 32 {
+			break
+		}
+		select {
+		case <-deadline.C:
+			t.Fatal("requests did not queue")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	for range 32 {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("queries=%d, want 2", calls.Load())
+	}
+	// A later call must read again, never inherit a positive result after reset.
+	ok, err := reads.reached(t.Context(), "v", []store.EventKey{{Shard: 1, Seq: 5}}, func(context.Context, string, []int16) ([]store.FollowerPosition, error) {
+		return []store.FollowerPosition{{Shard: 1, Head: 10, Seq: 0}}, nil
+	})
+	if err != nil || ok {
+		t.Fatalf("reset progress=%v,%v", ok, err)
+	}
+}
+
+func TestProgressCallerCancellationDoesNotCancelOtherWaiters(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	entered, release := make(chan struct{}), make(chan struct{})
+	read := func(ctx context.Context, _ string, _ []int16) ([]store.FollowerPosition, error) {
+		close(entered)
+		select {
+		case <-release:
+			return []store.FollowerPosition{{Shard: 1, Head: 1, Seq: 1}}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	first := progressRequest{ctx: ctx, keys: []store.EventKey{{Shard: 1, Seq: 1}}, read: read, result: make(chan progressResult, 1)}
+	second := progressRequest{ctx: t.Context(), keys: first.keys, read: read, result: make(chan progressResult, 1)}
+	reads := progressReads{pending: map[string][]progressRequest{"v": {first, second}}}
+	go reads.run("v")
+	<-entered
+	cancel()
+	close(release)
+	select {
+	case got := <-second.result:
+		if got.err != nil || !got.reached {
+			t.Fatalf("shared read=%v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("other waiter was stranded")
+	}
+}

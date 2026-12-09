@@ -112,12 +112,12 @@ func (b0 CreateTaskRequest_builder) Build() *CreateTaskRequest {
 }
 
 type CreateTaskResponse struct {
-	state               protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_TaskId   string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3"`
-	xxx_hidden_Version  uint64                 `protobuf:"varint,2,opt,name=version,proto3"`
-	xxx_hidden_Position uint64                 `protobuf:"varint,3,opt,name=position,proto3"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_TaskId  string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3"`
+	xxx_hidden_Version uint64                 `protobuf:"varint,2,opt,name=version,proto3"`
+	xxx_hidden_Token   string                 `protobuf:"bytes,3,opt,name=token,proto3"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *CreateTaskResponse) Reset() {
@@ -159,11 +159,11 @@ func (x *CreateTaskResponse) GetVersion() uint64 {
 	return 0
 }
 
-func (x *CreateTaskResponse) GetPosition() uint64 {
+func (x *CreateTaskResponse) GetToken() string {
 	if x != nil {
-		return x.xxx_hidden_Position
+		return x.xxx_hidden_Token
 	}
-	return 0
+	return ""
 }
 
 func (x *CreateTaskResponse) SetTaskId(v string) {
@@ -174,16 +174,16 @@ func (x *CreateTaskResponse) SetVersion(v uint64) {
 	x.xxx_hidden_Version = v
 }
 
-func (x *CreateTaskResponse) SetPosition(v uint64) {
-	x.xxx_hidden_Position = v
+func (x *CreateTaskResponse) SetToken(v string) {
+	x.xxx_hidden_Token = v
 }
 
 type CreateTaskResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	TaskId   string
-	Version  uint64
-	Position uint64
+	TaskId  string
+	Version uint64
+	Token   string
 }
 
 func (b0 CreateTaskResponse_builder) Build() *CreateTaskResponse {
@@ -192,7 +192,7 @@ func (b0 CreateTaskResponse_builder) Build() *CreateTaskResponse {
 	_, _ = b, x
 	x.xxx_hidden_TaskId = b.TaskId
 	x.xxx_hidden_Version = b.Version
-	x.xxx_hidden_Position = b.Position
+	x.xxx_hidden_Token = b.Token
 	return m0
 }
 
@@ -299,11 +299,11 @@ func (b0 RenameTaskRequest_builder) Build() *RenameTaskRequest {
 }
 
 type RenameTaskResponse struct {
-	state               protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Version  uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
-	xxx_hidden_Position uint64                 `protobuf:"varint,2,opt,name=position,proto3"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Version uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
+	xxx_hidden_Token   string                 `protobuf:"bytes,2,opt,name=token,proto3"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *RenameTaskResponse) Reset() {
@@ -338,26 +338,26 @@ func (x *RenameTaskResponse) GetVersion() uint64 {
 	return 0
 }
 
-func (x *RenameTaskResponse) GetPosition() uint64 {
+func (x *RenameTaskResponse) GetToken() string {
 	if x != nil {
-		return x.xxx_hidden_Position
+		return x.xxx_hidden_Token
 	}
-	return 0
+	return ""
 }
 
 func (x *RenameTaskResponse) SetVersion(v uint64) {
 	x.xxx_hidden_Version = v
 }
 
-func (x *RenameTaskResponse) SetPosition(v uint64) {
-	x.xxx_hidden_Position = v
+func (x *RenameTaskResponse) SetToken(v string) {
+	x.xxx_hidden_Token = v
 }
 
 type RenameTaskResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Version  uint64
-	Position uint64
+	Version uint64
+	Token   string
 }
 
 func (b0 RenameTaskResponse_builder) Build() *RenameTaskResponse {
@@ -365,7 +365,7 @@ func (b0 RenameTaskResponse_builder) Build() *RenameTaskResponse {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Version = b.Version
-	x.xxx_hidden_Position = b.Position
+	x.xxx_hidden_Token = b.Token
 	return m0
 }
 
@@ -457,11 +457,11 @@ func (b0 CompleteTaskRequest_builder) Build() *CompleteTaskRequest {
 }
 
 type CompleteTaskResponse struct {
-	state               protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Version  uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
-	xxx_hidden_Position uint64                 `protobuf:"varint,2,opt,name=position,proto3"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Version uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
+	xxx_hidden_Token   string                 `protobuf:"bytes,2,opt,name=token,proto3"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *CompleteTaskResponse) Reset() {
@@ -496,26 +496,26 @@ func (x *CompleteTaskResponse) GetVersion() uint64 {
 	return 0
 }
 
-func (x *CompleteTaskResponse) GetPosition() uint64 {
+func (x *CompleteTaskResponse) GetToken() string {
 	if x != nil {
-		return x.xxx_hidden_Position
+		return x.xxx_hidden_Token
 	}
-	return 0
+	return ""
 }
 
 func (x *CompleteTaskResponse) SetVersion(v uint64) {
 	x.xxx_hidden_Version = v
 }
 
-func (x *CompleteTaskResponse) SetPosition(v uint64) {
-	x.xxx_hidden_Position = v
+func (x *CompleteTaskResponse) SetToken(v string) {
+	x.xxx_hidden_Token = v
 }
 
 type CompleteTaskResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Version  uint64
-	Position uint64
+	Version uint64
+	Token   string
 }
 
 func (b0 CompleteTaskResponse_builder) Build() *CompleteTaskResponse {
@@ -523,7 +523,7 @@ func (b0 CompleteTaskResponse_builder) Build() *CompleteTaskResponse {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Version = b.Version
-	x.xxx_hidden_Position = b.Position
+	x.xxx_hidden_Token = b.Token
 	return m0
 }
 
@@ -1307,29 +1307,29 @@ const file_tasks_v1_tasks_proto_rawDesc = "" +
 	"\x05title\x18\x02 \x01(\tB\n" +
 	"\xbaH\ar\x05\x10\x01\x18\xc8\x01R\x05title\x12*\n" +
 	"\n" +
-	"command_id\x18\x03 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\tcommandId\"c\n" +
+	"command_id\x18\x03 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\tcommandId\"]\n" +
 	"\x12CreateTaskResponse\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\x04R\aversion\x12\x1a\n" +
-	"\bposition\x18\x03 \x01(\x04R\bposition\"\xae\x01\n" +
+	"\aversion\x18\x02 \x01(\x04R\aversion\x12\x14\n" +
+	"\x05token\x18\x03 \x01(\tR\x05token\"\xae\x01\n" +
 	"\x11RenameTaskRequest\x12 \n" +
 	"\atask_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x06taskId\x12 \n" +
 	"\x05title\x18\x02 \x01(\tB\n" +
 	"\xbaH\ar\x05\x10\x01\x18\xc8\x01R\x05title\x12*\n" +
 	"\n" +
 	"command_id\x18\x03 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\tcommandId\x12)\n" +
-	"\x10expected_version\x18\x04 \x01(\x04R\x0fexpectedVersion\"J\n" +
+	"\x10expected_version\x18\x04 \x01(\x04R\x0fexpectedVersion\"D\n" +
 	"\x12RenameTaskResponse\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x1a\n" +
-	"\bposition\x18\x02 \x01(\x04R\bposition\"\x8e\x01\n" +
+	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
+	"\x05token\x18\x02 \x01(\tR\x05token\"\x8e\x01\n" +
 	"\x13CompleteTaskRequest\x12 \n" +
 	"\atask_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x06taskId\x12*\n" +
 	"\n" +
 	"command_id\x18\x02 \x01(\tB\v\xbaH\b\xd8\x01\x01r\x03\xb0\x01\x01R\tcommandId\x12)\n" +
-	"\x10expected_version\x18\x03 \x01(\x04R\x0fexpectedVersion\"L\n" +
+	"\x10expected_version\x18\x03 \x01(\x04R\x0fexpectedVersion\"F\n" +
 	"\x14CompleteTaskResponse\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x1a\n" +
-	"\bposition\x18\x02 \x01(\x04R\bposition\"2\n" +
+	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
+	"\x05token\x18\x02 \x01(\tR\x05token\"2\n" +
 	"\x0eGetTaskRequest\x12 \n" +
 	"\atask_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x06taskId\"O\n" +
 	"\x0fGetTaskResponse\x12\"\n" +

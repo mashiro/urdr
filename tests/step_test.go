@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"github.com/jackc/pgx/v5/pgxpool"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	"github.com/mashiro/urdr"
@@ -51,13 +51,13 @@ func (r *receipts) got() []string {
 
 // stepsRecorded returns the names of the steps recorded for the reactor,
 // in order.
-func stepsRecorded(t *testing.T, db *sql.DB, reactor string) []string {
+func stepsRecorded(t *testing.T, db *pgxpool.Pool, reactor string) []string {
 	t.Helper()
-	rows, err := db.Query(`SELECT name FROM urdr_steps WHERE reactor = $1 ORDER BY position, name`, reactor)
+	rows, err := db.Query(t.Context(), `SELECT step_name FROM urdr_steps WHERE reactor = $1 ORDER BY shard, seq, step_name`, reactor)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rows.Close() }()
+	defer rows.Close()
 	var names []string
 	for rows.Next() {
 		var name string
@@ -193,19 +193,19 @@ func TestAProcessStartedAfterAStepGoesOnAfterIt(t *testing.T) {
 	<-charged
 	stop()
 	<-done
-	if passed(t, f.db, "billing", res.Position) {
+	if passed(t, f.db, "billing", res.Token) {
 		t.Fatal("the reactor passed an event whose reaction did not end")
 	}
 	if left := stepsRecorded(t, f.db, "billing"); !slices.Equal(left, []string{"charge"}) {
 		t.Fatalf("the steps recorded = %q, want the charge, recorded when it was done", left)
 	}
 
-	// The reactor in a new process, and in partitions: the step is the
-	// reactor's, whatever its partitions.
+	// The reactor in a new process, with multiple workers: the step is the
+	// reactor's, whatever its workers.
 	app := urdr.New(f.another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	var again payments
-	urdr.ReactTo(urdr.NewReactor(app, "billing", urdr.WithPartitions(3)), accounts, (*testv1.AccountEvent).GetOpened,
+	urdr.ReactTo(urdr.NewReactor(app, "billing", urdr.WithWorkers(3)), accounts, (*testv1.AccountEvent).GetOpened,
 		func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent], _ *testv1.Opened) error {
 			receipt, err := urdr.StepResult(ctx, r, "charge", again.charge)
 			if err != nil {
@@ -260,14 +260,14 @@ func TestARetryOfASkippedEventGoesOnAfterItsSteps(t *testing.T) {
 		t.Fatalf("the steps recorded = %q, want the skipped event's charge", left)
 	}
 	// Skipped again: they stay.
-	if err := billing.Retry(ctx, res.Position); err != nil {
+	if err := billing.Retry(ctx, tokenKey(t, res.Token)); err != nil {
 		t.Fatal(err)
 	}
 	if left := stepsRecorded(t, f.db, "billing"); !slices.Equal(left, []string{"charge"}) {
 		t.Fatalf("the steps recorded = %q after a retry that skipped again, want the charge", left)
 	}
 	down.Store(false)
-	if err := billing.Retry(ctx, res.Position); err != nil {
+	if err := billing.Retry(ctx, tokenKey(t, res.Token)); err != nil {
 		t.Fatal(err)
 	}
 	if n := pay.charges.Load(); n != 1 {
@@ -313,7 +313,7 @@ func TestAStepRecordedWithAnotherResultFailsTheReaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, f.app)
-	err = billing.Retry(ctx, res.Position)
+	err = billing.Retry(ctx, tokenKey(t, res.Token))
 	if err == nil || !strings.Contains(err.Error(), `step "charge" is recorded with a urdrtest.v1.Receipt, not a urdrtest.v1.OpenResponse`) {
 		t.Errorf("Retry = %v, want the step's error", err)
 	}
@@ -573,11 +573,11 @@ func TestAStepIsTracedInsideItsReaction(t *testing.T) {
 		}
 	}
 	// The first step called reads the event's steps, and a step that ran
-	// is one write; a failed one writes nothing.
-	check("the first try's charge", steps(reactions[0], "charge"), step{"ran", false, []string{"SELECT", "INSERT"}})
+	// is written in a transaction; a failed one writes nothing.
+	check("the first try's charge", steps(reactions[0], "charge"), step{"ran", false, []string{"SELECT", "BEGIN", "INSERT", "COMMIT"}})
 	check("the first try's mail", steps(reactions[0], "mail"), step{"ran", true, nil})
 	check("the retry's charge", steps(reactions[1], "charge"), step{"replayed", false, []string{"SELECT"}})
-	check("the retry's mail", steps(reactions[1], "mail"), step{"ran", false, []string{"INSERT"}})
+	check("the retry's mail", steps(reactions[1], "mail"), step{"ran", false, []string{"BEGIN", "INSERT", "COMMIT"}})
 	for _, reaction := range reactions {
 		if got := statements(reaction); len(got) != 0 {
 			t.Errorf("urdr.react billing is the parent of the statements %q, want only its steps'", got)
@@ -585,15 +585,14 @@ func TestAStepIsTracedInsideItsReaction(t *testing.T) {
 	}
 
 	// The round that records a reaction with steps forgets them in its
-	// transaction; the one of a reaction without steps is the one
-	// statement it was.
+	// transaction; the one of a reaction without steps does not delete steps.
 	at := func(s sdktrace.ReadOnlySpan) bool {
-		return attr(s, "urdr.position").AsInt64() == int64(res.Position) && s.Status().Description == ""
+		return attr(s, "urdr.event_key").AsString() == localToken(res.Token) && s.Status().Description == ""
 	}
-	if got, want := statements(tr.spanWhere(t, "urdr.advance billing", at)), reactorRound("BEGIN", "DELETE", "WITH", "COMMIT"); !slices.Equal(got, want) {
+	if got, want := statements(tr.spanWhere(t, "urdr.advance billing", at)), reactorRound("DELETE"); !slices.Equal(got, want) {
 		t.Errorf("the round of a reaction with steps ran %q, want %q", got, want)
 	}
-	if got, want := statements(tr.spanWhere(t, "urdr.advance bonus", at)), reactorRound("WITH"); !slices.Equal(got, want) {
+	if got, want := statements(tr.spanWhere(t, "urdr.advance bonus", at)), reactorRound(); !slices.Equal(got, want) {
 		t.Errorf("the round of a reaction without steps ran %q, want %q", got, want)
 	}
 	if got := statements(tr.span(t, "urdr.react bonus")); len(got) != 0 {
@@ -604,11 +603,10 @@ func TestAStepIsTracedInsideItsReaction(t *testing.T) {
 	}
 }
 
-// reactorRound is the statements of a reactor's round on store/postgres
-// that reacts to one event: the session's lock, the read, what records
-// the position, and the unlock.
-func reactorRound(record ...string) []string {
-	return slices.Concat([]string{"SELECT", "WITH"}, record, []string{"SELECT"})
+// reactorRound is the statements of a reactor's commit transaction on
+// store/postgres that reacts to one event.
+func reactorRound(write ...string) []string {
+	return slices.Concat([]string{"BEGIN", "SELECT"}, write, []string{"INSERT", "DELETE", "SELECT", "COMMIT"})
 }
 
 // A call of a step's name made while the step's function runs in another
@@ -771,8 +769,9 @@ func TestAnEventGivenUpOnKeepsItsStepsForItsRetry(t *testing.T) {
 				t.Fatal(err)
 			}
 			if how == "SkipFailed" {
-				eventually(t, "the reactor fails on the event", func() bool { return reactor(t, f.app, "billing").Failing == res.Position })
-				if err := billing.SkipFailed(ctx, res.Position); err != nil {
+				key := tokenKey(t, res.Token)
+				eventually(t, "the reactor fails on the event", func() bool { return reactor(t, f.app, "billing").Failing == key })
+				if err := billing.SkipFailed(ctx, key); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -788,7 +787,7 @@ func TestAnEventGivenUpOnKeepsItsStepsForItsRetry(t *testing.T) {
 				t.Fatalf("the steps recorded = %q, want the skipped event's charge", left)
 			}
 			down.Store(false)
-			if err := billing.Retry(ctx, res.Position); err != nil {
+			if err := billing.Retry(ctx, tokenKey(t, res.Token)); err != nil {
 				t.Fatal(err)
 			}
 			if n := pay.charges.Load(); n != 1 {
@@ -834,7 +833,7 @@ func TestAReactionWithStepsAndTimersStoresBoth(t *testing.T) {
 		t.Errorf("the account was charged %d times, want once", n)
 	}
 	var timers int
-	if err := f.db.QueryRowContext(t.Context(), `SELECT count(*) FROM urdr_schedule`).Scan(&timers); err != nil {
+	if err := f.db.QueryRow(t.Context(), `SELECT count(*) FROM urdr_schedule`).Scan(&timers); err != nil {
 		t.Fatal(err)
 	}
 	if timers != 1 {

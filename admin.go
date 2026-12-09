@@ -77,6 +77,11 @@ func (a *adminApp) Command(name string, data []byte) string {
 
 // Resume implements adminsvc.App.
 func (a *adminApp) Resume(ctx context.Context, projection string) error {
+	for _, bv := range a.app.bgViews {
+		if bv.viewName() == projection {
+			return bv.resume(ctx, ActorFrom(ctx))
+		}
+	}
 	b, err := a.background(projection)
 	if err != nil {
 		return err
@@ -85,12 +90,17 @@ func (a *adminApp) Resume(ctx context.Context, projection string) error {
 }
 
 // SkipFailed implements adminsvc.App.
-func (a *adminApp) SkipFailed(ctx context.Context, projection string, position uint64) error {
+func (a *adminApp) SkipFailed(ctx context.Context, projection string, key store.EventKey) error {
+	for _, bv := range a.app.bgViews {
+		if bv.viewName() == projection {
+			return bv.skipFailed(ctx, key, ActorFrom(ctx))
+		}
+	}
 	b, err := a.background(projection)
 	if err != nil {
 		return err
 	}
-	return b.skipFailed(ctx, position)
+	return b.skipFailed(ctx, key)
 }
 
 // Pause implements adminsvc.App.
@@ -128,8 +138,8 @@ func (a *adminApp) State(ctx context.Context, streamType, id string, version uin
 
 // Tail implements adminsvc.App with the App's engine, which Run keeps
 // listening.
-func (a *adminApp) Tail(ctx context.Context, after uint64, send func(store.Record) error) error {
-	return a.app.engine.Tail(ctx, after, send)
+func (a *adminApp) Tail(ctx context.Context, cursor store.Cursor, send func(store.Record, store.Cursor) error) error {
+	return a.app.engine.Tail(ctx, cursor, nil, send)
 }
 
 func (a *adminApp) background(name string) (*Background, error) {

@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"sync"
 	"testing"
 	"time"
@@ -10,6 +9,7 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/store"
 )
 
 // depositsInCents rewrites the old Deposited into MoneyIn.
@@ -29,7 +29,7 @@ func TestUpcastRewritesOldEventsWhereverTheyAreRead(t *testing.T) {
 	f.accounts.Upcast(depositsInCents)
 	var mu sync.Mutex
 	var projected []bool // whether each projected event was a MoneyIn
-	urdr.On(urdr.NewInline(f.app, "cases"), f.accounts, func(_ context.Context, _ *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.On(urdr.NewInline(f.app, "cases"), f.accounts, func(_ context.Context, _ store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
 		projected = append(projected, e.Event.WhichEvent() == testv1.AccountEvent_MoneyIn_case)
@@ -61,7 +61,7 @@ func TestUpcastRewritesOldEventsWhereverTheyAreRead(t *testing.T) {
 
 	// What is stored stays as it was written.
 	var stored string
-	if err := f.db.QueryRow(`SELECT event FROM urdr_events WHERE version = 1`).Scan(&stored); err != nil {
+	if err := f.db.QueryRow(ctx, `SELECT event_case FROM urdr_events WHERE version = 1`).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	if stored != "deposited" {

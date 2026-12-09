@@ -47,7 +47,7 @@ func TestACommandOnTwoStreamsAppendsToBothOrNeither(t *testing.T) {
 		t.Fatal(err)
 	}
 	if res.State.A.Balance != 3 || res.State.B.Balance != 7 || res.Versions[0] != 2 || res.Versions[1] != 1 ||
-		res.ID != "a" || res.Position == 0 {
+		res.ID != "a" || res.Token == "" {
 		t.Errorf("result = %+v", res)
 	}
 	// The inline projection saw both sides.
@@ -85,7 +85,7 @@ func TestARepeatedCommandOnTwoStreamsReplaysBothStates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Position != first.Position || again.State.B.Balance != 4 || again.Versions[1] != 1 {
+	if again.Token != first.Token || again.State.B.Balance != 4 || again.Versions[1] != 1 {
 		t.Errorf("replayed %+v, want the first result %+v", again, first)
 	}
 	// The id names this command on these streams only.
@@ -161,7 +161,7 @@ func TestACommandOnTwoStreamsSeesTheirIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.State.AID != "a" || again.State.BID != seen[1] || len(again.IDs) != 2 || again.IDs[1] != seen[1] || again.Position != res.Position {
+	if again.State.AID != "a" || again.State.BID != seen[1] || len(again.IDs) != 2 || again.IDs[1] != seen[1] || again.Token != res.Token {
 		t.Errorf("replayed %+v, want the first result on a and %s", again, seen[1])
 	}
 	// The generated RPC answers with both ids, in the fields named as the
@@ -170,8 +170,8 @@ func TestACommandOnTwoStreamsSeesTheirIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.GetFromId() != "a" || resp.GetToId() != seen[1] || resp.GetPosition() != res.Position {
-		t.Errorf("response %v, want from a to %s at %d", resp, seen[1], res.Position)
+	if resp.GetFromId() != "a" || resp.GetToId() != seen[1] || resp.GetToken() != res.Token {
+		t.Errorf("response %v, want from a to %s at %s", resp, seen[1], res.Token)
 	}
 	// The id still names the command on a: from another account, it is
 	// another command, although the second stream's id is made up again.

@@ -149,7 +149,7 @@ func TestARequestSentAgainWhileTheFirstRunsGetsItsOutcome(t *testing.T) {
 		func(a Account, ctx context.Context, cmd *testv1.WithdrawRequest, _ struct{}) ([]*testv1.AccountEvent, error) {
 			return a.Withdraw(ctx, cmd)
 		},
-		urdr.WithCommandID((*testv1.WithdrawRequest).GetCommandId),
+		urdr.WithCommandID((*testv1.WithdrawRequest).GetCommandId, (*testv1.WithdrawRequest).SetCommandId),
 		urdr.WithExpectedVersion((*testv1.WithdrawRequest).GetExpectedVersion))
 	f.migrate(t)
 	if _, err := f.deposit.Execute(ctx, depositReq("1", 10)); err != nil {
@@ -199,7 +199,7 @@ func TestAScheduledCommandAtAStaleVersionIsRejected(t *testing.T) {
 	urdrtest.Run(t, f.app)
 	urdrtest.Settle(t, f.app)
 	var scheduled int
-	if err := f.db.QueryRowContext(ctx, `SELECT count(*) FROM urdr_schedule`).Scan(&scheduled); err != nil {
+	if err := f.db.QueryRow(ctx, `SELECT count(*) FROM urdr_schedule`).Scan(&scheduled); err != nil {
 		t.Fatal(err)
 	}
 	if scheduled != 0 || f.balance(t, "1") != 20 {

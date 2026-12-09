@@ -31,13 +31,13 @@ service CartService {
   rpc GetCart(GetCartRequest) returns (GetCartResponse) {
     option (urdr.v1.query) = {stream_id: "cart_id"};
   }
-  // Reads the totals the background projection keeps, after a command's
-  // event when the request names its position.
+  // Reads the totals the background view keeps, after a command's
+  // event when the request names its consistency token.
   rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse) {
     option (urdr.v1.query) = {after: "after"};
   }
-  // Lists the carts holding items, a page at a time, from the lines the
-  // inline projection keeps.
+  // Lists the carts holding items, a page at a time, from the inline stream
+  // view.
   rpc ListCarts(ListCartsRequest) returns (ListCartsResponse);
 }
 
@@ -53,7 +53,7 @@ message CreateCartResponse {
   // The cart's id, made up when the request named none.
   string cart_id = 1;
   uint64 version = 2;
-  uint64 position = 3;
+  string token = 3;
 }
 
 // The fields' rules are checked by protovalidate before the command runs.
@@ -74,16 +74,16 @@ message RemoveItemRequest {
   uint64 expected_version = 4;
 }
 
-// A command's response: the cart's version after it, and the position of
-// its event, which GetTotals can wait for.
+// A command's response: the cart's version after it, and the consistency
+// token of its event, which GetTotals can wait for.
 message AddItemResponse {
   uint64 version = 1;
-  uint64 position = 2;
+  string token = 2;
 }
 
 message RemoveItemResponse {
   uint64 version = 1;
-  uint64 position = 2;
+  string token = 2;
 }
 
 message CartEvent {
@@ -121,9 +121,9 @@ message GetCartResponse {
 
 message GetTotalsRequest {
   string cart_id = 1;
-  // A command's position to wait for, so the totals include its event; 0
-  // reads them as they are.
-  uint64 after = 2;
+  // A command's consistency token to wait for, so the totals include its
+  // event; empty reads them as they are.
+  string after = 2;
 }
 
 message GetTotalsResponse {

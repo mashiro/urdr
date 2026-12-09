@@ -33,13 +33,13 @@
 	const projection = $derived(live.app?.projections.find((p) => p.name === name));
 	const progress = $derived(live.status?.projections.find((p) => p.name === name));
 	const types = $derived((live.app?.streamTypes ?? []).map((t) => t.name));
-	const failing = $derived(progress && (progress.stopped || progress.error) ? progress.failing : 0n);
+	const failing = $derived(progress && (progress.stopped || progress.error) ? progress.failing : '');
 
 	const event = new Query<AdminEvent | undefined>();
 	$effect(() => {
 		void auth.changes;
-		const position = failing;
-		if (position) void event.run(async () => (await admin.getEvent({ position })).event, position);
+		const eventKey = failing;
+		if (eventKey) void event.run(async () => (await admin.getEvent({ eventKey })).event, eventKey);
 	});
 
 	const requests = new Query<Request[]>();
@@ -62,7 +62,7 @@
 	let requested = $state<{ name: string; id: bigint }>();
 	// The event the operator was shown when they chose to skip it, so that
 	// one it stopped on since is not skipped unseen.
-	let skipping = $state(0n);
+	let skipping = $state('');
 
 	async function done() {
 		await live.refresh();
@@ -75,9 +75,11 @@
 		}
 	}
 	async function onSkip() {
-		const [n, position] = [name, skipping];
-		if ((await skip.run(() => admin.skipFailedEvent({ name: n, position }))) !== undefined) {
-			toast.success(`Skipped the event at position ${count(position)}`, { description: `${n} goes on with the next event.` });
+		const [n, eventKey] = [name, skipping];
+		if ((await skip.run(() => admin.skipFailedEvent({ name: n, eventKey }))) !== undefined) {
+			toast.success(eventKey ? `Skipped event ${eventKey}` : 'Skipped the failing event', {
+				description: `${n} goes on with the next event.`
+			});
 			await done();
 		}
 	}
@@ -120,9 +122,9 @@
 
 	{#if progress}
 		<section aria-label="Progress" class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-			<Stat label="Position" note="last event passed">
-				{#snippet help()}<Term term="position">Position</Term>{/snippet}
-				{count(progress.position)}
+			<Stat label="Total events" note="passed across all shards">
+				{#snippet help()}<Term term="totalEvents">Total events</Term>{/snippet}
+				{count(progress.totalEvents)}
 			</Stat>
 			<Stat label="Behind" note="events" tone={progress.behind > 0n ? (progress.stopped ? 'bad' : 'warn') : 'ok'}>
 				{#snippet help()}<Term term="behind">Behind</Term>{/snippet}
@@ -159,7 +161,7 @@
 				{#if progress.stopped}<CircleAlertIcon />{:else}<RefreshCwIcon class="text-warning" />{/if}
 				<Alert.Title>
 					{progress.stopped ? 'Stopped' : 'Failing, retrying'}
-					{#if progress.failing}on the event at position {count(progress.failing)}{/if}
+					{#if progress.failing}on event <span class="font-mono">{progress.failing}</span>{/if}
 				</Alert.Title>
 				<Alert.Description>
 					<p>
@@ -190,7 +192,7 @@
 					{:else if event.error}
 						{#if notFound(event.error)}
 							<p class="text-muted-foreground">
-								The event at position {count(failing)} cannot be read here: the admin server reads only the stream types
+								Event <span class="font-mono">{failing}</span> cannot be read here: the admin server reads only the stream types
 								AdminStreams names.
 							</p>
 						{:else}
@@ -216,7 +218,7 @@
 						>
 							{#snippet trigger()}<SkipForwardIcon />Skip this event{/snippet}
 							{#snippet title()}
-								{skipping ? `Skip the event at position ${count(skipping)}?` : 'Skip the event it fails on?'}
+								{#if skipping}Skip event <span class="font-mono">{skipping}</span>?{:else}Skip the event it fails on?{/if}
 							{/snippet}
 							<span class="font-mono">{name}</span> records it as skipped and goes on with the next event. You can retry
 							it later from Skipped events. If it fails on another event since, nothing is skipped.
@@ -236,8 +238,8 @@
 		<p class="text-muted-foreground">No process has recorded how far it is yet.</p>
 	{:else if !projection.background}
 		<p class="text-muted-foreground">
-			An inline projection is applied in the transaction of each command that appends its events, so it has no position
-			of its own: it is never behind, and when it fails the command fails and none of its events is stored, so it skips no event.
+			An inline projection is applied in the transaction of each command that appends its events, so it has no separate
+			progress of its own: it is never behind, and when it fails the command fails and none of its events is stored, so it skips no event.
 		</p>
 	{/if}
 

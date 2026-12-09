@@ -31,7 +31,7 @@ func newHeld(f *fixture) *held {
 				return limit{}, err
 			}
 			return limit{Max: 1 << 40}, nil
-		}, depositUpTo, urdr.WithCommandID((*testv1.LimitedDepositRequest).GetCommandId))
+		}, depositUpTo, urdr.WithCommandID((*testv1.LimitedDepositRequest).GetCommandId, (*testv1.LimitedDepositRequest).SetCommandId))
 	return h
 }
 

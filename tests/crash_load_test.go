@@ -21,6 +21,7 @@ import (
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr/internal/engine"
+	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -148,17 +149,14 @@ func TestCrashesUnderLoad(t *testing.T) {
 	if rounds == 0 {
 		t.Skip("mise run crash runs it")
 	}
-	// One adapter after another: each round's time is the load's.
-	for _, kind := range crashStores {
-		t.Run(kind, func(t *testing.T) { crashesUnderLoad(t, newCrashed(t, kind), rounds) })
-	}
+	crashesUnderLoad(t, newCrashed(t), rounds)
 }
 
 func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 	logPath := filepath.Join(t.TempDir(), "commands")
 	for round := range rounds {
 		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^$")
-		cmd.Env = append(os.Environ(), envCrashAt+"="+crashUnderLoad, envCrashStore+"="+c.kind, envCrashDB+"="+c.dsn, envCrashMails+"="+c.mails,
+		cmd.Env = append(os.Environ(), envCrashAt+"="+crashUnderLoad, envCrashDB+"="+c.dsn, envCrashMails+"="+c.mails,
 			envCrashRound+"="+strconv.Itoa(round), envCrashLog+"="+logPath)
 		var out strings.Builder
 		cmd.Stdout, cmd.Stderr = &out, &out
@@ -188,7 +186,7 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 	t.Logf("%d rounds: %d commands sent, %d decided, failed %v, the rest cut short", rounds, len(sent), acked, failed)
 
 	// The killed processes' claims on scheduled commands run out.
-	if _, err := c.db.ExecContext(t.Context(), `UPDATE urdr_schedule SET retry_at = NULL`); err != nil {
+	if _, err := c.db.Exec(t.Context(), `UPDATE urdr_schedule SET next_at = due_at, claim_until = NULL`); err != nil {
 		t.Fatal(err)
 	}
 	a := c.app(20 * time.Millisecond)
@@ -229,18 +227,17 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 	urdrtest.Settle(t, a.app)
 
 	// Each accepted command appended its events once: one, or two for a
-	// transfer; its outcome names its last event.
+	// transfer; its outcome records a non-empty consistency token.
 	events := c.count(t, `SELECT count(*) FROM urdr_events`)
 	want := c.count(t, `SELECT coalesce(sum(CASE WHEN command = 'urdrtest.v1.TransferRequest' THEN 2 ELSE 1 END), 0)
 		FROM urdr_commands WHERE rejection IS NULL`)
 	if events != want {
 		t.Errorf("%d events, want %d from the accepted commands", events, want)
 	}
-	if n := c.count(t, `SELECT count(*) FROM urdr_commands c WHERE rejection IS NULL
-		AND NOT EXISTS (SELECT 1 FROM urdr_events e WHERE e.position = c.position)`); n != 0 {
-		t.Errorf("%d accepted outcomes name no event", n)
+	if n := c.count(t, `SELECT count(*) FROM urdr_commands WHERE rejection IS NULL AND token = ''`); n != 0 {
+		t.Errorf("%d accepted outcomes have an empty token", n)
 	}
-	if n := c.count(t, `SELECT count(*) FROM urdr_commands WHERE `+c.keyColumn()+` LIKE 'app/%'`); n != len(sent) {
+	if n := c.count(t, `SELECT count(*) FROM urdr_commands WHERE key LIKE 'app/%'`); n != len(sent) {
 		t.Errorf("%d outcomes of the load's commands, want %d", n, len(sent))
 	}
 	if n := c.count(t, `SELECT (SELECT count(*) FROM urdr_failures) + (SELECT count(*) FROM urdr_skipped)`); n != 0 {
@@ -261,7 +258,7 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 		notices[m] = true
 	}
 	var deposited int64
-	var unmailed []uint64
+	var unmailed []store.EventKey
 	for _, id := range loadAccounts {
 		history, err := a.accounts.History(ctx, id, 0, 0)
 		if err != nil {
@@ -271,11 +268,11 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 			if d := e.Event.GetDeposited(); d != nil {
 				deposited += d.GetAmount()
 				if !receipts[e.IdempotencyKey("receipt")] {
-					t.Errorf("the deposit at %d was not mailed", e.Position)
-					unmailed = append(unmailed, e.Position)
+					t.Errorf("the deposit at %s was not mailed", e.Key)
+					unmailed = append(unmailed, e.Key)
 				}
 				if !notices[e.IdempotencyKey("notice")] {
-					t.Errorf("the step of the deposit at %d was not done", e.Position)
+					t.Errorf("the step of the deposit at %s was not done", e.Key)
 				}
 			}
 		}
@@ -300,62 +297,39 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 }
 
 // logPassedOver logs what the database holds about the deposits the mailer
-// passed over without mailing them, before the test's database is dropped:
-// every follower's position and the passed-over events' order.
-func (c *crashed) logPassedOver(t *testing.T, positions []uint64) {
+// passed over without mailing them, before the test's database is dropped.
+func (c *crashed) logPassedOver(t *testing.T, keys []store.EventKey) {
 	t.Helper()
-	sqlite := c.kind == crashSQLite
 	dump := func(query string, args ...any) {
-		rows, err := c.db.QueryContext(t.Context(), query, args...)
+		rows, err := c.db.Query(t.Context(), query, args...)
 		if err != nil {
 			t.Logf("%s: %v", query, err)
 			return
 		}
-		defer func() { _ = rows.Close() }()
-		cols, _ := rows.Columns()
+		defer rows.Close()
+		fds := rows.FieldDescriptions()
+		cols := make([]string, len(fds))
+		for i, fd := range fds {
+			cols[i] = string(fd.Name)
+		}
 		t.Logf("%v", cols)
 		for rows.Next() {
-			vals := make([]any, len(cols))
-			ptrs := make([]any, len(cols))
-			for i := range vals {
-				ptrs[i] = &vals[i]
-			}
-			if err := rows.Scan(ptrs...); err != nil {
+			vals, err := rows.Values()
+			if err != nil {
 				t.Logf("%v", err)
 				return
-			}
-			for i, v := range vals {
-				if b, ok := v.([]byte); ok {
-					vals[i] = string(b)
-				}
 			}
 			t.Logf("%v", vals)
 		}
 	}
-	switch {
-	case sqlite:
-		dump(`SELECT name, position FROM urdr_projections ORDER BY name`)
-	case c.onDefault():
-		dump(`SELECT name, seq, position FROM urdr_projections ORDER BY name`)
-		dump(`SELECT * FROM urdr_log`)
-	default:
-		dump(`SELECT name, tx_id::text, position FROM urdr_projections ORDER BY name`)
-		dump(`SELECT pg_snapshot_xmin(pg_current_snapshot())::text AS horizon`)
-	}
+	dump(`SELECT name, shard, seq FROM urdr_followers ORDER BY name, shard`)
 	dump(`SELECT * FROM urdr_failures`)
 	dump(`SELECT * FROM urdr_skipped`)
 	dump(`SELECT * FROM urdr_requests`)
-	if len(positions) > 20 {
-		positions = append(positions[:10:10], positions[len(positions)-10:]...)
+	if len(keys) > 20 {
+		keys = append(keys[:10:10], keys[len(keys)-10:]...)
 	}
-	for _, p := range positions {
-		switch {
-		case sqlite:
-			dump(`SELECT position, stream_type, stream_id, version, recorded_at FROM urdr_events WHERE position = ?`, int64(p))
-		case c.onDefault():
-			dump(c.q(`SELECT position, seq, stream_type, stream_id, version, recorded_at FROM urdr_events WHERE position = $1`), int64(p))
-		default:
-			dump(`SELECT position, tx_id::text, stream_type, stream_id, version, recorded_at FROM urdr_events WHERE position = $1`, int64(p))
-		}
+	for _, k := range keys {
+		dump(`SELECT shard, seq, stream_type, stream_id, version, recorded_at FROM urdr_events WHERE shard = $1 AND seq = $2`, k.Shard, int64(k.Seq))
 	}
 }

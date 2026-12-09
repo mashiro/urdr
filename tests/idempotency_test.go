@@ -21,13 +21,14 @@ func TestAnIdempotencyKeyIsTheEventsAndTheEffects(t *testing.T) {
 	ctx := awaitCtx(t)
 	f := newFixture(t)
 	var mu sync.Mutex
-	keys := map[uint64][]string{}
-	tries := map[uint64]int{}
+	keys := map[string][]string{}
+	tries := map[string]int{}
 	urdr.React(urdr.NewReactor(f.app, "mailer"), f.accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
-		keys[r.Position] = append(keys[r.Position], r.IdempotencyKey("receipt"))
-		if tries[r.Position]++; tries[r.Position] == 1 {
+		k := r.Key.String()
+		keys[k] = append(keys[k], r.IdempotencyKey("receipt"))
+		if tries[k]++; tries[k] == 1 {
 			return errors.New("the mail server is down")
 		}
 		return nil
@@ -55,19 +56,19 @@ func TestAnIdempotencyKeyIsTheEventsAndTheEffects(t *testing.T) {
 	defer mu.Unlock()
 	seen := map[string]bool{}
 	for _, e := range events {
-		k := keys[e.GetPosition()]
+		k := keys[localToken(e.GetEventKey())]
 		if len(k) != 2 || k[0] != k[1] {
-			t.Errorf("event %d: keys %v, want the same on both tries", e.GetPosition(), k)
+			t.Errorf("event %s: keys %v, want the same on both tries", e.GetEventKey(), k)
 			continue
 		}
 		if got := subscriber.IdempotencyKey(e, "receipt"); got != k[0] {
-			t.Errorf("event %d: subscriber key %s, want the reaction's %s", e.GetPosition(), got, k[0])
+			t.Errorf("event %s: subscriber key %s, want the reaction's %s", e.GetEventKey(), got, k[0])
 		}
 		if subscriber.IdempotencyKey(e, "sms") == k[0] {
-			t.Errorf("event %d: another effect has the same key", e.GetPosition())
+			t.Errorf("event %s: another effect has the same key", e.GetEventKey())
 		}
 		if seen[k[0]] {
-			t.Errorf("event %d: key %s is another event's too", e.GetPosition(), k[0])
+			t.Errorf("event %s: key %s is another event's too", e.GetEventKey(), k[0])
 		}
 		seen[k[0]] = true
 	}

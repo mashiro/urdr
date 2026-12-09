@@ -31,7 +31,7 @@
 
 <PageHeader
 	title="Reactors"
-	lead="What reacts to the application's events after they are stored. The worst of a reactor's partitions sets its state."
+	lead="What reacts to the application's events after they are stored."
 />
 
 {#if !live.app}
@@ -45,7 +45,7 @@
 				<Table.Row>
 					<Table.Head class="ps-4">Name</Table.Head>
 					<Table.Head>Reacts to</Table.Head>
-					<Table.Head><Term term="partition">Partitions</Term></Table.Head>
+					<Table.Head><Term term="workers">Workers</Term></Table.Head>
 					<Table.Head>State</Table.Head>
 					<Table.Head class="text-end"><Term term="behind">Behind</Term></Table.Head>
 					<Table.Head class="text-end"><Term term="lag">Oldest unseen</Term></Table.Head>
@@ -86,7 +86,7 @@
 										</Tooltip.Root>
 									{/each}
 								</span>
-								<span class="font-mono tabular-nums">{r.partitions}</span>
+								<span class="font-mono tabular-nums">{r.workers}</span>
 							</span>
 						</Table.Cell>
 						<Table.Cell>

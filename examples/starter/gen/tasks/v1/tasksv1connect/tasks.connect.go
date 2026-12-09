@@ -81,8 +81,7 @@ type TaskServiceClient interface {
 	CompleteTask(context.Context, *v1.CompleteTaskRequest) (*v1.CompleteTaskResponse, error)
 	// Reads a task from its events: current once a command on it returned.
 	GetTask(context.Context, *v1.GetTaskRequest) (*v1.GetTaskResponse, error)
-	// Lists the caller's tasks, a page at a time, from the table the inline
-	// projection keeps.
+	// Lists the caller's tasks, a page at a time, from the inline StreamView.
 	ListTasks(context.Context, *v1.ListTasksRequest) (*v1.ListTasksResponse, error)
 }
 
@@ -99,8 +98,7 @@ type TaskServiceHandler interface {
 	CompleteTask(context.Context, *v1.CompleteTaskRequest) (*v1.CompleteTaskResponse, error)
 	// Reads a task from its events: current once a command on it returned.
 	GetTask(context.Context, *v1.GetTaskRequest) (*v1.GetTaskResponse, error)
-	// Lists the caller's tasks, a page at a time, from the table the inline
-	// projection keeps.
+	// Lists the caller's tasks, a page at a time, from the inline StreamView.
 	ListTasks(context.Context, *v1.ListTasksRequest) (*v1.ListTasksResponse, error)
 }
 

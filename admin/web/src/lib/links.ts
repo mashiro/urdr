@@ -20,7 +20,7 @@ export const links = {
 		resolve('/streams') + query({ type, id, order: oldest ? 'oldest' : undefined }),
 	// streamList is the list of a type's streams whose ids begin with prefix.
 	streamList: (type: string, prefix?: string) => resolve('/streams') + query({ type, prefix }),
-	event: (position: bigint) => resolve('/events/[position]', { position: position.toString() }),
+	event: (key: string) => resolve('/events/[key]', { key: encodeURIComponent(key) }),
 	requests: (name?: string) => resolve('/requests') + query({ name }),
 	scheduled: (command?: string, reactor?: string) => resolve('/scheduled') + query({ command, reactor }),
 	live: (type?: string) => resolve('/live') + query({ type })

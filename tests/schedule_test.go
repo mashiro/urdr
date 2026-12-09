@@ -14,7 +14,7 @@ import (
 func scheduled(t *testing.T, f *fixture) int {
 	t.Helper()
 	var n int
-	if err := f.db.QueryRow(`SELECT count(*) FROM urdr_schedule`).Scan(&n); err != nil {
+	if err := f.db.QueryRow(t.Context(), `SELECT count(*) FROM urdr_schedule`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -57,7 +57,7 @@ func TestARequestSchedulesACommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(history.Events) != 1 || history.Events[0].Metadata.Actor != "user:7" || history.Events[0].Metadata.CausedBy != 0 {
+	if len(history.Events) != 1 || history.Events[0].Metadata.Actor != "user:7" || !history.Events[0].Metadata.CausedBy.IsZero() {
 		t.Errorf("history = %+v, want one event by user:7 caused by no event", history.Events)
 	}
 }

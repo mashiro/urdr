@@ -216,7 +216,7 @@
 										{/if}
 										{#if c.causedBy}
 											<dt class="text-muted-foreground">Caused by</dt>
-											<dd class="font-mono"><a class="link" href={links.event(c.causedBy)}>event {count(c.causedBy)}</a></dd>
+											<dd class="font-mono"><a class="link" href={links.event(c.causedBy)}>event {c.causedBy}</a></dd>
 										{/if}
 										{#if c.correlationId}
 											<dt class="text-muted-foreground">Correlation</dt>

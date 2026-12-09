@@ -63,6 +63,7 @@ package main
 import (
 	"fmt"
 	"path"
+	"strconv"
 	"strings"
 
 	"google.golang.org/protobuf/compiler/protogen"
@@ -110,8 +111,8 @@ type command struct {
 	// expected is the request's field for the version the client expects
 	// the stream at, if it has one.
 	expected *protogen.Field
-	// version and position are the response's fields, if it has both.
-	version, position *protogen.Field
+	// version (uint64) and token (string) are the response's fields, if it has both.
+	version, token *protogen.Field
 	// id is the response's field for the stream id, if it has one;
 	// secondID the one for the second stream's id, named as the request's
 	// field naming it.
@@ -160,12 +161,8 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 		if c.version, err = responseField(m.Output, o.GetVersion(), "version"); err != nil {
 			return nil, fmt.Errorf("%s: version: %w", m.Desc.FullName(), err)
 		}
-		if c.position, err = responseField(m.Output, o.GetPosition(), "position"); err != nil {
-			return nil, fmt.Errorf("%s: position: %w", m.Desc.FullName(), err)
-		}
-		if c.version != nil && c.position != nil && (c.version == c.position ||
-			(c.version.Oneof != nil && c.version.Oneof == c.position.Oneof)) {
-			return nil, fmt.Errorf("%s: version and position must be distinct fields outside the same oneof", m.Desc.FullName())
+		if c.token, err = responseIDField(m.Output, o.GetToken(), "token"); err != nil {
+			return nil, fmt.Errorf("%s: token: %w", m.Desc.FullName(), err)
 		}
 		if c.id, err = responseIDField(m.Output, o.GetId(), string(c.streamID.Desc.Name())); err != nil {
 			return nil, fmt.Errorf("%s: id: %w", m.Desc.FullName(), err)
@@ -176,10 +173,26 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 			if c.secondID, err = responseIDField(m.Output, "", string(c.second.Desc.Name())); err != nil {
 				return nil, err
 			}
-			if c.secondID != nil && c.id != nil && (c.secondID == c.id ||
-				(c.secondID.Oneof != nil && c.secondID.Oneof == c.id.Oneof)) {
-				return nil, fmt.Errorf("%s: id and the second stream's id (%s) must be distinct fields outside the same oneof",
-					m.Desc.FullName(), c.second.Desc.Name())
+		}
+		coords := []struct {
+			name  string
+			field *protogen.Field
+		}{
+			{"version", c.version},
+			{"token", c.token},
+			{"id", c.id},
+			{"second stream's id", c.secondID},
+		}
+		for i := range coords {
+			for j := i + 1; j < len(coords); j++ {
+				a, b := coords[i], coords[j]
+				if a.field == nil || b.field == nil {
+					continue
+				}
+				if a.field == b.field || (a.field.Oneof != nil && a.field.Oneof == b.field.Oneof) {
+					return nil, fmt.Errorf("%s: %s and %s must be distinct fields outside the same oneof",
+						m.Desc.FullName(), a.name, b.name)
+				}
 			}
 		}
 		commands = append(commands, c)
@@ -230,7 +243,7 @@ func queriesOf(s *protogen.Service) ([]query, error) {
 			if o.GetVersion() != "" {
 				return nil, fmt.Errorf("%s: version is for a query on a stream's state (stream_id)", m.Desc.FullName())
 			}
-			if q.after, err = uint64Field(m.Input, o.GetAfter()); err != nil {
+			if q.after, err = stringField(m.Input, o.GetAfter()); err != nil {
 				return nil, fmt.Errorf("%s: after: %w", m.Desc.FullName(), err)
 			}
 		default:
@@ -558,7 +571,8 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 	var given []string
 	if c.commandID != nil {
 		commandGetter, _ := c.commandID.MethodName("Get")
-		given = append(given, g.QualifiedGoIdent(urdrPkg.Ident("WithCommandID"))+"((*"+req+")."+commandGetter+")")
+		commandSetter, _ := c.commandID.MethodName("Set")
+		given = append(given, g.QualifiedGoIdent(urdrPkg.Ident("WithCommandID"))+"((*"+req+")."+commandGetter+", (*"+req+")."+commandSetter+")")
 	}
 	if c.expected != nil {
 		expectedGetter, _ := c.expected.MethodName("Get")
@@ -577,6 +591,7 @@ func genCommand(g *protogen.GeneratedFile, c command) {
 		genCommand1(g, c, idDoc, streamGetter, opts)
 	}
 	genRespond(g, c)
+	genRemote(g, c)
 }
 
 // genCommand1 writes the constructors of a command on one stream.
@@ -639,7 +654,7 @@ func genCommand2(g *protogen.GeneratedFile, c command, idDoc, streamGetter, opts
 func genRespond(g *protogen.GeneratedFile, c command) {
 	m := c.method
 	req, resp := g.QualifiedGoIdent(m.Input.GoIdent), g.QualifiedGoIdent(m.Output.GoIdent)
-	if c.version == nil || c.position == nil {
+	if c.version == nil || c.token == nil {
 		return
 	}
 	stream := "stream's"
@@ -649,16 +664,14 @@ func genRespond(g *protogen.GeneratedFile, c command) {
 	g.P("// Respond", c.service.GoName, m.GoName, " makes the command the ", m.GoName, " RPC, answering with the ", stream, " version")
 	switch {
 	case c.id != nil && c.secondID != nil:
-		g.P("// and id, the second stream's id, and the position of its last event.")
+		g.P("// and id, the second stream's id, and the consistency token.")
 	case c.id != nil:
-		g.P("// and id, and the position of its last event.")
+		g.P("// and id, and the consistency token.")
 	case c.secondID != nil:
-		g.P("// and the second stream's id, and the position of its last event.")
+		g.P("// and the second stream's id, and the consistency token.")
 	default:
-		g.P("// and the position of its last event.")
+		g.P("// and the consistency token.")
 	}
-	// A command on two streams is a Command[Both[A, B], ...], whose Result
-	// holds both streams' ids.
 	types, state := "S any", "S"
 	if c.second != nil {
 		types, state = "A, B any", g.QualifiedGoIdent(urdrPkg.Ident("Both"))+"[A, B]"
@@ -676,8 +689,8 @@ func genRespond(g *protogen.GeneratedFile, c command) {
 	}
 	versionSetter, _ := c.version.MethodName("Set")
 	g.P("urdrResponse.", versionSetter, "(urdrResult.Version)")
-	positionSetter, _ := c.position.MethodName("Set")
-	g.P("urdrResponse.", positionSetter, "(urdrResult.Position)")
+	tokenSetter, _ := c.token.MethodName("Set")
+	g.P("urdrResponse.", tokenSetter, "(urdrResult.Token)")
 	g.P("return urdrResponse")
 	g.P("})")
 	g.P("}")
@@ -711,7 +724,7 @@ func genCommands(g *protogen.GeneratedFile, s *protogen.Service, commands []comm
 // Respond<Service><RPC>, when each has one.
 func genBind(g *protogen.GeneratedFile, s *protogen.Service, commands []command) {
 	for _, c := range commands {
-		if c.version == nil || c.position == nil {
+		if c.version == nil || c.token == nil {
 			return
 		}
 	}
@@ -750,10 +763,10 @@ func genQuery(g *protogen.GeneratedFile, q query) {
 	name := "New" + q.service.GoName + m.GoName + "Query"
 	if q.after != nil {
 		getter, _ := q.after.MethodName("Get")
-		g.P("// ", name, " answers ", m.GoName, " with the query once the background projection")
-		g.P("// has applied the event at the position in its ", q.after.Desc.Name(), " (urdr.AwaitQuery).")
-		g.P("func ", name, "(urdrProjection *", urdrPkg.Ident("Background"), ", urdrQuery ", handler, ") ", handler, " {")
-		g.P("return ", urdrPkg.Ident("AwaitQuery"), "(urdrProjection, (*", req, ").", getter, ", urdrQuery)")
+		g.P("// ", name, " answers ", m.GoName, " with the query once the background view or projection")
+		g.P("// has applied the consistency token in its ", q.after.Desc.Name(), " (urdr.AwaitQuery).")
+		g.P("func ", name, "(urdrAwaiter ", urdrPkg.Ident("Awaiter"), ", urdrQuery ", handler, ") ", handler, " {")
+		g.P("return ", urdrPkg.Ident("AwaitQuery"), "(urdrAwaiter, (*", req, ").", getter, ", urdrQuery)")
 		g.P("}")
 		g.P()
 		return
@@ -828,4 +841,18 @@ func lowerInitial(name string) string {
 		return name
 	}
 	return strings.ToLower(name[:n]) + name[n:]
+}
+
+// genRemote binds delivery identity to the proto's declared command-id field.
+func genRemote(g *protogen.GeneratedFile, c command) {
+	if c.commandID == nil {
+		return
+	}
+	m := c.method
+	setter, _ := c.commandID.MethodName("Set")
+	name := "New" + c.service.GoName + m.GoName + "Remote"
+	g.P("// ", name, " sends this command from a reactor with durable retries.")
+	g.P("func ", name, "(call func(", contextPkg.Ident("Context"), ", *", m.Input.GoIdent, ") (*", m.Output.GoIdent, ", error), opts ...", urdrPkg.Ident("RemoteOption"), ") *", urdrPkg.Ident("RemoteCommand"), "[*", m.Input.GoIdent, ", *", m.Output.GoIdent, "] {")
+	g.P("return ", urdrPkg.Ident("NewRemoteCommand"), "(", strconv.Quote(string(m.Desc.FullName())), ", call, (*", m.Input.GoIdent, ").", setter, ", opts...)")
+	g.P("}")
 }

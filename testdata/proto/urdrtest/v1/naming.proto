@@ -11,7 +11,7 @@ service UserService {
       stream_id: "reset"
       command_id: "string"
       version: "reset"
-      position: "string"
+      token: "string"
     };
   }
 }
@@ -30,7 +30,7 @@ message UserServiceCreateRequest {
 
 message UserServiceCreateResponse {
   optional uint64 reset = 1;
-  uint64 string = 2;
+  string string = 2;
 }
 
 message OrderServiceCreateRequest {
@@ -39,7 +39,7 @@ message OrderServiceCreateRequest {
 
 message OrderServiceCreateResponse {
   uint64 version = 1;
-  uint64 position = 2;
+  string token = 2;
 }
 
 message NamingEvent {

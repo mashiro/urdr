@@ -2,7 +2,7 @@ package urdr
 
 import (
 	"context"
-	"database/sql"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
@@ -18,112 +18,74 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// Decide is a command handler: it decides events from the state and the
-// command, and does not call external services (it may run more than once;
-// what it needs from outside, a Load loads once). A rejection is a
-// *connect.Error, which keeps its code; any other error is Internal, a
-// failure rather than a decision, and is not recorded under the command's
-// id.
+// Decide decides events from the stream's state and command.
 type Decide[S State[S, E], E, C proto.Message] func(state S, ctx context.Context, cmd C) ([]E, error)
 
-// Load loads what a command's decision needs from outside its streams (an
-// external service, another database, a projection's table, another
-// stream's state), once per run of the command, before it is decided. It
-// reads only: writing belongs in a reactor. A *connect.Error keeps its
-// code; any other error is Unavailable, so a client may send the command
-// again.
+// Load loads external read-only input once before deciding a command.
 type Load[C proto.Message, I any] func(ctx context.Context, cmd C) (I, error)
 
-// DecideWith is a command handler that also takes what its Load loaded. As
-// Decide, it does not call external services (it may run more than once on
-// the same input).
+// DecideWith is Decide receiving external input I loaded by Load.
 type DecideWith[S State[S, E], E, C proto.Message, I any] func(state S, ctx context.Context, cmd C, in I) ([]E, error)
 
-// Command runs one command message type C on streams with state S.
+// Command runs command message C against streams with combined state S.
 type Command[S any, C proto.Message] struct {
-	app       *App
-	name      string
-	commandID func(C) string
-	authorize func(context.Context, C) *connect.Error
-	// newID makes a stream id for a message naming none, or is nil.
-	newID func() string
-	// expected is the version a message expects its first stream at, or
-	// is nil.
-	expected func(C) uint64
-	// streams returns the streams a message names.
-	streams func(C) []store.StreamRef
-	// fold builds the streams' state, each up to its version in upTo (all
-	// events when upTo is nil; none for a version of 0 in it), from the
-	// events the App keeps unless fresh (engine.Command's Fold).
-	fold func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (S, []uint64, bool, error)
-	// kept are the command's stream types, in the order of its streams,
-	// whose events the App keeps.
-	kept []keptStream
-	// load loads the handler's input (nothing, for a handler without one).
-	load func(ctx context.Context, cmd C) (any, error)
-	// decide runs the handler on the input load loaded, returning each
-	// stream's encoded events.
-	decide func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error)
-	// snapshot stores the streams' snapshots after the command.
-	snapshot func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state S)
+	app          *App
+	name         string
+	commandID    func(C) string
+	setCommandID func(C, string)
+	authorize    func(context.Context, C) *connect.Error
+	newID        func() string
+	expected     func(C) uint64
+	streams      func(C) []store.StreamRef
+	fold         func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (S, []uint64, bool, error)
+	kept         []keptStream
+	load         func(ctx context.Context, cmd C) (any, error)
+	decide       func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error)
+	buildInline  func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent, next S) ([]store.UniqueOp, []store.ViewMutation, error)
+	snapshot     func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state S)
 }
 
-// keptStream is a stream type, for keeping its events in memory.
 type keptStream interface {
 	seed(id string)
 	appended(ref store.StreamRef, records []store.Record)
 }
 
-// Result is what a command did.
+// Result is the outcome of executing a command.
 type Result[S any] struct {
-	// Type and ID name the stream, e.g. "cart" and "42", as Envelope does;
-	// the first stream's for a command on two streams.
-	Type string
-	ID   string
-	// IDs is each stream's id, in the command's order: one for a command on
-	// one stream, two for one on two, with the ids WithNewID made.
-	IDs []string
-	// Version is the stream's version after the command.
-	Version uint64
-	// Versions is each stream's version after the command, in the
-	// command's order: one for a command on one stream, two for one on two.
+	Type     string
+	ID       string
+	IDs      []string
+	Version  uint64
 	Versions []uint64
-	// Position is the global position of the command's last event, or 0
-	// when it appended none.
-	Position uint64
-	// State is the stream's state after the command.
+	// Token is the consistency token naming the shard(s) and seq(s) written
+	// by the command (e.g. "17:40291" or "17:40291,42:8810"), empty when no
+	// events were appended.
+	Token string
 	State S
 }
 
-// CommandOption configures a command whose message is C.
+// CommandOption configures a command.
 type CommandOption[C proto.Message] func(*commandOptions[C])
 
 type commandOptions[C proto.Message] struct {
-	commandID func(C) string
-	authorize func(context.Context, C) *connect.Error
-	newID     func() string
-	expected  func(C) uint64
+	commandID    func(C) string
+	setCommandID func(C, string)
+	authorize    func(context.Context, C) *connect.Error
+	newID        func() string
+	expected     func(C) uint64
 }
 
-// WithCommandID names the message field holding the command's id: a command
-// sent again with the same id is not run again and gets the first outcome.
-// A command without an id is not deduplicated.
-func WithCommandID[C proto.Message](field func(C) string) CommandOption[C] {
-	return func(o *commandOptions[C]) { o.commandID = field }
+// WithCommandID configures command deduplication using field. set clears the
+// identity on a clone when hashing the immutable payload; generated bindings
+// supply both accessors.
+func WithCommandID[C proto.Message](field func(C) string, set func(C, string)) CommandOption[C] {
+	if field == nil || set == nil {
+		panic("urdr: command id needs a getter and setter")
+	}
+	return func(o *commandOptions[C]) { o.commandID = field; o.setCommandID = set }
 }
 
-// WithAuthorization checks the caller before the command runs: check
-// returns nil to allow it, or the error to return, whose code tells a
-// denial (PermissionDenied, a decision) from an outage (Unavailable). It
-// reads only; state-dependent business rules still belong in Decide.
-//
-// For Execute it runs on every attempt, also before a recorded outcome is
-// replayed, and its error is not recorded as the command's outcome, so a
-// later authorized attempt may run. ScheduleAt checks it before
-// scheduling, too. For Send and a scheduled execution it runs once, as
-// Load does: a denial is recorded, so a retried reaction or the same id
-// scheduled again gets it instead of running the command. Authentication
-// and the authorization policy remain the application's.
+// WithAuthorization checks caller permissions before executing the command.
 func WithAuthorization[C proto.Message](check func(context.Context, C) *connect.Error) CommandOption[C] {
 	if check == nil {
 		panic("urdr: WithAuthorization requires a check")
@@ -131,28 +93,12 @@ func WithAuthorization[C proto.Message](check func(context.Context, C) *connect.
 	return func(o *commandOptions[C]) { o.authorize = check }
 }
 
-// WithNewID makes the command create a stream when its message names no
-// stream id (an empty one): newID, e.g. NewID, makes the id, which Result
-// reports. A command sent again with the same command id (WithCommandID)
-// gets the stream it created the first time; without a command id, each
-// run creates a stream.
+// WithNewID generates a new stream id when the request leaves it empty.
 func WithNewID[C proto.Message](newID func() string) CommandOption[C] {
 	return func(o *commandOptions[C]) { o.newID = newID }
 }
 
-// WithExpectedVersion names the message field holding the version the
-// client expects the stream at, e.g. the version it read (StateQuery's
-// WithResponseVersion) or a command returned (Result.Version): when the
-// stream is at another version, someone else changed it meanwhile, and the
-// command is Aborted without being decided (its Load and authorization
-// still run), so that an edit does not overwrite one the client has not
-// seen. A version of 0 sets no expectation. For a command on two streams,
-// it is the first stream's version. A command sent again with its command
-// id (WithCommandID) after it ran gets its outcome, as any command does;
-// an Aborted one is not recorded, so it can be sent again with the version
-// the client reads then. A command a reaction sends (Send) or one
-// scheduled cannot change its message, so for them the stale version is
-// a decision instead: FailedPrecondition, recorded, and Send's rejected.
+// WithExpectedVersion enforces client-supplied optimistic concurrency.
 func WithExpectedVersion[C proto.Message](field func(C) uint64) CommandOption[C] {
 	if field == nil {
 		panic("urdr: WithExpectedVersion requires a field")
@@ -160,25 +106,22 @@ func WithExpectedVersion[C proto.Message](field func(C) uint64) CommandOption[C]
 	return func(o *commandOptions[C]) { o.expected = field }
 }
 
-// NewID returns a new stream id: a UUIDv7, which sorts by creation time.
+// NewID returns a time-sortable UUIDv7 stream identifier.
 func NewID() string {
 	return newRunID()
 }
 
-// NewCommand binds a command message type to its stream, the field naming
-// its stream id, and its handler. It panics when the message type is already
-// bound: a message is one command.
+// NewCommand binds command message C to stream and handler decide.
 func NewCommand[S State[S, E], E, C proto.Message](stream *Stream[S, E], id func(C) string, decide Decide[S, E, C], opts ...CommandOption[C]) *Command[S, C] {
 	return NewCommandWith(stream, id, nil, func(state S, ctx context.Context, cmd C, _ struct{}) ([]E, error) {
 		return decide(state, ctx, cmd)
 	}, opts...)
 }
 
-// NewCommandWith is NewCommand for a handler that needs an input from
-// outside its stream: load loads it once per run of the command, before the
-// handler is decided, and the handler gets it as its last argument.
+// NewCommandWith binds command message C with an external Load function.
 func NewCommandWith[S State[S, E], E, C proto.Message, I any](stream *Stream[S, E], id func(C) string, load Load[C, I], decide DecideWith[S, E, C, I], opts ...CommandOption[C]) *Command[S, C] {
-	return newCommand(stream.app, opts, []string{stream.typ}, []keptStream{stream}, func(m C) []store.StreamRef { return []store.StreamRef{stream.ref(id(m))} },
+	return newCommand(stream.app, opts, []string{stream.typ}, []keptStream{stream},
+		func(m C) []store.StreamRef { return []store.StreamRef{stream.ref(id(m))} },
 		func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (S, []uint64, bool, error) {
 			state, version, cached, err := stream.foldAt(ctx, refs[0].ID, at(upTo, 0), fresh)
 			return state, []uint64{version}, cached, err
@@ -192,13 +135,15 @@ func NewCommandWith[S State[S, E], E, C proto.Message, I any](stream *Stream[S, 
 			out, state, err := apply(stream, state, events)
 			return [][]store.NewEvent{out}, state, err
 		},
+		func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent, next S) ([]store.UniqueOp, []store.ViewMutation, error) {
+			return stream.buildInlineOps(streams[0], versions[0], events[0], next)
+		},
 		func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state S) {
 			stream.snapshot(ctx, refs[0], before[0], after[0], state)
-		})
+		},
+	)
 }
 
-// loader is load, untyped, or nil when there is none; a load error that
-// is not a *connect.Error is Unavailable, with the error as its cause.
 func loader[C proto.Message, I any](load Load[C, I]) func(ctx context.Context, cmd C) (any, error) {
 	if load == nil {
 		var zero I
@@ -219,8 +164,6 @@ func loader[C proto.Message, I any](load Load[C, I]) func(ctx context.Context, c
 	}
 }
 
-// at returns the version at i in upTo, or 0 (every event) when upTo is nil;
-// an absent version is noVersion.
 func at(upTo []uint64, i int) uint64 {
 	if upTo == nil {
 		return 0
@@ -231,7 +174,6 @@ func at(upTo []uint64, i int) uint64 {
 	return upTo[i]
 }
 
-// apply encodes events and applies them to the state.
 func apply[S State[S, E], E proto.Message](stream *Stream[S, E], state S, events []E) ([]store.NewEvent, S, error) {
 	out := make([]store.NewEvent, len(events))
 	for i, e := range events {
@@ -244,13 +186,18 @@ func apply[S State[S, E], E proto.Message](stream *Stream[S, E], state S, events
 	return out, state, nil
 }
 
-// newCommand binds a command message type C, whose streams, of the types,
-// have the state S.
-func newCommand[S any, C proto.Message](app *App, opts []CommandOption[C], types []string, kept []keptStream, streams func(C) []store.StreamRef,
+func newCommand[S any, C proto.Message](
+	app *App,
+	opts []CommandOption[C],
+	types []string,
+	kept []keptStream,
+	streams func(C) []store.StreamRef,
 	fold func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (S, []uint64, bool, error),
 	load func(ctx context.Context, cmd C) (any, error),
 	decide func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error),
-	snapshot func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state S)) *Command[S, C] {
+	buildInline func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent, next S) ([]store.UniqueOp, []store.ViewMutation, error),
+	snapshot func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state S),
+) *Command[S, C] {
 	var zero C
 	msg := zero.ProtoReflect().Type()
 	app.register("binding " + string(msg.Descriptor().FullName()))
@@ -259,22 +206,23 @@ func newCommand[S any, C proto.Message](app *App, opts []CommandOption[C], types
 		opt(&o)
 	}
 	c := &Command[S, C]{
-		app:       app,
-		name:      string(msg.Descriptor().FullName()),
-		newID:     o.newID,
-		expected:  o.expected,
-		authorize: o.authorize,
-		streams:   streams,
-		fold:      fold,
-		kept:      kept,
-		load:      load,
-		decide:    decide,
-		snapshot:  snapshot,
+		app:         app,
+		name:        string(msg.Descriptor().FullName()),
+		newID:       o.newID,
+		expected:    o.expected,
+		authorize:   o.authorize,
+		streams:     streams,
+		fold:        fold,
+		kept:        kept,
+		load:        load,
+		decide:      decide,
+		buildInline: buildInline,
+		snapshot:    snapshot,
 	}
 	if o.commandID != nil {
 		c.commandID = o.commandID
+		c.setCommandID = o.setCommandID
 	}
-	// Lets Run send scheduled commands of this message type.
 	ok := c.app.engine.Register(c.name, func(ctx context.Context, s store.Scheduled) (context.Context, error) {
 		ctx, links := continuing(ctx, s.TraceContext)
 		ctx, span := c.app.telemetry.tracer.Start(ctx, "urdr.scheduled "+c.name, trace.WithLinks(links...),
@@ -298,12 +246,10 @@ func newCommand[S any, C proto.Message](app *App, opts []CommandOption[C], types
 	return c
 }
 
-// Handler serves a command RPC: the method a generated Connect service
-// interface asks for.
+// Handler serves a command or query RPC.
 type Handler[C, R proto.Message] func(ctx context.Context, req C) (R, error)
 
-// Respond makes a command an RPC: it runs the command and builds the RPC's
-// own response message from what it did.
+// Respond wraps a Command into a Connect Handler using respond.
 func Respond[S any, C, R proto.Message](c *Command[S, C], respond func(Result[S]) R) Handler[C, R] {
 	return func(ctx context.Context, req C) (R, error) {
 		res, err := c.Execute(ctx, req)
@@ -315,24 +261,14 @@ func Respond[S any, C, R proto.Message](c *Command[S, C], respond func(Result[S]
 	}
 }
 
-// Execute runs the command and returns what it did.
+// Execute runs the command and returns its Result.
 func (c *Command[S, C]) Execute(ctx context.Context, cmd C) (Result[S], error) {
 	return c.ExecuteWith(ctx, cmd, nil)
 }
 
-// ExecuteWith runs the command as Execute does, and also, in the
-// transaction that appends its events and before it commits, runs also
-// with the transaction and what the command did (Position is 0 when it
-// decided no event), for the application's own writes that must commit
-// with the command, or not at all: a row the command's caller keeps, such
-// as an order of a web framework's models. Its error rolls the
-// transaction back, and ExecuteWith returns it as it is, recording no
-// outcome. It runs once, after the inline projections, and not at all when
-// the command is rejected or replays the outcome recorded for its command
-// id. Another command appending to the same streams waits for it, so keep
-// it short; a command that decides no event holds nothing, and its result
-// may be stale by then. A nil also is Execute.
-func (c *Command[S, C]) ExecuteWith(ctx context.Context, cmd C, also func(ctx context.Context, tx *sql.Tx, res Result[S]) error) (Result[S], error) {
+// ExecuteWith runs the command and also runs also inside the appending
+// PostgreSQL transaction after inline views and projections.
+func (c *Command[S, C]) ExecuteWith(ctx context.Context, cmd C, also func(ctx context.Context, tx store.Tx, res Result[S]) error) (Result[S], error) {
 	var key string
 	if c.commandID != nil {
 		if id := c.commandID(cmd); id != "" {
@@ -342,19 +278,13 @@ func (c *Command[S, C]) ExecuteWith(ctx context.Context, cmd C, also func(ctx co
 	return c.execute(ctx, cmd, key, false, also)
 }
 
-// Command ids live in two namespaces, so an application's ids can never
-// take the ones derived for reactions.
 func appKey(id string) string { return "app/" + id }
 
-func reactionKey(reactor string, position uint64, n int) string {
-	return fmt.Sprintf("reaction/%s/%d/%d", reactor, position, n)
+func reactionKey(reactor string, key store.EventKey, n int) string {
+	return fmt.Sprintf("reaction/%s/%s/%d", reactor, key.String(), n)
 }
 
-// execute runs the command under a command id (none when key is empty).
-// With authorizeOnce, the authorization check runs only when there is no
-// recorded outcome, as Load does, and a denial is recorded; otherwise it
-// runs before a recorded outcome is replayed, and a denial is not recorded.
-func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authorizeOnce bool, also func(context.Context, *sql.Tx, Result[S]) error) (_ Result[S], err error) {
+func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authorizeOnce bool, also func(context.Context, store.Tx, Result[S]) error) (_ Result[S], err error) {
 	refs := c.streams(cmd)
 	generated := make([]bool, len(refs))
 	for i, ref := range refs {
@@ -366,7 +296,6 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		}
 		refs[i].ID = c.newID()
 		generated[i] = true
-		// A new id: the stream has no event to read.
 		c.kept[i].seed(refs[i].ID)
 	}
 	t := c.app.telemetry
@@ -389,9 +318,11 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		case stale:
 			result = "stale"
 		}
-		span.SetAttributes(attribute.String("urdr.outcome", result))
-		if err != nil && !stale && !engine.IsDecision(connect.CodeOf(err)) {
-			fail(span, err)
+		if span.IsRecording() {
+			span.SetAttributes(attribute.String("urdr.outcome", result))
+			if err != nil && !stale && !engine.IsDecision(connect.CodeOf(err)) {
+				fail(span, err)
+			}
 		}
 		span.End()
 		attrs := metric.WithAttributes(attribute.String("urdr.command", c.name), attribute.String("urdr.outcome", result))
@@ -401,7 +332,7 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 	if len(refs) == 2 && refs[0] == refs[1] {
 		return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names %s twice", refs[0])
 	}
-	if len(refs) == 2 {
+	if len(refs) == 2 && span.IsRecording() {
 		span.SetAttributes(attribute.String("urdr.stream.other", refs[1].String()))
 	}
 	if !authorizeOnce {
@@ -418,7 +349,25 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		expected = c.expected(cmd)
 	}
 	var in any
+	var inlineFn func(context.Context, store.Tx, []store.Record) error
+	if c.app.hasInlineCallbacks() {
+		inlineFn = c.app.applyInline
+	}
+	var requestHash []byte
+	if key != "" {
+		payload := proto.Clone(cmd).(C)
+		if c.setCommandID != nil {
+			c.setCommandID(payload, "")
+		}
+		data, err := (proto.MarshalOptions{Deterministic: true}).Marshal(payload)
+		if err != nil {
+			return Result[S]{}, err
+		}
+		hash := sha256.Sum256(data)
+		requestHash = hash[:]
+	}
 	res, err := engine.Execute(ctx, c.app.engine, engine.Command[S]{
+		RequestHash:  requestHash,
 		Streams:      refs,
 		Expected:     expected,
 		StaleDecides: authorizeOnce,
@@ -453,47 +402,61 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		Decide: func(ctx context.Context, state S) ([][]store.NewEvent, S, error) {
 			return c.decide(ctx, state, cmd, in)
 		},
-		Inline: c.app.applyInline,
-		Also:   c.also(also),
+		BuildInline: c.buildInline,
+		Inline:      inlineFn,
+		Also:        c.also(also),
 	})
 	replayed, stale = res.Replayed, res.Stale
 	if err != nil {
 		return Result[S]{}, err
 	}
 	refs = res.Streams
-	if generated[0] {
-		span.SetAttributes(streamAttr(refs[0].String()))
+	if span.IsRecording() {
+		if generated[0] {
+			span.SetAttributes(streamAttr(refs[0].String()))
+		}
+		if len(refs) == 2 && generated[1] {
+			span.SetAttributes(attribute.String("urdr.stream.other", refs[1].String()))
+		}
+		span.SetAttributes(
+			attribute.Int64("urdr.version", int64(res.Versions[0])),
+			attribute.String("urdr.token", res.Token),
+			attribute.Int("urdr.attempts", res.Attempts),
+			attribute.Bool("urdr.cached", res.Cached),
+		)
 	}
-	if len(refs) == 2 && generated[1] {
-		span.SetAttributes(attribute.String("urdr.stream.other", refs[1].String()))
+	if !res.Replayed && len(res.Before) == len(refs) {
+		c.snapshot(ctx, refs, res.Before, res.Versions, res.State)
 	}
-	span.SetAttributes(attribute.Int64("urdr.version", int64(res.Versions[0])), attribute.Int64("urdr.position", int64(res.Position)),
-		attribute.Int("urdr.attempts", res.Attempts), attribute.Bool("urdr.cached", res.Cached))
-	c.snapshot(ctx, refs, res.Before, res.Versions, res.State)
 	return result(res), nil
 }
 
-// result is what the command did, from what the engine did.
 func result[S any](res engine.Result[S]) Result[S] {
 	refs := res.Streams
 	ids := make([]string, len(refs))
 	for i, r := range refs {
 		ids[i] = r.ID
 	}
-	return Result[S]{Type: refs[0].Type, ID: refs[0].ID, IDs: ids, Version: res.Versions[0], Versions: res.Versions, Position: res.Position, State: res.State}
+	return Result[S]{
+		Type:     refs[0].Type,
+		ID:       refs[0].ID,
+		IDs:      ids,
+		Version:  res.Versions[0],
+		Versions: res.Versions,
+		Token:    res.Token,
+		State:    res.State,
+	}
 }
 
-// also turns ExecuteWith's function into the engine's, or nil.
-func (c *Command[S, C]) also(also func(context.Context, *sql.Tx, Result[S]) error) func(context.Context, *sql.Tx, engine.Result[S]) error {
+func (c *Command[S, C]) also(also func(context.Context, store.Tx, Result[S]) error) func(context.Context, store.Tx, engine.Result[S]) error {
 	if also == nil {
 		return nil
 	}
-	return func(ctx context.Context, tx *sql.Tx, res engine.Result[S]) error {
+	return func(ctx context.Context, tx store.Tx, res engine.Result[S]) error {
 		return also(ctx, tx, result(res))
 	}
 }
 
-// authorized runs the command's authorization check, if it has one.
 func (c *Command[S, C]) authorized(ctx context.Context, cmd C) error {
 	if c.authorize == nil {
 		return nil
@@ -504,14 +467,8 @@ func (c *Command[S, C]) authorized(ctx context.Context, cmd C) error {
 	return nil
 }
 
-// Send runs the command on behalf of a reaction, with an id derived from
-// the reaction's event: a retried reaction gets the first outcome. A
-// rejection is the command's decision, returned as rejected with err nil,
-// so the reaction decides what it means; err is an outage, a lost race, a
-// cancellation or an error from the command's handler that is not a
-// *connect.Error (Internal), which the reaction returns to be retried.
-// A reaction sends its commands outside its steps: Send fails with the
-// context of a step's function (Step).
+// Send runs the command on behalf of a reaction under a deterministic
+// command id derived from the triggering event.
 func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Result[S], rejected *connect.Error, err error) {
 	rc := reactionOf(cause)
 	if err := outsideSteps(ctx, "Send"); err != nil {
@@ -528,12 +485,6 @@ func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Resul
 	return res, nil, err
 }
 
-// sendInTest is Send in a reaction urdrtest.React runs: it records the
-// command instead of running it, rejecting it as running it would before
-// deciding (a stream id missing or named twice, a denial by
-// WithAuthorization) or as the test says. An accepted command's result
-// names the streams, with the ids WithNewID made; their versions, the
-// position and the state are zero.
 func (c *Command[S, C]) sendInTest(ctx context.Context, test *testReaction, cmd C) (res Result[S], rejected *connect.Error, err error) {
 	refs := c.streams(cmd)
 	for i, ref := range refs {
@@ -566,16 +517,7 @@ func (c *Command[S, C]) sendInTest(ctx context.Context, test *testReaction, cmd 
 	return res, nil, nil
 }
 
-// ScheduleAt makes Run send the command at a time, on behalf of a request:
-// id is the command's id (WithCommandID's namespace), under which the
-// schedule and then the command's outcome are recorded, so that the same
-// id scheduled again keeps the first schedule, and an id whose command
-// already ran does not run it again. The events carry the actor and the
-// correlation id of ctx. The authorization check (WithAuthorization)
-// runs on ctx before scheduling and again when the command runs, where a
-// denial is recorded as the id's outcome.
-// Unschedule cancels it. A reaction sets a timer with Schedule instead,
-// which Cancel cancels.
+// ScheduleAt schedules cmd to run at at under app command id.
 func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time, cmd C) error {
 	if id == "" {
 		return connect.NewError(connect.CodeInvalidArgument, "a scheduled command needs an id")
@@ -596,10 +538,7 @@ func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time,
 	return nil
 }
 
-// Unschedule cancels what ScheduleAt scheduled under the id, if it has
-// not run yet; it is not an error when nothing is scheduled. A run already
-// started finishes and is not tried again if it fails; it leaves alone
-// what ScheduleAt schedules under the id after Unschedule.
+// Unschedule cancels a command scheduled via ScheduleAt.
 func (c *Command[S, C]) Unschedule(ctx context.Context, id string) error {
 	if err := c.app.engine.Store.Unschedule(ctx, appKey(id)); err != nil {
 		return engine.Failure(err)
@@ -607,22 +546,7 @@ func (c *Command[S, C]) Unschedule(ctx context.Context, id string) error {
 	return nil
 }
 
-// Schedule sets the reactor's timer named by id to send the command at a
-// time, on behalf of a reaction, in place of what the timer was set to
-// send if it has not sent it yet. The timer is one of the reactor's, with
-// the command's message type, whatever the reactor's partitions: the same
-// id names another timer for another reactor or command. The change is
-// stored with the reaction's progress once the reaction ends (not if it
-// fails), and the command carries an id derived from the reaction's event,
-// so a timer that sent its command, or was canceled, can be set again by a
-// later event's reaction. A change from an event that reactors read
-// before the one of the timer's last change (one at an earlier position,
-// or on PostgreSQL in an earlier transaction), or the same event again,
-// is ignored, so
-// reacting to events again does not undo later changes; within one
-// reaction the last change wins. A command the timer already started to
-// send is not stopped. As Send, it fails with the context of a step's
-// function.
+// Schedule sets a reactor timer named id to send cmd at at.
 func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at time.Time, cmd C) error {
 	rc := reactionOf(cause)
 	if err := outsideSteps(ctx, "Schedule"); err != nil {
@@ -641,14 +565,7 @@ func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at
 	return nil
 }
 
-// Cancel cancels the reactor's timer that Schedule set under id, on behalf
-// of a reaction, if it has not sent its command yet; it is not an error
-// when the timer is not set. As with Schedule, the cancellation is stored
-// with the reaction's progress, the last change in a reaction wins, and
-// one from an event read before the one of the timer's last change, or
-// the same event again, is ignored. A command the timer already started to send is not stopped,
-// and what it did is not undone, but it is not tried again if it fails.
-// As Send, it fails with the context of a step's function.
+// Cancel cancels a reactor timer named id.
 func (c *Command[S, C]) Cancel(ctx context.Context, cause Cause, id string) error {
 	rc := reactionOf(cause)
 	if err := outsideSteps(ctx, "Cancel"); err != nil {

@@ -1,13 +1,11 @@
 // Package tasks is the application: tasks that each belong to the user who
 // created it. A task's events are its stream; GetTask reads a task from
-// them, and ListTasks lists a user's tasks from a table that an inline
-// projection keeps in the command's transaction.
+// them, and ListTasks lists a user's tasks from an inline StreamView kept
+// atomically in the command's transaction.
 package tasks
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"log/slog"
 
 	"connectrpc.com/connect/v2"
@@ -59,25 +57,25 @@ func (t Task) mine(ctx context.Context) error {
 	return nil
 }
 
+// ownerIndex indexes tasks by their owner for ListTasks.
+var ownerIndex = urdr.StringIndex("owner", (*tasksv1.Task).GetOwner)
+
 // owned is the authorization check of the commands on a task: the task
-// must be the request's user's, as the tasks table says, or it is not
+// must be the request's user's, as the tasks view says, or it is not
 // found. It runs before the stream's version is compared with the
 // request's expected version and before a recorded outcome is replayed,
 // so that neither tells anything about another user's task.
 func owned[C interface {
 	proto.Message
 	GetTaskId() string
-}](db *sql.DB) urdr.CommandOption[C] {
+}](views *urdr.StreamView[Task, *tasksv1.TaskEvent, *tasksv1.Task]) urdr.CommandOption[C] {
 	return urdr.WithAuthorization(func(ctx context.Context, req C) *connect.Error {
-		var owner string
-		err := db.QueryRowContext(ctx, `SELECT owner FROM tasks WHERE task_id = $1`, req.GetTaskId()).Scan(&owner)
+		v, ok, err := views.Get(ctx, req.GetTaskId())
 		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			return notFound()
 		case err != nil:
 			slog.ErrorContext(ctx, "tasks: reading a task's owner failed", "err", err)
 			return connect.NewError(connect.CodeUnavailable, "the tasks cannot be read now")
-		case owner != urdr.ActorFrom(ctx):
+		case !ok || v.GetOwner() != urdr.ActorFrom(ctx):
 			return notFound()
 		}
 		return nil
@@ -129,29 +127,17 @@ func (t Task) Get(ctx context.Context, req *tasksv1.GetTaskRequest) (*tasksv1.Ge
 	}.Build()}.Build(), nil
 }
 
-// The table the inline projection keeps, which app.Migrate creates.
-const tasksSchema = `
-CREATE TABLE tasks (
-    task_id text PRIMARY KEY,
-    owner text NOT NULL,
-    title text NOT NULL,
-    done boolean NOT NULL
-);
-CREATE INDEX tasks_owner ON tasks (owner, task_id)`
-
-func projectTasks(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*tasksv1.TaskEvent]) error {
-	var err error
-	switch e.Event.WhichEvent() {
-	case tasksv1.TaskEvent_Created_case:
-		ev := e.Event.GetCreated()
-		_, err = tx.ExecContext(ctx, `INSERT INTO tasks (task_id, owner, title, done) VALUES ($1, $2, $3, false)`,
-			e.ID, ev.GetOwner(), ev.GetTitle())
-	case tasksv1.TaskEvent_Renamed_case:
-		_, err = tx.ExecContext(ctx, `UPDATE tasks SET title = $2 WHERE task_id = $1`, e.ID, e.Event.GetRenamed().GetTitle())
-	case tasksv1.TaskEvent_Completed_case:
-		_, err = tx.ExecContext(ctx, `UPDATE tasks SET done = true WHERE task_id = $1`, e.ID)
+// projectTask derives a task's inline StreamView row from its state.
+func projectTask(id string, t Task) *tasksv1.Task {
+	if !t.Created {
+		return nil
 	}
-	return err
+	return tasksv1.Task_builder{
+		TaskId: id,
+		Title:  t.Title,
+		Owner:  t.Owner,
+		Done:   t.Done,
+	}.Build()
 }
 
 // Server implements TaskService.
@@ -161,18 +147,18 @@ type Server struct {
 	tasksv1.TaskServiceQueries
 	// Tasks is the task stream type, for the admin server to read.
 	Tasks *urdr.Stream[Task, *tasksv1.TaskEvent]
-	db    *sql.DB
+	views *urdr.StreamView[Task, *tasksv1.TaskEvent, *tasksv1.Task]
 }
 
 var _ tasksv1connect.TaskServiceHandler = (*Server)(nil)
 
-// New wires the application on the store (PostgreSQL or SQLite), with the
-// App's options, and creates its tables. app.Serve (or app.Handler) serves
-// the Server with tasksv1connect.ServeTaskService.
+// New wires the application on the store, with the App's options, and
+// creates its tables. app.Serve (or app.Handler) serves the Server with
+// tasksv1connect.ServeTaskService.
 func New(ctx context.Context, s store.Store, opts ...urdr.Option) (*urdr.App, *Server, error) {
 	app := urdr.New(s, opts...)
 	tasks := urdr.NewStream[Task, *tasksv1.TaskEvent](app, "task")
-	urdr.On(urdr.NewInline(app, "tasks", urdr.WithSchema(tasksSchema, "tasks")), tasks, projectTasks)
+	views := urdr.NewStreamView(app, tasks, "tasks", projectTask, urdr.WithIndexes(ownerIndex))
 
 	// A reactor runs side effects in the background, at least once per
 	// event: here it only logs, where an application would send a mail or
@@ -187,50 +173,28 @@ func New(ctx context.Context, s store.Store, opts ...urdr.Option) (*urdr.App, *S
 	if err := app.Migrate(ctx); err != nil {
 		return nil, nil, err
 	}
-	db := app.DB()
 	server := &Server{
 		TaskServiceCommands: tasksv1.BindTaskServiceCommands(
 			tasksv1.NewTaskServiceCreateTaskCommand(tasks, Task.Create),
-			tasksv1.NewTaskServiceRenameTaskCommand(tasks, Task.Rename, owned[*tasksv1.RenameTaskRequest](db)),
-			tasksv1.NewTaskServiceCompleteTaskCommand(tasks, Task.Complete, owned[*tasksv1.CompleteTaskRequest](db)),
+			tasksv1.NewTaskServiceRenameTaskCommand(tasks, Task.Rename, owned[*tasksv1.RenameTaskRequest](views)),
+			tasksv1.NewTaskServiceCompleteTaskCommand(tasks, Task.Complete, owned[*tasksv1.CompleteTaskRequest](views)),
 		),
 		TaskServiceQueries: tasksv1.BindTaskServiceQueries(
 			tasksv1.NewTaskServiceGetTaskQuery(tasks, Task.Get),
 		),
 		Tasks: tasks,
-		db:    db,
+		views: views,
 	}
 	return app, server, nil
 }
 
 // ListTasks lists the user's tasks by id, a page at a time.
 func (s *Server) ListTasks(ctx context.Context, req *tasksv1.ListTasksRequest) (*tasksv1.ListTasksResponse, error) {
-	owner := urdr.ActorFrom(ctx)
-	page, err := urdr.Paginate(ctx, req.GetPageToken(), req.GetPageSize(),
-		func(ctx context.Context, after *string, limit int) ([]*tasksv1.Task, error) {
-			var from string
-			if after != nil {
-				from = *after
-			}
-			rows, err := s.db.QueryContext(ctx, `
-				SELECT task_id, title, done FROM tasks WHERE owner = $1 AND task_id > $2
-				ORDER BY task_id LIMIT $3`, owner, from, limit)
-			if err != nil {
-				return nil, err
-			}
-			defer func() { _ = rows.Close() }()
-			var tasks []*tasksv1.Task
-			for rows.Next() {
-				var id, title string
-				var done bool
-				if err := rows.Scan(&id, &title, &done); err != nil {
-					return nil, err
-				}
-				tasks = append(tasks, tasksv1.Task_builder{TaskId: id, Title: title, Owner: owner, Done: done}.Build())
-			}
-			return tasks, rows.Err()
-		},
-		(*tasksv1.Task).GetTaskId)
+	page, err := s.views.List(ctx,
+		ownerIndex.Eq(urdr.ActorFrom(ctx)),
+		urdr.PageToken(req.GetPageToken()),
+		urdr.PageSize(req.GetPageSize()),
+	)
 	if err != nil {
 		return nil, err
 	}

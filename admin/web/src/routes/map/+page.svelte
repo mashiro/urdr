@@ -35,7 +35,7 @@
 		...(app?.reactors ?? []).filter((r) => !r.streamTypes.length).map((r) => ({ name: r.name, href: links.reactor(r.name), kind: 'reactor' }))
 	]);
 	const projectionProgress = (name: string) => live.status?.projections.find((p) => p.name === name);
-	// worst is the state of a reactor's worst partition.
+	// worst is a reactor's progress (or worst entry if multiple).
 	const worst = (name: string): Progress | undefined => partitions(live.status?.reactors, name).sort(byHealth)[0];
 	const series = (t: string) => activity.buckets.map((b) => b.by[t] ?? 0);
 </script>

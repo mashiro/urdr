@@ -303,7 +303,7 @@ func TestResponseCoordinatesMustCoexist(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			_, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
 				if name == "same field" {
-					commandOption(f, "Open").SetPosition("version")
+					commandOption(f, "Open").SetToken("account_id")
 					return
 				}
 				response := message(f, "OpenResponse")
@@ -336,7 +336,7 @@ func TestGeneratesTheQueries(t *testing.T) {
 	code := out["internal/gen/urdrtest/v1/account.urdr.go"]
 	for _, want := range []string{
 		"return urdr.StateQuery(urdrStream, (*GetAccountRequest).GetAccountId, urdrRead, urdr.WithResponseVersion((*GetAccountResponse).SetVersion))",
-		"return urdr.AwaitQuery(urdrProjection, (*ListLedgerRequest).GetAfter, urdrQuery)",
+		"return urdr.AwaitQuery(urdrAwaiter, (*ListLedgerRequest).GetAfter, urdrQuery)",
 		"func BindAccountServiceQueries(getAccountQuery urdr.Handler[*GetAccountRequest, *GetAccountResponse], listLedgerQuery urdr.Handler[*ListLedgerRequest, *ListLedgerResponse]) AccountServiceQueries {",
 		"func (q AccountServiceQueries) ListLedger(ctx context.Context, req *ListLedgerRequest) (*ListLedgerResponse, error) {",
 	} {
@@ -386,12 +386,12 @@ func TestQueryOptionErrors(t *testing.T) {
 			queryOption(f, "ListLedger").SetAfter("")
 			queryOption(f, "ListLedger").SetStreamId("page_size")
 		}, "is not a string"},
-		"an after that is not a uint64": {func(f *descriptorpb.FileDescriptorProto) {
+		"an after that is not a string": {func(f *descriptorpb.FileDescriptorProto) {
 			queryOption(f, "ListLedger").SetAfter("page_size")
-		}, "is not a uint64"},
+		}, "is not a string"},
 		"a missing after": {func(f *descriptorpb.FileDescriptorProto) {
-			queryOption(f, "ListLedger").SetAfter("position")
-		}, `no field "position"`},
+			queryOption(f, "ListLedger").SetAfter("token")
+		}, `no field "token"`},
 		"a version without a stream": {func(f *descriptorpb.FileDescriptorProto) {
 			queryOption(f, "ListLedger").SetVersion("version")
 		}, "version is for a query on a stream's state"},
@@ -504,5 +504,21 @@ func TestTheSecondStreamsIDIsAnswered(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "distinct fields") {
 		t.Errorf("err = %v, want one about the id fields being distinct", err)
+	}
+}
+
+func TestRemoteConstructorsUseDeclaredCommandID(t *testing.T) {
+	files, err := run(t, func(*descriptorpb.FileDescriptorProto) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all strings.Builder
+	for _, text := range files {
+		all.WriteString(text)
+	}
+	for _, want := range []string{"func NewAccountServiceDepositRemote(", "(*DepositRequest).SetCommandId", "urdrtest.v1.AccountService.Deposit"} {
+		if !strings.Contains(all.String(), want) {
+			t.Errorf("missing generated remote binding %q", want)
+		}
 	}
 }

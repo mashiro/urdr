@@ -2,1000 +2,1279 @@ package postgres
 
 import (
 	"context"
-	"database/sql"
-	"database/sql/driver"
-	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/mashiro/urdr/coord"
-	"github.com/mashiro/urdr/internal/relay"
 	"github.com/mashiro/urdr/internal/tracing"
 	"github.com/mashiro/urdr/store"
 )
 
-// errLost is a follower's position having moved since its events were
-// read: another process recorded them.
-var errLost = errors.New("postgres: another process moved the position")
-
-// Advance implements store.Store.
-//
-// Events are read in (tx_id, position) order, and only from transactions
-// older than every transaction still running: an event's transaction may
-// commit after one with a later position, and reading by position alone
-// would pass it over.
-//
-// The transaction's advisory lock makes another process advancing the
-// projection wait, and then read after the position this one recorded;
-// the position is still written compare-and-set, from the place the
-// events were read after.
-func (s *Store) Advance(ctx context.Context, projection string, limit int, versioned bool, apply store.AdvanceFunc) (n int, held bool, err error) {
-	if ok, held, err := s.ahead(ctx, projection); err != nil || !ok {
-		return 0, held, err
-	}
-	// From here on there are events to read, unless another process
-	// reads them first: the round has a span.
-	ctx, round := tracing.Advance(ctx, s.tracer, tracing.KindProjection, projection, time.Time{})
-	defer func() { round.End(err) }()
-	// On a connection of its own, for lockedRead to send its statements
-	// together on.
-	conn, err := s.db.Conn(ctx)
+// ShardHeads returns the current sequence number of every shard.
+func (s *Store) ShardHeads(ctx context.Context) ([]uint64, error) {
+	rows, err := s.pool.Query(ctx, `SELECT shard, seq FROM urdr_shards ORDER BY shard`)
 	if err != nil {
-		return 0, false, err
+		return nil, err
 	}
-	defer func() { _ = conn.Close() }()
-	err = s.inConnTx(ctx, conn, func(tx *sql.Tx) error {
-		records, txIDs, from, h, version, err := lockedRead(ctx, conn, projection, limit, versioned)
-		if err != nil {
-			return err
+	defer rows.Close()
+	heads := make([]uint64, s.shards)
+	for rows.Next() {
+		var sh int16
+		var seq int64
+		if err := rows.Scan(&sh, &seq); err != nil {
+			return nil, err
 		}
-		held = h
-		n = len(records)
-		round.Read(records, held)
-		if n == 0 {
-			return nil
+		if int(sh) >= 0 && int(sh) < len(heads) {
+			heads[sh] = uint64(seq)
 		}
-		if err := apply(ctx, tx, records, version); err != nil {
-			return err
-		}
-		resumed, err := setFollower(ctx, tx, projection, from, txIDs[n-1], records[n-1].Position)
-		if err != nil {
-			return err
-		}
-		return s.later(ctx, tx, followed(true, resumed)...)
-	})
-	if errors.Is(err, errLost) {
-		return 0, held, nil
 	}
-	return n, held, err
+	return heads, rows.Err()
 }
 
-// lockedRead takes the projection's advisory lock for the transaction
-// open on the connection, then reads the version of its tables (with
-// versioned; nil when none is recorded) and up to limit events after its
-// position, as readFollower does. The statements are sent together and
-// answered together, which costs one round trip rather than three. They
-// stay statements of their own, run one after the other, because a
-// statement sees the database as it was when it began: the reads begin
-// once the lock is held, and so see what the process that held it
-// before recorded, the position and, after a rebuild, the version.
-//
-// An advisory lock rather than a row lock: a row lock would give the
-// transaction an id before it reads, and hold back the events of
-// transactions that started after it.
-func lockedRead(ctx context.Context, conn *sql.Conn, projection string, limit int, versioned bool) (records []store.Record, txIDs []string, from place, held bool, version *store.ProjectionVersion, err error) {
-	err = conn.Raw(func(dc any) error {
-		c, ok := dc.(*stdlib.Conn)
-		if !ok {
-			return errors.New("postgres: the connection is not pgx's")
+// ReadShardAfter reads up to limit events on shard with seq > afterSeq.
+func (s *Store) ReadShardAfter(ctx context.Context, shard int16, afterSeq uint64, limit int) ([]store.Record, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
+		       command, run_id, caused_by, correlation_id, actor, trace_parent
+		FROM urdr_events
+		WHERE shard = $1 AND seq > $2
+		ORDER BY seq ASC
+		LIMIT $3`,
+		shard, int64(afterSeq), limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanRecords(rows)
+}
+
+func scanRecords(rows pgx.Rows) ([]store.Record, error) {
+	var out []store.Record
+	for rows.Next() {
+		var rec store.Record
+		var ver, seq int64
+		var causedBy string
+		if err := rows.Scan(
+			&rec.Shard, &seq, &rec.Stream.Type, &rec.Stream.ID, &ver,
+			&rec.Case, &rec.Data, &rec.RecordedAt,
+			&rec.Metadata.Command, &rec.Metadata.RunID, &causedBy,
+			&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext,
+		); err != nil {
+			return nil, err
 		}
-		batch := &pgx.Batch{}
-		batch.Queue(`SELECT pg_advisory_xact_lock(`+followerLock+`)`, projection)
-		if versioned {
-			batch.Queue(projectionVersionSQL, projection)
+		cb, err := store.ParseEventKey(causedBy)
+		if err != nil {
+			return nil, err
 		}
-		batch.Queue(followerRead, limit, projection)
-		results := c.Conn().SendBatch(ctx, batch)
-		if _, err := results.Exec(); err != nil {
-			_ = results.Close()
-			return err
+		rec.Version = uint64(ver)
+		rec.Seq = uint64(seq)
+		rec.Metadata.CausedBy = cb
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// ReadAfter reads up to limit events across shards (all shards when empty)
+// after cursor, preserving sequence order within each shard.
+func (s *Store) ReadAfter(ctx context.Context, cursor store.Cursor, shards []int16, limit int) ([]store.Record, store.Cursor, error) {
+	heads, err := s.ShardHeads(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Validate cursor watermarks do not exceed shard heads.
+	for sh, seq := range cursor {
+		if int(sh) < 0 || int(sh) >= len(heads) || seq > heads[sh] {
+			return nil, nil, store.ErrUnknownPosition
 		}
-		if versioned {
-			var v store.ProjectionVersion
-			switch err := results.QueryRow().Scan(&v.Version, &v.Digest); {
-			case err == nil:
-				version = &v
-			case !errors.Is(err, pgx.ErrNoRows):
-				_ = results.Close()
-				return err
+	}
+	if limit <= 0 {
+		return nil, cursor.Clone(), nil
+	}
+	var target []int16
+	if len(shards) == 0 {
+		for sh := range int16(s.shards) {
+			if heads[sh] > cursor[sh] {
+				target = append(target, sh)
 			}
 		}
-		rows, err := results.Query()
-		if err != nil {
-			_ = results.Close()
-			return err
+	} else {
+		for _, sh := range shards {
+			if int(sh) >= 0 && int(sh) < len(heads) && heads[sh] > cursor[sh] {
+				target = append(target, sh)
+			}
 		}
-		records, txIDs, held, from, _, err = scanAfter(rows)
+	}
+	next := cursor.Clone()
+	if len(target) == 0 {
+		return nil, next, nil
+	}
+	// Fetch from all behind shards in 1 pipelined pgx.Batch.
+	var batch pgx.Batch
+	for _, sh := range target {
+		batch.Queue(`
+			SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
+			       command, run_id, caused_by, correlation_id, actor, trace_parent
+			FROM urdr_events
+			WHERE shard = $1 AND seq > $2
+			ORDER BY seq ASC
+			LIMIT $3`,
+			sh, int64(cursor[sh]), limit,
+		)
+	}
+	br := s.pool.SendBatch(ctx, &batch)
+	var queues [][]store.Record
+	for range target {
+		rows, err := br.Query()
+		if err != nil {
+			_ = br.Close()
+			return nil, nil, err
+		}
+		recs, err := scanRecords(rows)
 		rows.Close()
 		if err != nil {
-			_ = results.Close()
-			return err
+			_ = br.Close()
+			return nil, nil, err
 		}
-		return results.Close()
-	})
-	return records, txIDs, from, held, version, err
+		queues = append(queues, recs)
+	}
+	if err := br.Close(); err != nil {
+		return nil, nil, err
+	}
+	// Merge shard heads, never sorting a shard by wall time: concurrent
+	// appends can record timestamps in the opposite order to their sequences.
+	// Advancing past a lower, unreturned sequence would permanently skip it.
+	all := make([]store.Record, 0, limit)
+	for len(all) < limit {
+		best := -1
+		for i, q := range queues {
+			if len(q) == 0 {
+				continue
+			}
+			if best < 0 || q[0].RecordedAt.Before(queues[best][0].RecordedAt) ||
+				(q[0].RecordedAt.Equal(queues[best][0].RecordedAt) && q[0].Shard < queues[best][0].Shard) {
+				best = i
+			}
+		}
+		if best < 0 {
+			break
+		}
+		r := queues[best][0]
+		queues[best] = queues[best][1:]
+		all = append(all, r)
+		next[r.Shard] = r.Seq
+	}
+
+	return all, next, nil
 }
 
-// React implements store.Store. It holds the reactor's lease rather than a
-// transaction, on a connection of its own: nothing is open while react
-// runs, so a reaction of any length neither holds back other
-// transactions' events nor runs into idle_in_transaction_session_timeout.
-// The lease is an advisory lock of the session, which needs a connection
-// that stays the same server session, as LISTEN does (a pooler in
-// transaction mode, such as PgBouncer's, is not supported), or one of the
-// store's Leases (WithLeases), under which react is passed no more
-// events once the lease is lost. It spares another process the same
-// reactions; what keeps them from being recorded twice is that the
-// position moves only from the place they were read after, in the
-// transaction of what they write, so the process that loses rolls its
-// writes back.
-//
-// Whether the reactor is paused is read by the statements a round runs
-// anyway: the one that asks whether there is an event to read, the one
-// that reads them under the lease, and each one that records a position,
-// after which react is passed no more events.
-func (s *Store) React(ctx context.Context, reactor, partition string, limit int, react store.ReactFunc) (read, done int, held, paused bool, err error) {
-	// As ahead does for a projection: one statement, outside a
-	// transaction, which a paused reactor's round ends with too.
-	ahead, _, _, held, paused, err := readReactor(ctx, s.db, reactor, partition, 1)
-	if err != nil || paused || len(ahead) == 0 {
-		return 0, 0, held && !paused, paused, err
+// ReadLatest reads the latest limit events across all shards in chronological
+// order together with the current shard heads as cursor.
+func (s *Store) ReadLatest(ctx context.Context, limit int) ([]store.Record, store.Cursor, error) {
+	heads, err := s.ShardHeads(ctx)
+	if err != nil {
+		return nil, nil, err
 	}
-	// As Advance's: the lease, the read, the reactions and what records
-	// them are the round's.
-	ctx, round := tracing.Advance(ctx, s.tracer, tracing.KindReactor, partition, time.Time{})
-	defer func() { round.End(err) }()
-	err = s.withLease(ctx, partition, 0, func(conn *sql.Conn, lease coord.Lease) error {
-		leased := lease != nil
-		records, txIDs, from, h, p, err := readReactor(ctx, conn, reactor, partition, limit)
+	cursor := store.Cursor{}
+	for sh, seq := range heads {
+		if seq > 0 {
+			cursor[int16(sh)] = seq
+		}
+	}
+	if limit <= 0 {
+		return nil, cursor, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
+		       command, run_id, caused_by, correlation_id, actor, trace_parent
+		FROM urdr_events
+		ORDER BY recorded_at DESC, shard DESC, seq DESC
+		LIMIT $1`, limit,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	recs, err := scanRecords(rows)
+	if err != nil {
+		return nil, nil, err
+	}
+	slices.Reverse(recs)
+	return recs, cursor, nil
+}
+
+// BehindShards returns the subset of shards (all shards when empty) where
+// urdr_shards.seq > COALESCE(urdr_followers.seq, 0) for name.
+func (s *Store) BehindShards(ctx context.Context, name string, shards []int16) ([]int16, error) {
+	var rows pgx.Rows
+	var err error
+	if len(shards) == 0 {
+		rows, err = s.pool.Query(ctx, `
+			SELECT s.shard
+			FROM urdr_shards s
+			LEFT JOIN urdr_followers f ON f.name = $1 AND f.shard = s.shard
+			WHERE s.seq > COALESCE(f.seq, 0)
+			ORDER BY s.shard`, name)
+	} else {
+		rows, err = s.pool.Query(ctx, `
+			SELECT s.shard
+			FROM urdr_shards s
+			LEFT JOIN urdr_followers f ON f.name = $1 AND f.shard = s.shard
+			WHERE s.shard = ANY($2) AND s.seq > COALESCE(f.seq, 0)
+			ORDER BY s.shard`, name, shards)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int16
+	for rows.Next() {
+		var sh int16
+		if err := rows.Scan(&sh); err != nil {
+			return nil, err
+		}
+		out = append(out, sh)
+	}
+	return out, rows.Err()
+}
+
+// AdvanceShard reads up to limit events on shard after projection's recorded
+// seq, calls apply, and updates urdr_followers.seq in one SERIALIZABLE tx.
+func (s *Store) AdvanceShard(ctx context.Context, projection string, shard int16, limit int, versioned bool, apply store.AdvanceFunc) (int, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	var applied int
+	var clearedStopped bool
+	var round *tracing.Round
+	err := s.runObservedTx(ctx, func(tx pgx.Tx) error {
+		started := time.Now()
+		applied = 0
+		clearedStopped = false
+
+		var curSeq int64
+		err := tx.QueryRow(ctx,
+			`SELECT seq FROM urdr_followers WHERE name = $1 AND shard = $2`,
+			projection, shard,
+		).Scan(&curSeq)
+		if errors.Is(err, pgx.ErrNoRows) {
+			curSeq = 0
+		} else if err != nil {
+			return err
+		}
+
+		var verPtr *store.ProjectionVersion
+		if versioned {
+			var v store.ProjectionVersion
+			err := tx.QueryRow(ctx,
+				`SELECT version, digest FROM urdr_projection_versions WHERE name = $1`,
+				projection,
+			).Scan(&v.Version, &v.Digest)
+			if err == nil {
+				verPtr = &v
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+
+		rows, err := tx.Query(ctx, `
+			SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
+			       command, run_id, caused_by, correlation_id, actor, trace_parent
+			FROM urdr_events
+			WHERE shard = $1 AND seq > $2
+			ORDER BY seq ASC
+			LIMIT $3`,
+			shard, curSeq, limit,
+		)
 		if err != nil {
 			return err
 		}
-		read, held, paused = len(records), h && !p, p
-		round.Read(records, held)
-		// react goes on through the events it is not done with, without
-		// reading them again.
-		for done < read {
-			if leased && gone(lease.Lost()) {
-				// Another process may hold the lease by now: the rest
-				// are read again under it.
-				return nil
+		recs, err := scanRecords(rows)
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		if len(recs) == 0 {
+			return nil
+		}
+
+		rctx, r := tracing.Advance(ctx, &s.tracer, tracing.KindProjection, projection, started)
+		round = &r
+		round.Read(recs, false)
+
+		if err := apply(rctx, &pgxTx{tx: tx}, recs, verPtr); err != nil {
+			return err
+		}
+
+		lastSeq := int64(recs[len(recs)-1].Seq)
+		// Read events and advance the checkpoint in the same SERIALIZABLE
+		// transaction. The cleanup depends on the checkpoint CTE, so both
+		// writes commit together without another client round trip.
+		var wasStopped bool
+		err = tx.QueryRow(rctx, `
+			WITH advanced AS (
+				INSERT INTO urdr_followers (name, shard, seq, updated_at)
+				VALUES ($1, $2, $3, now()) ON CONFLICT (name, shard) DO UPDATE SET seq = EXCLUDED.seq, updated_at = EXCLUDED.updated_at RETURNING seq
+			)
+			DELETE FROM urdr_failures
+			WHERE name = $1 AND shard = $2 AND (seq = 0 OR seq <= $3)
+			  AND EXISTS (SELECT 1 FROM advanced)
+			RETURNING stopped`,
+			projection, shard, lastSeq,
+		).Scan(&wasStopped)
+		if err == nil && wasStopped {
+			clearedStopped = true
+		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		applied = len(recs)
+		return nil
+	}, func(err error) {
+		if round != nil {
+			round.End(err)
+			round = nil
+		}
+	})
+	if err != nil {
+		return 0, err
+	}
+	if applied > 0 {
+		if clearedStopped {
+			s.announce(coord.NoticeAdvanced, coord.NoticeResumed)
+		} else {
+			s.announce(coord.NoticeAdvanced)
+		}
+	}
+	return applied, nil
+}
+
+// ReactShard reads up to limit events on shard after reactor's recorded seq,
+// runs react outside a write tx, and commits write + CAS urdr_followers.seq.
+func (s *Store) ReactShard(ctx context.Context, reactor string, shard int16, limit int, react store.ReactFunc) (read, done int, paused bool, err error) {
+	if limit <= 0 {
+		return 0, 0, false, nil
+	}
+	var isPaused bool
+	var curSeq int64
+	if err := s.pool.QueryRow(ctx, `
+		SELECT
+			EXISTS (SELECT 1 FROM urdr_paused WHERE name = $1),
+			COALESCE((SELECT seq FROM urdr_followers WHERE name = $1 AND shard = $2), 0)`,
+		reactor, shard,
+	).Scan(&isPaused, &curSeq); err != nil {
+		return 0, 0, false, err
+	}
+	if isPaused {
+		return 0, 0, true, nil
+	}
+	started := time.Now()
+	recs, err := s.ReadShardAfter(ctx, shard, uint64(curSeq), limit)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if len(recs) == 0 {
+		return 0, 0, false, nil
+	}
+	ctx, round := tracing.Advance(ctx, &s.tracer, tracing.KindReactor, reactor, started)
+	round.Read(recs, false)
+	defer func() { round.End(err) }()
+	read = len(recs)
+	expectedSeq := curSeq
+	remaining := recs
+
+	for len(remaining) > 0 {
+		n, write, rerr := react(ctx, remaining)
+		if n > len(remaining) {
+			n = len(remaining)
+		}
+		if n > 0 {
+			lastSeq := int64(remaining[n-1].Seq)
+			recCtx := ctx
+			var cancel context.CancelFunc
+			if ctx.Err() != nil {
+				recCtx, cancel = context.WithTimeout(context.Background(), store.RecordTimeout)
 			}
-			n, write, rerr := react(ctx, records[done:])
-			if n == 0 {
-				return rerr
+			var committed bool
+			var pausedNow bool
+			werr := s.runTx(recCtx, func(tx pgx.Tx) error {
+				committed = false
+				pausedNow = false
+				var dbSeq int64
+				err := tx.QueryRow(recCtx,
+					`SELECT seq FROM urdr_followers WHERE name = $1 AND shard = $2`,
+					reactor, shard,
+				).Scan(&dbSeq)
+				if errors.Is(err, pgx.ErrNoRows) {
+					dbSeq = 0
+				} else if err != nil {
+					return err
+				}
+				if dbSeq != expectedSeq {
+					// Another process already recorded progress on this shard.
+					return nil
+				}
+				if write != nil {
+					if err := write(recCtx, &pgxTx{tx: tx}); err != nil {
+						return err
+					}
+				}
+				if _, err := tx.Exec(recCtx, `
+					INSERT INTO urdr_followers (name, shard, seq, updated_at)
+					VALUES ($1, $2, $3, now()) ON CONFLICT (name, shard) DO UPDATE SET seq = EXCLUDED.seq, updated_at = EXCLUDED.updated_at `,
+					reactor, shard, lastSeq,
+				); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(recCtx, `
+					DELETE FROM urdr_failures
+					WHERE name = $1 AND shard = $2 AND (seq = 0 OR seq <= $3)`,
+					reactor, shard, lastSeq,
+				); err != nil {
+					return err
+				}
+				if err := tx.QueryRow(recCtx,
+					`SELECT EXISTS (SELECT 1 FROM urdr_paused WHERE name = $1)`,
+					reactor,
+				).Scan(&pausedNow); err != nil {
+					return err
+				}
+				committed = true
+				return nil
+			})
+			if cancel != nil {
+				cancel()
+			}
+			if werr != nil {
+				return read, done, false, werr
+			}
+			if !committed {
+				// Lost CAS race; stop processing remaining events.
+				return read, done, false, rerr
 			}
 			done += n
-			// Reactors are not awaited, so their advancing is not
-			// announced. With nothing else to write, the position needs no
-			// transaction: it is one statement.
-			txID, position := txIDs[done-1], records[done-1].Position
-			// Recorded even when ctx ends, as the process stops: the
-			// reactions are done.
-			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.RecordTimeout)
-			to := place{txID, int64(position)}
-			var p bool
-			if write == nil {
-				var resumed bool
-				if leased {
-					// The session holds no lock of the database, which
-					// what waits for the reactor's lock in a transaction
-					// (ReportFailure, SkipReaction) counts on: the
-					// statement's own transaction takes it.
-					resumed, p, err = setReactorLocked(rctx, conn, reactor, partition, from, txID, position)
-				} else {
-					resumed, p, err = setReactor(rctx, conn, reactor, partition, from, txID, position)
-				}
-				if err == nil {
-					s.announce(ctx, followed(false, resumed)...)
-				}
-			} else {
-				err = s.inConnTx(rctx, conn, func(tx *sql.Tx) error {
-					if leased {
-						// As setReactorLocked does.
-						if _, err := tx.ExecContext(rctx, `SELECT pg_advisory_xact_lock(`+followerLock+`)`, partition); err != nil {
-							return err
-						}
-					}
-					if err := write(rctx, tx); err != nil {
-						return err
-					}
-					resumed, was, err := setReactor(rctx, tx, reactor, partition, from, txID, position)
-					if err != nil {
-						return err
-					}
-					p = was
-					return s.later(rctx, tx, followed(false, resumed)...)
-				})
+			expectedSeq = lastSeq
+			remaining = remaining[n:]
+			s.announce(coord.NoticeAdvanced)
+			if pausedNow {
+				return read, done, true, rerr
 			}
-			cancel()
-			if err != nil {
-				done -= n
-				if errors.Is(err, errLost) {
-					// Another process recorded them meanwhile.
-					return rerr
-				}
+		}
+		if rerr != nil {
+			return read, done, false, rerr
+		}
+		if n == 0 {
+			break
+		}
+	}
+	return read, done, false, nil
+}
+
+// Reached reports whether follower name has passed every key in keys.
+func (s *Store) Reached(ctx context.Context, name string, keys []store.EventKey) (bool, error) {
+	if len(keys) == 0 {
+		return true, nil
+	}
+	shards := make([]int16, 0, len(keys))
+	need := make(map[int16]uint64, len(keys))
+	for _, k := range keys {
+		if k.Seq == 0 {
+			continue
+		}
+		if k.Seq > need[k.Shard] {
+			if _, ok := need[k.Shard]; !ok {
+				shards = append(shards, k.Shard)
+			}
+			need[k.Shard] = k.Seq
+		}
+	}
+	if len(shards) == 0 {
+		return true, nil
+	}
+	positions, err := s.FollowerPositions(ctx, name, shards)
+	if err != nil {
+		return false, err
+	}
+	allReached := true
+	for _, p := range positions {
+		req := need[p.Shard]
+		if req > p.Head {
+			return false, store.ErrUnknownPosition
+		}
+		if p.Seq < req {
+			allReached = false
+		}
+	}
+	if len(positions) < len(shards) {
+		return false, store.ErrUnknownPosition
+	}
+	return allReached, nil
+}
+
+// FollowerPositions reads only the requested shard heads and checkpoints.
+func (s *Store) FollowerPositions(ctx context.Context, name string, shards []int16) ([]store.FollowerPosition, error) {
+	if len(shards) == 0 {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT s.shard, s.seq, COALESCE(f.seq, 0)
+ FROM urdr_shards s LEFT JOIN urdr_followers f ON f.name=$1 AND f.shard=s.shard
+ WHERE s.shard=ANY($2) ORDER BY s.shard`, name, shards)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var positions []store.FollowerPosition
+	for rows.Next() {
+		var p store.FollowerPosition
+		var head, seq int64
+		if err := rows.Scan(&p.Shard, &head, &seq); err != nil {
+			return nil, err
+		}
+		p.Head, p.Seq = uint64(head), uint64(seq)
+		positions = append(positions, p)
+	}
+	return positions, rows.Err()
+}
+
+// RetryReaction retries a skipped event for reactor outside a write tx, then
+// deletes the skipped record and applies write atomically.
+func (s *Store) RetryReaction(ctx context.Context, reactor string, key store.EventKey, react store.RetryFunc) error {
+	lease, err := waitForLease(ctx, fmt.Sprintf("urdr:retry:%s:%s", reactor, key), s.AcquireLease)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lease.Release(context.Background()) }()
+
+	var exists bool
+	if err := s.pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM urdr_skipped WHERE name = $1 AND shard = $2 AND seq = $3)`,
+		reactor, key.Shard, int64(key.Seq),
+	).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return store.ErrNotSkipped
+	}
+	rec, err := s.Event(ctx, key)
+	deleted := errors.Is(err, store.ErrUnknownPosition)
+	if err != nil && !deleted {
+		return err
+	}
+	var write func(context.Context, store.Tx) error
+	if !deleted {
+		write, err = react(ctx, rec)
+		if err != nil {
+			return err
+		}
+	}
+	return s.runTx(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx,
+			`DELETE FROM urdr_skipped WHERE name = $1 AND shard = $2 AND seq = $3`,
+			reactor, key.Shard, int64(key.Seq),
+		)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return store.ErrNotSkipped
+		}
+		if deleted {
+			_, err = tx.Exec(ctx,
+				`DELETE FROM urdr_steps WHERE reactor = $1 AND shard = $2 AND seq = $3`,
+				reactor, key.Shard, int64(key.Seq),
+			)
+			return err
+		}
+		if write != nil {
+			if err := write(ctx, &pgxTx{tx: tx}); err != nil {
 				return err
-			}
-			from, paused = to, p
-			if rerr != nil {
-				return rerr
-			}
-			if paused {
-				// Paused since the events were read: no more reactions
-				// begin.
-				return nil
 			}
 		}
 		return nil
 	})
-	return read, done, held, paused, err
 }
 
-// RetryReaction implements store.Store. The lease spares another process
-// retrying the same event the reaction; of two that react all the same,
-// the one that finds the entry forgotten rolls its write back.
-func (s *Store) RetryReaction(ctx context.Context, name string, position uint64, react store.RetryFunc) error {
-	return s.withLease(ctx, name, relay.BriefWait, func(conn *sql.Conn, _ coord.Lease) error {
-		var skipped bool
-		if err := conn.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM urdr_skipped WHERE name = $1 AND position = $2)`,
-			name, int64(position)).Scan(&skipped); err != nil {
+// Retry forgets a skipped event for name and passes it to apply in one tx.
+func (s *Store) Retry(ctx context.Context, name string, key store.EventKey, apply func(context.Context, store.Tx, store.Record) error) error {
+	return s.runTx(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx,
+			`DELETE FROM urdr_skipped WHERE name = $1 AND shard = $2 AND seq = $3`,
+			name, key.Shard, int64(key.Seq),
+		)
+		if err != nil {
 			return err
 		}
-		if !skipped {
+		if tag.RowsAffected() == 0 {
 			return store.ErrNotSkipped
 		}
-		var r store.Record
-		err := scanRecord(conn.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM urdr_events WHERE position = $1`, int64(position)), &r)
-		var write func(context.Context, *sql.Tx) error
-		deleted := errors.Is(err, sql.ErrNoRows)
-		switch {
-		case deleted: // its stream was deleted: nothing is left to react to
-		case err != nil:
-			return err
-		default:
-			if write, err = react(ctx, r); err != nil {
-				return err
-			}
+		rec, err := s.eventTx(ctx, tx, key)
+		if errors.Is(err, store.ErrUnknownPosition) {
+			return nil
 		}
-		return s.inConnTx(ctx, conn, func(tx *sql.Tx) error {
-			res, err := tx.ExecContext(ctx, `DELETE FROM urdr_skipped WHERE name = $1 AND position = $2`, name, int64(position))
-			if err != nil {
+		if err != nil {
+			return err
+		}
+		return apply(ctx, &pgxTx{tx: tx}, rec)
+	})
+}
+
+func (s *Store) eventTx(ctx context.Context, tx pgx.Tx, key store.EventKey) (store.Record, error) {
+	var rec store.Record
+	var ver, seq int64
+	var causedBy string
+	err := tx.QueryRow(ctx, `
+		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
+		       command, run_id, caused_by, correlation_id, actor, trace_parent
+		FROM urdr_events WHERE shard = $1 AND seq = $2`,
+		key.Shard, int64(key.Seq),
+	).Scan(
+		&rec.Shard, &seq, &rec.Stream.Type, &rec.Stream.ID, &ver,
+		&rec.Case, &rec.Data, &rec.RecordedAt,
+		&rec.Metadata.Command, &rec.Metadata.RunID, &causedBy,
+		&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return store.Record{}, store.ErrUnknownPosition
+	}
+	if err != nil {
+		return store.Record{}, err
+	}
+	cb, err := store.ParseEventKey(causedBy)
+	if err != nil {
+		return store.Record{}, err
+	}
+	rec.Version = uint64(ver)
+	rec.Seq = uint64(seq)
+	rec.Metadata.CausedBy = cb
+	return rec, nil
+}
+
+// SkipFailed skips the failing event for projection, advances its shard cursor,
+// clears the failure, and records RequestSkipFailed.
+func (s *Store) SkipFailed(ctx context.Context, projection string, key store.EventKey, actor string) error {
+	err := s.runTx(ctx, func(tx pgx.Tx) error {
+		var sh int16
+		var fSeq int64
+		var fErr string
+		var qErr error
+		if key.IsZero() {
+			qErr = tx.QueryRow(ctx, `
+				SELECT shard, seq, error FROM urdr_failures
+				WHERE name = $1 AND seq > 0
+				ORDER BY shard LIMIT 1`, projection,
+			).Scan(&sh, &fSeq, &fErr)
+		} else {
+			qErr = tx.QueryRow(ctx, `
+				SELECT shard, seq, error FROM urdr_failures
+				WHERE name = $1 AND shard = $2 AND seq = $3`,
+				projection, key.Shard, int64(key.Seq),
+			).Scan(&sh, &fSeq, &fErr)
+		}
+		if errors.Is(qErr, pgx.ErrNoRows) {
+			return store.ErrNotFailing
+		}
+		if qErr != nil {
+			return qErr
+		}
+		var curSeq int64
+		err := tx.QueryRow(ctx,
+			`SELECT seq FROM urdr_followers WHERE name = $1 AND shard = $2`,
+			projection, sh,
+		).Scan(&curSeq)
+		if errors.Is(err, pgx.ErrNoRows) {
+			curSeq = 0
+		} else if err != nil {
+			return err
+		}
+		if fSeq <= curSeq {
+			return store.ErrNotFailing
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO urdr_skipped (name, shard, seq, error, recorded_at)
+			VALUES ($1, $2, $3, $4, now()) ON CONFLICT (name, shard, seq) DO UPDATE SET error = EXCLUDED.error, recorded_at = EXCLUDED.recorded_at `,
+			projection, sh, fSeq, fErr,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO urdr_followers (name, shard, seq, updated_at)
+			VALUES ($1, $2, $3, now()) ON CONFLICT (name, shard) DO UPDATE SET seq = EXCLUDED.seq, updated_at = EXCLUDED.updated_at `,
+			projection, sh, fSeq,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM urdr_failures WHERE name = $1 AND shard = $2`,
+			projection, sh,
+		); err != nil {
+			return err
+		}
+		return recordInstantRequestTx(ctx, tx, store.RequestSkipFailed, projection, store.EventKey{Shard: sh, Seq: uint64(fSeq)}, actor)
+	})
+	if err != nil {
+		return err
+	}
+	s.announce(coord.NoticeAdvanced, coord.NoticeResumed)
+	return nil
+}
+
+// SkipReaction skips the failing event for reactor (refusing if paused).
+func (s *Store) SkipReaction(ctx context.Context, reactor string, key store.EventKey, actor string) error {
+	err := s.runTx(ctx, func(tx pgx.Tx) error {
+		var isPaused bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM urdr_paused WHERE name = $1)`, reactor,
+		).Scan(&isPaused); err != nil {
+			return err
+		}
+		if isPaused {
+			return store.ErrNotFailing
+		}
+		var sh int16
+		var fSeq int64
+		var fErr string
+		var qErr error
+		if key.IsZero() {
+			qErr = tx.QueryRow(ctx, `
+				SELECT shard, seq, error FROM urdr_failures
+				WHERE name = $1 AND seq > 0
+				ORDER BY shard LIMIT 1`, reactor,
+			).Scan(&sh, &fSeq, &fErr)
+		} else {
+			qErr = tx.QueryRow(ctx, `
+				SELECT shard, seq, error FROM urdr_failures
+				WHERE name = $1 AND shard = $2 AND seq = $3`,
+				reactor, key.Shard, int64(key.Seq),
+			).Scan(&sh, &fSeq, &fErr)
+		}
+		if errors.Is(qErr, pgx.ErrNoRows) {
+			return store.ErrNotFailing
+		}
+		if qErr != nil {
+			return qErr
+		}
+		var curSeq int64
+		err := tx.QueryRow(ctx,
+			`SELECT seq FROM urdr_followers WHERE name = $1 AND shard = $2`,
+			reactor, sh,
+		).Scan(&curSeq)
+		if errors.Is(err, pgx.ErrNoRows) {
+			curSeq = 0
+		} else if err != nil {
+			return err
+		}
+		if fSeq <= curSeq {
+			return store.ErrNotFailing
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO urdr_skipped (name, shard, seq, error, recorded_at)
+			VALUES ($1, $2, $3, $4, now()) ON CONFLICT (name, shard, seq) DO UPDATE SET error = EXCLUDED.error, recorded_at = EXCLUDED.recorded_at `,
+			reactor, sh, fSeq, fErr,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO urdr_followers (name, shard, seq, updated_at)
+			VALUES ($1, $2, $3, now()) ON CONFLICT (name, shard) DO UPDATE SET seq = EXCLUDED.seq, updated_at = EXCLUDED.updated_at `,
+			reactor, sh, fSeq,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM urdr_failures WHERE name = $1 AND shard = $2`,
+			reactor, sh,
+		); err != nil {
+			return err
+		}
+		return recordInstantRequestTx(ctx, tx, store.RequestSkipFailed, reactor, store.EventKey{Shard: sh, Seq: uint64(fSeq)}, actor)
+	})
+	if err != nil {
+		return err
+	}
+	s.announce(coord.NoticeResumed)
+	return nil
+}
+
+// Seed initializes shard cursors for reactor if nothing is recorded yet.
+func (s *Store) Seed(ctx context.Context, reactor string, newEventsOnly bool) error {
+	return s.runTx(ctx, func(tx pgx.Tx) error {
+		var exists bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM urdr_followers WHERE name = $1)`, reactor,
+		).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			return nil
+		}
+		if newEventsOnly {
+			_, err := tx.Exec(ctx, `
+				INSERT INTO urdr_followers (name, shard, seq, updated_at)
+				SELECT $1, shard, seq, now() FROM urdr_shards
+				ON CONFLICT (name, shard) DO NOTHING`, reactor)
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO urdr_followers (name, shard, seq, updated_at)
+			SELECT $1, shard, 0, now() FROM urdr_shards
+			ON CONFLICT (name, shard) DO NOTHING`, reactor)
+		return err
+	})
+}
+
+// Progress reports aggregate follower progress across all shards in O(shards).
+func (s *Store) Progress(ctx context.Context, name string) (store.Progress, error) {
+	var totalPassed, behind int64
+	if err := s.pool.QueryRow(ctx, `
+		SELECT
+			COALESCE(SUM(COALESCE(f.seq, 0)), 0),
+			COALESCE(SUM(GREATEST(s.seq - COALESCE(f.seq, 0), 0)), 0)
+		FROM urdr_shards s
+		LEFT JOIN urdr_followers f ON f.name = $1 AND f.shard = s.shard`, name,
+	).Scan(&totalPassed, &behind); err != nil {
+		return store.Progress{}, err
+	}
+	p := store.Progress{
+		TotalEvents: uint64(totalPassed),
+		Behind:      uint64(behind),
+	}
+	if behind > 0 {
+		var oldest *time.Time
+		if err := s.pool.QueryRow(ctx, `
+			SELECT MIN(e.recorded_at)
+			FROM urdr_shards s
+			LEFT JOIN urdr_followers f ON f.name = $1 AND f.shard = s.shard
+			JOIN LATERAL (
+				SELECT recorded_at FROM urdr_events
+				WHERE shard = s.shard AND seq > COALESCE(f.seq, 0)
+				ORDER BY seq ASC LIMIT 1
+			) e ON true
+			WHERE s.seq > COALESCE(f.seq, 0)`, name,
+		).Scan(&oldest); err != nil {
+			return store.Progress{}, err
+		}
+		if oldest != nil {
+			p.Oldest = *oldest
+		}
+	}
+	return p, nil
+}
+
+// Skip records an event a follower gave up on inside tx.
+func (s *Store) Skip(ctx context.Context, tx store.Tx, name string, key store.EventKey, reason string) error {
+	return tx.Exec(ctx, `
+		INSERT INTO urdr_skipped (name, shard, seq, error, recorded_at)
+		VALUES ($1, $2, $3, $4, now()) ON CONFLICT (name, shard, seq) DO UPDATE SET error = EXCLUDED.error, recorded_at = EXCLUDED.recorded_at `,
+		name, key.Shard, int64(key.Seq), reason,
+	)
+}
+
+// Skipped lists events name gave up on.
+func (s *Store) Skipped(ctx context.Context, name string) ([]store.Skipped, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT shard, seq, error, recorded_at
+		FROM urdr_skipped
+		WHERE name = $1
+		ORDER BY recorded_at ASC, shard ASC, seq ASC`, name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []store.Skipped
+	for rows.Next() {
+		var sh int16
+		var seq int64
+		var sk store.Skipped
+		if err := rows.Scan(&sh, &seq, &sk.Error, &sk.RecordedAt); err != nil {
+			return nil, err
+		}
+		sk.Key = store.EventKey{Shard: sh, Seq: uint64(seq)}
+		out = append(out, sk)
+	}
+	return out, rows.Err()
+}
+
+// ReportFailure records that follower f.Name failed on f.Key.
+func (s *Store) ReportFailure(ctx context.Context, reactor string, f store.Failure) (store.Failure, bool, error) {
+	var recorded store.Failure
+	var paused bool
+	err := s.runTx(ctx, func(tx pgx.Tx) error {
+		recorded = store.Failure{}
+		paused = false
+		if reactor != "" {
+			if err := tx.QueryRow(ctx,
+				`SELECT EXISTS (SELECT 1 FROM urdr_paused WHERE name = $1)`, reactor,
+			).Scan(&paused); err != nil {
 				return err
 			}
-			if n, err := res.RowsAffected(); err != nil {
-				return err
-			} else if n == 0 {
-				// Another process retried it meanwhile.
-				return store.ErrNotSkipped
-			}
-			if deleted {
-				return s.ForgetSteps(ctx, tx, name, position)
-			}
-			if write == nil {
+			if paused {
 				return nil
 			}
-			return write(ctx, tx)
-		})
-	})
-}
-
-// followerLease names the lease of a reactor, among the store's Leases.
-func followerLease(name string) string { return "urdr:follower:" + name }
-
-// withLease runs fn on a connection of its own while the process holds
-// the named reactor's lease: one of the store's Leases when it has them,
-// they answer and, with within not zero, give the lease within it (fn is
-// then passed the lease), or else the advisory lock of the connection's
-// session (withLock, with a nil lease).
-func (s *Store) withLease(ctx context.Context, name string, within time.Duration, fn func(conn *sql.Conn, lease coord.Lease) error) error {
-	if s.leaser != nil {
-		lease, ok, err := s.leaser.Acquire(ctx, followerLease(name), within)
-		if err != nil {
+		}
+		var curSeq int64
+		err := tx.QueryRow(ctx,
+			`SELECT seq FROM urdr_followers WHERE name = $1 AND shard = $2`,
+			f.Name, f.Key.Shard,
+		).Scan(&curSeq)
+		if errors.Is(err, pgx.ErrNoRows) {
+			curSeq = 0
+		} else if err != nil {
 			return err
 		}
-		if ok {
-			defer s.leaser.Release(ctx, followerLease(name), lease)
-			conn, err := s.db.Conn(ctx)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = conn.Close() }()
-			return fn(conn, lease)
+		if f.Key.Seq > 0 && int64(f.Key.Seq) <= curSeq {
+			return nil
 		}
-	}
-	return s.withLock(ctx, name, func(conn *sql.Conn) error { return fn(conn, nil) })
-}
-
-// gone reports whether the channel, a lease's Lost, is closed; a nil one
-// never is.
-func gone(lost <-chan struct{}) bool {
-	select {
-	case <-lost:
-		return true
-	default:
-		return false
-	}
-}
-
-// withLock runs fn on a connection of its own holding the named
-// projection's or reactor's lock for the session.
-func (s *Store) withLock(ctx context.Context, name string, fn func(*sql.Conn) error) error {
-	conn, err := s.db.Conn(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = conn.Close() }()
-	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(`+followerLock+`)`, name); err != nil {
-		// Cancelled, it may have taken the lock all the same.
-		discard(conn)
-		return err
-	}
-	defer func() {
-		// Bounded: on a connection that hangs, it would wait until the
-		// system gives the connection up; discarded, the connection's
-		// session ending releases the lock.
-		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if _, err := conn.ExecContext(uctx, `SELECT pg_advisory_unlock(`+followerLock+`)`, name); err != nil {
-			discard(conn)
-		}
-	}()
-	return fn(conn)
-}
-
-// discard closes a connection that may still hold a session lock, so that
-// it does not go back to the pool.
-func discard(conn *sql.Conn) {
-	_ = conn.Raw(func(dc any) error {
-		if c, ok := dc.(*stdlib.Conn); ok {
-			_ = c.Conn().Close(context.Background())
-		}
-		return driver.ErrBadConn
-	})
-}
-
-// followerLock is the SQL naming the advisory lock of the projection or
-// reactor named by $1.
-const followerLock = `hashtextextended('urdr:projection:' || $1, 0)`
-
-// reactorLock is the SQL naming the advisory lock of the reactor named by
-// $1, whatever its partitions: what the transactions that must not
-// overlap for a reactor take turns on, the ones that seed it (Seed,
-// SeedNew), the one that pauses it (Pause), and, sharing it with each
-// other, the ones that record a failure of one of its partitions
-// (ReportFailure) or skip the event one fails on (SkipReaction). The two
-// that share it take it after the partition's lock and before they read
-// or write a row; Seed and Pause take no partition's lock, so none of
-// them waits for another in a circle.
-const reactorLock = `hashtextextended('urdr:reactor:' || $1, 0)`
-
-// ahead reports whether there is an event to read after the projection's
-// position, and whether events are held back, in one statement outside a
-// transaction: a follower is woken by every commit and often has nothing
-// to read, which then costs neither a transaction nor its lock.
-func (s *Store) ahead(ctx context.Context, name string) (bool, bool, error) {
-	records, _, _, held, err := readFollower(ctx, s.db, name, 1)
-	return len(records) > 0, held, err
-}
-
-// readFollower reads up to limit events after the projection's
-// position, as readAfter does, and returns that position too.
-func readFollower(ctx context.Context, q querier, name string, limit int) ([]store.Record, []string, place, bool, error) {
-	records, txIDs, held, from, _, err := readAfter(ctx, q, followerRead, limit, name)
-	return records, txIDs, from, held, err
-}
-
-// readReactor is readFollower for a reactor's partition, in a statement
-// that also tells whether the reactor is paused: it then reads no event.
-func readReactor(ctx context.Context, q querier, reactor, partition string, limit int) (records []store.Record, txIDs []string, from place, held, paused bool, err error) {
-	rows, err := q.QueryContext(ctx, reactorRead, limit, partition, reactor)
-	if err != nil {
-		return nil, nil, place{}, false, false, err
-	}
-	defer func() { _ = rows.Close() }()
-	records, txIDs, held, from, _, err = scanAfter(rows, &paused)
-	return records, txIDs, from, held, paused, err
-}
-
-// setFollower records a projection's or reactor's position, only if it is
-// still at the place its events were read after (errLost otherwise),
-// forgetting its failure unless the event it failed on is still ahead,
-// and reports whether that failure had stopped it, for NoticeResumed to
-// tell the processes stopped on it to go on. It is one statement, so it
-// needs no transaction of its own.
-func setFollower(ctx context.Context, q querier, name string, from place, txID string, position uint64) (bool, error) {
-	var recorded, resumed bool
-	err := q.QueryRowContext(ctx, setFollowerSQL, name, txID, int64(position), from.txID, from.position).Scan(&recorded, &resumed)
-	if err != nil {
-		return false, err
-	}
-	if !recorded {
-		return false, errLost
-	}
-	return resumed, nil
-}
-
-// setFollowerSQL is setFollower's statement: the name, the place to
-// record ($2, $3) and the place it must be at ($4, $5).
-const setFollowerSQL = `
-	WITH moved AS (
-		UPDATE urdr_projections SET tx_id = $2::xid8, position = $3
-		WHERE name = $1 AND (tx_id, position) = ($4::xid8, $5::bigint)
-		RETURNING 1
-	), made AS (
-		-- No position recorded yet is the beginning.
-		INSERT INTO urdr_projections (name, tx_id, position)
-		SELECT $1, $2::xid8, $3 WHERE ($4::xid8, $5::bigint) = ('0'::xid8, 0::bigint)
-		ON CONFLICT (name) DO NOTHING
-		RETURNING 1
-	), recorded AS (
-		SELECT FROM moved UNION ALL SELECT FROM made
-	), passed AS (
-		DELETE FROM urdr_failures f WHERE f.name = $1 AND EXISTS (SELECT FROM recorded) AND NOT EXISTS (
-			SELECT FROM urdr_events e WHERE e.position = f.position AND (e.tx_id, e.position) > ($2::xid8, $3))
-		RETURNING stopped
-	)
-	SELECT EXISTS (SELECT FROM recorded), EXISTS (SELECT FROM passed WHERE stopped)`
-
-// setReactorSQL is setFollowerSQL for a reactor's partition, which also
-// tells whether its reactor ($6) is paused: the statement that records a
-// position is where a reactor in the middle of its events learns of a
-// pause, at no statement of its own.
-const setReactorSQL = setFollowerSQL + `, EXISTS (SELECT FROM urdr_paused WHERE name = $6)`
-
-// setReactor is setFollower for a reactor's partition: it also reports
-// whether the reactor is paused.
-func setReactor(ctx context.Context, q querier, reactor, partition string, from place, txID string, position uint64) (resumed, paused bool, err error) {
-	var recorded bool
-	err = q.QueryRowContext(ctx, setReactorSQL, partition, txID, int64(position), from.txID, from.position, reactor).Scan(&recorded, &resumed, &paused)
-	if err != nil {
-		return false, false, err
-	}
-	if !recorded {
-		return false, false, errLost
-	}
-	return resumed, paused, nil
-}
-
-// setReactorLocked is setReactor in a transaction of its own that has
-// taken the follower's advisory lock first, as a reactor under one of the
-// store's Leases records with nothing else to write. The two statements
-// are sent together and answered together, in the transaction PostgreSQL
-// gives what arrives so, which costs one round trip, as setFollower
-// does, rather than the four of BEGIN, the lock, the statement and
-// COMMIT. The lock is a statement of its own because a statement sees the
-// database as it was when it began: taken inside setReactor's, the lock
-// would be waited for with the failure that its holder (ReportFailure)
-// then records not to be seen, and left behind.
-func setReactorLocked(ctx context.Context, conn *sql.Conn, reactor, partition string, from place, txID string, position uint64) (resumed, paused bool, err error) {
-	var recorded bool
-	err = conn.Raw(func(dc any) error {
-		c, ok := dc.(*stdlib.Conn)
-		if !ok {
-			return errors.New("postgres: the connection is not pgx's")
-		}
-		batch := &pgx.Batch{}
-		batch.Queue(`SELECT pg_advisory_xact_lock(`+followerLock+`)`, partition)
-		batch.Queue(setReactorSQL, partition, txID, int64(position), from.txID, from.position, reactor)
-		results := c.Conn().SendBatch(ctx, batch)
-		if _, err := results.Exec(); err != nil {
-			_ = results.Close()
-			return err
-		}
-		if err := results.QueryRow().Scan(&recorded, &resumed, &paused); err != nil {
-			_ = results.Close()
-			return err
-		}
-		return results.Close()
-	})
-	if err != nil {
-		return false, false, err
-	}
-	if !recorded {
-		return false, false, errLost
-	}
-	return resumed, paused, nil
-}
-
-// notFailingIfLost is store.ErrNotFailing for errLost: the follower moved
-// while its failure was being skipped, so it no longer fails on the event.
-func notFailingIfLost(err error) error {
-	if errors.Is(err, errLost) {
-		return store.ErrNotFailing
-	}
-	return err
-}
-
-// followed is what to announce after setFollower: NoticeAdvanced for a
-// projection, which queries await, and NoticeResumed when it resumed.
-func followed(advanced, resumed bool) []coord.Notice {
-	var ns []coord.Notice
-	if advanced {
-		ns = append(ns, coord.NoticeAdvanced)
-	}
-	if resumed {
-		ns = append(ns, coord.NoticeResumed)
-	}
-	return ns
-}
-
-// Retry implements store.Store.
-func (s *Store) Retry(ctx context.Context, name string, position uint64, apply func(context.Context, *sql.Tx, store.Record) error) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error {
-		// Deleted first: a concurrent retry waits here, then finds nothing.
-		res, err := tx.ExecContext(ctx, `DELETE FROM urdr_skipped WHERE name = $1 AND position = $2`, name, int64(position))
-		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err != nil {
-			return err
-		} else if n == 0 {
-			return store.ErrNotSkipped
-		}
-		var r store.Record
-		err = scanRecord(tx.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM urdr_events WHERE position = $1`, int64(position)), &r)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil // its stream was deleted: nothing is left to apply
-		}
-		if err != nil {
-			return err
-		}
-		return apply(ctx, tx, r)
-	})
-}
-
-// SkipFailed implements store.Store.
-func (s *Store) SkipFailed(ctx context.Context, projection string, position uint64, actor string) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+followerLock+`)`, projection); err != nil {
-			return err
-		}
-		var at uint64
-		var reason string
-		err := tx.QueryRowContext(ctx, `SELECT position, error FROM urdr_failures WHERE name = $1`, projection).Scan(&at, &reason)
-		if errors.Is(err, sql.ErrNoRows) {
-			return store.ErrNotFailing
-		}
-		if err != nil {
-			return err
-		}
-		if position != 0 && position != at {
-			return store.ErrNotFailing
-		}
-		// The event must be the next one, below the horizon as readFollower
-		// reads, so that no transaction still running can commit an event
-		// before it.
-		var txID string
-		var from place
-		err = tx.QueryRowContext(ctx, `
-			SELECT e.tx_id::text, p.tx_id::text, p.position FROM urdr_events e,
-			     (SELECT coalesce((SELECT tx_id FROM urdr_projections WHERE name = $1), '0'::xid8) AS tx_id,
-			             coalesce((SELECT position FROM urdr_projections WHERE name = $1), 0) AS position) p
-			WHERE e.position = $2 AND (e.tx_id, e.position) > (p.tx_id, p.position)
-			AND e.tx_id < pg_snapshot_xmin(pg_current_snapshot()) AND NOT EXISTS (
-				SELECT FROM urdr_events o
-				WHERE (o.tx_id, o.position) > (p.tx_id, p.position) AND (o.tx_id, o.position) < (e.tx_id, e.position))`,
-			projection, int64(at)).Scan(&txID, &from.txID, &from.position)
-		if errors.Is(err, sql.ErrNoRows) {
-			return store.ErrNotFailing
-		}
-		if err != nil {
-			return err
-		}
-		if err := s.Skip(ctx, tx, projection, at, reason); err != nil {
-			return err
-		}
-		if err := recordDone(ctx, tx, store.RequestSkipFailed, projection, at, actor); err != nil {
-			return err
-		}
-		if _, err := setFollower(ctx, tx, projection, from, txID, at); err != nil {
-			return notFailingIfLost(err)
-		}
-		return s.later(ctx, tx, coord.NoticeAdvanced, coord.NoticeResumed)
-	})
-}
-
-// SkipReaction implements store.Store. Like ReportFailure it takes the
-// partition's lock and then shares the reactor's, which Pause and Seed
-// take alone: of a skip and a pause, the skip is recorded before the
-// pause commits, or it finds the failure forgotten.
-func (s *Store) SkipReaction(ctx context.Context, reactor, partition string, position uint64, actor string) error {
-	if s.leaser != nil {
-		// Waits for a reaction in progress under the store's Leases, as
-		// the transaction's lock does for one under the session's; for a
-		// while only, since a busy reactor may not leave its lease free
-		// for long enough to take. The position is recorded
-		// compare-and-set either way.
-		lease, ok, err := s.leaser.Acquire(ctx, followerLease(partition), relay.BriefWait)
-		if err != nil {
-			return err
-		}
-		if ok {
-			defer s.leaser.Release(ctx, followerLease(partition), lease)
-		}
-	}
-	return s.inTx(ctx, func(tx *sql.Tx) error {
-		// Waits for a reaction in progress (React holds the lock while it
-		// reacts), which may pass the event.
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+followerLock+`)`, partition); err != nil {
-			return err
-		}
-		// Then shares the reactor's lock, in ReportFailure's order and
-		// for its reason: the failure is read by a statement that began
-		// once the lock was had, so a Pause or a Seed that forgot it
-		// has committed and it is not found, and one that comes later
-		// waits until the skip and the position are recorded.
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(`+reactorLock+`)`, reactor); err != nil {
-			return err
-		}
-		var at uint64
-		var reason string
-		err := tx.QueryRowContext(ctx, `SELECT position, error FROM urdr_failures WHERE name = $1`, partition).Scan(&at, &reason)
-		if errors.Is(err, sql.ErrNoRows) {
-			return store.ErrNotFailing
-		}
-		if err != nil {
-			return err
-		}
-		if position != 0 && position != at {
-			return store.ErrNotFailing
-		}
-		// The partition read the event to fail on it, so every event before
-		// it is committed; those it has not recorded are other partitions'.
-		var txID string
-		var from place
-		err = tx.QueryRowContext(ctx, `
-			SELECT e.tx_id::text, p.tx_id::text, p.position FROM urdr_events e,
-			     (SELECT coalesce((SELECT tx_id FROM urdr_projections WHERE name = $1), '0'::xid8) AS tx_id,
-			             coalesce((SELECT position FROM urdr_projections WHERE name = $1), 0) AS position) p
-			WHERE e.position = $2 AND (e.tx_id, e.position) > (p.tx_id, p.position)`,
-			partition, int64(at)).Scan(&txID, &from.txID, &from.position)
-		if errors.Is(err, sql.ErrNoRows) {
-			return store.ErrNotFailing
-		}
-		if err != nil {
-			return err
-		}
-		if err := s.Skip(ctx, tx, reactor, at, reason); err != nil {
-			return err
-		}
-		if err := recordDone(ctx, tx, store.RequestSkipFailed, partition, at, actor); err != nil {
-			return err
-		}
-		if _, err := setFollower(ctx, tx, partition, from, txID, at); err != nil {
-			return notFailingIfLost(err)
-		}
-		return s.later(ctx, tx, coord.NoticeResumed)
-	})
-}
-
-// Reached implements store.Store.
-func (s *Store) Reached(ctx context.Context, projection string, position uint64) (bool, error) {
-	var reached sql.NullBool
-	err := s.db.QueryRowContext(ctx, `
-		SELECT (p.tx_id, p.position) >= (e.tx_id, e.position)
-		FROM (SELECT tx_id, position FROM urdr_events WHERE position = $2
-		      UNION ALL SELECT tx_id, position FROM urdr_gone WHERE position = $2) e
-		LEFT JOIN urdr_projections p ON p.name = $1`, projection, int64(position)).Scan(&reached)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, store.ErrUnknownPosition
-	}
-	return reached.Bool, err
-}
-
-// Seed implements store.Store.
-func (s *Store) Seed(ctx context.Context, reactor string, current []string, newEventsOnly bool) error {
-	return s.seed(ctx, reactor, current, newEventsOnly, false)
-}
-
-// SeedNew implements store.Store.
-func (s *Store) SeedNew(ctx context.Context, reactor string, current []string, newEventsOnly bool) error {
-	return s.seed(ctx, reactor, current, newEventsOnly, true)
-}
-
-// seed is Seed, or with newOnly SeedNew: it then leaves a reactor
-// something is recorded for as it is.
-func (s *Store) seed(ctx context.Context, reactor string, current []string, newEventsOnly, newOnly bool) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+reactorLock+`)`, reactor); err != nil {
-			return err
-		}
-		var before []string
-		var data []byte
-		err := tx.QueryRowContext(ctx, `SELECT to_json(partitions) FROM urdr_reactors WHERE name = $1`, reactor).Scan(&data)
+		var prevSeq int64
+		var prevStopped bool
+		var prevSince time.Time
+		err = tx.QueryRow(ctx, `
+			SELECT seq, stopped, since FROM urdr_failures
+			WHERE name = $1 AND shard = $2`,
+			f.Name, f.Key.Shard,
+		).Scan(&prevSeq, &prevStopped, &prevSince)
+		now := time.Now().UTC()
+		since := now
+		stopped := f.Stopped
 		if err == nil {
-			err = json.Unmarshal(data, &before)
-		}
-		// fresh is whether nothing is recorded for the reactor.
-		fresh := false
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			// Recorded before reactors' names were: every earlier name.
-			rows, err := tx.QueryContext(ctx, `
-				SELECT name FROM urdr_projections
-				WHERE name = $1 OR left(name, length($1) + 1) = $1 || '#'`, reactor)
-			if err != nil {
-				return err
+			if prevStopped && !f.Stopped {
+				return nil
 			}
-			for rows.Next() {
-				var name string
-				if err := rows.Scan(&name); err != nil {
-					_ = rows.Close()
-					return err
-				}
-				before = append(before, name)
+			if prevSeq == int64(f.Key.Seq) {
+				since = prevSince
 			}
-			if err := rows.Close(); err != nil {
-				return err
-			}
-			fresh = len(before) == 0
-		case err != nil:
-			return err
-		case slices.Equal(before, current):
-			return nil
-		}
-		if newOnly && !fresh {
-			return nil
-		}
-		before = slices.DeleteFunc(before, func(name string) bool { return slices.Contains(current, name) })
-		if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_failures WHERE name = ANY ($1::text[])`, before); err != nil {
+		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		// A current name goes on from the earliest of the names before,
-		// unless it is already further on (a stale position, from when the
-		// reactor last had these names, is moved up).
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO urdr_projections (name, tx_id, position)
-			SELECT c.name, e.tx_id, e.position FROM unnest($2::text[]) AS c(name)
-			CROSS JOIN (SELECT tx_id, position FROM urdr_projections WHERE name = ANY ($1::text[])
-			            ORDER BY tx_id, position LIMIT 1) e
-			ON CONFLICT (name) DO UPDATE SET tx_id = excluded.tx_id, position = excluded.position
-			WHERE (urdr_projections.tx_id, urdr_projections.position) < (excluded.tx_id, excluded.position)`,
-			before, current); err != nil {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO urdr_failures (name, shard, seq, error, stopped, since, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (name, shard) DO UPDATE SET seq = EXCLUDED.seq, error = EXCLUDED.error, stopped = EXCLUDED.stopped, since = EXCLUDED.since, updated_at = EXCLUDED.updated_at `,
+			f.Name, f.Key.Shard, int64(f.Key.Seq), f.Error, stopped, since, now,
+		); err != nil {
 			return err
 		}
-		if fresh && newEventsOnly {
-			// The last event a reader would read now: the last in
-			// (tx_id, position) order below the horizon, as readAfter
-			// reads. Every event of a transaction below the horizon that
-			// committed is seen here and is at or before it; an event of
-			// any other transaction is after it, whatever its position.
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO urdr_projections (name, tx_id, position)
-				SELECT c.name, e.tx_id, e.position FROM unnest($1::text[]) AS c(name)
-				CROSS JOIN (SELECT tx_id, position FROM urdr_events
-				            WHERE tx_id < pg_snapshot_xmin(pg_current_snapshot())
-				            ORDER BY tx_id DESC, position DESC LIMIT 1) e
-				ON CONFLICT (name) DO NOTHING`, current); err != nil {
-				return err
-			}
+		recorded = store.Failure{
+			Name:      f.Name,
+			Key:       f.Key,
+			Error:     f.Error,
+			Stopped:   stopped,
+			Since:     since,
+			UpdatedAt: now,
 		}
-		_, err = tx.ExecContext(ctx, `
-			INSERT INTO urdr_reactors (name, partitions) VALUES ($1, $2)
-			ON CONFLICT (name) DO UPDATE SET partitions = excluded.partitions`, reactor, current)
-		return err
+		return nil
 	})
+	return recorded, paused, err
 }
 
-// Progress implements store.Store.
-func (s *Store) Progress(ctx context.Context, name string) (store.Progress, error) {
-	var p store.Progress
-	var oldest sql.NullTime
-	err := s.db.QueryRowContext(ctx, `
-		WITH p AS (
-			SELECT coalesce((SELECT tx_id FROM urdr_projections WHERE name = $1), '0'::xid8) AS tx_id,
-			       coalesce((SELECT position FROM urdr_projections WHERE name = $1), 0) AS position
-		)
-		SELECT p.position, count(e.position), min(e.recorded_at)
-		FROM p LEFT JOIN urdr_events e ON (e.tx_id, e.position) > (p.tx_id, p.position)
-		GROUP BY p.position`, name).Scan(&p.Position, &p.Behind, &oldest)
-	p.Oldest = oldest.Time
-	return p, err
-}
-
-// Skip implements store.Store.
-func (s *Store) Skip(ctx context.Context, tx *sql.Tx, name string, position uint64, reason string) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO urdr_skipped (name, position, error) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-		name, int64(position), reason)
-	return err
-}
-
-// Skipped implements store.Store.
-func (s *Store) Skipped(ctx context.Context, name string) ([]store.Skipped, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT position, error, recorded_at FROM urdr_skipped WHERE name = $1 ORDER BY position`, name)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var skipped []store.Skipped
-	for rows.Next() {
-		var sk store.Skipped
-		if err := rows.Scan(&sk.Position, &sk.Error, &sk.RecordedAt); err != nil {
-			return nil, err
-		}
-		skipped = append(skipped, sk)
-	}
-	return skipped, rows.Err()
-}
-
-// failureColumns are the columns scanFailure reads, in its order.
-const failureColumns = `name, position, error, stopped, since, updated_at`
-
-func scanFailure(row interface{ Scan(...any) error }, f *store.Failure) error {
-	return row.Scan(&f.Name, &f.Position, &f.Error, &f.Stopped, &f.Since, &f.UpdatedAt)
-}
-
-// ReportFailure implements store.Store. It takes the follower's lock, so
-// that it sees the position of a process that passed the event meanwhile.
-// For a reactor's partition it then shares the reactor's lock, which
-// Pause takes alone: it sees a pause that committed, and a pause that
-// comes after it sees the failure, and forgets it. The reactor's lock is
-// taken after the partition's, which a reaction in progress in another
-// process holds, so that a Pause does not wait for that reaction behind
-// this transaction.
-func (s *Store) ReportFailure(ctx context.Context, reactor string, f store.Failure) (store.Failure, bool, error) {
-	var out store.Failure
-	var paused bool
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		out, paused = store.Failure{}, false
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+followerLock+`)`, f.Name); err != nil {
-			return err
-		}
-		if reactor != "" {
-			// Statements of their own: one sees the database as it was
-			// when it began, so a pause that the lock waited for is seen
-			// only by the statement after it.
-			if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(`+reactorLock+`)`, reactor); err != nil {
-				return err
-			}
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM urdr_paused WHERE name = $1)`, reactor).Scan(&paused); err != nil || paused {
-				return err
-			}
-		}
-		// Only for an event still ahead, and for a stop, the next one read:
-		// below the horizon, so that no transaction still running can
-		// commit an event before it.
-		err := scanFailure(tx.QueryRowContext(ctx, `
-			INSERT INTO urdr_failures (name, position, error, stopped)
-			SELECT $1, $2::bigint, $3, $4
-			FROM (SELECT coalesce((SELECT tx_id FROM urdr_projections WHERE name = $1), '0'::xid8) AS tx_id,
-			             coalesce((SELECT position FROM urdr_projections WHERE name = $1), 0) AS position) p
-			WHERE $2::bigint = 0 OR EXISTS (
-				SELECT FROM urdr_events e WHERE e.position = $2::bigint AND (e.tx_id, e.position) > (p.tx_id, p.position)
-				AND (NOT $4 OR e.tx_id < pg_snapshot_xmin(pg_current_snapshot()) AND NOT EXISTS (
-					SELECT FROM urdr_events o
-					WHERE (o.tx_id, o.position) > (p.tx_id, p.position) AND (o.tx_id, o.position) < (e.tx_id, e.position))))
-			ON CONFLICT (name) DO UPDATE SET
-				since = CASE WHEN urdr_failures.position = excluded.position THEN urdr_failures.since ELSE now() END,
-				position = excluded.position, error = excluded.error, stopped = excluded.stopped, updated_at = now()
-			WHERE excluded.stopped OR NOT urdr_failures.stopped
-			RETURNING `+failureColumns, f.Name, int64(f.Position), f.Error, f.Stopped), &out)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		return err
-	})
-	if err != nil {
-		return store.Failure{}, false, err
-	}
-	return out, paused, nil
-}
-
-// Failures implements store.Store.
+// Failures returns all recorded failures ordered by Name and Shard.
 func (s *Store) Failures(ctx context.Context) ([]store.Failure, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+failureColumns+` FROM urdr_failures ORDER BY name`)
+	rows, err := s.pool.Query(ctx, `
+		SELECT name, shard, seq, error, stopped, since, updated_at
+		FROM urdr_failures
+		ORDER BY name ASC, shard ASC`)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-	var failures []store.Failure
+	defer rows.Close()
+	var out []store.Failure
 	for rows.Next() {
 		var f store.Failure
-		if err := scanFailure(rows, &f); err != nil {
+		var sh int16
+		var seq int64
+		if err := rows.Scan(&f.Name, &sh, &seq, &f.Error, &f.Stopped, &f.Since, &f.UpdatedAt); err != nil {
 			return nil, err
 		}
-		failures = append(failures, f)
+		f.Key = store.EventKey{Shard: sh, Seq: uint64(seq)}
+		out = append(out, f)
 	}
-	return failures, rows.Err()
+	return out, rows.Err()
 }
 
-// Resume implements store.Store.
+// Resume clears stopped failures for projection and announces NoticeResumed.
 func (s *Store) Resume(ctx context.Context, projection, actor string) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error {
-		var at int64
-		err := tx.QueryRowContext(ctx, `DELETE FROM urdr_failures WHERE name = $1 AND stopped RETURNING position`, projection).Scan(&at)
-		if errors.Is(err, sql.ErrNoRows) {
+	err := s.runTx(ctx, func(tx pgx.Tx) error {
+		var sh int16
+		var seq int64
+		err := tx.QueryRow(ctx, `
+			SELECT shard, seq FROM urdr_failures
+			WHERE name = $1 AND stopped = true
+			ORDER BY shard LIMIT 1`, projection,
+		).Scan(&sh, &seq)
+		if errors.Is(err, pgx.ErrNoRows) {
 			return store.ErrNotStopped
 		}
 		if err != nil {
 			return err
 		}
-		if err := recordDone(ctx, tx, store.RequestResume, projection, uint64(at), actor); err != nil {
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM urdr_failures WHERE name = $1 AND stopped = true`, projection,
+		); err != nil {
 			return err
 		}
-		return s.later(ctx, tx, coord.NoticeResumed)
+		return recordInstantRequestTx(ctx, tx, store.RequestResume, projection, store.EventKey{Shard: sh, Seq: uint64(seq)}, actor)
 	})
+	if err != nil {
+		return err
+	}
+	s.announce(coord.NoticeResumed)
+	return nil
 }
 
-// partitionsOf is the SQL that tells whether a row's name is one the
-// reactor named by $1 records under: its own, or one of its partitions'.
-const partitionsOf = `(name = $1 OR left(name, length($1) + 1) = $1 || '#')`
-
-// Pause implements store.Store. It takes the reactor's lock, which
-// ReportFailure shares for one of its partitions, so that no failure of
-// theirs is recorded as it forgets them.
+// Pause pauses reactor across all shards and forgets its failures.
 func (s *Store) Pause(ctx context.Context, reactor, actor string) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(`+reactorLock+`)`, reactor); err != nil {
-			return err
-		}
-		res, err := tx.ExecContext(ctx, `INSERT INTO urdr_paused (name) VALUES ($1) ON CONFLICT DO NOTHING`, reactor)
+	err := s.runTx(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx,
+			`INSERT INTO urdr_paused (name, paused_at) VALUES ($1, now()) ON CONFLICT (name) DO NOTHING`,
+			reactor,
+		)
 		if err != nil {
 			return err
 		}
-		if n, err := res.RowsAffected(); err != nil {
-			return err
-		} else if n == 0 {
+		if tag.RowsAffected() == 0 {
 			return store.ErrPaused
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM urdr_failures WHERE `+partitionsOf, reactor); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM urdr_failures WHERE name = $1`, reactor); err != nil {
 			return err
 		}
-		if err := recordDone(ctx, tx, store.RequestPause, reactor, 0, actor); err != nil {
-			return err
-		}
-		return s.later(ctx, tx, coord.NoticeResumed)
+		return recordInstantRequestTx(ctx, tx, store.RequestPause, reactor, store.EventKey{}, actor)
 	})
+	if err != nil {
+		return err
+	}
+	s.announce(coord.NoticeResumed)
+	return nil
 }
 
-// Unpause implements store.Store.
+// Unpause resumes a paused reactor.
 func (s *Store) Unpause(ctx context.Context, reactor, actor string) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `DELETE FROM urdr_paused WHERE name = $1`, reactor)
+	err := s.runTx(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM urdr_paused WHERE name = $1`, reactor)
 		if err != nil {
 			return err
 		}
-		if n, err := res.RowsAffected(); err != nil {
-			return err
-		} else if n == 0 {
+		if tag.RowsAffected() == 0 {
 			return store.ErrNotPaused
 		}
-		if err := recordDone(ctx, tx, store.RequestResume, reactor, 0, actor); err != nil {
-			return err
-		}
-		return s.later(ctx, tx, coord.NoticeResumed)
+		return recordInstantRequestTx(ctx, tx, store.RequestResume, reactor, store.EventKey{}, actor)
 	})
+	if err != nil {
+		return err
+	}
+	s.announce(coord.NoticeResumed)
+	return nil
 }
 
-// Paused implements store.Store.
+// Paused returns paused reactor names in byte order.
 func (s *Store) Paused(ctx context.Context) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT name FROM urdr_paused ORDER BY name COLLATE "C"`)
+	rows, err := s.pool.Query(ctx, `SELECT name FROM urdr_paused ORDER BY name ASC`)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-	var names []string
+	defer rows.Close()
+	var out []string
 	for rows.Next() {
 		var name string
 		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
-		names = append(names, name)
+		out = append(out, name)
 	}
-	return names, rows.Err()
+	return out, rows.Err()
+}
+
+// Steps returns recorded reaction steps for (reactor, key).
+func (s *Store) Steps(ctx context.Context, reactor string, key store.EventKey) ([]store.Step, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT step_name, result_type, data
+		FROM urdr_steps
+		WHERE reactor = $1 AND shard = $2 AND seq = $3
+		ORDER BY step_name ASC`,
+		reactor, key.Shard, int64(key.Seq),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []store.Step
+	for rows.Next() {
+		st := store.Step{Reactor: reactor, Key: key}
+		if err := rows.Scan(&st.Name, &st.Type, &st.Data); err != nil {
+			return nil, err
+		}
+		out = append(out, st)
+	}
+	return out, rows.Err()
+}
+
+// RecordStep records st unless one already exists for (reactor, key, name).
+func (s *Store) RecordStep(ctx context.Context, st store.Step) (store.Step, error) {
+	var out store.Step
+	err := s.runTx(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+			INSERT INTO urdr_steps (reactor, shard, seq, step_name, result_type, data, recorded_at)
+			VALUES ($1, $2, $3, $4, $5, $6, now())
+			ON CONFLICT (reactor, shard, seq, step_name) DO NOTHING`,
+			st.Reactor, st.Key.Shard, int64(st.Key.Seq), st.Name, st.Type, st.Data,
+		)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() > 0 {
+			out = st
+			return nil
+		}
+		out = store.Step{Reactor: st.Reactor, Key: st.Key, Name: st.Name}
+		err = tx.QueryRow(ctx, `
+			SELECT result_type, data FROM urdr_steps
+			WHERE reactor = $1 AND shard = $2 AND seq = $3 AND step_name = $4`,
+			st.Reactor, st.Key.Shard, int64(st.Key.Seq), st.Name,
+		).Scan(&out.Type, &out.Data)
+		if errors.Is(err, pgx.ErrNoRows) {
+			out = st
+			return nil
+		}
+		return err
+	})
+	return out, err
+}
+
+// ForgetSteps deletes recorded steps for (reactor, key) inside tx.
+func (s *Store) ForgetSteps(ctx context.Context, tx store.Tx, reactor string, key store.EventKey) error {
+	return tx.Exec(ctx,
+		`DELETE FROM urdr_steps WHERE reactor = $1 AND shard = $2 AND seq = $3`,
+		reactor, key.Shard, int64(key.Seq),
+	)
+}
+
+// Reset runs reset, clears all shard cursors, failures, and skipped events for
+// projection, and announces NoticeResumed.
+func (s *Store) Reset(ctx context.Context, projection string, tables []string, reset func(context.Context, store.Tx) error) error {
+	lease, err := s.waitLease(ctx, "urdr:rebuild:"+projection)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lease.Release(context.Background()) }()
+
+	err = s.runTx(ctx, func(tx pgx.Tx) error {
+		for i := len(tables) - 1; i >= 0; i-- {
+			if _, err := tx.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", tables[i])); err != nil {
+				return err
+			}
+		}
+		if reset != nil {
+			if err := reset(ctx, &pgxTx{tx: tx}); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM urdr_followers WHERE name = $1`, projection); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM urdr_failures WHERE name = $1`, projection); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM urdr_skipped WHERE name = $1`, projection); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	s.announce(coord.NoticeResumed)
+	return nil
+}
+
+// Replay runs reset and applies all existing events of types in batches.
+func (s *Store) Replay(ctx context.Context, projection string, types, tables []string, reset func(context.Context, store.Tx) error, apply func(context.Context, store.Tx, []store.Record) error) error {
+	lease, err := s.waitLease(ctx, "urdr:rebuild:"+projection)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lease.Release(context.Background()) }()
+
+	return s.runTx(ctx, func(tx pgx.Tx) error {
+		for i := len(tables) - 1; i >= 0; i-- {
+			if _, err := tx.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", tables[i])); err != nil {
+				return err
+			}
+		}
+		if reset != nil {
+			if err := reset(ctx, &pgxTx{tx: tx}); err != nil {
+				return err
+			}
+		}
+		typeSet := map[string]struct{}{}
+		for _, t := range types {
+			typeSet[t] = struct{}{}
+		}
+		for sh := range int16(s.shards) {
+			var afterSeq int64
+			for {
+				rows, err := tx.Query(ctx, `
+					SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
+					       command, run_id, caused_by, correlation_id, actor, trace_parent
+					FROM urdr_events
+					WHERE shard = $1 AND seq > $2
+					ORDER BY seq ASC
+					LIMIT 200`, sh, afterSeq)
+				if err != nil {
+					return err
+				}
+				recs, err := scanRecords(rows)
+				rows.Close()
+				if err != nil {
+					return err
+				}
+				if len(recs) == 0 {
+					break
+				}
+				afterSeq = int64(recs[len(recs)-1].Seq)
+				filtered := recs
+				if len(typeSet) > 0 {
+					filtered = make([]store.Record, 0, len(recs))
+					for _, r := range recs {
+						if _, ok := typeSet[r.Stream.Type]; ok {
+							filtered = append(filtered, r)
+						}
+					}
+				}
+				if len(filtered) > 0 {
+					if err := apply(ctx, &pgxTx{tx: tx}, filtered); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// ProjectionVersion returns the stored version for projection inside tx.
+func (s *Store) ProjectionVersion(ctx context.Context, tx store.Tx, projection string) (store.ProjectionVersion, bool, error) {
+	var v store.ProjectionVersion
+	err := tx.QueryRow(ctx,
+		`SELECT version, digest FROM urdr_projection_versions WHERE name = $1`,
+		projection,
+	).Scan(&v.Version, &v.Digest)
+	if errors.Is(err, store.ErrNoRows) {
+		return store.ProjectionVersion{}, false, nil
+	}
+	if err != nil {
+		return store.ProjectionVersion{}, false, err
+	}
+	return v, true, nil
+}
+
+// SetProjectionVersion stores the version for projection inside tx.
+func (s *Store) SetProjectionVersion(ctx context.Context, tx store.Tx, projection string, v store.ProjectionVersion) error {
+	return tx.Exec(ctx, `
+		INSERT INTO urdr_projection_versions (name, version, digest)
+		VALUES ($1, $2, $3) ON CONFLICT (name) DO UPDATE SET version = EXCLUDED.version, digest = EXCLUDED.digest `,
+		projection, v.Version, v.Digest,
+	)
 }

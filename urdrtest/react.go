@@ -70,7 +70,7 @@ func React[S urdr.State[S, E], E proto.Message](t testing.TB, r *urdr.Reactor, s
 	}
 	m := e.Metadata
 	res := testreact.React(t.Context(), r, stream, store.Record{
-		Stream: store.StreamRef{ID: e.ID}, Version: e.Version, Position: e.Position, RecordedAt: e.RecordedAt, Data: data,
+		Stream: store.StreamRef{ID: e.ID}, Version: e.Version, Shard: e.Key.Shard, Seq: e.Key.Seq, RecordedAt: e.RecordedAt, Data: data,
 		Metadata: store.Metadata{Command: m.Command, RunID: m.RunID, CausedBy: m.CausedBy, CorrelationID: m.CorrelationID, Actor: m.Actor},
 	}, testreact.Given{Rejections: o.rejections, Steps: o.steps})
 	if errors.Is(res.Err, testreact.ErrNoHandler) {

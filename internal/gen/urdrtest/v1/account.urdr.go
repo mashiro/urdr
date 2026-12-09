@@ -12,97 +12,117 @@ import (
 // NewAccountServiceOpenCommand binds OpenRequest to the stream and the handler: the stream id is
 // its account_id (a new one when it is empty) and its command id is its command_id. urdrOpts are the command's other options.
 func NewAccountServiceOpenCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *OpenRequest], urdrOpts ...urdr.CommandOption[*OpenRequest]) *urdr.Command[S, *OpenRequest] {
-	return urdr.NewCommand(urdrStream, (*OpenRequest).GetAccountId, urdrDecide, append([]urdr.CommandOption[*OpenRequest]{urdr.WithCommandID((*OpenRequest).GetCommandId), urdr.WithNewID[*OpenRequest](urdr.NewID)}, urdrOpts...)...)
+	return urdr.NewCommand(urdrStream, (*OpenRequest).GetAccountId, urdrDecide, append([]urdr.CommandOption[*OpenRequest]{urdr.WithCommandID((*OpenRequest).GetCommandId, (*OpenRequest).SetCommandId), urdr.WithNewID[*OpenRequest](urdr.NewID)}, urdrOpts...)...)
 }
 
 // NewAccountServiceOpenCommandWith is NewAccountServiceOpenCommand for a handler with an input, which load loads
 // once per run of the command (urdr.NewCommandWith).
 func NewAccountServiceOpenCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*OpenRequest, I], urdrDecide urdr.DecideWith[S, E, *OpenRequest, I], urdrOpts ...urdr.CommandOption[*OpenRequest]) *urdr.Command[S, *OpenRequest] {
-	return urdr.NewCommandWith(urdrStream, (*OpenRequest).GetAccountId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*OpenRequest]{urdr.WithCommandID((*OpenRequest).GetCommandId), urdr.WithNewID[*OpenRequest](urdr.NewID)}, urdrOpts...)...)
+	return urdr.NewCommandWith(urdrStream, (*OpenRequest).GetAccountId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*OpenRequest]{urdr.WithCommandID((*OpenRequest).GetCommandId, (*OpenRequest).SetCommandId), urdr.WithNewID[*OpenRequest](urdr.NewID)}, urdrOpts...)...)
 }
 
 // RespondAccountServiceOpen makes the command the Open RPC, answering with the stream's version
-// and id, and the position of its last event.
+// and id, and the consistency token.
 func RespondAccountServiceOpen[S any](urdrCommand *urdr.Command[S, *OpenRequest]) urdr.Handler[*OpenRequest, *OpenResponse] {
 	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[S]) *OpenResponse {
 		urdrResponse := new(OpenResponse)
 		urdrResponse.SetAccountId(urdrResult.ID)
 		urdrResponse.SetVersion(urdrResult.Version)
-		urdrResponse.SetPosition(urdrResult.Position)
+		urdrResponse.SetToken(urdrResult.Token)
 		return urdrResponse
 	})
+}
+
+// NewAccountServiceOpenRemote sends this command from a reactor with durable retries.
+func NewAccountServiceOpenRemote(call func(context.Context, *OpenRequest) (*OpenResponse, error), opts ...urdr.RemoteOption) *urdr.RemoteCommand[*OpenRequest, *OpenResponse] {
+	return urdr.NewRemoteCommand("urdrtest.v1.AccountService.Open", call, (*OpenRequest).SetCommandId, opts...)
 }
 
 // NewAccountServiceDepositCommand binds DepositRequest to the stream and the handler: the stream id is
 // its account_id and its command id is its command_id. urdrOpts are the command's other options.
 func NewAccountServiceDepositCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *DepositRequest], urdrOpts ...urdr.CommandOption[*DepositRequest]) *urdr.Command[S, *DepositRequest] {
-	return urdr.NewCommand(urdrStream, (*DepositRequest).GetAccountId, urdrDecide, append([]urdr.CommandOption[*DepositRequest]{urdr.WithCommandID((*DepositRequest).GetCommandId)}, urdrOpts...)...)
+	return urdr.NewCommand(urdrStream, (*DepositRequest).GetAccountId, urdrDecide, append([]urdr.CommandOption[*DepositRequest]{urdr.WithCommandID((*DepositRequest).GetCommandId, (*DepositRequest).SetCommandId)}, urdrOpts...)...)
 }
 
 // NewAccountServiceDepositCommandWith is NewAccountServiceDepositCommand for a handler with an input, which load loads
 // once per run of the command (urdr.NewCommandWith).
 func NewAccountServiceDepositCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*DepositRequest, I], urdrDecide urdr.DecideWith[S, E, *DepositRequest, I], urdrOpts ...urdr.CommandOption[*DepositRequest]) *urdr.Command[S, *DepositRequest] {
-	return urdr.NewCommandWith(urdrStream, (*DepositRequest).GetAccountId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*DepositRequest]{urdr.WithCommandID((*DepositRequest).GetCommandId)}, urdrOpts...)...)
+	return urdr.NewCommandWith(urdrStream, (*DepositRequest).GetAccountId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*DepositRequest]{urdr.WithCommandID((*DepositRequest).GetCommandId, (*DepositRequest).SetCommandId)}, urdrOpts...)...)
 }
 
 // RespondAccountServiceDeposit makes the command the Deposit RPC, answering with the stream's version
-// and the position of its last event.
+// and the consistency token.
 func RespondAccountServiceDeposit[S any](urdrCommand *urdr.Command[S, *DepositRequest]) urdr.Handler[*DepositRequest, *DepositResponse] {
 	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[S]) *DepositResponse {
 		urdrResponse := new(DepositResponse)
 		urdrResponse.SetVersion(urdrResult.Version)
-		urdrResponse.SetPosition(urdrResult.Position)
+		urdrResponse.SetToken(urdrResult.Token)
 		return urdrResponse
 	})
+}
+
+// NewAccountServiceDepositRemote sends this command from a reactor with durable retries.
+func NewAccountServiceDepositRemote(call func(context.Context, *DepositRequest) (*DepositResponse, error), opts ...urdr.RemoteOption) *urdr.RemoteCommand[*DepositRequest, *DepositResponse] {
+	return urdr.NewRemoteCommand("urdrtest.v1.AccountService.Deposit", call, (*DepositRequest).SetCommandId, opts...)
 }
 
 // NewAccountServiceWithdrawCommand binds WithdrawRequest to the stream and the handler: the stream id is
 // its account_id, its command id is its command_id and the version it expects the stream at is its expected_version. urdrOpts are the command's other options.
 func NewAccountServiceWithdrawCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *WithdrawRequest], urdrOpts ...urdr.CommandOption[*WithdrawRequest]) *urdr.Command[S, *WithdrawRequest] {
-	return urdr.NewCommand(urdrStream, (*WithdrawRequest).GetAccountId, urdrDecide, append([]urdr.CommandOption[*WithdrawRequest]{urdr.WithCommandID((*WithdrawRequest).GetCommandId), urdr.WithExpectedVersion((*WithdrawRequest).GetExpectedVersion)}, urdrOpts...)...)
+	return urdr.NewCommand(urdrStream, (*WithdrawRequest).GetAccountId, urdrDecide, append([]urdr.CommandOption[*WithdrawRequest]{urdr.WithCommandID((*WithdrawRequest).GetCommandId, (*WithdrawRequest).SetCommandId), urdr.WithExpectedVersion((*WithdrawRequest).GetExpectedVersion)}, urdrOpts...)...)
 }
 
 // NewAccountServiceWithdrawCommandWith is NewAccountServiceWithdrawCommand for a handler with an input, which load loads
 // once per run of the command (urdr.NewCommandWith).
 func NewAccountServiceWithdrawCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*WithdrawRequest, I], urdrDecide urdr.DecideWith[S, E, *WithdrawRequest, I], urdrOpts ...urdr.CommandOption[*WithdrawRequest]) *urdr.Command[S, *WithdrawRequest] {
-	return urdr.NewCommandWith(urdrStream, (*WithdrawRequest).GetAccountId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*WithdrawRequest]{urdr.WithCommandID((*WithdrawRequest).GetCommandId), urdr.WithExpectedVersion((*WithdrawRequest).GetExpectedVersion)}, urdrOpts...)...)
+	return urdr.NewCommandWith(urdrStream, (*WithdrawRequest).GetAccountId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*WithdrawRequest]{urdr.WithCommandID((*WithdrawRequest).GetCommandId, (*WithdrawRequest).SetCommandId), urdr.WithExpectedVersion((*WithdrawRequest).GetExpectedVersion)}, urdrOpts...)...)
 }
 
 // RespondAccountServiceWithdraw makes the command the Withdraw RPC, answering with the stream's version
-// and the position of its last event.
+// and the consistency token.
 func RespondAccountServiceWithdraw[S any](urdrCommand *urdr.Command[S, *WithdrawRequest]) urdr.Handler[*WithdrawRequest, *WithdrawResponse] {
 	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[S]) *WithdrawResponse {
 		urdrResponse := new(WithdrawResponse)
 		urdrResponse.SetVersion(urdrResult.Version)
-		urdrResponse.SetPosition(urdrResult.Position)
+		urdrResponse.SetToken(urdrResult.Token)
 		return urdrResponse
 	})
+}
+
+// NewAccountServiceWithdrawRemote sends this command from a reactor with durable retries.
+func NewAccountServiceWithdrawRemote(call func(context.Context, *WithdrawRequest) (*WithdrawResponse, error), opts ...urdr.RemoteOption) *urdr.RemoteCommand[*WithdrawRequest, *WithdrawResponse] {
+	return urdr.NewRemoteCommand("urdrtest.v1.AccountService.Withdraw", call, (*WithdrawRequest).SetCommandId, opts...)
 }
 
 // NewAccountServiceTransferCommand binds TransferRequest to two streams and the handler, deciding on
 // both in one transaction (urdr.NewCommand2): the first stream's id is
 // its from_id, the second's its to_id (new ones when they are empty) and its command id is its command_id. urdrOpts are the command's other options.
 func NewAccountServiceTransferCommand[A urdr.State[A, EA], EA proto.Message, B urdr.State[B, EB], EB proto.Message](urdrStreamA *urdr.Stream[A, EA], urdrStreamB *urdr.Stream[B, EB], urdrDecide urdr.Decide2[A, EA, B, EB, *TransferRequest], urdrOpts ...urdr.CommandOption[*TransferRequest]) *urdr.Command[urdr.Both[A, B], *TransferRequest] {
-	return urdr.NewCommand2(urdrStreamA, (*TransferRequest).GetFromId, urdrStreamB, (*TransferRequest).GetToId, urdrDecide, append([]urdr.CommandOption[*TransferRequest]{urdr.WithCommandID((*TransferRequest).GetCommandId), urdr.WithNewID[*TransferRequest](urdr.NewID)}, urdrOpts...)...)
+	return urdr.NewCommand2(urdrStreamA, (*TransferRequest).GetFromId, urdrStreamB, (*TransferRequest).GetToId, urdrDecide, append([]urdr.CommandOption[*TransferRequest]{urdr.WithCommandID((*TransferRequest).GetCommandId, (*TransferRequest).SetCommandId), urdr.WithNewID[*TransferRequest](urdr.NewID)}, urdrOpts...)...)
 }
 
 // NewAccountServiceTransferCommandWith is NewAccountServiceTransferCommand for a handler with an input, which load loads
 // once per run of the command (urdr.NewCommand2With).
 func NewAccountServiceTransferCommandWith[A urdr.State[A, EA], EA proto.Message, B urdr.State[B, EB], EB proto.Message, I any](urdrStreamA *urdr.Stream[A, EA], urdrStreamB *urdr.Stream[B, EB], urdrLoad urdr.Load[*TransferRequest, I], urdrDecide urdr.Decide2With[A, EA, B, EB, *TransferRequest, I], urdrOpts ...urdr.CommandOption[*TransferRequest]) *urdr.Command[urdr.Both[A, B], *TransferRequest] {
-	return urdr.NewCommand2With(urdrStreamA, (*TransferRequest).GetFromId, urdrStreamB, (*TransferRequest).GetToId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*TransferRequest]{urdr.WithCommandID((*TransferRequest).GetCommandId), urdr.WithNewID[*TransferRequest](urdr.NewID)}, urdrOpts...)...)
+	return urdr.NewCommand2With(urdrStreamA, (*TransferRequest).GetFromId, urdrStreamB, (*TransferRequest).GetToId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*TransferRequest]{urdr.WithCommandID((*TransferRequest).GetCommandId, (*TransferRequest).SetCommandId), urdr.WithNewID[*TransferRequest](urdr.NewID)}, urdrOpts...)...)
 }
 
 // RespondAccountServiceTransfer makes the command the Transfer RPC, answering with the first stream's version
-// and id, the second stream's id, and the position of its last event.
+// and id, the second stream's id, and the consistency token.
 func RespondAccountServiceTransfer[A, B any](urdrCommand *urdr.Command[urdr.Both[A, B], *TransferRequest]) urdr.Handler[*TransferRequest, *TransferResponse] {
 	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[urdr.Both[A, B]]) *TransferResponse {
 		urdrResponse := new(TransferResponse)
 		urdrResponse.SetFromId(urdrResult.ID)
 		urdrResponse.SetToId(urdrResult.IDs[1])
 		urdrResponse.SetVersion(urdrResult.Version)
-		urdrResponse.SetPosition(urdrResult.Position)
+		urdrResponse.SetToken(urdrResult.Token)
 		return urdrResponse
 	})
+}
+
+// NewAccountServiceTransferRemote sends this command from a reactor with durable retries.
+func NewAccountServiceTransferRemote(call func(context.Context, *TransferRequest) (*TransferResponse, error), opts ...urdr.RemoteOption) *urdr.RemoteCommand[*TransferRequest, *TransferResponse] {
+	return urdr.NewRemoteCommand("urdrtest.v1.AccountService.Transfer", call, (*TransferRequest).SetCommandId, opts...)
 }
 
 // AccountServiceCommands serves the command RPCs of AccountService with their handlers
@@ -152,10 +172,10 @@ func NewAccountServiceGetAccountQuery[S urdr.State[S, E], E proto.Message](urdrS
 	return urdr.StateQuery(urdrStream, (*GetAccountRequest).GetAccountId, urdrRead, urdr.WithResponseVersion((*GetAccountResponse).SetVersion))
 }
 
-// NewAccountServiceListLedgerQuery answers ListLedger with the query once the background projection
-// has applied the event at the position in its after (urdr.AwaitQuery).
-func NewAccountServiceListLedgerQuery(urdrProjection *urdr.Background, urdrQuery urdr.Handler[*ListLedgerRequest, *ListLedgerResponse]) urdr.Handler[*ListLedgerRequest, *ListLedgerResponse] {
-	return urdr.AwaitQuery(urdrProjection, (*ListLedgerRequest).GetAfter, urdrQuery)
+// NewAccountServiceListLedgerQuery answers ListLedger with the query once the background view or projection
+// has applied the consistency token in its after (urdr.AwaitQuery).
+func NewAccountServiceListLedgerQuery(urdrAwaiter urdr.Awaiter, urdrQuery urdr.Handler[*ListLedgerRequest, *ListLedgerResponse]) urdr.Handler[*ListLedgerRequest, *ListLedgerResponse] {
+	return urdr.AwaitQuery(urdrAwaiter, (*ListLedgerRequest).GetAfter, urdrQuery)
 }
 
 // AccountServiceQueries serves the query RPCs of AccountService marked (urdr.v1.query) with

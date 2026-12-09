@@ -75,11 +75,10 @@ func StateQuery[S State[S, E], E, Q, R proto.Message](stream *Stream[S, E], id f
 	}
 }
 
-// AwaitQuery makes a query RPC reading a background projection's tables:
-// it waits until the projection has applied the event at the position the
-// request names (after, from a command's response; 0 waits for nothing),
-// so a client reads its own writes, then answers with query.
-func AwaitQuery[Q, R proto.Message](p *Background, after func(Q) uint64, query Handler[Q, R]) Handler[Q, R] {
+// AwaitQuery makes a query RPC reading a background View or SQL projection:
+// it waits until the awaiter has applied the command consistency token named
+// by after (empty waits for nothing), then answers with query.
+func AwaitQuery[Q, R proto.Message](p Awaiter, after func(Q) string, query Handler[Q, R]) Handler[Q, R] {
 	return func(ctx context.Context, q Q) (R, error) {
 		if err := p.Await(ctx, after(q)); err != nil {
 			var zero R

@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"connectrpc.com/connect/v2"
-	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -278,9 +277,31 @@ func (s *EventService) Subscribe(ctx context.Context, req *urdrv1.SubscribeReque
 	if err != nil {
 		return err
 	}
-	after := req.GetAfter()
+	source, err := s.app.engine.Store.Source(ctx)
+	if err != nil {
+		return engine.Failure(err)
+	}
+	local, err := store.LocalPosition(source, req.GetCursor())
+	if err != nil {
+		return connect.NewError(connect.CodeInvalidArgument, err.Error())
+	}
+	cursor, err := store.DecodeCursor(local)
+	if err != nil {
+		return connect.NewError(connect.CodeInvalidArgument, "invalid cursor").WithCause(err)
+	}
+	var shards []int16
+	if raw := req.GetShards(); len(raw) > 0 {
+		shards = make([]int16, len(raw))
+		total := s.app.engine.Store.Shards()
+		for i, sh := range raw {
+			if int(sh) >= total {
+				return connect.Errorf(connect.CodeInvalidArgument, "shard %d out of range [0, %d)", sh, total)
+			}
+			shards[i] = int16(sh)
+		}
+	}
 	var left int
-	err = s.app.engine.Tail(ctx, after, func(r store.Record) error {
+	err = s.app.engine.Tail(ctx, cursor, shards, func(r store.Record, cur store.Cursor) error {
 		x, ok := f.streams[r.Stream.Type]
 		if ok {
 			data, c, sent, err := x.encode(r)
@@ -289,18 +310,18 @@ func (s *EventService) Subscribe(ctx context.Context, req *urdrv1.SubscribeReque
 			}
 			if sent && (len(f.events) == 0 || f.events[r.Stream.Type+"."+c]) {
 				left = 0
-				return s.deliver(ctx, stream, x, r, data)
+				return s.deliver(ctx, stream, x, r, data, cur, source)
 			}
 		}
 		if left++; left == checkpointEvery {
 			left = 0
-			return stream.Send(urdrv1.SubscribeResponse_builder{Checkpoint: r.Position}.Build())
+			return stream.Send(urdrv1.SubscribeResponse_builder{Cursor: store.ScopePosition(source, cur.Encode())}.Build())
 		}
 		return nil
 	})
 	switch {
 	case errors.Is(err, store.ErrUnknownPosition):
-		return connect.Errorf(connect.CodeInvalidArgument, "no event at %d", after)
+		return connect.NewError(connect.CodeInvalidArgument, "cursor is ahead of the event store")
 	case ctx.Err() != nil:
 		return nil
 	default:
@@ -385,20 +406,21 @@ func (s *EventService) filter(ctx context.Context, req *urdrv1.SubscribeRequest)
 // that links to the command that appended the event: the delivery belongs to
 // the subscriber's request, and the link leads back to where the event came
 // from.
-func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventServiceSubscribeServerStream, x publication, r store.Record, data []byte) (err error) {
+func (s *EventService) deliver(ctx context.Context, stream urdrv1connect.EventServiceSubscribeServerStream, x publication, r store.Record, data []byte, cur store.Cursor, source string) (err error) {
 	var links []trace.Link
 	if sc := remote(r.TraceContext); sc.IsValid() {
 		links = append(links, trace.Link{SpanContext: sc})
 	}
 	_, span := s.app.telemetry.tracer.Start(ctx, "urdr.deliver "+r.Stream.Type, trace.WithSpanKind(trace.SpanKindProducer),
-		trace.WithLinks(links...), trace.WithAttributes(streamAttr(r.Stream.String()), eventAttr(r), attribute.Int64("urdr.position", int64(r.Position))))
+		trace.WithLinks(links...), trace.WithAttributes(streamAttr(r.Stream.String()), eventAttr(r), eventKeyAttr(r.Key())))
 	defer func() {
 		if err != nil {
 			fail(span, err)
 		}
 		span.End()
 	}()
-	return stream.Send(urdrv1.SubscribeResponse_builder{Event: x.event(r, data)}.Build())
+	r.Source = source
+	return stream.Send(urdrv1.SubscribeResponse_builder{Event: x.event(r, data), Cursor: store.ScopePosition(source, cur.Encode())}.Build())
 }
 
 // event returns a stored event, with its union or its translation encoded

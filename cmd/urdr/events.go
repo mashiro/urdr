@@ -96,7 +96,7 @@ func (c *cli) watch(_ context.Context, cmd *ucli.Command) error {
 	c.timeoutCtx = nil
 	stream, err := c.admin().WatchEvents(ctx, urdrv1.WatchEventsRequest_builder{
 		StreamTypes: cmd.StringArgs("stream-type"),
-		After:       cmd.Uint64("after"),
+		Cursor:      cmd.String("cursor"),
 		Latest:      cmd.Uint32("latest"),
 	}.Build())
 	if err != nil {
@@ -113,7 +113,7 @@ func (c *cli) watch(_ context.Context, cmd *ucli.Command) error {
 		return err
 	}
 	if !c.json {
-		if err := line("POSITION", "STREAM", "VERSION", "RECORDED_AT", "ACTOR", "EVENT"); err != nil {
+		if err := line("EVENT_KEY", "STREAM", "VERSION", "RECORDED_AT", "ACTOR", "EVENT"); err != nil {
 			return err
 		}
 	}
@@ -146,7 +146,7 @@ func (c *cli) watch(_ context.Context, cmd *ucli.Command) error {
 			continue
 		}
 		e := ae.GetEvent()
-		if err := line(e.GetPosition(), e.GetStreamType()+"-"+e.GetStreamId(), e.GetVersion(), e.GetRecordedAt().AsTime().Format(time.RFC3339Nano),
+		if err := line(e.GetEventKey(), e.GetStreamType()+"-"+e.GetStreamId(), e.GetVersion(), e.GetRecordedAt().AsTime().Format(time.RFC3339Nano),
 			e.GetMetadata().GetActor(), eventText(ae)); err != nil {
 			return err
 		}

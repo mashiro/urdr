@@ -1,31 +1,13 @@
 #!/usr/bin/env bash
-#MISE description="Runs the k6 load test of the cart example over HTTP, on a fresh database of the PostgreSQL that db:up starts and on SQLite; test and check do not run it"
-#USAGE arg "[store]" help="postgres, sqlite or both" default="both"
+#MISE description="Runs the k6 load test of the cart example over HTTP on a fresh database of the PostgreSQL that db:up starts; test and check do not run it"
+#MISE depends=["db:up"]
 #USAGE arg "[flags]..." help="k6 run flags, such as -e VUS=1,16 -e DURATION=1m (tests/load/cart.js lists its variables)"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 cd "$root"
-store=both
-if [ $# -gt 0 ] && [[ "$1" != -* ]]; then
-    store=$1
-    shift
-fi
-case "$store" in
-postgres | sqlite) stores=("$store") ;;
-both) stores=(postgres sqlite) ;;
-*)
-    echo "load: want postgres, sqlite or both, not $store" >&2
-    exit 2
-    ;;
-esac
-if [[ " ${stores[*]} " == *" postgres "* ]]; then
-    mise run db:up
-fi
 
-psql_admin() { docker compose -p urdr-dev exec -T postgres psql -U postgres -X -q "$@"; }
+pg_sql() { docker compose -p urdr-postgres-dev exec -T postgres psql -U postgres -v ON_ERROR_STOP=1 "$@"; }
 
-# On disk, as the Postgres data is: /tmp is often in memory, which would
-# make SQLite's syncs free.
 tmp=$(mktemp -d "${TMPDIR:-/var/tmp}/urdr-load.XXXXXX")
 pid=
 db=
@@ -37,53 +19,39 @@ cleanup() {
         pid=
     fi
     if [ -n "$db" ]; then
-        psql_admin -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" >/dev/null ||
+        pg_sql -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" >/dev/null ||
             echo "load: could not drop the database $db" >&2
         db=
     fi
 }
 trap 'rm -rf "$tmp"; cleanup' EXIT
-# Interrupted, the task stops instead of going on to the next store.
 trap 'exit 130' INT TERM
 go build -o "$tmp/cart" ./examples/cart/cmd/cart
 
 addr=127.0.0.1:8080
 export ADDR=$addr
-# serving reports whether the cart answers at addr: any answer will do.
 serving() {
     curl -so /dev/null -H 'Content-Type: application/json' -d '{}' "http://$addr/cart.v1.CartService/GetCart"
 }
-# Telemetry off unless asked for: it would cost time, and send to a
-# collector that may not run.
 export OTEL_SDK_DISABLED="${OTEL_SDK_DISABLED:-true}"
-for s in "${stores[@]}"; do
-    if [ "$s" = postgres ]; then
-        db="urdr_load_$(date +%s)_$$"
-        psql_admin -c "CREATE DATABASE $db" >/dev/null
-        # Enough connections that requests do not queue for them.
-        url="postgres://postgres:postgres@127.0.0.1:55432/$db?sslmode=disable&pool_max_conns=64"
-    else
-        url="sqlite:$tmp/cart.db"
-    fi
-    if serving; then
-        echo "load: something else serves $addr" >&2
+db="urdr_load_$(date +%s)_$$"
+pg_sql -c "CREATE DATABASE $db" >/dev/null
+url="postgres://postgres:urdr@127.0.0.1:55432/$db?sslmode=disable&pool_max_conns=64"
+if serving; then
+    echo "load: something else serves $addr" >&2
+    exit 1
+fi
+DATABASE_URL=$url "$tmp/cart" 2>"$tmp/cart.log" &
+pid=$!
+until serving; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+        cat "$tmp/cart.log" >&2
         exit 1
     fi
-    DATABASE_URL=$url "$tmp/cart" 2>"$tmp/cart.log" &
-    pid=$!
-    until serving; do
-        if ! kill -0 "$pid" 2>/dev/null; then
-            cat "$tmp/cart.log" >&2
-            exit 1
-        fi
-        sleep 0.2
-    done
-    echo "== $s"
-    # A failed run (a threshold crossed, say) does not keep the next store
-    # from running; the task fails at the end.
-    k6 run -q -e "BASE_URL=http://$addr" "$@" tests/load/cart.js || status=$?
-    # What the cart warned of, such as a pool too small, bears on the numbers.
-    grep -E 'level=(WARN|ERROR)| (WARN|ERROR) ' "$tmp/cart.log" >&2 || true
-    cleanup
+    sleep 0.2
 done
+echo "== postgres"
+k6 run -q -e "BASE_URL=http://$addr" "$@" tests/load/cart.js || status=$?
+grep -E 'level=(WARN|ERROR)| (WARN|ERROR) ' "$tmp/cart.log" >&2 || true
+cleanup
 exit "$status"

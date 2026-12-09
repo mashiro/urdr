@@ -10,13 +10,13 @@
 //	import (
 //		"github.com/redis/go-redis/v9"
 //		urdrredis "github.com/mashiro/urdr/coord/redis"
-//		"github.com/mashiro/urdr/store/mysql"
+//		"github.com/mashiro/urdr/store/postgres"
 //	)
 //
 //	c := redis.NewClient(&redis.Options{Addr: "localhost:6379"})
-//	s := mysql.New(db,
-//		mysql.WithSignal(urdrredis.Signal(c)),
-//		mysql.WithLeases(urdrredis.Leases(c)))
+//	s := postgres.New(pool,
+//		postgres.WithSignal(urdrredis.Signal(c)),
+//		postgres.WithLeases(urdrredis.Leases(c)))
 //
 // Redis holds nothing an application's data depends on. A notice it
 // loses is found by the adapter's next look at the database; a lease two

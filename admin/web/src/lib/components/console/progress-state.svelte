@@ -1,4 +1,4 @@
-<!-- The state of a background projection or reactor partition, as a badge;
+<!-- The state of a background projection or reactor, as a badge;
 with detail, the error it fails with shows when the badge is hovered. -->
 <script lang="ts">
 	import CircleAlertIcon from '@lucide/svelte/icons/circle-alert';
@@ -8,7 +8,7 @@ with detail, the error it fails with shows when the badge is hovered. -->
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import * as HoverCard from '#lib/components/ui/hover-card/index.js';
-	import { ago, clock, count } from '#lib/api.js';
+	import { ago, clock } from '#lib/api.js';
 	import { live } from '#lib/live.svelte.js';
 	import type { Progress } from '#gen/urdr/v1/admin_pb.js';
 
@@ -41,7 +41,7 @@ with detail, the error it fails with shows when the badge is hovered. -->
 		<HoverCard.Content class="flex w-[28rem] flex-col gap-2 text-sm">
 			<p class="font-medium">
 				{progress.stopped ? 'Stopped' : 'Retrying'}
-				{#if progress.failing}on the event at position {count(progress.failing)}{/if}
+				{#if progress.failing}on event <span class="font-mono">{progress.failing}</span>{/if}
 			</p>
 			<p class="text-muted-foreground text-xs">Since {clock(progress.since)} ({ago(progress.since, live.now)})</p>
 			<pre class="bg-muted max-h-48 overflow-auto rounded-md px-3 py-2 font-mono text-xs whitespace-pre-wrap">{progress.error}</pre>

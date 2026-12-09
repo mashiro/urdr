@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"sync/atomic"
 	"testing"
@@ -11,18 +10,18 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/store"
 )
 
-func resetLedger(ctx context.Context, tx *sql.Tx) error {
-	_, err := tx.ExecContext(ctx, `DELETE FROM ledger`)
-	return err
+func resetLedger(ctx context.Context, tx store.Tx) error {
+	return tx.Exec(ctx, `DELETE FROM ledger`)
 }
 
 // unlucky is a ledger projection that cannot apply a deposit of 13 until
 // fixed.
 type unlucky struct{ fixed atomic.Bool }
 
-func (u *unlucky) project(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+func (u *unlucky) project(ctx context.Context, tx store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
 	if !u.fixed.Load() && e.Event.GetDeposited().GetAmount() == 13 {
 		return errors.New("unlucky")
 	}
@@ -64,7 +63,7 @@ func TestAStoppedProjectionResumes(t *testing.T) {
 	if err := ledger.Resume(awaitCtx(t)); err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.Await(awaitCtx(t), last.Position); err != nil {
+	if err := ledger.Await(awaitCtx(t), last.Token); err != nil {
 		t.Fatal(err)
 	}
 	if got := ledgerRows(t, f.db); got != 3 {
@@ -88,7 +87,7 @@ func TestAProjectionSkipsTheEventItStoppedOnAndRetriesItLater(t *testing.T) {
 	if err := ledger.SkipFailed(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.Await(ctx, last.Position); err != nil {
+	if err := ledger.Await(ctx, last.Token); err != nil {
 		t.Fatal(err)
 	}
 	skipped, err := ledger.Skipped(ctx)
@@ -102,15 +101,15 @@ func TestAProjectionSkipsTheEventItStoppedOnAndRetriesItLater(t *testing.T) {
 		t.Errorf("ledger rows = %d, want 2 without the skipped one", got)
 	}
 
-	wantCode(t, ledger.Retry(ctx, skipped[0].Position), connect.CodeFailedPrecondition) // still failing
+	wantCode(t, ledger.Retry(ctx, skipped[0].Key), connect.CodeFailedPrecondition) // still failing
 	u.fixed.Store(true)
-	if err := ledger.Retry(ctx, skipped[0].Position); err != nil {
+	if err := ledger.Retry(ctx, skipped[0].Key); err != nil {
 		t.Fatal(err)
 	}
 	if got := ledgerRows(t, f.db); got != 3 {
 		t.Errorf("ledger rows = %d after the retry, want 3", got)
 	}
-	wantCode(t, ledger.Retry(ctx, skipped[0].Position), connect.CodeNotFound)
+	wantCode(t, ledger.Retry(ctx, skipped[0].Key), connect.CodeNotFound)
 	if skipped, _ := ledger.Skipped(ctx); len(skipped) != 0 {
 		t.Errorf("skipped = %v after the retry, want none", skipped)
 	}
@@ -122,7 +121,7 @@ func TestABackgroundProjectionRebuilds(t *testing.T) {
 	f := newFixture(t)
 	var doubled atomic.Bool
 	ledger := urdr.NewBackground(f.app, "ledger", urdr.WithReset(resetLedger))
-	urdr.On(ledger, f.accounts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.On(ledger, f.accounts, func(ctx context.Context, tx store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
 		if doubled.Load() {
 			e.Event = testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 2 * e.Event.GetDeposited().GetAmount()}.Build()}.Build()
 		}
@@ -133,18 +132,18 @@ func TestABackgroundProjectionRebuilds(t *testing.T) {
 	run(t, f.app)
 
 	last := deposits(t, f, 1, 2)
-	if err := ledger.Await(ctx, last.Position); err != nil {
+	if err := ledger.Await(ctx, last.Token); err != nil {
 		t.Fatal(err)
 	}
 	doubled.Store(true)
 	if err := ledger.Rebuild(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.Await(ctx, last.Position); err != nil {
+	if err := ledger.Await(ctx, last.Token); err != nil {
 		t.Fatal(err)
 	}
 	var sum int64
-	if err := f.db.QueryRow(`SELECT sum(amount) FROM ledger`).Scan(&sum); err != nil {
+	if err := f.db.QueryRow(ctx, `SELECT sum(amount) FROM ledger`).Scan(&sum); err != nil {
 		t.Fatal(err)
 	}
 	if sum != 6 {
@@ -160,7 +159,7 @@ func TestAnInlineProjectionRebuilds(t *testing.T) {
 	f := newFixture(t)
 	var doubled atomic.Bool
 	ledger := urdr.NewInline(f.app, "ledger", urdr.WithReset(resetLedger))
-	urdr.On(ledger, f.accounts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.On(ledger, f.accounts, func(ctx context.Context, tx store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
 		if doubled.Load() {
 			e.Event = testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 2 * e.Event.GetDeposited().GetAmount()}.Build()}.Build()
 		}
@@ -174,7 +173,7 @@ func TestAnInlineProjectionRebuilds(t *testing.T) {
 		t.Fatal(err)
 	}
 	var sum int64
-	if err := f.db.QueryRow(`SELECT sum(amount) FROM ledger`).Scan(&sum); err != nil {
+	if err := f.db.QueryRow(ctx, `SELECT sum(amount) FROM ledger`).Scan(&sum); err != nil {
 		t.Fatal(err)
 	}
 	if sum != 6 {
@@ -213,18 +212,22 @@ func TestAReactorRetriesAnEventItSkipped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	openedKey, err := store.ParseEventKey(opened.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
 	eventually(t, "the reactor skips the opening", func() bool {
 		skipped, err := bonus.Skipped(ctx)
-		return err == nil && len(skipped) == 1 && skipped[0].Position == opened.Position
+		return err == nil && len(skipped) == 1 && skipped[0].Key == openedKey
 	})
-	if err := bonus.Retry(ctx, opened.Position); err != nil {
+	if err := bonus.Retry(ctx, openedKey); err != nil {
 		t.Fatal(err) // skipped again: not an error, the new reason is recorded
 	}
 	if skipped, _ := bonus.Skipped(ctx); len(skipped) != 1 {
 		t.Fatalf("skipped = %v, want the opening still", skipped)
 	}
 	fixed.Store(true)
-	if err := bonus.Retry(ctx, opened.Position); err != nil {
+	if err := bonus.Retry(ctx, openedKey); err != nil {
 		t.Fatal(err)
 	}
 	if skipped, _ := bonus.Skipped(ctx); len(skipped) != 0 {

@@ -12,35 +12,42 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/urdr.proto.
  */
 export const file_urdr_v1_urdr: GenFile = /*@__PURE__*/
-  fileDesc("ChJ1cmRyL3YxL3VyZHIucHJvdG8SB3VyZHIudjEiRwoQU3Vic2NyaWJlUmVxdWVzdBINCgVhZnRlchgBIAEoBBIUCgxzdHJlYW1fdHlwZXMYAiADKAkSDgoGZXZlbnRzGAMgAygJIkYKEVN1YnNjcmliZVJlc3BvbnNlEh0KBWV2ZW50GAEgASgLMg4udXJkci52MS5FdmVudBISCgpjaGVja3BvaW50GAIgASgEIs0BCgVFdmVudBITCgtzdHJlYW1fdHlwZRgBIAEoCRIRCglzdHJlYW1faWQYAiABKAkSDwoHdmVyc2lvbhgDIAEoBBIQCghwb3NpdGlvbhgEIAEoBBIvCgtyZWNvcmRlZF9hdBgFIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASIwoFZXZlbnQYBiABKAsyFC5nb29nbGUucHJvdG9idWYuQW55EiMKCG1ldGFkYXRhGAcgASgLMhEudXJkci52MS5NZXRhZGF0YSJlCghNZXRhZGF0YRIPCgdjb21tYW5kGAEgASgJEg4KBnJ1bl9pZBgCIAEoCRIRCgljYXVzZWRfYnkYAyABKAQSFgoOY29ycmVsYXRpb25faWQYBCABKAkSDQoFYWN0b3IYBSABKAkyVAoMRXZlbnRTZXJ2aWNlEkQKCVN1YnNjcmliZRIZLnVyZHIudjEuU3Vic2NyaWJlUmVxdWVzdBoaLnVyZHIudjEuU3Vic2NyaWJlUmVzcG9uc2UwAUIsWipnaXRodWIuY29tL21hc2hpcm8vdXJkci9nZW4vdXJkci92MTt1cmRydjFiBnByb3RvMw", [file_google_protobuf_any, file_google_protobuf_timestamp]);
+  fileDesc("ChJ1cmRyL3YxL3VyZHIucHJvdG8SB3VyZHIudjEiWAoQU3Vic2NyaWJlUmVxdWVzdBIOCgZjdXJzb3IYASABKAkSFAoMc3RyZWFtX3R5cGVzGAIgAygJEg4KBmV2ZW50cxgDIAMoCRIOCgZzaGFyZHMYBCADKA0iQgoRU3Vic2NyaWJlUmVzcG9uc2USHQoFZXZlbnQYASABKAsyDi51cmRyLnYxLkV2ZW50Eg4KBmN1cnNvchgCIAEoCSLOAQoFRXZlbnQSEwoLc3RyZWFtX3R5cGUYASABKAkSEQoJc3RyZWFtX2lkGAIgASgJEg8KB3ZlcnNpb24YAyABKAQSEQoJZXZlbnRfa2V5GAQgASgJEi8KC3JlY29yZGVkX2F0GAUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIjCgVldmVudBgGIAEoCzIULmdvb2dsZS5wcm90b2J1Zi5BbnkSIwoIbWV0YWRhdGEYByABKAsyES51cmRyLnYxLk1ldGFkYXRhImUKCE1ldGFkYXRhEg8KB2NvbW1hbmQYASABKAkSDgoGcnVuX2lkGAIgASgJEhEKCWNhdXNlZF9ieRgDIAEoCRIWCg5jb3JyZWxhdGlvbl9pZBgEIAEoCRINCgVhY3RvchgFIAEoCTJUCgxFdmVudFNlcnZpY2USRAoJU3Vic2NyaWJlEhkudXJkci52MS5TdWJzY3JpYmVSZXF1ZXN0GhoudXJkci52MS5TdWJzY3JpYmVSZXNwb25zZTABQixaKmdpdGh1Yi5jb20vbWFzaGlyby91cmRyL2dlbi91cmRyL3YxO3VyZHJ2MWIGcHJvdG8z", [file_google_protobuf_any, file_google_protobuf_timestamp]);
 
 /**
  * @generated from message urdr.v1.SubscribeRequest
  */
 export type SubscribeRequest = Message<"urdr.v1.SubscribeRequest"> & {
   /**
-   * The position of the last event the subscriber has; 0 for all events.
+   * Opaque shard-watermark cursor from a previous SubscribeResponse; empty
+   * starts from the beginning of every selected shard.
    *
-   * @generated from field: uint64 after = 1;
+   * @generated from field: string cursor = 1;
    */
-  after: bigint;
+  cursor: string;
 
   /**
-   * Only the events of these stream types, e.g. "cart"; every exposed
-   * stream type when empty.
+   * Only events of these stream types, e.g. "cart"; all exposed types when empty.
    *
    * @generated from field: repeated string stream_types = 2;
    */
   streamTypes: string[];
 
   /**
-   * Only these events, named "<stream type>.<case of the union>" after
-   * upcasting, or of the union the stream type is translated into, e.g.
-   * "cart.item_added"; every event of the stream types when empty.
+   * Only these events, named "<stream type>.<case>", e.g. "cart.item_added";
+   * all events of the selected stream types when empty.
    *
    * @generated from field: repeated string events = 3;
    */
   events: string[];
+
+  /**
+   * Optional shard subset to consume in parallel across subscriber instances;
+   * all shards when empty.
+   *
+   * @generated from field: repeated uint32 shards = 4;
+   */
+  shards: number[];
 };
 
 /**
@@ -55,20 +62,19 @@ export const SubscribeRequestSchema: GenMessage<SubscribeRequest> = /*@__PURE__*
  */
 export type SubscribeResponse = Message<"urdr.v1.SubscribeResponse"> & {
   /**
-   * The next event; unset in a checkpoint.
+   * The next event; unset in a checkpoint-only response.
    *
    * @generated from field: urdr.v1.Event event = 1;
    */
   event?: Event | undefined;
 
   /**
-   * Set, without an event, after passing events the subscription leaves
-   * out: the position to resume after, so that a subscriber whose events
-   * are rare does not pass over the same events again.
+   * Opaque cursor updated past this event (or past skipped events in a
+   * checkpoint). Pass this value to SubscribeRequest.cursor to resume.
    *
-   * @generated from field: uint64 checkpoint = 2;
+   * @generated from field: string cursor = 2;
    */
-  checkpoint: bigint;
+  cursor: string;
 };
 
 /**
@@ -106,11 +112,11 @@ export type Event = Message<"urdr.v1.Event"> & {
   version: bigint;
 
   /**
-   * The event's global position.
+   * The event's opaque, source-scoped sharded log key.
    *
-   * @generated from field: uint64 position = 4;
+   * @generated from field: string event_key = 4;
    */
-  position: bigint;
+  eventKey: string;
 
   /**
    * @generated from field: google.protobuf.Timestamp recorded_at = 5;
@@ -118,8 +124,7 @@ export type Event = Message<"urdr.v1.Event"> & {
   recordedAt?: Timestamp | undefined;
 
   /**
-   * The stream type's event union, e.g. a cart.v1.CartEvent, or the union
-   * the application translates it into for other services.
+   * The stream type's event union, or its translated external union.
    *
    * @generated from field: google.protobuf.Any event = 6;
    */
@@ -148,28 +153,27 @@ export const EventSchema: GenMessage<Event> = /*@__PURE__*/
  */
 export type Metadata = Message<"urdr.v1.Metadata"> & {
   /**
-   * The full name of the command message that appended the event; empty in
-   * an event the application translates for other services.
+   * The full name of the command message that appended the event; empty
+   * when translated for other services.
    *
    * @generated from field: string command = 1;
    */
   command: string;
 
   /**
-   * The run of the command that appended the event: events appended
-   * together share it.
+   * The run id of the command that appended the event.
    *
    * @generated from field: string run_id = 2;
    */
   runId: string;
 
   /**
-   * The position of the event whose reaction sent the command, or 0 when a
-   * request ran it.
+   * The event_key ("<shard>:<seq>") of the event whose reaction sent the
+   * command, or empty when a request ran it.
    *
-   * @generated from field: uint64 caused_by = 3;
+   * @generated from field: string caused_by = 3;
    */
-  causedBy: bigint;
+  causedBy: string;
 
   /**
    * Shared by everything that follows from one request.
@@ -179,8 +183,7 @@ export type Metadata = Message<"urdr.v1.Metadata"> & {
   correlationId: string;
 
   /**
-   * Who acted, as the application names them, or empty; always empty in an
-   * event the application translates for other services.
+   * Who acted, as the application names them, or empty.
    *
    * @generated from field: string actor = 5;
    */
@@ -195,16 +198,15 @@ export const MetadataSchema: GenMessage<Metadata> = /*@__PURE__*/
   messageDesc(file_urdr_v1_urdr, 3);
 
 /**
- * Follows the events of the stream types an application exposes, in the
- * order background projections see them.
+ * Follows the events of the stream types an application exposes.
  *
  * @generated from service urdr.v1.EventService
  */
 export const EventService: GenService<{
   /**
-   * Sends every event after the position, then each new one as it is
-   * stored. A subscriber keeps the position of the last event it handled
-   * and subscribes after it to resume.
+   * Sends every event after cursor, then each new one as it is stored.
+   * A subscriber keeps the cursor from the last response and passes it
+   * back to resume.
    *
    * @generated from rpc urdr.v1.EventService.Subscribe
    */

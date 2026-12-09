@@ -97,12 +97,12 @@ func (b0 CreateCartRequest_builder) Build() *CreateCartRequest {
 }
 
 type CreateCartResponse struct {
-	state               protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_CartId   string                 `protobuf:"bytes,1,opt,name=cart_id,json=cartId,proto3"`
-	xxx_hidden_Version  uint64                 `protobuf:"varint,2,opt,name=version,proto3"`
-	xxx_hidden_Position uint64                 `protobuf:"varint,3,opt,name=position,proto3"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_CartId  string                 `protobuf:"bytes,1,opt,name=cart_id,json=cartId,proto3"`
+	xxx_hidden_Version uint64                 `protobuf:"varint,2,opt,name=version,proto3"`
+	xxx_hidden_Token   string                 `protobuf:"bytes,3,opt,name=token,proto3"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *CreateCartResponse) Reset() {
@@ -144,11 +144,11 @@ func (x *CreateCartResponse) GetVersion() uint64 {
 	return 0
 }
 
-func (x *CreateCartResponse) GetPosition() uint64 {
+func (x *CreateCartResponse) GetToken() string {
 	if x != nil {
-		return x.xxx_hidden_Position
+		return x.xxx_hidden_Token
 	}
-	return 0
+	return ""
 }
 
 func (x *CreateCartResponse) SetCartId(v string) {
@@ -159,17 +159,17 @@ func (x *CreateCartResponse) SetVersion(v uint64) {
 	x.xxx_hidden_Version = v
 }
 
-func (x *CreateCartResponse) SetPosition(v uint64) {
-	x.xxx_hidden_Position = v
+func (x *CreateCartResponse) SetToken(v string) {
+	x.xxx_hidden_Token = v
 }
 
 type CreateCartResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	// The cart's id, made up when the request named none.
-	CartId   string
-	Version  uint64
-	Position uint64
+	CartId  string
+	Version uint64
+	Token   string
 }
 
 func (b0 CreateCartResponse_builder) Build() *CreateCartResponse {
@@ -178,7 +178,7 @@ func (b0 CreateCartResponse_builder) Build() *CreateCartResponse {
 	_, _ = b, x
 	x.xxx_hidden_CartId = b.CartId
 	x.xxx_hidden_Version = b.Version
-	x.xxx_hidden_Position = b.Position
+	x.xxx_hidden_Token = b.Token
 	return m0
 }
 
@@ -384,14 +384,14 @@ func (b0 RemoveItemRequest_builder) Build() *RemoveItemRequest {
 	return m0
 }
 
-// A command's response: the cart's version after it, and the position of
-// its event, which GetTotals can wait for.
+// A command's response: the cart's version after it, and the consistency
+// token of its event, which GetTotals can wait for.
 type AddItemResponse struct {
-	state               protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Version  uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
-	xxx_hidden_Position uint64                 `protobuf:"varint,2,opt,name=position,proto3"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Version uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
+	xxx_hidden_Token   string                 `protobuf:"bytes,2,opt,name=token,proto3"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *AddItemResponse) Reset() {
@@ -426,26 +426,26 @@ func (x *AddItemResponse) GetVersion() uint64 {
 	return 0
 }
 
-func (x *AddItemResponse) GetPosition() uint64 {
+func (x *AddItemResponse) GetToken() string {
 	if x != nil {
-		return x.xxx_hidden_Position
+		return x.xxx_hidden_Token
 	}
-	return 0
+	return ""
 }
 
 func (x *AddItemResponse) SetVersion(v uint64) {
 	x.xxx_hidden_Version = v
 }
 
-func (x *AddItemResponse) SetPosition(v uint64) {
-	x.xxx_hidden_Position = v
+func (x *AddItemResponse) SetToken(v string) {
+	x.xxx_hidden_Token = v
 }
 
 type AddItemResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Version  uint64
-	Position uint64
+	Version uint64
+	Token   string
 }
 
 func (b0 AddItemResponse_builder) Build() *AddItemResponse {
@@ -453,16 +453,16 @@ func (b0 AddItemResponse_builder) Build() *AddItemResponse {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Version = b.Version
-	x.xxx_hidden_Position = b.Position
+	x.xxx_hidden_Token = b.Token
 	return m0
 }
 
 type RemoveItemResponse struct {
-	state               protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Version  uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
-	xxx_hidden_Position uint64                 `protobuf:"varint,2,opt,name=position,proto3"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Version uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
+	xxx_hidden_Token   string                 `protobuf:"bytes,2,opt,name=token,proto3"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *RemoveItemResponse) Reset() {
@@ -497,26 +497,26 @@ func (x *RemoveItemResponse) GetVersion() uint64 {
 	return 0
 }
 
-func (x *RemoveItemResponse) GetPosition() uint64 {
+func (x *RemoveItemResponse) GetToken() string {
 	if x != nil {
-		return x.xxx_hidden_Position
+		return x.xxx_hidden_Token
 	}
-	return 0
+	return ""
 }
 
 func (x *RemoveItemResponse) SetVersion(v uint64) {
 	x.xxx_hidden_Version = v
 }
 
-func (x *RemoveItemResponse) SetPosition(v uint64) {
-	x.xxx_hidden_Position = v
+func (x *RemoveItemResponse) SetToken(v string) {
+	x.xxx_hidden_Token = v
 }
 
 type RemoveItemResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Version  uint64
-	Position uint64
+	Version uint64
+	Token   string
 }
 
 func (b0 RemoveItemResponse_builder) Build() *RemoveItemResponse {
@@ -524,7 +524,7 @@ func (b0 RemoveItemResponse_builder) Build() *RemoveItemResponse {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Version = b.Version
-	x.xxx_hidden_Position = b.Position
+	x.xxx_hidden_Token = b.Token
 	return m0
 }
 
@@ -1061,7 +1061,7 @@ func (b0 GetCartResponse_builder) Build() *GetCartResponse {
 type GetTotalsRequest struct {
 	state             protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_CartId string                 `protobuf:"bytes,1,opt,name=cart_id,json=cartId,proto3"`
-	xxx_hidden_After  uint64                 `protobuf:"varint,2,opt,name=after,proto3"`
+	xxx_hidden_After  string                 `protobuf:"bytes,2,opt,name=after,proto3"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -1098,18 +1098,18 @@ func (x *GetTotalsRequest) GetCartId() string {
 	return ""
 }
 
-func (x *GetTotalsRequest) GetAfter() uint64 {
+func (x *GetTotalsRequest) GetAfter() string {
 	if x != nil {
 		return x.xxx_hidden_After
 	}
-	return 0
+	return ""
 }
 
 func (x *GetTotalsRequest) SetCartId(v string) {
 	x.xxx_hidden_CartId = v
 }
 
-func (x *GetTotalsRequest) SetAfter(v uint64) {
+func (x *GetTotalsRequest) SetAfter(v string) {
 	x.xxx_hidden_After = v
 }
 
@@ -1117,9 +1117,9 @@ type GetTotalsRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	CartId string
-	// A command's position to wait for, so the totals include its event; 0
-	// reads them as they are.
-	After uint64
+	// A command's consistency token to wait for, so the totals include its
+	// event; empty reads them as they are.
+	After string
 }
 
 func (b0 GetTotalsRequest_builder) Build() *GetTotalsRequest {
@@ -1429,11 +1429,11 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\x11CreateCartRequest\x12\x17\n" +
 	"\acart_id\x18\x01 \x01(\tR\x06cartId\x12\x1d\n" +
 	"\n" +
-	"command_id\x18\x02 \x01(\tR\tcommandId\"c\n" +
+	"command_id\x18\x02 \x01(\tR\tcommandId\"]\n" +
 	"\x12CreateCartResponse\x12\x17\n" +
 	"\acart_id\x18\x01 \x01(\tR\x06cartId\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\x04R\aversion\x12\x1a\n" +
-	"\bposition\x18\x03 \x01(\x04R\bposition\"\x91\x01\n" +
+	"\aversion\x18\x02 \x01(\x04R\aversion\x12\x14\n" +
+	"\x05token\x18\x03 \x01(\tR\x05token\"\x91\x01\n" +
 	"\x0eAddItemRequest\x12 \n" +
 	"\acart_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x06cartId\x12\x19\n" +
 	"\x03sku\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x03sku\x12#\n" +
@@ -1445,13 +1445,13 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\x03sku\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\x03sku\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x03 \x01(\tR\tcommandId\x12)\n" +
-	"\x10expected_version\x18\x04 \x01(\x04R\x0fexpectedVersion\"G\n" +
+	"\x10expected_version\x18\x04 \x01(\x04R\x0fexpectedVersion\"A\n" +
 	"\x0fAddItemResponse\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x1a\n" +
-	"\bposition\x18\x02 \x01(\x04R\bposition\"J\n" +
+	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
+	"\x05token\x18\x02 \x01(\tR\x05token\"D\n" +
 	"\x12RemoveItemResponse\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x1a\n" +
-	"\bposition\x18\x02 \x01(\x04R\bposition\"\xb8\x01\n" +
+	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
+	"\x05token\x18\x02 \x01(\tR\x05token\"\xb8\x01\n" +
 	"\tCartEvent\x123\n" +
 	"\n" +
 	"item_added\x18\x01 \x01(\v2\x12.cart.v1.ItemAddedH\x00R\titemAdded\x129\n" +
@@ -1476,7 +1476,7 @@ const file_cart_v1_cart_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\x05R\x05value:\x028\x01\"A\n" +
 	"\x10GetTotalsRequest\x12\x17\n" +
 	"\acart_id\x18\x01 \x01(\tR\x06cartId\x12\x14\n" +
-	"\x05after\x18\x02 \x01(\x04R\x05after\")\n" +
+	"\x05after\x18\x02 \x01(\tR\x05after\")\n" +
 	"\x11GetTotalsResponse\x12\x14\n" +
 	"\x05items\x18\x01 \x01(\x05R\x05items\"W\n" +
 	"\x10ListCartsRequest\x12$\n" +

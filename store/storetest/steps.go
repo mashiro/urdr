@@ -3,30 +3,23 @@ package storetest
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/mashiro/urdr/coord/coordtest"
 	"github.com/mashiro/urdr/store"
 )
 
-// step is a step of the reactor mailer's reaction to the event at the
-// position, with a result.
-func step(position uint64, name, data string) store.Step {
-	return store.Step{Reactor: "mailer", Position: position, Name: name, Type: "x.v1.Receipt", Data: []byte(data)}
+func step(key store.EventKey, name, data string) store.Step {
+	return store.Step{Reactor: "mailer", Key: key, Name: name, Type: "x.v1.Receipt", Data: []byte(data)}
 }
 
-// sameStep reports whether two steps are the same; a result of no bytes
-// is the same nil or empty.
 func sameStep(a, b store.Step) bool {
-	return a.Reactor == b.Reactor && a.Position == b.Position && a.Name == b.Name && a.Type == b.Type && bytes.Equal(a.Data, b.Data)
+	return a.Reactor == b.Reactor && a.Key == b.Key && a.Name == b.Name && a.Type == b.Type && bytes.Equal(a.Data, b.Data)
 }
 
-// record records the step, which no other is recorded in place of.
 func (e *env) record(st store.Step) {
 	e.Helper()
 	got, err := e.s.RecordStep(e.ctx, st)
@@ -35,79 +28,69 @@ func (e *env) record(st store.Step) {
 	}
 }
 
-// wantSteps fails the test unless the steps recorded for the reactor's
-// reaction to the event at the position are want, in that order.
-func (e *env) wantSteps(reactor string, position uint64, want ...store.Step) {
+func (e *env) wantSteps(reactor string, key store.EventKey, want ...store.Step) {
 	e.Helper()
-	got, err := e.s.Steps(e.ctx, reactor, position)
+	got, err := e.s.Steps(e.ctx, reactor, key)
 	if err != nil {
-		e.Fatalf("Steps(%s, %d): %v", reactor, position, err)
+		e.Fatalf("Steps(%s, %v): %v", reactor, key, err)
 	}
 	if len(got) != len(want) {
-		e.Fatalf("Steps(%s, %d) = %+v, want %+v", reactor, position, got, want)
+		e.Fatalf("Steps(%s, %v) = %+v, want %+v", reactor, key, got, want)
 	}
 	for i := range got {
 		if !sameStep(got[i], want[i]) {
-			e.Fatalf("Steps(%s, %d) = %+v, want %+v", reactor, position, got, want)
+			e.Fatalf("Steps(%s, %v) = %+v, want %+v", reactor, key, got, want)
 		}
 	}
 }
 
 var stepsTests = map[string]func(*env){
-	// A step is recorded under its reactor, its event and its name, and
-	// the first one recorded under them stays.
+	// A step is recorded once under (reactor, key, name) and the first result stays.
 	"AStepIsRecordedOnceUnderItsReactorEventAndName": func(e *env) {
 		log := e.log(2)
-		first, second := log[0].Position, log[1].Position
+		first, second := log[0].Key(), log[1].Key()
 		e.wantSteps("mailer", first)
-		charge, mail := step(first, "charge", "receipt 1"), store.Step{Reactor: "mailer", Position: first, Name: "Mail"}
+		charge := step(first, "charge", "receipt 1")
+		mail := store.Step{Reactor: "mailer", Key: first, Name: "Mail"}
 		e.record(charge)
-		// One with no result, whose name sorts before in byte order.
 		e.record(mail)
 		other := step(second, "charge", "receipt 2")
 		e.record(other)
-		billing := store.Step{Reactor: "billing", Position: first, Name: "charge", Type: "x.v1.Invoice", Data: []byte("invoice")}
+		billing := store.Step{Reactor: "billing", Key: first, Name: "charge", Type: "x.v1.Invoice", Data: []byte("invoice")}
 		e.record(billing)
 		e.wantSteps("mailer", first, mail, charge)
 		e.wantSteps("mailer", second, other)
 		e.wantSteps("billing", first, billing)
-		e.wantSteps("mailer#0/2", first)
+		e.wantSteps("other", first)
 
-		// Recorded again, with another result: the first stays, and is
-		// what RecordStep returns.
+		// Recording again with another result returns the first.
 		again := charge
 		again.Type, again.Data = "x.v1.Other", []byte("receipt 3")
 		if got, err := e.s.RecordStep(e.ctx, again); err != nil || !sameStep(got, charge) {
-			e.Errorf("RecordStep of a step recorded = %+v, %v; want the first one, %+v", got, err, charge)
+			e.Errorf("RecordStep again = %+v, %v; want %+v", got, err, charge)
 		}
-		// By another process too.
 		if got, err := e.h.Open().RecordStep(e.ctx, again); err != nil || !sameStep(got, charge) {
-			e.Errorf("RecordStep of a step another process recorded = %+v, %v; want the first one, %+v", got, err, charge)
+			e.Errorf("RecordStep from another process = %+v, %v; want %+v", got, err, charge)
 		}
 		e.wantSteps("mailer", first, mail, charge)
 	},
 
-	// A name of as many characters as a step's may have, of four bytes
-	// each, is recorded.
+	// A step name of MaxStepName 4-byte UTF-8 runes is recorded intact.
 	"AStepsNameOfTheMostCharactersIsRecorded": func(e *env) {
-		at := e.log(1)[0].Position
+		at := e.log(1)[0].Key()
 		long := step(at, strings.Repeat("\U0001D11E", store.MaxStepName), "receipt")
 		e.record(long)
 		e.wantSteps("mailer", at, long)
 	},
 
-	// Of the processes that record a step at once, the first one's is
-	// recorded, and each is returned it.
+	// Concurrent RecordStep calls all receive the winning first step.
 	"OfTheStepsRecordedAtOnceTheFirstStays": func(e *env) {
-		at := e.log(1)[0].Position
+		at := e.log(1)[0].Key()
 		const writers = 6
 		var wg sync.WaitGroup
 		got, errs := make([]store.Step, writers), make([]error, writers)
 		for i := range writers {
-			s := e.s
-			if !e.h.OneProcess {
-				s = e.h.Open()
-			}
+			s := e.h.Open()
 			wg.Go(func() {
 				got[i], errs[i] = s.RecordStep(e.ctx, step(at, "charge", fmt.Sprintf("receipt %d", i)))
 			})
@@ -115,77 +98,65 @@ var stepsTests = map[string]func(*env){
 		wg.Wait()
 		recorded, err := e.s.Steps(e.ctx, "mailer", at)
 		if err != nil || len(recorded) != 1 {
-			e.Fatalf("Steps = %+v, %v; want the one step", recorded, err)
+			e.Fatalf("Steps = %+v, %v; want 1", recorded, err)
 		}
 		for i := range writers {
 			if errs[i] != nil || !sameStep(got[i], recorded[0]) {
-				e.Errorf("RecordStep of writer %d = %+v, %v; want the step recorded, %+v", i, got[i], errs[i], recorded[0])
+				e.Errorf("writer %d = %+v, %v; want %+v", i, got[i], errs[i], recorded[0])
 			}
 		}
 	},
 
-	// The steps of an event are forgotten in the transaction that
-	// records the reactor past it: with it, or not at all.
+	// ForgetSteps runs atomically with ReactShard's cursor update.
 	"StepsAreForgottenWithTheReactorsPosition": func(e *env) {
-		log := e.log(2)
-		first, second := log[0].Position, log[1].Position
-		charge, mail, later := step(first, "charge", "receipt"), step(first, "mail", ""), step(second, "charge", "receipt 2")
-		billing := store.Step{Reactor: "billing", Position: first, Name: "charge"}
+		recs, sh := e.sameShard("acc", 2)
+		first, second := recs[0].Key(), recs[1].Key()
+		charge := step(first, "charge", "receipt")
+		mail := step(first, "mail", "")
+		later := step(second, "charge", "receipt 2")
+		billing := store.Step{Reactor: "billing", Key: first, Name: "charge"}
 		for _, st := range []store.Step{charge, mail, later, billing} {
 			e.record(st)
 		}
 		forget := func(fail error) store.ReactFunc {
-			return func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
-				return 1, func(ctx context.Context, tx *sql.Tx) error {
-					if err := e.s.ForgetSteps(ctx, tx, "mailer", rs[0].Position); err != nil {
+			return func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+				return 1, func(ctx context.Context, tx store.Tx) error {
+					if err := e.s.ForgetSteps(ctx, tx, "mailer", rs[0].Key()); err != nil {
 						return err
 					}
 					return fail
 				}, nil
 			}
 		}
-		// A write that fails forgets nothing, and records no position.
 		unlucky := errors.New("unlucky")
-		if _, done, _, _, err := e.s.React(e.ctx, "mailer", "mailer#0/2", 1, forget(unlucky)); !errors.Is(err, unlucky) || done != 0 {
-			e.Fatalf("React = %d done, %v; want none and the write's error", done, err)
+		if _, done, _, err := e.s.ReactShard(e.ctx, "mailer", sh, 1, forget(unlucky)); !errors.Is(err, unlucky) || done != 0 {
+			e.Fatalf("ReactShard = %d, %v; want 0, unlucky", done, err)
 		}
 		e.wantSteps("mailer", first, charge, mail)
-		if e.reached("mailer#0/2", first) {
-			e.Error("the partition passed an event whose write failed")
+		if e.reached("mailer", first) {
+			e.Error("reactor passed event whose write failed")
 		}
-		// One that succeeds forgets the event's steps of the reactor,
-		// and no others.
-		if _, done, _, _, err := e.s.React(e.ctx, "mailer", "mailer#0/2", 1, forget(nil)); err != nil || done != 1 {
-			e.Fatalf("React = %d done, %v", done, err)
+		if _, done, _, err := e.s.ReactShard(e.ctx, "mailer", sh, 1, forget(nil)); err != nil || done != 1 {
+			e.Fatalf("ReactShard = %d, %v; want 1, nil", done, err)
 		}
 		e.wantSteps("mailer", first)
-		if !e.reached("mailer#0/2", first) {
-			e.Error("the partition has not passed the event")
+		if !e.reached("mailer", first) {
+			e.Error("reactor did not pass event")
 		}
 		e.wantSteps("mailer", second, later)
 		e.wantSteps("billing", first, billing)
 	},
 
-	// A React whose position another process moved while it reacted
-	// records nothing of its write: the event's steps stay, it is not
-	// skipped, and no timer changes.
+	// A ReactShard whose shard cursor was moved by another process while it
+	// reacted commits nothing: steps stay, nothing is skipped, and no timer changes.
 	"AReactThatLostWritesNothing": func(e *env) {
-		// Two processes that both react: two that hold the lease at once,
-		// or, for an adapter meant for one process, two Stores, whose
-		// locks are their own.
-		open := e.h.Open
-		if e.h.OpenWith != nil {
-			leases := &coordtest.SharedLeases{}
-			open = func() store.Store { return e.h.OpenWith(nil, leases) }
-		}
-		log := e.log(2)
-		first, second := log[0].Position, log[1].Position
+		recs, sh := e.sameShard("acc", 2)
+		first, second := recs[0].Key(), recs[1].Key()
 		charge := step(first, "charge", "receipt")
 		e.record(charge)
-		a, b := open(), open()
+		a, b := e.s, e.h.Open()
 
 		reading, moved := make(chan struct{}), make(chan struct{})
-		// The React goes on when the test gives up, too.
 		release := sync.OnceFunc(func() { close(moved) })
 		defer release()
 		type result struct {
@@ -194,22 +165,22 @@ var stepsTests = map[string]func(*env){
 		}
 		lost := make(chan result, 1)
 		go func() {
-			_, done, _, _, err := b.React(e.ctx, "mailer", "mailer", 1, func(ctx context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
+			_, done, _, err := b.ReactShard(e.ctx, "mailer", sh, 1, func(ctx context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
 				close(reading)
 				select {
 				case <-moved:
 				case <-ctx.Done():
 					return 0, nil, ctx.Err()
 				}
-				return 1, func(ctx context.Context, tx *sql.Tx) error {
+				return 1, func(ctx context.Context, tx store.Tx) error {
 					sc := command("lost", time.Now().Add(time.Hour))
-					if err := b.ChangeTimer(ctx, tx, store.TimerChange{Timer: "mailer/x.v1.Do/t", Position: rs[0].Position, Schedule: &sc}); err != nil {
+					if err := b.ChangeTimer(ctx, tx, store.TimerChange{Timer: "mailer/x.v1.Do/t", Key: rs[0].Key(), RecordedAt: rs[0].RecordedAt, Schedule: &sc}); err != nil {
 						return err
 					}
-					if err := b.ForgetSteps(ctx, tx, "mailer", rs[0].Position); err != nil {
+					if err := b.ForgetSteps(ctx, tx, "mailer", rs[0].Key()); err != nil {
 						return err
 					}
-					return b.Skip(ctx, tx, "mailer", rs[0].Position, "down")
+					return b.Skip(ctx, tx, "mailer", rs[0].Key(), "down")
 				}, nil
 			})
 			lost <- result{done, err}
@@ -217,88 +188,84 @@ var stepsTests = map[string]func(*env){
 		select {
 		case <-reading:
 		case r := <-lost:
-			e.Fatalf("React returned before it reacted: %+v", r)
+			e.Fatalf("ReactShard returned before reacting: %+v", r)
 		}
-		e.reactTo(a, "mailer", 1)
+		e.reactShard(a, "mailer", sh, 1)
 		release()
 		if r := <-lost; r.err != nil || r.done != 0 {
-			e.Fatalf("the React that lost was done with %d, %v; want none and no error", r.done, r.err)
+			e.Fatalf("losing ReactShard = done %d, %v; want 0, nil", r.done, r.err)
 		}
 		if !e.reached("mailer", first) || e.reached("mailer", second) {
-			e.Error("the reactor is not past the first event alone")
+			e.Error("reactor is not past first event alone")
 		}
 		e.wantSteps("mailer", first, charge)
 		if skipped, err := e.s.Skipped(e.ctx, "mailer"); err != nil || len(skipped) != 0 {
-			e.Errorf("skipped = %+v, %v; want none", skipped, err)
+			e.Errorf("Skipped = %+v, %v; want empty", skipped, err)
 		}
 		if timers := e.timers(); len(timers) != 0 {
-			e.Errorf("timers = %+v, want none", timers)
+			e.Errorf("timers = %+v, want empty", timers)
 		}
 	},
 
-	// The steps of an event a reactor gave up on stay until a retry's
-	// write forgets them, with the entry.
+	// Steps of a skipped event remain until its RetryReaction forgets them.
 	"ASkippedEventsStepsStayUntilItsRetryForgetsThem": func(e *env) {
-		at := e.log(1)[0].Position
+		recs, sh := e.sameShard("acc", 1)
+		at := recs[0].Key()
 		charge := step(at, "charge", "receipt")
 		e.record(charge)
-		if _, done, _, _, err := e.s.React(e.ctx, "mailer", "mailer", 1, func(_ context.Context, rs []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
-			return 1, func(ctx context.Context, tx *sql.Tx) error {
-				return e.s.Skip(ctx, tx, "mailer", rs[0].Position, "down")
+		if _, done, _, err := e.s.ReactShard(e.ctx, "mailer", sh, 1, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+			return 1, func(ctx context.Context, tx store.Tx) error {
+				return e.s.Skip(ctx, tx, "mailer", rs[0].Key(), "down")
 			}, nil
 		}); err != nil || done != 1 {
-			e.Fatalf("React = %d done, %v", done, err)
+			e.Fatalf("ReactShard = %d, %v", done, err)
 		}
 		e.wantSteps("mailer", at, charge)
-		// A retry that fails changes nothing, also what it recorded
-		// meanwhile.
 		mail := step(at, "mail", "")
 		unlucky := errors.New("unlucky")
-		if err := e.s.RetryReaction(e.ctx, "mailer", at, func(context.Context, store.Record) (func(context.Context, *sql.Tx) error, error) {
+		if err := e.s.RetryReaction(e.ctx, "mailer", at, func(context.Context, store.Record) (func(context.Context, store.Tx) error, error) {
 			e.record(mail)
 			return nil, unlucky
 		}); !errors.Is(err, unlucky) {
-			e.Fatalf("RetryReaction = %v, want the reaction's error", err)
+			e.Fatalf("RetryReaction = %v, want unlucky", err)
 		}
 		e.wantSteps("mailer", at, charge, mail)
-		if err := e.s.RetryReaction(e.ctx, "mailer", at, func(_ context.Context, r store.Record) (func(context.Context, *sql.Tx) error, error) {
-			return func(ctx context.Context, tx *sql.Tx) error { return e.s.ForgetSteps(ctx, tx, "mailer", r.Position) }, nil
+		if err := e.s.RetryReaction(e.ctx, "mailer", at, func(_ context.Context, r store.Record) (func(context.Context, store.Tx) error, error) {
+			return func(ctx context.Context, tx store.Tx) error { return e.s.ForgetSteps(ctx, tx, "mailer", r.Key()) }, nil
 		}); err != nil {
 			e.Fatalf("RetryReaction: %v", err)
 		}
 		e.wantSteps("mailer", at)
 		if skipped, err := e.s.Skipped(e.ctx, "mailer"); err != nil || len(skipped) != 0 {
-			e.Errorf("skipped = %+v, %v; want none", skipped, err)
+			e.Errorf("Skipped = %+v, %v; want empty", skipped, err)
 		}
 	},
 
-	// Deleting a stream forgets the steps of its events, and a retry of
-	// one of its events those recorded since.
+	// Deleting a stream forgets its steps, and retrying a deleted stream's
+	// skipped event forgets any steps recorded since.
 	"ADeletedStreamsStepsAreForgotten": func(e *env) {
 		log := e.log(2)
 		gone, kept := log[0], log[1]
-		e.inTx(func(ctx context.Context, tx *sql.Tx) error { return e.s.Skip(ctx, tx, "mailer", gone.Position, "down") })
-		e.record(step(gone.Position, "charge", "receipt"))
-		e.record(store.Step{Reactor: "billing", Position: gone.Position, Name: "charge"})
-		stays := step(kept.Position, "charge", "receipt 2")
+		e.inTx(func(ctx context.Context, tx store.Tx) error { return e.s.Skip(ctx, tx, "mailer", gone.Key(), "down") })
+		e.record(step(gone.Key(), "charge", "receipt"))
+		e.record(store.Step{Reactor: "billing", Key: gone.Key(), Name: "charge"})
+		stays := step(kept.Key(), "charge", "receipt 2")
 		e.record(stays)
 		if err := e.s.Delete(e.ctx, gone.Stream, nil); err != nil {
 			e.Fatalf("Delete: %v", err)
 		}
-		e.wantSteps("mailer", gone.Position)
-		e.wantSteps("billing", gone.Position)
-		e.wantSteps("mailer", kept.Position, stays)
+		e.wantSteps("mailer", gone.Key())
+		e.wantSteps("billing", gone.Key())
+		e.wantSteps("mailer", kept.Key(), stays)
 
-		// One a reaction in progress recorded after the stream was
-		// deleted goes with the entry.
-		e.record(step(gone.Position, "mail", ""))
-		if err := e.s.RetryReaction(e.ctx, "mailer", gone.Position, func(context.Context, store.Record) (func(context.Context, *sql.Tx) error, error) {
-			e.Error("react was called for a deleted stream's event")
+		e.record(step(gone.Key(), "mail", ""))
+		if err := e.s.RetryReaction(e.ctx, "mailer", gone.Key(), func(context.Context, store.Record) (func(context.Context, store.Tx) error, error) {
+			e.Error("react was called for deleted stream event")
 			return nil, nil
 		}); err != nil {
-			e.Fatalf("RetryReaction of a deleted stream's event: %v", err)
+			e.Fatalf("RetryReaction(deleted): %v", err)
 		}
-		e.wantSteps("mailer", gone.Position)
-		e.wantSteps("mailer", kept.Position, stays)
+		e.wantSteps("mailer", gone.Key())
+		e.wantSteps("mailer", kept.Key(), stays)
 	},
 }

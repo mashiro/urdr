@@ -163,7 +163,7 @@ func checkAgentsMD(t *testing.T, files map[string]string) {
 	}
 
 	code := files["tasks/tasks.go"] + files["tasks/tasks_test.go"]
-	packages := map[string]string{"urdr": "../..", "urdrtest": "../../urdrtest", "sqlitetest": "../../store/sqlite/sqlitetest"}
+	packages := map[string]string{"urdr": "../..", "urdrtest": "../../urdrtest", "postgrestest": "../../store/postgres/postgrestest"}
 	name := regexp.MustCompile(`^(?:([a-z]+)\.)?([A-Za-z][A-Za-z0-9]*)$`)
 	fileName := regexp.MustCompile(`\.(proto|go|md|ya?ml)$`)
 	text := fence.ReplaceAllString(agents, "")

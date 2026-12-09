@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -13,7 +12,7 @@ import (
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/coord/coordtest"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/store/postgres/postgrestest"
+	"github.com/mashiro/urdr/store"
 )
 
 // These tests run the application on stores whose Signal and Leases
@@ -21,7 +20,7 @@ import (
 // come out the same, only later or with work done twice. What each
 // adapter does with them, call by call, is package storetest's to check.
 
-const appliedTable = `CREATE TABLE applied (position bigint NOT NULL, process text NOT NULL)`
+const appliedTable = `CREATE TABLE applied (event_key text NOT NULL, process text NOT NULL)`
 
 // replica is one of several processes of the application on a fixture's
 // database: its own store, the account stream with its commands, a
@@ -37,7 +36,7 @@ type replica struct {
 // reactionCounts counts the reactions to each event, in every process.
 type reactionCounts struct {
 	mu sync.Mutex
-	n  map[uint64]int
+	n  map[store.EventKey]int
 }
 
 func newReplica(f *fixture, name string, seen *reactionCounts, opts ...urdr.ReactorOption) *replica {
@@ -46,13 +45,12 @@ func newReplica(f *fixture, name string, seen *reactionCounts, opts ...urdr.Reac
 	urdr.On(urdr.NewInline(app, "balances"), accounts, projectBalances)
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
 	applied := urdr.NewBackground(app, "applied")
-	urdr.On(applied, accounts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO applied (position, process) VALUES ($1, $2)`, e.Position, name)
-		return err
+	urdr.On(applied, accounts, func(ctx context.Context, tx store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+		return tx.Exec(ctx, `INSERT INTO applied (event_key, process) VALUES ($1, $2)`, e.Key.String(), name)
 	})
 	urdr.React(urdr.NewReactor(app, "bonus", opts...), accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
 		seen.mu.Lock()
-		seen.n[r.Position]++
+		seen.n[r.Key]++
 		seen.mu.Unlock()
 		switch r.Event.WhichEvent() {
 		case testv1.AccountEvent_Opened_case:
@@ -88,10 +86,10 @@ func checkOnce(t *testing.T, f *fixture, p *replica, accounts int, seen *reactio
 	events := 2 * accounts
 	for {
 		var applied, sum int
-		if err := f.db.QueryRow(`SELECT count(*) FROM applied`).Scan(&applied); err != nil {
+		if err := f.db.QueryRow(t.Context(), `SELECT count(*) FROM applied`).Scan(&applied); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.db.QueryRow(`SELECT coalesce(sum(balance), 0) FROM balances`).Scan(&sum); err != nil {
+		if err := f.db.QueryRow(t.Context(), `SELECT coalesce(sum(balance), 0) FROM balances`).Scan(&sum); err != nil {
 			t.Fatal(err)
 		}
 		if applied >= events && sum >= 100*accounts {
@@ -120,7 +118,7 @@ func checkOnce(t *testing.T, f *fixture, p *replica, accounts int, seen *reactio
 		time.Sleep(100 * time.Millisecond)
 	}
 	var applied, distinct int
-	if err := f.db.QueryRow(`SELECT count(*), count(DISTINCT position) FROM applied`).Scan(&applied, &distinct); err != nil {
+	if err := f.db.QueryRow(t.Context(), `SELECT count(*), count(DISTINCT event_key) FROM applied`).Scan(&applied, &distinct); err != nil {
 		t.Fatal(err)
 	}
 	if applied != events || distinct != events {
@@ -132,7 +130,7 @@ func checkOnce(t *testing.T, f *fixture, p *replica, accounts int, seen *reactio
 		}
 	}
 	var stored int
-	if err := f.db.QueryRow(`SELECT count(*) FROM urdr_events`).Scan(&stored); err != nil {
+	if err := f.db.QueryRow(t.Context(), `SELECT count(*) FROM urdr_events`).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	if stored != events {
@@ -166,7 +164,7 @@ func TestASignalThatLosesEveryNoticeOnlyDelays(t *testing.T) {
 				return s, nil
 			}, nil)
 			f.migrate(t, appliedTable)
-			seen := &reactionCounts{n: map[uint64]int{}}
+			seen := &reactionCounts{n: map[store.EventKey]int{}}
 			// One process runs the background work, another the commands.
 			worker, writer := newReplica(f, "worker", seen), newReplica(f, "writer", seen)
 			run(t, worker.app)
@@ -195,12 +193,12 @@ func TestASignalThatLosesEveryNoticeOnlyDelays(t *testing.T) {
 func TestProcessesThatAllHoldALeaseRecordOnce(t *testing.T) {
 	t.Parallel()
 	leases := &coordtest.SharedLeases{}
-	f := newFixtureWith(t, func() (coord.Signal, coord.Leases) { return nil, leases }, []postgrestest.Option{postgrestest.MaxConns(32)})
+	f := newFixtureWith(t, func() (coord.Signal, coord.Leases) { return nil, leases }, []poolOption{maxConns(32)})
 	f.migrate(t, appliedTable)
-	seen := &reactionCounts{n: map[uint64]int{}}
+	seen := &reactionCounts{n: map[store.EventKey]int{}}
 	var procs []*replica
 	for i := range 3 {
-		p := newReplica(f, "process-"+strconv.Itoa(i), seen, urdr.WithPartitions(2))
+		p := newReplica(f, "process-"+strconv.Itoa(i), seen, urdr.WithWorkers(2))
 		run(t, p.app)
 		procs = append(procs, p)
 	}
@@ -232,9 +230,9 @@ func TestProcessesThatAllHoldALeaseRecordOnce(t *testing.T) {
 func TestLeasesThatFailLeaveTheDatabasesLocks(t *testing.T) {
 	t.Parallel()
 	leases := &coordtest.DownLeases{}
-	f := newFixtureWith(t, func() (coord.Signal, coord.Leases) { return nil, leases }, []postgrestest.Option{postgrestest.MaxConns(16)})
+	f := newFixtureWith(t, func() (coord.Signal, coord.Leases) { return nil, leases }, []poolOption{maxConns(16)})
 	f.migrate(t, appliedTable)
-	seen := &reactionCounts{n: map[uint64]int{}}
+	seen := &reactionCounts{n: map[store.EventKey]int{}}
 	a, b := newReplica(f, "a", seen), newReplica(f, "b", seen)
 	run(t, a.app)
 	run(t, b.app)

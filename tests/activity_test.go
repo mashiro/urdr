@@ -22,20 +22,20 @@ func TestGetActivityCountsTheEventsStoredLately(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if empty.GetHead() != 0 || len(empty.GetCounts()) != 0 || empty.GetPartial() {
+	if empty.GetTotalEvents() != 0 || len(empty.GetCounts()) != 0 || empty.GetPartial() {
 		t.Errorf("activity without events = %v, want nothing", empty)
 	}
 
 	if _, err := f.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
 		t.Fatal(err)
 	}
-	last := deposits(t, f, 1, 2, 3)
+	deposits(t, f, 1, 2, 3)
 	res, err := client.GetActivity(ctx, &urdrv1.GetActivityRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.GetHead() != last.Position || res.GetPartial() {
-		t.Errorf("head, partial = %d, %t; want %d, false", res.GetHead(), res.GetPartial(), last.Position)
+	if res.GetTotalEvents() != 4 || res.GetPartial() {
+		t.Errorf("total_events, partial = %d, %t; want 4, false", res.GetTotalEvents(), res.GetPartial())
 	}
 	if got := res.GetBucket().AsDuration(); got != time.Minute {
 		t.Errorf("bucket = %s, want a minute: a sixtieth of the hour", got)
@@ -114,7 +114,7 @@ func TestActivityIsPartialPastTheLimit(t *testing.T) {
 	for _, c := range a.Counts {
 		n += c.Count
 	}
-	if !a.Partial || n != 2 || a.Head == 0 {
+	if !a.Partial || n != 2 || a.TotalEvents == 0 {
 		t.Errorf("activity = %+v, want the latest 2 counted, partial", a)
 	}
 	// Since after every event: nothing counted, and not partial.

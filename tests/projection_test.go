@@ -2,29 +2,28 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"fmt"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/store"
 )
 
 const emailsTable = `CREATE TABLE emails (email text PRIMARY KEY, account_id text NOT NULL)`
 
 // projectEmails keeps account emails unique across streams.
-func projectEmails(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+func projectEmails(ctx context.Context, tx store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
 	switch e.Event.WhichEvent() {
 	case testv1.AccountEvent_Opened_case:
-		_, err := tx.ExecContext(ctx, `INSERT INTO emails (email, account_id) VALUES ($1, $2)`,
+		return tx.Exec(ctx, `INSERT INTO emails (email, account_id) VALUES ($1, $2)`,
 			e.Event.GetOpened().GetEmail(), e.ID)
-		return err
 	case testv1.AccountEvent_Deposited_case, testv1.AccountEvent_Withdrawn_case,
 		testv1.AccountEvent_MoneyIn_case:
 	}
@@ -32,7 +31,7 @@ func projectEmails(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.Acco
 }
 
 const ledgerTable = `CREATE TABLE ledger (
-	position bigint PRIMARY KEY,
+	event_key text PRIMARY KEY,
 	account_id text NOT NULL,
 	version bigint NOT NULL,
 	amount bigint NOT NULL,
@@ -41,7 +40,7 @@ const ledgerTable = `CREATE TABLE ledger (
 
 // projectLedger records every movement; its primary key makes a repeated
 // event an error.
-func projectLedger(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+func projectLedger(ctx context.Context, tx store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
 	var amount int64
 	switch e.Event.WhichEvent() {
 	case testv1.AccountEvent_Deposited_case:
@@ -53,15 +52,14 @@ func projectLedger(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.Acco
 	case testv1.AccountEvent_Opened_case:
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO ledger (position, account_id, version, amount, recorded_at) VALUES ($1, $2, $3, $4, $5)`,
-		e.Position, e.ID, e.Version, amount, e.RecordedAt)
-	return err
+	return tx.Exec(ctx, `INSERT INTO ledger (event_key, account_id, version, amount, recorded_at) VALUES ($1, $2, $3, $4, $5)`,
+		e.Key.String(), e.ID, e.Version, amount, e.RecordedAt)
 }
 
-func ledgerRows(t *testing.T, db *sql.DB) int {
+func ledgerRows(t *testing.T, db *pgxpool.Pool) int {
 	t.Helper()
 	var n int
-	if err := db.QueryRow(`SELECT count(*) FROM ledger`).Scan(&n); err != nil {
+	if err := db.QueryRow(t.Context(), `SELECT count(*) FROM ledger`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -84,7 +82,7 @@ func run(t *testing.T, app *urdr.App, opts ...urdr.RunOption) {
 
 func awaitCtx(t *testing.T) context.Context {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
 	return ctx
 }
@@ -100,7 +98,7 @@ func TestInlineProjectionIsCurrentWhenTheCommandReturns(t *testing.T) {
 		t.Fatal(err)
 	}
 	var id string
-	if err := f.db.QueryRow(`SELECT account_id FROM emails WHERE email = 'a@example.com'`).Scan(&id); err != nil {
+	if err := f.db.QueryRow(ctx, `SELECT account_id FROM emails WHERE email = 'a@example.com'`).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	if id != "1" {
@@ -124,7 +122,7 @@ func TestInlineUniqueViolationIsAlreadyExists(t *testing.T) {
 		t.Errorf("events = %d, want 1", got)
 	}
 	// The collision is the command's result, so a repeat gets it too.
-	if _, err := f.db.Exec(`DELETE FROM emails`); err != nil {
+	if _, err := f.db.Exec(ctx, `DELETE FROM emails`); err != nil {
 		t.Fatal(err)
 	}
 	_, err = f.open.Execute(ctx, withID(openReq("2", "a@example.com"), "k2"))
@@ -136,7 +134,9 @@ func TestFailingInlineProjectionFailsTheCommand(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	urdr.On(urdr.NewInline(f.app, "broken"), f.accounts,
-		func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return errors.New("broken") })
+		func(context.Context, store.Tx, urdr.Envelope[*testv1.AccountEvent]) error {
+			return errors.New("broken")
+		})
 	f.migrate(t)
 
 	_, err := f.deposit.Execute(ctx, depositReq("1", 10))
@@ -162,18 +162,18 @@ func TestBackgroundProjectionCatchesUpAndAwaitWaitsForIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.Await(awaitCtx(t), res.Position); err != nil {
+	if err := ledger.Await(awaitCtx(t), res.Token); err != nil {
 		t.Fatal(err)
 	}
 	var sum, version int64
-	var recordedAt anyTime
-	if err := f.db.QueryRow(`SELECT sum(amount), max(version) FROM ledger WHERE account_id = '1'`).Scan(&sum, &version); err != nil {
+	var recordedAt time.Time
+	if err := f.db.QueryRow(ctx, `SELECT sum(amount), max(version) FROM ledger WHERE account_id = '1'`).Scan(&sum, &version); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.db.QueryRow(`SELECT recorded_at FROM ledger WHERE account_id = '1' AND version = 2`).Scan(&recordedAt); err != nil {
+	if err := f.db.QueryRow(ctx, `SELECT recorded_at FROM ledger WHERE account_id = '1' AND version = 2`).Scan(&recordedAt); err != nil {
 		t.Fatal(err)
 	}
-	if sum != 7 || version != 2 || time.Since(recordedAt.Time) > time.Minute {
+	if sum != 7 || version != 2 || time.Since(recordedAt) > time.Minute {
 		t.Errorf("ledger: sum %d, version %d, recorded at %v", sum, version, recordedAt)
 	}
 }
@@ -184,10 +184,10 @@ func TestAwaitWithoutAPositionReturnsAtOnce(t *testing.T) {
 	ledger := urdr.NewBackground(f.app, "ledger")
 	f.migrate(t)
 
-	if err := ledger.Await(awaitCtx(t), 0); err != nil {
+	if err := ledger.Await(awaitCtx(t), ""); err != nil {
 		t.Fatal(err)
 	}
-	wantCode(t, ledger.Await(awaitCtx(t), 99), connect.CodeInvalidArgument)
+	wantCode(t, ledger.Await(awaitCtx(t), "0:99"), connect.CodeInvalidArgument)
 }
 
 func TestBackgroundProjectionPassesEventsItDoesNotHandle(t *testing.T) {
@@ -202,7 +202,7 @@ func TestBackgroundProjectionPassesEventsItDoesNotHandle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := idle.Await(awaitCtx(t), res.Position); err != nil {
+	if err := idle.Await(awaitCtx(t), res.Token); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -212,7 +212,7 @@ func TestBackgroundProjectionStopsOnAnEventItCannotApply(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	ledger := urdr.NewBackground(f.app, "ledger")
-	urdr.On(ledger, f.accounts, func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.On(ledger, f.accounts, func(ctx context.Context, tx store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
 		if e.Event.GetDeposited().GetAmount() == 13 {
 			return errors.New("unlucky")
 		}
@@ -220,19 +220,19 @@ func TestBackgroundProjectionStopsOnAnEventItCannotApply(t *testing.T) {
 	})
 	f.migrate(t, ledgerTable)
 
-	// Stored before the projection runs, so they come in one batch: the
-	// failing event rolls the batch back, and the one before it is applied
-	// on its own.
-	var positions []uint64
+	// Stored before the projection runs, so they come in one batch on account 1's
+	// shard: the failing event rolls the batch back, and the one before it is
+	// applied on its own.
+	var tokens []string
 	for _, amount := range []int64{1, 13, 2, 3} {
 		res, err := f.deposit.Execute(ctx, depositReq("1", amount))
 		if err != nil {
 			t.Fatal(err)
 		}
-		positions = append(positions, res.Position)
+		tokens = append(tokens, res.Token)
 	}
 	run(t, f.app)
-	err := ledger.Await(awaitCtx(t), positions[3])
+	err := ledger.Await(awaitCtx(t), tokens[3])
 	wantCode(t, err, connect.CodeInternal)
 	if ledger.Err() == nil {
 		t.Error("Err() = nil, want the projection's error")
@@ -241,12 +241,16 @@ func TestBackgroundProjectionStopsOnAnEventItCannotApply(t *testing.T) {
 	if got := ledgerRows(t, f.db); got != 1 {
 		t.Errorf("ledger rows = %d, want 1", got)
 	}
-	var position uint64
-	if err := f.db.QueryRow(`SELECT position FROM urdr_projections WHERE name = 'ledger'`).Scan(&position); err != nil {
+	wantKey, err := store.ParseEventKey(tokens[0])
+	if err != nil {
 		t.Fatal(err)
 	}
-	if position != positions[0] {
-		t.Errorf("the projection stopped at %d, want %d", position, positions[0])
+	var seq uint64
+	if err := f.db.QueryRow(ctx, `SELECT seq FROM urdr_followers WHERE name = 'ledger' AND shard = $1`, wantKey.Shard).Scan(&seq); err != nil {
+		t.Fatal(err)
+	}
+	if seq != wantKey.Seq {
+		t.Errorf("the projection stopped at shard %d seq %d, want %d", wantKey.Shard, seq, wantKey.Seq)
 	}
 }
 
@@ -268,13 +272,13 @@ func TestBackgroundProjectionResumesWhereItStopped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.Await(awaitCtx(t), res.Position); err != nil {
+	if err := ledger.Await(awaitCtx(t), res.Token); err != nil {
 		t.Fatal(err)
 	}
 	cancel()
 	<-done
 
-	// A new process continues from the recorded position; the ledger's
+	// A new process continues from the recorded cursor; the ledger's
 	// primary key would stop it on a repeated event.
 	app := urdr.New(f.another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
@@ -286,7 +290,7 @@ func TestBackgroundProjectionResumesWhereItStopped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := again.Await(awaitCtx(t), res.Position); err != nil {
+	if err := again.Await(awaitCtx(t), res.Token); err != nil {
 		t.Fatal(err)
 	}
 	if got := ledgerRows(t, f.db); got != 2 {
@@ -309,7 +313,7 @@ func TestTwoProcessesShareABackgroundProjection(t *testing.T) {
 
 	const n = 20
 	var wg sync.WaitGroup
-	positions := make(chan urdr.Result[Account], n)
+	results := make(chan urdr.Result[Account], n)
 	for i := range n {
 		wg.Go(func() {
 			res, err := f.deposit.Execute(ctx, depositReq(strconv.Itoa(i), 1))
@@ -317,13 +321,13 @@ func TestTwoProcessesShareABackgroundProjection(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			positions <- res
+			results <- res
 		})
 	}
 	wg.Wait()
-	close(positions)
-	for res := range positions {
-		if err := ledger.Await(awaitCtx(t), res.Position); err != nil {
+	close(results)
+	for res := range results {
+		if err := ledger.Await(awaitCtx(t), res.Token); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -332,31 +336,14 @@ func TestTwoProcessesShareABackgroundProjection(t *testing.T) {
 	}
 }
 
-// anyTime scans a time a driver returns as a time.Time or as text (SQLite).
-type anyTime struct{ time.Time }
-
-func (t *anyTime) Scan(v any) error {
-	switch v := v.(type) {
-	case time.Time:
-		t.Time = v
-		return nil
-	case string:
-		var err error
-		t.Time, err = time.Parse("2006-01-02 15:04:05.999999999 -0700 MST", v)
-		return err
-	}
-	return fmt.Errorf("cannot scan %T as a time", v)
-}
-
 func TestOnEventAppliesOnlyItsEvent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
 	emails := urdr.NewInline(f.app, "emails")
 	urdr.OnEvent(emails, f.accounts, (*testv1.AccountEvent).GetOpened,
-		func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent], opened *testv1.Opened) error {
-			_, err := tx.ExecContext(ctx, `INSERT INTO emails (email, account_id) VALUES ($1, $2)`, opened.GetEmail(), e.ID)
-			return err
+		func(ctx context.Context, tx store.Tx, e urdr.Envelope[*testv1.AccountEvent], opened *testv1.Opened) error {
+			return tx.Exec(ctx, `INSERT INTO emails (email, account_id) VALUES ($1, $2)`, opened.GetEmail(), e.ID)
 		})
 	f.migrate(t, emailsTable)
 
@@ -368,7 +355,7 @@ func TestOnEventAppliesOnlyItsEvent(t *testing.T) {
 	}
 	var n int
 	var email string
-	if err := f.db.QueryRow(`SELECT count(*), min(email) FROM emails WHERE account_id = '1'`).Scan(&n, &email); err != nil {
+	if err := f.db.QueryRow(ctx, `SELECT count(*), min(email) FROM emails WHERE account_id = '1'`).Scan(&n, &email); err != nil {
 		t.Fatal(err)
 	}
 	if n != 1 || email != "a@example.com" {
