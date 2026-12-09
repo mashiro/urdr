@@ -1297,6 +1297,120 @@ func (b0 Completed_builder) Build() *Completed {
 	return m0
 }
 
+type GetTasksRequest struct {
+	state              protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_TaskIds []string               `protobuf:"bytes,1,rep,name=task_ids,json=taskIds,proto3"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *GetTasksRequest) Reset() {
+	*x = GetTasksRequest{}
+	mi := &file_tasks_v1_tasks_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetTasksRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetTasksRequest) ProtoMessage() {}
+
+func (x *GetTasksRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_tasks_v1_tasks_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *GetTasksRequest) GetTaskIds() []string {
+	if x != nil {
+		return x.xxx_hidden_TaskIds
+	}
+	return nil
+}
+
+func (x *GetTasksRequest) SetTaskIds(v []string) {
+	x.xxx_hidden_TaskIds = v
+}
+
+type GetTasksRequest_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	TaskIds []string
+}
+
+func (b0 GetTasksRequest_builder) Build() *GetTasksRequest {
+	m0 := &GetTasksRequest{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_TaskIds = b.TaskIds
+	return m0
+}
+
+type GetTasksResponse struct {
+	state            protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Tasks map[string]*Task       `protobuf:"bytes,1,rep,name=tasks,proto3" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *GetTasksResponse) Reset() {
+	*x = GetTasksResponse{}
+	mi := &file_tasks_v1_tasks_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetTasksResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetTasksResponse) ProtoMessage() {}
+
+func (x *GetTasksResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_tasks_v1_tasks_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *GetTasksResponse) GetTasks() map[string]*Task {
+	if x != nil {
+		return x.xxx_hidden_Tasks
+	}
+	return nil
+}
+
+func (x *GetTasksResponse) SetTasks(v map[string]*Task) {
+	x.xxx_hidden_Tasks = v
+}
+
+type GetTasksResponse_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	Tasks map[string]*Task
+}
+
+func (b0 GetTasksResponse_builder) Build() *GetTasksResponse {
+	m0 := &GetTasksResponse{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_Tasks = b.Tasks
+	return m0
+}
+
 var File_tasks_v1_tasks_proto protoreflect.FileDescriptor
 
 const file_tasks_v1_tasks_proto_rawDesc = "" +
@@ -1357,7 +1471,15 @@ const file_tasks_v1_tasks_proto_rawDesc = "" +
 	"\x05owner\x18\x02 \x01(\tR\x05owner\"\x1f\n" +
 	"\aRenamed\x12\x14\n" +
 	"\x05title\x18\x01 \x01(\tR\x05title\"\v\n" +
-	"\tCompleted2\xfa\x03\n" +
+	"\tCompleted\"6\n" +
+	"\x0fGetTasksRequest\x12#\n" +
+	"\btask_ids\x18\x01 \x03(\tB\b\xbaH\x05\x92\x01\x02\x10dR\ataskIds\"\x99\x01\n" +
+	"\x10GetTasksResponse\x12;\n" +
+	"\x05tasks\x18\x01 \x03(\v2%.tasks.v1.GetTasksResponse.TasksEntryR\x05tasks\x1aH\n" +
+	"\n" +
+	"TasksEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12$\n" +
+	"\x05value\x18\x02 \x01(\v2\x0e.tasks.v1.TaskR\x05value:\x028\x012\xbd\x04\n" +
 	"\vTaskService\x12d\n" +
 	"\n" +
 	"CreateTask\x12\x1b.tasks.v1.CreateTaskRequest\x1a\x1c.tasks.v1.CreateTaskResponse\"\x1b\xb2\xe1\x18\x17\n" +
@@ -1372,11 +1494,12 @@ const file_tasks_v1_tasks_proto_rawDesc = "" +
 	"command_id:\x10expected_version\x12M\n" +
 	"\aGetTask\x12\x18.tasks.v1.GetTaskRequest\x1a\x19.tasks.v1.GetTaskResponse\"\r\xc2\xe1\x18\t\n" +
 	"\atask_id\x12D\n" +
-	"\tListTasks\x12\x1a.tasks.v1.ListTasksRequest\x1a\x1b.tasks.v1.ListTasksResponseB\x9a\x01\n" +
+	"\tListTasks\x12\x1a.tasks.v1.ListTasksRequest\x1a\x1b.tasks.v1.ListTasksResponse\x12A\n" +
+	"\bGetTasks\x12\x19.tasks.v1.GetTasksRequest\x1a\x1a.tasks.v1.GetTasksResponseB\x9a\x01\n" +
 	"\fcom.tasks.v1B\n" +
 	"TasksProtoP\x01Z=github.com/mashiro/urdr/examples/starter/gen/tasks/v1;tasksv1\xa2\x02\x03TXX\xaa\x02\bTasks.V1\xca\x02\bTasks\\V1\xe2\x02\x14Tasks\\V1\\GPBMetadata\xea\x02\tTasks::V1b\x06proto3"
 
-var file_tasks_v1_tasks_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
+var file_tasks_v1_tasks_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
 var file_tasks_v1_tasks_proto_goTypes = []any{
 	(*CreateTaskRequest)(nil),    // 0: tasks.v1.CreateTaskRequest
 	(*CreateTaskResponse)(nil),   // 1: tasks.v1.CreateTaskResponse
@@ -1393,6 +1516,9 @@ var file_tasks_v1_tasks_proto_goTypes = []any{
 	(*Created)(nil),              // 12: tasks.v1.Created
 	(*Renamed)(nil),              // 13: tasks.v1.Renamed
 	(*Completed)(nil),            // 14: tasks.v1.Completed
+	(*GetTasksRequest)(nil),      // 15: tasks.v1.GetTasksRequest
+	(*GetTasksResponse)(nil),     // 16: tasks.v1.GetTasksResponse
+	nil,                          // 17: tasks.v1.GetTasksResponse.TasksEntry
 }
 var file_tasks_v1_tasks_proto_depIdxs = []int32{
 	8,  // 0: tasks.v1.GetTaskResponse.task:type_name -> tasks.v1.Task
@@ -1400,21 +1526,25 @@ var file_tasks_v1_tasks_proto_depIdxs = []int32{
 	12, // 2: tasks.v1.TaskEvent.created:type_name -> tasks.v1.Created
 	13, // 3: tasks.v1.TaskEvent.renamed:type_name -> tasks.v1.Renamed
 	14, // 4: tasks.v1.TaskEvent.completed:type_name -> tasks.v1.Completed
-	0,  // 5: tasks.v1.TaskService.CreateTask:input_type -> tasks.v1.CreateTaskRequest
-	2,  // 6: tasks.v1.TaskService.RenameTask:input_type -> tasks.v1.RenameTaskRequest
-	4,  // 7: tasks.v1.TaskService.CompleteTask:input_type -> tasks.v1.CompleteTaskRequest
-	6,  // 8: tasks.v1.TaskService.GetTask:input_type -> tasks.v1.GetTaskRequest
-	9,  // 9: tasks.v1.TaskService.ListTasks:input_type -> tasks.v1.ListTasksRequest
-	1,  // 10: tasks.v1.TaskService.CreateTask:output_type -> tasks.v1.CreateTaskResponse
-	3,  // 11: tasks.v1.TaskService.RenameTask:output_type -> tasks.v1.RenameTaskResponse
-	5,  // 12: tasks.v1.TaskService.CompleteTask:output_type -> tasks.v1.CompleteTaskResponse
-	7,  // 13: tasks.v1.TaskService.GetTask:output_type -> tasks.v1.GetTaskResponse
-	10, // 14: tasks.v1.TaskService.ListTasks:output_type -> tasks.v1.ListTasksResponse
-	10, // [10:15] is the sub-list for method output_type
-	5,  // [5:10] is the sub-list for method input_type
-	5,  // [5:5] is the sub-list for extension type_name
-	5,  // [5:5] is the sub-list for extension extendee
-	0,  // [0:5] is the sub-list for field type_name
+	17, // 5: tasks.v1.GetTasksResponse.tasks:type_name -> tasks.v1.GetTasksResponse.TasksEntry
+	8,  // 6: tasks.v1.GetTasksResponse.TasksEntry.value:type_name -> tasks.v1.Task
+	0,  // 7: tasks.v1.TaskService.CreateTask:input_type -> tasks.v1.CreateTaskRequest
+	2,  // 8: tasks.v1.TaskService.RenameTask:input_type -> tasks.v1.RenameTaskRequest
+	4,  // 9: tasks.v1.TaskService.CompleteTask:input_type -> tasks.v1.CompleteTaskRequest
+	6,  // 10: tasks.v1.TaskService.GetTask:input_type -> tasks.v1.GetTaskRequest
+	9,  // 11: tasks.v1.TaskService.ListTasks:input_type -> tasks.v1.ListTasksRequest
+	15, // 12: tasks.v1.TaskService.GetTasks:input_type -> tasks.v1.GetTasksRequest
+	1,  // 13: tasks.v1.TaskService.CreateTask:output_type -> tasks.v1.CreateTaskResponse
+	3,  // 14: tasks.v1.TaskService.RenameTask:output_type -> tasks.v1.RenameTaskResponse
+	5,  // 15: tasks.v1.TaskService.CompleteTask:output_type -> tasks.v1.CompleteTaskResponse
+	7,  // 16: tasks.v1.TaskService.GetTask:output_type -> tasks.v1.GetTaskResponse
+	10, // 17: tasks.v1.TaskService.ListTasks:output_type -> tasks.v1.ListTasksResponse
+	16, // 18: tasks.v1.TaskService.GetTasks:output_type -> tasks.v1.GetTasksResponse
+	13, // [13:19] is the sub-list for method output_type
+	7,  // [7:13] is the sub-list for method input_type
+	7,  // [7:7] is the sub-list for extension type_name
+	7,  // [7:7] is the sub-list for extension extendee
+	0,  // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_tasks_v1_tasks_proto_init() }
@@ -1433,7 +1563,7 @@ func file_tasks_v1_tasks_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_tasks_v1_tasks_proto_rawDesc), len(file_tasks_v1_tasks_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   15,
+			NumMessages:   18,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

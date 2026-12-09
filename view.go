@@ -497,6 +497,39 @@ func (sv *StreamView[S, E, V]) Get(ctx context.Context, id string) (V, bool, err
 	return msg, true, nil
 }
 
+// GetMany reads materialized rows in one batch, keyed by ID. Missing IDs are
+// omitted and duplicate IDs return one entry. Messages belong to the caller.
+func (sv *StreamView[S, E, V]) GetMany(ctx context.Context, ids []string) (map[string]V, error) {
+	return getManyViews[V](ctx, sv.app.engine.Store, sv.name, sv.version, ids)
+}
+
+func getManyViews[V proto.Message](ctx context.Context, s store.Views, name string, version int64, keys []string) (map[string]V, error) {
+	out := make(map[string]V)
+	if len(keys) == 0 {
+		return out, nil
+	}
+	unique := make([]string, 0, len(keys))
+	seen := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		if _, ok := seen[key]; !ok {
+			unique = append(unique, key)
+			seen[key] = struct{}{}
+		}
+	}
+	rows, err := s.GetViews(ctx, name, version, unique)
+	if err != nil {
+		return nil, err
+	}
+	for key, data := range rows {
+		msg := newProto[V]()
+		if err := proto.Unmarshal(data, msg); err != nil {
+			return nil, fmt.Errorf("urdr: decoding view %s key %q: %w", name, key, err)
+		}
+		out[key] = msg
+	}
+	return out, nil
+}
+
 // List queries the view with keyset pagination and optional typed secondary
 // index filters/ordering.
 func (sv *StreamView[S, E, V]) List(ctx context.Context, opts ...ListOption) (Page[V], error) {
@@ -920,6 +953,22 @@ func (v *View[V]) Get(ctx context.Context, key string, opts ...GetOption) (V, bo
 		return zero, false, fmt.Errorf("urdr: decoding view %s key %q: %w", v.name, key, err)
 	}
 	return msg, true, nil
+}
+
+// GetMany reads rows in one batch after the optional consistency barrier.
+// Missing keys are omitted, duplicates collapse, and the active view version
+// is resolved once for the entire batch. After is validated even for no keys.
+func (v *View[V]) GetMany(ctx context.Context, keys []string, opts ...GetOption) (map[string]V, error) {
+	var cfg getConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	if cfg.after != "" {
+		if err := v.Await(ctx, cfg.after); err != nil {
+			return nil, queryFailure(err)
+		}
+	}
+	return getManyViews[V](ctx, v.app.engine.Store, v.name, 0, keys)
 }
 
 // List queries the view with keyset pagination and optional typed secondary

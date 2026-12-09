@@ -57,6 +57,10 @@ func (cartRPCs) ListCarts(context.Context, *cartv1.ListCartsRequest) (*cartv1.Li
 	return nil, connect.NewError(connect.CodeUnimplemented, "not served here")
 }
 
+func (cartRPCs) GetCarts(context.Context, *cartv1.GetCartsRequest) (*cartv1.GetCartsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "not served here")
+}
+
 // errorsBySKU is an AddItem answering with the error its request's SKU
 // names, and with version 7 for any other SKU.
 func errorsBySKU(errs map[string]error) urdr.Handler[*cartv1.AddItemRequest, *cartv1.AddItemResponse] {

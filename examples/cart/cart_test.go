@@ -191,6 +191,11 @@ func TestListCartsPageByPage(t *testing.T) {
 	if _, err := c.AddItem(ctx, addItem("a", "pear", 1)); err != nil {
 		t.Fatal(err)
 	}
+
+	batch, err := c.GetCarts(ctx, cartv1.GetCartsRequest_builder{CartIds: []string{"b", "missing", "a", "b"}}.Build())
+	if err != nil || len(batch.GetCarts()) != 2 || batch.GetCarts()["a"].GetItems() != 3 {
+		t.Fatalf("batch=%v err=%v", batch, err)
+	}
 	var ids []string
 	token := ""
 	for {

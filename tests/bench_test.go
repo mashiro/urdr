@@ -376,3 +376,49 @@ func wait(b *testing.B, done <-chan struct{}) {
 		b.Fatalf("background work did not finish within %v", waitFor)
 	}
 }
+
+// BenchmarkViewReadMany compares the same requested rows, including decoding,
+// using repeated Get calls or one GetMany. Each operation is a complete page.
+func BenchmarkViewReadMany(b *testing.B) {
+	for _, size := range []int{10, 100} {
+		b.Run(fmt.Sprintf("keys=%d", size), func(b *testing.B) {
+			s := postgres.New(postgrestest.Pool(b, 8))
+			app := urdr.New(s)
+			stream := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+			view := urdr.NewStreamView(app, stream, "batch_read", func(id string, a Account) *testv1.AccountView {
+				return testv1.AccountView_builder{AccountId: id, Balance: a.Balance}.Build()
+			})
+			deposit := urdr.NewCommand(stream, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
+			if err := app.Migrate(b.Context()); err != nil {
+				b.Fatal(err)
+			}
+			keys := make([]string, size)
+			for i := range keys {
+				keys[i] = fmt.Sprint(i)
+				if _, err := deposit.Execute(b.Context(), depositReq(keys[i], 100)); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.Run("Get-loop", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					for _, id := range keys {
+						_, ok, err := view.Get(b.Context(), id)
+						if err != nil || !ok {
+							b.Fatalf("Get: %v %v", ok, err)
+						}
+					}
+				}
+			})
+			b.Run("GetMany", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					rows, err := view.GetMany(b.Context(), keys)
+					if err != nil || len(rows) != size {
+						b.Fatalf("GetMany: %d %v", len(rows), err)
+					}
+				}
+			})
+		})
+	}
+}

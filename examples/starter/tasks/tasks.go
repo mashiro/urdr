@@ -200,3 +200,17 @@ func (s *Server) ListTasks(ctx context.Context, req *tasksv1.ListTasksRequest) (
 	}
 	return tasksv1.ListTasksResponse_builder{Tasks: page.Items, NextPageToken: page.Next}.Build(), nil
 }
+
+// GetTasks filters a batch by ownership just as the single-task read does.
+func (s *Server) GetTasks(ctx context.Context, req *tasksv1.GetTasksRequest) (*tasksv1.GetTasksResponse, error) {
+	tasks, err := s.views.GetMany(ctx, req.GetTaskIds())
+	if err != nil {
+		return nil, err
+	}
+	for id, task := range tasks {
+		if task.GetOwner() != urdr.ActorFrom(ctx) {
+			delete(tasks, id)
+		}
+	}
+	return tasksv1.GetTasksResponse_builder{Tasks: tasks}.Build(), nil
+}

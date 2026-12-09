@@ -162,3 +162,12 @@ func (s *Server) ListCarts(ctx context.Context, req *cartv1.ListCartsRequest) (*
 	}
 	return cartv1.ListCartsResponse_builder{Carts: page.Items, NextPageToken: page.Next}.Build(), nil
 }
+
+// GetCarts answers a keyed batch without one database query per cart.
+func (s *Server) GetCarts(ctx context.Context, req *cartv1.GetCartsRequest) (*cartv1.GetCartsResponse, error) {
+	carts, err := s.summaries.GetMany(ctx, req.GetCartIds())
+	if err != nil {
+		return nil, err
+	}
+	return cartv1.GetCartsResponse_builder{Carts: carts}.Build(), nil
+}

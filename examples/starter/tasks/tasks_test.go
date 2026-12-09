@@ -101,6 +101,14 @@ func TestTasks(t *testing.T) {
 		t.Errorf("bob reading alice's task: %v, want not_found", err)
 	}
 
+	batch, err := alice.GetTasks(ctx, tasksv1.GetTasksRequest_builder{TaskIds: []string{id, id, "missing"}}.Build())
+	if err != nil || len(batch.GetTasks()) != 1 || batch.GetTasks()[id].GetOwner() != "alice" {
+		t.Fatalf("batch=%v err=%v", batch, err)
+	}
+	hidden, err := bob.GetTasks(ctx, tasksv1.GetTasksRequest_builder{TaskIds: []string{id, "missing"}}.Build())
+	if err != nil || len(hidden.GetTasks()) != 0 {
+		t.Fatalf("batch exposed another owner's task: %v %v", hidden, err)
+	}
 	// Renamed at the version read; then completed from the screen as it was
 	// before the rename, which is refused.
 	if _, err := alice.RenameTask(ctx, tasksv1.RenameTaskRequest_builder{

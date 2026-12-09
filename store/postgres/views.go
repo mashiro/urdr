@@ -150,6 +150,22 @@ func (s *Store) GetView(ctx context.Context, view string, version int64, key str
 	return data, true, nil
 }
 
+// GetViews reads a batch of keys from one resolved view version.
+func (s *Store) GetViews(ctx context.Context, view string, version int64, keys []string) (map[string][]byte, error) {
+	if len(keys) == 0 {
+		return map[string][]byte{}, nil
+	}
+	ver, err := s.resolveViewVersion(ctx, view, version)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(`SELECT key, data FROM %s WHERE key = ANY($1)`, viewTableName(view, ver)), keys)
+	if err != nil {
+		return nil, err
+	}
+	return readViewRows(rows)
+}
+
 // GetViewsTx prefetches multiple rows by key inside tx for batched ViewTx updates.
 func (s *Store) GetViewsTx(ctx context.Context, tx store.Tx, view string, version int64, keys []string) (map[string][]byte, error) {
 	if len(keys) == 0 {
@@ -164,8 +180,12 @@ func (s *Store) GetViewsTx(ctx context.Context, tx store.Tx, view string, versio
 	if err != nil {
 		return nil, err
 	}
+	return readViewRows(rows)
+}
+
+func readViewRows(rows pgx.Rows) (map[string][]byte, error) {
 	defer rows.Close()
-	out := make(map[string][]byte, len(keys))
+	out := make(map[string][]byte)
 	for rows.Next() {
 		var k string
 		var data []byte

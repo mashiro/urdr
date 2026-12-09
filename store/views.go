@@ -99,6 +99,11 @@ type Views interface {
 	// version is 0).
 	GetView(ctx context.Context, view string, version int64, key string) ([]byte, bool, error)
 
+	// GetViews reads the requested keys in one batch, resolving version 0 once
+	// to the active version. Missing keys are omitted, duplicates collapse to
+	// one entry, and an empty request returns an empty map without storage I/O.
+	GetViews(ctx context.Context, view string, version int64, keys []string) (map[string][]byte, error)
+
 	// GetViewsTx prefetches multiple rows by key inside tx for batched view
 	// updates.
 	GetViewsTx(ctx context.Context, tx Tx, view string, version int64, keys []string) (map[string][]byte, error)

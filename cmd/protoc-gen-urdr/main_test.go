@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/pluginpb"
 
+	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 )
@@ -519,6 +520,19 @@ func TestRemoteConstructorsUseDeclaredCommandID(t *testing.T) {
 	for _, want := range []string{"func NewAccountServiceDepositRemote(", "(*DepositRequest).SetCommandId", "urdrtest.v1.AccountService.Deposit"} {
 		if !strings.Contains(all.String(), want) {
 			t.Errorf("missing generated remote binding %q", want)
+		}
+	}
+}
+
+// Batch reads remain ordinary typed RPCs: GetMany needs no new annotation.
+func TestBatchQueryRemainsAnApplicationHandler(t *testing.T) {
+	out, err := runFile(t, "module=github.com/mashiro/urdr,default_api_level=API_OPAQUE", cartv1.File_cart_v1_cart_proto, func(*descriptorpb.FileDescriptorProto) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, code := range out {
+		if strings.Contains(code, "GetCartsHandler") || strings.Contains(code, "NewCartServiceGetCartsQuery") {
+			t.Fatalf("%s generated special batch wiring", name)
 		}
 	}
 }

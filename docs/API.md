@@ -887,3 +887,38 @@ failure positions, and SQL span keys still use local shard/sequence coordinates.
 `store.LocalPosition` validates source identity; diagnostic parsers such as
 `ParseToken` do not establish ownership. Separate read-model databases need their
 own durable consumed-source checkpoints; local `Await` is not a cross-DB barrier.
+
+### Batch reads and typed RPC forwarding
+
+`StreamView.GetMany(ctx, ids)` and `View.GetMany(ctx, keys, After(token))`
+return `map[string]V` with one independently decoded message per existing key.
+Missing keys are omitted and duplicate keys collapse. An empty list performs
+no storage read; an explicit `After` barrier is still validated and awaited.
+`View` resolves its active version once for the whole batch, so a rebuild does
+not mix versions within a response. `StreamView` uses its configured version,
+just like `Get`. PostgreSQL fetches the rows in one query; resolving an active
+version requires one additional query, independent of the number of keys.
+These reads do not authorize rows: filter by the caller's ownership/permissions
+before returning them. Bound public request sizes in proto, as `GetTasks` in
+the starter does. There is no cross-cell snapshot guarantee.
+
+```go
+rows, err := summaries.GetMany(ctx, req.GetCartIds())
+if err != nil {
+    return nil, err
+}
+return cartv1.GetCartsResponse_builder{Carts: rows}.Build(), nil
+```
+
+Use `urdr.Forward(client.Method)` when a local handler deliberately exposes a
+trusted remote RPC's error contract. It returns a typed `Handler[C, R]` and
+preserves the remote Connect code, message and protobuf details. Without that
+explicit adoption, Connect v2 hides a returned remote verdict as an internal
+error. Headers/trailers are not forwarded; local errors and causes remain
+unchanged. Forward makes one call and adds no retry or persistence. Use
+`RemoteCommand.Send` for durable effects from reactors. Authentication and
+actor propagation remain the application's responsibility.
+
+Neither helper requires a new proto option or generator convention. Batch
+queries are ordinary proto-defined RPCs with handwritten typed handlers;
+forwarded handlers can be used wherever generated bindings take a handler.

@@ -309,3 +309,18 @@ fencing, and cross-cell operational dashboards are not yet provided. Tokens and
 subscription cursors identify their source database and reject a different source.
 External read models can live in separate stores through asynchronous subscribers
 or reactors; built-in views remain local. See [DISTRIBUTION.md](DISTRIBUTION.md) for guarantees and limits.
+
+### Batched materialized reads
+
+Typed views support keyed batch reads without application N+1 queries. Results
+omit missing keys, collapse duplicates, and never share message instances with
+another read. A batch uses one view version; a background view can await a
+source-scoped consistency token before reading. Authorization and cross-cell
+coordination are not implied by batching.
+
+### Explicit RPC error contracts
+
+A typed forwarding helper lets an application explicitly adopt a trusted
+remote service's Connect code, message and details. This does not automatically
+expose every downstream error or supply retries. Reactor effects continue to
+use durable remote commands.

@@ -39,6 +39,8 @@ service CartService {
   // Lists the carts holding items, a page at a time, from the inline stream
   // view.
   rpc ListCarts(ListCartsRequest) returns (ListCartsResponse);
+  // Reads summaries by ID in one batch. Missing or empty carts are omitted.
+  rpc GetCarts(GetCartsRequest) returns (GetCartsResponse);
 }
 
 // Creates a cart: with the given id, or a new one when it is empty.
@@ -148,4 +150,11 @@ message CartSummary {
   // How many different items, and how many in all.
   int32 lines = 2;
   int32 items = 3;
+}
+
+message GetCartsRequest {
+  repeated string cart_ids = 1 [(buf.validate.field).repeated.max_items = 100];
+}
+message GetCartsResponse {
+  map<string, CartSummary> carts = 1;
 }

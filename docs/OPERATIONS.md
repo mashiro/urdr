@@ -289,3 +289,18 @@ External read-model updates must be idempotent and commit their consumed positio
 with their data where supported. They cannot use the event DB's transaction for
 atomic cross-DB updates. Monitor replication lag before serving freshness-sensitive
 queries; a local view's `Await` does not wait for an external projection.
+
+### Batch query and forwarding boundaries
+
+`GetMany` performs one row-fetch query rather than one per key. Active-version
+resolution adds a fixed query. Large responses still consume memory in the
+application: bound externally supplied key lists in proto. `After` retains its
+usual validation, cancellation and timeout behavior, including for an empty
+key list. A batch can finish against the previously active version during a
+blue-green flip, but does not mix rows from different versions.
+
+`Forward` makes a remote error's code, message and details public by explicit
+application choice. It preserves local causes for diagnostics but forwards no
+HTTP metadata and performs no automatic retry. A failed forwarded command can
+have an unknown outcome; retry only with its original command ID. Durable
+background delivery still requires `RemoteCommand.Send`.

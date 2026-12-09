@@ -419,6 +419,13 @@ func TestBackgroundViewAfterTokenBatchCoalescingAndAwaitQuery(t *testing.T) {
 
 	urdrtest.Run(t, f.app)
 
+	many, err := totals.GetMany(ctx, []string{"batch-1", "missing", "batch-1"}, urdr.After(lastBatch.Token))
+	if err != nil || len(many) != 1 || many["batch-1"].GetTotalBalance() != 75 {
+		t.Fatalf("GetMany After: %v %v", many, err)
+	}
+	if _, err := totals.GetMany(ctx, nil, urdr.After("invalid-token")); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("empty batch ignored invalid barrier: %v", err)
+	}
 	// Read-your-writes via View.Get(..., urdr.After(token)).
 	got, ok, err := totals.Get(ctx, "batch-1", urdr.After(lastBatch.Token))
 	if err != nil || !ok {
@@ -598,5 +605,34 @@ func TestBackgroundViewBlueGreenVersionUpgrade(t *testing.T) {
 	}
 	if len(st.Projections) != 1 || st.Projections[0].Name != "account_totals" || st.Projections[0].Behind != 0 {
 		t.Errorf("app2.Status().Projections = %+v, want account_totals caught up", st.Projections)
+	}
+}
+
+func TestStreamViewGetManyOmitsMissingAndReturnsIndependentMessages(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	view := urdr.NewStreamView(f.app, f.accounts, "many_accounts", projectAccountView)
+	f.migrate(t)
+	ctx := t.Context()
+	for _, id := range []string{"a", "b"} {
+		if _, err := f.open.Execute(ctx, openReq(id, id+"@example.com")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.deposit.Execute(ctx, depositReq(id, 100)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := view.GetMany(ctx, []string{"b", "missing", "a", "b"})
+	if err != nil || len(got) != 2 || got["a"].GetBalance() != 100 || got["b"].GetAccountId() != "b" {
+		t.Fatalf("GetMany = %v, %v", got, err)
+	}
+	got["a"].SetBalance(999)
+	again, err := view.GetMany(ctx, []string{"a"})
+	if err != nil || again["a"].GetBalance() != 100 {
+		t.Fatalf("caller mutation changed view: %v %v", again, err)
+	}
+	empty, err := view.GetMany(ctx, nil)
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("empty = %v %v", empty, err)
 	}
 }

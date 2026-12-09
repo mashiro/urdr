@@ -58,3 +58,8 @@ curl -H 'Authorization: Bearer dev-token' -H 'Content-Type: application/json' \
 `/readyz` answers a load balancer's readiness probe, and the admin console
 is at http://127.0.0.1:9090/. A web front end on another origin is let in
 with `CORS_ORIGINS=http://localhost:5173`.
+
+`GetTasks` reads up to 100 requested task IDs with `StreamView.GetMany`, then
+filters them by the authenticated owner. Missing and other owners' tasks are
+both omitted; the response is keyed by task ID. This avoids one database read
+per task without changing the authorization boundary.

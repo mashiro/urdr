@@ -250,6 +250,19 @@ var viewsTests = map[string]func(*env){
 			e.Errorf("GetView(missing) = %v, %v; want false", ok, err)
 		}
 
+		for _, version := range []int64{0, 2} {
+			got, err := e.s.GetViews(e.ctx, "orders", version, []string{"o1", "missing", "o1"})
+			want := "v1-data"
+			if version == 2 {
+				want = "v2-data"
+			}
+			if err != nil || len(got) != 1 || string(got["o1"]) != want {
+				e.Fatalf("GetViews v%d: %v %v", version, got, err)
+			}
+		}
+		if got, err := e.s.GetViews(e.ctx, "not_registered", 0, nil); err != nil || len(got) != 0 {
+			e.Fatalf("empty GetViews: %v %v", got, err)
+		}
 		// Flip active version to 2; active queries now read v2 while explicit v1
 		// still reads v1.
 		if err := e.s.ActivateView(e.ctx, "orders", 2); err != nil {
@@ -260,6 +273,10 @@ var viewsTests = map[string]func(*env){
 		}
 		if data, ok, err := e.s.GetView(e.ctx, "orders", 0, "o1"); err != nil || !ok || string(data) != "v2-data" {
 			e.Errorf("GetView(active after flip) = %q, %v, %v; want v2-data", data, ok, err)
+		}
+
+		if got, err := e.s.GetViews(e.ctx, "orders", 0, []string{"o1"}); err != nil || string(got["o1"]) != "v2-data" {
+			e.Fatalf("GetViews after flip: %v %v", got, err)
 		}
 		if data, ok, err := e.s.GetView(e.ctx, "orders", 1, "o1"); err != nil || !ok || string(data) != "v1-data" {
 			e.Errorf("GetView(explicit v1 after flip) = %q, %v, %v; want v1-data", data, ok, err)
