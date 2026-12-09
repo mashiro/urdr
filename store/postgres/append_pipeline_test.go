@@ -758,22 +758,53 @@ func TestKeyedAppendReportsItsOwnRefusal(t *testing.T) {
 }
 
 // A stale command is refused from what it read. It must not queue behind the
-// writers of its shard for a sequence it would only roll back.
+// writers of its shard, its view rows or the unique values it would claim for
+// locks it would only roll back.
 func TestStaleAppendWaitsForNoLock(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	s, _ := tracedStore(t)
-	if _, err := s.Append(ctx, keyedAppend("1", 0, "k1", "added"), nil); err != nil {
+	if err := s.EnsureView(ctx, store.ViewSpec{Name: "summary", Version: 1, Indexes: []store.ViewIndex{{Name: "count", Kind: store.IndexInt64}}}); err != nil {
 		t.Fatal(err)
 	}
 	ref := store.StreamRef{Type: "cart", ID: "1"}
+	withWrites := func(a store.Append) store.Append {
+		a.Views = []store.ViewMutation{{View: "summary", Version: 1, Indexes: []store.ViewIndex{{Name: "count", Kind: store.IndexInt64}},
+			Deletes: []string{"old"},
+			Upserts: []store.ViewRow{{Key: "1", Data: []byte("v"), Indexes: map[string]any{"count": int64(1)}}, {Key: "2", Data: []byte("w")}}}}
+		a.Uniques = []store.UniqueOp{{Namespace: "sku", Stream: ref, Claim: []string{"a"}, Release: []string{"b"}}}
+		return a
+	}
+	if _, err := s.Append(ctx, withWrites(keyedAppend("1", 0, "k1", "added")), nil); err != nil {
+		t.Fatal(err)
+	}
+	if data, ok, err := s.GetView(ctx, "summary", 1, "2"); err != nil || !ok || string(data) != "w" {
+		t.Fatalf("view row = %q, %v, %v", data, ok, err)
+	}
+	rows, err := s.ListView(ctx, store.ViewQuery{View: "summary", Version: 1, Index: "count", Limit: 10})
+	if err != nil || len(rows) != 2 || rows[0].Key != "2" || rows[1].Key != "1" {
+		t.Fatalf("view rows by index = %+v, %v", rows, err)
+	}
 	writer, err := s.Pool().Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = writer.Rollback(context.Background()) }()
-	if _, err := writer.Exec(ctx, `UPDATE urdr_shards SET seq = seq WHERE shard = $1`, store.Shard(ref, s.Shards())); err != nil {
-		t.Fatal(err)
+	for _, lock := range []string{
+		`UPDATE urdr_shards SET seq = seq`,
+		`UPDATE urdr_view_summary_v1 SET data = data`,
+		`UPDATE urdr_unique SET value = value`,
+		`INSERT INTO urdr_unique (namespace, value, stream_type, stream_id) VALUES ('sku', 'c', 'cart', 'other')`,
+	} {
+		if _, err := writer.Exec(ctx, lock); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claimsMore := func(a store.Append) store.Append {
+		a = withWrites(a)
+		a.Uniques[0].Claim = []string{"a", "c"}
+		a.Uniques[0].ReleaseAll = true
+		return a
 	}
 	noSQL := func(context.Context, store.Tx, []store.Record) error { return nil }
 	for _, c := range []struct {
@@ -781,9 +812,10 @@ func TestStaleAppendWaitsForNoLock(t *testing.T) {
 		a      store.Append
 		inline func(context.Context, store.Tx, []store.Record) error
 	}{
-		{"with a command id", keyedAppend("1", 5, "k2", "added"), nil},
-		{"with an inline callback", store.Append{Writes: keyedAppend("1", 5, "", "added").Writes}, noSQL},
-		{"claimed as new", keyedAppend("1", 0, "k3", "added"), noSQL},
+		{"with a command id", claimsMore(keyedAppend("1", 5, "k2", "added")), nil},
+		{"with an inline callback", claimsMore(store.Append{Writes: keyedAppend("1", 5, "", "added").Writes}), noSQL},
+		{"claimed as new", claimsMore(keyedAppend("1", 0, "k3", "added")), noSQL},
+		{"without events", claimsMore(keyedAppend("1", 5, "k4")), nil},
 	} {
 		waited, cancel := context.WithTimeout(ctx, 5*time.Second)
 		_, err := s.Append(waited, c.a, c.inline)

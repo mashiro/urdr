@@ -210,12 +210,14 @@ are sent before the first answer arrives: a refused command id, a deleted
 stream or a stale version is reported from its own statement's result, and the
 rollback discards whatever the later statements did. The validation statement
 also records its verdict in a transaction-local setting (`urdr.append`), and
-the statement that assigns the sequence and writes the events does nothing
-unless it is `true`. A stale command therefore takes no shard or stream lock
-and waits behind no other writer before it is refused; without this, commands
-racing on one stream queued for locks they would only roll back. The verdict
-travels in a setting because reading the stream row a second time can take a
-predicate lock on the whole stream table. The event statement's
+the statements that assign the sequence, write the events, change unique
+claims and write views do nothing unless it is `true`. A stale command
+therefore does not queue behind the writers of its shard counter, its view
+rows or the unique values it names before it is refused; without the gate,
+commands racing on one stream waited for locks they would only roll back.
+Claiming a stream as new still locks the stream's row when it exists. The
+verdict travels in a setting because reading the stream row a second time can
+take a predicate lock on the whole stream table. The event statement's
 text does not depend on the number of events, so it is prepared once per
 connection. A command that decides no event still records its outcome in that
 batch. Commands on two streams keep the ordered statement-by-statement path.

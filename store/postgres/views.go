@@ -207,7 +207,7 @@ func (s *Store) ApplyViewsTx(ctx context.Context, tx store.Tx, mutations []store
 		return errors.New("postgres: ApplyViewsTx requires a postgres transaction")
 	}
 	var batch pgx.Batch
-	queueViews(&batch, mutations)
+	queueViews(&batch, mutations, "")
 	if batch.Len() == 0 {
 		return nil
 	}
@@ -222,20 +222,35 @@ func (s *Store) ApplyViewsTx(ctx context.Context, tx store.Tx, mutations []store
 }
 
 // queueViews adds materialized view writes to an existing transaction batch.
-func queueViews(batch *pgx.Batch, mutations []store.ViewMutation) {
+// A gate is an SQL condition every write depends on; the batch of a single
+// stream's append passes appendGate. Without one the writes are unconditional.
+func queueViews(batch *pgx.Batch, mutations []store.ViewMutation, gate string) {
 	for _, m := range mutations {
 		tbl := viewTableName(m.View, m.Version)
 		if len(m.Deletes) > 0 {
-			batch.Queue(fmt.Sprintf(`DELETE FROM %s WHERE key = ANY($1)`, tbl), m.Deletes)
+			q := fmt.Sprintf(`DELETE FROM %s WHERE key = ANY($1)`, tbl)
+			if gate != "" {
+				q += " AND " + gate
+			}
+			batch.Queue(q, m.Deletes)
 		}
 		if len(m.Upserts) > 0 {
 			cols := make([]string, 0, 2+len(m.Indexes))
+			types := make([]string, 0, 2+len(m.Indexes))
 			cols = append(cols, "key", "data")
+			types = append(types, "TEXT", "BYTEA")
 			for _, idx := range m.Indexes {
 				cols = append(cols, indexColName(idx.Name))
+				types = append(types, strings.Fields(indexSQLType(idx.Kind))[0])
 			}
 			var q strings.Builder
-			fmt.Fprintf(&q, "INSERT INTO %s (%s) VALUES ", tbl, strings.Join(cols, ", "))
+			fmt.Fprintf(&q, "INSERT INTO %s (%s) ", tbl, strings.Join(cols, ", "))
+			if gate != "" {
+				// A filtered row source needs its types named: the first
+				// row's casts give them to every row.
+				q.WriteString("SELECT * FROM (")
+			}
+			q.WriteString("VALUES ")
 			args := make([]any, 0, len(m.Upserts)*len(cols))
 			param := 1
 			for i, row := range m.Upserts {
@@ -248,6 +263,9 @@ func queueViews(batch *pgx.Batch, mutations []store.ViewMutation) {
 						q.WriteString(", ")
 					}
 					fmt.Fprintf(&q, "$%d", param)
+					if gate != "" && i == 0 {
+						q.WriteString("::" + types[c])
+					}
 					param++
 				}
 				q.WriteByte(')')
@@ -259,6 +277,9 @@ func queueViews(batch *pgx.Batch, mutations []store.ViewMutation) {
 					}
 					args = append(args, v)
 				}
+			}
+			if gate != "" {
+				q.WriteString(") AS v WHERE " + gate)
 			}
 			q.WriteString(viewConflict(cols))
 			batch.Queue(q.String(), args...)

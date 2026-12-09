@@ -431,10 +431,10 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 		}
 
 		// 5. Queue Unique operations into the same batch.
-		queueUniques(&batch, a.Uniques)
+		queueUniques(&batch, a.Uniques, "")
 
 		// Precomputed views do not need a read before their writes.
-		queueViews(&batch, a.Views)
+		queueViews(&batch, a.Views, "")
 
 		if inline == nil && a.Outcome != nil && a.Outcome.Key != "" {
 			o := *a.Outcome
@@ -521,13 +521,14 @@ FROM (SELECT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$
 // appendEventsSQL assigns one stream's shard sequences and writes its stream
 // row and events in a single statement, so they need no result of an earlier
 // one. It writes only when the check statement before it accepted the stream
-// (appendCheckSQL): a stale command then takes no lock and waits for none
-// before its refusal is read. The shard counter is reached through its unique key: a plain UPDATE can
+// (appendGate), as the unique and view statements of the batch do: a stale
+// command then does not queue behind other writers for locks it would only
+// roll back. The shard counter is reached through its unique key: a plain UPDATE can
 // become a sequential scan and lock every shard's counter under SERIALIZABLE.
 // Its text does not depend on the number of events.
 const appendEventsSQL = `WITH s AS (
  INSERT INTO urdr_shards (shard, seq)
- SELECT $1, $5 WHERE current_setting('urdr.append', true) = 'true'
+ SELECT $1, $5 WHERE ` + appendGate + `
  ON CONFLICT (shard) DO UPDATE SET seq = urdr_shards.seq + EXCLUDED.seq
  RETURNING shard, seq
 ), st AS (
@@ -594,8 +595,8 @@ func (s *Store) appendOne(ctx context.Context, a store.Append, inline func(conte
 		case keyed:
 			queueOutcome(&batch, *a.Outcome)
 		}
-		queueUniques(&batch, a.Uniques)
-		queueViews(&batch, a.Views)
+		queueUniques(&batch, a.Uniques, appendGate)
+		queueViews(&batch, a.Views, appendGate)
 
 		br := tx.SendBatch(ctx, &batch)
 		read := batch.Len()
@@ -662,30 +663,34 @@ func (s *Store) appendOne(ctx context.Context, a store.Append, inline func(conte
 	return records, nil
 }
 
-// queueUniques queues the releases and claims of unique values.
-func queueUniques(batch *pgx.Batch, uniques []store.UniqueOp) {
+// appendGate is true in the statements sent after appendCheckSQL accepted the
+// stream.
+const appendGate = `current_setting('urdr.append', true) = 'true'`
+
+// queueUniques queues the releases and claims of unique values, each
+// depending on gate when one is given.
+func queueUniques(batch *pgx.Batch, uniques []store.UniqueOp, gate string) {
+	and, where := "", ""
+	if gate != "" {
+		and, where = " AND "+gate, " WHERE "+gate
+	}
+	release := `DELETE FROM urdr_unique WHERE namespace = $1 AND value = $2 AND stream_type = $3 AND stream_id = $4` + and
 	for _, u := range uniques {
 		if u.ReleaseAll {
 			batch.Queue(
-				`DELETE FROM urdr_unique WHERE stream_type = $1 AND stream_id = $2 AND namespace = $3`,
+				`DELETE FROM urdr_unique WHERE stream_type = $1 AND stream_id = $2 AND namespace = $3`+and,
 				u.Stream.Type, u.Stream.ID, u.Namespace,
 			)
 		}
 		for _, v := range u.Release {
-			batch.Queue(
-				`DELETE FROM urdr_unique WHERE namespace = $1 AND value = $2 AND stream_type = $3 AND stream_id = $4`,
-				u.Namespace, v, u.Stream.Type, u.Stream.ID,
-			)
+			batch.Queue(release, u.Namespace, v, u.Stream.Type, u.Stream.ID)
 		}
 		for _, v := range u.Claim {
 			// Re-claiming a value already owned by the same stream is idempotent,
 			// while claiming a value owned by another stream still triggers 23505.
+			batch.Queue(release, u.Namespace, v, u.Stream.Type, u.Stream.ID)
 			batch.Queue(
-				`DELETE FROM urdr_unique WHERE namespace = $1 AND value = $2 AND stream_type = $3 AND stream_id = $4`,
-				u.Namespace, v, u.Stream.Type, u.Stream.ID,
-			)
-			batch.Queue(
-				`INSERT INTO urdr_unique (namespace, value, stream_type, stream_id) VALUES ($1, $2, $3, $4)`,
+				`INSERT INTO urdr_unique (namespace, value, stream_type, stream_id) SELECT $1::TEXT, $2::TEXT, $3::TEXT, $4::TEXT`+where,
 				u.Namespace, v, u.Stream.Type, u.Stream.ID,
 			)
 		}

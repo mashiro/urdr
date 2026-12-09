@@ -96,8 +96,9 @@ func (bn *bench) fill(b *testing.B, n int) string {
 // records its outcome, with StreamView
 // (batched inline materialized view with no view read-before-write), one repeated with
 // its command id (replaying the recorded outcome), on new streams from
-// GOMAXPROCS goroutines, and on one stream from GOMAXPROCS goroutines
-// without command ids, which race and re-decide.
+// GOMAXPROCS goroutines, and on one stream from GOMAXPROCS goroutines, which
+// race and re-decide: with command ids and a StreamView, and without command
+// ids with the inline projection.
 func BenchmarkExecute(b *testing.B) {
 	onStores(b, func(b *testing.B, newDB newDB) {
 		open := newDB(b)
@@ -127,7 +128,9 @@ func BenchmarkExecute(b *testing.B) {
 				}
 			}
 		})
-		b.Run("stream-view", func(b *testing.B) {
+		// viewed is a deposit with a command id on an app whose only read
+		// model is a StreamView.
+		viewed := func(b *testing.B) *urdr.Command[Account, *testv1.DepositRequest] {
 			app := urdr.New(newDB(b)())
 			accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 			urdr.NewStreamView(app, accounts, "account_views", func(id string, a Account) *testv1.AccountView {
@@ -145,12 +148,33 @@ func BenchmarkExecute(b *testing.B) {
 			if err := app.Migrate(ctx); err != nil {
 				b.Fatal(err)
 			}
+			return deposit
+		}
+		b.Run("stream-view", func(b *testing.B) {
+			deposit := viewed(b)
 			for b.Loop() {
 				id := urdr.NewID()
 				if _, err := deposit.Execute(ctx, withID(depositReq(id, 1), id)); err != nil {
 					b.Fatal(err)
 				}
 			}
+		})
+		b.Run("one-stream-view-parallel", func(b *testing.B) {
+			deposit := viewed(b)
+			id := urdr.NewID()
+			var aborted atomic.Int64
+			b.RunParallel(func(pb *testing.PB) {
+				for pb.Next() {
+					_, err := deposit.Execute(ctx, withID(depositReq(id, 1), urdr.NewID()))
+					if connect.CodeOf(err) == connect.CodeAborted {
+						aborted.Add(1)
+					} else if err != nil {
+						b.Error(err)
+						return
+					}
+				}
+			})
+			b.ReportMetric(float64(aborted.Load())/float64(b.N), "aborted/op")
 		})
 		b.Run("replay", func(b *testing.B) {
 			req := withID(depositReq(urdr.NewID(), 1), urdr.NewID())
