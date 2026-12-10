@@ -256,6 +256,48 @@ func (s *Store) runObservedTx(ctx context.Context, fn func(tx pgx.Tx) error, fin
 	})
 }
 
+// runBatchTx runs the statements queue queues as one SERIALIZABLE transaction
+// in a single round trip: BEGIN, the statements and COMMIT are sent together,
+// and read reads the results of the given number of statements. It retries
+// serialization conflicts like runTx. A failed statement skips COMMIT; a
+// statement that must stop the commit has to fail. BEGIN names SERIALIZABLE
+// itself, whatever the session's default. A statement not yet prepared on the
+// connection costs one more round trip, once.
+func (s *Store) runBatchTx(ctx context.Context, queue func(*pgx.Batch), read func(br pgx.BatchResults, statements int) error) error {
+	return retryTx(ctx, func() error {
+		conn, err := s.pool.Acquire(ctx)
+		if err != nil {
+			return err
+		}
+		defer conn.Release()
+		// A failed statement leaves the transaction aborted. Roll back before
+		// the connection returns to the pool, so that it is reused.
+		defer func() {
+			if !conn.Conn().IsClosed() && conn.Conn().PgConn().TxStatus() != 'I' {
+				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+				defer cancel()
+				_, _ = conn.Exec(cleanup, "ROLLBACK")
+			}
+		}()
+		var batch pgx.Batch
+		batch.Queue("BEGIN ISOLATION LEVEL SERIALIZABLE")
+		queue(&batch)
+		statements := batch.Len() - 1
+		batch.Queue("COMMIT")
+		br := conn.SendBatch(ctx, &batch)
+		if _, err := br.Exec(); err != nil {
+			_ = br.Close()
+			return err
+		}
+		if err := read(br, statements); err != nil {
+			_ = br.Close()
+			return err
+		}
+		// Close reads COMMIT's result: nothing escapes before it is confirmed.
+		return br.Close()
+	})
+}
+
 // retryTx retries a complete transaction, never an individual failed statement.
 func retryTx(ctx context.Context, fn func() error) error {
 	backoff := 2 * time.Millisecond

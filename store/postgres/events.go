@@ -498,14 +498,24 @@ SELECT EXISTS(SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND s
  (SELECT version FROM claimed), now()`
 )
 
+// appendClaimSQL is outcomeClaimSQL for appendOne: it also says, in a setting
+// local to the transaction, that the key was free.
+const appendClaimSQL = `WITH c AS (` + outcomeClaimSQL + `)
+SELECT key, set_config('urdr.claim', 'true', true) FROM c`
+
+// appendClaimed is true in a command without a key ($5 false) and in one whose
+// key appendClaimSQL claimed.
+const appendClaimed = `(NOT $5::bool OR current_setting('urdr.claim', true) IS NOT DISTINCT FROM 'true')`
+
 // appendCheckSQL and appendCheckNewSQL are the check statements of appendOne.
-// They also say, in a setting local to the transaction, whether the stream is
-// at the expected version and not deleted, so that the statements sent with
-// them can depend on the answer without reading the stream row again: a second
-// read of a new stream's row can take a predicate lock on the whole table.
+// They also say, in a setting local to the transaction, whether the command
+// may write: its key is free and its stream is at the expected version and not
+// deleted. The statements sent with them depend on the answer without reading
+// the stream row again: a second read of a new stream's row can take a
+// predicate lock on the whole table.
 const (
 	appendCheckSQL = `SELECT d.deleted, v.version, now(),
- set_config('urdr.append', (NOT d.deleted AND v.version = $4)::text, true)
+ set_config('urdr.append', (NOT d.deleted AND v.version = $4 AND ` + appendClaimed + `)::text, true)
 FROM (SELECT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3) AS deleted) d,
  (SELECT COALESCE((SELECT version FROM urdr_streams WHERE stream_type=$2 AND stream_id=$3),0) AS version) v`
 	appendCheckNewSQL = `WITH claimed AS (
@@ -514,7 +524,7 @@ FROM (SELECT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$
  RETURNING version
 )
 SELECT d.deleted, c.version, now(),
- set_config('urdr.append', (NOT d.deleted AND c.version = $4)::text, true)
+ set_config('urdr.append', (NOT d.deleted AND c.version = $4 AND ` + appendClaimed + `)::text, true)
 FROM (SELECT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3) AS deleted) d, claimed c`
 )
 
@@ -553,29 +563,36 @@ const appendOutcomeSQL = `, cmd AS (
  ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, command = EXCLUDED.command, token = EXCLUDED.token, rejection = EXCLUDED.rejection, recorded_at = EXCLUDED.recorded_at, request_hash = EXCLUDED.request_hash
 )`
 
+// appendGuardSQL fails in a refused command, so that the COMMIT sent after it
+// is skipped and the transaction rolls back. It reads the setting in its
+// result column, which is evaluated only for a refused command and never while
+// planning.
+const appendGuardSQL = `SELECT ('urdr: a refused command rolls back (' || current_setting('urdr.append', true) || ')')::int
+WHERE NOT ` + appendGate
+
 // appendOne appends to a single stream. The key claim, the stream's
 // validation, the sequence, the events, the unique claims, the views and the
-// outcome travel as one batch after BEGIN; the inline callback and COMMIT
-// follow. Every statement is sent before the first answer arrives, so a
-// refused claim or a stale version is reported from its own result and the
-// transaction rolls back whatever the later statements did or failed to do.
+// outcome travel as one batch. Without an inline callback BEGIN and COMMIT
+// travel with them, one round trip in all; with one, the callback and COMMIT
+// follow the batch. Every statement is sent before the first answer arrives,
+// so a refused claim or a stale version is reported from its own result, and
+// the transaction rolls back whatever the later statements did or failed to
+// do.
 func (s *Store) appendOne(ctx context.Context, a store.Append, inline func(context.Context, store.Tx, []store.Record) error) ([]store.Record, error) {
 	w := a.Writes[0]
 	sh := store.Shard(w.Stream, s.shards)
 	n := len(w.Events)
 	keyed := a.Outcome != nil && a.Outcome.Key != ""
 	var records []store.Record
-	err := s.runTx(ctx, func(tx pgx.Tx) error {
-		records = nil
-		var batch pgx.Batch
+	queue := func(batch *pgx.Batch) {
 		if keyed {
-			queueOutcomeClaim(&batch, a.Outcome.Key, a.Retention)
+			batch.Queue(appendClaimSQL, a.Outcome.Key, outcomeCutoff(a.Retention))
 		}
 		check := appendCheckSQL
 		if w.Expected == 0 && n > 0 {
 			check = appendCheckNewSQL
 		}
-		batch.Queue(check, sh, w.Stream.Type, w.Stream.ID, int64(w.Expected))
+		batch.Queue(check, sh, w.Stream.Type, w.Stream.ID, int64(w.Expected), keyed)
 		switch {
 		case n > 0:
 			ords := make([]int64, n)
@@ -593,46 +610,43 @@ func (s *Store) appendOne(ctx context.Context, a store.Append, inline func(conte
 			}
 			batch.Queue(query+` SELECT seq FROM s`, args...)
 		case keyed:
-			queueOutcome(&batch, *a.Outcome)
+			queueOutcome(batch, *a.Outcome)
 		}
-		queueUniques(&batch, a.Uniques, appendGate)
-		queueViews(&batch, a.Views, appendGate)
-
-		br := tx.SendBatch(ctx, &batch)
-		read := batch.Len()
+		queueUniques(batch, a.Uniques, appendGate)
+		queueViews(batch, a.Views, appendGate)
+	}
+	// read reads the results of the statements queue queued, of which the
+	// batch has more results after.
+	read := func(br pgx.BatchResults, more int) error {
+		records = nil
 		if keyed {
-			read--
-			var claimed string
-			if err := br.QueryRow().Scan(&claimed); err != nil {
-				_ = br.Close()
+			more--
+			var claimed, set string
+			if err := br.QueryRow().Scan(&claimed, &set); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					return store.ErrDuplicateCommand
 				}
 				return err
 			}
 		}
-		read--
+		more--
 		var deleted bool
 		var curVer int64
 		var now time.Time
 		var accepted string
 		if err := br.QueryRow().Scan(&deleted, &curVer, &now, &accepted); err != nil {
-			_ = br.Close()
 			return err
 		}
 		if deleted {
-			_ = br.Close()
 			return store.ErrDeleted
 		}
 		if uint64(curVer) != w.Expected {
-			_ = br.Close()
 			return store.ErrVersionConflict
 		}
 		if n > 0 {
-			read--
+			more--
 			var endSeq int64
 			if err := br.QueryRow().Scan(&endSeq); err != nil {
-				_ = br.Close()
 				return err
 			}
 			records = make([]store.Record, n)
@@ -643,20 +657,36 @@ func (s *Store) appendOne(ctx context.Context, a store.Append, inline func(conte
 					Data: ev.Data, Case: ev.Case, TraceContext: a.TraceContext, Metadata: a.Metadata, Decoded: ev.Decoded}
 			}
 		}
-		for range read {
+		for range more {
 			if _, err := br.Exec(); err != nil {
-				_ = br.Close()
 				return err
 			}
 		}
-		if err := br.Close(); err != nil {
-			return err
-		}
-		if inline != nil {
-			return inline(ctx, &pgxTx{tx: tx}, records)
-		}
 		return nil
-	})
+	}
+	var err error
+	if inline == nil {
+		err = s.runBatchTx(ctx, func(batch *pgx.Batch) {
+			queue(batch)
+			batch.Queue(appendGuardSQL)
+		}, func(br pgx.BatchResults, statements int) error {
+			return read(br, statements)
+		})
+	} else {
+		err = s.runTx(ctx, func(tx pgx.Tx) error {
+			var batch pgx.Batch
+			queue(&batch)
+			br := tx.SendBatch(ctx, &batch)
+			if err := read(br, batch.Len()); err != nil {
+				_ = br.Close()
+				return err
+			}
+			if err := br.Close(); err != nil {
+				return err
+			}
+			return inline(ctx, &pgxTx{tx: tx}, records)
+		})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -788,42 +818,12 @@ func (s *Store) appendFast(ctx context.Context, a store.Append) ([]store.Record,
 	viewSQL, viewArgs, combined := appendViewCTEs(a.Views, len(args))
 	var err error
 	if combined {
-		// Include explicit SERIALIZABLE even when a pool overrides the session
-		// default. All statements are sent together; Close confirms COMMIT before
-		// records or notices escape. A cold prepared statement may need another
-		// protocol synchronization before the batch executes.
 		query += viewSQL + appendResultSQL(n)
 		args = append(args, viewArgs...)
-		err = retryTx(ctx, func() error {
-			conn, err := s.pool.Acquire(ctx)
-			if err != nil {
-				return err
-			}
-			defer conn.Release()
-			// A failed pipelined statement can skip COMMIT and leave the
-			// transaction aborted. Roll back before pool release so retries
-			// reuse a healthy connection instead of reconnecting each time.
-			defer func() {
-				if !conn.Conn().IsClosed() && conn.Conn().PgConn().TxStatus() != 'I' {
-					cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-					defer cancel()
-					_, _ = conn.Exec(cleanup, "ROLLBACK")
-				}
-			}()
-			var batch pgx.Batch
-			batch.Queue("BEGIN ISOLATION LEVEL SERIALIZABLE")
+		err = s.runBatchTx(ctx, func(batch *pgx.Batch) {
 			batch.Queue(query, args...)
-			batch.Queue("COMMIT")
-			br := conn.SendBatch(ctx, &batch)
-			if _, err := br.Exec(); err != nil {
-				_ = br.Close()
-				return err
-			}
-			if err := scan(br.QueryRow()); err != nil {
-				_ = br.Close()
-				return err
-			}
-			return br.Close()
+		}, func(br pgx.BatchResults, _ int) error {
+			return scan(br.QueryRow())
 		})
 		if err == nil {
 			err = validate()
@@ -1009,12 +1009,6 @@ func outcomeCutoff(retention time.Duration) *time.Time {
 	}
 	at := time.Now().Add(-retention)
 	return &at
-}
-
-// queueOutcomeClaim queues the claim of key; it returns no row when the key
-// is already recorded.
-func queueOutcomeClaim(batch *pgx.Batch, key string, retention time.Duration) {
-	batch.Queue(outcomeClaimSQL, key, outcomeCutoff(retention))
 }
 
 func claimOutcomeTx(ctx context.Context, tx pgx.Tx, key string, retention time.Duration) (bool, error) {

@@ -616,7 +616,8 @@ func keyedAppend(id string, expected uint64, key string, cases ...string) store.
 }
 
 // A command with a command id sends its key claim, validation, sequence,
-// events, unique claims, views and outcome together: BEGIN, one batch, COMMIT.
+// events, unique claims, views and outcome together. BEGIN and COMMIT travel
+// with them unless an inline callback has to run in between.
 func TestKeyedAppendBoundsDatabaseCalls(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -653,8 +654,12 @@ func TestKeyedAppendBoundsDatabaseCalls(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", step.name, err)
 		}
-		if got := calls.calls.Load(); got > 3 {
-			t.Errorf("%s: %d database calls, want at most 3 (BEGIN, one batch, COMMIT)", step.name, got)
+		limit := int64(1)
+		if step.inline != nil {
+			limit = 3
+		}
+		if got := calls.calls.Load(); got > limit {
+			t.Errorf("%s: %d database calls, want at most %d", step.name, got, limit)
 		}
 		if len(records) != step.events {
 			t.Fatalf("%s: %d records, want %d", step.name, len(records), step.events)
@@ -823,5 +828,92 @@ func TestStaleAppendWaitsForNoLock(t *testing.T) {
 		if !errors.Is(err, store.ErrVersionConflict) {
 			t.Errorf("%s: %v, want ErrVersionConflict without waiting", c.name, err)
 		}
+	}
+}
+
+// A refused command sent together with its COMMIT must leave nothing behind:
+// no key, no stream row, no event, no unique value, no view row.
+func TestRefusedAppendCommitsNothing(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cfg := postgrestest.Pool(t).Config()
+	cfg.MaxConns = 1
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	s := postgres.New(pool)
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnsureView(ctx, store.ViewSpec{Name: "summary", Version: 1}); err != nil {
+		t.Fatal(err)
+	}
+	writes := func(a store.Append, value string) store.Append {
+		ref := a.Writes[0].Stream
+		a.Uniques = []store.UniqueOp{{Namespace: "sku", Stream: ref, Claim: []string{value}}}
+		a.Views = []store.ViewMutation{{View: "summary", Version: 1, Upserts: []store.ViewRow{{Key: ref.ID, Data: []byte(value)}}}}
+		return a
+	}
+	// One connection runs every statement often enough to use generic plans.
+	for i := range 8 {
+		if _, err := s.Append(ctx, writes(keyedAppend("1", uint64(i), fmt.Sprint("ok", i), "added"), "first"), nil); err != nil {
+			t.Fatalf("accepted append %d: %v", i, err)
+		}
+	}
+	if err := s.Delete(ctx, store.StreamRef{Type: "cart", ID: "gone"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	count := func(query string, args ...any) int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, query, args...).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for _, c := range []struct {
+		name string
+		a    store.Append
+		want error
+	}{
+		{"recorded key on a new stream", writes(keyedAppend("new", 0, "ok0", "added"), "dup"), store.ErrDuplicateCommand},
+		{"recorded key on its stream", writes(keyedAppend("1", 8, "ok0", "added"), "dup"), store.ErrDuplicateCommand},
+		{"recorded key without events", keyedAppend("1", 8, "ok0"), store.ErrDuplicateCommand},
+		{"stale version", writes(keyedAppend("1", 3, "stale", "added"), "stale"), store.ErrVersionConflict},
+		{"stale version on a new stream", writes(keyedAppend("new", 3, "stale", "added"), "stale"), store.ErrVersionConflict},
+		{"stale version without events", keyedAppend("1", 3, "stale"), store.ErrVersionConflict},
+		{"deleted stream", writes(keyedAppend("gone", 0, "deleted", "added"), "gone"), store.ErrDeleted},
+	} {
+		if _, err := s.Append(ctx, c.a, nil); !errors.Is(err, c.want) {
+			t.Fatalf("%s: %v, want %v", c.name, err, c.want)
+		}
+		if got := pool.Stat().AcquiredConns(); got != 0 {
+			t.Fatalf("%s: %d connections still acquired", c.name, got)
+		}
+		if n := count(`SELECT count(*) FROM urdr_commands WHERE key NOT LIKE 'ok%'`); n != 0 {
+			t.Errorf("%s: %d refused keys recorded", c.name, n)
+		}
+		if n := count(`SELECT count(*) FROM urdr_streams WHERE stream_id <> '1'`); n != 0 {
+			t.Errorf("%s: %d stream rows left", c.name, n)
+		}
+		if n := count(`SELECT count(*) FROM urdr_events`); n != 8 {
+			t.Errorf("%s: %d events, want 8", c.name, n)
+		}
+		if n := count(`SELECT count(*) FROM urdr_unique WHERE value <> 'first'`); n != 0 {
+			t.Errorf("%s: %d unique values left", c.name, n)
+		}
+		if data, ok, err := s.GetView(ctx, "summary", 1, "1"); err != nil || !ok || string(data) != "first" {
+			t.Errorf("%s: view = %q, %v, %v", c.name, data, ok, err)
+		}
+		for _, id := range []string{"new", "gone"} {
+			if _, ok, err := s.GetView(ctx, "summary", 1, id); err != nil || ok {
+				t.Errorf("%s: view row %s = %v, %v", c.name, id, ok, err)
+			}
+		}
+	}
+	if _, err := s.Append(ctx, writes(keyedAppend("1", 8, "ok8", "added"), "first"), nil); err != nil {
+		t.Fatalf("append after refusals: %v", err)
 	}
 }

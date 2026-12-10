@@ -203,15 +203,22 @@ synchronization; one batch is not a promise of one network round trip for an
 entire command, which may also load state or check an outcome.
 Every other single-stream append (a command id, unique claims, or an inline
 callback) sends its command-id claim, stream validation, shard sequence, stream
-row, events, unique claims, precomputed view writes and outcome as one pgx batch
-after BEGIN. The inline callback's own statements and COMMIT follow, so such a
-command costs BEGIN, one batch, the callback's SQL and COMMIT. The statements
+row, events, unique claims, precomputed view writes and outcome as one pgx
+batch. Without an inline callback, BEGIN SERIALIZABLE and COMMIT travel in that
+batch too, so the append is one round trip. With one, the batch follows BEGIN,
+and the callback's own statements and COMMIT follow the batch. The statements
 are sent before the first answer arrives: a refused command id, a deleted
 stream or a stale version is reported from its own statement's result, and the
-rollback discards whatever the later statements did. The validation statement
-also records its verdict in a transaction-local setting (`urdr.append`), and
-the statements that assign the sequence, write the events, change unique
-claims and write views do nothing unless it is `true`. A stale command
+rollback discards whatever the later statements did. Where COMMIT is already
+on its way, a last statement fails for a refused command so that PostgreSQL
+skips the COMMIT; the server log then has one `invalid input syntax for type
+integer: "urdr: a refused command rolls back (false)"` error for each
+duplicate, stale or deleted-stream command on that path, beside the
+serialization failures it already logs. The claim and the validation statement
+record their verdict in transaction-local settings (`urdr.claim`,
+`urdr.append`), and the statements that assign the sequence, write the events,
+change unique claims and write views do nothing unless the command may write.
+A refused command
 therefore does not queue behind the writers of its shard counter, its view
 rows or the unique values it names before it is refused; without the gate,
 commands racing on one stream waited for locks they would only roll back.

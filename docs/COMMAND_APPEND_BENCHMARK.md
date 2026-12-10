@@ -162,3 +162,38 @@ the event, unique and view statements through a transaction-local setting.
 `TestStaleAppendWaitsForNoLock` holds a shard counter, the view rows and the
 unique values locked and requires a stale command to be refused without
 waiting; it timed out before each gate was added.
+
+## BEGIN and COMMIT in the batch
+
+A later change sends BEGIN and COMMIT in the same batch when the command has
+no inline callback, which is the path of the cart example and of an
+application whose read models are typed views. Two alternating pairs of
+`mise run load -e COMMAND_IDS=1 -e VUS=1,8,32 -e DURATION=20s` with 5% of the
+traces sampled; no request failed and otelop dropped nothing.
+
+| otelop, `AddItem` command span | Before | After |
+| --- | --- | --- |
+| Database calls per command | 4.33, 4.31 | 2.15, 2.15 |
+| Span p50 | 3.44, 3.46 ms | 2.31, 2.98 ms |
+| Span p95 | 14.3, 18.9 ms | 13.0, 14.3 ms |
+| ROLLBACK per command | 0.11, 0.10 | 0.07, 0.07 |
+
+| k6, `AddItem` | Before | After |
+| --- | --- | --- |
+| p50, 1 VU | 0.91, 1.06 ms | 0.65, 0.70 ms |
+| p50, 8 VUs | 2.06, 2.39 ms | 1.76, 1.95 ms |
+| p50, 32 VUs | 4.96, 7.25 ms | 5.07, 5.51 ms |
+| Throughput, 32 VUs | 1071, 730 req/s | 774, 745 req/s |
+
+The two calls left are the outcome lookup before the command and the batch.
+The host was busy during these runs (load average 7 to 12 on 8 cores) and the
+reads the change does not touch moved as much between runs as the commands
+did: `GetCart` p95 at 32 VUs was 2.6 and 4.5 ms before, 4.2 and 4.5 ms after.
+The call count and the span and 1 VU latencies are the result; the throughput
+at 8 and 32 VUs shows no difference that this measurement can separate from
+the host. The contention benchmarks (`one-stream-parallel`,
+`one-stream-view-parallel`, two alternating pairs of three runs) stayed within
+their run-to-run spread, 2.2 to 2.6 ms per operation before and after.
+
+The EC example is not affected: each of its services has an inline SQL
+projection, so its commands keep BEGIN, the batch, the callback and COMMIT.
