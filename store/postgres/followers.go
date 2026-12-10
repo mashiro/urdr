@@ -944,7 +944,8 @@ func (s *Store) ReportFailure(ctx context.Context, reactor string, f store.Failu
 			WHERE name = $1 AND shard = $2`,
 			f.Name, f.Key.Shard,
 		).Scan(&prevSeq, &prevStopped, &prevSince)
-		now := time.Now().UTC()
+		// PostgreSQL keeps microseconds: report the time it will store.
+		now := time.Now().UTC().Truncate(time.Microsecond)
 		since := now
 		stopped := f.Stopped
 		if err == nil {
