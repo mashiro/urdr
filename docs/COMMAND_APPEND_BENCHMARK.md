@@ -940,3 +940,21 @@ command that succeeded is in the stream and in the inline projection once
 (118 to 120 of the 120 in five runs; the others lost five races in a row).
 
 The crash test passed on the change (50 rounds, 22,420 commands, 111 s).
+
+## A rejection decided on kept events
+
+A handler's rejection decided on the events a process keeps counted only
+once the command had read the stream and decided again: one call for the
+read, one to record the rejection under the command's id, and for a
+rejected command sent again a third, the read of the outcome recorded
+first. In the EC run above those were the 16 of 124 ReserveStock commands
+that found no stock, and the 7 of 35 PayOrder commands rejected or sent
+again.
+
+The statement that records a rejection now records it only while the
+command's streams are at the versions of the kept events, and the batch
+that carries it also reads the outcome a taken id was recorded with. A
+rejection on kept events is one database call, and so is a rejected command
+sent again; when another process has written the stream since, the
+statement refuses and the command reads the stream and is decided again,
+as before.

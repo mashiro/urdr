@@ -102,6 +102,14 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 				if ctx.Err() != nil {
 					return Result[S]{}, Failure(ctx.Err())
 				}
+				// A rejection with a command id is recorded at once, on
+				// the condition that the streams are where the kept state
+				// has them: the record is the check.
+				if rej := Rejection(err); c.Key != "" && IsDecision(rej.Code()) {
+					if res, stale, err := rejectAt(ctx, e, c, rej, streamVersions(c.Streams, versions)); !stale {
+						return res, err
+					}
+				}
 				fresh = true
 				attempt--
 				continue
@@ -290,8 +298,17 @@ func streamVersions(streams []store.StreamRef, versions []uint64) []store.Stream
 }
 
 func reject[S any](ctx context.Context, e *Engine, c Command[S], rej *connect.Error) (Result[S], error) {
+	res, _, err := rejectAt(ctx, e, c, rej, nil)
+	return res, err
+}
+
+// rejectAt records the rejection of a command with a command id and returns
+// it, or what was recorded under the id before. With at, the versions of the
+// state the command was rejected on, it records nothing when a stream has
+// moved on (stale), in the same round trip.
+func rejectAt[S any](ctx context.Context, e *Engine, c Command[S], rej *connect.Error, at []store.StreamVersion) (res Result[S], stale bool, err error) {
 	if c.Key == "" {
-		return Result[S]{}, rej
+		return Result[S]{}, false, rej
 	}
 	status := &statuspb.Status{Code: int32(rej.Code()), Message: rej.Message()}
 	for _, detail := range rej.Details() {
@@ -299,7 +316,7 @@ func reject[S any](ctx context.Context, e *Engine, c Command[S], rej *connect.Er
 	}
 	data, err := proto.Marshal(status)
 	if err != nil {
-		return Result[S]{}, Failure(err)
+		return Result[S]{}, false, Failure(err)
 	}
 	err = e.Store.Reject(ctx, store.Outcome{
 		Key:         c.Key,
@@ -307,14 +324,20 @@ func reject[S any](ctx context.Context, e *Engine, c Command[S], rej *connect.Er
 		Streams:     streamVersions(c.Streams, nil),
 		Command:     c.Name,
 		Rejection:   data,
-	}, e.Retention)
-	if errors.Is(err, store.ErrDuplicateCommand) {
-		return replayRecorded(ctx, e, c)
+	}, at, e.Retention)
+	switch taken := new(*store.DuplicateCommandError); {
+	case errors.As(err, taken):
+		res, err = replay(ctx, c, (*taken).Outcome)
+		return res, false, err
+	case errors.Is(err, store.ErrDuplicateCommand):
+		res, err = replayRecorded(ctx, e, c)
+		return res, false, err
+	case at != nil && errors.Is(err, store.ErrVersionConflict):
+		return Result[S]{}, true, nil
+	case err != nil:
+		return Result[S]{}, false, Failure(err)
 	}
-	if err != nil {
-		return Result[S]{}, Failure(err)
-	}
-	return Result[S]{}, rej
+	return Result[S]{}, false, rej
 }
 
 func replayRecorded[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], error) {

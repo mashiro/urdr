@@ -72,7 +72,11 @@ test, waiting until background work has caught up.
   database's version check remains authoritative. A handler's error, a
   version other than the one expected and a stream deleted since are what
   the append does not check, so they count only once decided on the
-  database's events. A stream the decision leaves without an event has its
+  database's events. The rejection of a command with an id is the
+  exception: the statement that records it under the id records it only
+  while the streams are at the versions of the kept events, so the command
+  reads nothing first, and is decided again on the database's events when
+  the statement refuses. A stream the decision leaves without an event has its
   version checked by the append like one it writes to. The state at the
   version of a command sent again is built from the events kept when they
   reach that version. Nothing kept is needed by another process.
@@ -138,7 +142,9 @@ test, waiting until background work has caught up.
   details. The command
   learns from the append's claim of the id that it was sent again: its
   authorization, its load function and its handler run again for nothing,
-  whatever they fail with or decide then, and its first run costs no read. Ids are one namespace for all clients (UUIDs), kept forever by
+  whatever they fail with or decide then, and its first run costs no read.
+  The refusal of a taken id, of an append or of a rejection, comes with
+  the outcome recorded under it. Ids are one namespace for all clients (UUIDs), kept forever by
   default or purged after a configured retention period.
 - **Errors** map to Connect codes: a handler rejection is a Connect error
   with its code; a conflict → `Aborted`; a unique-value collision (§5) →

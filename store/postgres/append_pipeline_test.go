@@ -409,7 +409,7 @@ func TestCommandClaimDoesNotPredicateLockOtherKeys(t *testing.T) {
 	if _, err := s.Append(ctx, a, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Reject(ctx, store.Outcome{Key: "reject", Rejection: []byte("rejected")}, 0); err != nil {
+	if err := s.Reject(ctx, store.Outcome{Key: "reject", Rejection: []byte("rejected")}, nil, 0); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -970,7 +970,7 @@ func TestRejectIsOneDatabaseCall(t *testing.T) {
 	o := store.Outcome{Key: "k", Command: "x.v1.Do", RequestHash: []byte("h"), Rejection: []byte("no"),
 		Streams: []store.StreamVersion{{Stream: ref}}}
 	calls.calls.Store(0)
-	if err := s.Reject(ctx, o, 0); err != nil {
+	if err := s.Reject(ctx, o, nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	if n := calls.calls.Load(); n != 1 {
@@ -979,24 +979,45 @@ func TestRejectIsOneDatabaseCall(t *testing.T) {
 	again := o
 	again.Rejection = []byte("other")
 	calls.calls.Store(0)
-	if err := s.Reject(ctx, again, 0); !errors.Is(err, store.ErrDuplicateCommand) {
+	if err := s.Reject(ctx, again, nil, 0); !errors.Is(err, store.ErrDuplicateCommand) {
 		t.Fatalf("second rejection = %v, want ErrDuplicateCommand", err)
 	}
 	if n := calls.calls.Load(); n != 1 {
 		t.Errorf("a duplicate rejection used %d database calls, want 1", n)
+	}
+	// The refusal comes with the outcome recorded under the key.
+	if taken := new(*store.DuplicateCommandError); !errors.As(s.Reject(ctx, again, nil, 0), taken) || string((*taken).Outcome.Rejection) != "no" {
+		t.Errorf("a duplicate rejection came with %+v, want the outcome recorded first", *taken)
+	}
+	// A rejection that depends on its stream's version is one call too,
+	// recorded or refused.
+	for _, c := range []struct {
+		key     string
+		version uint64
+		want    error
+	}{{"stale", 1, store.ErrVersionConflict}, {"fresh", 0, nil}} {
+		at := o
+		at.Key = c.key
+		calls.calls.Store(0)
+		if err := s.Reject(ctx, at, []store.StreamVersion{{Stream: ref, Version: c.version}}, 0); !errors.Is(err, c.want) {
+			t.Errorf("a rejection at version %d of a stream without events = %v, want %v", c.version, err, c.want)
+		}
+		if n := calls.calls.Load(); n != 1 {
+			t.Errorf("a rejection at version %d used %d database calls, want 1", c.version, n)
+		}
 	}
 	got, ok, err := s.Outcome(ctx, "k", 0)
 	if err != nil || !ok || string(got.Rejection) != "no" || got.Command != "x.v1.Do" || got.Streams[0].Stream != ref || string(got.RequestHash) != "h" {
 		t.Fatalf("outcome = %+v, %v, %v; want the first rejection", got, ok, err)
 	}
 	// Within the retention the record stands; past it the key is free again.
-	if err := s.Reject(ctx, again, time.Hour); !errors.Is(err, store.ErrDuplicateCommand) {
+	if err := s.Reject(ctx, again, nil, time.Hour); !errors.Is(err, store.ErrDuplicateCommand) {
 		t.Fatalf("rejection within the retention = %v, want ErrDuplicateCommand", err)
 	}
 	if _, err := s.Pool().Exec(ctx, `UPDATE urdr_commands SET recorded_at = now() - interval '2 hours' WHERE key = 'k'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Reject(ctx, again, time.Hour); err != nil {
+	if err := s.Reject(ctx, again, nil, time.Hour); err != nil {
 		t.Fatalf("rejection after the retention: %v", err)
 	}
 	if got, _, _ := s.Outcome(ctx, "k", 0); string(got.Rejection) != "other" {

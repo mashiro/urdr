@@ -568,7 +568,7 @@ var eventsTests = map[string]func(*env){
 				e.Errorf("Append with a recorded key = %v, want ErrDuplicateCommand", err)
 			}
 		}
-		if err := e.s.Reject(e.ctx, store.Outcome{Key: "app/k", Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("1")}}, Rejection: []byte{8, 9}}, 0); !errors.Is(err, store.ErrDuplicateCommand) {
+		if err := e.s.Reject(e.ctx, store.Outcome{Key: "app/k", Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("1")}}, Rejection: []byte{8, 9}}, nil, 0); !errors.Is(err, store.ErrDuplicateCommand) {
 			e.Errorf("Reject with a recorded key = %v, want ErrDuplicateCommand", err)
 		}
 		if n := len(e.readable(2)); n != 2 || len(e.seen("again")) != 0 {
@@ -617,14 +617,67 @@ var eventsTests = map[string]func(*env){
 		}
 	},
 
+	// A rejection decided on a state is recorded only while the streams are
+	// at the versions of that state.
+	"ARejectionIsRecordedForTheStateItWasDecidedOn": func(e *env) {
+		if _, err := e.s.Append(e.ctx, events("1", 0, 2), nil); err != nil {
+			e.Fatalf("Append: %v", err)
+		}
+		rejection := []byte{8, 9}
+		at := func(versions ...uint64) []store.StreamVersion {
+			out := []store.StreamVersion{{Stream: ref("1"), Version: versions[0]}}
+			if len(versions) > 1 {
+				out = append(out, store.StreamVersion{Stream: ref("2"), Version: versions[1]})
+			}
+			return out
+		}
+		outcome := func(key string, streams int) store.Outcome {
+			return store.Outcome{Key: key, Command: "x.v1.Do", Rejection: rejection,
+				Streams: []store.StreamVersion{{Stream: ref("1")}, {Stream: ref("2")}}[:streams]}
+		}
+		for _, c := range []struct {
+			key   string
+			stale []uint64
+			fresh []uint64
+		}{
+			{"app/one", []uint64{1}, []uint64{2}},
+			{"app/first", []uint64{1, 0}, []uint64{2, 0}},
+			{"app/second", []uint64{2, 1}, []uint64{2, 0}},
+		} {
+			o := outcome(c.key, len(c.fresh))
+			if err := e.s.Reject(e.ctx, o, at(c.stale...), 0); !errors.Is(err, store.ErrVersionConflict) {
+				e.Errorf("%s: Reject at %v = %v, want ErrVersionConflict", c.key, c.stale, err)
+			}
+			if got, ok, err := e.s.Outcome(e.ctx, c.key, 0); err != nil || ok {
+				e.Errorf("%s: after the refused Reject the outcome is %+v, %v, %v; want none", c.key, got, ok, err)
+			}
+			if err := e.s.Reject(e.ctx, o, at(c.fresh...), 0); err != nil {
+				e.Errorf("%s: Reject at %v = %v", c.key, c.fresh, err)
+			}
+			if got, ok, err := e.s.Outcome(e.ctx, c.key, 0); err != nil || !ok || string(got.Rejection) != string(rejection) {
+				e.Errorf("%s: the outcome is %+v, %v, %v; want the rejection", c.key, got, ok, err)
+			}
+			// A key that is taken is told before a stale state, and with
+			// its outcome when the store has it at hand.
+			err := e.s.Reject(e.ctx, o, at(c.stale...), 0)
+			if !errors.Is(err, store.ErrDuplicateCommand) {
+				e.Errorf("%s: Reject again = %v, want ErrDuplicateCommand", c.key, err)
+			}
+			if taken := new(*store.DuplicateCommandError); errors.As(err, taken) &&
+				((*taken).Outcome.Key != c.key || string((*taken).Outcome.Rejection) != string(rejection)) {
+				e.Errorf("%s: Reject again came with the outcome %+v, want the recorded one", c.key, (*taken).Outcome)
+			}
+		}
+	},
+
 	// A rejection is recorded with its status, once.
 	"ARejectionIsRecordedOnce": func(e *env) {
 		rejection := []byte{8, 9, 18, 2, 110, 111}
 		o := store.Outcome{Key: "app/r", Command: "x.v1.Withdraw", Streams: []store.StreamVersion{{Stream: ref("1")}}, Rejection: rejection}
-		if err := e.s.Reject(e.ctx, o, 0); err != nil {
+		if err := e.s.Reject(e.ctx, o, nil, 0); err != nil {
 			e.Fatalf("Reject: %v", err)
 		}
-		if err := e.s.Reject(e.ctx, o, 0); !errors.Is(err, store.ErrDuplicateCommand) {
+		if err := e.s.Reject(e.ctx, o, nil, 0); !errors.Is(err, store.ErrDuplicateCommand) {
 			e.Errorf("Reject again = %v, want ErrDuplicateCommand", err)
 		}
 		got, ok, err := e.s.Outcome(e.ctx, "app/r", 0)
@@ -638,14 +691,14 @@ var eventsTests = map[string]func(*env){
 		// A rejected command on two streams preserves both in order.
 		two := store.Outcome{Key: "app/r2", Command: "x.v1.Transfer", Rejection: rejection,
 			Streams: []store.StreamVersion{{Stream: ref("the-first")}, {Stream: ref("second")}}}
-		if err := e.s.Reject(e.ctx, two, 0); err != nil {
+		if err := e.s.Reject(e.ctx, two, nil, 0); err != nil {
 			e.Fatalf("Reject of a command on two streams: %v", err)
 		}
 		got, ok, err = e.s.Outcome(e.ctx, "app/r2", 0)
 		if err != nil || !ok || string(got.Rejection) != string(rejection) || got.Token != "" || !slices.Equal(got.Streams, two.Streams) {
 			e.Errorf("outcome = %+v, %v, %v; want the rejection with its two streams %+v", got, ok, err, two.Streams)
 		}
-		if err := e.s.Reject(e.ctx, two, 0); !errors.Is(err, store.ErrDuplicateCommand) {
+		if err := e.s.Reject(e.ctx, two, nil, 0); !errors.Is(err, store.ErrDuplicateCommand) {
 			e.Errorf("Reject of a command on two streams again = %v, want ErrDuplicateCommand", err)
 		}
 	},
@@ -659,7 +712,7 @@ var eventsTests = map[string]func(*env){
 		for i := range writers {
 			wg.Go(func() {
 				if i == 0 {
-					errs[i] = stores[0].Reject(e.ctx, store.Outcome{Key: "app/k", Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("0")}}, Rejection: []byte{8, 9}}, 0)
+					errs[i] = stores[0].Reject(e.ctx, store.Outcome{Key: "app/k", Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("0")}}, Rejection: []byte{8, 9}}, nil, 0)
 					return
 				}
 				_, errs[i] = stores[i%len(stores)].Append(e.ctx, keyed(events(fmt.Sprint(i), 0, 1), "app/k"), nil)
@@ -712,7 +765,7 @@ var eventsTests = map[string]func(*env){
 		if _, err := e.s.Append(e.ctx, again, nil); err != nil {
 			e.Errorf("Append with a key older than the retention = %v", err)
 		}
-		if err := e.s.Reject(e.ctx, store.Outcome{Key: "app/new", Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("1")}}, Rejection: []byte{8, 9}}, 0); err != nil {
+		if err := e.s.Reject(e.ctx, store.Outcome{Key: "app/new", Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("1")}}, Rejection: []byte{8, 9}}, nil, 0); err != nil {
 			e.Fatal(err)
 		}
 		if err := e.s.Purge(e.ctx, time.Hour); err != nil {

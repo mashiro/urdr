@@ -843,24 +843,60 @@ func (s *Store) Delete(ctx context.Context, stream store.StreamRef, followers []
 	})
 }
 
-// Reject records a rejected command outcome under o.Key, in one statement:
-// the key decides between two writers, and only a record older than the
-// retention gives way.
-func (s *Store) Reject(ctx context.Context, o store.Outcome, retention time.Duration) error {
-	var key string
-	err := s.pool.QueryRow(ctx, `
-		INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
-			 version, second_ver, command, rejection, request_hash, token, recorded_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now())
-		ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, command = EXCLUDED.command, token = EXCLUDED.token, rejection = EXCLUDED.rejection, recorded_at = EXCLUDED.recorded_at, request_hash = EXCLUDED.request_hash
-		WHERE $12::timestamptz IS NOT NULL AND urdr_commands.recorded_at < $12
-		RETURNING key`,
-		append(outcomeArgs(o), o.Token, outcomeCutoff(retention))...,
-	).Scan(&key)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return store.ErrDuplicateCommand
+// rejectSQL records a rejection under a key, in one statement: the key
+// decides between two writers, and only a record older than the retention
+// ($12) gives way. It records nothing unless the streams of the outcome are
+// at the versions the rejection was decided on, where $13 and $15 say that
+// one is named. It answers whether they were and whether it recorded.
+const rejectSQL = `WITH fresh AS (
+ SELECT (NOT $13::bool OR COALESCE((SELECT version FROM urdr_streams WHERE stream_type = $2 AND stream_id = $3), 0) = $14::int8)
+    AND (NOT $15::bool OR COALESCE((SELECT version FROM urdr_streams WHERE stream_type = $4 AND stream_id = $5), 0) = $16::int8) AS ok
+), ins AS (
+ INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
+  version, second_ver, command, rejection, request_hash, token, recorded_at)
+ SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now() FROM fresh WHERE fresh.ok
+ ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, command = EXCLUDED.command, rejection = EXCLUDED.rejection, request_hash = EXCLUDED.request_hash, token = EXCLUDED.token, recorded_at = EXCLUDED.recorded_at
+ WHERE $12::timestamptz IS NOT NULL AND urdr_commands.recorded_at < $12
+ RETURNING key
+)
+SELECT fresh.ok, EXISTS (SELECT 1 FROM ins) FROM fresh`
+
+// Reject records a rejected command outcome under o.Key, in one round trip:
+// the statement that records it, and the read of the outcome that a key
+// already taken is refused with. With at the record depends on the streams'
+// versions.
+func (s *Store) Reject(ctx context.Context, o store.Outcome, at []store.StreamVersion, retention time.Duration) error {
+	args := append(outcomeArgs(o), o.Token, outcomeCutoff(retention), false, int64(0), false, int64(0))
+	for _, v := range at {
+		for i, named := range o.Streams {
+			if i < 2 && named.Stream == v.Stream {
+				args[12+2*i], args[13+2*i] = true, int64(v.Version)
+			}
+		}
 	}
-	return err
+	var batch pgx.Batch
+	batch.Queue(rejectSQL, args...)
+	batch.Queue(`SELECT `+outcomeColumns+` FROM urdr_commands WHERE key = $1`, o.Key)
+	br := s.pool.SendBatch(ctx, &batch)
+	defer func() { _ = br.Close() }()
+	var fresh, recorded bool
+	if err := br.QueryRow().Scan(&fresh, &recorded); err != nil {
+		return err
+	}
+	if recorded {
+		return br.Close()
+	}
+	taken, recordedAt, err := scanOutcome(br.QueryRow())
+	switch {
+	case err == nil && (retention <= 0 || time.Since(recordedAt) <= retention):
+		return &store.DuplicateCommandError{Outcome: taken}
+	case err != nil && !errors.Is(err, pgx.ErrNoRows):
+		return err
+	case !fresh:
+		return store.ErrVersionConflict
+	}
+	// Another command holds the key and has not recorded its outcome yet.
+	return store.ErrDuplicateCommand
 }
 
 // Outcome returns the recorded outcome for key within retention.

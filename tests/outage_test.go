@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +26,9 @@ type faultyStore struct {
 	store.Store
 	mu     sync.Mutex
 	faults map[string]int
+	// bare has Reject refuse a taken command id without the outcome
+	// recorded under it, as a store that has none at hand does.
+	bare atomic.Bool
 }
 
 // The operations a faultyStore fails.
@@ -76,11 +80,15 @@ func (s *faultyStore) Append(ctx context.Context, a store.Append, inline func(co
 	return records, err
 }
 
-func (s *faultyStore) Reject(ctx context.Context, o store.Outcome, retention time.Duration) error {
+func (s *faultyStore) Reject(ctx context.Context, o store.Outcome, at []store.StreamVersion, retention time.Duration) error {
 	if s.fails(faultReject) {
 		return errLost
 	}
-	return s.Store.Reject(ctx, o, retention)
+	err := s.Store.Reject(ctx, o, at, retention)
+	if s.bare.Load() && errors.Is(err, store.ErrDuplicateCommand) {
+		return store.ErrDuplicateCommand
+	}
+	return err
 }
 
 // newFaultyFixture is newFixture on a faultyStore.
@@ -153,6 +161,9 @@ func TestAFailedReadOfARecordedRejectionIsNotADecision(t *testing.T) {
 	_, err := f.withdraw.Execute(ctx, req)
 	wantCode(t, err, connect.CodeFailedPrecondition)
 
+	// On a store that refuses a taken id without the outcome recorded
+	// under it.
+	fs.bare.Store(true)
 	fs.failNext(faultOutcome, 1)
 	_, err = f.withdraw.Execute(ctx, req)
 	wantCode(t, err, connect.CodeInternal)

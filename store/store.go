@@ -115,8 +115,12 @@ type Events interface {
 	Delete(ctx context.Context, stream StreamRef, followers []string) error
 
 	// Reject records a rejected command's outcome (ErrDuplicateCommand if the
-	// key is already recorded within retention).
-	Reject(ctx context.Context, o Outcome, retention time.Duration) error
+	// key is already recorded within retention, as a *DuplicateCommandError
+	// when the store has the recorded outcome at hand). With at it records
+	// the outcome only while each of those streams is at its version, the
+	// state the command was rejected on, and returns ErrVersionConflict for
+	// a key that is free otherwise.
+	Reject(ctx context.Context, o Outcome, at []StreamVersion, retention time.Duration) error
 
 	// Outcome returns the recorded outcome for key, ignoring entries older
 	// than retention (0 keeps forever).
