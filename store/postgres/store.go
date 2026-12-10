@@ -270,15 +270,7 @@ func (s *Store) runBatchTx(ctx context.Context, queue func(*pgx.Batch), read fun
 			return err
 		}
 		defer conn.Release()
-		// A failed statement leaves the transaction aborted. Roll back before
-		// the connection returns to the pool, so that it is reused.
-		defer func() {
-			if !conn.Conn().IsClosed() && conn.Conn().PgConn().TxStatus() != 'I' {
-				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-				defer cancel()
-				_, _ = conn.Exec(cleanup, "ROLLBACK")
-			}
-		}()
+		defer rollbackUnlessIdle(ctx, conn)
 		var batch pgx.Batch
 		batch.Queue("BEGIN ISOLATION LEVEL SERIALIZABLE")
 		queue(&batch)
@@ -296,6 +288,52 @@ func (s *Store) runBatchTx(ctx context.Context, queue func(*pgx.Batch), read fun
 		// Close reads COMMIT's result: nothing escapes before it is confirmed.
 		return br.Close()
 	})
+}
+
+// runBegunTx runs a SERIALIZABLE transaction whose BEGIN travels with its
+// first statements: BEGIN and the statements queue queues are one round trip,
+// read reads their results, fn runs in the transaction with a pgx.Tx, and
+// COMMIT follows. It retries serialization conflicts like runTx.
+func (s *Store) runBegunTx(ctx context.Context, queue func(*pgx.Batch), read func(br pgx.BatchResults, statements int) error, fn func(tx pgx.Tx) error) error {
+	return retryTx(ctx, func() error {
+		conn, err := s.pool.Acquire(ctx)
+		if err != nil {
+			return err
+		}
+		defer conn.Release()
+		defer rollbackUnlessIdle(ctx, conn)
+		var batch pgx.Batch
+		batch.Queue("BEGIN ISOLATION LEVEL SERIALIZABLE")
+		queue(&batch)
+		br := conn.SendBatch(ctx, &batch)
+		if _, err := br.Exec(); err != nil {
+			_ = br.Close()
+			return err
+		}
+		if err := read(br, batch.Len()-1); err != nil {
+			_ = br.Close()
+			return err
+		}
+		if err := br.Close(); err != nil {
+			return err
+		}
+		tx := &begunTx{conn: conn.Conn()}
+		if err := fn(tx); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	})
+}
+
+// rollbackUnlessIdle rolls back the transaction a failed statement, an error
+// or a panic left open on conn, so that the pool reuses the connection.
+func rollbackUnlessIdle(ctx context.Context, conn *pgxpool.Conn) {
+	if conn.Conn().IsClosed() || conn.Conn().PgConn().TxStatus() == 'I' {
+		return
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	_, _ = conn.Exec(cleanup, "ROLLBACK")
 }
 
 // retryTx retries a complete transaction, never an individual failed statement.

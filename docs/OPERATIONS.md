@@ -208,8 +208,10 @@ batch. Without an inline callback, BEGIN SERIALIZABLE and COMMIT travel in that
 batch too, so the append is one round trip. A command has an inline callback
 when an inline SQL projection or inline `View` handles events of its stream
 type (or it runs with `ExecuteWith`), not merely because the application
-registers one for another stream type. With one, the batch follows BEGIN,
-and the callback's own statements and COMMIT follow the batch. The statements
+registers one for another stream type. With one, BEGIN SERIALIZABLE travels
+in the batch, and the callback's own statements and COMMIT follow it: two
+round trips beside the callback's. The callback's `postgres.Tx(tx)` is a
+`pgx.Tx` over that open transaction. The statements
 are sent before the first answer arrives: a refused command id, a deleted
 stream or a stale version is reported from its own statement's result, and the
 rollback discards whatever the later statements did. Where COMMIT is already

@@ -573,8 +573,8 @@ WHERE NOT ` + appendGate
 // appendOne appends to a single stream. The key claim, the stream's
 // validation, the sequence, the events, the unique claims, the views and the
 // outcome travel as one batch. Without an inline callback BEGIN and COMMIT
-// travel with them, one round trip in all; with one, the callback and COMMIT
-// follow the batch. Every statement is sent before the first answer arrives,
+// travel with them, one round trip in all; with one, BEGIN travels with them
+// and the callback and COMMIT follow. Every statement is sent before the first answer arrives,
 // so a refused claim or a stale version is reported from its own result, and
 // the transaction rolls back whatever the later statements did or failed to
 // do.
@@ -673,17 +673,7 @@ func (s *Store) appendOne(ctx context.Context, a store.Append, inline func(conte
 			return read(br, statements)
 		})
 	} else {
-		err = s.runTx(ctx, func(tx pgx.Tx) error {
-			var batch pgx.Batch
-			queue(&batch)
-			br := tx.SendBatch(ctx, &batch)
-			if err := read(br, batch.Len()); err != nil {
-				_ = br.Close()
-				return err
-			}
-			if err := br.Close(); err != nil {
-				return err
-			}
+		err = s.runBegunTx(ctx, queue, read, func(tx pgx.Tx) error {
 			return inline(ctx, &pgxTx{tx: tx}, records)
 		})
 	}
@@ -830,10 +820,11 @@ func (s *Store) appendFast(ctx context.Context, a store.Append) ([]store.Record,
 		}
 	} else {
 		query += appendResultSQL(n)
-		err = s.runTx(ctx, func(tx pgx.Tx) error {
-			if err := scan(tx.QueryRow(ctx, query, args...)); err != nil {
-				return err
-			}
+		err = s.runBegunTx(ctx, func(batch *pgx.Batch) {
+			batch.Queue(query, args...)
+		}, func(br pgx.BatchResults, _ int) error {
+			return scan(br.QueryRow())
+		}, func(tx pgx.Tx) error {
 			if err := validate(); err != nil {
 				return err
 			}

@@ -214,8 +214,33 @@ customers, one minute, 20% of the traces sampled) counted the calls under each
 `urdr.command` span: the commands of the notifications, fulfillment and
 payments services, which have no inline callback, sent no BEGIN and no COMMIT
 and made 2 to 3 database calls, while the commands of the services with an inline SQL projection
-(analytics, catalog, cart, inventory, orders, identity) keep BEGIN, the
-batch, the callback and COMMIT and made 5 to 8.
+(analytics, catalog, cart, inventory, orders, identity) kept BEGIN, the
+batch, the callback and COMMIT and made 5 to 8. Every command of those
+services writes a stream its inline projection handles, so choosing the
+callback by stream type changed nothing there.
+
+## BEGIN in the batch of a command with an inline callback
+
+A command with an inline callback sent BEGIN, the batch, the callback's
+statements and COMMIT. BEGIN now travels in the batch, and the callback gets
+a `pgx.Tx` over the open transaction.
+
+One pair of the EC simulator (10 customers, one minute, 20% of the traces
+sampled, both runs without a problem, nothing dropped by otelop), counting
+the calls under the `urdr.command` spans of the services with an inline SQL
+projection:
+
+| Per command | Before | After |
+| --- | --- | --- |
+| Commands sampled | 426 | 762 |
+| Database calls | 6.19 | 5.28 |
+| BEGIN | 1.16 | 0.00 |
+| COMMIT | 0.95 | 1.02 |
+| ROLLBACK | 0.22 | 0.20 |
+
+The simulator's customers act at random, so the two runs differ in their mix
+of commands; the counts per command are the result, and this pair says
+nothing about durations.
 
 ## Reaction steps
 

@@ -75,7 +75,7 @@ func TestAnInlineProjectionSlowsOnlyItsOwnStreams(t *testing.T) {
 	if projected.Load() != 2 {
 		t.Errorf("the projection ran %d times, want 2: once for each deposit to the account", projected.Load())
 	}
-	if without != withInline-2 {
-		t.Errorf("a command on the stream without a projection used %d database calls and one with it %d, want two fewer (BEGIN and COMMIT)", without, withInline)
+	if without != withInline-1 {
+		t.Errorf("a command on the stream without a projection used %d database calls and one with it %d, want one fewer (COMMIT)", without, withInline)
 	}
 }

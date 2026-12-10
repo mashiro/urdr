@@ -617,7 +617,8 @@ func keyedAppend(id string, expected uint64, key string, cases ...string) store.
 
 // A command with a command id sends its key claim, validation, sequence,
 // events, unique claims, views and outcome together. BEGIN and COMMIT travel
-// with them unless an inline callback has to run in between.
+// with them; with an inline callback BEGIN travels with them and COMMIT
+// follows the callback.
 func TestKeyedAppendBoundsDatabaseCalls(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -656,7 +657,7 @@ func TestKeyedAppendBoundsDatabaseCalls(t *testing.T) {
 		}
 		limit := int64(1)
 		if step.inline != nil {
-			limit = 3
+			limit = 2
 		}
 		if got := calls.calls.Load(); got > limit {
 			t.Errorf("%s: %d database calls, want at most %d", step.name, got, limit)
@@ -992,5 +993,156 @@ func TestRejectIsOneDatabaseCall(t *testing.T) {
 	}
 	if got, _, _ := s.Outcome(ctx, "k", 0); string(got.Rejection) != "other" {
 		t.Errorf("outcome after the retention = %q, want the new rejection", got.Rejection)
+	}
+}
+
+// An inline callback gets a pgx.Tx inside the transaction that BEGIN opened
+// in the append's batch.
+func TestInlineCallbackRunsInTheAppendsTransaction(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, calls := tracedStore(t)
+	if _, err := s.Pool().Exec(ctx, `CREATE TABLE notes (id text PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	count := func(query string) (n int) {
+		t.Helper()
+		if err := s.Pool().QueryRow(ctx, query).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// A statement that failed aborts the transaction, even if the callback
+	// hides the error: nothing is stored and the append fails.
+	_, err := s.Append(ctx, keyedAppend("1", 0, "k1", "added"), func(ctx context.Context, tx store.Tx, _ []store.Record) error {
+		_ = tx.Exec(ctx, `INSERT INTO notes VALUES ('a')`)
+		_ = tx.Exec(ctx, `INSERT INTO missing VALUES (1)`)
+		return nil
+	})
+	if !errors.Is(err, pgx.ErrTxCommitRollback) {
+		t.Fatalf("append after a hidden failure = %v, want ErrTxCommitRollback", err)
+	}
+	if n := count(`SELECT (SELECT count(*) FROM urdr_events) + (SELECT count(*) FROM urdr_commands) + (SELECT count(*) FROM notes)`); n != 0 {
+		t.Fatalf("%d rows stored by an aborted append, want none", n)
+	}
+
+	// An error of the callback rolls everything back.
+	failed := errors.New("no")
+	if _, err := s.Append(ctx, keyedAppend("1", 0, "k1", "added"), func(ctx context.Context, tx store.Tx, _ []store.Record) error {
+		if err := tx.Exec(ctx, `INSERT INTO notes VALUES ('a')`); err != nil {
+			return err
+		}
+		return failed
+	}); !errors.Is(err, failed) {
+		t.Fatalf("append = %v, want the callback's error", err)
+	}
+	if n := count(`SELECT (SELECT count(*) FROM urdr_events) + (SELECT count(*) FROM urdr_commands) + (SELECT count(*) FROM notes)`); n != 0 {
+		t.Fatalf("%d rows stored by a failed callback, want none", n)
+	}
+
+	// A nested transaction is a savepoint: rolled back it undoes its own
+	// statements alone, committed it keeps them.
+	calls.calls.Store(0)
+	if _, err := s.Append(ctx, keyedAppend("1", 0, "k1", "added"), func(ctx context.Context, tx store.Tx, _ []store.Record) error {
+		native := postgres.Tx(tx)
+		if _, err := native.Exec(ctx, `INSERT INTO notes VALUES ('outer')`); err != nil {
+			return err
+		}
+		undone, err := native.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		if _, err := undone.Exec(ctx, `INSERT INTO notes VALUES ('undone')`); err != nil {
+			return err
+		}
+		if err := undone.Rollback(ctx); err != nil {
+			return err
+		}
+		if err := undone.Rollback(ctx); !errors.Is(err, pgx.ErrTxClosed) {
+			return fmt.Errorf("second rollback of a nested transaction = %v, want ErrTxClosed", err)
+		}
+		kept, err := native.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		if _, err := kept.Exec(ctx, `INSERT INTO notes VALUES ('kept')`); err != nil {
+			return err
+		}
+		return kept.Commit(ctx)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The batch with BEGIN, four statements and three savepoint commands of
+	// the callback, and COMMIT.
+	if n := calls.calls.Load(); n != 9 {
+		t.Errorf("%d database calls, want 9", n)
+	}
+	var notes []string
+	rows, err := s.Pool().Query(ctx, `SELECT id FROM notes ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if notes, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(notes) != "[kept outer]" || count(`SELECT count(*) FROM urdr_events`) != 1 {
+		t.Errorf("notes = %v with %d events, want [kept outer] with 1", notes, count(`SELECT count(*) FROM urdr_events`))
+	}
+}
+
+// Large objects work in an inline callback's transaction, and a callback
+// that ends the transaction itself fails the append.
+func TestInlineCallbackUsesTheWholeOfPgxTx(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, _ := tracedStore(t)
+	var oid uint32
+	if _, err := s.Append(ctx, keyedAppend("1", 0, "k1", "added"), func(ctx context.Context, tx store.Tx, _ []store.Record) error {
+		native := postgres.Tx(tx)
+		los := native.LargeObjects()
+		var err error
+		if oid, err = los.Create(ctx, 0); err != nil {
+			return err
+		}
+		lo, err := los.Open(ctx, oid, pgx.LargeObjectModeWrite)
+		if err != nil {
+			return err
+		}
+		if _, err := lo.Write([]byte("urdr")); err != nil {
+			return err
+		}
+		var one int
+		if err := native.QueryRow(ctx, `SELECT 1`).Scan(&one); err != nil {
+			return err
+		}
+		return lo.Close()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var data []byte
+	if err := s.Pool().QueryRow(ctx, `SELECT lo_get($1)`, oid).Scan(&data); err != nil || string(data) != "urdr" {
+		t.Fatalf("large object = %q, %v; want urdr", data, err)
+	}
+
+	_, err := s.Append(ctx, keyedAppend("2", 0, "k2", "added"), func(ctx context.Context, tx store.Tx, _ []store.Record) error {
+		native := postgres.Tx(tx)
+		if err := native.Rollback(ctx); err != nil {
+			return err
+		}
+		if _, err := native.Exec(ctx, `SELECT 1`); !errors.Is(err, pgx.ErrTxClosed) {
+			return fmt.Errorf("statement after the rollback = %v, want ErrTxClosed", err)
+		}
+		if err := native.QueryRow(ctx, `SELECT 1`).Scan(new(int)); !errors.Is(err, pgx.ErrTxClosed) {
+			return fmt.Errorf("query after the rollback = %v, want ErrTxClosed", err)
+		}
+		return nil
+	})
+	if !errors.Is(err, pgx.ErrTxClosed) {
+		t.Fatalf("append whose callback rolled back = %v, want ErrTxClosed", err)
+	}
+	var events int
+	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM urdr_events WHERE stream_id = '2'`).Scan(&events); err != nil || events != 0 {
+		t.Fatalf("%d events of the rolled back append, %v; want none", events, err)
 	}
 }
