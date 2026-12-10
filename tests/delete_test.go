@@ -3,6 +3,7 @@ package urdr_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"connectrpc.com/connect/v2"
@@ -116,7 +117,7 @@ func TestSeveralEventsAtOnceToADeletedStreamAreRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(history.Events) != 2 || history.Events[0].Version != 1 || history.Events[1].Version != 2 ||
-		history.Events[0].Key.Shard != history.Events[1].Key.Shard || history.Events[0].Key.Seq >= history.Events[1].Key.Seq {
+		history.Events[0].Key().Shard != history.Events[1].Key().Shard || history.Events[0].Key().Seq >= history.Events[1].Key().Seq {
 		t.Errorf("history = %v, want versions 1 and 2 in order", history.Events)
 	}
 	if err := accounts.Delete(ctx, "1"); err != nil {
@@ -124,4 +125,42 @@ func TestSeveralEventsAtOnceToADeletedStreamAreRefused(t *testing.T) {
 	}
 	_, err = twice.Execute(ctx, depositReq("1", 1))
 	wantCode(t, err, connect.CodeFailedPrecondition)
+}
+
+// A command with an id that the handler rejects answers the same on a
+// deleted stream whether its process reads the stream now, kept it from
+// before the deletion, or kept that it had no events yet.
+func TestARejectionOnAKeptStateOfADeletedStreamIsTheFreshOnes(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	f.migrate(t)
+	kept, empty, fresh := newFixtureFor(f.db, f.another), newFixtureFor(f.db, f.another), newFixtureFor(f.db, f.another)
+	// One process keeps the stream without events, another with one.
+	_, err := empty.withdraw.Execute(ctx, withdrawReq("1", 100))
+	wantCode(t, err, connect.CodeFailedPrecondition)
+	if _, err := f.deposit.Execute(ctx, depositReq("1", 10)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kept.deposit.Execute(ctx, depositReq("1", 10)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.accounts.Delete(ctx, "1"); err != nil {
+		t.Fatal(err)
+	}
+	outcome := func(f *fixture, id string) string {
+		_, err := f.withdraw.Execute(ctx, withID(withdrawReq("1", 100), id))
+		var recorded int
+		if err := f.db.QueryRow(ctx, `SELECT count(*) FROM urdr_commands WHERE key = $1`, "app/"+id).Scan(&recorded); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("%v (recorded %d)", err, recorded)
+	}
+	want := outcome(fresh, "w1")
+	if got := outcome(kept, "w2"); got != want {
+		t.Errorf("on a state kept from before the deletion: %s, want as read now: %s", got, want)
+	}
+	if got := outcome(empty, "w3"); got != want {
+		t.Errorf("on a kept stream without events: %s, want as read now: %s", got, want)
+	}
 }

@@ -135,7 +135,7 @@ timestamp. Never restore individual tables in isolation.
 | `urdr_followers` | Per-shard `seq` for every background view, SQL projection, reactor, and relay |
 | `urdr_paused`, `urdr_failures`, `urdr_skipped` | Reactor pause state, active failures, and skipped events |
 | `urdr_steps` | Recorded step results for in-flight or skipped reactions |
-| `urdr_schedule`, `urdr_timers` | Scheduled commands and per-timer last change `(shard, seq)` |
+| `urdr_schedule`, `urdr_timers` | Scheduled commands (a row with an empty command marks a cancelled timer until the next poll deletes it) and per-timer last change `(shard, seq)` |
 | `urdr_deleted`, `urdr_snapshots` | Deleted stream tombstones and stream snapshots |
 | `urdr_leases`, `urdr_requests`, `urdr_registry` | Ephemeral shard leases, operator requests, and application metadata |
 | Application SQL tables | Custom `SQLProjection` read models |
@@ -192,39 +192,100 @@ If you restore to a point in time before recent commits:
 
 Single-stream appends without a command outcome, unique claims, or an inline
 callback combine event writes and independent single-row view upserts or deletes
-in one SQL statement. BEGIN SERIALIZABLE, that statement, and COMMIT travel in
-one pgx batch. View mutations are conditional on a successful append, and no
-success or notification is returned before the commit result has been read.
-A failed batch is drained and its aborted transaction rolled back before its
-connection returns to the pool. Successful batches need no cleanup query.
+in one SQL statement. That statement travels in one pgx batch that names
+SERIALIZABLE and has neither BEGIN nor COMMIT: PostgreSQL runs the statements
+of such a batch as one transaction, commits it after the last, and rolls it
+back itself when one fails. View mutations are conditional on a successful
+append, and no success or notification is returned before the commit result
+has been read. A failed batch is drained before its connection returns to the
+pool, and needs no ROLLBACK; neither does a successful one.
 Repeated mutations of one view table and multi-row upserts use the ordered
 transaction path. A new prepared statement can require additional protocol
 synchronization; one batch is not a promise of one network round trip for an
 entire command, which may also load state or check an outcome.
-Every other single-stream append (a command id, unique claims, or an inline
-callback) sends its command-id claim, stream validation, shard sequence, stream
-row, events, unique claims, precomputed view writes and outcome as one pgx batch
-after BEGIN. The inline callback's own statements and COMMIT follow, so such a
-command costs BEGIN, one batch, the callback's SQL and COMMIT. The statements
+Every other append (a command id, unique claims, an inline callback, or two
+streams) sends its command-id claim, stream validation, shard sequences, stream
+rows, events, unique claims, precomputed view writes and outcome as one pgx
+batch, which is its own transaction like the one above: the append is one
+round trip, and a refused one (a stale version, a command id that is taken)
+costs no ROLLBACK. A command has an inline callback
+when an inline SQL projection or inline `View` handles events of its stream
+type (or it runs with `ExecuteWith`), not merely because the application
+registers one for another stream type. The callback runs before the append
+is sent, and what it executes through `tx.Exec` travels in the same batch,
+after a statement that fails in a refused append: still one round trip,
+however many statements the callback executes, and nothing of a refused
+append's callback is executed. The callback is given the events as they
+will be stored, with the time they are recorded at, which is why that time
+is the appending process's clock and not PostgreSQL's; processes whose
+clocks differ can record a stream's later event with an earlier time. Beside
+it PostgreSQL keeps its own clock at the append (`urdr_events.stored_at`),
+which orders what must not depend on the processes' clocks: a timer's changes
+by events of different shards. The events have no keys yet. A handler that asks for one (`Envelope.Key`) is
+called again in the append's transaction, once the events are stored, and
+its stream type's commands call their handlers only there from then on:
+BEGIN SERIALIZABLE travels with the append, and what the callback executes
+with COMMIT, two round trips. A read through `tx`, or `postgres.Tx(tx)`,
+sends the append at that moment, with BEGIN SERIALIZABLE, and the callback
+goes on in its transaction, each read a round trip of its own, COMMIT
+another; the callback of an append that turns out refused there runs on in
+a transaction that rolls back. A command sent again whose batch carries a
+callback's statements is refused by a statement that fails, which
+PostgreSQL's log records (`urdr: a refused command rolls back`); it is not
+a fault. A callback may therefore run more than once
+for a command, and for a command that is refused: it must act only through
+`tx`. A statement that fails is reported when it is sent, after the
+callback returned, and fails the command, with
+`AlreadyExists` for a unique violation. The callback's `postgres.Tx(tx)` is
+a `pgx.Tx` over that open transaction; once a callback has taken it, each
+statement is a round trip, also those it executes through `tx` afterwards.
+The statements of `ExecuteWith`'s function are sent as it executes them, so
+that a failure of one is the function's and is returned as it is. A command on two streams
+is such a batch too: the statements of its second stream do nothing unless
+the first stream was accepted, its stream rows are written in the order of
+the streams' types and ids, and its sequences are assigned in the order of
+the shards. The statements
 are sent before the first answer arrives: a refused command id, a deleted
 stream or a stale version is reported from its own statement's result, and the
-rollback discards whatever the later statements did. The validation statement
-also records its verdict in a transaction-local setting (`urdr.append`), and
-the statements that assign the sequence, write the events, change unique
-claims and write views do nothing unless it is `true`. A stale command
+rollback discards whatever the later statements did. A batch commits when
+its last statement is done, so a last statement fails for a refused command
+and PostgreSQL rolls the batch back; the server log then has one `invalid input syntax for type
+integer: "urdr: a refused command rolls back (false)"` error for each
+stale or deleted-stream command on that path, beside the
+serialization failures it already logs. A command whose id was taken wrote
+nothing, so its batch commits and nothing is logged for it; a command that took a stream another
+process wrote for a new one is such a stale command. The claim and the validation statement
+record their verdict in transaction-local settings (`urdr.claim`,
+`urdr.append`), and the statements that assign the sequence, write the events,
+change unique claims and write views do nothing unless the command may write.
+A refused command
 therefore does not queue behind the writers of its shard counter, its view
 rows or the unique values it names before it is refused; without the gate,
 commands racing on one stream waited for locks they would only roll back.
-Claiming a stream as new still locks the stream's row when it exists. The
-verdict travels in a setting because reading the stream row a second time can
-take a predicate lock on the whole stream table. The event statement's
+The validation statement of a command with events is the write of the
+stream's row: an upsert through the primary key that moves the row from the
+expected version to the new one, and so locks the row. It reads no row of
+`urdr_streams`. PostgreSQL scans a table of few streams from end to end once
+it has statistics, and under SERIALIZABLE such a read locks the whole table,
+so that appends to different streams failed each other with SQLSTATE 40001;
+with few streams and many writers a command could use up its twenty attempts.
+The verdict travels in a setting for the same reason. The event statement's
 text does not depend on the number of events, so it is prepared once per
 connection. A command that decides no event still records its outcome in that
-batch. Commands on two streams keep the ordered statement-by-statement path.
-Both paths claim new stream rows by primary key before appending their events,
-instead of reading absent stream keys; two-stream claims follow stream type/id
-order. Zero-event commands do not create stream rows, and failed commands roll
-back their stream claims with the rest of the transaction.
+batch.
+A reaction's step and a rejected command's outcome are each recorded by
+one statement in its own implicit transaction; the primary key decides
+between two writers.
+Every path writes the stream rows of a command with events that way, before
+it assigns sequences; a command on two streams writes them in stream type/id
+order. Zero-event commands read the version and do not create stream rows,
+and refused commands roll back their stream rows with the rest of the
+transaction. A command without an id, uniques or an inline callback is one
+statement, a batch of its own; when it expects events of a stream
+that has no row, the statement fails so that nothing commits, and the server
+log has an `invalid input syntax for type integer: "urdr: the expected stream
+has no events (true)"` error. The engine does not send such a command: it
+expects the version it loaded, or no events of a stream it takes for new.
 
 
 Background projections claim their checkpoint through a primary-key upsert and
@@ -242,6 +303,62 @@ paths retain SERIALIZABLE isolation and retry complete transactions on SQLSTATE
 not acquire a table-wide predicate lock if PostgreSQL favors a sequential scan after
 `ANALYZE`. Logical shards still share the primary's CPU, storage, and WAL;
 additional application processes are not additional database write capacity.
+
+Every transaction of the store sets `enable_seqscan` to `off` for itself, in
+the round trip of its first statements. PostgreSQL scans a table of few rows from
+end to end even to change one row by key, and under SERIALIZABLE such a scan
+locks all of the table, so that transactions changing different rows fail
+each other with SQLSTATE 40001: urdr's own small tables (the cleanup of
+`urdr_steps`), and those an application writes in an inline callback or a
+projection (`UPDATE carts ... WHERE cart_id = $1`). With the setting
+PostgreSQL uses an index where one serves; a statement that no index serves
+still scans, and still locks the table. A scan of an index locks the page of
+the index it reads, not the row: transactions that change different rows of
+a small table still fail each other when one of them adds an entry to that
+page, which an update does when it changes an indexed column or finds no
+room for the new version of the row on the row's page. A lower `fillfactor`
+on such a table leaves room for more versions and so delays this; the
+transactions that still fail are run again. The setting does not reach
+statements outside the store's transactions, such as queries on the pool.
+
+A background projection's round sends BEGIN SERIALIZABLE with its read (the
+projection's version when it has one, and the event range) as one batch; what
+the projection writes, the checkpoint statement and COMMIT follow. A round
+that finds nothing is that batch and a ROLLBACK.
+
+A reactor's round reads whether the reactor is paused, its position and the
+events after it as one batch outside a transaction. For the events a reaction
+finished, the progress transaction is one round trip, a batch without BEGIN
+or COMMIT: the new position, what the reaction writes (timer changes, step
+cleanup, a skipped event), the failure cleanup and the pause check travel
+together. The reaction gives those statements before they are sent and reads
+nothing through them (`store.Writer`). The position statement moves the
+position row through its primary key only from the position the round read,
+without reading it, so that the rounds of other shards do not conflict on a
+small `urdr_followers` table. At another position it fails, so that
+PostgreSQL skips the statements behind it and rolls the batch back: a round whose
+position another process moved, or a reset took away, commits nothing, and
+the server log has an `invalid input syntax for type integer: "urdr: another
+process recorded the progress of the reactor (false)"` error for it. The round's position is the
+one it read, not one told from its events: the sequences of a deleted
+stream are missing from a shard, and a reactor that reaches them passes
+them.
+
+A reaction's timer change is one statement that reads nothing: an upsert of
+the timer's row in `urdr_timers`, which a change older than the row's does
+not pass, and with it an upsert of the timer's one row in `urdr_schedule`
+(schema version 6 adds the unique index `urdr_schedule_one_per_timer` and
+the columns `scheduled` and `was_scheduled` of `urdr_timers`; `Migrate`
+upgrades version 5 in place). The rounds of other shards that change other
+timers therefore do not conflict on small tables. A cancellation does not
+delete the row, which would be a read: it overwrites a scheduled timer's row
+with one that has an empty command and is due at once, and the next poll for
+due commands deletes it. Such rows are not listed as scheduled commands and
+not counted as overdue. A cancellation of a timer that has no schedule
+writes no row. When a reaction that runs again schedules a timer under the
+key an earlier run gave another timer, the transaction fails on the
+schedule's primary key and runs once more, deleting the other timer's row
+first.
 
 ### Worker membership and local scale-out
 
@@ -274,6 +391,10 @@ Projection round attributes `urdr.tx.attempt` (one-based) and
 `urdr.tx.elapsed_ms` include the transaction's earlier attempts and retry waits.
 A short successful span with a large cumulative duration indicates retry cost;
 inspect failed attempts before increasing worker counts.
+A command span has `urdr.turn.wait_ms` when the command waited for another
+command of the same process on its stream; a large value means the stream
+receives more commands than it can take one after another, which more
+processes or connections do not change.
 Client batch spans are not server-side SQL operator timings. Use traces and PostgreSQL query plans to distinguish waiting, transaction cost,
 and contention. Existing admin,
 resume/retry/rebuild and typed-view APIs continue to use the same checkpoints.

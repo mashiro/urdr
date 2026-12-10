@@ -92,7 +92,8 @@ type Views interface {
 	// for view, or (0, false, nil) when none is recorded yet.
 	ActiveViewVersion(ctx context.Context, view string) (int64, bool, error)
 
-	// ActivateView atomically sets the active version serving queries for view.
+	// ActivateView atomically sets the active version serving queries for
+	// view, unless a newer version is active already.
 	ActivateView(ctx context.Context, view string, version int64) error
 
 	// GetView reads one row by key from view (using the active version when

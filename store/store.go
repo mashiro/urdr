@@ -86,16 +86,25 @@ type Events interface {
 	// upTo (0 for any).
 	LoadSnapshot(ctx context.Context, stream StreamRef, stateVersion string, upTo uint64) (Snapshot, bool, error)
 
-	// SaveSnapshot stores a stream's snapshot unless a newer version is
-	// already stored for stateVersion.
-	SaveSnapshot(ctx context.Context, stream StreamRef, stateVersion string, s Snapshot) error
-
 	// Append executes a command atomically in one SERIALIZABLE transaction:
 	// refuses deleted streams (ErrDeleted), checks/reserves command id
-	// (ErrDuplicateCommand), checks expected stream versions
+	// (ErrDuplicateCommand, as a *DuplicateCommandError when the store has
+	// the recorded outcome at hand), checks expected stream versions
 	// (ErrVersionConflict), increments shard sequence(s), inserts events,
-	// applies a.Uniques and a.Views, calls inline if non-nil, and records
-	// a.Outcome. Returns the appended records in write order.
+	// applies a.Uniques and a.Views, stores a.Snapshots, calls inline if
+	// non-nil, and records a.Outcome. Returns the appended records in write
+	// order.
+	//
+	// A store may call inline before the append is confirmed, so that what
+	// inline executes travels with the append: the records then are as they
+	// will be stored but for their sequences (Seq is 0), and an inline that
+	// needs those returns ErrUnconfirmed to be called again with them. An
+	// append without an event has no record to tell it by: inline is called
+	// for it only once it is confirmed.
+	// Whenever inline is called, what it executes through its Tx is stored
+	// with the events or not at all, and its reads are answered in the
+	// append's transaction. inline may be called more than once, and for an
+	// append that is refused.
 	Append(ctx context.Context, a Append, inline func(context.Context, Tx, []Record) error) ([]Record, error)
 
 	// Delete atomically deletes a stream's events, snapshots, unique claims,
@@ -105,8 +114,12 @@ type Events interface {
 	Delete(ctx context.Context, stream StreamRef, followers []string) error
 
 	// Reject records a rejected command's outcome (ErrDuplicateCommand if the
-	// key is already recorded within retention).
-	Reject(ctx context.Context, o Outcome, retention time.Duration) error
+	// key is already recorded within retention, as a *DuplicateCommandError
+	// when the store has the recorded outcome at hand). With at it records
+	// the outcome only while each of those streams is at its version, the
+	// state the command was rejected on, and returns ErrVersionConflict for
+	// a key that is free otherwise.
+	Reject(ctx context.Context, o Outcome, at []StreamVersion, retention time.Duration) error
 
 	// Outcome returns the recorded outcome for key, ignoring entries older
 	// than retention (0 keeps forever).
@@ -128,7 +141,7 @@ type Log interface {
 
 	// ReadAfter reads up to limit events across shards (all shards when empty)
 	// after cursor, preserving sequence order within every shard and returning
-	// the updated cursor. Shard heads are merged by (RecordedAt, Shard); wall
+	// the updated cursor. Shard heads are merged by (StoredAt, Shard); wall
 	// time is not a global order and never overrides per-shard sequence order. Returns ErrUnknownPosition if cursor names a seq ahead
 	// of a shard's head.
 	ReadAfter(ctx context.Context, cursor Cursor, shards []int16, limit int) (records []Record, next Cursor, err error)
@@ -211,8 +224,8 @@ type Followers interface {
 	// Progress reports aggregate progress across all shards for name.
 	Progress(ctx context.Context, name string) (Progress, error)
 
-	// Skip records, inside tx, an event a follower gave up on.
-	Skip(ctx context.Context, tx Tx, name string, key EventKey, reason string) error
+	// Skip records, with the statements of tx, an event a follower gave up on.
+	Skip(ctx context.Context, tx Writer, name string, key EventKey, reason string) error
 
 	// Skipped returns all events name gave up on, ordered by RecordedAt then key.
 	Skipped(ctx context.Context, name string) ([]Skipped, error)
@@ -246,7 +259,7 @@ type Followers interface {
 type Steps interface {
 	Steps(ctx context.Context, reactor string, key EventKey) ([]Step, error)
 	RecordStep(ctx context.Context, s Step) (Step, error)
-	ForgetSteps(ctx context.Context, tx Tx, reactor string, key EventKey) error
+	ForgetSteps(ctx context.Context, tx Writer, reactor string, key EventKey) error
 }
 
 // Rebuild tracks projection/view schema versions and resets or replays them.
@@ -274,7 +287,7 @@ type Overview interface {
 // Timers stores scheduled commands and reactor timers.
 type Timers interface {
 	Schedule(ctx context.Context, s Scheduled) error
-	ChangeTimer(ctx context.Context, tx Tx, c TimerChange) error
+	ChangeTimer(ctx context.Context, tx Writer, c TimerChange) error
 	Due(ctx context.Context, limit int) (due []Scheduled, next time.Duration, err error)
 	Done(ctx context.Context, s Scheduled) error
 	PutOff(ctx context.Context, s Scheduled) error
@@ -308,11 +321,14 @@ const RecordTimeout = 5 * time.Second
 // AdvanceFunc applies a shard batch inside AdvanceShard's transaction.
 type AdvanceFunc func(ctx context.Context, tx Tx, records []Record, version *ProjectionVersion) error
 
-// ReactFunc reacts to a shard batch outside a write transaction.
-type ReactFunc func(ctx context.Context, records []Record) (done int, write func(context.Context, Tx) error, err error)
+// ReactFunc reacts to a shard batch outside a write transaction. write gives
+// the statements to record with the progress; it may be called before the
+// store knows that the progress is still the reaction's to record, and again
+// when the transaction is run again.
+type ReactFunc func(ctx context.Context, records []Record) (done int, write func(context.Context, Writer) error, err error)
 
 // RetryFunc retries a skipped event outside a write transaction.
-type RetryFunc func(ctx context.Context, r Record) (write func(context.Context, Tx) error, err error)
+type RetryFunc func(ctx context.Context, r Record) (write func(context.Context, Writer) error, err error)
 
 // ProjectionVersion records a projection's schema version and DDL digest.
 type ProjectionVersion struct {
@@ -454,12 +470,13 @@ func ParseTimer(name string) (reactor, command, id string, ok bool) {
 var timerEscaper = strings.NewReplacer("%", "%25", "/", "%2F")
 
 // TimerChange schedules or cancels a reactor timer ordered by the event
-// that triggered it.
+// that triggered it: by Key among the events of one shard, and by StoredAt,
+// the event's, among those of different shards.
 type TimerChange struct {
-	Timer      string
-	Key        EventKey
-	RecordedAt time.Time
-	Schedule   *Scheduled
+	Timer    string
+	Key      EventKey
+	StoredAt time.Time
+	Schedule *Scheduled
 }
 
 // ScheduleFilter selects scheduled commands.
@@ -596,12 +613,19 @@ func (s StreamRef) String() string { return s.Type + "-" + s.ID }
 // Record is a stored event in the sharded log.
 type Record struct {
 	// Source is populated when a record crosses a database boundary.
-	Source       string
-	Stream       StreamRef
-	Version      uint64
-	Shard        int16
-	Seq          uint64
-	RecordedAt   time.Time
+	Source  string
+	Stream  StreamRef
+	Version uint64
+	Shard   int16
+	Seq     uint64
+	// RecordedAt is the time of the event, by the clock of the process that
+	// appended it.
+	RecordedAt time.Time
+	// StoredAt is the store's clock at the append, set on a record read from
+	// the log. An event appended after another was stored has a later
+	// StoredAt whichever processes appended them, which RecordedAt does not
+	// promise: it orders the events of different shards.
+	StoredAt     time.Time
 	Data         []byte
 	Case         string
 	TraceContext string
@@ -624,13 +648,24 @@ type NewEvent struct {
 
 // Append is what a command appends atomically.
 type Append struct {
-	Writes       []Write
-	Uniques      []UniqueOp
-	Views        []ViewMutation
+	Writes  []Write
+	Uniques []UniqueOp
+	Views   []ViewMutation
+	// Snapshots are stored with the events, each unless a newer version is
+	// already stored for its StateVersion, or
+	// not at all.
+	Snapshots    []SnapshotWrite
 	Outcome      *Outcome
 	Retention    time.Duration
 	TraceContext string
 	Metadata     Metadata
+}
+
+// SnapshotWrite is a snapshot an append stores with its events.
+type SnapshotWrite struct {
+	Stream       StreamRef
+	StateVersion string
+	Snapshot     Snapshot
 }
 
 // Write is what a command appends to one stream.
@@ -658,7 +693,11 @@ type Outcome struct {
 }
 
 var (
-	ErrVersionConflict  = errors.New("urdr: the stream has moved on")
+	ErrVersionConflict = errors.New("urdr: the stream has moved on")
+	// ErrUnconfirmed is what an inline callback returns when it was called
+	// before its append is confirmed and needs the records' sequences: it is
+	// then called again, once the append is confirmed.
+	ErrUnconfirmed      = errors.New("urdr: the append is not confirmed yet")
 	ErrDuplicateCommand = errors.New("urdr: the command's key is already recorded")
 	ErrUnknownPosition  = errors.New("urdr: no event has the key")
 	ErrDeleted          = errors.New("urdr: the stream was deleted")
@@ -671,6 +710,16 @@ var (
 	ErrNotPending       = errors.New("urdr: the request is not pending")
 	ErrNotScheduled     = errors.New("urdr: no command is scheduled with the key")
 )
+
+// DuplicateCommandError is ErrDuplicateCommand together with the outcome
+// recorded under the command's key, from a store that read it while it
+// refused the command: the caller needs no call to Outcome.
+type DuplicateCommandError struct{ Outcome Outcome }
+
+func (*DuplicateCommandError) Error() string { return ErrDuplicateCommand.Error() }
+
+// Is reports that the error is ErrDuplicateCommand.
+func (*DuplicateCommandError) Is(target error) bool { return target == ErrDuplicateCommand }
 
 // Worker is a live follower process and the groups it temporarily cannot serve.
 type Worker struct {

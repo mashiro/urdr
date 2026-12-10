@@ -676,7 +676,7 @@ func Project[S State[S, E], E, V proto.Message](
 		if err != nil {
 			return err
 		}
-		return fn(ctx, w, envelope(r, ev))
+		return fn(ctx, w, envelopeIn(ctx, r, ev))
 	})
 }
 
@@ -736,6 +736,8 @@ func (v *View[V]) migrate(ctx context.Context) error {
 	}
 	return nil
 }
+
+func (v *View[V]) handles(streamType string) bool { return len(v.handlers[streamType]) > 0 }
 
 func (v *View[V]) applyRecords(ctx context.Context, tx store.Tx, records []store.Record) error {
 	var w ViewTx[V]
@@ -1030,6 +1032,8 @@ type managedView interface {
 
 type inlineViewRunner interface {
 	applyRecords(ctx context.Context, tx store.Tx, records []store.Record) error
+	// handles reports whether the view projects events of the stream type.
+	handles(streamType string) bool
 }
 
 type bgViewRunner interface {
@@ -1043,8 +1047,9 @@ type bgViewRunner interface {
 	skipFailed(ctx context.Context, key store.EventKey, actor string) error
 }
 
-// Awaiter is implemented by background Views (*View[V]) and background SQL
-// projections (*Background) for read-your-writes queries.
+// Awaiter is implemented by background Views (*View[V]), background SQL
+// projections (*Background) and reactors (*Reactor) for queries that read
+// what a command's events led to.
 type Awaiter interface {
 	Await(ctx context.Context, token string) error
 }

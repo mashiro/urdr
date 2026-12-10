@@ -177,7 +177,7 @@ func insertLedger(ctx context.Context, tx store.Tx, es []urdr.Envelope[*testv1.A
 	var args []any
 	for i, e := range es {
 		values = append(values, fmt.Sprintf("($%d, $%d, $%d, $%d, $%d)", 5*i+1, 5*i+2, 5*i+3, 5*i+4, 5*i+5))
-		args = append(args, e.Key.String(), e.ID, e.Version, e.Event.GetDeposited().GetAmount(), e.RecordedAt)
+		args = append(args, e.Key().String(), e.ID, e.Version, e.Event.GetDeposited().GetAmount(), e.RecordedAt)
 	}
 	return tx.Exec(ctx, `INSERT INTO ledger (event_key, account_id, version, amount, recorded_at) VALUES `+strings.Join(values, ", "), args...)
 }

@@ -106,12 +106,14 @@ func (s *Store) ActiveViewVersion(ctx context.Context, view string) (int64, bool
 	return ver, true, nil
 }
 
-// ActivateView atomically sets urdr_views.active_version = version.
+// ActivateView sets urdr_views.active_version to version unless a newer
+// version is active already.
 func (s *Store) ActivateView(ctx context.Context, view string, version int64) error {
 	return s.runTx(ctx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
 			INSERT INTO urdr_views (name, active_version, updated_at)
-			VALUES ($1, $2, now()) ON CONFLICT (name) DO UPDATE SET active_version = EXCLUDED.active_version, updated_at = EXCLUDED.updated_at `,
+			VALUES ($1, $2, now()) ON CONFLICT (name) DO UPDATE SET active_version = EXCLUDED.active_version, updated_at = EXCLUDED.updated_at
+			WHERE urdr_views.active_version < EXCLUDED.active_version`,
 			view, version,
 		)
 		return err
@@ -171,8 +173,14 @@ func (s *Store) GetViewsTx(ctx context.Context, tx store.Tx, view string, versio
 	if len(keys) == 0 {
 		return map[string][]byte{}, nil
 	}
-	ptx := Tx(tx)
-	if ptx == nil {
+	var ptx pgx.Tx
+	if kept, ok := tx.(*inlineTx); ok {
+		// Not through Tx: the writes that follow the read are kept too.
+		if err := kept.flush(ctx); err != nil {
+			return nil, err
+		}
+		ptx = kept.tx
+	} else if ptx = Tx(tx); ptx == nil {
 		return nil, errors.New("postgres: GetViewsTx requires a postgres transaction")
 	}
 	tbl := viewTableName(view, version)
@@ -200,6 +208,10 @@ func readViewRows(rows pgx.Rows) (map[string][]byte, error) {
 // ApplyViewsTx writes batched upserts and deletes inside tx.
 func (s *Store) ApplyViewsTx(ctx context.Context, tx store.Tx, mutations []store.ViewMutation) error {
 	if len(mutations) == 0 {
+		return nil
+	}
+	if kept, ok := tx.(*inlineTx); ok && !kept.direct && kept.failed == nil {
+		queueViews(&kept.batch, mutations, "")
 		return nil
 	}
 	ptx := Tx(tx)

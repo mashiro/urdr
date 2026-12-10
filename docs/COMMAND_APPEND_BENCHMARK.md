@@ -162,3 +162,824 @@ the event, unique and view statements through a transaction-local setting.
 `TestStaleAppendWaitsForNoLock` holds a shard counter, the view rows and the
 unique values locked and requires a stale command to be refused without
 waiting; it timed out before each gate was added.
+
+## BEGIN and COMMIT in the batch
+
+A later change sends BEGIN and COMMIT in the same batch when the command has
+no inline callback, which is the path of the cart example and of an
+application whose read models are typed views. Two alternating pairs of
+`mise run load -e COMMAND_IDS=1 -e VUS=1,8,32 -e DURATION=20s` with 5% of the
+traces sampled; no request failed and otelop dropped nothing.
+
+| otelop, `AddItem` command span | Before | After |
+| --- | --- | --- |
+| Database calls per command | 4.33, 4.31 | 2.15, 2.15 |
+| Span p50 | 3.44, 3.46 ms | 2.31, 2.98 ms |
+| Span p95 | 14.3, 18.9 ms | 13.0, 14.3 ms |
+| ROLLBACK per command | 0.11, 0.10 | 0.07, 0.07 |
+
+| k6, `AddItem` | Before | After |
+| --- | --- | --- |
+| p50, 1 VU | 0.91, 1.06 ms | 0.65, 0.70 ms |
+| p50, 8 VUs | 2.06, 2.39 ms | 1.76, 1.95 ms |
+| p50, 32 VUs | 4.96, 7.25 ms | 5.07, 5.51 ms |
+| Throughput, 32 VUs | 1071, 730 req/s | 774, 745 req/s |
+
+The two calls left are the outcome lookup before the command and the batch.
+The host was busy during these runs (load average 7 to 12 on 8 cores) and the
+reads the change does not touch moved as much between runs as the commands
+did: `GetCart` p95 at 32 VUs was 2.6 and 4.5 ms before, 4.2 and 4.5 ms after.
+The call count and the span and 1 VU latencies are the result; the throughput
+at 8 and 32 VUs shows no difference that this measurement can separate from
+the host. In those runs the throughput at 8 VUs fell and the `GetTotals` p50
+rose in run order (750, 613, 653, 544 req/s; 6.3, 7.4, 7.1, 8.4 ms; before,
+after, before, after) as the load average rose. One later run of the changed
+code reached 834 req/s with a `GetTotals` p50 of 6.3 ms, matching the best
+figures before the change, so no cost is shown. The run before the change
+paired with it was discarded: it made the same 4.3 calls per command with the
+same share of rollbacks, but every statement took about three times as long
+(96 req/s), so the host was disturbed.
+
+`mise run crash` on the commit before these changes and on the changed code,
+back to back, passed both times: 5,669 and 7,296 commands sent in the 50
+rounds, and afterwards the commands sent again and the mailer's backlog took
+71 and 87 seconds, about 80 and 84 commands per second.
+
+The contention benchmarks (`one-stream-parallel`,
+`one-stream-view-parallel`, two alternating pairs of three runs) stayed within
+their run-to-run spread, 2.2 to 2.6 ms per operation before and after.
+
+In the EC example it depends on the service. Four simulator runs (10
+customers, one minute, 20% of the traces sampled) counted the calls under each
+`urdr.command` span: the commands of the notifications, fulfillment and
+payments services, which have no inline callback, sent no BEGIN and no COMMIT
+and made 2 to 3 database calls, while the commands of the services with an inline SQL projection
+(analytics, catalog, cart, inventory, orders, identity) kept BEGIN, the
+batch, the callback and COMMIT and made 5 to 8. Every command of those
+services writes a stream its inline projection handles, so choosing the
+callback by stream type changed nothing there.
+
+## BEGIN in the batch of a command with an inline callback
+
+A command with an inline callback sent BEGIN, the batch, the callback's
+statements and COMMIT. BEGIN now travels in the batch, and the callback gets
+a `pgx.Tx` over the open transaction.
+
+One pair of the EC simulator (10 customers, one minute, 20% of the traces
+sampled, both runs without a problem, nothing dropped by otelop), counting
+the calls under the `urdr.command` spans of the services with an inline SQL
+projection:
+
+| Per command | Before | After |
+| --- | --- | --- |
+| Commands sampled | 426 | 762 |
+| Database calls | 6.19 | 5.28 |
+| BEGIN | 1.16 | 0.00 |
+| COMMIT | 0.95 | 1.02 |
+| ROLLBACK | 0.22 | 0.20 |
+
+The simulator's customers act at random, so the two runs differ in their mix
+of commands; the counts per command are the result, and this pair says
+nothing about durations.
+
+For the durations, `BenchmarkExecute` (its commands have an inline SQL
+projection), two alternating pairs of three runs of two seconds, median of
+each run set, on a host with a load average of 8 to 10:
+
+| ms per command | Before | After |
+| --- | --- | --- |
+| `existing-stream` | 1.86, 1.59 | 1.41, 1.42 |
+| `new-stream` | 1.90, 1.71 | 1.85, 1.64 |
+| `parallel` | 0.66, 0.86 | 0.58, 1.03 |
+| `one-stream-parallel` | 3.26, 2.90 | 2.22, 5.72 |
+| `one-stream-view-parallel` | 3.17, 4.13 | 3.75, 5.19 |
+
+The commands run one after another got faster; the parallel cases moved
+more between the two runs of one side than between the sides.
+
+## Reaction steps
+
+`RecordStep` was a transaction of its own (BEGIN, INSERT, COMMIT) and is now
+one statement. Two alternating pairs of the EC simulator (10 customers, one
+minute, 20% of the traces sampled), counting the database calls under each
+`urdr.react` span outside the commands it sends:
+
+| otelop | Before | After |
+| --- | --- | --- |
+| Database calls per reaction | 3.22, 3.27 | 1.46, 1.42 |
+
+Every run ended with the simulator's checks passing. The span times of these
+runs do not support a claim: the host's load average was between 11 and 36,
+and a read the change does not touch (`SearchProducts`, p50 47 and 13 ms
+before, 15 and 28 ms after) moved as much as the reactions did.
+
+## Rounds of reactors and background projections
+
+A reactor's round with one event made eight database calls beside the
+reaction's own: the pause and position read, the event read, BEGIN, the
+position check, the new position, the failure cleanup, the pause check and
+COMMIT. It now makes four: the reads as one batch, BEGIN with the position
+check, the three progress statements as one batch, and COMMIT. A background
+projection's round sent BEGIN, its version read when it has one, the event
+read, the checkpoint and COMMIT; BEGIN and the reads are now one batch.
+
+A test on `store/postgres` ran a command, awaited a reactor that sends one
+command for its event (`Reactor.Await`), and ran that command directly, 200
+times one after another on a host with a load average of 7 to 9:
+
+| ms | Before (one run) | After (three runs) |
+| --- | --- | --- |
+| Awaiting the reactor, p50 | 6.8 | 5.0, 5.9, 4.1 |
+| Awaiting the reactor, p95 | 19.8 | 11.9, 15.9, 8.4 |
+| The command sent directly, p50 | 1.3 | 1.2, 1.6, 1.0 |
+
+The wait for a reactor is still several times a direct command, so a handler
+that must answer fast keeps calling directly, as the EC example's checkout
+does, and leaves the reactor as the durable path. `mise run crash` passed on
+the changed code (6,181 commands sent in 50 rounds).
+
+## Reactor rounds that conflicted with each other
+
+The progress transaction read the reactor's position with a SELECT. On a
+small `urdr_followers` table that read can take a SERIALIZABLE predicate lock
+on the whole table, so the rounds of other shards, which write their own
+rows there, failed with SQLSTATE 40001 and ran again. The position is now
+claimed through its primary key, like a background projection's checkpoint.
+
+A test runs 400 rounds of one reactor on 64 shards at once: 48 transactions
+rolled back before, none after (three runs). In the EC simulator (10
+customers, one minute, 20% of the traces sampled, one run each, both without
+a problem), counting the calls under the `urdr.advance` spans:
+
+| Per round | Before | After |
+| --- | --- | --- |
+| Rounds sampled | 1,854 | 1,850 |
+| Database calls | 6.47 | 4.83 |
+| ROLLBACK | 0.49 | 0.13 |
+
+The rollbacks left are those of rounds that change a timer: 400 rounds that
+each schedule a timer of their own roll back about 600 times, because
+`ChangeTimer` reads `urdr_timers` and deletes from `urdr_schedule` by timer
+name, and both reads conflict with the other rounds' writes.
+
+
+## Appends that conflicted on a small stream table
+
+An append read its stream's version from `urdr_streams` before it wrote the
+row. Once PostgreSQL has statistics of a table of few streams it scans the
+table from end to end, and under SERIALIZABLE that read locks the whole
+table, so appends to different streams failed each other with SQLSTATE 40001
+and ran again. An append with events now checks the version by writing the
+row: an upsert through the primary key that moves the row from the expected
+version to the new one, which reads no row. Every path does (a command
+alone, with an id, with an inline callback, on two streams).
+
+A test appends 400 times to eight streams from eight goroutines, each stream
+on a shard of its own, before and after `ANALYZE`. Without statistics no
+transaction rolled back either way. With them:
+
+| Rolled back, of 400 appends | Before | After |
+| --- | --- | --- |
+| Alone | 106 | 0 |
+| With a command id | 114 | 0 |
+| With an inline callback | 56 | 0 |
+| On two streams | 89 | 0 |
+
+`mise run crash` found it. It has a handful of accounts, and after the
+change of the section above its reactor's rounds no longer rolled each other
+back, so more of them ran at once, each appending to one of those accounts.
+A command sent again then lost twenty attempts in a row and failed with an
+internal error in 5 of 14 runs of that commit (0 of 9 on the three commits
+before it; `mise run check` does not run the crash test). With the stream
+row written instead of read, 8 of 8 runs pass, and the commands that gave up
+during the load went from 4 to 5% of those sent to 1.3 to 1.6%.
+
+Go benchmarks, two alternating rounds of three runs, and for the first two
+cases two more rounds of five (ms per operation, medians):
+
+| Case | Before | After |
+| --- | --- | --- |
+| `new-stream` | 1.64, 1.62, 1.44, 1.67 | 1.57, 1.63, 1.58, 1.53 |
+| `existing-stream` | 1.49, 1.53, 1.48, 1.55 | 1.42, 1.93, 1.50, 1.46 |
+| `stream-view` | 1.09, 1.13 | 1.16, 1.09 |
+| `parallel` | 0.68, 0.73 | 0.66, 0.69 |
+| `one-stream-view-parallel` | 3.19, 3.40 (gave up 0.35, 0.33) | 3.34, 3.14 (gave up 0.24, 0.24) |
+| `one-stream-parallel` | 2.47, 2.58 (gave up 0.31, 0.30) | 1.88, 1.87 (gave up 0.07, 0.06) |
+
+The single-goroutine cases and `parallel`, whose streams are many, show no
+difference beyond the noise of the machine (the 1.93 followed a slow run of
+the case before it and did not repeat). Commands racing on one stream now
+wait for the stream's row instead of failing later on the shard's sequence,
+and fewer of them give up.
+
+A command that waited for another writer of its stream fails with SQLSTATE
+40001 when that writer commits, runs again after the store's pause and is
+then refused for its version. Refusing it at the first failure, without the
+second run, was measured and dropped: the pause is what spreads the racing
+commands out. In `one-stream-parallel` the commands that gave up rose from
+0.08 to 0.55 and commits per millisecond fell from 0.51 to 0.22 (two
+alternating rounds of three runs).
+
+## Timer changes that read
+
+`ChangeTimer` read the timer's last change in `urdr_timers` and deleted the
+timer's schedule from `urdr_schedule` by timer name. Both are reads of small
+tables that the rounds of other shards write. It is now one statement that
+reads nothing: an upsert of the timer's row guarded by the order of the
+change, and with it an upsert of the timer's one schedule row through a
+unique index. A cancellation overwrites the schedule with a row without a
+command that is due at once, which the next poll for due commands deletes.
+
+A test runs 400 rounds of one reactor on 64 shards at once, each changing a
+timer of its own: 361 transactions rolled back before (292 after `ANALYZE`),
+none after, and a round with a timer change went from 8 database calls to 5.
+
+The EC simulator as in the section before last (10 customers, one minute,
+20% of the traces sampled, one run each, both without a problem), before and
+after this change and the one of the section above together:
+
+| | Before | After |
+| --- | --- | --- |
+| Reactor rounds sampled | 1,850 | 1,897 |
+| Database calls per round | 4.83 | 3.89 |
+| ROLLBACK per round | 0.13 | 0.02 |
+| `ObserveStock`: ROLLBACK per command | 42 / 169 | 0 / 175 |
+| `ShipStock` | 22 / 45 | 0 / 58 |
+| `IngestOrder` | 20 / 224 | 2 / 244 |
+| `ReserveStock` | 47 / 94 | 14 / 71 |
+| `AddToCart` | 43 / 114 | 15 / 114 |
+| `Checkout` | 65 / 69 | 22 / 50 |
+| `PlaceOrder` | 52 / 89 | 59 / 89 |
+
+## Scans of small tables, and the isolation level
+
+What was left of the EC simulator's rollbacks after the two sections above
+came in two kinds. One is commands racing on one stream, which is the
+application's contention. The other is SQLSTATE 40001 for read/write
+dependencies: statements that change one row by key in a table of few rows,
+which PostgreSQL scans from end to end, and under SERIALIZABLE a scan locks
+all of the table. They were the EC example's projections (`UPDATE carts SET
+... WHERE cart_id = $1`) and urdr's own cleanup of `urdr_steps`.
+
+Two ways to remove them were measured: a lower isolation level, and keeping
+SERIALIZABLE while telling PostgreSQL, inside the store's transactions only,
+not to scan where an index serves (`SET LOCAL enable_seqscan = off`, sent
+with BEGIN).
+
+The EC simulator (10 customers, one minute, 20% of the traces sampled, on a
+busy machine, so durations are not compared), rollbacks under the sampled
+command and reactor-round spans:
+
+| Run | Commands and rounds | Read/write dependencies | Racing on one stream |
+| --- | --- | --- | --- |
+| SERIALIZABLE | 3,470 | 81 | 111 |
+| SERIALIZABLE | 2,394 | 181 | 76 |
+| SERIALIZABLE | 1,633 | 819 | 46 |
+| SERIALIZABLE, no scans (session setting) | 5,968 | 4 | 148 |
+| SERIALIZABLE, no scans (session setting) | 2,329 | 0 | 64 |
+| SERIALIZABLE, no scans (session setting) | 2,803 | 1 | 79 |
+| SERIALIZABLE, no scans (as committed) | 2,953 | 1 | 93 |
+| REPEATABLE READ | 3,007 | 0 | 98 |
+
+The third run shows what the conflicts do under load: its 828 reactor
+rounds rolled back 818 times.
+
+Go benchmarks at the three levels (ms per operation, two rounds of two
+runs; no telemetry):
+
+| Case | SERIALIZABLE | REPEATABLE READ | READ COMMITTED |
+| --- | --- | --- | --- |
+| `existing-stream` | 1.38 to 1.86 | 1.42 to 1.67 | 1.37 to 1.60 |
+| `parallel` | 0.70 to 1.04 | 0.69 to 0.76 | 0.64 to 0.70 |
+| `one-stream-parallel` | 1.96 to 2.35 (gave up 0.06 to 0.07) | 2.04 to 2.81 (0.06 to 0.11) | 2.00 to 2.52 (0.43 to 0.47) |
+
+A lower level does not make these commands faster: their streams are on
+different shards, and a command's time is its round trips and its commit
+(streams on one shard are measured in the next section). REPEATABLE READ
+removes the same rollbacks as the setting and no others. READ COMMITTED makes commands racing on one stream give up
+more, as they no longer pause before running again. So the level stays
+SERIALIZABLE, for what it gives an application: the SQL of an inline
+callback or a projection is serializable with the command, whatever it reads
+and writes. Under the lower levels the store's and the integration tests
+passed except one under READ COMMITTED (a round's snapshot), and the crash
+test passed (three and two runs), but a stream deleted while its first
+events were appended ended up both deleted and holding events in 522 to 536
+of 600 races under REPEATABLE READ and 343 to 384 under READ COMMITTED, and
+in none under SERIALIZABLE.
+
+The setting adds a statement to the batch that carries BEGIN and no round
+trip. `existing-stream` measured 1.64 and 1.64 ms before and 1.48 and 1.44
+ms after (medians of three, two alternating rounds), which is the noise of
+the machine. A test has eight goroutines append 400 times, each updating its
+own row of an analyzed table of eight rows in an inline callback: 47
+transactions rolled back before, none after.
+
+## Commands that race on a stream or a shard
+
+Two kinds of rollback remain under SERIALIZABLE, and both are a transaction
+that changed a row another transaction changed after its snapshot: the row
+of a stream, for commands on one stream, and the row of a shard's sequence,
+for commands on different streams of one shard.
+
+Commands on one stream that are run by one process now take turns in the
+process, so each is decided once on the state the one before left (ms per
+command and the share that gave up, eight senders, two runs):
+
+| Case | Before | With turns |
+| --- | --- | --- |
+| `one-stream-parallel` | 1.35 to 1.43 (gave up 0.07 to 0.09) | 1.05 to 1.22 (0) |
+| `one-stream-view-parallel` | 1.72 to 1.73 (gave up 0.17 to 0.19) | 0.41 to 0.45 (0) |
+| `existing-stream` | 0.83 to 0.94 | 0.97 to 1.19 |
+| `parallel` | 0.44 to 0.49 | 0.38 to 0.40 |
+
+The last two have no commands on one stream and differ by the noise of the
+machine.
+
+The EC simulator (10 customers, one minute, 20% of the traces sampled): the
+rollbacks under its sampled command spans were 94 of 1,371 commands before
+(44 concurrent updates, 48 refused appends, mostly an order placed by the
+request and by a reactor at once), and 6 of 1,260 and 24 of 1,913 in two
+runs with turns. What remains is commands of different processes and
+commands on streams of one shard.
+
+For the shard, eight writers appended 240 events to eight streams of one
+shard (three ways of appending; appends per second and rollbacks per
+append):
+
+| Run | Appends per second | Rollbacks per append |
+| --- | --- | --- |
+| SERIALIZABLE | 755 to 2,041 | 0.17 to 0.27 |
+| READ COMMITTED | 2,861 to 5,254 | 0 |
+| SERIALIZABLE, taking a lock of the shard before the snapshot | 2,334 to 3,076 | 0 |
+
+The lock was `LOCK TABLE` on an empty table per shard, queued after BEGIN:
+a statement that takes no snapshot, so the transaction's snapshot is taken
+once the shard is its own. It was dropped: it made commands on streams of
+many shards up to a fifth faster, and commands on one stream a third to a
+half slower, and several times slower with more giving up when they come
+from several processes (ms per command and the share that gave up):
+
+| Case | SERIALIZABLE | With the shard's lock |
+| --- | --- | --- |
+| `parallel`, 32 senders | 0.57 | 0.45 to 0.47 |
+| `parallel`, 64 senders | 0.51 to 0.52 | 0.48 to 0.54 |
+| `one-stream-parallel`, 32 senders | 1.06 to 1.14 | 1.48 to 1.53 |
+| `one-stream-view-parallel`, 32 senders | 0.49 to 0.77 | 0.83 to 0.85 |
+| One stream, 2 processes of 2 senders | 965 a second (gave up 0.01) | 571 a second (0.15) |
+| One stream, 8 processes of 2 senders | 548 a second (gave up 0.08) | 198 a second (0.58) |
+
+Commands of several processes on one stream are what the lock hurts: every
+one that waited for the lock holds it once to learn that the stream has
+changed, decides again and waits behind the others, which have yet to learn
+the same. Without the lock such a command fails while the others run.
+
+## A reactor's progress in one round trip
+
+The progress transaction of a reactor's round was three round trips beside
+what the reaction wrote, each statement of which was another: BEGIN with the
+position check, the reaction's statements, the progress batch, COMMIT. In
+the EC simulator a round trip to a database took 11 to 27 ms, and a round
+made 3.8 of them. The reaction now gives its statements before the
+transaction starts, and they travel with BEGIN, the new position and COMMIT:
+a round is its read and one more round trip, whatever the reaction writes.
+A position that moved fails the position statement, which skips the rest.
+
+| Database calls in a round | Before | After |
+| --- | --- | --- |
+| No statement of the reaction | 4 | 2 |
+| One timer change | 5 | 2 |
+
+A round that loses its position to another process now ends with an error
+in the server log where it ended with an empty commit. Two processes of one
+application that ran a reactor over 300 commands rolled back 2 transactions
+of 3,660, of any cause.
+
+The EC simulator (10 customers, one minute, 20% of the traces sampled, one
+run each on a busy machine, whose load differs from run to run):
+
+| A reactor's round | Before | After |
+| --- | --- | --- |
+| Database calls under its span | 3.81 | 1.05 |
+| Time of those calls, mean | 64 ms | 19 ms |
+| The round, mean | 160 ms | 75 ms |
+| The round, p50 | 103 ms | 44 ms |
+
+The runs placed 193 and 259 orders; runs of one configuration differed as
+much before, so the orders say nothing.
+
+## Statements of an inline callback with COMMIT
+
+A command whose stream has an inline SQL projection or a stateful inline
+view sent BEGIN with its append, then each statement of the callback, then
+COMMIT. The callback's `store.Tx` now keeps what `Exec` is given, and the
+statements travel with COMMIT. The EC example's projections executed through
+`postgres.Tx(tx)`, which sends each statement at once, and now use `tx.Exec`.
+
+Database calls under a command's span in the EC simulator (10 customers, one
+minute, 20% of the traces sampled, one run each):
+
+| Command | Before | After |
+| --- | --- | --- |
+| `AddToCart` | 5.63 | 3.09 |
+| `CheckoutRequest` | 5.03 | 3.28 |
+| `IngestOrder` | 4.89 | 3.18 |
+| `PlaceOrder` | 5.31 | 3.98 |
+| `ObserveStock` | 4.02 | 3.01 |
+
+What is left is the read of the command's recorded outcome
+(`urdr_commands`), for a state that is not cached the read of the stream's
+events, the batch that begins and appends, and the batch that commits. An
+inline view that reads its row adds that read; what it writes travels with
+COMMIT too. The statements of `ExecuteWith`'s function are sent as it
+executes them, as before: a failure of one is the function's, returned as
+it is, and not the command's recorded outcome.
+
+A test with eight writers that each update their own row of a table of
+eight rows in the callback rolled back more often with the statements kept
+(in 12 of 15 runs, 1 to 5 of 400 appends) than sent one by one (2 of 15
+runs): both ways made as many updates that added
+an index entry (12 to 18 of 400, and none when no other test ran beside
+it), and only with the statements kept did they end in rollbacks. What
+differs is the time between the update and COMMIT. With a snapshot held
+open beside the writers, so that updates keep adding index entries, 8,000
+appends rolled back 45 times with the statements kept, 7 times in 16,000
+sent one by one, and twice in 8,000 kept with a pause of 0.3 ms before
+COMMIT (two runs of ten databases each). It is that time and not the
+length of the transaction: in three more runs of 4,000 appends each way,
+the pause after the update rolled back none of 12,000, the same pause
+before the update 46, the statements kept without a pause 44, and sent one
+by one 13. A transaction that read what
+another then changes fails only when the other commits first; an update
+sent by itself leaves the reader a round trip to commit in, and an update
+that travels with COMMIT leaves none. urdr adds no pause: it would cost
+every command what the few retries cost. The
+conflict itself is: a scan of an index
+locks the page of the index, and an update that finds no room on its row's
+page adds an entry to it. With room for every version of the rows the test
+rolls back nothing (15 of 15 runs). In the EC simulator the errors for
+read/write dependencies in all sampled spans were 13 and 9 in the two runs
+before and 12 after.
+
+A rollback that does not hold up the caller was tried for the transactions
+a refusal leaves open (a command sent again on a stream with inline
+callbacks, a stale version): the rollback and the connection's release in a
+goroutine. A command sent again took 0.25 ms instead of 0.34 to 0.47 on a
+local database, for the 24 of 1,697 commands that are sent again; a refused
+append then returns with its connection still acquired and its ROLLBACK not
+yet sent, which four tests of the store's contract and of the calls of a
+command refuse. It was dropped.
+
+Sending the ROLLBACK with the next statements instead would not do. A
+command sent again has no next statement: it answers with the recorded
+outcome. A stale version has one, the retry, but only after the command
+read the stream and decided again, and until then the refused transaction
+would keep its connection and its locks.
+
+What removed the ROLLBACK was sending no BEGIN: PostgreSQL runs a batch
+without one as a single transaction, commits it after its last statement
+and rolls it back itself when a statement fails (see "An inline callback
+before the append" below). A refused append is one database call now, on a
+stream with inline callbacks too.
+
+## A command on two streams
+
+A command on two streams sent BEGIN, the command-id claim, each stream row,
+each shard's sequence, the batch of events and COMMIT one after another.
+The statements up to the sequences now travel with BEGIN, and the events
+with COMMIT.
+
+| Database calls of an append to two streams | Before | After |
+| --- | --- | --- |
+| Without a command id | 7 | 2 |
+| With a command id | 8 | 2 |
+| With an inline callback of one statement | 8 | 3 |
+| With a command id and such a callback | 9 | 3 |
+
+The batch of a command on one stream now carries a second stream as well:
+the check of the second stream depends on the verdict of the first, each
+stream's events are one statement, and the statement of the last shard
+writes the outcome with the sequences of both. A command on two streams is
+then one round trip, and two with an inline callback:
+
+| Database calls of an append to two streams | Statement by statement | BEGIN and COMMIT with statements | One batch |
+| --- | --- | --- | --- |
+| Without a command id | 7 | 2 | 1 |
+| With a command id | 8 | 2 | 1 |
+| With an inline callback of one statement | 8 | 3 | 2 |
+| With a command id and such a callback | 9 | 3 | 2 |
+
+The EC application has no command on two streams, so this is measured by
+urdr's tests only.
+
+## The read of a command's recorded outcome
+
+A command with an id read `urdr_commands` before it ran, to answer a command
+sent again without running it. In the EC simulator 24 of 1,697 sampled
+commands were such replays, and all paid the read. A command without a load
+function no longer reads first: the append claims the id in its own batch,
+and a claim that fails is a command sent again, which then gets its recorded
+outcome. Its authorization and handler have run again by then, for nothing.
+A command with a load function reads first as before, so that the load, the
+application's call to somewhere else, runs once.
+
+What a command sent again costs changed with it. It read its outcome and the
+state at its version, two database calls. Without a load function it now
+sends its batch first: four calls on a stream with inline callbacks (the
+batch, ROLLBACK, the outcome, the state), and three on a stream without, or
+when it decides no events, because a batch whose claim was refused wrote
+nothing and its COMMIT passes. At 24 of 1,697 commands that is 0.03 calls
+per command more, against the one call every other command with an id
+saves. The crash test sends every command of its rounds again, one after another,
+on a stream with inline callbacks, and that loop took 270 of the 293 seconds
+of a run with 23,787 commands, 11 ms for each. The calls were not what
+took the time: with one call fewer (the outcome, below) a run of 23,345
+commands still took 287 seconds. The read of the state at the outcome's
+version was, which loaded the stream's events up to that version every
+time. The state at a version is now folded from the events the process
+keeps when they reach it, and a run of 25,706 commands took 110 seconds.
+In the EC simulator the PlaceOrder commands sent again, which decide no
+events, went from four calls with a server ERROR each (10 sampled) to three
+without one (6 sampled).
+
+The batch also returns the outcome recorded under a taken id, read by a
+statement that looks for the row only when the claim was refused, so the
+command sent again needs no read of its outcome, and with the state from
+the events kept it is one call on a stream without inline callbacks, the
+batch, and two with them, the batch and ROLLBACK (one since the batch has
+no BEGIN, see below).
+
+A command with a load function read first all the same, so that the load
+would not run for a command sent again: AddToCart, ReserveStock and Checkout
+paid that call in every command, 313 of 1,817 sampled. It no longer
+does. The load runs again for a command sent again, as the handler does,
+and the first result is returned whatever it fails with or decides then.
+
+| Database calls per command, EC simulator | Before | After |
+| --- | --- | --- |
+| AddToCart | 3.04 | 2.17 |
+| ReserveStock | 3.02 | 2.02 |
+| Checkout | 3.25 | 2.20 |
+| All commands and rounds | 2.13 | 2.02 |
+
+The run after reported two reactors one event behind and one scheduled
+command overdue when it checked, without a failure of either; four runs
+after it reported nothing. The simulator waited for the scheduled commands
+of the orders service only, and checked 12 seconds after the customers
+left, while a cart's reminder, a timer of the cart service, fires 20
+seconds after the cart's last addition. It now waits for every service's
+(21 and 22 seconds in two runs), in the EC repository. Polled every 50 ms
+for 22 seconds after it had settled, the cart service had a scheduled
+command overdue in 4 of 143 polls with the simulator as it was, and no
+service had anything behind or overdue in 156 polls with it corrected (one
+run each).
+
+
+## The state of a stream with snapshots
+
+A stream with `SnapshotEvery` was left out of the state cache, so each
+command on it read `urdr_snapshots` and the events after the snapshot, and
+storing a snapshot sent BEGIN, the statement and COMMIT one after another.
+The cache now keeps the latest snapshot a process read or stored and the
+events after it, and a snapshot is stored in one round trip. In the EC
+simulator (10 customers, 1 minute, 20% of traces, one run each):
+
+| Database calls per command | Before | After |
+| --- | --- | --- |
+| ReserveStock | 3.88 | 3.01 |
+| ShipStock | 3.00 | 2.00 |
+
+ReserveStock read `urdr_snapshots` in 106 of 106 commands before and in 19
+of 131 after; 18 of those were commands the handler refused, which are
+decided again on the database's events before the refusal is returned.
+The streams take a snapshot every 100 versions, so the sampled traces hold
+two stored snapshots, each one batch of BEGIN, SET, INSERT and COMMIT; that
+a stored snapshot replaces the kept events is covered by urdr's tests only.
+
+## A command that decides no events
+
+A command whose decision left a stream without an event read the stream
+from the database first when its state came from the cache, although the
+append checks the version of such a stream as it does of one it writes to.
+On a stream with inline callbacks it also kept its transaction open for
+callbacks that had no event to apply, and sent COMMIT by itself. Both are
+gone:
+
+| Database calls of a command without events, state kept | Before | After |
+| --- | --- | --- |
+| On a stream with inline callbacks, with or without a command id | 3 | 1 |
+
+In the EC simulator PlaceOrder, which decided nothing in 58 of 130 sampled
+commands, went from 3.14 database calls per command to 1.96, and its
+COMMITs sent alone from those 58 to none.
+
+## A command that keeps creating streams
+
+A command on a stream the process does not keep read the stream first, also
+when every command of its kind creates its stream. A command that read
+four streams in a row (eight at first) and found each without events now takes the next
+stream not kept for a new one; the append's version check refuses a wrong
+guess, the command is decided on the stream's events, and the command reads
+first again. In the EC simulator (10 customers, 1 minute, 20% of traces,
+one run each):
+
+| Database calls per command | Before | After |
+| --- | --- | --- |
+| DeliverNotice | 2.01 | 1.04 |
+| IngestOrder | 2.24 | 2.03 |
+| PlaceOrder | 1.96 | 1.72 |
+| All commands and rounds | 2.20 | 2.09 |
+
+The two runs differ in how many PlaceOrder commands were sent again (3 and
+10 sampled), which cost four calls each then, so its figures compare
+loosely.
+
+How many: reckoned for a command of whose streams not kept a share p is
+new, each independently, with two calls for a stream read first, one for a
+right guess and three for a wrong one. Calls per stream not kept, and in
+brackets the wrong guesses per such stream, by how many new streams in a
+row the command must have found:
+
+| p | 1 | 2 | 4 | 8 |
+| --- | --- | --- | --- | --- |
+| 0.1 | 2.08 (0.090) | 2.01 (0.009) | 2.00 (0.000) | 2.00 (0.000) |
+| 0.3 | 2.12 (0.209) | 2.04 (0.063) | 2.00 (0.006) | 2.00 (0.000) |
+| 0.5 | 2.00 (0.250) | 2.00 (0.125) | 2.00 (0.031) | 2.00 (0.002) |
+| 0.7 | 1.72 (0.210) | 1.80 (0.147) | 1.90 (0.072) | 1.98 (0.017) |
+| 0.9 | 1.28 (0.090) | 1.35 (0.081) | 1.48 (0.066) | 1.66 (0.043) |
+| 0.99 | 1.03 (0.010) | 1.04 (0.010) | 1.06 (0.010) | 1.10 (0.009) |
+
+A command that only creates its streams gains the same with any of them,
+and one that mostly finds its streams (a process that just started) loses
+nothing with four or eight. Between the two is a command that makes its
+stream or adds to it, in a process that keeps the streams it used: most of
+the streams it does not keep are new. Measured with 600 commands on
+streams of which another process had written a share, in database calls
+per command:
+
+| New among the streams not kept | 8 in a row | 4 | 2 |
+| --- | --- | --- | --- |
+| 9 in 10 | 1.65 | 1.48 | 1.36 |
+| 7 in 10 | 1.96 | 1.86 | 1.77 |
+| 3 in 10 | 2.00 | 2.00 | 2.05 |
+
+It was eight at first and is four: as little as eight where guessing does
+not pay, and more where it does.
+
+In the two EC runs after refused command ids stopped failing their
+batches, no batch of 4,041 sampled commands was refused for a stale version
+and no rollback was other than a serialization failure: no wrong guess, and
+no command that found another process ahead on its stream.
+
+The simulator creates every such stream under a new id, so the run has no
+wrong guess and shows only the gain. A wrong guess costs its command one
+batch rolled back beside the read it skipped, and no command pays more than
+that. Commands already deciding when the first wrong guess is found out
+guess wrongly too; the command reads first again from then on. A command on
+a deleted stream reads no events, so it does not end the guessing and pays
+the rolled-back batch each time before its error.
+
+## A stream another process wrote
+
+Once a command found that another process had written its stream, every
+later command of the process read the stream's tail before deciding, for as
+long as the process kept the stream: one more call in every command, also
+when the other process never wrote again. After three commands in a row
+that read nothing new, commands now decide on the kept events again, until
+an append is refused. Reckoned with one call for a command on the kept
+events, two for one that reads first and three and a half for one whose
+append is refused, by how often the other process writes before a command:
+
+| The other process writes before | Reading first for good | Until three quiet reads |
+| --- | --- | --- |
+| 1 command in 1,000 | 2.00 | 1.01 |
+| 1 in 100 | 2.00 | 1.05 |
+| 1 in 10 | 2.00 | 1.45 |
+| 1 in 5 | 2.00 | 1.75 |
+| 1 in 2 | 2.00 | 2.03 |
+| 4 in 5 | 2.00 | 2.01 |
+
+Measured with two processes on one stream with an inline callback, 400
+commands of the one while the other writes before every tenth: 3.00
+database calls per command before and 2.60 after; before every second:
+3.00 both ways. The EC application runs one process for each service, so it
+has no such stream. With the inline callback called before the append
+(below) the same runs are 1.50 and 2.00 calls per command.
+
+## An inline callback before the append
+
+A command on a stream with an inline SQL projection was two database calls:
+the append with BEGIN, then what the projection's handlers executed with
+COMMIT. The handlers could not run earlier because they were given the
+events as PostgreSQL had stored them, with the sequence and the time it
+assigned. In the EC application every service has such a projection, so
+this second call was about half of the calls of its commands.
+
+The handlers now run before the append is sent, and what they execute
+travels in the append's batch. Two things made that possible. The time of
+an event is the appending process's clock, so the handler can be given it
+before PostgreSQL answers; all of EC's projections write it. The sequence
+cannot be known early, so an event's key became a method, `Envelope.Key()`:
+a handler that calls it is run again in the append's transaction, as
+before, and none of EC's inline handlers does. A handler that reads has the
+append sent at that moment and goes on in its transaction.
+
+A first version called a handler early and, when it asked for pgx's
+transaction, unwound it with a panic to call it again later. A test whose
+handler does that inside `sync.Once` hung: the panic left the application's
+own state half changed. Sending the append when the handler asks, and going
+on, needs no second call and no panic.
+
+The batch that carries all this has no BEGIN and no COMMIT. PostgreSQL runs
+the statements of a batch as one transaction, at the isolation level its
+first statement sets (`SET transaction_isolation`, which unlike `SET
+TRANSACTION` does not warn outside a transaction block), commits after the
+last and rolls back itself when one fails. A refused append, and one that
+fails on a serialization conflict, therefore costs no ROLLBACK call. The
+guard statement of an append whose batch carries a callback's statements
+fails for a command id that is taken too, since those statements do not
+depend on the claim: PostgreSQL logs that statement as failed, where a
+command sent again on such a stream used to be a silent ROLLBACK.
+
+EC simulator, 10 customers for one minute, 20% of the traces, one run each
+(the run before is that of "The read of a command's recorded outcome" above):
+
+| Sampled | Before | After |
+| --- | --- | --- |
+| Commands | 1,923 | 2,066 |
+| Database calls per command | 1.71 | 1.03 |
+| Database calls per reactor or timer round | 1.05 | 1.06 |
+| ROLLBACK calls | 9 | 0 |
+| Batches failed by a serialization conflict | 24 | 20 |
+| Command span p50 | 18.9 ms | 16.6 ms |
+| Command span p95 | 96.2 ms | 95.9 ms |
+
+| Database calls per command | Before | After |
+| --- | --- | --- |
+| IngestOrder (313 sampled) | 2.05 | 1.02 |
+| ObserveStock (216) | 2.00 | 1.00 |
+| AddToCart (169) | 2.19 | 1.04 |
+| ReserveStock (124) | 2.02 | 1.13 |
+| PlaceOrder (111) | 1.51 | 1.01 |
+| Checkout (77) | 2.19 | 1.21 |
+| ShipStock (46) | 2.00 | 1.00 |
+| PayOrder (35) | 2.16 | 1.31 |
+
+The durations are of one run each on a machine that ran other things, and
+say no more than that nothing got slower. What is left above one call:
+a command that rejects on kept state reads the stream before it records
+the rejection (16 of the 124 ReserveStock, out of stock), a command sent
+again whose first outcome was a rejection reads its outcome after that (7
+of the 35 PayOrder), a command's first on a stream reads it, a command
+that loses a race or stores a snapshot sends a second batch.
+
+Two processes on one stream with an inline callback, 400 commands of the
+one while the other writes before every tenth: 2.60 database calls per
+command before and 1.50 after; before every second: 3.00 and 2.00. A test
+has two processes deposit to one account at once, 60 commands each: every
+command that succeeded is in the stream and in the inline projection once
+(118 to 120 of the 120 in five runs; the others lost five races in a row).
+
+The crash test passed on the change (50 rounds, 22,420 commands, 111 s).
+
+## A rejection decided on kept events
+
+A handler's rejection decided on the events a process keeps counted only
+once the command had read the stream and decided again: one call for the
+read, one to record the rejection under the command's id, and for a
+rejected command sent again a third, the read of the outcome recorded
+first. In the EC run above those were the 16 of 124 ReserveStock commands
+that found no stock, and the 7 of 35 PayOrder commands rejected or sent
+again.
+
+The statement that records a rejection now records it only while the
+command's streams are at the versions of the kept events, and the batch
+that carries it also reads the outcome a taken id was recorded with. A
+rejection on kept events is one database call, and so is a rejected command
+sent again; when another process has written the stream since, the
+statement refuses and the command reads the stream and is decided again,
+as before.
+
+## A snapshot with the append
+
+A stream with `SnapshotEvery(n)` stored its snapshot after the command
+whose events passed a multiple of n, as a batch of its own before the
+command returned: one more database call in one command of n, and a
+snapshot that a failure after the append left unstored. The snapshot now
+travels in the append's batch, behind the same gate as the events, and is
+stored with them or not at all. With a snapshot every three versions that
+is 1.00 database calls per command instead of 1.33; EC's streams take one
+every 100 versions.
+
+EC simulator after this and the rejections above (the run before is that of
+"An inline callback before the append"): 1,857 sampled commands at 1.02
+database calls each (1.03 before), ReserveStock 1.00 (1.13), PayOrder 1.00
+(1.31), Checkout 1.12 (1.21), and no ROLLBACK call. What is left above one
+call is a stream's first read by a process (a `SELECT` before the batch), a
+batch sent again after a serialization conflict or a lost race (5 of the 65
+Checkout commands), and the first command of a process, which reads the
+database's identity.
+
+The command spans of that run were slower (p50 24.5 ms, and 24.2 ms in a
+second run) than those of the run before it (16.6 ms). The machine was: a
+run of the commit before these two changes, made right after, had a p50 of
+24.9 ms. Durations of runs made at different times are not compared here.

@@ -116,7 +116,7 @@ type cause struct {
 	eventRecord store.Record
 	reactor     string
 	key         store.EventKey
-	recordedAt  time.Time
+	storedAt    time.Time
 	issued      int
 	origin      store.Origin
 	timers      map[string]store.TimerChange
@@ -129,12 +129,12 @@ type cause struct {
 	test    *testReaction
 }
 
-func (c *cause) write(s store.Store) func(context.Context, store.Tx) error {
+func (c *cause) write(s store.Store) func(context.Context, store.Writer) error {
 	forget := c.stepped() && c.skipped == ""
 	if len(c.timers) == 0 && c.skipped == "" && !forget {
 		return nil
 	}
-	return func(ctx context.Context, tx store.Tx) error {
+	return func(ctx context.Context, tx store.Writer) error {
 		for _, name := range slices.Sorted(maps.Keys(c.timers)) {
 			if err := s.ChangeTimer(ctx, tx, c.timers[name]); err != nil {
 				return err
@@ -160,7 +160,7 @@ func (c *cause) changeTimer(command, id string, sc *store.Scheduled) {
 	if c.timers == nil {
 		c.timers = map[string]store.TimerChange{}
 	}
-	c.timers[name] = store.TimerChange{Timer: name, Key: c.key, RecordedAt: c.recordedAt, Schedule: sc}
+	c.timers[name] = store.TimerChange{Timer: name, Key: c.key, StoredAt: c.storedAt, Schedule: sc}
 }
 
 // React registers a handler for stream's events on reactor r.
@@ -206,7 +206,7 @@ func (r *Reactor) Retry(ctx context.Context, key store.EventKey) (err error) {
 	ctx, end := r.app.telemetry.start(ctx, "urdr.retry "+r.name, attribute.String("urdr.reactor", r.name), eventKeyAttr(key))
 	defer func() { end(err) }()
 	st := r.app.engine.Store
-	err = st.RetryReaction(ctx, r.name, key, func(ctx context.Context, rec store.Record) (func(context.Context, store.Tx) error, error) {
+	err = st.RetryReaction(ctx, r.name, key, func(ctx context.Context, rec store.Record) (func(context.Context, store.Writer) error, error) {
 		c, err := r.react(ctx, rec, nil)
 		if err != nil {
 			return nil, err
@@ -263,6 +263,26 @@ func (r *Reactor) Err() error {
 	return errors.Join(errs...)
 }
 
+// Await waits until the reactor has handled every event named in token: its
+// reaction returned, or the event was skipped or given up on. While a
+// reaction keeps failing or the reactor is paused, Await waits until ctx
+// ends. A handler that answers after a step of a process awaits the reactor
+// with the token of its command; what the reaction did is then there to read.
+func (r *Reactor) Await(ctx context.Context, token string) error {
+	if token == "" {
+		return nil
+	}
+	err := r.app.engine.Await(ctx, r.name, token, func() error { return nil })
+	switch {
+	case err == nil || errors.Is(err, ctx.Err()) || connect.CodeOf(err) == connect.CodeInvalidArgument:
+		return err
+	case errors.Is(err, store.ErrUnknownPosition):
+		return connect.Errorf(connect.CodeInvalidArgument, "no event for token %q", token)
+	default:
+		return engine.Failure(err)
+	}
+}
+
 func (r *Reactor) asFollower() Follower {
 	if r.relay != nil {
 		return r.relay
@@ -312,7 +332,7 @@ func (r *Reactor) run(ctx context.Context) {
 	since := map[int16]time.Time{}
 	sinceAt := map[int16]store.EventKey{}
 
-	react := func(ctx context.Context, records []store.Record) (int, func(context.Context, store.Tx) error, error) {
+	react := func(ctx context.Context, records []store.Record) (int, func(context.Context, store.Writer) error, error) {
 		start := time.Now()
 		for j, rec := range records {
 			if len(r.handlers[rec.Stream.Type]) == 0 {
@@ -408,7 +428,7 @@ func (r *Reactor) giveUp(ctx context.Context, key store.EventKey, err error) {
 
 func (r *Reactor) react(ctx context.Context, rec store.Record, test *testReaction) (c *cause, err error) {
 	if len(r.handlers[rec.Stream.Type]) == 0 {
-		return &cause{reactor: r.name, key: rec.Key(), recordedAt: rec.RecordedAt}, nil
+		return &cause{reactor: r.name, key: rec.Key(), storedAt: storedAt(rec)}, nil
 	}
 	t := r.app.telemetry
 	who := reactorAttrs(r)
@@ -425,7 +445,7 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, test *testReactio
 		}
 		span.End()
 	}()
-	c = &cause{eventRecord: rec, reactor: r.name, key: rec.Key(), recordedAt: rec.RecordedAt, origin: following(rec), app: r.app, test: test}
+	c = &cause{eventRecord: rec, reactor: r.name, key: rec.Key(), storedAt: storedAt(rec), origin: following(rec), app: r.app, test: test}
 	ctx = withOrigin(ctx, c.origin)
 	for _, h := range r.handlers[rec.Stream.Type] {
 		err := h(ctx, rec, c)
@@ -498,4 +518,14 @@ func init() {
 		}
 		return out
 	}
+}
+
+// storedAt is the time a timer's changes by events of different shards are
+// ordered by: the store's at the append, or the event's own for a record a
+// test made.
+func storedAt(rec store.Record) time.Time {
+	if rec.StoredAt.IsZero() {
+		return rec.RecordedAt
+	}
+	return rec.StoredAt
 }

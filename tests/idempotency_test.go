@@ -26,7 +26,7 @@ func TestAnIdempotencyKeyIsTheEventsAndTheEffects(t *testing.T) {
 	urdr.React(urdr.NewReactor(f.app, "mailer"), f.accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
-		k := r.Key.String()
+		k := r.Key().String()
 		keys[k] = append(keys[k], r.IdempotencyKey("receipt"))
 		if tries[k]++; tries[k] == 1 {
 			return errors.New("the mail server is down")

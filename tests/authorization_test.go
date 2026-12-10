@@ -2,6 +2,7 @@ package urdr_test
 
 import (
 	"context"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/urdrtest"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestAuthorizationRunsBeforeEveryReplay(t *testing.T) {
@@ -121,8 +123,9 @@ func TestScheduledExecutionChecksAuthorization(t *testing.T) {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, app)
-	if calls.Load() != 3 {
-		t.Fatalf("authorization calls = %d, want 3: the replay is not checked again", calls.Load())
+	// It is checked again, and allowed: the id's claim then finds the denial.
+	if calls.Load() != 4 {
+		t.Fatalf("authorization calls = %d, want 4", calls.Load())
 	}
 	events, err = accounts.History(t.Context(), "1", 0, 0)
 	if err != nil || len(events.Events) != 0 {
@@ -192,11 +195,62 @@ func TestARetriedReactionGetsTheFirstAuthorizationDenial(t *testing.T) {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, app)
-	if attempts.Load() != 2 || rejections.Load() != 2 || checks.Load() != 1 {
+	// The retried send is checked again and allowed; the id's claim finds
+	// the first denial.
+	if attempts.Load() != 2 || rejections.Load() != 2 || checks.Load() != 2 {
 		t.Fatalf("attempts=%d rejections=%d checks=%d", attempts.Load(), rejections.Load(), checks.Load())
 	}
 	events, err := accounts.History(t.Context(), "1", 0, 0)
 	if err != nil || len(events.Events) != 1 {
 		t.Fatalf("events = %v, %v; want only the opening", events.Events, err)
+	}
+}
+
+// signedIn is an application's own option: a generic function, passed by
+// name, takes its command type from the command it configures.
+func signedIn[C proto.Message](o *urdr.CommandOptions[C]) {
+	urdr.WithAuthorization(func(ctx context.Context, _ C) *connect.Error {
+		if urdr.ActorFrom(ctx) == "" {
+			return connect.NewError(connect.CodeUnauthenticated, "sign in first")
+		}
+		return nil
+	})(o)
+}
+
+type tellers struct{ names []string }
+
+// only is an option that needs state: a generic method, passed as t.only.
+func (t tellers) only[C proto.Message](o *urdr.CommandOptions[C]) {
+	urdr.WithAuthorization(func(ctx context.Context, _ C) *connect.Error {
+		if !slices.Contains(t.names, urdr.ActorFrom(ctx)) {
+			return connect.NewError(connect.CodePermissionDenied, "tellers only")
+		}
+		return nil
+	})(o)
+}
+
+func TestAnOptionOfTheApplicationNeedsNoTypeArgument(t *testing.T) {
+	t.Parallel()
+	_, another := testStore(t)
+	app := urdr.New(another())
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	staff := tellers{names: []string{"teller"}}
+	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount, signedIn)
+	deposit := testv1.NewAccountServiceDepositCommand(accounts, Account.Deposit, staff.only)
+	if err := app.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := open.Execute(t.Context(), openReq("1", "a@example.com")); connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("anonymous open = %v, want Unauthenticated", err)
+	}
+	customer := urdr.WithActor(t.Context(), "a@example.com")
+	if _, err := open.Execute(customer, openReq("1", "a@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := deposit.Execute(customer, depositReq("1", 5)); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("customer's deposit = %v, want PermissionDenied", err)
+	}
+	if _, err := deposit.Execute(urdr.WithActor(t.Context(), "teller"), depositReq("1", 5)); err != nil {
+		t.Fatal(err)
 	}
 }

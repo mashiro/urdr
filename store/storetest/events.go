@@ -129,7 +129,7 @@ var databaseTests = map[string]func(*env){
 		spans := &recorder{}
 		s := e.h.Open()
 		s.Trace(spans)
-		react := func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+		react := func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
 			return len(rs), nil, nil
 		}
 		for sh := range int16(s.Shards()) {
@@ -218,8 +218,12 @@ var eventsTests = map[string]func(*env){
 			Metadata: store.Metadata{Command: "x.v1.Open", RunID: "run", Origin: store.Origin{
 				CausedBy: causedBy, CorrelationID: "corr", Actor: "alice"}},
 		}
-		var inlined []store.Record
+		var inlined, early []store.Record
 		records, err := e.s.Append(e.ctx, a, func(_ context.Context, _ store.Tx, rs []store.Record) error {
+			if rs[0].Seq == 0 {
+				early = slices.Clone(rs)
+				return store.ErrUnconfirmed
+			}
 			inlined = slices.Clone(rs)
 			return nil
 		})
@@ -249,13 +253,21 @@ var eventsTests = map[string]func(*env){
 				if r.Key() != records[i].Key() || r.Key().IsZero() {
 					e.Errorf("%s: event %d is at %v, want %v", what, i, r.Key(), records[i].Key())
 				}
-				if r.RecordedAt.Before(before) || r.RecordedAt.After(time.Now().Add(time.Minute)) {
-					e.Errorf("%s: event %d was recorded at %v, want now", what, i, r.RecordedAt)
+				if r.RecordedAt.Before(before) || r.RecordedAt.After(time.Now().Add(time.Minute)) || !r.RecordedAt.Equal(records[i].RecordedAt) {
+					e.Errorf("%s: event %d was recorded at %v, want now, at %v", what, i, r.RecordedAt, records[i].RecordedAt)
 				}
 			}
 		}
 		check("Append", records, false)
 		check("inline", inlined, false)
+		// A store may call inline before the append is confirmed, with the
+		// records as they will be but for their sequences.
+		for i, r := range early {
+			if want := inlined[i]; r.Seq != 0 || r.Stream != want.Stream || r.Version != want.Version || r.Shard != want.Shard ||
+				!r.RecordedAt.Equal(want.RecordedAt) || r.Case != want.Case || string(r.Data) != string(want.Data) || r.Metadata != want.Metadata {
+				e.Errorf("inline called early: event %d is %+v, want %+v without its sequence", i, r, want)
+			}
+		}
 		if records[0].Seq != 1 || records[1].Seq != 2 {
 			e.Errorf("seqs = %d, %d; want contiguous 1, 2", records[0].Seq, records[1].Seq)
 		}
@@ -394,6 +406,87 @@ var eventsTests = map[string]func(*env){
 		}
 	},
 
+	// What inline executes without asking for the records' sequences is
+	// stored with the events too, and not at all for an append that is
+	// refused, whenever the store called inline.
+	"InlineOfARefusedAppendWritesNothing": func(e *env) {
+		// An inline that only writes, one that reads before it writes, and
+		// one that reads and then asks for the sequences.
+		writes := func(id int) func(context.Context, store.Tx, []store.Record) error {
+			return func(ctx context.Context, tx store.Tx, _ []store.Record) error {
+				return tx.Exec(ctx, `INSERT INTO storetest_once (id) VALUES ($1)`, id)
+			}
+		}
+		reads := func(id int) func(context.Context, store.Tx, []store.Record) error {
+			return func(ctx context.Context, tx store.Tx, rs []store.Record) error {
+				var n int
+				if err := tx.QueryRow(ctx, `SELECT count(*) FROM storetest_once WHERE id = $1`, id).Scan(&n); err != nil {
+					return err
+				}
+				return writes(id+n)(ctx, tx, rs)
+			}
+		}
+		asks := func(id int) func(context.Context, store.Tx, []store.Record) error {
+			return func(ctx context.Context, tx store.Tx, rs []store.Record) error {
+				if err := reads(id)(ctx, tx, rs); err != nil {
+					return err
+				}
+				if len(rs) > 0 && rs[0].Seq == 0 {
+					return store.ErrUnconfirmed
+				}
+				return nil
+			}
+		}
+		id, stored, version := 0, 0, uint64(0)
+		for name, inline := range map[string]func(int) func(context.Context, store.Tx, []store.Record) error{
+			"writes": writes, "reads": reads, "reads and asks for the sequences": asks,
+		} {
+			key := "k " + name
+			keyed := events("1", version, 1)
+			keyed.Outcome = &store.Outcome{Key: key, Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("1"), Version: version + 1}}}
+			id++
+			if _, err := e.s.Append(e.ctx, keyed, inline(id)); err != nil {
+				e.Fatalf("an inline that %s: Append: %v", name, err)
+			}
+			stored += id
+			id++
+			if _, err := e.s.Append(e.ctx, events("1", version, 1), inline(id)); !errors.Is(err, store.ErrVersionConflict) {
+				e.Errorf("an inline that %s: a stale append = %v, want ErrVersionConflict", name, err)
+			}
+			version++
+			again := events("1", version, 1)
+			again.Outcome = &store.Outcome{Key: key, Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("1"), Version: version + 1}}}
+			id++
+			if _, err := e.s.Append(e.ctx, again, inline(id)); !errors.Is(err, store.ErrDuplicateCommand) {
+				e.Errorf("an inline that %s: an append with a taken command id = %v, want ErrDuplicateCommand", name, err)
+			}
+			if n, sum := e.count(`SELECT count(*) FROM storetest_once`), e.count(`SELECT coalesce(sum(id), 0) FROM storetest_once`); n != int(version) || sum != stored {
+				e.Errorf("an inline that %s left %d rows whose ids add up to %d, want only those of the %d appends that were stored (%d)", name, n, sum, version, stored)
+			}
+			if got, err := store.Collect(e.s.Load(e.ctx, ref("1"), store.Range{})); err != nil || len(got) != int(version) {
+				e.Errorf("an inline that %s: the stream has %d events, %v; want %d", name, len(got), err, version)
+			}
+		}
+		// An append without an event has no record its inline could tell an
+		// unconfirmed call by: it is called once, and only for the append
+		// that stands.
+		called := 0
+		counts := func(context.Context, store.Tx, []store.Record) error { called++; return nil }
+		for i, want := range []error{nil, store.ErrDuplicateCommand} {
+			none := events("1", version, 0)
+			none.Outcome = &store.Outcome{Key: "k none", Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("1"), Version: version}}}
+			if _, err := e.s.Append(e.ctx, none, counts); !errors.Is(err, want) {
+				e.Errorf("append %d without an event = %v, want %v", i, err, want)
+			}
+		}
+		if _, err := e.s.Append(e.ctx, events("1", version-1, 0), counts); !errors.Is(err, store.ErrVersionConflict) {
+			e.Errorf("a stale append without an event = %v, want ErrVersionConflict", err)
+		}
+		if called != 1 {
+			e.Errorf("the inline of the appends without an event was called %d times, want once", called)
+		}
+	},
+
 	// A command on two streams (including across different shards) appends to
 	// both or to neither, returns records in write order, and concurrent
 	// opposite-order cross-shard appends do not deadlock.
@@ -493,7 +586,7 @@ var eventsTests = map[string]func(*env){
 				e.Errorf("Append with a recorded key = %v, want ErrDuplicateCommand", err)
 			}
 		}
-		if err := e.s.Reject(e.ctx, store.Outcome{Key: "app/k", Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("1")}}, Rejection: []byte{8, 9}}, 0); !errors.Is(err, store.ErrDuplicateCommand) {
+		if err := e.s.Reject(e.ctx, store.Outcome{Key: "app/k", Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("1")}}, Rejection: []byte{8, 9}}, nil, 0); !errors.Is(err, store.ErrDuplicateCommand) {
 			e.Errorf("Reject with a recorded key = %v, want ErrDuplicateCommand", err)
 		}
 		if n := len(e.readable(2)); n != 2 || len(e.seen("again")) != 0 {
@@ -542,14 +635,98 @@ var eventsTests = map[string]func(*env){
 		}
 	},
 
+	// The snapshots of an append are stored with its events or not at all.
+	"AppendStoresItsSnapshots": func(e *env) {
+		with := func(a store.Append, version uint64, data string) store.Append {
+			a.Snapshots = []store.SnapshotWrite{{Stream: ref("1"), StateVersion: "v1", Snapshot: store.Snapshot{Version: version, Data: []byte(data)}}}
+			return a
+		}
+		stored := func(want string, version uint64) {
+			e.Helper()
+			snap, ok, err := e.s.LoadSnapshot(e.ctx, ref("1"), "v1", 0)
+			if err != nil || ok != (want != "") || string(snap.Data) != want || snap.Version != version {
+				e.Errorf("the snapshot is %q at version %d, %v, %v; want %q at %d", snap.Data, snap.Version, ok, err, want, version)
+			}
+		}
+		if _, err := e.s.Append(e.ctx, with(events("1", 1, 1), 2, "stale"), nil); !errors.Is(err, store.ErrVersionConflict) {
+			e.Errorf("a stale append = %v, want ErrVersionConflict", err)
+		}
+		stored("", 0)
+		if _, err := e.s.Append(e.ctx, with(events("1", 0, 2), 2, "two"), nil); err != nil {
+			e.Fatalf("Append: %v", err)
+		}
+		stored("two", 2)
+		if _, err := e.s.Append(e.ctx, with(keyed(events("1", 2, 1), "app/snap"), 3, "three"), seeRecords("snap")); err != nil {
+			e.Fatalf("Append with a command id and inline: %v", err)
+		}
+		stored("three", 3)
+		if _, err := e.s.Append(e.ctx, with(keyed(events("1", 3, 1), "app/snap"), 4, "again"), nil); !errors.Is(err, store.ErrDuplicateCommand) {
+			e.Errorf("an append with a taken command id = %v, want ErrDuplicateCommand", err)
+		}
+		stored("three", 3)
+	},
+
+	// A rejection decided on a state is recorded only while the streams are
+	// at the versions of that state.
+	"ARejectionIsRecordedForTheStateItWasDecidedOn": func(e *env) {
+		if _, err := e.s.Append(e.ctx, events("1", 0, 2), nil); err != nil {
+			e.Fatalf("Append: %v", err)
+		}
+		rejection := []byte{8, 9}
+		at := func(versions ...uint64) []store.StreamVersion {
+			out := []store.StreamVersion{{Stream: ref("1"), Version: versions[0]}}
+			if len(versions) > 1 {
+				out = append(out, store.StreamVersion{Stream: ref("2"), Version: versions[1]})
+			}
+			return out
+		}
+		outcome := func(key string, streams int) store.Outcome {
+			return store.Outcome{Key: key, Command: "x.v1.Do", Rejection: rejection,
+				Streams: []store.StreamVersion{{Stream: ref("1")}, {Stream: ref("2")}}[:streams]}
+		}
+		for _, c := range []struct {
+			key   string
+			stale []uint64
+			fresh []uint64
+		}{
+			{"app/one", []uint64{1}, []uint64{2}},
+			{"app/first", []uint64{1, 0}, []uint64{2, 0}},
+			{"app/second", []uint64{2, 1}, []uint64{2, 0}},
+		} {
+			o := outcome(c.key, len(c.fresh))
+			if err := e.s.Reject(e.ctx, o, at(c.stale...), 0); !errors.Is(err, store.ErrVersionConflict) {
+				e.Errorf("%s: Reject at %v = %v, want ErrVersionConflict", c.key, c.stale, err)
+			}
+			if got, ok, err := e.s.Outcome(e.ctx, c.key, 0); err != nil || ok {
+				e.Errorf("%s: after the refused Reject the outcome is %+v, %v, %v; want none", c.key, got, ok, err)
+			}
+			if err := e.s.Reject(e.ctx, o, at(c.fresh...), 0); err != nil {
+				e.Errorf("%s: Reject at %v = %v", c.key, c.fresh, err)
+			}
+			if got, ok, err := e.s.Outcome(e.ctx, c.key, 0); err != nil || !ok || string(got.Rejection) != string(rejection) {
+				e.Errorf("%s: the outcome is %+v, %v, %v; want the rejection", c.key, got, ok, err)
+			}
+			// A key that is taken is told before a stale state, and with
+			// its outcome when the store has it at hand.
+			err := e.s.Reject(e.ctx, o, at(c.stale...), 0)
+			if !errors.Is(err, store.ErrDuplicateCommand) {
+				e.Errorf("%s: Reject again = %v, want ErrDuplicateCommand", c.key, err)
+			}
+			if taken := new(*store.DuplicateCommandError); errors.As(err, taken) &&
+				((*taken).Outcome.Key != c.key || string((*taken).Outcome.Rejection) != string(rejection)) {
+				e.Errorf("%s: Reject again came with the outcome %+v, want the recorded one", c.key, (*taken).Outcome)
+			}
+		}
+	},
+
 	// A rejection is recorded with its status, once.
 	"ARejectionIsRecordedOnce": func(e *env) {
 		rejection := []byte{8, 9, 18, 2, 110, 111}
 		o := store.Outcome{Key: "app/r", Command: "x.v1.Withdraw", Streams: []store.StreamVersion{{Stream: ref("1")}}, Rejection: rejection}
-		if err := e.s.Reject(e.ctx, o, 0); err != nil {
+		if err := e.s.Reject(e.ctx, o, nil, 0); err != nil {
 			e.Fatalf("Reject: %v", err)
 		}
-		if err := e.s.Reject(e.ctx, o, 0); !errors.Is(err, store.ErrDuplicateCommand) {
+		if err := e.s.Reject(e.ctx, o, nil, 0); !errors.Is(err, store.ErrDuplicateCommand) {
 			e.Errorf("Reject again = %v, want ErrDuplicateCommand", err)
 		}
 		got, ok, err := e.s.Outcome(e.ctx, "app/r", 0)
@@ -563,14 +740,14 @@ var eventsTests = map[string]func(*env){
 		// A rejected command on two streams preserves both in order.
 		two := store.Outcome{Key: "app/r2", Command: "x.v1.Transfer", Rejection: rejection,
 			Streams: []store.StreamVersion{{Stream: ref("the-first")}, {Stream: ref("second")}}}
-		if err := e.s.Reject(e.ctx, two, 0); err != nil {
+		if err := e.s.Reject(e.ctx, two, nil, 0); err != nil {
 			e.Fatalf("Reject of a command on two streams: %v", err)
 		}
 		got, ok, err = e.s.Outcome(e.ctx, "app/r2", 0)
 		if err != nil || !ok || string(got.Rejection) != string(rejection) || got.Token != "" || !slices.Equal(got.Streams, two.Streams) {
 			e.Errorf("outcome = %+v, %v, %v; want the rejection with its two streams %+v", got, ok, err, two.Streams)
 		}
-		if err := e.s.Reject(e.ctx, two, 0); !errors.Is(err, store.ErrDuplicateCommand) {
+		if err := e.s.Reject(e.ctx, two, nil, 0); !errors.Is(err, store.ErrDuplicateCommand) {
 			e.Errorf("Reject of a command on two streams again = %v, want ErrDuplicateCommand", err)
 		}
 	},
@@ -584,7 +761,7 @@ var eventsTests = map[string]func(*env){
 		for i := range writers {
 			wg.Go(func() {
 				if i == 0 {
-					errs[i] = stores[0].Reject(e.ctx, store.Outcome{Key: "app/k", Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("0")}}, Rejection: []byte{8, 9}}, 0)
+					errs[i] = stores[0].Reject(e.ctx, store.Outcome{Key: "app/k", Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("0")}}, Rejection: []byte{8, 9}}, nil, 0)
 					return
 				}
 				_, errs[i] = stores[i%len(stores)].Append(e.ctx, keyed(events(fmt.Sprint(i), 0, 1), "app/k"), nil)
@@ -637,7 +814,7 @@ var eventsTests = map[string]func(*env){
 		if _, err := e.s.Append(e.ctx, again, nil); err != nil {
 			e.Errorf("Append with a key older than the retention = %v", err)
 		}
-		if err := e.s.Reject(e.ctx, store.Outcome{Key: "app/new", Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("1")}}, Rejection: []byte{8, 9}}, 0); err != nil {
+		if err := e.s.Reject(e.ctx, store.Outcome{Key: "app/new", Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("1")}}, Rejection: []byte{8, 9}}, nil, 0); err != nil {
 			e.Fatal(err)
 		}
 		if err := e.s.Purge(e.ctx, time.Hour); err != nil {
@@ -774,8 +951,8 @@ var eventsTests = map[string]func(*env){
 		}
 		save := func(stateVersion string, version uint64, data string) {
 			e.Helper()
-			if err := e.s.SaveSnapshot(e.ctx, ref("1"), stateVersion, store.Snapshot{Version: version, Data: []byte(data)}); err != nil {
-				e.Fatalf("SaveSnapshot: %v", err)
+			if err := e.saveSnapshot("1", 6, stateVersion, store.Snapshot{Version: version, Data: []byte(data)}); err != nil {
+				e.Fatalf("storing a snapshot: %v", err)
 			}
 		}
 		want := func(stateVersion string, upTo, version uint64, data string) {
@@ -839,7 +1016,7 @@ var eventsTests = map[string]func(*env){
 	"DeleteRemovesAStreamForGood": func(e *env) {
 		gone := e.append("1", 0, 2)
 		kept := e.append("2", 0, 1)
-		if err := e.s.SaveSnapshot(e.ctx, ref("1"), "v1", store.Snapshot{Version: 2, Data: []byte("two")}); err != nil {
+		if err := e.saveSnapshot("1", 2, "v1", store.Snapshot{Version: 2, Data: []byte("two")}); err != nil {
 			e.Fatal(err)
 		}
 		if _, err := e.s.Append(e.ctx, keyed(events("3", 0, 1), "app/k"), nil); err != nil {

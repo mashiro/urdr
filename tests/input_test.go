@@ -143,8 +143,8 @@ func TestALoadConnectErrorIsADecision(t *testing.T) {
 		_, err := deposit.Execute(ctx, withID(limitedReq("1", 7), "k1"))
 		wantCode(t, err, connect.CodeNotFound)
 	}
-	if got := loads.Load(); got != 1 {
-		t.Errorf("loads = %d, want 1: a repeated command replays its outcome without loading", got)
+	if got := loads.Load(); got != 2 {
+		t.Errorf("loads = %d, want 2: the load runs again for a command sent again", got)
 	}
 }
 

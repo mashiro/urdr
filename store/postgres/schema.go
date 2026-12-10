@@ -11,7 +11,7 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-const schemaVersion = "5"
+const schemaVersion = "7"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_routes (
@@ -47,6 +47,7 @@ var schemaDDL = []string{
 		event_case     TEXT        NOT NULL,
 		data           BYTEA       NOT NULL,
 		recorded_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+		stored_at      TIMESTAMPTZ DEFAULT now(),
 		command        TEXT        NOT NULL DEFAULT '',
 		run_id         TEXT        NOT NULL DEFAULT '',
 		caused_by      TEXT        NOT NULL DEFAULT '',
@@ -193,12 +194,26 @@ var schemaDDL = []string{
 		PRIMARY KEY (kind, name, digest)
 	)`,
 	`ALTER TABLE urdr_commands ADD COLUMN IF NOT EXISTS request_hash BYTEA NOT NULL DEFAULT ''`,
+	// Whether the timer's last change left a schedule, and whether the one
+	// before did: a cancellation then knows without reading urdr_schedule
+	// whether there can be a row to cancel. Timers recorded before these
+	// columns count as scheduled.
+	`ALTER TABLE urdr_timers ADD COLUMN IF NOT EXISTS scheduled BOOLEAN NOT NULL DEFAULT true`,
+	`ALTER TABLE urdr_timers ADD COLUMN IF NOT EXISTS was_scheduled BOOLEAN NOT NULL DEFAULT true`,
+	// The database's clock at the append, beside the appending process's in
+	// recorded_at. An event recorded before the column has none, and its
+	// recorded_at was the database's.
+	`ALTER TABLE urdr_events ADD COLUMN IF NOT EXISTS stored_at TIMESTAMPTZ`,
+	`ALTER TABLE urdr_events ALTER COLUMN stored_at SET DEFAULT now()`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS urdr_events_log ON urdr_events (shard, seq)`,
 	`CREATE INDEX IF NOT EXISTS urdr_events_recent ON urdr_events (recorded_at DESC)`,
 	`CREATE INDEX IF NOT EXISTS urdr_commands_recorded_at ON urdr_commands (recorded_at)`,
 	`CREATE INDEX IF NOT EXISTS urdr_unique_stream ON urdr_unique (stream_type, stream_id, namespace)`,
 	`CREATE INDEX IF NOT EXISTS urdr_schedule_next ON urdr_schedule (next_at, key)`,
-	`CREATE INDEX IF NOT EXISTS urdr_schedule_timer ON urdr_schedule (timer) WHERE timer <> ''`,
+	// A timer has one schedule row, which a timer change replaces through
+	// this index without reading the table.
+	`DROP INDEX IF EXISTS urdr_schedule_timer`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS urdr_schedule_one_per_timer ON urdr_schedule (timer) WHERE timer <> ''`,
 	`CREATE INDEX IF NOT EXISTS urdr_requests_state ON urdr_requests (state, requested_at)`,
 	`CREATE INDEX IF NOT EXISTS urdr_requests_name_state ON urdr_requests (name, state, requested_at)`,
 }

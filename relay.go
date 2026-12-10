@@ -96,7 +96,7 @@ func message(x publication, rec store.Record) (publish.Message, bool, error) {
 }
 
 func (l *Relay) batch() store.ReactFunc {
-	return func(ctx context.Context, records []store.Record) (int, func(context.Context, store.Tx) error, error) {
+	return func(ctx context.Context, records []store.Record) (int, func(context.Context, store.Writer) error, error) {
 		var messages []publish.Message
 		var at []int
 		end := len(records)

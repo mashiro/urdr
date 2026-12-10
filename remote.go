@@ -102,3 +102,14 @@ func (c *RemoteCommand[C, R]) Send(ctx context.Context, cause Cause, effect stri
 	}
 	return result, nil, nil
 }
+
+// SendAccepted is Send for a reaction that expects the destination to accept
+// the request and needs no response. The destination records a rejection
+// under the request's command id, so sending again gets it again:
+// SendAccepted returns it as a Skip
+// error, which still carries the *connect.Error, and the reactor gives up on
+// the event. Use Send to act on a rejection or to read the response.
+func (c *RemoteCommand[C, R]) SendAccepted(ctx context.Context, cause Cause, effect string, req C) error {
+	_, rejected, err := c.Send(ctx, cause, effect, req)
+	return accepted(c.name+" effect "+effect, rejected, err)
+}

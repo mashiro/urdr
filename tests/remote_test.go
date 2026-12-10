@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -59,8 +60,11 @@ func TestRemoteCommandRetriesLostReplyWithoutRepeatingWrite(t *testing.T) {
 				t.Fatal(err)
 			}
 			urdrtest.Settle(t, source.app)
-			if calls.Load() != 2 {
-				t.Fatalf("calls = %d, want 2", calls.Load())
+			// A busy machine can time out later calls too: each is one more
+			// call under the same id, which the destination answers from its
+			// record.
+			if calls.Load() < 2 {
+				t.Fatalf("calls = %d, want the lost reply retried", calls.Load())
 			}
 			if n := countEvents(t, destination.db); n != 1 {
 				t.Fatalf("destination events = %d", n)
@@ -215,5 +219,65 @@ func TestRemoteCommandWithFakeClientNeedsNoDatabase(t *testing.T) {
 	got := urdrtest.React(t, reactor, accounts, e)
 	if got.Err != nil || calls != 1 {
 		t.Fatalf("calls=%d err=%v", calls, got.Err)
+	}
+}
+
+// A rejection is recorded under the id the reaction gives its command, so a
+// retry replays it: a reaction that expects none gives up on the event.
+func TestSendAcceptedSkipsTheEventOnARejection(t *testing.T) {
+	t.Parallel()
+	source, destination := newFixture(t), newFixture(t)
+	destination.migrate(t)
+	remote := urdr.NewRemoteCommand("ledger.withdraw", testv1.RespondAccountServiceWithdraw(destination.withdraw), (*testv1.WithdrawRequest).SetCommandId)
+	var local, away atomic.Int32
+	overdraw := urdr.NewReactor(source.app, "overdraw")
+	urdr.ReactTo(overdraw, source.accounts, (*testv1.AccountEvent).GetDeposited,
+		func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
+			local.Add(1)
+			return source.withdraw.SendAccepted(ctx, re, withdrawReq(re.ID, d.GetAmount()+1))
+		})
+	reserve := urdr.NewReactor(source.app, "reserve")
+	urdr.ReactTo(reserve, source.accounts, (*testv1.AccountEvent).GetDeposited,
+		func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
+			away.Add(1)
+			return remote.SendAccepted(ctx, re, "reserve", withdrawReq(re.ID, d.GetAmount()))
+		})
+	source.migrate(t)
+	urdrtest.Run(t, source.app)
+	if _, err := source.deposit.Execute(t.Context(), depositReq("1", 10)); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, source.app)
+	for name, r := range map[string]*urdr.Reactor{"overdraw": overdraw, "reserve": reserve} {
+		skipped, err := r.Skipped(t.Context())
+		if err != nil || len(skipped) != 1 {
+			t.Fatalf("%s skipped = %v, %v; want the deposit", name, skipped, err)
+		}
+		if !strings.Contains(skipped[0].Error, "rejected") {
+			t.Errorf("%s skipped for %q, want the rejection named", name, skipped[0].Error)
+		}
+	}
+	if local.Load() != 1 || away.Load() != 1 {
+		t.Errorf("reactions ran %d and %d times, want once each", local.Load(), away.Load())
+	}
+
+}
+
+// Without a database, a rejected SendAccepted is a skip too.
+func TestSendAcceptedSkipsInAReactionTest(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	overdraw := urdr.NewReactor(f.app, "overdraw")
+	urdr.ReactTo(overdraw, f.accounts, (*testv1.AccountEvent).GetDeposited,
+		func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
+			return f.withdraw.SendAccepted(ctx, re, withdrawReq(re.ID, d.GetAmount()))
+		})
+	event := urdr.Envelope[*testv1.AccountEvent]{ID: "1", Version: 1, Event: testv1.Deposited_builder{Amount: 1}.AccountEvent()}
+	if got := urdrtest.React(t, overdraw, f.accounts, event); got.Err != nil || got.Skipped != "" {
+		t.Fatalf("accepted: err %v, skipped %q", got.Err, got.Skipped)
+	}
+	got := urdrtest.React(t, overdraw, f.accounts, event, urdrtest.Rejecting[*testv1.WithdrawRequest](connect.CodeFailedPrecondition))
+	if got.Err != nil || !strings.Contains(got.Skipped, "rejected") {
+		t.Fatalf("rejected: err %v, skipped %q", got.Err, got.Skipped)
 	}
 }

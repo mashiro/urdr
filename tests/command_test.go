@@ -467,27 +467,12 @@ func TestACommandWithoutAStreamIDIsInvalid(t *testing.T) {
 	}
 }
 
-// outcomeRaceStore lets another request finish after the initial lookup
-// but before this request loads the stream.
-type outcomeRaceStore struct {
-	store.Store
-	afterLookup func()
-}
-
-func (s *outcomeRaceStore) Outcome(ctx context.Context, key string, retention time.Duration) (store.Outcome, bool, error) {
-	o, ok, err := s.Store.Outcome(ctx, key, retention)
-	if fn := s.afterLookup; fn != nil {
-		s.afterLookup = nil
-		fn()
-	}
-	return o, ok, err
-}
-
-func TestConcurrentRejectionReplaysSuccessfulOutcome(t *testing.T) {
+// A command sent again is decided again, on the state its first run left, and gets the first result whatever the
+// handler decides then.
+func TestARepeatedCommandTheHandlerNowRejectsReplaysItsSuccess(t *testing.T) {
 	t.Parallel()
 	_, another := testStore(t)
-	st := &outcomeRaceStore{Store: another()}
-	app := urdr.New(st)
+	app := urdr.New(another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	open := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount,
 		urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId))
@@ -495,14 +480,11 @@ func TestConcurrentRejectionReplaysSuccessfulOutcome(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := withID(openReq("1", "a@example.com"), "race")
-	var first urdr.Result[Account]
-	st.afterLookup = func() {
-		var err error
-		first, err = open.Execute(t.Context(), req)
-		if err != nil {
-			t.Fatal(err)
-		}
+	first, err := open.Execute(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
 	}
+	// The account is open now: the handler rejects opening it.
 	again, err := open.Execute(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)
@@ -512,11 +494,12 @@ func TestConcurrentRejectionReplaysSuccessfulOutcome(t *testing.T) {
 	}
 }
 
-func TestConcurrentLoadRejectionReplaysSuccessfulOutcome(t *testing.T) {
+// The load of a command sent again runs again, and what it rejects then is
+// not the command's outcome: the first result is.
+func TestALoadRejectionOfACommandSentAgainReplaysItsSuccess(t *testing.T) {
 	t.Parallel()
 	_, another := testStore(t)
-	st := &outcomeRaceStore{Store: another()}
-	app := urdr.New(st)
+	app := urdr.New(another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	loads := 0
 	open := urdr.NewCommandWith(accounts, (*testv1.OpenRequest).GetAccountId,
@@ -535,20 +518,16 @@ func TestConcurrentLoadRejectionReplaysSuccessfulOutcome(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := withID(openReq("1", "a@example.com"), "race")
-	var first urdr.Result[Account]
-	st.afterLookup = func() {
-		var err error
-		first, err = open.Execute(t.Context(), req)
-		if err != nil {
-			t.Fatal(err)
-		}
+	first, err := open.Execute(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
 	}
 	again, err := open.Execute(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Version != first.Version || again.Token != first.Token || again.State != first.State {
-		t.Fatalf("repeat = %+v, want %+v", again, first)
+	if loads != 2 || again.Version != first.Version || again.Token != first.Token || again.State != first.State {
+		t.Fatalf("repeat = %+v after %d loads, want %+v after 2", again, loads, first)
 	}
 }
 
@@ -569,9 +548,6 @@ func TestRepeatedRejectionPreservesDetails(t *testing.T) {
 		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 		command := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId,
 			func(_ Account, _ context.Context, _ *testv1.OpenRequest) ([]*testv1.AccountEvent, error) {
-				if i > 0 {
-					t.Fatal("a recorded rejection was decided again")
-				}
 				return nil, rejection
 			}, urdr.WithCommandID((*testv1.OpenRequest).GetCommandId, (*testv1.OpenRequest).SetCommandId))
 		if err := app.Migrate(t.Context()); err != nil {

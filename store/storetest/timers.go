@@ -301,7 +301,7 @@ var timersTests = map[string]func(*env){
 		}
 	},
 
-	// The latest TimerChange (by same-shard seq or cross-shard RecordedAt) wins
+	// The latest TimerChange (by same-shard seq or cross-shard StoredAt) wins
 	// for reset, keep, and cancel; older/repeat changes are ignored.
 	"TheLastTimerChangeWins": func(e *env) {
 		const timer = "r/x.v1.Do/t"
@@ -310,14 +310,14 @@ var timersTests = map[string]func(*env){
 			sc := command(key, due)
 			return &sc
 		}
-		e.changeTimer(store.TimerChange{Timer: timer, Key: store.EventKey{Shard: 0, Seq: 1}, RecordedAt: t0, Schedule: sched("old", time.Now().Add(-time.Minute))})
+		e.changeTimer(store.TimerChange{Timer: timer, Key: store.EventKey{Shard: 0, Seq: 1}, StoredAt: t0, Schedule: sched("old", time.Now().Add(-time.Minute))})
 		due := e.due(10)
 		if len(due) != 1 || due[0].Key != "old" || due[0].Timer != timer {
 			e.Fatalf("due = %+v, want old under timer", due)
 		}
 		// Reset by seq 2 on same shard replaces old even while old is claimed.
 		later := time.Now().Add(-time.Second).Truncate(time.Millisecond)
-		e.changeTimer(store.TimerChange{Timer: timer, Key: store.EventKey{Shard: 0, Seq: 2}, RecordedAt: t0.Add(time.Second), Schedule: sched("new", later)})
+		e.changeTimer(store.TimerChange{Timer: timer, Key: store.EventKey{Shard: 0, Seq: 2}, StoredAt: t0.Add(time.Second), Schedule: sched("new", later)})
 		if err := e.s.PutOff(e.ctx, due[0]); err != nil {
 			e.Fatal(err)
 		}
@@ -333,7 +333,7 @@ var timersTests = map[string]func(*env){
 		if due = e.due(10); len(due) != 1 || due[0].Key != "new" {
 			e.Fatalf("due = %+v, want new", due)
 		}
-		e.changeTimer(store.TimerChange{Timer: timer, Key: store.EventKey{Shard: 0, Seq: 3}, RecordedAt: t0.Add(2 * time.Second)})
+		e.changeTimer(store.TimerChange{Timer: timer, Key: store.EventKey{Shard: 0, Seq: 3}, StoredAt: t0.Add(2 * time.Second)})
 		if err := e.s.PutOff(e.ctx, due[0]); err != nil {
 			e.Fatal(err)
 		}
@@ -342,25 +342,25 @@ var timersTests = map[string]func(*env){
 		}
 		// Replay of seq 3 or seq 2 is ignored.
 		for _, seq := range []uint64{3, 2} {
-			e.changeTimer(store.TimerChange{Timer: timer, Key: store.EventKey{Shard: 0, Seq: seq}, RecordedAt: t0.Add(2 * time.Second), Schedule: sched("again", later)})
+			e.changeTimer(store.TimerChange{Timer: timer, Key: store.EventKey{Shard: 0, Seq: seq}, StoredAt: t0.Add(2 * time.Second), Schedule: sched("again", later)})
 			if got := e.schedules(store.ScheduleFilter{}); len(got) != 0 {
 				e.Errorf("Schedules after stale seq %d = %v, want empty", seq, schedKeys(got))
 			}
 		}
-		// Cross-shard event with earlier RecordedAt is ignored; later RecordedAt wins.
+		// Cross-shard event with earlier StoredAt is ignored; later StoredAt wins.
 		if e.s.Shards() > 1 {
-			e.changeTimer(store.TimerChange{Timer: timer, Key: store.EventKey{Shard: 1, Seq: 99}, RecordedAt: t0.Add(time.Second), Schedule: sched("stale-cross", later)})
+			e.changeTimer(store.TimerChange{Timer: timer, Key: store.EventKey{Shard: 1, Seq: 99}, StoredAt: t0.Add(time.Second), Schedule: sched("stale-cross", later)})
 			if got := e.schedules(store.ScheduleFilter{}); len(got) != 0 {
 				e.Errorf("stale cross-shard change applied: %v", schedKeys(got))
 			}
-			e.changeTimer(store.TimerChange{Timer: timer, Key: store.EventKey{Shard: 1, Seq: 1}, RecordedAt: t0.Add(3 * time.Second), Schedule: sched("cross-win", later)})
+			e.changeTimer(store.TimerChange{Timer: timer, Key: store.EventKey{Shard: 1, Seq: 1}, StoredAt: t0.Add(3 * time.Second), Schedule: sched("cross-win", later)})
 			if got := e.timers(); got[timer].Key != "cross-win" {
 				e.Errorf("cross-shard newer change did not win: %+v", got)
 			}
 		}
 		// Later seq on same shard (or newer timestamp) sets again; another timer is independent.
-		e.changeTimer(store.TimerChange{Timer: timer, Key: store.EventKey{Shard: 0, Seq: 4}, RecordedAt: t0.Add(4 * time.Second), Schedule: sched("set again", later)})
-		e.changeTimer(store.TimerChange{Timer: "r/x.v1.Do/other", Key: store.EventKey{Shard: 0, Seq: 1}, RecordedAt: t0, Schedule: sched("other", later)})
+		e.changeTimer(store.TimerChange{Timer: timer, Key: store.EventKey{Shard: 0, Seq: 4}, StoredAt: t0.Add(4 * time.Second), Schedule: sched("set again", later)})
+		e.changeTimer(store.TimerChange{Timer: "r/x.v1.Do/other", Key: store.EventKey{Shard: 0, Seq: 1}, StoredAt: t0, Schedule: sched("other", later)})
 		if got := e.timers(); len(got) != 2 || got[timer].Key != "set again" || got["r/x.v1.Do/other"].Key != "other" {
 			e.Errorf("timers = %+v, want both timers", got)
 		}
@@ -402,10 +402,10 @@ var timersTests = map[string]func(*env){
 				sc := command(fmt.Sprintf("k%02d", i+1), at)
 				errs[i] = s.Migrate(e.ctx, func(ctx context.Context, tx store.Tx) error {
 					return s.ChangeTimer(ctx, tx, store.TimerChange{
-						Timer:      timer,
-						Key:        store.EventKey{Shard: 0, Seq: uint64(i + 1)},
-						RecordedAt: t0.Add(time.Duration(i) * time.Millisecond),
-						Schedule:   &sc,
+						Timer:    timer,
+						Key:      store.EventKey{Shard: 0, Seq: uint64(i + 1)},
+						StoredAt: t0.Add(time.Duration(i) * time.Millisecond),
+						Schedule: &sc,
 					})
 				})
 			})

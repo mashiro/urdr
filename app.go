@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -27,6 +29,7 @@ type App struct {
 	telemetry    telemetry
 	cache        *stateCache
 	streams      map[string]protoreflect.OneofDescriptor
+	readables    []Readable
 	commands     map[string]boundCommand
 	projections  map[string]bool
 	uniques      map[string]bool
@@ -34,9 +37,12 @@ type App struct {
 	inlineViews  []inlineViewRunner
 	bgViews      []bgViewRunner
 	inlines      []*Inline
-	background   []*Background
-	reactors     []*Reactor
-	versioned    []versioned
+	// inlineKeys holds the stream types an inline handler of which asked
+	// for an event's key before the event had one.
+	inlineKeys sync.Map
+	background []*Background
+	reactors   []*Reactor
+	versioned  []versioned
 
 	extensions     []Extension
 	tracerProvider trace.TracerProvider
@@ -45,6 +51,11 @@ type App struct {
 	starts         []func(context.Context) (func(context.Context) error, error)
 	running        atomic.Bool
 }
+
+// Streams returns the application's stream types in the order they were
+// registered, to let an admin server read all of them:
+// AdminStreams(app.Streams()...).
+func (a *App) Streams() []Readable { return slices.Clone(a.readables) }
 
 // Option configures an App.
 type Option func(*App)
@@ -243,14 +254,54 @@ func (a *App) addProjection(name string) {
 	a.projections[name] = true
 }
 
-func (a *App) hasInlineCallbacks() bool {
-	return len(a.inlines) > 0 || len(a.inlineViews) > 0
+// hasInlineCallbacks reports whether an inline projection or view handles the
+// events of one of the streams: only then does a command on them have to
+// call back between its append and COMMIT.
+func (a *App) hasInlineCallbacks(streams []store.StreamRef) bool {
+	for _, ref := range streams {
+		for _, v := range a.inlineViews {
+			if v.handles(ref.Type) {
+				return true
+			}
+		}
+		for _, p := range a.inlines {
+			if len(p.handlers[ref.Type]) > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (a *App) applyInline(ctx context.Context, tx store.Tx, records []store.Record) error {
 	if len(records) == 0 {
 		return nil
 	}
+	// The store calls this before the append is confirmed when it can: the
+	// records then have no sequences, and a handler that asked for an
+	// event's key has to run again once they have.
+	var unconfirmed *atomic.Bool
+	if records[0].Seq == 0 {
+		// Not again for the streams whose handlers asked before.
+		for _, r := range records {
+			if _, asked := a.inlineKeys.Load(r.Stream.Type); asked {
+				return store.ErrUnconfirmed
+			}
+		}
+		unconfirmed = new(atomic.Bool)
+		ctx = context.WithValue(ctx, unconfirmedKey{}, unconfirmed)
+	}
+	err := a.applyInlineTo(ctx, tx, records)
+	if unconfirmed != nil && unconfirmed.Load() {
+		for _, r := range records {
+			a.inlineKeys.Store(r.Stream.Type, struct{}{})
+		}
+		return store.ErrUnconfirmed
+	}
+	return err
+}
+
+func (a *App) applyInlineTo(ctx context.Context, tx store.Tx, records []store.Record) error {
 	for _, v := range a.inlineViews {
 		if err := v.applyRecords(ctx, tx, records); err != nil {
 			return err

@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/internal/tracing"
@@ -42,7 +44,7 @@ func (s *Store) ReadShardAfter(ctx context.Context, shard int16, afterSeq uint64
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-		       command, run_id, caused_by, correlation_id, actor, trace_parent
+		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
 		FROM urdr_events
 		WHERE shard = $1 AND seq > $2
 		ORDER BY seq ASC
@@ -66,7 +68,7 @@ func scanRecords(rows pgx.Rows) ([]store.Record, error) {
 			&rec.Shard, &seq, &rec.Stream.Type, &rec.Stream.ID, &ver,
 			&rec.Case, &rec.Data, &rec.RecordedAt,
 			&rec.Metadata.Command, &rec.Metadata.RunID, &causedBy,
-			&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext,
+			&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext, &rec.StoredAt,
 		); err != nil {
 			return nil, err
 		}
@@ -121,7 +123,7 @@ func (s *Store) ReadAfter(ctx context.Context, cursor store.Cursor, shards []int
 	for _, sh := range target {
 		batch.Queue(`
 			SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-			       command, run_id, caused_by, correlation_id, actor, trace_parent
+			       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
 			FROM urdr_events
 			WHERE shard = $1 AND seq > $2
 			ORDER BY seq ASC
@@ -158,8 +160,8 @@ func (s *Store) ReadAfter(ctx context.Context, cursor store.Cursor, shards []int
 			if len(q) == 0 {
 				continue
 			}
-			if best < 0 || q[0].RecordedAt.Before(queues[best][0].RecordedAt) ||
-				(q[0].RecordedAt.Equal(queues[best][0].RecordedAt) && q[0].Shard < queues[best][0].Shard) {
+			if best < 0 || q[0].StoredAt.Before(queues[best][0].StoredAt) ||
+				(q[0].StoredAt.Equal(queues[best][0].StoredAt) && q[0].Shard < queues[best][0].Shard) {
 				best = i
 			}
 		}
@@ -193,7 +195,7 @@ func (s *Store) ReadLatest(ctx context.Context, limit int) ([]store.Record, stor
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-		       command, run_id, caused_by, correlation_id, actor, trace_parent
+		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
 		FROM urdr_events
 		ORDER BY recorded_at DESC, shard DESC, seq DESC
 		LIMIT $1`, limit,
@@ -206,6 +208,9 @@ func (s *Store) ReadLatest(ctx context.Context, limit int) ([]store.Record, stor
 	if err != nil {
 		return nil, nil, err
 	}
+	// The events were read after the heads: those appended in between come
+	// after the cursor, and are left to the read that continues from it.
+	recs = slices.DeleteFunc(recs, func(r store.Record) bool { return r.Seq > cursor[r.Shard] })
 	slices.Reverse(recs)
 	return recs, cursor, nil
 }
@@ -258,7 +263,7 @@ const projectionEventsSQL = `
   RETURNING seq
  )
  SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-        command, run_id, caused_by, correlation_id, actor, trace_parent
+        command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
  FROM urdr_events
  WHERE shard=$1 AND seq>(SELECT seq FROM position)
  ORDER BY seq LIMIT $3`
@@ -275,52 +280,56 @@ func (s *Store) AdvanceShard(ctx context.Context, projection string, shard int16
 	var applied int
 	var clearedStopped bool
 	var round *tracing.Round
-	err := s.runObservedTx(ctx, func(tx pgx.Tx) error {
-		started := time.Now()
+	var started time.Time
+	var version *store.ProjectionVersion
+	var records []store.Record
+	err := s.runObservedBegunTx(ctx, func(batch *pgx.Batch) {
+		started = time.Now()
 		applied = 0
 		clearedStopped = false
-
-		var verPtr *store.ProjectionVersion
 		if versioned {
-			var v store.ProjectionVersion
-			err := tx.QueryRow(ctx,
-				`SELECT version, digest FROM urdr_projection_versions WHERE name = $1`,
-				projection,
-			).Scan(&v.Version, &v.Digest)
+			batch.Queue(`SELECT version, digest FROM urdr_projection_versions WHERE name = $1`, projection)
+		}
+		batch.Queue(projectionEventsSQL, shard, projection, limit)
+	}, func(br pgx.BatchResults, _ int) error {
+		version = nil
+		if versioned {
+			v := new(store.ProjectionVersion)
+			err := br.QueryRow().Scan(&v.Version, &v.Digest)
 			if err == nil {
-				verPtr = &v
+				version = v
 			} else if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
 		}
-
-		rows, err := tx.Query(ctx, projectionEventsSQL, shard, projection, limit)
+		rows, err := br.Query()
 		if err != nil {
 			return err
 		}
-		recs, err := scanRecords(rows)
+		records, err = scanRecords(rows)
 		rows.Close()
 		if err != nil {
 			return err
 		}
-		if len(recs) == 0 {
+		if len(records) == 0 {
 			return errEmptyProjection
 		}
-
+		return nil
+	}, func(tx pgx.Tx) error {
 		rctx, r := tracing.Advance(ctx, &s.tracer, tracing.KindProjection, projection, started)
 		round = &r
-		round.Read(recs, false)
+		round.Read(records, false)
 
-		if err := apply(rctx, &pgxTx{tx: tx}, recs, verPtr); err != nil {
+		if err := apply(rctx, &pgxTx{tx: tx}, records, version); err != nil {
 			return err
 		}
 
-		lastSeq := int64(recs[len(recs)-1].Seq)
+		lastSeq := int64(records[len(records)-1].Seq)
 		// Read events and advance the checkpoint in the same SERIALIZABLE
 		// transaction. The cleanup depends on the checkpoint CTE, so both
 		// writes commit together without another client round trip.
 		var wasStopped bool
-		err = tx.QueryRow(rctx, `
+		err := tx.QueryRow(rctx, `
 			WITH advanced AS (
 				INSERT INTO urdr_followers (name, shard, seq, updated_at)
 				VALUES ($1, $2, $3, now()) ON CONFLICT (name, shard) DO UPDATE SET seq = EXCLUDED.seq, updated_at = EXCLUDED.updated_at RETURNING seq
@@ -336,7 +345,7 @@ func (s *Store) AdvanceShard(ctx context.Context, projection string, shard int16
 		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		applied = len(recs)
+		applied = len(records)
 		return nil
 	}, func(err error, attempt int, elapsed time.Duration) {
 		if round != nil {
@@ -361,29 +370,98 @@ func (s *Store) AdvanceShard(ctx context.Context, projection string, shard int16
 	return applied, nil
 }
 
+// reactorProgressSQL moves a reactor's position on a shard ($1, $2) to $3
+// when it is at $4, through the primary key and without a read: a read of a
+// small table can take a predicate lock on all of it, and the rounds of
+// other shards would then conflict. At another position the statement
+// fails, so that the statements and the COMMIT that travel with it are
+// skipped. The cast reads the row the statement wrote, so it is evaluated
+// for such a position only and never while planning.
+const reactorProgressSQL = `
+	WITH won AS (
+		INSERT INTO urdr_followers (name, shard, seq, updated_at) VALUES ($1, $2, $3, now())
+		ON CONFLICT (name, shard) DO UPDATE SET seq = EXCLUDED.seq, updated_at = EXCLUDED.updated_at
+		WHERE urdr_followers.seq = $4
+		RETURNING (xmax = 0) AS inserted
+	), w AS (
+		SELECT COALESCE((SELECT NOT inserted OR $4 = 0 FROM won), false) AS recorded
+	)
+	SELECT recorded FROM w
+	WHERE recorded OR ('` + positionMoved + ` (' || recorded::text || ')')::int = 0`
+
+// positionMoved begins the message of the error reactorProgressSQL fails with.
+const positionMoved = `urdr: another process recorded the progress of the reactor`
+
+// isPositionMoved reports whether err is the failure of reactorProgressSQL.
+func isPositionMoved(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "22P02" && strings.Contains(pgErr.Message, positionMoved)
+}
+
+// queuedWrites are the statements a reaction records with its progress, kept
+// until the round sends them.
+type queuedWrites []queuedWrite
+
+type queuedWrite struct {
+	sql  string
+	args []any
+}
+
+// Exec keeps the statement; its failure is the round's.
+func (q *queuedWrites) Exec(_ context.Context, sql string, args ...any) error {
+	*q = append(*q, queuedWrite{sql: sql, args: args})
+	return nil
+}
+
 // ReactShard reads up to limit events on shard after reactor's recorded seq,
 // runs react outside a write tx, and commits write + CAS urdr_followers.seq.
 func (s *Store) ReactShard(ctx context.Context, reactor string, shard int16, limit int, react store.ReactFunc) (read, done int, paused bool, err error) {
 	if limit <= 0 {
 		return 0, 0, false, nil
 	}
-	var isPaused bool
-	var curSeq int64
-	if err := s.pool.QueryRow(ctx, `
+	started := time.Now()
+	// The position and the events after it travel together. The two
+	// statements may see different positions when another process records
+	// progress in between; the position check of the progress transaction
+	// then finds the position moved, and the round records nothing. The
+	// position is not told from the events: sequences of a deleted stream are
+	// missing before them.
+	var batch pgx.Batch
+	batch.Queue(`
 		SELECT
 			EXISTS (SELECT 1 FROM urdr_paused WHERE name = $1),
 			COALESCE((SELECT seq FROM urdr_followers WHERE name = $1 AND shard = $2), 0)`,
-		reactor, shard,
-	).Scan(&isPaused, &curSeq); err != nil {
+		reactor, shard)
+	batch.Queue(`
+		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
+		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
+		FROM urdr_events
+		WHERE shard = $2 AND seq > COALESCE((SELECT seq FROM urdr_followers WHERE name = $1 AND shard = $2), 0)
+		  AND NOT EXISTS (SELECT 1 FROM urdr_paused WHERE name = $1)
+		ORDER BY seq ASC
+		LIMIT $3`,
+		reactor, shard, limit)
+	var isPaused bool
+	var curSeq int64
+	var recs []store.Record
+	br := s.pool.SendBatch(ctx, &batch)
+	if err := br.QueryRow().Scan(&isPaused, &curSeq); err != nil {
+		_ = br.Close()
+		return 0, 0, false, err
+	}
+	rows, err := br.Query()
+	if err == nil {
+		recs, err = scanRecords(rows)
+		rows.Close()
+	}
+	if cerr := br.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
 		return 0, 0, false, err
 	}
 	if isPaused {
 		return 0, 0, true, nil
-	}
-	started := time.Now()
-	recs, err := s.ReadShardAfter(ctx, shard, uint64(curSeq), limit)
-	if err != nil {
-		return 0, 0, false, err
 	}
 	if len(recs) == 0 {
 		return 0, 0, false, nil
@@ -407,53 +485,42 @@ func (s *Store) ReactShard(ctx context.Context, reactor string, shard int16, lim
 			if ctx.Err() != nil {
 				recCtx, cancel = context.WithTimeout(context.Background(), store.RecordTimeout)
 			}
-			var committed bool
-			var pausedNow bool
-			werr := s.runTx(recCtx, func(tx pgx.Tx) error {
-				committed = false
-				pausedNow = false
-				var dbSeq int64
-				err := tx.QueryRow(recCtx,
-					`SELECT seq FROM urdr_followers WHERE name = $1 AND shard = $2`,
-					reactor, shard,
-				).Scan(&dbSeq)
-				if errors.Is(err, pgx.ErrNoRows) {
-					dbSeq = 0
-				} else if err != nil {
-					return err
-				}
-				if dbSeq != expectedSeq {
-					// Another process already recorded progress on this shard.
-					return nil
-				}
+			var moved, pausedNow bool
+			werr := retakingKeys(recCtx, func(recCtx context.Context) error {
+				var writes queuedWrites
 				if write != nil {
-					if err := write(recCtx, &pgxTx{tx: tx}); err != nil {
+					if err := write(recCtx, &writes); err != nil {
 						return err
 					}
 				}
-				if _, err := tx.Exec(recCtx, `
-					INSERT INTO urdr_followers (name, shard, seq, updated_at)
-					VALUES ($1, $2, $3, now()) ON CONFLICT (name, shard) DO UPDATE SET seq = EXCLUDED.seq, updated_at = EXCLUDED.updated_at `,
-					reactor, shard, lastSeq,
-				); err != nil {
-					return err
-				}
-				if _, err := tx.Exec(recCtx, `
+				err := s.runBatchTx(recCtx, func(batch *pgx.Batch) {
+					batch.Queue(reactorProgressSQL, reactor, shard, lastSeq, expectedSeq)
+					for _, w := range writes {
+						batch.Queue(w.sql, w.args...)
+					}
+					batch.Queue(`
 					DELETE FROM urdr_failures
 					WHERE name = $1 AND shard = $2 AND (seq = 0 OR seq <= $3)`,
-					reactor, shard, lastSeq,
-				); err != nil {
-					return err
+						reactor, shard, lastSeq)
+					batch.Queue(`SELECT EXISTS (SELECT 1 FROM urdr_paused WHERE name = $1)`, reactor)
+				}, func(br pgx.BatchResults, statements int) error {
+					var recorded bool
+					if err := br.QueryRow().Scan(&recorded); err != nil {
+						return err
+					}
+					for range statements - 2 {
+						if _, err := br.Exec(); err != nil {
+							return err
+						}
+					}
+					return br.QueryRow().Scan(&pausedNow)
+				})
+				if moved = isPositionMoved(err); moved {
+					return nil
 				}
-				if err := tx.QueryRow(recCtx,
-					`SELECT EXISTS (SELECT 1 FROM urdr_paused WHERE name = $1)`,
-					reactor,
-				).Scan(&pausedNow); err != nil {
-					return err
-				}
-				committed = true
-				return nil
+				return err
 			})
+			committed := werr == nil && !moved
 			if cancel != nil {
 				cancel()
 			}
@@ -572,37 +639,39 @@ func (s *Store) RetryReaction(ctx context.Context, reactor string, key store.Eve
 	if err != nil && !deleted {
 		return err
 	}
-	var write func(context.Context, store.Tx) error
+	var write func(context.Context, store.Writer) error
 	if !deleted {
 		write, err = react(ctx, rec)
 		if err != nil {
 			return err
 		}
 	}
-	return s.runTx(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx,
-			`DELETE FROM urdr_skipped WHERE name = $1 AND shard = $2 AND seq = $3`,
-			reactor, key.Shard, int64(key.Seq),
-		)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() == 0 {
-			return store.ErrNotSkipped
-		}
-		if deleted {
-			_, err = tx.Exec(ctx,
-				`DELETE FROM urdr_steps WHERE reactor = $1 AND shard = $2 AND seq = $3`,
+	return retakingKeys(ctx, func(ctx context.Context) error {
+		return s.runTx(ctx, func(tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx,
+				`DELETE FROM urdr_skipped WHERE name = $1 AND shard = $2 AND seq = $3`,
 				reactor, key.Shard, int64(key.Seq),
 			)
-			return err
-		}
-		if write != nil {
-			if err := write(ctx, &pgxTx{tx: tx}); err != nil {
+			if err != nil {
 				return err
 			}
-		}
-		return nil
+			if tag.RowsAffected() == 0 {
+				return store.ErrNotSkipped
+			}
+			if deleted {
+				_, err = tx.Exec(ctx,
+					`DELETE FROM urdr_steps WHERE reactor = $1 AND shard = $2 AND seq = $3`,
+					reactor, key.Shard, int64(key.Seq),
+				)
+				return err
+			}
+			if write != nil {
+				if err := write(ctx, &pgxTx{tx: tx}); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
 	})
 }
 
@@ -636,14 +705,14 @@ func (s *Store) eventTx(ctx context.Context, tx pgx.Tx, key store.EventKey) (sto
 	var causedBy string
 	err := tx.QueryRow(ctx, `
 		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-		       command, run_id, caused_by, correlation_id, actor, trace_parent
+		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
 		FROM urdr_events WHERE shard = $1 AND seq = $2`,
 		key.Shard, int64(key.Seq),
 	).Scan(
 		&rec.Shard, &seq, &rec.Stream.Type, &rec.Stream.ID, &ver,
 		&rec.Case, &rec.Data, &rec.RecordedAt,
 		&rec.Metadata.Command, &rec.Metadata.RunID, &causedBy,
-		&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext,
+		&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext, &rec.StoredAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return store.Record{}, store.ErrUnknownPosition
@@ -873,7 +942,7 @@ func (s *Store) Progress(ctx context.Context, name string) (store.Progress, erro
 }
 
 // Skip records an event a follower gave up on inside tx.
-func (s *Store) Skip(ctx context.Context, tx store.Tx, name string, key store.EventKey, reason string) error {
+func (s *Store) Skip(ctx context.Context, tx store.Writer, name string, key store.EventKey, reason string) error {
 	return tx.Exec(ctx, `
 		INSERT INTO urdr_skipped (name, shard, seq, error, recorded_at)
 		VALUES ($1, $2, $3, $4, now()) ON CONFLICT (name, shard, seq) DO UPDATE SET error = EXCLUDED.error, recorded_at = EXCLUDED.recorded_at `,
@@ -1118,40 +1187,41 @@ func (s *Store) Steps(ctx context.Context, reactor string, key store.EventKey) (
 	return out, rows.Err()
 }
 
-// RecordStep records st unless one already exists for (reactor, key, name).
+// RecordStep records st unless one already exists for (reactor, key, name),
+// and returns the step recorded. It is one statement: the primary key decides
+// between two writers, so it needs no transaction around it.
 func (s *Store) RecordStep(ctx context.Context, st store.Step) (store.Step, error) {
-	var out store.Step
-	err := s.runTx(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `
+	out := store.Step{Reactor: st.Reactor, Key: st.Key, Name: st.Name}
+	args := []any{st.Reactor, st.Key.Shard, int64(st.Key.Seq), st.Name}
+	err := s.pool.QueryRow(ctx, `
+		WITH ins AS (
 			INSERT INTO urdr_steps (reactor, shard, seq, step_name, result_type, data, recorded_at)
 			VALUES ($1, $2, $3, $4, $5, $6, now())
-			ON CONFLICT (reactor, shard, seq, step_name) DO NOTHING`,
-			st.Reactor, st.Key.Shard, int64(st.Key.Seq), st.Name, st.Type, st.Data,
+			ON CONFLICT (reactor, shard, seq, step_name) DO NOTHING
+			RETURNING result_type, data
 		)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() > 0 {
-			out = st
-			return nil
-		}
-		out = store.Step{Reactor: st.Reactor, Key: st.Key, Name: st.Name}
-		err = tx.QueryRow(ctx, `
+		SELECT result_type, data FROM ins
+		UNION ALL
+		SELECT result_type, data FROM urdr_steps
+		WHERE reactor = $1 AND shard = $2 AND seq = $3 AND step_name = $4`,
+		append(args, st.Type, st.Data)...,
+	).Scan(&out.Type, &out.Data)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Another writer's record committed after this statement began: it
+		// stopped the insert and is not in the statement's snapshot.
+		err = s.pool.QueryRow(ctx, `
 			SELECT result_type, data FROM urdr_steps
-			WHERE reactor = $1 AND shard = $2 AND seq = $3 AND step_name = $4`,
-			st.Reactor, st.Key.Shard, int64(st.Key.Seq), st.Name,
+			WHERE reactor = $1 AND shard = $2 AND seq = $3 AND step_name = $4`, args...,
 		).Scan(&out.Type, &out.Data)
 		if errors.Is(err, pgx.ErrNoRows) {
-			out = st
-			return nil
+			return st, nil
 		}
-		return err
-	})
+	}
 	return out, err
 }
 
 // ForgetSteps deletes recorded steps for (reactor, key) inside tx.
-func (s *Store) ForgetSteps(ctx context.Context, tx store.Tx, reactor string, key store.EventKey) error {
+func (s *Store) ForgetSteps(ctx context.Context, tx store.Writer, reactor string, key store.EventKey) error {
 	return tx.Exec(ctx,
 		`DELETE FROM urdr_steps WHERE reactor = $1 AND shard = $2 AND seq = $3`,
 		reactor, key.Shard, int64(key.Seq),
@@ -1224,7 +1294,7 @@ func (s *Store) Replay(ctx context.Context, projection string, types, tables []s
 			for {
 				rows, err := tx.Query(ctx, `
 					SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-					       command, run_id, caused_by, correlation_id, actor, trace_parent
+					       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
 					FROM urdr_events
 					WHERE shard = $1 AND seq > $2
 					ORDER BY seq ASC

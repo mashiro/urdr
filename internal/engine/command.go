@@ -9,6 +9,8 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connectproto"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	statuspb "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/protobuf/proto"
 
@@ -32,6 +34,9 @@ type Command[S any] struct {
 	// StreamViews and Unique rules) from the decided events and post-command
 	// state S so Store.Append can pipeline them in a single transaction.
 	BuildInline func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent, next S) ([]store.UniqueOp, []store.ViewMutation, error)
+	// Snapshots returns the snapshots to store with the events that take
+	// the streams from the versions before to those after, in state next.
+	Snapshots func(streams []store.StreamRef, before, after []uint64, next S) []store.SnapshotWrite
 	// Inline runs stateful inline projections (raw SQL or View Update) inside
 	// Append's transaction. Nil when there are none.
 	Inline func(ctx context.Context, tx store.Tx, records []store.Record) error
@@ -65,19 +70,20 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 	}
 	defer func() { result.Token = store.ScopePosition(source, result.Token) }()
 
-	if c.Key != "" {
-		o, ok, err := e.Store.Outcome(ctx, c.Key, e.Retention)
-		if err != nil {
-			return Result[S]{}, Failure(err)
-		}
-		if ok {
-			return replay(ctx, c, o)
-		}
-	}
 	if c.Prepare != nil {
 		if err := c.Prepare(ctx); err != nil {
 			return decided(ctx, e, c, err)
 		}
+	}
+	// Until the command returns, so the next command of this process on
+	// the stream decides on the state this one left.
+	ctx, give, waited, err := e.turns.take(ctx, c.Streams)
+	if err != nil {
+		return Result[S]{}, Failure(err)
+	}
+	defer give()
+	if waited > 0 {
+		trace.SpanFromContext(ctx).SetAttributes(attribute.Float64("urdr.turn.wait_ms", float64(waited.Microseconds())/1000))
 	}
 	fresh := false
 	for attempt := 1; attempt <= e.MaxAttempts; attempt++ {
@@ -99,16 +105,19 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 				if ctx.Err() != nil {
 					return Result[S]{}, Failure(ctx.Err())
 				}
+				// A rejection with a command id is recorded at once, on
+				// the condition that the streams are where the kept state
+				// has them: the record is the check.
+				if rej := Rejection(err); c.Key != "" && IsDecision(rej.Code()) {
+					if res, stale, err := rejectAt(ctx, e, c, rej, streamVersions(c.Streams, versions)); !stale {
+						return res, err
+					}
+				}
 				fresh = true
 				attempt--
 				continue
 			}
 			return decided(ctx, e, c, err)
-		}
-		if cached && slices.ContainsFunc(events, func(es []store.NewEvent) bool { return len(es) == 0 }) {
-			fresh = true
-			attempt--
-			continue
 		}
 		a := store.Append{
 			Writes:       make([]store.Write, len(c.Streams)),
@@ -129,6 +138,9 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 			a.Uniques = uniques
 			a.Views = views
 		}
+		if c.Snapshots != nil {
+			a.Snapshots = c.Snapshots(c.Streams, versions, after, next)
+		}
 		if c.Key != "" {
 			a.Outcome = &store.Outcome{
 				Key:         c.Key,
@@ -137,9 +149,19 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 				Command:     c.Name,
 			}
 		}
+		// Without an event the inline callbacks have nothing to apply, and the
+		// append needs no transaction held open for them.
 		inline := c.Inline
+		if !slices.ContainsFunc(events, func(es []store.NewEvent) bool { return len(es) > 0 }) {
+			inline = nil
+		}
 		if c.Also != nil {
 			inline = func(ctx context.Context, tx store.Tx, records []store.Record) error {
+				// Also is given the append's result: it runs once the
+				// events have their sequences.
+				if len(records) > 0 && records[0].Seq == 0 {
+					return store.ErrUnconfirmed
+				}
 				if c.Inline != nil {
 					if err := c.Inline(ctx, tx, records); err != nil {
 						return err
@@ -153,6 +175,13 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 					Token:    store.ScopePosition(source, tokenOf(records)),
 					State:    next,
 					Cached:   cached,
+				}
+				// The failure of a statement of Also is Also's, not the
+				// command's: its statements are sent as it executes them.
+				if im, ok := tx.(store.Immediate); ok {
+					if err := im.Immediately(ctx); err != nil {
+						return err
+					}
 				}
 				if err := c.Also(ctx, tx, res); err != nil {
 					return alsoError{err}
@@ -172,6 +201,9 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 			fresh = true
 			continue
 		case errors.Is(err, store.ErrDuplicateCommand):
+			if taken := new(*store.DuplicateCommandError); errors.As(err, taken) {
+				return replay(ctx, c, (*taken).Outcome)
+			}
 			return replayRecorded(ctx, e, c)
 		case errors.Is(err, store.ErrDeleted) && cached:
 			attempt--
@@ -197,8 +229,20 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 			Cached:   cached,
 		}, nil
 	}
-	return Result[S]{}, connect.Errorf(connect.CodeAborted,
-		"%s changed under the command %d times in a row", c.Streams[0], e.MaxAttempts)
+	return unlessRecorded(ctx, e, c, connect.Errorf(connect.CodeAborted,
+		"%s changed under the command %d times in a row", c.Streams[0], e.MaxAttempts))
+}
+
+// unlessRecorded returns the failure of a command, or the outcome recorded
+// under its key: a command sent again may fail where the first did not, and
+// gets the first result all the same.
+func unlessRecorded[S any](ctx context.Context, e *Engine, c Command[S], failure error) (Result[S], error) {
+	if c.Key != "" {
+		if o, ok, err := e.Store.Outcome(ctx, c.Key, e.Retention); err == nil && ok {
+			return replay(ctx, c, o)
+		}
+	}
+	return Result[S]{}, failure
 }
 
 func tokenOf(records []store.Record) string {
@@ -243,7 +287,7 @@ func stale[S any](ctx context.Context, e *Engine, c Command[S], version uint64) 
 func decided[S any](ctx context.Context, e *Engine, c Command[S], err error) (Result[S], error) {
 	rej := Rejection(err)
 	if !IsDecision(rej.Code()) {
-		return Result[S]{}, rej
+		return unlessRecorded(ctx, e, c, rej)
 	}
 	return reject(ctx, e, c, rej)
 }
@@ -260,8 +304,17 @@ func streamVersions(streams []store.StreamRef, versions []uint64) []store.Stream
 }
 
 func reject[S any](ctx context.Context, e *Engine, c Command[S], rej *connect.Error) (Result[S], error) {
+	res, _, err := rejectAt(ctx, e, c, rej, nil)
+	return res, err
+}
+
+// rejectAt records the rejection of a command with a command id and returns
+// it, or what was recorded under the id before. With at, the versions of the
+// state the command was rejected on, it records nothing when a stream has
+// moved on (stale), in the same round trip.
+func rejectAt[S any](ctx context.Context, e *Engine, c Command[S], rej *connect.Error, at []store.StreamVersion) (res Result[S], stale bool, err error) {
 	if c.Key == "" {
-		return Result[S]{}, rej
+		return Result[S]{}, false, rej
 	}
 	status := &statuspb.Status{Code: int32(rej.Code()), Message: rej.Message()}
 	for _, detail := range rej.Details() {
@@ -269,7 +322,7 @@ func reject[S any](ctx context.Context, e *Engine, c Command[S], rej *connect.Er
 	}
 	data, err := proto.Marshal(status)
 	if err != nil {
-		return Result[S]{}, Failure(err)
+		return Result[S]{}, false, Failure(err)
 	}
 	err = e.Store.Reject(ctx, store.Outcome{
 		Key:         c.Key,
@@ -277,14 +330,20 @@ func reject[S any](ctx context.Context, e *Engine, c Command[S], rej *connect.Er
 		Streams:     streamVersions(c.Streams, nil),
 		Command:     c.Name,
 		Rejection:   data,
-	}, e.Retention)
-	if errors.Is(err, store.ErrDuplicateCommand) {
-		return replayRecorded(ctx, e, c)
+	}, at, e.Retention)
+	switch taken := new(*store.DuplicateCommandError); {
+	case errors.As(err, taken):
+		res, err = replay(ctx, c, (*taken).Outcome)
+		return res, false, err
+	case errors.Is(err, store.ErrDuplicateCommand):
+		res, err = replayRecorded(ctx, e, c)
+		return res, false, err
+	case at != nil && errors.Is(err, store.ErrVersionConflict):
+		return Result[S]{}, true, nil
+	case err != nil:
+		return Result[S]{}, false, Failure(err)
 	}
-	if err != nil {
-		return Result[S]{}, Failure(err)
-	}
-	return Result[S]{}, rej
+	return Result[S]{}, false, rej
 }
 
 func replayRecorded[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], error) {

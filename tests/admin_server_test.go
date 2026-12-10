@@ -135,6 +135,24 @@ func TestAdminServiceReadsNoStreamWithoutAdminStreams(t *testing.T) {
 	wantCode(t, err, connect.CodeNotFound)
 }
 
+// App.Streams names every stream type of the application, for an admin
+// server that may read them all.
+func TestAdminServiceReadsEveryStreamOfTheApp(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.migrate(t)
+	if got := f.app.Streams(); len(got) == 0 {
+		t.Fatal("the app names no stream")
+	}
+	srv := httptest.NewServer(f.app.AdminHandler(urdr.AdminStreams(f.app.Streams()...)))
+	t.Cleanup(srv.Close)
+	deposits(t, f, 1)
+	res, err := adminClientAt(srv.URL).ReadStream(awaitCtx(t), urdrv1.ReadStreamRequest_builder{StreamType: "account", StreamId: "1"}.Build())
+	if err != nil || len(res.GetEvents()) != 1 {
+		t.Fatalf("ReadStream = %v, %v; want the deposit", res, err)
+	}
+}
+
 func TestAdminServerMisusePanics(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

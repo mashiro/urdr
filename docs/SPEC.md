@@ -60,16 +60,35 @@ test, waiting until background work has caught up.
   pair(s) written and the database source identity.
 - **Events kept in memory**: a process keeps the events of the streams its
   commands used last in a bounded sharded cache, and builds a command's
-  state from them without reading the stream. They may be behind the
+  state from them without reading the stream. Of a stream with
+  `SnapshotEvery` it keeps the latest snapshot it read or stored and the
+  events after it. They may be behind the
   database when another process appended since: the append's version check
   refuses such a decision and the command is decided again on the
   database's events. Once a fresh read reveals missing events in a cached
   stream, that cache entry is treated as shared: subsequent commands load
-  only its tail before deciding. Eviction resets this optimization; the
+  only its tail before deciding, until three commands in a row found
+  nothing new, after which commands decide on the kept events again. The
   database's version check remains authoritative. A handler's error, a
-  stream left without an event, a version other than the one expected and a stream deleted since are what
+  version other than the one expected and a stream deleted since are what
   the append does not check, so they count only once decided on the
-  database's events. Nothing kept is needed by another process.
+  database's events. The rejection of a command with an id is the
+  exception: the statement that records it under the id records it only
+  while the streams are at the versions of the kept events, so the command
+  reads nothing first, and is decided again on the database's events when
+  the statement refuses. A stream the decision leaves without an event has its
+  version checked by the append like one it writes to. The state at the
+  version of a command sent again is built from the events kept when they
+  reach that version. Nothing kept is needed by another process.
+- **Streams taken for new**: a command that read four streams in a row and
+  found each without events decides on the next stream the process does not
+  keep as on a new one, without reading it. The state counts as kept state:
+  when the stream has events the append's version check refuses the
+  decision and the command is decided on them, and a refusal of the handler
+  is decided again on the database's events. One wrong guess costs a round
+  trip and a rolled-back transaction, and makes the command read first
+  again until it has found four more. Without the state cache
+  (`WithStateCache(0)`) no stream is taken for new.
 - **Handlers only decide**: a handler decides events from the state and the
   command; it does not call external services. This is what makes
   re-decision safe. Side effects belong in reactors (§6).
@@ -77,6 +96,23 @@ test, waiting until background work has caught up.
   (another service, another database, a view, another stream's state) is
   loaded once per run of the command, before the handler, and passed to it;
   a re-decision reuses it. Loading only reads.
+- **The time of an event**: an event is recorded with the clock of the
+  process that appends it, not the database's, so that an inline projection
+  can be given the event, time included, before the database has stored it
+  and what it executes can travel with the append. The commands of one
+  process on a stream take turns, so its events' times follow their
+  versions; processes whose clocks differ can record a stream's later event
+  with an earlier time. Order is the version in a stream and the sequence
+  in a shard, never that time. Across shards, where there is no sequence,
+  the store orders by its own clock at the append, which it keeps beside
+  the event's time.
+- **Inline projections before the append**: an inline SQL projection's
+  handlers run before the command's events are appended, and what they
+  execute is sent with the append and stored with it or not at all. The
+  events have no keys yet; a handler that asks for one, or reads, runs in
+  the append's transaction instead, at the cost of the round trips that
+  takes. A handler may run more than once for an event, and for a command
+  that is refused, and acts only through its transaction.
 - **Creating a stream**: a command may name the new stream's id itself
   when the request names none, and reports it; repeated with the same
   command id, it reports the stream it created the first time.
@@ -92,16 +128,25 @@ test, waiting until background work has caught up.
 - **Concurrent commands on one stream**: optimistic concurrency. The append
   checks the stream's version; a command that lost the race is decided
   again on the new state. After a limited number of lost races in a row it
-  fails with `Aborted`. A command may also name the version the client
+  fails with `Aborted`. The commands of one process on a stream take turns
+  (a command on two streams has the turns of both), so only commands of
+  different processes race; a command waits for its turn until its context
+  ends. A command sent while another is being run in the same context,
+  such as from a decide function, does not wait. A command may also name the version the client
   expects the stream at (`WithExpectedVersion`): at another version a
   client's command fails with `Aborted` without being decided; a command a
   reaction sends or a scheduled one is rejected with `FailedPrecondition`
   and recorded as its outcome.
 - **Repeated commands**: the client may give a command an id, recorded in
   the same transaction as the append; without an id it is not
-  deduplicated. A command sent again with the same id is not run again and
+  deduplicated. A command sent again with the same id appends nothing and
   gets the first result, including a rejection and its structured error
-  details. Ids are one namespace for all clients (UUIDs), kept forever by
+  details. The command
+  learns from the append's claim of the id that it was sent again: its
+  authorization, its load function and its handler run again for nothing,
+  whatever they fail with or decide then, and its first run costs no read.
+  The refusal of a taken id, of an append or of a rejection, comes with
+  the outcome recorded under it. Ids are one namespace for all clients (UUIDs), kept forever by
   default or purged after a configured retention period.
 - **Errors** map to Connect codes: a handler rejection is a Connect error
   with its code; a conflict → `Aborted`; a unique-value collision (§5) →
@@ -214,12 +259,20 @@ for standard CQRS views while keeping full PostgreSQL SQL when needed:
   name, taking effect across all processes and shards. Pausing forgets
   recorded failures and refuses skips while paused; resuming continues
   from each shard's recorded sequence.
+- **Awaiting a reactor**: `Reactor.Await(ctx, token)` returns once the
+  reactor has passed every event of the token on this database, whether its
+  reaction succeeded or the event was skipped. It is a wait, not a
+  guarantee of success: a failing or paused reaction keeps it waiting until
+  the context ends.
 - **A new reactor** starts at `seq = 0` on every shard unless registered
   `WithNewEventsOnly`, in which case `Migrate` (or first `Run`) seeds each
   shard's cursor to the current `urdr_shards.seq`.
 - **Process managers & timers**: reactions issue deduplicated commands and
-  manage named timers (`ChangeTimer`) ordered by the event's `(shard, seq)`
-  so retries never undo a later timer change.
+  manage named timers (`ChangeTimer`) ordered by the event: by its sequence
+  among the events of a shard, and by the database's clock at the append
+  among those of different shards, so retries never undo a later timer
+  change and an event appended after another was stored changes the timer
+  after it, whatever the clocks of the appending processes.
 - **Subscriptions**: other services follow events over `EventService.Subscribe`
   using an opaque shard-vector `cursor`, optionally filtering by stream
   types, event cases, or specific `shards` for parallel downstream

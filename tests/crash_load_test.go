@@ -202,7 +202,7 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 		code := connect.CodeOf(err)
 		switch {
 		case err != nil && !engine.IsDecision(code):
-			t.Fatalf("%s sent again: %v", s.id, err)
+			t.Fatalf("%s sent again: %v (cause: %v)", s.id, err, errors.Unwrap(err))
 		case s.acked == "ok" && err != nil:
 			t.Errorf("%s was accepted, and sent again it is rejected: %v", s.id, err)
 		case s.acked != "" && s.acked != "ok" && strconv.Itoa(int(code)) != s.acked:
@@ -268,11 +268,11 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 			if d := e.Event.GetDeposited(); d != nil {
 				deposited += d.GetAmount()
 				if !receipts[e.IdempotencyKey("receipt")] {
-					t.Errorf("the deposit at %s was not mailed", e.Key)
-					unmailed = append(unmailed, e.Key)
+					t.Errorf("the deposit at %s was not mailed", e.Key())
+					unmailed = append(unmailed, e.Key())
 				}
 				if !notices[e.IdempotencyKey("notice")] {
-					t.Errorf("the step of the deposit at %s was not done", e.Key)
+					t.Errorf("the step of the deposit at %s was not done", e.Key())
 				}
 			}
 		}
