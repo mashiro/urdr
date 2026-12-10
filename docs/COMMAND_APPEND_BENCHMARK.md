@@ -529,3 +529,19 @@ Commands of several processes on one stream are what the lock hurts: every
 one that waited for the lock holds it once to learn that the stream has
 changed, decides again and waits behind the others, which have yet to learn
 the same. Without the lock such a command fails while the others run.
+
+## A reactor's progress in one round trip
+
+The progress transaction of a reactor's round was three round trips beside
+what the reaction wrote, each statement of which was another: BEGIN with the
+position check, the reaction's statements, the progress batch, COMMIT. In
+the EC simulator a round trip to a database took 11 to 27 ms, and a round
+made 3.8 of them. The reaction now gives its statements before the
+transaction starts, and they travel with BEGIN, the new position and COMMIT:
+a round is its read and one more round trip, whatever the reaction writes.
+A position that moved fails the position statement, which skips the rest.
+
+| Database calls in a round | Before | After |
+| --- | --- | --- |
+| No statement of the reaction | 4 | 2 |
+| One timer change | 5 | 2 |

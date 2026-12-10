@@ -84,9 +84,9 @@ func TestTimerChangesOfDifferentTimersDoNotConflict(t *testing.T) {
 		for sh := range shards {
 			wg.Go(func() {
 				for {
-					read, _, _, err := s.ReactShard(ctx, "mailer", sh, 1, func(_ context.Context, recs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+					read, _, _, err := s.ReactShard(ctx, "mailer", sh, 1, func(_ context.Context, recs []store.Record) (int, func(context.Context, store.Writer) error, error) {
 						r := recs[0]
-						return 1, func(ctx context.Context, tx store.Tx) error {
+						return 1, func(ctx context.Context, tx store.Writer) error {
 							c := store.TimerChange{Timer: timerOf(r), Key: r.Key(), RecordedAt: r.RecordedAt}
 							if r.Version == 1 {
 								c.Schedule = scheduleFor(r)
@@ -142,17 +142,17 @@ func TestATimerChangeIsOneStatement(t *testing.T) {
 	}
 	for i := range recs {
 		calls.calls.Store(0)
-		_, done, _, err := s.ReactShard(ctx, "mailer", recs[0].Shard, 1, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+		_, done, _, err := s.ReactShard(ctx, "mailer", recs[0].Shard, 1, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
 			r := rs[0]
-			return 1, func(ctx context.Context, tx store.Tx) error {
+			return 1, func(ctx context.Context, tx store.Writer) error {
 				return s.ChangeTimer(ctx, tx, store.TimerChange{Timer: timerOf(r), Key: r.Key(), RecordedAt: r.RecordedAt, Schedule: scheduleFor(r)})
 			}, nil
 		})
 		if err != nil || done != 1 {
 			t.Fatalf("round %d: %d done, %v", i, done, err)
 		}
-		if n := calls.calls.Load(); n != 5 {
-			t.Errorf("round %d with a timer change used %d database calls, want 5", i, n)
+		if n := calls.calls.Load(); n != 2 {
+			t.Errorf("round %d with a timer change used %d database calls, want 2", i, n)
 		}
 	}
 	got, err := s.Schedules(ctx, store.ScheduleFilter{})
@@ -174,9 +174,9 @@ func TestATimerChangeTakesAKeyAnotherTimerHolds(t *testing.T) {
 	}
 	timers := []string{"mailer/x.v1.Do/old", "mailer/x.v1.Do/new"}
 	for i := range recs {
-		_, done, _, err := s.ReactShard(ctx, "mailer", recs[0].Shard, 1, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+		_, done, _, err := s.ReactShard(ctx, "mailer", recs[0].Shard, 1, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
 			r := rs[0]
-			return 1, func(ctx context.Context, tx store.Tx) error {
+			return 1, func(ctx context.Context, tx store.Writer) error {
 				return s.ChangeTimer(ctx, tx, store.TimerChange{Timer: timers[i], Key: r.Key(), RecordedAt: r.RecordedAt,
 					Schedule: &store.Scheduled{Key: "same", Command: "x.v1.Do", Data: []byte("x"), Due: time.Now().Add(time.Hour)}})
 			}, nil

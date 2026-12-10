@@ -211,8 +211,8 @@ type Followers interface {
 	// Progress reports aggregate progress across all shards for name.
 	Progress(ctx context.Context, name string) (Progress, error)
 
-	// Skip records, inside tx, an event a follower gave up on.
-	Skip(ctx context.Context, tx Tx, name string, key EventKey, reason string) error
+	// Skip records, with the statements of tx, an event a follower gave up on.
+	Skip(ctx context.Context, tx Writer, name string, key EventKey, reason string) error
 
 	// Skipped returns all events name gave up on, ordered by RecordedAt then key.
 	Skipped(ctx context.Context, name string) ([]Skipped, error)
@@ -246,7 +246,7 @@ type Followers interface {
 type Steps interface {
 	Steps(ctx context.Context, reactor string, key EventKey) ([]Step, error)
 	RecordStep(ctx context.Context, s Step) (Step, error)
-	ForgetSteps(ctx context.Context, tx Tx, reactor string, key EventKey) error
+	ForgetSteps(ctx context.Context, tx Writer, reactor string, key EventKey) error
 }
 
 // Rebuild tracks projection/view schema versions and resets or replays them.
@@ -274,7 +274,7 @@ type Overview interface {
 // Timers stores scheduled commands and reactor timers.
 type Timers interface {
 	Schedule(ctx context.Context, s Scheduled) error
-	ChangeTimer(ctx context.Context, tx Tx, c TimerChange) error
+	ChangeTimer(ctx context.Context, tx Writer, c TimerChange) error
 	Due(ctx context.Context, limit int) (due []Scheduled, next time.Duration, err error)
 	Done(ctx context.Context, s Scheduled) error
 	PutOff(ctx context.Context, s Scheduled) error
@@ -308,11 +308,14 @@ const RecordTimeout = 5 * time.Second
 // AdvanceFunc applies a shard batch inside AdvanceShard's transaction.
 type AdvanceFunc func(ctx context.Context, tx Tx, records []Record, version *ProjectionVersion) error
 
-// ReactFunc reacts to a shard batch outside a write transaction.
-type ReactFunc func(ctx context.Context, records []Record) (done int, write func(context.Context, Tx) error, err error)
+// ReactFunc reacts to a shard batch outside a write transaction. write gives
+// the statements to record with the progress; it may be called before the
+// store knows that the progress is still the reaction's to record, and again
+// when the transaction is run again.
+type ReactFunc func(ctx context.Context, records []Record) (done int, write func(context.Context, Writer) error, err error)
 
 // RetryFunc retries a skipped event outside a write transaction.
-type RetryFunc func(ctx context.Context, r Record) (write func(context.Context, Tx) error, err error)
+type RetryFunc func(ctx context.Context, r Record) (write func(context.Context, Writer) error, err error)
 
 // ProjectionVersion records a projection's schema version and DDL digest.
 type ProjectionVersion struct {

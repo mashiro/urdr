@@ -98,7 +98,7 @@ func retakingKeys(ctx context.Context, run func(ctx context.Context) error) erro
 
 // ChangeTimer schedules or cancels a reactor timer ordered by the triggering
 // event's (shard, seq) or timestamp.
-func (s *Store) ChangeTimer(ctx context.Context, tx store.Tx, c store.TimerChange) error {
+func (s *Store) ChangeTimer(ctx context.Context, tx store.Writer, c store.TimerChange) error {
 	// PostgreSQL keeps microseconds: compare what it would store.
 	recorded := c.RecordedAt.UTC().Truncate(time.Microsecond)
 	at := recorded

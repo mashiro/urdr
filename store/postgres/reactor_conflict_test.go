@@ -58,7 +58,7 @@ func TestReactorRoundsOnDifferentShardsDoNotConflict(t *testing.T) {
 	for sh := range perShard {
 		wg.Go(func() {
 			for {
-				read, _, _, err := s.ReactShard(ctx, "mailer", sh, 1, func(_ context.Context, recs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+				read, _, _, err := s.ReactShard(ctx, "mailer", sh, 1, func(_ context.Context, recs []store.Record) (int, func(context.Context, store.Writer) error, error) {
 					return len(recs), nil, nil
 				})
 				if err != nil {

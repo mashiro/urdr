@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/internal/tracing"
@@ -368,6 +370,49 @@ func (s *Store) AdvanceShard(ctx context.Context, projection string, shard int16
 	return applied, nil
 }
 
+// reactorProgressSQL moves a reactor's position on a shard ($1, $2) to $3
+// when it is at $4, through the primary key and without a read: a read of a
+// small table can take a predicate lock on all of it, and the rounds of
+// other shards would then conflict. At another position the statement
+// fails, so that the statements and the COMMIT that travel with it are
+// skipped. The cast reads the row the statement wrote, so it is evaluated
+// for such a position only and never while planning.
+const reactorProgressSQL = `
+	WITH won AS (
+		INSERT INTO urdr_followers (name, shard, seq, updated_at) VALUES ($1, $2, $3, now())
+		ON CONFLICT (name, shard) DO UPDATE SET seq = EXCLUDED.seq, updated_at = EXCLUDED.updated_at
+		WHERE urdr_followers.seq = $4
+		RETURNING (xmax = 0) AS inserted
+	), w AS (
+		SELECT COALESCE((SELECT NOT inserted OR $4 = 0 FROM won), false) AS recorded
+	)
+	SELECT recorded FROM w
+	WHERE recorded OR ('` + positionMoved + ` (' || recorded::text || ')')::int = 0`
+
+// positionMoved begins the message of the error reactorProgressSQL fails with.
+const positionMoved = `urdr: another process recorded the progress of the reactor`
+
+// isPositionMoved reports whether err is the failure of reactorProgressSQL.
+func isPositionMoved(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "22P02" && strings.Contains(pgErr.Message, positionMoved)
+}
+
+// queuedWrites are the statements a reaction records with its progress, kept
+// until the round sends them.
+type queuedWrites []queuedWrite
+
+type queuedWrite struct {
+	sql  string
+	args []any
+}
+
+// Exec keeps the statement; its failure is the round's.
+func (q *queuedWrites) Exec(_ context.Context, sql string, args ...any) error {
+	*q = append(*q, queuedWrite{sql: sql, args: args})
+	return nil
+}
+
 // ReactShard reads up to limit events on shard after reactor's recorded seq,
 // runs react outside a write tx, and commits write + CAS urdr_followers.seq.
 func (s *Store) ReactShard(ctx context.Context, reactor string, shard int16, limit int, react store.ReactFunc) (read, done int, paused bool, err error) {
@@ -440,61 +485,42 @@ func (s *Store) ReactShard(ctx context.Context, reactor string, shard int16, lim
 			if ctx.Err() != nil {
 				recCtx, cancel = context.WithTimeout(context.Background(), store.RecordTimeout)
 			}
-			var committed bool
-			var pausedNow bool
-			var dbSeq int64
+			var moved, pausedNow bool
 			werr := retakingKeys(recCtx, func(recCtx context.Context) error {
-				return s.runBegunTx(recCtx, func(batch *pgx.Batch) {
-					committed = false
-					pausedNow = false
-					// The position is claimed through its primary key, not read: a
-					// read of a small table can take a predicate lock on all of
-					// it, and the rounds of other shards would then conflict.
+				var writes queuedWrites
+				if write != nil {
+					if err := write(recCtx, &writes); err != nil {
+						return err
+					}
+				}
+				err := s.runBatchTx(recCtx, func(batch *pgx.Batch) {
+					batch.Queue(reactorProgressSQL, reactor, shard, lastSeq, expectedSeq)
+					for _, w := range writes {
+						batch.Queue(w.sql, w.args...)
+					}
 					batch.Queue(`
-					INSERT INTO urdr_followers (name, shard, seq) VALUES ($1, $2, 0)
-					ON CONFLICT (name, shard) DO UPDATE SET seq = urdr_followers.seq
-					RETURNING seq`, reactor, shard)
-				}, func(br pgx.BatchResults, _ int) error {
-					dbSeq = 0
-					return br.QueryRow().Scan(&dbSeq)
-				}, func(tx pgx.Tx) error {
-					if dbSeq != expectedSeq {
-						// Another process already recorded progress on this shard.
-						return nil
-					}
-					if write != nil {
-						if err := write(recCtx, &pgxTx{tx: tx}); err != nil {
-							return err
-						}
-					}
-					var progress pgx.Batch
-					progress.Queue(`
-					INSERT INTO urdr_followers (name, shard, seq, updated_at)
-					VALUES ($1, $2, $3, now()) ON CONFLICT (name, shard) DO UPDATE SET seq = EXCLUDED.seq, updated_at = EXCLUDED.updated_at `,
-						reactor, shard, lastSeq)
-					progress.Queue(`
 					DELETE FROM urdr_failures
 					WHERE name = $1 AND shard = $2 AND (seq = 0 OR seq <= $3)`,
 						reactor, shard, lastSeq)
-					progress.Queue(`SELECT EXISTS (SELECT 1 FROM urdr_paused WHERE name = $1)`, reactor)
-					br := tx.SendBatch(recCtx, &progress)
-					for range 2 {
+					batch.Queue(`SELECT EXISTS (SELECT 1 FROM urdr_paused WHERE name = $1)`, reactor)
+				}, func(br pgx.BatchResults, statements int) error {
+					var recorded bool
+					if err := br.QueryRow().Scan(&recorded); err != nil {
+						return err
+					}
+					for range statements - 2 {
 						if _, err := br.Exec(); err != nil {
-							_ = br.Close()
 							return err
 						}
 					}
-					if err := br.QueryRow().Scan(&pausedNow); err != nil {
-						_ = br.Close()
-						return err
-					}
-					if err := br.Close(); err != nil {
-						return err
-					}
-					committed = true
-					return nil
+					return br.QueryRow().Scan(&pausedNow)
 				})
+				if moved = isPositionMoved(err); moved {
+					return nil
+				}
+				return err
 			})
+			committed := werr == nil && !moved
 			if cancel != nil {
 				cancel()
 			}
@@ -613,7 +639,7 @@ func (s *Store) RetryReaction(ctx context.Context, reactor string, key store.Eve
 	if err != nil && !deleted {
 		return err
 	}
-	var write func(context.Context, store.Tx) error
+	var write func(context.Context, store.Writer) error
 	if !deleted {
 		write, err = react(ctx, rec)
 		if err != nil {
@@ -916,7 +942,7 @@ func (s *Store) Progress(ctx context.Context, name string) (store.Progress, erro
 }
 
 // Skip records an event a follower gave up on inside tx.
-func (s *Store) Skip(ctx context.Context, tx store.Tx, name string, key store.EventKey, reason string) error {
+func (s *Store) Skip(ctx context.Context, tx store.Writer, name string, key store.EventKey, reason string) error {
 	return tx.Exec(ctx, `
 		INSERT INTO urdr_skipped (name, shard, seq, error, recorded_at)
 		VALUES ($1, $2, $3, $4, now()) ON CONFLICT (name, shard, seq) DO UPDATE SET error = EXCLUDED.error, recorded_at = EXCLUDED.recorded_at `,
@@ -1195,7 +1221,7 @@ func (s *Store) RecordStep(ctx context.Context, st store.Step) (store.Step, erro
 }
 
 // ForgetSteps deletes recorded steps for (reactor, key) inside tx.
-func (s *Store) ForgetSteps(ctx context.Context, tx store.Tx, reactor string, key store.EventKey) error {
+func (s *Store) ForgetSteps(ctx context.Context, tx store.Writer, reactor string, key store.EventKey) error {
 	return tx.Exec(ctx,
 		`DELETE FROM urdr_steps WHERE reactor = $1 AND shard = $2 AND seq = $3`,
 		reactor, key.Shard, int64(key.Seq),

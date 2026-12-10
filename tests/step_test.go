@@ -589,11 +589,18 @@ func TestAStepIsTracedInsideItsReaction(t *testing.T) {
 	at := func(s sdktrace.ReadOnlySpan) bool {
 		return attr(s, "urdr.event_key").AsString() == localToken(res.Token) && s.Status().Description == ""
 	}
-	if got, want := statements(tr.spanWhere(t, "urdr.advance billing", at)), reactorRound("DELETE"); !slices.Equal(got, want) {
-		t.Errorf("the round of a reaction with steps ran %q, want %q", got, want)
-	}
-	if got, want := statements(tr.spanWhere(t, "urdr.advance bonus", at)), reactorRound(); !slices.Equal(got, want) {
-		t.Errorf("the round of a reaction without steps ran %q, want %q", got, want)
+	for name, write := range map[string][]string{"billing": {"DELETE"}, "bonus": nil} {
+		round := tr.spanWhere(t, "urdr.advance "+name, at)
+		if got := statements(round); !slices.Equal(got, []string{"batch start"}) {
+			t.Errorf("the round of %s ran %q, want one batch", name, got)
+			continue
+		}
+		batch := tr.spanWhere(t, "batch start", func(s sdktrace.ReadOnlySpan) bool {
+			return s.Parent().SpanID() == round.SpanContext().SpanID()
+		})
+		if got, want := statements(batch), reactorRound(write...); !slices.Equal(got, want) {
+			t.Errorf("the round of %s sent %q, want %q", name, got, want)
+		}
 	}
 	if got := statements(tr.span(t, "urdr.react bonus")); len(got) != 0 {
 		t.Errorf("a reaction without steps ran the statements %q", got)
@@ -603,12 +610,11 @@ func TestAStepIsTracedInsideItsReaction(t *testing.T) {
 	}
 }
 
-// reactorRound is the database calls of a reactor's commit transaction on
-// store/postgres that reacts to one event: BEGIN with the position check as
-// one batch, what the reaction writes, the progress with its cleanup as
-// another batch, and COMMIT.
+// reactorRound is the statements of the one batch that is a reactor's commit
+// transaction on store/postgres: BEGIN with its setting, the new position,
+// what the reaction writes, the failure cleanup, the pause check and COMMIT.
 func reactorRound(write ...string) []string {
-	return slices.Concat([]string{"batch start"}, write, []string{"batch start", "COMMIT"})
+	return slices.Concat([]string{"BEGIN", "SET", "WITH"}, write, []string{"DELETE", "SELECT", "COMMIT"})
 }
 
 // A call of a step's name made while the step's function runs in another

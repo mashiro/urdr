@@ -119,8 +119,8 @@ var stepsTests = map[string]func(*env){
 			e.record(st)
 		}
 		forget := func(fail error) store.ReactFunc {
-			return func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
-				return 1, func(ctx context.Context, tx store.Tx) error {
+			return func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
+				return 1, func(ctx context.Context, tx store.Writer) error {
 					if err := e.s.ForgetSteps(ctx, tx, "mailer", rs[0].Key()); err != nil {
 						return err
 					}
@@ -165,14 +165,14 @@ var stepsTests = map[string]func(*env){
 		}
 		lost := make(chan result, 1)
 		go func() {
-			_, done, _, err := b.ReactShard(e.ctx, "mailer", sh, 1, func(ctx context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+			_, done, _, err := b.ReactShard(e.ctx, "mailer", sh, 1, func(ctx context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
 				close(reading)
 				select {
 				case <-moved:
 				case <-ctx.Done():
 					return 0, nil, ctx.Err()
 				}
-				return 1, func(ctx context.Context, tx store.Tx) error {
+				return 1, func(ctx context.Context, tx store.Writer) error {
 					sc := command("lost", time.Now().Add(time.Hour))
 					if err := b.ChangeTimer(ctx, tx, store.TimerChange{Timer: "mailer/x.v1.Do/t", Key: rs[0].Key(), RecordedAt: rs[0].RecordedAt, Schedule: &sc}); err != nil {
 						return err
@@ -213,8 +213,8 @@ var stepsTests = map[string]func(*env){
 		at := recs[0].Key()
 		charge := step(at, "charge", "receipt")
 		e.record(charge)
-		if _, done, _, err := e.s.ReactShard(e.ctx, "mailer", sh, 1, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
-			return 1, func(ctx context.Context, tx store.Tx) error {
+		if _, done, _, err := e.s.ReactShard(e.ctx, "mailer", sh, 1, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
+			return 1, func(ctx context.Context, tx store.Writer) error {
 				return e.s.Skip(ctx, tx, "mailer", rs[0].Key(), "down")
 			}, nil
 		}); err != nil || done != 1 {
@@ -223,15 +223,15 @@ var stepsTests = map[string]func(*env){
 		e.wantSteps("mailer", at, charge)
 		mail := step(at, "mail", "")
 		unlucky := errors.New("unlucky")
-		if err := e.s.RetryReaction(e.ctx, "mailer", at, func(context.Context, store.Record) (func(context.Context, store.Tx) error, error) {
+		if err := e.s.RetryReaction(e.ctx, "mailer", at, func(context.Context, store.Record) (func(context.Context, store.Writer) error, error) {
 			e.record(mail)
 			return nil, unlucky
 		}); !errors.Is(err, unlucky) {
 			e.Fatalf("RetryReaction = %v, want unlucky", err)
 		}
 		e.wantSteps("mailer", at, charge, mail)
-		if err := e.s.RetryReaction(e.ctx, "mailer", at, func(_ context.Context, r store.Record) (func(context.Context, store.Tx) error, error) {
-			return func(ctx context.Context, tx store.Tx) error { return e.s.ForgetSteps(ctx, tx, "mailer", r.Key()) }, nil
+		if err := e.s.RetryReaction(e.ctx, "mailer", at, func(_ context.Context, r store.Record) (func(context.Context, store.Writer) error, error) {
+			return func(ctx context.Context, tx store.Writer) error { return e.s.ForgetSteps(ctx, tx, "mailer", r.Key()) }, nil
 		}); err != nil {
 			e.Fatalf("RetryReaction: %v", err)
 		}
@@ -259,7 +259,7 @@ var stepsTests = map[string]func(*env){
 		e.wantSteps("mailer", kept.Key(), stays)
 
 		e.record(step(gone.Key(), "mail", ""))
-		if err := e.s.RetryReaction(e.ctx, "mailer", gone.Key(), func(context.Context, store.Record) (func(context.Context, store.Tx) error, error) {
+		if err := e.s.RetryReaction(e.ctx, "mailer", gone.Key(), func(context.Context, store.Record) (func(context.Context, store.Writer) error, error) {
 			e.Error("react was called for deleted stream event")
 			return nil, nil
 		}); err != nil {

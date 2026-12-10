@@ -21,6 +21,14 @@ type Rows interface {
 	Close()
 }
 
+// Writer takes the statements a reaction records together with its progress.
+// It reads nothing: the statements, the progress and the commit may reach
+// the database in one round trip, so Exec may report a statement's failure
+// or leave it to the round that sends it.
+type Writer interface {
+	Exec(ctx context.Context, sql string, args ...any) error
+}
+
 // Tx is a database transaction passed to SQL projections, view handlers,
 // and migration hooks. On store/postgres, postgres.Tx(tx) unwraps the
 // underlying pgx.Tx for direct pgx.Batch or CopyFrom access.

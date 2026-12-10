@@ -129,12 +129,12 @@ type cause struct {
 	test    *testReaction
 }
 
-func (c *cause) write(s store.Store) func(context.Context, store.Tx) error {
+func (c *cause) write(s store.Store) func(context.Context, store.Writer) error {
 	forget := c.stepped() && c.skipped == ""
 	if len(c.timers) == 0 && c.skipped == "" && !forget {
 		return nil
 	}
-	return func(ctx context.Context, tx store.Tx) error {
+	return func(ctx context.Context, tx store.Writer) error {
 		for _, name := range slices.Sorted(maps.Keys(c.timers)) {
 			if err := s.ChangeTimer(ctx, tx, c.timers[name]); err != nil {
 				return err
@@ -206,7 +206,7 @@ func (r *Reactor) Retry(ctx context.Context, key store.EventKey) (err error) {
 	ctx, end := r.app.telemetry.start(ctx, "urdr.retry "+r.name, attribute.String("urdr.reactor", r.name), eventKeyAttr(key))
 	defer func() { end(err) }()
 	st := r.app.engine.Store
-	err = st.RetryReaction(ctx, r.name, key, func(ctx context.Context, rec store.Record) (func(context.Context, store.Tx) error, error) {
+	err = st.RetryReaction(ctx, r.name, key, func(ctx context.Context, rec store.Record) (func(context.Context, store.Writer) error, error) {
 		c, err := r.react(ctx, rec, nil)
 		if err != nil {
 			return nil, err
@@ -332,7 +332,7 @@ func (r *Reactor) run(ctx context.Context) {
 	since := map[int16]time.Time{}
 	sinceAt := map[int16]store.EventKey{}
 
-	react := func(ctx context.Context, records []store.Record) (int, func(context.Context, store.Tx) error, error) {
+	react := func(ctx context.Context, records []store.Record) (int, func(context.Context, store.Writer) error, error) {
 		start := time.Now()
 		for j, rec := range records {
 			if len(r.handlers[rec.Stream.Type]) == 0 {

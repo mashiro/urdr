@@ -192,7 +192,7 @@ func (e *env) seen(tag string) []store.EventKey {
 }
 
 // see records keys in storetest_seen under tag inside tx.
-func see(ctx context.Context, tx store.Tx, tag string, keys ...store.EventKey) error {
+func see(ctx context.Context, tx store.Writer, tag string, keys ...store.EventKey) error {
 	for _, k := range keys {
 		if err := tx.Exec(ctx,
 			`INSERT INTO storetest_seen (shard, seq, ord, tag) SELECT $1, $2, coalesce(max(ord), 0) + 1, $3 FROM storetest_seen`,
@@ -333,7 +333,7 @@ func (e *env) reactShard(s store.Store, reactor string, shard int16, n int) {
 	e.Helper()
 	passed := 0
 	for passed < n {
-		_, done, paused, err := s.ReactShard(e.ctx, reactor, shard, n-passed, func(_ context.Context, records []store.Record) (int, func(context.Context, store.Tx) error, error) {
+		_, done, paused, err := s.ReactShard(e.ctx, reactor, shard, n-passed, func(_ context.Context, records []store.Record) (int, func(context.Context, store.Writer) error, error) {
 			return len(records), nil, nil
 		})
 		if err != nil {

@@ -856,7 +856,10 @@ Key invariants every adapter satisfies (verified by `store/storetest`):
 - **Sharded followers**: `BehindShards`, `AdvanceShard`, `ReactShard`,
   `Reached(ctx, name, token)`, `Progress`, `Pause`/`Unpause`,
   `ReportFailure`/`Failures`, `SkipFailed`/`SkipReaction`/`Skipped`,
-  `Retry`/`RetryReaction`, and `AcquireLease`.
+  `Retry`/`RetryReaction`, and `AcquireLease`. What a reaction records
+  with its progress (`Skip`, `ChangeTimer`, `ForgetSteps`) it writes through
+  a `store.Writer`, which executes and reads nothing, so that a store can
+  send the statements with the progress and its commit.
 - **1-RT snapshot loading**: `LoadFromSnapshot` returns the latest
   snapshot and all subsequent events in a single round trip.
 - **Transient retries**: `store/postgres` automatically retries

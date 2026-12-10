@@ -287,13 +287,18 @@ that finds nothing is that batch and a ROLLBACK.
 
 A reactor's round reads whether the reactor is paused, its position and the
 events after it as one batch outside a transaction. For the events a reaction
-finished, the progress transaction is three round trips beside what the
-reaction writes there (timer changes, step cleanup): BEGIN SERIALIZABLE with
-the position check, then the new position, the failure cleanup and the pause
-check as one batch, then COMMIT. The position check claims the position row
-through its primary key instead of reading it, so that the rounds of other
-shards do not conflict on a small `urdr_followers` table; a round whose
-position another process moved commits nothing. The round's position is the
+finished, the progress transaction is one round trip: BEGIN SERIALIZABLE, the
+new position, what the reaction writes (timer changes, step cleanup, a
+skipped event), the failure cleanup, the pause check and COMMIT travel
+together. The reaction gives those statements before they are sent and reads
+nothing through them (`store.Writer`). The position statement moves the
+position row through its primary key only from the position the round read,
+without reading it, so that the rounds of other shards do not conflict on a
+small `urdr_followers` table. At another position it fails, so that
+PostgreSQL skips the statements and the COMMIT behind it: a round whose
+position another process moved, or a reset took away, commits nothing, and
+the server log has an `invalid input syntax for type integer: "urdr: another
+process recorded the progress of the reactor (false)"` error for it. The round's position is the
 one it read, not one told from its events: the sequences of a deleted
 stream are missing from a shard, and a reactor that reaches them passes
 them.

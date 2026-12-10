@@ -1208,16 +1208,16 @@ func TestReactShardBoundsDatabaseCalls(t *testing.T) {
 	}
 	shard := records[0].Shard
 	wrote := 0
-	react := func(_ context.Context, recs []store.Record) (int, func(context.Context, store.Tx) error, error) {
-		return len(recs), func(context.Context, store.Tx) error { wrote++; return nil }, nil
+	react := func(_ context.Context, recs []store.Record) (int, func(context.Context, store.Writer) error, error) {
+		return len(recs), func(context.Context, store.Writer) error { wrote++; return nil }, nil
 	}
 	calls.calls.Store(0)
 	read, done, paused, err := s.ReactShard(ctx, "mailer", shard, 10, react)
 	if err != nil || read != 2 || done != 2 || paused || wrote != 1 {
 		t.Fatalf("ReactShard = %d read, %d done, paused %v, %v, %d writes; want 2, 2, false, nil, 1", read, done, paused, err, wrote)
 	}
-	if n := calls.calls.Load(); n != 4 {
-		t.Errorf("a reactor's round used %d database calls, want 4", n)
+	if n := calls.calls.Load(); n != 2 {
+		t.Errorf("a reactor's round used %d database calls, want 2", n)
 	}
 	if ok, err := s.Reached(ctx, "mailer", []store.EventKey{records[1].Key()}); err != nil || !ok {
 		t.Fatalf("Reached = %v, %v; want the reactor past both events", ok, err)

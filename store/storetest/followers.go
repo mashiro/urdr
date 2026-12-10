@@ -33,7 +33,7 @@ func (e *env) pauseWhileReacting(s store.Store) {
 	keys := eventKeys(recs)
 	for _, reactor := range []string{"writes", "records"} {
 		calls := 0
-		read, done, paused, err := s.ReactShard(e.ctx, reactor, sh, 10, func(ctx context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+		read, done, paused, err := s.ReactShard(e.ctx, reactor, sh, 10, func(ctx context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
 			if calls++; calls > 1 {
 				return len(rs), nil, nil
 			}
@@ -43,7 +43,7 @@ func (e *env) pauseWhileReacting(s store.Store) {
 			if reactor == "records" {
 				return 2, nil, nil
 			}
-			return 2, func(ctx context.Context, tx store.Tx) error {
+			return 2, func(ctx context.Context, tx store.Writer) error {
 				return see(ctx, tx, reactor, rs[0].Key(), rs[1].Key())
 			}, nil
 		})
@@ -53,7 +53,7 @@ func (e *env) pauseWhileReacting(s store.Store) {
 		if !e.reached(reactor, keys[1]) || e.reached(reactor, keys[2]) {
 			e.Errorf("%s is not at the second event", reactor)
 		}
-		if read, done, paused, err := s.ReactShard(e.ctx, reactor, sh, 10, func(context.Context, []store.Record) (int, func(context.Context, store.Tx) error, error) {
+		if read, done, paused, err := s.ReactShard(e.ctx, reactor, sh, 10, func(context.Context, []store.Record) (int, func(context.Context, store.Writer) error, error) {
 			e.Errorf("%s: react was called for a paused reactor", reactor)
 			return 0, nil, nil
 		}); err != nil || read != 0 || done != 0 || !paused {
@@ -305,15 +305,15 @@ var followersTests = map[string]func(*env){
 		recs, sh := e.sameShard("acc", 5)
 		keys := eventKeys(recs)
 		var calls [][]store.EventKey
-		read, done, paused, err := e.s.ReactShard(e.ctx, "mailer", sh, 4, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+		read, done, paused, err := e.s.ReactShard(e.ctx, "mailer", sh, 4, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
 			calls = append(calls, eventKeys(rs))
 			switch len(calls) {
 			case 1:
-				return 1, func(ctx context.Context, tx store.Tx) error { return see(ctx, tx, "mailer", rs[0].Key()) }, nil
+				return 1, func(ctx context.Context, tx store.Writer) error { return see(ctx, tx, "mailer", rs[0].Key()) }, nil
 			case 2:
 				return 2, nil, nil
 			}
-			return 1, func(ctx context.Context, tx store.Tx) error { return see(ctx, tx, "mailer", rs[0].Key()) }, nil
+			return 1, func(ctx context.Context, tx store.Writer) error { return see(ctx, tx, "mailer", rs[0].Key()) }, nil
 		})
 		if err != nil || read != 4 || done != 4 || paused {
 			e.Fatalf("ReactShard = read %d, done %d, paused %v, %v; want 4, 4, false", read, done, paused, err)
@@ -331,12 +331,12 @@ var followersTests = map[string]func(*env){
 		if p, err := e.s.Progress(e.ctx, "mailer"); err != nil || p.TotalEvents != 4 || p.Behind != 1 {
 			e.Errorf("Progress = %+v, %v; want TotalEvents=4, Behind=1", p, err)
 		}
-		if read, done, _, err := e.s.ReactShard(e.ctx, "mailer", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+		if read, done, _, err := e.s.ReactShard(e.ctx, "mailer", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
 			return len(rs), nil, nil
 		}); err != nil || read != 1 || done != 1 {
 			e.Errorf("ReactShard of remainder = read %d, done %d, %v; want 1, 1", read, done, err)
 		}
-		if read, done, _, err := e.s.ReactShard(e.ctx, "mailer", sh, 10, func(context.Context, []store.Record) (int, func(context.Context, store.Tx) error, error) {
+		if read, done, _, err := e.s.ReactShard(e.ctx, "mailer", sh, 10, func(context.Context, []store.Record) (int, func(context.Context, store.Writer) error, error) {
 			e.Error("react was called with nothing to read")
 			return 0, nil, nil
 		}); err != nil || read != 0 || done != 0 {
@@ -350,8 +350,8 @@ var followersTests = map[string]func(*env){
 		recs, sh := e.sameShard("acc", 3)
 		keys := eventKeys(recs)
 		unlucky := errors.New("unlucky")
-		read, done, _, err := e.s.ReactShard(e.ctx, "mailer", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
-			return 2, func(ctx context.Context, tx store.Tx) error {
+		read, done, _, err := e.s.ReactShard(e.ctx, "mailer", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
+			return 2, func(ctx context.Context, tx store.Writer) error {
 				return see(ctx, tx, "mailer", rs[0].Key(), rs[1].Key())
 			}, unlucky
 		})
@@ -362,15 +362,15 @@ var followersTests = map[string]func(*env){
 			e.Errorf("wrote %v, want %v and cursor at keys[1]", got, keys[:2])
 		}
 		// Failing on first event records nothing.
-		read, done, _, err = e.s.ReactShard(e.ctx, "mailer", sh, 10, func(context.Context, []store.Record) (int, func(context.Context, store.Tx) error, error) {
+		read, done, _, err = e.s.ReactShard(e.ctx, "mailer", sh, 10, func(context.Context, []store.Record) (int, func(context.Context, store.Writer) error, error) {
 			return 0, nil, unlucky
 		})
 		if !errors.Is(err, unlucky) || read != 1 || done != 0 || e.reached("mailer", keys[2]) {
 			e.Errorf("ReactShard = read %d, done %d, %v; want 1, 0, unlucky", read, done, err)
 		}
 		// Failing write rolls back its writes and cursor.
-		read, done, _, err = e.s.ReactShard(e.ctx, "mailer", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
-			return 1, func(ctx context.Context, tx store.Tx) error {
+		read, done, _, err = e.s.ReactShard(e.ctx, "mailer", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
+			return 1, func(ctx context.Context, tx store.Writer) error {
 				if err := see(ctx, tx, "mailer", rs[0].Key()); err != nil {
 					return err
 				}
@@ -392,9 +392,9 @@ var followersTests = map[string]func(*env){
 		keys := eventKeys(recs)
 		ctx, cancel := context.WithCancel(e.ctx)
 		defer cancel()
-		_, done, _, err := e.s.ReactShard(ctx, "mailer", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+		_, done, _, err := e.s.ReactShard(ctx, "mailer", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
 			cancel()
-			return 1, func(ctx context.Context, tx store.Tx) error { return see(ctx, tx, "mailer", rs[0].Key()) }, nil
+			return 1, func(ctx context.Context, tx store.Writer) error { return see(ctx, tx, "mailer", rs[0].Key()) }, nil
 		})
 		if err != nil || done != 1 {
 			e.Fatalf("ReactShard after ctx cancel = done %d, %v; want 1, nil", done, err)
@@ -411,7 +411,7 @@ var followersTests = map[string]func(*env){
 		reacting, release := make(chan struct{}), make(chan struct{})
 		slow := make(chan error, 1)
 		go func() {
-			_, _, _, err := e.s.ReactShard(e.ctx, "slow", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+			_, _, _, err := e.s.ReactShard(e.ctx, "slow", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
 				close(reacting)
 				<-release
 				return len(rs), nil, nil
@@ -433,7 +433,7 @@ var followersTests = map[string]func(*env){
 		if _, err := other.Append(ctx, events("acc", 1, 1), nil); err != nil {
 			e.Errorf("Append while reaction runs: %v", err)
 		}
-		if _, done, _, err := other.ReactShard(ctx, "quick", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+		if _, done, _, err := other.ReactShard(ctx, "quick", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
 			return len(rs), nil, nil
 		}); err != nil || done != 2 {
 			e.Errorf("ReactShard of another reactor = done %d, %v; want 2", done, err)
@@ -645,7 +645,7 @@ var followersTests = map[string]func(*env){
 		skip(log[0])
 		skip(log[1])
 		unlucky := errors.New("unlucky")
-		if err := e.s.RetryReaction(e.ctx, "mailer", log[0].Key(), func(context.Context, store.Record) (func(context.Context, store.Tx) error, error) {
+		if err := e.s.RetryReaction(e.ctx, "mailer", log[0].Key(), func(context.Context, store.Record) (func(context.Context, store.Writer) error, error) {
 			return nil, unlucky
 		}); !errors.Is(err, unlucky) {
 			e.Fatalf("RetryReaction = %v, want unlucky", err)
@@ -654,9 +654,9 @@ var followersTests = map[string]func(*env){
 			e.Fatalf("Skipped after failure = %+v, want 2", got)
 		}
 		var got store.Record
-		if err := e.s.RetryReaction(e.ctx, "mailer", log[0].Key(), func(_ context.Context, r store.Record) (func(context.Context, store.Tx) error, error) {
+		if err := e.s.RetryReaction(e.ctx, "mailer", log[0].Key(), func(_ context.Context, r store.Record) (func(context.Context, store.Writer) error, error) {
 			got = r
-			return func(ctx context.Context, tx store.Tx) error { return see(ctx, tx, "mailer", r.Key()) }, nil
+			return func(ctx context.Context, tx store.Writer) error { return see(ctx, tx, "mailer", r.Key()) }, nil
 		}); err != nil {
 			e.Fatalf("RetryReaction: %v", err)
 		}
@@ -667,7 +667,7 @@ var followersTests = map[string]func(*env){
 			e.Errorf("retried reaction wrote %v", seen)
 		}
 		// With nil write.
-		if err := e.s.RetryReaction(e.ctx, "mailer", log[1].Key(), func(context.Context, store.Record) (func(context.Context, store.Tx) error, error) {
+		if err := e.s.RetryReaction(e.ctx, "mailer", log[1].Key(), func(context.Context, store.Record) (func(context.Context, store.Writer) error, error) {
 			return nil, nil
 		}); err != nil {
 			e.Fatalf("RetryReaction(nil write): %v", err)
@@ -675,7 +675,7 @@ var followersTests = map[string]func(*env){
 		if got, _ := e.s.Skipped(e.ctx, "mailer"); len(got) != 0 {
 			e.Errorf("Skipped = %+v, want empty", got)
 		}
-		if err := e.s.RetryReaction(e.ctx, "mailer", log[0].Key(), func(context.Context, store.Record) (func(context.Context, store.Tx) error, error) {
+		if err := e.s.RetryReaction(e.ctx, "mailer", log[0].Key(), func(context.Context, store.Record) (func(context.Context, store.Writer) error, error) {
 			e.Error("react was called for non-skipped event")
 			return nil, nil
 		}); !errors.Is(err, store.ErrNotSkipped) {
@@ -686,7 +686,7 @@ var followersTests = map[string]func(*env){
 		if err := e.s.Delete(e.ctx, log[1].Stream, nil); err != nil {
 			e.Fatal(err)
 		}
-		if err := e.s.RetryReaction(e.ctx, "mailer", log[1].Key(), func(context.Context, store.Record) (func(context.Context, store.Tx) error, error) {
+		if err := e.s.RetryReaction(e.ctx, "mailer", log[1].Key(), func(context.Context, store.Record) (func(context.Context, store.Writer) error, error) {
 			e.Error("react was called for deleted stream event")
 			return nil, nil
 		}); err != nil {
@@ -948,7 +948,7 @@ var followersTests = map[string]func(*env){
 		// Events appended after Seed(fresh, true) are reacted to.
 		after := eventKeys(e.append("acc", 3, 2))
 		var got []store.EventKey
-		_, done, _, err := e.s.ReactShard(e.ctx, "fresh", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+		_, done, _, err := e.s.ReactShard(e.ctx, "fresh", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
 			got = append(got, eventKeys(rs)...)
 			return len(rs), nil, nil
 		})
@@ -984,7 +984,7 @@ var followersTests = map[string]func(*env){
 			if paused, err := s.Paused(e.ctx); err != nil || !slices.Equal(paused, []string{"later", "mailer"}) {
 				e.Errorf("Paused = %v, %v; want [later mailer]", paused, err)
 			}
-			read, done, paused, err := s.ReactShard(e.ctx, "mailer", sh, 10, func(context.Context, []store.Record) (int, func(context.Context, store.Tx) error, error) {
+			read, done, paused, err := s.ReactShard(e.ctx, "mailer", sh, 10, func(context.Context, []store.Record) (int, func(context.Context, store.Writer) error, error) {
 				e.Error("react was called for a paused reactor")
 				return 0, nil, nil
 			})
@@ -997,7 +997,7 @@ var followersTests = map[string]func(*env){
 		}
 		// Other reactors (including prefix-similar "mailers") are unaffected.
 		for _, name := range []string{"sms", "mailers"} {
-			if read, done, paused, err := e.s.ReactShard(e.ctx, name, sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+			if read, done, paused, err := e.s.ReactShard(e.ctx, name, sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
 				return len(rs), nil, nil
 			}); err != nil || read != 4 || done != 4 || paused {
 				e.Errorf("ReactShard(%s) = %d, %d, %v, %v; want 4, 4, false", name, read, done, paused, err)
@@ -1014,7 +1014,7 @@ var followersTests = map[string]func(*env){
 			e.Errorf("Paused after Unpause = %v, %v; want [later]", paused, err)
 		}
 		var got []store.EventKey
-		read, done, paused, err := e.s.ReactShard(e.ctx, "mailer", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+		read, done, paused, err := e.s.ReactShard(e.ctx, "mailer", sh, 10, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
 			got = append(got, eventKeys(rs)...)
 			return len(rs), nil, nil
 		})
@@ -1043,7 +1043,7 @@ var followersTests = map[string]func(*env){
 		keys := eventKeys(recs)
 		other := e.h.Open()
 		calls := 0
-		read, done, paused, err := e.s.ReactShard(e.ctx, "mailer", sh, 10, func(ctx context.Context, rs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+		read, done, paused, err := e.s.ReactShard(e.ctx, "mailer", sh, 10, func(ctx context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
 			if calls++; calls > 1 {
 				return len(rs), nil, nil
 			}

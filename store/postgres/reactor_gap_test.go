@@ -38,7 +38,7 @@ func TestAReactorPassesTheSequencesOfADeletedStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	var reacted []store.StreamRef
-	react := func(_ context.Context, recs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+	react := func(_ context.Context, recs []store.Record) (int, func(context.Context, store.Writer) error, error) {
 		for _, r := range recs {
 			reacted = append(reacted, r.Stream)
 		}
@@ -99,5 +99,71 @@ func TestAViewsActiveVersionDoesNotGoBack(t *testing.T) {
 	}
 	if active, ok, err := s.ActiveViewVersion(ctx, "summary"); err != nil || !ok || active != 3 {
 		t.Errorf("active version = %d, %v, %v; want 3", active, ok, err)
+	}
+}
+
+// A round records nothing, neither its position nor what its reaction wrote,
+// once its reactor's position is no longer the one it read from: moved by
+// another process, or taken away by a reset.
+func TestARoundWhosePositionChangedRecordsNothing(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := postgrestest.Pool(t)
+	s := postgres.New(pool)
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	ref := store.StreamRef{Type: "cart", ID: "1"}
+	events := []store.NewEvent{{Case: "added", Data: []byte("x")}}
+	recs, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Events: append(events, events...)}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shard := recs[0].Shard
+	skipLast := func(meanwhile string) store.ReactFunc {
+		return func(ctx context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
+			if _, err := pool.Exec(ctx, meanwhile, shard); err != nil {
+				t.Fatal(err)
+			}
+			return len(rs), func(ctx context.Context, tx store.Writer) error {
+				return s.Skip(ctx, tx, "mailer", rs[len(rs)-1].Key(), "down")
+			}, nil
+		}
+	}
+	position := func() (seq int64) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT COALESCE((SELECT seq FROM urdr_followers WHERE name = 'mailer' AND shard = $1), -1)`, shard).Scan(&seq); err != nil {
+			t.Fatal(err)
+		}
+		return seq
+	}
+	// The first event alone, so that the reactor has a position.
+	if _, done, _, err := s.ReactShard(ctx, "mailer", shard, 1, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
+		return len(rs), nil, nil
+	}); err != nil || done != 1 {
+		t.Fatalf("the first round finished %d, %v; want 1", done, err)
+	}
+	for name, meanwhile := range map[string]string{
+		"moved": `UPDATE urdr_followers SET seq = seq + 10 WHERE name = 'mailer' AND shard = $1`,
+		"reset": `DELETE FROM urdr_followers WHERE name = 'mailer' AND shard = $1`,
+	} {
+		_, done, _, err := s.ReactShard(ctx, "mailer", shard, 10, skipLast(meanwhile))
+		if err != nil || done != 0 {
+			t.Errorf("%s: the round finished %d, %v; want 0 and no error", name, done, err)
+		}
+		if skipped, err := s.Skipped(ctx, "mailer"); err != nil || len(skipped) != 0 {
+			t.Errorf("%s: skipped = %v, %v; want nothing recorded", name, skipped, err)
+		}
+		want := int64(recs[0].Seq) + 10
+		if name == "reset" {
+			want = -1
+		}
+		if got := position(); got != want {
+			t.Errorf("%s: the position is %d, want %d", name, got, want)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO urdr_followers (name, shard, seq) VALUES ('mailer', $1, $2)
+			ON CONFLICT (name, shard) DO UPDATE SET seq = EXCLUDED.seq`, shard, int64(recs[0].Seq)); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
