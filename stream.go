@@ -9,6 +9,7 @@ import (
 	"math"
 	"reflect"
 	"slices"
+	"sync/atomic"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
@@ -175,18 +176,53 @@ func (s *Stream[S, E]) buildInlineOps(ref store.StreamRef, afterVersion uint64, 
 
 const noVersion = ^uint64(0)
 
-func (s *Stream[S, E]) foldAt(ctx context.Context, id string, upTo uint64, fresh bool) (state S, version uint64, cached bool, err error) {
+// newStreamsInARow is how many streams in a row a command must have read
+// and found without events before it takes the next stream the process
+// does not keep for a new one.
+const newStreamsInARow = 8
+
+// newStreams is what a command learned about one of its streams: how many
+// in a row it read and found without events. A command that keeps creating
+// streams then decides on a stream the process does not keep without
+// reading it, as on a new one. Nothing depends on the guess being right: the
+// state counts as kept state, which the append's version check refuses when
+// the stream has events, and the command is then decided on those. One
+// wrong guess, a round trip and a transaction rolled back, makes the
+// command read first again.
+type newStreams struct{ inARow atomic.Int32 }
+
+func (n *newStreams) expected() bool { return n.inARow.Load() >= newStreamsInARow }
+
+func (n *newStreams) read(version uint64) {
+	if version > 0 {
+		n.inARow.Store(0)
+	} else if !n.expected() {
+		n.inARow.Add(1)
+	}
+}
+
+// foldAt returns the stream's state for a command: from what the process
+// keeps, as of a new stream when the command expects one (cached is true
+// for both), or from the database.
+func (s *Stream[S, E]) foldAt(ctx context.Context, id string, upTo uint64, fresh bool, learned *newStreams) (state S, version uint64, cached bool, err error) {
 	if upTo == noVersion {
 		return state, 0, false, nil
 	}
 	if upTo == 0 && !fresh && s.cacheable() {
-		if kept, shared, ok := s.app.cache.get(s.ref(id)); ok && !shared {
+		kept, shared, ok := s.app.cache.get(s.ref(id))
+		if ok && !shared {
 			if state, version, err := s.foldKept(id, kept); err == nil {
 				return state, version, true, nil
 			}
 		}
+		if !ok && learned.expected() {
+			return state, 0, true, nil
+		}
 	}
 	state, version, err = s.foldKeeping(ctx, id, upTo, true, fresh)
+	if err == nil && upTo == 0 {
+		learned.read(version)
+	}
 	return state, version, false, err
 }
 

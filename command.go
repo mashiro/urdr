@@ -136,10 +136,11 @@ func NewCommand[S State[S, E], E, C proto.Message](stream *Stream[S, E], id func
 
 // NewCommandWith binds command message C with an external Load function.
 func NewCommandWith[S State[S, E], E, C proto.Message, I any](stream *Stream[S, E], id func(C) string, load Load[C, I], decide DecideWith[S, E, C, I], opts ...CommandOption[C]) *Command[S, C] {
+	learned := &newStreams{}
 	return newCommand(stream.app, opts, []string{stream.typ}, []keptStream{stream},
 		func(m C) []store.StreamRef { return []store.StreamRef{stream.ref(id(m))} },
 		func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (S, []uint64, bool, error) {
-			state, version, cached, err := stream.foldAt(ctx, refs[0].ID, at(upTo, 0), fresh)
+			state, version, cached, err := stream.foldAt(ctx, refs[0].ID, at(upTo, 0), fresh, learned)
 			return state, []uint64{version}, cached, err
 		},
 		loader(load),

@@ -43,6 +43,7 @@ func NewCommand2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.
 	decide Decide2With[A, EA, B, EB, C, I],
 	opts ...CommandOption[C],
 ) *Command[Both[A, B], C] {
+	learnedA, learnedB := &newStreams{}, &newStreams{}
 	return newCommand(a.app, opts, []string{a.typ, b.typ}, []keptStream{a, b},
 		func(m C) []store.StreamRef { return []store.StreamRef{a.ref(aID(m)), b.ref(bID(m))} },
 		func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (Both[A, B], []uint64, bool, error) {
@@ -50,10 +51,10 @@ func NewCommand2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.
 			var va, vb uint64
 			var ca, cb bool
 			var err error
-			if both.A, va, ca, err = a.foldAt(ctx, refs[0].ID, at(upTo, 0), fresh); err != nil {
+			if both.A, va, ca, err = a.foldAt(ctx, refs[0].ID, at(upTo, 0), fresh, learnedA); err != nil {
 				return both, nil, false, err
 			}
-			if both.B, vb, cb, err = b.foldAt(ctx, refs[1].ID, at(upTo, 1), fresh); err != nil {
+			if both.B, vb, cb, err = b.foldAt(ctx, refs[1].ID, at(upTo, 1), fresh, learnedB); err != nil {
 				return both, nil, false, err
 			}
 			return both, []uint64{va, vb}, ca || cb, nil
