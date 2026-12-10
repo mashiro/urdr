@@ -197,3 +197,19 @@ their run-to-run spread, 2.2 to 2.6 ms per operation before and after.
 
 The EC example is not affected: each of its services has an inline SQL
 projection, so its commands keep BEGIN, the batch, the callback and COMMIT.
+
+## Reaction steps
+
+`RecordStep` was a transaction of its own (BEGIN, INSERT, COMMIT) and is now
+one statement. Two alternating pairs of the EC simulator (10 customers, one
+minute, 20% of the traces sampled), counting the database calls under each
+`urdr.react` span outside the commands it sends:
+
+| otelop | Before | After |
+| --- | --- | --- |
+| Database calls per reaction | 3.22, 3.27 | 1.46, 1.42 |
+
+Every run ended with the simulator's checks passing. The span times of these
+runs do not support a claim: the host's load average was between 11 and 36,
+and a read the change does not touch (`SearchProducts`, p50 47 and 13 ms
+before, 15 and 28 ms after) moved as much as the reactions did.
