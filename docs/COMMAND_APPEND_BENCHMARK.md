@@ -604,7 +604,11 @@ differs is the time between the update and COMMIT. With a snapshot held
 open beside the writers, so that updates keep adding index entries, 8,000
 appends rolled back 45 times with the statements kept, 7 times in 16,000
 sent one by one, and twice in 8,000 kept with a pause of 0.3 ms before
-COMMIT (two runs of ten databases each). A transaction that read what
+COMMIT (two runs of ten databases each). It is that time and not the
+length of the transaction: in three more runs of 4,000 appends each way,
+the pause after the update rolled back none of 12,000, the same pause
+before the update 46, the statements kept without a pause 44, and sent one
+by one 13. A transaction that read what
 another then changes fails only when the other commits first; an update
 sent by itself leaves the reader a round trip to commit in, and an update
 that travels with COMMIT leaves none. urdr adds no pause: it would cost
@@ -701,7 +705,11 @@ after it reported nothing. The simulator waited for the scheduled commands
 of the orders service only, and checked 12 seconds after the customers
 left, while a cart's reminder, a timer of the cart service, fires 20
 seconds after the cart's last addition. It now waits for every service's
-(21 and 22 seconds in two runs), in the EC repository.
+(21 and 22 seconds in two runs), in the EC repository. Polled every 50 ms
+for 22 seconds after it had settled, the cart service had a scheduled
+command overdue in 4 of 143 polls with the simulator as it was, and no
+service had anything behind or overdue in 156 polls with it corrected (one
+run each).
 
 
 ## The state of a stream with snapshots
