@@ -763,7 +763,7 @@ COMMITs sent alone from those 58 to none.
 
 A command on a stream the process does not keep read the stream first, also
 when every command of its kind creates its stream. A command that read
-eight streams in a row and found each without events now takes the next
+four streams in a row (eight at first) and found each without events now takes the next
 stream not kept for a new one; the append's version check refuses a wrong
 guess, the command is decided on the stream's events, and the command reads
 first again. In the EC simulator (10 customers, 1 minute, 20% of traces,
@@ -780,7 +780,7 @@ The two runs differ in how many PlaceOrder commands were sent again (3 and
 10 sampled), which cost four calls each then, so its figures compare
 loosely.
 
-Why eight: reckoned for a command of whose streams not kept a share p is
+How many: reckoned for a command of whose streams not kept a share p is
 new, each independently, with two calls for a stream read first, one for a
 right guess and three for a wrong one. Calls per stream not kept, and in
 brackets the wrong guesses per such stream, by how many new streams in a
@@ -797,10 +797,20 @@ row the command must have found:
 
 A command that only creates its streams gains the same with any of them,
 and one that mostly finds its streams (a process that just started) loses
-nothing with eight, where a smaller number rolls back transactions for no
-gain. A smaller number would gain more for a command between the two (p of
-0.7 to 0.9) at more wrong guesses, each a transaction rolled back and a
-decision made twice; no such command is known, so eight it is.
+nothing with four or eight. Between the two is a command that makes its
+stream or adds to it, in a process that keeps the streams it used: most of
+the streams it does not keep are new. Measured with 600 commands on
+streams of which another process had written a share, in database calls
+per command:
+
+| New among the streams not kept | 8 in a row | 4 | 2 |
+| --- | --- | --- | --- |
+| 9 in 10 | 1.65 | 1.48 | 1.36 |
+| 7 in 10 | 1.96 | 1.86 | 1.77 |
+| 3 in 10 | 2.00 | 2.00 | 2.05 |
+
+It was eight at first and is four: as little as eight where guessing does
+not pay, and more where it does.
 
 In the two EC runs after refused command ids stopped failing their
 batches, no batch of 4,041 sampled commands was refused for a stale version

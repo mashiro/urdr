@@ -178,8 +178,11 @@ const noVersion = ^uint64(0)
 
 // newStreamsInARow is how many streams in a row a command must have read
 // and found without events before it takes the next stream the process
-// does not keep for a new one.
-const newStreamsInARow = 8
+// does not keep for a new one. Measured on commands of whose streams not
+// kept a share is new: with four, 1.48 database calls a command at nine in
+// ten new and 1.86 at seven in ten, where eight gave 1.65 and 1.96, and 2.00
+// at three in ten like reading first; with two, 2.05 there.
+const newStreamsInARow = 4
 
 // newStreams is what a command learned about one of its streams: how many
 // in a row it read and found without events. A command that keeps creating

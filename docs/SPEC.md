@@ -76,14 +76,14 @@ test, waiting until background work has caught up.
   version checked by the append like one it writes to. The state at the
   version of a command sent again is built from the events kept when they
   reach that version. Nothing kept is needed by another process.
-- **Streams taken for new**: a command that read eight streams in a row and
+- **Streams taken for new**: a command that read four streams in a row and
   found each without events decides on the next stream the process does not
   keep as on a new one, without reading it. The state counts as kept state:
   when the stream has events the append's version check refuses the
   decision and the command is decided on them, and a refusal of the handler
   is decided again on the database's events. One wrong guess costs a round
   trip and a rolled-back transaction, and makes the command read first
-  again until it has found eight more. Without the state cache
+  again until it has found four more. Without the state cache
   (`WithStateCache(0)`) no stream is taken for new.
 - **Handlers only decide**: a handler decides events from the state and the
   command; it does not call external services. This is what makes

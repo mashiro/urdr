@@ -26,7 +26,7 @@ func statementsUnder(tr *traced, parent sdktrace.ReadOnlySpan) (out []string) {
 }
 
 // A command whose streams the process does not keep read each of them
-// before deciding. Once the command found eight such streams in a row
+// before deciding. Once the command found four such streams in a row
 // without events, it decides on a stream it does not keep as on a new one,
 // without reading it: the append's version check tells when it was not.
 func TestACommandThatKeepsCreatingStreamsStopsReadingThemFirst(t *testing.T) {
@@ -44,16 +44,16 @@ func TestACommandThatKeepsCreatingStreamsStopsReadingThemFirst(t *testing.T) {
 		}
 		return res, statementsUnder(tr, tr.named(name)[before])
 	}
-	for i := range 8 {
+	for i := range 4 {
 		if _, ran := deposit(fmt.Sprintf("new-%d", i), 1, ""); !slices.Contains(ran, "SELECT") {
 			t.Fatalf("deposit %d to a stream not kept ran %q, want it to read the stream", i, ran)
 		}
 	}
-	res, ran := deposit("ninth", 3, "")
+	res, ran := deposit("fifth", 3, "")
 	if slices.Contains(ran, "SELECT") || res.Version != 1 || res.State.Balance != 3 {
-		t.Errorf("the ninth deposit to a new stream = %+v, ran %q; want version 1 without a read of the stream", res, ran)
+		t.Errorf("the fifth deposit to a new stream = %+v, ran %q; want version 1 without a read of the stream", res, ran)
 	}
-	if res, ran := deposit("ninth", 1, ""); slices.Contains(ran, "SELECT") || res.Version != 2 || res.State.Balance != 4 {
+	if res, ran := deposit("fifth", 1, ""); slices.Contains(ran, "SELECT") || res.Version != 2 || res.State.Balance != 4 {
 		t.Errorf("the next deposit to it = %+v, ran %q; want version 2 on the kept state", res, ran)
 	}
 
@@ -77,7 +77,7 @@ func TestACommandThatKeepsCreatingStreamsStopsReadingThemFirst(t *testing.T) {
 	if res, ran := deposit("theirs", 1, ""); slices.Contains(ran, "SELECT") || res.State.Balance != 8 {
 		t.Errorf("the next deposit to it = %+v, ran %q; want it decided on the kept state", res, ran)
 	}
-	if _, ran := deposit("tenth", 1, ""); !slices.Contains(ran, "SELECT") {
+	if _, ran := deposit("sixth", 1, ""); !slices.Contains(ran, "SELECT") {
 		t.Errorf("the deposit to a stream not kept after a wrong guess ran %q, want it to read the stream", ran)
 	}
 }
