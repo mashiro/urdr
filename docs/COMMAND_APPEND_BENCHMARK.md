@@ -661,6 +661,9 @@ the 293 seconds of a run with 23,787 commands, 11 ms for each. The rounds
 decided 15,815 to 23,787 commands from run to run, so the test's duration,
 90 to 153 seconds before the change and 178 to 293 after, follows the
 number of commands and what sending one again costs.
+In the EC simulator the PlaceOrder commands sent again, which decide no
+events, went from four calls with a server ERROR each (10 sampled) to three
+without one (6 sampled).
 
 
 ## The state of a stream with snapshots
