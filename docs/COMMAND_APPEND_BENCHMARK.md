@@ -495,10 +495,12 @@ command and the share that gave up, eight senders, two runs):
 The last two have no commands on one stream and differ by the noise of the
 machine.
 
-The EC simulator (10 customers, one minute, 20% of the traces sampled, one
-run each): the rollbacks under its sampled command spans fell from 94 of
-1,371 commands (44 concurrent updates, 48 refused appends, mostly an order
-placed by the request and by a reactor at once) to 6 of 1,260.
+The EC simulator (10 customers, one minute, 20% of the traces sampled): the
+rollbacks under its sampled command spans were 94 of 1,371 commands before
+(44 concurrent updates, 48 refused appends, mostly an order placed by the
+request and by a reactor at once), and 6 of 1,260 and 24 of 1,913 in two
+runs with turns. What remains is commands of different processes and
+commands on streams of one shard.
 
 For the shard, eight writers appended 240 events to eight streams of one
 shard (three ways of appending; appends per second and rollbacks per
@@ -512,9 +514,10 @@ append):
 
 The lock was `LOCK TABLE` on an empty table per shard, queued after BEGIN:
 a statement that takes no snapshot, so the transaction's snapshot is taken
-once the shard is its own. It was dropped, because writers are seldom on one
-shard and it costs what it saves elsewhere (ms per command and the share
-that gave up):
+once the shard is its own. It was dropped: it made commands on streams of
+many shards up to a fifth faster, and commands on one stream a third to a
+half slower, and several times slower with more giving up when they come
+from several processes (ms per command and the share that gave up):
 
 | Case | SERIALIZABLE | With the shard's lock |
 | --- | --- | --- |
@@ -547,11 +550,14 @@ A position that moved fails the position statement, which skips the rest.
 | One timer change | 5 | 2 |
 
 The EC simulator (10 customers, one minute, 20% of the traces sampled, one
-run each on a busy machine):
+run each on a busy machine, whose load differs from run to run):
 
-| | Before | After |
+| A reactor's round | Before | After |
 | --- | --- | --- |
-| Database calls under a round's span | 3.80 | 1.05 |
-| A round, mean | 63 ms | 19 ms |
-| A command, p50 and p95 | 52 and 224 ms | 31 and 144 ms |
-| Orders placed | 193 | 259 |
+| Database calls under its span | 3.81 | 1.05 |
+| Time of those calls, mean | 64 ms | 19 ms |
+| The round, mean | 160 ms | 75 ms |
+| The round, p50 | 103 ms | 44 ms |
+
+The runs placed 193 and 259 orders; runs of one configuration differed as
+much before, so the orders say nothing.
