@@ -206,6 +206,9 @@ func (s *Store) ReadLatest(ctx context.Context, limit int) ([]store.Record, stor
 	if err != nil {
 		return nil, nil, err
 	}
+	// The events were read after the heads: those appended in between come
+	// after the cursor, and are left to the read that continues from it.
+	recs = slices.DeleteFunc(recs, func(r store.Record) bool { return r.Seq > cursor[r.Shard] })
 	slices.Reverse(recs)
 	return recs, cursor, nil
 }
@@ -374,8 +377,10 @@ func (s *Store) ReactShard(ctx context.Context, reactor string, shard int16, lim
 	started := time.Now()
 	// The position and the events after it travel together. The two
 	// statements may see different positions when another process records
-	// progress in between; the events then tell where they start, and the
-	// position check of the progress transaction decides.
+	// progress in between; the position check of the progress transaction
+	// then finds the position moved, and the round records nothing. The
+	// position is not told from the events: sequences of a deleted stream are
+	// missing before them.
 	var batch pgx.Batch
 	batch.Queue(`
 		SELECT
@@ -416,7 +421,6 @@ func (s *Store) ReactShard(ctx context.Context, reactor string, shard int16, lim
 	if len(recs) == 0 {
 		return 0, 0, false, nil
 	}
-	curSeq = int64(recs[0].Seq) - 1
 	ctx, round := tracing.Advance(ctx, &s.tracer, tracing.KindReactor, reactor, started)
 	round.Read(recs, false)
 	defer func() { round.End(err) }()

@@ -262,13 +262,15 @@ func (s *Store) LoadSnapshot(ctx context.Context, stream store.StreamRef, stateV
 	return store.Snapshot{Version: uint64(ver), Data: data}, true, nil
 }
 
-// SaveSnapshot stores a snapshot unless a newer version is already stored.
+// SaveSnapshot stores a snapshot unless a newer version is already stored or
+// the stream was deleted.
 func (s *Store) SaveSnapshot(ctx context.Context, stream store.StreamRef, stateVersion string, snap store.Snapshot) error {
 	shard := store.Shard(stream, s.shards)
 	return s.runTx(ctx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
 			INSERT INTO urdr_snapshots (shard, stream_type, stream_id, state_version, version, data, recorded_at)
-			VALUES ($1, $2, $3, $4, $5, $6, now())
+			SELECT $1, $2, $3, $4, $5, $6, now()
+			WHERE NOT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard = $1 AND stream_type = $2 AND stream_id = $3)
 			ON CONFLICT (shard, stream_type, stream_id, state_version)
 			DO UPDATE SET version = excluded.version, data = excluded.data, recorded_at = excluded.recorded_at
 			WHERE excluded.version > urdr_snapshots.version`,

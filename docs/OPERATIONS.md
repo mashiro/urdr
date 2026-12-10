@@ -293,7 +293,10 @@ the position check, then the new position, the failure cleanup and the pause
 check as one batch, then COMMIT. The position check claims the position row
 through its primary key instead of reading it, so that the rounds of other
 shards do not conflict on a small `urdr_followers` table; a round whose
-position another process moved commits nothing.
+position another process moved commits nothing. The round's position is the
+one it read, not one told from its events: the sequences of a deleted
+stream are missing from a shard, and a reactor that reaches them passes
+them.
 
 A reaction's timer change is one statement that reads nothing: an upsert of
 the timer's row in `urdr_timers`, which a change older than the row's does
