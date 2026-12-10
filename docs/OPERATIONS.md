@@ -227,19 +227,30 @@ A refused command
 therefore does not queue behind the writers of its shard counter, its view
 rows or the unique values it names before it is refused; without the gate,
 commands racing on one stream waited for locks they would only roll back.
-Claiming a stream as new still locks the stream's row when it exists. The
-verdict travels in a setting because reading the stream row a second time can
-take a predicate lock on the whole stream table. The event statement's
+The validation statement of a command with events is the write of the
+stream's row: an upsert through the primary key that moves the row from the
+expected version to the new one, and so locks the row. It reads no row of
+`urdr_streams`. PostgreSQL scans a table of few streams from end to end once
+it has statistics, and under SERIALIZABLE such a read locks the whole table,
+so that appends to different streams failed each other with SQLSTATE 40001;
+with few streams and many writers a command could use up its twenty attempts.
+The verdict travels in a setting for the same reason. The event statement's
 text does not depend on the number of events, so it is prepared once per
 connection. A command that decides no event still records its outcome in that
 batch. Commands on two streams keep the ordered statement-by-statement path.
 A reaction's step and a rejected command's outcome are each recorded by
 one statement in its own implicit transaction; the primary key decides
 between two writers.
-Both paths claim new stream rows by primary key before appending their events,
-instead of reading absent stream keys; two-stream claims follow stream type/id
-order. Zero-event commands do not create stream rows, and failed commands roll
-back their stream claims with the rest of the transaction.
+Every path writes the stream rows of a command with events that way, before
+it assigns sequences; a command on two streams writes them in stream type/id
+order. Zero-event commands read the version and do not create stream rows,
+and refused commands roll back their stream rows with the rest of the
+transaction. A command without an id, uniques or an inline callback is one
+statement, whose COMMIT may travel with it; when it expects events of a stream
+that has no row, the statement fails so that nothing commits, and the server
+log has an `invalid input syntax for type integer: "urdr: the expected stream
+has no events (true)"` error. The engine does not send such a command: it
+expects the version it loaded.
 
 
 Background projections claim their checkpoint through a primary-key upsert and

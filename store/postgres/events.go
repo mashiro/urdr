@@ -8,9 +8,11 @@ import (
 	"iter"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
@@ -336,23 +338,30 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 			sh := store.Shard(w.Stream, s.shards)
 			writeShards[i] = sh
 			var deleted bool
-			var curVer int64
-			query := checkStreamSQL
-			if w.Expected == 0 && len(w.Events) > 0 {
-				query = checkNewStreamSQL
+			if len(w.Events) == 0 {
+				var curVer int64
+				if err := tx.QueryRow(ctx, checkStreamSQL, sh, w.Stream.Type, w.Stream.ID).Scan(&deleted, &curVer, &now); err != nil {
+					return err
+				}
+				if deleted {
+					return store.ErrDeleted
+				}
+				if uint64(curVer) != w.Expected {
+					return store.ErrVersionConflict
+				}
+				continue
 			}
-			if err := tx.QueryRow(ctx, query, sh, w.Stream.Type, w.Stream.ID).Scan(&deleted, &curVer, &now); err != nil {
+			var written bool
+			if err := tx.QueryRow(ctx, writeStreamSQL, sh, w.Stream.Type, w.Stream.ID, int64(w.Expected), int64(len(w.Events))).Scan(&deleted, &written, &now); err != nil {
 				return err
 			}
 			if deleted {
 				return store.ErrDeleted
 			}
-			if uint64(curVer) != w.Expected {
+			if !written {
 				return store.ErrVersionConflict
 			}
-			if len(w.Events) > 0 {
-				shardMap[sh] += int64(len(w.Events))
-			}
+			shardMap[sh] += int64(len(w.Events))
 		}
 
 		// 3. Increment shard counters in ascending shard order (deadlock-free
@@ -378,7 +387,7 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 			nextSeq[sh] = uint64(endSeq - cnt + 1)
 		}
 
-		// 4. Upsert urdr_streams and insert urdr_events via pgx.Batch.
+		// 4. Insert urdr_events via pgx.Batch.
 		causedBy := a.Metadata.CausedBy.String()
 		var batch pgx.Batch
 		totalEvents := 0
@@ -393,12 +402,6 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 				continue
 			}
 			sh := writeShards[i]
-			newVer := w.Expected + uint64(len(w.Events))
-			batch.Queue(`
-				INSERT INTO urdr_streams (stream_type, stream_id, shard, version, updated_at)
-				VALUES ($1, $2, $3, $4, $5) ON CONFLICT (stream_type, stream_id) DO UPDATE SET shard = EXCLUDED.shard, version = EXCLUDED.version, updated_at = EXCLUDED.updated_at `,
-				w.Stream.Type, w.Stream.ID, sh, int64(newVer), now,
-			)
 			for j, ev := range w.Events {
 				seq := nextSeq[sh]
 				nextSeq[sh] = seq + 1
@@ -482,21 +485,37 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 	return records, nil
 }
 
-// The check statements of a write report whether its stream was deleted, the
-// stream's version and the transaction time. checkNewStreamSQL claims a new
-// stream without a negative predicate read; the zero-version row is never
-// visible unless its events commit.
-const (
-	checkStreamSQL = `SELECT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3),
+// checkStreamSQL reports whether a stream was deleted, its version and the
+// transaction time, for a write without events.
+const checkStreamSQL = `SELECT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3),
  COALESCE((SELECT version FROM urdr_streams WHERE stream_type=$2 AND stream_id=$3),0), now()`
-	checkNewStreamSQL = `WITH claimed AS (
- INSERT INTO urdr_streams (stream_type,stream_id,shard,version) VALUES ($2,$3,$1,0)
- ON CONFLICT (stream_type,stream_id) DO UPDATE SET version=urdr_streams.version
- RETURNING version
-)
-SELECT EXISTS(SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3),
- (SELECT version FROM claimed), now()`
-)
+
+// streamWrite moves a stream's row from version $4 to the version after n
+// more events, or makes the row of a new stream. It is how a write with
+// events checks the version: it reads no row of urdr_streams. A read of a
+// table of few streams scans it all, and under SERIALIZABLE locks it all, so
+// that appends to different streams conflict; the conflict path of the unique
+// key reaches one row and takes no such lock. It returns no row for a stream
+// at another version, and inserted for a stream that had no row, which is
+// right only when $4 is 0: the transaction of a refused write rolls back and
+// takes the row with it.
+func streamWrite(n, where string) string {
+	return `INSERT INTO urdr_streams (stream_type,stream_id,shard,version,updated_at)
+ SELECT $2,$3,$1,$4::INT8+` + n + `::INT8,now()` + where + `
+ ON CONFLICT (stream_type,stream_id) DO UPDATE SET shard=EXCLUDED.shard, version=EXCLUDED.version, updated_at=EXCLUDED.updated_at
+ WHERE urdr_streams.version=$4
+ RETURNING updated_at, (xmax = 0) AS inserted`
+}
+
+// streamWritten is whether the streamWrite st wrote the row of the stream the
+// write expected.
+const streamWritten = `COALESCE((SELECT NOT inserted OR $4 = 0 FROM st), false)`
+
+// writeStreamSQL writes a stream's row for $5 more events and reports whether
+// the stream was deleted, whether the row was at the expected version and the
+// transaction time.
+var writeStreamSQL = `WITH st AS (` + streamWrite(`$5`, ``) + `)
+SELECT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3), ` + streamWritten + `, now()`
 
 // appendClaimSQL is outcomeClaimSQL for appendOne: it also says, in a setting
 // local to the transaction, that the key was free.
@@ -507,30 +526,27 @@ SELECT key, set_config('urdr.claim', 'true', true) FROM c`
 // key appendClaimSQL claimed.
 const appendClaimed = `(NOT $5::bool OR current_setting('urdr.claim', true) IS NOT DISTINCT FROM 'true')`
 
-// appendCheckSQL and appendCheckNewSQL are the check statements of appendOne.
-// They also say, in a setting local to the transaction, whether the command
-// may write: its key is free and its stream is at the expected version and not
-// deleted. The statements sent with them depend on the answer without reading
-// the stream row again: a second read of a new stream's row can take a
-// predicate lock on the whole table.
-const (
-	appendCheckSQL = `SELECT d.deleted, v.version, now(),
+// appendCheckSQL and appendWriteSQL are the check statements of appendOne, the
+// first for a command without events and the second, which writes the
+// stream's row for $6 more events, for one with events. They also say, in a
+// setting local to the transaction, whether the command may write: its key is
+// free and its stream is at the expected version and not deleted. The
+// statements sent with them depend on the answer without reading the stream
+// row.
+var (
+	appendCheckSQL = `SELECT d.deleted, v.version = $4, now(),
  set_config('urdr.append', (NOT d.deleted AND v.version = $4 AND ` + appendClaimed + `)::text, true)
 FROM (SELECT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3) AS deleted) d,
  (SELECT COALESCE((SELECT version FROM urdr_streams WHERE stream_type=$2 AND stream_id=$3),0) AS version) v`
-	appendCheckNewSQL = `WITH claimed AS (
- INSERT INTO urdr_streams (stream_type,stream_id,shard,version) VALUES ($2,$3,$1,0)
- ON CONFLICT (stream_type,stream_id) DO UPDATE SET version=urdr_streams.version
- RETURNING version
-)
-SELECT d.deleted, c.version, now(),
- set_config('urdr.append', (NOT d.deleted AND c.version = $4 AND ` + appendClaimed + `)::text, true)
-FROM (SELECT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3) AS deleted) d, claimed c`
+	appendWriteSQL = `WITH st AS (` + streamWrite(`$6`, ` WHERE `+appendClaimed) + `)
+SELECT d.deleted, w.written, now(),
+ set_config('urdr.append', (NOT d.deleted AND w.written AND ` + appendClaimed + `)::text, true)
+FROM (SELECT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard=$1 AND stream_type=$2 AND stream_id=$3) AS deleted) d,
+ (SELECT ` + streamWritten + ` AS written) w`
 )
 
-// appendEventsSQL assigns one stream's shard sequences and writes its stream
-// row and events in a single statement, so they need no result of an earlier
-// one. It writes only when the check statement before it accepted the stream
+// appendEventsSQL assigns one stream's shard sequences and writes its events
+// in a single statement, so they need no result of an earlier one. It writes only when the check statement before it accepted the stream
 // (appendGate), as the unique and view statements of the batch do: a stale
 // command then does not queue behind other writers for locks it would only
 // roll back. The shard counter is reached through its unique key: a plain UPDATE can
@@ -541,10 +557,6 @@ const appendEventsSQL = `WITH s AS (
  SELECT $1, $5 WHERE ` + appendGate + `
  ON CONFLICT (shard) DO UPDATE SET seq = urdr_shards.seq + EXCLUDED.seq
  RETURNING shard, seq
-), st AS (
- INSERT INTO urdr_streams (stream_type, stream_id, shard, version, updated_at)
- SELECT $2, $3, s.shard, $4 + $5, now() FROM s
- ON CONFLICT (stream_type, stream_id) DO UPDATE SET shard = EXCLUDED.shard, version = EXCLUDED.version, updated_at = EXCLUDED.updated_at
 ), ins AS (
  INSERT INTO urdr_events
   (shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
@@ -588,11 +600,11 @@ func (s *Store) appendOne(ctx context.Context, a store.Append, inline func(conte
 		if keyed {
 			batch.Queue(appendClaimSQL, a.Outcome.Key, outcomeCutoff(a.Retention))
 		}
-		check := appendCheckSQL
-		if w.Expected == 0 && n > 0 {
-			check = appendCheckNewSQL
+		if n > 0 {
+			batch.Queue(appendWriteSQL, sh, w.Stream.Type, w.Stream.ID, int64(w.Expected), keyed, int64(n))
+		} else {
+			batch.Queue(appendCheckSQL, sh, w.Stream.Type, w.Stream.ID, int64(w.Expected), keyed)
 		}
-		batch.Queue(check, sh, w.Stream.Type, w.Stream.ID, int64(w.Expected), keyed)
 		switch {
 		case n > 0:
 			ords := make([]int64, n)
@@ -630,17 +642,16 @@ func (s *Store) appendOne(ctx context.Context, a store.Append, inline func(conte
 			}
 		}
 		more--
-		var deleted bool
-		var curVer int64
+		var deleted, expected bool
 		var now time.Time
 		var accepted string
-		if err := br.QueryRow().Scan(&deleted, &curVer, &now, &accepted); err != nil {
+		if err := br.QueryRow().Scan(&deleted, &expected, &now, &accepted); err != nil {
 			return err
 		}
 		if deleted {
 			return store.ErrDeleted
 		}
-		if uint64(curVer) != w.Expected {
+		if !expected {
 			return store.ErrVersionConflict
 		}
 		if n > 0 {
@@ -731,16 +742,12 @@ func (s *Store) appendFast(ctx context.Context, a store.Append) ([]store.Record,
 		query = `
 				WITH
 					del AS (SELECT 1 FROM urdr_deleted WHERE shard = $1 AND stream_type = $2 AND stream_id = $3),
-					ver AS (SELECT COALESCE((SELECT version FROM urdr_streams WHERE stream_type = $2 AND stream_id = $3), 0) AS v),
+					st AS (` + streamWrite(`1`, ` WHERE NOT EXISTS (SELECT 1 FROM del)`) + `),
 					s AS (
 						INSERT INTO urdr_shards (shard, seq)
-                        SELECT $1, 1 WHERE NOT EXISTS (SELECT 1 FROM del) AND (SELECT v FROM ver) = $4
-                        ON CONFLICT (shard) DO UPDATE SET seq = urdr_shards.seq + EXCLUDED.seq
+						SELECT $1, 1 FROM st WHERE ` + appendFastWritten + `
+						ON CONFLICT (shard) DO UPDATE SET seq = urdr_shards.seq + EXCLUDED.seq
 						RETURNING seq
-					),
-					st AS (
-						INSERT INTO urdr_streams (stream_type, stream_id, shard, version, updated_at)
-						SELECT $2, $3, $1, $4 + 1, now() FROM s ON CONFLICT (stream_type, stream_id) DO UPDATE SET shard = EXCLUDED.shard, version = EXCLUDED.version, updated_at = EXCLUDED.updated_at RETURNING updated_at
 					),
 					ins AS (
 						INSERT INTO urdr_events
@@ -763,16 +770,12 @@ func (s *Store) appendFast(ctx context.Context, a store.Append) ([]store.Record,
 		query = `
 			WITH
 				del AS (SELECT 1 FROM urdr_deleted WHERE shard = $1 AND stream_type = $2 AND stream_id = $3),
-				ver AS (SELECT COALESCE((SELECT version FROM urdr_streams WHERE stream_type = $2 AND stream_id = $3), 0) AS v),
+				st AS (` + streamWrite(`$5`, ` WHERE NOT EXISTS (SELECT 1 FROM del)`) + `),
 				s AS (
 					INSERT INTO urdr_shards (shard, seq)
-                    SELECT $1, $5 WHERE NOT EXISTS (SELECT 1 FROM del) AND (SELECT v FROM ver) = $4
-                    ON CONFLICT (shard) DO UPDATE SET seq = urdr_shards.seq + EXCLUDED.seq
+					SELECT $1, $5 FROM st WHERE ` + appendFastWritten + `
+					ON CONFLICT (shard) DO UPDATE SET seq = urdr_shards.seq + EXCLUDED.seq
 					RETURNING seq
-				),
-				st AS (
-					INSERT INTO urdr_streams (stream_type, stream_id, shard, version, updated_at)
-					SELECT $2, $3, $1, $4 + $5, now() FROM s ON CONFLICT (stream_type, stream_id) DO UPDATE SET shard = EXCLUDED.shard, version = EXCLUDED.version, updated_at = EXCLUDED.updated_at RETURNING updated_at
 				),
 				ev(ord, event_case, data) AS (
 					SELECT * FROM UNNEST($6::INT8[], $7::TEXT[], $8::BYTEA[])
@@ -790,11 +793,10 @@ func (s *Store) appendFast(ctx context.Context, a store.Append) ([]store.Record,
 			a.Metadata.Command, a.Metadata.RunID, a.Metadata.CausedBy.String(), a.Metadata.CorrelationID, a.Metadata.Actor, a.TraceContext}
 	}
 	var isDel bool
-	var curVer int64
 	var endSeq *int64
 	var recordedAt *time.Time
 	scan := func(row pgx.Row) error {
-		return row.Scan(&isDel, &curVer, &endSeq, &recordedAt)
+		return row.Scan(&isDel, &endSeq, &recordedAt)
 	}
 	validate := func() error {
 		if isDel {
@@ -831,6 +833,9 @@ func (s *Store) appendFast(ctx context.Context, a store.Append) ([]store.Record,
 			return s.ApplyViewsTx(ctx, &pgxTx{tx: tx}, a.Views)
 		})
 	}
+	if isNoSuchStream(err) {
+		return nil, store.ErrVersionConflict
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -844,12 +849,28 @@ func (s *Store) appendFast(ctx context.Context, a store.Append) ([]store.Record,
 	return records, nil
 }
 
+// appendFastWritten is true of the stream row appendFast's statement wrote. A
+// row made for a stream that was expected to have events fails the statement:
+// nothing after it can take the row back, since the COMMIT may travel with
+// it. The cast reads the row, so it is evaluated for such a row only and
+// never while planning.
+const appendFastWritten = `(NOT st.inserted OR $4 = 0 OR ('` + noSuchStream + ` (' || st.inserted::text || ')')::int = 0)`
+
+// noSuchStream begins the message of the error appendFastWritten fails with.
+const noSuchStream = `urdr: the expected stream has no events`
+
+// isNoSuchStream reports whether err is the failure of appendFastWritten.
+func isNoSuchStream(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "22P02" && strings.Contains(pgErr.Message, noSuchStream)
+}
+
 func appendResultSQL(n int64) string {
 	if n == 1 {
-		return ` SELECT EXISTS (SELECT 1 FROM del), (SELECT v FROM ver),
+		return ` SELECT EXISTS (SELECT 1 FROM del),
    (SELECT seq FROM ins), (SELECT recorded_at FROM ins)`
 	}
-	return ` SELECT EXISTS (SELECT 1 FROM del), (SELECT v FROM ver),
+	return ` SELECT EXISTS (SELECT 1 FROM del),
   (SELECT MAX(seq) FROM ins), (SELECT MIN(recorded_at) FROM ins)`
 }
 

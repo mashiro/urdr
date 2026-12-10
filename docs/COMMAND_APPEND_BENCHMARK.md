@@ -322,3 +322,52 @@ each schedule a timer of their own roll back about 600 times, because
 `ChangeTimer` reads `urdr_timers` and deletes from `urdr_schedule` by timer
 name, and both reads conflict with the other rounds' writes.
 
+
+## Appends that conflicted on a small stream table
+
+An append read its stream's version from `urdr_streams` before it wrote the
+row. Once PostgreSQL has statistics of a table of few streams it scans the
+table from end to end, and under SERIALIZABLE that read locks the whole
+table, so appends to different streams failed each other with SQLSTATE 40001
+and ran again. An append with events now checks the version by writing the
+row: an upsert through the primary key that moves the row from the expected
+version to the new one, which reads no row. Every path does (a command
+alone, with an id, with an inline callback, on two streams).
+
+A test appends 400 times to eight streams from eight goroutines, each stream
+on a shard of its own, before and after `ANALYZE`. Without statistics no
+transaction rolled back either way. With them:
+
+| Rolled back, of 400 appends | Before | After |
+| --- | --- | --- |
+| Alone | 106 | 0 |
+| With a command id | 114 | 0 |
+| With an inline callback | 56 | 0 |
+| On two streams | 89 | 0 |
+
+`mise run crash` found it. It has a handful of accounts, and after the
+change of the section above its reactor's rounds no longer rolled each other
+back, so more of them ran at once, each appending to one of those accounts.
+A command sent again then lost twenty attempts in a row and failed with an
+internal error in 5 of 14 runs of that commit (0 of 9 on the three commits
+before it; `mise run check` does not run the crash test). With the stream
+row written instead of read, 8 of 8 runs pass, and the commands that gave up
+during the load went from 4 to 5% of those sent to 1.3 to 1.6%.
+
+Go benchmarks, two alternating rounds of three runs, and for the first two
+cases two more rounds of five (ms per operation, medians):
+
+| Case | Before | After |
+| --- | --- | --- |
+| `new-stream` | 1.64, 1.62, 1.44, 1.67 | 1.57, 1.63, 1.58, 1.53 |
+| `existing-stream` | 1.49, 1.53, 1.48, 1.55 | 1.42, 1.93, 1.50, 1.46 |
+| `stream-view` | 1.09, 1.13 | 1.16, 1.09 |
+| `parallel` | 0.68, 0.73 | 0.66, 0.69 |
+| `one-stream-view-parallel` | 3.19, 3.40 (gave up 0.35, 0.33) | 3.34, 3.14 (gave up 0.24, 0.24) |
+| `one-stream-parallel` | 2.47, 2.58 (gave up 0.31, 0.30) | 1.88, 1.87 (gave up 0.07, 0.06) |
+
+The single-goroutine cases and `parallel`, whose streams are many, show no
+difference beyond the noise of the machine (the 1.93 followed a slow run of
+the case before it and did not repeat). Commands racing on one stream now
+wait for the stream's row instead of failing later on the shard's sequence,
+and fewer of them give up.
