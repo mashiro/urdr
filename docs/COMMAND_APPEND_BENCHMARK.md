@@ -372,6 +372,14 @@ the case before it and did not repeat). Commands racing on one stream now
 wait for the stream's row instead of failing later on the shard's sequence,
 and fewer of them give up.
 
+A command that waited for another writer of its stream fails with SQLSTATE
+40001 when that writer commits, runs again after the store's pause and is
+then refused for its version. Refusing it at the first failure, without the
+second run, was measured and dropped: the pause is what spreads the racing
+commands out. In `one-stream-parallel` the commands that gave up rose from
+0.08 to 0.55 and commits per millisecond fell from 0.51 to 0.22 (two
+alternating rounds of three runs).
+
 ## Timer changes that read
 
 `ChangeTimer` read the timer's last change in `urdr_timers` and deleted the
