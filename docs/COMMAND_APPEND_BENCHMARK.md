@@ -688,7 +688,11 @@ and the first result is returned whatever it fails with or decides then.
 
 The run after reported two reactors one event behind and one scheduled
 command overdue when it checked, without a failure of either; four runs
-after it reported nothing. It is not explained.
+after it reported nothing. The simulator waited for the scheduled commands
+of the orders service only, and checked 12 seconds after the customers
+left, while a cart's reminder, a timer of the cart service, fires 20
+seconds after the cart's last addition. It now waits for every service's
+(21 and 22 seconds in two runs), in the EC repository.
 
 
 ## The state of a stream with snapshots
@@ -749,6 +753,28 @@ one run each):
 The two runs differ in how many PlaceOrder commands were sent again (3 and
 10 sampled), which cost four calls each then, so its figures compare
 loosely.
+
+Why eight: reckoned for a command of whose streams not kept a share p is
+new, each independently, with two calls for a stream read first, one for a
+right guess and three for a wrong one. Calls per stream not kept, and in
+brackets the wrong guesses per such stream, by how many new streams in a
+row the command must have found:
+
+| p | 1 | 2 | 4 | 8 |
+| --- | --- | --- | --- | --- |
+| 0.1 | 2.08 (0.090) | 2.01 (0.009) | 2.00 (0.000) | 2.00 (0.000) |
+| 0.3 | 2.12 (0.209) | 2.04 (0.063) | 2.00 (0.006) | 2.00 (0.000) |
+| 0.5 | 2.00 (0.250) | 2.00 (0.125) | 2.00 (0.031) | 2.00 (0.002) |
+| 0.7 | 1.72 (0.210) | 1.80 (0.147) | 1.90 (0.072) | 1.98 (0.017) |
+| 0.9 | 1.28 (0.090) | 1.35 (0.081) | 1.48 (0.066) | 1.66 (0.043) |
+| 0.99 | 1.03 (0.010) | 1.04 (0.010) | 1.06 (0.010) | 1.10 (0.009) |
+
+A command that only creates its streams gains the same with any of them,
+and one that mostly finds its streams (a process that just started) loses
+nothing with eight, where a smaller number rolls back transactions for no
+gain. A smaller number would gain more for a command between the two (p of
+0.7 to 0.9) at more wrong guesses, each a transaction rolled back and a
+decision made twice; no such command is known, so eight it is.
 
 The simulator creates every such stream under a new id, so the run has no
 wrong guess and shows only the gain. A wrong guess costs its command one
