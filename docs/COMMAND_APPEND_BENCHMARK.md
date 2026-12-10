@@ -561,3 +561,25 @@ run each on a busy machine, whose load differs from run to run):
 
 The runs placed 193 and 259 orders; runs of one configuration differed as
 much before, so the orders say nothing.
+
+## Statements of an inline callback with COMMIT
+
+A command whose stream has an inline SQL projection or a stateful inline
+view sent BEGIN with its append, then each statement of the callback, then
+COMMIT. The callback's `store.Tx` now keeps what `Exec` is given, and the
+statements travel with COMMIT. The EC example's projections executed through
+`postgres.Tx(tx)`, which sends each statement at once, and now use `tx.Exec`.
+
+Database calls under a command's span in the EC simulator (10 customers, one
+minute, 20% of the traces sampled, one run each):
+
+| Command | Before | After |
+| --- | --- | --- |
+| `AddToCart` | 5.63 | 3.09 |
+| `CheckoutRequest` | 5.03 | 3.28 |
+| `IngestOrder` | 4.89 | 3.18 |
+| `PlaceOrder` | 5.31 | 3.98 |
+| `ObserveStock` | 4.02 | 3.01 |
+
+What is left is the read of the command's recorded outcome, the batch that
+begins and appends, and the batch that commits.
