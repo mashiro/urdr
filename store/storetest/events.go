@@ -129,7 +129,7 @@ var databaseTests = map[string]func(*env){
 		spans := &recorder{}
 		s := e.h.Open()
 		s.Trace(spans)
-		react := func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
+		react := func(_ context.Context, rs []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
 			return len(rs), nil, nil
 		}
 		for sh := range int16(s.Shards()) {

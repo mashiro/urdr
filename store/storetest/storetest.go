@@ -345,7 +345,7 @@ func (e *env) reactShard(s store.Store, reactor string, shard int16, n int) {
 	e.Helper()
 	passed := 0
 	for passed < n {
-		_, done, paused, err := s.ReactShard(e.ctx, reactor, shard, n-passed, func(_ context.Context, records []store.Record) (int, func(context.Context, store.Writer) error, error) {
+		_, done, paused, err := s.ReactShard(e.ctx, reactor, shard, n-passed, func(_ context.Context, records []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
 			return len(records), nil, nil
 		})
 		if err != nil {

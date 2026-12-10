@@ -321,11 +321,14 @@ const RecordTimeout = 5 * time.Second
 // AdvanceFunc applies a shard batch inside AdvanceShard's transaction.
 type AdvanceFunc func(ctx context.Context, tx Tx, records []Record, version *ProjectionVersion) error
 
-// ReactFunc reacts to a shard batch outside a write transaction. write gives
-// the statements to record with the progress; it may be called before the
-// store knows that the progress is still the reaction's to record, and again
-// when the transaction is run again.
-type ReactFunc func(ctx context.Context, records []Record) (done int, write func(context.Context, Writer) error, err error)
+// ReactFunc reacts to a shard batch outside a write transaction. steps are
+// the steps recorded for the records' events when the store read them, in
+// the order of their events: a reaction whose event has none there runs its
+// steps without reading them first. write gives the statements to record
+// with the progress; it may be called before the store knows that the
+// progress is still the reaction's to record, and again when the
+// transaction is run again.
+type ReactFunc func(ctx context.Context, records []Record, steps []Step) (done int, write func(context.Context, Writer) error, err error)
 
 // RetryFunc retries a skipped event outside a write transaction.
 type RetryFunc func(ctx context.Context, r Record) (write func(context.Context, Writer) error, err error)

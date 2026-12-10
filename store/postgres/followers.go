@@ -441,9 +441,19 @@ func (s *Store) ReactShard(ctx context.Context, reactor string, shard int16, lim
 		ORDER BY seq ASC
 		LIMIT $3`,
 		reactor, shard, limit)
+	// The steps recorded for those events: none, unless a reaction to one
+	// of them failed or another process is reacting to it.
+	batch.Queue(`
+		SELECT seq, step_name, result_type, data
+		FROM urdr_steps
+		WHERE reactor = $1 AND shard = $2
+		  AND seq > COALESCE((SELECT seq FROM urdr_followers WHERE name = $1 AND shard = $2), 0)
+		ORDER BY seq ASC, step_name ASC`,
+		reactor, shard)
 	var isPaused bool
 	var curSeq int64
 	var recs []store.Record
+	var steps []store.Step
 	br := s.pool.SendBatch(ctx, &batch)
 	if err := br.QueryRow().Scan(&isPaused, &curSeq); err != nil {
 		_ = br.Close()
@@ -453,6 +463,23 @@ func (s *Store) ReactShard(ctx context.Context, reactor string, shard int16, lim
 	if err == nil {
 		recs, err = scanRecords(rows)
 		rows.Close()
+	}
+	if err == nil {
+		if rows, err = br.Query(); err == nil {
+			for rows.Next() {
+				st := store.Step{Reactor: reactor, Key: store.EventKey{Shard: shard}}
+				var seq int64
+				if err = rows.Scan(&seq, &st.Name, &st.Type, &st.Data); err != nil {
+					break
+				}
+				st.Key.Seq = uint64(seq)
+				steps = append(steps, st)
+			}
+			if err == nil {
+				err = rows.Err()
+			}
+			rows.Close()
+		}
 	}
 	if cerr := br.Close(); err == nil {
 		err = cerr
@@ -474,7 +501,11 @@ func (s *Store) ReactShard(ctx context.Context, reactor string, shard int16, lim
 	remaining := recs
 
 	for len(remaining) > 0 {
-		n, write, rerr := react(ctx, remaining)
+		// The steps of the events still to react to.
+		for len(steps) > 0 && steps[0].Key.Seq < remaining[0].Seq {
+			steps = steps[1:]
+		}
+		n, write, rerr := react(ctx, remaining, steps)
 		if n > len(remaining) {
 			n = len(remaining)
 		}

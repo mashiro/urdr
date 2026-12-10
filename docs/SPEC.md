@@ -189,7 +189,9 @@ test, waiting until background work has caught up.
   steps can be deleted once every background projection and reactor has
   passed its last event on that shard; its id is never reused. Under
   PostgreSQL `SERIALIZABLE`, `Delete` and `Append` on the same stream
-  serialize automatically.
+  serialize automatically. Another process that keeps the stream's events
+  in memory answers `StateAt` at a version from them until it runs a
+  command on the stream or drops them.
 - **Personal data** is the application's to design (field encryption,
   optional fields). urdr treats no data specially.
 

@@ -1237,7 +1237,7 @@ func TestReactShardBoundsDatabaseCalls(t *testing.T) {
 	}
 	shard := records[0].Shard
 	wrote := 0
-	react := func(_ context.Context, recs []store.Record) (int, func(context.Context, store.Writer) error, error) {
+	react := func(_ context.Context, recs []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
 		return len(recs), func(context.Context, store.Writer) error { wrote++; return nil }, nil
 	}
 	calls.calls.Store(0)

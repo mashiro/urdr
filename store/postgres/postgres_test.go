@@ -434,7 +434,7 @@ func TestReadAfterDoesNotSkipWhenTimestampsReverseWithinShard(t *testing.T) {
 	}
 	// Concurrent callers capture wall times before serialization; a later seq
 	// can therefore carry an earlier timestamp, even on one database node.
-	if _, err := pool.Exec(t.Context(), `UPDATE urdr_events SET recorded_at=now()-interval '1 hour' WHERE seq=2`); err != nil {
+	if _, err := pool.Exec(t.Context(), `UPDATE urdr_events SET recorded_at=now()-interval '1 hour', stored_at=now()-interval '1 hour' WHERE seq=2`); err != nil {
 		t.Fatal(err)
 	}
 	records, _, err := s.ReadAfter(t.Context(), nil, nil, 2)

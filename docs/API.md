@@ -593,7 +593,12 @@ read the actor with `urdr.ActorFrom(ctx)`.
 - **Stream history & deletion**:
   - `carts.History(ctx, id, afterVersion, limit)` (ascending)
   - `carts.HistoryBefore(ctx, id, beforeVersion, limit)` (descending)
-  - `carts.StateAt(ctx, id, version)` (`0` for latest)
+  - `carts.StateAt(ctx, id, version)` (`0` for latest). The state at a
+    version is built from the events the process keeps when it keeps them
+    up to there, without a database call: a reaction or a handler that
+    asks for the state at its event's or its command's version in the
+    process that appended it reads nothing. The latest state is always
+    read.
   - `carts.Delete(ctx, id)` deletes events, snapshots, and recorded
     steps once all background views, projections, and reactors have passed
     the stream's last event; future commands fail with `FailedPrecondition`.
@@ -897,7 +902,8 @@ Key invariants every adapter satisfies (verified by `store/storetest`):
   `Retry`/`RetryReaction`, and `AcquireLease`. What a reaction records
   with its progress (`Skip`, `ChangeTimer`, `ForgetSteps`) it writes through
   a `store.Writer`, which executes and reads nothing, so that a store can
-  send the statements with the progress and its commit.
+  send the statements with the progress and its commit. `ReactShard` gives
+  the reaction the steps recorded for the events it read.
 - **1-RT snapshot loading**: `LoadFromSnapshot` returns the latest
   snapshot and all subsequent events in a single round trip.
 - **Transient retries**: `store/postgres` automatically retries

@@ -208,8 +208,8 @@ func (s crashStore) Append(ctx context.Context, a store.Append, inline func(cont
 }
 
 func (s crashStore) ReactShard(ctx context.Context, reactor string, shard int16, limit int, react store.ReactFunc) (int, int, bool, error) {
-	return s.Store.ReactShard(ctx, reactor, shard, limit, func(ctx context.Context, records []store.Record) (int, func(context.Context, store.Writer) error, error) {
-		n, write, err := react(ctx, records)
+	return s.Store.ReactShard(ctx, reactor, shard, limit, func(ctx context.Context, records []store.Record, steps []store.Step) (int, func(context.Context, store.Writer) error, error) {
+		n, write, err := react(ctx, records, steps)
 		if write == nil {
 			return n, nil, err
 		}

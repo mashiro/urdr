@@ -207,7 +207,7 @@ func (r *Reactor) Retry(ctx context.Context, key store.EventKey) (err error) {
 	defer func() { end(err) }()
 	st := r.app.engine.Store
 	err = st.RetryReaction(ctx, r.name, key, func(ctx context.Context, rec store.Record) (func(context.Context, store.Writer) error, error) {
-		c, err := r.react(ctx, rec, nil)
+		c, err := r.react(ctx, rec, nil, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -332,7 +332,7 @@ func (r *Reactor) run(ctx context.Context) {
 	since := map[int16]time.Time{}
 	sinceAt := map[int16]store.EventKey{}
 
-	react := func(ctx context.Context, records []store.Record) (int, func(context.Context, store.Writer) error, error) {
+	react := func(ctx context.Context, records []store.Record, steps []store.Step) (int, func(context.Context, store.Writer) error, error) {
 		start := time.Now()
 		for j, rec := range records {
 			if len(r.handlers[rec.Stream.Type]) == 0 {
@@ -341,7 +341,15 @@ func (r *Reactor) run(ctx context.Context) {
 			if ctx.Err() != nil {
 				return j, nil, nil
 			}
-			c, err := r.react(ctx, rec, nil)
+			// The steps the round read for the event: the reaction does not
+			// read them again.
+			recorded := map[string]store.Step{}
+			for _, st := range steps {
+				if st.Key == rec.Key() {
+					recorded[st.Name] = st
+				}
+			}
+			c, err := r.react(ctx, rec, nil, recorded)
 			if err != nil {
 				return j, nil, err
 			}
@@ -426,7 +434,7 @@ func (r *Reactor) giveUp(ctx context.Context, key store.EventKey, err error) {
 	}
 }
 
-func (r *Reactor) react(ctx context.Context, rec store.Record, test *testReaction) (c *cause, err error) {
+func (r *Reactor) react(ctx context.Context, rec store.Record, test *testReaction, recorded map[string]store.Step) (c *cause, err error) {
 	if len(r.handlers[rec.Stream.Type]) == 0 {
 		return &cause{reactor: r.name, key: rec.Key(), storedAt: storedAt(rec)}, nil
 	}
@@ -446,6 +454,9 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, test *testReactio
 		span.End()
 	}()
 	c = &cause{eventRecord: rec, reactor: r.name, key: rec.Key(), storedAt: storedAt(rec), origin: following(rec), app: r.app, test: test}
+	if recorded != nil {
+		c.steps, c.running = recorded, map[string]chan struct{}{}
+	}
 	ctx = withOrigin(ctx, c.origin)
 	for _, h := range r.handlers[rec.Stream.Type] {
 		err := h(ctx, rec, c)
@@ -501,7 +512,7 @@ func init() {
 			return testreact.Result{Err: fmt.Errorf("%w: reactor %s has no handler for %s events", testreact.ErrNoHandler, r.name, rec.Stream.Type)}
 		}
 		test := &testReaction{rejections: given.Rejections, recorded: given.Steps}
-		c, err := r.react(ctx, rec, test)
+		c, err := r.react(ctx, rec, test, nil)
 		out := testreact.Result{Sent: test.sent, Steps: test.ran, Err: err}
 		if err != nil {
 			return out

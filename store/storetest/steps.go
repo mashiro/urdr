@@ -75,6 +75,44 @@ var stepsTests = map[string]func(*env){
 		e.wantSteps("mailer", first, mail, charge)
 	},
 
+	// A reactor's round is given the steps recorded for the events it reads,
+	// in the order of the events, and for each call those of the events
+	// still to react to.
+	"ARoundIsGivenItsEventsSteps": func(e *env) {
+		recs, shard := e.sameShard("1", 3)
+		charge, mail := step(recs[0].Key(), "charge", "receipt 1"), step(recs[0].Key(), "mail", "sent")
+		last := step(recs[2].Key(), "charge", "receipt 3")
+		for _, st := range []store.Step{last, mail, charge} {
+			e.record(st)
+		}
+		e.record(store.Step{Reactor: "billing", Key: recs[1].Key(), Name: "charge", Type: "x.v1.Invoice", Data: []byte("invoice")})
+		want := [][]store.Step{{charge, mail, last}, {last}}
+		calls := 0
+		_, done, _, err := e.s.ReactShard(e.ctx, "mailer", shard, 10, func(_ context.Context, rs []store.Record, steps []store.Step) (int, func(context.Context, store.Writer) error, error) {
+			if calls < len(want) {
+				if len(steps) != len(want[calls]) {
+					e.Errorf("call %d was given the steps %+v, want %+v", calls, steps, want[calls])
+				} else {
+					for i := range steps {
+						if !sameStep(steps[i], want[calls][i]) {
+							e.Errorf("call %d was given the steps %+v, want %+v", calls, steps, want[calls])
+						}
+					}
+				}
+			}
+			calls++
+			// One event a call, and something to record with it, so that
+			// the store calls again for the rest.
+			if calls == 1 {
+				return 1, func(context.Context, store.Writer) error { return nil }, nil
+			}
+			return len(rs), nil, nil
+		})
+		if err != nil || done != 3 || calls != 2 {
+			e.Fatalf("ReactShard = %d done in %d calls, %v; want 3 in 2", done, calls, err)
+		}
+	},
+
 	// A step name of MaxStepName 4-byte UTF-8 runes is recorded intact.
 	"AStepsNameOfTheMostCharactersIsRecorded": func(e *env) {
 		at := e.log(1)[0].Key()
@@ -119,7 +157,7 @@ var stepsTests = map[string]func(*env){
 			e.record(st)
 		}
 		forget := func(fail error) store.ReactFunc {
-			return func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
+			return func(_ context.Context, rs []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
 				return 1, func(ctx context.Context, tx store.Writer) error {
 					if err := e.s.ForgetSteps(ctx, tx, "mailer", rs[0].Key()); err != nil {
 						return err
@@ -165,7 +203,7 @@ var stepsTests = map[string]func(*env){
 		}
 		lost := make(chan result, 1)
 		go func() {
-			_, done, _, err := b.ReactShard(e.ctx, "mailer", sh, 1, func(ctx context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
+			_, done, _, err := b.ReactShard(e.ctx, "mailer", sh, 1, func(ctx context.Context, rs []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
 				close(reading)
 				select {
 				case <-moved:
@@ -213,7 +251,7 @@ var stepsTests = map[string]func(*env){
 		at := recs[0].Key()
 		charge := step(at, "charge", "receipt")
 		e.record(charge)
-		if _, done, _, err := e.s.ReactShard(e.ctx, "mailer", sh, 1, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
+		if _, done, _, err := e.s.ReactShard(e.ctx, "mailer", sh, 1, func(_ context.Context, rs []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
 			return 1, func(ctx context.Context, tx store.Writer) error {
 				return e.s.Skip(ctx, tx, "mailer", rs[0].Key(), "down")
 			}, nil

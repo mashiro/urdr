@@ -211,16 +211,9 @@ func (s *Stream[S, E]) foldAt(ctx context.Context, id string, upTo uint64, fresh
 	if upTo == noVersion {
 		return state, 0, false, nil
 	}
-	if upTo > 0 && s.cacheable() {
-		// The state at a version, for a command sent again: the events up to
-		// a version do not change, so those the process keeps serve even when
-		// the stream has more by now.
-		if kept, _, ok := s.app.cache.get(s.ref(id)); ok && kept.base <= upTo && upTo <= kept.version() {
-			kept.events = kept.events[:upTo-kept.base]
-			if state, version, err := s.foldKept(id, kept); err == nil {
-				return state, version, true, nil
-			}
-		}
+	// The state at a version, for a command sent again.
+	if state, ok := s.keptAt(id, upTo); ok {
+		return state, upTo, true, nil
 	}
 	if upTo == 0 && !fresh && s.cacheable() {
 		kept, shared, ok := s.app.cache.get(s.ref(id))
@@ -238,6 +231,22 @@ func (s *Stream[S, E]) foldAt(ctx context.Context, id string, upTo uint64, fresh
 		learned.read(version)
 	}
 	return state, version, false, err
+}
+
+// keptAt returns the stream's state at a version from the events the
+// process keeps, when it keeps them up to there: the events up to a version
+// do not change, so they serve even when the stream has more by now.
+func (s *Stream[S, E]) keptAt(id string, version uint64) (state S, ok bool) {
+	if version == 0 || !s.cacheable() {
+		return state, false
+	}
+	kept, _, ok := s.app.cache.get(s.ref(id))
+	if !ok || kept.base > version || version > kept.version() {
+		return state, false
+	}
+	kept.events = kept.events[:version-kept.base]
+	state, _, err := s.foldKept(id, kept)
+	return state, err == nil
 }
 
 func (s *Stream[S, E]) cacheable() bool {
@@ -439,6 +448,9 @@ func (s *Stream[S, E]) history(ctx context.Context, id string, from uint64, r st
 
 // StateAt returns a stream's state at version (latest when 0).
 func (s *Stream[S, E]) StateAt(ctx context.Context, id string, version uint64) (S, uint64, error) {
+	if state, ok := s.keptAt(id, version); ok {
+		return state, version, nil
+	}
 	state, at, err := s.fold(ctx, id, version)
 	if err != nil {
 		var zero S

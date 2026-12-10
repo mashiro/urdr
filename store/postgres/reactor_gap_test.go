@@ -38,7 +38,7 @@ func TestAReactorPassesTheSequencesOfADeletedStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	var reacted []store.StreamRef
-	react := func(_ context.Context, recs []store.Record) (int, func(context.Context, store.Writer) error, error) {
+	react := func(_ context.Context, recs []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
 		for _, r := range recs {
 			reacted = append(reacted, r.Stream)
 		}
@@ -95,7 +95,7 @@ func TestARoundWhosePositionChangedRecordsNothing(t *testing.T) {
 	}
 	shard := recs[0].Shard
 	skipLast := func(meanwhile string) store.ReactFunc {
-		return func(ctx context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
+		return func(ctx context.Context, rs []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
 			if _, err := pool.Exec(ctx, meanwhile, shard); err != nil {
 				t.Fatal(err)
 			}
@@ -112,7 +112,7 @@ func TestARoundWhosePositionChangedRecordsNothing(t *testing.T) {
 		return seq
 	}
 	// The first event alone, so that the reactor has a position.
-	if _, done, _, err := s.ReactShard(ctx, "mailer", shard, 1, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
+	if _, done, _, err := s.ReactShard(ctx, "mailer", shard, 1, func(_ context.Context, rs []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
 		return len(rs), nil, nil
 	}); err != nil || done != 1 {
 		t.Fatalf("the first round finished %d, %v; want 1", done, err)
