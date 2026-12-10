@@ -258,6 +258,19 @@ not acquire a table-wide predicate lock if PostgreSQL favors a sequential scan a
 `ANALYZE`. Logical shards still share the primary's CPU, storage, and WAL;
 additional application processes are not additional database write capacity.
 
+A background projection's round sends BEGIN SERIALIZABLE with its read (the
+projection's version when it has one, and the event range) as one batch; what
+the projection writes, the checkpoint statement and COMMIT follow. A round
+that finds nothing is that batch and a ROLLBACK.
+
+A reactor's round reads whether the reactor is paused, its position and the
+events after it as one batch outside a transaction. For the events a reaction
+finished, the progress transaction is three round trips beside what the
+reaction writes there (timer changes, step cleanup): BEGIN SERIALIZABLE with
+the position check, then the new position, the failure cleanup and the pause
+check as one batch, then COMMIT. The position check makes a round whose
+position another process moved commit nothing.
+
 ### Worker membership and local scale-out
 
 Schema version 2 adds `urdr_workers`; `Migrate` upgrades version 1 without

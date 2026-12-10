@@ -1146,3 +1146,97 @@ func TestInlineCallbackUsesTheWholeOfPgxTx(t *testing.T) {
 		t.Fatalf("%d events of the rolled back append, %v; want none", events, err)
 	}
 }
+
+// A background projection's round sends BEGIN with the read of its events:
+// that batch, the checkpoint and COMMIT, beside what the projection writes.
+func TestAdvanceSendsBeginWithItsRead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, calls := tracedStore(t)
+	apply := func(context.Context, store.Tx, []store.Record, *store.ProjectionVersion) error { return nil }
+	var shards []int16
+	for i := range 3 {
+		a := keyedAppend(fmt.Sprint(i), 0, "", "added")
+		a.Outcome = nil
+		records, err := s.Append(ctx, a, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shards = append(shards, records[0].Shard)
+	}
+	for _, versioned := range []bool{false, true} {
+		name := fmt.Sprintf("one-%v", versioned)
+		calls.calls.Store(0)
+		if n, err := s.AdvanceShard(ctx, name, shards[0], 10, versioned, apply); err != nil || n == 0 {
+			t.Fatalf("AdvanceShard = %d, %v; want events applied", n, err)
+		}
+		if n := calls.calls.Load(); n != 3 {
+			t.Errorf("a round on one shard (versioned %v) used %d database calls, want 3", versioned, n)
+		}
+		name = fmt.Sprintf("many-%v", versioned)
+		calls.calls.Store(0)
+		if n, err := s.AdvanceShards(ctx, name, []int16{0, 1, 2, 3, shards[0], shards[1], shards[2]}, 100, versioned, apply); err != nil || n != 3 {
+			t.Fatalf("AdvanceShards = %d, %v; want 3 events applied", n, err)
+		}
+		if n := calls.calls.Load(); n != 3 {
+			t.Errorf("a round on several shards (versioned %v) used %d database calls, want 3", versioned, n)
+		}
+		// Nothing left to read: the batch and the rollback.
+		calls.calls.Store(0)
+		if n, err := s.AdvanceShard(ctx, name, shards[0], 10, versioned, apply); err != nil || n != 0 {
+			t.Fatalf("AdvanceShard with nothing to read = %d, %v; want 0", n, err)
+		}
+		if n := calls.calls.Load(); n != 2 {
+			t.Errorf("an empty round (versioned %v) used %d database calls, want 2", versioned, n)
+		}
+	}
+}
+
+// A reactor's round reads its position and its events in one round trip, and
+// records its progress in three: BEGIN with the position check, the progress
+// with its cleanup, and COMMIT.
+func TestReactShardBoundsDatabaseCalls(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, calls := tracedStore(t)
+	a := keyedAppend("1", 0, "", "added", "added")
+	a.Outcome = nil
+	records, err := s.Append(ctx, a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shard := records[0].Shard
+	wrote := 0
+	react := func(_ context.Context, recs []store.Record) (int, func(context.Context, store.Tx) error, error) {
+		return len(recs), func(context.Context, store.Tx) error { wrote++; return nil }, nil
+	}
+	calls.calls.Store(0)
+	read, done, paused, err := s.ReactShard(ctx, "mailer", shard, 10, react)
+	if err != nil || read != 2 || done != 2 || paused || wrote != 1 {
+		t.Fatalf("ReactShard = %d read, %d done, paused %v, %v, %d writes; want 2, 2, false, nil, 1", read, done, paused, err, wrote)
+	}
+	if n := calls.calls.Load(); n != 4 {
+		t.Errorf("a reactor's round used %d database calls, want 4", n)
+	}
+	if ok, err := s.Reached(ctx, "mailer", []store.EventKey{records[1].Key()}); err != nil || !ok {
+		t.Fatalf("Reached = %v, %v; want the reactor past both events", ok, err)
+	}
+	// Nothing left to read is one round trip, and so is a paused reactor.
+	calls.calls.Store(0)
+	if read, _, _, err := s.ReactShard(ctx, "mailer", shard, 10, react); err != nil || read != 0 {
+		t.Fatalf("ReactShard with nothing to read = %d, %v; want 0", read, err)
+	}
+	if n := calls.calls.Load(); n != 1 {
+		t.Errorf("an empty round used %d database calls, want 1", n)
+	}
+	if err := s.Pause(ctx, "idle", ""); err != nil {
+		t.Fatal(err)
+	}
+	calls.calls.Store(0)
+	if read, _, paused, err := s.ReactShard(ctx, "idle", shard, 10, react); err != nil || read != 0 || !paused {
+		t.Fatalf("ReactShard of a paused reactor = %d, paused %v, %v; want 0, true", read, paused, err)
+	}
+	if n := calls.calls.Load(); n != 1 {
+		t.Errorf("a paused round used %d database calls, want 1", n)
+	}
+}

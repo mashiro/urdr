@@ -36,23 +36,19 @@ func (s *Store) AdvanceShards(ctx context.Context, projection string, shards []i
 	applied := 0
 	resumed := false
 	var round *tracing.Round
-	err := s.runObservedTx(ctx, func(tx pgx.Tx) error {
-		started := time.Now()
+	var started time.Time
+	var version *store.ProjectionVersion
+	var records []store.Record
+	err := s.runObservedBegunTx(ctx, func(batch *pgx.Batch) {
+		started = time.Now()
 		applied = 0
 		resumed = false
-		var version *store.ProjectionVersion
 		if versioned {
-			v := new(store.ProjectionVersion)
-			err := tx.QueryRow(ctx, `SELECT version, digest FROM urdr_projection_versions WHERE name=$1`, projection).Scan(&v.Version, &v.Digest)
-			if err == nil {
-				version = v
-			} else if !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
+			batch.Queue(`SELECT version, digest FROM urdr_projection_versions WHERE name=$1`, projection)
 		}
 		// One parameterized range per shard, returned as one ordered result.
 		// The inner LIMIT applies independently to each shard.
-		rows, err := tx.Query(ctx, `
+		batch.Queue(`
 WITH positions AS (
  INSERT INTO urdr_followers (name,shard,seq)
  SELECT $2, shard, 0 FROM unnest($1::smallint[]) AS shards(shard) ORDER BY shard
@@ -70,18 +66,31 @@ CROSS JOIN LATERAL (
  ORDER BY e.seq LIMIT $3
 ) AS events
 ORDER BY events.shard, events.seq`, shards, projection, perShard)
+	}, func(br pgx.BatchResults, _ int) error {
+		version = nil
+		if versioned {
+			v := new(store.ProjectionVersion)
+			err := br.QueryRow().Scan(&v.Version, &v.Digest)
+			if err == nil {
+				version = v
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		rows, err := br.Query()
 		if err != nil {
 			return err
 		}
-		records, err := scanRecords(rows)
+		records, err = scanRecords(rows)
 		rows.Close()
 		if err != nil {
 			return err
 		}
-
 		if len(records) == 0 {
 			return errEmptyProjection
 		}
+		return nil
+	}, func(tx pgx.Tx) error {
 		rctx, r := tracing.Advance(ctx, &s.tracer, tracing.KindProjection, projection, started)
 		round = &r
 		round.Read(records, false)
@@ -99,7 +108,7 @@ ORDER BY events.shard, events.seq`, shards, projection, perShard)
 			appliedShards = append(appliedShards, rec.Shard)
 			sequences = append(sequences, int64(rec.Seq))
 		}
-		rows, err = tx.Query(rctx, `
+		rows, err := tx.Query(rctx, `
 WITH advanced AS (
  INSERT INTO urdr_followers (name,shard,seq,updated_at)
  SELECT $1, p.shard, p.seq, now()

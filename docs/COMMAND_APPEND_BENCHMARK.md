@@ -272,3 +272,28 @@ Every run ended with the simulator's checks passing. The span times of these
 runs do not support a claim: the host's load average was between 11 and 36,
 and a read the change does not touch (`SearchProducts`, p50 47 and 13 ms
 before, 15 and 28 ms after) moved as much as the reactions did.
+
+## Rounds of reactors and background projections
+
+A reactor's round with one event made eight database calls beside the
+reaction's own: the pause and position read, the event read, BEGIN, the
+position check, the new position, the failure cleanup, the pause check and
+COMMIT. It now makes four: the reads as one batch, BEGIN with the position
+check, the three progress statements as one batch, and COMMIT. A background
+projection's round sent BEGIN, its version read when it has one, the event
+read, the checkpoint and COMMIT; BEGIN and the reads are now one batch.
+
+A test on `store/postgres` ran a command, awaited a reactor that sends one
+command for its event (`Reactor.Await`), and ran that command directly, 200
+times one after another on a host with a load average of 7 to 9:
+
+| ms | Before (one run) | After (three runs) |
+| --- | --- | --- |
+| Awaiting the reactor, p50 | 6.8 | 5.0, 5.9, 4.1 |
+| Awaiting the reactor, p95 | 19.8 | 11.9, 15.9, 8.4 |
+| The command sent directly, p50 | 1.3 | 1.2, 1.6, 1.0 |
+
+The wait for a reactor is still several times a direct command, so a handler
+that must answer fast keeps calling directly, as the EC example's checkout
+does, and leaves the reactor as the durable path. `mise run crash` passed on
+the changed code (6,181 commands sent in 50 rounds).

@@ -295,34 +295,50 @@ func (s *Store) runBatchTx(ctx context.Context, queue func(*pgx.Batch), read fun
 // read reads their results, fn runs in the transaction with a pgx.Tx, and
 // COMMIT follows. It retries serialization conflicts like runTx.
 func (s *Store) runBegunTx(ctx context.Context, queue func(*pgx.Batch), read func(br pgx.BatchResults, statements int) error, fn func(tx pgx.Tx) error) error {
+	return s.runObservedBegunTx(ctx, queue, read, fn, nil)
+}
+
+// runObservedBegunTx is runBegunTx reporting each attempt once its commit or
+// rollback has finished.
+func (s *Store) runObservedBegunTx(ctx context.Context, queue func(*pgx.Batch), read func(br pgx.BatchResults, statements int) error, fn func(tx pgx.Tx) error, finished func(error, int, time.Duration)) error {
+	started, attempt := time.Now(), 0
 	return retryTx(ctx, func() error {
-		conn, err := s.pool.Acquire(ctx)
-		if err != nil {
-			return err
+		attempt++
+		err := s.begunTx(ctx, queue, read, fn)
+		if finished != nil {
+			finished(err, attempt, time.Since(started))
 		}
-		defer conn.Release()
-		defer rollbackUnlessIdle(ctx, conn)
-		var batch pgx.Batch
-		batch.Queue("BEGIN ISOLATION LEVEL SERIALIZABLE")
-		queue(&batch)
-		br := conn.SendBatch(ctx, &batch)
-		if _, err := br.Exec(); err != nil {
-			_ = br.Close()
-			return err
-		}
-		if err := read(br, batch.Len()-1); err != nil {
-			_ = br.Close()
-			return err
-		}
-		if err := br.Close(); err != nil {
-			return err
-		}
-		tx := &begunTx{conn: conn.Conn()}
-		if err := fn(tx); err != nil {
-			return err
-		}
-		return tx.Commit(ctx)
+		return err
 	})
+}
+
+func (s *Store) begunTx(ctx context.Context, queue func(*pgx.Batch), read func(br pgx.BatchResults, statements int) error, fn func(tx pgx.Tx) error) error {
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	defer rollbackUnlessIdle(ctx, conn)
+	var batch pgx.Batch
+	batch.Queue("BEGIN ISOLATION LEVEL SERIALIZABLE")
+	queue(&batch)
+	br := conn.SendBatch(ctx, &batch)
+	if _, err := br.Exec(); err != nil {
+		_ = br.Close()
+		return err
+	}
+	if err := read(br, batch.Len()-1); err != nil {
+		_ = br.Close()
+		return err
+	}
+	if err := br.Close(); err != nil {
+		return err
+	}
+	tx := &begunTx{conn: conn.Conn()}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // rollbackUnlessIdle rolls back the transaction a failed statement, an error
