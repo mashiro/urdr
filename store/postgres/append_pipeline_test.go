@@ -174,8 +174,9 @@ func TestAdvanceShardBoundsDatabaseCallsAndRollsBack(t *testing.T) {
 	if got := calls.calls.Load(); got > 4 {
 		t.Errorf("batch advance used %d database calls, want at most 4 excluding application writes", got)
 	}
-	if got := calls.statements.Load(); got > 4 {
-		t.Errorf("batch advance used %d SQL statements, want at most 4 excluding application writes", got)
+	// The four of the round and the transaction's setting, sent with BEGIN.
+	if got := calls.statements.Load(); got > 5 {
+		t.Errorf("batch advance used %d SQL statements, want at most 5 excluding application writes", got)
 	}
 	n, err = s.AdvanceShards(ctx, "totals", shards, 10, false, func(context.Context, store.Tx, []store.Record, *store.ProjectionVersion) error {
 		t.Fatal("batch replayed committed events")

@@ -156,3 +156,66 @@ func TestAnAppendExpectingEventsOfANewStreamWritesNothing(t *testing.T) {
 		}
 	}
 }
+
+// What an application writes in the transaction does not conflict either when
+// it changes different rows of a small table by key: the store's transactions
+// keep PostgreSQL from scanning a table from end to end where an index
+// serves, since under SERIALIZABLE such a scan locks all of the table. The
+// setting ends with the transaction.
+func TestChangesOfDifferentRowsOfASmallTableDoNotConflict(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cfg := postgrestest.Pool(t).Config()
+	rb := &rollbacks{}
+	cfg.ConnConfig.Tracer = rb
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	s := postgres.New(pool)
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `CREATE TABLE carts (cart_id TEXT PRIMARY KEY, items INT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	var refs []store.StreamRef
+	taken := map[int16]bool{}
+	for i := 0; len(refs) < 8; i++ {
+		ref := store.StreamRef{Type: "cart", ID: fmt.Sprint(i)}
+		if sh := store.Shard(ref, 64); !taken[sh] {
+			taken[sh] = true
+			refs = append(refs, ref)
+			if _, err := pool.Exec(ctx, `INSERT INTO carts VALUES ($1, 0)`, ref.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := pool.Exec(ctx, `ANALYZE`); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for _, ref := range refs {
+		wg.Go(func() {
+			for v := range uint64(50) {
+				_, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Expected: v, Events: []store.NewEvent{{Case: "added", Data: []byte("x")}}}}},
+					func(ctx context.Context, tx store.Tx, _ []store.Record) error {
+						return tx.Exec(ctx, `UPDATE carts SET items = items + 1 WHERE cart_id = $1`, ref.ID)
+					})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if n := rb.n.Load(); n != 0 {
+		t.Errorf("400 appends that each update their own row rolled back %d times, want none", n)
+	}
+	var setting string
+	if err := pool.QueryRow(ctx, `SHOW enable_seqscan`).Scan(&setting); err != nil || setting != "on" {
+		t.Errorf("enable_seqscan outside a transaction of the store = %q, %v, want on", setting, err)
+	}
+}

@@ -410,3 +410,65 @@ after this change and the one of the section above together:
 | `AddToCart` | 43 / 114 | 15 / 114 |
 | `Checkout` | 65 / 69 | 22 / 50 |
 | `PlaceOrder` | 52 / 89 | 59 / 89 |
+
+## Scans of small tables, and the isolation level
+
+What was left of the EC simulator's rollbacks after the two sections above
+came in two kinds. One is commands racing on one stream, which is the
+application's contention. The other is SQLSTATE 40001 for read/write
+dependencies: statements that change one row by key in a table of few rows,
+which PostgreSQL scans from end to end, and under SERIALIZABLE a scan locks
+all of the table. They were the EC example's projections (`UPDATE carts SET
+... WHERE cart_id = $1`) and urdr's own cleanup of `urdr_steps`.
+
+Two ways to remove them were measured: a lower isolation level, and keeping
+SERIALIZABLE while telling PostgreSQL, inside the store's transactions only,
+not to scan where an index serves (`SET LOCAL enable_seqscan = off`, sent
+with BEGIN).
+
+The EC simulator (10 customers, one minute, 20% of the traces sampled, on a
+busy machine, so durations are not compared), rollbacks under the sampled
+command and reactor-round spans:
+
+| Run | Commands and rounds | Read/write dependencies | Racing on one stream |
+| --- | --- | --- | --- |
+| SERIALIZABLE | 3,470 | 81 | 111 |
+| SERIALIZABLE | 2,394 | 181 | 76 |
+| SERIALIZABLE | 1,633 | 819 | 46 |
+| SERIALIZABLE, no scans (session setting) | 5,968 | 4 | 148 |
+| SERIALIZABLE, no scans (session setting) | 2,329 | 0 | 64 |
+| SERIALIZABLE, no scans (session setting) | 2,803 | 1 | 79 |
+| SERIALIZABLE, no scans (as committed) | 2,953 | 1 | 93 |
+| REPEATABLE READ | 3,007 | 0 | 98 |
+
+The third run shows what the conflicts do under load: its 828 reactor
+rounds rolled back 818 times.
+
+Go benchmarks at the three levels (ms per operation, two rounds of two
+runs; no telemetry):
+
+| Case | SERIALIZABLE | REPEATABLE READ | READ COMMITTED |
+| --- | --- | --- | --- |
+| `existing-stream` | 1.38 to 1.86 | 1.42 to 1.67 | 1.37 to 1.60 |
+| `parallel` | 0.70 to 1.04 | 0.69 to 0.76 | 0.64 to 0.70 |
+| `one-stream-parallel` | 1.96 to 2.35 (gave up 0.06 to 0.07) | 2.04 to 2.81 (0.06 to 0.11) | 2.00 to 2.52 (0.43 to 0.47) |
+
+A lower level does not make a command faster: its time is its round trips
+and its commit. REPEATABLE READ removes the same rollbacks as the setting
+and no others. READ COMMITTED makes commands racing on one stream give up
+more, as they no longer pause before running again. So the level stays
+SERIALIZABLE, for what it gives an application: the SQL of an inline
+callback or a projection is serializable with the command, whatever it reads
+and writes. Under the lower levels the store's and the integration tests
+passed except one under READ COMMITTED (a round's snapshot), and the crash
+test passed (three and two runs), but a stream deleted while its first
+events were appended ended up both deleted and holding events in 522 to 536
+of 600 races under REPEATABLE READ and 343 to 384 under READ COMMITTED, and
+in none under SERIALIZABLE.
+
+The setting adds a statement to the batch that carries BEGIN and no round
+trip. `existing-stream` measured 1.64 and 1.64 ms before and 1.48 and 1.44
+ms after (medians of three, two alternating rounds), which is the noise of
+the machine. A test has eight goroutines append 400 times, each updating its
+own row of an analyzed table of eight rows in an inline callback: 47
+transactions rolled back before, none after.

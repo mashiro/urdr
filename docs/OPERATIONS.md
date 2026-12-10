@@ -269,6 +269,17 @@ not acquire a table-wide predicate lock if PostgreSQL favors a sequential scan a
 `ANALYZE`. Logical shards still share the primary's CPU, storage, and WAL;
 additional application processes are not additional database write capacity.
 
+Every transaction of the store sets `enable_seqscan` to `off` for itself, in
+the round trip that carries BEGIN. PostgreSQL scans a table of few rows from
+end to end even to change one row by key, and under SERIALIZABLE such a scan
+locks all of the table, so that transactions changing different rows fail
+each other with SQLSTATE 40001: urdr's own small tables (the cleanup of
+`urdr_steps`), and those an application writes in an inline callback or a
+projection (`UPDATE carts ... WHERE cart_id = $1`). With the setting
+PostgreSQL uses an index where one serves; a statement that no index serves
+still scans, and still locks the table. The setting does not reach
+statements outside the store's transactions, such as queries on the pool.
+
 A background projection's round sends BEGIN SERIALIZABLE with its read (the
 projection's version when it has one, and the event range) as one batch; what
 the projection writes, the checkpoint statement and COMMIT follow. A round

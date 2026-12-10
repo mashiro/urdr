@@ -226,6 +226,18 @@ func isRetryableTxErr(err error) bool {
 	return errors.As(err, &pgErr) && (pgErr.Code == "40001" || pgErr.Code == "40P01")
 }
 
+// The store's transactions are SERIALIZABLE, and keep PostgreSQL from
+// scanning a table from end to end where an index serves. Such a scan, which
+// PostgreSQL prefers for a table of few rows, locks all of the table under
+// SERIALIZABLE, so that transactions changing different rows of it by key
+// fail each other with SQLSTATE 40001: urdr's own small tables, and those an
+// application writes in an inline callback or a projection. The setting is
+// local to the transaction and travels with BEGIN.
+const (
+	beginSQL      = "BEGIN ISOLATION LEVEL SERIALIZABLE"
+	indexScansSQL = "SET LOCAL enable_seqscan = off"
+)
+
 // runTx executes fn inside a PostgreSQL SERIALIZABLE transaction,
 // automatically retrying SQLSTATE 40001 serialization conflicts with jittered
 // exponential backoff.
@@ -238,7 +250,7 @@ func (s *Store) runObservedTx(ctx context.Context, fn func(tx pgx.Tx) error, fin
 	started, attempt := time.Now(), 0
 	return retryTx(ctx, func() error {
 		attempt++
-		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: beginSQL + "; " + indexScansSQL})
 		if err != nil {
 			return err
 		}
@@ -272,14 +284,17 @@ func (s *Store) runBatchTx(ctx context.Context, queue func(*pgx.Batch), read fun
 		defer conn.Release()
 		defer rollbackUnlessIdle(ctx, conn)
 		var batch pgx.Batch
-		batch.Queue("BEGIN ISOLATION LEVEL SERIALIZABLE")
+		batch.Queue(beginSQL)
+		batch.Queue(indexScansSQL)
 		queue(&batch)
-		statements := batch.Len() - 1
+		statements := batch.Len() - 2
 		batch.Queue("COMMIT")
 		br := conn.SendBatch(ctx, &batch)
-		if _, err := br.Exec(); err != nil {
-			_ = br.Close()
-			return err
+		for range 2 {
+			if _, err := br.Exec(); err != nil {
+				_ = br.Close()
+				return err
+			}
 		}
 		if err := read(br, statements); err != nil {
 			_ = br.Close()
@@ -320,14 +335,17 @@ func (s *Store) begunTx(ctx context.Context, queue func(*pgx.Batch), read func(b
 	defer conn.Release()
 	defer rollbackUnlessIdle(ctx, conn)
 	var batch pgx.Batch
-	batch.Queue("BEGIN ISOLATION LEVEL SERIALIZABLE")
+	batch.Queue(beginSQL)
+	batch.Queue(indexScansSQL)
 	queue(&batch)
 	br := conn.SendBatch(ctx, &batch)
-	if _, err := br.Exec(); err != nil {
-		_ = br.Close()
-		return err
+	for range 2 {
+		if _, err := br.Exec(); err != nil {
+			_ = br.Close()
+			return err
+		}
 	}
-	if err := read(br, batch.Len()-1); err != nil {
+	if err := read(br, batch.Len()-2); err != nil {
 		_ = br.Close()
 		return err
 	}
