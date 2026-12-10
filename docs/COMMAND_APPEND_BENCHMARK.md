@@ -999,5 +999,5 @@ and given to the reaction, and `StateAt` at a version is built from the
 events the process keeps when it keeps them up to there. In the simulator
 run after the change (10 customers, one minute, a fifth of the traces
 sampled): 2,817 steps at 1.00 database calls each, with no `SELECT` among
-them, and no statement directly under a reaction. The simulator reported no
-problems.
+them, and one statement directly under a reaction, the load of a stream its
+process did not keep. The simulator reported no problems.

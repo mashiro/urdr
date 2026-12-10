@@ -164,3 +164,33 @@ func TestARejectionOnAKeptStateOfADeletedStreamIsTheFreshOnes(t *testing.T) {
 		t.Errorf("on a kept stream without events: %s, want as read now: %s", got, want)
 	}
 }
+
+// A process that keeps the events of a stream another process deleted
+// answers the state at a version from them until a command of its own on
+// the stream finds it deleted.
+func TestTheKeptStateOfAStreamAnotherProcessDeletedGoesWithItsNextCommand(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	f.migrate(t)
+	kept := newFixtureFor(f.db, f.another)
+	for _, d := range []*fixture{f, kept} {
+		if _, err := d.deposit.Execute(ctx, depositReq("1", 10)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.accounts.Delete(ctx, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if state, at, err := kept.accounts.StateAt(ctx, "1", 2); err != nil || at != 2 || state.Balance != 20 {
+		t.Errorf("the kept state at 2 = %+v at %d, %v; want the balance of 20 the process keeps", state, at, err)
+	}
+	// The latest state is read.
+	if _, at, err := kept.accounts.StateAt(ctx, "1", 0); err != nil || at != 0 {
+		t.Errorf("the latest state is at %d, %v; want no events", at, err)
+	}
+	_, err := kept.deposit.Execute(ctx, depositReq("1", 1))
+	wantCode(t, err, connect.CodeFailedPrecondition)
+	_, _, err = kept.accounts.StateAt(ctx, "1", 2)
+	wantCode(t, err, connect.CodeNotFound)
+}

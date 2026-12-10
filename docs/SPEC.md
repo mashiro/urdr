@@ -256,7 +256,10 @@ for standard CQRS views while keeping full PostgreSQL SQL when needed:
 - **Steps**: named side effects inside a reaction (`urdr.Step`) record
   their protobuf result under `(reactor, event_key, step_name)` so retries
   do not repeat completed steps; steps are deleted when the shard cursor
-  passes the event or the stream is deleted.
+  passes the event or the stream is deleted. A reaction knows the steps
+  recorded when its round read its events: while two processes react to
+  one event, as when a lease changes hands, each can run a step the other
+  is recording, and both get the result recorded first.
 - **Pausing a reactor**: recorded in `urdr_paused` under the reactor's
   name, taking effect across all processes and shards. Pausing forgets
   recorded failures and refuses skips while paused; resuming continues

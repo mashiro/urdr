@@ -56,7 +56,10 @@ import (
 // reaction may run steps at the same time, from goroutines it waits for.
 // The steps recorded for the event come with the events the reactor's
 // round reads: a step that runs is one write, and one that is replayed
-// costs no statement.
+// costs no statement. A step another process records after the round read
+// is not seen, and fn runs again here; the step recorded first stays, and
+// both calls return it. Two processes react to one event only while a
+// lease changes hands.
 func Step(ctx context.Context, c Cause, name string, fn func(context.Context) error) error {
 	_, _, err := reactionOf(c).step(ctx, name, "", func(ctx context.Context) ([]byte, error) { return nil, fn(ctx) })
 	return err
