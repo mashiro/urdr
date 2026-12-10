@@ -971,10 +971,15 @@ is 1.00 database calls per command instead of 1.33; EC's streams take one
 every 100 versions.
 
 EC simulator after this and the rejections above (the run before is that of
-"An inline callback before the append"): 2,231 sampled commands at 1.01
-database calls each (1.03 before), ReserveStock 1.00 (1.13), Checkout 1.01
-(1.21), PayOrder 1.00 (1.31). What is left above one call is a stream's
-first read by a process (a `SELECT` before the batch), a batch sent again
-after a serialization conflict or a lost race, and the first command of a
-process, which reads the database's identity.
+"An inline callback before the append"): 1,857 sampled commands at 1.02
+database calls each (1.03 before), ReserveStock 1.00 (1.13), PayOrder 1.00
+(1.31), Checkout 1.12 (1.21), and no ROLLBACK call. What is left above one
+call is a stream's first read by a process (a `SELECT` before the batch), a
+batch sent again after a serialization conflict or a lost race (5 of the 65
+Checkout commands), and the first command of a process, which reads the
+database's identity.
 
+The command spans of that run were slower (p50 24.5 ms, and 24.2 ms in a
+second run) than those of the run before it (16.6 ms). The machine was: a
+run of the commit before these two changes, made right after, had a p50 of
+24.9 ms. Durations of runs made at different times are not compared here.
