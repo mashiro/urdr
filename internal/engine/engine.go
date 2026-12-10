@@ -60,6 +60,8 @@ type Engine struct {
 	// learns from.
 	rounds   rounds
 	progress progressReads
+	// turns are the turns of this process's commands on each stream.
+	turns turns
 }
 
 // New returns an Engine on the store.

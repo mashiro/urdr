@@ -9,6 +9,8 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connectproto"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	statuspb "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/protobuf/proto"
 
@@ -78,6 +80,16 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 		if err := c.Prepare(ctx); err != nil {
 			return decided(ctx, e, c, err)
 		}
+	}
+	// Until the command returns, so the next command of this process on
+	// the stream decides on the state this one left.
+	ctx, give, waited, err := e.turns.take(ctx, c.Streams)
+	if err != nil {
+		return Result[S]{}, Failure(err)
+	}
+	defer give()
+	if waited > 0 {
+		trace.SpanFromContext(ctx).SetAttributes(attribute.Float64("urdr.turn.wait_ms", float64(waited.Microseconds())/1000))
 	}
 	fresh := false
 	for attempt := 1; attempt <= e.MaxAttempts; attempt++ {

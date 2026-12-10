@@ -345,6 +345,10 @@ Projection round attributes `urdr.tx.attempt` (one-based) and
 `urdr.tx.elapsed_ms` include the transaction's earlier attempts and retry waits.
 A short successful span with a large cumulative duration indicates retry cost;
 inspect failed attempts before increasing worker counts.
+A command span has `urdr.turn.wait_ms` when the command waited for another
+command of the same process on its stream; a large value means the stream
+receives more commands than it can take one after another, which more
+processes or connections do not change.
 Client batch spans are not server-side SQL operator timings. Use traces and PostgreSQL query plans to distinguish waiting, transaction cost,
 and contention. Existing admin,
 resume/retry/rebuild and typed-view APIs continue to use the same checkpoints.

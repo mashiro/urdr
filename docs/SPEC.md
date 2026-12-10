@@ -92,7 +92,11 @@ test, waiting until background work has caught up.
 - **Concurrent commands on one stream**: optimistic concurrency. The append
   checks the stream's version; a command that lost the race is decided
   again on the new state. After a limited number of lost races in a row it
-  fails with `Aborted`. A command may also name the version the client
+  fails with `Aborted`. The commands of one process on a stream take turns
+  (a command on two streams has the turns of both), so only commands of
+  different processes race; a command waits for its turn until its context
+  ends. A command sent while another is being run in the same context,
+  such as from a decide function, does not wait. A command may also name the version the client
   expects the stream at (`WithExpectedVersion`): at another version a
   client's command fails with `Aborted` without being decided; a command a
   reaction sends or a scheduled one is rejected with `FailedPrecondition`
