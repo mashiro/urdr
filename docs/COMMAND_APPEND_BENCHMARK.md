@@ -632,3 +632,24 @@ outcome. Its authorization and handler have run again by then, for nothing.
 A command with a load function reads first as before, so that the load, the
 application's call to somewhere else, runs once.
 
+
+## The state of a stream with snapshots
+
+A stream with `SnapshotEvery` was left out of the state cache, so each
+command on it read `urdr_snapshots` and the events after the snapshot, and
+storing a snapshot sent BEGIN, the statement and COMMIT one after another.
+The cache now keeps the latest snapshot a process read or stored and the
+events after it, and a snapshot is stored in one round trip. In the EC
+simulator (10 customers, 1 minute, 20% of traces, one run each):
+
+| Database calls per command | Before | After |
+| --- | --- | --- |
+| ReserveStock | 3.88 | 3.01 |
+| ShipStock | 3.00 | 2.00 |
+
+ReserveStock read `urdr_snapshots` in 106 of 106 commands before and in 19
+of 131 after; 18 of those were commands the handler refused, which are
+decided again on the database's events before the refusal is returned.
+The streams take a snapshot every 100 versions, so the sampled traces hold
+two stored snapshots, each one batch of BEGIN, SET, INSERT and COMMIT; that
+a stored snapshot replaces the kept events is covered by urdr's tests only.
