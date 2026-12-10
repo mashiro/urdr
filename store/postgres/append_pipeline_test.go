@@ -917,3 +917,36 @@ func TestRefusedAppendCommitsNothing(t *testing.T) {
 		t.Fatalf("append after refusals: %v", err)
 	}
 }
+
+// A reaction records each step before it goes on: one statement, not a
+// transaction of its own around it.
+func TestRecordStepIsOneDatabaseCall(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, calls := tracedStore(t)
+	key := store.EventKey{Shard: 3, Seq: 7}
+	first := store.Step{Reactor: "mail", Key: key, Name: "send", Type: "x.v1.Receipt", Data: []byte("first")}
+	calls.calls.Store(0)
+	got, err := s.RecordStep(ctx, first)
+	if err != nil || got.Type != first.Type || string(got.Data) != "first" {
+		t.Fatalf("RecordStep = %+v, %v", got, err)
+	}
+	if n := calls.calls.Load(); n != 1 {
+		t.Errorf("recording a step used %d database calls, want 1", n)
+	}
+	calls.calls.Store(0)
+	again, err := s.RecordStep(ctx, store.Step{Reactor: "mail", Key: key, Name: "send", Type: "x.v1.Other", Data: []byte("second")})
+	if err != nil || again.Type != first.Type || string(again.Data) != "first" || again.Reactor != "mail" || again.Key != key || again.Name != "send" {
+		t.Fatalf("RecordStep again = %+v, %v; want the first record", again, err)
+	}
+	if n := calls.calls.Load(); n != 1 {
+		t.Errorf("reading a recorded step used %d database calls, want 1", n)
+	}
+	if _, err := s.RecordStep(ctx, store.Step{Reactor: "mail", Key: key, Name: "empty"}); err != nil {
+		t.Fatal(err)
+	}
+	steps, err := s.Steps(ctx, "mail", key)
+	if err != nil || len(steps) != 2 {
+		t.Fatalf("steps = %+v, %v; want two", steps, err)
+	}
+}

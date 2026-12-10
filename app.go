@@ -243,8 +243,23 @@ func (a *App) addProjection(name string) {
 	a.projections[name] = true
 }
 
-func (a *App) hasInlineCallbacks() bool {
-	return len(a.inlines) > 0 || len(a.inlineViews) > 0
+// hasInlineCallbacks reports whether an inline projection or view handles the
+// events of one of the streams: only then does a command on them have to
+// call back between its append and COMMIT.
+func (a *App) hasInlineCallbacks(streams []store.StreamRef) bool {
+	for _, ref := range streams {
+		for _, v := range a.inlineViews {
+			if v.handles(ref.Type) {
+				return true
+			}
+		}
+		for _, p := range a.inlines {
+			if len(p.handlers[ref.Type]) > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (a *App) applyInline(ctx context.Context, tx store.Tx, records []store.Record) error {

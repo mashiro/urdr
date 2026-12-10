@@ -205,7 +205,10 @@ Every other single-stream append (a command id, unique claims, or an inline
 callback) sends its command-id claim, stream validation, shard sequence, stream
 row, events, unique claims, precomputed view writes and outcome as one pgx
 batch. Without an inline callback, BEGIN SERIALIZABLE and COMMIT travel in that
-batch too, so the append is one round trip. With one, the batch follows BEGIN,
+batch too, so the append is one round trip. A command has an inline callback
+when an inline SQL projection or inline `View` handles events of its stream
+type (or it runs with `ExecuteWith`), not merely because the application
+registers one for another stream type. With one, the batch follows BEGIN,
 and the callback's own statements and COMMIT follow the batch. The statements
 are sent before the first answer arrives: a refused command id, a deleted
 stream or a stale version is reported from its own statement's result, and the
@@ -228,6 +231,8 @@ take a predicate lock on the whole stream table. The event statement's
 text does not depend on the number of events, so it is prepared once per
 connection. A command that decides no event still records its outcome in that
 batch. Commands on two streams keep the ordered statement-by-statement path.
+A reaction's step is recorded by one statement in its own implicit
+transaction; its primary key decides between two writers.
 Both paths claim new stream rows by primary key before appending their events,
 instead of reading absent stream keys; two-stream claims follow stream type/id
 order. Zero-event commands do not create stream rows, and failed commands roll

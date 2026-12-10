@@ -737,6 +737,8 @@ func (v *View[V]) migrate(ctx context.Context) error {
 	return nil
 }
 
+func (v *View[V]) handles(streamType string) bool { return len(v.handlers[streamType]) > 0 }
+
 func (v *View[V]) applyRecords(ctx context.Context, tx store.Tx, records []store.Record) error {
 	var w ViewTx[V]
 	for i, r := range records {
@@ -1030,6 +1032,8 @@ type managedView interface {
 
 type inlineViewRunner interface {
 	applyRecords(ctx context.Context, tx store.Tx, records []store.Record) error
+	// handles reports whether the view projects events of the stream type.
+	handles(streamType string) bool
 }
 
 type bgViewRunner interface {

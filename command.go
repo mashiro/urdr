@@ -366,7 +366,7 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 	}
 	var in any
 	var inlineFn func(context.Context, store.Tx, []store.Record) error
-	if c.app.hasInlineCallbacks() {
+	if c.app.hasInlineCallbacks(refs) {
 		inlineFn = c.app.applyInline
 	}
 	var requestHash []byte

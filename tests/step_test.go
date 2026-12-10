@@ -574,10 +574,10 @@ func TestAStepIsTracedInsideItsReaction(t *testing.T) {
 	}
 	// The first step called reads the event's steps, and a step that ran
 	// is written in a transaction; a failed one writes nothing.
-	check("the first try's charge", steps(reactions[0], "charge"), step{"ran", false, []string{"SELECT", "BEGIN", "INSERT", "COMMIT"}})
+	check("the first try's charge", steps(reactions[0], "charge"), step{"ran", false, []string{"SELECT", "WITH"}})
 	check("the first try's mail", steps(reactions[0], "mail"), step{"ran", true, nil})
 	check("the retry's charge", steps(reactions[1], "charge"), step{"replayed", false, []string{"SELECT"}})
-	check("the retry's mail", steps(reactions[1], "mail"), step{"ran", false, []string{"BEGIN", "INSERT", "COMMIT"}})
+	check("the retry's mail", steps(reactions[1], "mail"), step{"ran", false, []string{"WITH"}})
 	for _, reaction := range reactions {
 		if got := statements(reaction); len(got) != 0 {
 			t.Errorf("urdr.react billing is the parent of the statements %q, want only its steps'", got)
