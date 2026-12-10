@@ -415,9 +415,12 @@ const appendOutcomeSQL = `, cmd AS (
 // appendGuardSQL fails in a refused command, so that the COMMIT sent after it
 // is skipped and the transaction rolls back. It reads the setting in its
 // result column, which is evaluated only for a refused command and never while
-// planning.
+// planning. A command whose key was taken ($1 says whether it has one) wrote
+// nothing, its claim included, and every statement after the claim depends
+// on it: the guard lets its COMMIT pass, which saves the round trip of the
+// rollback for a command sent again.
 const appendGuardSQL = `SELECT ('urdr: a refused command rolls back (' || current_setting('urdr.append', true) || ')')::int
-WHERE NOT ` + appendGate
+WHERE NOT ` + appendGate + ` AND (NOT $1::bool OR current_setting('urdr.claim', true) IS NOT DISTINCT FROM 'true')`
 
 // appendBatch appends to one stream or two. The key claim, the streams'
 // validation, the sequences, the events, the unique claims, the views and the
@@ -552,7 +555,7 @@ func (s *Store) appendBatch(ctx context.Context, a store.Append, inline func(con
 	if inline == nil {
 		err = s.runBatchTx(ctx, func(batch *pgx.Batch) {
 			queue(batch)
-			batch.Queue(appendGuardSQL)
+			batch.Queue(appendGuardSQL, keyed)
 		}, func(br pgx.BatchResults, statements int) error {
 			return read(br, statements)
 		})
@@ -924,12 +927,14 @@ func outcomeArgs(o store.Outcome) []any {
 	return []any{o.Key, st1, id1, st2, id2, v1, v2, o.Command, o.Rejection, bytesOrEmpty(o.RequestHash)}
 }
 
-// queueOutcome queues o's record at the transaction's time.
+// queueOutcome queues the record of the outcome o of a command without
+// events at the transaction's time. It records nothing for a refused
+// command.
 func queueOutcome(batch *pgx.Batch, o store.Outcome) {
 	batch.Queue(`
 		INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
 			 version, second_ver, command, rejection, request_hash, token, recorded_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now()) ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, command = EXCLUDED.command, token = EXCLUDED.token, rejection = EXCLUDED.rejection, recorded_at = EXCLUDED.recorded_at, request_hash = EXCLUDED.request_hash `,
+		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now() WHERE `+appendGate+` ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, command = EXCLUDED.command, token = EXCLUDED.token, rejection = EXCLUDED.rejection, recorded_at = EXCLUDED.recorded_at, request_hash = EXCLUDED.request_hash `,
 		append(outcomeArgs(o), o.Token)...,
 	)
 }

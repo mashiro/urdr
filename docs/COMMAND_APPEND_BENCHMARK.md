@@ -648,6 +648,20 @@ outcome. Its authorization and handler have run again by then, for nothing.
 A command with a load function reads first as before, so that the load, the
 application's call to somewhere else, runs once.
 
+What a command sent again costs changed with it. It read its outcome and the
+state at its version, two database calls. Without a load function it now
+sends its batch first: four calls on a stream with inline callbacks (the
+batch, ROLLBACK, the outcome, the state), and three on a stream without, or
+when it decides no events, because a batch whose claim was refused wrote
+nothing and its COMMIT passes. At 24 of 1,697 commands that is 0.03 calls
+per command more, against the one call every other command with an id
+saves. The crash test shows it: it sends every command of its rounds again, one
+after another, on a stream with inline callbacks, and that loop took 270 of
+the 293 seconds of a run with 23,787 commands, 11 ms for each. The rounds
+decided 15,815 to 23,787 commands from run to run, so the test's duration,
+90 to 153 seconds before the change and 178 to 293 after, follows the
+number of commands and what sending one again costs.
+
 
 ## The state of a stream with snapshots
 
@@ -685,10 +699,7 @@ gone:
 
 In the EC simulator PlaceOrder, which decided nothing in 58 of 130 sampled
 commands, went from 3.14 database calls per command to 1.96, and its
-COMMITs sent alone from those 58 to none. A command sent
-again whose claim is refused is now aborted by the guard statement of its
-batch, so the server logs an ERROR for it where it logged nothing for the
-ROLLBACK before.
+COMMITs sent alone from those 58 to none.
 
 ## A command that keeps creating streams
 
@@ -708,7 +719,8 @@ one run each):
 | All commands and rounds | 2.20 | 2.09 |
 
 The two runs differ in how many PlaceOrder commands were sent again (3 and
-10 sampled), which cost four calls each, so its figures compare loosely.
+10 sampled), which cost four calls each then, so its figures compare
+loosely.
 
 The simulator creates every such stream under a new id, so the run has no
 wrong guess and shows only the gain. A wrong guess costs its command one

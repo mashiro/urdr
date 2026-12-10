@@ -81,7 +81,8 @@ test, waiting until background work has caught up.
   decision and the command is decided on them, and a refusal of the handler
   is decided again on the database's events. One wrong guess costs a round
   trip and a rolled-back transaction, and makes the command read first
-  again until it has found eight more.
+  again until it has found eight more. Without the state cache
+  (`WithStateCache(0)`) no stream is taken for new.
 - **Handlers only decide**: a handler decides events from the state and the
   command; it does not call external services. This is what makes
   re-decision safe. Side effects belong in reactors (§6).

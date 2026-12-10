@@ -229,8 +229,9 @@ rollback discards whatever the later statements did. Where COMMIT is already
 on its way, a last statement fails for a refused command so that PostgreSQL
 skips the COMMIT; the server log then has one `invalid input syntax for type
 integer: "urdr: a refused command rolls back (false)"` error for each
-duplicate, stale or deleted-stream command on that path, beside the
-serialization failures it already logs; a command that took a stream another
+stale or deleted-stream command on that path, beside the
+serialization failures it already logs. A command whose id was taken wrote
+nothing, so its COMMIT passes and nothing is logged for it; a command that took a stream another
 process wrote for a new one is such a stale command. The claim and the validation statement
 record their verdict in transaction-local settings (`urdr.claim`,
 `urdr.append`), and the statements that assign the sequence, write the events,

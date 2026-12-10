@@ -46,7 +46,14 @@ func TestACommandWithAnIdDoesNotReadItsOutcomeFirst(t *testing.T) {
 	if got, want := under(tr.named(name)[before]), []string{"batch start", "batch start"}; !slices.Equal(got, want) {
 		t.Errorf("the command ran %q, want %q", got, want)
 	}
+	before = len(tr.named(name))
 	again, err := tr.deposit.Execute(ctx, withID(depositReq("1", 5), "d1"))
+	// The stream has an inline callback, so COMMIT did not travel with the
+	// refused claim: the transaction is rolled back, and then the outcome
+	// and the state at its version are read.
+	if got, want := under(tr.named(name)[before]), []string{"batch start", "ROLLBACK", "SELECT", "SELECT"}; !slices.Equal(got, want) {
+		t.Errorf("the command sent again ran %q, want %q", got, want)
+	}
 	if err != nil || again.Token != first.Token || again.Version != first.Version {
 		t.Errorf("the command sent again = %+v, %v; want the first result %+v replayed", again, err, first)
 	}
@@ -83,5 +90,51 @@ func TestARepeatedCommandWhoseHandlerFailsGetsItsFirstResult(t *testing.T) {
 	}
 	if b := f.balance(t, "1"); b != 5 {
 		t.Errorf("balance = %d, want 5", b)
+	}
+}
+
+// A command sent again on a stream without inline callbacks commits
+// nothing with its refused claim, in the one round trip of its batch,
+// instead of failing and rolling back; then the outcome and the state at
+// its version are read.
+func TestACommandSentAgainCommitsNothingWithItsRefusedClaim(t *testing.T) {
+	t.Parallel()
+	tr := newTracedOn(t, sqlTraced)
+	deposit, _ := savers(tr.fixture)
+	tr.migrate(t)
+	ctx := t.Context()
+	req := func(amount int64, id string) *testv1.LimitedDepositRequest {
+		return testv1.LimitedDepositRequest_builder{AccountId: "1", Amount: amount, CommandId: id}.Build()
+	}
+	var first urdr.Result[Account]
+	for _, id := range []string{"w1", "w2", "d1"} {
+		res, err := deposit.Execute(ctx, req(1, id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		first = res
+	}
+	const name = "urdr.command urdrtest.v1.LimitedDepositRequest"
+	// Once before the one that is looked at, for the statements not yet
+	// prepared on the connection.
+	for _, want := range [][]string{nil, {"batch start", "SELECT", "SELECT"}} {
+		before := len(tr.named(name))
+		again, err := deposit.Execute(ctx, req(1, "d1"))
+		if err != nil || again.Token != first.Token || again.Version != 3 || again.State.Balance != 3 {
+			t.Fatalf("the command sent again = %+v, %v; want the first result %+v", again, err, first)
+		}
+		if got := statementsUnder(tr, tr.named(name)[before]); want != nil && !slices.Equal(got, want) {
+			t.Errorf("the command sent again ran %q, want %q", got, want)
+		}
+	}
+	// A command without events sent again leaves the first outcome too.
+	for range 2 {
+		res, err := deposit.Execute(ctx, req(1, "d1"))
+		if err != nil || res.Token != first.Token {
+			t.Errorf("the command sent once more = %+v, %v; want the first result", res, err)
+		}
+	}
+	if res, err := deposit.Execute(ctx, req(1, "")); err != nil || res.Version != 4 {
+		t.Errorf("the next deposit = %+v, %v; want version 4: the commands sent again appended nothing", res, err)
 	}
 }

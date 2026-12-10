@@ -329,10 +329,65 @@ func TestTheOutcomeOfAnAppendToTwoStreamsNamesItsLastSequences(t *testing.T) {
 		if !errors.Is(err, store.ErrVersionConflict) {
 			t.Errorf("%d shards: an append with a stale second stream without events = %v, want ErrVersionConflict", shards, err)
 		}
+		// So does a stale stream whose row is checked after the other's was
+		// written (cart/b after cart/a), with a callback or without: the
+		// written row rolls back and the callback does not run.
+		ran := false
+		for _, inline := range []func(context.Context, store.Tx, []store.Record) error{nil,
+			func(context.Context, store.Tx, []store.Record) error { ran = true; return nil }} {
+			_, err = s.Append(ctx, store.Append{Writes: []store.Write{
+				{Stream: a, Expected: 2, Events: events(1)}, {Stream: b, Expected: 5, Events: events(1)}}}, inline)
+			if !errors.Is(err, store.ErrVersionConflict) || ran {
+				t.Errorf("%d shards: an append with a stale stream checked last = %v (callback ran: %v), want ErrVersionConflict", shards, err, ran)
+			}
+			for stream, want := range map[store.StreamRef]int{a: 3, b: 5} {
+				if got, err := store.Collect(s.Load(ctx, stream, store.Range{})); err != nil || len(got) != want {
+					t.Errorf("%d shards: %v has %d events, %v; want %d", shards, stream, len(got), err, want)
+				}
+			}
+		}
 		recs, err := s.Append(ctx, store.Append{Writes: []store.Write{
 			{Stream: a, Expected: 3, Events: events(1)}, {Stream: b, Expected: 5}}}, nil)
 		if err != nil || len(recs) != 1 || recs[0].Version != 4 {
 			t.Errorf("%d shards: the append after the refused ones = %v, %v; want version 4 of the first stream", shards, recs, err)
 		}
+	}
+}
+
+// An append whose command id is taken commits nothing, whether it has
+// events or not, and leaves the outcome recorded under the id.
+func TestAnAppendWithATakenCommandIDLeavesItsOutcome(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, calls := tracedStore(t)
+	a := store.StreamRef{Type: "cart", ID: "a"}
+	event := []store.NewEvent{{Case: "added", Data: []byte("x")}}
+	keyed := func(expected uint64, events []store.NewEvent) store.Append {
+		return store.Append{Writes: []store.Write{{Stream: a, Expected: expected, Events: events}},
+			Outcome: &store.Outcome{Key: "k", Command: "x.v1.Do",
+				Streams: []store.StreamVersion{{Stream: a, Version: expected + uint64(len(events))}}}}
+	}
+	if _, err := s.Append(ctx, keyed(0, event), nil); err != nil {
+		t.Fatal(err)
+	}
+	first, ok, err := s.Outcome(ctx, "k", 0)
+	if err != nil || !ok {
+		t.Fatal(first, ok, err)
+	}
+	// The first two prepare the statements, which costs a round trip each.
+	for i, events := range [][]store.NewEvent{event, nil, event, nil} {
+		calls.calls.Store(0)
+		if _, err := s.Append(ctx, keyed(1, events), nil); !errors.Is(err, store.ErrDuplicateCommand) {
+			t.Fatalf("an append of %d events with a taken command id = %v, want ErrDuplicateCommand", len(events), err)
+		}
+		if n := calls.calls.Load(); i >= 2 && n != 1 {
+			t.Errorf("an append of %d events with a taken command id used %d database calls, want 1", len(events), n)
+		}
+	}
+	if o, ok, err := s.Outcome(ctx, "k", 0); err != nil || !ok || o.Token != first.Token || o.Streams[0].Version != 1 {
+		t.Errorf("the outcome after the refused appends = %+v, %v, %v; want the first %+v", o, ok, err, first)
+	}
+	if got, err := store.Collect(s.Load(ctx, a, store.Range{})); err != nil || len(got) != 1 {
+		t.Errorf("the stream has %d events, %v; want 1", len(got), err)
 	}
 }
