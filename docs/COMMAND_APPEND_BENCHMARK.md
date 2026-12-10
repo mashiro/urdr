@@ -629,6 +629,12 @@ append then returns with its connection still acquired and its ROLLBACK not
 yet sent, which four tests of the store's contract and of the calls of a
 command refuse. It was dropped.
 
+Sending the ROLLBACK with the next statements instead was not built. A
+command sent again has no next statement: it answers with the recorded
+outcome. A stale version has one, the retry, but only after the command
+read the stream and decided again, and until then the refused transaction
+would keep its connection and its locks.
+
 ## A command on two streams
 
 A command on two streams sent BEGIN, the command-id claim, each stream row,
