@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -319,30 +320,60 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 		return cmp.Compare(x.ID, y.ID)
 	})
 
-	var records []store.Record
-	err := s.runTx(ctx, func(tx pgx.Tx) error {
-		records = records[:0]
-		// 1. Deduplicate command key if provided.
-		if a.Outcome != nil && a.Outcome.Key != "" {
-			if claimed, err := claimOutcomeTx(ctx, tx, a.Outcome.Key, a.Retention); err != nil {
-				return err
-			} else if !claimed {
-				return store.ErrDuplicateCommand
-			}
+	// The command id's claim, the stream rows and the shards' sequences travel
+	// with BEGIN, each sent before the answer of the one before it: a refused
+	// claim, a deleted stream or a stale version is told from its own result,
+	// and the rollback discards what the later statements did. Shard counters
+	// are taken in ascending shard order, deadlock-free for commands spanning
+	// different shards.
+	keyed := a.Outcome != nil && a.Outcome.Key != ""
+	writeShards := make([]int16, len(a.Writes))
+	shardMap := map[int16]int64{}
+	for i, w := range a.Writes {
+		writeShards[i] = store.Shard(w.Stream, s.shards)
+		if len(w.Events) > 0 {
+			shardMap[writeShards[i]] += int64(len(w.Events))
 		}
-
-		// 2. Check deleted streams and expected versions, and read the transaction time.
-		var now time.Time
-		shardMap := map[int16]int64{}
-		writeShards := make([]int16, len(a.Writes))
+	}
+	shards := slices.Sorted(maps.Keys(shardMap))
+	var now time.Time
+	var nextSeq map[int16]uint64
+	queue := func(batch *pgx.Batch) {
+		if keyed {
+			batch.Queue(outcomeClaimSQL, a.Outcome.Key, outcomeCutoff(a.Retention))
+		}
 		for _, i := range order {
 			w := a.Writes[i]
-			sh := store.Shard(w.Stream, s.shards)
-			writeShards[i] = sh
+			if len(w.Events) == 0 {
+				batch.Queue(checkStreamSQL, writeShards[i], w.Stream.Type, w.Stream.ID)
+				continue
+			}
+			batch.Queue(writeStreamSQL, writeShards[i], w.Stream.Type, w.Stream.ID, int64(w.Expected), int64(len(w.Events)))
+		}
+		// The unique-key conflict path targets just this counter. A plain
+		// UPDATE can become a sequential scan after ANALYZE and acquire a
+		// relation-wide SERIALIZABLE predicate lock across unrelated shards.
+		for _, sh := range shards {
+			batch.Queue(
+				`INSERT INTO urdr_shards (shard, seq) VALUES ($2, $1) ON CONFLICT (shard) DO UPDATE SET seq = urdr_shards.seq + EXCLUDED.seq RETURNING seq`,
+				shardMap[sh], sh)
+		}
+	}
+	read := func(br pgx.BatchResults, _ int) error {
+		if keyed {
+			var claimed string
+			if err := br.QueryRow().Scan(&claimed); errors.Is(err, pgx.ErrNoRows) {
+				return store.ErrDuplicateCommand
+			} else if err != nil {
+				return err
+			}
+		}
+		for _, i := range order {
+			w := a.Writes[i]
 			var deleted bool
 			if len(w.Events) == 0 {
 				var curVer int64
-				if err := tx.QueryRow(ctx, checkStreamSQL, sh, w.Stream.Type, w.Stream.ID).Scan(&deleted, &curVer, &now); err != nil {
+				if err := br.QueryRow().Scan(&deleted, &curVer, &now); err != nil {
 					return err
 				}
 				if deleted {
@@ -354,7 +385,7 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 				continue
 			}
 			var written bool
-			if err := tx.QueryRow(ctx, writeStreamSQL, sh, w.Stream.Type, w.Stream.ID, int64(w.Expected), int64(len(w.Events))).Scan(&deleted, &written, &now); err != nil {
+			if err := br.QueryRow().Scan(&deleted, &written, &now); err != nil {
 				return err
 			}
 			if deleted {
@@ -363,32 +394,20 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 			if !written {
 				return store.ErrVersionConflict
 			}
-			shardMap[sh] += int64(len(w.Events))
 		}
-
-		// 3. Increment shard counters in ascending shard order (deadlock-free
-		// for two-stream commands spanning different shards).
-		shards := make([]int16, 0, len(shardMap))
-		for sh := range shardMap {
-			shards = append(shards, sh)
-		}
-		slices.Sort(shards)
-		nextSeq := make(map[int16]uint64, len(shards))
-		// The unique-key conflict path targets just this counter. A plain
-		// UPDATE can become a sequential scan after ANALYZE and acquire a
-		// relation-wide SERIALIZABLE predicate lock across unrelated shards.
+		nextSeq = make(map[int16]uint64, len(shards))
 		for _, sh := range shards {
-			cnt := shardMap[sh]
 			var endSeq int64
-			if err := tx.QueryRow(ctx,
-				`INSERT INTO urdr_shards (shard, seq) VALUES ($2, $1) ON CONFLICT (shard) DO UPDATE SET seq = urdr_shards.seq + EXCLUDED.seq RETURNING seq`,
-				cnt, sh,
-			).Scan(&endSeq); err != nil {
+			if err := br.QueryRow().Scan(&endSeq); err != nil {
 				return err
 			}
-			nextSeq[sh] = uint64(endSeq - cnt + 1)
+			nextSeq[sh] = uint64(endSeq - shardMap[sh] + 1)
 		}
+		return nil
+	}
 
+	var records []store.Record
+	err := s.runBegunTx(ctx, queue, read, func(tx pgx.Tx) error {
 		// 4. Insert urdr_events via pgx.Batch.
 		causedBy := a.Metadata.CausedBy.String()
 		var batch pgx.Batch
@@ -441,12 +460,20 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 		// Precomputed views do not need a read before their writes.
 		queueViews(&batch, a.Views, "")
 
-		if inline == nil && a.Outcome != nil && a.Outcome.Key != "" {
-			o := *a.Outcome
-			o.Token = store.FormatToken(keys...)
-			queueOutcome(&batch, o)
+		begun, ok := tx.(*begunTx)
+		if !ok {
+			return errors.New("postgres: an append runs in a transaction the store began")
 		}
-
+		// 6. Without an inline callback the outcome and COMMIT travel with
+		// the events.
+		if inline == nil {
+			if keyed {
+				o := *a.Outcome
+				o.Token = store.FormatToken(keys...)
+				queueOutcome(&batch, o)
+			}
+			return begun.commitWith(ctx, &batch, readKept)
+		}
 		if batch.Len() > 0 {
 			br := tx.SendBatch(ctx, &batch)
 			for range batch.Len() {
@@ -460,23 +487,18 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 			}
 		}
 
-		// 6. Run optional inline callback (raw SQL or stateful inline Views).
-		if inline != nil {
-			kept := &inlineTx{pgxTx: pgxTx{tx: tx}, ctx: ctx}
-			if err := kept.run(func() error { return inline(ctx, kept, records) }); err != nil {
-				return err
-			}
-			// 7. Complete the outcome after an inline callback, with what the
-			// callback executed. Without a callback, it was already queued
-			// with the event and view writes.
-			if a.Outcome != nil && a.Outcome.Key != "" {
-				o := *a.Outcome
-				o.Token = store.FormatToken(keys...)
-				queueOutcome(&kept.batch, o)
-			}
-			return kept.flush(ctx)
+		// 7. Run the inline callback (raw SQL or stateful inline Views). What
+		// it executed, the outcome and COMMIT travel together.
+		kept := &inlineTx{pgxTx: pgxTx{tx: tx}, ctx: ctx}
+		if err := kept.run(func() error { return inline(ctx, kept, records) }); err != nil {
+			return err
 		}
-		return nil
+		if keyed {
+			o := *a.Outcome
+			o.Token = store.FormatToken(keys...)
+			queueOutcome(&kept.batch, o)
+		}
+		return begun.commitWith(ctx, kept.take(), readKept)
 	})
 	if err != nil {
 		return nil, err
@@ -1039,15 +1061,6 @@ func outcomeCutoff(retention time.Duration) *time.Time {
 	}
 	at := time.Now().Add(-retention)
 	return &at
-}
-
-func claimOutcomeTx(ctx context.Context, tx pgx.Tx, key string, retention time.Duration) (bool, error) {
-	var claimed string
-	err := tx.QueryRow(ctx, outcomeClaimSQL, key, outcomeCutoff(retention)).Scan(&claimed)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil, err
 }
 
 // outcomeArgs returns o's columns without its token and time: key, the two

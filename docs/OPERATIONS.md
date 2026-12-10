@@ -218,9 +218,11 @@ it is sent, after the callback returned, and fails the command, with
 a `pgx.Tx` over that open transaction; once a callback has taken it, each
 statement is a round trip, also those it executes through `tx` afterwards.
 The statements of `ExecuteWith`'s function are sent as it executes them, so
-that a failure of one is the function's and is returned as it is. A command on two streams sends BEGIN, its
-statements and COMMIT one by one, and what its callback executed as one
-batch before COMMIT. The statements
+that a failure of one is the function's and is returned as it is. A command on two streams is two
+round trips: BEGIN with the command-id claim, the stream rows and the
+shards' sequences, then the events, unique claims, view writes and outcome
+with COMMIT; with a callback the events are sent before it, and what it
+executed travels with the outcome and COMMIT as a third. The statements
 are sent before the first answer arrives: a refused command id, a deleted
 stream or a stale version is reported from its own statement's result, and the
 rollback discards whatever the later statements did. Where COMMIT is already

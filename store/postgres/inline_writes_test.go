@@ -189,3 +189,68 @@ func TestAReadInAnInlineCallbackSeesItsStatements(t *testing.T) {
 		}
 	}
 }
+
+// A command on two streams is two round trips: BEGIN with the claims of its
+// streams and sequences, then its events with COMMIT. With an inline
+// callback the callback's statements and COMMIT are a third.
+func TestAnAppendToTwoStreamsIsTwoRoundTrips(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, calls := tracedStore(t)
+	notes(t, s)
+	event := []store.NewEvent{{Case: "added", Data: []byte("x")}}
+	a, b := store.StreamRef{Type: "cart", ID: "a"}, store.StreamRef{Type: "cart", ID: "b"}
+	two := func(version uint64, key string) store.Append {
+		ap := store.Append{Writes: []store.Write{{Stream: a, Expected: version, Events: event}, {Stream: b, Expected: version, Events: event}}}
+		if key != "" {
+			ap.Outcome = &store.Outcome{Key: key, Command: "x.v1.Do",
+				Streams: []store.StreamVersion{{Stream: a, Version: version + 1}, {Stream: b, Version: version + 1}}}
+		}
+		return ap
+	}
+	write := func(ctx context.Context, tx store.Tx, recs []store.Record) error {
+		return tx.Exec(ctx, `INSERT INTO notes VALUES ($1, 1)`, recs[0].Key().String())
+	}
+	// Once each before counting: a statement not yet prepared on the
+	// connection costs a round trip of its own.
+	if _, err := s.Append(ctx, two(0, "k0"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Append(ctx, two(1, "k1"), write); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name   string
+		a      store.Append
+		inline func(context.Context, store.Tx, []store.Record) error
+		want   int64
+	}{
+		{"without a command id", two(2, ""), nil, 2},
+		{"with a command id", two(3, "k3"), nil, 2},
+		{"with a callback", two(4, ""), write, 3},
+		{"with a command id and a callback", two(5, "k5"), write, 3},
+	} {
+		calls.calls.Store(0)
+		recs, err := s.Append(ctx, c.a, c.inline)
+		if err != nil || len(recs) != 2 {
+			t.Fatalf("%s: %v, %v", c.name, recs, err)
+		}
+		if n := calls.calls.Load(); n != c.want {
+			t.Errorf("%s: an append to two streams used %d database calls, want %d", c.name, n, c.want)
+		}
+	}
+	for _, key := range []string{"k3", "k5"} {
+		if o, ok, err := s.Outcome(ctx, key, 0); err != nil || !ok || o.Token == "" {
+			t.Errorf("the outcome of %s = %+v, %v, %v; want it recorded with its token", key, o, ok, err)
+		}
+	}
+	if _, err := s.Append(ctx, two(6, "k5"), nil); !errors.Is(err, store.ErrDuplicateCommand) {
+		t.Errorf("an append with a used command id = %v, want ErrDuplicateCommand", err)
+	}
+	if _, err := s.Append(ctx, two(3, ""), nil); !errors.Is(err, store.ErrVersionConflict) {
+		t.Errorf("an append at an old version = %v, want ErrVersionConflict", err)
+	}
+	if n := countNotes(t, s); n != 3 {
+		t.Errorf("%d notes, want the three of the callbacks that committed", n)
+	}
+}

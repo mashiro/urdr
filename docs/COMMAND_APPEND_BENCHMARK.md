@@ -603,3 +603,18 @@ page adds an entry to it. With room for every version of the rows the test
 rolls back nothing (15 of 15 runs). In the EC simulator the errors for
 read/write dependencies in all sampled spans were 13 and 9 in the two runs
 before and 12 after.
+
+## A command on two streams
+
+A command on two streams sent BEGIN, the command-id claim, each stream row,
+each shard's sequence, the batch of events and COMMIT one after another.
+The statements up to the sequences now travel with BEGIN, and the events
+with COMMIT.
+
+| Database calls of an append to two streams | Before | After |
+| --- | --- | --- |
+| Without a command id | 7 | 2 |
+| With a command id | 8 | 2 |
+| With an inline callback of one statement | 8 | 3 |
+| With a command id and such a callback | 9 | 3 |
+
