@@ -191,7 +191,11 @@ reads the change does not touch moved as much between runs as the commands
 did: `GetCart` p95 at 32 VUs was 2.6 and 4.5 ms before, 4.2 and 4.5 ms after.
 The call count and the span and 1 VU latencies are the result; the throughput
 at 8 and 32 VUs shows no difference that this measurement can separate from
-the host. The contention benchmarks (`one-stream-parallel`,
+the host. In those runs the throughput at 8 VUs fell and the `GetTotals` p50
+rose in run order (750, 613, 653, 544 req/s; 6.3, 7.4, 7.1, 8.4 ms; before,
+after, before, after) as the load average rose. A later run of the changed
+code on a quieter host reached 834 req/s with a `GetTotals` p50 of 6.3 ms, so
+the trend followed the host, not the change. The contention benchmarks (`one-stream-parallel`,
 `one-stream-view-parallel`, two alternating pairs of three runs) stayed within
 their run-to-run spread, 2.2 to 2.6 ms per operation before and after.
 
