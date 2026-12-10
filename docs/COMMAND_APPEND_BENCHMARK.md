@@ -495,6 +495,11 @@ command and the share that gave up, eight senders, two runs):
 The last two have no commands on one stream and differ by the noise of the
 machine.
 
+The EC simulator (10 customers, one minute, 20% of the traces sampled, one
+run each): the rollbacks under its sampled command spans fell from 94 of
+1,371 commands (44 concurrent updates, 48 refused appends, mostly an order
+placed by the request and by a reactor at once) to 6 of 1,260.
+
 For the shard, eight writers appended 240 events to eight streams of one
 shard (three ways of appending; appends per second and rollbacks per
 append):
