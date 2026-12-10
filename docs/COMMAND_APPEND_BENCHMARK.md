@@ -620,6 +620,15 @@ rolls back nothing (15 of 15 runs). In the EC simulator the errors for
 read/write dependencies in all sampled spans were 13 and 9 in the two runs
 before and 12 after.
 
+A rollback that does not hold up the caller was tried for the transactions
+a refusal leaves open (a command sent again on a stream with inline
+callbacks, a stale version): the rollback and the connection's release in a
+goroutine. A command sent again took 0.25 ms instead of 0.34 to 0.47 on a
+local database, for the 24 of 1,697 commands that are sent again; a refused
+append then returns with its connection still acquired and its ROLLBACK not
+yet sent, which four tests of the store's contract and of the calls of a
+command refuse. It was dropped.
+
 ## A command on two streams
 
 A command on two streams sent BEGIN, the command-id claim, each stream row,
@@ -792,6 +801,11 @@ nothing with eight, where a smaller number rolls back transactions for no
 gain. A smaller number would gain more for a command between the two (p of
 0.7 to 0.9) at more wrong guesses, each a transaction rolled back and a
 decision made twice; no such command is known, so eight it is.
+
+In the two EC runs after refused command ids stopped failing their
+batches, no batch of 4,041 sampled commands was refused for a stale version
+and no rollback was other than a serialization failure: no wrong guess, and
+no command that found another process ahead on its stream.
 
 The simulator creates every such stream under a new id, so the run has no
 wrong guess and shows only the gain. A wrong guess costs its command one
