@@ -3,10 +3,12 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
+	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
 // notes makes the table the callbacks of these tests write.
@@ -190,10 +192,10 @@ func TestAReadInAnInlineCallbackSeesItsStatements(t *testing.T) {
 	}
 }
 
-// A command on two streams is two round trips: BEGIN with the claims of its
-// streams and sequences, then its events with COMMIT. With an inline
-// callback the callback's statements and COMMIT are a third.
-func TestAnAppendToTwoStreamsIsTwoRoundTrips(t *testing.T) {
+// A command on two streams is one round trip, like one on one stream: BEGIN,
+// the claims of its streams, its events and COMMIT. With an inline callback
+// the callback's statements and COMMIT are a second.
+func TestAnAppendToTwoStreamsIsOneRoundTrip(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	s, calls := tracedStore(t)
@@ -219,29 +221,33 @@ func TestAnAppendToTwoStreamsIsTwoRoundTrips(t *testing.T) {
 	if _, err := s.Append(ctx, two(1, "k1"), write); err != nil {
 		t.Fatal(err)
 	}
+	tokens := map[string]string{}
 	for _, c := range []struct {
 		name   string
 		a      store.Append
 		inline func(context.Context, store.Tx, []store.Record) error
 		want   int64
 	}{
-		{"without a command id", two(2, ""), nil, 2},
-		{"with a command id", two(3, "k3"), nil, 2},
-		{"with a callback", two(4, ""), write, 3},
-		{"with a command id and a callback", two(5, "k5"), write, 3},
+		{"without a command id", two(2, ""), nil, 1},
+		{"with a command id", two(3, "k3"), nil, 1},
+		{"with a callback", two(4, ""), write, 2},
+		{"with a command id and a callback", two(5, "k5"), write, 2},
 	} {
 		calls.calls.Store(0)
 		recs, err := s.Append(ctx, c.a, c.inline)
-		if err != nil || len(recs) != 2 {
+		if err != nil || len(recs) != 2 || recs[0].Stream != a || recs[1].Stream != b {
 			t.Fatalf("%s: %v, %v", c.name, recs, err)
+		}
+		if c.a.Outcome != nil {
+			tokens[c.a.Outcome.Key] = store.FormatToken(recs[0].Key(), recs[1].Key())
 		}
 		if n := calls.calls.Load(); n != c.want {
 			t.Errorf("%s: an append to two streams used %d database calls, want %d", c.name, n, c.want)
 		}
 	}
 	for _, key := range []string{"k3", "k5"} {
-		if o, ok, err := s.Outcome(ctx, key, 0); err != nil || !ok || o.Token == "" {
-			t.Errorf("the outcome of %s = %+v, %v, %v; want it recorded with its token", key, o, ok, err)
+		if o, ok, err := s.Outcome(ctx, key, 0); err != nil || !ok || o.Token == "" || o.Token != tokens[key] {
+			t.Errorf("the outcome of %s = %+v, %v, %v; want it recorded with the token %s", key, o, ok, err, tokens[key])
 		}
 	}
 	if _, err := s.Append(ctx, two(6, "k5"), nil); !errors.Is(err, store.ErrDuplicateCommand) {
@@ -252,5 +258,81 @@ func TestAnAppendToTwoStreamsIsTwoRoundTrips(t *testing.T) {
 	}
 	if n := countNotes(t, s); n != 3 {
 		t.Errorf("%d notes, want the three of the callbacks that committed", n)
+	}
+}
+
+// The outcome of a command on two streams names the last sequence of each
+// shard it wrote to, whether the streams share a shard or not, as the token
+// of its records does.
+func TestTheOutcomeOfAnAppendToTwoStreamsNamesItsLastSequences(t *testing.T) {
+	t.Parallel()
+	for _, shards := range []int{1, 64} {
+		ctx := t.Context()
+		s := postgrestest.Open(t, postgres.WithShards(shards))
+		if err := s.Migrate(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+		a, b := store.StreamRef{Type: "cart", ID: "b"}, store.StreamRef{Type: "cart", ID: "a"}
+		if shards > 1 && store.Shard(a, shards) == store.Shard(b, shards) {
+			t.Fatalf("the streams share a shard of %d, want two", shards)
+		}
+		events := func(n int) (out []store.NewEvent) {
+			for range n {
+				out = append(out, store.NewEvent{Case: "added", Data: []byte("x")})
+			}
+			return out
+		}
+		for i, c := range []struct{ na, nb int }{{2, 3}, {1, 0}, {0, 2}, {0, 0}} {
+			va, vb := uint64(0), uint64(0)
+			if i > 0 {
+				va, vb = 2, 3
+			}
+			if i > 1 {
+				va = 3
+			}
+			if i > 2 {
+				vb = 5
+			}
+			key := fmt.Sprintf("k%d", i)
+			recs, err := s.Append(ctx, store.Append{
+				Writes: []store.Write{{Stream: a, Expected: va, Events: events(c.na)}, {Stream: b, Expected: vb, Events: events(c.nb)}},
+				Outcome: &store.Outcome{Key: key, Command: "x.v1.Do", Streams: []store.StreamVersion{
+					{Stream: a, Version: va + uint64(c.na)}, {Stream: b, Version: vb + uint64(c.nb)}}},
+			}, nil)
+			if err != nil || len(recs) != c.na+c.nb {
+				t.Fatalf("%d shards, append %d: %v, %v", shards, i, recs, err)
+			}
+			keys := make([]store.EventKey, len(recs))
+			for j, r := range recs {
+				keys[j] = r.Key()
+				want := a
+				if j >= c.na {
+					want = b
+				}
+				if r.Stream != want {
+					t.Errorf("%d shards, append %d: record %d is of %v, want %v", shards, i, j, r.Stream, want)
+				}
+			}
+			o, ok, err := s.Outcome(ctx, key, 0)
+			if err != nil || !ok || o.Token != store.FormatToken(keys...) {
+				t.Errorf("%d shards, append %d: the outcome = %+v, %v, %v; want the token %q", shards, i, o, ok, err, store.FormatToken(keys...))
+			}
+		}
+		// A stale second stream refuses the first stream's events too.
+		_, err := s.Append(ctx, store.Append{Writes: []store.Write{
+			{Stream: a, Expected: 3, Events: events(1)}, {Stream: b, Expected: 4, Events: events(1)}}}, nil)
+		if !errors.Is(err, store.ErrVersionConflict) {
+			t.Errorf("%d shards: an append with a stale second stream = %v, want ErrVersionConflict", shards, err)
+		}
+		_, err = s.Append(ctx, store.Append{Writes: []store.Write{
+			{Stream: a, Expected: 3, Events: events(1)}, {Stream: b, Expected: 4}}}, nil)
+		if !errors.Is(err, store.ErrVersionConflict) {
+			t.Errorf("%d shards: an append with a stale second stream without events = %v, want ErrVersionConflict", shards, err)
+		}
+		recs, err := s.Append(ctx, store.Append{Writes: []store.Write{
+			{Stream: a, Expected: 3, Events: events(1)}, {Stream: b, Expected: 5}}}, nil)
+		if err != nil || len(recs) != 1 || recs[0].Version != 4 {
+			t.Errorf("%d shards: the append after the refused ones = %v, %v; want version 4 of the first stream", shards, recs, err)
+		}
 	}
 }

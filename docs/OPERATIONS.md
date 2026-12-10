@@ -201,9 +201,9 @@ Repeated mutations of one view table and multi-row upserts use the ordered
 transaction path. A new prepared statement can require additional protocol
 synchronization; one batch is not a promise of one network round trip for an
 entire command, which may also load state or check an outcome.
-Every other single-stream append (a command id, unique claims, or an inline
-callback) sends its command-id claim, stream validation, shard sequence, stream
-row, events, unique claims, precomputed view writes and outcome as one pgx
+Every other append (a command id, unique claims, an inline callback, or two
+streams) sends its command-id claim, stream validation, shard sequences, stream
+rows, events, unique claims, precomputed view writes and outcome as one pgx
 batch. Without an inline callback, BEGIN SERIALIZABLE and COMMIT travel in that
 batch too, so the append is one round trip. A command has an inline callback
 when an inline SQL projection or inline `View` handles events of its stream
@@ -218,11 +218,11 @@ it is sent, after the callback returned, and fails the command, with
 a `pgx.Tx` over that open transaction; once a callback has taken it, each
 statement is a round trip, also those it executes through `tx` afterwards.
 The statements of `ExecuteWith`'s function are sent as it executes them, so
-that a failure of one is the function's and is returned as it is. A command on two streams is two
-round trips: BEGIN with the command-id claim, the stream rows and the
-shards' sequences, then the events, unique claims, view writes and outcome
-with COMMIT; with a callback the events are sent before it, and what it
-executed travels with the outcome and COMMIT as a third. The statements
+that a failure of one is the function's and is returned as it is. A command on two streams
+is such a batch too: the statements of its second stream do nothing unless
+the first stream was accepted, its stream rows are written in the order of
+the streams' types and ids, and its sequences are assigned in the order of
+the shards. The statements
 are sent before the first answer arrives: a refused command id, a deleted
 stream or a stale version is reported from its own statement's result, and the
 rollback discards whatever the later statements did. Where COMMIT is already
@@ -249,8 +249,7 @@ with few streams and many writers a command could use up its twenty attempts.
 The verdict travels in a setting for the same reason. The event statement's
 text does not depend on the number of events, so it is prepared once per
 connection. A command that decides no event still records its outcome in that
-batch. A command on two streams sends its claim, stream rows and shard sequences
-with BEGIN, and its events with COMMIT.
+batch.
 A reaction's step and a rejected command's outcome are each recorded by
 one statement in its own implicit transaction; the primary key decides
 between two writers.

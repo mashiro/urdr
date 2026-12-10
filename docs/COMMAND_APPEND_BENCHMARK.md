@@ -621,6 +621,22 @@ with COMMIT.
 | With an inline callback of one statement | 8 | 3 |
 | With a command id and such a callback | 9 | 3 |
 
+The batch of a command on one stream now carries a second stream as well:
+the check of the second stream depends on the verdict of the first, each
+stream's events are one statement, and the statement of the last shard
+writes the outcome with the sequences of both. A command on two streams is
+then one round trip, and two with an inline callback:
+
+| Database calls of an append to two streams | Statement by statement | BEGIN and COMMIT with statements | One batch |
+| --- | --- | --- | --- |
+| Without a command id | 7 | 2 | 1 |
+| With a command id | 8 | 2 | 1 |
+| With an inline callback of one statement | 8 | 3 | 2 |
+| With a command id and such a callback | 9 | 3 | 2 |
+
+The EC application has no command on two streams, so this is measured by
+urdr's tests only.
+
 ## The read of a command's recorded outcome
 
 A command with an id read `urdr_commands` before it ran, to answer a command
