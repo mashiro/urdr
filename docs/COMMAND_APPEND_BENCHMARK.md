@@ -549,6 +549,12 @@ A position that moved fails the position statement, which skips the rest.
 | No statement of the reaction | 4 | 2 |
 | One timer change | 5 | 2 |
 
+A round that loses its position to another process now ends with an error
+in the server log where it ended with an empty commit. Two processes of one
+application that ran a reactor over 300 commands rolled back 2 transactions
+of 3,660, of any cause: the processes share a reactor's shards out between
+them, so such rounds are rare.
+
 The EC simulator (10 customers, one minute, 20% of the traces sampled, one
 run each on a busy machine, whose load differs from run to run):
 
