@@ -629,11 +629,17 @@ append then returns with its connection still acquired and its ROLLBACK not
 yet sent, which four tests of the store's contract and of the calls of a
 command refuse. It was dropped.
 
-Sending the ROLLBACK with the next statements instead was not built. A
+Sending the ROLLBACK with the next statements instead would not do. A
 command sent again has no next statement: it answers with the recorded
 outcome. A stale version has one, the retry, but only after the command
 read the stream and decided again, and until then the refused transaction
 would keep its connection and its locks.
+
+What removed the ROLLBACK was sending no BEGIN: PostgreSQL runs a batch
+without one as a single transaction, commits it after its last statement
+and rolls it back itself when a statement fails (see "An inline callback
+before the append" below). A refused append is one database call now, on a
+stream with inline callbacks too.
 
 ## A command on two streams
 
@@ -699,7 +705,8 @@ The batch also returns the outcome recorded under a taken id, read by a
 statement that looks for the row only when the claim was refused, so the
 command sent again needs no read of its outcome, and with the state from
 the events kept it is one call on a stream without inline callbacks, the
-batch, and two with them, the batch and ROLLBACK.
+batch, and two with them, the batch and ROLLBACK (one since the batch has
+no BEGIN, see below).
 
 A command with a load function read first all the same, so that the load
 would not run for a command sent again: AddToCart, ReserveStock and Checkout
@@ -855,5 +862,81 @@ Measured with two processes on one stream with an inline callback, 400
 commands of the one while the other writes before every tenth: 3.00
 database calls per command before and 2.60 after; before every second:
 3.00 both ways. The EC application runs one process for each service, so it
-has no such stream.
+has no such stream. With the inline callback called before the append
+(below) the same runs are 1.50 and 2.00 calls per command.
 
+## An inline callback before the append
+
+A command on a stream with an inline SQL projection was two database calls:
+the append with BEGIN, then what the projection's handlers executed with
+COMMIT. The handlers could not run earlier because they were given the
+events as PostgreSQL had stored them, with the sequence and the time it
+assigned. In the EC application every service has such a projection, so
+this second call was about half of the calls of its commands.
+
+The handlers now run before the append is sent, and what they execute
+travels in the append's batch. Two things made that possible. The time of
+an event is the appending process's clock, so the handler can be given it
+before PostgreSQL answers; all of EC's projections write it. The sequence
+cannot be known early, so an event's key became a method, `Envelope.Key()`:
+a handler that calls it is run again in the append's transaction, as
+before, and none of EC's inline handlers does. A handler that reads has the
+append sent at that moment and goes on in its transaction.
+
+A first version called a handler early and, when it asked for pgx's
+transaction, unwound it with a panic to call it again later. A test whose
+handler does that inside `sync.Once` hung: the panic left the application's
+own state half changed. Sending the append when the handler asks, and going
+on, needs no second call and no panic.
+
+The batch that carries all this has no BEGIN and no COMMIT. PostgreSQL runs
+the statements of a batch as one transaction, at the isolation level its
+first statement sets (`SET transaction_isolation`, which unlike `SET
+TRANSACTION` does not warn outside a transaction block), commits after the
+last and rolls back itself when one fails. A refused append, and one that
+fails on a serialization conflict, therefore costs no ROLLBACK call. The
+guard statement of an append whose batch carries a callback's statements
+fails for a command id that is taken too, since those statements do not
+depend on the claim: PostgreSQL logs that statement as failed, where a
+command sent again on such a stream used to be a silent ROLLBACK.
+
+EC simulator, 10 customers for one minute, 20% of the traces, one run each
+(the run before is that of "The read of a command's recorded outcome" above):
+
+| Sampled | Before | After |
+| --- | --- | --- |
+| Commands | 1,923 | 2,066 |
+| Database calls per command | 1.71 | 1.03 |
+| Database calls per reactor or timer round | 1.05 | 1.06 |
+| ROLLBACK calls | 9 | 0 |
+| Batches failed by a serialization conflict | 24 | 20 |
+| Command span p50 | 18.9 ms | 16.6 ms |
+| Command span p95 | 96.2 ms | 95.9 ms |
+
+| Database calls per command | Before | After |
+| --- | --- | --- |
+| IngestOrder (313 sampled) | 2.05 | 1.02 |
+| ObserveStock (216) | 2.00 | 1.00 |
+| AddToCart (169) | 2.19 | 1.04 |
+| ReserveStock (124) | 2.02 | 1.13 |
+| PlaceOrder (111) | 1.51 | 1.01 |
+| Checkout (77) | 2.19 | 1.21 |
+| ShipStock (46) | 2.00 | 1.00 |
+| PayOrder (35) | 2.16 | 1.31 |
+
+The durations are of one run each on a machine that ran other things, and
+say no more than that nothing got slower. What is left above one call:
+a command that rejects on kept state reads the stream before it records
+the rejection (16 of the 124 ReserveStock, out of stock), a command sent
+again whose first outcome was a rejection reads its outcome after that (7
+of the 35 PayOrder), a command's first on a stream reads it, a command
+that loses a race or stores a snapshot sends a second batch.
+
+Two processes on one stream with an inline callback, 400 commands of the
+one while the other writes before every tenth: 2.60 database calls per
+command before and 1.50 after; before every second: 3.00 and 2.00. A test
+has two processes deposit to one account at once, 60 commands each: every
+command that succeeded is in the stream and in the inline projection once
+(118 to 120 of the 120 in five runs; the others lost five races in a row).
+
+The crash test passed on the change (50 rounds, 22,420 commands, 111 s).

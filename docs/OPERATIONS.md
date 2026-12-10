@@ -227,7 +227,10 @@ with COMMIT, two round trips. A read through `tx`, or `postgres.Tx(tx)`,
 sends the append at that moment, with BEGIN SERIALIZABLE, and the callback
 goes on in its transaction, each read a round trip of its own, COMMIT
 another; the callback of an append that turns out refused there runs on in
-a transaction that rolls back. A callback may therefore run more than once
+a transaction that rolls back. A command sent again whose batch carries a
+callback's statements is refused by a statement that fails, which
+PostgreSQL's log records (`urdr: a refused command rolls back`); it is not
+a fault. A callback may therefore run more than once
 for a command, and for a command that is refused: it must act only through
 `tx`. A statement that fails is reported when it is sent, after the
 callback returned, and fails the command, with
