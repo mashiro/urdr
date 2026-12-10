@@ -67,7 +67,8 @@ test, waiting until background work has caught up.
   refuses such a decision and the command is decided again on the
   database's events. Once a fresh read reveals missing events in a cached
   stream, that cache entry is treated as shared: subsequent commands load
-  only its tail before deciding. Eviction resets this optimization; the
+  only its tail before deciding, until three commands in a row found
+  nothing new, after which commands decide on the kept events again. The
   database's version check remains authoritative. A handler's error, a
   version other than the one expected and a stream deleted since are what
   the append does not check, so they count only once decided on the

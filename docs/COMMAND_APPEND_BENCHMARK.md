@@ -814,3 +814,30 @@ that. Commands already deciding when the first wrong guess is found out
 guess wrongly too; the command reads first again from then on. A command on
 a deleted stream reads no events, so it does not end the guessing and pays
 the rolled-back batch each time before its error.
+
+## A stream another process wrote
+
+Once a command found that another process had written its stream, every
+later command of the process read the stream's tail before deciding, for as
+long as the process kept the stream: one more call in every command, also
+when the other process never wrote again. After three commands in a row
+that read nothing new, commands now decide on the kept events again, until
+an append is refused. Reckoned with one call for a command on the kept
+events, two for one that reads first and three and a half for one whose
+append is refused, by how often the other process writes before a command:
+
+| The other process writes before | Reading first for good | Until three quiet reads |
+| --- | --- | --- |
+| 1 command in 1,000 | 2.00 | 1.01 |
+| 1 in 100 | 2.00 | 1.05 |
+| 1 in 10 | 2.00 | 1.45 |
+| 1 in 5 | 2.00 | 1.75 |
+| 1 in 2 | 2.00 | 2.03 |
+| 4 in 5 | 2.00 | 2.01 |
+
+Measured with two processes on one stream with an inline callback, 400
+commands of the one while the other writes before every tenth: 3.00
+database calls per command before and 2.60 after; before every second:
+3.00 both ways. The EC application runs one process for each service, so it
+has no such stream.
+

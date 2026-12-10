@@ -334,3 +334,65 @@ func TestCommandsRefreshStreamsKnownToHaveOtherWriters(t *testing.T) {
 		t.Errorf("version %d balance %d, want 5 and 22", res.Version, res.State.Balance)
 	}
 }
+
+// A stream another process wrote once is not read before every command for
+// good: after three commands in a row found nothing new, commands decide on
+// the kept state again, until the append tells that the other process wrote.
+func TestCommandsStopRefreshingAStreamTheOtherWriterLeft(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	decisions := 0
+	counted := urdr.NewCommand(f.accounts, (*testv1.NoopRequest).GetAccountId,
+		func(a Account, ctx context.Context, _ *testv1.NoopRequest) ([]*testv1.AccountEvent, error) {
+			decisions++
+			return a.Deposit(ctx, testv1.DepositRequest_builder{Amount: 1}.Build())
+		})
+	f.migrate(t)
+	other := f.anotherProcess()
+	req := testv1.NoopRequest_builder{AccountId: "shared"}.Build()
+	run := func() (urdr.Result[Account], int) {
+		t.Helper()
+		decisions = 0
+		res, err := counted.Execute(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, decisions
+	}
+	deposit(t, f, "shared", 10)
+	deposit(t, other, "shared", 5)
+	// Decided twice: on the kept state, which the append refuses, and on the
+	// database's. The stream is known to have another writer from here.
+	if _, n := run(); n != 2 {
+		t.Fatalf("decided %d times on a stream another process wrote, want twice", n)
+	}
+	// While the other process keeps writing, every command reads first and
+	// decides once.
+	for range 4 {
+		deposit(t, other, "shared", 5)
+		if _, n := run(); n != 1 {
+			t.Fatalf("decided %d times on a known shared stream, want once", n)
+		}
+	}
+	// Three commands that read nothing new, and the stream counts as this
+	// process's again: the next command decides on the kept state, which the
+	// other process's write makes stale.
+	for range 3 {
+		if _, n := run(); n != 1 {
+			t.Fatalf("decided %d times with no other writer, want once", n)
+		}
+	}
+	deposit(t, other, "shared", 5)
+	res, n := run()
+	if n != 2 {
+		t.Errorf("decided %d times after three commands found nothing new and the other process wrote, want twice", n)
+	}
+	if want := int64(10 + 5 + 1 + 4*6 + 3 + 5 + 1); res.State.Balance != want {
+		t.Errorf("balance = %d, want %d", res.State.Balance, want)
+	}
+	// And it is known to be shared again.
+	deposit(t, other, "shared", 5)
+	if _, n := run(); n != 1 {
+		t.Errorf("decided %d times on a stream found shared again, want once", n)
+	}
+}

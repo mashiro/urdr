@@ -276,12 +276,13 @@ func (s *Stream[S, E]) foldKeeping(ctx context.Context, id string, upTo uint64, 
 	var kept cachedState
 	var size int64
 	refreshed := false
+	var refreshedAt uint64
 	if keep && !replace {
 		if cached, shared, ok := s.app.cache.get(ref); ok && shared {
 			// Shared streams refresh the cached state by loading its tail before
 			// deciding, avoiding a predictable failed append on every other process.
 			if folded, v, err := s.foldKept(id, cached); err == nil {
-				state, version, refreshed = folded, v, true
+				state, version, refreshed, refreshedAt = folded, v, true, v
 				kept = cached
 				kept.events = slices.Clone(cached.events)
 				size = int64(len(kept.snapshot))
@@ -352,6 +353,9 @@ func (s *Stream[S, E]) foldKeeping(ctx context.Context, id string, upTo uint64, 
 	}
 	if keep && kept.version() == version {
 		s.app.cache.put(ref, kept, replace)
+	}
+	if refreshed {
+		s.app.cache.refreshed(ref, version > refreshedAt)
 	}
 	return state, version, nil
 }
