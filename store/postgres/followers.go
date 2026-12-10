@@ -442,13 +442,16 @@ func (s *Store) ReactShard(ctx context.Context, reactor string, shard int16, lim
 			werr := s.runBegunTx(recCtx, func(batch *pgx.Batch) {
 				committed = false
 				pausedNow = false
-				batch.Queue(`SELECT seq FROM urdr_followers WHERE name = $1 AND shard = $2`, reactor, shard)
+				// The position is claimed through its primary key, not read: a
+				// read of a small table can take a predicate lock on all of
+				// it, and the rounds of other shards would then conflict.
+				batch.Queue(`
+					INSERT INTO urdr_followers (name, shard, seq) VALUES ($1, $2, 0)
+					ON CONFLICT (name, shard) DO UPDATE SET seq = urdr_followers.seq
+					RETURNING seq`, reactor, shard)
 			}, func(br pgx.BatchResults, _ int) error {
 				dbSeq = 0
-				if err := br.QueryRow().Scan(&dbSeq); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-					return err
-				}
-				return nil
+				return br.QueryRow().Scan(&dbSeq)
 			}, func(tx pgx.Tx) error {
 				if dbSeq != expectedSeq {
 					// Another process already recorded progress on this shard.

@@ -297,3 +297,28 @@ The wait for a reactor is still several times a direct command, so a handler
 that must answer fast keeps calling directly, as the EC example's checkout
 does, and leaves the reactor as the durable path. `mise run crash` passed on
 the changed code (6,181 commands sent in 50 rounds).
+
+## Reactor rounds that conflicted with each other
+
+The progress transaction read the reactor's position with a SELECT. On a
+small `urdr_followers` table that read can take a SERIALIZABLE predicate lock
+on the whole table, so the rounds of other shards, which write their own
+rows there, failed with SQLSTATE 40001 and ran again. The position is now
+claimed through its primary key, like a background projection's checkpoint.
+
+A test runs 400 rounds of one reactor on 64 shards at once: 48 transactions
+rolled back before, none after (three runs). In the EC simulator (10
+customers, one minute, 20% of the traces sampled, one run each, both without
+a problem), counting the calls under the `urdr.advance` spans:
+
+| Per round | Before | After |
+| --- | --- | --- |
+| Rounds sampled | 1,854 | 1,850 |
+| Database calls | 6.47 | 4.83 |
+| ROLLBACK | 0.49 | 0.13 |
+
+The rollbacks left are those of rounds that change a timer: 400 rounds that
+each schedule a timer of their own roll back about 600 times, because
+`ChangeTimer` reads `urdr_timers` and deletes from `urdr_schedule` by timer
+name, and both reads conflict with the other rounds' writes.
+

@@ -268,8 +268,10 @@ events after it as one batch outside a transaction. For the events a reaction
 finished, the progress transaction is three round trips beside what the
 reaction writes there (timer changes, step cleanup): BEGIN SERIALIZABLE with
 the position check, then the new position, the failure cleanup and the pause
-check as one batch, then COMMIT. The position check makes a round whose
-position another process moved commit nothing.
+check as one batch, then COMMIT. The position check claims the position row
+through its primary key instead of reading it, so that the rounds of other
+shards do not conflict on a small `urdr_followers` table; a round whose
+position another process moved commits nothing.
 
 ### Worker membership and local scale-out
 
