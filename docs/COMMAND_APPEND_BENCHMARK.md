@@ -666,3 +666,32 @@ gone:
 | Database calls of a command without events, state kept | Before | After |
 | --- | --- | --- |
 | On a stream with inline callbacks, with or without a command id | 3 | 1 |
+
+In the EC simulator PlaceOrder, which decided nothing in 58 of 130 sampled
+commands, went from 3.14 database calls per command to 1.96, and its
+COMMITs sent alone from those 58 to none. A command sent
+again whose claim is refused is now aborted by the guard statement of its
+batch, so the server logs an ERROR for it where it logged nothing for the
+ROLLBACK before.
+
+## A command that keeps creating streams
+
+A command on a stream the process does not keep read the stream first, also
+when every command of its kind creates its stream. A command that read
+eight streams in a row and found each without events now takes the next
+stream not kept for a new one; the append's version check refuses a wrong
+guess, the command is decided on the stream's events, and the command reads
+first again. In the EC simulator (10 customers, 1 minute, 20% of traces,
+one run each):
+
+| Database calls per command | Before | After |
+| --- | --- | --- |
+| DeliverNotice | 2.01 | 1.04 |
+| IngestOrder | 2.24 | 2.03 |
+| PlaceOrder | 1.96 | 1.72 |
+| All commands and rounds | 2.20 | 2.09 |
+
+The simulator creates every such stream under a new id, so the run has no
+wrong guess and shows only the gain. What a wrong guess costs, one batch
+rolled back and the read that was skipped, is bounded by urdr's test: at
+most one in nine streams not kept.
