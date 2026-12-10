@@ -676,7 +676,9 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
 
 - **OpenTelemetry**: pass `urdr.WithExtensions(otel.New(otel.WithServiceName("cart")))`
   to emit traces (with `urdr.event_key`, `urdr.token`, `urdr.stream`,
-  `urdr.version`), metrics, and OTLP logs.
+  `urdr.version`), metrics, and OTLP logs. A process without an `App`, such
+  as a gateway that only routes requests, sets up the same SDK with
+  `stop, err := otel.Start(ctx, otel.WithServiceName("gateway"))`.
 - **Status & health**: `app.Status(ctx)` returns aggregated `TotalEvents`,
   `Behind`, `Lag`, `Skipped`, `Paused`, and `Failure` (with `Key`) for
   every background view, SQL projection, reactor, and relay. `app.Check()`
@@ -689,6 +691,8 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
     admin.Console("/"),
   )
   ```
+  `urdr.AdminStreams(app.Streams()...)` lets it read every stream type of
+  the application.
   Or serve standalone directly from PostgreSQL via `admin.Serve(ctx, addr, s, opts...)` / `admin.Standalone(s, opts...)` with `admin.BasicAuth`, `admin.OIDCAuth`, or `admin.AuthFunc`.
 - **CLI (`cmd/urdr`)**: operates `AdminService` over Connect (links no
   database driver):

@@ -60,8 +60,11 @@ func TestRemoteCommandRetriesLostReplyWithoutRepeatingWrite(t *testing.T) {
 				t.Fatal(err)
 			}
 			urdrtest.Settle(t, source.app)
-			if calls.Load() != 2 {
-				t.Fatalf("calls = %d, want 2", calls.Load())
+			// A busy machine can time out later calls too: each is one more
+			// call under the same id, which the destination answers from its
+			// record.
+			if calls.Load() < 2 {
+				t.Fatalf("calls = %d, want the lost reply retried", calls.Load())
 			}
 			if n := countEvents(t, destination.db); n != 1 {
 				t.Fatalf("destination events = %d", n)

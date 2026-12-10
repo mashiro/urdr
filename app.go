@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -27,6 +28,7 @@ type App struct {
 	telemetry    telemetry
 	cache        *stateCache
 	streams      map[string]protoreflect.OneofDescriptor
+	readables    []Readable
 	commands     map[string]boundCommand
 	projections  map[string]bool
 	uniques      map[string]bool
@@ -45,6 +47,11 @@ type App struct {
 	starts         []func(context.Context) (func(context.Context) error, error)
 	running        atomic.Bool
 }
+
+// Streams returns the application's stream types in the order they were
+// registered, to let an admin server read all of them:
+// AdminStreams(app.Streams()...).
+func (a *App) Streams() []Readable { return slices.Clone(a.readables) }
 
 // Option configures an App.
 type Option func(*App)

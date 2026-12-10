@@ -157,3 +157,23 @@ func TestStartingFailsOnAnUnknownExporter(t *testing.T) {
 		t.Error("StartExtensions with an unknown exporter returned nil")
 	}
 }
+
+// A process without an App, such as a gateway that only routes requests,
+// sets up the same telemetry with Start.
+func TestStartSetsUpTelemetryWithoutAnApp(t *testing.T) {
+	noExporters(t)
+	logs := &logRecorder{}
+	before := slog.Default()
+	stop, err := otel.Start(t.Context(), otel.WithServiceName("gateway"),
+		otel.WithLoggerProvider(sdklog.NewLoggerProvider(sdklog.WithProcessor(logs))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	slog.Info("routed")
+	if err := stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !logs.logged("routed") || slog.Default() != before {
+		t.Errorf("sent = %v, slog restored = %v; want both", logs.logged("routed"), slog.Default() == before)
+	}
+}

@@ -134,6 +134,20 @@ func New(opts ...Option) urdr.Extension {
 	}
 }
 
+// Start sets up traces, metrics and logs as New's extension does when an
+// App starts it, for a process that has no App: a gateway that only routes
+// requests, a command-line tool. It returns the function that flushes and
+// stops the SDK. The options about RPCs do not apply; trace the process's
+// own handlers and clients with otelconnect or otelhttp, which use the
+// global providers Start sets.
+func Start(ctx context.Context, opts ...Option) (stop func(context.Context) error, err error) {
+	var c config
+	for _, opt := range opts {
+		opt(&c)
+	}
+	return c.start(ctx)
+}
+
 func (c *config) rpcInterceptor() connect.ServerInterceptor {
 	var opts []otelconnect.Option
 	if c.tracerProvider != nil {

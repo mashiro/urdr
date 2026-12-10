@@ -57,7 +57,9 @@ func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, 
 	}
 	oneof := unionOf(descriptorOf[E]())
 	app.streams[typ] = oneof
-	return &Stream[S, E]{app: app, typ: typ, oneof: oneof}
+	s := &Stream[S, E]{app: app, typ: typ, oneof: oneof}
+	app.readables = append(app.readables, s)
+	return s
 }
 
 func descriptorOf[M proto.Message]() protoreflect.MessageDescriptor {
