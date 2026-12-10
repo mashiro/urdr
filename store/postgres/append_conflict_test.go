@@ -219,3 +219,40 @@ func TestChangesOfDifferentRowsOfASmallTableDoNotConflict(t *testing.T) {
 		t.Errorf("enable_seqscan outside a transaction of the store = %q, %v, want on", setting, err)
 	}
 }
+
+// The setting reaches an application's statements on every path that runs
+// them: a transaction begun in a batch, and one begun alone.
+func TestCallbacksOfTheStoreRunWithoutSequentialScans(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := postgres.New(postgrestest.Pool(t))
+	setting := func(path string) func(context.Context, store.Tx) error {
+		return func(ctx context.Context, tx store.Tx) error {
+			var v string
+			if err := postgres.Tx(tx).QueryRow(ctx, `SHOW enable_seqscan`).Scan(&v); err != nil {
+				return err
+			}
+			if v != "off" {
+				t.Errorf("enable_seqscan in the callback of %s = %q, want off", path, v)
+			}
+			return nil
+		}
+	}
+	if err := s.Migrate(ctx, setting("Migrate")); err != nil {
+		t.Fatal(err)
+	}
+	events := []store.NewEvent{{Case: "added", Data: []byte("x")}}
+	a, b := store.StreamRef{Type: "cart", ID: "a"}, store.StreamRef{Type: "cart", ID: "b"}
+	for path, writes := range map[string][]store.Write{
+		"an append to one stream":  {{Stream: a, Events: events}},
+		"an append to two streams": {{Stream: a, Expected: 1, Events: events}, {Stream: b, Events: events}},
+	} {
+		check := setting(path)
+		_, err := s.Append(ctx, store.Append{Writes: writes}, func(ctx context.Context, tx store.Tx, _ []store.Record) error {
+			return check(ctx, tx)
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+	}
+}

@@ -453,9 +453,10 @@ runs; no telemetry):
 | `parallel` | 0.70 to 1.04 | 0.69 to 0.76 | 0.64 to 0.70 |
 | `one-stream-parallel` | 1.96 to 2.35 (gave up 0.06 to 0.07) | 2.04 to 2.81 (0.06 to 0.11) | 2.00 to 2.52 (0.43 to 0.47) |
 
-A lower level does not make a command faster: its time is its round trips
-and its commit. REPEATABLE READ removes the same rollbacks as the setting
-and no others. READ COMMITTED makes commands racing on one stream give up
+A lower level does not make these commands faster: their streams are on
+different shards, and a command's time is its round trips and its commit
+(streams on one shard are measured in the next section). REPEATABLE READ
+removes the same rollbacks as the setting and no others. READ COMMITTED makes commands racing on one stream give up
 more, as they no longer pause before running again. So the level stays
 SERIALIZABLE, for what it gives an application: the SQL of an inline
 callback or a projection is serializable with the command, whatever it reads
@@ -472,3 +473,54 @@ ms after (medians of three, two alternating rounds), which is the noise of
 the machine. A test has eight goroutines append 400 times, each updating its
 own row of an analyzed table of eight rows in an inline callback: 47
 transactions rolled back before, none after.
+
+## Commands that race on a stream or a shard
+
+Two kinds of rollback remain under SERIALIZABLE, and both are a transaction
+that changed a row another transaction changed after its snapshot: the row
+of a stream, for commands on one stream, and the row of a shard's sequence,
+for commands on different streams of one shard.
+
+Commands on one stream that are run by one process now take turns in the
+process, so each is decided once on the state the one before left (ms per
+command and the share that gave up, eight senders, two runs):
+
+| Case | Before | With turns |
+| --- | --- | --- |
+| `one-stream-parallel` | 1.35 to 1.43 (gave up 0.07 to 0.09) | 1.05 to 1.22 (0) |
+| `one-stream-view-parallel` | 1.72 to 1.73 (gave up 0.17 to 0.19) | 0.41 to 0.45 (0) |
+| `existing-stream` | 0.83 to 0.94 | 0.97 to 1.19 |
+| `parallel` | 0.44 to 0.49 | 0.38 to 0.40 |
+
+The last two have no commands on one stream and differ by the noise of the
+machine.
+
+For the shard, eight writers appended 240 events to eight streams of one
+shard (three ways of appending; appends per second and rollbacks per
+append):
+
+| Run | Appends per second | Rollbacks per append |
+| --- | --- | --- |
+| SERIALIZABLE | 755 to 2,041 | 0.17 to 0.27 |
+| READ COMMITTED | 2,861 to 5,254 | 0 |
+| SERIALIZABLE, taking a lock of the shard before the snapshot | 2,334 to 3,076 | 0 |
+
+The lock was `LOCK TABLE` on an empty table per shard, queued after BEGIN:
+a statement that takes no snapshot, so the transaction's snapshot is taken
+once the shard is its own. It was dropped, because writers are seldom on one
+shard and it costs what it saves elsewhere (ms per command and the share
+that gave up):
+
+| Case | SERIALIZABLE | With the shard's lock |
+| --- | --- | --- |
+| `parallel`, 32 senders | 0.57 | 0.45 to 0.47 |
+| `parallel`, 64 senders | 0.51 to 0.52 | 0.48 to 0.54 |
+| `one-stream-parallel`, 32 senders | 1.06 to 1.14 | 1.48 to 1.53 |
+| `one-stream-view-parallel`, 32 senders | 0.49 to 0.77 | 0.83 to 0.85 |
+| One stream, 2 processes of 2 senders | 965 a second (gave up 0.01) | 571 a second (0.15) |
+| One stream, 8 processes of 2 senders | 548 a second (gave up 0.08) | 198 a second (0.58) |
+
+Commands of several processes on one stream are what the lock hurts: every
+one that waited for the lock holds it once to learn that the stream has
+changed, decides again and waits behind the others, which have yet to learn
+the same. Without the lock such a command fails while the others run.

@@ -524,6 +524,12 @@ urdr.On(ledger, accounts, func(ctx context.Context, tx store.Tx, e urdr.Envelope
   `urdr.SingleWriter()` configure lifecycle and parallelism.
 - A unique constraint violation in an inline SQL projection fails the
   command with `AlreadyExists`.
+- The statements of a projection callback run with PostgreSQL's
+  `enable_seqscan` off, so that changing one row of a small table by its key
+  does not lock all of the table under SERIALIZABLE and fail the commands
+  and rounds that change other rows. A statement no index serves still
+  scans the table, and conflicts with every change of it; give the tables a
+  projection changes by key an index on that key.
 
 ### `Envelope` and `Metadata`
 
