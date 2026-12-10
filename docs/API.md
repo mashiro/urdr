@@ -183,12 +183,13 @@ type Load[C proto.Message, I any] func(ctx context.Context, cmd C) (I, error)
 type DecideWith[S State[S, E], E, C proto.Message, I any] func(state S, ctx context.Context, cmd C, in I) ([]E, error)
 ```
 
-`Load` runs once per execution (not on retries of optimistic concurrency
-conflicts, and not on replayed `command_id` outcomes). A command without a
-`Load` that is sent again with its `command_id` is authorized and decided
-again before the append finds the id taken and the first result is
-returned: a handler decides and does nothing else. A `*connect.Error`
-decision code from `Load` is recorded like a rejection; any other error is
+`Load` runs once per execution, not on retries of optimistic concurrency
+conflicts. A command that is sent again with its `command_id` is
+authorized, loaded and decided again before the append finds the id taken
+and the first result is returned, whatever `Load` or the handler return
+then: `Load` reads, and a handler decides, and neither does anything else.
+A `*connect.Error` decision code from `Load` is recorded like a rejection;
+any other error is
 returned as `Unavailable` and not recorded.
 
 ## 3. Wiring a command RPC

@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"connectrpc.com/connect/v2"
+
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	"github.com/mashiro/urdr"
@@ -136,5 +138,49 @@ func TestACommandSentAgainCommitsNothingWithItsRefusedClaim(t *testing.T) {
 	}
 	if res, err := deposit.Execute(ctx, req(1, "")); err != nil || res.Version != 4 {
 		t.Errorf("the next deposit = %+v, %v; want version 4: the commands sent again appended nothing", res, err)
+	}
+}
+
+// A command with a load function does not read its outcome first either:
+// the load runs again for a command sent again, which still gets its first
+// result, also when the load fails or decides otherwise then.
+func TestACommandWithALoadFunctionDoesNotReadItsOutcomeFirst(t *testing.T) {
+	t.Parallel()
+	tr := newTracedOn(t, sqlTraced)
+	var loads atomic.Int32
+	var fail atomic.Pointer[error]
+	deposit := urdr.NewCommandWith(tr.accounts, (*testv1.LimitedDepositRequest).GetAccountId,
+		func(context.Context, *testv1.LimitedDepositRequest) (limit, error) {
+			loads.Add(1)
+			if err := fail.Load(); err != nil {
+				return limit{}, *err
+			}
+			return limit{Max: 100}, nil
+		}, depositUpTo, urdr.WithCommandID((*testv1.LimitedDepositRequest).GetCommandId, (*testv1.LimitedDepositRequest).SetCommandId))
+	tr.migrate(t)
+	ctx := t.Context()
+	const name = "urdr.command urdrtest.v1.LimitedDepositRequest"
+	var first urdr.Result[Account]
+	for _, id := range []string{"w1", "w2", "d1"} {
+		before := len(tr.named(name))
+		res, err := deposit.Execute(ctx, withID(limitedReq("1", 1), id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		first = res
+		if got, want := statementsUnder(tr, tr.named(name)[before]), []string{"batch start", "batch start"}; id == "d1" && !slices.Equal(got, want) {
+			t.Errorf("the command ran %q, want %q", got, want)
+		}
+	}
+	unavailable, gone := errors.New("the limits service is down"), error(connect.NewError(connect.CodeNotFound, "no such customer"))
+	for _, failure := range []*error{nil, &unavailable, &gone} {
+		fail.Store(failure)
+		again, err := deposit.Execute(ctx, withID(limitedReq("1", 1), "d1"))
+		if err != nil || again.Token != first.Token || again.Version != 3 {
+			t.Errorf("the command sent again = %+v, %v; want the first result %+v", again, err, first)
+		}
+	}
+	if got := loads.Load(); got != 6 {
+		t.Errorf("loads = %d, want 6: one for each command, sent again or not", got)
 	}
 }

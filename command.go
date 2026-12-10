@@ -406,8 +406,7 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 			in, err = c.load(ctx, cmd)
 			return err
 		},
-		ReplayFirst: c.load != nil,
-		Fold:        c.fold,
+		Fold: c.fold,
 		Appended: func(records []store.Record) {
 			for i, ref := range refs {
 				from := slices.IndexFunc(records, func(r store.Record) bool { return r.Stream == ref })

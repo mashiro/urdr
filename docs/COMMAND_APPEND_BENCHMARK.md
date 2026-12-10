@@ -665,6 +665,12 @@ In the EC simulator the PlaceOrder commands sent again, which decide no
 events, went from four calls with a server ERROR each (10 sampled) to three
 without one (6 sampled).
 
+A command with a load function read first all the same, so that the load
+would not run for a command sent again: AddToCart, ReserveStock and Checkout
+paid that call in every command, 313 of 1,817 sampled. It no longer
+does. The load runs again for a command sent again, as the handler does,
+and the first result is returned whatever it fails with or decides then.
+
 
 ## The state of a stream with snapshots
 

@@ -19,17 +19,12 @@ import (
 
 // Command is one command to execute on its streams, whose combined state is S.
 type Command[S any] struct {
-	RequestHash []byte
-	Streams     []store.StreamRef
-	Name        string
-	Key         string
-	Generated   []bool
-	Prepare     func(ctx context.Context) error
-	// ReplayFirst has a command with a Key read its recorded outcome
-	// before Prepare, for a Prepare that is not to run for a command sent
-	// again. Without it the append's claim of the key tells such a command,
-	// after Prepare and Decide ran for nothing.
-	ReplayFirst  bool
+	RequestHash  []byte
+	Streams      []store.StreamRef
+	Name         string
+	Key          string
+	Generated    []bool
+	Prepare      func(ctx context.Context) error
 	Expected     uint64
 	StaleDecides bool
 	Fold         func(ctx context.Context, streams []store.StreamRef, upTo []uint64, fresh bool) (state S, versions []uint64, cached bool, err error)
@@ -72,15 +67,6 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 	}
 	defer func() { result.Token = store.ScopePosition(source, result.Token) }()
 
-	if c.Key != "" && c.ReplayFirst {
-		o, ok, err := e.Store.Outcome(ctx, c.Key, e.Retention)
-		if err != nil {
-			return Result[S]{}, Failure(err)
-		}
-		if ok {
-			return replay(ctx, c, o)
-		}
-	}
 	if c.Prepare != nil {
 		if err := c.Prepare(ctx); err != nil {
 			return decided(ctx, e, c, err)
@@ -229,7 +215,7 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 // under its key: a command sent again may fail where the first did not, and
 // gets the first result all the same.
 func unlessRecorded[S any](ctx context.Context, e *Engine, c Command[S], failure error) (Result[S], error) {
-	if c.Key != "" && !c.ReplayFirst {
+	if c.Key != "" {
 		if o, ok, err := e.Store.Outcome(ctx, c.Key, e.Retention); err == nil && ok {
 			return replay(ctx, c, o)
 		}
