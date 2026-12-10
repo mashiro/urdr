@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -14,7 +13,19 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/store/postgres"
+	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
+
+// newSingleShardFixture creates a fixture on a 1-shard PostgreSQL store so
+// multi-stream batching tests see events across stream types in one shard
+// batch in deterministic order.
+func newSingleShardFixture(t *testing.T) *fixture {
+	t.Helper()
+	pool := postgrestest.Pool(t)
+	return newFixtureFor(pool, func() store.Store { return postgres.New(pool, postgres.WithShards(1)) })
+}
 
 // oneDeposit is a command's decision of one deposit, on whatever stream
 // it runs on.
@@ -24,7 +35,7 @@ func oneDeposit(_ Account, _ context.Context, amount int64) ([]*testv1.AccountEv
 
 // batchStreams adds the savings and other stream types to the fixture's
 // app, with a deposit command on each.
-func batchStreams(f *fixture) (savings *urdr.Stream[Account, *testv1.AccountEvent], toSavings, toOther func(t *testing.T, amount int64) uint64) {
+func batchStreams(f *fixture) (savings *urdr.Stream[Account, *testv1.AccountEvent], toSavings, toOther func(t *testing.T, amount int64) string) {
 	savings = urdr.NewStream[Account, *testv1.AccountEvent](f.app, "savings")
 	other := urdr.NewStream[Account, *testv1.AccountEvent](f.app, "other")
 	s := urdr.NewCommand(savings, (*testv1.LimitedDepositRequest).GetAccountId,
@@ -35,32 +46,32 @@ func batchStreams(f *fixture) (savings *urdr.Stream[Account, *testv1.AccountEven
 		func(a Account, ctx context.Context, cmd *testv1.ContendedDepositRequest) ([]*testv1.AccountEvent, error) {
 			return oneDeposit(a, ctx, cmd.GetAmount())
 		})
-	toSavings = func(t *testing.T, amount int64) uint64 {
+	toSavings = func(t *testing.T, amount int64) string {
 		t.Helper()
 		res, err := s.Execute(t.Context(), testv1.LimitedDepositRequest_builder{AccountId: "1", Amount: amount}.Build())
 		if err != nil {
 			t.Fatal(err)
 		}
-		return res.Position
+		return res.Token
 	}
-	toOther = func(t *testing.T, amount int64) uint64 {
+	toOther = func(t *testing.T, amount int64) string {
 		t.Helper()
 		res, err := o.Execute(t.Context(), testv1.ContendedDepositRequest_builder{AccountId: "1", Amount: amount}.Build())
 		if err != nil {
 			t.Fatal(err)
 		}
-		return res.Position
+		return res.Token
 	}
 	return savings, toSavings, toOther
 }
 
-func depositTo(t *testing.T, f *fixture, amount int64) uint64 {
+func depositTo(t *testing.T, f *fixture, amount int64) string {
 	t.Helper()
 	res, err := f.deposit.Execute(t.Context(), depositReq("1", amount))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return res.Position
+	return res.Token
 }
 
 // amounts are the deposits' amounts, in order.
@@ -74,18 +85,18 @@ func amounts(es []urdr.Envelope[*testv1.AccountEvent]) []int64 {
 
 func TestBatchHandlersGetRunsUpToAnotherHandledStreamType(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
+	f := newSingleShardFixture(t)
 	savings, toSavings, toOther := batchStreams(f)
 	var mu sync.Mutex
 	var calls []string
 	p := urdr.NewBackground(f.app, "runs")
-	urdr.OnBatch(p, f.accounts, func(_ context.Context, _ *sql.Tx, es []urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.OnBatch(p, f.accounts, func(_ context.Context, _ store.Tx, es []urdr.Envelope[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
 		calls = append(calls, fmt.Sprint("account ", amounts(es)))
 		return nil
 	})
-	urdr.On(p, savings, func(_ context.Context, _ *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.On(p, savings, func(_ context.Context, _ store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
 		calls = append(calls, fmt.Sprint("savings ", e.Event.GetDeposited().GetAmount()))
@@ -98,9 +109,6 @@ func TestBatchHandlersGetRunsUpToAnotherHandledStreamType(t *testing.T) {
 	depositTo(t, f, 2)
 	toSavings(t, 10)
 	last := depositTo(t, f, 3)
-	// PostgreSQL may hold back the later events for a moment (another
-	// test's transaction being open): Run begins once the log has them
-	// all.
 	f.readable(t, 5)
 	run(t, f.app)
 	if err := p.Await(awaitCtx(t), last); err != nil {
@@ -116,13 +124,13 @@ func TestBatchHandlersGetRunsUpToAnotherHandledStreamType(t *testing.T) {
 
 func TestAFailingBatchIsAppliedAgainFromItsFirstEvent(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
+	f := newSingleShardFixture(t)
 	savings, toSavings, _ := batchStreams(f)
 	var mu sync.Mutex
 	var runs [][]int64
 	failed := false
 	p := urdr.NewBackground(f.app, "ledger")
-	urdr.OnBatch(p, f.accounts, func(ctx context.Context, tx *sql.Tx, es []urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.OnBatch(p, f.accounts, func(ctx context.Context, tx store.Tx, es []urdr.Envelope[*testv1.AccountEvent]) error {
 		mu.Lock()
 		runs = append(runs, amounts(es))
 		fail := !failed && slices.Contains(amounts(es), 3)
@@ -140,14 +148,13 @@ func TestAFailingBatchIsAppliedAgainFromItsFirstEvent(t *testing.T) {
 	toSavings(t, 10)
 	depositTo(t, f, 2)
 	last := depositTo(t, f, 3)
-	// As above: Run begins once the log has every event.
 	f.readable(t, 4)
 	run(t, f.app)
 	if err := p.Await(awaitCtx(t), last); err != nil {
 		t.Fatal(err)
 	}
 	var n int
-	if err := f.db.QueryRow(`SELECT count(*) FROM ledger`).Scan(&n); err != nil {
+	if err := f.db.QueryRow(t.Context(), `SELECT count(*) FROM ledger`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 4 {
@@ -165,24 +172,23 @@ func TestAFailingBatchIsAppliedAgainFromItsFirstEvent(t *testing.T) {
 
 // insertLedger writes the deposits to the ledger with one statement; the
 // ledger's key refuses an event applied twice.
-func insertLedger(ctx context.Context, tx *sql.Tx, es []urdr.Envelope[*testv1.AccountEvent]) error {
+func insertLedger(ctx context.Context, tx store.Tx, es []urdr.Envelope[*testv1.AccountEvent]) error {
 	var values []string
 	var args []any
 	for i, e := range es {
 		values = append(values, fmt.Sprintf("($%d, $%d, $%d, $%d, $%d)", 5*i+1, 5*i+2, 5*i+3, 5*i+4, 5*i+5))
-		args = append(args, e.Position, e.ID, e.Version, e.Event.GetDeposited().GetAmount(), e.RecordedAt)
+		args = append(args, e.Key.String(), e.ID, e.Version, e.Event.GetDeposited().GetAmount(), e.RecordedAt)
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO ledger (position, account_id, version, amount, recorded_at) VALUES `+strings.Join(values, ", "), args...)
-	return err
+	return tx.Exec(ctx, `INSERT INTO ledger (event_key, account_id, version, amount, recorded_at) VALUES `+strings.Join(values, ", "), args...)
 }
 
 func TestAFailingBatchStopsOnTheEventItFailsOn(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
-	f := newFixture(t)
+	f := newSingleShardFixture(t)
 	_, _, toOther := batchStreams(f)
 	ledger := urdr.NewBackground(f.app, "ledger")
-	urdr.OnBatch(ledger, f.accounts, func(ctx context.Context, tx *sql.Tx, es []urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.OnBatch(ledger, f.accounts, func(ctx context.Context, tx store.Tx, es []urdr.Envelope[*testv1.AccountEvent]) error {
 		if slices.Contains(amounts(es), 13) {
 			return errors.New("unlucky")
 		}
@@ -211,8 +217,8 @@ func TestAFailingBatchStopsOnTheEventItFailsOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(skipped) != 1 || skipped[0].Position != unlucky {
-		t.Fatalf("skipped = %v, want the event of 13 at %d", skipped, unlucky)
+	if len(skipped) != 1 || skipped[0].Key.String() != localToken(unlucky) {
+		t.Fatalf("skipped = %v, want the event of 13 at %s", skipped, unlucky)
 	}
 	if got := ledgerRows(t, f.db); got != 3 {
 		t.Errorf("ledger rows = %d, want 3 without the skipped one", got)
@@ -223,7 +229,7 @@ func TestAnInlineBatchHandlerGetsACommandsEventsTogether(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	var calls [][]int64
-	urdr.OnBatch(urdr.NewInline(f.app, "batches"), f.accounts, func(_ context.Context, _ *sql.Tx, es []urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.OnBatch(urdr.NewInline(f.app, "batches"), f.accounts, func(_ context.Context, _ store.Tx, es []urdr.Envelope[*testv1.AccountEvent]) error {
 		calls = append(calls, amounts(es))
 		return nil
 	})
@@ -250,7 +256,7 @@ func TestMixingBatchAndSingleHandlersPanics(t *testing.T) {
 	p := urdr.NewBackground(f.app, "mixed")
 	urdr.On(p, f.accounts, projectLedger)
 	v := panics(func() {
-		urdr.OnBatch(p, f.accounts, func(context.Context, *sql.Tx, []urdr.Envelope[*testv1.AccountEvent]) error { return nil })
+		urdr.OnBatch(p, f.accounts, func(context.Context, store.Tx, []urdr.Envelope[*testv1.AccountEvent]) error { return nil })
 	})
 	if s, _ := v.(string); !strings.Contains(s, "both OnBatch and On") {
 		t.Errorf("panic = %v, want one naming the mix", v)

@@ -75,7 +75,6 @@ func TestGetStreamStateFoldsTheEventsUpToAVersion(t *testing.T) {
 
 func TestGetStreamStateEncodesTheStateAsItsSnapshotsWhenTheyAreJSON(t *testing.T) {
 	t.Parallel()
-	ctx := awaitCtx(t)
 	balance := func(a Account) ([]byte, error) { return fmt.Appendf(nil, `{"balance": %d}`, a.Balance), nil }
 	for _, tc := range []struct {
 		name           string
@@ -102,7 +101,7 @@ func TestGetStreamStateEncodesTheStateAsItsSnapshotsWhenTheyAreJSON(t *testing.T
 		deposits(t, f, 1, 2, 3)
 		srv := httptest.NewServer(f.app.AdminHandler(urdr.AdminStreams(f.accounts)))
 		t.Cleanup(srv.Close)
-		res, err := adminClientAt(srv.URL).GetStreamState(ctx, urdrv1.GetStreamStateRequest_builder{StreamType: "account", StreamId: "1", Version: tc.version}.Build())
+		res, err := adminClientAt(srv.URL).GetStreamState(awaitCtx(t), urdrv1.GetStreamStateRequest_builder{StreamType: "account", StreamId: "1", Version: tc.version}.Build())
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}

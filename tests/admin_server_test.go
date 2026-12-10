@@ -131,7 +131,7 @@ func TestAdminServiceReadsNoStreamWithoutAdminStreams(t *testing.T) {
 	last := deposits(t, f, 1)
 	_, err := client.ReadStream(awaitCtx(t), urdrv1.ReadStreamRequest_builder{StreamType: "account", StreamId: "1"}.Build())
 	wantCode(t, err, connect.CodeNotFound)
-	_, err = client.GetEvent(awaitCtx(t), urdrv1.GetEventRequest_builder{Position: last.Position}.Build())
+	_, err = client.GetEvent(awaitCtx(t), urdrv1.GetEventRequest_builder{EventKey: last.Token}.Build())
 	wantCode(t, err, connect.CodeNotFound)
 }
 

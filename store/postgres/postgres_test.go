@@ -2,858 +2,494 @@ package postgres_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"fmt"
-	"io"
-	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
-	"google.golang.org/protobuf/proto"
-
-	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/coord"
-	"github.com/mashiro/urdr/coord/coordtest"
-	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
-	"github.com/mashiro/urdr/urdrtest"
+	"github.com/mashiro/urdr/store/storetest"
 )
 
-type account struct{}
-
-func (a account) Apply(*testv1.AccountEvent) account { return a }
-
-func (account) Deposit(_ context.Context, cmd *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {
-	return urdr.Events(testv1.AccountEvent_builder{
-		Deposited: testv1.Deposited_builder{Amount: cmd.GetAmount()}.Build(),
-	}.Build()), nil
-}
-
-// A background projection must not pass an event whose transaction commits
-// after a later-positioned event's.
-func TestBackgroundProjectionDoesNotSkipALateCommit(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := postgres.New(postgrestest.Pool(t))
-	db := store.DB()
-	app := urdr.New(store)
-	accounts := urdr.NewStream[account, *testv1.AccountEvent](app, "account")
-	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, account.Deposit)
-	var mu sync.Mutex
-	var seen []uint64
-	seenSnapshot := func() []uint64 {
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Clone(seen)
-	}
-	projection := urdr.NewBackground(app, "seen")
-	urdr.On(projection, accounts, func(_ context.Context, _ *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
-		mu.Lock()
-		defer mu.Unlock()
-		seen = append(seen, e.Position)
-		return nil
-	})
-	if err := app.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	runCtx, stop := context.WithCancel(ctx)
-	defer stop()
-	go app.Run(runCtx)
-
-	// A transaction takes a position and stays open.
-	late, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := proto.Marshal(testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 1}.Build()}.Build())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var latePosition uint64
-	if err := late.QueryRowContext(ctx, `
-		INSERT INTO urdr_events (stream_type, stream_id, version, event, data)
-		VALUES ('account', 'late', 1, 'deposited', $1) RETURNING position`, data).Scan(&latePosition); err != nil {
-		t.Fatal(err)
-	}
-
-	// A later position commits first.
-	res, err := deposit.Execute(ctx, testv1.DepositRequest_builder{AccountId: "early", Amount: 1}.Build())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Position <= latePosition {
-		t.Fatalf("command position %d, want after %d", res.Position, latePosition)
-	}
-
-	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
-	defer cancel()
-	if err := projection.Await(short, res.Position); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Await = %v, want the deadline: the projection must not pass the command's event while an earlier one is uncommitted", err)
-	}
-	if got := seenSnapshot(); len(got) != 0 {
-		t.Fatalf("seen = %v before the earlier event committed", got)
-	}
-
-	// Committing announces the event, as Append does.
-	if _, err := late.ExecContext(ctx, `SELECT pg_notify('urdr', '')`); err != nil {
-		t.Fatal(err)
-	}
-	if err := late.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	long, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if err := projection.Await(long, res.Position); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := seenSnapshot(), []uint64{latePosition, res.Position}; !slices.Equal(got, want) {
-		t.Errorf("seen = %v, want %v", got, want)
-	}
-}
-
-// Migrating a database already up to date waits for no process writing
-// to it: its ALTER TABLE and CREATE INDEX statements would, and deadlock
-// with a running process's commands and timers.
-func TestMigrateAgainWaitsForNoWriter(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := postgrestest.Pool(t)
-	if err := postgres.New(pool).Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	writer, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = writer.Rollback(ctx) }()
-	if _, err := writer.Exec(ctx, `LOCK TABLE urdr_events, urdr_commands, urdr_schedule, urdr_requests IN ROW EXCLUSIVE MODE`); err != nil {
-		t.Fatal(err)
-	}
-	short, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if err := postgres.New(pool).Migrate(short, nil); err != nil {
-		t.Fatalf("Migrate while a transaction writes = %v, want it not to wait", err)
-	}
-}
-
-func TestListenTellsWhatChanged(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	s := postgres.New(postgrestest.Pool(t))
-	if err := s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	notices := make(chan coord.Notice, 16)
-	go func() { _ = s.Listen(ctx, func(n coord.Notice) { notices <- n }) }()
-	want := func(n coord.Notice) {
-		t.Helper()
-		for {
-			select {
-			case got := <-notices:
-				if got == n {
-					return
+func TestStore(t *testing.T) {
+	storetest.TestStore(t, func(t *testing.T) storetest.Harness {
+		pool := postgrestest.Pool(t, 16)
+		baseOpts := []postgres.Option{
+			postgres.WithShards(4),
+			postgres.WithPollInterval(25 * time.Millisecond),
+		}
+		return storetest.Harness{
+			Open: func() store.Store {
+				return postgres.New(pool, baseOpts...)
+			},
+			OpenWith: func(signal coord.Signal, leases coord.Leases) store.Store {
+				opts := append([]postgres.Option{}, baseOpts...)
+				if signal != nil {
+					opts = append(opts, postgres.WithSignal(signal))
 				}
-			case <-ctx.Done():
-				t.Fatalf("no notice %v", n)
-			}
-		}
-	}
-	want(coord.NoticeListening)
-
-	ref := store.StreamRef{Type: "account", ID: "1"}
-	if _, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Events: []store.NewEvent{{Case: "deposited", Data: []byte{}}}}}},
-		func(context.Context, *sql.Tx, []store.Record) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	want(coord.NoticeEvents)
-	// A transaction running elsewhere on the server can hold the event back
-	// for a moment.
-	for {
-		n, _, err := s.Advance(ctx, "p", 10, false, func(context.Context, *sql.Tx, []store.Record, *store.ProjectionVersion) error { return nil })
-		if err != nil {
-			t.Fatal(err)
-		}
-		if n > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	want(coord.NoticeAdvanced)
-}
-
-// A round that waited for the projection's lock while its tables were
-// reset is passed the version the reset recorded, and reads from the
-// first event: its statements begin once the lock is held.
-func TestAdvanceReadsTheVersionRecordedWhileItWaited(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	s := postgres.New(postgrestest.Pool(t))
-	if err := s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	ref := store.StreamRef{Type: "account", ID: "1"}
-	if _, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Events: []store.NewEvent{{Case: "deposited", Data: []byte{}}, {Case: "deposited", Data: []byte{}}}}}},
-		func(context.Context, *sql.Tx, []store.Record) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	record := func(version int64) func(context.Context, *sql.Tx) error {
-		return func(ctx context.Context, tx *sql.Tx) error {
-			return s.SetProjectionVersion(ctx, tx, "p", store.ProjectionVersion{Version: version, Digest: fmt.Sprint(version)})
-		}
-	}
-	if err := s.Reset(ctx, "p", nil, record(1)); err != nil {
-		t.Fatal(err)
-	}
-	// Past the first event, with the first version. A transaction running
-	// elsewhere on the server can hold the event back for a moment.
-	for {
-		n, _, err := s.Advance(ctx, "p", 1, true, func(_ context.Context, _ *sql.Tx, _ []store.Record, v *store.ProjectionVersion) error {
-			if v == nil || v.Version != 1 {
-				return fmt.Errorf("the round was passed the version %+v, want 1", v)
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if n > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	holding, release, reset := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-	go func() {
-		reset <- s.Reset(ctx, "p", nil, func(ctx context.Context, tx *sql.Tx) error {
-			// The lock is held.
-			close(holding)
-			select {
-			case <-release:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-			return record(2)(ctx, tx)
-		})
-	}()
-	select {
-	case <-holding:
-	case err := <-reset:
-		t.Fatalf("Reset = %v before it held the lock", err)
-	}
-	type advanced struct {
-		n       int
-		version *store.ProjectionVersion
-		first   uint64
-		err     error
-	}
-	done := make(chan advanced, 1)
-	go func() {
-		var a advanced
-		a.n, _, a.err = s.Advance(ctx, "p", 10, true, func(_ context.Context, _ *sql.Tx, records []store.Record, v *store.ProjectionVersion) error {
-			a.version, a.first = v, records[0].Position
-			return nil
-		})
-		done <- a
-	}()
-	for {
-		var waiting int
-		if err := s.DB().QueryRowContext(ctx, `
-			SELECT count(*) FROM pg_locks
-			WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting > 0 {
-			break
-		}
-		select {
-		case a := <-done:
-			t.Fatalf("Advance = %d, %v while the reset held the lock", a.n, a.err)
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
-	close(release)
-	if err := <-reset; err != nil {
-		t.Fatalf("Reset: %v", err)
-	}
-	a := <-done
-	if a.err != nil || a.n != 2 || a.first != 1 {
-		t.Fatalf("Advance = %d events from %d, %v; want the 2 events from the first", a.n, a.first, a.err)
-	}
-	if a.version == nil || a.version.Version != 2 {
-		t.Fatalf("the round was passed the version %+v, want the one the reset recorded", a.version)
-	}
-}
-
-// listen runs the store's Listen until the test ends, and returns a way
-// to wait for a notice.
-func listen(t *testing.T, ctx context.Context, s *postgres.Store) func(coord.Notice) {
-	t.Helper()
-	notices := make(chan coord.Notice, 64)
-	go func() { _ = s.Listen(ctx, func(n coord.Notice) { notices <- n }) }()
-	want := func(n coord.Notice) {
-		t.Helper()
-		for {
-			select {
-			case got := <-notices:
-				if got == n {
-					return
+				if leases != nil {
+					opts = append(opts, postgres.WithLeases(leases))
 				}
-			case <-ctx.Done():
-				t.Fatalf("no notice %v", n)
-			}
-		}
-	}
-	want(coord.NoticeListening)
-	return want
-}
-
-// Scheduled commands and requests are announced once they commit, as
-// events are.
-func TestListenTellsOfSchedulesAndRequests(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	s := postgres.New(postgrestest.Pool(t))
-	if err := s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	want := listen(t, ctx, s)
-	if err := s.Schedule(ctx, store.Scheduled{Key: "k", Command: "c", Data: []byte{}, Due: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	want(coord.NoticeScheduled)
-	if _, err := s.Request(ctx, store.Request{Kind: store.RequestRebuild, Name: "p"}); err != nil {
-		t.Fatal(err)
-	}
-	want(coord.NoticeRequested)
-}
-
-// A commit no notification announces, as a process stopping before it
-// sends one leaves, is noticed on the next poll. Not parallel: the poll
-// notices any transaction on the server ending, as the parallel tests'
-// would.
-func TestListenNoticesAnUnannouncedCommit(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	s := postgres.New(postgrestest.Pool(t))
-	if err := s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	want := listen(t, ctx, s)
-	if _, err := s.DB().ExecContext(ctx, `
-		INSERT INTO urdr_events (stream_type, stream_id, version, event, data) VALUES ('account', '1', 1, 'deposited', '')`); err != nil {
-		t.Fatal(err)
-	}
-	want(coord.NoticeListening)
-}
-
-func TestPurgeDeletesExpiredCommandIDs(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	s := postgres.New(postgrestest.Pool(t))
-	if err := s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	// Binary google.rpc.Status with code 9 and message "no".
-	rejection := []byte{8, 9, 18, 2, 110, 111}
-	if err := s.Reject(ctx, store.Outcome{Key: "old", Streams: []store.StreamVersion{{Stream: store.StreamRef{Type: "a", ID: "1"}}}, Command: "c", Rejection: rejection}, 0); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.DB().Exec(`UPDATE urdr_commands SET recorded_at = now() - interval '2 hours'`); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Reject(ctx, store.Outcome{Key: "new", Streams: []store.StreamVersion{{Stream: store.StreamRef{Type: "a", ID: "1"}}}, Command: "c", Rejection: rejection}, 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Purge(ctx, time.Hour); err != nil {
-		t.Fatal(err)
-	}
-	var keys []string
-	rows, err := s.DB().Query(`SELECT key FROM urdr_commands`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var k string
-		if err := rows.Scan(&k); err != nil {
-			t.Fatal(err)
-		}
-		keys = append(keys, k)
-	}
-	if len(keys) != 1 || keys[0] != "new" {
-		t.Errorf("kept %v, want only the unexpired id", keys)
-	}
-}
-
-// A command put off many times waits an hour, rather than the delay
-// overflowing.
-func TestPutOffCapsTheDelay(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	s := postgres.New(postgrestest.Pool(t))
-	if err := s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Schedule(ctx, store.Scheduled{Key: "k", Command: "c", Data: []byte{}, Due: time.Now().Add(-time.Hour)}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.DB().ExecContext(ctx, `UPDATE urdr_schedule SET attempts = 100 WHERE key = 'k'`); err != nil {
-		t.Fatal(err)
-	}
-	due, _, err := s.Due(ctx, 10)
-	if err != nil || len(due) != 1 {
-		t.Fatalf("due = %v, %v; want the command", due, err)
-	}
-	if err := s.PutOff(ctx, due[0]); err != nil {
-		t.Fatal(err)
-	}
-	_, next, err := s.Due(ctx, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if next < 59*time.Minute || next > time.Hour {
-		t.Errorf("next due in %v, want an hour", next)
-	}
-}
-
-// A background projection whose handler fails on the database for a while
-// (a deadlock, a lost connection) retries rather than stopping, and Status
-// shows what it retries.
-func TestBackgroundProjectionRetriesATransientFailure(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	app := urdr.New(postgres.New(postgrestest.Pool(t)))
-	accounts := urdr.NewStream[account, *testv1.AccountEvent](app, "account")
-	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, account.Deposit)
-	var recovered atomic.Bool
-	projection := urdr.NewBackground(app, "flaky")
-	urdr.On(projection, accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error {
-		if !recovered.Load() {
-			return fmt.Errorf("writing: %w", &pgconn.PgError{Code: "40P01", Message: "deadlock detected"})
-		}
-		return nil
-	})
-	if err := app.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	urdrtest.Run(t, app)
-	res, err := deposit.Execute(ctx, testv1.DepositRequest_builder{AccountId: "a", Amount: 1}.Build())
-	if err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		s, err := app.Status(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if p := s.Projections[0]; p.Err != nil {
-			if p.Stopped {
-				t.Fatalf("the projection stopped on %v, want it retrying", p.Err)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("Status never showed the error being retried")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	recovered.Store(true)
-	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if err := projection.Await(wait, res.Position); err != nil {
-		t.Fatalf("Await = %v, want the projection to retry past the deadlock", err)
-	}
-	if err := projection.Err(); err != nil {
-		t.Errorf("Err = %v, want the projection running", err)
-	}
-}
-
-func TestIsTransientIsTheDatabasesFailuresOnly(t *testing.T) {
-	t.Parallel()
-	s := new(postgres.Store)
-	for _, c := range []struct {
-		err  error
-		want bool
-	}{
-		{fmt.Errorf("writing: %w", &pgconn.PgError{Code: "40P01"}), true},
-		{&pgconn.PgError{Code: "08006"}, true},
-		{&pgconn.PgError{Code: "23505"}, false},
-		{&pgconn.PgError{Code: "53200"}, false}, // out of memory: the same batch fails again
-		{fmt.Errorf("parsing: %w", io.ErrUnexpectedEOF), false},
-		{context.DeadlineExceeded, false},
-		{errors.New("a handler's own failure"), false},
-	} {
-		if got := s.IsTransient(c.err); got != c.want {
-			t.Errorf("IsTransient(%v) = %v, want %v", c.err, got, c.want)
-		}
-	}
-}
-
-// ReadLatest must leave out the events an open transaction holds back, so
-// that reading after the last of them still reads them once it commits.
-func TestReadLatestLeavesOutWhatAnOpenTransactionHoldsBack(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	s := postgres.New(postgrestest.Pool(t))
-	if err := s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	db := s.DB()
-	insert := func(q interface {
-		QueryRowContext(context.Context, string, ...any) *sql.Row
-	}, id string) uint64 {
-		t.Helper()
-		var position uint64
-		if err := q.QueryRowContext(ctx, `
-			INSERT INTO urdr_events (stream_type, stream_id, version, event, data)
-			VALUES ('account', $1, 1, 'deposited', '') RETURNING position`, id).Scan(&position); err != nil {
-			t.Fatal(err)
-		}
-		return position
-	}
-	first := insert(db, "first")
-	late, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	held := insert(late, "late")
-	early := insert(db, "early")
-
-	latest, err := s.ReadLatest(ctx, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var after uint64
-	for _, r := range latest {
-		if r.Position != first {
-			t.Fatalf("ReadLatest = %v, want only the event at %d while %d is uncommitted", latest, first, held)
-		}
-		after = r.Position
-	}
-	if err := late.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	var read []uint64
-	for deadline := time.Now().Add(10 * time.Second); len(read) < 2; {
-		if time.Now().After(deadline) {
-			t.Fatalf("read %v after %d, want %d and %d", read, after, held, early)
-		}
-		records, _, err := s.ReadAfter(ctx, after, 10)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, r := range records {
-			if r.Position != first {
-				read = append(read, r.Position)
-			}
-			after = r.Position
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !slices.Equal(read, []uint64{held, early}) {
-		t.Errorf("read %v after the latest, want %d and %d", read, held, early)
-	}
-}
-
-// Migrate refuses a database whose events or positions recorded
-// transaction ids it has not reached, as a logical dump restored into
-// another cluster has.
-func TestMigrateRefusesTransactionIDsAhead(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	for _, table := range []string{"urdr_events", "urdr_gone", "urdr_projections"} {
-		t.Run(table, func(t *testing.T) {
-			t.Parallel()
-			s := postgres.New(postgrestest.Pool(t))
-			if err := s.Migrate(ctx, nil); err != nil {
-				t.Fatal(err)
-			}
-			ahead := `(pg_current_xact_id()::text::bigint + 1000000)::text::xid8`
-			q := map[string]string{
-				"urdr_events":      `INSERT INTO urdr_events (tx_id, stream_type, stream_id, version, event, data) VALUES (` + ahead + `, 'a', '1', 1, 'e', '')`,
-				"urdr_gone":        `INSERT INTO urdr_gone (position, tx_id) VALUES (1, ` + ahead + `)`,
-				"urdr_projections": `INSERT INTO urdr_projections (name, tx_id, position) VALUES ('p', ` + ahead + `, 1)`,
-			}[table]
-			if _, err := s.DB().ExecContext(ctx, q); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.Migrate(ctx, nil); !errors.Is(err, postgres.ErrTxIDsBehind) {
-				t.Errorf("Migrate = %v, want ErrTxIDsBehind", err)
-			}
-		})
-	}
-}
-
-// Events are read in the order of their transaction ids as numbers, not as
-// text: a follower behind when the ids gain a digit (999 to 1000) must not
-// read the longer ids first and pass the shorter ones over.
-func TestEventsAreReadInTransactionIDOrderWhenTheIDsGainADigit(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	s := postgres.New(postgrestest.Pool(t))
-	if err := s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	// Transaction ids far below the cluster's, so under every horizon.
-	var want []uint64
-	for i, txID := range []string{"8", "9", "10", "11"} {
-		var position uint64
-		if err := s.DB().QueryRowContext(ctx, `
-			INSERT INTO urdr_events (tx_id, stream_type, stream_id, version, event, data)
-			VALUES ($1::xid8, 'account', 'a', $2, 'deposited', '') RETURNING position`, txID, i+1).Scan(&position); err != nil {
-			t.Fatal(err)
-		}
-		want = append(want, position)
-	}
-	positions := func(records []store.Record) []uint64 {
-		var got []uint64
-		for _, r := range records {
-			got = append(got, r.Position)
-		}
-		return got
-	}
-
-	records, _, err := s.ReadAfter(ctx, 0, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := positions(records); !slices.Equal(got, want) {
-		t.Errorf("ReadAfter read %v, want %v", got, want)
-	}
-	if records, err = s.ReadLatest(ctx, 2); err != nil {
-		t.Fatal(err)
-	}
-	if got := positions(records); !slices.Equal(got, want[2:]) {
-		t.Errorf("ReadLatest read %v, want %v", got, want[2:])
-	}
-
-	// Three at a time: reading the longer ids first would pass an event
-	// over for good.
-	var projected, reacted, replayed []uint64
-	for {
-		n, _, err := s.Advance(ctx, "projection", 3, false, func(_ context.Context, _ *sql.Tx, records []store.Record, _ *store.ProjectionVersion) error {
-			projected = append(projected, positions(records)...)
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if n == 0 {
-			break
-		}
-	}
-	if !slices.Equal(projected, want) {
-		t.Errorf("Advance applied %v, want %v", projected, want)
-	}
-	for {
-		read, _, _, _, err := s.React(ctx, "reactor", "reactor", 3, func(_ context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
-			reacted = append(reacted, records[0].Position)
-			return 1, nil, nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if read == 0 {
-			break
-		}
-	}
-	if !slices.Equal(reacted, want) {
-		t.Errorf("React reacted to %v, want %v", reacted, want)
-	}
-	err = s.Replay(ctx, "projection", []string{"account"}, nil, func(context.Context, *sql.Tx) error { return nil },
-		func(_ context.Context, _ *sql.Tx, records []store.Record) error {
-			replayed = append(replayed, positions(records)...)
-			return nil
-		})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(replayed, want) {
-		t.Errorf("Replay applied %v, want %v", replayed, want)
-	}
-}
-
-// A timer's changes are ordered as reactors read their events, by
-// transaction id first: a change from an event with a lower position whose
-// transaction has the higher id is the later one.
-func TestTimerChangesAreOrderedAsReactorsReadEvents(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	s := postgres.New(postgrestest.Pool(t))
-	if err := s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	// Transaction ids far below the cluster's: the event at the lower
-	// position is in the later transaction.
-	insert := func(txID string, version int) uint64 {
-		var position uint64
-		if err := s.DB().QueryRowContext(ctx, `
-			INSERT INTO urdr_events (tx_id, stream_type, stream_id, version, event, data)
-			VALUES ($1::xid8, 'account', $2, 1, 'deposited', '') RETURNING position`, txID, fmt.Sprint(version)).Scan(&position); err != nil {
-			t.Fatal(err)
-		}
-		return position
-	}
-	later := insert("20", 1)
-	earlier := insert("10", 2)
-	change := func(position uint64, key string) {
-		tx, err := s.DB().BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = tx.Rollback() }()
-		if err := s.ChangeTimer(ctx, tx, store.TimerChange{Timer: "timer", Position: position, Schedule: &store.Scheduled{
-			Key: key, Command: "urdrtest.v1.DepositRequest", Data: []byte{}, Due: time.Now().Add(time.Hour)}}); err != nil {
-			t.Fatal(err)
-		}
-		if err := tx.Commit(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	change(earlier, "earlier")
-	change(later, "later")
-	change(earlier, "earlier again") // a repeated reaction
-	var key string
-	if err := s.DB().QueryRowContext(ctx, `SELECT key FROM urdr_schedule WHERE timer = 'timer'`).Scan(&key); err != nil {
-		t.Fatal(err)
-	}
-	if key != "later" {
-		t.Errorf("the timer holds %q, want the later change", key)
-	}
-}
-
-// A reactor under one of the store's Leases holds no lock of the
-// database while it reacts, and another process that failed on the same
-// event reports its failure just as the first records the event: the
-// two take turns, so that the failure is not left recorded for an event
-// the reactor has passed. The test holds the first's recording back, on
-// the lock of the position's row, to have the report arrive in the
-// middle of it.
-func TestAFailureReportedWhileALeasedReactRecordsIsNotLeftBehind(t *testing.T) {
-	t.Parallel()
-	for _, writes := range []bool{false, true} {
-		t.Run(fmt.Sprintf("writes=%v", writes), func(t *testing.T) {
-			t.Parallel()
-			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-			defer cancel()
-			pool := postgrestest.Pool(t)
-			leases := postgres.WithLeases(&coordtest.SharedLeases{})
-			a, b := postgres.New(pool, leases), postgres.New(pool, leases)
-			if err := a.Migrate(ctx, nil); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := a.DB().ExecContext(ctx, `CREATE TABLE reacted (position bigint NOT NULL)`); err != nil {
-				t.Fatal(err)
-			}
-			var positions []uint64
-			for i := range uint64(2) {
-				records, err := a.Append(ctx, store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "account", ID: "1"}, Expected: i,
-					Events: []store.NewEvent{{Case: "deposited", Data: []byte{}}}}}},
-					func(context.Context, *sql.Tx, []store.Record) error { return nil })
-				if err != nil {
-					t.Fatal(err)
-				}
-				positions = append(positions, records[0].Position)
-			}
-			one := func(context.Context, []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
-				return 1, nil, nil
-			}
-			// The position has its row, which the test locks. A
-			// transaction running elsewhere on the server can hold the
-			// events back for a moment.
-			for {
-				_, done, _, _, err := a.React(ctx, "racer", "racer", 1, one)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if done == 1 {
-					break
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			for {
-				records, _, err := a.ReadAfter(ctx, 0, 10)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if len(records) == 2 {
-					break
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			row, err := a.DB().BeginTx(ctx, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = row.Rollback() }()
-			if _, err := row.ExecContext(ctx, `SELECT name FROM urdr_projections WHERE name = $1 FOR UPDATE`, "racer"); err != nil {
-				t.Fatal(err)
-			}
-
-			reacted := make(chan struct{})
-			recorded := make(chan error, 1)
-			go func() {
-				_, _, _, _, err := b.React(ctx, "racer", "racer", 100, func(_ context.Context, records []store.Record) (int, func(context.Context, *sql.Tx) error, error) {
-					defer close(reacted)
-					if !writes {
-						return len(records), nil, nil
+				return postgres.New(pool, opts...)
+			},
+			Lapse: func() {
+				for _, q := range []string{
+					`UPDATE urdr_schedule SET next_at = now() - interval '1 second' WHERE claim_until IS NOT NULL OR attempts > 0`,
+					`UPDATE urdr_requests SET claim_until = now() - interval '1 second' WHERE claim_until IS NOT NULL`,
+				} {
+					if _, err := pool.Exec(t.Context(), q); err != nil {
+						t.Fatal(err)
 					}
-					return len(records), func(ctx context.Context, tx *sql.Tx) error {
-						_, err := tx.ExecContext(ctx, `INSERT INTO reacted (position) VALUES ($1)`, int64(records[0].Position))
-						return err
-					}, nil
-				})
-				recorded <- err
-			}()
-			select {
-			case <-reacted:
-			case err := <-recorded:
-				t.Fatalf("React returned %v before it reacted", err)
-			case <-time.After(20 * time.Second):
-				t.Fatal("React did not react to the events")
+				}
+			},
+		}
+	})
+}
+
+func TestAppendLoadSnapshotDelete(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := postgrestest.Open(t, postgres.WithShards(8))
+
+	ref := store.StreamRef{Type: "cart", ID: "c1"}
+	recs, err := s.Append(ctx, store.Append{
+		Writes: []store.Write{{
+			Stream:   ref,
+			Expected: 0,
+			Events:   []store.NewEvent{{Case: "created", Data: []byte("e1")}},
+		}},
+		Metadata: store.Metadata{Command: "CreateCart", RunID: "run-1"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Append 1: %v", err)
+	}
+	if len(recs) != 1 || recs[0].Version != 1 || recs[0].Seq != 1 {
+		t.Fatalf("unexpected recs: %+v", recs)
+	}
+
+	// Multi-event append on fast path.
+	recs2, err := s.Append(ctx, store.Append{
+		Writes: []store.Write{{
+			Stream:   ref,
+			Expected: 1,
+			Events: []store.NewEvent{
+				{Case: "item_added", Data: []byte("e2")},
+				{Case: "item_added", Data: []byte("e3")},
+			},
+		}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Append 2: %v", err)
+	}
+	if len(recs2) != 2 || recs2[0].Version != 2 || recs2[1].Version != 3 || recs2[1].Seq != 3 {
+		t.Fatalf("unexpected recs2: %+v", recs2)
+	}
+
+	// Version conflict.
+	_, err = s.Append(ctx, store.Append{
+		Writes: []store.Write{{
+			Stream:   ref,
+			Expected: 1,
+			Events:   []store.NewEvent{{Case: "item_added", Data: []byte("bad")}},
+		}},
+	}, nil)
+	if !errors.Is(err, store.ErrVersionConflict) {
+		t.Fatalf("want ErrVersionConflict, got %v", err)
+	}
+
+	// Snapshot + LoadFromSnapshot (1-RT).
+	if err := s.SaveSnapshot(ctx, ref, "v1", store.Snapshot{Version: 2, Data: []byte("snap2")}); err != nil {
+		t.Fatalf("SaveSnapshot: %v", err)
+	}
+	snap, ok, tail, err := s.LoadFromSnapshot(ctx, ref, "v1", 0)
+	if err != nil || !ok || snap.Version != 2 || string(snap.Data) != "snap2" || len(tail) != 1 || tail[0].Version != 3 {
+		t.Fatalf("LoadFromSnapshot = %+v, %v, %+v, %v", snap, ok, tail, err)
+	}
+
+	// Streams list.
+	streams, err := s.Streams(ctx, store.StreamFilter{Type: "cart"})
+	if err != nil || len(streams) != 1 || streams[0].Stream != ref || streams[0].Version != 3 {
+		t.Fatalf("Streams = %+v, %v", streams, err)
+	}
+
+	// Delete blocked while follower is behind.
+	if err := s.Delete(ctx, ref, []string{"p1"}); !errors.Is(err, store.ErrBehind) {
+		t.Fatalf("Delete while behind = %v, want ErrBehind", err)
+	}
+	// Advance p1 past ref's shard, then Delete succeeds.
+	n, err := s.AdvanceShard(ctx, "p1", recs[0].Shard, 10, false, func(ctx context.Context, tx store.Tx, rs []store.Record, _ *store.ProjectionVersion) error {
+		return nil
+	})
+	if err != nil || n != 3 {
+		t.Fatalf("AdvanceShard = %d, %v", n, err)
+	}
+	if err := s.Delete(ctx, ref, []string{"p1"}); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	// Appending to deleted stream fails with ErrDeleted.
+	_, err = s.Append(ctx, store.Append{
+		Writes: []store.Write{{
+			Stream:   ref,
+			Expected: 0,
+			Events:   []store.NewEvent{{Case: "created", Data: []byte("x")}},
+		}},
+	}, nil)
+	if !errors.Is(err, store.ErrDeleted) {
+		t.Fatalf("Append deleted = %v, want ErrDeleted", err)
+	}
+}
+
+func TestTwoStreamsCommandDedupAndUniques(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := postgrestest.Open(t, postgres.WithShards(8))
+
+	a := store.StreamRef{Type: "account", ID: "alice"}
+	b := store.StreamRef{Type: "account", ID: "bob"}
+
+	recs, err := s.Append(ctx, store.Append{
+		Writes: []store.Write{
+			{Stream: a, Expected: 0, Events: []store.NewEvent{{Case: "debited", Data: []byte("10")}}},
+			{Stream: b, Expected: 0, Events: []store.NewEvent{{Case: "credited", Data: []byte("10")}}},
+		},
+		Uniques: []store.UniqueOp{{
+			Namespace: "email",
+			Stream:    a,
+			Claim:     []string{"alice@example.com"},
+		}},
+		Outcome: &store.Outcome{
+			Key: "cmd-1",
+			Streams: []store.StreamVersion{
+				{Stream: a, Version: 1},
+				{Stream: b, Version: 1},
+			},
+			Command: "Transfer",
+		},
+	}, nil)
+	if err != nil || len(recs) != 2 {
+		t.Fatalf("Append 2 streams = %d, %v", len(recs), err)
+	}
+
+	// Duplicate command id rejected.
+	_, err = s.Append(ctx, store.Append{
+		Writes:  []store.Write{{Stream: a, Expected: 1, Events: []store.NewEvent{{Case: "x", Data: []byte("1")}}}},
+		Outcome: &store.Outcome{Key: "cmd-1"},
+	}, nil)
+	if !errors.Is(err, store.ErrDuplicateCommand) {
+		t.Fatalf("want ErrDuplicateCommand, got %v", err)
+	}
+	out, ok, err := s.Outcome(ctx, "cmd-1", 0)
+	if err != nil || !ok || out.Token == "" || len(out.Streams) != 2 {
+		t.Fatalf("Outcome = %+v, %v, %v", out, ok, err)
+	}
+
+	// Unique lookup and collision.
+	owner, ok, err := s.LookupUnique(ctx, "email", "alice@example.com")
+	if err != nil || !ok || owner != a {
+		t.Fatalf("LookupUnique = %v, %v, %v", owner, ok, err)
+	}
+	_, err = s.Append(ctx, store.Append{
+		Writes:  []store.Write{{Stream: b, Expected: 1, Events: []store.NewEvent{{Case: "x", Data: []byte("1")}}}},
+		Uniques: []store.UniqueOp{{Namespace: "email", Stream: b, Claim: []string{"alice@example.com"}}},
+	}, nil)
+	if !s.IsUniqueViolation(err) {
+		t.Fatalf("want unique violation, got %v", err)
+	}
+}
+
+func TestViewsIndexesAndKeysetPagination(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := postgrestest.Open(t, postgres.WithShards(4))
+
+	spec := store.ViewSpec{
+		Name:    "cart_summaries",
+		Version: 1,
+		Indexes: []store.ViewIndex{{Name: "items", Kind: store.IndexInt64}},
+	}
+	if err := s.EnsureView(ctx, spec); err != nil {
+		t.Fatalf("EnsureView: %v", err)
+	}
+
+	ref := store.StreamRef{Type: "cart", ID: "c1"}
+	_, err := s.Append(ctx, store.Append{
+		Writes: []store.Write{{Stream: ref, Expected: 0, Events: []store.NewEvent{{Case: "created", Data: []byte("1")}}}},
+		Views: []store.ViewMutation{{
+			View:    "cart_summaries",
+			Version: 1,
+			Indexes: spec.Indexes,
+			Upserts: []store.ViewRow{
+				{Key: "c1", Data: []byte("d1"), Indexes: map[string]any{"items": int64(5)}},
+				{Key: "c2", Data: []byte("d2"), Indexes: map[string]any{"items": int64(12)}},
+				{Key: "c3", Data: []byte("d3"), Indexes: map[string]any{"items": int64(5)}},
+			},
+		}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Append with views: %v", err)
+	}
+
+	data, ok, err := s.GetView(ctx, "cart_summaries", 0, "c2")
+	if err != nil || !ok || string(data) != "d2" {
+		t.Fatalf("GetView = %q, %v, %v", data, ok, err)
+	}
+
+	// Query by secondary index DESC with keyset pagination (page size 2).
+	p1, err := s.ListView(ctx, store.ViewQuery{
+		View:      "cart_summaries",
+		Index:     "items",
+		IndexKind: store.IndexInt64,
+		Desc:      true,
+		Limit:     2,
+	})
+	if err != nil || len(p1) != 2 || p1[0].Key != "c2" || p1[1].Key != "c3" {
+		t.Fatalf("ListView page 1 = %+v, %v", p1, err)
+	}
+	p2, err := s.ListView(ctx, store.ViewQuery{
+		View:      "cart_summaries",
+		Index:     "items",
+		IndexKind: store.IndexInt64,
+		Desc:      true,
+		HasAfter:  true,
+		AfterKey:  p1[1].Key,
+		AfterVal:  p1[1].Indexes["items"],
+		Limit:     2,
+	})
+	if err != nil || len(p2) != 1 || p2[0].Key != "c1" {
+		t.Fatalf("ListView page 2 = %+v, %v", p2, err)
+	}
+
+	// Blue-green version activation.
+	spec2 := store.ViewSpec{Name: "cart_summaries", Version: 2, Indexes: spec.Indexes}
+	if err := s.EnsureView(ctx, spec2); err != nil {
+		t.Fatalf("EnsureView v2: %v", err)
+	}
+	v, ok, err := s.ActiveViewVersion(ctx, "cart_summaries")
+	if err != nil || !ok || v != 1 {
+		t.Fatalf("ActiveViewVersion = %d, %v, %v", v, ok, err)
+	}
+	if err := s.ActivateView(ctx, "cart_summaries", 2); err != nil {
+		t.Fatalf("ActivateView: %v", err)
+	}
+	v, ok, err = s.ActiveViewVersion(ctx, "cart_summaries")
+	if err != nil || !ok || v != 2 {
+		t.Fatalf("ActiveViewVersion after flip = %d, %v, %v", v, ok, err)
+	}
+}
+
+func TestConcurrentShardedAppendsAndFollowers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := postgrestest.Open(t, postgres.WithShards(16))
+
+	const workers = 8
+	const perWorker = 10
+	var wg sync.WaitGroup
+	errs := make(chan error, workers*perWorker)
+	for w := range workers {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			ref := store.StreamRef{Type: "item", ID: string(rune('a' + id))}
+			for i := range perWorker {
+				_, err := s.Append(ctx, store.Append{
+					Writes: []store.Write{{
+						Stream:   ref,
+						Expected: uint64(i),
+						Events:   []store.NewEvent{{Case: "inc", Data: []byte("1")}},
+					}},
+				}, nil)
+				if err != nil {
+					errs <- err
+					return
+				}
 			}
-			// The recording waits for the row.
-			select {
-			case err := <-recorded:
-				t.Fatalf("React recorded while the position's row was locked: %v", err)
-			case <-time.After(300 * time.Millisecond):
+		}(w)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent append: %v", err)
+	}
+
+	// Verify gap-free total across shards and ReadAfter cursor pagination.
+	prog, err := s.Progress(ctx, "proj")
+	if err != nil || prog.Behind != workers*perWorker {
+		t.Fatalf("Progress = %+v, %v; want Behind=%d", prog, err, workers*perWorker)
+	}
+	var cursor store.Cursor
+	seen := 0
+	for {
+		recs, next, err := s.ReadAfter(ctx, cursor, nil, 15)
+		if err != nil {
+			t.Fatalf("ReadAfter: %v", err)
+		}
+		if len(recs) == 0 {
+			break
+		}
+		seen += len(recs)
+		cursor = next
+	}
+	if seen != workers*perWorker {
+		t.Fatalf("ReadAfter saw %d events, want %d", seen, workers*perWorker)
+	}
+
+	// Lease acquisition and release.
+	l1, ok, err := s.AcquireLease(ctx, "test-lease")
+	if err != nil || !ok {
+		t.Fatalf("AcquireLease: %v, %v", ok, err)
+	}
+	if err := l1.Release(ctx); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	// Notices listen delivers local commit immediately.
+	lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	gotEvents := make(chan struct{}, 1)
+	listening := make(chan struct{}, 1)
+	go func() {
+		_ = s.Listen(lctx, func(n coord.Notice) {
+			if n == coord.NoticeListening {
+				select {
+				case listening <- struct{}{}:
+				default:
+				}
 			}
-			reported := make(chan error, 1)
-			go func() {
-				_, _, err := a.ReportFailure(ctx, "racer", store.Failure{Name: "racer", Position: positions[1], Error: "boom"})
-				reported <- err
-			}()
-			// Time for the report to be made, if nothing makes it wait.
-			time.Sleep(300 * time.Millisecond)
-			if err := row.Rollback(); err != nil {
-				t.Fatal(err)
-			}
-			if err := <-recorded; err != nil {
-				t.Fatalf("React: %v", err)
-			}
-			if err := <-reported; err != nil {
-				t.Fatalf("ReportFailure: %v", err)
-			}
-			if ok, err := a.Reached(ctx, "racer", positions[1]); err != nil || !ok {
-				t.Fatalf("the reactor has not passed the event: %v, %v", ok, err)
-			}
-			failures, err := a.Failures(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(failures) != 0 {
-				t.Errorf("the reactor is recorded as failing (%+v) on an event it has passed", failures)
+			if n == coord.NoticeEvents {
+				select {
+				case gotEvents <- struct{}{}:
+				default:
+				}
 			}
 		})
+	}()
+	<-listening
+	_, err = s.Append(ctx, store.Append{
+		Writes: []store.Write{{
+			Stream:   store.StreamRef{Type: "item", ID: "notify"},
+			Expected: 0,
+			Events:   []store.NewEvent{{Case: "inc", Data: []byte("1")}},
+		}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Append for notice: %v", err)
+	}
+	select {
+	case <-gotEvents:
+	case <-lctx.Done():
+		t.Fatal("did not receive NoticeEvents")
+	}
+}
+
+func TestWorkerMembershipExpiresAndMigratesExistingSchema(t *testing.T) {
+	t.Parallel()
+	pool := postgrestest.Pool(t, 8)
+	s := postgres.New(pool)
+	if err := s.Migrate(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	// Model the previous metadata version without relying on a second schema copy.
+	if _, err := pool.Exec(t.Context(), `DROP TABLE urdr_workers; UPDATE urdr_meta SET value='1' WHERE key='schema_version'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Migrate(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.HeartbeatWorker(t.Context(), "v", store.Worker{ID: "expired"}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), `UPDATE urdr_workers SET expires_at=now()-interval '1 second'`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.HeartbeatWorker(t.Context(), "v", store.Worker{ID: "live"}, time.Minute)
+	if err != nil || len(got) != 1 || got[0].ID != "live" {
+		t.Fatalf("members=%v,%v", got, err)
+	}
+	var count int
+	if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM urdr_workers`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("expired rows retained: %d", count)
+	}
+}
+
+func TestReadAfterDoesNotSkipWhenTimestampsReverseWithinShard(t *testing.T) {
+	t.Parallel()
+	pool := postgrestest.Pool(t, 8)
+	s := postgres.New(pool, postgres.WithShards(1))
+	if err := s.Migrate(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a", "b"} {
+		_, err := s.Append(t.Context(), store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "test", ID: id}, Events: []store.NewEvent{{Case: "added", Data: []byte("{}")}}}}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Concurrent callers capture wall times before serialization; a later seq
+	// can therefore carry an earlier timestamp, even on one database node.
+	if _, err := pool.Exec(t.Context(), `UPDATE urdr_events SET recorded_at=now()-interval '1 hour' WHERE seq=2`); err != nil {
+		t.Fatal(err)
+	}
+	records, _, err := s.ReadAfter(t.Context(), nil, nil, 2)
+	if err != nil || len(records) != 2 || records[0].Seq != 1 || records[1].Seq != 2 {
+		t.Fatalf("page = %v,%v; want sequences 1,2", records, err)
+	}
+}
+
+// Fresh concurrent deployments must serialize DDL, not race pg_catalog inserts.
+func TestConcurrentFreshMigration(t *testing.T) {
+	pool := postgrestest.Pool(t, 16)
+	start := make(chan struct{})
+	results := make(chan error, 8)
+	for range 8 {
+		go func() {
+			<-start
+			results <- postgres.New(pool).Migrate(t.Context(), nil)
+		}()
+	}
+	close(start)
+	for range 8 {
+		if err := <-results; err != nil {
+			t.Errorf("concurrent migration: %v", err)
+		}
+	}
+}
+
+func TestRoutingAssignmentsSurviveConcurrentCandidatesAndReopen(t *testing.T) {
+	s := postgrestest.Open(t)
+	results := make(chan string, 16)
+	for i := range 16 {
+		go func() {
+			candidate := "a"
+			if i%2 == 1 {
+				candidate = "b"
+			}
+			owner, err := s.ResolveRoute(t.Context(), "orders", "customer", candidate)
+			if err != nil {
+				t.Error(err)
+			}
+			results <- owner
+		}()
+	}
+	first := <-results
+	for range 15 {
+		if got := <-results; got != first {
+			t.Errorf("owners disagree: %q vs %q", first, got)
+		}
+	}
+	reopened := postgres.New(postgres.Pool(s))
+	got, err := reopened.ResolveRoute(t.Context(), "orders", "customer", "new-cell")
+	if err != nil || got != first {
+		t.Fatalf("reopen changed owner: %q %v", got, err)
+	}
+	other, err := s.ResolveRoute(t.Context(), "payments", "customer", "payment-cell")
+	if err != nil || other != "payment-cell" {
+		t.Fatalf("domains share assignment: %q %v", other, err)
 	}
 }

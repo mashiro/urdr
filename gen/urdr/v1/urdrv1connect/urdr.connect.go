@@ -40,9 +40,9 @@ var (
 
 // EventServiceClient is a client for the urdr.v1.EventService service.
 type EventServiceClient interface {
-	// Sends every event after the position, then each new one as it is
-	// stored. A subscriber keeps the position of the last event it handled
-	// and subscribes after it to resume.
+	// Sends every event after cursor, then each new one as it is stored.
+	// A subscriber keeps the cursor from the last response and passes it
+	// back to resume.
 	Subscribe(context.Context, *v1.SubscribeRequest) (EventServiceSubscribeClientStream, error)
 }
 
@@ -74,9 +74,9 @@ func (s EventServiceSubscribeClientStream) Close() error {
 
 // EventServiceHandler is an implementation of the urdr.v1.EventService service.
 type EventServiceHandler interface {
-	// Sends every event after the position, then each new one as it is
-	// stored. A subscriber keeps the position of the last event it handled
-	// and subscribes after it to resume.
+	// Sends every event after cursor, then each new one as it is stored.
+	// A subscriber keeps the cursor from the last response and passes it
+	// back to resume.
 	Subscribe(context.Context, *v1.SubscribeRequest, EventServiceSubscribeServerStream) error
 }
 

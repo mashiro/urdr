@@ -9,6 +9,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/store"
 )
 
 func TestADeletedStreamIsGoneForGood(t *testing.T) {
@@ -27,7 +28,7 @@ func TestADeletedStreamIsGoneForGood(t *testing.T) {
 	// The ledger has not seen the events yet.
 	wantCode(t, f.accounts.Delete(ctx, "1"), connect.CodeFailedPrecondition)
 	run(t, f.app)
-	if err := ledger.Await(ctx, last.Position); err != nil {
+	if err := ledger.Await(ctx, last.Token); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.accounts.Delete(ctx, "1"); err != nil {
@@ -44,7 +45,7 @@ func TestADeletedStreamIsGoneForGood(t *testing.T) {
 		t.Errorf("account 2's history = %v, want its deposit", history.Events)
 	}
 	var snapshots int
-	if err := f.db.QueryRow(`SELECT count(*) FROM urdr_snapshots WHERE stream_id = '1'`).Scan(&snapshots); err != nil {
+	if err := f.db.QueryRow(ctx, `SELECT count(*) FROM urdr_snapshots WHERE stream_id = '1'`).Scan(&snapshots); err != nil {
 		t.Fatal(err)
 	}
 	if snapshots != 0 {
@@ -68,11 +69,15 @@ func TestRetryingASkippedEventOfADeletedStreamClearsIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor passes the event", func() bool { return passed(t, f.db, "skipper", res.Position) })
+	eventually(t, "the reactor passes the event", func() bool { return passed(t, f.db, "skipper", res.Token) })
 	if err := f.accounts.Delete(ctx, "1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := skipper.Retry(ctx, res.Position); err != nil {
+	key, err := store.ParseEventKey(res.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := skipper.Retry(ctx, key); err != nil {
 		t.Fatalf("Retry = %v, want the entry cleared", err)
 	}
 	if skipped, err := skipper.Skipped(ctx); err != nil || len(skipped) != 0 {
@@ -111,7 +116,7 @@ func TestSeveralEventsAtOnceToADeletedStreamAreRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(history.Events) != 2 || history.Events[0].Version != 1 || history.Events[1].Version != 2 ||
-		history.Events[0].Position >= history.Events[1].Position {
+		history.Events[0].Key.Shard != history.Events[1].Key.Shard || history.Events[0].Key.Seq >= history.Events[1].Key.Seq {
 		t.Errorf("history = %v, want versions 1 and 2 in order", history.Events)
 	}
 	if err := accounts.Delete(ctx, "1"); err != nil {

@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"sync"
@@ -34,7 +33,7 @@ func TestAPlainErrorFromAHandlerIsNotRecordedUnderTheCommandID(t *testing.T) {
 				return nil, cause
 			}
 			return nil, nil
-		}, urdr.WithCommandID((*testv1.NoopRequest).GetCommandId))
+		}, urdr.WithCommandID((*testv1.NoopRequest).GetCommandId, (*testv1.NoopRequest).SetCommandId))
 	req := testv1.NoopRequest_builder{AccountId: "1", CommandId: "k"}.Build()
 
 	_, err := flaky.Execute(ctx, req)
@@ -55,7 +54,7 @@ func TestAPlainErrorFromAHandlerIsNotRecordedUnderTheCommandID(t *testing.T) {
 // while down holds.
 type rates struct{ down atomic.Bool }
 
-func (r *rates) project(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+func (r *rates) project(ctx context.Context, tx store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
 	if r.down.Load() && e.Event.GetDeposited().GetAmount() == 13 {
 		return outage
 	}
@@ -77,19 +76,19 @@ func TestAProjectionRetriesAnUnavailableEventUntilItPasses(t *testing.T) {
 	failing := deposits(t, f, 13)
 	last := deposits(t, f, 2)
 	eventually(t, "the failure is recorded", func() bool { return projection(t, f.app, "ledger").Err != nil })
-	if p := projection(t, f.app, "ledger"); p.Stopped || p.Failing != failing.Position {
-		t.Errorf("progress = %+v, want retrying the event at %d", p, failing.Position)
+	if p := projection(t, f.app, "ledger"); p.Stopped || p.Failing.String() != localToken(failing.Token) {
+		t.Errorf("progress = %+v, want retrying the event at %s", p, failing.Token)
 	}
 	if ledger.Err() != nil {
 		t.Errorf("Err = %v, want none: the projection did not stop", ledger.Err())
 	}
 	// The events before the failing one are applied while it retries.
-	if err := ledger.Await(ctx, before.Position); err != nil {
+	if err := ledger.Await(ctx, before.Token); err != nil {
 		t.Fatal(err)
 	}
 
 	r.down.Store(false)
-	if err := ledger.Await(ctx, last.Position); err != nil {
+	if err := ledger.Await(ctx, last.Token); err != nil {
 		t.Fatal(err)
 	}
 	if p := projection(t, f.app, "ledger"); p.Err != nil {
@@ -112,23 +111,27 @@ func TestARetryingProjectionSkipsTheEventItFailsOn(t *testing.T) {
 	deposits(t, f, 1)
 	failing := deposits(t, f, 13)
 	last := deposits(t, f, 2)
-	eventually(t, "the failure is recorded", func() bool { return projection(t, f.app, "ledger").Failing == failing.Position })
-	if _, err := client.SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: "ledger", Position: failing.Position}.Build()); err != nil {
+	failingKey, err := store.ParseEventKey(failing.Token)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.Await(ctx, last.Position); err != nil {
+	eventually(t, "the failure is recorded", func() bool { return projection(t, f.app, "ledger").Failing == failingKey })
+	if _, err := client.SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: "ledger", EventKey: failing.Token}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Await(ctx, last.Token); err != nil {
 		t.Fatal(err)
 	}
 	skipped, err := ledger.Skipped(ctx)
-	if err != nil || len(skipped) != 1 || skipped[0].Position != failing.Position {
-		t.Fatalf("skipped = %+v, %v; want the event at %d", skipped, err, failing.Position)
+	if err != nil || len(skipped) != 1 || skipped[0].Key != failingKey {
+		t.Fatalf("skipped = %+v, %v; want the event at %s", skipped, err, failing.Token)
 	}
 	r.down.Store(false)
-	if err := ledger.Retry(ctx, failing.Position); err != nil {
+	if err := ledger.Retry(ctx, failingKey); err != nil {
 		t.Fatal(err)
 	}
 	var n int
-	if err := f.db.QueryRowContext(ctx, `SELECT count(*) FROM ledger`).Scan(&n); err != nil || n != 3 {
+	if err := f.db.QueryRow(ctx, `SELECT count(*) FROM ledger`).Scan(&n); err != nil || n != 3 {
 		t.Errorf("ledger rows = %d, %v; want every deposit", n, err)
 	}
 }
@@ -183,25 +186,29 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 	if _, err := f.deposit.Execute(ctx, depositReq("next", 1)); err != nil {
 		t.Fatal(err)
 	}
+	stuckKey, err := store.ParseEventKey(stuck.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
 	eventually(t, "the reaction fails", func() bool { return mail.Err() != nil })
-	wantCode(t, mail.SkipFailed(ctx, stuck.Position+1), connect.CodeFailedPrecondition)
-	if err := mail.SkipFailed(ctx, stuck.Position); err != nil {
+	wantCode(t, mail.SkipFailed(ctx, store.EventKey{Shard: stuckKey.Shard, Seq: stuckKey.Seq + 1}), connect.CodeFailedPrecondition)
+	if err := mail.SkipFailed(ctx, stuckKey); err != nil {
 		t.Fatal(err)
 	}
 	// It goes on at once, without waiting out its backoff.
 	eventually(t, "the next event is reacted to", func() bool { return s.reacted("next") })
 	skipped, err := mail.Skipped(ctx)
-	if err != nil || len(skipped) != 1 || skipped[0].Position != stuck.Position || skipped[0].Error == "" {
+	if err != nil || len(skipped) != 1 || skipped[0].Key != stuckKey || skipped[0].Error == "" {
 		t.Fatalf("skipped = %+v, %v; want the stuck event with its error", skipped, err)
 	}
 	rs, err := f.another().Requests(ctx, store.RequestFilter{})
-	if err != nil || len(rs) != 1 || rs[0].Kind != store.RequestSkipFailed || rs[0].Name != "mail" || rs[0].Position != stuck.Position {
+	if err != nil || len(rs) != 1 || rs[0].Kind != store.RequestSkipFailed || rs[0].Name != "mail" || rs[0].Key != stuckKey {
 		t.Errorf("requests = %+v, %v; want the skip", rs, err)
 	}
-	wantCode(t, mail.SkipFailed(ctx, 0), connect.CodeFailedPrecondition)
+	wantCode(t, mail.SkipFailed(ctx, store.EventKey{}), connect.CodeFailedPrecondition)
 
 	s.stuck.Store(false)
-	if err := mail.Retry(ctx, stuck.Position); err != nil {
+	if err := mail.Retry(ctx, stuckKey); err != nil {
 		t.Fatal(err)
 	}
 	if !s.reacted("stuck") {
@@ -211,8 +218,8 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 
 func TestAReactorGivesUpOnAnEventAfterAWhile(t *testing.T) {
 	t.Parallel()
+	f := newSingleShardFixture(t)
 	ctx := awaitCtx(t)
-	f := newFixture(t)
 	s := &stuckReactor{}
 	s.stuck.Store(true)
 	mail := urdr.NewReactor(f.app, "mail", urdr.WithGiveUpAfter(300*time.Millisecond))
@@ -225,6 +232,10 @@ func TestAReactorGivesUpOnAnEventAfterAWhile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	stuckKey, err := store.ParseEventKey(stuck.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.deposit.Execute(ctx, depositReq("next", 1)); err != nil {
 		t.Fatal(err)
 	}
@@ -233,11 +244,11 @@ func TestAReactorGivesUpOnAnEventAfterAWhile(t *testing.T) {
 		t.Errorf("gave up after %v, want 300ms", since)
 	}
 	skipped, err := mail.Skipped(ctx)
-	if err != nil || len(skipped) != 1 || skipped[0].Position != stuck.Position || skipped[0].Error == "" {
+	if err != nil || len(skipped) != 1 || skipped[0].Key != stuckKey || skipped[0].Error == "" {
 		t.Fatalf("skipped = %+v, %v; want the stuck event with its error", skipped, err)
 	}
 	rs, err := f.another().Requests(ctx, store.RequestFilter{})
-	if err != nil || len(rs) != 1 || rs[0].Kind != store.RequestSkipFailed || rs[0].Actor != "urdr" || rs[0].Position != stuck.Position {
+	if err != nil || len(rs) != 1 || rs[0].Kind != store.RequestSkipFailed || rs[0].Actor != "urdr" || rs[0].Key != stuckKey {
 		t.Errorf("requests = %+v, %v; want the skip by urdr", rs, err)
 	}
 	// Err clears once the run with the next event is recorded, which can be
@@ -245,7 +256,7 @@ func TestAReactorGivesUpOnAnEventAfterAWhile(t *testing.T) {
 	eventually(t, "Err is nil once it went on", func() bool { return mail.Err() == nil })
 
 	s.stuck.Store(false)
-	if err := mail.Retry(ctx, stuck.Position); err != nil {
+	if err := mail.Retry(ctx, stuckKey); err != nil {
 		t.Fatal(err)
 	}
 	if !s.reacted("stuck") {
@@ -321,7 +332,7 @@ func TestSkipFailedEventSkipsTheEventAReactorPartitionFailsOn(t *testing.T) {
 	f := newFixtureOn(t, partitioned)
 	s := &stuckReactor{}
 	s.stuck.Store(true)
-	mail := urdr.NewReactor(f.app, "mail", urdr.WithPartitions(2))
+	mail := urdr.NewReactor(f.app, "mail", urdr.WithWorkers(2))
 	urdr.React(mail, f.accounts, s.react)
 	f.migrate(t)
 	run(t, f.app)
@@ -331,22 +342,24 @@ func TestSkipFailedEventSkipsTheEventAReactorPartitionFailsOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	stuckKey, err := store.ParseEventKey(stuck.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var failing *urdrv1.Progress
-	eventually(t, "the partition's failure is recorded", func() bool {
+	eventually(t, "the failure is recorded", func() bool {
 		status, err := client.GetStatus(ctx, &urdrv1.GetStatusRequest{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, p := range status.GetReactors() {
-			if p.GetFailing() == stuck.Position {
+			if p.GetFailing() == localToken(stuck.Token) {
 				failing = p
 			}
 		}
 		return failing != nil
 	})
-	_, err = client.SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: "mail", Position: stuck.Position}.Build())
-	wantCode(t, err, connect.CodeNotFound) // a partitioned reactor's partitions are named
-	if _, err := client.SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: failing.GetName(), Position: stuck.Position}.Build()); err != nil {
+	if _, err := client.SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: failing.GetName(), EventKey: stuck.Token}.Build()); err != nil {
 		t.Fatal(err)
 	}
 	// The stuck stream's later events are reacted to.
@@ -356,7 +369,7 @@ func TestSkipFailedEventSkipsTheEventAReactorPartitionFailsOn(t *testing.T) {
 	s.stuck.Store(false)
 	eventually(t, "the stream's next event is reacted to", func() bool { return s.reacted("stuck") })
 	skipped, err := mail.Skipped(ctx)
-	if err != nil || len(skipped) != 1 || skipped[0].Position != stuck.Position {
+	if err != nil || len(skipped) != 1 || skipped[0].Key != stuckKey {
 		t.Errorf("skipped = %+v, %v; want the stuck event under the reactor's name", skipped, err)
 	}
 	_, err = client.SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: failing.GetName()}.Build())

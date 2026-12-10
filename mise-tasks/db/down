@@ -2,4 +2,4 @@
 #MISE description="Removes the PostgreSQL container for benchmarks, load tests and crash tests"
 set -euo pipefail
 cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
-URDR_POSTGRES_PORT=55432 docker compose -p urdr-dev down --volumes
+URDR_POSTGRES_PORT=55432 docker compose -p urdr-postgres-dev down --volumes

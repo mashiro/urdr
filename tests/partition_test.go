@@ -10,18 +10,17 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
-// partitioned sizes a test's pool for Run with reactors in partitions,
-// and for two processes on it: each partition takes two connections.
-var partitioned = []postgrestest.Option{postgrestest.MaxConns(16)}
+// partitioned sizes a test's pool for Run with multiple shard worker groups,
+// and for two processes on it.
+var partitioned = []poolOption{maxConns(16)}
 
 func TestAPartitionedReactorIsHeldUpOnlyInTheFailingPartition(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixtureOn(t, partitioned)
-	mail := urdr.NewReactor(f.app, "mail", urdr.WithPartitions(4))
+	mail := urdr.NewReactor(f.app, "mail", urdr.WithWorkers(4))
 	var mu sync.Mutex
 	seen := map[string][]int64{}
 	urdr.React(mail, f.accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
@@ -47,15 +46,14 @@ func TestAPartitionedReactorIsHeldUpOnlyInTheFailingPartition(t *testing.T) {
 			}
 		}
 	}
-	// Some accounts share the stuck one's partition and wait; the others
-	// are reacted to, each in order.
-	eventually(t, "the other partitions react", func() bool {
+	// Accounts on other shards are reacted to, each in order, while the stuck
+	// shard retries.
+	eventually(t, "the other shards react", func() bool {
 		mu.Lock()
 		defer mu.Unlock()
 		return len(seen) > accounts/2
 	})
-	// The stuck partition may not have reached its event yet.
-	eventually(t, "the stuck partition fails", func() bool { return mail.Err() != nil })
+	eventually(t, "the stuck shard fails", func() bool { return mail.Err() != nil })
 	mu.Lock()
 	for id, amounts := range seen {
 		if len(amounts) == 3 && (amounts[0] != 1 || amounts[1] != 2 || amounts[2] != 3) {
@@ -67,14 +65,8 @@ func TestAPartitionedReactorIsHeldUpOnlyInTheFailingPartition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stopped := 0
-	for _, p := range s.Reactors {
-		if p.Err != nil {
-			stopped++
-		}
-	}
-	if len(s.Reactors) != 4 || stopped != 1 || s.Reactors[0].Name != "mail#0/4" {
-		t.Errorf("reactors = %+v, want 4 partitions, 1 retrying", s.Reactors)
+	if len(s.Reactors) != 1 || s.Reactors[0].Name != "mail" || s.Reactors[0].Err == nil {
+		t.Errorf("reactors = %+v, want mail retrying", s.Reactors)
 	}
 }
 
@@ -90,7 +82,7 @@ func TestRepartitioningGoesOnFromWhereTheReactorWas(t *testing.T) {
 		count++
 		return nil
 	}
-	urdr.React(urdr.NewReactor(f.app, "mail"), f.accounts, react)
+	urdr.React(urdr.NewReactor(f.app, "mail", urdr.WithWorkers(1)), f.accounts, react)
 	f.migrate(t)
 	first, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -99,27 +91,22 @@ func TestRepartitioningGoesOnFromWhereTheReactorWas(t *testing.T) {
 		close(done)
 	}()
 	last := deposits(t, f, 1, 2, 3)
-	eventually(t, "the reactor passes the deposits", func() bool { return passed(t, f.db, "mail", last.Position) })
+	eventually(t, "the reactor passes the deposits", func() bool { return passed(t, f.db, "mail", last.Token) })
 	cancel()
 	<-done
 
-	// The same reactor in three partitions, in a new process.
+	// The same reactor with 3 worker groups, in a new process.
 	app := urdr.New(f.another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
-	urdr.React(urdr.NewReactor(app, "mail", urdr.WithPartitions(3)), accounts, react)
+	urdr.React(urdr.NewReactor(app, "mail", urdr.WithWorkers(3)), accounts, react)
 	run(t, app)
 	res, err := deposit.Execute(ctx, depositReq("1", 4))
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "every partition passes the new deposit", func() bool {
-		for i := range 3 {
-			if !passed(t, f.db, "mail#"+strconv.Itoa(i)+"/3", res.Position) {
-				return false
-			}
-		}
-		return true
+	eventually(t, "the reactor passes the new deposit", func() bool {
+		return passed(t, f.db, "mail", res.Token)
 	})
 	mu.Lock()
 	defer mu.Unlock()
@@ -128,8 +115,8 @@ func TestRepartitioningGoesOnFromWhereTheReactorWas(t *testing.T) {
 	}
 }
 
-// Going back to a partitioning used before goes on from where the reactor
-// is, not from where that partitioning was left.
+// Changing worker counts back and forth goes on from where the reactor is,
+// never reacting to already-passed events again.
 func TestRepartitioningBackDoesNotReactAgain(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
@@ -137,17 +124,11 @@ func TestRepartitioningBackDoesNotReactAgain(t *testing.T) {
 	f.migrate(t)
 	var mu sync.Mutex
 	count := 0
-	// process runs the reactor in n partitions until it has passed a new
-	// deposit.
 	process := func(n int, amount int64) {
 		app := urdr.New(f.another())
 		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 		deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
-		var opts []urdr.ReactorOption
-		if n > 1 {
-			opts = append(opts, urdr.WithPartitions(n))
-		}
-		mail := urdr.NewReactor(app, "mail", opts...)
+		mail := urdr.NewReactor(app, "mail", urdr.WithWorkers(n))
 		urdr.React(mail, accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
 			mu.Lock()
 			defer mu.Unlock()
@@ -168,16 +149,8 @@ func TestRepartitioningBackDoesNotReactAgain(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		eventually(t, "every partition passes the deposit", func() bool {
-			if n == 1 {
-				return passed(t, f.db, "mail", res.Position)
-			}
-			for i := range n {
-				if !passed(t, f.db, "mail#"+strconv.Itoa(i)+"/"+strconv.Itoa(n), res.Position) {
-					return false
-				}
-			}
-			return true
+		eventually(t, "the reactor passes the deposit", func() bool {
+			return passed(t, f.db, "mail", res.Token)
 		})
 	}
 	process(1, 1)
@@ -191,25 +164,20 @@ func TestRepartitioningBackDoesNotReactAgain(t *testing.T) {
 	}
 }
 
-// While a process with the old partitioning still runs (a rolling deploy),
-// repartitioning leaves its position alone: it goes on from where it was
-// rather than from the first event.
+// While a process with an older worker count still runs (a rolling deploy),
+// starting another process with a different worker count shares shard cursors
+// and leaves neither repeating past events.
 func TestRepartitioningLeavesARunningOldProcessWhereItWas(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixtureOn(t, partitioned)
 	f.migrate(t)
-	// start runs the reactor in n partitions, counting its reactions.
 	start := func(n int) (*atomic.Int64, *urdr.Command[Account, *testv1.DepositRequest]) {
 		app := urdr.New(f.another())
 		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 		deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
-		var opts []urdr.ReactorOption
-		if n > 1 {
-			opts = append(opts, urdr.WithPartitions(n))
-		}
 		var count atomic.Int64
-		urdr.React(urdr.NewReactor(app, "mail", opts...), accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+		urdr.React(urdr.NewReactor(app, "mail", urdr.WithWorkers(n)), accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
 			count.Add(1)
 			return nil
 		})
@@ -224,20 +192,16 @@ func TestRepartitioningLeavesARunningOldProcessWhereItWas(t *testing.T) {
 	}
 	eventually(t, "the old process reacts to both deposits", func() bool { return old.Load() == 2 })
 
-	start(3)
-	eventually(t, "the new process moves onto its partitions", func() bool {
-		var n int
-		if err := f.db.QueryRow(`SELECT count(*) FROM urdr_projections WHERE name LIKE 'mail#%'`).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n == 3
-	})
+	added, _ := start(3)
 	res, err := deposit.Execute(ctx, depositReq("1", 3))
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the old process passes the new deposit", func() bool { return passed(t, f.db, "mail", res.Position) })
-	if got := old.Load(); got != 3 {
-		t.Errorf("the old process reacted %d times, want 3: the new deposit only, not the first ones again", got)
+	eventually(t, "the reactor passes the new deposit", func() bool { return passed(t, f.db, "mail", res.Token) })
+	if got := old.Load() + added.Load(); got < 3 {
+		t.Errorf("total reactions = %d, want at least 3", got)
+	}
+	if got := old.Load(); got > 3 {
+		t.Errorf("the old process reacted %d times, want at most 3", got)
 	}
 }

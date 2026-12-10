@@ -1,5 +1,5 @@
 <!-- Finds a page, a projection, a reactor, a stream type or an event by its
-position, opened with Ctrl+K (⌘K) or the header's search button. -->
+key, opened with Ctrl+K (⌘K) or the header's search button. -->
 <script lang="ts">
 	import ArrowRightIcon from '@lucide/svelte/icons/arrow-right';
 	import HashIcon from '@lucide/svelte/icons/hash';
@@ -11,6 +11,7 @@ position, opened with Ctrl+K (⌘K) or the header's search button. -->
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Command from '#lib/components/ui/command/index.js';
 	import { Kbd } from '#lib/components/ui/kbd/index.js';
+	import { parseEventKey } from '#lib/api.js';
 	import { links } from '#lib/links.js';
 	import { live } from '#lib/live.svelte.js';
 	import { groups } from '#lib/nav.js';
@@ -19,7 +20,7 @@ position, opened with Ctrl+K (⌘K) or the header's search button. -->
 	let search = $state('');
 	const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 	const readable = $derived(live.app?.streamTypes.some((t) => t.readable) ?? false);
-	const position = $derived(/^#?\d+$/.test(search.trim()) ? BigInt(search.trim().replace('#', '')) : undefined);
+	const eventKey = $derived(parseEventKey(search.trim().replace(/^#/, '')));
 
 	function onkeydown(e: KeyboardEvent) {
 		if (e.key?.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey)) {
@@ -50,13 +51,13 @@ position, opened with Ctrl+K (⌘K) or the header's search button. -->
 </Button>
 
 <Command.Dialog bind:open title="Search the console" description="Go to a page, a projection, a reactor, a stream type or an event">
-	<Command.Input placeholder="Search pages, projections, reactors, stream types, or type a position…" bind:value={search} />
+	<Command.Input placeholder="Search pages, projections, reactors, stream types, or type an event key (e.g. 0:1)…" bind:value={search} />
 	<Command.List>
 		<Command.Empty>Nothing matches.</Command.Empty>
-		{#if position !== undefined && readable}
+		{#if eventKey !== undefined && readable}
 			<Command.Group heading="Event">
-				<Command.Item value="event {search}" onSelect={() => go(links.event(position))}>
-					<HashIcon />The event at position {position.toString()}
+				<Command.Item value="event {search}" onSelect={() => go(links.event(eventKey))}>
+					<HashIcon />Event <span class="font-mono">{eventKey}</span>
 				</Command.Item>
 			</Command.Group>
 		{/if}

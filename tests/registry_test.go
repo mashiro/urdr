@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"net/http/httptest"
 	"slices"
 	"testing"
@@ -23,9 +22,9 @@ func TestRunRecordsWhatTheAppRegistered(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixtureOn(t, partitioned)
-	ledger := urdr.NewBackground(f.app, "ledger", urdr.WithReset(func(ctx context.Context, tx *sql.Tx) error { return nil }))
+	ledger := urdr.NewBackground(f.app, "ledger", urdr.WithReset(func(ctx context.Context, tx store.Tx) error { return nil }))
 	urdr.On(ledger, f.accounts, projectLedger)
-	bonus := urdr.NewReactor(f.app, "bonus", urdr.WithPartitions(2))
+	bonus := urdr.NewReactor(f.app, "bonus", urdr.WithWorkers(2))
 	urdr.React(bonus, f.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error { return nil })
 	f.migrate(t, ledgerTable)
 	s := f.another()
@@ -74,9 +73,9 @@ func TestRunRecordsWhatTheAppRegistered(t *testing.T) {
 		t.Errorf("ledger = %v, %v; want a background projection of account that can be rebuilt", &p, err)
 	}
 	var r urdrv1.Reactor
-	if err := proto.Unmarshal(data[key{store.KindReactor, "bonus"}], &r); err != nil || r.GetPartitions() != 2 ||
+	if err := proto.Unmarshal(data[key{store.KindReactor, "bonus"}], &r); err != nil || r.GetWorkers() != 2 ||
 		!slices.Equal(r.GetStreamTypes(), []string{"account"}) {
-		t.Errorf("bonus = %v, %v; want 2 partitions reacting to account", &r, err)
+		t.Errorf("bonus = %v, %v; want 2 workers reacting to account", &r, err)
 	}
 	var st urdrv1.StreamType
 	if err := proto.Unmarshal(data[key{store.KindStreamType, "account"}], &st); err != nil ||

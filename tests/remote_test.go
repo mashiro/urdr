@@ -1,0 +1,219 @@
+package urdr_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect/v2"
+	"github.com/mashiro/urdr"
+	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/urdrtest"
+)
+
+func TestRemoteCommandRetriesLostReplyWithoutRepeatingWrite(t *testing.T) {
+	for _, timeout := range []bool{false, true} {
+		t.Run(fmt.Sprintf("timeout=%v", timeout), func(t *testing.T) {
+			source, destination := newFixture(t), newFixture(t)
+			destination.migrate(t)
+			respond := testv1.RespondAccountServiceDeposit(destination.deposit)
+			var calls atomic.Int32
+			var firstID string
+			remote := urdr.NewRemoteCommand("ledger.deposit", func(ctx context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
+				res, err := respond(ctx, req)
+				if calls.Add(1) == 1 {
+					firstID = req.GetCommandId()
+					if err != nil {
+						return nil, err
+					}
+					if timeout {
+						<-ctx.Done()
+						return nil, ctx.Err()
+					}
+					return nil, connect.NewError(connect.CodeUnavailable, "response lost after commit")
+				}
+				if req.GetCommandId() != firstID {
+					return nil, errors.New("retry changed identity")
+				}
+				return res, err
+			}, (*testv1.DepositRequest).SetCommandId, urdr.WithRemoteTimeout(100*time.Millisecond))
+			r := urdr.NewReactor(source.app, "replicate")
+			urdr.ReactTo(r, source.accounts, (*testv1.AccountEvent).GetDeposited,
+				func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
+					req := depositReq(re.ID, d.GetAmount())
+					_, rejected, err := remote.Send(ctx, re, "deposit", req)
+					if req.GetCommandId() != "" {
+						return errors.New("mutated caller's request")
+					}
+					if rejected != nil {
+						return rejected
+					}
+					return err
+				})
+			source.migrate(t)
+			urdrtest.Run(t, source.app)
+			if _, err := source.deposit.Execute(t.Context(), depositReq("1", 10)); err != nil {
+				t.Fatal(err)
+			}
+			urdrtest.Settle(t, source.app)
+			if calls.Load() != 2 {
+				t.Fatalf("calls = %d, want 2", calls.Load())
+			}
+			if n := countEvents(t, destination.db); n != 1 {
+				t.Fatalf("destination events = %d", n)
+			}
+		})
+	}
+}
+
+func TestRemoteCommandSeparatesBusinessRejection(t *testing.T) {
+	source, destination := newFixture(t), newFixture(t)
+	destination.migrate(t)
+	remote := urdr.NewRemoteCommand("ledger.withdraw", testv1.RespondAccountServiceWithdraw(destination.withdraw), (*testv1.WithdrawRequest).SetCommandId)
+	var rejected atomic.Int32
+	r := urdr.NewReactor(source.app, "reserve")
+	urdr.ReactTo(r, source.accounts, (*testv1.AccountEvent).GetDeposited,
+		func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
+			_, decision, err := remote.Send(ctx, re, "reserve", withdrawReq(re.ID, d.GetAmount()))
+			if err != nil {
+				return err
+			}
+			if decision == nil || decision.Code() != connect.CodeFailedPrecondition {
+				return errors.New("missing business rejection")
+			}
+			rejected.Add(1)
+			return nil
+		})
+	source.migrate(t)
+	urdrtest.Run(t, source.app)
+	if _, err := source.deposit.Execute(t.Context(), depositReq("1", 10)); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, source.app)
+	if rejected.Load() != 1 {
+		t.Fatalf("rejections = %d", rejected.Load())
+	}
+	if n := countEvents(t, destination.db); n != 0 {
+		t.Fatalf("destination events = %d", n)
+	}
+}
+
+func TestRemoteCommandRestartsAfterDelivery(t *testing.T) {
+	source, destination := newFixture(t), newFixture(t)
+	destination.migrate(t)
+	var calls atomic.Int32
+	remote := testv1.NewAccountServiceDepositRemote(func(ctx context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
+		calls.Add(1)
+		return testv1.RespondAccountServiceDeposit(destination.deposit)(ctx, req)
+	})
+	delivered := make(chan struct{})
+	urdr.ReactTo(urdr.NewReactor(source.app, "transfer"), source.accounts, (*testv1.AccountEvent).GetDeposited,
+		func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
+			_, decision, err := remote.Send(ctx, re, "credit", depositReq(re.ID, d.GetAmount()))
+			if err != nil {
+				return err
+			}
+			if decision != nil {
+				return decision
+			}
+			close(delivered)
+			<-ctx.Done()
+			return ctx.Err()
+		})
+	source.migrate(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { source.app.Run(ctx); close(done) }()
+	if _, err := source.deposit.Execute(t.Context(), depositReq("1", 10)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-delivered:
+	case <-t.Context().Done():
+		t.Fatal("delivery did not complete")
+	}
+	cancel()
+	<-done
+	app := urdr.New(source.another())
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	urdr.ReactTo(urdr.NewReactor(app, "transfer"), accounts, (*testv1.AccountEvent).GetDeposited,
+		func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
+			_, decision, err := remote.Send(ctx, re, "credit", depositReq(re.ID, d.GetAmount()))
+			if decision != nil {
+				return decision
+			}
+			return err
+		})
+	urdrtest.Run(t, app)
+	urdrtest.Settle(t, app)
+	if calls.Load() != 1 || countEvents(t, destination.db) != 1 {
+		t.Fatalf("delivery repeated after restart: calls=%d", calls.Load())
+	}
+}
+
+func TestNamedRemoteEffectsSeparateReactorsAndRejectChangedPayload(t *testing.T) {
+	source, destination := newFixture(t), newFixture(t)
+	destination.migrate(t)
+	var calls, changed atomic.Int32
+	remote := testv1.NewAccountServiceDepositRemote(func(ctx context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
+		calls.Add(1)
+		return testv1.RespondAccountServiceDeposit(destination.deposit)(ctx, req)
+	})
+	for _, name := range []string{"one", "two"} {
+		urdr.ReactTo(urdr.NewReactor(source.app, name), source.accounts, (*testv1.AccountEvent).GetDeposited,
+			func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
+				_, decision, err := remote.Send(ctx, re, "credit", depositReq(re.ID, d.GetAmount()))
+				if err != nil {
+					return err
+				}
+				if decision != nil {
+					return decision
+				}
+				_, decision, err = remote.Send(ctx, re, "credit", depositReq(re.ID, d.GetAmount()+1))
+				if err == nil || decision != nil || connect.CodeOf(err) != connect.CodeFailedPrecondition {
+					return errors.New("changed request was not rejected before delivery")
+				}
+				changed.Add(1)
+				return nil
+			})
+	}
+	source.migrate(t)
+	urdrtest.Run(t, source.app)
+	if _, err := source.deposit.Execute(t.Context(), depositReq("1", 10)); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, source.app)
+	if calls.Load() != 2 || changed.Load() != 2 || countEvents(t, destination.db) != 2 {
+		t.Fatalf("effects collided or changed: calls=%d changed=%d", calls.Load(), changed.Load())
+	}
+}
+
+func TestRemoteCommandWithFakeClientNeedsNoDatabase(t *testing.T) {
+	app := urdr.New(nil)
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	calls := 0
+	remote := testv1.NewAccountServiceDepositRemote(func(_ context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
+		calls++
+		if req.GetCommandId() == "" || req.GetAmount() != 10 {
+			t.Fatalf("request = %v", req)
+		}
+		return testv1.DepositResponse_builder{Version: 1}.Build(), nil
+	})
+	reactor := urdr.NewReactor(app, "replicate")
+	urdr.ReactTo(reactor, accounts, (*testv1.AccountEvent).GetDeposited, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
+		_, decision, err := remote.Send(ctx, r, "credit", depositReq(r.ID, d.GetAmount()))
+		if decision != nil {
+			return decision
+		}
+		return err
+	})
+	e := urdr.Envelope[*testv1.AccountEvent]{ID: "1", Version: 1, Metadata: urdr.Metadata{RunID: "run-1"}, Event: testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 10}.Build()}.Build()}
+	got := urdrtest.React(t, reactor, accounts, e)
+	if got.Err != nil || calls != 1 {
+		t.Fatalf("calls=%d err=%v", calls, got.Err)
+	}
+}

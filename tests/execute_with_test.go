@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"testing"
 
@@ -10,23 +9,23 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/store"
 )
 
-const receiptsTable = `CREATE TABLE receipts (account_id text NOT NULL, position bigint NOT NULL)`
+const receiptsTable = `CREATE TABLE receipts (account_id text NOT NULL, token text NOT NULL)`
 
 // receipt is ExecuteWith's function writing the caller's own row.
-func receipt(calls *int) func(context.Context, *sql.Tx, urdr.Result[Account]) error {
-	return func(ctx context.Context, tx *sql.Tx, res urdr.Result[Account]) error {
+func receipt(calls *int) func(context.Context, store.Tx, urdr.Result[Account]) error {
+	return func(ctx context.Context, tx store.Tx, res urdr.Result[Account]) error {
 		*calls++
-		_, err := tx.ExecContext(ctx, `INSERT INTO receipts (account_id, position) VALUES ($1, $2)`, res.ID, int64(res.Position))
-		return err
+		return tx.Exec(ctx, `INSERT INTO receipts (account_id, token) VALUES ($1, $2)`, res.ID, res.Token)
 	}
 }
 
 func countReceipts(t *testing.T, f *fixture) int {
 	t.Helper()
 	var n int
-	if err := f.db.QueryRow(`SELECT count(*) FROM receipts`).Scan(&n); err != nil {
+	if err := f.db.QueryRow(t.Context(), `SELECT count(*) FROM receipts`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -38,13 +37,13 @@ func TestExecuteWithCommitsTheCallersWritesWithTheEvents(t *testing.T) {
 	f := newFixture(t)
 	f.migrate(t, receiptsTable)
 	calls := 0
-	res, err := f.deposit.ExecuteWith(ctx, withID(depositReq("1", 10), "d1"), func(ctx context.Context, tx *sql.Tx, res urdr.Result[Account]) error {
+	res, err := f.deposit.ExecuteWith(ctx, withID(depositReq("1", 10), "d1"), func(ctx context.Context, tx store.Tx, res urdr.Result[Account]) error {
 		// The inline projections ran first, in the same transaction.
 		var balance int64
-		if err := tx.QueryRowContext(ctx, `SELECT balance FROM balances WHERE account_id = $1`, res.ID).Scan(&balance); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT balance FROM balances WHERE account_id = $1`, res.ID).Scan(&balance); err != nil {
 			return err
 		}
-		if balance != 10 || res.State.Balance != 10 || res.Version != 1 || res.Position == 0 {
+		if balance != 10 || res.State.Balance != 10 || res.Version != 1 || res.Token == "" {
 			t.Errorf("also saw balance %d and %+v, want the deposit's", balance, res)
 		}
 		return receipt(&calls)(ctx, tx, res)
@@ -52,12 +51,12 @@ func TestExecuteWithCommitsTheCallersWritesWithTheEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var position int64
-	if err := f.db.QueryRow(`SELECT position FROM receipts WHERE account_id = '1'`).Scan(&position); err != nil {
+	var token string
+	if err := f.db.QueryRow(ctx, `SELECT token FROM receipts WHERE account_id = '1'`).Scan(&token); err != nil {
 		t.Fatal(err)
 	}
-	if uint64(position) != res.Position {
-		t.Errorf("receipt at %d, want the command's position %d", position, res.Position)
+	if token != res.Token {
+		t.Errorf("receipt at %q, want the command's token %q", token, res.Token)
 	}
 
 	// The same command id replays its outcome without running it again.
@@ -82,8 +81,8 @@ func TestExecuteWithRollsBackOnTheFunctionsError(t *testing.T) {
 	}
 	events := countEvents(t, f.db)
 	failed := errors.New("the caller's write failed")
-	_, err := f.deposit.ExecuteWith(ctx, withID(depositReq("1", 5), "d2"), func(ctx context.Context, tx *sql.Tx, res urdr.Result[Account]) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO receipts (account_id, position) VALUES ($1, $2)`, res.ID, int64(res.Position)); err != nil {
+	_, err := f.deposit.ExecuteWith(ctx, withID(depositReq("1", 5), "d2"), func(ctx context.Context, tx store.Tx, res urdr.Result[Account]) error {
+		if err := tx.Exec(ctx, `INSERT INTO receipts (account_id, token) VALUES ($1, $2)`, res.ID, res.Token); err != nil {
 			return err
 		}
 		return failed
@@ -124,8 +123,8 @@ func TestExecuteWithRunsForACommandThatDecidesNoEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls != 1 || res.Position != 0 || countReceipts(t, f) != 1 {
-		t.Errorf("also ran %d times, position %d, %d receipts; want once at 0", calls, res.Position, countReceipts(t, f))
+	if calls != 1 || res.Token != "" || countReceipts(t, f) != 1 {
+		t.Errorf("also ran %d times, token %q, %d receipts; want once with empty token", calls, res.Token, countReceipts(t, f))
 	}
 }
 
@@ -141,7 +140,7 @@ func TestExecuteWithSeesTheIDsTheCommandMade(t *testing.T) {
 		t.Fatal(err)
 	}
 	var id string
-	if err := f.db.QueryRow(`SELECT account_id FROM receipts`).Scan(&id); err != nil {
+	if err := f.db.QueryRow(ctx, `SELECT account_id FROM receipts`).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	if id == "" || id != res.ID {

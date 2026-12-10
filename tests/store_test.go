@@ -5,13 +5,10 @@ import (
 	"github.com/mashiro/urdr/store/postgres"
 )
 
-// These tests are of urdr itself, and run on one adapter: the PostgreSQL
-// adapter (store/postgres). What every
-// adapter must do for urdr is package storetest's to check, in each
-// adapter's own tests, and what a Signal and Leases must do package
-// coordtest's; the crash tests, which check what a process that is
-// killed leaves in a database, are the only ones here that run on each
-// adapter (crash_test.go).
+// These tests are of urdr itself, and run on the built-in PostgreSQL
+// adapter (store/postgres). What every adapter must do for urdr is package
+// storetest's to check, in each adapter's own tests, and what a Signal and
+// Leases must do package coordtest's.
 
 // components makes the Signal and Leases of each store a test opens:
 // both nil for the adapter's own.

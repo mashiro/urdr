@@ -1,8 +1,8 @@
 package engine
 
 import (
+	"bytes"
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -15,90 +15,56 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// Command is one command to execute on its streams, whose state (all of
-// them together) is S.
+// Command is one command to execute on its streams, whose combined state is S.
 type Command[S any] struct {
-	// Streams are the command's streams: one, or more for a command on
-	// several streams.
-	Streams []store.StreamRef
-	// Name is the command message's full name.
-	Name string
-	// Key is the command's id, or empty: a command run again with the same
-	// key gets the first outcome.
-	Key string
-	// Generated reports, for each stream, that its id was made up for this
-	// run: a repeated command id then names the stream it made the first
-	// time, while the other streams must be the ones the command names.
-	Generated []bool
-	// Prepare, when not nil, runs once before the command is decided, after
-	// a recorded outcome is ruled out: it loads what the decision needs
-	// from outside. Its error ends the command as a Decide error does.
-	Prepare func(ctx context.Context) error
-	// Expected is the version the first stream must be at for the command
-	// to be decided, or 0 for no expectation: at another version, the
-	// command is Aborted, or, with StaleDecides, rejected with
-	// FailedPrecondition and recorded as a decision.
-	Expected uint64
-	// StaleDecides makes a stream at another version than Expected a
-	// decision, for a command whose message cannot change when it is sent
-	// again (a reaction's, a scheduled one).
+	RequestHash  []byte
+	Streams      []store.StreamRef
+	Name         string
+	Key          string
+	Generated    []bool
+	Prepare      func(ctx context.Context) error
+	Expected     uint64
 	StaleDecides bool
-	// Fold builds the streams' state, each up to and including its version
-	// in upTo (every event when upTo is nil), returning the state and each
-	// stream's version. Unless fresh, it may build the latest state from
-	// events kept in memory, which may be behind the database: it reports
-	// whether it did.
-	Fold func(ctx context.Context, streams []store.StreamRef, upTo []uint64, fresh bool) (state S, versions []uint64, cached bool, err error)
-	// Appended, when not nil, is told of the records the command appended,
-	// once they are committed.
-	Appended func(records []store.Record)
-	// Decide runs the handler on the state, returning the encoded events
-	// for each stream and the state after them. Its error is a decision
-	// only when it is a *connect.Error with a decision's code (IsDecision).
-	Decide func(ctx context.Context, state S) ([][]store.NewEvent, S, error)
-	// Inline applies the inline projections.
-	Inline func(ctx context.Context, tx *sql.Tx, records []store.Record) error
-	// Also, when not nil, runs in the transaction that appends the
-	// command's events, after Inline, with what the command did. Its error
-	// rolls the transaction back and is returned as it is, unrecorded.
-	Also func(ctx context.Context, tx *sql.Tx, res Result[S]) error
-	// TraceContext is stored with the events, for the work they cause.
+	Fold         func(ctx context.Context, streams []store.StreamRef, upTo []uint64, fresh bool) (state S, versions []uint64, cached bool, err error)
+	Appended     func(records []store.Record)
+	Decide       func(ctx context.Context, state S) ([][]store.NewEvent, S, error)
+	// BuildInline computes pre-flight UniqueOps and ViewMutations (e.g.
+	// StreamViews and Unique rules) from the decided events and post-command
+	// state S so Store.Append can pipeline them in a single transaction.
+	BuildInline func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent, next S) ([]store.UniqueOp, []store.ViewMutation, error)
+	// Inline runs stateful inline projections (raw SQL or View Update) inside
+	// Append's transaction. Nil when there are none.
+	Inline func(ctx context.Context, tx store.Tx, records []store.Record) error
+	// Also runs inside Append's transaction after Inline with the Result.
+	Also         func(ctx context.Context, tx store.Tx, res Result[S]) error
 	TraceContext string
-	// Metadata is stored with the events.
-	Metadata store.Metadata
+	Metadata     store.Metadata
 }
 
 // Result is what a command did.
 type Result[S any] struct {
-	// Streams are the command's streams: the ones recorded under its key
-	// when the outcome was replayed and the ids were generated.
-	Streams []store.StreamRef
-	// Before is each stream's version before the command.
-	Before []uint64
-	// Attempts is how many times the command was decided; 0 for a replay
-	// of a recorded outcome.
+	Streams  []store.StreamRef
+	Before   []uint64
 	Attempts int
-	// Stale reports that the command was refused because its first stream
-	// was not at the expected version.
-	Stale bool
-	// Replayed reports that the command returned the outcome recorded for
-	// its id, accepted or rejected, instead of running. It is set along with
-	// a replayed rejection's error too.
+	Stale    bool
 	Replayed bool
-	// Versions is each stream's version after the command.
 	Versions []uint64
-	// Position is the global position of the command's last event, or 0.
-	Position uint64
-	State    S
-	// Cached reports that the command was decided on a state built from
-	// events kept in memory rather than read from the database.
+	// Token is the compact consistency token naming the shard(s) and seq(s)
+	// written by the command (e.g. "17:40291" or "17:40291,42:8810").
+	Token  string
+	State  S
 	Cached bool
 }
 
-// Execute runs the command: it replays a recorded outcome for its key;
-// otherwise decides on the streams' state and appends, deciding again when
-// another command appended first, up to MaxAttempts times.
-func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], error) {
+// Execute runs the command: replays a recorded outcome for its key, or decides
+// on the streams' state and appends with optimistic concurrency retries.
+func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result[S], err error) {
+	source, err := e.Store.Source(ctx)
+	if err != nil {
+		return Result[S]{}, Failure(err)
+	}
+	defer func() { result.Token = store.ScopePosition(source, result.Token) }()
+
 	if c.Key != "" {
 		o, ok, err := e.Store.Outcome(ctx, c.Key, e.Retention)
 		if err != nil {
@@ -113,14 +79,6 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 			return decided(ctx, e, c, err)
 		}
 	}
-	// A state built from memory may be behind the database. Appending
-	// checks each stream's version, so a decision with events for every
-	// stream is refused when one has moved on, and decided again on what
-	// the database holds. What appending does not check is decided again
-	// on the database's state before it counts: a handler's error, a
-	// stream left without an event, a version other than the one
-	// expected, and a stream deleted since. Each happens once at most, as
-	// fresh stays set.
 	fresh := false
 	for attempt := 1; attempt <= e.MaxAttempts; attempt++ {
 		state, versions, cached, err := c.Fold(ctx, c.Streams, nil, fresh)
@@ -137,8 +95,6 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 		}
 		events, next, err := c.Decide(ctx, state)
 		if err != nil {
-			// Any error, a retried one too, may come of the stale state,
-			// so none counts unless decided on the database's.
 			if cached {
 				if ctx.Err() != nil {
 					return Result[S]{}, Failure(ctx.Err())
@@ -154,24 +110,49 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 			attempt--
 			continue
 		}
-		a := store.Append{Retention: e.Retention, TraceContext: c.TraceContext, Metadata: c.Metadata}
+		a := store.Append{
+			Writes:       make([]store.Write, len(c.Streams)),
+			Retention:    e.Retention,
+			TraceContext: c.TraceContext,
+			Metadata:     c.Metadata,
+		}
 		after := make([]uint64, len(c.Streams))
 		for i, ref := range c.Streams {
-			a.Writes = append(a.Writes, store.Write{Stream: ref, Expected: versions[i], Events: events[i]})
+			a.Writes[i] = store.Write{Stream: ref, Expected: versions[i], Events: events[i]}
 			after[i] = versions[i] + uint64(len(events[i]))
 		}
+		if c.BuildInline != nil {
+			uniques, views, err := c.BuildInline(c.Streams, after, events, next)
+			if err != nil {
+				return Result[S]{}, Failure(err)
+			}
+			a.Uniques = uniques
+			a.Views = views
+		}
 		if c.Key != "" {
-			a.Outcome = &store.Outcome{Key: c.Key, Streams: streamVersions(c.Streams, nil), Command: c.Name}
+			a.Outcome = &store.Outcome{
+				Key:         c.Key,
+				RequestHash: c.RequestHash,
+				Streams:     streamVersions(c.Streams, after),
+				Command:     c.Name,
+			}
 		}
 		inline := c.Inline
 		if c.Also != nil {
-			inline = func(ctx context.Context, tx *sql.Tx, records []store.Record) error {
-				if err := c.Inline(ctx, tx, records); err != nil {
-					return err
+			inline = func(ctx context.Context, tx store.Tx, records []store.Record) error {
+				if c.Inline != nil {
+					if err := c.Inline(ctx, tx, records); err != nil {
+						return err
+					}
 				}
-				res := Result[S]{Streams: c.Streams, Before: versions, Attempts: attempt, Versions: after, State: next, Cached: cached}
-				for _, r := range records {
-					res.Position = max(res.Position, r.Position)
+				res := Result[S]{
+					Streams:  c.Streams,
+					Before:   versions,
+					Attempts: attempt,
+					Versions: after,
+					Token:    store.ScopePosition(source, tokenOf(records)),
+					State:    next,
+					Cached:   cached,
 				}
 				if err := c.Also(ctx, tx, res); err != nil {
 					return alsoError{err}
@@ -185,8 +166,6 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 		case errors.As(err, &also):
 			return Result[S]{}, also.err
 		case errors.Is(err, store.ErrVersionConflict):
-			// A stale state is not a lost race: only a conflict on the
-			// database's state counts as an attempt.
 			if cached {
 				attempt--
 			}
@@ -195,8 +174,6 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 		case errors.Is(err, store.ErrDuplicateCommand):
 			return replayRecorded(ctx, e, c)
 		case errors.Is(err, store.ErrDeleted) && cached:
-			// Kept from before the stream was deleted: decided again on
-			// what the database holds, which may expect another version.
 			attempt--
 			fresh = true
 			continue
@@ -207,33 +184,42 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (Result[S], er
 		case err != nil:
 			return Result[S]{}, Failure(err)
 		}
-		// Events appended in a transaction that is not committed yet may
-		// be rolled back with it.
-		if c.Appended != nil && !e.Store.InTransaction(ctx) {
+		if c.Appended != nil {
 			c.Appended(records)
 		}
-		res := Result[S]{Streams: c.Streams, Before: versions, Attempts: attempt, Versions: after, State: next, Cached: cached}
-		for _, r := range records {
-			res.Position = max(res.Position, r.Position)
-		}
-		return res, nil
+		return Result[S]{
+			Streams:  c.Streams,
+			Before:   versions,
+			Attempts: attempt,
+			Versions: after,
+			Token:    tokenOf(records),
+			State:    next,
+			Cached:   cached,
+		}, nil
 	}
 	return Result[S]{}, connect.Errorf(connect.CodeAborted,
 		"%s changed under the command %d times in a row", c.Streams[0], e.MaxAttempts)
 }
 
-// alsoError is the error of a Command's Also, which the command returns
-// as it is.
+func tokenOf(records []store.Record) string {
+	if len(records) == 0 {
+		return ""
+	}
+	if len(records) == 1 {
+		return records[0].Key().String()
+	}
+	keys := make([]store.EventKey, len(records))
+	for i, r := range records {
+		keys[i] = r.Key()
+	}
+	return store.FormatToken(keys...)
+}
+
 type alsoError struct{ err error }
 
 func (e alsoError) Error() string { return e.err.Error() }
 func (e alsoError) Unwrap() error { return e.err }
 
-// stale refuses a command whose first stream is at another version than
-// it expects: Aborted, not a decision, so that a request sent again at the
-// version it then reads runs; or, with StaleDecides, a recorded rejection.
-// The same command id may have run meanwhile, moving the stream itself:
-// its outcome is then this request's.
 func stale[S any](ctx context.Context, e *Engine, c Command[S], version uint64) (Result[S], error) {
 	if c.Key != "" {
 		o, ok, err := e.Store.Outcome(ctx, c.Key, e.Retention)
@@ -250,25 +236,18 @@ func stale[S any](ctx context.Context, e *Engine, c Command[S], version uint64) 
 	}
 	rejection := connect.NewError(connect.CodeFailedPrecondition, msg)
 	res, err := reject(ctx, e, c, rejection)
-	// Stale only when the stale rejection was recorded, not when another
-	// outcome replayed or recording it failed.
 	res.Stale = errors.Is(err, rejection)
 	return res, err
 }
 
-// decided returns a Prepare or Decide error as the client sees it,
-// recording it under the command's key when it is a decision.
 func decided[S any](ctx context.Context, e *Engine, c Command[S], err error) (Result[S], error) {
 	rej := Rejection(err)
 	if !IsDecision(rej.Code()) {
-		// An outage or a cancellation: the command may run again.
 		return Result[S]{}, rej
 	}
 	return reject(ctx, e, c, rej)
 }
 
-// streamVersions pairs the streams with their versions (0 when versions is
-// nil).
 func streamVersions(streams []store.StreamRef, versions []uint64) []store.StreamVersion {
 	out := make([]store.StreamVersion, len(streams))
 	for i, s := range streams {
@@ -280,8 +259,6 @@ func streamVersions(streams []store.StreamRef, versions []uint64) []store.Stream
 	return out
 }
 
-// reject records a rejected command's outcome when it has a key, and returns
-// the rejection (or the outcome another request recorded first).
 func reject[S any](ctx context.Context, e *Engine, c Command[S], rej *connect.Error) (Result[S], error) {
 	if c.Key == "" {
 		return Result[S]{}, rej
@@ -294,8 +271,13 @@ func reject[S any](ctx context.Context, e *Engine, c Command[S], rej *connect.Er
 	if err != nil {
 		return Result[S]{}, Failure(err)
 	}
-	err = e.Store.Reject(ctx, store.Outcome{Key: c.Key, Streams: streamVersions(c.Streams, nil), Command: c.Name,
-		Rejection: data}, e.Retention)
+	err = e.Store.Reject(ctx, store.Outcome{
+		Key:         c.Key,
+		RequestHash: c.RequestHash,
+		Streams:     streamVersions(c.Streams, nil),
+		Command:     c.Name,
+		Rejection:   data,
+	}, e.Retention)
 	if errors.Is(err, store.ErrDuplicateCommand) {
 		return replayRecorded(ctx, e, c)
 	}
@@ -316,14 +298,11 @@ func replayRecorded[S any](ctx context.Context, e *Engine, c Command[S]) (Result
 	return replay(ctx, c, o)
 }
 
-// replay returns a recorded outcome as this request's.
 func replay[S any](ctx context.Context, c Command[S], o store.Outcome) (Result[S], error) {
-	same := o.Command == c.Name && len(o.Streams) == len(c.Streams)
+	same := bytes.Equal(o.RequestHash, c.RequestHash) && o.Command == c.Name && len(o.Streams) == len(c.Streams)
 	streams := make([]store.StreamRef, len(o.Streams))
 	for i := 0; same && i < len(c.Streams); i++ {
 		streams[i] = o.Streams[i].Stream
-		// A generated id differs on every run: the recorded one is the
-		// command's.
 		same = (i < len(c.Generated) && c.Generated[i]) || streams[i] == c.Streams[i]
 	}
 	if !same {
@@ -336,8 +315,8 @@ func replay[S any](ctx context.Context, c Command[S], o store.Outcome) (Result[S
 			return Result[S]{}, Failure(err)
 		}
 		rejection := connect.NewError(connect.Code(status.GetCode()), status.GetMessage())
-		for _, any := range status.GetDetails() {
-			detail, err := connectproto.NewErrorDetail(any)
+		for _, a := range status.GetDetails() {
+			detail, err := connectproto.NewErrorDetail(a)
 			if err != nil {
 				return Result[S]{}, Failure(err)
 			}
@@ -349,37 +328,40 @@ func replay[S any](ctx context.Context, c Command[S], o store.Outcome) (Result[S
 	for i, s := range o.Streams {
 		versions[i] = s.Version
 	}
-	res := Result[S]{Streams: streams, Before: versions, Versions: versions, Position: o.Position, Replayed: true}
 	state, _, _, err := c.Fold(ctx, streams, versions, true)
 	if err != nil {
 		return Result[S]{}, Failure(err)
 	}
-	res.State = state
-	return res, nil
+	return Result[S]{
+		Streams:  streams,
+		Replayed: true,
+		Versions: versions,
+		Token:    o.Token,
+		State:    state,
+	}, nil
 }
 
-// Rejection is a handler's error as the client sees it: a *connect.Error
-// keeps its code, and any other error is a failure (Failure), not a
-// decision: a bug, or an outage the handler ran into, which a command run
-// again may not meet.
+// Rejection returns err as a *connect.Error (wrapping non-Connect errors as
+// Internal, or Canceled/DeadlineExceeded for context errors).
 func Rejection(err error) *connect.Error {
-	if ce := new(connect.Error); errors.As(err, &ce) {
-		return ce
+	if cerr := new(connect.Error); errors.As(err, &cerr) {
+		return cerr
 	}
-	return Failure(err)
+	if code, ok := ContextCode(err); ok {
+		return connect.NewError(code, err.Error()).WithCause(err)
+	}
+	return connect.NewError(connect.CodeInternal, "internal error").WithCause(err)
 }
 
-// IsDecision reports whether an error code is a command's decision, recorded
-// under its id, rather than an outage, a lost race or a cancellation.
-func IsDecision(code connect.Code) bool {
-	return !slices.Contains([]connect.Code{
-		connect.CodeInternal, connect.CodeUnknown, connect.CodeAborted, connect.CodeUnavailable,
-		connect.CodeCanceled, connect.CodeDeadlineExceeded,
-	}, code)
+// Failure wraps an infrastructure error into a non-decision Connect error.
+func Failure(err error) *connect.Error {
+	if code, ok := ContextCode(err); ok {
+		return connect.NewError(code, err.Error()).WithCause(err)
+	}
+	return connect.NewError(connect.CodeInternal, "internal error").WithCause(err)
 }
 
-// ContextCode is the code of a context's end, Canceled or DeadlineExceeded,
-// when err is one.
+// ContextCode maps context cancellation/deadline to its Connect code.
 func ContextCode(err error) (connect.Code, bool) {
 	switch {
 	case errors.Is(err, context.Canceled):
@@ -390,13 +372,18 @@ func ContextCode(err error) (connect.Code, bool) {
 	return 0, false
 }
 
-// Failure is an error from storing or loading, or one a handler returned
-// that is not a *connect.Error, as the client sees it: Canceled or
-// DeadlineExceeded when the context ended, else Internal. The error itself
-// stays a cause, for logs and traces, and is not sent.
-func Failure(err error) *connect.Error {
-	if code, ok := ContextCode(err); ok {
-		return connect.NewError(code, code.String()).WithCause(err)
+// IsDecision reports whether code is a domain decision recorded under a
+// command id rather than a transient failure.
+func IsDecision(code connect.Code) bool {
+	switch code {
+	case connect.CodeCanceled, connect.CodeUnknown, connect.CodeDeadlineExceeded,
+		connect.CodeAborted, connect.CodeInternal, connect.CodeUnavailable:
+		return false
+	case connect.CodeInvalidArgument, connect.CodeNotFound, connect.CodeAlreadyExists,
+		connect.CodePermissionDenied, connect.CodeResourceExhausted, connect.CodeFailedPrecondition,
+		connect.CodeOutOfRange, connect.CodeUnimplemented, connect.CodeDataLoss, connect.CodeUnauthenticated:
+		return true
+	default:
+		return true
 	}
-	return connect.NewError(connect.CodeInternal, "internal error").WithCause(err)
 }

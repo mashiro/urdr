@@ -6,6 +6,7 @@
 	import EventDetail from '#lib/components/console/event-detail.svelte';
 	import Failure from '#lib/components/console/failure.svelte';
 	import PageHeader from '#lib/components/console/page-header.svelte';
+	import Term from '#lib/components/console/term.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 	import * as Table from '#lib/components/ui/table/index.js';
@@ -18,8 +19,7 @@
 	type Row = SkippedEvent & { follower: string };
 
 	const only = $derived(page.url.searchParams.get('name') ?? '');
-	// The followers that skipped events: background projections, and
-	// reactors by name (their partitions count the skipped on the first).
+	// The followers that skipped events: background projections and reactors.
 	const followers = $derived.by(() => {
 		const s = live.status;
 		const names = [
@@ -29,6 +29,8 @@
 		return [...new Set(names)].filter((n) => !only || n === only).sort();
 	});
 	const key = $derived(followers.join('\n'));
+
+	const recorded = (r: Row) => (r.recordedAt ? r.recordedAt.seconds * 1_000_000_000n + BigInt(r.recordedAt.nanos) : 0n);
 
 	const rows = new Query<Row[]>();
 	$effect(() => {
@@ -40,24 +42,28 @@
 					(await admin.listSkippedEvents({ name })).events.map((e) => ({ ...e, follower: name }))
 				)
 			);
-			return lists.flat().sort((a, b) => (a.position < b.position ? 1 : a.position > b.position ? -1 : 0));
+			return lists.flat().sort((a, b) => {
+				const ta = recorded(a);
+				const tb = recorded(b);
+				return ta < tb ? 1 : ta > tb ? -1 : b.eventKey.localeCompare(a.eventKey);
+			});
 		});
 	});
 
 	let open = $state<string>();
 	const event = new Query<AdminEvent | undefined>();
 	function toggle(r: Row) {
-		const id = `${r.follower}@${r.position}`;
+		const id = `${r.follower}@${r.eventKey}`;
 		open = open === id ? undefined : id;
-		if (open) void event.run(async () => (await admin.getEvent({ position: r.position })).event, r.position);
+		if (open) void event.run(async () => (await admin.getEvent({ eventKey: r.eventKey })).event, r.eventKey);
 	}
 
 	const retry = new Action();
-	let requested = $state<{ id: bigint; follower: string; position: bigint }>();
+	let requested = $state<{ id: bigint; follower: string; eventKey: string }>();
 	async function onRetry(r: Row) {
-		const res = await retry.run(() => admin.retrySkippedEvent({ name: r.follower, position: r.position }));
+		const res = await retry.run(() => admin.retrySkippedEvent({ name: r.follower, eventKey: r.eventKey }));
 		if (res) {
-			requested = { id: res.requestId, follower: r.follower, position: r.position };
+			requested = { id: res.requestId, follower: r.follower, eventKey: r.eventKey };
 			await live.refresh();
 		}
 	}
@@ -73,7 +79,7 @@
 {#if retry.error}<Failure error={retry.error} title="Requesting the retry failed" />{/if}
 {#if requested}
 	<p>
-		Retry of the event at {count(requested.position)} requested as request
+		Retry of event <span class="font-mono">{requested.eventKey}</span> requested as request
 		<a class="link" href={links.requests(requested.follower)}>{count(requested.id)}</a>. A process running
 		<span class="font-mono">{requested.follower}</span> claims and runs it.
 	</p>
@@ -92,15 +98,15 @@
 				<Table.Row>
 					<Table.Head class="w-8 ps-4"><span class="sr-only">Show</span></Table.Head>
 					<Table.Head>Follower</Table.Head>
-					<Table.Head class="text-end">Position</Table.Head>
+					<Table.Head class="text-end"><Term term="eventKey">Event key</Term></Table.Head>
 					<Table.Head>Skipped</Table.Head>
 					<Table.Head>Error</Table.Head>
 					<Table.Head class="pe-4"><span class="sr-only">Actions</span></Table.Head>
 				</Table.Row>
 			</Table.Header>
 			<Table.Body>
-				{#each rows.value as r (`${r.follower}@${r.position}`)}
-					{@const id = `${r.follower}@${r.position}`}
+				{#each rows.value as r (`${r.follower}@${r.eventKey}`)}
+					{@const id = `${r.follower}@${r.eventKey}`}
 					<Table.Row data-state={open === id ? 'selected' : undefined}>
 						<Table.Cell class="ps-4">
 							<Button
@@ -119,7 +125,7 @@
 							>
 						</Table.Cell>
 						<Table.Cell class="text-end font-mono tabular-nums">
-							<a class="link" href={links.event(r.position)}>{count(r.position)}</a>
+							<a class="link" href={links.event(r.eventKey)}>{r.eventKey}</a>
 						</Table.Cell>
 						<Table.Cell>{clock(r.recordedAt)}</Table.Cell>
 						<Table.Cell class="max-w-[32rem] truncate font-mono text-xs" title={r.error}>{r.error}</Table.Cell>

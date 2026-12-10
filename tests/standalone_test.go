@@ -75,7 +75,7 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 	}
 	failing := status.GetProjections()[0].GetFailing()
 
-	got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: last.Position}.Build())
+	got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: last.Token}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page.GetEvents()) != 1 || page.GetEvents()[0].GetEvent().GetPosition() != last.Position {
+	if len(page.GetEvents()) != 1 || page.GetEvents()[0].GetEvent().GetEventKey() != last.Token {
 		t.Errorf("page = %v, want the last event", page)
 	}
 	_, err = client.ReadStream(ctx, urdrv1.ReadStreamRequest_builder{StreamType: "secret", StreamId: "1"}.Build())
@@ -110,12 +110,12 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rs := list.GetRequests(); len(rs) != 1 || rs[0].GetKind() != urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED || rs[0].GetActor() != "ops" ||
-		failing == 0 || rs[0].GetPosition() != failing || rs[0].GetState() != urdrv1.RequestState_REQUEST_STATE_SUCCEEDED {
+		failing == "" || rs[0].GetEventKey() != failing || rs[0].GetState() != urdrv1.RequestState_REQUEST_STATE_SUCCEEDED {
 		t.Errorf("requests = %v, want the skip by ops", rs)
 	}
 	// The app learns of a skip in another process from the database.
 	eventually(t, "the projection resumes", func() bool { return ledger.Err() == nil })
-	if err := ledger.Await(ctx, last.Position); err != nil {
+	if err := ledger.Await(ctx, last.Token); err != nil {
 		t.Fatal(err)
 	}
 	_, err = client.ResumeProjection(ctx, urdrv1.ResumeProjectionRequest_builder{Name: "ledger"}.Build())
@@ -127,7 +127,7 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantSucceeded(t, client, rebuilt.GetRequestId())
-	if err := ledger.Await(ctx, last.Position); err != nil {
+	if err := ledger.Await(ctx, last.Token); err != nil {
 		t.Fatal(err)
 	}
 	if got := ledgerRows(t, f.db); got != 3 {
@@ -273,9 +273,9 @@ func TestStandaloneForgetsWhatNoProcessRecordsAnyMore(t *testing.T) {
 			t.Fatal(err)
 		}
 		insert := `INSERT INTO urdr_registry (kind, name, digest, data, version, first_seen_at, last_seen_at)
-			VALUES ('projection', $1, 'old', $2, '', now() - $3 * interval '1 second', now() - $3 * interval '1 second')`
-		args := []any{name, data, int64(ago / time.Second)}
-		if _, err := f.db.ExecContext(ctx, insert, args...); err != nil {
+			VALUES ('projection', $1, 'old', $2, '', $3, $3)`
+		seenAt := time.Now().Add(-ago)
+		if _, err := f.db.Exec(ctx, insert, name, data, seenAt); err != nil {
 			t.Fatal(err)
 		}
 	}

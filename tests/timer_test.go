@@ -78,19 +78,19 @@ func TestATimerIsReplacedAndCanceledByItsID(t *testing.T) {
 		t.Fatalf("timers = %+v, want %s depositing 5", timers(t, st), remindA)
 	}
 	second := depositsToA(t, f, 7)
-	eventually(t, "the reactor passes the second deposit", func() bool { return passed(t, f.db, "reminder", second.Position) })
+	eventually(t, "the reactor passes the second deposit", func() bool { return passed(t, f.db, "reminder", second.Token) })
 	got := timers(t, st)
 	if len(got) != 1 || amount(t, got[remindA]) != 7 || got[remindA].Key == set.Key {
 		t.Fatalf("timers = %+v, want %s replaced by one depositing 7 under another command id", got, remindA)
 	}
-	if got[remindA].Origin.CausedBy != second.Position {
-		t.Errorf("caused by %d, want the second deposit %d", got[remindA].Origin.CausedBy, second.Position)
+	if got[remindA].Origin.CausedBy.String() != localToken(second.Token) {
+		t.Errorf("caused by %s, want the second deposit %s", got[remindA].Origin.CausedBy, second.Token)
 	}
 	res, err := f.withdraw.Execute(ctx, withdrawReq("a", 1))
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor passes the withdrawal", func() bool { return passed(t, f.db, "reminder", res.Position) })
+	eventually(t, "the reactor passes the withdrawal", func() bool { return passed(t, f.db, "reminder", res.Token) })
 	if got := timers(t, st); len(got) != 0 {
 		t.Errorf("timers = %+v, want the timer canceled", got)
 	}
@@ -100,7 +100,7 @@ func TestATimerIsReplacedAndCanceledByItsID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the reactor passes the second withdrawal", func() bool { return passed(t, f.db, "reminder", res.Position) })
+	eventually(t, "the reactor passes the second withdrawal", func() bool { return passed(t, f.db, "reminder", res.Token) })
 	if err := r.Err(); err != nil {
 		t.Errorf("Err() = %v, want nil", err)
 	}
@@ -142,7 +142,7 @@ func TestTheLastTimerChangeInAReactionWins(t *testing.T) {
 	run(t, f.app)
 
 	res := depositsToA(t, f, 1)
-	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.db, "changes", res.Position) })
+	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.db, "changes", res.Token) })
 	got := timers(t, f.another())
 	const prefix = "changes/urdrtest.v1.DepositRequest/"
 	if len(got) != 2 || amount(t, got[prefix+"set"]) != 2 || amount(t, got[prefix+"twice"]) != 4 {
@@ -174,7 +174,7 @@ func TestTimersAreTheReactorsOwnAndTheirCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "both reactors pass the withdrawal", func() bool {
-		return passed(t, f.db, "reminder", res.Position) && passed(t, f.db, "other", res.Position)
+		return passed(t, f.db, "reminder", res.Token) && passed(t, f.db, "other", res.Token)
 	})
 	got := timers(t, f.another())
 	_, deposit := got["other/urdrtest.v1.DepositRequest/remind/a"]
@@ -203,12 +203,12 @@ func TestATimerKeepsItsIDAcrossPartitions(t *testing.T) {
 		<-done
 	})
 	res := depositsToA(t, f, 5)
-	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.db, "reminder", res.Position) })
+	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.db, "reminder", res.Token) })
 	cancel()
 	<-done
 
 	g := anotherProcess(f)
-	reminder(g, urdr.NewReactor(g.app, "reminder", urdr.WithPartitions(3)))
+	reminder(g, urdr.NewReactor(g.app, "reminder", urdr.WithWorkers(3)))
 	run(t, g.app)
 	st := f.another()
 	depositsToA(t, g, 7)
@@ -233,9 +233,9 @@ func anotherProcess(f *fixture) *fixture {
 		app:      app,
 		accounts: accounts,
 		deposit: urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
-			urdr.WithCommandID((*testv1.DepositRequest).GetCommandId)),
+			urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId)),
 		withdraw: urdr.NewCommand(accounts, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw,
-			urdr.WithCommandID((*testv1.WithdrawRequest).GetCommandId)),
+			urdr.WithCommandID((*testv1.WithdrawRequest).GetCommandId, (*testv1.WithdrawRequest).SetCommandId)),
 	}
 }
 
@@ -301,8 +301,12 @@ func TestReactingAgainDoesNotSetATimerAgain(t *testing.T) {
 	<-done
 
 	retrying.Store(true)
-	for _, p := range []uint64{canceled.Position, sent.Position} {
-		if err := r.Retry(ctx, p); err != nil {
+	for _, tok := range []string{canceled.Token, sent.Token} {
+		k, err := store.ParseEventKey(tok)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Retry(ctx, k); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -340,7 +344,7 @@ func TestATimerIsSetAgainByALaterEvent(t *testing.T) {
 	eventually(t, "the bonus is sent again", func() bool { return f.balance(t, "a") == 22 })
 	// Canceled, then set again.
 	res := depositsToA(t, f, 20, 30)
-	eventually(t, "the bonus is canceled", func() bool { return passed(t, f.db, "bonus", res.Position) })
+	eventually(t, "the bonus is canceled", func() bool { return passed(t, f.db, "bonus", res.Token) })
 	if got := timers(t, st); len(got) != 0 {
 		t.Errorf("timers = %+v, want the bonus canceled", got)
 	}

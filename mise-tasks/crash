@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-#MISE description="Kills the application again and again while it runs commands, reactions and timers, on the PostgreSQL that db:up starts (with the PostgreSQL adapter and the default one), on SQLite and on MySQL, then checks that nothing was lost or done twice; test and check do not run it"
+#MISE description="Kills the application again and again while it runs commands, reactions and timers on the PostgreSQL that db:up starts, then checks that nothing was lost or done twice; test and check do not run it"
 #MISE depends=["db:up"]
-#USAGE arg "[rounds]" help="how many times to kill it on each database" default="50"
+#USAGE arg "[rounds]" help="how many times to kill it" default="50"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
-export URDR_TEST_POSTGRES_URL="postgres://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable"
+export URDR_TEST_POSTGRES_URL="postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable"
 export URDR_TEST_CRASH_ROUNDS="${1:-50}"
 cd "$root"
-# The test kills the application on each database in turn.
-scripts/with-test-db mysql -- go test -run '^TestCrashesUnderLoad$' -count=1 -v -timeout 0 ./tests
+go test -run '^TestCrashesUnderLoad$' -count=1 -v -timeout 0 ./tests

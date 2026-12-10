@@ -193,10 +193,9 @@ func TestLoadingDataOnlyReadsTheVersionsAndData(t *testing.T) {
 		t.Fatalf("loaded %d and %d events, want 2 each", len(all), len(bare))
 	}
 	for i, r := range bare {
-		want := store.Record{Stream: ref, Version: all[i].Version, Data: all[i].Data}
-		if r.Stream != want.Stream || r.Version != want.Version || !bytes.Equal(r.Data, want.Data) ||
-			r.Position != 0 || r.Case != "" || r.Metadata != (store.Metadata{}) || !r.RecordedAt.IsZero() {
-			t.Errorf("data-only record %d = %+v, want only %+v", i, r, want)
+		if r.Stream != ref || r.Version != all[i].Version || !bytes.Equal(r.Data, all[i].Data) ||
+			r.Metadata != (store.Metadata{}) || r.TraceContext != "" || !r.RecordedAt.IsZero() {
+			t.Errorf("data-only record %d = %+v, want only version/data without metadata or RecordedAt", i, r)
 		}
 	}
 }

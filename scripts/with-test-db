@@ -5,7 +5,6 @@ services=()
 while [[ $1 != -- ]]; do
     case "$1" in
         postgres) url=${URDR_TEST_POSTGRES_URL:-} ;;
-        mysql) url=${URDR_TEST_MYSQL_URL:-} ;;
         redis) url=${URDR_TEST_REDIS_URL:-} ;;
         *) echo "unknown test service: $1" >&2; exit 2 ;;
     esac
@@ -31,11 +30,7 @@ for service in "${services[@]}"; do
     case "$service" in
         postgres)
             addr=$("${compose[@]}" port postgres 5432)
-            export URDR_TEST_POSTGRES_URL="postgres://postgres:postgres@$addr/postgres?sslmode=disable"
-            ;;
-        mysql)
-            addr=$("${compose[@]}" port mysql 3306)
-            export URDR_TEST_MYSQL_URL="root:urdr@tcp($addr)/"
+            export URDR_TEST_POSTGRES_URL="postgres://postgres:urdr@$addr/postgres?sslmode=disable"
             ;;
         redis)
             addr=$("${compose[@]}" port redis 6379)

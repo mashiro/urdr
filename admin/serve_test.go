@@ -17,18 +17,14 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/store"
-	"github.com/mashiro/urdr/store/sqlite/sqlitetest"
+	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
-// migrated returns a store on a migrated SQLite database, as an
+// migrated returns a store on a migrated PostgreSQL database, as an
 // application leaves it.
 func migrated(t *testing.T) store.Store {
 	t.Helper()
-	s := sqlitetest.Store(t)
-	if err := s.Migrate(t.Context(), nil); err != nil {
-		t.Fatal(err)
-	}
-	return s
+	return postgrestest.Open(t)
 }
 
 // freeAddr returns a loopback address nothing listens on.

@@ -1,15 +1,11 @@
-// Package store is the contract between urdr and a database adapter: the
-// database that holds the events, whose transactions alone decide what is
-// stored. An adapter, such as github.com/mashiro/urdr/store/postgres, is
-// a package under this one and implements Store; applications only pass
-// one to urdr.New. What an adapter may take from another service to learn
-// of changes sooner or spare work, a Signal and Leases, is package
-// github.com/mashiro/urdr/coord.
+// Package store is the contract between urdr and a distributed database
+// adapter whose transactions alone decide what is stored. The built-in
+// adapter is github.com/mashiro/urdr/store/postgres. Optional external
+// coordination (Signal and Leases) is in github.com/mashiro/urdr/coord.
 package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"iter"
 	"strings"
@@ -21,13 +17,15 @@ import (
 	"github.com/mashiro/urdr/coord"
 )
 
-// Store is what a database adapter implements, made of one interface for
-// each component.
+// Store is what a database adapter implements, composed of one interface
+// per concern.
 type Store interface {
 	Database
 	Events
 	Log
 	Followers
+	Views
+	Uniques
 	Steps
 	Rebuild
 	Overview
@@ -36,563 +34,303 @@ type Store interface {
 	Notices
 }
 
-// Database is the database that holds the events and the application's
-// inline read models.
+// Database manages schema migrations, tracing, shard configuration, and
+// error classification.
 type Database interface {
-	// Migrate creates urdr's own tables and then, in the same transaction,
-	// runs also when it is not nil (the application's tables). It is safe
-	// to run concurrently and repeatedly: concurrent calls take turns.
-	Migrate(ctx context.Context, also func(context.Context, *sql.Tx) error) error
+	// Source returns the durable identity of this logical database. Restore it
+	// with the data; never run two writable clones as independent sources.
+	Source(ctx context.Context) (string, error)
 
-	// DB is the database through database/sql, for the application's
-	// queries.
-	DB() *sql.DB
+	// Shards returns the number of logical shards in the event log (e.g. 64).
+	Shards() int
 
-	// InTransaction reports whether a call with ctx joins a transaction
-	// of the adapter's that ctx carries and that has not committed, as a
-	// SQLite reaction's commands join the reaction's: what such a call
-	// reads or appends may still be rolled back. It is false for a context
-	// that carries none.
-	InTransaction(ctx context.Context) bool
+	// Migrate creates urdr's tables and then, in the same transaction when
+	// possible, runs also when non-nil (for application SQL tables). Safe to
+	// run concurrently and repeatedly.
+	Migrate(ctx context.Context, also func(context.Context, Tx) error) error
 
-	// Trace sends the adapter's spans to the provider's tracer from then
-	// on: those of the work no request's span is around (the rounds of
-	// projections and reactors that have events to read, the notices
-	// published, what else the adapter does by itself), each the parent
-	// of the statements it runs. urdr.New
-	// calls it when an extension set the App's tracer provider, with
-	// that provider; an adapter that was not told uses the global
-	// provider. A round that finds nothing to do leaves no span.
+	// Ping verifies the database is reachable.
+	Ping(ctx context.Context) error
+
+	// Trace configures the tracer provider used for background spans.
 	Trace(tp trace.TracerProvider)
 
-	// IsUniqueViolation reports whether an error from an inline projection
-	// is the database rejecting a duplicate unique value.
+	// IsUniqueViolation reports whether err is a unique constraint violation.
 	IsUniqueViolation(err error) bool
 
-	// IsTransient reports whether an error, e.g. from a projection's
-	// handler, is the database failing for a while (a lost connection, a
-	// deadlock, a serialization failure, a busy database) rather than
-	// refusing what was done: doing it again may succeed.
+	// IsTransient reports whether err is a retryable database failure (lost
+	// connection, serialization failure 40001, deadlock, timeout).
 	IsTransient(err error) bool
 }
 
-// Events stores the streams' events, their snapshots and the commands'
-// outcomes.
+// Events stores stream events, snapshots, and command deduplication outcomes.
 type Events interface {
-	// Load returns a stream's events in the range, in version order, or
-	// newest first when r.Newest is set. It reads them while the sequence
-	// is ranged over, holding a connection until the loop ends; a failure
-	// is the sequence's last pair, with a zero Record.
+	// Load yields a stream's events in the range, in ascending version order
+	// (or newest first when r.Newest is set).
 	Load(ctx context.Context, stream StreamRef, r Range) iter.Seq2[Record, error]
 
-	// Event returns the event at the position (ErrUnknownPosition when
-	// there is none, or its stream was deleted).
-	Event(ctx context.Context, position uint64) (Record, error)
+	// LoadFromSnapshot loads the latest snapshot for stateVersion at or before
+	// upTo (0 for any) together with all events after that snapshot's version
+	// (up to upTo when > 0), in a single round trip where possible.
+	LoadFromSnapshot(ctx context.Context, stream StreamRef, stateVersion string, upTo uint64) (Snapshot, bool, []Record, error)
 
-	// Streams lists the streams that have events, in the byte order of
-	// their ids (UTF-8), with each one's latest version and when its last
-	// event was stored. It reads one row for each stream listed, not their
-	// events.
+	// Event returns the stored event at key (ErrUnknownPosition if missing or
+	// deleted).
+	Event(ctx context.Context, key EventKey) (Record, error)
+
+	// Streams lists streams that have events in UTF-8 byte order of their ids,
+	// reading one row per listed stream.
 	Streams(ctx context.Context, f StreamFilter) ([]StreamInfo, error)
 
-	// LoadSnapshot returns a stream's snapshot written for the state
-	// version, if there is one at or before version upTo (any when upTo is
-	// 0).
+	// LoadSnapshot returns a stream's snapshot for stateVersion at or before
+	// upTo (0 for any).
 	LoadSnapshot(ctx context.Context, stream StreamRef, stateVersion string, upTo uint64) (Snapshot, bool, error)
 
-	// SaveSnapshot stores a stream's snapshot for the state version unless
-	// a later one is stored.
+	// SaveSnapshot stores a stream's snapshot unless a newer version is
+	// already stored for stateVersion.
 	SaveSnapshot(ctx context.Context, stream StreamRef, stateVersion string, s Snapshot) error
 
-	// Append, in one transaction: refuses a deleted stream (ErrDeleted),
-	// reserves the command's outcome when there is one
-	// (ErrDuplicateCommand when its key is already recorded and not older
-	// than the retention), appends each write's events at the versions
-	// after its expected one (ErrVersionConflict when a stream has moved
-	// on), passes the transaction and the appended records (none when the
-	// writes have no event) to inline, and
-	// records the outcome's versions and position. It returns the appended
-	// records, in the order of the writes.
-	Append(ctx context.Context, a Append, inline func(context.Context, *sql.Tx, []Record) error) ([]Record, error)
+	// Append executes a command atomically in one SERIALIZABLE transaction:
+	// refuses deleted streams (ErrDeleted), checks/reserves command id
+	// (ErrDuplicateCommand), checks expected stream versions
+	// (ErrVersionConflict), increments shard sequence(s), inserts events,
+	// applies a.Uniques and a.Views, calls inline if non-nil, and records
+	// a.Outcome. Returns the appended records in write order.
+	Append(ctx context.Context, a Append, inline func(context.Context, Tx, []Record) error) ([]Record, error)
 
-	// Delete, in one transaction: deletes a stream's events and snapshots
-	// and the steps recorded for its events (Steps), and records that it
-	// was deleted, so that Append refuses it from then on (ErrDeleted). It
-	// is ErrBehind, with nothing deleted, while one of the named
-	// projections or reactors has not passed the stream's last event.
-	// Deleting a stream with no events records it all the same.
+	// Delete atomically deletes a stream's events, snapshots, unique claims,
+	// and steps and records it as deleted so future Append fails with
+	// ErrDeleted. Returns ErrBehind if any named follower has not passed the
+	// stream's last event on its shard.
 	Delete(ctx context.Context, stream StreamRef, followers []string) error
 
-	// Reject records a rejected command's outcome (ErrDuplicateCommand when
-	// its key is already recorded and not older than the retention).
+	// Reject records a rejected command's outcome (ErrDuplicateCommand if the
+	// key is already recorded within retention).
 	Reject(ctx context.Context, o Outcome, retention time.Duration) error
 
-	// Outcome returns the outcome recorded for a key, ignoring one older
-	// than the retention (0 keeps outcomes forever).
+	// Outcome returns the recorded outcome for key, ignoring entries older
+	// than retention (0 keeps forever).
 	Outcome(ctx context.Context, key string, retention time.Duration) (Outcome, bool, error)
 
-	// Purge deletes outcomes older than the retention.
+	// Purge deletes recorded command outcomes older than retention.
 	Purge(ctx context.Context, retention time.Duration) error
 }
 
-// Log reads the events of every stream in the one order projections,
-// reactors and subscribers read them.
+// Log reads events from the sharded log for subscriptions, watches, and
+// diagnostics.
 type Log interface {
-	// ReadAfter reads up to limit events after the event at the position
-	// (from the first when it is 0), in the order Advance reads them, and
-	// reports whether committed events are held back
-	// (ErrUnknownPosition when no event has the position).
-	ReadAfter(ctx context.Context, position uint64, limit int) (records []Record, held bool, err error)
+	// ShardHeads returns the current sequence number of each shard (len == Shards()).
+	ShardHeads(ctx context.Context) ([]uint64, error)
 
-	// ReadLatest reads the last limit events ReadAfter would read now, in
-	// its order, so that ReadAfter after the last of them reads every event
-	// after them.
-	ReadLatest(ctx context.Context, limit int) ([]Record, error)
+	// ReadShardAfter reads up to limit events on shard with seq > afterSeq in
+	// ascending seq order.
+	ReadShardAfter(ctx context.Context, shard int16, afterSeq uint64, limit int) ([]Record, error)
+
+	// ReadAfter reads up to limit events across shards (all shards when empty)
+	// after cursor, preserving sequence order within every shard and returning
+	// the updated cursor. Shard heads are merged by (RecordedAt, Shard); wall
+	// time is not a global order and never overrides per-shard sequence order. Returns ErrUnknownPosition if cursor names a seq ahead
+	// of a shard's head.
+	ReadAfter(ctx context.Context, cursor Cursor, shards []int16, limit int) (records []Record, next Cursor, err error)
+
+	// ReadLatest reads up to limit most recent events across all shards in
+	// chronological order together with the current shard heads as cursor.
+	ReadLatest(ctx context.Context, limit int) (records []Record, cursor Cursor, err error)
 }
 
-// Followers moves projections and reactors along the log, records how far
-// each one is, what each fails on and the events each gave up on, and
-// carries out operators' answers to a failure and their pausing of a
-// reactor.
+// Followers advances sharded background views, SQL projections, reactors,
+// and relays, and manages leases, failures, pauses, and skipped events.
 type Followers interface {
-	// Advance, in one transaction and exclusively for the projection: reads
-	// up to limit events after the projection's position, passes them to
-	// apply, and records the new position. It never passes over an event
-	// whose transaction has not committed, so no event is skipped. With
-	// versioned, apply is also passed the version of the projection's
-	// tables as ProjectionVersion would return it in the transaction, so
-	// that checking it costs the round no statement of its own. It
-	// returns how many events it read, and whether committed events are
-	// held back until an older transaction ends (which Listen may not
-	// announce); an error from apply is returned as is, with nothing
-	// recorded. It returns events read and no error only once its
-	// transaction committed, with the projection past the events it
-	// passed to apply: when another process recorded them first, or
-	// whether it committed is not known, it returns none read or an
-	// error. Recording the position forgets the projection's failure
-	// (ReportFailure) unless the event it failed on is still ahead, and
-	// announces coord.NoticeResumed when the failure had stopped it.
-	Advance(ctx context.Context, projection string, limit int, versioned bool, apply AdvanceFunc) (n int, held bool, err error)
+	// HeartbeatWorker registers a process for one follower scope and returns
+	// non-expired members sorted by ID. TTL is measured by the database clock;
+	// ttl <= 0 withdraws this member. Disabled lists groups it cannot process.
+	// Membership only influences lease placement, never transaction correctness.
+	HeartbeatWorker(ctx context.Context, scope string, worker Worker, ttl time.Duration) ([]Worker, error)
 
-	// React, while the process holds the reactor's lease among the
-	// processes the adapter serves (one, for an adapter meant for one
-	// process): reads up to limit
-	// events after its position, as Advance does, and passes them to react
-	// outside any transaction that has written anything, so that react's
-	// side effects, however long they take, neither hold a write lock nor
-	// hold back other transactions' events. react returns how many of the
-	// events it is done with and what to write for them (nil for nothing);
-	// React then, in one transaction, runs write and records the position
-	// of the last of them, and passes react the rest, until it is done with
-	// all of them. It returns how many events it read and how many react was
-	// done with (and recorded), and whether committed events are held back.
-	// Like Advance, recording a position forgets the reactor's failure
-	// unless the event it failed on is still ahead.
-	// When react fails, the events it reports done are recorded first (with
-	// write), and its error is returned as is; an error from write is
-	// returned with nothing recorded for the events not done. What react
-	// was done with is recorded even when ctx has ended, within
-	// RecordTimeout.
-	// The lease (a lock of the database, or one of the adapter's Leases)
-	// spares other processes the reactions; React records the position
-	// only if it is still where the events were read after, so that of
-	// two processes that reacted to the events at once (two that held the
-	// lease, or two on the database of an adapter meant for one), one
-	// records, with its write, and the other's write (its timer changes,
-	// what it gave up on, the steps it forgets) is rolled back and its
-	// events count as not done.
-	// The events are those after the position recorded under partition:
-	// the reactor's own name, or one of its partitions' (Seed). While the
-	// reactor is paused (Pause) React reads nothing and reports paused,
-	// which costs it no statement beside the ones it runs anyway. A pause
-	// made while react has events is found by the statement that next
-	// records a position, when that statement can tell, and otherwise
-	// when a notice of it comes (the adapter's look at the database for
-	// what its Signal lost too) or, at the latest, once react is done
-	// with the events read: React then reports paused, or fewer events
-	// done than read, and passes react no more of them. What react was
-	// done with before stays recorded, and its error is returned as is.
-	React(ctx context.Context, reactor, partition string, limit int, react ReactFunc) (read, done int, held, paused bool, err error)
+	// BehindShards returns the subset of shards (all shards when empty) where
+	// urdr_shards.seq > urdr_followers.seq for name.
+	BehindShards(ctx context.Context, name string, shards []int16) ([]int16, error)
 
-	// Reached reports whether the projection or reactor partition has
-	// passed the event at the position (ErrUnknownPosition when there is
-	// no such event).
-	Reached(ctx context.Context, name string, position uint64) (bool, error)
+	// AdvanceShard, in one SERIALIZABLE transaction for (projection, shard):
+	// reads up to limit events on shard after the follower's recorded seq,
+	// calls apply, and advances urdr_followers.seq. Returns how many events
+	// were applied and committed.
+	AdvanceShard(ctx context.Context, projection string, shard int16, limit int, versioned bool, apply AdvanceFunc) (n int, err error)
 
-	// RetryReaction, under the name's lease as React is: passes the
-	// event the named reactor gave up on at the position (ErrNotSkipped when
-	// it did not) to react, with nothing written meanwhile, then in one
-	// transaction forgets that it gave up on it and runs the write react
-	// returns (ErrNotSkipped, with nothing written, when another process
-	// forgot it meanwhile). When the event's stream was deleted since, react is not
-	// called and the entry is only forgotten, with the steps recorded for
-	// the reactor's reaction to the event (Steps). An error from react is
-	// returned as is, with nothing changed.
-	RetryReaction(ctx context.Context, name string, position uint64, react RetryFunc) error
+	// AdvanceShards applies a bounded batch across the given shards atomically.
+	// Records are ordered by shard then sequence, with at most limit in total.
+	// Duplicate shard IDs are ignored; an empty set does no work. Callbacks may
+	// be retried and must keep their effects in tx. An error rolls back every
+	// view change and checkpoint. AdvanceShard isolates a failing shard.
+	AdvanceShards(ctx context.Context, projection string, shards []int16, limit int, versioned bool, apply AdvanceFunc) (n int, err error)
 
-	// Retry, in one transaction: forgets that the named projection or
-	// reactor gave up on the event at the position (ErrNotSkipped when it
-	// did not), and passes the event to apply, unless its stream was
-	// deleted since (then there is nothing to apply). An error from apply is
-	// returned as is, with nothing changed.
-	Retry(ctx context.Context, name string, position uint64, apply func(context.Context, *sql.Tx, Record) error) error
+	// ReactShard reads up to limit events on shard after the reactor's
+	// recorded seq, calls react outside a write transaction, and commits
+	// write + CAS urdr_followers.seq for the events reported done. While the
+	// reactor is paused it reads nothing and returns paused=true.
+	ReactShard(ctx context.Context, reactor string, shard int16, limit int, react ReactFunc) (read, done int, paused bool, err error)
 
-	// SkipFailed, in one transaction and exclusively for the projection as
-	// Advance is: when the projection fails on the event at the position
-	// (on any event when it is 0), stopped on it or retrying it, and that
-	// event is the next it reads (ErrNotFailing otherwise), records the
-	// event as skipped with the failure's error, records the projection's
-	// position at it (forgetting the failure), records a RequestSkipFailed
-	// of the event by the actor that succeeded, and announces
-	// coord.NoticeAdvanced and coord.NoticeResumed.
-	SkipFailed(ctx context.Context, projection string, position uint64, actor string) error
+	// AcquireLease tries to acquire a distributed lease for name using
+	// external coord.Leases when configured or PostgreSQL urdr_leases
+	// otherwise.
+	AcquireLease(ctx context.Context, name string) (coord.Lease, bool, error)
 
-	// SkipReaction, in one transaction, after a reaction of the partition
-	// in progress (under its lease, as React is): when the reactor partition is retrying the event at the
-	// position (any event when it is 0) and has not passed it
-	// (ErrNotFailing otherwise), records the event as skipped under the
-	// reactor's name with the failure's error, records the partition's
-	// position at it (forgetting the failure, and passing the other
-	// partitions' events before it, which the partition had not recorded
-	// yet), records a RequestSkipFailed of the event under the partition's
-	// name by the actor that succeeded, and announces coord.NoticeResumed.
-	//
-	// A Pause of the reactor forgets the failure, so the event a paused
-	// reactor's partition was failing on is not skipped (ErrNotFailing),
-	// and the partition stays where it is. Of a SkipReaction and a Pause
-	// at the same time, either the skip and the position are recorded
-	// first, or the pause is first and nothing is skipped: no position
-	// is recorded by a skip that read the failure before the reactor was
-	// paused and commits after. The same holds for a Seed that forgets
-	// the failure.
-	SkipReaction(ctx context.Context, reactor, partition string, position uint64, actor string) error
+	// FollowerPositions reads current heads and committed follower positions in one
+	// snapshot for the requested shards. Unknown shards are omitted; duplicates
+	// appear once. An empty request returns no positions.
+	FollowerPositions(ctx context.Context, name string, shards []int16) ([]FollowerPosition, error)
 
-	// Seed, in one transaction, moves a reactor onto the names it records
-	// its positions under now (current: its own name, or its partitions'
-	// names) from the ones it last had, which it records: each current name
-	// goes on from the earliest position of those, unless it is already
-	// further on. The earlier names keep their positions, so that a process still running
-	// with them (a rolling deploy) goes on from where it was. When the
-	// reactor has no names recorded, the earlier ones are its name and its
-	// name followed by "#", but not current. It forgets the earlier names'
-	// failures. Seeding the names recorded does nothing.
-	//
-	// With newEventsOnly, a reactor nothing is recorded for (no names,
-	// and no position under its name or under its name followed by "#")
-	// starts after the events that can be read as Seed runs instead of
-	// from the first: each current name is recorded at the last event
-	// Advance would read then. An event whose transaction had not
-	// committed, or that was held back, is after that place, and is
-	// reacted to. Its names are recorded with it, so that of the
-	// processes seeding a new reactor at once, with and without
-	// newEventsOnly, the first decides where it starts.
-	Seed(ctx context.Context, reactor string, current []string, newEventsOnly bool) error
+	// Reached reports whether follower name has passed every key in keys
+	// (ErrUnknownPosition if any key's seq exceeds its shard's head).
+	Reached(ctx context.Context, name string, keys []EventKey) (bool, error)
 
-	// SeedNew is Seed for a reactor nothing is recorded for (no names,
-	// and no position under its name or under its name followed by "#"),
-	// which it starts as Seed does, at the first event or with
-	// newEventsOnly after the last. For any other reactor it does
-	// nothing: it moves none onto current and forgets no failure,
-	// whatever names are recorded. It is for deciding where a new
-	// reactor starts before the processes that run it do (App.Migrate),
-	// while those of the deployment before may still run a reactor
-	// under the names recorded, which only Seed changes.
-	SeedNew(ctx context.Context, reactor string, current []string, newEventsOnly bool) error
+	// RetryReaction retries a skipped event for reactor outside a write tx,
+	// then atomically forgets the skipped entry and runs write.
+	RetryReaction(ctx context.Context, reactor string, key EventKey, react RetryFunc) error
 
-	// Progress reports how far the named projection or reactor is.
+	// Retry atomically forgets a skipped event for name and passes it to apply.
+	Retry(ctx context.Context, name string, key EventKey, apply func(context.Context, Tx, Record) error) error
+
+	// SkipFailed skips the failing event for projection on key.Shard (or the
+	// first failing shard when key.IsZero()), records it as skipped, advances
+	// the shard cursor past it, forgets the failure, records RequestSkipFailed,
+	// and announces NoticeAdvanced and NoticeResumed.
+	SkipFailed(ctx context.Context, projection string, key EventKey, actor string) error
+
+	// SkipReaction skips the failing event for reactor on key.Shard, records
+	// it as skipped, advances the shard cursor past it, forgets the failure,
+	// records RequestSkipFailed, and announces NoticeResumed. Refuses when
+	// paused (ErrNotFailing).
+	SkipReaction(ctx context.Context, reactor string, key EventKey, actor string) error
+
+	// Seed initializes a reactor's shard cursors if nothing is recorded for it
+	// yet: at 0 on every shard, or at current shard heads when newEventsOnly
+	// is true. Does nothing if the reactor already has cursors recorded.
+	Seed(ctx context.Context, reactor string, newEventsOnly bool) error
+
+	// Progress reports aggregate progress across all shards for name.
 	Progress(ctx context.Context, name string) (Progress, error)
 
-	// Skip records, in a projection's or reactor's Advance transaction, an
-	// event it gave up on.
-	Skip(ctx context.Context, tx *sql.Tx, name string, position uint64, reason string) error
+	// Skip records, inside tx, an event a follower gave up on.
+	Skip(ctx context.Context, tx Tx, name string, key EventKey, reason string) error
 
-	// Skipped returns the events the named projection or reactor gave up
-	// on, in position order.
+	// Skipped returns all events name gave up on, ordered by RecordedAt then key.
 	Skipped(ctx context.Context, name string) ([]Skipped, error)
 
-	// ReportFailure, exclusively for the projection or reactor partition f
-	// names as Advance is, records that it fails on the event at f.Position
-	// (0 when it is not known): it stopped on it, or it retries it. A
-	// failure recorded at the same position keeps its Since, and a stopped
-	// one is not replaced by one that did not stop. Nothing is recorded
-	// for an event it has passed, nor a stop on an event that is not the
-	// next it reads (it was reset, or passed it, meanwhile). It returns the
-	// failure recorded, or a zero Failure when it recorded none.
-	//
-	// reactor is the name of the reactor f names a partition of, and empty
-	// for a projection. While that reactor is paused (Pause) nothing is
-	// recorded, and ReportFailure reports paused: the failure is one the
-	// pause forgets. Of a ReportFailure and a Pause of its reactor at the
-	// same time, either the failure is recorded first and the pause
-	// forgets it, or the pause is first and nothing is recorded: no
-	// failure of a reactor's partition is left recorded by a transaction
-	// that began before the reactor was paused.
+	// ReportFailure records that follower f.Name (on shard f.Key.Shard) failed
+	// on f.Key. For a reactor, returns paused=true without recording if the
+	// reactor is paused.
 	ReportFailure(ctx context.Context, reactor string, f Failure) (recorded Failure, paused bool, err error)
 
-	// Failures returns the failures recorded, by name.
+	// Failures returns all recorded failures ordered by Name and Shard.
 	Failures(ctx context.Context) ([]Failure, error)
 
-	// Resume forgets the named projection's stopped failure (ErrNotStopped
-	// when there is none), records it in the same transaction as a
-	// RequestResume by the actor that succeeded, at the failure's
-	// position, and announces coord.NoticeResumed.
+	// Resume clears all stopped failures for projection (ErrNotStopped if
+	// none), records RequestResume, and announces NoticeResumed.
 	Resume(ctx context.Context, projection, actor string) error
 
-	// Pause, in one transaction: records that the named reactor is paused
-	// (ErrPaused when it already is), so that React reads nothing for it,
-	// under any of its names and in any process, until Unpause; forgets
-	// the failures recorded under its name and under its name followed by
-	// "#" (its partitions', whatever their number), and ReportFailure
-	// records none for them until Unpause; records a RequestPause of the
-	// reactor by the actor that succeeded; and announces
-	// coord.NoticeResumed, for the processes to look again. It does not
-	// wait for a reaction in progress, whose position React records as
-	// usual. A reactor nothing else is recorded for can be paused, before
-	// it is seeded.
+	// Pause pauses reactor across all shards (ErrPaused if already paused),
+	// clears its failures, records RequestPause, and announces NoticeResumed.
 	Pause(ctx context.Context, reactor, actor string) error
 
-	// Unpause, in one transaction: forgets that the named reactor is
-	// paused (ErrNotPaused when it is not), so that a failure after it is
-	// recorded, and counts from then; records a RequestResume of the
-	// reactor by the actor that succeeded; and announces
-	// coord.NoticeResumed.
+	// Unpause resumes a paused reactor (ErrNotPaused if not paused), records
+	// RequestResume, and announces NoticeResumed.
 	Unpause(ctx context.Context, reactor, actor string) error
 
-	// Paused returns the names of the reactors that are paused, in the
-	// byte order of the names.
+	// Paused returns paused reactor names in byte order.
 	Paused(ctx context.Context) ([]string, error)
 }
 
-// Steps keeps the results of the steps of reactions (urdr.Step), so that
-// a reaction that runs again for its event goes on after the steps done.
-// A step is recorded under its reactor's name, whatever its partitions,
-// its event's position and its own name.
+// Steps checkpoints named side effects inside a reaction so retries do not
+// repeat completed steps.
 type Steps interface {
-	// Steps returns the steps recorded for the named reactor's reaction
-	// to the event at the position, in the byte order of their names.
-	Steps(ctx context.Context, reactor string, position uint64) ([]Step, error)
-
-	// RecordStep records the step, in a transaction of its own, unless
-	// one is recorded for its reactor, position and name, which then
-	// stays as it is: of two processes that record the same step, the
-	// first one's is recorded. It returns the step recorded: s, or the
-	// earlier one (s too when the earlier one was forgotten meanwhile).
+	Steps(ctx context.Context, reactor string, key EventKey) ([]Step, error)
 	RecordStep(ctx context.Context, s Step) (Step, error)
-
-	// ForgetSteps deletes, in the transaction (the one that records the
-	// reactor's position past the event, or forgets that it gave up on
-	// it), the steps recorded for the named reactor's reaction to the
-	// event at the position.
-	ForgetSteps(ctx context.Context, tx *sql.Tx, reactor string, position uint64) error
+	ForgetSteps(ctx context.Context, tx Tx, reactor string, key EventKey) error
 }
 
-// Rebuild records which version of a projection's tables is built, and
-// builds them again: it empties them and starts the projection over, or
-// applies every event to them at once.
-//
-// What empties the tables is reset, with the names of the tables it drops
-// and creates (a projection's WithSchema), or none when it only empties
-// tables made elsewhere (WithReset). An adapter whose database commits a
-// transaction that runs DDL builds the named tables apart, with reset and
-// apply running where the tables' names are theirs alone, and puts them
-// in place of the old ones at once; reset then sees none of the old
-// tables.
+// Rebuild tracks projection/view schema versions and resets or replays them.
 type Rebuild interface {
-	// Reset, in one transaction and exclusively for the projection: runs
-	// reset and forgets the projection's position, the events it skipped
-	// and its failure, so that it starts over from the first event, and
-	// announces coord.NoticeResumed.
-	Reset(ctx context.Context, projection string, tables []string, reset func(context.Context, *sql.Tx) error) error
+	// Reset runs reset, clears all shard cursors, failures, and skipped events
+	// for projection, and announces NoticeResumed.
+	Reset(ctx context.Context, projection string, tables []string, reset func(context.Context, Tx) error) error
 
-	// Replay, in one transaction that holds back appends until it ends
-	// and exclusively for the projection as Reset is: runs reset, then
-	// passes every event of the stream types to apply, in the order
-	// Advance reads them, a batch at a time.
-	Replay(ctx context.Context, projection string, types, tables []string, reset func(context.Context, *sql.Tx) error, apply func(context.Context, *sql.Tx, []Record) error) error
+	// Replay runs reset and applies every existing event of types (all types
+	// when empty) in batches to apply.
+	Replay(ctx context.Context, projection string, types, tables []string, reset func(context.Context, Tx) error, apply func(context.Context, Tx, []Record) error) error
 
-	// ProjectionVersion returns, in the transaction, the version of the
-	// projection's tables that SetProjectionVersion recorded, and whether
-	// one is recorded.
-	ProjectionVersion(ctx context.Context, tx *sql.Tx, projection string) (ProjectionVersion, bool, error)
-
-	// SetProjectionVersion records, in the transaction, the version of the
-	// projection's tables.
-	SetProjectionVersion(ctx context.Context, tx *sql.Tx, projection string, v ProjectionVersion) error
+	ProjectionVersion(ctx context.Context, tx Tx, projection string) (ProjectionVersion, bool, error)
+	SetProjectionVersion(ctx context.Context, tx Tx, projection string, v ProjectionVersion) error
 }
 
-// Overview keeps what the applications registered and counts the events
-// stored lately, for a console that reads the database.
+// Overview stores registered application metadata and recent event counts.
 type Overview interface {
-	// Register records the entries, in one transaction: an entry with the
-	// kind, name and digest of one already recorded updates its Version
-	// and LastSeenAt instead. Data, Digest and Version are the caller's;
-	// the times are the adapter's.
 	Register(ctx context.Context, entries []RegistryEntry) error
-
-	// Registry returns every entry recorded, without its Data, by kind,
-	// name and when it was first seen.
 	Registry(ctx context.Context) ([]RegistryEntry, error)
-
-	// RegistryData sets the Data of the entries, recorded with their kinds,
-	// names and digests.
 	RegistryData(ctx context.Context, entries []RegistryEntry) error
-
-	// Activity counts the events stored since the time, by stream type,
-	// union case and the bucket of their time (its offset from since,
-	// divided by bucket), among the latest limit events.
 	Activity(ctx context.Context, since time.Time, bucket time.Duration, limit int) (Activity, error)
 }
 
-// Timers keeps scheduled commands and reactors' timers, and hands out the
-// due ones to one process at a time.
+// Timers stores scheduled commands and reactor timers.
 type Timers interface {
-	// Schedule records a command to run when due; a key already scheduled
-	// keeps its first schedule.
 	Schedule(ctx context.Context, s Scheduled) error
-
-	// ChangeTimer, in the transaction (a reactor's), schedules or cancels
-	// a reactor's timer: unless the timer's last recorded change is from
-	// c.Position's event or one read after it (TimerChange.Position),
-	// which leaves everything as it is, it deletes
-	// the command scheduled under c.Timer, if there is one, records c's
-	// position as the timer's last change, and schedules c.Schedule under
-	// the timer when it is not nil. The last change stays recorded once
-	// the command has run or was canceled.
-	ChangeTimer(ctx context.Context, tx *sql.Tx, c TimerChange) error
-
-	// Due returns up to limit scheduled commands that are due, claiming
-	// them for a while so that another process's Due does not return them
-	// too (one not done or put off in that time is due again), with their
-	// Claim, and how long until the earliest later one is (negative when
-	// there is none).
+	ChangeTimer(ctx context.Context, tx Tx, c TimerChange) error
 	Due(ctx context.Context, limit int) (due []Scheduled, next time.Duration, err error)
-
-	// Done deletes a scheduled command that Due returned, once it ran,
-	// while Due's claim on it stands (s.Key and s.Claim): a command
-	// canceled meanwhile, scheduled again under the key, or claimed again
-	// after the claim ran out, is left as it is.
 	Done(ctx context.Context, s Scheduled) error
-
-	// PutOff makes a scheduled command that Due returned due again later,
-	// while Due's claim on it stands, as Done does: a second after the
-	// first time it is put off, and twice as long after each time since,
-	// up to an hour. The delays are what urdr tells an operator a failing
-	// command waits (docs/OPERATIONS.md), so every adapter has the same.
 	PutOff(ctx context.Context, s Scheduled) error
-
-	// Unschedule deletes a scheduled command, whether or not it is claimed.
 	Unschedule(ctx context.Context, key string) error
-
-	// Schedules returns the scheduled commands the filter names, with Next
-	// and Attempts, the soonest first.
 	Schedules(ctx context.Context, f ScheduleFilter) ([]Scheduled, error)
-
-	// CancelScheduled deletes the scheduled command with the key
-	// (ErrNotScheduled when there is none) and records, in the same
-	// transaction, a RequestUnschedule of it by the actor that succeeded,
-	// named by the key.
 	CancelScheduled(ctx context.Context, key, actor string) error
-
-	// Overdue counts the scheduled commands that are due and not yet run.
 	Overdue(ctx context.Context) (int, error)
 }
 
-// RequestQueue keeps the work requested of the processes running the
-// application (rebuilding a projection, retrying a skipped event) and
-// hands each one to one process.
+// RequestQueue coordinates operator requests across stateless app processes.
 type RequestQueue interface {
-	// Request records a request for the work r names (Kind, Name, Position
-	// and Actor), pending, returns its id, and announces
-	// coord.NoticeRequested.
 	Request(ctx context.Context, r Request) (uint64, error)
-
-	// ClaimRequests claims up to limit pending requests for the names,
-	// oldest first, for RequestClaim, so that no other process runs them
-	// too: one whose claim runs out is pending again until it was claimed
-	// RequestClaims times, and one that no process claimed by
-	// RequestExpiry after it was made is expired.
 	ClaimRequests(ctx context.Context, names []string, limit int) ([]Request, error)
-
-	// ExtendRequest claims the running request for RequestClaim more.
 	ExtendRequest(ctx context.Context, id uint64) error
-
-	// FinishRequest records that the claimed request succeeded, or failed
-	// with the error when it is not empty, also when it was canceled
-	// while its claim had run out.
 	FinishRequest(ctx context.Context, id uint64, failure string) error
-
-	// CancelRequest cancels a pending request (ErrNotPending when it is
-	// not). A request whose claim ran out while its process still ran it
-	// is pending, and FinishRequest records how it ended over the cancel.
 	CancelRequest(ctx context.Context, id uint64) error
-
-	// Requests returns the requests the filter names, newest first.
 	Requests(ctx context.Context, f RequestFilter) ([]Request, error)
-
-	// PurgeRequests deletes the requests that finished or expired, made
-	// longer ago than the age.
 	PurgeRequests(ctx context.Context, age time.Duration) error
 }
 
-// Notices tells the process what changed, in it and in the other
-// processes, as Notices, so that it need not wait to poll for it.
+// Notices wakes processes when events, progress, schedules, resumes, or
+// requests change.
 type Notices interface {
-	// Listen calls notify with coord.NoticeListening once it is
-	// listening, then with what changed, until ctx ends or the database
-	// fails. Once ctx ends it returns ctx's error. It learns of changes
-	// from the adapter's Signal and, since a Signal may lose notices or
-	// fail, by looking at the database every so often as well: a change no
-	// notice told of is found then, later. It is listening once its Signal
-	// is, so that a change made after coord.NoticeListening is told of at
-	// once, or after a second when the Signal is not listening by then: the
-	// looks at the database are what it has until it is.
 	Listen(ctx context.Context, notify func(coord.Notice)) error
 }
 
-// RecordTimeout bounds how long React takes to record what react was done
-// with after its context ends, as the process stops: the reactions are
-// done, and repeating them is what recording avoids.
+// RecordTimeout bounds how long ReactShard takes to commit completed
+// reactions when shutting down.
 const RecordTimeout = 5 * time.Second
 
-// AdvanceFunc applies the events Advance read, in its transaction.
-// version is the version of the projection's tables recorded
-// (SetProjectionVersion), or nil when none is; it is nil too when
-// Advance was not asked for it.
-type AdvanceFunc func(ctx context.Context, tx *sql.Tx, records []Record, version *ProjectionVersion) error
+// AdvanceFunc applies a shard batch inside AdvanceShard's transaction.
+type AdvanceFunc func(ctx context.Context, tx Tx, records []Record, version *ProjectionVersion) error
 
-// ReactFunc reacts to events read by React, returning how many of them it is
-// done with and what to write for them, or nil when there is nothing; with
-// an error, how many it was done with before the one it failed on.
-type ReactFunc func(ctx context.Context, records []Record) (done int, write func(context.Context, *sql.Tx) error, err error)
+// ReactFunc reacts to a shard batch outside a write transaction.
+type ReactFunc func(ctx context.Context, records []Record) (done int, write func(context.Context, Tx) error, err error)
 
-// RetryFunc reacts again to an event, returning what to write for it, or
-// nil when there is nothing.
-type RetryFunc func(ctx context.Context, r Record) (write func(context.Context, *sql.Tx) error, err error)
+// RetryFunc retries a skipped event outside a write transaction.
+type RetryFunc func(ctx context.Context, r Record) (write func(context.Context, Tx) error, err error)
 
-// ProjectionVersion is the version of a projection's tables: what they
-// hold (the application's WithVersion) and how they were created (the
-// digest of its WithSchema, or empty).
+// ProjectionVersion records a projection's schema version and DDL digest.
 type ProjectionVersion struct {
 	Version int64
 	Digest  string
 }
 
-// Failure is a projection or reactor partition failing on an event.
+// Failure is a background projection or reactor failing on an event on a shard.
 type Failure struct {
-	// Name is the projection's or the reactor partition's name.
-	Name string
-	// Position is the event's position, or 0 when it is not known.
-	Position uint64
-	Error    string
-	// Stopped is whether a projection stopped on the event and waits to be
-	// resumed, rather than retrying it.
-	Stopped bool
-	// Since is when it began failing at the position, and UpdatedAt when
-	// the failure was last reported.
-	Since, UpdatedAt time.Time
+	Name      string
+	Key       EventKey
+	Error     string
+	Stopped   bool
+	Since     time.Time
+	UpdatedAt time.Time
 }
 
-// Kind is what a RegistryEntry describes.
+// Kind identifies what a RegistryEntry describes.
 type Kind string
 
 const (
@@ -603,102 +341,61 @@ const (
 	KindCommand    Kind = "command"
 )
 
-// RegistryEntry is one version of something an application registered, as
-// Run records it.
+// RegistryEntry describes one registered component for the admin console.
 type RegistryEntry struct {
-	Kind Kind
-	// Name is the stream type's, projection's or reactor's name, or the
-	// union's or command's full name.
-	Name string
-	// Digest tells versions of the same name apart: the SHA-256 of Data,
-	// in hex.
-	Digest string
-	// Data is what describes it, in binary protobuf: a urdr.v1.StreamType,
-	// EventUnion, Projection, Reactor or CommandType.
-	Data []byte
-	// Version is urdr's version in the application that recorded it.
-	Version string
-	// FirstSeenAt is when it was first recorded, and LastSeenAt when it
-	// was last.
-	FirstSeenAt, LastSeenAt time.Time
+	Kind        Kind
+	Name        string
+	Digest      string
+	Data        []byte
+	Version     string
+	FirstSeenAt time.Time
+	LastSeenAt  time.Time
 }
 
-// RequestKind is the work a Request asks for.
+// RequestKind is the operator action a Request represents.
 type RequestKind string
 
 const (
-	// RequestRebuild rebuilds the projection Name.
-	RequestRebuild RequestKind = "rebuild"
-	// RequestRetry retries the event at Position that the background
-	// projection or reactor Name skipped.
-	RequestRetry RequestKind = "retry"
-	// RequestResume and RequestSkipFailed are no work: Resume and
-	// SkipFailed record them as they resume the background projection
-	// Name, which had stopped on the event at Position, so that the
-	// requests list them. Unpause records a RequestResume too, of the
-	// reactor Name it resumes, with no Position.
+	RequestRebuild    RequestKind = "rebuild"
+	RequestRetry      RequestKind = "retry"
 	RequestResume     RequestKind = "resume"
 	RequestSkipFailed RequestKind = "skip_failed"
-	// RequestPause is no work either: Pause records it as it pauses the
-	// reactor Name.
-	RequestPause RequestKind = "pause"
-	// RequestUnschedule is no work either: CancelScheduled records it as
-	// it deletes the scheduled command whose key is Name.
+	RequestPause      RequestKind = "pause"
 	RequestUnschedule RequestKind = "unschedule"
 )
 
-// RequestState is how far a Request is.
+// RequestState is the lifecycle state of a Request.
 type RequestState int
 
 const (
-	// RequestPending: no process runs it yet.
 	RequestPending RequestState = iota
-	// RequestRunning: a process claimed it and runs it.
 	RequestRunning
 	RequestSucceeded
 	RequestFailed
 	RequestCanceled
-	// RequestExpired: no process claimed it by RequestExpiry after it was
-	// made, or the processes running it stopped RequestClaims times.
 	RequestExpired
 )
 
 const (
-	// RequestClaim is how long a claim on a request lasts unless the
-	// process running it extends it.
-	RequestClaim = time.Minute
-	// RequestExpiry is how long after it was made a request that no
-	// process claimed expires.
+	RequestClaim  = time.Minute
 	RequestExpiry = 24 * time.Hour
-	// RequestClaims is how many times a request is claimed: one whose
-	// last claim ran out without it finishing expires, so that work that
-	// stops its process is not run again forever.
 	RequestClaims = 3
 )
 
-// Request is work requested of the processes running the application, for
-// an operator: the one that runs Name runs it. A RequestResume,
-// RequestSkipFailed, RequestPause or RequestUnschedule is a record of
-// what was done at once, succeeded when made.
+// Request is an operator request recorded in the database.
 type Request struct {
-	ID       uint64
-	Kind     RequestKind
-	Name     string
-	Position uint64
-	// Actor is who requested it.
-	Actor string
-	State RequestState
-	// Error is why it failed.
-	Error string
-	// RequestedAt is when it was made, and FinishedAt when it succeeded,
-	// failed or was canceled.
-	RequestedAt, FinishedAt time.Time
+	ID          uint64
+	Kind        RequestKind
+	Name        string
+	Key         EventKey
+	Actor       string
+	State       RequestState
+	Error       string
+	RequestedAt time.Time
+	FinishedAt  time.Time
 }
 
-// RequestFilter chooses requests: the one with the ID, or those of the
-// Name (any without it) made before the request with the id Before (any
-// without it), up to Limit (all without it); with Open, only those
-// pending or running.
+// RequestFilter selects operator requests.
 type RequestFilter struct {
 	ID     uint64
 	Name   string
@@ -707,69 +404,43 @@ type RequestFilter struct {
 	Open   bool
 }
 
-// MaxStepName is how many characters a step's name may have: urdr refuses
-// a longer one before the step runs, so that an adapter can key a table
-// by it.
+// MaxStepName is the maximum length of a reaction step name.
 const MaxStepName = 500
 
-// Step is a step of a reaction, done: what it returned, recorded so that
-// the reaction does not do it again.
+// Step is a recorded reaction step result.
 type Step struct {
-	// Reactor is the reactor's name, not a partition's, and Position the
-	// position of the event reacted to.
-	Reactor  string
-	Position uint64
-	// Name is the step's name within the reaction, the application's:
-	// not empty, and of at most MaxStepName characters.
-	Name string
-	// Type is the full name of the result's message, and Data the result
-	// in binary protobuf; both are empty for a step with no result.
-	Type string
-	Data []byte
-}
-
-// Scheduled is a command to run when due.
-type Scheduled struct {
-	// Key is the command's id.
-	Key string
-	// Timer names the reactor's timer the command is scheduled under, or is
-	// empty for a command a request scheduled. ChangeTimer sets it.
-	Timer string
-	// Command is the command message's full name.
-	Command string
+	Reactor string
+	Key     EventKey
+	Name    string
+	Type    string
 	Data    []byte
-	Due     time.Time
-	// TraceContext is the W3C traceparent of the reaction that scheduled
-	// the command, or empty.
-	TraceContext string
-	// Origin is what the command carries on to its events: the scheduling
-	// reaction's event, its correlation id and its actor.
-	Origin Origin
-	// Next is when it is due next (Due, or later when it was put off or a
-	// process claimed it to run it), and Attempts how many times it was
-	// put off after failing: Schedules sets them.
-	Next     time.Time
-	Attempts int
-	// Claim is until when Due claimed the command to run it, which Done
-	// and PutOff check: Due sets it.
-	Claim time.Time
 }
 
-// TimerName names a reactor's timer: TimerPrefix of the reactor, the
-// command message's full name, which holds no /, and then the
-// application's id, joined by /.
+// Scheduled is a command scheduled to run when due.
+type Scheduled struct {
+	Key          string
+	Timer        string
+	Command      string
+	Data         []byte
+	Due          time.Time
+	TraceContext string
+	Origin       Origin
+	Next         time.Time
+	Attempts     int
+	Claim        time.Time
+}
+
+// TimerName builds a reactor timer name.
 func TimerName(reactor, command, id string) string {
 	return TimerPrefix(reactor) + command + "/" + id
 }
 
-// TimerPrefix begins the names of a reactor's timers: its name, with % and
-// / written %25 and %2F so that it holds no /, and a /.
+// TimerPrefix builds the prefix for all timers belonging to reactor.
 func TimerPrefix(reactor string) string {
 	return timerEscaper.Replace(reactor) + "/"
 }
 
-// ParseTimer returns the reactor, command and application's id that
-// TimerName joined into the name, and whether it is one.
+// ParseTimer parses a name produced by TimerName.
 func ParseTimer(name string) (reactor, command, id string, ok bool) {
 	escaped, rest, ok1 := strings.Cut(name, "/")
 	command, id, ok2 := strings.Cut(rest, "/")
@@ -782,26 +453,16 @@ func ParseTimer(name string) (reactor, command, id string, ok bool) {
 
 var timerEscaper = strings.NewReplacer("%", "%25", "/", "%2F")
 
-// TimerChange is a change to a reactor's timer, which ChangeTimer makes.
+// TimerChange schedules or cancels a reactor timer ordered by the event
+// that triggered it.
 type TimerChange struct {
-	// Timer names the timer: its reactor, its command and the
-	// application's id for it.
-	Timer string
-	// Position is the position of the event whose reaction made the
-	// change. A timer's changes are ordered as the adapter's reactors read
-	// their events, which is not always by position; a change from an
-	// event read before the last change's is ignored. A reaction makes at
-	// most one change to a timer, its last.
-	Position uint64
-	// Schedule is the command to schedule under the timer in place of the
-	// one there, or nil to cancel it.
-	Schedule *Scheduled
+	Timer      string
+	Key        EventKey
+	RecordedAt time.Time
+	Schedule   *Scheduled
 }
 
-// ScheduleFilter chooses scheduled commands: those of the Command (any
-// without it) scheduled under the Reactor's timers (any without it), due
-// after the one with the Next and Key of After (from the first without
-// After.Key), up to Limit (all without it).
+// ScheduleFilter selects scheduled commands.
 type ScheduleFilter struct {
 	Command string
 	Reactor string
@@ -809,10 +470,7 @@ type ScheduleFilter struct {
 	Limit   int
 }
 
-// StreamFilter chooses the streams of the Type whose ids begin with
-// Prefix (any without it), after the one whose id is After (from the first
-// without it), up to Limit (all without it).
-// Prefix and After are UTF-8, as stream ids are.
+// StreamFilter selects streams of Type in UTF-8 byte order.
 type StreamFilter struct {
 	Type   string
 	Prefix string
@@ -820,9 +478,7 @@ type StreamFilter struct {
 	Limit  int
 }
 
-// Bounds returns the ids the filter chooses as a range in byte order: from
-// from, which is included when inclusive, up to to, which is not; an empty
-// from with inclusive, or an empty to, leaves that end open.
+// Bounds returns the UTF-8 byte-order range for f.
 func (f StreamFilter) Bounds() (from string, inclusive bool, to string) {
 	from, inclusive = f.Prefix, true
 	if f.After != "" && f.After >= f.Prefix {
@@ -831,10 +487,6 @@ func (f StreamFilter) Bounds() (from string, inclusive bool, to string) {
 	return from, inclusive, successor(f.Prefix)
 }
 
-// successor returns the least string greater than every string that begins
-// with prefix, in byte order, or empty when there is none (or prefix is
-// empty). It changes whole runes, so that it stays valid UTF-8, which
-// orders as the runes' code points do.
 func successor(prefix string) string {
 	rs := []rune(prefix)
 	for i := len(rs) - 1; i >= 0; i-- {
@@ -842,7 +494,6 @@ func successor(prefix string) string {
 		case utf8.MaxRune:
 			continue
 		case 0xD7FF:
-			// The surrogates are not runes UTF-8 can hold.
 			rs[i] = 0xE000
 		default:
 			rs[i]++
@@ -852,64 +503,47 @@ func successor(prefix string) string {
 	return ""
 }
 
-// StreamInfo is a stream that has events.
+// StreamInfo summarizes a stream that has events.
 type StreamInfo struct {
-	Stream StreamRef
-	// Version is its last event's version, which is how many events it
-	// has.
-	Version uint64
-	// UpdatedAt is when its last event was stored.
+	Stream    StreamRef
+	Version   uint64
 	UpdatedAt time.Time
 }
 
-// Origin is what a command carries on to the events it appends, besides
-// itself: the event whose reaction sent it, the correlation id of what it
-// belongs to, and who acted.
+// Origin records what caused a command.
 type Origin struct {
-	// CausedBy is the position of the event whose reaction sent the
-	// command, or 0 when a request did.
-	CausedBy uint64
-	// CorrelationID is shared by a request's command and everything that
-	// follows from it.
+	CausedBy      EventKey
 	CorrelationID string
-	// Actor is who acted, as the application names them, or empty.
-	Actor string
+	Actor         string
 }
 
-// Metadata is where an event came from.
+// Metadata records where an event came from.
 type Metadata struct {
-	// Command is the full name of the command message that appended the
-	// event.
 	Command string
-	// RunID identifies the run of the command that appended the event:
-	// events appended together share it.
-	RunID string
+	RunID   string
 	Origin
 }
 
-// Progress is how far a projection or reactor is.
+// Progress reports aggregate follower lag across all shards.
 type Progress struct {
-	// Position is the position of the last event it passed, or 0.
-	Position uint64
-	// Behind counts the events it has not passed yet.
+	// TotalEvents is the sum of events passed across all shards.
+	TotalEvents uint64
+	// Behind counts events not yet passed across all shards.
 	Behind uint64
-	// Oldest is when the oldest of those was stored, or zero.
+	// Oldest is the RecordedAt of the oldest unread event across all shards,
+	// or zero when caught up.
 	Oldest time.Time
 }
 
-// Activity is what Activity counted.
+// Activity summarizes recent events stored in the cluster.
 type Activity struct {
-	// Head is the position of the latest event, or 0.
-	Head uint64
-	// Counts are the events, by bucket, stream type and case.
-	Counts []ActivityCount
-	// Partial is whether the latest limit events were not all of those
-	// stored since the time, so that the earlier buckets miss some.
-	Partial bool
+	// TotalEvents is the sum of all shard sequence counters.
+	TotalEvents uint64
+	Counts      []ActivityCount
+	Partial     bool
 }
 
-// ActivityCount counts the events of a stream type and case stored in a
-// bucket.
+// ActivityCount counts events of one stream type and case in one time bucket.
 type ActivityCount struct {
 	Bucket     int
 	StreamType string
@@ -917,20 +551,20 @@ type ActivityCount struct {
 	Count      int
 }
 
-// Skipped is an event a projection or reactor gave up on.
+// Skipped is an event a follower gave up on.
 type Skipped struct {
-	Position   uint64
+	Key        EventKey
 	Error      string
 	RecordedAt time.Time
 }
 
-// Snapshot is a stream's state at a version, encoded.
+// Snapshot is an encoded stream state at Version.
 type Snapshot struct {
 	Version uint64
 	Data    []byte
 }
 
-// Collect reads a sequence of records, as Load returns, into a slice.
+// Collect gathers records from an iterator into a slice.
 func Collect(records iter.Seq2[Record, error]) ([]Record, error) {
 	var rs []Record
 	for r, err := range records {
@@ -944,20 +578,10 @@ func Collect(records iter.Seq2[Record, error]) ([]Record, error) {
 
 // Range selects a stream's events by version.
 type Range struct {
-	// After and Before bound the versions, both exclusively; a 0 leaves
-	// that bound open. Versions are stored as signed 64-bit integers, so an
-	// After above math.MaxInt64 matches no event and a Before above it
-	// leaves that bound open too.
 	After, Before uint64
-	// Limit, when positive, is the most events returned: the oldest of the
-	// range, or the newest when Newest is set; zero or less is no limit. The
-	// database applies it, so a page does not load the whole stream.
-	Limit int
-	// Newest returns the events in descending version order.
-	Newest bool
-	// DataOnly reads only each event's Version and Data, which is all that
-	// building a state needs, and leaves the other fields zero but Stream.
-	DataOnly bool
+	Limit         int
+	Newest        bool
+	DataOnly      bool
 }
 
 // StreamRef names a stream.
@@ -966,106 +590,96 @@ type StreamRef struct {
 	ID   string
 }
 
-// String returns the stream's name, e.g. "cart-42".
+// String returns "<type>-<id>".
 func (s StreamRef) String() string { return s.Type + "-" + s.ID }
 
-// Record is a stored event.
+// Record is a stored event in the sharded log.
 type Record struct {
-	Stream     StreamRef
-	Version    uint64
-	Position   uint64
-	RecordedAt time.Time
-	Data       []byte
-	// Case is the event union's case the event was stored as.
-	Case string
-	// TraceContext is the W3C traceparent of the command that appended
-	// the event, or empty.
+	// Source is populated when a record crosses a database boundary.
+	Source       string
+	Stream       StreamRef
+	Version      uint64
+	Shard        int16
+	Seq          uint64
+	RecordedAt   time.Time
+	Data         []byte
+	Case         string
+	TraceContext string
+	Metadata     Metadata
+	// Decoded optionally carries the already-decoded event message in memory
+	// (e.g. from Append to inline projections and state cache) so callers
+	// avoid redundant protobuf unmarshaling.
+	Decoded any
+}
+
+// Key returns the event's EventKey.
+func (r Record) Key() EventKey { return EventKey{Shard: r.Shard, Seq: r.Seq} }
+
+// NewEvent is an event to append.
+type NewEvent struct {
+	Case    string
+	Data    []byte
+	Decoded any
+}
+
+// Append is what a command appends atomically.
+type Append struct {
+	Writes       []Write
+	Uniques      []UniqueOp
+	Views        []ViewMutation
+	Outcome      *Outcome
+	Retention    time.Duration
 	TraceContext string
 	Metadata     Metadata
 }
 
-// NewEvent is an event to append.
-type NewEvent struct {
-	// Case is the event union's case, e.g. "item_added", stored alongside
-	// the event for reading the table by hand.
-	Case string
-	Data []byte
-}
-
-// Append is what a command appends.
-type Append struct {
-	// Writes are what it appends to each of its streams: one, or more for
-	// a command on several streams.
-	Writes []Write
-	// Outcome is recorded with the events when the command has a key.
-	Outcome   *Outcome
-	Retention time.Duration
-	// TraceContext is the W3C traceparent of the command, or empty.
-	TraceContext string
-	// Metadata is stored with each event.
-	Metadata Metadata
-}
-
 // Write is what a command appends to one stream.
 type Write struct {
-	Stream StreamRef
-	// Expected is the stream's version the command decided on.
+	Stream   StreamRef
 	Expected uint64
 	Events   []NewEvent
 }
 
-// StreamVersion is a stream's version.
+// StreamVersion pairs a stream with its version.
 type StreamVersion struct {
 	Stream  StreamRef
 	Version uint64
 }
 
-// Outcome is what a command with an id decided.
+// Outcome is what a command with a command id decided.
 type Outcome struct {
-	Key string
-	// Streams are the command's streams, in its order, with their versions
-	// after it (0 for a rejection).
-	Streams []StreamVersion
-	// Command is the command message's full name.
-	Command string
-	// Position is the global position of the command's last event, or 0.
-	Position uint64
-	// Rejection is a binary google.rpc.Status, including its Any details.
-	// It is empty when the command was accepted.
-	Rejection []byte
+	// RequestHash binds an idempotency key to an immutable command payload.
+	RequestHash []byte
+	Key         string
+	Streams     []StreamVersion
+	Command     string
+	Token       string
+	Rejection   []byte
 }
 
 var (
-	// ErrVersionConflict is returned by Append when another command
-	// appended to the stream first.
-	ErrVersionConflict = errors.New("urdr: the stream has moved on")
-	// ErrDuplicateCommand is returned by Append and Reject when the
-	// command's key is already recorded.
+	ErrVersionConflict  = errors.New("urdr: the stream has moved on")
 	ErrDuplicateCommand = errors.New("urdr: the command's key is already recorded")
-	// ErrUnknownPosition is returned by Reached, ReadAfter and Event when
-	// no event has the position.
-	ErrUnknownPosition = errors.New("urdr: no event has the position")
-	// ErrDeleted is returned by Append for a stream that was deleted.
-	ErrDeleted = errors.New("urdr: the stream was deleted")
-	// ErrBehind is returned by Delete when a projection or reactor has not
-	// passed the stream's last event.
-	ErrBehind = errors.New("urdr: a projection or reactor has not passed the stream's events")
-	// ErrNotSkipped is returned by Retry when the event was not skipped.
-	ErrNotSkipped = errors.New("urdr: the event was not skipped")
-	// ErrNotStopped is returned by Resume when the projection has not
-	// stopped.
-	ErrNotStopped = errors.New("urdr: the projection has not stopped")
-	// ErrPaused is returned by Pause when the reactor is already paused.
-	ErrPaused = errors.New("urdr: the reactor is already paused")
-	// ErrNotPaused is returned by Unpause when the reactor is not paused.
-	ErrNotPaused = errors.New("urdr: the reactor is not paused")
-	// ErrNotFailing is returned by SkipFailed and SkipReaction when the
-	// projection or reactor partition does not fail on the event.
-	ErrNotFailing = errors.New("urdr: it does not fail on the event")
-	// ErrNotPending is returned by CancelRequest when the request is not
-	// pending.
-	ErrNotPending = errors.New("urdr: the request is not pending")
-	// ErrNotScheduled is returned by CancelScheduled when no command is
-	// scheduled with the key.
-	ErrNotScheduled = errors.New("urdr: no command is scheduled with the key")
+	ErrUnknownPosition  = errors.New("urdr: no event has the key")
+	ErrDeleted          = errors.New("urdr: the stream was deleted")
+	ErrBehind           = errors.New("urdr: a projection or reactor has not passed the stream's events")
+	ErrNotSkipped       = errors.New("urdr: the event was not skipped")
+	ErrNotStopped       = errors.New("urdr: the projection has not stopped")
+	ErrPaused           = errors.New("urdr: the reactor is already paused")
+	ErrNotPaused        = errors.New("urdr: the reactor is not paused")
+	ErrNotFailing       = errors.New("urdr: it does not fail on the event")
+	ErrNotPending       = errors.New("urdr: the request is not pending")
+	ErrNotScheduled     = errors.New("urdr: no command is scheduled with the key")
 )
+
+// Worker is a live follower process and the groups it temporarily cannot serve.
+type Worker struct {
+	ID       string
+	Disabled []int
+}
+
+// FollowerPosition is a shard head and committed follower sequence from one snapshot.
+type FollowerPosition struct {
+	Shard     int16
+	Head, Seq uint64
+}

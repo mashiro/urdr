@@ -217,7 +217,7 @@ func (r Round) Read(records []store.Record, held bool) {
 	if len(records) == 0 {
 		return
 	}
-	r.span.SetAttributes(attribute.Int64("urdr.position", int64(records[len(records)-1].Position)))
+	r.span.SetAttributes(attribute.String("urdr.event_key", records[len(records)-1].Key().String()))
 	seen, links := "", 0
 	for _, rec := range records {
 		// The events of one command follow each other.
@@ -231,6 +231,14 @@ func (r Round) Read(records []store.Record, held bool) {
 				return
 			}
 		}
+	}
+}
+
+// Transaction records the attempt number and cumulative duration, including
+// earlier attempts and backoff, of the transaction producing this round.
+func (r Round) Transaction(attempt int, elapsed time.Duration) {
+	if r.span.IsRecording() {
+		r.span.SetAttributes(attribute.Int("urdr.tx.attempt", attempt), attribute.Float64("urdr.tx.elapsed_ms", float64(elapsed)/float64(time.Millisecond)))
 	}
 }
 

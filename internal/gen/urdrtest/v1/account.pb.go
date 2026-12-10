@@ -111,7 +111,7 @@ func (b0 OpenRequest_builder) Build() *OpenRequest {
 type OpenResponse struct {
 	state                protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Version   uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
-	xxx_hidden_Position  uint64                 `protobuf:"varint,2,opt,name=position,proto3"`
+	xxx_hidden_Token     string                 `protobuf:"bytes,2,opt,name=token,proto3"`
 	xxx_hidden_AccountId string                 `protobuf:"bytes,3,opt,name=account_id,json=accountId,proto3"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
@@ -149,11 +149,11 @@ func (x *OpenResponse) GetVersion() uint64 {
 	return 0
 }
 
-func (x *OpenResponse) GetPosition() uint64 {
+func (x *OpenResponse) GetToken() string {
 	if x != nil {
-		return x.xxx_hidden_Position
+		return x.xxx_hidden_Token
 	}
-	return 0
+	return ""
 }
 
 func (x *OpenResponse) GetAccountId() string {
@@ -167,8 +167,8 @@ func (x *OpenResponse) SetVersion(v uint64) {
 	x.xxx_hidden_Version = v
 }
 
-func (x *OpenResponse) SetPosition(v uint64) {
-	x.xxx_hidden_Position = v
+func (x *OpenResponse) SetToken(v string) {
+	x.xxx_hidden_Token = v
 }
 
 func (x *OpenResponse) SetAccountId(v string) {
@@ -178,8 +178,8 @@ func (x *OpenResponse) SetAccountId(v string) {
 type OpenResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Version  uint64
-	Position uint64
+	Version uint64
+	Token   string
 	// The account's id, made up when the request named none.
 	AccountId string
 }
@@ -189,7 +189,7 @@ func (b0 OpenResponse_builder) Build() *OpenResponse {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Version = b.Version
-	x.xxx_hidden_Position = b.Position
+	x.xxx_hidden_Token = b.Token
 	x.xxx_hidden_AccountId = b.AccountId
 	return m0
 }
@@ -280,11 +280,11 @@ func (b0 DepositRequest_builder) Build() *DepositRequest {
 }
 
 type DepositResponse struct {
-	state               protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Version  uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
-	xxx_hidden_Position uint64                 `protobuf:"varint,2,opt,name=position,proto3"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Version uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
+	xxx_hidden_Token   string                 `protobuf:"bytes,2,opt,name=token,proto3"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *DepositResponse) Reset() {
@@ -319,26 +319,26 @@ func (x *DepositResponse) GetVersion() uint64 {
 	return 0
 }
 
-func (x *DepositResponse) GetPosition() uint64 {
+func (x *DepositResponse) GetToken() string {
 	if x != nil {
-		return x.xxx_hidden_Position
+		return x.xxx_hidden_Token
 	}
-	return 0
+	return ""
 }
 
 func (x *DepositResponse) SetVersion(v uint64) {
 	x.xxx_hidden_Version = v
 }
 
-func (x *DepositResponse) SetPosition(v uint64) {
-	x.xxx_hidden_Position = v
+func (x *DepositResponse) SetToken(v string) {
+	x.xxx_hidden_Token = v
 }
 
 type DepositResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Version  uint64
-	Position uint64
+	Version uint64
+	Token   string
 }
 
 func (b0 DepositResponse_builder) Build() *DepositResponse {
@@ -346,7 +346,7 @@ func (b0 DepositResponse_builder) Build() *DepositResponse {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Version = b.Version
-	x.xxx_hidden_Position = b.Position
+	x.xxx_hidden_Token = b.Token
 	return m0
 }
 
@@ -451,11 +451,11 @@ func (b0 WithdrawRequest_builder) Build() *WithdrawRequest {
 }
 
 type WithdrawResponse struct {
-	state               protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Version  uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
-	xxx_hidden_Position uint64                 `protobuf:"varint,2,opt,name=position,proto3"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Version uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
+	xxx_hidden_Token   string                 `protobuf:"bytes,2,opt,name=token,proto3"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *WithdrawResponse) Reset() {
@@ -490,26 +490,26 @@ func (x *WithdrawResponse) GetVersion() uint64 {
 	return 0
 }
 
-func (x *WithdrawResponse) GetPosition() uint64 {
+func (x *WithdrawResponse) GetToken() string {
 	if x != nil {
-		return x.xxx_hidden_Position
+		return x.xxx_hidden_Token
 	}
-	return 0
+	return ""
 }
 
 func (x *WithdrawResponse) SetVersion(v uint64) {
 	x.xxx_hidden_Version = v
 }
 
-func (x *WithdrawResponse) SetPosition(v uint64) {
-	x.xxx_hidden_Position = v
+func (x *WithdrawResponse) SetToken(v string) {
+	x.xxx_hidden_Token = v
 }
 
 type WithdrawResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Version  uint64
-	Position uint64
+	Version uint64
+	Token   string
 }
 
 func (b0 WithdrawResponse_builder) Build() *WithdrawResponse {
@@ -517,7 +517,7 @@ func (b0 WithdrawResponse_builder) Build() *WithdrawResponse {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Version = b.Version
-	x.xxx_hidden_Position = b.Position
+	x.xxx_hidden_Token = b.Token
 	return m0
 }
 
@@ -668,7 +668,7 @@ func (b0 GetAccountResponse_builder) Build() *GetAccountResponse {
 type ListLedgerRequest struct {
 	state                protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_AccountId string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3"`
-	xxx_hidden_After     uint64                 `protobuf:"varint,2,opt,name=after,proto3"`
+	xxx_hidden_After     string                 `protobuf:"bytes,2,opt,name=after,proto3"`
 	xxx_hidden_PageToken string                 `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3"`
 	xxx_hidden_PageSize  int32                  `protobuf:"varint,4,opt,name=page_size,json=pageSize,proto3"`
 	unknownFields        protoimpl.UnknownFields
@@ -707,11 +707,11 @@ func (x *ListLedgerRequest) GetAccountId() string {
 	return ""
 }
 
-func (x *ListLedgerRequest) GetAfter() uint64 {
+func (x *ListLedgerRequest) GetAfter() string {
 	if x != nil {
 		return x.xxx_hidden_After
 	}
-	return 0
+	return ""
 }
 
 func (x *ListLedgerRequest) GetPageToken() string {
@@ -732,7 +732,7 @@ func (x *ListLedgerRequest) SetAccountId(v string) {
 	x.xxx_hidden_AccountId = v
 }
 
-func (x *ListLedgerRequest) SetAfter(v uint64) {
+func (x *ListLedgerRequest) SetAfter(v string) {
 	x.xxx_hidden_After = v
 }
 
@@ -748,7 +748,7 @@ type ListLedgerRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	AccountId string
-	After     uint64
+	After     string
 	PageToken string
 	PageSize  int32
 }
@@ -1066,13 +1066,13 @@ func (b0 TransferRequest_builder) Build() *TransferRequest {
 }
 
 type TransferResponse struct {
-	state               protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Version  uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
-	xxx_hidden_Position uint64                 `protobuf:"varint,2,opt,name=position,proto3"`
-	xxx_hidden_FromId   string                 `protobuf:"bytes,3,opt,name=from_id,json=fromId,proto3"`
-	xxx_hidden_ToId     string                 `protobuf:"bytes,4,opt,name=to_id,json=toId,proto3"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Version uint64                 `protobuf:"varint,1,opt,name=version,proto3"`
+	xxx_hidden_Token   string                 `protobuf:"bytes,2,opt,name=token,proto3"`
+	xxx_hidden_FromId  string                 `protobuf:"bytes,3,opt,name=from_id,json=fromId,proto3"`
+	xxx_hidden_ToId    string                 `protobuf:"bytes,4,opt,name=to_id,json=toId,proto3"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *TransferResponse) Reset() {
@@ -1107,11 +1107,11 @@ func (x *TransferResponse) GetVersion() uint64 {
 	return 0
 }
 
-func (x *TransferResponse) GetPosition() uint64 {
+func (x *TransferResponse) GetToken() string {
 	if x != nil {
-		return x.xxx_hidden_Position
+		return x.xxx_hidden_Token
 	}
-	return 0
+	return ""
 }
 
 func (x *TransferResponse) GetFromId() string {
@@ -1132,8 +1132,8 @@ func (x *TransferResponse) SetVersion(v uint64) {
 	x.xxx_hidden_Version = v
 }
 
-func (x *TransferResponse) SetPosition(v uint64) {
-	x.xxx_hidden_Position = v
+func (x *TransferResponse) SetToken(v string) {
+	x.xxx_hidden_Token = v
 }
 
 func (x *TransferResponse) SetFromId(v string) {
@@ -1147,10 +1147,10 @@ func (x *TransferResponse) SetToId(v string) {
 type TransferResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	Version  uint64
-	Position uint64
-	FromId   string
-	ToId     string
+	Version uint64
+	Token   string
+	FromId  string
+	ToId    string
 }
 
 func (b0 TransferResponse_builder) Build() *TransferResponse {
@@ -1158,7 +1158,7 @@ func (b0 TransferResponse_builder) Build() *TransferResponse {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Version = b.Version
-	x.xxx_hidden_Position = b.Position
+	x.xxx_hidden_Token = b.Token
 	x.xxx_hidden_FromId = b.FromId
 	x.xxx_hidden_ToId = b.ToId
 	return m0
@@ -1869,6 +1869,206 @@ func (b0 MoneyIn_builder) Build() *MoneyIn {
 	return m0
 }
 
+// Materialized account read model used to test StreamView and View.
+type AccountView struct {
+	state                protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_AccountId string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3"`
+	xxx_hidden_Email     string                 `protobuf:"bytes,2,opt,name=email,proto3"`
+	xxx_hidden_Balance   int64                  `protobuf:"varint,3,opt,name=balance,proto3"`
+	xxx_hidden_Active    bool                   `protobuf:"varint,4,opt,name=active,proto3"`
+	xxx_hidden_Deposits  uint64                 `protobuf:"varint,5,opt,name=deposits,proto3"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *AccountView) Reset() {
+	*x = AccountView{}
+	mi := &file_urdrtest_v1_account_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AccountView) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AccountView) ProtoMessage() {}
+
+func (x *AccountView) ProtoReflect() protoreflect.Message {
+	mi := &file_urdrtest_v1_account_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *AccountView) GetAccountId() string {
+	if x != nil {
+		return x.xxx_hidden_AccountId
+	}
+	return ""
+}
+
+func (x *AccountView) GetEmail() string {
+	if x != nil {
+		return x.xxx_hidden_Email
+	}
+	return ""
+}
+
+func (x *AccountView) GetBalance() int64 {
+	if x != nil {
+		return x.xxx_hidden_Balance
+	}
+	return 0
+}
+
+func (x *AccountView) GetActive() bool {
+	if x != nil {
+		return x.xxx_hidden_Active
+	}
+	return false
+}
+
+func (x *AccountView) GetDeposits() uint64 {
+	if x != nil {
+		return x.xxx_hidden_Deposits
+	}
+	return 0
+}
+
+func (x *AccountView) SetAccountId(v string) {
+	x.xxx_hidden_AccountId = v
+}
+
+func (x *AccountView) SetEmail(v string) {
+	x.xxx_hidden_Email = v
+}
+
+func (x *AccountView) SetBalance(v int64) {
+	x.xxx_hidden_Balance = v
+}
+
+func (x *AccountView) SetActive(v bool) {
+	x.xxx_hidden_Active = v
+}
+
+func (x *AccountView) SetDeposits(v uint64) {
+	x.xxx_hidden_Deposits = v
+}
+
+type AccountView_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	AccountId string
+	Email     string
+	Balance   int64
+	Active    bool
+	Deposits  uint64
+}
+
+func (b0 AccountView_builder) Build() *AccountView {
+	m0 := &AccountView{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_AccountId = b.AccountId
+	x.xxx_hidden_Email = b.Email
+	x.xxx_hidden_Balance = b.Balance
+	x.xxx_hidden_Active = b.Active
+	x.xxx_hidden_Deposits = b.Deposits
+	return m0
+}
+
+// Aggregate balance summary per email domain used to test event-driven Views.
+type DomainTotalsView struct {
+	state                   protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Domain       string                 `protobuf:"bytes,1,opt,name=domain,proto3"`
+	xxx_hidden_TotalBalance int64                  `protobuf:"varint,2,opt,name=total_balance,json=totalBalance,proto3"`
+	xxx_hidden_AccountCount int64                  `protobuf:"varint,3,opt,name=account_count,json=accountCount,proto3"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
+}
+
+func (x *DomainTotalsView) Reset() {
+	*x = DomainTotalsView{}
+	mi := &file_urdrtest_v1_account_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DomainTotalsView) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DomainTotalsView) ProtoMessage() {}
+
+func (x *DomainTotalsView) ProtoReflect() protoreflect.Message {
+	mi := &file_urdrtest_v1_account_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+func (x *DomainTotalsView) GetDomain() string {
+	if x != nil {
+		return x.xxx_hidden_Domain
+	}
+	return ""
+}
+
+func (x *DomainTotalsView) GetTotalBalance() int64 {
+	if x != nil {
+		return x.xxx_hidden_TotalBalance
+	}
+	return 0
+}
+
+func (x *DomainTotalsView) GetAccountCount() int64 {
+	if x != nil {
+		return x.xxx_hidden_AccountCount
+	}
+	return 0
+}
+
+func (x *DomainTotalsView) SetDomain(v string) {
+	x.xxx_hidden_Domain = v
+}
+
+func (x *DomainTotalsView) SetTotalBalance(v int64) {
+	x.xxx_hidden_TotalBalance = v
+}
+
+func (x *DomainTotalsView) SetAccountCount(v int64) {
+	x.xxx_hidden_AccountCount = v
+}
+
+type DomainTotalsView_builder struct {
+	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
+
+	Domain       string
+	TotalBalance int64
+	AccountCount int64
+}
+
+func (b0 DomainTotalsView_builder) Build() *DomainTotalsView {
+	m0 := &DomainTotalsView{}
+	b, x := &b0, m0
+	_, _ = b, x
+	x.xxx_hidden_Domain = b.Domain
+	x.xxx_hidden_TotalBalance = b.TotalBalance
+	x.xxx_hidden_AccountCount = b.AccountCount
+	return m0
+}
+
 var File_urdrtest_v1_account_proto protoreflect.FileDescriptor
 
 const file_urdrtest_v1_account_proto_rawDesc = "" +
@@ -1879,10 +2079,10 @@ const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"account_id\x18\x01 \x01(\tR\taccountId\x12\x14\n" +
 	"\x05email\x18\x02 \x01(\tR\x05email\x12\x1d\n" +
 	"\n" +
-	"command_id\x18\x03 \x01(\tR\tcommandId\"c\n" +
+	"command_id\x18\x03 \x01(\tR\tcommandId\"]\n" +
 	"\fOpenResponse\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x1a\n" +
-	"\bposition\x18\x02 \x01(\x04R\bposition\x12\x1d\n" +
+	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
+	"\x05token\x18\x02 \x01(\tR\x05token\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x03 \x01(\tR\taccountId\"f\n" +
 	"\x0eDepositRequest\x12\x1d\n" +
@@ -1890,20 +2090,20 @@ const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"account_id\x18\x01 \x01(\tR\taccountId\x12\x16\n" +
 	"\x06amount\x18\x02 \x01(\x03R\x06amount\x12\x1d\n" +
 	"\n" +
-	"command_id\x18\x03 \x01(\tR\tcommandId\"G\n" +
+	"command_id\x18\x03 \x01(\tR\tcommandId\"A\n" +
 	"\x0fDepositResponse\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x1a\n" +
-	"\bposition\x18\x02 \x01(\x04R\bposition\"\x92\x01\n" +
+	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
+	"\x05token\x18\x02 \x01(\tR\x05token\"\x92\x01\n" +
 	"\x0fWithdrawRequest\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x01 \x01(\tR\taccountId\x12\x16\n" +
 	"\x06amount\x18\x02 \x01(\x03R\x06amount\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x03 \x01(\tR\tcommandId\x12)\n" +
-	"\x10expected_version\x18\x04 \x01(\x04R\x0fexpectedVersion\"H\n" +
+	"\x10expected_version\x18\x04 \x01(\x04R\x0fexpectedVersion\"B\n" +
 	"\x10WithdrawResponse\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x1a\n" +
-	"\bposition\x18\x02 \x01(\x04R\bposition\"2\n" +
+	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
+	"\x05token\x18\x02 \x01(\tR\x05token\"2\n" +
 	"\x11GetAccountRequest\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x01 \x01(\tR\taccountId\"^\n" +
@@ -1914,7 +2114,7 @@ const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"\x11ListLedgerRequest\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x01 \x01(\tR\taccountId\x12\x14\n" +
-	"\x05after\x18\x02 \x01(\x04R\x05after\x12\x1d\n" +
+	"\x05after\x18\x02 \x01(\tR\x05after\x12\x1d\n" +
 	"\n" +
 	"page_token\x18\x03 \x01(\tR\tpageToken\x12\x1b\n" +
 	"\tpage_size\x18\x04 \x01(\x05R\bpageSize\"V\n" +
@@ -1934,10 +2134,10 @@ const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"\x05to_id\x18\x02 \x01(\tR\x04toId\x12\x16\n" +
 	"\x06amount\x18\x03 \x01(\x03R\x06amount\x12\x1d\n" +
 	"\n" +
-	"command_id\x18\x04 \x01(\tR\tcommandId\"v\n" +
+	"command_id\x18\x04 \x01(\tR\tcommandId\"p\n" +
 	"\x10TransferResponse\x12\x18\n" +
-	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x1a\n" +
-	"\bposition\x18\x02 \x01(\x04R\bposition\x12\x17\n" +
+	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
+	"\x05token\x18\x02 \x01(\tR\x05token\x12\x17\n" +
 	"\afrom_id\x18\x03 \x01(\tR\x06fromId\x12\x13\n" +
 	"\x05to_id\x18\x04 \x01(\tR\x04toId\"m\n" +
 	"\x15LimitedDepositRequest\x12\x1d\n" +
@@ -1965,7 +2165,18 @@ const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"\tWithdrawn\x12\x16\n" +
 	"\x06amount\x18\x01 \x01(\x03R\x06amount\"\x1f\n" +
 	"\aMoneyIn\x12\x14\n" +
-	"\x05cents\x18\x01 \x01(\x03R\x05cents2\xf4\x04\n" +
+	"\x05cents\x18\x01 \x01(\x03R\x05cents\"\x90\x01\n" +
+	"\vAccountView\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x01 \x01(\tR\taccountId\x12\x14\n" +
+	"\x05email\x18\x02 \x01(\tR\x05email\x12\x18\n" +
+	"\abalance\x18\x03 \x01(\x03R\abalance\x12\x16\n" +
+	"\x06active\x18\x04 \x01(\bR\x06active\x12\x1a\n" +
+	"\bdeposits\x18\x05 \x01(\x04R\bdeposits\"t\n" +
+	"\x10DomainTotalsView\x12\x16\n" +
+	"\x06domain\x18\x01 \x01(\tR\x06domain\x12#\n" +
+	"\rtotal_balance\x18\x02 \x01(\x03R\ftotalBalance\x12#\n" +
+	"\raccount_count\x18\x03 \x01(\x03R\faccountCount2\xf4\x04\n" +
 	"\x0eAccountService\x12[\n" +
 	"\x04Open\x12\x18.urdrtest.v1.OpenRequest\x1a\x19.urdrtest.v1.OpenResponse\"\x1e\xb2\xe1\x18\x1a\n" +
 	"\n" +
@@ -1990,7 +2201,7 @@ const file_urdrtest_v1_account_proto_rawDesc = "" +
 	"ListLedger\x12\x1e.urdrtest.v1.ListLedgerRequest\x1a\x1f.urdrtest.v1.ListLedgerResponse\"\v\xc2\xe1\x18\a\x12\x05afterB\xa9\x01\n" +
 	"\x0fcom.urdrtest.v1B\fAccountProtoP\x01Z;github.com/mashiro/urdr/internal/gen/urdrtest/v1;urdrtestv1\xa2\x02\x03UXX\xaa\x02\vUrdrtest.V1\xca\x02\vUrdrtest\\V1\xe2\x02\x17Urdrtest\\V1\\GPBMetadata\xea\x02\fUrdrtest::V1b\x06proto3"
 
-var file_urdrtest_v1_account_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
+var file_urdrtest_v1_account_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_urdrtest_v1_account_proto_goTypes = []any{
 	(*OpenRequest)(nil),             // 0: urdrtest.v1.OpenRequest
 	(*OpenResponse)(nil),            // 1: urdrtest.v1.OpenResponse
@@ -2014,6 +2225,8 @@ var file_urdrtest_v1_account_proto_goTypes = []any{
 	(*Deposited)(nil),               // 19: urdrtest.v1.Deposited
 	(*Withdrawn)(nil),               // 20: urdrtest.v1.Withdrawn
 	(*MoneyIn)(nil),                 // 21: urdrtest.v1.MoneyIn
+	(*AccountView)(nil),             // 22: urdrtest.v1.AccountView
+	(*DomainTotalsView)(nil),        // 23: urdrtest.v1.DomainTotalsView
 }
 var file_urdrtest_v1_account_proto_depIdxs = []int32{
 	18, // 0: urdrtest.v1.AccountEvent.opened:type_name -> urdrtest.v1.Opened
@@ -2056,7 +2269,7 @@ func file_urdrtest_v1_account_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_urdrtest_v1_account_proto_rawDesc), len(file_urdrtest_v1_account_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   22,
+			NumMessages:   24,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

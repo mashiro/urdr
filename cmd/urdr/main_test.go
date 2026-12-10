@@ -66,11 +66,11 @@ func (f *fakeAdmin) GetStatus(ctx context.Context, _ *urdrv1.GetStatusRequest) (
 	}
 	return urdrv1.GetStatusResponse_builder{
 		Projections: []*urdrv1.Progress{
-			urdrv1.Progress_builder{Name: "ledger", Position: 12, Behind: 3, Lag: durationpb.New(1500 * time.Millisecond), Skipped: 1, Error: "no\ttable\n", Stopped: true, Failing: 13}.Build(),
+			urdrv1.Progress_builder{Name: "ledger", TotalEvents: 12, Behind: 3, Lag: durationpb.New(1500 * time.Millisecond), Skipped: 1, Error: "no\ttable\n", Stopped: true, Failing: "3:13"}.Build(),
 		},
 		Reactors: []*urdrv1.Progress{
-			urdrv1.Progress_builder{Name: "mailer", Position: 15, Lag: durationpb.New(0)}.Build(),
-			urdrv1.Progress_builder{Name: "biller", Position: 14, Behind: 1, Lag: durationpb.New(time.Second), Paused: true}.Build(),
+			urdrv1.Progress_builder{Name: "mailer", TotalEvents: 15, Lag: durationpb.New(0)}.Build(),
+			urdrv1.Progress_builder{Name: "biller", TotalEvents: 14, Behind: 1, Lag: durationpb.New(time.Second), Paused: true}.Build(),
 		},
 		Overdue: 2,
 	}.Build(), nil
@@ -126,7 +126,7 @@ func (f *fakeAdmin) ResumeReactor(ctx context.Context, req *urdrv1.ResumeReactor
 }
 
 func (f *fakeAdmin) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFailedEventRequest) (*urdrv1.SkipFailedEventResponse, error) {
-	f.record(ctx, "SkipFailedEvent "+req.GetName()+" "+strconv.FormatUint(req.GetPosition(), 10))
+	f.record(ctx, "SkipFailedEvent "+req.GetName()+" "+req.GetEventKey())
 	return &urdrv1.SkipFailedEventResponse{}, nil
 }
 
@@ -136,12 +136,12 @@ func (f *fakeAdmin) ListSkippedEvents(ctx context.Context, req *urdrv1.ListSkipp
 		return nil, connect.Errorf(connect.CodeNotFound, "no background projection is named %q", req.GetName())
 	}
 	return urdrv1.ListSkippedEventsResponse_builder{Events: []*urdrv1.SkippedEvent{
-		urdrv1.SkippedEvent_builder{Position: 7, Error: "bad amount", RecordedAt: timestamppb.New(time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC))}.Build(),
+		urdrv1.SkippedEvent_builder{EventKey: "1:7", Error: "bad amount", RecordedAt: timestamppb.New(time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC))}.Build(),
 	}}.Build(), nil
 }
 
 func (f *fakeAdmin) RetrySkippedEvent(ctx context.Context, req *urdrv1.RetrySkippedEventRequest) (*urdrv1.RetrySkippedEventResponse, error) {
-	f.record(ctx, "RetrySkippedEvent "+req.GetName()+" "+strconv.FormatUint(req.GetPosition(), 10))
+	f.record(ctx, "RetrySkippedEvent "+req.GetName()+" "+req.GetEventKey())
 	return urdrv1.RetrySkippedEventResponse_builder{RequestId: 2}.Build(), nil
 }
 
@@ -161,22 +161,22 @@ func (f *fakeAdmin) ReadStream(ctx context.Context, req *urdrv1.ReadStreamReques
 	at := timestamppb.New(time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC))
 	events := []*urdrv1.AdminEvent{
 		urdrv1.AdminEvent_builder{Json: `{"opened": {"email": "a@example.com"}}`, Upcast: true, Event: urdrv1.Event_builder{
-			StreamType: "account", StreamId: req.GetStreamId(), Version: 1, Position: 4, RecordedAt: at, Event: opened,
+			StreamType: "account", StreamId: req.GetStreamId(), Version: 1, EventKey: "2:4", RecordedAt: at, Event: opened,
 			Metadata: urdrv1.Metadata_builder{Command: "urdrtest.v1.OpenRequest", Actor: "alice"}.Build()}.Build()}.Build(),
 		urdrv1.AdminEvent_builder{Json: `{"deposited":  {"amount": "5"}}`, Upcast: true, Event: urdrv1.Event_builder{
-			StreamType: "account", StreamId: req.GetStreamId(), Version: 2, Position: 9, RecordedAt: at, Event: deposited,
+			StreamType: "account", StreamId: req.GetStreamId(), Version: 2, EventKey: "2:9", RecordedAt: at, Event: deposited,
 			Metadata: urdrv1.Metadata_builder{Command: "urdrtest.v1.DepositRequest"}.Build()}.Build()}.Build(),
 	}
 	if f.unknown {
 		events = append(events, urdrv1.AdminEvent_builder{Event: urdrv1.Event_builder{
-			StreamType: "account", StreamId: req.GetStreamId(), Version: 3, Position: 11, RecordedAt: at,
+			StreamType: "account", StreamId: req.GetStreamId(), Version: 3, EventKey: "2:11", RecordedAt: at,
 			Event: &anypb.Any{TypeUrl: "type.googleapis.com/nothing.v1.Nothing", Value: []byte{8, 1}}}.Build()}.Build())
 	}
 	return urdrv1.ReadStreamResponse_builder{Events: events}.Build(), nil
 }
 
 func (f *fakeAdmin) GetEvent(ctx context.Context, req *urdrv1.GetEventRequest) (*urdrv1.GetEventResponse, error) {
-	f.record(ctx, "GetEvent "+strconv.FormatUint(req.GetPosition(), 10))
+	f.record(ctx, "GetEvent "+req.GetEventKey())
 	res, err := f.ReadStream(ctx, urdrv1.ReadStreamRequest_builder{StreamType: "account", StreamId: "42"}.Build())
 	if err != nil {
 		return nil, err
@@ -188,7 +188,7 @@ func (f *fakeAdmin) ListRequests(ctx context.Context, req *urdrv1.ListRequestsRe
 	f.record(ctx, "ListRequests "+req.GetName())
 	at := timestamppb.New(time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC))
 	return urdrv1.ListRequestsResponse_builder{Requests: []*urdrv1.Request{
-		urdrv1.Request_builder{Id: 2, Kind: urdrv1.RequestKind_REQUEST_KIND_RETRY, Name: "mailer", Position: 7,
+		urdrv1.Request_builder{Id: 2, Kind: urdrv1.RequestKind_REQUEST_KIND_RETRY, Name: "mailer", EventKey: "1:7",
 			State: urdrv1.RequestState_REQUEST_STATE_PENDING, Actor: "ops", RequestedAt: at}.Build(),
 		urdrv1.Request_builder{Id: 1, Kind: urdrv1.RequestKind_REQUEST_KIND_REBUILD, Name: "ledger",
 			State: urdrv1.RequestState_REQUEST_STATE_FAILED, Error: "no table", RequestedAt: at, FinishedAt: at}.Build(),
@@ -219,7 +219,7 @@ func (f *fakeAdmin) CancelScheduledCommand(ctx context.Context, req *urdrv1.Canc
 }
 
 func (f *fakeAdmin) WatchEvents(ctx context.Context, req *urdrv1.WatchEventsRequest, stream urdrv1connect.AdminServiceWatchEventsServerStream) error {
-	f.record(ctx, fmt.Sprintf("WatchEvents %v %d %d", req.GetStreamTypes(), req.GetAfter(), req.GetLatest()))
+	f.record(ctx, fmt.Sprintf("WatchEvents %v %q %d", req.GetStreamTypes(), req.GetCursor(), req.GetLatest()))
 	page, err := f.ReadStream(ctx, urdrv1.ReadStreamRequest_builder{StreamType: "account", StreamId: "42"}.Build())
 	if err != nil {
 		return err
@@ -229,7 +229,7 @@ func (f *fakeAdmin) WatchEvents(ctx context.Context, req *urdrv1.WatchEventsRequ
 			return err
 		}
 	}
-	return stream.Send(urdrv1.WatchEventsResponse_builder{Checkpoint: 9}.Build())
+	return stream.Send(urdrv1.WatchEventsResponse_builder{Cursor: "cur-9"}.Build())
 }
 
 func (f *fakeAdmin) GetStreamState(ctx context.Context, req *urdrv1.GetStreamStateRequest) (*urdrv1.GetStreamStateResponse, error) {
@@ -286,8 +286,8 @@ func TestStatusPrintsATable(t *testing.T) {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
 	want := []string{
-		"KIND NAME POSITION BEHIND LAG SKIPPED STATE FAILING ERROR",
-		"projection ledger 12 3 1.5s 1 stopped 13 no table",
+		"KIND NAME EVENTS BEHIND LAG SKIPPED STATE FAILING ERROR",
+		"projection ledger 12 3 1.5s 1 stopped 3:13 no table",
 		"reactor mailer 15 0 0s 0 - - -",
 		"reactor biller 14 1 1s 0 paused - -",
 		"",
@@ -336,8 +336,8 @@ func TestCommandsSendTheirRequestsWithTheHeaders(t *testing.T) {
 		{"pause", "mailer"},
 		{"resume", "mailer"},
 		{"skip", "ledger"},
-		{"skip", "--position", "13", "ledger"},
-		{"retry", "mailer", "7"},
+		{"skip", "--event", "3:13", "ledger"},
+		{"retry", "mailer", "1:7"},
 	} {
 		code, stdout, stderr := urdr(t, append([]string{"--addr", addr, "-H", "Authorization: Bearer secret"}, args...)...)
 		if code != 0 || stdout != "" || stderr != "" {
@@ -346,8 +346,8 @@ func TestCommandsSendTheirRequestsWithTheHeaders(t *testing.T) {
 	}
 	want := []string{
 		"RebuildProjection ledger", "GetRequest 1", "GetRequest 1", "ResumeProjection ledger", "PauseReactor mailer",
-		"ResumeProjection mailer", "ResumeReactor mailer", "SkipFailedEvent ledger 0",
-		"SkipFailedEvent ledger 13", "RetrySkippedEvent mailer 7", "GetRequest 2", "GetRequest 2",
+		"ResumeProjection mailer", "ResumeReactor mailer", "SkipFailedEvent ledger ",
+		"SkipFailedEvent ledger 3:13", "RetrySkippedEvent mailer 1:7", "GetRequest 2", "GetRequest 2",
 	}
 	if strings.Join(f.calls, "; ") != strings.Join(want, "; ") {
 		t.Errorf("calls = %q, want %q", f.calls, want)
@@ -396,7 +396,7 @@ func TestSkippedListsTheEvents(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
-	want := "POSITION RECORDED_AT ERROR\n7 2026-10-18T01:02:03Z bad amount"
+	want := "EVENT_KEY RECORDED_AT ERROR\n1:7 2026-10-18T01:02:03Z bad amount"
 	if got := strings.Join(lines(stdout), "\n"); got != want {
 		t.Errorf("stdout =\n%s\nwant\n%s", got, want)
 	}
@@ -437,7 +437,6 @@ func TestAWrongCommandLineExitsWithUsage(t *testing.T) {
 		{"read", "account", "42", "--limit", "x"},
 		{"-H", "no colon", "status"},
 		{"read", "--limit", "4294967296", "account", "42"},
-		{"retry", "mailer", "seven"},
 		{"-H", "Bad Name: v", "status"},
 	} {
 		code, stdout, stderr := urdr(t, args...)
@@ -492,7 +491,7 @@ func TestRebuildAndRetryWaitUntilTheRequestFinished(t *testing.T) {
 	t.Parallel()
 	f := &fakeAdmin{requestState: urdrv1.RequestState_REQUEST_STATE_FAILED}
 	addr := serve(t, f)
-	code, stdout, stderr := urdr(t, "--addr", addr, "retry", "mailer", "7")
+	code, stdout, stderr := urdr(t, "--addr", addr, "retry", "mailer", "1:7")
 	if code != 1 || stdout != "" || !strings.Contains(stderr, "request 2 failed: no table") {
 		t.Errorf("exit code %d, stdout %q, stderr %q; want the request's failure", code, stdout, stderr)
 	}
@@ -511,10 +510,10 @@ func TestReadPrintsTheEventsTheServiceDecoded(t *testing.T) {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
 	want := []string{
-		"STREAM VERSION POSITION RECORDED_AT COMMAND ACTOR EVENT",
-		`account-42 1 4 2026-10-18T01:02:03Z urdrtest.v1.OpenRequest alice {"opened":{"email":"a@example.com"}}`,
-		`account-42 2 9 2026-10-18T01:02:03Z urdrtest.v1.DepositRequest - {"deposited":{"amount":"5"}}`,
-		`account-42 3 11 2026-10-18T01:02:03Z - - type.googleapis.com/nothing.v1.Nothing (2 bytes)`,
+		"STREAM VERSION EVENT_KEY RECORDED_AT COMMAND ACTOR EVENT",
+		`account-42 1 2:4 2026-10-18T01:02:03Z urdrtest.v1.OpenRequest alice {"opened":{"email":"a@example.com"}}`,
+		`account-42 2 2:9 2026-10-18T01:02:03Z urdrtest.v1.DepositRequest - {"deposited":{"amount":"5"}}`,
+		`account-42 3 2:11 2026-10-18T01:02:03Z - - type.googleapis.com/nothing.v1.Nothing (2 bytes)`,
 	}
 	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -573,18 +572,18 @@ func TestEventPrintsOneEvent(t *testing.T) {
 	t.Parallel()
 	f := &fakeAdmin{}
 	addr := serve(t, f)
-	code, stdout, stderr := urdr(t, "--addr", addr, "event", "4")
-	if code != 0 || !strings.Contains(strings.Join(lines(stdout), ""), `account-42 1 4 2026-10-18T01:02:03Z urdrtest.v1.OpenRequest alice {"opened":{"email":"a@example.com"}}`) {
+	code, stdout, stderr := urdr(t, "--addr", addr, "event", "2:4")
+	if code != 0 || !strings.Contains(strings.Join(lines(stdout), ""), `account-42 1 2:4 2026-10-18T01:02:03Z urdrtest.v1.OpenRequest alice {"opened":{"email":"a@example.com"}}`) {
 		t.Errorf("exit code %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
-	code, stdout, stderr = urdr(t, "--addr", addr, "--json", "event", "4")
+	code, stdout, stderr = urdr(t, "--addr", addr, "--json", "event", "2:4")
 	var got struct {
-		Event struct{ Event struct{ Position string } }
+		Event struct{ Event struct{ EventKey string } }
 	}
-	if err := json.Unmarshal([]byte(stdout), &got); code != 0 || err != nil || got.Event.Event.Position != "4" {
+	if err := json.Unmarshal([]byte(stdout), &got); code != 0 || err != nil || got.Event.Event.EventKey != "2:4" {
 		t.Errorf("--json: exit code %d, %v, stdout %q, stderr %q", code, err, stdout, stderr)
 	}
-	if f.calls[0] != "GetEvent 4" {
+	if f.calls[0] != "GetEvent 2:4" {
 		t.Errorf("calls = %q", f.calls)
 	}
 }
@@ -597,8 +596,8 @@ func TestRequestsListsTheRequests(t *testing.T) {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
 	want := []string{
-		"ID KIND NAME POSITION STATE ACTOR REQUESTED_AT FINISHED_AT ERROR",
-		"2 retry mailer 7 pending ops 2026-10-18T01:02:03Z - -",
+		"ID KIND NAME EVENT_KEY STATE ACTOR REQUESTED_AT FINISHED_AT ERROR",
+		"2 retry mailer 1:7 pending ops 2026-10-18T01:02:03Z - -",
 		"1 rebuild ledger - failed - 2026-10-18T01:02:03Z 2026-10-18T01:02:03Z no table",
 	}
 	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
@@ -667,19 +666,19 @@ func TestWatchPrintsEachEventUntilTheServerEndsIt(t *testing.T) {
 		t.Errorf("exit code %d, stderr %q; want 1 and that the server ended the watch", code, stderr)
 	}
 	want := []string{
-		"POSITION STREAM VERSION RECORDED_AT ACTOR EVENT",
-		`4 account-42 1 2026-10-18T01:02:03Z alice {"opened":{"email":"a@example.com"}}`,
-		`9 account-42 2 2026-10-18T01:02:03Z - {"deposited":{"amount":"5"}}`,
+		"EVENT_KEY STREAM VERSION RECORDED_AT ACTOR EVENT",
+		`2:4 account-42 1 2026-10-18T01:02:03Z alice {"opened":{"email":"a@example.com"}}`,
+		`2:9 account-42 2 2026-10-18T01:02:03Z - {"deposited":{"amount":"5"}}`,
 	}
 	if got := lines(stdout); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("stdout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 
-	_, stdout, _ = urdr(t, "--addr", addr, "--json", "watch", "--after", "4")
+	_, stdout, _ = urdr(t, "--addr", addr, "--json", "watch", "--cursor", "cur-4")
 	if got := strings.Split(strings.TrimSpace(stdout), "\n"); len(got) != 2 || !strings.Contains(got[1], `"event":{"deposited":{"amount":"5"}}`) {
 		t.Errorf("--json printed %q, want a JSON line per event", stdout)
 	}
-	if want := []string{"WatchEvents [account other] 0 3", "ReadStream account 42", "WatchEvents [] 4 10", "ReadStream account 42"}; !slices.Equal(f.calls, want) {
+	if want := []string{`WatchEvents [account other] "" 3`, "ReadStream account 42", `WatchEvents [] "cur-4" 10`, "ReadStream account 42"}; !slices.Equal(f.calls, want) {
 		t.Errorf("calls = %q, want %q", f.calls, want)
 	}
 }

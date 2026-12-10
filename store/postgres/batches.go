@@ -1,0 +1,152 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/mashiro/urdr/coord"
+	"github.com/mashiro/urdr/internal/tracing"
+	"github.com/mashiro/urdr/store"
+)
+
+// AdvanceShards coalesces bounded projection work across independent shards.
+func (s *Store) AdvanceShards(ctx context.Context, projection string, shards []int16, limit int, versioned bool, apply store.AdvanceFunc) (int, error) {
+	if limit <= 0 || len(shards) == 0 {
+		return 0, nil
+	}
+	shards = slices.Clone(shards)
+	slices.Sort(shards)
+	shards = slices.Compact(shards)
+	for _, sh := range shards {
+		if sh < 0 || int(sh) >= s.shards {
+			return 0, store.ErrUnknownPosition
+		}
+	}
+	if len(shards) == 1 {
+		return s.AdvanceShard(ctx, projection, shards[0], limit, versioned, apply)
+	}
+	// Every included shard receives at least one slot; never exceed the bound.
+	if len(shards) > limit {
+		shards = shards[:limit]
+	}
+	perShard := limit / len(shards)
+	applied := 0
+	resumed := false
+	var round *tracing.Round
+	err := s.runObservedTx(ctx, func(tx pgx.Tx) error {
+		started := time.Now()
+		applied = 0
+		resumed = false
+		var version *store.ProjectionVersion
+		if versioned {
+			v := new(store.ProjectionVersion)
+			err := tx.QueryRow(ctx, `SELECT version, digest FROM urdr_projection_versions WHERE name=$1`, projection).Scan(&v.Version, &v.Digest)
+			if err == nil {
+				version = v
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		// One parameterized range per shard, returned as one ordered result.
+		// The inner LIMIT applies independently to each shard.
+		rows, err := tx.Query(ctx, `
+WITH positions AS (
+ INSERT INTO urdr_followers (name,shard,seq)
+ SELECT $2, shard, 0 FROM unnest($1::smallint[]) AS shards(shard) ORDER BY shard
+ ON CONFLICT (name,shard) DO UPDATE SET seq=urdr_followers.seq
+ RETURNING shard,seq
+)
+SELECT events.*
+FROM positions
+CROSS JOIN LATERAL (
+ SELECT e.shard, e.seq, e.stream_type, e.stream_id, e.version, e.event_case,
+        e.data, e.recorded_at, e.command, e.run_id, e.caused_by,
+        e.correlation_id, e.actor, e.trace_parent
+ FROM urdr_events e
+ WHERE e.shard=positions.shard AND e.seq>positions.seq
+ ORDER BY e.seq LIMIT $3
+) AS events
+ORDER BY events.shard, events.seq`, shards, projection, perShard)
+		if err != nil {
+			return err
+		}
+		records, err := scanRecords(rows)
+		rows.Close()
+		if err != nil {
+			return err
+		}
+
+		if len(records) == 0 {
+			return errEmptyProjection
+		}
+		rctx, r := tracing.Advance(ctx, &s.tracer, tracing.KindProjection, projection, started)
+		round = &r
+		round.Read(records, false)
+		if err := apply(rctx, &pgxTx{tx: tx}, records, version); err != nil {
+			return err
+		}
+		// Advance every included checkpoint and clear its failures in one
+		// statement, retaining deterministic shard lock ordering.
+		appliedShards := make([]int16, 0, len(shards))
+		sequences := make([]int64, 0, len(shards))
+		for i, rec := range records {
+			if i+1 < len(records) && records[i+1].Shard == rec.Shard {
+				continue
+			}
+			appliedShards = append(appliedShards, rec.Shard)
+			sequences = append(sequences, int64(rec.Seq))
+		}
+		rows, err = tx.Query(rctx, `
+WITH advanced AS (
+ INSERT INTO urdr_followers (name,shard,seq,updated_at)
+ SELECT $1, p.shard, p.seq, now()
+ FROM unnest($2::smallint[], $3::bigint[]) AS p(shard,seq)
+ ORDER BY p.shard
+ ON CONFLICT (name,shard) DO UPDATE SET seq=EXCLUDED.seq, updated_at=EXCLUDED.updated_at
+ RETURNING shard,seq
+)
+DELETE FROM urdr_failures f USING advanced a
+WHERE f.name=$1 AND f.shard=a.shard AND (f.seq=0 OR f.seq<=a.seq)
+RETURNING f.stopped`, projection, appliedShards, sequences)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var stopped bool
+			if err := rows.Scan(&stopped); err != nil {
+				rows.Close()
+				return err
+			}
+			resumed = resumed || stopped
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+
+		applied = len(records)
+		return nil
+	}, func(err error, attempt int, elapsed time.Duration) {
+		if round != nil {
+			round.Transaction(attempt, elapsed)
+			round.End(err)
+			round = nil
+		}
+	})
+	if errors.Is(err, errEmptyProjection) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if applied > 0 {
+		s.announce(coord.NoticeAdvanced)
+		if resumed {
+			s.announce(coord.NoticeResumed)
+		}
+	}
+	return applied, nil
+}

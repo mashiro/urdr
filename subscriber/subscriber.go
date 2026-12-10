@@ -1,6 +1,6 @@
 // Package subscriber follows another urdr application's events from Go:
-// it keeps its place in a Checkpoint, resubscribes after a failure, and
-// retries a failing handler, so that every event is handled at least once.
+// it keeps its opaque shard cursor in a Checkpoint, resubscribes after
+// failures, and retries failing handlers for at-least-once delivery.
 package subscriber
 
 import (
@@ -17,55 +17,48 @@ import (
 	"github.com/mashiro/urdr/internal/idempotency"
 )
 
-// Checkpoint keeps a subscriber's place: the position to resume after.
-// Run saves it after each event is handled, so an event handled just before
-// a crash is handled again: the handler must tolerate a repeat.
+// Checkpoint persists a subscriber's opaque shard-watermark cursor.
 type Checkpoint interface {
-	// Load returns the saved position, or 0 when there is none.
-	Load(ctx context.Context) (uint64, error)
-	// Save saves the position.
-	Save(ctx context.Context, position uint64) error
+	// Load returns the saved cursor, or "" when there is none.
+	Load(ctx context.Context) (string, error)
+	// Save persists the updated cursor.
+	Save(ctx context.Context, cursor string) error
 }
 
 // Option narrows what Run follows.
 type Option func(*urdrv1.SubscribeRequest)
 
-// StreamTypes follows only the events of the stream types, e.g. "cart".
+// StreamTypes follows only events of the named stream types (e.g. "cart").
 func StreamTypes(types ...string) Option {
 	return func(r *urdrv1.SubscribeRequest) { r.SetStreamTypes(append(r.GetStreamTypes(), types...)) }
 }
 
-// Events follows only the events named "<stream type>.<case>", e.g.
-// "cart.item_added".
+// Events follows only events named "<stream type>.<case>", e.g. "cart.item_added".
 func Events(names ...string) Option {
 	return func(r *urdrv1.SubscribeRequest) { r.SetEvents(append(r.GetEvents(), names...)) }
 }
 
-// Retries wait from minRetry, doubling up to maxRetry.
+// Shards follows only events from the specified shards for parallel consumption.
+func Shards(shards ...uint32) Option {
+	return func(r *urdrv1.SubscribeRequest) { r.SetShards(append(r.GetShards(), shards...)) }
+}
+
 const (
 	minRetry = 100 * time.Millisecond
 	maxRetry = time.Minute
 )
 
-// Run follows the events until ctx ends: it subscribes after the
-// checkpoint's position, calls handle for each event in the order they
-// come, and saves the event's position once handle succeeds. A failing
-// handle is retried with the same event, and a failed subscription is made
-// again, each waiting longer every time. It returns ctx's error, or an
-// error that retrying would not cure: the checkpoint failing to load, or
-// the server refusing the subscription as invalid.
-//
-// The order is the order in which the events' transactions began, so
-// positions are not increasing in it; resume only from what Run saved.
+// Run follows events from client until ctx ends, persisting cursor progress
+// in cp after each handled event or checkpoint.
 func Run(ctx context.Context, client urdrv1connect.EventServiceClient, cp Checkpoint,
 	handle func(ctx context.Context, e *urdrv1.Event) error, opts ...Option) error {
 	var backoff time.Duration
 	for {
-		after, err := cp.Load(ctx)
+		cursor, err := cp.Load(ctx)
 		if err != nil {
 			return err
 		}
-		req := urdrv1.SubscribeRequest_builder{After: after}.Build()
+		req := urdrv1.SubscribeRequest_builder{Cursor: cursor}.Build()
 		for _, opt := range opts {
 			opt(req)
 		}
@@ -87,8 +80,6 @@ func Run(ctx context.Context, client urdrv1connect.EventServiceClient, cp Checkp
 	}
 }
 
-// follow runs one subscription until it fails, reporting whether anything
-// arrived.
 func follow(ctx context.Context, client urdrv1connect.EventServiceClient, req *urdrv1.SubscribeRequest, cp Checkpoint,
 	handle func(ctx context.Context, e *urdrv1.Event) error) (bool, error) {
 	ctx, cancel := context.WithCancel(ctx)
@@ -105,20 +96,19 @@ func follow(ctx context.Context, client urdrv1connect.EventServiceClient, req *u
 			return received, err
 		}
 		received = true
-		position := msg.GetCheckpoint()
 		if e := msg.GetEvent(); e != nil {
 			if err := retry(ctx, func() error { return handle(ctx, e) }); err != nil {
 				return received, err
 			}
-			position = e.GetPosition()
 		}
-		if err := retry(ctx, func() error { return cp.Save(ctx, position) }); err != nil {
-			return received, err
+		if cur := msg.GetCursor(); cur != "" {
+			if err := retry(ctx, func() error { return cp.Save(ctx, cur) }); err != nil {
+				return received, err
+			}
 		}
 	}
 }
 
-// retry runs fn until it succeeds or ctx ends.
 func retry(ctx context.Context, fn func() error) error {
 	var backoff time.Duration
 	for {
@@ -148,17 +138,13 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// IdempotencyKey returns a key for one side effect of handling the event,
-// for an external service that drops a request whose key it has seen: the
-// same each time the event is handled, and different for another event or
-// another effect (a name the application gives each kind). It is the key
-// urdr.Envelope's IdempotencyKey gives the event in the application that
-// appended it.
+// IdempotencyKey derives a deterministic UUID for one external side effect
+// matching urdr.Envelope.IdempotencyKey.
 func IdempotencyKey(e *urdrv1.Event, effect string) string {
 	return idempotency.Key(e.GetMetadata().GetRunId(), e.GetStreamType(), e.GetStreamId(), e.GetVersion(), effect)
 }
 
-// Decode returns an event's union, e.g. Decode[*cartv1.CartEvent](e).
+// Decode unmarshals an event's union message.
 func Decode[E proto.Message](e *urdrv1.Event) (E, error) {
 	var zero E
 	msg := zero.ProtoReflect().Type().New().Interface().(E)
@@ -168,11 +154,7 @@ func Decode[E proto.Message](e *urdrv1.Event) (E, error) {
 	return msg, nil
 }
 
-// Of makes a handler for Run from one typed by the union E that events
-// arrive as: a stream type's own, or the one urdr.Expose translates it into,
-// e.g. Of(func(ctx context.Context, e *urdrv1.Event, cart *cartv1.CartEvent) error {...}).
-// Events of other unions pass it by; narrow Run with StreamTypes to leave
-// them out. Events of every stream type that arrives as E reach it.
+// Of wraps a typed union handler for Run.
 func Of[E proto.Message](handle func(ctx context.Context, e *urdrv1.Event, event E) error) func(ctx context.Context, e *urdrv1.Event) error {
 	var zero E
 	return func(ctx context.Context, e *urdrv1.Event) error {

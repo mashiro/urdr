@@ -4,495 +4,321 @@ What a process stopping, a database or service outage, or a restore from a
 backup leaves behind, what urdr does about it, and what the application
 and its operators do. [SPEC.md](SPEC.md) says what urdr guarantees and
 [API.md](API.md) how an application uses it; this document follows those
-guarantees through failures. The tests named here run on PostgreSQL and
-on SQLite, except where they are about one of them.
+guarantees through failures on PostgreSQL.
 
 ## 1. A process stopping
 
-A process can stop at any point: killed, out of memory, the machine
-losing power. Everything urdr stores, it stores in one database
-transaction with what depends on it, so a transaction either happened
-with all of it or did not happen. What matters is which side of a commit
-the process stopped on.
+A process can stop at any point: killed, out of memory, or the machine
+losing power. Everything urdr stores commits in one PostgreSQL
+`SERIALIZABLE` transaction with what depends on it, so a transaction
+either happened in full or did not happen. What matters is which side of a
+commit the process stopped on.
 
-| Where the process stopped | What the database holds | What happens next |
+| Where the process stopped | What PostgreSQL holds | What happens next |
 | --- | --- | --- |
-| A command, before its transaction commits (deciding, or inside the transaction, inline projections included) | Nothing of it: no events on any of its streams, no outcome under its id, no row of an inline projection | The client got no response and sends the command again with its id; it runs once |
-| A command, after its transaction commits and before the client got the response | Its events, its outcome under its id and the inline projections' rows, together | Sent again with its id, it returns the recorded outcome (the same versions, position and state, or the same rejection) and does not run again |
-| A background projection, applying a batch | Its tables and its position change in one transaction: both or neither | It applies the batch again from its last position |
-| A reaction, after its side effects and before its progress is stored | The commands it sent (each in its own transaction) and the steps it did (`urdr.Step`, each recorded as it was done), not its timers, nor its position. A reactor partition stores its position once for a run of reactions of one batch (up to 100 events), sooner after a reaction that changes timers or gives up, and once 100 ms have passed, so the reactions since then are not stored either. A process that stops (its `Run` context ends) stores the reactions done, within 5 s, and begins no more | The reactor reacts to those events again: their side effects outside the database are repeated (§3), except the steps recorded, which return what they recorded; the commands they send replay their outcomes, and their timer changes are stored once |
-| A step of a reaction, after its effect and before it is recorded | Nothing of the step | The reaction runs again and does the step again (§3) |
-| A reaction's progress, inside its transaction | Nothing of that transaction: the timer changes, the event's steps being deleted and the position go together | As above |
-| A timer's (or a scheduled) command, after its transaction commits and before it is cleared | The command's events and outcome; the scheduled command, claimed by the stopped process | The claim runs out after a minute; then the command runs again under its id, replays its outcome, and is cleared. If the timer was moved or canceled meanwhile, the old command is gone and only the new one runs |
-| `Migrate` recording where a new reactor starts (one nothing is recorded for: its names and, registered `WithNewEventsOnly`, the last event stored), or `Run` doing that in a process that did not migrate, or moving a reactor onto other partitions | The names and their positions change in one transaction: all of them or none. `Migrate` changes nothing for a reactor that something is recorded for, whatever partitions it is registered with: the processes still running it go on as they were, with their failures | The next `Migrate` or `Run` records them. A new reactor registered `WithNewEventsOnly` then starts after the events stored by that later moment, so the events stored between the two are not reacted to: store none before `Migrate` has returned. A reactor whose partitions changed is moved by the first `Run` with the new ones, from the earliest position of the old ones then |
-| `Migrate`, building a projection's new version of its tables | The tables, the version recorded, and a background projection's position change in one transaction (an inline projection's events applied too): the old version or the new | The next start builds it again |
-| The same, or a rebuild, on MySQL, where the tables are built in another database and renamed into place | Before the rename: the old tables and version, a database `urdr_rebuild_…` with the unfinished ones and, once they are built, a row of `urdr_rebuilds` saying what is to change with them. After it: the new tables, the row, and a table `urdr_swapped_…` marking that they are in place. The rename is not cancelled when its caller gives up: it waits up to 30 s for the transactions using the old tables, and the caller waits for the server's answer for up to 60 s, then reports what happened. A rename whose connection failed may still happen on the server meanwhile; the process then waits for that session to end and finishes the rebuild, or reports an error if it cannot tell within a minute | The next rebuild of the projection drops the leftover databases (each rebuild has its own). A row of `urdr_rebuilds` is finished by the next process that advances the projection or reads its version, once the session that was renaming has ended: with the mark, it records the version and starts the projection over; without, it deletes the row. The projection does not advance until then, so the tables, the version and the position always change together. The old tables, moved into the `urdr_rebuild_…` database by the rename, go with that database, which the rebuild drops as it ends, or else at the next rebuild; dropping it by hand is safe when no rebuild runs. A table `urdr_swapped_…` with no row of `urdr_rebuilds` is of a finished rebuild that could not remove it: the next `Migrate` does |
-| A command, after its transaction commits and before its events are numbered (the default adapter: MySQL) | The events, with no `seq` | Whichever process sequences next numbers them: the one holding the sequencer's lock within 50 ms, or any process after its own next append. A process whose sequencer's connection hangs numbers its own events within 5 s |
-| A process that vanishes without its connections being closed (the machine stopped, the network dropped: no FIN or RST reaches the server), on the default adapter | The server takes its sessions for idle ones, with the locks they hold, until it notices. The ones that would stop every process are ended by the server 20 s after their last statement (MySQL's `wait_timeout`, PostgreSQL's `idle_in_transaction_session_timeout` and `idle_session_timeout`, set for those sessions only and never above the limit they have): the transaction that numbers events (the row of `urdr_log`), the session holding the sequencer's lock, and the one holding the lock of a projection's rebuilds. Every other session lasts as long as the server lets an idle one: a command's transaction keeps its streams' locks and its row of `urdr_barrier`, a projection's batch its row of `urdr_projections`, a reactor's session its lock, `Migrate` its lock, a claim of a request its row of `urdr_requests`, and a `Delete` or a replay the gate (`urdr_gate`) that holds every append back | Within 20 s events are numbered again, another process becomes the sequencer, and, unless the process was in a `Delete` or a replay, the projection can be rebuilt and advances (a rebuild that had recorded its row is finished by the next process to look, as above). For the rest, bound it on the server: MySQL's `wait_timeout` (8 h by default; `mysql.Open` takes it in the data source name, `wait_timeout=300`, at least as long as the longest pause between two statements of one transaction of the application's), PostgreSQL's `idle_in_transaction_session_timeout`, or TCP keepalive on the server (`tcp_keepalives_idle` and the like on PostgreSQL, the kernel's `net.ipv4.tcp_keepalive_time` for MySQL). Until then, a `Delete` or a replay that held the gate stops every append in every process and every other `Delete` and replay, commands on the same streams wait and fail with the database's lock timeout, the sequencer's low watermark does not move (events are still numbered), `Delete` and a replay wait, that reactor does not react in the other processes, and the request whose claim was being made is not run, while the other requests are: a claim skips a row another session has locked, looking at it again for a second |
-| A process holding a lease of Leases outside the database (`coord/redis`'s Leases: a reactor's partition while it reacts, the default adapter's sequencer), killed before it releases it | Nothing of it in the database; in Redis, the lease's key until it expires, 15 s after the process last extended it (`coord/redis`'s `WithTTL`) | The other processes take the lease once it has expired: until then that reactor partition does not react in them, and events are numbered by each process for itself after 250 ms rather than by one sequencer. A session lock, which the adapters use without Leases, is free as soon as the server sees the connection close |
-| Any of these, after its transaction commits and before the change is announced (PostgreSQL) | The change | The other processes' projections, reactors, subscriptions and waiting queries notice it within a second, when they next check whether a transaction ended; so do a running process's own when announcing fails |
-| A subscriber, after handling an event and before saving its position | The subscriber's own store decides | It handles the event again |
+| A command, before its transaction commits (deciding, or inside the transaction including `StreamView`, inline `View`, `Unique` claims, and inline `SQLProjection`) | Nothing of it: no events, no shard sequence increment, no outcome under its id, no view or unique rows | The client gets no response and retries with the same command id; it runs once |
+| A command, after its transaction commits and before the client got the response | Its events, shard sequence increment, command outcome, unique claims, and inline views together | Retried with the same command id, it returns the recorded outcome (versions, token, or rejection) and does not run again |
+| A background view or SQL projection applying a bounded shard-group batch | Its view/table writes and the affected shards' `urdr_followers.seq` values change in one transaction: both or neither | Another process claims the shard lease (after lease expiry) and applies the batch from the last recorded `seq` |
+| A background `View` blue-green rebuild (`WithVersion(n)`) | The new table `urdr_view_<name>_v<n>` partially backfilled; `urdr_views.active_version` still points to the old version | Queries keep reading the old version; when a process resumes, backfill continues from each shard's recorded `seq` until all shards catch up and `active_version` flips atomically |
+| A reaction, after its side effects and before its shard progress is stored | The commands it sent (each in its own transaction) and completed `urdr.Step` rows, not its timer changes or `urdr_followers.seq` | After the shard lease expires (or on restart), the reactor repeats those events: recorded steps return their saved results, commands replay their outcomes, and timer changes apply once |
+| A step of a reaction, after its side effect and before `RecordStep` commits | Nothing of the step | The reaction runs again and repeats the step (§3) |
+| A reaction's progress transaction | Nothing of that transaction: timer changes, step cleanup, and shard `seq` commit together | As above |
+| A scheduled or timer command, after its transaction commits and before `Done` clears it | The command's events and outcome; the `urdr_schedule` row still claimed | The claim expires after a minute; the command runs again under its id, replays its outcome, and is cleared |
+| `Migrate` seeding a new reactor (`WithNewEventsOnly`) | All shard cursors recorded in one transaction: all or none | Next `Migrate` or `Run` records them |
+| A process holding a shard lease (`urdr_leases` or `coord/redis`) killed before release | The lease row/key stays until `expires_at` (default 15 s) | Another process acquires the lease once expired; even if two processes overlap due to clock skew or GC pause, PostgreSQL `SERIALIZABLE` CAS on `urdr_followers` commits only one |
+| After a commit, before a notice is sent | The committed data and incremented `urdr_shards.seq` | Other processes discover the change via `coord/redis` or the shard and control-table poll (default 100 ms) |
+| A subscriber, after handling an event and before saving its `cursor` | The subscriber's own store decides | It resubscribes from its saved `cursor` and handles the event again |
 
 A timer's command that is running when its timer is moved or canceled
-finishes; what it did is not undone. When it ends, whether it succeeded
-or failed, urdr clears or puts off only the command it claimed, so the
-command that replaced it, or a command a request scheduled again under
-the same id, is left as it is, and a canceled command that failed is not
-tried again.
+finishes; what it did is not undone. When it ends, `Done` and `PutOff`
+match the exact `(key, claim)` so a replacement or rescheduled command is
+never affected.
 
-Tests: `tests/crash_test.go` kills a child process (SIGKILL) at the
-points of a command, a reaction and a timer's command, on every adapter,
-and checks the database and what a new process does;
-`mise run crash` kills it again and again at random moments while it runs
-commands, reactions and timers, then sends every command again and checks
-that each ran once, that the inline projection matches the events, and
-that every event was reacted to; when the mailer passed deposits it did
-not mail, it logs where every projection and reactor is and the
-passed-over events' order. `tests/timer_run_test.go` replaces and
-cancels timers while their commands run, and `store/storetest` has a run
-whose claim ran out, and an old run, leave the timer's new command alone
-on every adapter.
+Tests: `tests/crash_test.go` kills a child process (`SIGKILL`) at fixed
+points of a command, a reaction, and a timer's command on PostgreSQL;
+`mise run crash` kills it repeatedly at random moments under load and
+verifies consistency.
 
 ### The client's side
 
-A client that sends a command with an id (`WithCommandID`) and gets no
-response, or an error that is not a decision (below), sends it again with
-the same id until it gets an answer: the command runs at most once, and
-the answer is the first run's. Ids are shared by all clients, so a
-client makes ones that cannot be guessed (UUIDs). A command without an id
-is not deduplicated: sending it again may run it twice. Ids are kept
-forever by default; `WithCommandIDRetention` keeps them for a while, and a
-client must stop retrying well within that time.
+A client that sends a command with an id (`WithCommandID`) and receives no
+response or a transient error retries with the same id until it receives a
+decision. Command ids are shared across clients (use UUIDs). Commands
+without an id are not deduplicated.
+
+The store reserves a command id with a primary-key upsert inside the same
+transaction as its events and final outcome. Other transactions cannot see an
+incomplete reservation; a failure rolls it back. Expired outcomes can be replaced
+under the configured retention. This avoids a negative predicate read before
+inserting a new command id, which can cause serialization conflicts between
+otherwise unrelated commands.
+
 
 ### How durable a commit is
 
-On PostgreSQL a commit is durable as the server's `synchronous_commit`
-says (`on` by default: it survives the server crashing).
-
-The SQLite adapter runs in WAL mode with `synchronous=NORMAL`: a commit
-survives the process stopping, but the operating system crashing or the
-machine losing power can lose the last commits, whose clients may have
-been told they succeeded. The database stays consistent; it is as if
-those commands had never run.
+With `fsync=on` and `synchronous_commit=on`, commits wait for local WAL flush.
+Survival of a primary host loss depends on the deployment's replication and
+failover policy. Asynchronous replicas can lose acknowledged recent commits;
+configure synchronous replication when that tradeoff is unacceptable. urdr does
+not implement database failover or weaken PostgreSQL durability settings.
 
 ## 2. Outages and decisions
 
-urdr tells a command's decision from a failure to decide. A decision is
-recorded under the command's id and returned to every retry; a failure is
-not recorded, so the command runs again when sent again.
+urdr distinguishes a domain decision from a failure to decide. A decision
+is recorded under the command's id and returned on every retry; a failure
+is not recorded.
 
 | What happened | The client gets | Recorded under the id |
 | --- | --- | --- |
-| The handler or `Load` returned a `*connect.Error` with a decision's code (`InvalidArgument`, `FailedPrecondition`, `PermissionDenied`, `NotFound`, `AlreadyExists`, …) | That error | Yes |
-| A unique value an inline projection keeps is taken | `AlreadyExists` | Yes |
+| Handler or `Load` returned a `*connect.Error` with a decision code (`InvalidArgument`, `FailedPrecondition`, `PermissionDenied`, `NotFound`, `AlreadyExists`, …) | That error | Yes |
+| `urdr.Unique` claim collision or inline SQL `UNIQUE` violation | `AlreadyExists` | Yes |
 | A stream of the command was deleted | `FailedPrecondition` | Yes |
-| The handler returned any other error, or a `*connect.Error` with `Unavailable`, `Internal`, `Unknown`, `Aborted`, `Canceled` or `DeadlineExceeded` | `Internal`, or that code | No |
-| `Load` returned an error that is not a `*connect.Error` | `Unavailable` | No |
-| The database failed: a lost connection, a timeout, a busy SQLite file | `Internal` (or `Canceled`, `DeadlineExceeded` when the request's context ended) | No |
-| The database failed after the transaction committed (the result was lost on the way back) | `Internal` | Yes, by the commit: a retry replays it |
-| The command lost the race for its stream too many times in a row | `Aborted` | No |
-| The stream is not at the version the request expects (`WithExpectedVersion`) | `Aborted` | No (for a command a reaction sends or a timer runs, it is a decision: `FailedPrecondition`, recorded) |
-| A rejection could not be recorded (the database failed) | `Internal` | No: a retry decides again, on the state then |
-| The authorization check (`WithAuthorization`) denied or failed, for a request | Its error | No (for a command a reaction sends or a timer runs, a denial is recorded) |
-
-So a handler or `Load` returns a `*connect.Error` only for what is a
-decision about the command, and anything else for what may pass. On
-PostgreSQL a cut connection rolls the transaction back; on SQLite a
-command waits up to ten seconds for another connection's write lock,
-whatever its context's deadline, before failing.
-
-The same split holds in the background: a command a reaction sends
-(`Send`) returns a decision as `rejected` and a failure as `err`, which the
-reaction returns to be retried; a scheduled command that fails is put off
-(from a second, doubling up to an hour) and runs again under its id; a
-background projection's handler returning `Unavailable`, or the database
-failing, is retried with backoff, and any other error stops the
-projection until an operator resumes or skips (API.md §4).
-
-Tests: `tests/outage_test.go` fails the database before and after a
-commit, fails recording a rejection, cuts a PostgreSQL connection inside a
-command's transaction, fails `Load` and
-handlers in requests, and fails `Load` in reactions and scheduled
-commands. Each adapter's own tests hold what its database does:
-`store/sqlite/busy_test.go` holds SQLite's write lock on another
-connection while an append waits for it and fails, and
-`store/mysql/mysql_test.go` kills the session of an append's
-transaction; both check that nothing is stored and that the store
-appends afterwards. The put-off's delays are in the adapters' contract
-(`store.Timers`' `PutOff`), which `store/storetest` checks.
+| Handler returned a non-Connect error, or `Unavailable`, `Internal`, `Unknown`, `Aborted`, `Canceled`, `DeadlineExceeded` | `Internal` or that code | No |
+| `Load` returned a non-Connect error | `Unavailable` | No |
+| PostgreSQL serialization conflict (`40001`) | Transparently retried by `store/postgres`; `Aborted` if retries exhaust | No |
+| PostgreSQL unreachable, connection cut, or timeout | `Internal` (or `Canceled` / `DeadlineExceeded`) | No |
+| Command lost optimistic version race too many times | `Aborted` | No |
+| Stream is not at `WithExpectedVersion` | `Aborted` (for reaction/timer commands: `FailedPrecondition`, recorded) | No (Yes for reaction/timer) |
+| Authorization check (`WithAuthorization`) denied or failed | Its error | No (denial recorded for reaction/timer) |
 
 ### A paused reactor
 
-Pausing a reactor or a relay (`Reactor.Pause`, `urdr pause`, the
-console; API.md §6) is an operator's answer to an outage of what its
-reactions call, or to a mistake in a handler: instead of every event
-being retried against it, the reactor waits, and the events wait in the
-database.
+Pausing a reactor or relay (`Reactor.Pause`, `urdr pause`, or the console)
+writes a row to `urdr_paused` under the reactor's name, forgets recorded
+failures across all of its shards, and announces `coord.NoticeResumed`.
+Every process running any shard of that reactor stops starting new
+reactions; in-progress reactions finish and commit. While paused, events
+accumulate in `urdr_events` and lag metrics (`urdr.lag`, `urdr.paused`)
+reflect the pause without failing `/readyz`. Scheduled commands already in
+`urdr_schedule` still run when due, and streams with un-reacted events
+cannot be deleted until resumed and passed.
 
-| What | What it leaves | What happens meanwhile, and after |
-| --- | --- | --- |
-| The pause | A row of `urdr_paused` under the reactor's name, a request (`pause`) naming who asked, and no failure of the reactor's partitions: those recorded are forgotten | Every process running the reactor finds it: at once from the notice, and otherwise at its next look at the database (within a second on PostgreSQL, 100 ms on the default adapter, 200 ms on SQLite); a round that begins after the pause finds it in any case. A process that starts later finds it too. No reaction begins, nothing is retried or logged once a partition has found the pause (the next two rows say when a reaction in progress, or a retry, does), and readiness (`Check`) is not failed. The events are stored as ever, so the reactor's lag grows: `Status`, the console and the metrics `urdr.lag` and `urdr.paused` show it |
-| A reaction in progress when the reactor is paused | Its side effects and the commands it sent; once it ends, its position and its timer changes, as for any reaction | It finishes. If it fails, the failure is not recorded, and the event is tried again after the resume. The partition goes to record the failure and finds the pause in that transaction: it then logs nothing and reports no error. It does not go to record it when it recorded a failure on the same event less than a minute before (it was already retrying the event, and records that once a minute): it then logs the attempt once more (`a reaction failed; retrying`), `Err` keeps the error, and it waits as before a retry until its process learns of the pause, at once when the notice has come already, and its next round finds it. The partition records a position within 100 ms, or when the reaction in progress ends, and a batch whose reactions all end sooner than that may finish. On PostgreSQL (`store/postgres`) and SQLite the statement that records the position tells of the pause, and the other reactions of the batch do not begin after it. On the default adapter (`store/sql`, so MySQL) it does not: they do not begin once the partition has recorded a position after its process heard of the pause, which is at once in the process that paused and from a Signal's notice, and otherwise at the process's next look at the database, within 100 ms; a batch that ends before that is finished |
-| A process stopping, or starting, while the reactor is paused | The pause and the positions | The process that starts finds the reactor paused, and reacts to nothing |
-| The commands the reactor's timers scheduled before the pause | The scheduled commands (`urdr_schedule`) | They run when due: a pause keeps reactions from beginning, not the schedule. `urdr unschedule` cancels one |
-| An operator retries an event the reactor skipped (`Retry`, `urdr retry`) | Nothing more than a retry does | The event is reacted to, paused or not |
-| `Delete` of a stream whose events the reactor has not passed | The stream | Refused, as for any reactor behind, until the reactor is resumed and has passed them |
-| A partition that was waiting to retry a failing event when the reactor is paused | No failure: the pause forgot it | It stops waiting once its process learns of the pause, and its next round finds it: it then reports no error (`Err` is nil). The event is tried again after the resume. An operator's skip of that event, or the partition giving up on it (`WithGiveUpAfter`), at the same time as the pause is either recorded before it, or finds the failure forgotten and skips nothing: a paused reactor's partition is not moved |
-| The resume | No row of `urdr_paused`, a request (`resume`), and no failure of its partitions: none was recorded meanwhile | The partitions go on from their positions, in every process, once it learns of the resume as it does of a pause: every event stored meanwhile is reacted to, in the usual order, and none whose reaction was recorded is repeated. `WithGiveUpAfter` counts from the first failure after the resume |
+### A Signal or Leases outside PostgreSQL
 
-Tests: `tests/pause_test.go` pauses and resumes a reactor and a relay,
-from the process running it, from another, through AdminService, across
-a restart, with a reaction in progress, with one that fails after the
-pause, while it retries a failing event, before it gives up
-(`WithGiveUpAfter`), across a change of its partitions, and with a
-Signal that loses every notice; `store/storetest` holds every adapter
-to what `Pause`, `Unpause`, `React`, `ReportFailure` and `SkipReaction`
-promise.
-
-### A Signal or Leases outside the database
-
-An adapter given a Signal or Leases of another service (API.md §10:
-Redis, with `coord/redis`) keeps nothing there that the data depends on.
-Whatever that service does, the events, the outcomes, the positions and
-the read models are what the database's transactions made them; the
-service only decides how soon a process learns of a change and how often
-work is done twice.
-
-| What happened | What it leaves | What happens meanwhile, and after |
-| --- | --- | --- |
-| The Signal's service is down, or unreachable from some processes | Nothing | Those processes find changes by looking at the database: within a second on PostgreSQL, within 100 ms on the default adapter (and events numbered within 50 to 250 ms). Each logs one warning (`the signal stopped listening`; `the Redis signal lost its subscription` with `coord/redis`), tries to listen again every second, and logs when it does. With `coord/redis` a process still hears of its own changes at once |
-| The service accepts connections and does not answer (it hangs, or the network drops its packets) | Nothing | As when it is down, a second later: each call is given a second (a lease asked for, a `Publish`, the wait for the Signal to listen when a process starts listening), whatever the client's own timeouts, and after a lease was not answered the Leases are left alone for 5 s |
-| The Signal loses notices (Redis pub/sub keeps none for a subscriber that is not connected; a failover drops what was in flight) | Nothing | As above, for those changes only |
-| The Leases' service is down | Nothing | Each process takes its database's session locks instead, as without Leases, and asks the Leases again every 5 s, logging one warning (`the leases failed`). A process that reaches the service and one that does not may then both hold a reactor's partition: see the next row |
-| Two processes both hold a lease (one stalled for longer than its lease lasts, a Redis failover lost the key, the service is reachable from some processes only) | Nothing wrong in the database: one of them records the position with what its reactions wrote, the other's transaction finds the position moved and rolls back | The reactions of both ran, so their side effects outside the database happened twice (§3: idempotency keys make that harmless); the commands they sent ran once, by their ids. Two sequencers take turns on the row of `urdr_log` |
-| The service comes back empty (Redis restarted without persistence) | Nothing | Leases are taken again as they are asked for; a process that held one finds it lost, or another takes it meanwhile, as in the row above |
-| A process cannot reach the service while it holds a lease | The lease, until it expires | With `coord/redis`, the process takes the lease for lost once it could not extend it for two thirds of its time (10 s of the default 15), a third before another process can take it: its reactor is passed no more events under it and its sequencer stops; they ask for the lease again, and go on under the database's locks while the Leases fail. A reaction that was running then finishes, and may be done again by the next holder |
-| A process stops while holding a lease | The lease, until it expires (§1) | That reactor partition waits for up to the lease's time in the other processes |
-| An operator skips or retries a reaction while the reactor is busy | Nothing | The request waits a second for the reactor's lease, which a reactor with events to react to takes again as soon as it has released it, then goes on under the database's lock; the position is recorded compare-and-set, so a reaction in progress to the event skipped has its write rolled back |
-
-Redis holds nothing to back up or restore for urdr, and needs no
-persistence.
-
-Tests: `tests/components_test.go` runs commands, a background projection
-and a reactor with a Signal that loses every notice or fails, with
-Leases that every process holds at once, and with Leases that fail, and
-checks that every event was applied once and reacted to, and every
-command a reaction sent ran once. The adapter contract's tests
-(`store/storetest`) give each adapter the same ones, and have two
-processes that hold the same lease record, report a failure, skip and
-seed against each other. `coord/redis`'s own tests run the contract of a
-Signal and Leases (`coord/coordtest`) against a Redis server.
+`postgres.WithSignal` and `postgres.WithLeases` accept `coord/redis` (or
+any `coord` implementation). When Redis fails, stalls, or grants a lease
+to two processes:
+- Lost notices are recovered automatically by `urdr_shards` polling.
+- Failing `Leases` fall back to PostgreSQL's `urdr_leases` table.
+- Overlapping leases cannot corrupt data because every `urdr_followers`
+  update checks the expected `seq` inside a `SERIALIZABLE` transaction.
 
 ## 3. Side effects outside the database
 
-What a reaction does outside urdr's database (sending a mail, charging a
-card, calling another service) cannot commit with the reaction's
-progress. urdr reacts to each event at least once, so such an effect can
-happen more than once for one event:
-
-- the process stops, or the database fails, after the effect and before
-  the reaction's progress is stored (§1);
-- the reaction fails after the effect (a later call in it fails) and is
-  retried;
-- an operator retries an event the reactor skipped (`Retry`, `urdr
-  retry`), or gave up on (`WithGiveUpAfter`) after an effect that took;
-- the reactor's partitions change (`WithPartitions`: some events are
-  reacted to again), two versions of the application run side by side in
-  a rolling deploy with different partitions, or the reactor is renamed
-  (a new name starts from the first event, unless the reactor is
-  registered `WithNewEventsOnly`: then the new name starts after the
-  events stored when the application migrates with it, or when it first
-  runs in an application that does not migrate, and the events between
-  the old name's position and that moment are not reacted to);
-- a process loses its database connection while it reacts, so that
-  another process takes the reactor over and reacts to the same events.
-
-The same holds for a subscriber (`subscriber.Run`) and for a background
-projection that writes anywhere but its transaction.
-
-A relay (`urdr.NewRelay`) is a reactor whose effect is publishing to a
-broker, a batch of events at a time, so each of the cases above leaves
-events in the broker twice: the batch the broker took before the process
-stopped or the call failed is published again whole, with the same
-message ids (the events' positions; the `urdr-id` header of a Kafka
-record, the `urdr-id` field of a Redis entry) and in the same order
-within each stream. Consumers pass by what they have handled: an id
-they remember, or a version of a stream not above the last they handled.
-Nothing is published out of a stream's order, except an event an
-operator retries after it was skipped, which comes after later events of
-its stream.
-
-A relay's position is in the database, as a reactor's: while the broker
-is down, or does not answer (each call is given 30 seconds), the relay
-retries with backoff and falls behind (`Status` shows
-the lag and the error), and goes on from its position when the broker is
-back, however long that takes; the events wait in the database. A
-message the broker refuses for good (too large) holds the relay, or its
-partition, on that event until it is skipped (`SkipFailed`, `urdr
-skip`, or `WithGiveUpAfter`); the events after it in the batch may have
-been published already and are published again. A stream is not deleted
-(`Delete`) before the relay has passed its events. The broker holds
-copies: restoring the database to an earlier state (§4) leaves the
-broker with events the database no longer has, and events appended
-after the restore take positions, and so message ids, that the broker
-has seen; consumers that must survive it tell by the events' streams
-and versions with their `recorded_at`.
-
-What does not repeat: commands a reaction sends or schedules carry ids
-derived from the event, so they run once however often the reaction runs;
-a handler (`Decide`) does nothing but decide; and timers are changed with
-the reaction's progress.
-
-### Steps
-
-An effect a reaction does as a step (`urdr.Step`, `urdr.StepResult`) is
-recorded in `urdr_steps` as soon as it is done, with what it returned,
-and is not done again in any of the cases above while it is recorded:
-the reaction that runs again for the event goes on after it, with its
-result. That narrows when the effect can repeat to:
-
-- the process stops, or the database fails, after the effect and before
-  the step is recorded, a window of one statement rather than of the
-  rest of the reaction; a reaction whose write of the step failed fails,
-  and is retried from that step;
-- two processes react to the same event at once (the last case above):
-  both may do the step, and both go on with the result recorded first;
-- the step is no longer recorded: its event's reaction succeeded (the
-  steps are deleted with the reactor's progress) and the reactor reacts
-  to the event again all the same, as after its partitions changed, it
-  was renamed, or its position was lost;
-- the step's name changed between two versions of the application, or
-  its row was deleted by hand.
-
-So an idempotency key (below) is still what makes the effect itself safe
-to repeat; a step spares the calls and keeps the result.
-
-What is left recorded:
-
-| When | What `urdr_steps` holds | What to do |
-| --- | --- | --- |
-| A reaction is failing on an event, or the process stopped in it | The steps done so far | Nothing: the retry goes on after them, and deletes them when it succeeds |
-| The reactor gave up on the event (`urdr.Skip`, `SkipFailed`, `WithGiveUpAfter`) | The event's steps, for as long as it is skipped | `Retry` goes on after them and deletes them when it succeeds |
-| A step's result is recorded as another message than the reaction now reads (the type changed while the event was retried or skipped) | The step; the reaction fails with `step "…" is recorded with …` and does not do the effect again | Deploy a version that reads the recorded message, or rename the step to do the effect again; skipping the event keeps the step |
-| Two processes reacted to an event at once, and the one that lost recorded a step after the other had passed the event; or a reaction's steps were recorded and the version that then succeeded on the event calls no step | The step, of an event the reactor has passed | Nothing is wrong: the step is returned if the reactor reacts to the event again, and deleted when that reaction succeeds. The row can be deleted by hand |
-
-Deleting a stream (`Delete`) deletes the steps of its events. The table
-is part of the database's one consistent copy (§4): restored without
-it, reactions that were in progress do their steps again.
-
-### Idempotency keys
-
-An external service that takes an idempotency key drops a request whose
-key it has seen. `Envelope.IdempotencyKey(effect)` (and so a `Reaction`'s)
-gives a key for one effect of handling an event: the same each time the
-event is handled, in any process and after any of the repeats above, and
-different for another event or another effect. `effect` names the kind of
-effect, so that one event's mail and its payment get different keys:
-
-```go
-urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
-	func(ctx context.Context, r urdr.Reaction[*orderv1.OrderEvent], placed *orderv1.Placed) error {
-		return mailer.Send(ctx, mail.Message{
-			To:             placed.GetEmail(),
-			IdempotencyKey: r.IdempotencyKey("order-confirmation"),
-		})
-	})
-```
-
-A subscriber gets the same key for the same event with
-`subscriber.IdempotencyKey(e, effect)`.
-
-The key is a UUID derived from the effect and the event's identity: the
-run of the command that appended it, its stream and its version. It does
-not use the event's position: after a restore from a backup (§4), new
-events take the positions of the events lost since, but they come from
-new runs, so their keys differ from those of the effects already done.
-
-A service keeps the keys it has seen for a while (a day, say). A reaction
-retried after that, or an event retried long after it was skipped, can
-repeat the effect. For a service that takes no key, the application can
-record the keys it has acted on in a table of its own, check it before
-the effect and write it after: that narrows the window to the effect
-itself, but cannot close it.
+Reactors and relays deliver events **at least once**. Use:
+- **`e.IdempotencyKey(effect)`** (derived from `(run_id, stream_type,
+  stream_id, version, effect)`, never from `(shard, seq)`) to make
+  external API calls idempotent across retries and backup restores.
+- **`urdr.Step`** to checkpoint each external side effect's result under
+  `(reactor, event_key, step_name)` so a partial failure does not repeat
+  earlier steps.
 
 ## 4. Backing up and restoring
 
 ### What a backup holds
 
-urdr's guarantees rest on its tables agreeing with each other and with the
-application's tables, so a backup holds all of them as of one moment, in
-one consistent copy of the database. Never back up or restore some tables
-apart from the others.
+Back up the entire PostgreSQL database as one consistent snapshot so all
+`urdr_*`, `urdr_view_*`, and application SQL tables agree as of one MVCC
+timestamp. Never restore individual tables in isolation.
 
-| Table | What it keeps | Lost or out of step, then |
-| --- | --- | --- |
-| `urdr_events` | The events | Everything else is derived from them |
-| `urdr_commands` | Command ids' outcomes | Commands sent again run again; reactions' and timers' commands too |
-| `urdr_projections` | The positions of background projections and of reactors (and their partitions) | Projections apply events again onto their tables; reactors react to every event again, repeating their side effects, or, registered `WithNewEventsOnly` and with their row of `urdr_reactors` lost too, to none of the events stored by then |
-| `urdr_reactors` | The names a reactor records its positions under | Repartitioning starts from the wrong place |
-| `urdr_paused` | The reactors an operator paused | A paused reactor reacts again |
-| `urdr_schedule` | Scheduled commands and timers' commands | They never run |
-| `urdr_timers` | Each timer's last change | Reacting to events again brings back canceled timers |
-| `urdr_steps` | The steps done by reactions that have not succeeded yet, or that gave up on their event, with their results (§3) | The reactions do those steps again, and their results are gone |
-| `urdr_projection_versions` | The version of each projection's tables (`WithVersion`, and its `WithSchema`'s digest) | The next start builds every projection's tables again |
-| `urdr_skipped`, `urdr_failures` | What projections and reactors gave up on or fail on | Skipped events are no longer listed to retry |
-| `urdr_schema` (PostgreSQL, MySQL) | The digest of urdr's schema as `Migrate` last created it | The next start runs urdr's schema again |
-| `urdr_log`, `urdr_barrier`, `urdr_gate`, `urdr_resumes` (MySQL) | The last number the sequencer gave and its low watermark; the rows appending transactions hold; a counter the processes poll | Events get numbers already given, or are never numbered: followers skip or repeat events |
-| `urdr_rebuilds` (MySQL) | A rebuild whose tables are in place and whose version is not recorded yet (§1) | The projection's tables and its recorded version disagree |
-| `urdr_deleted`, `urdr_gone` (PostgreSQL, MySQL) | Deleted streams, and where their events were in the order | A deleted stream's id can be appended to again |
-| `urdr_snapshots` | Snapshots | Nothing: states are folded from the events again |
-| `urdr_requests`, `urdr_registry` | Operators' requests, what the application registered | The console's history; the registry is recorded again when the application runs |
-| The application's tables | Inline and background projections' read models, anything else | An inline projection out of step with the events, or a background one with its position |
+| Table | What it keeps |
+| --- | --- |
+| `urdr_workers` | Expiring follower placement hints; no event or checkpoint authority |
+| `urdr_meta` | Database configuration (`source_id`, `shard_count`, schema version) |
+| `urdr_shards` | Per-shard latest `seq` (`0..N-1`) |
+| `urdr_streams` | Per-stream latest version and update time |
+| `urdr_events` | All events, indexed by `(shard, stream_type, stream_id, version)` and `(shard, seq)` |
+| `urdr_commands` | Command deduplication outcomes and immutable request hashes |
+| `urdr_routes` | Authoritative immutable domain/partition-to-cell assignments |
+| `urdr_unique` | Cross-stream unique claims (`urdr.Unique`) |
+| `urdr_view_<name>_v<N>` & `urdr_views` | Materialized `StreamView`/`View` rows and active blue-green version pointers |
+| `urdr_followers` | Per-shard `seq` for every background view, SQL projection, reactor, and relay |
+| `urdr_paused`, `urdr_failures`, `urdr_skipped` | Reactor pause state, active failures, and skipped events |
+| `urdr_steps` | Recorded step results for in-flight or skipped reactions |
+| `urdr_schedule`, `urdr_timers` | Scheduled commands and per-timer last change `(shard, seq)` |
+| `urdr_deleted`, `urdr_snapshots` | Deleted stream tombstones and stream snapshots |
+| `urdr_leases`, `urdr_requests`, `urdr_registry` | Ephemeral shard leases, operator requests, and application metadata |
+| Application SQL tables | Custom `SQLProjection` read models |
 
-### SQLite
+### PostgreSQL backups
 
-- **Online**, while the application runs: `VACUUM INTO` writes a copy of
-  the whole database as one read transaction sees it, without stopping
-  writers (WAL mode):
-
-  ```sh
-  sqlite3 app.db "VACUUM INTO '/backups/app-$(date +%Y%m%dT%H%M%S).db'"
-  ```
-
-  The application can run the same statement on its own `*sql.DB`.
-  (`sqlite3 app.db ".backup ..."` works too, but starts over when another
-  connection writes meanwhile, so it may not finish under load.) Litestream and
-  similar tools copy the WAL continuously.
-- **Offline**: stop the application and copy `app.db` together with its
-  `-wal` file, if there is one.
-- Do not copy `app.db` alone while the application runs: commits still in
-  the WAL file would be missing.
-- **Restoring**: stop the application, remove `app.db` and its `-wal` and
-  `-shm` files, put the copy in its place, and start the application.
-
-`tests/sqlite_test.go` copies a database with `VACUUM INTO` while commands
-run and checks that the copy holds each command's events, outcome and
-inline rows together or none of them, and that the application goes on
-from it.
-
-### PostgreSQL
-
-- **Physical backups** are the way: `pg_basebackup` with WAL archiving
-  (and point-in-time recovery), or a managed service's snapshots. A
-  restored physical backup is the cluster as it was, transaction ids
-  included.
-- **Logical dumps** (`pg_dump`) of the whole database are consistent too,
-  but restoring one into another cluster needs one more step, as does
-  moving the database to another cluster with logical replication. urdr orders
-  events by the id of the transaction that appended them, and a new
-  cluster's transaction ids start below the ones the dump recorded, so
-  the events appended after the restore would sort before the old ones
-  and no projection, reactor or subscriber would ever read them. `Migrate`
-  refuses such a database with `postgres.ErrTxIDsBehind`, naming the
-  largest id recorded. Before starting the application, move the cluster's
-  transaction id epoch past that id (this is cluster-wide, and needs the
-  server stopped and access to its data directory, which managed services
-  do not give):
-
-  ```sh
-  largest=...  # the largest id recorded, which the error names
-  echo $(( largest / 4294967296 + 1 ))  # the epoch past it
-  pg_ctl stop -D "$PGDATA"
-  pg_resetwal --epoch=<that number> -D "$PGDATA"
-  pg_ctl start -D "$PGDATA"
-  ```
-
-  Restoring a dump into the cluster it came from, or into one that has run
-  more transactions since, needs nothing more.
-
-### MySQL
-
-The MySQL adapter depends on nothing outside its tables: the order of
-events is the `seq` column, not a transaction id, so any consistent copy
-of the database restores into any server.
-
-- **Logical dumps**: `mysqldump --single-transaction` (or MySQL Shell's
-  dump utilities) of the application's database reads every table in one
-  InnoDB snapshot, urdr's and the application's together. Do not dump
-  while a projection is being rebuilt or `Migrate` runs: DDL during the
-  dump breaks its snapshot, and mysqldump fails or the copy is not of one
-  moment. Leave the `urdr_rebuild_…` databases out; they hold only
-  unfinished or replaced tables.
-- **Physical backups** (Percona XtraBackup, MySQL Enterprise Backup, a
-  managed service's snapshots) and point-in-time recovery from the binary
-  log work as for any InnoDB database.
-- **Restoring**: stop the application, restore, start it. An event that
-  was committed and not yet numbered when the copy was made is numbered
-  when the application runs; a row of `urdr_rebuilds` in the copy is
-  finished as after a crash (§1).
+Back up the entire database with `pg_dump`, or use PostgreSQL physical backups
+and WAL archiving for point-in-time recovery. Include schema, data, and sequence
+state; a table-by-table export taken at different times is not sufficient.
+Stop application processes before restoring and restart them afterwards to clear
+in-memory caches. Follow the PostgreSQL backup tool's restore instructions.
 
 ### Restoring an earlier state
 
-Whatever happened after the backup is gone: events, outcomes, timers.
-What has left the database since may disagree with it:
+If you restore to a point in time before recent commits:
 
-- **Clients** that were told a command succeeded after the backup may send
-  it again with its id: it runs again, which is what they want.
-- **Side effects** done for the lost events (mails) stay done. The events
-  that take their place have other idempotency keys (§3), so their effects
-  are not dropped as repeats.
-- **Positions** handed out after the backup would be given again to new
-  events. Before the application starts, move the counter past every
-  position handed out before the restore, e.g. by a million, so that no
-  position anyone saw names another event:
-
-  ```sql
-  -- PostgreSQL
-  SELECT setval(pg_get_serial_sequence('urdr_events', 'position'),
-    nextval(pg_get_serial_sequence('urdr_events', 'position')) + 1000000);
-  -- SQLite
-  UPDATE sqlite_sequence SET seq = seq + 1000000 WHERE name = 'urdr_events';
-  -- MySQL: the next position, a number past every one handed out
-  ALTER TABLE urdr_events AUTO_INCREMENT = 2000000;
-  ```
-
-  A subscriber whose saved position was a lost event's: on PostgreSQL
-  and MySQL it gets `InvalidArgument` (`subscriber.Run` returns it), since no event has
-  the position; set its position back to one it handled that the restored
-  database has, since it tolerates repeats. SQLite accepts any position up
-  to the last one handed out: with the counter moved, the subscriber goes
-  on from its position and gets every new event, and nothing tells it that
-  it was ahead. Without the counter moved, new events take the lost
-  positions, and a subscriber past them goes on from its position once it
-  is handed out again, missing the new events before it.
-
-- **Processes** keep the events of the streams their commands used in
-  memory (`WithStateCache`), and a command decides on them when its
-  append finds the stream at the version they end at. Restore with every
-  process stopped, and start them again afterwards, so that none decides
-  on events the restored database does not hold. The same holds after a
-  PostgreSQL or MySQL failover that lost commits (asynchronous
-  replication): restart the processes.
+1. **Rotate the source identity** while every application process is stopped:
+   ```sql
+   UPDATE urdr_meta SET value = gen_random_uuid()::text WHERE key = 'source_id';
+   ```
+   This invalidates previously issued tokens/cursors without creating gaps in the
+   contiguous log. Do not advance shard sequences artificially.
+2. **Restart all application processes** to clear cached source IDs and state.
+3. **Subscribers** must deliberately reset to an appropriate checkpoint in the
+   new source namespace and tolerate replay. Old-source positions are rejected.
+4. **External effects remain done.** Preserve recorded event `run_id`s and remote
+   effect identities. Reconcile effects from commits lost in the restore before
+   resuming business processing; rotating source identity does not undo a charge.
+5. **Routing directories** cannot be restored independently without reconciling
+   every cell's ownership. A lost assignment can otherwise route existing data to
+   another cell. Keep writers stopped until authoritative mappings agree.
 
 ### Checking a restored database
 
-1. Start the application. `Migrate` succeeds (on PostgreSQL, after the
-   transaction id check above). On MySQL, `SELECT count(*) FROM
-   urdr_events WHERE seq IS NULL` is 0 once it runs.
-2. `urdr status` (or the console): every background projection and
-   reactor catches up, none stops, and the overdue scheduled commands run.
-   A reactor that was paused as of the backup is paused again, and waits
-   for `urdr resume <reactor>`.
-   `urdr skipped <name>` and `urdr scheduled` list what was skipped and
-   what is scheduled as of the backup.
-3. These queries return no rows (on MySQL the column `key` is named
-   `command_key`):
-
+1. Start the application; `Migrate` verifies `shard_count` and schema.
+2. Check `urdr status` (or the console): every background view,
+   projection, and reactor catches up across all shards.
+3. Verify invariants return zero rows:
    ```sql
-   -- An accepted outcome without its event (unless one of its streams
-   -- was deleted: deleting a stream keeps the outcomes).
-   SELECT key FROM urdr_commands c WHERE rejection IS NULL AND position > 0
-     AND NOT EXISTS (SELECT 1 FROM urdr_events e WHERE e.position = c.position);
-   -- A projection or reactor past the last event (unless the last events'
-   -- streams were deleted; on PostgreSQL, urdr_gone keeps their positions).
-   SELECT name FROM urdr_projections WHERE position > (SELECT coalesce(max(position), 0) FROM urdr_events);
-   -- A timer's command whose timer's last change is missing.
-   SELECT key FROM urdr_schedule s WHERE timer IS NOT NULL
+   -- Any follower ahead of its shard's latest seq.
+   SELECT f.name, f.shard FROM urdr_followers f
+   JOIN urdr_shards s ON s.shard = f.shard
+   WHERE f.seq > s.seq;
+
+   -- Any timer command missing its timer water-mark row.
+   SELECT key FROM urdr_schedule s
+   WHERE timer <> ''
      AND NOT EXISTS (SELECT 1 FROM urdr_timers t WHERE t.timer = s.timer);
    ```
+4. Resend a command id known to be in the backup and verify it replays its
+   recorded outcome without appending a new event.
 
-4. Send again a command whose id is in the backup: it is replayed, with
-   no new event.
-5. Check the application's inline projections against the events, as the
-   application knows how (rebuilding a copy, or comparing totals); a
-   projection that can be rebuilt (`WithSchema` or `WithReset`) can simply be rebuilt.
+## PostgreSQL transaction performance
+
+Single-stream appends without a command outcome, unique claims, or an inline
+callback combine event writes and independent single-row view upserts or deletes
+in one SQL statement. BEGIN SERIALIZABLE, that statement, and COMMIT travel in
+one pgx batch. View mutations are conditional on a successful append, and no
+success or notification is returned before the commit result has been read.
+A failed batch is drained and its aborted transaction rolled back before its
+connection returns to the pool. Successful batches need no cleanup query.
+Repeated mutations of one view table and multi-row upserts use the ordered
+transaction path. A new prepared statement can require additional protocol
+synchronization; one batch is not a promise of one network round trip for an
+entire command, which may also load state or check an outcome.
+Every other single-stream append (a command id, unique claims, or an inline
+callback) sends its command-id claim, stream validation, shard sequence, stream
+row, events, unique claims, precomputed view writes and outcome as one pgx batch
+after BEGIN. The inline callback's own statements and COMMIT follow, so such a
+command costs BEGIN, one batch, the callback's SQL and COMMIT. The statements
+are sent before the first answer arrives: a refused command id, a deleted
+stream or a stale version is reported from its own statement's result, and the
+rollback discards whatever the later statements did. The validation statement
+also records its verdict in a transaction-local setting (`urdr.append`), and
+the statements that assign the sequence, write the events, change unique
+claims and write views do nothing unless it is `true`. A stale command
+therefore does not queue behind the writers of its shard counter, its view
+rows or the unique values it names before it is refused; without the gate,
+commands racing on one stream waited for locks they would only roll back.
+Claiming a stream as new still locks the stream's row when it exists. The
+verdict travels in a setting because reading the stream row a second time can
+take a predicate lock on the whole stream table. The event statement's
+text does not depend on the number of events, so it is prepared once per
+connection. A command that decides no event still records its outcome in that
+batch. Commands on two streams keep the ordered statement-by-statement path.
+Both paths claim new stream rows by primary key before appending their events,
+instead of reading absent stream keys; two-stream claims follow stream type/id
+order. Zero-event commands do not create stream rows, and failed commands roll
+back their stream claims with the rest of the transaction.
+
+
+Background projections claim their checkpoint through a primary-key upsert and
+read the event range in one statement, with a predicate on both shard and sequence.
+The claim avoids a table-wide SERIALIZABLE predicate lock when a small checkpoint
+table favors a sequential scan. It holds only the requested checkpoint rows until
+commit; groups claim rows in shard order. Missing checkpoints start at zero.
+An empty batch rolls back its claims instead of leaving no-op writes; a failed
+apply also rolls back the claims.
+Multi-shard batches use one range-read statement and one checkpoint/failure-cleanup
+statement, independent of the number of included shards. They commit checkpoints
+and failure cleanup together with view changes. Both
+paths retain SERIALIZABLE isolation and retry complete transactions on SQLSTATE
+40001 or 40P01. Shard counters use primary-key upserts: a counter increment must
+not acquire a table-wide predicate lock if PostgreSQL favors a sequential scan after
+`ANALYZE`. Logical shards still share the primary's CPU, storage, and WAL;
+additional application processes are not additional database write capacity.
+
+### Worker membership and local scale-out
+
+Schema version 2 adds `urdr_workers`; `Migrate` upgrades version 1 without
+rewriting events. Every follower process refreshes its membership each second,
+with a 5-second database-clock expiry. Graceful shutdown withdraws the member;
+a killed process expires. Reassignment cancels local work and releases leases.
+Actual recovery also depends on the lease expiry (normally 15 seconds), in-flight
+transactions, and database availability. Expired records in an active scope are
+removed on subsequent heartbeats. An abandoned scope may retain expired hints;
+these can be deleted without affecting events or follower progress.
+
+Stopped projection groups withdraw from local eligibility so healthy processes
+can take over. Membership or heartbeat failure falls back to lease arbitration,
+not unavailable application requests. Inconsistent membership snapshots may
+cause overlapping attempts, so leases and serializable checkpoint transactions
+remain mandatory. More apps than configured groups do not increase background
+parallelism. Membership is scoped to each follower and group count.
+
+Queued projection groups owned by one process share bounded transactions. This
+reduces local serialization conflicts without reducing the distributed group
+budget. Work arriving during a transaction joins the next batch; an idle group
+starts immediately. Cancellation of any participating lease cancels the shared transaction;
+uncommitted work rolls back. Failed batches fall back to per-shard isolation, preserving the
+original failing event and rolling back every participating checkpoint. Reactors
+retain independent execution because their handlers may perform external I/O.
+
+Round spans end after commit or rollback, including transaction completion time.
+Projection round attributes `urdr.tx.attempt` (one-based) and
+`urdr.tx.elapsed_ms` include the transaction's earlier attempts and retry waits.
+A short successful span with a large cumulative duration indicates retry cost;
+inspect failed attempts before increasing worker counts.
+Client batch spans are not server-side SQL operator timings. Use traces and PostgreSQL query plans to distinguish waiting, transaction cost,
+and contention. Existing admin,
+resume/retry/rebuild and typed-view APIs continue to use the same checkpoints.
+
+A raw SQL background projection that observes a newer recorded schema, or a
+different digest at the same version, retires its local follower and withdraws
+membership. This prevents an obsolete deployment from reserving groups it can
+no longer process. Other followers and request serving in that app keep running.
+Deploy a compatible version to resume that follower in the process.
+
+
+## Independent cells and external read models
+
+Each cell has its own database, event log, local admin API/console, and recovery
+boundary. There is no combined cross-cell admin console in this release. Reactor
+failures, pauses, retries, and step results expose remote work through existing
+operational APIs and telemetry. Inspect the destination as well as the source.
+There is no separate remote-delivery queue dashboard yet.
+
+Remote delivery is at least once. Keep destination command outcomes for the entire
+supported outage/replay period (`WithCommandIDRetention` must reflect this).
+Request/response steps protect unfinished source reactions; completed steps may be
+cleaned up, so destination deduplication remains necessary during replay. A source
+restart after destination commit retries the same identity. HTTP authorization and
+service credentials belong to the configured typed client.
+
+A stalled destination stalls its dependent reactor shard; unrelated cells have
+independent workers. Per-destination queues, circuit breakers, and migration fencing
+are not implemented. Do not assume complete failure isolation inside one reactor.
+External read-model updates must be idempotent and commit their consumed position
+with their data where supported. They cannot use the event DB's transaction for
+atomic cross-DB updates. Monitor replication lag before serving freshness-sensitive
+queries; a local view's `Await` does not wait for an external projection.
+
+### Batch query and forwarding boundaries
+
+`GetMany` performs one row-fetch query rather than one per key. Active-version
+resolution adds a fixed query. Large responses still consume memory in the
+application: bound externally supplied key lists in proto. `After` retains its
+usual validation, cancellation and timeout behavior, including for an empty
+key list. A batch can finish against the previously active version during a
+blue-green flip, but does not mix rows from different versions.
+
+`Forward` makes a remote error's code, message and details public by explicit
+application choice. It preserves local causes for diagnostics but forwards no
+HTTP metadata and performs no automatic retry. A failed forwarded command can
+have an unknown outcome; retry only with its original command ID. Durable
+background delivery still requires `RemoteCommand.Send`.

@@ -2,17 +2,17 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"hash/fnv"
 	"log"
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"github.com/jackc/pgx/v5/pgconn"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -24,7 +24,7 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/store/postgres/postgrestest"
+	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -44,19 +44,19 @@ func newTraced(t *testing.T) *traced {
 
 // newTracedOn is newTraced on a pool that pgOpts configures with the
 // tracer provider, for tests that record the statements too.
-func newTracedOn(t *testing.T, pgOpts func(trace.TracerProvider) []postgrestest.Option) *traced {
+func newTracedOn(t *testing.T, pgOpts func(trace.TracerProvider) []poolOption) *traced {
 	t.Helper()
 	return newTracedWith(t, own, pgOpts)
 }
 
 // newTracedWith is newTracedOn with the stores' Signal and Leases.
-func newTracedWith(t *testing.T, c components, pgOpts func(trace.TracerProvider) []postgrestest.Option) *traced {
+func newTracedWith(t *testing.T, c components, pgOpts func(trace.TracerProvider) []poolOption) *traced {
 	t.Helper()
 	spans := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
 	metrics := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(metrics))
-	var opts []postgrestest.Option
+	var opts []poolOption
 	if pgOpts != nil {
 		opts = pgOpts(tp)
 	}
@@ -141,7 +141,7 @@ func TestACommandIsTracedInsideTheRequest(t *testing.T) {
 	if got := attr(accepted, "urdr.outcome").AsString(); got != "accepted" {
 		t.Errorf("outcome = %q, want accepted", got)
 	}
-	if attr(accepted, "urdr.stream").AsString() != "account-1" || attr(accepted, "urdr.position").AsInt64() != int64(res.Position) {
+	if attr(accepted, "urdr.stream").AsString() != "account-1" || attr(accepted, "urdr.token").AsString() != res.Token {
 		t.Errorf("attributes = %v", accepted.Attributes())
 	}
 	rejected := tr.span(t, "urdr.command urdrtest.v1.WithdrawRequest")
@@ -187,15 +187,22 @@ func TestABackgroundProjectionContinuesTheTraceOfTheCommandThatWroteTheEvent(t *
 	t.Parallel()
 	tr := newTraced(t)
 	ledger := urdr.NewBackground(tr.app, "ledger")
-	urdr.On(ledger, tr.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
+	var retried atomic.Bool
+	urdr.On(ledger, tr.accounts, func(context.Context, store.Tx, urdr.Envelope[*testv1.AccountEvent]) error {
+		if !retried.Swap(true) {
+			return &pgconn.PgError{Code: "40001", Message: "retry the projection transaction"}
+		}
+		return nil
+	})
 	tr.migrate(t)
-	// Both events before the projection runs, so they come in one batch.
+	// Both events exist before projection starts. A rollback adds another attempt.
 	for _, id := range []string{"1", "2"} {
 		if _, err := tr.deposit.Execute(context.Background(), depositReq(id, 1)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	run(t, tr.app)
+	urdrtest.Settle(t, tr.app)
 
 	eventually(t, "both events are projected", func() bool {
 		var commands, projected []sdktrace.ReadOnlySpan
@@ -207,19 +214,44 @@ func TestABackgroundProjectionContinuesTheTraceOfTheCommandThatWroteTheEvent(t *
 				projected = append(projected, s)
 			}
 		}
-		if len(commands) != 2 || len(projected) != 2 {
+		if len(commands) != 2 || len(projected) < 3 {
 			return false
 		}
-		for i, c := range commands {
-			p := projected[i]
-			if attr(p, "urdr.stream").AsString() != attr(c, "urdr.stream").AsString() {
-				p = projected[1-i]
+		byStream := make(map[string]sdktrace.ReadOnlySpan, len(commands))
+		for _, c := range commands {
+			byStream[attr(c, "urdr.stream").AsString()] = c
+		}
+		completed := map[string]bool{}
+		// Every attempt, including the rolled-back one, must retain its parent.
+		for _, p := range projected {
+			stream := attr(p, "urdr.stream").AsString()
+			c, ok := byStream[stream]
+			if !ok || p.Parent().SpanID() != c.SpanContext().SpanID() || p.SpanContext().TraceID() != c.SpanContext().TraceID() {
+				t.Fatalf("the projection of %s is not a child of its command", stream)
 			}
-			if p.Parent().SpanID() != c.SpanContext().SpanID() || p.SpanContext().TraceID() != c.SpanContext().TraceID() {
-				t.Fatalf("the projection of %s is not a child of its command", attr(c, "urdr.stream").AsString())
+			if p.Status().Code != codes.Error {
+				completed[stream] = true
 			}
 		}
-		return true
+		return len(completed) == 2
+	})
+	eventually(t, "the retried transaction is visible on its advance span", func() bool {
+		for _, span := range tr.spans.Ended() {
+			if span.Name() != "urdr.advance ledger" {
+				continue
+			}
+			attempt := attr(span, "urdr.tx.attempt").AsInt64()
+			if attempt < 1 {
+				t.Fatalf("advance has no transaction attempt: %v", span.Attributes())
+			}
+			if attr(span, "urdr.tx.elapsed_ms").AsFloat64() <= 0 {
+				t.Fatal("advance has no cumulative transaction duration")
+			}
+			if attempt >= 2 && span.Status().Code != codes.Error {
+				return true
+			}
+		}
+		return false
 	})
 }
 
@@ -373,10 +405,9 @@ func TestARepeatedCommandIsTracedAsReplayed(t *testing.T) {
 
 func TestADeliveredEventLinksToTheCommandThatAppendedIt(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	tr := newTraced(t)
 	tr.migrate(t)
+	ctx := awaitCtx(t)
 	client := eventClient(t, tr.fixture)
 
 	res, err := tr.deposit.Execute(ctx, depositReq("1", 1))
@@ -395,7 +426,7 @@ func TestADeliveredEventLinksToTheCommandThatAppendedIt(t *testing.T) {
 	if delivery.SpanKind() != trace.SpanKindProducer {
 		t.Errorf("delivery span kind = %v, want producer", delivery.SpanKind())
 	}
-	if attr(delivery, "urdr.position").AsInt64() != int64(res.Position) {
+	if attr(delivery, "urdr.event_key").AsString() != localToken(res.Token) {
 		t.Errorf("delivery attributes = %v", delivery.Attributes())
 	}
 	links := delivery.Links()
@@ -407,7 +438,7 @@ func TestADeliveredEventLinksToTheCommandThatAppendedIt(t *testing.T) {
 func TestHowFarProjectionsAreIsAMetric(t *testing.T) {
 	t.Parallel()
 	tr := newTraced(t)
-	urdr.On(urdr.NewBackground(tr.app, "stuck"), tr.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.On(urdr.NewBackground(tr.app, "stuck"), tr.accounts, func(context.Context, store.Tx, urdr.Envelope[*testv1.AccountEvent]) error {
 		return errors.New("stuck")
 	})
 	tr.migrate(t)
@@ -551,18 +582,18 @@ func TestEventsWithNoHandlerAreNotTraced(t *testing.T) {
 	note := urdr.NewCommand(others, (*testv1.NoopRequest).GetAccountId, func(Account, context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) {
 		return urdr.Events(testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 1}.Build()}.Build()), nil
 	})
-	var reacted, projected []uint64
+	var reacted, projected []string
 	var mu sync.Mutex
 	urdr.React(urdr.NewReactor(tr.app, "mailer"), tr.accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
-		reacted = append(reacted, r.Position)
+		reacted = append(reacted, r.Key.String())
 		return nil
 	})
-	urdr.On(urdr.NewBackground(tr.app, "seen"), tr.accounts, func(_ context.Context, _ *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.On(urdr.NewBackground(tr.app, "seen"), tr.accounts, func(_ context.Context, _ store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
-		projected = append(projected, e.Position)
+		projected = append(projected, e.Key.String())
 		return nil
 	})
 	tr.migrate(t)
@@ -580,8 +611,12 @@ func TestEventsWithNoHandlerAreNotTraced(t *testing.T) {
 	urdrtest.Settle(t, tr.app)
 
 	mu.Lock()
-	if len(reacted) != 1 || reacted[0] != res.Position || len(projected) != 1 || projected[0] != res.Position {
-		t.Errorf("reacted to %v and projected %v, want only %d", reacted, projected, res.Position)
+	// SERIALIZABLE may repeat a callback after rolling its transaction back.
+	// Every attempt must still belong only to the handled event.
+	if len(reacted) == 0 || len(projected) == 0 ||
+		slices.ContainsFunc(reacted, func(key string) bool { return key != localToken(res.Token) }) ||
+		slices.ContainsFunc(projected, func(key string) bool { return key != localToken(res.Token) }) {
+		t.Errorf("reacted to %v and projected %v, want only %s", reacted, projected, res.Token)
 	}
 	mu.Unlock()
 	var spans []string
@@ -590,8 +625,8 @@ func TestEventsWithNoHandlerAreNotTraced(t *testing.T) {
 			spans = append(spans, s.Name())
 		}
 	}
-	if len(spans) != 2 {
-		t.Errorf("spans %v, want one reaction and one projection", spans)
+	if len(spans) != len(reacted)+len(projected) {
+		t.Errorf("spans %v, want one span per handled attempt", spans)
 	}
 	var rm metricdata.ResourceMetrics
 	if err := tr.metrics.Collect(ctx, &rm); err != nil {
@@ -603,8 +638,12 @@ func TestEventsWithNoHandlerAreNotTraced(t *testing.T) {
 				continue
 			}
 			for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
-				if dp.Value != 1 {
-					t.Errorf("%v applied %d events, want 1", dp.Attributes.ToSlice(), dp.Value)
+				want := int64(len(reacted))
+				if _, ok := dp.Attributes.Value("urdr.projection"); ok {
+					want = int64(len(projected))
+				}
+				if dp.Value != want {
+					t.Errorf("%v applied %d attempts, want %d", dp.Attributes.ToSlice(), dp.Value, want)
 				}
 			}
 		}
@@ -620,12 +659,12 @@ func TestEventsWithNoHandlerAreNotTraced(t *testing.T) {
 	}
 }
 
-// A reaction's span names the event's case, and a partitioned reactor's
-// spans, counters and gauges name the reactor and the partition apart.
+// A reaction's span names the event's case and reactor, and metrics report
+// the reactor by name.
 func TestAPartitionedReactorIsNamedWithItsPartition(t *testing.T) {
 	t.Parallel()
 	tr := newTraced(t)
-	urdr.React(urdr.NewReactor(tr.app, "mailer", urdr.WithPartitions(2)), tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+	urdr.React(urdr.NewReactor(tr.app, "mailer", urdr.WithWorkers(2)), tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
 		return nil
 	})
 	tr.migrate(t)
@@ -642,18 +681,11 @@ func TestAPartitionedReactorIsNamedWithItsPartition(t *testing.T) {
 	if got := attr(reaction, "urdr.reactor").AsString(); got != "mailer" {
 		t.Errorf("urdr.reactor = %q, want mailer", got)
 	}
-	// The partition of account 1's events, as WithPartitions hashes it.
-	h := fnv.New32a()
-	_, _ = h.Write([]byte("account\x001"))
-	want := int64(h.Sum32() % 2)
-	if v := attr(reaction, "urdr.partition"); v.Type() != attribute.INT64 || v.AsInt64() != want {
-		t.Errorf("urdr.partition = %v, want %d", v.String(), want)
-	}
 	var rm metricdata.ResourceMetrics
 	if err := tr.metrics.Collect(context.Background(), &rm); err != nil {
 		t.Fatal(err)
 	}
-	partitions := map[string][]int64{}
+	seen := map[string]bool{}
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
 			var sets []attribute.Set
@@ -672,16 +704,14 @@ func TestAPartitionedReactorIsNamedWithItsPartition(t *testing.T) {
 					if r.AsString() != "mailer" {
 						t.Errorf("%s: urdr.reactor = %q, want mailer", m.Name, r.AsString())
 					}
-					p, _ := set.Value("urdr.partition")
-					partitions[m.Name] = append(partitions[m.Name], p.AsInt64())
+					seen[m.Name] = true
 				}
 			}
 		}
 	}
-	if got := partitions["urdr.lag.events"]; !slices.Equal(slices.Sorted(slices.Values(got)), []int64{0, 1}) {
-		t.Errorf("urdr.lag.events reported for partitions %v, want 0 and 1", got)
-	}
-	if got := partitions["urdr.events.applied"]; !slices.Equal(got, []int64{want}) {
-		t.Errorf("urdr.events.applied counted for partitions %v, want %d", got, want)
+	for _, name := range []string{"urdr.lag.events", "urdr.events.applied"} {
+		if !seen[name] {
+			t.Errorf("%s was not reported for mailer", name)
+		}
 	}
 }

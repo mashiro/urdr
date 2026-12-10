@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/v1/options.proto.
  */
 export const file_urdr_v1_options: GenFile = /*@__PURE__*/
-  fileDesc("ChV1cmRyL3YxL29wdGlvbnMucHJvdG8SB3VyZHIudjEiqgEKDkNvbW1hbmRPcHRpb25zEhEKCXN0cmVhbV9pZBgBIAEoCRISCgpjb21tYW5kX2lkGAIgASgJEg8KB3ZlcnNpb24YAyABKAkSEAoIcG9zaXRpb24YBCABKAkSCgoCaWQYBSABKAkSDgoGbmV3X2lkGAYgASgIEhgKEGV4cGVjdGVkX3ZlcnNpb24YByABKAkSGAoQc2Vjb25kX3N0cmVhbV9pZBgIIAEoCSJBCgxRdWVyeU9wdGlvbnMSEQoJc3RyZWFtX2lkGAEgASgJEg0KBWFmdGVyGAIgASgJEg8KB3ZlcnNpb24YAyABKAk6UwoHY29tbWFuZBIeLmdvb2dsZS5wcm90b2J1Zi5NZXRob2RPcHRpb25zGJaMAyABKAsyFy51cmRyLnYxLkNvbW1hbmRPcHRpb25zUgdjb21tYW5kOk0KBXF1ZXJ5Eh4uZ29vZ2xlLnByb3RvYnVmLk1ldGhvZE9wdGlvbnMYmIwDIAEoCzIVLnVyZHIudjEuUXVlcnlPcHRpb25zUgVxdWVyeTo5CgZldmVudHMSHy5nb29nbGUucHJvdG9idWYuTWVzc2FnZU9wdGlvbnMYl4wDIAEoCFIGZXZlbnRzQixaKmdpdGh1Yi5jb20vbWFzaGlyby91cmRyL2dlbi91cmRyL3YxO3VyZHJ2MWIGcHJvdG8z", [file_google_protobuf_descriptor]);
+  fileDesc("ChV1cmRyL3YxL29wdGlvbnMucHJvdG8SB3VyZHIudjEipwEKDkNvbW1hbmRPcHRpb25zEhEKCXN0cmVhbV9pZBgBIAEoCRISCgpjb21tYW5kX2lkGAIgASgJEg8KB3ZlcnNpb24YAyABKAkSDQoFdG9rZW4YBCABKAkSCgoCaWQYBSABKAkSDgoGbmV3X2lkGAYgASgIEhgKEGV4cGVjdGVkX3ZlcnNpb24YByABKAkSGAoQc2Vjb25kX3N0cmVhbV9pZBgIIAEoCSJBCgxRdWVyeU9wdGlvbnMSEQoJc3RyZWFtX2lkGAEgASgJEg0KBWFmdGVyGAIgASgJEg8KB3ZlcnNpb24YAyABKAk6UwoHY29tbWFuZBIeLmdvb2dsZS5wcm90b2J1Zi5NZXRob2RPcHRpb25zGJaMAyABKAsyFy51cmRyLnYxLkNvbW1hbmRPcHRpb25zUgdjb21tYW5kOk0KBXF1ZXJ5Eh4uZ29vZ2xlLnByb3RvYnVmLk1ldGhvZE9wdGlvbnMYmIwDIAEoCzIVLnVyZHIudjEuUXVlcnlPcHRpb25zUgVxdWVyeTo5CgZldmVudHMSHy5nb29nbGUucHJvdG9idWYuTWVzc2FnZU9wdGlvbnMYl4wDIAEoCFIGZXZlbnRzQixaKmdpdGh1Yi5jb20vbWFzaGlyby91cmRyL2dlbi91cmRyL3YxO3VyZHJ2MWIGcHJvdG8z", [file_google_protobuf_descriptor]);
 
 /**
  * How protoc-gen-urdr binds a command RPC.
@@ -35,32 +35,32 @@ export type CommandOptions = Message<"urdr.v1.CommandOptions"> & {
   commandId: string;
 
   /**
-   * The response's uint64 fields for the stream's version after the command
-   * and the position of its last event, from which Respond<Service><RPC> answers
-   * ("version" and "position" when the response has them). They must be
-   * distinct fields and cannot belong to the same oneof.
+   * The response's uint64 field for the stream's version after the command
+   * ("version" when the response has one).
    *
    * @generated from field: string version = 3;
    */
   version: string;
 
   /**
-   * @generated from field: string position = 4;
+   * The response's string field for the command's consistency token
+   * ("token" when the response has one), which read-your-writes queries
+   * pass to await background views or projections.
+   *
+   * @generated from field: string token = 4;
    */
-  position: string;
+  token: string;
 
   /**
-   * The response's string field for the stream's id, which Respond<RPC>
-   * answers with when the command made the id (urdr.WithNewID): the field
-   * named as the request's stream id field when the response has one.
+   * The response's string field for the stream's id when the command made
+   * the id (urdr.WithNewID): defaults to the request's stream_id field name.
    *
    * @generated from field: string id = 5;
    */
   id: string;
 
   /**
-   * Whether a request naming no stream id (an empty one) creates a stream
-   * with a new id (urdr.WithNewID with urdr.NewID).
+   * Whether an empty stream id creates a stream with a new id (urdr.WithNewID).
    *
    * @generated from field: bool new_id = 6;
    */
@@ -68,10 +68,7 @@ export type CommandOptions = Message<"urdr.v1.CommandOptions"> & {
 
   /**
    * The request's uint64 field holding the version the client expects the
-   * stream at, if it has one (urdr.WithExpectedVersion): at another version
-   * a client's command is Aborted, and a command a reaction sends or a
-   * scheduled one is rejected with FailedPrecondition; 0 sets no
-   * expectation.
+   * stream at (urdr.WithExpectedVersion); 0 sets no expectation.
    *
    * @generated from field: string expected_version = 7;
    */
@@ -79,12 +76,7 @@ export type CommandOptions = Message<"urdr.v1.CommandOptions"> & {
 
   /**
    * The request's string field naming a second stream, for a command
-   * deciding on two streams in one transaction (urdr.NewCommand2), e.g.
-   * "cart_id" for a checkout placing an order (stream_id) from a cart. With
-   * new_id, a request naming no id for either stream creates it.
-   * expected_version is the first stream's; the response's version and id
-   * are the first stream's too, and the response's string field named as
-   * this one, if it has one, gets the second stream's id.
+   * deciding on two streams in one transaction (urdr.NewCommand2).
    *
    * @generated from field: string second_stream_id = 8;
    */
@@ -99,9 +91,9 @@ export const CommandOptionsSchema: GenMessage<CommandOptions> = /*@__PURE__*/
   messageDesc(file_urdr_v1_options, 0);
 
 /**
- * How protoc-gen-urdr binds a query RPC: answering from the state of a
- * stream (stream_id), or from a background projection's tables once it has
- * applied a command's event (after). It names one of the two.
+ * How protoc-gen-urdr binds a query RPC: answering from a stream's state
+ * (stream_id), or from a background view/projection after awaiting a
+ * command's consistency token (after).
  *
  * @generated from message urdr.v1.QueryOptions
  */
@@ -115,8 +107,8 @@ export type QueryOptions = Message<"urdr.v1.QueryOptions"> & {
   streamId: string;
 
   /**
-   * The request's uint64 field holding the position to wait for, e.g.
-   * "after" (urdr.AwaitQuery).
+   * The request's string field holding the consistency token to await,
+   * e.g. "after" (urdr.AwaitQuery).
    *
    * @generated from field: string after = 2;
    */

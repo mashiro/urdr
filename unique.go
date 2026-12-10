@@ -1,0 +1,109 @@
+package urdr
+
+import (
+	"context"
+	"fmt"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/mashiro/urdr/store"
+)
+
+// Unique enforces cross-stream uniqueness for a namespace (e.g. "user_email",
+// "org_slug") atomically inside command transactions, without requiring a
+// hand-written inline projection table. Duplicate claims return
+// connect.CodeAlreadyExists.
+type Unique struct {
+	app       *App
+	namespace string
+}
+
+// UniqueTx collects unique claims and releases for one stream's events inside
+// a command transaction.
+type UniqueTx struct {
+	claim      []string
+	release    []string
+	releaseAll bool
+}
+
+// Claim reserves value for the event's stream. If another stream already owns
+// value in this namespace, the command fails with AlreadyExists.
+func (u *UniqueTx) Claim(value string) {
+	if value != "" {
+		u.claim = append(u.claim, value)
+	}
+}
+
+// Release releases value owned by the event's stream.
+func (u *UniqueTx) Release(value string) {
+	if value != "" {
+		u.release = append(u.release, value)
+	}
+}
+
+// ReleaseAll releases every value in this namespace owned by the event's stream.
+func (u *UniqueTx) ReleaseAll() {
+	u.releaseAll = true
+}
+
+// NewUnique registers a cross-stream uniqueness namespace on app.
+func NewUnique(app *App, namespace string) *Unique {
+	app.register("registering unique namespace " + namespace)
+	if namespace == "" {
+		panic("urdr: NewUnique requires a non-empty namespace")
+	}
+	if app.uniques[namespace] {
+		panic(fmt.Sprintf("urdr: unique namespace %q is already registered", namespace))
+	}
+	app.uniques[namespace] = true
+	return &Unique{app: app, namespace: namespace}
+}
+
+// ClaimUnique binds uniqueness claims/releases to stream's events. The
+// callback runs before Store.Append so all claims pipeline in the command's
+// PostgreSQL transaction.
+func ClaimUnique[S State[S, E], E proto.Message](
+	u *Unique,
+	stream *Stream[S, E],
+	fn func(e Envelope[E], tx *UniqueTx),
+) {
+	u.app.register("binding unique namespace " + u.namespace + " on stream " + stream.typ)
+	stream.uniques = append(stream.uniques, func(ref store.StreamRef, version uint64, ev store.NewEvent) (store.UniqueOp, bool, error) {
+		var msg E
+		if dec, ok := ev.Decoded.(E); ok {
+			msg = stream.current(dec)
+		} else {
+			var err error
+			msg, err = stream.decode(store.Record{Stream: ref, Version: version, Data: ev.Data, Case: ev.Case})
+			if err != nil {
+				return store.UniqueOp{}, false, err
+			}
+		}
+		var utx UniqueTx
+		fn(Envelope[E]{Type: ref.Type, ID: ref.ID, Version: version, Event: msg}, &utx)
+		if !utx.releaseAll && len(utx.claim) == 0 && len(utx.release) == 0 {
+			return store.UniqueOp{}, false, nil
+		}
+		return store.UniqueOp{
+			Namespace:  u.namespace,
+			Stream:     ref,
+			Claim:      utx.claim,
+			Release:    utx.release,
+			ReleaseAll: utx.releaseAll,
+		}, true, nil
+	})
+}
+
+// Lookup resolves a claimed value to the owning stream's ID in O(1).
+func (u *Unique) Lookup(ctx context.Context, value string) (string, bool, error) {
+	ref, ok, err := u.app.engine.Store.LookupUnique(ctx, u.namespace, value)
+	if err != nil || !ok {
+		return "", false, err
+	}
+	return ref.ID, true, nil
+}
+
+// LookupStream resolves a claimed value to the owning StreamRef (type and ID).
+func (u *Unique) LookupStream(ctx context.Context, value string) (store.StreamRef, bool, error) {
+	return u.app.engine.Store.LookupUnique(ctx, u.namespace, value)
+}

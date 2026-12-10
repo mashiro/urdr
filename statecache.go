@@ -2,183 +2,187 @@ package urdr
 
 import (
 	"container/list"
+	"hash/fnv"
 	"sync"
 
 	"github.com/mashiro/urdr/store"
 )
 
-// defaultStateCache is how many bytes of events an App keeps in memory for
-// its commands by default (WithStateCache).
-const defaultStateCache = 64 << 20
+const (
+	defaultStateCache = 64 << 20
+	stateCacheShards  = 32
+	entryOverhead     = 128
+)
 
 // WithStateCache sets how many bytes of streams' events the App keeps in
-// memory, so that a command builds its stream's state without reading the
-// stream (64 MiB by default; 0 keeps none). The streams kept are the ones
-// commands used last; a stream type with SnapshotEvery is not kept.
-//
-// The events kept are ones committed, but another process may have
-// appended to the stream since, so a state built from them may be behind
-// the database. A command decided on it is still checked: appending its
-// events fails when the stream has moved on, and the command is decided
-// again on what the database holds, as when another command appended
-// first. A command whose handler fails, that decides no event for a
-// stream, that finds its stream at another version than
-// WithExpectedVersion's, or whose stream was deleted, is decided again on
-// the database's state before that counts.
+// memory so commands can fold stream state without reading PostgreSQL
+// (64 MiB by default; 0 disables caching). Streams with SnapshotEvery are
+// not cached. After detecting another writer, commands load the cached
+// stream's tail before deciding until that entry is evicted.
 func WithStateCache(bytes int64) Option {
 	return func(a *App) { a.cache = newStateCache(bytes) }
 }
 
-// stateCache keeps streams' events, as stored, for commands to build their
-// state from. A stream's entry holds its events from the first to its
-// version; the entries least recently used go first when the events
-// together are over the limit. An entry is never changed once kept, so
-// that a command reads it without holding the lock: one with more events
-// replaces it.
 type stateCache struct {
+	shards [stateCacheShards]stateCacheShard
+}
+
+type stateCacheShard struct {
 	mu      sync.Mutex
 	limit   int64
 	size    int64
-	lru     list.List // of *cachedStream, the most recently used first
+	lru     list.List
 	streams map[store.StreamRef]*list.Element
 }
 
-// cachedStream is a stream's events from the first to its version.
+type cachedEvent struct {
+	data    []byte
+	decoded any
+}
+
 type cachedStream struct {
-	ref store.StreamRef
-	// events are the events' data: events[i] is version i+1's.
-	events [][]byte
+	ref    store.StreamRef
+	events []cachedEvent
 	size   int64
+	shared bool
 }
 
 func (c *cachedStream) version() uint64 { return uint64(len(c.events)) }
 
-// newStateCache returns a cache of at most limit bytes, or nil (keeping
-// nothing) when limit is 0 or less.
 func newStateCache(limit int64) *stateCache {
 	if limit <= 0 {
 		return nil
 	}
-	return &stateCache{limit: limit, streams: map[store.StreamRef]*list.Element{}}
+	perShard := limit / stateCacheShards
+	c := &stateCache{}
+	for i := range c.shards {
+		c.shards[i] = stateCacheShard{
+			limit:   perShard,
+			streams: map[store.StreamRef]*list.Element{},
+		}
+	}
+	return c
 }
 
-// entryOverhead is what an entry costs besides its events' data, roughly.
-const entryOverhead = 128
+func (c *stateCache) shard(ref store.StreamRef) *stateCacheShard {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(ref.Type))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(ref.ID))
+	return &c.shards[h.Sum32()%stateCacheShards]
+}
 
-func newCachedStream(ref store.StreamRef, events [][]byte) *cachedStream {
+func eventSize(data []byte) int64 { return int64(len(data)) + 40 }
+
+func newCachedStream(ref store.StreamRef, events []cachedEvent) *cachedStream {
 	size := int64(entryOverhead + len(ref.Type) + len(ref.ID))
 	for _, e := range events {
-		size += eventSize(e)
+		size += eventSize(e.data)
 	}
 	return &cachedStream{ref: ref, events: events, size: size}
 }
 
-// get returns the stream's events kept, if any.
-func (c *stateCache) get(ref store.StreamRef) ([][]byte, bool) {
+func (c *stateCache) get(ref store.StreamRef) (events []cachedEvent, shared, ok bool) {
 	if c == nil {
-		return nil, false
+		return nil, false, false
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	el, ok := c.streams[ref]
+	sh := c.shard(ref)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	el, ok := sh.streams[ref]
 	if !ok {
-		return nil, false
+		return nil, false, false
 	}
-	c.lru.MoveToFront(el)
-	return el.Value.(*cachedStream).events, true
+	sh.lru.MoveToFront(el)
+	entry := el.Value.(*cachedStream)
+	return entry.events, entry.shared, true
 }
 
-// put keeps a stream's events from the first to the last, read from the
-// database: in place of the ones kept with replace, or else unless more of
-// them are kept already. The cache owns events from then on.
-func (c *stateCache) put(ref store.StreamRef, events [][]byte, replace bool) {
+func (c *stateCache) put(ref store.StreamRef, events []cachedEvent, replace bool) {
 	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if el, ok := c.streams[ref]; ok && !replace && el.Value.(*cachedStream).version() >= uint64(len(events)) {
+	sh := c.shard(ref)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if el, ok := sh.streams[ref]; ok && !replace && el.Value.(*cachedStream).version() >= uint64(len(events)) {
 		return
 	}
-	c.set(newCachedStream(ref, events))
+	entry := newCachedStream(ref, events)
+	if el, ok := sh.streams[ref]; ok && replace && el.Value.(*cachedStream).version() < entry.version() {
+		// A fresh read found events missing from our optimistic cache.
+		entry.shared = true
+	}
+	sh.set(entry)
 }
 
-// eventSize is what keeping an event's data costs.
-func eventSize(data []byte) int64 { return int64(len(data)) + 24 }
-
-// fits reports whether a stream whose events cost size bytes
-// (eventSize) may be kept (see set).
-func (c *stateCache) fits(size int64) bool {
-	return c != nil && size <= c.limit/8
+func (c *stateCache) fits(ref store.StreamRef, size int64) bool {
+	if c == nil {
+		return false
+	}
+	return size <= c.shard(ref).limit/2
 }
 
-// appended adds the events a command appended to a stream, in version
-// order, to the ones kept of it. When the ones kept do not end just before
-// them, some other process's events may be missing in between, and the
-// stream is no longer kept, unless the events are the stream's first.
 func (c *stateCache) appended(ref store.StreamRef, records []store.Record) {
 	if c == nil || len(records) == 0 {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	sh := c.shard(ref)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
 	first := records[0].Version
-	var kept [][]byte
-	if el, ok := c.streams[ref]; ok {
+	var kept []cachedEvent
+	if el, ok := sh.streams[ref]; ok {
 		cached := el.Value.(*cachedStream)
 		switch {
 		case cached.version() >= records[len(records)-1].Version:
-			// Read back from the database already.
 			return
 		case cached.version() == first-1:
 			kept = cached.events
 		default:
-			c.remove(el)
+			sh.remove(el)
 		}
 	}
 	if kept == nil && first != 1 {
 		return
 	}
-	// A new slice: the one kept may be in use.
-	events := make([][]byte, len(kept), len(kept)+len(records))
+	events := make([]cachedEvent, len(kept), len(kept)+len(records))
 	copy(events, kept)
 	for _, r := range records {
-		events = append(events, r.Data)
+		events = append(events, cachedEvent{data: r.Data, decoded: r.Decoded})
 	}
-	c.set(newCachedStream(ref, events))
+	sh.set(newCachedStream(ref, events))
 }
 
-// forget stops keeping a stream.
 func (c *stateCache) forget(ref store.StreamRef) {
 	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if el, ok := c.streams[ref]; ok {
-		c.remove(el)
+	sh := c.shard(ref)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if el, ok := sh.streams[ref]; ok {
+		sh.remove(el)
 	}
 }
 
-// set keeps the entry, in place of the stream's, and evicts the entries
-// least recently used while the cache is over its limit. An entry over an
-// eighth of the limit is not kept: it would push out many others.
-func (c *stateCache) set(entry *cachedStream) {
-	if el, ok := c.streams[entry.ref]; ok {
-		c.remove(el)
+func (sh *stateCacheShard) set(entry *cachedStream) {
+	if el, ok := sh.streams[entry.ref]; ok {
+		entry.shared = entry.shared || el.Value.(*cachedStream).shared
+		sh.remove(el)
 	}
-	if entry.size > c.limit/8 {
+	if entry.size > sh.limit/2 {
 		return
 	}
-	c.streams[entry.ref] = c.lru.PushFront(entry)
-	c.size += entry.size
-	for c.size > c.limit {
-		c.remove(c.lru.Back())
+	sh.streams[entry.ref] = sh.lru.PushFront(entry)
+	sh.size += entry.size
+	for sh.size > sh.limit {
+		sh.remove(sh.lru.Back())
 	}
 }
 
-func (c *stateCache) remove(el *list.Element) {
-	entry := c.lru.Remove(el).(*cachedStream)
-	delete(c.streams, entry.ref)
-	c.size -= entry.size
+func (sh *stateCacheShard) remove(el *list.Element) {
+	entry := sh.lru.Remove(el).(*cachedStream)
+	delete(sh.streams, entry.ref)
+	sh.size -= entry.size
 }

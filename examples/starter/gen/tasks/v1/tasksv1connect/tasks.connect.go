@@ -34,6 +34,8 @@ const (
 	TaskServiceGetTaskProcedure = "/tasks.v1.TaskService/GetTask"
 	// TaskServiceListTasksProcedure is the procedure name of the TaskService's ListTasks RPC.
 	TaskServiceListTasksProcedure = "/tasks.v1.TaskService/ListTasks"
+	// TaskServiceGetTasksProcedure is the procedure name of the TaskService's GetTasks RPC.
+	TaskServiceGetTasksProcedure = "/tasks.v1.TaskService/GetTasks"
 )
 
 var (
@@ -72,6 +74,13 @@ var (
 			Procedure:  TaskServiceListTasksProcedure,
 		}
 	})
+	taskServiceGetTasksSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_tasks_v1_tasks_proto.Services().ByName("TaskService").Methods().ByName("GetTasks"),
+			Procedure:  TaskServiceGetTasksProcedure,
+		}
+	})
 )
 
 // TaskServiceClient is a client for the tasks.v1.TaskService service.
@@ -81,9 +90,10 @@ type TaskServiceClient interface {
 	CompleteTask(context.Context, *v1.CompleteTaskRequest) (*v1.CompleteTaskResponse, error)
 	// Reads a task from its events: current once a command on it returned.
 	GetTask(context.Context, *v1.GetTaskRequest) (*v1.GetTaskResponse, error)
-	// Lists the caller's tasks, a page at a time, from the table the inline
-	// projection keeps.
+	// Lists the caller's tasks, a page at a time, from the inline StreamView.
 	ListTasks(context.Context, *v1.ListTasksRequest) (*v1.ListTasksResponse, error)
+	// Reads the caller's tasks by ID. Missing and other owners' tasks are omitted.
+	GetTasks(context.Context, *v1.GetTasksRequest) (*v1.GetTasksResponse, error)
 }
 
 // NewTaskServiceClient constructs a client for the tasks.v1.TaskService service. Multiple service
@@ -99,9 +109,10 @@ type TaskServiceHandler interface {
 	CompleteTask(context.Context, *v1.CompleteTaskRequest) (*v1.CompleteTaskResponse, error)
 	// Reads a task from its events: current once a command on it returned.
 	GetTask(context.Context, *v1.GetTaskRequest) (*v1.GetTaskResponse, error)
-	// Lists the caller's tasks, a page at a time, from the table the inline
-	// projection keeps.
+	// Lists the caller's tasks, a page at a time, from the inline StreamView.
 	ListTasks(context.Context, *v1.ListTasksRequest) (*v1.ListTasksResponse, error)
+	// Reads the caller's tasks by ID. Missing and other owners' tasks are omitted.
+	GetTasks(context.Context, *v1.GetTasksRequest) (*v1.GetTasksResponse, error)
 }
 
 // RegisterTaskServiceHandler registers svc as the tasks.v1.TaskService implementation on server.
@@ -113,6 +124,7 @@ func RegisterTaskServiceHandler(server *connect.Server, svc TaskServiceHandler) 
 		connect.Method{Spec: taskServiceCompleteTaskSpec(), Handler: adapter.completeTask},
 		connect.Method{Spec: taskServiceGetTaskSpec(), Handler: adapter.getTask},
 		connect.Method{Spec: taskServiceListTasksSpec(), Handler: adapter.listTasks},
+		connect.Method{Spec: taskServiceGetTasksSpec(), Handler: adapter.getTasks},
 	)
 }
 
@@ -137,6 +149,10 @@ func (UnimplementedTaskServiceHandler) GetTask(context.Context, *v1.GetTaskReque
 
 func (UnimplementedTaskServiceHandler) ListTasks(context.Context, *v1.ListTasksRequest) (*v1.ListTasksResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "tasks.v1.TaskService.ListTasks is not implemented")
+}
+
+func (UnimplementedTaskServiceHandler) GetTasks(context.Context, *v1.GetTasksRequest) (*v1.GetTasksResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "tasks.v1.TaskService.GetTasks is not implemented")
 }
 
 type taskServiceClient struct {
@@ -178,6 +194,14 @@ func (c *taskServiceClient) GetTask(ctx context.Context, req *v1.GetTaskRequest)
 func (c *taskServiceClient) ListTasks(ctx context.Context, req *v1.ListTasksRequest) (*v1.ListTasksResponse, error) {
 	var res v1.ListTasksResponse
 	if err := c.client.CallUnary(ctx, taskServiceListTasksSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *taskServiceClient) GetTasks(ctx context.Context, req *v1.GetTasksRequest) (*v1.GetTasksResponse, error) {
+	var res v1.GetTasksResponse
+	if err := c.client.CallUnary(ctx, taskServiceGetTasksSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -239,6 +263,18 @@ func (h taskServiceHandler) listTasks(ctx context.Context, _ connect.Spec, strea
 		return err
 	}
 	res, err := h.svc.ListTasks(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h taskServiceHandler) getTasks(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetTasksRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetTasks(ctx, &req)
 	if err != nil {
 		return err
 	}

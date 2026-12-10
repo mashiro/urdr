@@ -340,7 +340,7 @@ func Settle(t testing.TB, app *urdr.App) {
 		if len(waiting) == 0 && s.Overdue == 0 {
 			var at []uint64
 			for _, p := range append(s.Projections, s.Reactors...) {
-				at = append(at, p.Position)
+				at = append(at, p.TotalEvents)
 			}
 			if once && slices.Equal(at, settled) {
 				return

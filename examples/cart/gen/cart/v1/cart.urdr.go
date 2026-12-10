@@ -12,71 +12,86 @@ import (
 // NewCartServiceCreateCartCommand binds CreateCartRequest to the stream and the handler: the stream id is
 // its cart_id (a new one when it is empty) and its command id is its command_id. urdrOpts are the command's other options.
 func NewCartServiceCreateCartCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *CreateCartRequest], urdrOpts ...urdr.CommandOption[*CreateCartRequest]) *urdr.Command[S, *CreateCartRequest] {
-	return urdr.NewCommand(urdrStream, (*CreateCartRequest).GetCartId, urdrDecide, append([]urdr.CommandOption[*CreateCartRequest]{urdr.WithCommandID((*CreateCartRequest).GetCommandId), urdr.WithNewID[*CreateCartRequest](urdr.NewID)}, urdrOpts...)...)
+	return urdr.NewCommand(urdrStream, (*CreateCartRequest).GetCartId, urdrDecide, append([]urdr.CommandOption[*CreateCartRequest]{urdr.WithCommandID((*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId), urdr.WithNewID[*CreateCartRequest](urdr.NewID)}, urdrOpts...)...)
 }
 
 // NewCartServiceCreateCartCommandWith is NewCartServiceCreateCartCommand for a handler with an input, which load loads
 // once per run of the command (urdr.NewCommandWith).
 func NewCartServiceCreateCartCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*CreateCartRequest, I], urdrDecide urdr.DecideWith[S, E, *CreateCartRequest, I], urdrOpts ...urdr.CommandOption[*CreateCartRequest]) *urdr.Command[S, *CreateCartRequest] {
-	return urdr.NewCommandWith(urdrStream, (*CreateCartRequest).GetCartId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*CreateCartRequest]{urdr.WithCommandID((*CreateCartRequest).GetCommandId), urdr.WithNewID[*CreateCartRequest](urdr.NewID)}, urdrOpts...)...)
+	return urdr.NewCommandWith(urdrStream, (*CreateCartRequest).GetCartId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*CreateCartRequest]{urdr.WithCommandID((*CreateCartRequest).GetCommandId, (*CreateCartRequest).SetCommandId), urdr.WithNewID[*CreateCartRequest](urdr.NewID)}, urdrOpts...)...)
 }
 
 // RespondCartServiceCreateCart makes the command the CreateCart RPC, answering with the stream's version
-// and id, and the position of its last event.
+// and id, and the consistency token.
 func RespondCartServiceCreateCart[S any](urdrCommand *urdr.Command[S, *CreateCartRequest]) urdr.Handler[*CreateCartRequest, *CreateCartResponse] {
 	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[S]) *CreateCartResponse {
 		urdrResponse := new(CreateCartResponse)
 		urdrResponse.SetCartId(urdrResult.ID)
 		urdrResponse.SetVersion(urdrResult.Version)
-		urdrResponse.SetPosition(urdrResult.Position)
+		urdrResponse.SetToken(urdrResult.Token)
 		return urdrResponse
 	})
+}
+
+// NewCartServiceCreateCartRemote sends this command from a reactor with durable retries.
+func NewCartServiceCreateCartRemote(call func(context.Context, *CreateCartRequest) (*CreateCartResponse, error), opts ...urdr.RemoteOption) *urdr.RemoteCommand[*CreateCartRequest, *CreateCartResponse] {
+	return urdr.NewRemoteCommand("cart.v1.CartService.CreateCart", call, (*CreateCartRequest).SetCommandId, opts...)
 }
 
 // NewCartServiceAddItemCommand binds AddItemRequest to the stream and the handler: the stream id is
 // its cart_id and its command id is its command_id. urdrOpts are the command's other options.
 func NewCartServiceAddItemCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *AddItemRequest], urdrOpts ...urdr.CommandOption[*AddItemRequest]) *urdr.Command[S, *AddItemRequest] {
-	return urdr.NewCommand(urdrStream, (*AddItemRequest).GetCartId, urdrDecide, append([]urdr.CommandOption[*AddItemRequest]{urdr.WithCommandID((*AddItemRequest).GetCommandId)}, urdrOpts...)...)
+	return urdr.NewCommand(urdrStream, (*AddItemRequest).GetCartId, urdrDecide, append([]urdr.CommandOption[*AddItemRequest]{urdr.WithCommandID((*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId)}, urdrOpts...)...)
 }
 
 // NewCartServiceAddItemCommandWith is NewCartServiceAddItemCommand for a handler with an input, which load loads
 // once per run of the command (urdr.NewCommandWith).
 func NewCartServiceAddItemCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*AddItemRequest, I], urdrDecide urdr.DecideWith[S, E, *AddItemRequest, I], urdrOpts ...urdr.CommandOption[*AddItemRequest]) *urdr.Command[S, *AddItemRequest] {
-	return urdr.NewCommandWith(urdrStream, (*AddItemRequest).GetCartId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*AddItemRequest]{urdr.WithCommandID((*AddItemRequest).GetCommandId)}, urdrOpts...)...)
+	return urdr.NewCommandWith(urdrStream, (*AddItemRequest).GetCartId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*AddItemRequest]{urdr.WithCommandID((*AddItemRequest).GetCommandId, (*AddItemRequest).SetCommandId)}, urdrOpts...)...)
 }
 
 // RespondCartServiceAddItem makes the command the AddItem RPC, answering with the stream's version
-// and the position of its last event.
+// and the consistency token.
 func RespondCartServiceAddItem[S any](urdrCommand *urdr.Command[S, *AddItemRequest]) urdr.Handler[*AddItemRequest, *AddItemResponse] {
 	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[S]) *AddItemResponse {
 		urdrResponse := new(AddItemResponse)
 		urdrResponse.SetVersion(urdrResult.Version)
-		urdrResponse.SetPosition(urdrResult.Position)
+		urdrResponse.SetToken(urdrResult.Token)
 		return urdrResponse
 	})
+}
+
+// NewCartServiceAddItemRemote sends this command from a reactor with durable retries.
+func NewCartServiceAddItemRemote(call func(context.Context, *AddItemRequest) (*AddItemResponse, error), opts ...urdr.RemoteOption) *urdr.RemoteCommand[*AddItemRequest, *AddItemResponse] {
+	return urdr.NewRemoteCommand("cart.v1.CartService.AddItem", call, (*AddItemRequest).SetCommandId, opts...)
 }
 
 // NewCartServiceRemoveItemCommand binds RemoveItemRequest to the stream and the handler: the stream id is
 // its cart_id, its command id is its command_id and the version it expects the stream at is its expected_version. urdrOpts are the command's other options.
 func NewCartServiceRemoveItemCommand[S urdr.State[S, E], E proto.Message](urdrStream *urdr.Stream[S, E], urdrDecide urdr.Decide[S, E, *RemoveItemRequest], urdrOpts ...urdr.CommandOption[*RemoveItemRequest]) *urdr.Command[S, *RemoveItemRequest] {
-	return urdr.NewCommand(urdrStream, (*RemoveItemRequest).GetCartId, urdrDecide, append([]urdr.CommandOption[*RemoveItemRequest]{urdr.WithCommandID((*RemoveItemRequest).GetCommandId), urdr.WithExpectedVersion((*RemoveItemRequest).GetExpectedVersion)}, urdrOpts...)...)
+	return urdr.NewCommand(urdrStream, (*RemoveItemRequest).GetCartId, urdrDecide, append([]urdr.CommandOption[*RemoveItemRequest]{urdr.WithCommandID((*RemoveItemRequest).GetCommandId, (*RemoveItemRequest).SetCommandId), urdr.WithExpectedVersion((*RemoveItemRequest).GetExpectedVersion)}, urdrOpts...)...)
 }
 
 // NewCartServiceRemoveItemCommandWith is NewCartServiceRemoveItemCommand for a handler with an input, which load loads
 // once per run of the command (urdr.NewCommandWith).
 func NewCartServiceRemoveItemCommandWith[S urdr.State[S, E], E proto.Message, I any](urdrStream *urdr.Stream[S, E], urdrLoad urdr.Load[*RemoveItemRequest, I], urdrDecide urdr.DecideWith[S, E, *RemoveItemRequest, I], urdrOpts ...urdr.CommandOption[*RemoveItemRequest]) *urdr.Command[S, *RemoveItemRequest] {
-	return urdr.NewCommandWith(urdrStream, (*RemoveItemRequest).GetCartId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*RemoveItemRequest]{urdr.WithCommandID((*RemoveItemRequest).GetCommandId), urdr.WithExpectedVersion((*RemoveItemRequest).GetExpectedVersion)}, urdrOpts...)...)
+	return urdr.NewCommandWith(urdrStream, (*RemoveItemRequest).GetCartId, urdrLoad, urdrDecide, append([]urdr.CommandOption[*RemoveItemRequest]{urdr.WithCommandID((*RemoveItemRequest).GetCommandId, (*RemoveItemRequest).SetCommandId), urdr.WithExpectedVersion((*RemoveItemRequest).GetExpectedVersion)}, urdrOpts...)...)
 }
 
 // RespondCartServiceRemoveItem makes the command the RemoveItem RPC, answering with the stream's version
-// and the position of its last event.
+// and the consistency token.
 func RespondCartServiceRemoveItem[S any](urdrCommand *urdr.Command[S, *RemoveItemRequest]) urdr.Handler[*RemoveItemRequest, *RemoveItemResponse] {
 	return urdr.Respond(urdrCommand, func(urdrResult urdr.Result[S]) *RemoveItemResponse {
 		urdrResponse := new(RemoveItemResponse)
 		urdrResponse.SetVersion(urdrResult.Version)
-		urdrResponse.SetPosition(urdrResult.Position)
+		urdrResponse.SetToken(urdrResult.Token)
 		return urdrResponse
 	})
+}
+
+// NewCartServiceRemoveItemRemote sends this command from a reactor with durable retries.
+func NewCartServiceRemoveItemRemote(call func(context.Context, *RemoveItemRequest) (*RemoveItemResponse, error), opts ...urdr.RemoteOption) *urdr.RemoteCommand[*RemoveItemRequest, *RemoveItemResponse] {
+	return urdr.NewRemoteCommand("cart.v1.CartService.RemoveItem", call, (*RemoveItemRequest).SetCommandId, opts...)
 }
 
 // CartServiceCommands serves the command RPCs of CartService with their handlers
@@ -119,10 +134,10 @@ func NewCartServiceGetCartQuery[S urdr.State[S, E], E proto.Message](urdrStream 
 	return urdr.StateQuery(urdrStream, (*GetCartRequest).GetCartId, urdrRead, urdr.WithResponseVersion((*GetCartResponse).SetVersion))
 }
 
-// NewCartServiceGetTotalsQuery answers GetTotals with the query once the background projection
-// has applied the event at the position in its after (urdr.AwaitQuery).
-func NewCartServiceGetTotalsQuery(urdrProjection *urdr.Background, urdrQuery urdr.Handler[*GetTotalsRequest, *GetTotalsResponse]) urdr.Handler[*GetTotalsRequest, *GetTotalsResponse] {
-	return urdr.AwaitQuery(urdrProjection, (*GetTotalsRequest).GetAfter, urdrQuery)
+// NewCartServiceGetTotalsQuery answers GetTotals with the query once the background view or projection
+// has applied the consistency token in its after (urdr.AwaitQuery).
+func NewCartServiceGetTotalsQuery(urdrAwaiter urdr.Awaiter, urdrQuery urdr.Handler[*GetTotalsRequest, *GetTotalsResponse]) urdr.Handler[*GetTotalsRequest, *GetTotalsResponse] {
+	return urdr.AwaitQuery(urdrAwaiter, (*GetTotalsRequest).GetAfter, urdrQuery)
 }
 
 // CartServiceQueries serves the query RPCs of CartService marked (urdr.v1.query) with

@@ -10,6 +10,7 @@
 	import EventDetail from '#lib/components/console/event-detail.svelte';
 	import Failure from '#lib/components/console/failure.svelte';
 	import PageHeader from '#lib/components/console/page-header.svelte';
+	import Term from '#lib/components/console/term.svelte';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Checkbox } from '#lib/components/ui/checkbox/index.js';
@@ -116,7 +117,7 @@
 	let error = $state.raw<unknown>();
 	let loading = $state(false);
 	let more = $state(false);
-	let open = $state<bigint>();
+	let open = $state<string>();
 	let run = 0;
 
 	// load reads the next page of the stream, after the events read so far.
@@ -237,7 +238,7 @@
 						<Table.Row>
 							<Table.Head class="w-8 ps-4"><span class="sr-only">Show</span></Table.Head>
 							<Table.Head class="text-end">Version</Table.Head>
-							<Table.Head class="text-end">Position</Table.Head>
+							<Table.Head class="text-end"><Term term="eventKey">Event key</Term></Table.Head>
 							<Table.Head>Recorded</Table.Head>
 							<Table.Head>Event</Table.Head>
 							<Table.Head>Command</Table.Head>
@@ -245,26 +246,26 @@
 						</Table.Row>
 					</Table.Header>
 					<Table.Body>
-						{#each events as a (a.event?.position)}
+						{#each events as a (a.event?.eventKey)}
 							{@const e = a.event}
 							{#if e}
 								<Table.Row
-									data-state={open === e.position ? 'selected' : undefined}
+									data-state={open === e.eventKey ? 'selected' : undefined}
 									class="cursor-pointer"
-									onclick={() => (open = open === e.position ? undefined : e.position)}
+									onclick={() => (open = open === e.eventKey ? undefined : e.eventKey)}
 								>
 									<Table.Cell class="ps-4">
 										<Button
 											variant="ghost"
 											size="icon-sm"
-											aria-expanded={open === e.position}
+											aria-expanded={open === e.eventKey}
 											aria-label="Show the event"
 										>
-											<ChevronRightIcon class={open === e.position ? 'rotate-90 transition-transform' : 'transition-transform'} />
+											<ChevronRightIcon class={open === e.eventKey ? 'rotate-90 transition-transform' : 'transition-transform'} />
 										</Button>
 									</Table.Cell>
 									<Table.Cell class="text-end font-mono tabular-nums">{count(e.version)}</Table.Cell>
-									<Table.Cell class="text-end font-mono tabular-nums">{count(e.position)}</Table.Cell>
+									<Table.Cell class="text-end font-mono tabular-nums">{e.eventKey}</Table.Cell>
 									<Table.Cell>{clock(e.recordedAt)}</Table.Cell>
 									<Table.Cell>
 										{#if eventCase(a.json)}<CaseBadge name={eventCase(a.json) ?? ''} streamType={e.streamType} />{:else}<Badge variant="outline">unknown</Badge>{/if}
@@ -272,7 +273,7 @@
 									<Table.Cell class="font-mono">{e.metadata?.command || '–'}</Table.Cell>
 									<Table.Cell class="pe-4">{e.metadata?.actor || '–'}</Table.Cell>
 								</Table.Row>
-								{#if open === e.position}
+								{#if open === e.eventKey}
 									<Table.Row data-state="selected" class="hover:bg-muted">
 										<Table.Cell colspan={7} class="px-4 pt-0 pb-4 whitespace-normal">
 											<div class="bg-background rounded-lg border p-4"><EventDetail event={a} stream={false} /></div>

@@ -143,8 +143,8 @@ message Projection {
 // A reactor.
 message Reactor {
   string name = 1;
-  // How many partitions it runs in.
-  uint32 partitions = 2;
+  // How many shard worker groups it runs with.
+  uint32 workers = 2;
   // When a process running the application last recorded it, for an
   // application read from its database (admin.Standalone); unset when the
   // application serving AdminService registered it.
@@ -173,8 +173,8 @@ message GetActivityRequest {
 }
 
 message GetActivityResponse {
-  // The position of the latest event, or 0.
-  uint64 head = 1;
+  // Total events stored across all shards.
+  uint64 total_events = 1;
   // When the first bucket begins, and how long each is; the last bucket
   // ends now.
   google.protobuf.Timestamp start = 2;
@@ -201,8 +201,8 @@ message ActivityCount {
 // How far a background projection or a reactor is.
 message Progress {
   string name = 1;
-  // The position of the last event it passed, or 0.
-  uint64 position = 2;
+  // Total events passed across all shards.
+  uint64 total_events = 2;
   // The events it has not passed yet, and how long ago the oldest of them
   // was stored.
   uint64 behind = 3;
@@ -216,10 +216,10 @@ message Progress {
   // for ResumeProjection, SkipFailedEvent or RebuildProjection, rather than
   // retrying by itself.
   bool stopped = 7;
-  // The position of the event it fails on (0 when it is not known), when it
+  // The event_key ("<shard>:<seq>") it fails on (empty when unknown), when it
   // began failing there, and when that was last recorded; unset when it
   // runs fine.
-  uint64 failing = 8;
+  string failing = 8;
   google.protobuf.Timestamp since = 9;
   google.protobuf.Timestamp updated_at = 10;
   // Whether a reactor is paused (PauseReactor) and begins no reaction
@@ -247,10 +247,9 @@ message SkipFailedEventRequest {
   // A background projection's name, or a reactor partition's as GetStatus
   // names it.
   string name = 1;
-  // The event it fails on, as GetStatus reports it (failing), so that an
-  // event it fails on since is not skipped unseen; 0 for whichever it
-  // fails on.
-  uint64 position = 2;
+  // The event_key ("<shard>:<seq>") it fails on, or empty for whichever
+  // failing shard comes first.
+  string event_key = 2;
 }
 
 message SkipFailedEventResponse {}
@@ -280,14 +279,14 @@ message ListSkippedEventsResponse {
 
 // An event a background projection or a reactor gave up on.
 message SkippedEvent {
-  uint64 position = 1;
+  string event_key = 1;
   string error = 2;
   google.protobuf.Timestamp recorded_at = 3;
 }
 
 message RetrySkippedEventRequest {
   string name = 1;
-  uint64 position = 2;
+  string event_key = 2;
 }
 
 message RetrySkippedEventResponse {
@@ -335,9 +334,9 @@ message Request {
   // The projection's or reactor's name, or the key of the scheduled
   // command an unschedule deleted.
   string name = 3;
-  // The event a retry applies again, a skip gave up on, or a resumed
-  // projection had stopped on.
-  uint64 position = 4;
+  // The event_key ("<shard>:<seq>") a retry applies again, a skip gave up
+  // on, or a resumed projection had stopped on.
+  string event_key = 4;
   // Who requested it, as the admin server's interceptors named them
   // (urdr.WithActor), or as admin.Standalone authenticated or named them
   // (admin.WithAuth, admin.WithActor).
@@ -428,7 +427,7 @@ message ReadStreamResponse {
 }
 
 message GetEventRequest {
-  uint64 position = 1;
+  string event_key = 1;
 }
 
 message GetEventResponse {
@@ -458,26 +457,18 @@ message WatchEventsRequest {
   // The stream types to send the events of; every one it can read when
   // empty.
   repeated string stream_types = 1;
-  // Where to pick up: the position of the last event or checkpoint an
-  // earlier watch sent. 0 begins at the latest events.
-  uint64 after = 2;
-  // With after 0, how many of the latest events of every stream type to
-  // look at first, sending those of the stream types asked for; at most
-  // 1000, and none when 0.
+  // Opaque cursor from an earlier watch response; empty begins at the latest.
+  string cursor = 2;
+  // With empty cursor, how many of the latest events to look at first; at
+  // most 1000, and none when 0.
   uint32 latest = 3;
 }
 
 message WatchEventsResponse {
   // The next event; unset in a checkpoint.
   AdminEvent event = 1;
-  // Set, without an event, when the watch begins (after the latest
-  // events), after passing 100 events in a row it leaves out, and every 30
-  // seconds without events, so that a proxy does not take the watch for
-  // idle: the position to pick up after. Events come in the order a
-  // projection reads them (transaction order on PostgreSQL), which is not
-  // always that of their positions, so a watch picks up after the last
-  // position it was sent, not the greatest.
-  uint64 checkpoint = 2;
+  // Opaque cursor updated past this event or checkpoint.
+  string cursor = 2;
 }
 
 // An event as AdminService returns it.
@@ -529,10 +520,9 @@ message ScheduledCommand {
   google.protobuf.Timestamp next_at = 6;
   // How many times it failed and was put off.
   uint32 attempts = 7;
-  // What it carries on to its events: the position of the event whose
-  // reaction scheduled it (0 for a request), the correlation id and the
-  // actor.
-  uint64 caused_by = 8;
+  // The event_key ("<shard>:<seq>") of the event whose reaction scheduled
+  // it (empty for a request), the correlation id and the actor.
+  string caused_by = 8;
   string correlation_id = 9;
   string actor = 10;
   reserved 11;

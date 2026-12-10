@@ -24,9 +24,10 @@ const (
 
 type SubscribeRequest struct {
 	state                  protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_After       uint64                 `protobuf:"varint,1,opt,name=after,proto3"`
+	xxx_hidden_Cursor      string                 `protobuf:"bytes,1,opt,name=cursor,proto3"`
 	xxx_hidden_StreamTypes []string               `protobuf:"bytes,2,rep,name=stream_types,json=streamTypes,proto3"`
 	xxx_hidden_Events      []string               `protobuf:"bytes,3,rep,name=events,proto3"`
+	xxx_hidden_Shards      []uint32               `protobuf:"varint,4,rep,packed,name=shards,proto3"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -56,11 +57,11 @@ func (x *SubscribeRequest) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-func (x *SubscribeRequest) GetAfter() uint64 {
+func (x *SubscribeRequest) GetCursor() string {
 	if x != nil {
-		return x.xxx_hidden_After
+		return x.xxx_hidden_Cursor
 	}
-	return 0
+	return ""
 }
 
 func (x *SubscribeRequest) GetStreamTypes() []string {
@@ -77,8 +78,15 @@ func (x *SubscribeRequest) GetEvents() []string {
 	return nil
 }
 
-func (x *SubscribeRequest) SetAfter(v uint64) {
-	x.xxx_hidden_After = v
+func (x *SubscribeRequest) GetShards() []uint32 {
+	if x != nil {
+		return x.xxx_hidden_Shards
+	}
+	return nil
+}
+
+func (x *SubscribeRequest) SetCursor(v string) {
+	x.xxx_hidden_Cursor = v
 }
 
 func (x *SubscribeRequest) SetStreamTypes(v []string) {
@@ -89,36 +97,43 @@ func (x *SubscribeRequest) SetEvents(v []string) {
 	x.xxx_hidden_Events = v
 }
 
+func (x *SubscribeRequest) SetShards(v []uint32) {
+	x.xxx_hidden_Shards = v
+}
+
 type SubscribeRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	// The position of the last event the subscriber has; 0 for all events.
-	After uint64
-	// Only the events of these stream types, e.g. "cart"; every exposed
-	// stream type when empty.
+	// Opaque shard-watermark cursor from a previous SubscribeResponse; empty
+	// starts from the beginning of every selected shard.
+	Cursor string
+	// Only events of these stream types, e.g. "cart"; all exposed types when empty.
 	StreamTypes []string
-	// Only these events, named "<stream type>.<case of the union>" after
-	// upcasting, or of the union the stream type is translated into, e.g.
-	// "cart.item_added"; every event of the stream types when empty.
+	// Only these events, named "<stream type>.<case>", e.g. "cart.item_added";
+	// all events of the selected stream types when empty.
 	Events []string
+	// Optional shard subset to consume in parallel across subscriber instances;
+	// all shards when empty.
+	Shards []uint32
 }
 
 func (b0 SubscribeRequest_builder) Build() *SubscribeRequest {
 	m0 := &SubscribeRequest{}
 	b, x := &b0, m0
 	_, _ = b, x
-	x.xxx_hidden_After = b.After
+	x.xxx_hidden_Cursor = b.Cursor
 	x.xxx_hidden_StreamTypes = b.StreamTypes
 	x.xxx_hidden_Events = b.Events
+	x.xxx_hidden_Shards = b.Shards
 	return m0
 }
 
 type SubscribeResponse struct {
-	state                 protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_Event      *Event                 `protobuf:"bytes,1,opt,name=event,proto3"`
-	xxx_hidden_Checkpoint uint64                 `protobuf:"varint,2,opt,name=checkpoint,proto3"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	state             protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_Event  *Event                 `protobuf:"bytes,1,opt,name=event,proto3"`
+	xxx_hidden_Cursor string                 `protobuf:"bytes,2,opt,name=cursor,proto3"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *SubscribeResponse) Reset() {
@@ -153,19 +168,19 @@ func (x *SubscribeResponse) GetEvent() *Event {
 	return nil
 }
 
-func (x *SubscribeResponse) GetCheckpoint() uint64 {
+func (x *SubscribeResponse) GetCursor() string {
 	if x != nil {
-		return x.xxx_hidden_Checkpoint
+		return x.xxx_hidden_Cursor
 	}
-	return 0
+	return ""
 }
 
 func (x *SubscribeResponse) SetEvent(v *Event) {
 	x.xxx_hidden_Event = v
 }
 
-func (x *SubscribeResponse) SetCheckpoint(v uint64) {
-	x.xxx_hidden_Checkpoint = v
+func (x *SubscribeResponse) SetCursor(v string) {
+	x.xxx_hidden_Cursor = v
 }
 
 func (x *SubscribeResponse) HasEvent() bool {
@@ -182,12 +197,11 @@ func (x *SubscribeResponse) ClearEvent() {
 type SubscribeResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	// The next event; unset in a checkpoint.
+	// The next event; unset in a checkpoint-only response.
 	Event *Event
-	// Set, without an event, after passing events the subscription leaves
-	// out: the position to resume after, so that a subscriber whose events
-	// are rare does not pass over the same events again.
-	Checkpoint uint64
+	// Opaque cursor updated past this event (or past skipped events in a
+	// checkpoint). Pass this value to SubscribeRequest.cursor to resume.
+	Cursor string
 }
 
 func (b0 SubscribeResponse_builder) Build() *SubscribeResponse {
@@ -195,7 +209,7 @@ func (b0 SubscribeResponse_builder) Build() *SubscribeResponse {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Event = b.Event
-	x.xxx_hidden_Checkpoint = b.Checkpoint
+	x.xxx_hidden_Cursor = b.Cursor
 	return m0
 }
 
@@ -205,7 +219,7 @@ type Event struct {
 	xxx_hidden_StreamType string                 `protobuf:"bytes,1,opt,name=stream_type,json=streamType,proto3"`
 	xxx_hidden_StreamId   string                 `protobuf:"bytes,2,opt,name=stream_id,json=streamId,proto3"`
 	xxx_hidden_Version    uint64                 `protobuf:"varint,3,opt,name=version,proto3"`
-	xxx_hidden_Position   uint64                 `protobuf:"varint,4,opt,name=position,proto3"`
+	xxx_hidden_EventKey   string                 `protobuf:"bytes,4,opt,name=event_key,json=eventKey,proto3"`
 	xxx_hidden_RecordedAt *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=recorded_at,json=recordedAt,proto3"`
 	xxx_hidden_Event      *anypb.Any             `protobuf:"bytes,6,opt,name=event,proto3"`
 	xxx_hidden_Metadata   *Metadata              `protobuf:"bytes,7,opt,name=metadata,proto3"`
@@ -259,11 +273,11 @@ func (x *Event) GetVersion() uint64 {
 	return 0
 }
 
-func (x *Event) GetPosition() uint64 {
+func (x *Event) GetEventKey() string {
 	if x != nil {
-		return x.xxx_hidden_Position
+		return x.xxx_hidden_EventKey
 	}
-	return 0
+	return ""
 }
 
 func (x *Event) GetRecordedAt() *timestamppb.Timestamp {
@@ -299,8 +313,8 @@ func (x *Event) SetVersion(v uint64) {
 	x.xxx_hidden_Version = v
 }
 
-func (x *Event) SetPosition(v uint64) {
-	x.xxx_hidden_Position = v
+func (x *Event) SetEventKey(v string) {
+	x.xxx_hidden_EventKey = v
 }
 
 func (x *Event) SetRecordedAt(v *timestamppb.Timestamp) {
@@ -357,11 +371,10 @@ type Event_builder struct {
 	StreamId string
 	// The event's version in its stream.
 	Version uint64
-	// The event's global position.
-	Position   uint64
+	// The event's opaque, source-scoped sharded log key.
+	EventKey   string
 	RecordedAt *timestamppb.Timestamp
-	// The stream type's event union, e.g. a cart.v1.CartEvent, or the union
-	// the application translates it into for other services.
+	// The stream type's event union, or its translated external union.
 	Event *anypb.Any
 	// Where the event came from.
 	Metadata *Metadata
@@ -374,7 +387,7 @@ func (b0 Event_builder) Build() *Event {
 	x.xxx_hidden_StreamType = b.StreamType
 	x.xxx_hidden_StreamId = b.StreamId
 	x.xxx_hidden_Version = b.Version
-	x.xxx_hidden_Position = b.Position
+	x.xxx_hidden_EventKey = b.EventKey
 	x.xxx_hidden_RecordedAt = b.RecordedAt
 	x.xxx_hidden_Event = b.Event
 	x.xxx_hidden_Metadata = b.Metadata
@@ -387,7 +400,7 @@ type Metadata struct {
 	state                    protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Command       string                 `protobuf:"bytes,1,opt,name=command,proto3"`
 	xxx_hidden_RunId         string                 `protobuf:"bytes,2,opt,name=run_id,json=runId,proto3"`
-	xxx_hidden_CausedBy      uint64                 `protobuf:"varint,3,opt,name=caused_by,json=causedBy,proto3"`
+	xxx_hidden_CausedBy      string                 `protobuf:"bytes,3,opt,name=caused_by,json=causedBy,proto3"`
 	xxx_hidden_CorrelationId string                 `protobuf:"bytes,4,opt,name=correlation_id,json=correlationId,proto3"`
 	xxx_hidden_Actor         string                 `protobuf:"bytes,5,opt,name=actor,proto3"`
 	unknownFields            protoimpl.UnknownFields
@@ -433,11 +446,11 @@ func (x *Metadata) GetRunId() string {
 	return ""
 }
 
-func (x *Metadata) GetCausedBy() uint64 {
+func (x *Metadata) GetCausedBy() string {
 	if x != nil {
 		return x.xxx_hidden_CausedBy
 	}
-	return 0
+	return ""
 }
 
 func (x *Metadata) GetCorrelationId() string {
@@ -462,7 +475,7 @@ func (x *Metadata) SetRunId(v string) {
 	x.xxx_hidden_RunId = v
 }
 
-func (x *Metadata) SetCausedBy(v uint64) {
+func (x *Metadata) SetCausedBy(v string) {
 	x.xxx_hidden_CausedBy = v
 }
 
@@ -477,19 +490,17 @@ func (x *Metadata) SetActor(v string) {
 type Metadata_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
-	// The full name of the command message that appended the event; empty in
-	// an event the application translates for other services.
+	// The full name of the command message that appended the event; empty
+	// when translated for other services.
 	Command string
-	// The run of the command that appended the event: events appended
-	// together share it.
+	// The run id of the command that appended the event.
 	RunId string
-	// The position of the event whose reaction sent the command, or 0 when a
-	// request ran it.
-	CausedBy uint64
+	// The event_key ("<shard>:<seq>") of the event whose reaction sent the
+	// command, or empty when a request ran it.
+	CausedBy string
 	// Shared by everything that follows from one request.
 	CorrelationId string
-	// Who acted, as the application names them, or empty; always empty in an
-	// event the application translates for other services.
+	// Who acted, as the application names them, or empty.
 	Actor string
 }
 
@@ -509,22 +520,21 @@ var File_urdr_v1_urdr_proto protoreflect.FileDescriptor
 
 const file_urdr_v1_urdr_proto_rawDesc = "" +
 	"\n" +
-	"\x12urdr/v1/urdr.proto\x12\aurdr.v1\x1a\x19google/protobuf/any.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"c\n" +
-	"\x10SubscribeRequest\x12\x14\n" +
-	"\x05after\x18\x01 \x01(\x04R\x05after\x12!\n" +
+	"\x12urdr/v1/urdr.proto\x12\aurdr.v1\x1a\x19google/protobuf/any.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"}\n" +
+	"\x10SubscribeRequest\x12\x16\n" +
+	"\x06cursor\x18\x01 \x01(\tR\x06cursor\x12!\n" +
 	"\fstream_types\x18\x02 \x03(\tR\vstreamTypes\x12\x16\n" +
-	"\x06events\x18\x03 \x03(\tR\x06events\"Y\n" +
+	"\x06events\x18\x03 \x03(\tR\x06events\x12\x16\n" +
+	"\x06shards\x18\x04 \x03(\rR\x06shards\"Q\n" +
 	"\x11SubscribeResponse\x12$\n" +
-	"\x05event\x18\x01 \x01(\v2\x0e.urdr.v1.EventR\x05event\x12\x1e\n" +
-	"\n" +
-	"checkpoint\x18\x02 \x01(\x04R\n" +
-	"checkpoint\"\x93\x02\n" +
+	"\x05event\x18\x01 \x01(\v2\x0e.urdr.v1.EventR\x05event\x12\x16\n" +
+	"\x06cursor\x18\x02 \x01(\tR\x06cursor\"\x94\x02\n" +
 	"\x05Event\x12\x1f\n" +
 	"\vstream_type\x18\x01 \x01(\tR\n" +
 	"streamType\x12\x1b\n" +
 	"\tstream_id\x18\x02 \x01(\tR\bstreamId\x12\x18\n" +
-	"\aversion\x18\x03 \x01(\x04R\aversion\x12\x1a\n" +
-	"\bposition\x18\x04 \x01(\x04R\bposition\x12;\n" +
+	"\aversion\x18\x03 \x01(\x04R\aversion\x12\x1b\n" +
+	"\tevent_key\x18\x04 \x01(\tR\beventKey\x12;\n" +
 	"\vrecorded_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"recordedAt\x12*\n" +
 	"\x05event\x18\x06 \x01(\v2\x14.google.protobuf.AnyR\x05event\x12-\n" +
@@ -532,7 +542,7 @@ const file_urdr_v1_urdr_proto_rawDesc = "" +
 	"\bMetadata\x12\x18\n" +
 	"\acommand\x18\x01 \x01(\tR\acommand\x12\x15\n" +
 	"\x06run_id\x18\x02 \x01(\tR\x05runId\x12\x1b\n" +
-	"\tcaused_by\x18\x03 \x01(\x04R\bcausedBy\x12%\n" +
+	"\tcaused_by\x18\x03 \x01(\tR\bcausedBy\x12%\n" +
 	"\x0ecorrelation_id\x18\x04 \x01(\tR\rcorrelationId\x12\x14\n" +
 	"\x05actor\x18\x05 \x01(\tR\x05actor2T\n" +
 	"\fEventService\x12D\n" +

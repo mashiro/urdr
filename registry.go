@@ -42,6 +42,11 @@ func (a *App) application() *urdrv1.Application {
 	slices.SortFunc(unions, func(x, y *urdrv1.EventUnion) int { return cmp.Compare(x.GetName(), y.GetName()) })
 
 	var projections []*urdrv1.Projection
+	for _, mv := range a.managedViews {
+		projections = append(projections, urdrv1.Projection_builder{
+			Name: mv.viewName(), Background: mv.isBackground(), Rebuildable: true, StreamTypes: mv.viewStreamTypes(),
+		}.Build())
+	}
 	for _, p := range a.inlines {
 		projections = append(projections, urdrv1.Projection_builder{
 			Name: p.name, Rebuildable: p.tables.reset != nil, StreamTypes: slices.Sorted(maps.Keys(p.handlers)),
@@ -57,7 +62,7 @@ func (a *App) application() *urdrv1.Application {
 	var reactors []*urdrv1.Reactor
 	for _, r := range a.reactors {
 		reactors = append(reactors, urdrv1.Reactor_builder{
-			Name: r.name, Partitions: uint32(r.partitions), StreamTypes: slices.Sorted(maps.Keys(r.handlers)),
+			Name: r.name, Workers: uint32(r.workers), StreamTypes: slices.Sorted(maps.Keys(r.handlers)),
 		}.Build())
 	}
 	slices.SortFunc(reactors, func(x, y *urdrv1.Reactor) int { return cmp.Compare(x.GetName(), y.GetName()) })

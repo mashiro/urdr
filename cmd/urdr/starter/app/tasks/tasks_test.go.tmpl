@@ -9,7 +9,7 @@ import (
 	"connectrpc.com/connect/v2/connecthttp"
 
 	"github.com/mashiro/urdr"
-	"github.com/mashiro/urdr/store/sqlite/sqlitetest"
+	"github.com/mashiro/urdr/store/postgres/postgrestest"
 	"github.com/mashiro/urdr/urdrtest"
 
 	tasksv1 "{{.Module}}/gen/tasks/v1"
@@ -55,11 +55,11 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	return b.next.RoundTrip(r)
 }
 
-// serve serves the application on an empty SQLite database and returns
+// serve serves the application on a fresh PostgreSQL database and returns
 // clients sending a token.
 func serve(t *testing.T) func(token string) tasksv1connect.TaskServiceClient {
 	t.Helper()
-	app, server, err := tasks.New(t.Context(), sqlitetest.Store(t))
+	app, server, err := tasks.New(t.Context(), postgrestest.Open(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,6 +101,14 @@ func TestTasks(t *testing.T) {
 		t.Errorf("bob reading alice's task: %v, want not_found", err)
 	}
 
+	batch, err := alice.GetTasks(ctx, tasksv1.GetTasksRequest_builder{TaskIds: []string{id, id, "missing"}}.Build())
+	if err != nil || len(batch.GetTasks()) != 1 || batch.GetTasks()[id].GetOwner() != "alice" {
+		t.Fatalf("batch=%v err=%v", batch, err)
+	}
+	hidden, err := bob.GetTasks(ctx, tasksv1.GetTasksRequest_builder{TaskIds: []string{id, "missing"}}.Build())
+	if err != nil || len(hidden.GetTasks()) != 0 {
+		t.Fatalf("batch exposed another owner's task: %v %v", hidden, err)
+	}
 	// Renamed at the version read; then completed from the screen as it was
 	// before the rename, which is refused.
 	if _, err := alice.RenameTask(ctx, tasksv1.RenameTaskRequest_builder{

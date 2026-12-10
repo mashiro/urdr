@@ -1,0 +1,31 @@
+package store
+
+import (
+	"context"
+	"errors"
+)
+
+// ErrNoRows is returned by Row.Scan when a query returns no row.
+var ErrNoRows = errors.New("urdr: no rows in result set")
+
+// Row is a single row returned by Tx.QueryRow.
+type Row interface {
+	Scan(dest ...any) error
+}
+
+// Rows is a cursor of rows returned by Tx.Query.
+type Rows interface {
+	Next() bool
+	Scan(dest ...any) error
+	Err() error
+	Close()
+}
+
+// Tx is a database transaction passed to SQL projections, view handlers,
+// and migration hooks. On store/postgres, postgres.Tx(tx) unwraps the
+// underlying pgx.Tx for direct pgx.Batch or CopyFrom access.
+type Tx interface {
+	Exec(ctx context.Context, sql string, args ...any) error
+	Query(ctx context.Context, sql string, args ...any) (Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) Row
+}

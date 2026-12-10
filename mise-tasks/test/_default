@@ -1,40 +1,27 @@
 #!/usr/bin/env bash
-#MISE description="Runs the tests (or the given packages): each adapter's, coord/redis's and each publisher's with its contract's tests (store/storetest, coord/coordtest, publish/publishtest), and urdr's own, in tests/, once, on PostgreSQL; writes their coverage of urdr's code to coverage.out; go test's cache skips unchanged packages"
+#MISE description="Runs the tests (or the given packages): store/postgres, coord/redis and each publisher with its contract's tests, and urdr's own in tests/ on PostgreSQL; writes their coverage of urdr's code to coverage.out"
 #USAGE arg "[packages]..." help="the packages to test; all of them by default"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 cd "$root"
-if [[ -z ${URDR_TEST_POSTGRES_URL:-} || -z ${URDR_TEST_MYSQL_URL:-} || -z ${URDR_TEST_REDIS_URL:-} ]]; then
-    exec scripts/with-test-db postgres mysql redis -- "$0" "$@"
+if [[ -z ${URDR_TEST_POSTGRES_URL:-} || -z ${URDR_TEST_REDIS_URL:-} ]]; then
+    exec scripts/with-test-db postgres redis -- "$0" "$@"
 fi
-# Every run writes a coverage profile. The tests in ./tests cover the
-# other packages (most of the urdr package's code), so their run
-# measures the coverage of every package it links (-coverpkg). The other
-# packages' tests measure only their own package's: go test with
-# -coverpkg and several packages tests every package again after any
-# package changes, which its cache otherwise spares. An implementation's
-# package runs its contract's tests (store/storetest, coord/coordtest,
-# publish/publishtest) beside its own, so they count for it as they are.
 profiles="$(mktemp -d)"
 trap 'rm -rf "$profiles"' EXIT
 cover() {
     local name="$1"
     shift
-    # All packages share the same database containers. Bound concurrent
-    # tests so database contention does not exhaust operation deadlines.
-    go test -p 2 -parallel 4 -coverprofile="$profiles/$name.out" "$@"
+    # Isolated PostgreSQL schemas make the full suite exceed Go's 10m default.
+    # Individual tests retain their own deadlines and concurrency stays bounded.
+    go test -timeout 30m -p 2 -parallel 4 -coverprofile="$profiles/$name.out" "$@"
 }
 if [ $# -gt 0 ]; then
-    # The packages named are few, and measured like ./tests.
     cover packages -coverpkg=./... "$@"
 else
     cover packages $(go list ./... | grep -v '/tests$')
     cover tests -coverpkg=./... ./tests
 fi
-# One profile of every run, merged as go test merges those of several
-# packages (go tool cover counts a block once however many runs list
-# it), without the generated code, the examples and the contracts'
-# tests, which are tests and not what they test.
 {
     echo "mode: set"
     tail -q -n +2 "$profiles"/*.out |

@@ -52,10 +52,12 @@ export function notFound(err: unknown): boolean {
 
 const integer = new Intl.NumberFormat('en');
 
-// count formats a count or a position.
+// count formats a count.
 export function count(n: bigint | number): string {
 	return integer.format(n);
 }
+
+export { parseEventKey } from './event-key.js';
 
 // date is a timestamp as a Date, or undefined.
 export function date(t: Timestamp | undefined): Date | undefined {

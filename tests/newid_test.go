@@ -65,7 +65,7 @@ func TestARepeatedCreateGetsTheSameStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.ID != first.ID || again.Version != 1 || again.Position != first.Position || !again.State.Open {
+	if again.ID != first.ID || again.Version != 1 || again.Token != first.Token || !again.State.Open {
 		t.Errorf("repeat = %+v, want the first result %+v", again, first)
 	}
 	if n := countEvents(t, f.db); n != 1 {
@@ -78,7 +78,7 @@ func TestARepeatedCreateGetsTheSameStream(t *testing.T) {
 	rejected := urdr.NewCommand(f.accounts, (*testv1.NoopRequest).GetAccountId,
 		func(a Account, ctx context.Context, cmd *testv1.NoopRequest) ([]*testv1.AccountEvent, error) {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, "not on a new account")
-		}, urdr.WithCommandID((*testv1.NoopRequest).GetCommandId), urdr.WithNewID[*testv1.NoopRequest](urdr.NewID))
+		}, urdr.WithCommandID((*testv1.NoopRequest).GetCommandId, (*testv1.NoopRequest).SetCommandId), urdr.WithNewID[*testv1.NoopRequest](urdr.NewID))
 	for range 2 {
 		_, err := rejected.Execute(ctx, testv1.NoopRequest_builder{CommandId: "k2"}.Build())
 		wantCode(t, err, connect.CodeFailedPrecondition)

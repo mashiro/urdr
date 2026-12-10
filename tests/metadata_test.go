@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"sync"
 	"testing"
 	"time"
@@ -10,6 +9,7 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/store"
 )
 
 // seen collects the metadata of the events an inline projection applies.
@@ -18,7 +18,7 @@ type seen struct {
 	meta map[uint64]urdr.Metadata
 }
 
-func (s *seen) project(_ context.Context, _ *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+func (s *seen) project(_ context.Context, _ store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.meta[e.Version] = e.Metadata
@@ -62,14 +62,14 @@ func TestEventsRecordWhereTheyCameFrom(t *testing.T) {
 	eventually(t, "the scheduled withdrawal is made", func() bool { _, ok := s.at(3); return ok })
 
 	open, _ := s.at(1)
-	if open.Command != "urdrtest.v1.OpenRequest" || open.RunID == "" || open.CausedBy != 0 ||
+	if open.Command != "urdrtest.v1.OpenRequest" || open.RunID == "" || !open.CausedBy.IsZero() ||
 		open.CorrelationID != "request-1" || open.Actor != "user:7" {
 		t.Errorf("the opening's metadata = %+v", open)
 	}
 	for v, command := range map[uint64]string{2: "urdrtest.v1.DepositRequest", 3: "urdrtest.v1.WithdrawRequest"} {
 		m, _ := s.at(v)
-		if m.Command != command || m.CausedBy != opened.Position || m.CorrelationID != "request-1" || m.Actor != "user:7" {
-			t.Errorf("version %d's metadata = %+v; want %s caused by %d in request-1 by user:7", v, m, command, opened.Position)
+		if m.Command != command || m.CausedBy.String() != localToken(opened.Token) || m.CorrelationID != "request-1" || m.Actor != "user:7" {
+			t.Errorf("version %d's metadata = %+v; want %s caused by %s in request-1 by user:7", v, m, command, opened.Token)
 		}
 		if m.RunID == open.RunID || m.RunID == "" {
 			t.Errorf("version %d's run id = %q, want a run of its own", v, m.RunID)

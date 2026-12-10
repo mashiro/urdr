@@ -77,7 +77,7 @@ func TestAdminServiceOperatesTheApplication(t *testing.T) {
 	if _, err := client.SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: "ledger"}.Build()); err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.Await(ctx, last.Position); err != nil {
+	if err := ledger.Await(ctx, last.Token); err != nil {
 		t.Fatal(err)
 	}
 	skipped, err := client.ListSkippedEvents(ctx, urdrv1.ListSkippedEventsRequest_builder{Name: "ledger"}.Build())
@@ -88,7 +88,7 @@ func TestAdminServiceOperatesTheApplication(t *testing.T) {
 		t.Fatalf("skipped = %v", skipped)
 	}
 	failing, err := client.RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{
-		Name: "ledger", Position: skipped.GetEvents()[0].GetPosition()}.Build())
+		Name: "ledger", EventKey: skipped.GetEvents()[0].GetEventKey()}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestAdminServiceOperatesTheApplication(t *testing.T) {
 	}
 	u.fixed.Store(true)
 	retried, err := client.RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{
-		Name: "ledger", Position: skipped.GetEvents()[0].GetPosition()}.Build())
+		Name: "ledger", EventKey: skipped.GetEvents()[0].GetEventKey()}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestAdminServiceOperatesTheApplication(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantSucceeded(t, client, rebuilt.GetRequestId())
-	if err := ledger.Await(ctx, last.Position); err != nil {
+	if err := ledger.Await(ctx, last.Token); err != nil {
 		t.Fatal(err)
 	}
 	if got := ledgerRows(t, f.db); got != 3 {

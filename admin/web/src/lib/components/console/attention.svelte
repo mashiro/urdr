@@ -1,5 +1,5 @@
 <!-- What needs an operator, at the top of the overview: the stopped
-projections and failing reactor partitions, each with its error and a
+projections and failing reactors, each with its error and a
 link to it, or that everything runs. -->
 <script lang="ts">
 	import ArrowRightIcon from '@lucide/svelte/icons/arrow-right';
@@ -74,7 +74,7 @@ link to it, or that everything runs. -->
 							{r.p.name}
 							<span class="text-muted-foreground font-sans text-xs font-normal">
 								{r.kind === 'projection' ? 'projection' : 'reactor'} · {r.p.stopped ? 'stopped' : 'retrying'}
-								{#if r.p.failing}at position {count(r.p.failing)}{/if} · {ago(r.p.since, live.now)} · {count(r.p.behind)} behind
+								{#if r.p.failing}on event <span class="font-mono">{r.p.failing}</span>{/if} · {ago(r.p.since, live.now)} · {count(r.p.behind)} behind
 							</span>
 						</Item.Title>
 						<Item.Description class="font-mono text-xs break-all">{firstLine(r.p.error)}</Item.Description>
@@ -99,8 +99,8 @@ link to it, or that everything runs. -->
 			<p class="text-muted-foreground text-sm">
 				{#if all}
 					No background projection or reactor fails. {status.projections.length}
-					{status.projections.length === 1 ? 'projection' : 'projections'} and {status.reactors.length} reactor
-					{status.reactors.length === 1 ? 'partition' : 'partitions'} follow the events.
+					{status.projections.length === 1 ? 'projection' : 'projections'} and {status.reactors.length}
+					{status.reactors.length === 1 ? 'reactor' : 'reactors'} follow the events.
 				{:else}
 					The application runs no background projection or reactor.
 				{/if}

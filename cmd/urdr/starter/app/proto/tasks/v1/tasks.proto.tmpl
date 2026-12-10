@@ -34,9 +34,10 @@ service TaskService {
   rpc GetTask(GetTaskRequest) returns (GetTaskResponse) {
     option (urdr.v1.query) = {stream_id: "task_id"};
   }
-  // Lists the caller's tasks, a page at a time, from the table the inline
-  // projection keeps.
+  // Lists the caller's tasks, a page at a time, from the inline StreamView.
   rpc ListTasks(ListTasksRequest) returns (ListTasksResponse);
+  // Reads the caller's tasks by ID. Missing and other owners' tasks are omitted.
+  rpc GetTasks(GetTasksRequest) returns (GetTasksResponse);
 }
 
 message CreateTaskRequest {
@@ -61,7 +62,7 @@ message CreateTaskRequest {
 message CreateTaskResponse {
   string task_id = 1;
   uint64 version = 2;
-  uint64 position = 3;
+  string token = 3;
 }
 
 message RenameTaskRequest {
@@ -82,7 +83,7 @@ message RenameTaskRequest {
 
 message RenameTaskResponse {
   uint64 version = 1;
-  uint64 position = 2;
+  string token = 2;
 }
 
 message CompleteTaskRequest {
@@ -98,7 +99,7 @@ message CompleteTaskRequest {
 
 message CompleteTaskResponse {
   uint64 version = 1;
-  uint64 position = 2;
+  string token = 2;
 }
 
 message GetTaskRequest {
@@ -149,3 +150,10 @@ message Renamed {
 }
 
 message Completed {}
+
+message GetTasksRequest {
+  repeated string task_ids = 1 [(buf.validate.field).repeated.max_items = 100];
+}
+message GetTasksResponse {
+  map<string, Task> tasks = 1;
+}

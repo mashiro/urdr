@@ -1,0 +1,343 @@
+// Package postgres implements store.Store on PostgreSQL using pgx/v5.
+//
+// Events are stored in a sharded log (default 64 shards) with per-shard
+// contiguous sequences assigned inside SERIALIZABLE transactions. Transient
+// serialization conflicts (SQLSTATE 40001) are retried automatically.
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/exaring/otelpgx"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/mashiro/urdr/coord"
+	"github.com/mashiro/urdr/internal/tracing"
+	"github.com/mashiro/urdr/store"
+)
+
+const (
+	defaultLeaseTTL     = 15 * time.Second
+	defaultPollInterval = 100 * time.Millisecond
+	maxTxRetries        = 20
+)
+
+// Option configures a PostgreSQL Store.
+type Option func(*options)
+
+type options struct {
+	shards       int
+	signal       coord.Signal
+	leases       coord.Leases
+	leaseTTL     time.Duration
+	pollInterval time.Duration
+}
+
+// WithShards sets the number of logical shards in the event log (default 64).
+// This is persisted on the first Migrate and must match on subsequent runs.
+func WithShards(n int) Option {
+	return func(o *options) { o.shards = n }
+}
+
+// WithSignal configures an external coord.Signal (such as coord/redis) for
+// cross-process change notifications.
+func WithSignal(s coord.Signal) Option {
+	return func(o *options) { o.signal = s }
+}
+
+// WithLeases configures external coord.Leases (such as coord/redis) for
+// shard-group ownership. Falls back to urdr_leases on error.
+func WithLeases(l coord.Leases) Option {
+	return func(o *options) { o.leases = l }
+}
+
+// WithLeaseTTL sets the duration of database row leases in urdr_leases
+// (default 15s).
+func WithLeaseTTL(d time.Duration) Option {
+	return func(o *options) { o.leaseTTL = d }
+}
+
+// WithPollInterval sets how often Listen polls PostgreSQL when no
+// external Signal is active (default 100ms).
+func WithPollInterval(d time.Duration) Option {
+	return func(o *options) { o.pollInterval = d }
+}
+
+// Store implements store.Store on PostgreSQL.
+type Store struct {
+	source       atomic.Pointer[string]
+	pool         *pgxpool.Pool
+	shards       int
+	signal       coord.Signal
+	leases       coord.Leases
+	leaseTTL     time.Duration
+	pollInterval time.Duration
+
+	tracer tracing.Tracer
+
+	// In-process notice fan-out so local commits wake local followers immediately.
+	noticeMu   sync.Mutex
+	noticeSubs map[uint64]chan coord.Notice
+	noticeSeq  uint64
+
+	// Outbound Signal coalescing queue.
+	pubMu      sync.Mutex
+	pubPending map[coord.Notice]struct{}
+	pubRunning bool
+}
+
+var _ store.Store = (*Store)(nil)
+
+// Open connects a pgxpool.Pool to connString and returns a Store.
+// Close the underlying pool via Pool(s).Close() when done.
+func Open(ctx context.Context, connString string, opts ...Option) (*Store, error) {
+	cfg, err := pgxpool.ParseConfig(connString)
+	if err != nil {
+		return nil, fmt.Errorf("postgres: parse config: %w", err)
+	}
+	if cfg.ConnConfig.Tracer == nil {
+		cfg.ConnConfig.Tracer = otelpgx.NewTracer(otelpgx.WithIncludeQueryParameters())
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("postgres: connect: %w", err)
+	}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("postgres: ping: %w", err)
+	}
+	return New(pool, opts...), nil
+}
+
+// New wraps an existing pgxpool.Pool as a Store.
+func New(pool *pgxpool.Pool, opts ...Option) *Store {
+	o := options{
+		shards:       store.DefaultShards,
+		leaseTTL:     defaultLeaseTTL,
+		pollInterval: defaultPollInterval,
+	}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	if o.shards < 1 || o.shards > 1024 {
+		panic(fmt.Sprintf("postgres: invalid shard count %d (want 1..1024)", o.shards))
+	}
+	s := &Store{
+		pool:         pool,
+		shards:       o.shards,
+		signal:       o.signal,
+		leases:       o.leases,
+		leaseTTL:     o.leaseTTL,
+		pollInterval: o.pollInterval,
+		noticeSubs:   map[uint64]chan coord.Notice{},
+		pubPending:   map[coord.Notice]struct{}{},
+	}
+	return s
+}
+
+// Pool returns the underlying *pgxpool.Pool for a PostgreSQL store (or nil
+// if s is not a *postgres.Store).
+func Pool(s store.Store) *pgxpool.Pool {
+	if cs, ok := s.(*Store); ok {
+		return cs.pool
+	}
+	return nil
+}
+
+// Tx unwraps the underlying pgx.Tx from a store.Tx created by *postgres.Store.
+func Tx(tx store.Tx) pgx.Tx {
+	if pt, ok := tx.(*pgxTx); ok {
+		return pt.tx
+	}
+	return nil
+}
+
+// Pool returns the underlying connection pool.
+func (s *Store) Pool() *pgxpool.Pool { return s.pool }
+
+// Close closes the underlying connection pool.
+func (s *Store) Close() { s.pool.Close() }
+
+// Shards returns the configured shard count.
+func (s *Store) Shards() int { return s.shards }
+
+// Ping verifies PostgreSQL connectivity.
+func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
+
+// Trace sets the tracer provider used for background spans.
+func (s *Store) Trace(tp trace.TracerProvider) {
+	if tp == nil {
+		return
+	}
+	s.tracer.Use(tp)
+}
+
+// IsUniqueViolation reports whether err is PostgreSQL/PostgreSQL SQLSTATE 23505.
+func (s *Store) IsUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+// IsTransient reports whether err is a retryable PostgreSQL or network error.
+func (s *Store) IsTransient(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if isRetryableTxErr(err) {
+		return true
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch {
+		case pgErr.Code == "40P01", // deadlock_detected
+			pgErr.Code == "55P03",               // lock_not_available
+			pgErr.Code == "57P01",               // admin_shutdown
+			pgErr.Code == "57P02",               // crash_shutdown
+			pgErr.Code == "57P03",               // cannot_connect_now
+			pgErr.Code == "53300",               // too_many_connections
+			strings.HasPrefix(pgErr.Code, "08"): // connection exception
+			return true
+		}
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr)
+}
+
+func isRetryableTxErr(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "40001" || pgErr.Code == "40P01")
+}
+
+// runTx executes fn inside a PostgreSQL SERIALIZABLE transaction,
+// automatically retrying SQLSTATE 40001 serialization conflicts with jittered
+// exponential backoff.
+func (s *Store) runTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
+	return s.runObservedTx(ctx, fn, nil)
+}
+
+// runObservedTx reports each attempt only after its commit or rollback finishes.
+func (s *Store) runObservedTx(ctx context.Context, fn func(tx pgx.Tx) error, finished func(error, int, time.Duration)) error {
+	started, attempt := time.Now(), 0
+	return retryTx(ctx, func() error {
+		attempt++
+		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		err = fn(tx)
+		if err != nil {
+			_ = tx.Rollback(ctx)
+		} else {
+			err = tx.Commit(ctx)
+		}
+		if finished != nil {
+			finished(err, attempt, time.Since(started))
+		}
+		return err
+	})
+}
+
+// retryTx retries a complete transaction, never an individual failed statement.
+func retryTx(ctx context.Context, fn func() error) error {
+	backoff := 2 * time.Millisecond
+	for attempt := range maxTxRetries {
+		err := fn()
+		if err == nil {
+			return nil
+		}
+		if !isRetryableTxErr(err) || attempt+1 == maxTxRetries || ctx.Err() != nil {
+			return err
+		}
+		if !sleepJitter(ctx, backoff) {
+			return ctx.Err()
+		}
+		backoff = min(backoff*2, 100*time.Millisecond)
+	}
+	return errors.New("postgres: transaction retry limit exceeded")
+}
+
+func sleepJitter(ctx context.Context, base time.Duration) bool {
+	jitter := time.Duration(rand.Int64N(int64(base/2 + 1)))
+	t := time.NewTimer(base + jitter)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// pgxTx adapts pgx.Tx to store.Tx.
+type pgxTx struct {
+	tx pgx.Tx
+}
+
+func (p *pgxTx) Exec(ctx context.Context, sql string, args ...any) error {
+	_, err := p.tx.Exec(ctx, sql, args...)
+	return err
+}
+
+func (p *pgxTx) Query(ctx context.Context, sql string, args ...any) (store.Rows, error) {
+	rows, err := p.tx.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	return &pgxRows{rows: rows}, nil
+}
+
+func (p *pgxTx) QueryRow(ctx context.Context, sql string, args ...any) store.Row {
+	return &pgxRow{row: p.tx.QueryRow(ctx, sql, args...)}
+}
+
+type pgxRows struct{ rows pgx.Rows }
+
+func (r *pgxRows) Next() bool             { return r.rows.Next() }
+func (r *pgxRows) Scan(dest ...any) error { return r.rows.Scan(dest...) }
+func (r *pgxRows) Err() error             { return r.rows.Err() }
+func (r *pgxRows) Close()                 { r.rows.Close() }
+
+type pgxRow struct{ row pgx.Row }
+
+func (r *pgxRow) Scan(dest ...any) error {
+	err := r.row.Scan(dest...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return store.ErrNoRows
+	}
+	return err
+}
+
+// Source returns the database identity persisted by Migrate, cached per store.
+func (s *Store) Source(ctx context.Context) (string, error) {
+	if id := s.source.Load(); id != nil {
+		return *id, nil
+	}
+	var id string
+	if err := s.pool.QueryRow(ctx, `SELECT value FROM urdr_meta WHERE key='source_id'`).Scan(&id); err != nil {
+		return "", err
+	}
+	if id == "" {
+		return "", errors.New("postgres: empty database identity")
+	}
+	s.source.Store(&id)
+	return id, nil
+}

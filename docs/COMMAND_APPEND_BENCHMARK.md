@@ -1,0 +1,164 @@
+# Single-stream append benchmark
+
+Measured on 2026-12-10 on an Apple M3 (8 cores) with Docker-managed
+PostgreSQL. The change sends a single-stream command's key claim, validation,
+sequence, events, unique claims, view writes and outcome as one batch between
+BEGIN and COMMIT ([OPERATIONS.md](OPERATIONS.md), "PostgreSQL transaction
+performance"). Before it, each was its own round trip.
+
+Every comparison alternates the commit before the change and the change on the
+same machine, with the same load, duration, data and telemetry settings. Other
+containers and an OpenTelemetry collector were running throughout, so absolute
+numbers are specific to this machine. These are single-machine results, not a
+capacity estimate, and say nothing about scaling with cell count.
+
+## Cart example under k6
+
+```sh
+LOAD_ADDR=127.0.0.1:28080 OTEL_SDK_DISABLED=false \
+  OTEL_TRACES_SAMPLER=parentbased_traceidratio OTEL_TRACES_SAMPLER_ARG=0.05 \
+  OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf \
+  mise run load -e COMMAND_IDS=1 -e VUS=1,8,32 -e DURATION=20s
+```
+
+`COMMAND_IDS=1` makes k6 send a command id with `CreateCart` and `AddItem`.
+Each run starts on an empty database. Traces are sampled at 5%: at full rate
+otelop's write queue overflowed and its ingestion disturbed the next run. Two
+before/after pairs with the final code; no request failed in any run and
+otelop dropped nothing. Earlier pairs, taken before the gate described under
+"Go benchmarks" existed, showed the same differences; one of them is not used
+because its control read doubled during the "after" run.
+
+`AddItem` as k6 saw it:
+
+| VUs | Run | req/s before | req/s after | p50 before | p50 after | p95 before | p95 after |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | pair 1 | 201 | 265 | 1.62 ms | 0.94 ms | 3.76 ms | 2.10 ms |
+| 1 | pair 2 | 197 | 199 | 1.68 ms | 1.26 ms | 3.61 ms | 3.02 ms |
+| 8 | pair 1 | 482 | 583 | 4.62 ms | 2.71 ms | 11.19 ms | 7.51 ms |
+| 8 | pair 2 | 516 | 549 | 4.49 ms | 2.76 ms | 9.68 ms | 7.90 ms |
+| 32 | pair 1 | 704 | 741 | 10.71 ms | 7.78 ms | 31.16 ms | 24.72 ms |
+| 32 | pair 2 | 735 | 802 | 10.62 ms | 7.14 ms | 31.94 ms | 22.55 ms |
+
+Each virtual user also reads the cart and waits for the background view after
+every command, so throughput is bounded by more than the command. `GetCart`,
+which the change does not touch, is the control: its p50 was 0.31 to 0.41 ms
+at 1 VU, 0.67 to 0.70 ms at 8 VUs and 1.21 to 1.31 ms at 32 VUs across the
+four runs.
+
+otelop spans of the same runs (all VU levels together, sampled):
+
+| Run | `AddItem` commands | Database calls per command | Command span p50 | Command span p95 | ROLLBACK per command |
+| --- | --- | --- | --- | --- | --- |
+| before, pair 1 | 1379 | 7.58 | 6.69 ms | 24.81 ms | 0.11 |
+| after, pair 1 | 1549 | 4.34 | 4.22 ms | 19.75 ms | 0.11 |
+| before, pair 2 | 1390 | 7.59 | 6.58 ms | 24.53 ms | 0.11 |
+| after, pair 2 | 1542 | 4.35 | 4.35 ms | 18.32 ms | 0.11 |
+
+The server span of the `AddItem` RPC was within 0.05 ms of its command span in
+every run, and no span had an error status. A database call is a child span of
+`urdr.command` other than `pool.acquire`: a statement, a batch, BEGIN, COMMIT
+or ROLLBACK. The remaining calls are the outcome lookup before the command,
+BEGIN, the batch and COMMIT, plus retried transactions. The rate of
+rolled-back transactions did not change.
+
+## EC example under its simulator
+
+The EC example (`urdr-example-ec`, eleven services with a database each and a
+gateway) ran `mise run simulate --customers 10 --duration 1m` on fresh
+databases, with traces sampled at 20%. The simulator's customers act at
+random, so the mix of calls differs between runs (7,846 to 8,587 calls in
+the first four). Three before/after pairs; no run reported a problem and
+otelop dropped nothing. Pairs 1 and 2 ran before the gate existed and pair 3
+after the event statement was gated; the later gate on view and unique
+statements does not change the SQL these services send, since they use raw
+SQL projections. With 30 customers the machine was saturated and otelop
+dropped batches; those runs are not used.
+
+The simulator reports p50 and p99, not p95. Its p50, commands first, then two
+reads as controls:
+
+| Call | before 1 | after 1 | before 2 | after 2 | before 3 | after 3 |
+| --- | --- | --- | --- | --- | --- | --- |
+| AddToCart | 88 ms | 72 ms | 102 ms | 67 ms | 72 ms | 66 ms |
+| Checkout | 150 ms | 124 ms | 170 ms | 104 ms | 129 ms | 109 ms |
+| PayOrder | 68 ms | 40 ms | 64 ms | 34 ms | 49 ms | 41 ms |
+| ShipOrder | 63 ms | 39 ms | 55 ms | 36 ms | 46 ms | 35 ms |
+| GetOrder | 11 ms | 13 ms | 12 ms | 11 ms | 10 ms | 12 ms |
+| GetProduct | 17 ms | 21 ms | 19 ms | 19 ms | 15 ms | 19 ms |
+
+otelop server spans of the same RPCs in the owning services (p50 / p95; none
+had an error status). `Place`, `Reserve` and `ObserveStock` are commands one
+service sends to another; `GetOrder` is the control:
+
+| RPC | before 1 | after 1 | before 2 | after 2 | before 3 | after 3 |
+| --- | --- | --- | --- | --- | --- | --- |
+| AddToCart | 67 / 304 ms | 63 / 191 ms | 95 / 314 ms | 63 / 194 ms | 57 / 193 ms | 53 / 201 ms |
+| Place | 60 / 163 ms | 48 / 115 ms | 72 / 208 ms | 50 / 188 ms | 57 / 176 ms | 45 / 162 ms |
+| Reserve | 73 / 269 ms | 57 / 202 ms | 77 / 210 ms | 60 / 219 ms | 63 / 209 ms | 51 / 147 ms |
+| PayOrder | 75 / 287 ms | 32 / 162 ms | 56 / 198 ms | 25 / 99 ms | 36 / 106 ms | 33 / 86 ms |
+| ObserveStock | 38 / 183 ms | 27 / 107 ms | 52 / 180 ms | 22 / 109 ms | 31 / 122 ms | 25 / 102 ms |
+| GetOrder | 3.7 / 22.5 ms | 4.3 / 30.5 ms | 4.2 / 23.0 ms | 3.6 / 20.1 ms | 3.4 / 23.0 ms | 4.2 / 21.2 ms |
+
+otelop spans of every `urdr.command` in the eleven services:
+
+| Run | Commands | Database calls per command | Database time per command |
+| --- | --- | --- | --- |
+| before 1 | 1637 | 10.99 | 62.8 ms |
+| after 1 | 1890 | 5.82 | 43.3 ms |
+| before 2 | 1676 | 10.31 | 61.7 ms |
+| after 2 | 1903 | 5.73 | 41.3 ms |
+| before 3 | 1571 | 10.19 | 48.4 ms |
+| after 3 | 1941 | 5.85 | 40.8 ms |
+
+The third pair's differences are smaller than the first two's; with a random
+workload on a shared machine, three pairs do not fix the size of the gain.
+Most EC commands carry a command id and write a raw SQL inline projection, so
+none of them could use the earlier one-statement path. A database call cost
+several milliseconds in these runs because twelve processes and eleven
+database containers shared the machine; the saved calls are worth
+correspondingly more there than on an idle database.
+
+## Go benchmarks
+
+```sh
+mise run bench -bench 'Execute/postgres/(new-stream|existing-stream|stream-view|parallel|one-stream-view-parallel|one-stream-parallel)$' -count=3 -benchtime=2s
+```
+
+No telemetry. Median of three for two alternating rounds of the commit before
+the change and the final code:
+
+| Case | before | after |
+| --- | --- | --- |
+| `new-stream` (command id, SQL projection) | 1.68 / 1.71 ms | 1.05 / 1.15 ms |
+| `existing-stream` (command id, SQL projection) | 1.53 / 1.58 ms | 1.10 / 1.33 ms |
+| `stream-view` (command id, StreamView) | 1.30 / 1.39 ms | 1.14 / 1.21 ms |
+| `parallel` (new streams, GOMAXPROCS goroutines) | 0.65 / 0.77 ms | 0.58 / 0.62 ms |
+
+These rounds ran back to back and later runs were slower. An earlier, cooler
+round of the change without its last gate measured `new-stream` at 1.05 ms and
+the other two single-goroutine cases at 0.88 to 0.90 ms.
+
+The load tests give every user a stream of its own. The two remaining cases
+cover what they do not: GOMAXPROCS goroutines racing on one stream. Each
+operation either commits or gives up (`Aborted`) after the engine's retries,
+and both count as an operation, so the table also gives commits per
+millisecond. Four alternating pairs of five runs, with pauses between them;
+ranges are over the four medians:
+
+| Case | | ms per operation | gave up | commits per ms |
+| --- | --- | --- | --- | --- |
+| `one-stream-view-parallel` (command id, StreamView) | before | 2.26 to 2.71 | 0.38 to 0.39 | 0.23 to 0.27 |
+| | after | 2.18 to 2.70 | 0.35 | 0.24 to 0.30 |
+| `one-stream-parallel` (no command id, SQL projection) | before | 1.85 to 2.36 | 0.38 to 0.39 | 0.26 to 0.33 |
+| | after | 1.60 to 2.03 | 0.32 | 0.33 to 0.43 |
+
+The runs of one version differ by more than the versions do, so this shows no
+regression rather than a measured gain. It matters because the first version
+of the change did regress here: it sent the event statement unconditionally,
+and `one-stream-parallel` rose from 1.7 ms to 5.6 ms as stale commands queued
+for the shard counter before being refused. The validation statement now gates
+the event, unique and view statements through a transaction-local setting.
+`TestStaleAppendWaitsForNoLock` holds a shard counter, the view rows and the
+unique values locked and requires a stale command to be refused without
+waiting; it timed out before each gate was added.

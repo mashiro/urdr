@@ -1,0 +1,827 @@
+package postgres_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/store/postgres"
+	"github.com/mashiro/urdr/store/postgres/postgrestest"
+)
+
+type appendCalls struct {
+	calls      atomic.Int64
+	statements atomic.Int64
+}
+
+func (c *appendCalls) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	c.calls.Add(1)
+	c.statements.Add(1)
+	return ctx
+}
+func (*appendCalls) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (c *appendCalls) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	c.calls.Add(1)
+	return ctx
+}
+func (c *appendCalls) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {
+	c.statements.Add(1)
+}
+func (*appendCalls) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func TestAppendWithViewsBoundsDatabaseCallsAndRollsBack(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	base := postgrestest.Pool(t)
+	cfg := base.Config()
+	calls := &appendCalls{}
+	cfg.ConnConfig.Tracer = calls
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	s := postgres.New(pool)
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnsureView(ctx, store.ViewSpec{Name: "summary", Version: 1}); err != nil {
+		t.Fatal(err)
+	}
+	a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "1"}, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}, Views: []store.ViewMutation{{View: "summary", Version: 1, Upserts: []store.ViewRow{{Key: "1", Data: []byte("first")}}}}}
+	calls.calls.Store(0)
+	records, err := s.Append(ctx, a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := calls.calls.Load(); got > 1 {
+		t.Errorf("append with a view used %d database calls, want at most 1 batch including BEGIN and COMMIT", got)
+	}
+	first := records[0]
+	a.Views[0].Upserts[0].Data = []byte("stale")
+	if _, err := s.Append(ctx, a, nil); !errors.Is(err, store.ErrVersionConflict) {
+		t.Fatalf("stale append: %v", err)
+	}
+	data, ok, err := s.GetView(ctx, "summary", 1, "1")
+	if err != nil || !ok || string(data) != "first" {
+		t.Fatalf("view after conflict = %q, %v, %v", data, ok, err)
+	}
+	a.Writes[0].Expected = 1
+	a.Views[0].View = "missing"
+	if _, err := s.Append(ctx, a, nil); err == nil {
+		t.Fatal("missing view must abort append")
+	}
+	a.Views[0].View = "summary"
+	a.Writes[0].Events = append(a.Writes[0].Events, store.NewEvent{Case: "added", Data: []byte("second")})
+	a.Views[0].Upserts[0].Data = []byte("latest")
+	records, err = s.Append(ctx, a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 2 || records[0].Seq != first.Seq+1 || records[1].Version != 3 {
+		t.Fatalf("records after rollback: %+v", records)
+	}
+	data, ok, err = s.GetView(ctx, "summary", 1, "1")
+	if err != nil || !ok || string(data) != "latest" {
+		t.Fatalf("view after append = %q, %v, %v", data, ok, err)
+	}
+	a.Writes[0].Expected = 3
+	a.Writes[0].Events = a.Writes[0].Events[:1]
+	a.Outcome = &store.Outcome{Key: "deduplicated", Streams: []store.StreamVersion{{Stream: a.Writes[0].Stream, Version: 4}}}
+	calls.calls.Store(0)
+	if _, err := s.Append(ctx, a, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls.calls.Load(); got > 3 {
+		t.Errorf("deduplicated append used %d database calls, want at most 3", got)
+	}
+	if _, err := s.Append(ctx, a, nil); !errors.Is(err, store.ErrDuplicateCommand) {
+		t.Fatalf("repeated command: %v", err)
+	}
+
+}
+
+func TestAdvanceShardBoundsDatabaseCallsAndRollsBack(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cfg := postgrestest.Pool(t).Config()
+	calls := &appendCalls{}
+	cfg.ConnConfig.Tracer = calls
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	s := postgres.New(pool)
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "1"}, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fail := errors.New("apply failed")
+	if n, err := s.AdvanceShard(ctx, "totals", recs[0].Shard, 10, false, func(context.Context, store.Tx, []store.Record, *store.ProjectionVersion) error { return fail }); n != 0 || !errors.Is(err, fail) {
+		t.Fatalf("failed advance = %d, %v", n, err)
+	}
+	calls.calls.Store(0)
+	n, err := s.AdvanceShard(ctx, "totals", recs[0].Shard, 10, false, func(_ context.Context, _ store.Tx, got []store.Record, _ *store.ProjectionVersion) error {
+		if len(got) != 1 || got[0].Seq != recs[0].Seq {
+			t.Fatalf("records after rollback = %+v", got)
+		}
+		return nil
+	})
+	if err != nil || n != 1 {
+		t.Fatalf("advance = %d, %v", n, err)
+	}
+	if got := calls.calls.Load(); got > 4 {
+		t.Errorf("advance used %d database calls, want at most 4 excluding application writes", got)
+	}
+	n, err = s.AdvanceShard(ctx, "totals", recs[0].Shard, 10, false, func(context.Context, store.Tx, []store.Record, *store.ProjectionVersion) error {
+		t.Fatal("already applied")
+		return nil
+	})
+	if err != nil || n != 0 {
+		t.Fatalf("empty advance = %d, %v", n, err)
+	}
+	// A mixed batch must use each shard's own checkpoint: the first is caught
+	// up, while the second has no checkpoint yet.
+	more, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "2"}, Events: []store.NewEvent{{Case: "added", Data: []byte("second")}}}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if more[0].Shard == recs[0].Shard {
+		t.Fatal("test streams must use different shards")
+	}
+	shards := []int16{more[0].Shard, recs[0].Shard}
+	calls.calls.Store(0)
+	calls.statements.Store(0)
+	n, err = s.AdvanceShards(ctx, "totals", shards, 10, false, func(_ context.Context, _ store.Tx, got []store.Record, _ *store.ProjectionVersion) error {
+		if len(got) != 1 || got[0].Key() != more[0].Key() {
+			t.Fatalf("mixed checkpoints replayed or skipped records: %+v", got)
+		}
+		return nil
+	})
+	if err != nil || n != 1 {
+		t.Fatalf("batch advance=%d,%v", n, err)
+	}
+	if got := calls.calls.Load(); got > 4 {
+		t.Errorf("batch advance used %d database calls, want at most 4 excluding application writes", got)
+	}
+	if got := calls.statements.Load(); got > 4 {
+		t.Errorf("batch advance used %d SQL statements, want at most 4 excluding application writes", got)
+	}
+	n, err = s.AdvanceShards(ctx, "totals", shards, 10, false, func(context.Context, store.Tx, []store.Record, *store.ProjectionVersion) error {
+		t.Fatal("batch replayed committed events")
+		return nil
+	})
+	if err != nil || n != 0 {
+		t.Fatalf("empty batch advance=%d,%v", n, err)
+	}
+}
+
+func TestAppendViewMutationsRemainAtomicAndOrdered(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := postgres.New(postgrestest.Pool(t))
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	indexes := []store.ViewIndex{{Name: "name", Kind: store.IndexString}, {Name: "count", Kind: store.IndexInt64}, {Name: "active", Kind: store.IndexBool}, {Name: "at", Kind: store.IndexTime}}
+	for _, name := range []string{"a", "b"} {
+		if err := s.EnsureView(ctx, store.ViewSpec{Name: name, Version: 1, Indexes: indexes}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := func(value string) store.ViewRow {
+		return store.ViewRow{Key: "key", Data: []byte(value), Indexes: map[string]any{"name": value, "count": int64(42), "active": true}}
+	}
+	a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "1"}, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}, Views: []store.ViewMutation{
+		{View: "a", Version: 1, Indexes: indexes, Upserts: []store.ViewRow{row("first")}},
+		{View: "b", Version: 1, Indexes: indexes, Upserts: []store.ViewRow{row("other")}},
+	}}
+	if _, err := s.Append(ctx, a, nil); err != nil {
+		t.Fatal(err)
+	}
+	a.Views = []store.ViewMutation{{View: "a", Version: 1, Deletes: []string{"key"}}}
+	if _, err := s.Append(ctx, a, nil); !errors.Is(err, store.ErrVersionConflict) {
+		t.Fatalf("stale delete = %v", err)
+	}
+	if data, ok, err := s.GetView(ctx, "a", 1, "key"); err != nil || !ok || string(data) != "first" {
+		t.Fatalf("conflicted delete = %q, %v, %v", data, ok, err)
+	}
+	a.Writes[0].Expected = 1
+	if _, err := s.Append(ctx, a, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.GetView(ctx, "a", 1, "key"); err != nil || ok {
+		t.Fatalf("delete = %v, %v", ok, err)
+	}
+	a.Writes[0].Expected = 2
+	a.Views = []store.ViewMutation{
+		{View: "a", Version: 1, Indexes: indexes, Upserts: []store.ViewRow{row("intermediate")}},
+		{View: "a", Version: 1, Indexes: indexes, Upserts: []store.ViewRow{row("last")}},
+	}
+	if _, err := s.Append(ctx, a, nil); err != nil {
+		t.Fatal(err)
+	}
+	if data, ok, err := s.GetView(ctx, "a", 1, "key"); err != nil || !ok || string(data) != "last" {
+		t.Fatalf("ordered mutations = %q, %v, %v", data, ok, err)
+	}
+	rows, err := s.ListView(ctx, store.ViewQuery{View: "a", Version: 1, Index: "count", MinOp: store.OpEq, MinVal: int64(42)})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("indexed rows = %+v, %v", rows, err)
+	}
+	if err := s.Delete(ctx, a.Writes[0].Stream, nil); err != nil {
+		t.Fatal(err)
+	}
+	a.Writes[0].Expected = 3
+	a.Views = []store.ViewMutation{{View: "b", Version: 1, Deletes: []string{"key"}}}
+	if _, err := s.Append(ctx, a, nil); !errors.Is(err, store.ErrDeleted) {
+		t.Fatalf("deleted stream = %v", err)
+	}
+	if data, ok, err := s.GetView(ctx, "b", 1, "key"); err != nil || !ok || string(data) != "other" {
+		t.Fatalf("view after deleted stream append = %q, %v, %v", data, ok, err)
+	}
+}
+
+func TestAppendBatchReusesConnectionAfterRollback(t *testing.T) {
+	for _, retryable := range []bool{true, false} {
+		t.Run(fmt.Sprintf("retryable=%v", retryable), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			cfg := postgrestest.Pool(t).Config()
+			cfg.MaxConns = 1
+			pool, err := pgxpool.NewWithConfig(ctx, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pool.Close()
+			s := postgres.New(pool)
+			if err := s.Migrate(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			code := "23514"
+			if retryable {
+				code = "40001"
+			}
+			_, err = pool.Exec(ctx, fmt.Sprintf(`CREATE SEQUENCE fail_once;
+    CREATE FUNCTION reject_first() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+     IF nextval('fail_once')=1 THEN RAISE EXCEPTION 'injected append failure' USING ERRCODE='%s'; END IF;
+     RETURN NEW;
+    END $$;
+    CREATE TRIGGER reject_first BEFORE INSERT ON urdr_events FOR EACH ROW EXECUTE FUNCTION reject_first()`, code))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var before, after uint32
+			if err := pool.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "retry"}, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}}
+			records, err := s.Append(ctx, a, nil)
+			if retryable && err != nil {
+				t.Fatal(err)
+			}
+			if !retryable {
+				if err == nil {
+					t.Fatal("non-retryable error was swallowed")
+				}
+				records, err = s.Append(ctx, a, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(records) != 1 || records[0].Seq != 1 || records[0].Version != 1 {
+				t.Fatalf("rollback leaked writes: %+v", records)
+			}
+			if err := pool.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&after); err != nil {
+				t.Fatal(err)
+			}
+			if after != before {
+				t.Errorf("failed append discarded healthy connection: PID %d -> %d", before, after)
+			}
+		})
+	}
+}
+
+func TestAppendDoesNotPredicateLockOtherShards(t *testing.T) {
+	for _, events := range []int{1, 2} {
+		for _, callback := range []bool{false, true} {
+			t.Run(fmt.Sprintf("events=%d/callback=%v", events, callback), func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				cfg := postgrestest.Pool(t).Config()
+				// Tiny analyzed counter tables favor sequential scans. Force that plan
+				// preference so the regression does not depend on server cost settings.
+				cfg.ConnConfig.RuntimeParams["enable_indexscan"] = "off"
+				cfg.ConnConfig.RuntimeParams["enable_bitmapscan"] = "off"
+				pool, err := pgxpool.NewWithConfig(ctx, cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer pool.Close()
+				s := postgres.New(pool)
+				if err := s.Migrate(ctx, nil); err != nil {
+					t.Fatal(err)
+				}
+				_, err = pool.Exec(ctx, `ANALYZE urdr_shards;
+     CREATE FUNCTION check_shard_predicate() RETURNS trigger LANGUAGE plpgsql AS $$
+     BEGIN
+      IF EXISTS(SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND mode='SIReadLock'
+       AND locktype='relation' AND relation='urdr_shards'::regclass) THEN
+       RAISE EXCEPTION 'append acquired a predicate lock covering other shards';
+      END IF;
+      RETURN NEW;
+     END $$;
+     CREATE TRIGGER check_shard_predicate BEFORE INSERT ON urdr_events
+      FOR EACH ROW EXECUTE FUNCTION check_shard_predicate()`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "counter"}}}}
+				for range events {
+					a.Writes[0].Events = append(a.Writes[0].Events, store.NewEvent{Case: "added", Data: []byte("event")})
+				}
+				var apply func(context.Context, store.Tx, []store.Record) error
+				if callback {
+					apply = func(context.Context, store.Tx, []store.Record) error { return nil }
+				}
+				for batch := range 2 {
+					a.Writes[0].Expected = uint64(batch * events)
+					records, err := s.Append(ctx, a, apply)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(records) != events || records[len(records)-1].Seq != uint64((batch+1)*events) {
+						t.Fatalf("counter gap: %+v", records)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestCommandClaimDoesNotPredicateLockOtherKeys(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cfg := postgrestest.Pool(t).Config()
+	cfg.ConnConfig.RuntimeParams["enable_indexscan"] = "off"
+	cfg.ConnConfig.RuntimeParams["enable_bitmapscan"] = "off"
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	s := postgres.New(pool)
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, err = pool.Exec(ctx, `CREATE FUNCTION check_command_predicate() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN
+ IF EXISTS(SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND mode='SIReadLock'
+ AND relation='urdr_commands'::regclass) THEN
+ RAISE EXCEPTION 'command claim predicate locks unrelated keys';
+ END IF;
+ RETURN NEW;
+ END $$;
+ CREATE TRIGGER check_command_predicate BEFORE INSERT ON urdr_commands
+ FOR EACH ROW EXECUTE FUNCTION check_command_predicate()`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "claimed"}, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}, Outcome: &store.Outcome{Key: "append"}}
+	if _, err := s.Append(ctx, a, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reject(ctx, store.Outcome{Key: "reject", Rejection: []byte("rejected")}, 0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCommandClaimRollsBackWithInlineFailure(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := postgres.New(postgrestest.Pool(t))
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "rollback"}, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}, Outcome: &store.Outcome{Key: "claim", Command: "add"}}
+	failed := errors.New("inline failure")
+	_, err := s.Append(ctx, a, func(context.Context, store.Tx, []store.Record) error {
+		// Another connection must never observe the incomplete reservation.
+		if _, found, err := s.Outcome(ctx, "claim", 0); err != nil || found {
+			t.Errorf("uncommitted outcome visible: found=%v err=%v", found, err)
+		}
+		return failed
+	})
+	if !errors.Is(err, failed) {
+		t.Fatalf("Append = %v, want inline failure", err)
+	}
+	if _, found, err := s.Outcome(ctx, "claim", 0); err != nil || found {
+		t.Fatalf("rolled-back outcome visible: found=%v err=%v", found, err)
+	}
+	records, err := s.Append(ctx, a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 || records[0].Seq != 1 || records[0].Version != 1 {
+		t.Fatalf("rollback leaked writes: %+v", records)
+	}
+	outcome, found, err := s.Outcome(ctx, "claim", 0)
+	if err != nil || !found || outcome.Command != "add" || outcome.Token == "" {
+		t.Fatalf("completed outcome = %+v, found=%v err=%v", outcome, found, err)
+	}
+}
+
+func TestProjectionDoesNotPredicateLockOtherCheckpoints(t *testing.T) {
+	for _, multi := range []bool{false, true} {
+		t.Run(fmt.Sprint(multi), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			cfg := postgrestest.Pool(t).Config()
+			cfg.ConnConfig.RuntimeParams["enable_indexscan"] = "off"
+			cfg.ConnConfig.RuntimeParams["enable_bitmapscan"] = "off"
+			pool, err := pgxpool.NewWithConfig(ctx, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pool.Close()
+			s := postgres.New(pool)
+			if err := s.Migrate(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			first := store.StreamRef{Type: "cart", ID: "first"}
+			second := store.StreamRef{Type: "cart", ID: "second"}
+			for store.Shard(first, s.Shards()) == store.Shard(second, s.Shards()) {
+				second.ID += "x"
+			}
+			var shards []int16
+			for _, ref := range []store.StreamRef{first, second} {
+				records, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}}, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				shards = append(shards, records[0].Shard)
+			}
+			apply := func(ctx context.Context, tx store.Tx, _ []store.Record, _ *store.ProjectionVersion) error {
+				var wide bool
+				err := postgres.Tx(tx).QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND mode='SIReadLock' AND locktype='relation' AND relation='urdr_followers'::regclass)`).Scan(&wide)
+				if wide {
+					t.Error("projection predicate locks unrelated checkpoints")
+				}
+				return err
+			}
+			var n int
+			if multi {
+				n, err = s.AdvanceShards(ctx, "totals", shards, 10, false, apply)
+			} else {
+				n, err = s.AdvanceShard(ctx, "totals", shards[0], 10, false, apply)
+			}
+			want := 1
+			if multi {
+				want = 2
+			}
+			if err != nil || n != want {
+				t.Fatalf("advance=%d,%v want %d", n, err, want)
+			}
+		})
+	}
+}
+
+func TestAdvanceShardRejectsUnknownShardWithoutCreatingCheckpoint(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := postgrestest.Pool(t)
+	s := postgres.New(pool)
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, sh := range []int16{-1, int16(s.Shards())} {
+		_, err := s.AdvanceShard(ctx, "unknown", sh, 1, false, func(context.Context, store.Tx, []store.Record, *store.ProjectionVersion) error {
+			t.Error("callback on unknown shard")
+			return nil
+		})
+		if !errors.Is(err, store.ErrUnknownPosition) {
+			t.Fatalf("invalid shard %d: %v", sh, err)
+		}
+	}
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM urdr_followers WHERE name='unknown'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("invalid checkpoint count=%d err=%v", count, err)
+	}
+}
+
+func TestEmptyProjectionDoesNotRewriteCheckpoints(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := postgrestest.Pool(t)
+	s := postgres.New(pool)
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO urdr_followers (name,shard,seq) VALUES ('empty',0,0)`); err != nil {
+		t.Fatal(err)
+	}
+	var before, after string
+	if err := pool.QueryRow(ctx, `SELECT xmin::text FROM urdr_followers WHERE name='empty' AND shard=0`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	apply := func(context.Context, store.Tx, []store.Record, *store.ProjectionVersion) error {
+		t.Error("empty projection invoked apply")
+		return nil
+	}
+	if n, err := s.AdvanceShard(ctx, "empty", 0, 10, false, apply); err != nil || n != 0 {
+		t.Fatalf("empty advance=%d,%v", n, err)
+	}
+	if n, err := s.AdvanceShards(ctx, "empty", []int16{0, 1}, 10, false, apply); err != nil || n != 0 {
+		t.Fatalf("empty multi advance=%d,%v", n, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT xmin::text FROM urdr_followers WHERE name='empty' AND shard=0`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if before != after {
+		t.Errorf("empty advance rewrote checkpoint: xmin %s -> %s", before, after)
+	}
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM urdr_followers WHERE name='empty'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("empty advance created checkpoints: %d,%v", count, err)
+	}
+}
+
+func TestKeyedNewStreamDoesNotPredicateLockOtherStreams(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cfg := postgrestest.Pool(t).Config()
+	cfg.ConnConfig.RuntimeParams["enable_indexscan"] = "off"
+	cfg.ConnConfig.RuntimeParams["enable_bitmapscan"] = "off"
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	s := postgres.New(pool)
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, err = pool.Exec(ctx, `CREATE FUNCTION check_stream_predicate() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN
+ IF EXISTS(SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND mode='SIReadLock' AND relation='urdr_streams'::regclass) THEN
+ RAISE EXCEPTION 'new stream predicate locks unrelated streams';
+ END IF; RETURN NEW; END $$;
+ CREATE TRIGGER check_stream_predicate BEFORE INSERT ON urdr_events FOR EACH ROW EXECUTE FUNCTION check_stream_predicate()`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "new"}, Events: []store.NewEvent{{Case: "created", Data: []byte("event")}}}}, Outcome: &store.Outcome{Key: "new"}}
+	if _, err := s.Append(ctx, a, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// tracedStore opens a migrated store whose database calls are counted.
+func tracedStore(t *testing.T) (*postgres.Store, *appendCalls) {
+	t.Helper()
+	ctx := t.Context()
+	cfg := postgrestest.Pool(t).Config()
+	calls := &appendCalls{}
+	cfg.ConnConfig.Tracer = calls
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	s := postgres.New(pool)
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	return s, calls
+}
+
+func keyedAppend(id string, expected uint64, key string, cases ...string) store.Append {
+	ref := store.StreamRef{Type: "cart", ID: id}
+	w := store.Write{Stream: ref, Expected: expected}
+	for _, c := range cases {
+		w.Events = append(w.Events, store.NewEvent{Case: c, Data: []byte(c)})
+	}
+	return store.Append{Writes: []store.Write{w}, Outcome: &store.Outcome{Key: key, Command: "x.v1.Do",
+		Streams: []store.StreamVersion{{Stream: ref, Version: expected + uint64(len(cases))}}}}
+}
+
+// A command with a command id sends its key claim, validation, sequence,
+// events, unique claims, views and outcome together: BEGIN, one batch, COMMIT.
+func TestKeyedAppendBoundsDatabaseCalls(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, calls := tracedStore(t)
+	if err := s.EnsureView(ctx, store.ViewSpec{Name: "summary", Version: 1}); err != nil {
+		t.Fatal(err)
+	}
+	noSQL := func(context.Context, store.Tx, []store.Record) error { return nil }
+	steps := []struct {
+		name   string
+		a      store.Append
+		inline func(context.Context, store.Tx, []store.Record) error
+		events int
+	}{
+		{"new stream", keyedAppend("1", 0, "k1", "added", "added"), nil, 2},
+		{"existing stream", keyedAppend("1", 2, "k2", "added"), nil, 1},
+		{"inline callback", keyedAppend("1", 3, "k3", "added"), noSQL, 1},
+		{"new stream with an inline callback", keyedAppend("2", 0, "k4", "added"), noSQL, 1},
+		{"no events", keyedAppend("1", 4, "k5"), nil, 0},
+		{"no events with an inline callback", keyedAppend("1", 4, "k6"), noSQL, 0},
+	}
+	withView := keyedAppend("1", 4, "k7", "added")
+	withView.Views = []store.ViewMutation{{View: "summary", Version: 1, Upserts: []store.ViewRow{{Key: "1", Data: []byte("v")}}}}
+	withView.Uniques = []store.UniqueOp{{Namespace: "sku", Stream: withView.Writes[0].Stream, Claim: []string{"a"}}}
+	steps = append(steps, struct {
+		name   string
+		a      store.Append
+		inline func(context.Context, store.Tx, []store.Record) error
+		events int
+	}{"views and unique claims", withView, nil, 1})
+	for _, step := range steps {
+		calls.calls.Store(0)
+		records, err := s.Append(ctx, step.a, step.inline)
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if got := calls.calls.Load(); got > 3 {
+			t.Errorf("%s: %d database calls, want at most 3 (BEGIN, one batch, COMMIT)", step.name, got)
+		}
+		if len(records) != step.events {
+			t.Fatalf("%s: %d records, want %d", step.name, len(records), step.events)
+		}
+		w := step.a.Writes[0]
+		keys := make([]store.EventKey, len(records))
+		for i, r := range records {
+			if r.Version != w.Expected+uint64(i)+1 || r.Case != w.Events[i].Case || r.RecordedAt.IsZero() ||
+				(i > 0 && r.Seq != records[i-1].Seq+1) {
+				t.Errorf("%s: record %d = %+v", step.name, i, r)
+			}
+			keys[i] = r.Key()
+		}
+		o, ok, err := s.Outcome(ctx, step.a.Outcome.Key, 0)
+		if err != nil || !ok {
+			t.Fatalf("%s: outcome = %v, %v", step.name, ok, err)
+		}
+		if want := store.FormatToken(keys...); o.Token != want || o.Command != "x.v1.Do" || o.Streams[0] != step.a.Outcome.Streams[0] {
+			t.Errorf("%s: outcome = %+v, want token %q", step.name, o, want)
+		}
+		var stored int
+		for rec, err := range s.Load(ctx, w.Stream, store.Range{}) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored = int(rec.Version)
+		}
+		if want := int(w.Expected) + step.events; stored != want {
+			t.Errorf("%s: stream is at version %d, want %d", step.name, stored, want)
+		}
+	}
+	if data, ok, err := s.GetView(ctx, "summary", 1, "1"); err != nil || !ok || string(data) != "v" {
+		t.Errorf("view = %q, %v, %v", data, ok, err)
+	}
+	if ref, ok, err := s.LookupUnique(ctx, "sku", "a"); err != nil || !ok || ref.ID != "1" {
+		t.Errorf("unique owner = %v, %v, %v", ref, ok, err)
+	}
+}
+
+// Statements sent with a refused claim or a stale version must not decide the
+// error: a unique violation among them would be recorded as a rejection.
+func TestKeyedAppendReportsItsOwnRefusal(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, _ := tracedStore(t)
+	taken := keyedAppend("1", 0, "k1", "added")
+	taken.Uniques = []store.UniqueOp{{Namespace: "sku", Stream: taken.Writes[0].Stream, Claim: []string{"a"}}}
+	if _, err := s.Append(ctx, taken, nil); err != nil {
+		t.Fatal(err)
+	}
+	claims := func(a store.Append) store.Append {
+		a.Uniques = []store.UniqueOp{{Namespace: "sku", Stream: a.Writes[0].Stream, Claim: []string{"a"}}}
+		return a
+	}
+	if err := s.Delete(ctx, store.StreamRef{Type: "cart", ID: "gone"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		a    store.Append
+		want error
+	}{
+		{"recorded key", claims(keyedAppend("2", 0, "k1", "added")), store.ErrDuplicateCommand},
+		{"recorded key on its stream", keyedAppend("1", 1, "k1", "added"), store.ErrDuplicateCommand},
+		{"stale version", claims(keyedAppend("2", 3, "k2", "added")), store.ErrVersionConflict},
+		{"existing stream claimed as new", claims(keyedAppend("1", 0, "k3", "added")), store.ErrVersionConflict},
+		{"stale version without events", keyedAppend("1", 5, "k4"), store.ErrVersionConflict},
+		{"deleted stream", claims(keyedAppend("gone", 0, "k5", "added")), store.ErrDeleted},
+	} {
+		_, err := s.Append(ctx, c.a, nil)
+		if !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, err, c.want)
+		}
+		if s.IsUniqueViolation(err) {
+			t.Errorf("%s: reported as a unique violation", c.name)
+		}
+		if c.a.Outcome.Key != "k1" {
+			if _, ok, err := s.Outcome(ctx, c.a.Outcome.Key, 0); err != nil || ok {
+				t.Errorf("%s: outcome recorded = %v, %v", c.name, ok, err)
+			}
+		}
+	}
+	o, ok, err := s.Outcome(ctx, "k1", 0)
+	if err != nil || !ok || o.Streams[0].Stream.ID != "1" || o.Streams[0].Version != 1 {
+		t.Errorf("first outcome = %+v, %v, %v", o, ok, err)
+	}
+	var n int
+	for _, err := range s.Load(ctx, store.StreamRef{Type: "cart", ID: "1"}, store.Range{}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		n++
+	}
+	if n != 1 {
+		t.Errorf("stream 1 has %d events, want 1", n)
+	}
+	other := claims(keyedAppend("2", 0, "k6", "added"))
+	if _, err := s.Append(ctx, other, nil); !s.IsUniqueViolation(err) {
+		t.Errorf("claim of a taken value = %v, want a unique violation", err)
+	}
+}
+
+// A stale command is refused from what it read. It must not queue behind the
+// writers of its shard, its view rows or the unique values it would claim for
+// locks it would only roll back.
+func TestStaleAppendWaitsForNoLock(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, _ := tracedStore(t)
+	if err := s.EnsureView(ctx, store.ViewSpec{Name: "summary", Version: 1, Indexes: []store.ViewIndex{{Name: "count", Kind: store.IndexInt64}}}); err != nil {
+		t.Fatal(err)
+	}
+	ref := store.StreamRef{Type: "cart", ID: "1"}
+	withWrites := func(a store.Append) store.Append {
+		a.Views = []store.ViewMutation{{View: "summary", Version: 1, Indexes: []store.ViewIndex{{Name: "count", Kind: store.IndexInt64}},
+			Deletes: []string{"old"},
+			Upserts: []store.ViewRow{{Key: "1", Data: []byte("v"), Indexes: map[string]any{"count": int64(1)}}, {Key: "2", Data: []byte("w")}}}}
+		a.Uniques = []store.UniqueOp{{Namespace: "sku", Stream: ref, Claim: []string{"a"}, Release: []string{"b"}}}
+		return a
+	}
+	if _, err := s.Append(ctx, withWrites(keyedAppend("1", 0, "k1", "added")), nil); err != nil {
+		t.Fatal(err)
+	}
+	if data, ok, err := s.GetView(ctx, "summary", 1, "2"); err != nil || !ok || string(data) != "w" {
+		t.Fatalf("view row = %q, %v, %v", data, ok, err)
+	}
+	rows, err := s.ListView(ctx, store.ViewQuery{View: "summary", Version: 1, Index: "count", Limit: 10})
+	if err != nil || len(rows) != 2 || rows[0].Key != "2" || rows[1].Key != "1" {
+		t.Fatalf("view rows by index = %+v, %v", rows, err)
+	}
+	writer, err := s.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(context.Background()) }()
+	for _, lock := range []string{
+		`UPDATE urdr_shards SET seq = seq`,
+		`UPDATE urdr_view_summary_v1 SET data = data`,
+		`UPDATE urdr_unique SET value = value`,
+		`INSERT INTO urdr_unique (namespace, value, stream_type, stream_id) VALUES ('sku', 'c', 'cart', 'other')`,
+	} {
+		if _, err := writer.Exec(ctx, lock); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claimsMore := func(a store.Append) store.Append {
+		a = withWrites(a)
+		a.Uniques[0].Claim = []string{"a", "c"}
+		a.Uniques[0].ReleaseAll = true
+		return a
+	}
+	noSQL := func(context.Context, store.Tx, []store.Record) error { return nil }
+	for _, c := range []struct {
+		name   string
+		a      store.Append
+		inline func(context.Context, store.Tx, []store.Record) error
+	}{
+		{"with a command id", claimsMore(keyedAppend("1", 5, "k2", "added")), nil},
+		{"with an inline callback", claimsMore(store.Append{Writes: keyedAppend("1", 5, "", "added").Writes}), noSQL},
+		{"claimed as new", claimsMore(keyedAppend("1", 0, "k3", "added")), noSQL},
+		{"without events", claimsMore(keyedAppend("1", 5, "k4")), nil},
+	} {
+		waited, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_, err := s.Append(waited, c.a, c.inline)
+		cancel()
+		if !errors.Is(err, store.ErrVersionConflict) {
+			t.Errorf("%s: %v, want ErrVersionConflict without waiting", c.name, err)
+		}
+	}
+}

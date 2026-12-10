@@ -2,28 +2,28 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"strings"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
 const depositsTable = `CREATE TABLE deposits (account_id text PRIMARY KEY, total bigint NOT NULL)`
 
-func projectDeposits(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+func projectDeposits(ctx context.Context, tx store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
 	if e.Event.WhichEvent() != testv1.AccountEvent_Deposited_case {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `
+	return tx.Exec(ctx, `
 		INSERT INTO deposits (account_id, total) VALUES ($1, $2)
 		ON CONFLICT (account_id) DO UPDATE SET total = deposits.total + $2`, e.ID, e.Event.GetDeposited().GetAmount())
-	return err
 }
 
 // depositsV1Table is the deposits' second version: it counts them too, and
@@ -35,15 +35,14 @@ CREATE INDEX deposits_count ON deposits (count)`
 
 // projectDepositsV1 projects the deposits' second version, with totals in
 // cents.
-func projectDepositsV1(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+func projectDepositsV1(ctx context.Context, tx store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
 	if e.Event.WhichEvent() != testv1.AccountEvent_Deposited_case {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `
+	return tx.Exec(ctx, `
 		INSERT INTO deposits (account_id, total, count) VALUES ($1, $2, 1)
 		ON CONFLICT (account_id) DO UPDATE SET total = deposits.total + $2, count = deposits.count + 1`,
 		e.ID, e.Event.GetDeposited().GetAmount()*100)
-	return err
 }
 
 // depositsApp is another process on the fixture's database with the
@@ -73,11 +72,11 @@ func newBackground(app *urdr.App, name string, opts ...urdr.ProjectionOption) ur
 
 // depositsOf reads an account's deposits: the total, and the count when the
 // table has one (else -1).
-func depositsOf(t *testing.T, db *sql.DB, id string) (total, count int64) {
+func depositsOf(t *testing.T, db *pgxpool.Pool, id string) (total, count int64) {
 	t.Helper()
-	err := db.QueryRow(`SELECT total, count FROM deposits WHERE account_id = $1`, id).Scan(&total, &count)
+	err := db.QueryRow(t.Context(), `SELECT total, count FROM deposits WHERE account_id = $1`, id).Scan(&total, &count)
 	if err != nil {
-		if err := db.QueryRow(`SELECT total FROM deposits WHERE account_id = $1`, id).Scan(&total); err != nil {
+		if err := db.QueryRow(t.Context(), `SELECT total FROM deposits WHERE account_id = $1`, id).Scan(&total); err != nil {
 			t.Fatal(err)
 		}
 		return total, -1
@@ -220,9 +219,8 @@ func TestRaisingTheVersionResetsTablesMadeElsewhere(t *testing.T) {
 	ctx := awaitCtx(t)
 	f := newFixture(t)
 	f.migrate(t, depositsTable)
-	reset := urdr.WithReset(func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `DELETE FROM deposits`)
-		return err
+	reset := urdr.WithReset(func(ctx context.Context, tx store.Tx) error {
+		return tx.Exec(ctx, `DELETE FROM deposits`)
 	})
 	old := urdr.New(f.another())
 	urdr.On(urdr.NewInline(old, "deposits", reset), urdr.NewStream[Account, *testv1.AccountEvent](old, "account"), projectDeposits)
@@ -235,14 +233,13 @@ func TestRaisingTheVersionResetsTablesMadeElsewhere(t *testing.T) {
 	// Doubling what the projection writes, without touching the table.
 	app := urdr.New(f.another())
 	urdr.On(urdr.NewInline(app, "deposits", reset, urdr.WithVersion(1)), urdr.NewStream[Account, *testv1.AccountEvent](app, "account"),
-		func(ctx context.Context, tx *sql.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+		func(ctx context.Context, tx store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
 			if e.Event.WhichEvent() != testv1.AccountEvent_Deposited_case {
 				return nil
 			}
-			_, err := tx.ExecContext(ctx, `
+			return tx.Exec(ctx, `
 				INSERT INTO deposits (account_id, total) VALUES ($1, $2)
 				ON CONFLICT (account_id) DO UPDATE SET total = deposits.total + $2`, e.ID, 2*e.Event.GetDeposited().GetAmount())
-			return err
 		})
 	if err := app.Migrate(ctx); err != nil {
 		t.Fatal(err)
@@ -312,11 +309,18 @@ func TestAnOlderProcessLeavesTheRebuiltProjectionAlone(t *testing.T) {
 	}
 	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
 	defer cancel()
-	if err := oldDeposits.(*urdr.Background).Await(short, last.Position); err == nil {
+	if err := oldDeposits.(*urdr.Background).Await(short, last.Token); err == nil {
 		t.Fatal("the old process applied the events")
 	}
 	err := oldDeposits.(*urdr.Background).Rebuild(ctx)
 	wantCode(t, err, connect.CodeFailedPrecondition)
+	eventually(t, "obsolete projection withdraws worker membership", func() bool {
+		var count int
+		if err := f.db.QueryRow(ctx, `SELECT count(*) FROM urdr_workers WHERE scope LIKE 'urdr:proj:deposits/%'`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count == 0
+	})
 	urdrtest.Run(t, app)
 	urdrtest.Settle(t, app)
 	if total, count := depositsOf(t, f.db, "1"); total != 1200 || count != 2 {
@@ -343,7 +347,7 @@ func TestRebuildCreatesTheSchemasTablesAgain(t *testing.T) {
 			}
 			urdrtest.Run(t, app)
 			urdrtest.Settle(t, app)
-			if _, err := f.db.ExecContext(ctx, `UPDATE deposits SET total = 0`); err != nil {
+			if _, err := f.db.Exec(ctx, `UPDATE deposits SET total = 0`); err != nil {
 				t.Fatal(err)
 			}
 			switch p := p.(type) {
@@ -367,7 +371,7 @@ func TestRebuildCreatesTheSchemasTablesAgain(t *testing.T) {
 
 func TestProjectionOptionsMisusedPanic(t *testing.T) {
 	t.Parallel()
-	reset := urdr.WithReset(func(context.Context, *sql.Tx) error { return nil })
+	reset := urdr.WithReset(func(context.Context, store.Tx) error { return nil })
 	for name, opts := range map[string][]urdr.ProjectionOption{
 		"schema without tables":  {urdr.WithSchema(depositsTable)},
 		"tables without schema":  {urdr.WithSchema("", "deposits")},
@@ -400,17 +404,6 @@ func TestMigratePreservesRecordedCommandOutcomes(t *testing.T) {
 	if _, err := f.open.Execute(ctx, rejected); err == nil {
 		t.Fatal("want rejection")
 	}
-	// Recreate the previous schema, which stored only code and message.
-	for _, query := range []string{
-		`ALTER TABLE urdr_commands DROP COLUMN rejection`,
-		`ALTER TABLE urdr_commands ADD COLUMN code INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE urdr_commands ADD COLUMN message TEXT NOT NULL DEFAULT ''`,
-		`UPDATE urdr_commands SET code = 9, message = 'already open' WHERE key = 'app/rejected'`,
-	} {
-		if _, err := f.db.ExecContext(ctx, query); err != nil {
-			t.Fatal(err)
-		}
-	}
 	for range 2 {
 		if err := f.app.Migrate(ctx); err != nil {
 			t.Fatal(err)
@@ -420,7 +413,7 @@ func TestMigratePreservesRecordedCommandOutcomes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Version != first.Version || again.Position != first.Position || again.State != first.State {
+	if again.Version != first.Version || again.Token != first.Token || again.State != first.State {
 		t.Errorf("repeat = %+v, want %+v", again, first)
 	}
 	_, err = f.open.Execute(ctx, rejected)

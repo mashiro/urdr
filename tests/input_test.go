@@ -38,7 +38,7 @@ func TestTheHandlerGetsWhatLoadLoaded(t *testing.T) {
 		func(ctx context.Context, cmd *testv1.LimitedDepositRequest) (limit, error) {
 			loads.Add(1)
 			return limit{Max: 10}, nil
-		}, depositUpTo, urdr.WithCommandID((*testv1.LimitedDepositRequest).GetCommandId))
+		}, depositUpTo, urdr.WithCommandID((*testv1.LimitedDepositRequest).GetCommandId, (*testv1.LimitedDepositRequest).SetCommandId))
 
 	res, err := deposit.Execute(ctx, limitedReq("1", 7))
 	if err != nil {
@@ -107,7 +107,7 @@ func TestALoadFailureIsUnavailableAndNotRecorded(t *testing.T) {
 				return limit{}, errors.New("the limit service is down")
 			}
 			return limit{Max: 10}, nil
-		}, depositUpTo, urdr.WithCommandID((*testv1.LimitedDepositRequest).GetCommandId))
+		}, depositUpTo, urdr.WithCommandID((*testv1.LimitedDepositRequest).GetCommandId, (*testv1.LimitedDepositRequest).SetCommandId))
 
 	_, err := deposit.Execute(ctx, withID(limitedReq("1", 7), "k1"))
 	wantCode(t, err, connect.CodeUnavailable)
@@ -137,7 +137,7 @@ func TestALoadConnectErrorIsADecision(t *testing.T) {
 		func(ctx context.Context, cmd *testv1.LimitedDepositRequest) (limit, error) {
 			loads.Add(1)
 			return limit{}, connect.NewError(connect.CodeNotFound, "no such customer")
-		}, depositUpTo, urdr.WithCommandID((*testv1.LimitedDepositRequest).GetCommandId))
+		}, depositUpTo, urdr.WithCommandID((*testv1.LimitedDepositRequest).GetCommandId, (*testv1.LimitedDepositRequest).SetCommandId))
 
 	for range 2 {
 		_, err := deposit.Execute(ctx, withID(limitedReq("1", 7), "k1"))

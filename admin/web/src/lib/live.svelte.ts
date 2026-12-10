@@ -113,25 +113,24 @@ export function byHealth(a: Progress, b: Progress): number {
 	return health(a) - health(b) || (a.behind < b.behind ? 1 : a.behind > b.behind ? -1 : 0) || a.name.localeCompare(b.name);
 }
 
-// partitions are the progress of a reactor's partitions, named
-// "<reactor>#<partition>/<partitions>" when it runs in more than one.
+// partitions returns the progress entries belonging to a reactor (its
+// aggregate entry, or per-worker entries if present).
 export function partitions(reactors: Progress[] | undefined, name: string): Progress[] {
 	return (reactors ?? []).filter((p) => p.name === name || p.name.startsWith(`${name}#`));
 }
 
-// reactorOf is the reactor a partition's progress is of.
+// reactorOf is the reactor a progress entry is of.
 export function reactorOf(p: Progress): string {
 	const i = p.name.lastIndexOf('#');
 	return i < 0 ? p.name : p.name.slice(0, i);
 }
 
-// done is how much of the events a projection or reactor partition passed,
-// in percent: its position against its position and the events it has not
-// passed.
+// done is how much of the events a projection or reactor passed, in percent:
+// its total events passed against those passed and behind.
 export function done(p: Progress): number {
-	const all = p.position + p.behind;
+	const all = p.totalEvents + p.behind;
 	if (all === 0n) return 100;
-	return Number((p.position * 10000n) / all) / 100;
+	return Number((p.totalEvents * 10000n) / all) / 100;
 }
 
 // Health is how the application's background work is: "ok" when all of it

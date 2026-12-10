@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -14,6 +13,7 @@ import (
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/store"
 )
 
 // awaitRequest waits until the request finished or expired.
@@ -66,10 +66,10 @@ func TestARequestRunsInTheProcessRunningTheProjection(t *testing.T) {
 	client := urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
 
 	last := deposits(t, f, 1, 2)
-	if err := otherLedger.Await(ctx, last.Position); err != nil {
+	if err := otherLedger.Await(ctx, last.Token); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.db.ExecContext(ctx, `DELETE FROM ledger`); err != nil {
+	if _, err := f.db.Exec(ctx, `DELETE FROM ledger`); err != nil {
 		t.Fatal(err)
 	}
 	res, err := client.RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "ledger"}.Build())
@@ -77,7 +77,7 @@ func TestARequestRunsInTheProcessRunningTheProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantSucceeded(t, client, res.GetRequestId())
-	if err := otherLedger.Await(ctx, last.Position); err != nil {
+	if err := otherLedger.Await(ctx, last.Token); err != nil {
 		t.Fatal(err)
 	}
 	if got := ledgerRows(t, f.db); got != 2 {
@@ -152,7 +152,7 @@ func TestARequestNoProcessRunsCanBeCanceled(t *testing.T) {
 	wantCode(t, err, connect.CodeNotFound)
 	_, err = client.RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "fixed"}.Build())
 	wantCode(t, err, connect.CodeFailedPrecondition)
-	_, err = client.RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{Name: "ledger", Position: 1}.Build())
+	_, err = client.RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{Name: "ledger", EventKey: "0:1"}.Build())
 	wantCode(t, err, connect.CodeNotFound)
 	_, err = client.GetRequest(ctx, urdrv1.GetRequestRequest_builder{Id: 1 << 40}.Build())
 	wantCode(t, err, connect.CodeNotFound)
@@ -163,10 +163,10 @@ func TestAnInlineProjectionIsRebuiltByAnyProcessRunning(t *testing.T) {
 	ctx := awaitCtx(t)
 	f := newFixture(t)
 	rebuilt := make(chan struct{}, 1)
-	urdr.On(urdr.NewInline(f.app, "totals", urdr.WithReset(func(context.Context, *sql.Tx) error {
+	urdr.On(urdr.NewInline(f.app, "totals", urdr.WithReset(func(context.Context, store.Tx) error {
 		rebuilt <- struct{}{}
 		return nil
-	})), f.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
+	})), f.accounts, func(context.Context, store.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
 	f.migrate(t)
 	run(t, f.app, urdr.Only())
 	client := adminClient(t, f)
@@ -187,7 +187,7 @@ func TestARetryWhoseHandlerFindsNothingFails(t *testing.T) {
 	ctx := awaitCtx(t)
 	f := newFixture(t)
 	ledger := urdr.NewBackground(f.app, "ledger")
-	urdr.On(ledger, f.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.On(ledger, f.accounts, func(context.Context, store.Tx, urdr.Envelope[*testv1.AccountEvent]) error {
 		return connect.Errorf(connect.CodeNotFound, "no such row")
 	})
 	f.migrate(t)
@@ -198,7 +198,7 @@ func TestARetryWhoseHandlerFindsNothingFails(t *testing.T) {
 	if err := ledger.SkipFailed(ctx); err != nil {
 		t.Fatal(err)
 	}
-	retried, err := client.RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{Name: "ledger", Position: res.Position}.Build())
+	retried, err := client.RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{Name: "ledger", EventKey: res.Token}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,10 +233,10 @@ func TestResumesAndSkipsAreInTheRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "the projection stops again", func() bool { return ledger.Err() != nil })
-	if _, err := client.SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: "ledger", Position: thirteen.Position}.Build()); err != nil {
+	if _, err := client.SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: "ledger", EventKey: thirteen.Token}.Build()); err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.Await(ctx, last.Position); err != nil {
+	if err := ledger.Await(ctx, last.Token); err != nil {
 		t.Fatal(err)
 	}
 	_, err := client.ResumeProjection(ctx, urdrv1.ResumeProjectionRequest_builder{Name: "ledger"}.Build())
@@ -251,9 +251,9 @@ func TestResumesAndSkipsAreInTheRequests(t *testing.T) {
 		t.Fatalf("requests = %v, want the skip and the resume", rs)
 	}
 	for i, kind := range []urdrv1.RequestKind{urdrv1.RequestKind_REQUEST_KIND_SKIP_FAILED, urdrv1.RequestKind_REQUEST_KIND_RESUME} {
-		if r := rs[i]; r.GetKind() != kind || r.GetPosition() != thirteen.Position || r.GetActor() != "ops" ||
+		if r := rs[i]; r.GetKind() != kind || r.GetEventKey() != localToken(thirteen.Token) || r.GetActor() != "ops" ||
 			r.GetState() != urdrv1.RequestState_REQUEST_STATE_SUCCEEDED || r.GetFinishedAt() == nil {
-			t.Errorf("request %d = %v, want a %v of the event at %d by ops, succeeded", i, r, kind, thirteen.Position)
+			t.Errorf("request %d = %v, want a %v of the event at %s by ops, succeeded", i, r, kind, thirteen.Token)
 		}
 	}
 	if open, err := client.ListRequests(ctx, urdrv1.ListRequestsRequest_builder{Open: true}.Build()); err != nil || len(open.GetRequests()) != 0 {

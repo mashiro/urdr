@@ -15,6 +15,8 @@
 //	VUS       the concurrency levels, comma-separated (1,8,32)
 //	DURATION  how long each level runs, in seconds or minutes (20s)
 //	ITEMS     the items added to a cart before the next one (10)
+//	COMMAND_IDS  1 to send a command id with each command, as a client that
+//	             retries safely does; the server then records each outcome
 
 import http from "k6/http";
 import { check } from "k6";
@@ -23,6 +25,7 @@ const baseURL = __ENV.BASE_URL || "http://127.0.0.1:8080";
 const levels = (__ENV.VUS || "1,8,32").split(",").map(Number);
 const duration = __ENV.DURATION || "20s";
 const items = Number(__ENV.ITEMS || 10);
+const commandIDs = __ENV.COMMAND_IDS === "1";
 const ops = ["CreateCart", "AddItem", "GetCart", "GetTotals"];
 
 // seconds parses a duration such as 20s or 2m.
@@ -39,7 +42,7 @@ const gracefulStop = 5;
 // stopped. The empty thresholds make k6 keep each operation's metrics at
 // each level for the summary.
 const scenarios = {};
-const thresholds = { checks: ["rate>0.99"] };
+const thresholds = { checks: ["rate==1"] };
 levels.forEach((vus, i) => {
   const name = `vus_${vus}`;
   scenarios[name] = {
@@ -68,6 +71,9 @@ const params = {
 // call calls one of CartService's methods and returns the response, or
 // null when the call failed its check.
 function call(op, req, ok) {
+  if (commandIDs && (op === "CreateCart" || op === "AddItem")) {
+    req.commandId = `${__VU}-${__ITER}-${op}-${Date.now()}`;
+  }
   const res = http.post(`${baseURL}/cart.v1.CartService/${op}`, JSON.stringify(req), {
     ...params,
     tags: { op },
@@ -92,10 +98,10 @@ export default function () {
   const result = call("AddItem", { cartId: cart, sku, quantity: 1 });
   if (result === null) return;
   added++;
-  // The inline projection is written with the event, so it includes it at
-  // once; GetTotals waits for the background projection to reach it.
+  // The inline view is written with the event, so it includes it at
+  // once; GetTotals waits for the background view to reach the token.
   call("GetCart", { cartId: cart }, (b) => Object.values(b.lines || {}).reduce((a, q) => a + q, 0) === added);
-  call("GetTotals", { cartId: cart, after: result.position }, (b) => (b.items || 0) === added);
+  call("GetTotals", { cartId: cart, after: result.token }, (b) => (b.items || 0) === added);
 }
 
 // handleSummary prints a table of each operation at each level: requests

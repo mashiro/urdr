@@ -22,7 +22,7 @@ func TestSnapshotsLetLoadingSkipTheEventsBeforeThem(t *testing.T) {
 		}
 	}
 	var version int64
-	if err := f.db.QueryRow(`SELECT version FROM urdr_snapshots WHERE stream_id = '1'`).Scan(&version); err != nil {
+	if err := f.db.QueryRow(ctx, `SELECT version FROM urdr_snapshots WHERE stream_id = '1'`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
 	if version != 4 {
@@ -31,7 +31,7 @@ func TestSnapshotsLetLoadingSkipTheEventsBeforeThem(t *testing.T) {
 
 	// Without the events the snapshot covers, the state still comes out
 	// right: it was loaded from the snapshot.
-	if _, err := f.db.Exec(`DELETE FROM urdr_events WHERE version <= 4`); err != nil {
+	if _, err := f.db.Exec(ctx, `DELETE FROM urdr_events WHERE version <= 4`); err != nil {
 		t.Fatal(err)
 	}
 	res, err := f.deposit.Execute(ctx, depositReq("1", 1))
@@ -55,7 +55,7 @@ func TestSnapshotsOfAnotherStateVersionAreIgnored(t *testing.T) {
 		}
 	}
 	// A snapshot the new state type could not read.
-	if _, err := f.db.Exec(`UPDATE urdr_snapshots SET data = '"not an account"'`); err != nil {
+	if _, err := f.db.Exec(ctx, `UPDATE urdr_snapshots SET data = '"not an account"'`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -115,13 +115,13 @@ func TestSnapshotsUseTheEncodingTheStreamSets(t *testing.T) {
 		t.Fatal(err)
 	}
 	var data []byte
-	if err := f.db.QueryRow(`SELECT data FROM urdr_snapshots`).Scan(&data); err != nil {
+	if err := f.db.QueryRow(ctx, `SELECT data FROM urdr_snapshots`).Scan(&data); err != nil {
 		t.Fatal(err)
 	}
 	if string(data) != "balance=7" {
 		t.Errorf("snapshot = %q, want the stream's encoding", data)
 	}
-	if _, err := f.db.Exec(`DELETE FROM urdr_events`); err != nil {
+	if _, err := f.db.Exec(ctx, `DELETE FROM urdr_events`); err != nil {
 		t.Fatal(err)
 	}
 	res, err := f.deposit.Execute(ctx, depositReq("1", 1))

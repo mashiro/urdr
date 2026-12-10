@@ -302,3 +302,35 @@ func TestConcurrentCommandsOnAKeptStreamAddUp(t *testing.T) {
 		t.Errorf("balance projected = %d, the state's %d", b, res.State.Balance)
 	}
 }
+
+func TestCommandsRefreshStreamsKnownToHaveOtherWriters(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	decisions := 0
+	counted := urdr.NewCommand(f.accounts, (*testv1.NoopRequest).GetAccountId,
+		func(a Account, ctx context.Context, _ *testv1.NoopRequest) ([]*testv1.AccountEvent, error) {
+			decisions++
+			return a.Deposit(ctx, testv1.DepositRequest_builder{Amount: 1}.Build())
+		})
+	f.migrate(t)
+	other := f.anotherProcess()
+	deposit(t, f, "shared", 10)
+	deposit(t, other, "shared", 5)
+	req := testv1.NoopRequest_builder{AccountId: "shared"}.Build()
+	if _, err := counted.Execute(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	// The first conflict teaches this process that the cached stream is shared.
+	deposit(t, other, "shared", 5)
+	decisions = 0
+	res, err := counted.Execute(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decisions != 1 {
+		t.Errorf("decided %d times on a known shared stream, want once", decisions)
+	}
+	if res.Version != 5 || res.State.Balance != 22 {
+		t.Errorf("version %d balance %d, want 5 and 22", res.Version, res.State.Balance)
+	}
+}

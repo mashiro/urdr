@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -57,15 +56,19 @@ func TestAdminServiceReadsTheEventsAsJSON(t *testing.T) {
 	client := adminClient(t, f)
 	last := deposits(t, f, 1, 2, 3, 4)
 
-	got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: last.Position}.Build())
+	got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: last.Token}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e := got.GetEvent().GetEvent(); e.GetPosition() != last.Position || e.GetStreamId() != "1" || e.GetVersion() != 4 {
+	if e := got.GetEvent().GetEvent(); e.GetEventKey() != last.Token || e.GetStreamId() != "1" || e.GetVersion() != 4 {
 		t.Errorf("event = %v", got)
 	}
 	wantJSON(t, got.GetEvent(), `{"deposited": {"amount": "4"}}`, true)
-	_, err = client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: last.Position + 1}.Build())
+	k, err := store.ParseEventKey(last.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: store.EventKey{Shard: k.Shard, Seq: k.Seq + 1}.String()}.Build())
 	wantCode(t, err, connect.CodeNotFound)
 
 	for _, tt := range []struct {
@@ -105,11 +108,15 @@ func TestAdminServiceGivesNoJSONForFieldsTheUnionDoesNotHave(t *testing.T) {
 	// the deposited case with a new field 99 (= 1).
 	for _, data := range []string{"980601", "1203980601"} {
 		last := deposits(t, f, 1)
-		q := `UPDATE urdr_events SET data = '\x%s'::bytea WHERE position = %d`
-		if _, err := f.db.ExecContext(ctx, fmt.Sprintf(q, data, last.Position)); err != nil {
+		k, err := store.ParseEventKey(last.Token)
+		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: last.Position}.Build())
+		q := `UPDATE urdr_events SET data = '\x%s'::bytea WHERE shard = %d AND seq = %d`
+		if _, err := f.db.Exec(ctx, fmt.Sprintf(q, data, k.Shard, k.Seq)); err != nil {
+			t.Fatal(err)
+		}
+		got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: last.Token}.Build())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -129,7 +136,7 @@ func TestAdminServiceReadsNoEventOfADeletedStream(t *testing.T) {
 	if err := f.accounts.Delete(ctx, "1"); err != nil {
 		t.Fatal(err)
 	}
-	_, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{Position: last.Position}.Build())
+	_, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: last.Token}.Build())
 	wantCode(t, err, connect.CodeNotFound)
 }
 
@@ -156,7 +163,7 @@ func TestAdminServiceListsTheStreamsOfAType(t *testing.T) {
 	// A stream of another type, and a deleted one, are not listed.
 	other := store.Write{Stream: store.StreamRef{Type: "other", ID: "a3"}, Events: []store.NewEvent{{Case: "x", Data: []byte{}}}}
 	if _, err := f.another().Append(ctx, store.Append{Writes: []store.Write{other}},
-		func(context.Context, *sql.Tx, []store.Record) error { return nil }); err != nil {
+		func(context.Context, store.Tx, []store.Record) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.accounts.Delete(ctx, "a2"); err != nil {

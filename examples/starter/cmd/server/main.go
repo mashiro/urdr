@@ -1,6 +1,6 @@
 // Command server serves TaskService at ADDR (":8080" by default) on
-// DATABASE_URL (postgres://..., or sqlite:<path>; sqlite:tasks.db by
-// default), letting in the users of USERS ("alice:token,bob:token"), and
+// PostgreSQL at DATABASE_URL (postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable
+// by default), letting in the users of USERS ("alice:token,bob:token"), and
 // browsers from the origins of CORS_ORIGINS ("http://localhost:5173,...")
 // when it is set. It serves AdminService, with gRPC reflection and the web
 // console, at ADMIN_ADDR (127.0.0.1:9090 by default). With
@@ -29,7 +29,6 @@ import (
 	"github.com/mashiro/urdr/otel"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
-	"github.com/mashiro/urdr/store/sqlite"
 
 	"github.com/mashiro/urdr/examples/starter/gen/tasks/v1/tasksv1connect"
 	"github.com/mashiro/urdr/examples/starter/tasks"
@@ -48,7 +47,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s, closeStore, err := openStore(ctx, cmp.Or(os.Getenv("DATABASE_URL"), "sqlite:tasks.db"))
+	s, closeStore, err := openStore(ctx, cmp.Or(os.Getenv("DATABASE_URL"), "postgres://postgres:urdr@127.0.0.1:55432/postgres?sslmode=disable"))
 	if err != nil {
 		return err
 	}
@@ -118,34 +117,24 @@ func corsOrigins(s string) (opt urdr.ServeOption, err error) {
 	return urdr.CORS(origins...), nil
 }
 
-// openStore opens the adapter for the database dsn names: PostgreSQL
-// for postgres://..., or a SQLite file, created if missing, for
-// sqlite:<path>.
+// openStore opens the PostgreSQL store adapter for dsn.
 func openStore(ctx context.Context, dsn string) (store.Store, func(), error) {
-	switch {
-	case strings.HasPrefix(dsn, "postgres://"), strings.HasPrefix(dsn, "postgresql://"):
-		cfg, err := pgxpool.ParseConfig(dsn)
-		if err != nil {
-			return nil, nil, err
-		}
-		// The background work holds connections of its own (app.Run), so the
-		// pool needs more than pgxpool's default of one per CPU; the URL's
-		// pool_max_conns sets it.
-		if !strings.Contains(dsn, "pool_max_conns") {
-			cfg.MaxConns = 20
-		}
-		pool, err := pgxpool.NewWithConfig(ctx, cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		return postgres.New(pool), pool.Close, nil
-	case strings.HasPrefix(dsn, "sqlite:"):
-		s, err := sqlite.Open(strings.TrimPrefix(dsn, "sqlite:"))
-		if err != nil {
-			return nil, nil, err
-		}
-		return s, func() { _ = s.Close() }, nil
-	default:
-		return nil, nil, fmt.Errorf("DATABASE_URL %q: want postgres://... or sqlite:<path>", dsn)
+	if !strings.HasPrefix(dsn, "postgres://") && !strings.HasPrefix(dsn, "postgresql://") {
+		return nil, nil, fmt.Errorf("DATABASE_URL %q: want postgres://... (PostgreSQL)", dsn)
 	}
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, nil, err
+	}
+	// The background work holds connections of its own (app.Run), so the
+	// pool needs more than pgxpool's default of one per CPU; the URL's
+	// pool_max_conns sets it.
+	if !strings.Contains(dsn, "pool_max_conns") {
+		cfg.MaxConns = 20
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	return postgres.New(pool), pool.Close, nil
 }

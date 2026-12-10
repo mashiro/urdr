@@ -26,10 +26,8 @@
 	const reactor = $derived(live.app?.reactors.find((r) => r.name === name));
 	const ps = $derived(partitions(live.status?.reactors, name).sort(byHealth));
 	const skipped = $derived(ps.reduce((n, p) => n + p.skipped, 0));
-	// A reactor is paused as a whole: each of its partitions says so.
+	// A reactor is paused as a whole.
 	const paused = $derived(ps.some((p) => p.paused));
-	// Each partition counts every event after its position, the other
-	// partitions' too: the one furthest behind tells how many wait.
 	const waiting = $derived(ps.reduce((n, p) => (p.behind > n ? p.behind : n), 0n));
 	const types = $derived((live.app?.streamTypes ?? []).map((t) => t.name));
 
@@ -44,7 +42,7 @@
 	});
 
 	// SvelteKit keeps the page for another reactor, so the actions are new
-	// for each: a skip of the last one's partition does not show for this one.
+	// for each: a skip of the last one does not show for this one.
 	const actions = $derived.by(() => {
 		void name;
 		return { skip: new Action(), pause: new Action(), resume: new Action() };
@@ -52,16 +50,16 @@
 	const skip = $derived(actions.skip);
 	const pause = $derived(actions.pause);
 	const resume = $derived(actions.resume);
-	// The partition and event the operator was shown when they chose to
+	// The reactor and event the operator was shown when they chose to
 	// skip it, so that one it fails on since is not skipped unseen.
-	let skipping = $state<{ partition: string; position: bigint }>();
+	let skipping = $state<{ name: string; eventKey: string }>();
 
 	async function onSkip() {
 		const target = skipping;
 		if (!target) return;
-		if ((await skip.run(() => admin.skipFailedEvent({ name: target.partition, position: target.position }))) !== undefined) {
-			toast.success(`Skipped the event at position ${count(target.position)}`, {
-				description: `${target.partition} goes on with the next event.`
+		if ((await skip.run(() => admin.skipFailedEvent({ name: target.name, eventKey: target.eventKey }))) !== undefined) {
+			toast.success(`Skipped event ${target.eventKey}`, {
+				description: `${target.name} goes on with the next event.`
 			});
 			await live.refresh();
 		}
@@ -96,7 +94,7 @@
 {:else}
 	<div class="flex flex-wrap items-center gap-2">
 		<h1 class="me-1 font-mono text-2xl font-semibold">{reactor.name}</h1>
-		<Badge variant="secondary">{reactor.partitions} {reactor.partitions === 1 ? 'partition' : 'partitions'}</Badge>
+		<Badge variant="secondary">{reactor.workers} {reactor.workers === 1 ? 'worker' : 'workers'}</Badge>
 		{#if paused}<Badge variant="outline"><PauseIcon />Paused</Badge>{/if}
 		{#if skipped}
 			<a href={links.skipped(name)}><Badge variant="outline">{count(skipped)} skipped</Badge></a>
@@ -155,8 +153,8 @@
 			<RefreshCwIcon class="text-warning" />
 			<Alert.Title>
 				<span class="font-mono">{p.name}</span> is retrying
-				{#if p.failing}the event at position
-					<a class="link" href={links.event(p.failing)}>{count(p.failing)}</a>{/if}
+				{#if p.failing}event
+					<a class="link font-mono" href={links.event(p.failing)}>{p.failing}</a>{/if}
 			</Alert.Title>
 			<Alert.Description>
 				<p>
@@ -171,11 +169,11 @@
 							action="Skip"
 							variant="destructive"
 							disabled={skip.busy || skip.denied}
-							onopen={() => (skipping = { partition: p.name, position: p.failing })}
+							onopen={() => (skipping = { name: p.name, eventKey: p.failing })}
 							onconfirm={onSkip}
 						>
 							{#snippet trigger()}<SkipForwardIcon />Skip this event{/snippet}
-							{#snippet title()}Skip the event at position {count(p.failing)}?{/snippet}
+							{#snippet title()}Skip event <span class="font-mono">{p.failing}</span>?{/snippet}
 							<span class="font-mono">{p.name}</span> records it as skipped and goes on with the next event, without
 							storing what the failed reaction scheduled; the commands it sent stay sent. You can retry it later from
 							Skipped events. If it fails on another event since, nothing is skipped.
@@ -187,7 +185,7 @@
 	{/each}
 	{#if skip.error}<Failure error={skip.error} title="Skip failed" />{/if}
 
-	<Section title="Partitions">
+	<Section title="Progress">
 		{#if ps.length}
 			<ProgressTable rows={ps} />
 		{:else}

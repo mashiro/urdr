@@ -27,7 +27,7 @@ type CommandOptions struct {
 	xxx_hidden_StreamId        string                 `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3"`
 	xxx_hidden_CommandId       string                 `protobuf:"bytes,2,opt,name=command_id,json=commandId,proto3"`
 	xxx_hidden_Version         string                 `protobuf:"bytes,3,opt,name=version,proto3"`
-	xxx_hidden_Position        string                 `protobuf:"bytes,4,opt,name=position,proto3"`
+	xxx_hidden_Token           string                 `protobuf:"bytes,4,opt,name=token,proto3"`
 	xxx_hidden_Id              string                 `protobuf:"bytes,5,opt,name=id,proto3"`
 	xxx_hidden_NewId           bool                   `protobuf:"varint,6,opt,name=new_id,json=newId,proto3"`
 	xxx_hidden_ExpectedVersion string                 `protobuf:"bytes,7,opt,name=expected_version,json=expectedVersion,proto3"`
@@ -82,9 +82,9 @@ func (x *CommandOptions) GetVersion() string {
 	return ""
 }
 
-func (x *CommandOptions) GetPosition() string {
+func (x *CommandOptions) GetToken() string {
 	if x != nil {
-		return x.xxx_hidden_Position
+		return x.xxx_hidden_Token
 	}
 	return ""
 }
@@ -129,8 +129,8 @@ func (x *CommandOptions) SetVersion(v string) {
 	x.xxx_hidden_Version = v
 }
 
-func (x *CommandOptions) SetPosition(v string) {
-	x.xxx_hidden_Position = v
+func (x *CommandOptions) SetToken(v string) {
+	x.xxx_hidden_Token = v
 }
 
 func (x *CommandOptions) SetId(v string) {
@@ -156,32 +156,23 @@ type CommandOptions_builder struct {
 	StreamId string
 	// The request's field holding the command id, if it has one.
 	CommandId string
-	// The response's uint64 fields for the stream's version after the command
-	// and the position of its last event, from which Respond<Service><RPC> answers
-	// ("version" and "position" when the response has them). They must be
-	// distinct fields and cannot belong to the same oneof.
-	Version  string
-	Position string
-	// The response's string field for the stream's id, which Respond<RPC>
-	// answers with when the command made the id (urdr.WithNewID): the field
-	// named as the request's stream id field when the response has one.
+	// The response's uint64 field for the stream's version after the command
+	// ("version" when the response has one).
+	Version string
+	// The response's string field for the command's consistency token
+	// ("token" when the response has one), which read-your-writes queries
+	// pass to await background views or projections.
+	Token string
+	// The response's string field for the stream's id when the command made
+	// the id (urdr.WithNewID): defaults to the request's stream_id field name.
 	Id string
-	// Whether a request naming no stream id (an empty one) creates a stream
-	// with a new id (urdr.WithNewID with urdr.NewID).
+	// Whether an empty stream id creates a stream with a new id (urdr.WithNewID).
 	NewId bool
 	// The request's uint64 field holding the version the client expects the
-	// stream at, if it has one (urdr.WithExpectedVersion): at another version
-	// a client's command is Aborted, and a command a reaction sends or a
-	// scheduled one is rejected with FailedPrecondition; 0 sets no
-	// expectation.
+	// stream at (urdr.WithExpectedVersion); 0 sets no expectation.
 	ExpectedVersion string
 	// The request's string field naming a second stream, for a command
-	// deciding on two streams in one transaction (urdr.NewCommand2), e.g.
-	// "cart_id" for a checkout placing an order (stream_id) from a cart. With
-	// new_id, a request naming no id for either stream creates it.
-	// expected_version is the first stream's; the response's version and id
-	// are the first stream's too, and the response's string field named as
-	// this one, if it has one, gets the second stream's id.
+	// deciding on two streams in one transaction (urdr.NewCommand2).
 	SecondStreamId string
 }
 
@@ -192,7 +183,7 @@ func (b0 CommandOptions_builder) Build() *CommandOptions {
 	x.xxx_hidden_StreamId = b.StreamId
 	x.xxx_hidden_CommandId = b.CommandId
 	x.xxx_hidden_Version = b.Version
-	x.xxx_hidden_Position = b.Position
+	x.xxx_hidden_Token = b.Token
 	x.xxx_hidden_Id = b.Id
 	x.xxx_hidden_NewId = b.NewId
 	x.xxx_hidden_ExpectedVersion = b.ExpectedVersion
@@ -200,9 +191,9 @@ func (b0 CommandOptions_builder) Build() *CommandOptions {
 	return m0
 }
 
-// How protoc-gen-urdr binds a query RPC: answering from the state of a
-// stream (stream_id), or from a background projection's tables once it has
-// applied a command's event (after). It names one of the two.
+// How protoc-gen-urdr binds a query RPC: answering from a stream's state
+// (stream_id), or from a background view/projection after awaiting a
+// command's consistency token (after).
 type QueryOptions struct {
 	state               protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_StreamId string                 `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3"`
@@ -276,8 +267,8 @@ type QueryOptions_builder struct {
 	// The request's string field naming the stream whose state answers it,
 	// e.g. "cart_id" (urdr.StateQuery).
 	StreamId string
-	// The request's uint64 field holding the position to wait for, e.g.
-	// "after" (urdr.AwaitQuery).
+	// The request's string field holding the consistency token to await,
+	// e.g. "after" (urdr.AwaitQuery).
 	After string
 	// With stream_id, the response's uint64 field for the stream's version
 	// ("version" when the response has one).
@@ -347,13 +338,13 @@ var File_urdr_v1_options_proto protoreflect.FileDescriptor
 
 const file_urdr_v1_options_proto_rawDesc = "" +
 	"\n" +
-	"\x15urdr/v1/options.proto\x12\aurdr.v1\x1a google/protobuf/descriptor.proto\"\xfe\x01\n" +
+	"\x15urdr/v1/options.proto\x12\aurdr.v1\x1a google/protobuf/descriptor.proto\"\xf8\x01\n" +
 	"\x0eCommandOptions\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x02 \x01(\tR\tcommandId\x12\x18\n" +
-	"\aversion\x18\x03 \x01(\tR\aversion\x12\x1a\n" +
-	"\bposition\x18\x04 \x01(\tR\bposition\x12\x0e\n" +
+	"\aversion\x18\x03 \x01(\tR\aversion\x12\x14\n" +
+	"\x05token\x18\x04 \x01(\tR\x05token\x12\x0e\n" +
 	"\x02id\x18\x05 \x01(\tR\x02id\x12\x15\n" +
 	"\x06new_id\x18\x06 \x01(\bR\x05newId\x12)\n" +
 	"\x10expected_version\x18\a \x01(\tR\x0fexpectedVersion\x12(\n" +

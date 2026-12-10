@@ -5,13 +5,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/admin"
-	"github.com/mashiro/urdr/store/sqlite/sqlitetest"
+	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
 // get returns the response to a GET of the URL, with its body read.
@@ -211,7 +210,7 @@ func TestConsolePanicsOnAPrefixThatIsNotAPath(t *testing.T) {
 
 func TestAdminServerServesTheConsoleBesideAdminService(t *testing.T) {
 	t.Parallel()
-	app := urdr.New(sqlitetest.Open(t, filepath.Join(t.TempDir(), "urdr.db")))
+	app := urdr.New(postgrestest.Open(t))
 	srv := httptest.NewServer(app.AdminHandler(admin.Console("/")))
 	t.Cleanup(srv.Close)
 
@@ -232,7 +231,7 @@ func TestAdminServerServesTheConsoleBesideAdminService(t *testing.T) {
 
 func TestStandaloneServesTheConsole(t *testing.T) {
 	t.Parallel()
-	s := sqlitetest.Open(t, filepath.Join(t.TempDir(), "urdr.db"))
+	s := postgrestest.Open(t)
 	srv := httptest.NewServer(admin.Standalone(s))
 	t.Cleanup(srv.Close)
 	res, index := get(t, srv.URL+"/")

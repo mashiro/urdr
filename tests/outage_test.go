@@ -2,7 +2,6 @@ package urdr_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"sync"
 	"testing"
@@ -13,6 +12,7 @@ import (
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -65,7 +65,7 @@ func (s *faultyStore) Outcome(ctx context.Context, key string, retention time.Du
 	return s.Store.Outcome(ctx, key, retention)
 }
 
-func (s *faultyStore) Append(ctx context.Context, a store.Append, inline func(context.Context, *sql.Tx, []store.Record) error) ([]store.Record, error) {
+func (s *faultyStore) Append(ctx context.Context, a store.Append, inline func(context.Context, store.Tx, []store.Record) error) ([]store.Record, error) {
 	if s.fails(faultAppend) {
 		return nil, errLost
 	}
@@ -93,9 +93,9 @@ func newFaultyFixture(t *testing.T) (*fixture, *faultyStore) {
 	urdr.On(urdr.NewInline(app, "balances"), accounts, projectBalances)
 	f.app, f.accounts = app, accounts
 	f.deposit = urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
-		urdr.WithCommandID((*testv1.DepositRequest).GetCommandId))
+		urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
 	f.withdraw = urdr.NewCommand(accounts, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw,
-		urdr.WithCommandID((*testv1.WithdrawRequest).GetCommandId))
+		urdr.WithCommandID((*testv1.WithdrawRequest).GetCommandId, (*testv1.WithdrawRequest).SetCommandId))
 	f.migrate(t)
 	return f, fs
 }
@@ -122,7 +122,7 @@ func TestADatabaseFailureIsNotRecordedAsTheCommandsOutcome(t *testing.T) {
 					t.Fatalf("events = %d after the failure, want none", got)
 				}
 				var n int
-				if err := f.db.QueryRow(`SELECT count(*) FROM urdr_commands`).Scan(&n); err != nil || n != 0 {
+				if err := f.db.QueryRow(ctx, `SELECT count(*) FROM urdr_commands`).Scan(&n); err != nil || n != 0 {
 					t.Fatalf("outcomes = %d, %v; want none recorded", n, err)
 				}
 			}
@@ -209,7 +209,7 @@ func TestAnOutageInApplicationCodeIsNotRecorded(t *testing.T) {
 						return nil, c.decide
 					}
 					return depositUpTo(a, ctx, cmd, in)
-				}, urdr.WithCommandID((*testv1.LimitedDepositRequest).GetCommandId))
+				}, urdr.WithCommandID((*testv1.LimitedDepositRequest).GetCommandId, (*testv1.LimitedDepositRequest).SetCommandId))
 			f.migrate(t)
 			req := withID(limitedReq("1", 5), "k")
 
@@ -245,7 +245,7 @@ func TestAnOutageInBackgroundCommandsIsRetried(t *testing.T) {
 				return limit{}, outage
 			}
 			return limit{Max: 100}, nil
-		}, depositUpTo, urdr.WithCommandID((*testv1.LimitedDepositRequest).GetCommandId))
+		}, depositUpTo, urdr.WithCommandID((*testv1.LimitedDepositRequest).GetCommandId, (*testv1.LimitedDepositRequest).SetCommandId))
 	urdr.React(urdr.NewReactor(f.app, "copier"), f.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
 		if r.ID != "source" {
 			return nil
@@ -286,9 +286,12 @@ func TestARealDatabaseFailureLeavesTheCommandToRunAgain(t *testing.T) {
 	f := newFixture(t)
 	reached := make(chan struct{})
 	release := make(chan struct{})
-	var once sync.Once
-	urdr.On(urdr.NewInline(f.app, "gate"), f.accounts, func(context.Context, *sql.Tx, urdr.Envelope[*testv1.AccountEvent]) error {
-		once.Do(func() {
+	var cutOnce sync.Once
+	var cutConn func()
+	urdr.On(urdr.NewInline(f.app, "gate"), f.accounts, func(_ context.Context, tx store.Tx, _ urdr.Envelope[*testv1.AccountEvent]) error {
+		cutOnce.Do(func() {
+			netConn := postgres.Tx(tx).Conn().PgConn().Conn()
+			cutConn = func() { _ = netConn.Close() }
 			close(reached)
 			<-release
 		})
@@ -304,15 +307,7 @@ func TestARealDatabaseFailureLeavesTheCommandToRunAgain(t *testing.T) {
 	}()
 	<-reached
 	// Cut the connection running the command's transaction.
-	var n int
-	if err := f.db.QueryRowContext(ctx, `
-		SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
-		WHERE datname = current_database() AND state = 'idle in transaction'`).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	if n != 1 {
-		t.Fatalf("cut %d connections, want the command's", n)
-	}
+	cutConn()
 	close(release)
 	if err := <-errc; err == nil || connect.CodeOf(err) != connect.CodeInternal {
 		t.Fatalf("the command with its connection cut: %v, want Internal", err)
