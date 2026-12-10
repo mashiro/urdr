@@ -653,3 +653,16 @@ decided again on the database's events before the refusal is returned.
 The streams take a snapshot every 100 versions, so the sampled traces hold
 two stored snapshots, each one batch of BEGIN, SET, INSERT and COMMIT; that
 a stored snapshot replaces the kept events is covered by urdr's tests only.
+
+## A command that decides no events
+
+A command whose decision left a stream without an event read the stream
+from the database first when its state came from the cache, although the
+append checks the version of such a stream as it does of one it writes to.
+On a stream with inline callbacks it also kept its transaction open for
+callbacks that had no event to apply, and sent COMMIT by itself. Both are
+gone:
+
+| Database calls of a command without events, state kept | Before | After |
+| --- | --- | --- |
+| On a stream with inline callbacks, with or without a command id | 3 | 1 |

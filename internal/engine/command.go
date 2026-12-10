@@ -122,11 +122,6 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 			}
 			return decided(ctx, e, c, err)
 		}
-		if cached && slices.ContainsFunc(events, func(es []store.NewEvent) bool { return len(es) == 0 }) {
-			fresh = true
-			attempt--
-			continue
-		}
 		a := store.Append{
 			Writes:       make([]store.Write, len(c.Streams)),
 			Retention:    e.Retention,
@@ -154,7 +149,12 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 				Command:     c.Name,
 			}
 		}
+		// Without an event the inline callbacks have nothing to apply, and the
+		// append needs no transaction held open for them.
 		inline := c.Inline
+		if !slices.ContainsFunc(events, func(es []store.NewEvent) bool { return len(es) > 0 }) {
+			inline = nil
+		}
 		if c.Also != nil {
 			inline = func(ctx context.Context, tx store.Tx, records []store.Record) error {
 				if c.Inline != nil {

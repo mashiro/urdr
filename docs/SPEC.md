@@ -69,9 +69,10 @@ test, waiting until background work has caught up.
   stream, that cache entry is treated as shared: subsequent commands load
   only its tail before deciding. Eviction resets this optimization; the
   database's version check remains authoritative. A handler's error, a
-  stream left without an event, a version other than the one expected and a stream deleted since are what
+  version other than the one expected and a stream deleted since are what
   the append does not check, so they count only once decided on the
-  database's events. Nothing kept is needed by another process.
+  database's events. A stream the decision leaves without an event has its
+  version checked by the append like one it writes to. Nothing kept is needed by another process.
 - **Handlers only decide**: a handler decides events from the state and the
   command; it does not call external services. This is what makes
   re-decision safe. Side effects belong in reactors (§6).

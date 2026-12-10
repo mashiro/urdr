@@ -248,7 +248,8 @@ with few streams and many writers a command could use up its twenty attempts.
 The verdict travels in a setting for the same reason. The event statement's
 text does not depend on the number of events, so it is prepared once per
 connection. A command that decides no event still records its outcome in that
-batch. Commands on two streams keep the ordered statement-by-statement path.
+batch. A command on two streams sends its claim, stream rows and shard sequences
+with BEGIN, and its events with COMMIT.
 A reaction's step and a rejected command's outcome are each recorded by
 one statement in its own implicit transaction; the primary key decides
 between two writers.
