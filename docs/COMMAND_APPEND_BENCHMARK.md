@@ -679,6 +679,17 @@ paid that call in every command, 313 of 1,817 sampled. It no longer
 does. The load runs again for a command sent again, as the handler does,
 and the first result is returned whatever it fails with or decides then.
 
+| Database calls per command, EC simulator | Before | After |
+| --- | --- | --- |
+| AddToCart | 3.04 | 2.17 |
+| ReserveStock | 3.02 | 2.02 |
+| Checkout | 3.25 | 2.20 |
+| All commands and rounds | 2.13 | 2.02 |
+
+The run after reported two reactors one event behind and one scheduled
+command overdue when it checked, without a failure of either; four runs
+after it reported nothing. It is not explained.
+
 
 ## The state of a stream with snapshots
 
