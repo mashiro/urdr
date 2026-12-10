@@ -242,6 +242,21 @@ The simulator's customers act at random, so the two runs differ in their mix
 of commands; the counts per command are the result, and this pair says
 nothing about durations.
 
+For the durations, `BenchmarkExecute` (its commands have an inline SQL
+projection), two alternating pairs of three runs of two seconds, median of
+each run set, on a host with a load average of 8 to 10:
+
+| ms per command | Before | After |
+| --- | --- | --- |
+| `existing-stream` | 1.86, 1.59 | 1.41, 1.42 |
+| `new-stream` | 1.90, 1.71 | 1.85, 1.64 |
+| `parallel` | 0.66, 0.86 | 0.58, 1.03 |
+| `one-stream-parallel` | 3.26, 2.90 | 2.22, 5.72 |
+| `one-stream-view-parallel` | 3.17, 4.13 | 3.75, 5.19 |
+
+The commands run one after another got faster; the parallel cases moved
+more between the two runs of one side than between the sides.
+
 ## Reaction steps
 
 `RecordStep` was a transaction of its own (BEGIN, INSERT, COMMIT) and is now
