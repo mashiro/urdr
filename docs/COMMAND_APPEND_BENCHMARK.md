@@ -983,3 +983,21 @@ The command spans of that run were slower (p50 24.5 ms, and 24.2 ms in a
 second run) than those of the run before it (16.6 ms). The machine was: a
 run of the commit before these two changes, made right after, had a p50 of
 24.9 ms. Durations of runs made at different times are not compared here.
+
+## What a reaction reads
+
+Two reads of reactions were left in the EC simulator's traces, both urdr's.
+A reaction that called a step read the event's steps first: 1,015 `SELECT`
+calls beside the 2,293 statements that recorded a step, 1.44 database calls
+per step. And a reaction that asked for the state of its event's stream at
+the event's version (`StateAt(ctx, id, r.Version)`) loaded the stream,
+although its process had appended the event and kept it: 625 loads under
+625 reactions, 201 of them of streams with snapshots.
+
+The steps recorded for a round's events are now read in the round's batch
+and given to the reaction, and `StateAt` at a version is built from the
+events the process keeps when it keeps them up to there. In the simulator
+run after the change (10 customers, one minute, a fifth of the traces
+sampled): 2,817 steps at 1.00 database calls each, with no `SELECT` among
+them, and no statement directly under a reaction. The simulator reported no
+problems.
