@@ -703,7 +703,9 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   reactors, subscriptions) while leaving stored bytes immutable.
 - **Snapshots**: `stream.SnapshotEvery(n, stateVersion)` persists state
   every `n` versions so `LoadFromSnapshot` loads the latest snapshot and
-  tail events in 1 round trip. Optional `stream.SnapshotWith(marshal, unmarshal)`
+  tail events in 1 round trip, and stores a snapshot in 1 round trip. The
+  state cache keeps the latest snapshot and the events after it, so a
+  process's next command on the stream reads neither. Optional `stream.SnapshotWith(marshal, unmarshal)`
   replaces the default JSON encoding. Bump `stateVersion` whenever the
   state type, encoding, or upcaster changes.
 

@@ -267,8 +267,9 @@ func (s *Store) LoadSnapshot(ctx context.Context, stream store.StreamRef, stateV
 // the stream was deleted.
 func (s *Store) SaveSnapshot(ctx context.Context, stream store.StreamRef, stateVersion string, snap store.Snapshot) error {
 	shard := store.Shard(stream, s.shards)
-	return s.runTx(ctx, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
+	// BEGIN, the statement and COMMIT as one round trip.
+	return s.runBatchTx(ctx, func(batch *pgx.Batch) {
+		batch.Queue(`
 			INSERT INTO urdr_snapshots (shard, stream_type, stream_id, state_version, version, data, recorded_at)
 			SELECT $1, $2, $3, $4, $5, $6, now()
 			WHERE NOT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard = $1 AND stream_type = $2 AND stream_id = $3)
@@ -277,6 +278,8 @@ func (s *Store) SaveSnapshot(ctx context.Context, stream store.StreamRef, stateV
 			WHERE excluded.version > urdr_snapshots.version`,
 			shard, stream.Type, stream.ID, stateVersion, int64(snap.Version), snap.Data,
 		)
+	}, func(br pgx.BatchResults, _ int) error {
+		_, err := br.Exec()
 		return err
 	})
 }

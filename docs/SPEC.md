@@ -60,7 +60,9 @@ test, waiting until background work has caught up.
   pair(s) written and the database source identity.
 - **Events kept in memory**: a process keeps the events of the streams its
   commands used last in a bounded sharded cache, and builds a command's
-  state from them without reading the stream. They may be behind the
+  state from them without reading the stream. Of a stream with
+  `SnapshotEvery` it keeps the latest snapshot it read or stored and the
+  events after it. They may be behind the
   database when another process appended since: the append's version check
   refuses such a decision and the command is decided again on the
   database's events. Once a fresh read reveals missing events in a cached

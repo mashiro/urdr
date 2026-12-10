@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"reflect"
+	"slices"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
@@ -179,9 +180,10 @@ func (s *Stream[S, E]) foldAt(ctx context.Context, id string, upTo uint64, fresh
 		return state, 0, false, nil
 	}
 	if upTo == 0 && !fresh && s.cacheable() {
-		if events, shared, ok := s.app.cache.get(s.ref(id)); ok && !shared {
-			state, version, err := s.foldEvents(id, events)
-			return state, version, true, err
+		if kept, shared, ok := s.app.cache.get(s.ref(id)); ok && !shared {
+			if state, version, err := s.foldKept(id, kept); err == nil {
+				return state, version, true, nil
+			}
 		}
 	}
 	state, version, err = s.foldKeeping(ctx, id, upTo, true, fresh)
@@ -189,20 +191,29 @@ func (s *Stream[S, E]) foldAt(ctx context.Context, id string, upTo uint64, fresh
 }
 
 func (s *Stream[S, E]) cacheable() bool {
-	return s.app.cache != nil && s.snapshotEvery == 0
+	return s.app.cache != nil
 }
 
-func (s *Stream[S, E]) foldEvents(id string, events []cachedEvent) (S, uint64, error) {
+// foldKept folds the state the cache keeps: its snapshot, when it has one,
+// and the events after it.
+func (s *Stream[S, E]) foldKept(id string, kept cachedState) (S, uint64, error) {
 	var state S
+	if kept.base > 0 {
+		decoded, err := s.decodeState(kept.snapshot)
+		if err != nil {
+			return state, 0, err
+		}
+		state = decoded
+	}
 	ref := s.ref(id)
-	for i, ce := range events {
-		e, err := s.decode(store.Record{Stream: ref, Version: uint64(i) + 1, Data: ce.data, Decoded: ce.decoded})
+	for i, ce := range kept.events {
+		e, err := s.decode(store.Record{Stream: ref, Version: kept.base + uint64(i) + 1, Data: ce.data, Decoded: ce.decoded})
 		if err != nil {
 			return state, 0, err
 		}
 		state = state.Apply(e)
 	}
-	return state, uint64(len(events)), nil
+	return state, kept.version(), nil
 }
 
 func (s *Stream[S, E]) fold(ctx context.Context, id string, upTo uint64) (S, uint64, error) {
@@ -214,29 +225,44 @@ func (s *Stream[S, E]) foldKeeping(ctx context.Context, id string, upTo uint64, 
 	var version uint64
 	ref := s.ref(id)
 	st := s.app.engine.Store
-	if s.snapshotEvery > 0 {
+	keep = keep && upTo == 0 && s.cacheable()
+	var kept cachedState
+	var size int64
+	refreshed := false
+	if keep && !replace {
+		if cached, shared, ok := s.app.cache.get(ref); ok && shared {
+			// Shared streams refresh the cached state by loading its tail before
+			// deciding, avoiding a predictable failed append on every other process.
+			if folded, v, err := s.foldKept(id, cached); err == nil {
+				state, version, refreshed = folded, v, true
+				kept = cached
+				kept.events = slices.Clone(cached.events)
+				size = int64(len(kept.snapshot))
+				for _, event := range kept.events {
+					size += eventSize(event.data)
+				}
+			}
+		}
+	}
+	if s.snapshotEvery > 0 && !refreshed {
 		snap, ok, tail, err := st.LoadFromSnapshot(ctx, ref, s.snapshotVersion, upTo)
 		if err != nil {
 			return state, 0, err
 		}
+		from := ok
 		if ok {
-			if decoded, derr := s.decodeState(snap.Data); derr != nil {
+			decoded, derr := s.decodeState(snap.Data)
+			if derr != nil {
 				slog.WarnContext(ctx, "urdr: ignoring a snapshot that does not decode", "stream", ref, "err", derr)
-				// Fall through to full event load below.
+				from = false
 			} else {
 				state, version = decoded, snap.Version
-				for _, r := range tail {
-					e, err := s.decode(r)
-					if err != nil {
-						return state, 0, err
-					}
-					state = state.Apply(e)
-					version = r.Version
-				}
-				return state, version, nil
+				kept = cachedState{base: snap.Version, snapshot: snap.Data}
 			}
-		} else {
-			// No snapshot exists: tail already holds all events from version 1!
+		}
+		// Without a snapshot the tail holds all events from version 1; after
+		// one that does not decode, the full event load below reads them.
+		if from || !ok {
 			for _, r := range tail {
 				e, err := s.decode(r)
 				if err != nil {
@@ -244,26 +270,15 @@ func (s *Stream[S, E]) foldKeeping(ctx context.Context, id string, upTo uint64, 
 				}
 				state = state.Apply(e)
 				version = r.Version
+				if keep {
+					kept.events = append(kept.events, cachedEvent{data: r.Data, decoded: e})
+					size += eventSize(r.Data)
+				}
+			}
+			if keep && kept.version() == version && s.app.cache.fits(ref, size+int64(len(kept.snapshot))) {
+				s.app.cache.put(ref, kept, replace)
 			}
 			return state, version, nil
-		}
-	}
-	var kept []cachedEvent
-	var size int64
-	keep = keep && upTo == 0 && s.cacheable()
-	if keep && !replace {
-		if events, shared, ok := s.app.cache.get(ref); ok && shared {
-			// Shared streams refresh the cached state by loading its tail before
-			// deciding, avoiding a predictable failed append on every other process.
-			var err error
-			state, version, err = s.foldEvents(id, events)
-			if err != nil {
-				return state, 0, err
-			}
-			kept = append([]cachedEvent(nil), events...)
-			for _, event := range kept {
-				size += eventSize(event.data)
-			}
 		}
 	}
 	r := store.Range{After: version, DataOnly: true}
@@ -281,14 +296,14 @@ func (s *Stream[S, E]) foldKeeping(ctx context.Context, id string, upTo uint64, 
 		state = state.Apply(e)
 		version = rec.Version
 		if keep {
-			kept = append(kept, cachedEvent{data: rec.Data, decoded: e})
+			kept.events = append(kept.events, cachedEvent{data: rec.Data, decoded: e})
 			size += eventSize(rec.Data)
 			if !s.app.cache.fits(ref, size) {
-				keep, kept = false, nil
+				keep, kept = false, cachedState{}
 			}
 		}
 	}
-	if keep && uint64(len(kept)) == version {
+	if keep && kept.version() == version {
 		s.app.cache.put(ref, kept, replace)
 	}
 	return state, version, nil
@@ -296,7 +311,7 @@ func (s *Stream[S, E]) foldKeeping(ctx context.Context, id string, upTo uint64, 
 
 func (s *Stream[S, E]) seed(id string) {
 	if s.cacheable() {
-		s.app.cache.put(s.ref(id), nil, false)
+		s.app.cache.put(s.ref(id), cachedState{}, false)
 	}
 }
 
@@ -316,6 +331,10 @@ func (s *Stream[S, E]) snapshot(ctx context.Context, ref store.StreamRef, before
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "urdr: storing a snapshot failed", "stream", ref, "err", err)
+		return
+	}
+	if s.cacheable() {
+		s.app.cache.snapshotted(ref, version, data)
 	}
 }
 
