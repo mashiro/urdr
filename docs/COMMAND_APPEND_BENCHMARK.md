@@ -545,3 +545,13 @@ A position that moved fails the position statement, which skips the rest.
 | --- | --- | --- |
 | No statement of the reaction | 4 | 2 |
 | One timer change | 5 | 2 |
+
+The EC simulator (10 customers, one minute, 20% of the traces sampled, one
+run each on a busy machine):
+
+| | Before | After |
+| --- | --- | --- |
+| Database calls under a round's span | 3.80 | 1.05 |
+| A round, mean | 63 ms | 19 ms |
+| A command, p50 and p95 | 52 and 224 ms | 31 and 144 ms |
+| Orders placed | 193 | 259 |
