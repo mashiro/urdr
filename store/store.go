@@ -95,8 +95,9 @@ type Events interface {
 	// (ErrDuplicateCommand, as a *DuplicateCommandError when the store has
 	// the recorded outcome at hand), checks expected stream versions
 	// (ErrVersionConflict), increments shard sequence(s), inserts events,
-	// applies a.Uniques and a.Views, calls inline if non-nil, and records
-	// a.Outcome. Returns the appended records in write order.
+	// applies a.Uniques and a.Views, stores a.Snapshots, calls inline if
+	// non-nil, and records a.Outcome. Returns the appended records in write
+	// order.
 	//
 	// A store may call inline before the append is confirmed, so that what
 	// inline executes travels with the append: the records then are as they
@@ -641,13 +642,23 @@ type NewEvent struct {
 
 // Append is what a command appends atomically.
 type Append struct {
-	Writes       []Write
-	Uniques      []UniqueOp
-	Views        []ViewMutation
+	Writes  []Write
+	Uniques []UniqueOp
+	Views   []ViewMutation
+	// Snapshots are stored with the events, as SaveSnapshot stores one, or
+	// not at all.
+	Snapshots    []SnapshotWrite
 	Outcome      *Outcome
 	Retention    time.Duration
 	TraceContext string
 	Metadata     Metadata
+}
+
+// SnapshotWrite is a snapshot an append stores with its events.
+type SnapshotWrite struct {
+	Stream       StreamRef
+	StateVersion string
+	Snapshot     Snapshot
 }
 
 // Write is what a command appends to one stream.

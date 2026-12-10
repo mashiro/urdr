@@ -617,6 +617,37 @@ var eventsTests = map[string]func(*env){
 		}
 	},
 
+	// The snapshots of an append are stored with its events or not at all.
+	"AppendStoresItsSnapshots": func(e *env) {
+		with := func(a store.Append, version uint64, data string) store.Append {
+			a.Snapshots = []store.SnapshotWrite{{Stream: ref("1"), StateVersion: "v1", Snapshot: store.Snapshot{Version: version, Data: []byte(data)}}}
+			return a
+		}
+		stored := func(want string, version uint64) {
+			e.Helper()
+			snap, ok, err := e.s.LoadSnapshot(e.ctx, ref("1"), "v1", 0)
+			if err != nil || ok != (want != "") || string(snap.Data) != want || snap.Version != version {
+				e.Errorf("the snapshot is %q at version %d, %v, %v; want %q at %d", snap.Data, snap.Version, ok, err, want, version)
+			}
+		}
+		if _, err := e.s.Append(e.ctx, with(events("1", 1, 1), 2, "stale"), nil); !errors.Is(err, store.ErrVersionConflict) {
+			e.Errorf("a stale append = %v, want ErrVersionConflict", err)
+		}
+		stored("", 0)
+		if _, err := e.s.Append(e.ctx, with(events("1", 0, 2), 2, "two"), nil); err != nil {
+			e.Fatalf("Append: %v", err)
+		}
+		stored("two", 2)
+		if _, err := e.s.Append(e.ctx, with(keyed(events("1", 2, 1), "app/snap"), 3, "three"), seeRecords("snap")); err != nil {
+			e.Fatalf("Append with a command id and inline: %v", err)
+		}
+		stored("three", 3)
+		if _, err := e.s.Append(e.ctx, with(keyed(events("1", 3, 1), "app/snap"), 4, "again"), nil); !errors.Is(err, store.ErrDuplicateCommand) {
+			e.Errorf("an append with a taken command id = %v, want ErrDuplicateCommand", err)
+		}
+		stored("three", 3)
+	},
+
 	// A rejection decided on a state is recorded only while the streams are
 	// at the versions of that state.
 	"ARejectionIsRecordedForTheStateItWasDecidedOn": func(e *env) {

@@ -40,12 +40,9 @@ func TestCommandsOnAStreamWithSnapshotsKeepItsState(t *testing.T) {
 			continue
 		}
 		got := under(tr.named(name)[before])
-		// The append, with what the inline projection executed.
+		// The append, with what the inline projection executed and, at
+		// every third version, the snapshot.
 		want := []string{"batch start"}
-		if (i+1)%3 == 0 {
-			// The snapshot stored at this version, as one batch.
-			want = append(want, "batch start")
-		}
 		if !slices.Equal(got, want) {
 			t.Errorf("deposit %d ran %q, want %q: no read of the state", i+1, got, want)
 		}

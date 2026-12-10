@@ -375,21 +375,19 @@ func (s *Stream[S, E]) appended(ref store.StreamRef, records []store.Record) {
 	}
 }
 
-func (s *Stream[S, E]) snapshot(ctx context.Context, ref store.StreamRef, before, version uint64, state S) {
+// snapshot returns the snapshot to store with the events that take the
+// stream from the version before to version, in state: one whenever they
+// pass a multiple of SnapshotEvery. The append stores it with the events.
+func (s *Stream[S, E]) snapshot(ref store.StreamRef, before, version uint64, state S) []store.SnapshotWrite {
 	if s.snapshotEvery == 0 || version/s.snapshotEvery == before/s.snapshotEvery {
-		return
+		return nil
 	}
 	data, err := s.encodeState(state)
-	if err == nil {
-		err = s.app.engine.Store.SaveSnapshot(ctx, ref, s.snapshotVersion, store.Snapshot{Version: version, Data: data})
-	}
 	if err != nil {
-		slog.WarnContext(ctx, "urdr: storing a snapshot failed", "stream", ref, "err", err)
-		return
+		slog.Warn("urdr: encoding a snapshot failed", "stream", ref, "err", err)
+		return nil
 	}
-	if s.cacheable() {
-		s.app.cache.snapshotted(ref, version, data)
-	}
+	return []store.SnapshotWrite{{Stream: ref, StateVersion: s.snapshotVersion, Snapshot: store.Snapshot{Version: version, Data: data}}}
 }
 
 // HistoryPage is a page of a stream's events.

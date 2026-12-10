@@ -88,9 +88,8 @@ func NewCommand2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.
 			}
 			return append(ua, ub...), append(va, vb...), nil
 		},
-		func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state Both[A, B]) {
-			a.snapshot(ctx, refs[0], before[0], after[0], state.A)
-			b.snapshot(ctx, refs[1], before[1], after[1], state.B)
+		func(refs []store.StreamRef, before, after []uint64, state Both[A, B]) []store.SnapshotWrite {
+			return append(a.snapshot(refs[0], before[0], after[0], state.A), b.snapshot(refs[1], before[1], after[1], state.B)...)
 		},
 	)
 }

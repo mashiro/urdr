@@ -958,3 +958,23 @@ rejection on kept events is one database call, and so is a rejected command
 sent again; when another process has written the stream since, the
 statement refuses and the command reads the stream and is decided again,
 as before.
+
+## A snapshot with the append
+
+A stream with `SnapshotEvery(n)` stored its snapshot after the command
+whose events passed a multiple of n, as a batch of its own before the
+command returned: one more database call in one command of n, and a
+snapshot that a failure after the append left unstored. The snapshot now
+travels in the append's batch, behind the same gate as the events, and is
+stored with them or not at all. With a snapshot every three versions that
+is 1.00 database calls per command instead of 1.33; EC's streams take one
+every 100 versions.
+
+EC simulator after this and the rejections above (the run before is that of
+"An inline callback before the append"): 2,231 sampled commands at 1.01
+database calls each (1.03 before), ReserveStock 1.00 (1.13), Checkout 1.01
+(1.21), PayOrder 1.00 (1.31). What is left above one call is a stream's
+first read by a process (a `SELECT` before the batch), a batch sent again
+after a serialization conflict or a lost race, and the first command of a
+process, which reads the database's identity.
+

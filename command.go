@@ -42,7 +42,7 @@ type Command[S any, C proto.Message] struct {
 	load         func(ctx context.Context, cmd C) (any, error)
 	decide       func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error)
 	buildInline  func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent, next S) ([]store.UniqueOp, []store.ViewMutation, error)
-	snapshot     func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state S)
+	snapshot     func(refs []store.StreamRef, before, after []uint64, state S) []store.SnapshotWrite
 }
 
 type keptStream interface {
@@ -157,8 +157,8 @@ func NewCommandWith[S State[S, E], E, C proto.Message, I any](stream *Stream[S, 
 		func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent, next S) ([]store.UniqueOp, []store.ViewMutation, error) {
 			return stream.buildInlineOps(streams[0], versions[0], events[0], next)
 		},
-		func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state S) {
-			stream.snapshot(ctx, refs[0], before[0], after[0], state)
+		func(refs []store.StreamRef, before, after []uint64, state S) []store.SnapshotWrite {
+			return stream.snapshot(refs[0], before[0], after[0], state)
 		},
 	)
 }
@@ -214,7 +214,7 @@ func newCommand[S any, C proto.Message](
 	load func(ctx context.Context, cmd C) (any, error),
 	decide func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error),
 	buildInline func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent, next S) ([]store.UniqueOp, []store.ViewMutation, error),
-	snapshot func(ctx context.Context, refs []store.StreamRef, before, after []uint64, state S),
+	snapshot func(refs []store.StreamRef, before, after []uint64, state S) []store.SnapshotWrite,
 ) *Command[S, C] {
 	var zero C
 	msg := zero.ProtoReflect().Type()
@@ -368,6 +368,8 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 	}
 	var in any
 	var inlineFn func(context.Context, store.Tx, []store.Record) error
+	// snapshots is what the last append was to store with its events.
+	var snapshots []store.SnapshotWrite
 	if c.app.hasInlineCallbacks(refs) {
 		inlineFn = c.app.applyInline
 	}
@@ -424,8 +426,12 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 			return c.decide(ctx, state, cmd, in)
 		},
 		BuildInline: c.buildInline,
-		Inline:      inlineFn,
-		Also:        c.also(also),
+		Snapshots: func(refs []store.StreamRef, before, after []uint64, next S) []store.SnapshotWrite {
+			snapshots = c.snapshot(refs, before, after, next)
+			return snapshots
+		},
+		Inline: inlineFn,
+		Also:   c.also(also),
 	})
 	replayed, stale = res.Replayed, res.Stale
 	if err != nil {
@@ -446,8 +452,12 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 			attribute.Bool("urdr.cached", res.Cached),
 		)
 	}
-	if !res.Replayed && len(res.Before) == len(refs) {
-		c.snapshot(ctx, refs, res.Before, res.Versions, res.State)
+	// What the process keeps of a stream starts at the snapshot the
+	// append stored.
+	if !res.Replayed {
+		for _, w := range snapshots {
+			c.app.cache.snapshotted(w.Stream, w.Snapshot.Version, w.Snapshot.Data)
+		}
 	}
 	return result(res), nil
 }

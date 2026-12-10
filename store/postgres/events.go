@@ -269,20 +269,25 @@ func (s *Store) SaveSnapshot(ctx context.Context, stream store.StreamRef, stateV
 	shard := store.Shard(stream, s.shards)
 	// The statement is a transaction of its own, in one round trip.
 	return s.runBatchTx(ctx, func(batch *pgx.Batch) {
-		batch.Queue(`
-			INSERT INTO urdr_snapshots (shard, stream_type, stream_id, state_version, version, data, recorded_at)
-			SELECT $1, $2, $3, $4, $5, $6, now()
-			WHERE NOT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard = $1 AND stream_type = $2 AND stream_id = $3)
-			ON CONFLICT (shard, stream_type, stream_id, state_version)
-			DO UPDATE SET version = excluded.version, data = excluded.data, recorded_at = excluded.recorded_at
-			WHERE excluded.version > urdr_snapshots.version`,
-			shard, stream.Type, stream.ID, stateVersion, int64(snap.Version), snap.Data,
-		)
+		batch.Queue(saveSnapshotSQL(``), shard, stream.Type, stream.ID, stateVersion, int64(snap.Version), snap.Data)
 	}, func(br pgx.BatchResults, _ int) error {
 		_, err := br.Exec()
 		return err
 	})
 }
+
+// saveSnapshotSQL stores a snapshot unless a newer version is stored or the
+// stream was deleted, and only when and is true, if one is given.
+func saveSnapshotSQL(and string) string {
+	return `INSERT INTO urdr_snapshots (shard, stream_type, stream_id, state_version, version, data, recorded_at)
+ SELECT $1, $2, $3, $4, $5, $6, now()
+ WHERE NOT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard = $1 AND stream_type = $2 AND stream_id = $3)` + and + `
+ ON CONFLICT (shard, stream_type, stream_id, state_version)
+ DO UPDATE SET version = excluded.version, data = excluded.data, recorded_at = excluded.recorded_at
+ WHERE excluded.version > urdr_snapshots.version`
+}
+
+var appendSnapshotSQL = saveSnapshotSQL(` AND ` + appendGate)
 
 // Append atomically appends events across one or more streams, applies unique
 // claims, inline views, and any raw SQL inline callback, and records the
@@ -294,7 +299,7 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 	// Validate and append a single stream in one CTE, including independent
 	// view mutations when possible. Stateful callbacks use the general path.
 	if len(a.Writes) == 1 && len(a.Writes[0].Events) > 0 &&
-		a.Outcome == nil && len(a.Uniques) == 0 && inline == nil {
+		a.Outcome == nil && len(a.Uniques) == 0 && len(a.Snapshots) == 0 && inline == nil {
 		recs, err := s.appendFast(ctx, a)
 		if err == nil && len(recs) > 0 {
 			s.announce(coord.NoticeEvents)
@@ -521,6 +526,9 @@ func (s *Store) appendBatch(ctx context.Context, a store.Append, inline func(con
 		}
 		queueUniques(batch, a.Uniques, appendGate)
 		queueViews(batch, a.Views, appendGate)
+		for _, w := range a.Snapshots {
+			batch.Queue(appendSnapshotSQL, store.Shard(w.Stream, s.shards), w.Stream.Type, w.Stream.ID, w.StateVersion, int64(w.Snapshot.Version), w.Snapshot.Data)
+		}
 	}
 	// read reads the results of the statements queue queued, of which the
 	// batch has more results after.

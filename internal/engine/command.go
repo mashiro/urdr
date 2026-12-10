@@ -34,6 +34,9 @@ type Command[S any] struct {
 	// StreamViews and Unique rules) from the decided events and post-command
 	// state S so Store.Append can pipeline them in a single transaction.
 	BuildInline func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent, next S) ([]store.UniqueOp, []store.ViewMutation, error)
+	// Snapshots returns the snapshots to store with the events that take
+	// the streams from the versions before to those after, in state next.
+	Snapshots func(streams []store.StreamRef, before, after []uint64, next S) []store.SnapshotWrite
 	// Inline runs stateful inline projections (raw SQL or View Update) inside
 	// Append's transaction. Nil when there are none.
 	Inline func(ctx context.Context, tx store.Tx, records []store.Record) error
@@ -134,6 +137,9 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 			}
 			a.Uniques = uniques
 			a.Views = views
+		}
+		if c.Snapshots != nil {
+			a.Snapshots = c.Snapshots(c.Streams, versions, after, next)
 		}
 		if c.Key != "" {
 			a.Outcome = &store.Outcome{
