@@ -164,8 +164,7 @@ func Tx(tx store.Tx) pgx.Tx {
 	case *pgxTx:
 		return t.tx
 	case *inlineTx:
-		_ = t.flush(t.ctx)
-		t.direct = true
+		_ = t.Immediately(t.ctx)
 		return t.tx
 	}
 	return nil

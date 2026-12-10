@@ -213,11 +213,12 @@ in the batch, and what the callback executes through `tx.Exec` travels with
 COMMIT in a second batch: two round trips, however many statements the
 callback executes. A read through `tx` sends what was executed before it
 first, as a round trip of its own. A statement that fails is reported when
-it is sent, after the callback returned, and fails the command: with
-`AlreadyExists` for a unique violation, whichever callback executed it. The
-callback's `postgres.Tx(tx)` is a `pgx.Tx` over that open transaction; once
-a callback has taken it, each statement is a round trip, also those it
-executes through `tx` afterwards. A command on two streams sends BEGIN, its
+it is sent, after the callback returned, and fails the command, with
+`AlreadyExists` for a unique violation. The callback's `postgres.Tx(tx)` is
+a `pgx.Tx` over that open transaction; once a callback has taken it, each
+statement is a round trip, also those it executes through `tx` afterwards.
+The statements of `ExecuteWith`'s function are sent as it executes them, so
+that a failure of one is the function's and is returned as it is. A command on two streams sends BEGIN, its
 statements and COMMIT one by one, and what its callback executed as one
 batch before COMMIT. The statements
 are sent before the first answer arrives: a refused command id, a deleted
@@ -290,7 +291,8 @@ the index it reads, not the row: transactions that change different rows of
 a small table still fail each other when one of them adds an entry to that
 page, which an update does when it changes an indexed column or finds no
 room for the new version of the row on the row's page. A lower `fillfactor`
-on such a table leaves that room. The setting does not reach
+on such a table leaves room for more versions and so delays this; the
+transactions that still fail are run again. The setting does not reach
 statements outside the store's transactions, such as queries on the pool.
 
 A background projection's round sends BEGIN SERIALIZABLE with its read (the

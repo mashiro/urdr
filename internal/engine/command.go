@@ -166,6 +166,13 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 					State:    next,
 					Cached:   cached,
 				}
+				// The failure of a statement of Also is Also's, not the
+				// command's: its statements are sent as it executes them.
+				if im, ok := tx.(store.Immediate); ok {
+					if err := im.Immediately(ctx); err != nil {
+						return err
+					}
+				}
 				if err := c.Also(ctx, tx, res); err != nil {
 					return alsoError{err}
 				}

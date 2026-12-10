@@ -516,12 +516,12 @@ urdr.On(ledger, accounts, func(ctx context.Context, tx store.Tx, e urdr.Envelope
 
 - `urdr.On`, `urdr.OnEvent`, and `urdr.OnBatch` receive `store.Tx`
   (`Exec`, `Query`, `QueryRow`).
-- In an inline projection (and in `ExecuteWith`'s function) prefer
-  `tx.Exec`: what it is given is sent together with the command's commit,
-  so the statements cost no round trip of their own. `Exec` returns nil
-  there, and a statement that fails fails the command once it is sent. A
-  read through `tx` sends the statements before it first. After
-  `postgres.Tx(tx)` every statement is sent as it is executed.
+- In an inline projection prefer `tx.Exec`: what it is given is sent
+  together with the command's commit, so the statements cost no round trip
+  of their own. `Exec` returns nil there, and a statement that fails fails
+  the command once it is sent. A read through `tx` sends the statements
+  before it first. After `postgres.Tx(tx)`, and in `ExecuteWith`'s
+  function, every statement is sent as it is executed.
 - To use native `pgx/v5` APIs (`CopyFrom`, `SendBatch`, `pgx.CollectRows`),
   unwrap `postgres.Pool(app.Store())` for queries or `postgres.Tx(tx)`
   inside projection callbacks.

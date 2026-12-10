@@ -52,6 +52,14 @@ func (t *inlineTx) QueryRow(ctx context.Context, sql string, args ...any) store.
 	return t.pgxTx.QueryRow(ctx, sql, args...)
 }
 
+// Immediately sends the kept statements, and has Exec send each statement
+// as it is executed from then on.
+func (t *inlineTx) Immediately(ctx context.Context) error {
+	err := t.flush(ctx)
+	t.direct = true
+	return err
+}
+
 // run runs the callback. A statement of it that was sent and failed is the
 // callback's failure, whatever the callback returned.
 func (t *inlineTx) run(callback func() error) error {

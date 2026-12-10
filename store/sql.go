@@ -21,6 +21,13 @@ type Rows interface {
 	Close()
 }
 
+// Immediate is a Tx that keeps what Exec is given. Immediately sends what it
+// kept, and from then on Exec sends each statement and returns its failure:
+// for a caller that must tell the failure of its own statement from others'.
+type Immediate interface {
+	Immediately(ctx context.Context) error
+}
+
 // Writer takes the statements a reaction records together with its progress.
 // It reads nothing: the statements, the progress and the commit may reach
 // the database in one round trip, so Exec may report a statement's failure
@@ -35,7 +42,8 @@ type Writer interface {
 //
 // In a command's transaction a store may keep what Exec is given and send
 // it later, with the next read or with the commit: Exec then returns nil,
-// and a statement that fails fails the command when it is sent.
+// and a statement that fails fails the command when it is sent. Such a Tx
+// is an Immediate.
 type Tx interface {
 	Exec(ctx context.Context, sql string, args ...any) error
 	Query(ctx context.Context, sql string, args ...any) (Rows, error)

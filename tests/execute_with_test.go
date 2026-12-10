@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"connectrpc.com/connect/v2"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
@@ -145,5 +146,32 @@ func TestExecuteWithSeesTheIDsTheCommandMade(t *testing.T) {
 	}
 	if id == "" || id != res.ID {
 		t.Errorf("also saw id %q, want the one the command made, %q", id, res.ID)
+	}
+}
+
+// A statement of the function that fails is the function's failure, as it
+// is returned: it is not the command's decision, and nothing is recorded
+// under the command id.
+func TestAFailedStatementOfExecuteWithsFunctionIsNotTheCommandsOutcome(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	f.migrate(t, `CREATE TABLE receipts (account_id text PRIMARY KEY, token text NOT NULL)`)
+	calls := 0
+	if _, err := f.deposit.ExecuteWith(ctx, withID(depositReq("1", 10), "d1"), receipt(&calls)); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.deposit.ExecuteWith(ctx, withID(depositReq("1", 5), "d2"), receipt(&calls))
+	var taken *pgconn.PgError
+	if !errors.As(err, &taken) || taken.Code != "23505" || connect.CodeOf(err) == connect.CodeAlreadyExists {
+		t.Fatalf("ExecuteWith whose function took a taken key = %v, want the unique violation as the function returned it", err)
+	}
+	if _, err := f.db.Exec(ctx, `DELETE FROM receipts`); err != nil {
+		t.Fatal(err)
+	}
+	calls = 0
+	res, err := f.deposit.ExecuteWith(ctx, withID(depositReq("1", 5), "d2"), receipt(&calls))
+	if err != nil || calls != 1 || res.State.Balance != 15 {
+		t.Fatalf("the command sent again = %v, the function ran %d times, balance %d; want it to run once with 15", err, calls, res.State.Balance)
 	}
 }

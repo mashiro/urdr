@@ -173,8 +173,14 @@ func (s *Store) GetViewsTx(ctx context.Context, tx store.Tx, view string, versio
 	if len(keys) == 0 {
 		return map[string][]byte{}, nil
 	}
-	ptx := Tx(tx)
-	if ptx == nil {
+	var ptx pgx.Tx
+	if kept, ok := tx.(*inlineTx); ok {
+		// Not through Tx: the writes that follow the read are kept too.
+		if err := kept.flush(ctx); err != nil {
+			return nil, err
+		}
+		ptx = kept.tx
+	} else if ptx = Tx(tx); ptx == nil {
 		return nil, errors.New("postgres: GetViewsTx requires a postgres transaction")
 	}
 	tbl := viewTableName(view, version)
