@@ -65,9 +65,25 @@ type Result[S any] struct {
 }
 
 // CommandOption configures a command.
-type CommandOption[C proto.Message] func(*commandOptions[C])
+//
+// An application writes an option of its own as a generic function that
+// applies urdr's options, and passes it by name: the function takes its
+// command type from the command it configures.
+//
+//	func signedIn[C proto.Message](o *urdr.CommandOptions[C]) {
+//		urdr.WithAuthorization(func(ctx context.Context, _ C) *connect.Error { ... })(o)
+//	}
+//
+//	pay := orderv1.NewOrderServicePayCommand(orders, Order.Pay, signedIn)
+//
+// An option that needs state is a generic method, passed as a method value
+// (staff.only).
+type CommandOption[C proto.Message] func(*CommandOptions[C])
 
-type commandOptions[C proto.Message] struct {
+// CommandOptions is what the options of a command of C configure. Its
+// fields are urdr's: an application names the type only to write an option
+// of its own (see CommandOption).
+type CommandOptions[C proto.Message] struct {
 	commandID    func(C) string
 	setCommandID func(C, string)
 	authorize    func(context.Context, C) *connect.Error
@@ -82,7 +98,7 @@ func WithCommandID[C proto.Message](field func(C) string, set func(C, string)) C
 	if field == nil || set == nil {
 		panic("urdr: command id needs a getter and setter")
 	}
-	return func(o *commandOptions[C]) { o.commandID = field; o.setCommandID = set }
+	return func(o *CommandOptions[C]) { o.commandID = field; o.setCommandID = set }
 }
 
 // WithAuthorization checks caller permissions before executing the command.
@@ -90,12 +106,12 @@ func WithAuthorization[C proto.Message](check func(context.Context, C) *connect.
 	if check == nil {
 		panic("urdr: WithAuthorization requires a check")
 	}
-	return func(o *commandOptions[C]) { o.authorize = check }
+	return func(o *CommandOptions[C]) { o.authorize = check }
 }
 
 // WithNewID generates a new stream id when the request leaves it empty.
 func WithNewID[C proto.Message](newID func() string) CommandOption[C] {
-	return func(o *commandOptions[C]) { o.newID = newID }
+	return func(o *CommandOptions[C]) { o.newID = newID }
 }
 
 // WithExpectedVersion enforces client-supplied optimistic concurrency.
@@ -103,7 +119,7 @@ func WithExpectedVersion[C proto.Message](field func(C) uint64) CommandOption[C]
 	if field == nil {
 		panic("urdr: WithExpectedVersion requires a field")
 	}
-	return func(o *commandOptions[C]) { o.expected = field }
+	return func(o *CommandOptions[C]) { o.expected = field }
 }
 
 // NewID returns a time-sortable UUIDv7 stream identifier.
@@ -201,7 +217,7 @@ func newCommand[S any, C proto.Message](
 	var zero C
 	msg := zero.ProtoReflect().Type()
 	app.register("binding " + string(msg.Descriptor().FullName()))
-	var o commandOptions[C]
+	var o CommandOptions[C]
 	for _, opt := range opts {
 		opt(&o)
 	}
@@ -483,6 +499,27 @@ func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Resul
 		return res, ce, nil
 	}
 	return res, nil, err
+}
+
+// SendAccepted is Send for a reaction that expects the command to be accepted.
+// A rejection is recorded under the id the reaction gives the command, so
+// sending again gets it again: SendAccepted returns it as a Skip error, which
+// still carries the *connect.Error, and the reactor gives up on the event. Use
+// Send to act on a rejection instead.
+func (c *Command[S, C]) SendAccepted(ctx context.Context, cause Cause, cmd C) error {
+	_, rejected, err := c.Send(ctx, cause, cmd)
+	return accepted(c.name, rejected, err)
+}
+
+// accepted returns the rejection of the named command as a Skip error.
+func accepted(name string, rejected *connect.Error, err error) error {
+	if err != nil {
+		return err
+	}
+	if rejected != nil {
+		return Skip(fmt.Errorf("urdr: %s was rejected: %w", name, rejected))
+	}
+	return nil
 }
 
 func (c *Command[S, C]) sendInTest(ctx context.Context, test *testReaction, cmd C) (res Result[S], rejected *connect.Error, err error) {
