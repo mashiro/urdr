@@ -597,7 +597,10 @@ it is, and not the command's recorded outcome.
 A test with eight writers that each update their own row of a table of
 eight rows in the callback rolled back more often with the statements kept
 (in 12 of 15 runs, 1 to 5 of 400 appends) than sent one by one (2 of 15
-runs), which is not explained. The conflict itself is: a scan of an index
+runs), which is not explained: both ways made as many updates that added
+an index entry (12 to 18 of 400, and none when no other test ran beside
+it), and only with the statements kept did they end in rollbacks. The
+conflict itself is: a scan of an index
 locks the page of the index, and an update that finds no room on its row's
 page adds an entry to it. With room for every version of the rows the test
 rolls back nothing (15 of 15 runs). In the EC simulator the errors for
