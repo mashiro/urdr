@@ -193,9 +193,19 @@ The call count and the span and 1 VU latencies are the result; the throughput
 at 8 and 32 VUs shows no difference that this measurement can separate from
 the host. In those runs the throughput at 8 VUs fell and the `GetTotals` p50
 rose in run order (750, 613, 653, 544 req/s; 6.3, 7.4, 7.1, 8.4 ms; before,
-after, before, after) as the load average rose. A later run of the changed
-code on a quieter host reached 834 req/s with a `GetTotals` p50 of 6.3 ms, so
-the trend followed the host, not the change. The contention benchmarks (`one-stream-parallel`,
+after, before, after) as the load average rose. One later run of the changed
+code reached 834 req/s with a `GetTotals` p50 of 6.3 ms, matching the best
+figures before the change, so no cost is shown. The run before the change
+paired with it was discarded: it made the same 4.3 calls per command with the
+same share of rollbacks, but every statement took about three times as long
+(96 req/s), so the host was disturbed.
+
+`mise run crash` on the commit before these changes and on the changed code,
+back to back, passed both times: 5,669 and 7,296 commands sent in the 50
+rounds, and afterwards the commands sent again and the mailer's backlog took
+71 and 87 seconds, about 80 and 84 commands per second.
+
+The contention benchmarks (`one-stream-parallel`,
 `one-stream-view-parallel`, two alternating pairs of three runs) stayed within
 their run-to-run spread, 2.2 to 2.6 ms per operation before and after.
 
