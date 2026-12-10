@@ -208,6 +208,17 @@ func (s *Stream[S, E]) foldAt(ctx context.Context, id string, upTo uint64, fresh
 	if upTo == noVersion {
 		return state, 0, false, nil
 	}
+	if upTo > 0 && s.cacheable() {
+		// The state at a version, for a command sent again: the events up to
+		// a version do not change, so those the process keeps serve even when
+		// the stream has more by now.
+		if kept, _, ok := s.app.cache.get(s.ref(id)); ok && kept.base <= upTo && upTo <= kept.version() {
+			kept.events = kept.events[:upTo-kept.base]
+			if state, version, err := s.foldKept(id, kept); err == nil {
+				return state, version, true, nil
+			}
+		}
+	}
 	if upTo == 0 && !fresh && s.cacheable() {
 		kept, shared, ok := s.app.cache.get(s.ref(id))
 		if ok && !shared {

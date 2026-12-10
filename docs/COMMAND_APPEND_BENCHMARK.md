@@ -655,20 +655,23 @@ batch, ROLLBACK, the outcome, the state), and three on a stream without, or
 when it decides no events, because a batch whose claim was refused wrote
 nothing and its COMMIT passes. At 24 of 1,697 commands that is 0.03 calls
 per command more, against the one call every other command with an id
-saves. The crash test shows it: it sends every command of its rounds again, one
-after another, on a stream with inline callbacks, and that loop took 270 of
-the 293 seconds of a run with 23,787 commands, 11 ms for each. The rounds
-decided 15,815 to 23,787 commands from run to run, so the test's duration,
-90 to 153 seconds before the change and 178 to 293 after, follows the
-number of commands and what sending one again costs.
+saves. The crash test sends every command of its rounds again, one after another,
+on a stream with inline callbacks, and that loop took 270 of the 293 seconds
+of a run with 23,787 commands, 11 ms for each. The calls were not what
+took the time: with one call fewer (the outcome, below) a run of 23,345
+commands still took 287 seconds. The read of the state at the outcome's
+version was, which loaded the stream's events up to that version every
+time. The state at a version is now folded from the events the process
+keeps when they reach it, and a run of 25,706 commands took 110 seconds.
 In the EC simulator the PlaceOrder commands sent again, which decide no
 events, went from four calls with a server ERROR each (10 sampled) to three
 without one (6 sampled).
 
 The batch also returns the outcome recorded under a taken id, read by a
 statement that looks for the row only when the claim was refused, so the
-command sent again needs no read of its outcome: two calls on a stream
-without inline callbacks (the batch and the state), three with them.
+command sent again needs no read of its outcome, and with the state from
+the events kept it is one call on a stream without inline callbacks, the
+batch, and two with them, the batch and ROLLBACK.
 
 A command with a load function read first all the same, so that the load
 would not run for a command sent again: AddToCart, ReserveStock and Checkout

@@ -51,9 +51,9 @@ func TestACommandWithAnIdDoesNotReadItsOutcomeFirst(t *testing.T) {
 	before = len(tr.named(name))
 	again, err := tr.deposit.Execute(ctx, withID(depositReq("1", 5), "d1"))
 	// The stream has an inline callback, so COMMIT did not travel with the
-	// refused claim: the transaction is rolled back, and then the state at
-	// the version of the outcome, which the refusal carried, is read.
-	if got, want := under(tr.named(name)[before]), []string{"batch start", "ROLLBACK", "SELECT"}; !slices.Equal(got, want) {
+	// refused claim: the transaction is rolled back. The refusal carried
+	// the outcome, and the state at its version is of the events kept.
+	if got, want := under(tr.named(name)[before]), []string{"batch start", "ROLLBACK"}; !slices.Equal(got, want) {
 		t.Errorf("the command sent again ran %q, want %q", got, want)
 	}
 	if err != nil || again.Token != first.Token || again.Version != first.Version {
@@ -98,7 +98,8 @@ func TestARepeatedCommandWhoseHandlerFailsGetsItsFirstResult(t *testing.T) {
 // A command sent again on a stream without inline callbacks commits
 // nothing with its refused claim, in the one round trip of its batch,
 // instead of failing and rolling back. The batch returns the outcome
-// recorded under the id; then the state at its version is read.
+// recorded under the id, and the state at its version is of the events
+// the process keeps: one round trip, also after later events.
 func TestACommandSentAgainCommitsNothingWithItsRefusedClaim(t *testing.T) {
 	t.Parallel()
 	tr := newTracedOn(t, sqlTraced)
@@ -119,7 +120,7 @@ func TestACommandSentAgainCommitsNothingWithItsRefusedClaim(t *testing.T) {
 	const name = "urdr.command urdrtest.v1.LimitedDepositRequest"
 	// Once before the one that is looked at, for the statements not yet
 	// prepared on the connection.
-	for _, want := range [][]string{nil, {"batch start", "SELECT"}} {
+	for _, want := range [][]string{nil, {"batch start"}} {
 		before := len(tr.named(name))
 		again, err := deposit.Execute(ctx, req(1, "d1"))
 		if err != nil || again.Token != first.Token || again.Version != 3 || again.State.Balance != 3 {
@@ -138,6 +139,16 @@ func TestACommandSentAgainCommitsNothingWithItsRefusedClaim(t *testing.T) {
 	}
 	if res, err := deposit.Execute(ctx, req(1, "")); err != nil || res.Version != 4 {
 		t.Errorf("the next deposit = %+v, %v; want version 4: the commands sent again appended nothing", res, err)
+	}
+	// After a later event the command sent again still gets the state at
+	// its version, from the events kept.
+	before := len(tr.named(name))
+	again, err := deposit.Execute(ctx, req(1, "d1"))
+	if err != nil || again.Version != 3 || again.State.Balance != 3 {
+		t.Errorf("the command sent again after a later event = %+v, %v; want version 3 and a balance of 3", again, err)
+	}
+	if got, want := statementsUnder(tr, tr.named(name)[before]), []string{"batch start"}; !slices.Equal(got, want) {
+		t.Errorf("the command sent again after a later event ran %q, want %q", got, want)
 	}
 }
 

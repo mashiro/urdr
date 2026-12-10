@@ -72,8 +72,9 @@ test, waiting until background work has caught up.
   version other than the one expected and a stream deleted since are what
   the append does not check, so they count only once decided on the
   database's events. A stream the decision leaves without an event has its
-  version checked by the append like one it writes to. Nothing kept is
-  needed by another process.
+  version checked by the append like one it writes to. The state at the
+  version of a command sent again is built from the events kept when they
+  reach that version. Nothing kept is needed by another process.
 - **Streams taken for new**: a command that read eight streams in a row and
   found each without events decides on the next stream the process does not
   keep as on a new one, without reading it. The state counts as kept state:
