@@ -195,8 +195,13 @@ the host. The contention benchmarks (`one-stream-parallel`,
 `one-stream-view-parallel`, two alternating pairs of three runs) stayed within
 their run-to-run spread, 2.2 to 2.6 ms per operation before and after.
 
-The EC example is not affected: each of its services has an inline SQL
-projection, so its commands keep BEGIN, the batch, the callback and COMMIT.
+In the EC example it depends on the service. Four simulator runs (10
+customers, one minute, 20% of the traces sampled) counted the calls under each
+`urdr.command` span: the commands of the notifications, fulfillment and
+payments services, which have no inline callback, sent no BEGIN and no COMMIT
+and made 2 to 3 database calls, while the commands of the services with an inline SQL projection
+(analytics, catalog, cart, inventory, orders, identity) keep BEGIN, the
+batch, the callback and COMMIT and made 5 to 8.
 
 ## Reaction steps
 

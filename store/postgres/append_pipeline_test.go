@@ -984,8 +984,10 @@ func TestRejectIsOneDatabaseCall(t *testing.T) {
 	if err := s.Reject(ctx, again, time.Hour); !errors.Is(err, store.ErrDuplicateCommand) {
 		t.Fatalf("rejection within the retention = %v, want ErrDuplicateCommand", err)
 	}
-	time.Sleep(20 * time.Millisecond)
-	if err := s.Reject(ctx, again, 10*time.Millisecond); err != nil {
+	if _, err := s.Pool().Exec(ctx, `UPDATE urdr_commands SET recorded_at = now() - interval '2 hours' WHERE key = 'k'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reject(ctx, again, time.Hour); err != nil {
 		t.Fatalf("rejection after the retention: %v", err)
 	}
 	if got, _, _ := s.Outcome(ctx, "k", 0); string(got.Rejection) != "other" {
