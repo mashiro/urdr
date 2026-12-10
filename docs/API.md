@@ -560,7 +560,8 @@ read the actor with `urdr.ActorFrom(ctx)`.
   `urdr.AwaitQuery(view, (*Req).GetAfter, handler)`.
 - **Raw SQL queries**: read via `postgres.Pool(app.Store())`. Wrap
   background SQL projection queries with `urdr.AwaitQuery(proj, (*Req).GetAfter, handler)`
-  (both `*urdr.Background` and `*urdr.View[V]` implement `urdr.Awaiter`).
+  (`*urdr.Background`, `*urdr.View[V]` and `*urdr.Reactor` implement
+  `urdr.Awaiter`).
 - **Keyset pagination (`Paginate`)**: for custom SQL lists,
   `urdr.Paginate(ctx, token, size, fetch, keyFn, urdr.WithPageSize(def, max))`
   returns `urdr.Page[T]` with `Items` and `Next`.
@@ -630,6 +631,25 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
     skips the first failing shard).
   - `reactor.Skipped(ctx)` and `reactor.Retry(ctx, key)` inspect and
     re-run skipped events.
+- **Answering after a reaction**: `reactor.Await(ctx, token)` waits until
+  the reactor has handled the events named in a command's token (its
+  reaction returned, or the event was skipped or given up on), so a handler
+  can run a command, await the reactor and read what the reaction did:
+
+  ```go
+  res, err := checkout.Execute(ctx, req)
+  if err != nil {
+  	return nil, err
+  }
+  if err := fulfilment.Await(ctx, res.Token); err != nil {
+  	return nil, err // ctx ended while the reaction was failing or paused
+  }
+  ```
+
+  While the reaction keeps failing or the reactor is paused, `Await` waits
+  until `ctx` ends; the reaction still happens later. `*urdr.Reactor` is a
+  `urdr.Awaiter`, so `urdr.AwaitQuery(reactor, (*Req).GetAfter, handler)`
+  answers a query after the reaction.
 
 ## 7. Other services following the events
 
@@ -767,7 +787,7 @@ app := urdr.New(s,
 | Binding a handler to a stream of another state type | compiler (`Decide[S, E, C]`, `Decide2`) |
 | Answering a two-stream RPC from a one-stream command | compiler (`*Command[Both[A, B], C]`) |
 | Querying a view index with the wrong value type (e.g. `intIndex.Eq("foo")`) | compiler (`Index[V, T]`) |
-| Passing an inline `*StreamView` or `*Inline` to `urdr.AwaitQuery` | compiler (`Awaiter` implemented only by `*View[V]` and `*Background`) |
+| Passing an inline `*StreamView` or `*Inline` to `urdr.AwaitQuery` | compiler (`Awaiter` implemented only by `*View[V]`, `*Background` and `*Reactor`) |
 | Reading a `StreamView` or `View` into the wrong protobuf type | compiler (`*StreamView[S, E, V]`, `*View[V]`) |
 | Using an admin option on `app.Serve` or a serve option on `AdminServer` | compiler (`ServeOption`, `AdminOption`) |
 | Sending or scheduling a command without a `Cause` | compiler (`Cause`) |

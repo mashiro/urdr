@@ -263,6 +263,26 @@ func (r *Reactor) Err() error {
 	return errors.Join(errs...)
 }
 
+// Await waits until the reactor has handled every event named in token: its
+// reaction returned, or the event was skipped or given up on. While a
+// reaction keeps failing or the reactor is paused, Await waits until ctx
+// ends. A handler that answers after a step of a process awaits the reactor
+// with the token of its command; what the reaction did is then there to read.
+func (r *Reactor) Await(ctx context.Context, token string) error {
+	if token == "" {
+		return nil
+	}
+	err := r.app.engine.Await(ctx, r.name, token, func() error { return nil })
+	switch {
+	case err == nil || errors.Is(err, ctx.Err()) || connect.CodeOf(err) == connect.CodeInvalidArgument:
+		return err
+	case errors.Is(err, store.ErrUnknownPosition):
+		return connect.Errorf(connect.CodeInvalidArgument, "no event for token %q", token)
+	default:
+		return engine.Failure(err)
+	}
+}
+
 func (r *Reactor) asFollower() Follower {
 	if r.relay != nil {
 		return r.relay

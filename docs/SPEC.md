@@ -214,6 +214,11 @@ for standard CQRS views while keeping full PostgreSQL SQL when needed:
   name, taking effect across all processes and shards. Pausing forgets
   recorded failures and refuses skips while paused; resuming continues
   from each shard's recorded sequence.
+- **Awaiting a reactor**: `Reactor.Await(ctx, token)` returns once the
+  reactor has passed every event of the token on this database, whether its
+  reaction succeeded or the event was skipped. It is a wait, not a
+  guarantee of success: a failing or paused reaction keeps it waiting until
+  the context ends.
 - **A new reactor** starts at `seq = 0` on every shard unless registered
   `WithNewEventsOnly`, in which case `Migrate` (or first `Run`) seeds each
   shard's cursor to the current `urdr_shards.seq`.

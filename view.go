@@ -1047,8 +1047,9 @@ type bgViewRunner interface {
 	skipFailed(ctx context.Context, key store.EventKey, actor string) error
 }
 
-// Awaiter is implemented by background Views (*View[V]) and background SQL
-// projections (*Background) for read-your-writes queries.
+// Awaiter is implemented by background Views (*View[V]), background SQL
+// projections (*Background) and reactors (*Reactor) for queries that read
+// what a command's events led to.
 type Awaiter interface {
 	Await(ctx context.Context, token string) error
 }
