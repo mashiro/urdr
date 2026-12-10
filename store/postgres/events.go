@@ -922,16 +922,24 @@ func (s *Store) Delete(ctx context.Context, stream store.StreamRef, followers []
 	})
 }
 
-// Reject records a rejected command outcome under o.Key.
+// Reject records a rejected command outcome under o.Key, in one statement:
+// the key decides between two writers, and only a record older than the
+// retention gives way.
 func (s *Store) Reject(ctx context.Context, o store.Outcome, retention time.Duration) error {
-	return s.runTx(ctx, func(tx pgx.Tx) error {
-		if claimed, err := claimOutcomeTx(ctx, tx, o.Key, retention); err != nil {
-			return err
-		} else if !claimed {
-			return store.ErrDuplicateCommand
-		}
-		return upsertOutcomeTx(ctx, tx, o)
-	})
+	var key string
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO urdr_commands (key, stream_type, stream_id, second_type, second_id,
+			 version, second_ver, command, rejection, request_hash, token, recorded_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now())
+		ON CONFLICT (key) DO UPDATE SET stream_type = EXCLUDED.stream_type, stream_id = EXCLUDED.stream_id, second_type = EXCLUDED.second_type, second_id = EXCLUDED.second_id, version = EXCLUDED.version, second_ver = EXCLUDED.second_ver, command = EXCLUDED.command, token = EXCLUDED.token, rejection = EXCLUDED.rejection, recorded_at = EXCLUDED.recorded_at, request_hash = EXCLUDED.request_hash
+		WHERE $12::timestamptz IS NOT NULL AND urdr_commands.recorded_at < $12
+		RETURNING key`,
+		append(outcomeArgs(o), o.Token, outcomeCutoff(retention))...,
+	).Scan(&key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return store.ErrDuplicateCommand
+	}
+	return err
 }
 
 // Outcome returns the recorded outcome for key within retention.

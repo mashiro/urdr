@@ -950,3 +950,45 @@ func TestRecordStepIsOneDatabaseCall(t *testing.T) {
 		t.Fatalf("steps = %+v, %v; want two", steps, err)
 	}
 }
+
+// A rejection is recorded by one statement: its key decides between two
+// writers, and an expired record gives way.
+func TestRejectIsOneDatabaseCall(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, calls := tracedStore(t)
+	ref := store.StreamRef{Type: "cart", ID: "1"}
+	o := store.Outcome{Key: "k", Command: "x.v1.Do", RequestHash: []byte("h"), Rejection: []byte("no"),
+		Streams: []store.StreamVersion{{Stream: ref}}}
+	calls.calls.Store(0)
+	if err := s.Reject(ctx, o, 0); err != nil {
+		t.Fatal(err)
+	}
+	if n := calls.calls.Load(); n != 1 {
+		t.Errorf("recording a rejection used %d database calls, want 1", n)
+	}
+	again := o
+	again.Rejection = []byte("other")
+	calls.calls.Store(0)
+	if err := s.Reject(ctx, again, 0); !errors.Is(err, store.ErrDuplicateCommand) {
+		t.Fatalf("second rejection = %v, want ErrDuplicateCommand", err)
+	}
+	if n := calls.calls.Load(); n != 1 {
+		t.Errorf("a duplicate rejection used %d database calls, want 1", n)
+	}
+	got, ok, err := s.Outcome(ctx, "k", 0)
+	if err != nil || !ok || string(got.Rejection) != "no" || got.Command != "x.v1.Do" || got.Streams[0].Stream != ref || string(got.RequestHash) != "h" {
+		t.Fatalf("outcome = %+v, %v, %v; want the first rejection", got, ok, err)
+	}
+	// Within the retention the record stands; past it the key is free again.
+	if err := s.Reject(ctx, again, time.Hour); !errors.Is(err, store.ErrDuplicateCommand) {
+		t.Fatalf("rejection within the retention = %v, want ErrDuplicateCommand", err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if err := s.Reject(ctx, again, 10*time.Millisecond); err != nil {
+		t.Fatalf("rejection after the retention: %v", err)
+	}
+	if got, _, _ := s.Outcome(ctx, "k", 0); string(got.Rejection) != "other" {
+		t.Errorf("outcome after the retention = %q, want the new rejection", got.Rejection)
+	}
+}

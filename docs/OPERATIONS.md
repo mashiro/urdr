@@ -231,8 +231,9 @@ take a predicate lock on the whole stream table. The event statement's
 text does not depend on the number of events, so it is prepared once per
 connection. A command that decides no event still records its outcome in that
 batch. Commands on two streams keep the ordered statement-by-statement path.
-A reaction's step is recorded by one statement in its own implicit
-transaction; its primary key decides between two writers.
+A reaction's step and a rejected command's outcome are each recorded by
+one statement in its own implicit transaction; the primary key decides
+between two writers.
 Both paths claim new stream rows by primary key before appending their events,
 instead of reading absent stream keys; two-stream claims follow stream type/id
 order. Zero-event commands do not create stream rows, and failed commands roll
