@@ -587,13 +587,13 @@ func TestEventsWithNoHandlerAreNotTraced(t *testing.T) {
 	urdr.React(urdr.NewReactor(tr.app, "mailer"), tr.accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
-		reacted = append(reacted, r.Key.String())
+		reacted = append(reacted, r.Key().String())
 		return nil
 	})
 	urdr.On(urdr.NewBackground(tr.app, "seen"), tr.accounts, func(_ context.Context, _ store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
-		projected = append(projected, e.Key.String())
+		projected = append(projected, e.Key().String())
 		return nil
 	})
 	tr.migrate(t)

@@ -66,8 +66,14 @@ func TestAppendWithViewsBoundsDatabaseCallsAndRollsBack(t *testing.T) {
 	}
 	first := records[0]
 	a.Views[0].Upserts[0].Data = []byte("stale")
+	calls.calls.Store(0)
 	if _, err := s.Append(ctx, a, nil); !errors.Is(err, store.ErrVersionConflict) {
 		t.Fatalf("stale append: %v", err)
+	}
+	// The batch has no BEGIN: PostgreSQL rolls back what a statement of it
+	// fails, and no ROLLBACK follows.
+	if got := calls.calls.Load(); got != 1 {
+		t.Errorf("a refused append used %d database calls, want its 1 batch", got)
 	}
 	data, ok, err := s.GetView(ctx, "summary", 1, "1")
 	if err != nil || !ok || string(data) != "first" {

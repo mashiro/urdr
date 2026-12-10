@@ -676,7 +676,7 @@ func Project[S State[S, E], E, V proto.Message](
 		if err != nil {
 			return err
 		}
-		return fn(ctx, w, envelope(r, ev))
+		return fn(ctx, w, envelopeIn(ctx, r, ev))
 	})
 }
 

@@ -164,7 +164,10 @@ func Tx(tx store.Tx) pgx.Tx {
 	case *pgxTx:
 		return t.tx
 	case *inlineTx:
-		_ = t.Immediately(t.ctx)
+		if err := t.Immediately(t.ctx); t.tx == nil {
+			// The append could not be sent: no transaction is open.
+			return failedTx{err}
+		}
 		return t.tx
 	}
 	return nil
@@ -244,6 +247,14 @@ const (
 	indexScansSQL = "SET LOCAL enable_seqscan = off"
 )
 
+// A batch without BEGIN sets the same: the isolation level before its first
+// query, and the setting for its transaction alone. SET TRANSACTION and SET
+// LOCAL warn outside a transaction block, which the batch's is not.
+const (
+	batchIsolationSQL  = "SET transaction_isolation TO 'serializable'"
+	batchIndexScansSQL = "SELECT set_config('enable_seqscan', 'off', true)"
+)
+
 // runTx executes fn inside a PostgreSQL SERIALIZABLE transaction,
 // automatically retrying SQLSTATE 40001 serialization conflicts with jittered
 // exponential backoff.
@@ -275,40 +286,44 @@ func (s *Store) runObservedTx(ctx context.Context, fn func(tx pgx.Tx) error, fin
 }
 
 // runBatchTx runs the statements queue queues as one SERIALIZABLE transaction
-// in a single round trip: BEGIN, the statements and COMMIT are sent together,
-// and read reads the results of the given number of statements. It retries
-// serialization conflicts like runTx. A failed statement skips COMMIT; a
-// statement that must stop the commit has to fail. BEGIN names SERIALIZABLE
-// itself, whatever the session's default. A statement not yet prepared on the
-// connection costs one more round trip, once.
+// in a single round trip, and read reads the results of the given number of
+// statements. It retries serialization conflicts like runTx. The batch has
+// neither BEGIN nor COMMIT: PostgreSQL runs the statements sent together as
+// one transaction, commits it after the last, and rolls it back itself when
+// one fails, so that a refused batch costs no ROLLBACK. A statement that must
+// stop the commit has to fail. The batch names SERIALIZABLE itself, whatever
+// the session's default. A statement not yet prepared on the connection costs
+// one more round trip, once.
 func (s *Store) runBatchTx(ctx context.Context, queue func(*pgx.Batch), read func(br pgx.BatchResults, statements int) error) error {
-	return retryTx(ctx, func() error {
-		conn, err := s.pool.Acquire(ctx)
-		if err != nil {
-			return err
-		}
-		defer conn.Release()
-		defer rollbackUnlessIdle(ctx, conn)
-		var batch pgx.Batch
-		batch.Queue(beginSQL)
-		batch.Queue(indexScansSQL)
-		queue(&batch)
-		statements := batch.Len() - 2
-		batch.Queue("COMMIT")
-		br := conn.SendBatch(ctx, &batch)
-		for range 2 {
-			if _, err := br.Exec(); err != nil {
-				_ = br.Close()
-				return err
-			}
-		}
-		if err := read(br, statements); err != nil {
+	return retryTx(ctx, func() error { return s.batchTx(ctx, queue, read) })
+}
+
+// batchTx is one attempt of runBatchTx.
+func (s *Store) batchTx(ctx context.Context, queue func(*pgx.Batch), read func(br pgx.BatchResults, statements int) error) error {
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	defer rollbackUnlessIdle(ctx, conn)
+	var batch pgx.Batch
+	batch.Queue(batchIsolationSQL)
+	batch.Queue(batchIndexScansSQL)
+	queue(&batch)
+	br := conn.SendBatch(ctx, &batch)
+	for range 2 {
+		if _, err := br.Exec(); err != nil {
 			_ = br.Close()
 			return err
 		}
-		// Close reads COMMIT's result: nothing escapes before it is confirmed.
-		return br.Close()
-	})
+	}
+	if err := read(br, batch.Len()-2); err != nil {
+		_ = br.Close()
+		return err
+	}
+	// Close reads the commit's result: nothing escapes before it is
+	// confirmed.
+	return br.Close()
 }
 
 // runBegunTx runs a SERIALIZABLE transaction whose BEGIN travels with its
@@ -340,6 +355,22 @@ func (s *Store) begunTx(ctx context.Context, queue func(*pgx.Batch), read func(b
 	}
 	defer conn.Release()
 	defer rollbackUnlessIdle(ctx, conn)
+	if err := begin(ctx, conn, queue, read); err != nil {
+		return err
+	}
+	tx := &begunTx{conn: conn.Conn()}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if tx.committed {
+		return nil
+	}
+	return tx.Commit(ctx)
+}
+
+// begin opens a SERIALIZABLE transaction on conn with the statements queue
+// queues, in one round trip, and read reads their results.
+func begin(ctx context.Context, conn *pgxpool.Conn, queue func(*pgx.Batch), read func(br pgx.BatchResults, statements int) error) error {
 	var batch pgx.Batch
 	batch.Queue(beginSQL)
 	batch.Queue(indexScansSQL)
@@ -355,17 +386,7 @@ func (s *Store) begunTx(ctx context.Context, queue func(*pgx.Batch), read func(b
 		_ = br.Close()
 		return err
 	}
-	if err := br.Close(); err != nil {
-		return err
-	}
-	tx := &begunTx{conn: conn.Conn()}
-	if err := fn(tx); err != nil {
-		return err
-	}
-	if tx.committed {
-		return nil
-	}
-	return tx.Commit(ctx)
+	return br.Close()
 }
 
 // rollbackUnlessIdle rolls back the transaction a failed statement, an error

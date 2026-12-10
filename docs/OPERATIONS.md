@@ -192,11 +192,13 @@ If you restore to a point in time before recent commits:
 
 Single-stream appends without a command outcome, unique claims, or an inline
 callback combine event writes and independent single-row view upserts or deletes
-in one SQL statement. BEGIN SERIALIZABLE, that statement, and COMMIT travel in
-one pgx batch. View mutations are conditional on a successful append, and no
-success or notification is returned before the commit result has been read.
-A failed batch is drained and its aborted transaction rolled back before its
-connection returns to the pool. Successful batches need no cleanup query.
+in one SQL statement. That statement travels in one pgx batch that names
+SERIALIZABLE and has neither BEGIN nor COMMIT: PostgreSQL runs the statements
+of such a batch as one transaction, commits it after the last, and rolls it
+back itself when one fails. View mutations are conditional on a successful
+append, and no success or notification is returned before the commit result
+has been read. A failed batch is drained before its connection returns to the
+pool, and needs no ROLLBACK; neither does a successful one.
 Repeated mutations of one view table and multi-row upserts use the ordered
 transaction path. A new prepared statement can require additional protocol
 synchronization; one batch is not a promise of one network round trip for an
@@ -204,16 +206,31 @@ entire command, which may also load state or check an outcome.
 Every other append (a command id, unique claims, an inline callback, or two
 streams) sends its command-id claim, stream validation, shard sequences, stream
 rows, events, unique claims, precomputed view writes and outcome as one pgx
-batch. Without an inline callback, BEGIN SERIALIZABLE and COMMIT travel in that
-batch too, so the append is one round trip. A command has an inline callback
+batch, which is its own transaction like the one above: the append is one
+round trip, and a refused one (a stale version, a command id that is taken)
+costs no ROLLBACK. A command has an inline callback
 when an inline SQL projection or inline `View` handles events of its stream
 type (or it runs with `ExecuteWith`), not merely because the application
-registers one for another stream type. With one, BEGIN SERIALIZABLE travels
-in the batch, and what the callback executes through `tx.Exec` travels with
-COMMIT in a second batch: two round trips, however many statements the
-callback executes. A read through `tx` sends what was executed before it
-first, as a round trip of its own. A statement that fails is reported when
-it is sent, after the callback returned, and fails the command, with
+registers one for another stream type. The callback runs before the append
+is sent, and what it executes through `tx.Exec` travels in the same batch,
+after a statement that fails in a refused append: still one round trip,
+however many statements the callback executes, and nothing of a refused
+append's callback is executed. The callback is given the events as they
+will be stored, with the time they are recorded at, which is why that time
+is the appending process's clock and not PostgreSQL's; processes whose
+clocks differ can record a stream's later event with an earlier time. The
+events have no keys yet. A handler that asks for one (`Envelope.Key`) is
+called again in the append's transaction, once the events are stored, and
+its stream type's commands call their handlers only there from then on:
+BEGIN SERIALIZABLE travels with the append, and what the callback executes
+with COMMIT, two round trips. A read through `tx`, or `postgres.Tx(tx)`,
+sends the append at that moment, with BEGIN SERIALIZABLE, and the callback
+goes on in its transaction, each read a round trip of its own, COMMIT
+another; the callback of an append that turns out refused there runs on in
+a transaction that rolls back. A callback may therefore run more than once
+for a command, and for a command that is refused: it must act only through
+`tx`. A statement that fails is reported when it is sent, after the
+callback returned, and fails the command, with
 `AlreadyExists` for a unique violation. The callback's `postgres.Tx(tx)` is
 a `pgx.Tx` over that open transaction; once a callback has taken it, each
 statement is a round trip, also those it executes through `tx` afterwards.
@@ -283,7 +300,7 @@ not acquire a table-wide predicate lock if PostgreSQL favors a sequential scan a
 additional application processes are not additional database write capacity.
 
 Every transaction of the store sets `enable_seqscan` to `off` for itself, in
-the round trip that carries BEGIN. PostgreSQL scans a table of few rows from
+the round trip of its first statements. PostgreSQL scans a table of few rows from
 end to end even to change one row by key, and under SERIALIZABLE such a scan
 locks all of the table, so that transactions changing different rows fail
 each other with SQLSTATE 40001: urdr's own small tables (the cleanup of

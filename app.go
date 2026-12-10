@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -36,9 +37,12 @@ type App struct {
 	inlineViews  []inlineViewRunner
 	bgViews      []bgViewRunner
 	inlines      []*Inline
-	background   []*Background
-	reactors     []*Reactor
-	versioned    []versioned
+	// inlineKeys holds the stream types an inline handler of which asked
+	// for an event's key before the event had one.
+	inlineKeys sync.Map
+	background []*Background
+	reactors   []*Reactor
+	versioned  []versioned
 
 	extensions     []Extension
 	tracerProvider trace.TracerProvider
@@ -273,6 +277,31 @@ func (a *App) applyInline(ctx context.Context, tx store.Tx, records []store.Reco
 	if len(records) == 0 {
 		return nil
 	}
+	// The store calls this before the append is confirmed when it can: the
+	// records then have no sequences, and a handler that asked for an
+	// event's key has to run again once they have.
+	var unconfirmed *atomic.Bool
+	if records[0].Seq == 0 {
+		// Not again for the streams whose handlers asked before.
+		for _, r := range records {
+			if _, asked := a.inlineKeys.Load(r.Stream.Type); asked {
+				return store.ErrUnconfirmed
+			}
+		}
+		unconfirmed = new(atomic.Bool)
+		ctx = context.WithValue(ctx, unconfirmedKey{}, unconfirmed)
+	}
+	err := a.applyInlineTo(ctx, tx, records)
+	if unconfirmed != nil && unconfirmed.Load() {
+		for _, r := range records {
+			a.inlineKeys.Store(r.Stream.Type, struct{}{})
+		}
+		return store.ErrUnconfirmed
+	}
+	return err
+}
+
+func (a *App) applyInlineTo(ctx context.Context, tx store.Tx, records []store.Record) error {
 	for _, v := range a.inlineViews {
 		if err := v.applyRecords(ctx, tx, records); err != nil {
 			return err

@@ -218,8 +218,12 @@ var eventsTests = map[string]func(*env){
 			Metadata: store.Metadata{Command: "x.v1.Open", RunID: "run", Origin: store.Origin{
 				CausedBy: causedBy, CorrelationID: "corr", Actor: "alice"}},
 		}
-		var inlined []store.Record
+		var inlined, early []store.Record
 		records, err := e.s.Append(e.ctx, a, func(_ context.Context, _ store.Tx, rs []store.Record) error {
+			if rs[0].Seq == 0 {
+				early = slices.Clone(rs)
+				return store.ErrUnconfirmed
+			}
 			inlined = slices.Clone(rs)
 			return nil
 		})
@@ -249,13 +253,21 @@ var eventsTests = map[string]func(*env){
 				if r.Key() != records[i].Key() || r.Key().IsZero() {
 					e.Errorf("%s: event %d is at %v, want %v", what, i, r.Key(), records[i].Key())
 				}
-				if r.RecordedAt.Before(before) || r.RecordedAt.After(time.Now().Add(time.Minute)) {
-					e.Errorf("%s: event %d was recorded at %v, want now", what, i, r.RecordedAt)
+				if r.RecordedAt.Before(before) || r.RecordedAt.After(time.Now().Add(time.Minute)) || !r.RecordedAt.Equal(records[i].RecordedAt) {
+					e.Errorf("%s: event %d was recorded at %v, want now, at %v", what, i, r.RecordedAt, records[i].RecordedAt)
 				}
 			}
 		}
 		check("Append", records, false)
 		check("inline", inlined, false)
+		// A store may call inline before the append is confirmed, with the
+		// records as they will be but for their sequences.
+		for i, r := range early {
+			if want := inlined[i]; r.Seq != 0 || r.Stream != want.Stream || r.Version != want.Version || r.Shard != want.Shard ||
+				!r.RecordedAt.Equal(want.RecordedAt) || r.Case != want.Case || string(r.Data) != string(want.Data) || r.Metadata != want.Metadata {
+				e.Errorf("inline called early: event %d is %+v, want %+v without its sequence", i, r, want)
+			}
+		}
 		if records[0].Seq != 1 || records[1].Seq != 2 {
 			e.Errorf("seqs = %d, %d; want contiguous 1, 2", records[0].Seq, records[1].Seq)
 		}
@@ -391,6 +403,69 @@ var eventsTests = map[string]func(*env){
 		}
 		if got, err := store.Collect(e.s.Load(e.ctx, ref("1"), store.Range{})); err != nil || len(got) != 2 {
 			e.Errorf("the stream has %d events, %v; want 2", len(got), err)
+		}
+	},
+
+	// What inline executes without asking for the records' sequences is
+	// stored with the events too, and not at all for an append that is
+	// refused, whenever the store called inline.
+	"InlineOfARefusedAppendWritesNothing": func(e *env) {
+		// An inline that only writes, one that reads before it writes, and
+		// one that reads and then asks for the sequences.
+		writes := func(id int) func(context.Context, store.Tx, []store.Record) error {
+			return func(ctx context.Context, tx store.Tx, _ []store.Record) error {
+				return tx.Exec(ctx, `INSERT INTO storetest_once (id) VALUES ($1)`, id)
+			}
+		}
+		reads := func(id int) func(context.Context, store.Tx, []store.Record) error {
+			return func(ctx context.Context, tx store.Tx, rs []store.Record) error {
+				var n int
+				if err := tx.QueryRow(ctx, `SELECT count(*) FROM storetest_once WHERE id = $1`, id).Scan(&n); err != nil {
+					return err
+				}
+				return writes(id+n)(ctx, tx, rs)
+			}
+		}
+		asks := func(id int) func(context.Context, store.Tx, []store.Record) error {
+			return func(ctx context.Context, tx store.Tx, rs []store.Record) error {
+				if err := reads(id)(ctx, tx, rs); err != nil {
+					return err
+				}
+				if len(rs) > 0 && rs[0].Seq == 0 {
+					return store.ErrUnconfirmed
+				}
+				return nil
+			}
+		}
+		id, stored, version := 0, 0, uint64(0)
+		for name, inline := range map[string]func(int) func(context.Context, store.Tx, []store.Record) error{
+			"writes": writes, "reads": reads, "reads and asks for the sequences": asks,
+		} {
+			key := "k " + name
+			keyed := events("1", version, 1)
+			keyed.Outcome = &store.Outcome{Key: key, Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("1"), Version: version + 1}}}
+			id++
+			if _, err := e.s.Append(e.ctx, keyed, inline(id)); err != nil {
+				e.Fatalf("an inline that %s: Append: %v", name, err)
+			}
+			stored += id
+			id++
+			if _, err := e.s.Append(e.ctx, events("1", version, 1), inline(id)); !errors.Is(err, store.ErrVersionConflict) {
+				e.Errorf("an inline that %s: a stale append = %v, want ErrVersionConflict", name, err)
+			}
+			version++
+			again := events("1", version, 1)
+			again.Outcome = &store.Outcome{Key: key, Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("1"), Version: version + 1}}}
+			id++
+			if _, err := e.s.Append(e.ctx, again, inline(id)); !errors.Is(err, store.ErrDuplicateCommand) {
+				e.Errorf("an inline that %s: an append with a taken command id = %v, want ErrDuplicateCommand", name, err)
+			}
+			if n, sum := e.count(`SELECT count(*) FROM storetest_once`), e.count(`SELECT coalesce(sum(id), 0) FROM storetest_once`); n != int(version) || sum != stored {
+				e.Errorf("an inline that %s left %d rows whose ids add up to %d, want only those of the %d appends that were stored (%d)", name, n, sum, version, stored)
+			}
+			if got, err := store.Collect(e.s.Load(e.ctx, ref("1"), store.Range{})); err != nil || len(got) != int(version) {
+				e.Errorf("an inline that %s: the stream has %d events, %v; want %d", name, len(got), err, version)
+			}
 		}
 	},
 

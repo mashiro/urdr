@@ -92,6 +92,21 @@ test, waiting until background work has caught up.
   (another service, another database, a view, another stream's state) is
   loaded once per run of the command, before the handler, and passed to it;
   a re-decision reuses it. Loading only reads.
+- **The time of an event**: an event is recorded with the clock of the
+  process that appends it, not the database's, so that an inline projection
+  can be given the event, time included, before the database has stored it
+  and what it executes can travel with the append. The commands of one
+  process on a stream take turns, so its events' times follow their
+  versions; processes whose clocks differ can record a stream's later event
+  with an earlier time. Order is the version in a stream and the sequence
+  in a shard, never the time.
+- **Inline projections before the append**: an inline SQL projection's
+  handlers run before the command's events are appended, and what they
+  execute is sent with the append and stored with it or not at all. The
+  events have no keys yet; a handler that asks for one, or reads, runs in
+  the append's transaction instead, at the cost of the round trips that
+  takes. A handler may run more than once for an event, and for a command
+  that is refused, and acts only through its transaction.
 - **Creating a stream**: a command may name the new stream's id itself
   when the request names none, and reports it; repeated with the same
   command id, it reports the stream it created the first time.

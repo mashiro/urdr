@@ -97,6 +97,15 @@ type Events interface {
 	// (ErrVersionConflict), increments shard sequence(s), inserts events,
 	// applies a.Uniques and a.Views, calls inline if non-nil, and records
 	// a.Outcome. Returns the appended records in write order.
+	//
+	// A store may call inline before the append is confirmed, so that what
+	// inline executes travels with the append: the records then are as they
+	// will be stored but for their sequences (Seq is 0), and an inline that
+	// needs those returns ErrUnconfirmed to be called again with them.
+	// Whenever inline is called, what it executes through its Tx is stored
+	// with the events or not at all, and its reads are answered in the
+	// append's transaction. inline may be called more than once, and for an
+	// append that is refused.
 	Append(ctx context.Context, a Append, inline func(context.Context, Tx, []Record) error) ([]Record, error)
 
 	// Delete atomically deletes a stream's events, snapshots, unique claims,
@@ -662,7 +671,11 @@ type Outcome struct {
 }
 
 var (
-	ErrVersionConflict  = errors.New("urdr: the stream has moved on")
+	ErrVersionConflict = errors.New("urdr: the stream has moved on")
+	// ErrUnconfirmed is what an inline callback returns when it was called
+	// before its append is confirmed and needs the records' sequences: it is
+	// then called again, once the append is confirmed.
+	ErrUnconfirmed      = errors.New("urdr: the append is not confirmed yet")
 	ErrDuplicateCommand = errors.New("urdr: the command's key is already recorded")
 	ErrUnknownPosition  = errors.New("urdr: no event has the key")
 	ErrDeleted          = errors.New("urdr: the stream was deleted")

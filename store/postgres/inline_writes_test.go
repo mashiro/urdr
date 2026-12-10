@@ -35,7 +35,7 @@ func unkeyed(id string, expected uint64) store.Append {
 
 // What an inline callback executes travels with COMMIT: a command with a
 // callback is two round trips, however many statements the callback runs.
-func TestStatementsOfAnInlineCallbackTravelWithCommit(t *testing.T) {
+func TestStatementsOfAnInlineCallbackTravelWithTheAppend(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	s, calls := tracedStore(t)
@@ -66,8 +66,8 @@ func TestStatementsOfAnInlineCallbackTravelWithCommit(t *testing.T) {
 		if _, err := s.Append(ctx, a, write); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if n := calls.calls.Load(); n != 2 {
-			t.Errorf("%s: an append whose callback runs two statements used %d database calls, want 2", name, n)
+		if n := calls.calls.Load(); n != 1 {
+			t.Errorf("%s: an append whose callback runs two statements used %d database calls, want 1", name, n)
 		}
 		var n int
 		if err := s.Pool().QueryRow(ctx, `SELECT n FROM notes WHERE id = $1`, a.Writes[0].Stream.ID).Scan(&n); err != nil || n != 2 {
@@ -129,7 +129,8 @@ func TestAFailedInlineCallbackSendsNothing(t *testing.T) {
 	if !errors.Is(err, failed) {
 		t.Fatalf("append = %v, want the callback's error", err)
 	}
-	// The batch that begins and the ROLLBACK.
+	// The callback failed before the append was sent, and again in its
+	// transaction: the batch that begins and the ROLLBACK.
 	if n := calls.calls.Load(); n != 2 {
 		t.Errorf("a failed callback used %d database calls, want 2", n)
 	}
@@ -192,8 +193,9 @@ func TestAReadInAnInlineCallbackSeesItsStatements(t *testing.T) {
 	}
 }
 
-// A command on two streams is one round trip, like one on one stream: BEGIN,
-// the claims of its streams, its events and COMMIT. With an inline callback
+// A command on two streams is one round trip, like one on one stream: the
+// claims of its streams and its events. With an inline callback that asks
+// for the records' sequences
 // the callback's statements and COMMIT are a second.
 func TestAnAppendToTwoStreamsIsOneRoundTrip(t *testing.T) {
 	t.Parallel()
@@ -211,6 +213,9 @@ func TestAnAppendToTwoStreamsIsOneRoundTrip(t *testing.T) {
 		return ap
 	}
 	write := func(ctx context.Context, tx store.Tx, recs []store.Record) error {
+		if recs[0].Seq == 0 {
+			return store.ErrUnconfirmed
+		}
 		return tx.Exec(ctx, `INSERT INTO notes VALUES ($1, 1)`, recs[0].Key().String())
 	}
 	// Once each before counting: a statement not yet prepared on the
@@ -331,14 +336,22 @@ func TestTheOutcomeOfAnAppendToTwoStreamsNamesItsLastSequences(t *testing.T) {
 		}
 		// So does a stale stream whose row is checked after the other's was
 		// written (cart/b after cart/a), with a callback or without: the
-		// written row rolls back and the callback does not run.
-		ran := false
+		// written row rolls back, and so does what the callback executed.
+		if _, err := s.Pool().Exec(ctx, `CREATE TABLE IF NOT EXISTS refused (n int)`); err != nil {
+			t.Fatal(err)
+		}
 		for _, inline := range []func(context.Context, store.Tx, []store.Record) error{nil,
-			func(context.Context, store.Tx, []store.Record) error { ran = true; return nil }} {
+			func(ctx context.Context, tx store.Tx, _ []store.Record) error {
+				return tx.Exec(ctx, `INSERT INTO refused VALUES (1)`)
+			}} {
 			_, err = s.Append(ctx, store.Append{Writes: []store.Write{
 				{Stream: a, Expected: 2, Events: events(1)}, {Stream: b, Expected: 5, Events: events(1)}}}, inline)
-			if !errors.Is(err, store.ErrVersionConflict) || ran {
-				t.Errorf("%d shards: an append with a stale stream checked last = %v (callback ran: %v), want ErrVersionConflict", shards, err, ran)
+			var kept int
+			if qerr := s.Pool().QueryRow(ctx, `SELECT count(*) FROM refused`).Scan(&kept); qerr != nil {
+				t.Fatal(qerr)
+			}
+			if !errors.Is(err, store.ErrVersionConflict) || kept != 0 {
+				t.Errorf("%d shards: an append with a stale stream checked last = %v (rows of the callback: %d), want ErrVersionConflict and none", shards, err, kept)
 			}
 			for stream, want := range map[store.StreamRef]int{a: 3, b: 5} {
 				if got, err := store.Collect(s.Load(ctx, stream, store.Range{})); err != nil || len(got) != want {

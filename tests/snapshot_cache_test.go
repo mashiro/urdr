@@ -40,7 +40,8 @@ func TestCommandsOnAStreamWithSnapshotsKeepItsState(t *testing.T) {
 			continue
 		}
 		got := under(tr.named(name)[before])
-		want := []string{"batch start", "batch start"}
+		// The append, with what the inline projection executed.
+		want := []string{"batch start"}
 		if (i+1)%3 == 0 {
 			// The snapshot stored at this version, as one batch.
 			want = append(want, "batch start")

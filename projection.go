@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -25,16 +26,39 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// Envelope is a stored event together with its stream, version, sharded
-// EventKey, timestamp, and metadata.
+// Envelope is a stored event together with its stream, version, timestamp,
+// and metadata. Its place in the log is Key.
 type Envelope[E proto.Message] struct {
 	Type       string
 	ID         string
 	Version    uint64
-	Key        store.EventKey
 	RecordedAt time.Time
 	Metadata   Metadata
 	Event      E
+
+	key store.EventKey
+	// unconfirmed is set by Key in the handler of an inline projection that
+	// runs before its event has a key.
+	unconfirmed *atomic.Bool
+}
+
+// Key returns the event's key in the sharded log, "<shard>:<seq>".
+//
+// An inline projection's handler usually runs before the command's events
+// are appended, so that what it executes travels with them; a handler that
+// asks for the key runs in the append's transaction instead, after the
+// events have their keys, at the cost of one more round trip.
+func (e Envelope[E]) Key() store.EventKey {
+	if e.unconfirmed != nil {
+		e.unconfirmed.Store(true)
+	}
+	return e.key
+}
+
+// WithKey returns e with the given key, for a test that makes an event.
+func (e Envelope[E]) WithKey(key store.EventKey) Envelope[E] {
+	e.key, e.unconfirmed = key, nil
+	return e
 }
 
 // IdempotencyKey derives a deterministic UUID for one external side effect
@@ -48,11 +72,24 @@ func envelope[E proto.Message](r store.Record, e E) Envelope[E] {
 		Type:       r.Stream.Type,
 		ID:         r.Stream.ID,
 		Version:    r.Version,
-		Key:        r.Key(),
+		key:        r.Key(),
 		RecordedAt: r.RecordedAt,
 		Metadata:   metadataOf(r.Metadata),
 		Event:      e,
 	}
+}
+
+// unconfirmedKey is the context key of the flag an inline callback called
+// before its append is confirmed sets when a handler asks for an event's key.
+type unconfirmedKey struct{}
+
+// envelopeIn is envelope for a handler that may run before r has its key.
+func envelopeIn[E proto.Message](ctx context.Context, r store.Record, e E) Envelope[E] {
+	env := envelope(r, e)
+	if r.Seq == 0 {
+		env.unconfirmed, _ = ctx.Value(unconfirmedKey{}).(*atomic.Bool)
+	}
+	return env
 }
 
 // Projection is an Inline or Background raw SQL projection.
@@ -67,7 +104,7 @@ func On[S State[S, E], E proto.Message](p Projection, stream *Stream[S, E], fn f
 		if err != nil {
 			return err
 		}
-		return fn(ctx, tx, envelope(records[0], e))
+		return fn(ctx, tx, envelopeIn(ctx, records[0], e))
 	}})
 }
 
@@ -80,7 +117,7 @@ func OnBatch[S State[S, E], E proto.Message](p Projection, stream *Stream[S, E],
 			if err != nil {
 				return fmt.Errorf("at %s: %w", r.Key(), err)
 			}
-			es[i] = envelope(r, e)
+			es[i] = envelopeIn(ctx, r, e)
 		}
 		return fn(ctx, tx, es)
 	}})

@@ -266,3 +266,33 @@ func (closedRows) Values() ([]any, error)                       { return nil, pg
 func (closedRows) RawValues() [][]byte                          { return nil }
 func (closedRows) Conn() *pgx.Conn                              { return nil }
 func (closedRows) TypeMap() *pgtype.Map                         { return nil }
+
+// failedTx is the pgx.Tx of a transaction that could not be opened: every
+// call of it fails with err.
+type failedTx struct{ err error }
+
+func (tx failedTx) Begin(context.Context) (pgx.Tx, error) { return nil, tx.err }
+func (tx failedTx) Commit(context.Context) error          { return tx.err }
+func (tx failedTx) Rollback(context.Context) error        { return tx.err }
+func (tx failedTx) CopyFrom(context.Context, pgx.Identifier, []string, pgx.CopyFromSource) (int64, error) {
+	return 0, tx.err
+}
+func (tx failedTx) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults { return failedBatch(tx) }
+func (tx failedTx) LargeObjects() pgx.LargeObjects                         { return pgx.LargeObjects{} }
+func (tx failedTx) Prepare(context.Context, string, string) (*pgconn.StatementDescription, error) {
+	return nil, tx.err
+}
+func (tx failedTx) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, tx.err
+}
+func (tx failedTx) Query(context.Context, string, ...any) (pgx.Rows, error) { return nil, tx.err }
+func (tx failedTx) QueryRow(context.Context, string, ...any) pgx.Row        { return failedRow(tx) }
+func (tx failedTx) Conn() *pgx.Conn                                         { return nil }
+
+type failedBatch struct{ err error }
+
+func (b failedBatch) Exec() (pgconn.CommandTag, error) { return pgconn.CommandTag{}, b.err }
+func (b failedBatch) Query() (pgx.Rows, error)         { return nil, b.err }
+func (b failedBatch) QueryRow() pgx.Row                { return failedRow(b) }
+func (b failedBatch) Close() error                     { return b.err }
+func (b failedBatch) Tx() pgx.Tx                       { return nil }

@@ -520,12 +520,18 @@ urdr.On(ledger, accounts, func(ctx context.Context, tx store.Tx, e urdr.Envelope
 
 - `urdr.On`, `urdr.OnEvent`, and `urdr.OnBatch` receive `store.Tx`
   (`Exec`, `Query`, `QueryRow`).
-- In an inline projection prefer `tx.Exec`: what it is given is sent
-  together with the command's commit, so the statements cost no round trip
-  of their own. `Exec` returns nil there, and a statement that fails fails
-  the command once it is sent. A read through `tx` sends the statements
-  before it first. After `postgres.Tx(tx)`, and in `ExecuteWith`'s
-  function, every statement is sent as it is executed.
+- In an inline projection prefer `tx.Exec`: the handler runs before the
+  command's events are appended, and what it gives `Exec` is sent together
+  with them, so that the projection costs the command no round trip. `Exec`
+  returns nil there, and a statement that fails fails the command once it
+  is sent. A read through `tx` sends the append and the statements before
+  it first, and the commit becomes a round trip of its own. A handler that
+  calls `e.Key()` is run again once the events have their keys, in the
+  append's transaction, and so are its stream's handlers from then on: one
+  more round trip. After `postgres.Tx(tx)`, and in `ExecuteWith`'s
+  function, every statement is sent as it is executed. A handler can run
+  more than once for an event, and for a command that is then refused: do
+  nothing in it but through `tx`.
 - To use native `pgx/v5` APIs (`CopyFrom`, `SendBatch`, `pgx.CollectRows`),
   unwrap `postgres.Pool(app.Store())` for queries or `postgres.Tx(tx)`
   inside projection callbacks.
@@ -548,12 +554,15 @@ type Envelope[E proto.Message] struct {
 	Type       string         // stream type, e.g. "cart"
 	ID         string         // stream id, e.g. "42"
 	Version    uint64         // event version in its stream
-	Key        store.EventKey // sharded log key "<shard>:<seq>"
-	RecordedAt time.Time
+	RecordedAt time.Time      // the clock of the process that appended it
 	Metadata   Metadata
 	Event      E
 }
+
+func (e Envelope[E]) Key() store.EventKey // sharded log key "<shard>:<seq>"
 ```
+
+A test that makes an event gives it a key with `e.WithKey(key)`.
 
 `urdr.Metadata` records `Command`, `RunID`, `CausedBy` (`store.EventKey`),
 `CorrelationID`, and `Actor`. Set request context with
@@ -629,7 +638,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   commits its shard progress.
 - **Commands & timers**: `cmd.Send(ctx, r, req)` returns
   `(result, rejected, err)` with a deterministic idempotency key derived
-  from `(reactor, r.Key, ordinal)`. `cmd.SendAccepted(ctx, r, req)` returns
+  from `(reactor, r.Key(), ordinal)`. `cmd.SendAccepted(ctx, r, req)` returns
   only an error, for a reaction that expects no rejection: a rejection is
   recorded under that key and a retry would get it again, so it comes back
   as a `urdr.Skip` error carrying the `*connect.Error` and the reactor

@@ -53,7 +53,7 @@ func projectLedger(ctx context.Context, tx store.Tx, e urdr.Envelope[*testv1.Acc
 		return nil
 	}
 	return tx.Exec(ctx, `INSERT INTO ledger (event_key, account_id, version, amount, recorded_at) VALUES ($1, $2, $3, $4, $5)`,
-		e.Key.String(), e.ID, e.Version, amount, e.RecordedAt)
+		e.Key().String(), e.ID, e.Version, amount, e.RecordedAt)
 }
 
 func ledgerRows(t *testing.T, db *pgxpool.Pool) int {

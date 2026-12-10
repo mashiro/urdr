@@ -268,11 +268,11 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 			if d := e.Event.GetDeposited(); d != nil {
 				deposited += d.GetAmount()
 				if !receipts[e.IdempotencyKey("receipt")] {
-					t.Errorf("the deposit at %s was not mailed", e.Key)
-					unmailed = append(unmailed, e.Key)
+					t.Errorf("the deposit at %s was not mailed", e.Key())
+					unmailed = append(unmailed, e.Key())
 				}
 				if !notices[e.IdempotencyKey("notice")] {
-					t.Errorf("the step of the deposit at %s was not done", e.Key)
+					t.Errorf("the step of the deposit at %s was not done", e.Key())
 				}
 			}
 		}

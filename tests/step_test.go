@@ -611,10 +611,11 @@ func TestAStepIsTracedInsideItsReaction(t *testing.T) {
 }
 
 // reactorRound is the statements of the one batch that is a reactor's commit
-// transaction on store/postgres: BEGIN with its setting, the new position,
-// what the reaction writes, the failure cleanup, the pause check and COMMIT.
+// transaction on store/postgres: the isolation level and the setting, the new
+// position, what the reaction writes, the failure cleanup and the pause
+// check. PostgreSQL commits the batch, which has neither BEGIN nor COMMIT.
 func reactorRound(write ...string) []string {
-	return slices.Concat([]string{"BEGIN", "SET", "WITH"}, write, []string{"DELETE", "SELECT", "COMMIT"})
+	return slices.Concat([]string{"SET", "SELECT", "WITH"}, write, []string{"DELETE", "SELECT"})
 }
 
 // A call of a step's name made while the step's function runs in another

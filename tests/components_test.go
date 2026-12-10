@@ -46,11 +46,11 @@ func newReplica(f *fixture, name string, seen *reactionCounts, opts ...urdr.Reac
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
 	applied := urdr.NewBackground(app, "applied")
 	urdr.On(applied, accounts, func(ctx context.Context, tx store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
-		return tx.Exec(ctx, `INSERT INTO applied (event_key, process) VALUES ($1, $2)`, e.Key.String(), name)
+		return tx.Exec(ctx, `INSERT INTO applied (event_key, process) VALUES ($1, $2)`, e.Key().String(), name)
 	})
 	urdr.React(urdr.NewReactor(app, "bonus", opts...), accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
 		seen.mu.Lock()
-		seen.n[r.Key]++
+		seen.n[r.Key()]++
 		seen.mu.Unlock()
 		switch r.Event.WhichEvent() {
 		case testv1.AccountEvent_Opened_case:

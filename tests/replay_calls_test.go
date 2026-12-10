@@ -45,15 +45,16 @@ func TestACommandWithAnIdDoesNotReadItsOutcomeFirst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := under(tr.named(name)[before]), []string{"batch start", "batch start"}; !slices.Equal(got, want) {
+	if got, want := under(tr.named(name)[before]), []string{"batch start"}; !slices.Equal(got, want) {
 		t.Errorf("the command ran %q, want %q", got, want)
 	}
 	before = len(tr.named(name))
 	again, err := tr.deposit.Execute(ctx, withID(depositReq("1", 5), "d1"))
-	// The stream has an inline callback, so COMMIT did not travel with the
-	// refused claim: the transaction is rolled back. The refusal carried
-	// the outcome, and the state at its version is of the events kept.
-	if got, want := under(tr.named(name)[before]), []string{"batch start", "ROLLBACK"}; !slices.Equal(got, want) {
+	// The stream has an inline callback, whose statements traveled with
+	// the refused claim: PostgreSQL rolled the batch back itself. The
+	// refusal carried the outcome, and the state at its version is of the
+	// events kept.
+	if got, want := under(tr.named(name)[before]), []string{"batch start"}; !slices.Equal(got, want) {
 		t.Errorf("the command sent again ran %q, want %q", got, want)
 	}
 	if err != nil || again.Token != first.Token || again.Version != first.Version {
@@ -179,7 +180,7 @@ func TestACommandWithALoadFunctionDoesNotReadItsOutcomeFirst(t *testing.T) {
 			t.Fatal(err)
 		}
 		first = res
-		if got, want := statementsUnder(tr, tr.named(name)[before]), []string{"batch start", "batch start"}; id == "d1" && !slices.Equal(got, want) {
+		if got, want := statementsUnder(tr, tr.named(name)[before]), []string{"batch start"}; id == "d1" && !slices.Equal(got, want) {
 			t.Errorf("the command ran %q, want %q", got, want)
 		}
 	}

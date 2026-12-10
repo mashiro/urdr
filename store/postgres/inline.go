@@ -23,6 +23,10 @@ type inlineTx struct {
 	ctx    context.Context
 	batch  pgx.Batch
 	direct bool
+	// begin is set while the callback runs before its append is sent, and
+	// sends the append when the callback needs its transaction: for a read,
+	// or for pgx's transaction. It sets tx.
+	begin func(context.Context) error
 	// failed is the failure of a statement that was sent.
 	failed error
 }
@@ -70,8 +74,13 @@ func (t *inlineTx) run(callback func() error) error {
 	return err
 }
 
-// flush sends the kept statements.
+// flush sends the kept statements, after the append when that is not sent
+// yet.
 func (t *inlineTx) flush(ctx context.Context) error {
+	if begin := t.begin; begin != nil && t.failed == nil {
+		t.begin = nil
+		t.failed = begin(ctx)
+	}
 	if t.failed != nil || t.batch.Len() == 0 {
 		return t.failed
 	}

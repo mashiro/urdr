@@ -37,7 +37,7 @@ type reacted struct {
 func (r *reacted) react(_ context.Context, re urdr.Reaction[*testv1.AccountEvent]) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.keys = append(r.keys, re.Key)
+	r.keys = append(r.keys, re.Key())
 	return nil
 }
 

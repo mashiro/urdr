@@ -72,7 +72,7 @@ func newWelcome() welcome {
 }
 
 func accountEvent(id string, e *testv1.AccountEvent) urdr.Envelope[*testv1.AccountEvent] {
-	return urdr.Envelope[*testv1.AccountEvent]{ID: id, Version: 1, Key: store.EventKey{Shard: 0, Seq: 7}, Event: e}
+	return urdr.Envelope[*testv1.AccountEvent]{ID: id, Version: 1, Event: e}.WithKey(store.EventKey{Shard: 0, Seq: 7})
 }
 
 var opened = testv1.AccountEvent_builder{Opened: testv1.Opened_builder{Email: "a@example.com"}.Build()}.Build()

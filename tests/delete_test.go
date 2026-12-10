@@ -116,7 +116,7 @@ func TestSeveralEventsAtOnceToADeletedStreamAreRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(history.Events) != 2 || history.Events[0].Version != 1 || history.Events[1].Version != 2 ||
-		history.Events[0].Key.Shard != history.Events[1].Key.Shard || history.Events[0].Key.Seq >= history.Events[1].Key.Seq {
+		history.Events[0].Key().Shard != history.Events[1].Key().Shard || history.Events[0].Key().Seq >= history.Events[1].Key().Seq {
 		t.Errorf("history = %v, want versions 1 and 2 in order", history.Events)
 	}
 	if err := accounts.Delete(ctx, "1"); err != nil {

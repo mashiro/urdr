@@ -143,6 +143,11 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 		}
 		if c.Also != nil {
 			inline = func(ctx context.Context, tx store.Tx, records []store.Record) error {
+				// Also is given the append's result: it runs once the
+				// events have their sequences.
+				if len(records) > 0 && records[0].Seq == 0 {
+					return store.ErrUnconfirmed
+				}
 				if c.Inline != nil {
 					if err := c.Inline(ctx, tx, records); err != nil {
 						return err

@@ -27,10 +27,10 @@ func (c *dbCalls) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceB
 func (*dbCalls) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 func (*dbCalls) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
 
-// An inline SQL projection of one stream type keeps the commands of the
-// application's other stream types out of the path that waits for a callback
-// between the append and COMMIT.
-func TestAnInlineProjectionSlowsOnlyItsOwnStreams(t *testing.T) {
+// An inline SQL projection runs for the commands of its own stream types
+// alone, and costs them no database call: what its handlers execute travels
+// with the append.
+func TestAnInlineProjectionCostsItsCommandsNoDatabaseCall(t *testing.T) {
 	t.Parallel()
 	calls := &dbCalls{}
 	_, open := testStore(t, func(cfg *pgxpool.Config) { cfg.ConnConfig.Tracer = calls })
@@ -75,7 +75,7 @@ func TestAnInlineProjectionSlowsOnlyItsOwnStreams(t *testing.T) {
 	if projected.Load() != 2 {
 		t.Errorf("the projection ran %d times, want 2: once for each deposit to the account", projected.Load())
 	}
-	if without != withInline-1 {
-		t.Errorf("a command on the stream without a projection used %d database calls and one with it %d, want one fewer (COMMIT)", without, withInline)
+	if without != withInline {
+		t.Errorf("a command on the stream without a projection used %d database calls and one with it %d, want as many", without, withInline)
 	}
 }

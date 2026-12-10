@@ -207,6 +207,9 @@ func see(ctx context.Context, tx store.Writer, tag string, keys ...store.EventKe
 // seeRecords is a projection's handler that records what it is passed under tag.
 func seeRecords(tag string) func(context.Context, store.Tx, []store.Record) error {
 	return func(ctx context.Context, tx store.Tx, records []store.Record) error {
+		if records[0].Seq == 0 {
+			return store.ErrUnconfirmed
+		}
 		return see(ctx, tx, tag, eventKeys(records)...)
 	}
 }
