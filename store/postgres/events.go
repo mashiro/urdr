@@ -462,19 +462,19 @@ func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.
 
 		// 6. Run optional inline callback (raw SQL or stateful inline Views).
 		if inline != nil {
-			if err := inline(ctx, &pgxTx{tx: tx}, records); err != nil {
+			kept := &inlineTx{pgxTx: pgxTx{tx: tx}, ctx: ctx}
+			if err := kept.run(func() error { return inline(ctx, kept, records) }); err != nil {
 				return err
 			}
-		}
-
-		// 7. Complete the outcome after an inline callback. Without a callback,
-		// it was already queued with the event and view writes.
-		if inline != nil && a.Outcome != nil && a.Outcome.Key != "" {
-			o := *a.Outcome
-			o.Token = store.FormatToken(keys...)
-			if err := upsertOutcomeTx(ctx, tx, o); err != nil {
-				return err
+			// 7. Complete the outcome after an inline callback, with what the
+			// callback executed. Without a callback, it was already queued
+			// with the event and view writes.
+			if a.Outcome != nil && a.Outcome.Key != "" {
+				o := *a.Outcome
+				o.Token = store.FormatToken(keys...)
+				queueOutcome(&kept.batch, o)
 			}
+			return kept.flush(ctx)
 		}
 		return nil
 	})
@@ -687,7 +687,15 @@ func (s *Store) appendOne(ctx context.Context, a store.Append, inline func(conte
 		})
 	} else {
 		err = s.runBegunTx(ctx, queue, read, func(tx pgx.Tx) error {
-			return inline(ctx, &pgxTx{tx: tx}, records)
+			kept := &inlineTx{pgxTx: pgxTx{tx: tx}, ctx: ctx}
+			if err := kept.run(func() error { return inline(ctx, kept, records) }); err != nil {
+				return err
+			}
+			// What the callback executed travels with COMMIT.
+			if begun, ok := tx.(*begunTx); ok {
+				return begun.commitWith(ctx, kept.take(), readKept)
+			}
+			return kept.flush(ctx)
 		})
 	}
 	if err != nil {
@@ -1040,18 +1048,6 @@ func claimOutcomeTx(ctx context.Context, tx pgx.Tx, key string, retention time.D
 		return false, nil
 	}
 	return err == nil, err
-}
-
-func upsertOutcomeTx(ctx context.Context, tx pgx.Tx, o store.Outcome) error {
-	var batch pgx.Batch
-	queueOutcome(&batch, o)
-	br := tx.SendBatch(ctx, &batch)
-	_, err := br.Exec()
-	closeErr := br.Close()
-	if err != nil {
-		return err
-	}
-	return closeErr
 }
 
 // outcomeArgs returns o's columns without its token and time: key, the two

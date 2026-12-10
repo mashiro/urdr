@@ -157,9 +157,16 @@ func Pool(s store.Store) *pgxpool.Pool {
 }
 
 // Tx unwraps the underlying pgx.Tx from a store.Tx created by *postgres.Store.
+// In a command's inline callback it first sends what the callback executed
+// through tx, and from then on tx sends each statement as it is executed.
 func Tx(tx store.Tx) pgx.Tx {
-	if pt, ok := tx.(*pgxTx); ok {
-		return pt.tx
+	switch t := tx.(type) {
+	case *pgxTx:
+		return t.tx
+	case *inlineTx:
+		_ = t.flush(t.ctx)
+		t.direct = true
+		return t.tx
 	}
 	return nil
 }
@@ -355,6 +362,9 @@ func (s *Store) begunTx(ctx context.Context, queue func(*pgx.Batch), read func(b
 	tx := &begunTx{conn: conn.Conn()}
 	if err := fn(tx); err != nil {
 		return err
+	}
+	if tx.committed {
+		return nil
 	}
 	return tx.Commit(ctx)
 }

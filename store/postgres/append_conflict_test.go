@@ -177,7 +177,10 @@ func TestChangesOfDifferentRowsOfASmallTableDoNotConflict(t *testing.T) {
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `CREATE TABLE carts (cart_id TEXT PRIMARY KEY, items INT NOT NULL)`); err != nil {
+	// Room on the table's page for every version of its rows: an update that
+	// finds none adds an index entry, and the page of an index is what a scan
+	// of it locks, whichever row it looks for.
+	if _, err := pool.Exec(ctx, `CREATE TABLE carts (cart_id TEXT PRIMARY KEY, items INT NOT NULL) WITH (fillfactor = 10)`); err != nil {
 		t.Fatal(err)
 	}
 	var refs []store.StreamRef
@@ -198,7 +201,7 @@ func TestChangesOfDifferentRowsOfASmallTableDoNotConflict(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, ref := range refs {
 		wg.Go(func() {
-			for v := range uint64(50) {
+			for v := range uint64(20) {
 				_, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Expected: v, Events: []store.NewEvent{{Case: "added", Data: []byte("x")}}}}},
 					func(ctx context.Context, tx store.Tx, _ []store.Record) error {
 						return tx.Exec(ctx, `UPDATE carts SET items = items + 1 WHERE cart_id = $1`, ref.ID)
@@ -212,7 +215,7 @@ func TestChangesOfDifferentRowsOfASmallTableDoNotConflict(t *testing.T) {
 	}
 	wg.Wait()
 	if n := rb.n.Load(); n != 0 {
-		t.Errorf("400 appends that each update their own row rolled back %d times, want none", n)
+		t.Errorf("160 appends that each update their own row rolled back %d times, want none", n)
 	}
 	var setting string
 	if err := pool.QueryRow(ctx, `SHOW enable_seqscan`).Scan(&setting); err != nil || setting != "on" {
@@ -243,16 +246,19 @@ func TestCallbacksOfTheStoreRunWithoutSequentialScans(t *testing.T) {
 	}
 	events := []store.NewEvent{{Case: "added", Data: []byte("x")}}
 	a, b := store.StreamRef{Type: "cart", ID: "a"}, store.StreamRef{Type: "cart", ID: "b"}
-	for path, writes := range map[string][]store.Write{
-		"an append to one stream":  {{Stream: a, Events: events}},
-		"an append to two streams": {{Stream: a, Expected: 1, Events: events}, {Stream: b, Events: events}},
+	for _, c := range []struct {
+		path   string
+		writes []store.Write
+	}{
+		{"an append to one stream", []store.Write{{Stream: a, Events: events}}},
+		{"an append to two streams", []store.Write{{Stream: a, Expected: 1, Events: events}, {Stream: b, Events: events}}},
 	} {
-		check := setting(path)
-		_, err := s.Append(ctx, store.Append{Writes: writes}, func(ctx context.Context, tx store.Tx, _ []store.Record) error {
+		check := setting(c.path)
+		_, err := s.Append(ctx, store.Append{Writes: c.writes}, func(ctx context.Context, tx store.Tx, _ []store.Record) error {
 			return check(ctx, tx)
 		})
 		if err != nil {
-			t.Fatalf("%s: %v", path, err)
+			t.Fatalf("%s: %v", c.path, err)
 		}
 	}
 }

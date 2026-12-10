@@ -22,6 +22,41 @@ type begunTx struct {
 	conn       *pgx.Conn
 	savepoints int64
 	closed     bool
+	// committed is set by commitWith.
+	committed bool
+}
+
+// commitWith sends the statements of batch and COMMIT together, and read
+// reads the statements' results. A failed statement skips COMMIT.
+func (tx *begunTx) commitWith(ctx context.Context, batch *pgx.Batch, read func(pgx.BatchResults, []*pgx.QueuedQuery) error) error {
+	if tx.closed {
+		return pgx.ErrTxClosed
+	}
+	if batch.Len() == 0 {
+		err := tx.Commit(ctx)
+		tx.committed = err == nil
+		return err
+	}
+	statements := batch.QueuedQueries
+	batch.Queue("commit")
+	br := tx.conn.SendBatch(ctx, batch)
+	tx.closed = true
+	if err := read(br, statements); err != nil {
+		_ = br.Close()
+		return err
+	}
+	tag, err := br.Exec()
+	if cerr := br.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if tag.String() == "ROLLBACK" {
+		return pgx.ErrTxCommitRollback
+	}
+	tx.committed = true
+	return nil
 }
 
 // Begin starts a nested transaction, a savepoint.

@@ -204,6 +204,10 @@ func (s *Store) ApplyViewsTx(ctx context.Context, tx store.Tx, mutations []store
 	if len(mutations) == 0 {
 		return nil
 	}
+	if kept, ok := tx.(*inlineTx); ok && !kept.direct && kept.failed == nil {
+		queueViews(&kept.batch, mutations, "")
+		return nil
+	}
 	ptx := Tx(tx)
 	if ptx == nil {
 		return errors.New("postgres: ApplyViewsTx requires a postgres transaction")

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
@@ -1014,15 +1015,16 @@ func TestInlineCallbackRunsInTheAppendsTransaction(t *testing.T) {
 		return n
 	}
 
-	// A statement that failed aborts the transaction, even if the callback
-	// hides the error: nothing is stored and the append fails.
+	// A statement that failed fails the append, even if the callback hides
+	// the error: nothing is stored.
 	_, err := s.Append(ctx, keyedAppend("1", 0, "k1", "added"), func(ctx context.Context, tx store.Tx, _ []store.Record) error {
 		_ = tx.Exec(ctx, `INSERT INTO notes VALUES ('a')`)
 		_ = tx.Exec(ctx, `INSERT INTO missing VALUES (1)`)
 		return nil
 	})
-	if !errors.Is(err, pgx.ErrTxCommitRollback) {
-		t.Fatalf("append after a hidden failure = %v, want ErrTxCommitRollback", err)
+	var missing *pgconn.PgError
+	if !errors.As(err, &missing) || missing.Code != "42P01" {
+		t.Fatalf("append after a hidden failure = %v, want the failure of the statement on a missing table", err)
 	}
 	if n := count(`SELECT (SELECT count(*) FROM urdr_events) + (SELECT count(*) FROM urdr_commands) + (SELECT count(*) FROM notes)`); n != 0 {
 		t.Fatalf("%d rows stored by an aborted append, want none", n)

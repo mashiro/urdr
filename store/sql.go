@@ -32,6 +32,10 @@ type Writer interface {
 // Tx is a database transaction passed to SQL projections, view handlers,
 // and migration hooks. On store/postgres, postgres.Tx(tx) unwraps the
 // underlying pgx.Tx for direct pgx.Batch or CopyFrom access.
+//
+// In a command's transaction a store may keep what Exec is given and send
+// it later, with the next read or with the commit: Exec then returns nil,
+// and a statement that fails fails the command when it is sent.
 type Tx interface {
 	Exec(ctx context.Context, sql string, args ...any) error
 	Query(ctx context.Context, sql string, args ...any) (Rows, error)

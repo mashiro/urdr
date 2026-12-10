@@ -209,9 +209,17 @@ batch too, so the append is one round trip. A command has an inline callback
 when an inline SQL projection or inline `View` handles events of its stream
 type (or it runs with `ExecuteWith`), not merely because the application
 registers one for another stream type. With one, BEGIN SERIALIZABLE travels
-in the batch, and the callback's own statements and COMMIT follow it: two
-round trips beside the callback's. The callback's `postgres.Tx(tx)` is a
-`pgx.Tx` over that open transaction. The statements
+in the batch, and what the callback executes through `tx.Exec` travels with
+COMMIT in a second batch: two round trips, however many statements the
+callback executes. A read through `tx` sends what was executed before it
+first, as a round trip of its own. A statement that fails is reported when
+it is sent, after the callback returned, and fails the command: with
+`AlreadyExists` for a unique violation, whichever callback executed it. The
+callback's `postgres.Tx(tx)` is a `pgx.Tx` over that open transaction; once
+a callback has taken it, each statement is a round trip, also those it
+executes through `tx` afterwards. A command on two streams sends BEGIN, its
+statements and COMMIT one by one, and what its callback executed as one
+batch before COMMIT. The statements
 are sent before the first answer arrives: a refused command id, a deleted
 stream or a stale version is reported from its own statement's result, and the
 rollback discards whatever the later statements did. Where COMMIT is already
@@ -277,7 +285,12 @@ each other with SQLSTATE 40001: urdr's own small tables (the cleanup of
 `urdr_steps`), and those an application writes in an inline callback or a
 projection (`UPDATE carts ... WHERE cart_id = $1`). With the setting
 PostgreSQL uses an index where one serves; a statement that no index serves
-still scans, and still locks the table. The setting does not reach
+still scans, and still locks the table. A scan of an index locks the page of
+the index it reads, not the row: transactions that change different rows of
+a small table still fail each other when one of them adds an entry to that
+page, which an update does when it changes an indexed column or finds no
+room for the new version of the row on the row's page. A lower `fillfactor`
+on such a table leaves that room. The setting does not reach
 statements outside the store's transactions, such as queries on the pool.
 
 A background projection's round sends BEGIN SERIALIZABLE with its read (the
