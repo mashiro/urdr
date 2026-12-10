@@ -439,55 +439,57 @@ func (s *Store) ReactShard(ctx context.Context, reactor string, shard int16, lim
 			var committed bool
 			var pausedNow bool
 			var dbSeq int64
-			werr := s.runBegunTx(recCtx, func(batch *pgx.Batch) {
-				committed = false
-				pausedNow = false
-				// The position is claimed through its primary key, not read: a
-				// read of a small table can take a predicate lock on all of
-				// it, and the rounds of other shards would then conflict.
-				batch.Queue(`
+			werr := retakingKeys(recCtx, func(recCtx context.Context) error {
+				return s.runBegunTx(recCtx, func(batch *pgx.Batch) {
+					committed = false
+					pausedNow = false
+					// The position is claimed through its primary key, not read: a
+					// read of a small table can take a predicate lock on all of
+					// it, and the rounds of other shards would then conflict.
+					batch.Queue(`
 					INSERT INTO urdr_followers (name, shard, seq) VALUES ($1, $2, 0)
 					ON CONFLICT (name, shard) DO UPDATE SET seq = urdr_followers.seq
 					RETURNING seq`, reactor, shard)
-			}, func(br pgx.BatchResults, _ int) error {
-				dbSeq = 0
-				return br.QueryRow().Scan(&dbSeq)
-			}, func(tx pgx.Tx) error {
-				if dbSeq != expectedSeq {
-					// Another process already recorded progress on this shard.
-					return nil
-				}
-				if write != nil {
-					if err := write(recCtx, &pgxTx{tx: tx}); err != nil {
-						return err
+				}, func(br pgx.BatchResults, _ int) error {
+					dbSeq = 0
+					return br.QueryRow().Scan(&dbSeq)
+				}, func(tx pgx.Tx) error {
+					if dbSeq != expectedSeq {
+						// Another process already recorded progress on this shard.
+						return nil
 					}
-				}
-				var progress pgx.Batch
-				progress.Queue(`
+					if write != nil {
+						if err := write(recCtx, &pgxTx{tx: tx}); err != nil {
+							return err
+						}
+					}
+					var progress pgx.Batch
+					progress.Queue(`
 					INSERT INTO urdr_followers (name, shard, seq, updated_at)
 					VALUES ($1, $2, $3, now()) ON CONFLICT (name, shard) DO UPDATE SET seq = EXCLUDED.seq, updated_at = EXCLUDED.updated_at `,
-					reactor, shard, lastSeq)
-				progress.Queue(`
+						reactor, shard, lastSeq)
+					progress.Queue(`
 					DELETE FROM urdr_failures
 					WHERE name = $1 AND shard = $2 AND (seq = 0 OR seq <= $3)`,
-					reactor, shard, lastSeq)
-				progress.Queue(`SELECT EXISTS (SELECT 1 FROM urdr_paused WHERE name = $1)`, reactor)
-				br := tx.SendBatch(recCtx, &progress)
-				for range 2 {
-					if _, err := br.Exec(); err != nil {
+						reactor, shard, lastSeq)
+					progress.Queue(`SELECT EXISTS (SELECT 1 FROM urdr_paused WHERE name = $1)`, reactor)
+					br := tx.SendBatch(recCtx, &progress)
+					for range 2 {
+						if _, err := br.Exec(); err != nil {
+							_ = br.Close()
+							return err
+						}
+					}
+					if err := br.QueryRow().Scan(&pausedNow); err != nil {
 						_ = br.Close()
 						return err
 					}
-				}
-				if err := br.QueryRow().Scan(&pausedNow); err != nil {
-					_ = br.Close()
-					return err
-				}
-				if err := br.Close(); err != nil {
-					return err
-				}
-				committed = true
-				return nil
+					if err := br.Close(); err != nil {
+						return err
+					}
+					committed = true
+					return nil
+				})
 			})
 			if cancel != nil {
 				cancel()
@@ -614,30 +616,32 @@ func (s *Store) RetryReaction(ctx context.Context, reactor string, key store.Eve
 			return err
 		}
 	}
-	return s.runTx(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx,
-			`DELETE FROM urdr_skipped WHERE name = $1 AND shard = $2 AND seq = $3`,
-			reactor, key.Shard, int64(key.Seq),
-		)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() == 0 {
-			return store.ErrNotSkipped
-		}
-		if deleted {
-			_, err = tx.Exec(ctx,
-				`DELETE FROM urdr_steps WHERE reactor = $1 AND shard = $2 AND seq = $3`,
+	return retakingKeys(ctx, func(ctx context.Context) error {
+		return s.runTx(ctx, func(tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx,
+				`DELETE FROM urdr_skipped WHERE name = $1 AND shard = $2 AND seq = $3`,
 				reactor, key.Shard, int64(key.Seq),
 			)
-			return err
-		}
-		if write != nil {
-			if err := write(ctx, &pgxTx{tx: tx}); err != nil {
+			if err != nil {
 				return err
 			}
-		}
-		return nil
+			if tag.RowsAffected() == 0 {
+				return store.ErrNotSkipped
+			}
+			if deleted {
+				_, err = tx.Exec(ctx,
+					`DELETE FROM urdr_steps WHERE reactor = $1 AND shard = $2 AND seq = $3`,
+					reactor, key.Shard, int64(key.Seq),
+				)
+				return err
+			}
+			if write != nil {
+				if err := write(ctx, &pgxTx{tx: tx}); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
 	})
 }
 

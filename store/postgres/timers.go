@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
@@ -44,58 +45,83 @@ func (s *Store) Schedule(ctx context.Context, sc store.Scheduled) error {
 	return nil
 }
 
+// timerChangeSQL records a timer's change if it is newer than the one
+// recorded, and then puts the timer's one schedule row in place. Both are
+// primary-key or unique-index upserts: a statement that read urdr_timers or
+// urdr_schedule could take a SERIALIZABLE predicate lock on the whole of a
+// small table, and the changes of other timers would then conflict. A
+// change on the timer's last shard is newer by its sequence; one on another
+// shard by its event's time, then by the shard. A cancellation writes a
+// schedule row only if the change before it left one.
+const timerChangeSQL = `
+WITH won AS (
+	INSERT INTO urdr_timers (timer, last_shard, last_seq, last_at, scheduled, was_scheduled)
+	VALUES ($1, $2, $3, $4, $14, false)
+	ON CONFLICT (timer) DO UPDATE SET last_shard = EXCLUDED.last_shard, last_seq = EXCLUDED.last_seq, last_at = EXCLUDED.last_at,
+		scheduled = EXCLUDED.scheduled, was_scheduled = urdr_timers.scheduled
+	WHERE (urdr_timers.last_shard = $2 AND urdr_timers.last_seq < $3)
+	   OR (urdr_timers.last_shard <> $2 AND (urdr_timers.last_at < $5
+	       OR (urdr_timers.last_at = $5 AND urdr_timers.last_shard < $2)))
+	RETURNING timer, was_scheduled
+)
+INSERT INTO urdr_schedule (key, timer, command, data, due_at, next_at, attempts, claim_until,
+	 trace_parent, caused_by, correlation_id, actor)
+SELECT $6, timer, $7, $8, COALESCE($9::timestamptz, now()), COALESCE($9::timestamptz, now()), 0, NULL, $10, $11, $12, $13
+FROM won WHERE $14 OR won.was_scheduled
+ON CONFLICT (timer) WHERE timer <> '' DO UPDATE SET key = EXCLUDED.key, command = EXCLUDED.command, data = EXCLUDED.data, due_at = EXCLUDED.due_at, next_at = EXCLUDED.next_at, attempts = EXCLUDED.attempts, claim_until = EXCLUDED.claim_until, trace_parent = EXCLUDED.trace_parent, caused_by = EXCLUDED.caused_by, correlation_id = EXCLUDED.correlation_id, actor = EXCLUDED.actor`
+
+// cancelledCommand is the command of a cancelled timer's schedule row. A
+// cancellation cannot delete the row without reading the table, so it
+// leaves the row due at once under this command; Due deletes such rows
+// instead of returning them, and the readers of schedules pass them over.
+const cancelledCommand = ""
+
+// cancelledKey is the key of a cancelled timer's schedule row.
+func cancelledKey(timer string) string { return "urdr:cancelled:" + timer }
+
+// retakeKey marks a context in which ChangeTimer first removes the row of
+// another timer that holds the schedule's key.
+type retakeKey struct{}
+
+// retakingKeys runs run, and runs it again after a schedule's key turned out
+// to be held by another timer: a reaction run again may schedule a timer
+// under the key an earlier run gave another one. The first run reads
+// nothing; the second deletes the other timer's row first.
+func retakingKeys(ctx context.Context, run func(ctx context.Context) error) error {
+	err := run(ctx)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "urdr_schedule_pkey" {
+		return run(context.WithValue(ctx, retakeKey{}, true))
+	}
+	return err
+}
+
 // ChangeTimer schedules or cancels a reactor timer ordered by the triggering
 // event's (shard, seq) or timestamp.
 func (s *Store) ChangeTimer(ctx context.Context, tx store.Tx, c store.TimerChange) error {
-	var lastShard int16
-	var lastSeq int64
-	var lastAt time.Time
-	err := tx.QueryRow(ctx,
-		`SELECT last_shard, last_seq, last_at FROM urdr_timers WHERE timer = $1`,
-		c.Timer,
-	).Scan(&lastShard, &lastSeq, &lastAt)
-	if err == nil {
-		if c.Key.Shard == lastShard {
-			if c.Key.Seq <= uint64(lastSeq) {
-				return nil
-			}
-		} else {
-			if c.RecordedAt.Before(lastAt) ||
-				(c.RecordedAt.Equal(lastAt) && (c.Key.Shard < lastShard || (c.Key.Shard == lastShard && c.Key.Seq <= uint64(lastSeq)))) {
-				return nil
-			}
-		}
-	} else if !errors.Is(err, store.ErrNoRows) {
-		return err
-	}
-
-	if err := tx.Exec(ctx, `DELETE FROM urdr_schedule WHERE timer = $1`, c.Timer); err != nil {
-		return err
-	}
-	at := c.RecordedAt
-	if at.IsZero() {
+	// PostgreSQL keeps microseconds: compare what it would store.
+	recorded := c.RecordedAt.UTC().Truncate(time.Microsecond)
+	at := recorded
+	if c.RecordedAt.IsZero() {
 		at = time.Now().UTC()
 	}
-	if err := tx.Exec(ctx, `
-		INSERT INTO urdr_timers (timer, last_shard, last_seq, last_at)
-		VALUES ($1, $2, $3, $4) ON CONFLICT (timer) DO UPDATE SET last_shard = EXCLUDED.last_shard, last_seq = EXCLUDED.last_seq, last_at = EXCLUDED.last_at `,
-		c.Timer, c.Key.Shard, int64(c.Key.Seq), at.UTC(),
-	); err != nil {
-		return err
-	}
+	sc := store.Scheduled{Key: cancelledKey(c.Timer), Command: cancelledCommand, Data: []byte{}}
+	var due *time.Time
 	if c.Schedule != nil {
-		sc := *c.Schedule
-		if err := tx.Exec(ctx, `
-			INSERT INTO urdr_schedule (key, timer, command, data, due_at, next_at, attempts, claim_until,
-				 trace_parent, caused_by, correlation_id, actor)
-			VALUES ($1, $2, $3, $4, $5, $5, 0, NULL, $6, $7, $8, $9) ON CONFLICT (key) DO UPDATE SET timer = EXCLUDED.timer, command = EXCLUDED.command, data = EXCLUDED.data, due_at = EXCLUDED.due_at, next_at = EXCLUDED.next_at, attempts = EXCLUDED.attempts, claim_until = EXCLUDED.claim_until, trace_parent = EXCLUDED.trace_parent, caused_by = EXCLUDED.caused_by, correlation_id = EXCLUDED.correlation_id, actor = EXCLUDED.actor `,
-			sc.Key, c.Timer, sc.Command, sc.Data, sc.Due.UTC(),
-			sc.TraceContext, sc.Origin.CausedBy.String(), sc.Origin.CorrelationID, sc.Origin.Actor,
-		); err != nil {
+		sc = *c.Schedule
+		d := sc.Due.UTC()
+		due = &d
+	}
+	if ctx.Value(retakeKey{}) != nil {
+		if err := tx.Exec(ctx, `DELETE FROM urdr_schedule WHERE key = $1 AND timer <> $2`, sc.Key, c.Timer); err != nil {
 			return err
 		}
 	}
-	return nil
+	return tx.Exec(ctx, timerChangeSQL,
+		c.Timer, c.Key.Shard, int64(c.Key.Seq), at, recorded,
+		sc.Key, sc.Command, sc.Data, due,
+		sc.TraceContext, sc.Origin.CausedBy.String(), sc.Origin.CorrelationID, sc.Origin.Actor,
+		c.Schedule != nil)
 }
 
 // Due claims up to limit scheduled commands that are due now using
@@ -127,7 +153,7 @@ func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Dur
 		if err != nil {
 			return err
 		}
-		var keys []string
+		var keys, cancelled []string
 		for rows.Next() {
 			var sc store.Scheduled
 			var causedBy string
@@ -143,6 +169,10 @@ func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Dur
 				rows.Close()
 				return err
 			}
+			if sc.Command == cancelledCommand {
+				cancelled = append(cancelled, sc.Key)
+				continue
+			}
 			sc.Origin.CausedBy = cb
 			sc.Claim = claimUntil
 			due = append(due, sc)
@@ -151,6 +181,11 @@ func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Dur
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			return err
+		}
+		if len(cancelled) > 0 {
+			if _, err := tx.Exec(ctx, `DELETE FROM urdr_schedule WHERE key = ANY($1) AND command = $2`, cancelled, cancelledCommand); err != nil {
+				return err
+			}
 		}
 		if len(keys) > 0 {
 			if _, err := tx.Exec(ctx, `
@@ -217,7 +252,7 @@ func (s *Store) Unschedule(ctx context.Context, key string) error {
 func (s *Store) Schedules(ctx context.Context, f store.ScheduleFilter) ([]store.Scheduled, error) {
 	q := `SELECT key, timer, command, data, due_at, next_at, attempts,
 	             trace_parent, caused_by, correlation_id, actor
-	      FROM urdr_schedule WHERE true`
+	      FROM urdr_schedule WHERE command <> ''`
 	var args []any
 	add := func(v any) string {
 		args = append(args, v)
@@ -283,7 +318,7 @@ func (s *Store) CancelScheduled(ctx context.Context, key, actor string) error {
 // Overdue counts due scheduled commands not yet completed.
 func (s *Store) Overdue(ctx context.Context) (int, error) {
 	var n int
-	err := s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM urdr_schedule WHERE due_at <= now()`).Scan(&n)
+	err := s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM urdr_schedule WHERE due_at <= now() AND command <> ''`).Scan(&n)
 	return n, err
 }
 

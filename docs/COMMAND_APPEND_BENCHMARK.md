@@ -371,3 +371,34 @@ difference beyond the noise of the machine (the 1.93 followed a slow run of
 the case before it and did not repeat). Commands racing on one stream now
 wait for the stream's row instead of failing later on the shard's sequence,
 and fewer of them give up.
+
+## Timer changes that read
+
+`ChangeTimer` read the timer's last change in `urdr_timers` and deleted the
+timer's schedule from `urdr_schedule` by timer name. Both are reads of small
+tables that the rounds of other shards write. It is now one statement that
+reads nothing: an upsert of the timer's row guarded by the order of the
+change, and with it an upsert of the timer's one schedule row through a
+unique index. A cancellation overwrites the schedule with a row without a
+command that is due at once, which the next poll for due commands deletes.
+
+A test runs 400 rounds of one reactor on 64 shards at once, each changing a
+timer of its own: 361 transactions rolled back before (292 after `ANALYZE`),
+none after, and a round with a timer change went from 8 database calls to 5.
+
+The EC simulator as in the section before last (10 customers, one minute,
+20% of the traces sampled, one run each, both without a problem), before and
+after this change and the one of the section above together:
+
+| | Before | After |
+| --- | --- | --- |
+| Reactor rounds sampled | 1,850 | 1,897 |
+| Database calls per round | 4.83 | 3.89 |
+| ROLLBACK per round | 0.13 | 0.02 |
+| `ObserveStock`: ROLLBACK per command | 42 / 169 | 0 / 175 |
+| `ShipStock` | 22 / 45 | 0 / 58 |
+| `IngestOrder` | 20 / 224 | 2 / 244 |
+| `ReserveStock` | 47 / 94 | 14 / 71 |
+| `AddToCart` | 43 / 114 | 15 / 114 |
+| `Checkout` | 65 / 69 | 22 / 50 |
+| `PlaceOrder` | 52 / 89 | 59 / 89 |

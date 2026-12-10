@@ -135,7 +135,7 @@ timestamp. Never restore individual tables in isolation.
 | `urdr_followers` | Per-shard `seq` for every background view, SQL projection, reactor, and relay |
 | `urdr_paused`, `urdr_failures`, `urdr_skipped` | Reactor pause state, active failures, and skipped events |
 | `urdr_steps` | Recorded step results for in-flight or skipped reactions |
-| `urdr_schedule`, `urdr_timers` | Scheduled commands and per-timer last change `(shard, seq)` |
+| `urdr_schedule`, `urdr_timers` | Scheduled commands (a row with an empty command marks a cancelled timer until the next poll deletes it) and per-timer last change `(shard, seq)` |
 | `urdr_deleted`, `urdr_snapshots` | Deleted stream tombstones and stream snapshots |
 | `urdr_leases`, `urdr_requests`, `urdr_registry` | Ephemeral shard leases, operator requests, and application metadata |
 | Application SQL tables | Custom `SQLProjection` read models |
@@ -283,6 +283,22 @@ check as one batch, then COMMIT. The position check claims the position row
 through its primary key instead of reading it, so that the rounds of other
 shards do not conflict on a small `urdr_followers` table; a round whose
 position another process moved commits nothing.
+
+A reaction's timer change is one statement that reads nothing: an upsert of
+the timer's row in `urdr_timers`, which a change older than the row's does
+not pass, and with it an upsert of the timer's one row in `urdr_schedule`
+(schema version 6 adds the unique index `urdr_schedule_one_per_timer` and
+the columns `scheduled` and `was_scheduled` of `urdr_timers`; `Migrate`
+upgrades version 5 in place). The rounds of other shards that change other
+timers therefore do not conflict on small tables. A cancellation does not
+delete the row, which would be a read: it overwrites a scheduled timer's row
+with one that has an empty command and is due at once, and the next poll for
+due commands deletes it. Such rows are not listed as scheduled commands and
+not counted as overdue. A cancellation of a timer that has no schedule
+writes no row. When a reaction that runs again schedules a timer under the
+key an earlier run gave another timer, the transaction fails on the
+schedule's primary key and runs once more, deleting the other timer's row
+first.
 
 ### Worker membership and local scale-out
 
