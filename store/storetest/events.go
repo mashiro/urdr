@@ -467,6 +467,24 @@ var eventsTests = map[string]func(*env){
 				e.Errorf("an inline that %s: the stream has %d events, %v; want %d", name, len(got), err, version)
 			}
 		}
+		// An append without an event has no record its inline could tell an
+		// unconfirmed call by: it is called once, and only for the append
+		// that stands.
+		called := 0
+		counts := func(context.Context, store.Tx, []store.Record) error { called++; return nil }
+		for i, want := range []error{nil, store.ErrDuplicateCommand} {
+			none := events("1", version, 0)
+			none.Outcome = &store.Outcome{Key: "k none", Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("1"), Version: version}}}
+			if _, err := e.s.Append(e.ctx, none, counts); !errors.Is(err, want) {
+				e.Errorf("append %d without an event = %v, want %v", i, err, want)
+			}
+		}
+		if _, err := e.s.Append(e.ctx, events("1", version-1, 0), counts); !errors.Is(err, store.ErrVersionConflict) {
+			e.Errorf("a stale append without an event = %v, want ErrVersionConflict", err)
+		}
+		if called != 1 {
+			e.Errorf("the inline of the appends without an event was called %d times, want once", called)
+		}
 	},
 
 	// A command on two streams (including across different shards) appends to
@@ -933,8 +951,8 @@ var eventsTests = map[string]func(*env){
 		}
 		save := func(stateVersion string, version uint64, data string) {
 			e.Helper()
-			if err := e.s.SaveSnapshot(e.ctx, ref("1"), stateVersion, store.Snapshot{Version: version, Data: []byte(data)}); err != nil {
-				e.Fatalf("SaveSnapshot: %v", err)
+			if err := e.saveSnapshot("1", 6, stateVersion, store.Snapshot{Version: version, Data: []byte(data)}); err != nil {
+				e.Fatalf("storing a snapshot: %v", err)
 			}
 		}
 		want := func(stateVersion string, upTo, version uint64, data string) {
@@ -998,7 +1016,7 @@ var eventsTests = map[string]func(*env){
 	"DeleteRemovesAStreamForGood": func(e *env) {
 		gone := e.append("1", 0, 2)
 		kept := e.append("2", 0, 1)
-		if err := e.s.SaveSnapshot(e.ctx, ref("1"), "v1", store.Snapshot{Version: 2, Data: []byte("two")}); err != nil {
+		if err := e.saveSnapshot("1", 2, "v1", store.Snapshot{Version: 2, Data: []byte("two")}); err != nil {
 			e.Fatal(err)
 		}
 		if _, err := e.s.Append(e.ctx, keyed(events("3", 0, 1), "app/k"), nil); err != nil {

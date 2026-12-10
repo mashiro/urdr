@@ -174,7 +174,7 @@ var stepsTests = map[string]func(*env){
 				}
 				return 1, func(ctx context.Context, tx store.Writer) error {
 					sc := command("lost", time.Now().Add(time.Hour))
-					if err := b.ChangeTimer(ctx, tx, store.TimerChange{Timer: "mailer/x.v1.Do/t", Key: rs[0].Key(), RecordedAt: rs[0].RecordedAt, Schedule: &sc}); err != nil {
+					if err := b.ChangeTimer(ctx, tx, store.TimerChange{Timer: "mailer/x.v1.Do/t", Key: rs[0].Key(), StoredAt: rs[0].StoredAt, Schedule: &sc}); err != nil {
 						return err
 					}
 					if err := b.ForgetSteps(ctx, tx, "mailer", rs[0].Key()); err != nil {

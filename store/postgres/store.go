@@ -87,6 +87,9 @@ type Store struct {
 
 	tracer tracing.Tracer
 
+	// now is the clock events are recorded at instead of the process's, in a test.
+	now func() time.Time
+
 	// In-process notice fan-out so local commits wake local followers immediately.
 	noticeMu   sync.Mutex
 	noticeSubs map[uint64]chan coord.Notice

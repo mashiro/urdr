@@ -86,10 +86,6 @@ type Events interface {
 	// upTo (0 for any).
 	LoadSnapshot(ctx context.Context, stream StreamRef, stateVersion string, upTo uint64) (Snapshot, bool, error)
 
-	// SaveSnapshot stores a stream's snapshot unless a newer version is
-	// already stored for stateVersion.
-	SaveSnapshot(ctx context.Context, stream StreamRef, stateVersion string, s Snapshot) error
-
 	// Append executes a command atomically in one SERIALIZABLE transaction:
 	// refuses deleted streams (ErrDeleted), checks/reserves command id
 	// (ErrDuplicateCommand, as a *DuplicateCommandError when the store has
@@ -102,7 +98,9 @@ type Events interface {
 	// A store may call inline before the append is confirmed, so that what
 	// inline executes travels with the append: the records then are as they
 	// will be stored but for their sequences (Seq is 0), and an inline that
-	// needs those returns ErrUnconfirmed to be called again with them.
+	// needs those returns ErrUnconfirmed to be called again with them. An
+	// append without an event has no record to tell it by: inline is called
+	// for it only once it is confirmed.
 	// Whenever inline is called, what it executes through its Tx is stored
 	// with the events or not at all, and its reads are answered in the
 	// append's transaction. inline may be called more than once, and for an
@@ -143,7 +141,7 @@ type Log interface {
 
 	// ReadAfter reads up to limit events across shards (all shards when empty)
 	// after cursor, preserving sequence order within every shard and returning
-	// the updated cursor. Shard heads are merged by (RecordedAt, Shard); wall
+	// the updated cursor. Shard heads are merged by (StoredAt, Shard); wall
 	// time is not a global order and never overrides per-shard sequence order. Returns ErrUnknownPosition if cursor names a seq ahead
 	// of a shard's head.
 	ReadAfter(ctx context.Context, cursor Cursor, shards []int16, limit int) (records []Record, next Cursor, err error)
@@ -472,12 +470,13 @@ func ParseTimer(name string) (reactor, command, id string, ok bool) {
 var timerEscaper = strings.NewReplacer("%", "%25", "/", "%2F")
 
 // TimerChange schedules or cancels a reactor timer ordered by the event
-// that triggered it.
+// that triggered it: by Key among the events of one shard, and by StoredAt,
+// the event's, among those of different shards.
 type TimerChange struct {
-	Timer      string
-	Key        EventKey
-	RecordedAt time.Time
-	Schedule   *Scheduled
+	Timer    string
+	Key      EventKey
+	StoredAt time.Time
+	Schedule *Scheduled
 }
 
 // ScheduleFilter selects scheduled commands.
@@ -614,12 +613,19 @@ func (s StreamRef) String() string { return s.Type + "-" + s.ID }
 // Record is a stored event in the sharded log.
 type Record struct {
 	// Source is populated when a record crosses a database boundary.
-	Source       string
-	Stream       StreamRef
-	Version      uint64
-	Shard        int16
-	Seq          uint64
-	RecordedAt   time.Time
+	Source  string
+	Stream  StreamRef
+	Version uint64
+	Shard   int16
+	Seq     uint64
+	// RecordedAt is the time of the event, by the clock of the process that
+	// appended it.
+	RecordedAt time.Time
+	// StoredAt is the store's clock at the append, set on a record read from
+	// the log. An event appended after another was stored has a later
+	// StoredAt whichever processes appended them, which RecordedAt does not
+	// promise: it orders the events of different shards.
+	StoredAt     time.Time
 	Data         []byte
 	Case         string
 	TraceContext string
@@ -645,7 +651,8 @@ type Append struct {
 	Writes  []Write
 	Uniques []UniqueOp
 	Views   []ViewMutation
-	// Snapshots are stored with the events, as SaveSnapshot stores one, or
+	// Snapshots are stored with the events, each unless a newer version is
+	// already stored for its StateVersion, or
 	// not at all.
 	Snapshots    []SnapshotWrite
 	Outcome      *Outcome

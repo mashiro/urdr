@@ -101,8 +101,9 @@ func TestAppendLoadSnapshotDelete(t *testing.T) {
 	}
 
 	// Snapshot + LoadFromSnapshot (1-RT).
-	if err := s.SaveSnapshot(ctx, ref, "v1", store.Snapshot{Version: 2, Data: []byte("snap2")}); err != nil {
-		t.Fatalf("SaveSnapshot: %v", err)
+	if _, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Expected: 3}},
+		Snapshots: []store.SnapshotWrite{{Stream: ref, StateVersion: "v1", Snapshot: store.Snapshot{Version: 2, Data: []byte("snap2")}}}}, nil); err != nil {
+		t.Fatalf("storing a snapshot: %v", err)
 	}
 	snap, ok, tail, err := s.LoadFromSnapshot(ctx, ref, "v1", 0)
 	if err != nil || !ok || snap.Version != 2 || string(snap.Data) != "snap2" || len(tail) != 1 || tail[0].Version != 3 {

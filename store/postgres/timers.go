@@ -100,9 +100,9 @@ func retakingKeys(ctx context.Context, run func(ctx context.Context) error) erro
 // event's (shard, seq) or timestamp.
 func (s *Store) ChangeTimer(ctx context.Context, tx store.Writer, c store.TimerChange) error {
 	// PostgreSQL keeps microseconds: compare what it would store.
-	recorded := c.RecordedAt.UTC().Truncate(time.Microsecond)
+	recorded := c.StoredAt.UTC().Truncate(time.Microsecond)
 	at := recorded
-	if c.RecordedAt.IsZero() {
+	if c.StoredAt.IsZero() {
 		at = time.Now().UTC()
 	}
 	sc := store.Scheduled{Key: cancelledKey(c.Timer), Command: cancelledCommand, Data: []byte{}}

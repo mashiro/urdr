@@ -870,8 +870,24 @@ Key invariants every adapter satisfies (verified by `store/storetest`):
 - **Atomic command commit**: `Append` atomically checks deleted streams,
   expected versions, and `Outcome.Key` deduplication; increments shard
   sequences; inserts events; applies `Uniques`, inline `Views`, and any
-  raw SQL callback on `store.Tx`; and records `Outcome` with its compact
-  consistency `Token`.
+  raw SQL callback on `store.Tx`; stores `Snapshots`; and records
+  `Outcome` with its compact consistency `Token`. A store may call the
+  callback before the append is confirmed, with records whose `Seq` is 0,
+  so that what it executes travels with the append; a callback that needs
+  the sequences returns `store.ErrUnconfirmed` and is called again, and the
+  callback of an append without an event is called only once it is
+  confirmed. Whenever it is called, what it executes is stored with the
+  events or not at all.
+- **Rejections**: `Reject(ctx, outcome, at, retention)` records a rejected
+  command under its key, on the condition that the streams in `at` are at
+  the versions given: a rejection decided on a state the process kept is
+  recorded only if that state is still the stream's (`ErrVersionConflict`
+  otherwise), and a key already taken answers with its recorded outcome
+  (`*store.DuplicateCommandError`).
+- **Two times**: a `Record` has `RecordedAt`, the appending process's
+  clock, and `StoredAt`, the store's at the append. `StoredAt` orders what
+  has no sequence to go by: the shard heads `ReadAfter` merges and a
+  timer's changes by events of different shards (`TimerChange.StoredAt`).
 - **Managed views**: `EnsureView`, `ActiveViewVersion`, `ActivateView`,
   `GetView`, `GetViewsTx`, `ApplyViewsTx`, `ResetView`, and `ListView`
   with typed secondary indexes and keyset pagination.

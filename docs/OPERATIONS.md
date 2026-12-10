@@ -218,8 +218,10 @@ however many statements the callback executes, and nothing of a refused
 append's callback is executed. The callback is given the events as they
 will be stored, with the time they are recorded at, which is why that time
 is the appending process's clock and not PostgreSQL's; processes whose
-clocks differ can record a stream's later event with an earlier time. The
-events have no keys yet. A handler that asks for one (`Envelope.Key`) is
+clocks differ can record a stream's later event with an earlier time. Beside
+it PostgreSQL keeps its own clock at the append (`urdr_events.stored_at`),
+which orders what must not depend on the processes' clocks: a timer's changes
+by events of different shards. The events have no keys yet. A handler that asks for one (`Envelope.Key`) is
 called again in the append's transaction, once the events are stored, and
 its stream type's commands call their handlers only there from then on:
 BEGIN SERIALIZABLE travels with the append, and what the callback executes
@@ -245,13 +247,13 @@ the streams' types and ids, and its sequences are assigned in the order of
 the shards. The statements
 are sent before the first answer arrives: a refused command id, a deleted
 stream or a stale version is reported from its own statement's result, and the
-rollback discards whatever the later statements did. Where COMMIT is already
-on its way, a last statement fails for a refused command so that PostgreSQL
-skips the COMMIT; the server log then has one `invalid input syntax for type
+rollback discards whatever the later statements did. A batch commits when
+its last statement is done, so a last statement fails for a refused command
+and PostgreSQL rolls the batch back; the server log then has one `invalid input syntax for type
 integer: "urdr: a refused command rolls back (false)"` error for each
 stale or deleted-stream command on that path, beside the
 serialization failures it already logs. A command whose id was taken wrote
-nothing, so its COMMIT passes and nothing is logged for it; a command that took a stream another
+nothing, so its batch commits and nothing is logged for it; a command that took a stream another
 process wrote for a new one is such a stale command. The claim and the validation statement
 record their verdict in transaction-local settings (`urdr.claim`,
 `urdr.append`), and the statements that assign the sequence, write the events,
@@ -279,7 +281,7 @@ it assigns sequences; a command on two streams writes them in stream type/id
 order. Zero-event commands read the version and do not create stream rows,
 and refused commands roll back their stream rows with the rest of the
 transaction. A command without an id, uniques or an inline callback is one
-statement, whose COMMIT may travel with it; when it expects events of a stream
+statement, a batch of its own; when it expects events of a stream
 that has no row, the statement fails so that nothing commits, and the server
 log has an `invalid input syntax for type integer: "urdr: the expected stream
 has no events (true)"` error. The engine does not send such a command: it
@@ -326,15 +328,15 @@ that finds nothing is that batch and a ROLLBACK.
 
 A reactor's round reads whether the reactor is paused, its position and the
 events after it as one batch outside a transaction. For the events a reaction
-finished, the progress transaction is one round trip: BEGIN SERIALIZABLE, the
-new position, what the reaction writes (timer changes, step cleanup, a
-skipped event), the failure cleanup, the pause check and COMMIT travel
+finished, the progress transaction is one round trip, a batch without BEGIN
+or COMMIT: the new position, what the reaction writes (timer changes, step
+cleanup, a skipped event), the failure cleanup and the pause check travel
 together. The reaction gives those statements before they are sent and reads
 nothing through them (`store.Writer`). The position statement moves the
 position row through its primary key only from the position the round read,
 without reading it, so that the rounds of other shards do not conflict on a
 small `urdr_followers` table. At another position it fails, so that
-PostgreSQL skips the statements and the COMMIT behind it: a round whose
+PostgreSQL skips the statements behind it and rolls the batch back: a round whose
 position another process moved, or a reset took away, commits nothing, and
 the server log has an `invalid input syntax for type integer: "urdr: another
 process recorded the progress of the reactor (false)"` error for it. The round's position is the

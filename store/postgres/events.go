@@ -48,7 +48,7 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 				ORDER BY version ` + order + limitSQL
 		} else {
 			q = `SELECT version, seq, data, event_case, recorded_at,
-				        command, run_id, caused_by, correlation_id, actor, trace_parent
+				        command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
 				FROM urdr_events
 				WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
 				  AND version > $4 AND ($5::INT8 = 0 OR version < $5)
@@ -73,7 +73,7 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 				if err := rows.Scan(
 					&ver, &seq, &rec.Data, &rec.Case, &rec.RecordedAt,
 					&rec.Metadata.Command, &rec.Metadata.RunID, &causedBy,
-					&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext,
+					&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext, &rec.StoredAt,
 				); err != nil {
 					yield(store.Record{}, err)
 					return
@@ -166,7 +166,7 @@ func (s *Store) Event(ctx context.Context, key store.EventKey) (store.Record, er
 	var causedBy string
 	err := s.pool.QueryRow(ctx, `
 		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-		       command, run_id, caused_by, correlation_id, actor, trace_parent
+		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
 		FROM urdr_events
 		WHERE shard = $1 AND seq = $2`,
 		key.Shard, int64(key.Seq),
@@ -174,7 +174,7 @@ func (s *Store) Event(ctx context.Context, key store.EventKey) (store.Record, er
 		&rec.Shard, &seq, &rec.Stream.Type, &rec.Stream.ID, &ver,
 		&rec.Case, &rec.Data, &rec.RecordedAt,
 		&rec.Metadata.Command, &rec.Metadata.RunID, &causedBy,
-		&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext,
+		&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext, &rec.StoredAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return store.Record{}, store.ErrUnknownPosition
@@ -263,31 +263,14 @@ func (s *Store) LoadSnapshot(ctx context.Context, stream store.StreamRef, stateV
 	return store.Snapshot{Version: uint64(ver), Data: data}, true, nil
 }
 
-// SaveSnapshot stores a snapshot unless a newer version is already stored or
-// the stream was deleted.
-func (s *Store) SaveSnapshot(ctx context.Context, stream store.StreamRef, stateVersion string, snap store.Snapshot) error {
-	shard := store.Shard(stream, s.shards)
-	// The statement is a transaction of its own, in one round trip.
-	return s.runBatchTx(ctx, func(batch *pgx.Batch) {
-		batch.Queue(saveSnapshotSQL(``), shard, stream.Type, stream.ID, stateVersion, int64(snap.Version), snap.Data)
-	}, func(br pgx.BatchResults, _ int) error {
-		_, err := br.Exec()
-		return err
-	})
-}
-
-// saveSnapshotSQL stores a snapshot unless a newer version is stored or the
-// stream was deleted, and only when and is true, if one is given.
-func saveSnapshotSQL(and string) string {
-	return `INSERT INTO urdr_snapshots (shard, stream_type, stream_id, state_version, version, data, recorded_at)
+// appendSnapshotSQL stores a snapshot with an append that stands, unless a
+// newer version is stored or the stream was deleted.
+const appendSnapshotSQL = `INSERT INTO urdr_snapshots (shard, stream_type, stream_id, state_version, version, data, recorded_at)
  SELECT $1, $2, $3, $4, $5, $6, now()
- WHERE NOT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard = $1 AND stream_type = $2 AND stream_id = $3)` + and + `
+ WHERE NOT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard = $1 AND stream_type = $2 AND stream_id = $3) AND ` + appendGate + `
  ON CONFLICT (shard, stream_type, stream_id, state_version)
  DO UPDATE SET version = excluded.version, data = excluded.data, recorded_at = excluded.recorded_at
  WHERE excluded.version > urdr_snapshots.version`
-}
-
-var appendSnapshotSQL = saveSnapshotSQL(` AND ` + appendGate)
 
 // Append atomically appends events across one or more streams, applies unique
 // claims, inline views, and any raw SQL inline callback, and records the
@@ -463,7 +446,7 @@ func (s *Store) appendBatch(ctx context.Context, a store.Append, inline func(con
 	})
 	slices.SortStableFunc(writes, func(i, j int) int { return cmp.Compare(shards[i], shards[j]) })
 	perWrite := make([][]store.Record, len(a.Writes))
-	at := recordedNow()
+	at := s.recordedNow()
 	// records is the records of a write whose first event has the sequence
 	// first, or none yet when first is 0.
 	records := func(i int, first uint64) []store.Record {
@@ -671,7 +654,7 @@ func (s *Store) appendFast(ctx context.Context, a store.Append) ([]store.Record,
 						RETURNING seq, recorded_at
 					)`
 		args = []any{sh, w.Stream.Type, w.Stream.ID, int64(w.Expected), ev.Case, ev.Data,
-			a.Metadata.Command, a.Metadata.RunID, a.Metadata.CausedBy.String(), a.Metadata.CorrelationID, a.Metadata.Actor, a.TraceContext, recordedNow()}
+			a.Metadata.Command, a.Metadata.RunID, a.Metadata.CausedBy.String(), a.Metadata.CorrelationID, a.Metadata.Actor, a.TraceContext, s.recordedNow()}
 	} else {
 		ords := make([]int64, n)
 		cases := make([]string, n)
@@ -702,7 +685,7 @@ func (s *Store) appendFast(ctx context.Context, a store.Append) ([]store.Record,
 					RETURNING seq, recorded_at
 				)`
 		args = []any{sh, w.Stream.Type, w.Stream.ID, int64(w.Expected), n, ords, cases, datas,
-			a.Metadata.Command, a.Metadata.RunID, a.Metadata.CausedBy.String(), a.Metadata.CorrelationID, a.Metadata.Actor, a.TraceContext, recordedNow()}
+			a.Metadata.Command, a.Metadata.RunID, a.Metadata.CausedBy.String(), a.Metadata.CorrelationID, a.Metadata.Actor, a.TraceContext, s.recordedNow()}
 	}
 	var isDel bool
 	var endSeq *int64
@@ -764,7 +747,12 @@ func (s *Store) appendFast(ctx context.Context, a store.Append) ([]store.Record,
 // recordedNow is the time an append records its events at: this process's,
 // which an inline callback called before the append is sent has to know
 // before PostgreSQL answers, to the microsecond PostgreSQL keeps.
-func recordedNow() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }
+func (s *Store) recordedNow() time.Time {
+	if s.now != nil {
+		return s.now().UTC().Truncate(time.Microsecond)
+	}
+	return time.Now().UTC().Truncate(time.Microsecond)
+}
 
 // appendFastWritten is true of the stream row appendFast's statement wrote. A
 // row made for a stream that was expected to have events fails the statement:
@@ -1053,7 +1041,6 @@ func (s *Store) appendInline(ctx context.Context, queue func(*pgx.Batch), read f
 		kept.tx = &begunTx{conn: c.Conn()}
 		return nil
 	}
-	err := kept.run(func() error { return inline(ctx, kept, unconfirmed()) })
 	again := func() error {
 		release()
 		return s.begunTx(ctx, queue, read, func(tx pgx.Tx) error {
@@ -1065,6 +1052,13 @@ func (s *Store) appendInline(ctx context.Context, queue func(*pgx.Batch), read f
 			return tx.(*begunTx).commitWith(ctx, kept.take(), readKept)
 		})
 	}
+	early := unconfirmed()
+	if len(early) == 0 {
+		// Without an event there is nothing to tell the callback before the
+		// append stands, and nothing by which it could tell.
+		return again()
+	}
+	err := kept.run(func() error { return inline(ctx, kept, early) })
 	switch {
 	case kept.begin != nil && err == nil:
 		batch := kept.take()

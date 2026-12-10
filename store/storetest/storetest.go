@@ -243,6 +243,15 @@ func events(id string, expected uint64, n int) store.Append {
 	return store.Append{Writes: []store.Write{w}}
 }
 
+// saveSnapshot stores a snapshot of account-<id>, which is at version at,
+// with an append of no event.
+func (e *env) saveSnapshot(id string, at uint64, stateVersion string, s store.Snapshot) error {
+	a := events(id, at, 0)
+	a.Snapshots = []store.SnapshotWrite{{Stream: ref(id), StateVersion: stateVersion, Snapshot: s}}
+	_, err := e.s.Append(e.ctx, a, nil)
+	return err
+}
+
 // append appends n events to account-<id> after expected.
 func (e *env) append(id string, expected uint64, n int) []store.Record {
 	e.Helper()

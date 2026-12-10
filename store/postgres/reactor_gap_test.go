@@ -56,32 +56,6 @@ func TestAReactorPassesTheSequencesOfADeletedStream(t *testing.T) {
 	}
 }
 
-// A snapshot saved after its stream was deleted is not kept: a command that
-// was deciding when the stream was deleted saves one late.
-func TestASnapshotOfADeletedStreamIsNotKept(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	pool := postgrestest.Pool(t)
-	s := postgres.New(pool)
-	if err := s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	ref := store.StreamRef{Type: "cart", ID: "1"}
-	if _, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Events: []store.NewEvent{{Case: "added", Data: []byte("x")}}}}}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Delete(ctx, ref, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.SaveSnapshot(ctx, ref, "v1", store.Snapshot{Version: 1, Data: []byte("state")}); err != nil {
-		t.Fatal(err)
-	}
-	var n int
-	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM urdr_snapshots`).Scan(&n); err != nil || n != 0 {
-		t.Errorf("%d snapshots of the deleted stream are kept, %v; want none", n, err)
-	}
-}
-
 // A view's active version does not go back: an application at an older
 // version that finishes its rebuild after a newer one activated leaves the
 // newer one active.

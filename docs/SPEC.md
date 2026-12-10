@@ -103,7 +103,9 @@ test, waiting until background work has caught up.
   process on a stream take turns, so its events' times follow their
   versions; processes whose clocks differ can record a stream's later event
   with an earlier time. Order is the version in a stream and the sequence
-  in a shard, never the time.
+  in a shard, never that time. Across shards, where there is no sequence,
+  the store orders by its own clock at the append, which it keeps beside
+  the event's time.
 - **Inline projections before the append**: an inline SQL projection's
   handlers run before the command's events are appended, and what they
   execute is sent with the append and stored with it or not at all. The
@@ -266,8 +268,11 @@ for standard CQRS views while keeping full PostgreSQL SQL when needed:
   `WithNewEventsOnly`, in which case `Migrate` (or first `Run`) seeds each
   shard's cursor to the current `urdr_shards.seq`.
 - **Process managers & timers**: reactions issue deduplicated commands and
-  manage named timers (`ChangeTimer`) ordered by the event's `(shard, seq)`
-  so retries never undo a later timer change.
+  manage named timers (`ChangeTimer`) ordered by the event: by its sequence
+  among the events of a shard, and by the database's clock at the append
+  among those of different shards, so retries never undo a later timer
+  change and an event appended after another was stored changes the timer
+  after it, whatever the clocks of the appending processes.
 - **Subscriptions**: other services follow events over `EventService.Subscribe`
   using an opaque shard-vector `cursor`, optionally filtering by stream
   types, event cases, or specific `shards` for parallel downstream

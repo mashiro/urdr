@@ -60,7 +60,7 @@ FROM positions
 CROSS JOIN LATERAL (
  SELECT e.shard, e.seq, e.stream_type, e.stream_id, e.version, e.event_case,
         e.data, e.recorded_at, e.command, e.run_id, e.caused_by,
-        e.correlation_id, e.actor, e.trace_parent
+        e.correlation_id, e.actor, e.trace_parent, COALESCE(e.stored_at, e.recorded_at)
  FROM urdr_events e
  WHERE e.shard=positions.shard AND e.seq>positions.seq
  ORDER BY e.seq LIMIT $3

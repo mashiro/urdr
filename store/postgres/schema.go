@@ -11,7 +11,7 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-const schemaVersion = "6"
+const schemaVersion = "7"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_routes (
@@ -47,6 +47,7 @@ var schemaDDL = []string{
 		event_case     TEXT        NOT NULL,
 		data           BYTEA       NOT NULL,
 		recorded_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+		stored_at      TIMESTAMPTZ DEFAULT now(),
 		command        TEXT        NOT NULL DEFAULT '',
 		run_id         TEXT        NOT NULL DEFAULT '',
 		caused_by      TEXT        NOT NULL DEFAULT '',
@@ -199,6 +200,11 @@ var schemaDDL = []string{
 	// columns count as scheduled.
 	`ALTER TABLE urdr_timers ADD COLUMN IF NOT EXISTS scheduled BOOLEAN NOT NULL DEFAULT true`,
 	`ALTER TABLE urdr_timers ADD COLUMN IF NOT EXISTS was_scheduled BOOLEAN NOT NULL DEFAULT true`,
+	// The database's clock at the append, beside the appending process's in
+	// recorded_at. An event recorded before the column has none, and its
+	// recorded_at was the database's.
+	`ALTER TABLE urdr_events ADD COLUMN IF NOT EXISTS stored_at TIMESTAMPTZ`,
+	`ALTER TABLE urdr_events ALTER COLUMN stored_at SET DEFAULT now()`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS urdr_events_log ON urdr_events (shard, seq)`,
 	`CREATE INDEX IF NOT EXISTS urdr_events_recent ON urdr_events (recorded_at DESC)`,
 	`CREATE INDEX IF NOT EXISTS urdr_commands_recorded_at ON urdr_commands (recorded_at)`,

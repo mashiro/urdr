@@ -116,7 +116,7 @@ type cause struct {
 	eventRecord store.Record
 	reactor     string
 	key         store.EventKey
-	recordedAt  time.Time
+	storedAt    time.Time
 	issued      int
 	origin      store.Origin
 	timers      map[string]store.TimerChange
@@ -160,7 +160,7 @@ func (c *cause) changeTimer(command, id string, sc *store.Scheduled) {
 	if c.timers == nil {
 		c.timers = map[string]store.TimerChange{}
 	}
-	c.timers[name] = store.TimerChange{Timer: name, Key: c.key, RecordedAt: c.recordedAt, Schedule: sc}
+	c.timers[name] = store.TimerChange{Timer: name, Key: c.key, StoredAt: c.storedAt, Schedule: sc}
 }
 
 // React registers a handler for stream's events on reactor r.
@@ -428,7 +428,7 @@ func (r *Reactor) giveUp(ctx context.Context, key store.EventKey, err error) {
 
 func (r *Reactor) react(ctx context.Context, rec store.Record, test *testReaction) (c *cause, err error) {
 	if len(r.handlers[rec.Stream.Type]) == 0 {
-		return &cause{reactor: r.name, key: rec.Key(), recordedAt: rec.RecordedAt}, nil
+		return &cause{reactor: r.name, key: rec.Key(), storedAt: storedAt(rec)}, nil
 	}
 	t := r.app.telemetry
 	who := reactorAttrs(r)
@@ -445,7 +445,7 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, test *testReactio
 		}
 		span.End()
 	}()
-	c = &cause{eventRecord: rec, reactor: r.name, key: rec.Key(), recordedAt: rec.RecordedAt, origin: following(rec), app: r.app, test: test}
+	c = &cause{eventRecord: rec, reactor: r.name, key: rec.Key(), storedAt: storedAt(rec), origin: following(rec), app: r.app, test: test}
 	ctx = withOrigin(ctx, c.origin)
 	for _, h := range r.handlers[rec.Stream.Type] {
 		err := h(ctx, rec, c)
@@ -518,4 +518,14 @@ func init() {
 		}
 		return out
 	}
+}
+
+// storedAt is the time a timer's changes by events of different shards are
+// ordered by: the store's at the append, or the event's own for a record a
+// test made.
+func storedAt(rec store.Record) time.Time {
+	if rec.StoredAt.IsZero() {
+		return rec.RecordedAt
+	}
+	return rec.StoredAt
 }

@@ -44,7 +44,7 @@ func (s *Store) ReadShardAfter(ctx context.Context, shard int16, afterSeq uint64
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-		       command, run_id, caused_by, correlation_id, actor, trace_parent
+		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
 		FROM urdr_events
 		WHERE shard = $1 AND seq > $2
 		ORDER BY seq ASC
@@ -68,7 +68,7 @@ func scanRecords(rows pgx.Rows) ([]store.Record, error) {
 			&rec.Shard, &seq, &rec.Stream.Type, &rec.Stream.ID, &ver,
 			&rec.Case, &rec.Data, &rec.RecordedAt,
 			&rec.Metadata.Command, &rec.Metadata.RunID, &causedBy,
-			&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext,
+			&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext, &rec.StoredAt,
 		); err != nil {
 			return nil, err
 		}
@@ -123,7 +123,7 @@ func (s *Store) ReadAfter(ctx context.Context, cursor store.Cursor, shards []int
 	for _, sh := range target {
 		batch.Queue(`
 			SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-			       command, run_id, caused_by, correlation_id, actor, trace_parent
+			       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
 			FROM urdr_events
 			WHERE shard = $1 AND seq > $2
 			ORDER BY seq ASC
@@ -160,8 +160,8 @@ func (s *Store) ReadAfter(ctx context.Context, cursor store.Cursor, shards []int
 			if len(q) == 0 {
 				continue
 			}
-			if best < 0 || q[0].RecordedAt.Before(queues[best][0].RecordedAt) ||
-				(q[0].RecordedAt.Equal(queues[best][0].RecordedAt) && q[0].Shard < queues[best][0].Shard) {
+			if best < 0 || q[0].StoredAt.Before(queues[best][0].StoredAt) ||
+				(q[0].StoredAt.Equal(queues[best][0].StoredAt) && q[0].Shard < queues[best][0].Shard) {
 				best = i
 			}
 		}
@@ -195,7 +195,7 @@ func (s *Store) ReadLatest(ctx context.Context, limit int) ([]store.Record, stor
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-		       command, run_id, caused_by, correlation_id, actor, trace_parent
+		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
 		FROM urdr_events
 		ORDER BY recorded_at DESC, shard DESC, seq DESC
 		LIMIT $1`, limit,
@@ -263,7 +263,7 @@ const projectionEventsSQL = `
   RETURNING seq
  )
  SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-        command, run_id, caused_by, correlation_id, actor, trace_parent
+        command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
  FROM urdr_events
  WHERE shard=$1 AND seq>(SELECT seq FROM position)
  ORDER BY seq LIMIT $3`
@@ -434,7 +434,7 @@ func (s *Store) ReactShard(ctx context.Context, reactor string, shard int16, lim
 		reactor, shard)
 	batch.Queue(`
 		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-		       command, run_id, caused_by, correlation_id, actor, trace_parent
+		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
 		FROM urdr_events
 		WHERE shard = $2 AND seq > COALESCE((SELECT seq FROM urdr_followers WHERE name = $1 AND shard = $2), 0)
 		  AND NOT EXISTS (SELECT 1 FROM urdr_paused WHERE name = $1)
@@ -705,14 +705,14 @@ func (s *Store) eventTx(ctx context.Context, tx pgx.Tx, key store.EventKey) (sto
 	var causedBy string
 	err := tx.QueryRow(ctx, `
 		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-		       command, run_id, caused_by, correlation_id, actor, trace_parent
+		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
 		FROM urdr_events WHERE shard = $1 AND seq = $2`,
 		key.Shard, int64(key.Seq),
 	).Scan(
 		&rec.Shard, &seq, &rec.Stream.Type, &rec.Stream.ID, &ver,
 		&rec.Case, &rec.Data, &rec.RecordedAt,
 		&rec.Metadata.Command, &rec.Metadata.RunID, &causedBy,
-		&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext,
+		&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext, &rec.StoredAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return store.Record{}, store.ErrUnknownPosition
@@ -1294,7 +1294,7 @@ func (s *Store) Replay(ctx context.Context, projection string, types, tables []s
 			for {
 				rows, err := tx.Query(ctx, `
 					SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-					       command, run_id, caused_by, correlation_id, actor, trace_parent
+					       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
 					FROM urdr_events
 					WHERE shard = $1 AND seq > $2
 					ORDER BY seq ASC

@@ -87,7 +87,7 @@ func TestTimerChangesOfDifferentTimersDoNotConflict(t *testing.T) {
 					read, _, _, err := s.ReactShard(ctx, "mailer", sh, 1, func(_ context.Context, recs []store.Record) (int, func(context.Context, store.Writer) error, error) {
 						r := recs[0]
 						return 1, func(ctx context.Context, tx store.Writer) error {
-							c := store.TimerChange{Timer: timerOf(r), Key: r.Key(), RecordedAt: r.RecordedAt}
+							c := store.TimerChange{Timer: timerOf(r), Key: r.Key(), StoredAt: r.StoredAt}
 							if r.Version == 1 {
 								c.Schedule = scheduleFor(r)
 							}
@@ -145,7 +145,7 @@ func TestATimerChangeIsOneStatement(t *testing.T) {
 		_, done, _, err := s.ReactShard(ctx, "mailer", recs[0].Shard, 1, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
 			r := rs[0]
 			return 1, func(ctx context.Context, tx store.Writer) error {
-				return s.ChangeTimer(ctx, tx, store.TimerChange{Timer: timerOf(r), Key: r.Key(), RecordedAt: r.RecordedAt, Schedule: scheduleFor(r)})
+				return s.ChangeTimer(ctx, tx, store.TimerChange{Timer: timerOf(r), Key: r.Key(), StoredAt: r.StoredAt, Schedule: scheduleFor(r)})
 			}, nil
 		})
 		if err != nil || done != 1 {
@@ -177,7 +177,7 @@ func TestATimerChangeTakesAKeyAnotherTimerHolds(t *testing.T) {
 		_, done, _, err := s.ReactShard(ctx, "mailer", recs[0].Shard, 1, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
 			r := rs[0]
 			return 1, func(ctx context.Context, tx store.Writer) error {
-				return s.ChangeTimer(ctx, tx, store.TimerChange{Timer: timers[i], Key: r.Key(), RecordedAt: r.RecordedAt,
+				return s.ChangeTimer(ctx, tx, store.TimerChange{Timer: timers[i], Key: r.Key(), StoredAt: r.StoredAt,
 					Schedule: &store.Scheduled{Key: "same", Command: "x.v1.Do", Data: []byte("x"), Due: time.Now().Add(time.Hour)}})
 			}, nil
 		})
@@ -202,7 +202,7 @@ func TestTimerChangesAtTheSameTimeAreOrderedByShard(t *testing.T) {
 	change := func(timer string, shard int16, at time.Time, key string) {
 		t.Helper()
 		err := s.Migrate(ctx, func(ctx context.Context, tx store.Tx) error {
-			return s.ChangeTimer(ctx, tx, store.TimerChange{Timer: timer, Key: store.EventKey{Shard: shard, Seq: 1}, RecordedAt: at,
+			return s.ChangeTimer(ctx, tx, store.TimerChange{Timer: timer, Key: store.EventKey{Shard: shard, Seq: 1}, StoredAt: at,
 				Schedule: &store.Scheduled{Key: key, Command: "x.v1.Do", Data: []byte("x"), Due: time.Now().Add(time.Hour)}})
 		})
 		if err != nil {
