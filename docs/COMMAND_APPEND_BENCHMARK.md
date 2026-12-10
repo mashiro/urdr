@@ -691,7 +691,13 @@ one run each):
 | PlaceOrder | 1.96 | 1.72 |
 | All commands and rounds | 2.20 | 2.09 |
 
+The two runs differ in how many PlaceOrder commands were sent again (3 and
+10 sampled), which cost four calls each, so its figures compare loosely.
+
 The simulator creates every such stream under a new id, so the run has no
-wrong guess and shows only the gain. What a wrong guess costs, one batch
-rolled back and the read that was skipped, is bounded by urdr's test: at
-most one in nine streams not kept.
+wrong guess and shows only the gain. A wrong guess costs its command one
+batch rolled back beside the read it skipped, and no command pays more than
+that. Commands already deciding when the first wrong guess is found out
+guess wrongly too; the command reads first again from then on. A command on
+a deleted stream reads no events, so it does not end the guessing and pays
+the rolled-back batch each time before its error.

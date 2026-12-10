@@ -111,3 +111,82 @@ func TestARefusalOnAStreamTakenForNewIsDecidedOnItsEvents(t *testing.T) {
 		t.Errorf("the deposit to another process's open account = %+v, %v; want version 2 and a balance of 4", res, err)
 	}
 }
+
+// savers adds a savings stream type without inline callbacks to the
+// fixture's app, with a deposit and a transfer between two of its streams.
+func savers(f *fixture) (
+	deposit *urdr.Command[Account, *testv1.LimitedDepositRequest],
+	move *urdr.Command[urdr.Both[Account, Account], *testv1.TransferRequest],
+) {
+	savings := urdr.NewStream[Account, *testv1.AccountEvent](f.app, "savings")
+	deposit = urdr.NewCommand(savings, (*testv1.LimitedDepositRequest).GetAccountId,
+		func(a Account, ctx context.Context, cmd *testv1.LimitedDepositRequest) ([]*testv1.AccountEvent, error) {
+			return oneDeposit(a, ctx, cmd.GetAmount())
+		},
+		urdr.WithCommandID((*testv1.LimitedDepositRequest).GetCommandId, (*testv1.LimitedDepositRequest).SetCommandId))
+	move = urdr.NewCommand2(savings, (*testv1.TransferRequest).GetFromId, savings, (*testv1.TransferRequest).GetToId, transfer,
+		urdr.WithCommandID((*testv1.TransferRequest).GetCommandId, (*testv1.TransferRequest).SetCommandId))
+	return deposit, move
+}
+
+// A stream taken for new that another process wrote is found out by every
+// way a command appends: alone in one batch, with a command id, and beside
+// a second stream.
+func TestAStreamWronglyTakenForNewIsDecidedOnItsEvents(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	deposit, move := savers(f)
+	f.migrate(t)
+	other := newFixtureFor(f.db, f.another)
+	theirs, _ := savers(other)
+	ctx := t.Context()
+	save := func(c *urdr.Command[Account, *testv1.LimitedDepositRequest], id string, amount int64, commandID string) urdr.Result[Account] {
+		t.Helper()
+		res, err := c.Execute(ctx, testv1.LimitedDepositRequest_builder{AccountId: id, Amount: amount, CommandId: commandID}.Build())
+		if err != nil {
+			t.Fatalf("the deposit to %s: %v", id, err)
+		}
+		return res
+	}
+	for _, commandID := range []string{"", "k1"} {
+		for i := range 9 {
+			save(deposit, fmt.Sprintf("new-%s-%d", commandID, i), 1, "")
+		}
+		id := "theirs-" + commandID
+		save(theirs, id, 5, "")
+		res := save(deposit, id, 2, commandID)
+		if res.Version != 2 || res.State.Balance != 7 {
+			t.Errorf("the deposit with the id %q to another process's stream = %+v, want version 2 and a balance of 7", commandID, res)
+		}
+		if commandID != "" {
+			if again := save(deposit, id, 2, commandID); again.Token != res.Token || again.Version != 2 {
+				t.Errorf("the deposit sent again = %+v, want the first result %+v", again, res)
+			}
+		}
+		if res := save(deposit, id, 1, ""); res.Version != 3 || res.State.Balance != 8 {
+			t.Errorf("the next deposit to it = %+v, want version 3 and a balance of 8", res)
+		}
+	}
+
+	// The transfer keeps its source and creates each stream it moves to.
+	save(deposit, "source", 100, "")
+	for i := range 9 {
+		if _, err := move.Execute(ctx, transferReq("source", fmt.Sprintf("to-%d", i), 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(theirs, "theirs-to", 5, "")
+	req := transferReq("source", "theirs-to", 2)
+	req.SetCommandId("m1")
+	res, err := move.Execute(ctx, req)
+	if err != nil || !slices.Equal(res.Versions, []uint64{11, 2}) || res.State.A.Balance != 89 || res.State.B.Balance != 7 {
+		t.Errorf("the transfer to another process's stream = %+v, %v; want versions 11 and 2 and balances of 89 and 7", res, err)
+	}
+	again, err := move.Execute(ctx, req)
+	if err != nil || again.Token != res.Token {
+		t.Errorf("the transfer sent again = %+v, %v; want the first result %+v", again, err, res)
+	}
+	if res := save(deposit, "theirs-to", 1, ""); res.Version != 3 || res.State.Balance != 8 {
+		t.Errorf("the deposit after the transfer = %+v, want version 3 and a balance of 8", res)
+	}
+}

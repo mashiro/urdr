@@ -230,7 +230,8 @@ on its way, a last statement fails for a refused command so that PostgreSQL
 skips the COMMIT; the server log then has one `invalid input syntax for type
 integer: "urdr: a refused command rolls back (false)"` error for each
 duplicate, stale or deleted-stream command on that path, beside the
-serialization failures it already logs. The claim and the validation statement
+serialization failures it already logs; a command that took a stream another
+process wrote for a new one is such a stale command. The claim and the validation statement
 record their verdict in transaction-local settings (`urdr.claim`,
 `urdr.append`), and the statements that assign the sequence, write the events,
 change unique claims and write views do nothing unless the command may write.
@@ -262,7 +263,7 @@ statement, whose COMMIT may travel with it; when it expects events of a stream
 that has no row, the statement fails so that nothing commits, and the server
 log has an `invalid input syntax for type integer: "urdr: the expected stream
 has no events (true)"` error. The engine does not send such a command: it
-expects the version it loaded.
+expects the version it loaded, or no events of a stream it takes for new.
 
 
 Background projections claim their checkpoint through a primary-key upsert and
