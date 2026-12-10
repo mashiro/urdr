@@ -81,3 +81,23 @@ func TestASnapshotOfADeletedStreamIsNotKept(t *testing.T) {
 		t.Errorf("%d snapshots of the deleted stream are kept, %v; want none", n, err)
 	}
 }
+
+// A view's active version does not go back: an application at an older
+// version that finishes its rebuild after a newer one activated leaves the
+// newer one active.
+func TestAViewsActiveVersionDoesNotGoBack(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := postgres.New(postgrestest.Pool(t))
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []int64{3, 2} {
+		if err := s.ActivateView(ctx, "summary", v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if active, ok, err := s.ActiveViewVersion(ctx, "summary"); err != nil || !ok || active != 3 {
+		t.Errorf("active version = %d, %v, %v; want 3", active, ok, err)
+	}
+}

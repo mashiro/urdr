@@ -106,12 +106,14 @@ func (s *Store) ActiveViewVersion(ctx context.Context, view string) (int64, bool
 	return ver, true, nil
 }
 
-// ActivateView atomically sets urdr_views.active_version = version.
+// ActivateView sets urdr_views.active_version to version unless a newer
+// version is active already.
 func (s *Store) ActivateView(ctx context.Context, view string, version int64) error {
 	return s.runTx(ctx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
 			INSERT INTO urdr_views (name, active_version, updated_at)
-			VALUES ($1, $2, now()) ON CONFLICT (name) DO UPDATE SET active_version = EXCLUDED.active_version, updated_at = EXCLUDED.updated_at `,
+			VALUES ($1, $2, now()) ON CONFLICT (name) DO UPDATE SET active_version = EXCLUDED.active_version, updated_at = EXCLUDED.updated_at
+			WHERE urdr_views.active_version < EXCLUDED.active_version`,
 			view, version,
 		)
 		return err
