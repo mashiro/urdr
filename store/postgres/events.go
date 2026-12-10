@@ -334,6 +334,12 @@ const streamWritten = `COALESCE((SELECT NOT inserted OR $4 = 0 FROM st), false)`
 const appendClaimSQL = `WITH c AS (` + outcomeClaimSQL + `)
 SELECT key, set_config('urdr.claim', 'true', true) FROM c`
 
+// appendTakenSQL reads the outcome recorded under a key appendClaimSQL did
+// not claim, for the command sent again, and nothing in any other command:
+// the setting is tested once, before the row is looked for.
+const appendTakenSQL = `SELECT ` + outcomeColumns + ` FROM urdr_commands
+WHERE key = $1 AND current_setting('urdr.claim', true) IS DISTINCT FROM 'true'`
+
 // appendClaimed is true in a command without a key ($5 false) and in one whose
 // key appendClaimSQL claimed.
 const appendClaimed = `(NOT $5::bool OR current_setting('urdr.claim', true) IS NOT DISTINCT FROM 'true')`
@@ -452,6 +458,7 @@ func (s *Store) appendBatch(ctx context.Context, a store.Append, inline func(con
 	queue := func(batch *pgx.Batch) {
 		if keyed {
 			batch.Queue(appendClaimSQL, a.Outcome.Key, outcomeCutoff(a.Retention))
+			batch.Queue(appendTakenSQL, a.Outcome.Key)
 		}
 		for n, i := range checks {
 			w := a.Writes[i]
@@ -501,13 +508,20 @@ func (s *Store) appendBatch(ctx context.Context, a store.Append, inline func(con
 	read := func(br pgx.BatchResults, more int) error {
 		clear(perWrite)
 		if keyed {
-			more--
+			more -= 2
 			var claimed, set string
-			if err := br.QueryRow().Scan(&claimed, &set); err != nil {
-				if errors.Is(err, pgx.ErrNoRows) {
-					return store.ErrDuplicateCommand
-				}
+			err := br.QueryRow().Scan(&claimed, &set)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
+			}
+			taken, _, terr := scanOutcome(br.QueryRow())
+			switch {
+			case err != nil && terr != nil:
+				return errors.Join(store.ErrDuplicateCommand, terr)
+			case err != nil:
+				return &store.DuplicateCommandError{Outcome: taken}
+			case !errors.Is(terr, pgx.ErrNoRows):
+				return cmp.Or(terr, errors.New("postgres: a claimed command id has an outcome"))
 			}
 		}
 		var now time.Time
@@ -838,15 +852,7 @@ func (s *Store) Reject(ctx context.Context, o store.Outcome, retention time.Dura
 
 // Outcome returns the recorded outcome for key within retention.
 func (s *Store) Outcome(ctx context.Context, key string, retention time.Duration) (store.Outcome, bool, error) {
-	var o store.Outcome
-	var st1, id1, st2, id2 string
-	var v1, v2 int64
-	var recordedAt time.Time
-	err := s.pool.QueryRow(ctx, `
-		SELECT key, stream_type, stream_id, second_type, second_id,
-		       version, second_ver, command, token, rejection, recorded_at, request_hash
-		FROM urdr_commands WHERE key = $1`, key,
-	).Scan(&o.Key, &st1, &id1, &st2, &id2, &v1, &v2, &o.Command, &o.Token, &o.Rejection, &recordedAt, &o.RequestHash)
+	o, recordedAt, err := scanOutcome(s.pool.QueryRow(ctx, `SELECT `+outcomeColumns+` FROM urdr_commands WHERE key = $1`, key))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return store.Outcome{}, false, nil
 	}
@@ -856,19 +862,26 @@ func (s *Store) Outcome(ctx context.Context, key string, retention time.Duration
 	if retention > 0 && time.Since(recordedAt) > retention {
 		return store.Outcome{}, false, nil
 	}
+	return o, true, nil
+}
+
+const outcomeColumns = `key, stream_type, stream_id, second_type, second_id,
+ version, second_ver, command, token, rejection, recorded_at, request_hash`
+
+// scanOutcome reads a row of outcomeColumns.
+func scanOutcome(row pgx.Row) (o store.Outcome, recordedAt time.Time, err error) {
+	var st1, id1, st2, id2 string
+	var v1, v2 int64
+	if err := row.Scan(&o.Key, &st1, &id1, &st2, &id2, &v1, &v2, &o.Command, &o.Token, &o.Rejection, &recordedAt, &o.RequestHash); err != nil {
+		return store.Outcome{}, time.Time{}, err
+	}
 	if st1 != "" {
-		o.Streams = append(o.Streams, store.StreamVersion{
-			Stream:  store.StreamRef{Type: st1, ID: id1},
-			Version: uint64(v1),
-		})
+		o.Streams = append(o.Streams, store.StreamVersion{Stream: store.StreamRef{Type: st1, ID: id1}, Version: uint64(v1)})
 	}
 	if st2 != "" {
-		o.Streams = append(o.Streams, store.StreamVersion{
-			Stream:  store.StreamRef{Type: st2, ID: id2},
-			Version: uint64(v2),
-		})
+		o.Streams = append(o.Streams, store.StreamVersion{Stream: store.StreamRef{Type: st2, ID: id2}, Version: uint64(v2)})
 	}
-	return o, true, nil
+	return o, recordedAt, nil
 }
 
 // Purge deletes expired command outcomes older than retention.

@@ -377,8 +377,15 @@ func TestAnAppendWithATakenCommandIDLeavesItsOutcome(t *testing.T) {
 	// The first two prepare the statements, which costs a round trip each.
 	for i, events := range [][]store.NewEvent{event, nil, event, nil} {
 		calls.calls.Store(0)
-		if _, err := s.Append(ctx, keyed(1, events), nil); !errors.Is(err, store.ErrDuplicateCommand) {
+		_, err := s.Append(ctx, keyed(1, events), nil)
+		if !errors.Is(err, store.ErrDuplicateCommand) {
 			t.Fatalf("an append of %d events with a taken command id = %v, want ErrDuplicateCommand", len(events), err)
+		}
+		// The refusal carries the outcome recorded under the id.
+		var taken *store.DuplicateCommandError
+		if !errors.As(err, &taken) || taken.Outcome.Token != first.Token || taken.Outcome.Command != "x.v1.Do" ||
+			len(taken.Outcome.Streams) != 1 || taken.Outcome.Streams[0] != first.Streams[0] {
+			t.Errorf("the refusal = %#v, want it to carry the outcome %+v", err, first)
 		}
 		if n := calls.calls.Load(); i >= 2 && n != 1 {
 			t.Errorf("an append of %d events with a taken command id used %d database calls, want 1", len(events), n)

@@ -182,6 +182,9 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 			fresh = true
 			continue
 		case errors.Is(err, store.ErrDuplicateCommand):
+			if taken := new(*store.DuplicateCommandError); errors.As(err, taken) {
+				return replay(ctx, c, (*taken).Outcome)
+			}
 			return replayRecorded(ctx, e, c)
 		case errors.Is(err, store.ErrDeleted) && cached:
 			attempt--

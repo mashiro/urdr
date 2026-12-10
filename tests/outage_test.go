@@ -107,20 +107,13 @@ func newFaultyFixture(t *testing.T) (*fixture, *faultyStore) {
 // replayed.
 func TestADatabaseFailureIsNotRecordedAsTheCommandsOutcome(t *testing.T) {
 	t.Parallel()
-	for _, fault := range []string{faultOutcome, faultAppend, faultAck} {
+	for _, fault := range []string{faultAppend, faultAck} {
 		t.Run(fault, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			f, fs := newFaultyFixture(t)
 			req := withID(depositReq("1", 5), "k")
 
-			if fault == faultOutcome {
-				// The outcome is read for a command sent again: its id is
-				// claimed by the append, without a read before it.
-				if _, err := f.deposit.Execute(ctx, req); err != nil {
-					t.Fatal(err)
-				}
-			}
 			fs.failNext(fault, 1)
 			_, err := f.deposit.Execute(ctx, req)
 			wantCode(t, err, connect.CodeInternal)
@@ -147,6 +140,24 @@ func TestADatabaseFailureIsNotRecordedAsTheCommandsOutcome(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A rejected command sent again reads the outcome recorded under its id,
+// and the database failing then is not a decision either: the client gets
+// Internal, and the first rejection the next time.
+func TestAFailedReadOfARecordedRejectionIsNotADecision(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f, fs := newFaultyFixture(t)
+	req := withID(withdrawReq("1", 100), "w")
+	_, err := f.withdraw.Execute(ctx, req)
+	wantCode(t, err, connect.CodeFailedPrecondition)
+
+	fs.failNext(faultOutcome, 1)
+	_, err = f.withdraw.Execute(ctx, req)
+	wantCode(t, err, connect.CodeInternal)
+	_, err = f.withdraw.Execute(ctx, req)
+	wantCode(t, err, connect.CodeFailedPrecondition)
 }
 
 // A rejection that could not be recorded, the database failing, is not

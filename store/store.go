@@ -92,7 +92,8 @@ type Events interface {
 
 	// Append executes a command atomically in one SERIALIZABLE transaction:
 	// refuses deleted streams (ErrDeleted), checks/reserves command id
-	// (ErrDuplicateCommand), checks expected stream versions
+	// (ErrDuplicateCommand, as a *DuplicateCommandError when the store has
+	// the recorded outcome at hand), checks expected stream versions
 	// (ErrVersionConflict), increments shard sequence(s), inserts events,
 	// applies a.Uniques and a.Views, calls inline if non-nil, and records
 	// a.Outcome. Returns the appended records in write order.
@@ -674,6 +675,16 @@ var (
 	ErrNotPending       = errors.New("urdr: the request is not pending")
 	ErrNotScheduled     = errors.New("urdr: no command is scheduled with the key")
 )
+
+// DuplicateCommandError is ErrDuplicateCommand together with the outcome
+// recorded under the command's key, from a store that read it while it
+// refused the command: the caller needs no call to Outcome.
+type DuplicateCommandError struct{ Outcome Outcome }
+
+func (*DuplicateCommandError) Error() string { return ErrDuplicateCommand.Error() }
+
+// Is reports that the error is ErrDuplicateCommand.
+func (*DuplicateCommandError) Is(target error) bool { return target == ErrDuplicateCommand }
 
 // Worker is a live follower process and the groups it temporarily cannot serve.
 type Worker struct {

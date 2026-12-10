@@ -665,6 +665,11 @@ In the EC simulator the PlaceOrder commands sent again, which decide no
 events, went from four calls with a server ERROR each (10 sampled) to three
 without one (6 sampled).
 
+The batch also returns the outcome recorded under a taken id, read by a
+statement that looks for the row only when the claim was refused, so the
+command sent again needs no read of its outcome: two calls on a stream
+without inline callbacks (the batch and the state), three with them.
+
 A command with a load function read first all the same, so that the load
 would not run for a command sent again: AddToCart, ReserveStock and Checkout
 paid that call in every command, 313 of 1,817 sampled. It no longer
