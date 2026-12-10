@@ -123,8 +123,9 @@ func TestScheduledExecutionChecksAuthorization(t *testing.T) {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, app)
-	if calls.Load() != 3 {
-		t.Fatalf("authorization calls = %d, want 3: the replay is not checked again", calls.Load())
+	// It is checked again, and allowed: the id's claim then finds the denial.
+	if calls.Load() != 4 {
+		t.Fatalf("authorization calls = %d, want 4", calls.Load())
 	}
 	events, err = accounts.History(t.Context(), "1", 0, 0)
 	if err != nil || len(events.Events) != 0 {
@@ -194,7 +195,9 @@ func TestARetriedReactionGetsTheFirstAuthorizationDenial(t *testing.T) {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, app)
-	if attempts.Load() != 2 || rejections.Load() != 2 || checks.Load() != 1 {
+	// The retried send is checked again and allowed; the id's claim finds
+	// the first denial.
+	if attempts.Load() != 2 || rejections.Load() != 2 || checks.Load() != 2 {
 		t.Fatalf("attempts=%d rejections=%d checks=%d", attempts.Load(), rejections.Load(), checks.Load())
 	}
 	events, err := accounts.History(t.Context(), "1", 0, 0)

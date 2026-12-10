@@ -184,7 +184,10 @@ type DecideWith[S State[S, E], E, C proto.Message, I any] func(state S, ctx cont
 ```
 
 `Load` runs once per execution (not on retries of optimistic concurrency
-conflicts, and not on replayed `command_id` outcomes). A `*connect.Error`
+conflicts, and not on replayed `command_id` outcomes). A command without a
+`Load` that is sent again with its `command_id` is authorized and decided
+again before the append finds the id taken and the first result is
+returned: a handler decides and does nothing else. A `*connect.Error`
 decision code from `Load` is recorded like a rejection; any other error is
 returned as `Unavailable` and not recorded.
 

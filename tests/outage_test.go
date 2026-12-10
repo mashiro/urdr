@@ -114,10 +114,17 @@ func TestADatabaseFailureIsNotRecordedAsTheCommandsOutcome(t *testing.T) {
 			f, fs := newFaultyFixture(t)
 			req := withID(depositReq("1", 5), "k")
 
+			if fault == faultOutcome {
+				// The outcome is read for a command sent again: its id is
+				// claimed by the append, without a read before it.
+				if _, err := f.deposit.Execute(ctx, req); err != nil {
+					t.Fatal(err)
+				}
+			}
 			fs.failNext(fault, 1)
 			_, err := f.deposit.Execute(ctx, req)
 			wantCode(t, err, connect.CodeInternal)
-			if fault != faultAck {
+			if fault == faultAppend {
 				if got := countEvents(t, f.db); got != 0 {
 					t.Fatalf("events = %d after the failure, want none", got)
 				}

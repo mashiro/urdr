@@ -621,3 +621,14 @@ with COMMIT.
 | With an inline callback of one statement | 8 | 3 |
 | With a command id and such a callback | 9 | 3 |
 
+## The read of a command's recorded outcome
+
+A command with an id read `urdr_commands` before it ran, to answer a command
+sent again without running it. In the EC simulator 24 of 1,697 sampled
+commands were such replays, and all paid the read. A command without a load
+function no longer reads first: the append claims the id in its own batch,
+and a claim that fails is a command sent again, which then gets its recorded
+outcome. Its authorization and handler have run again by then, for nothing.
+A command with a load function reads first as before, so that the load, the
+application's call to somewhere else, runs once.
+

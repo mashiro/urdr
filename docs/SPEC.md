@@ -103,9 +103,13 @@ test, waiting until background work has caught up.
   and recorded as its outcome.
 - **Repeated commands**: the client may give a command an id, recorded in
   the same transaction as the append; without an id it is not
-  deduplicated. A command sent again with the same id is not run again and
+  deduplicated. A command sent again with the same id appends nothing and
   gets the first result, including a rejection and its structured error
-  details. Ids are one namespace for all clients (UUIDs), kept forever by
+  details. A command with a load function reads its recorded outcome before
+  anything else, so that the load does not run again. Any other command
+  learns from the append's claim of the id that it was sent again: its
+  authorization and its handler run again for nothing, and its first run
+  costs no read. Ids are one namespace for all clients (UUIDs), kept forever by
   default or purged after a configured retention period.
 - **Errors** map to Connect codes: a handler rejection is a Connect error
   with its code; a conflict → `Aborted`; a unique-value collision (§5) →

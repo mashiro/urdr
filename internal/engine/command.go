@@ -19,12 +19,17 @@ import (
 
 // Command is one command to execute on its streams, whose combined state is S.
 type Command[S any] struct {
-	RequestHash  []byte
-	Streams      []store.StreamRef
-	Name         string
-	Key          string
-	Generated    []bool
-	Prepare      func(ctx context.Context) error
+	RequestHash []byte
+	Streams     []store.StreamRef
+	Name        string
+	Key         string
+	Generated   []bool
+	Prepare     func(ctx context.Context) error
+	// ReplayFirst has a command with a Key read its recorded outcome
+	// before Prepare, for a Prepare that is not to run for a command sent
+	// again. Without it the append's claim of the key tells such a command,
+	// after Prepare and Decide ran for nothing.
+	ReplayFirst  bool
 	Expected     uint64
 	StaleDecides bool
 	Fold         func(ctx context.Context, streams []store.StreamRef, upTo []uint64, fresh bool) (state S, versions []uint64, cached bool, err error)
@@ -67,7 +72,7 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 	}
 	defer func() { result.Token = store.ScopePosition(source, result.Token) }()
 
-	if c.Key != "" {
+	if c.Key != "" && c.ReplayFirst {
 		o, ok, err := e.Store.Outcome(ctx, c.Key, e.Retention)
 		if err != nil {
 			return Result[S]{}, Failure(err)
@@ -216,8 +221,20 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 			Cached:   cached,
 		}, nil
 	}
-	return Result[S]{}, connect.Errorf(connect.CodeAborted,
-		"%s changed under the command %d times in a row", c.Streams[0], e.MaxAttempts)
+	return unlessRecorded(ctx, e, c, connect.Errorf(connect.CodeAborted,
+		"%s changed under the command %d times in a row", c.Streams[0], e.MaxAttempts))
+}
+
+// unlessRecorded returns the failure of a command, or the outcome recorded
+// under its key: a command sent again may fail where the first did not, and
+// gets the first result all the same.
+func unlessRecorded[S any](ctx context.Context, e *Engine, c Command[S], failure error) (Result[S], error) {
+	if c.Key != "" && !c.ReplayFirst {
+		if o, ok, err := e.Store.Outcome(ctx, c.Key, e.Retention); err == nil && ok {
+			return replay(ctx, c, o)
+		}
+	}
+	return Result[S]{}, failure
 }
 
 func tokenOf(records []store.Record) string {
@@ -262,7 +279,7 @@ func stale[S any](ctx context.Context, e *Engine, c Command[S], version uint64) 
 func decided[S any](ctx context.Context, e *Engine, c Command[S], err error) (Result[S], error) {
 	rej := Rejection(err)
 	if !IsDecision(rej.Code()) {
-		return Result[S]{}, rej
+		return unlessRecorded(ctx, e, c, rej)
 	}
 	return reject(ctx, e, c, rej)
 }

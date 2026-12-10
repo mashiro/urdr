@@ -144,7 +144,9 @@ func NewCommandWith[S State[S, E], E, C proto.Message, I any](stream *Stream[S, 
 		},
 		loader(load),
 		func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error) {
-			events, err := decide(state, ctx, cmd, in.(I))
+			// Without a load function there is no input: its zero value.
+			input, _ := in.(I)
+			events, err := decide(state, ctx, cmd, input)
 			if err != nil {
 				return nil, state, err
 			}
@@ -162,8 +164,7 @@ func NewCommandWith[S State[S, E], E, C proto.Message, I any](stream *Stream[S, 
 
 func loader[C proto.Message, I any](load Load[C, I]) func(ctx context.Context, cmd C) (any, error) {
 	if load == nil {
-		var zero I
-		return func(context.Context, C) (any, error) { return zero, nil }
+		return nil
 	}
 	return func(ctx context.Context, cmd C) (any, error) {
 		in, err := load(ctx, cmd)
@@ -398,10 +399,14 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 					return err
 				}
 			}
+			if c.load == nil {
+				return nil
+			}
 			in, err = c.load(ctx, cmd)
 			return err
 		},
-		Fold: c.fold,
+		ReplayFirst: c.load != nil,
+		Fold:        c.fold,
 		Appended: func(records []store.Record) {
 			for i, ref := range refs {
 				from := slices.IndexFunc(records, func(r store.Record) bool { return r.Stream == ref })
