@@ -597,9 +597,18 @@ it is, and not the command's recorded outcome.
 A test with eight writers that each update their own row of a table of
 eight rows in the callback rolled back more often with the statements kept
 (in 12 of 15 runs, 1 to 5 of 400 appends) than sent one by one (2 of 15
-runs), which is not explained: both ways made as many updates that added
+runs): both ways made as many updates that added
 an index entry (12 to 18 of 400, and none when no other test ran beside
-it), and only with the statements kept did they end in rollbacks. The
+it), and only with the statements kept did they end in rollbacks. What
+differs is the time between the update and COMMIT. With a snapshot held
+open beside the writers, so that updates keep adding index entries, 8,000
+appends rolled back 45 times with the statements kept, 7 times in 16,000
+sent one by one, and twice in 8,000 kept with a pause of 0.3 ms before
+COMMIT (two runs of ten databases each). A transaction that read what
+another then changes fails only when the other commits first; an update
+sent by itself leaves the reader a round trip to commit in, and an update
+that travels with COMMIT leaves none. urdr adds no pause: it would cost
+every command what the few retries cost. The
 conflict itself is: a scan of an index
 locks the page of the index, and an update that finds no room on its row's
 page adds an entry to it. With room for every version of the rows the test
