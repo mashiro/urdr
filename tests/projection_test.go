@@ -486,3 +486,49 @@ func TestBackgroundProjectionStopsOnTheEventWhoseStatementCannotBePrepared(t *te
 	}
 	wantCode(t, ledger.Retry(ctx, failed), connect.CodeFailedPrecondition)
 }
+
+// A statement the driver cannot send, as one with an argument that is not
+// of its column's type, stops the projection on its event too.
+func TestBackgroundProjectionStopsOnTheEventWhoseStatementCannotBeSent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	ledger := urdr.NewBackground(f.app, "ledger")
+	urdr.On(ledger, f.accounts, func(ctx context.Context, tx store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+		if e.Event.GetDeposited().GetAmount() == 13 {
+			return tx.Exec(ctx, `INSERT INTO ledger (event_key, account_id, version, amount, recorded_at) VALUES ($1, $2, $3, 0, now())`,
+				e.Key().String(), e.ID, struct{ no int }{1})
+		}
+		return projectLedger(ctx, tx, e)
+	})
+	f.migrate(t, ledgerTable)
+	var tokens []string
+	for _, amount := range []int64{1, 13, 2} {
+		res, err := f.deposit.Execute(ctx, depositReq("1", amount))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokens = append(tokens, res.Token)
+	}
+	run(t, f.app)
+	wantCode(t, ledger.Await(awaitCtx(t), tokens[2]), connect.CodeInternal)
+	failed, err := store.ParseEventKey(tokens[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var at uint64
+	var stopped bool
+	if err := f.db.QueryRow(ctx, `SELECT seq, stopped FROM urdr_failures WHERE name = 'ledger' AND shard = $1`, failed.Shard).Scan(&at, &stopped); err != nil {
+		t.Fatal(err)
+	}
+	if at != failed.Seq || !stopped {
+		t.Errorf("the failure is recorded on seq %d (stopped %v), want stopped on %d", at, stopped, failed.Seq)
+	}
+	if err := ledger.SkipFailed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Await(awaitCtx(t), tokens[2]); err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, ledger.Retry(ctx, failed), connect.CodeFailedPrecondition)
+}

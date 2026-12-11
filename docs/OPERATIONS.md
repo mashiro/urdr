@@ -361,8 +361,9 @@ batch before COMMIT. A statement PostgreSQL refuses rolls the transaction
 back, and the rebuild or retry is run once more from its start with each
 statement sent as it is executed: the error names the event, and the
 handlers before it ran twice. A round, rebuild or retry is run once more
-only for a statement PostgreSQL refused, not when the connection or its
-context ended. What a reset or a schema executes is sent as it is executed.
+for a statement PostgreSQL refused or the driver could not send, as one
+with an argument that is not of its column's type; not when its context
+ended, and not for a serialization failure, which is retried as before. What a reset or a schema executes is sent as it is executed.
 
 A process keeps the stream type and the case of the last 128 events it
 appended to each shard. When every event a shard has after the head a
