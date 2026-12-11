@@ -212,6 +212,76 @@ var followersTests = map[string]func(*env){
 		}
 	},
 
+	"ReactRecordsReactsToTheEventsItIsGivenFromThePositionGiven": func(e *env) {
+		w := store.Write{Stream: ref("given"), Expected: 0}
+		for i := range 5 {
+			w.Events = append(w.Events, store.NewEvent{Case: "deposited", Data: []byte{byte(i + 1)}})
+		}
+		recs, err := e.s.Append(e.ctx, store.Append{Writes: []store.Write{w}}, nil)
+		if err != nil || len(recs) != 5 {
+			e.Fatalf("Append = %v, %v", recs, err)
+		}
+		sh, keys := recs[0].Shard, eventKeys(recs)
+		var got []store.EventKey
+		var stepsGiven int
+		all := func(_ context.Context, rs []store.Record, steps []store.Step) (int, func(context.Context, store.Writer) error, error) {
+			got = append(got, eventKeys(rs)...)
+			stepsGiven += len(steps)
+			return len(rs), nil, nil
+		}
+		// A step recorded for an event is not read: the caller gives events
+		// no reaction was begun for.
+		if _, err := e.s.RecordStep(e.ctx, store.Step{Reactor: "given", Key: keys[0], Name: "mail", Type: "t", Data: []byte("x")}); err != nil {
+			e.Fatal(err)
+		}
+		if done, paused, err := e.s.ReactRecords(e.ctx, "given", sh, 0, recs[:2], all); err != nil || done != 2 || paused || stepsGiven != 0 {
+			e.Fatalf("ReactRecords from the beginning = done %d, paused %t, %v, with %d steps; want two done and no step", done, paused, err, stepsGiven)
+		}
+		if !slices.Equal(got, keys[:2]) || !e.reached("given", keys[1]) || e.reached("given", keys[2]) {
+			e.Fatalf("reacted to %v, want the two events given and the position after them", got)
+		}
+		// From a position the reactor is not at, the reaction runs and
+		// nothing is recorded, as in a round whose position another moved.
+		got = nil
+		wrote := false
+		lost := func(ctx context.Context, rs []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
+			return len(rs), func(ctx context.Context, w store.Writer) error {
+				wrote = true
+				return e.s.Skip(ctx, w, "given", rs[0].Key(), "ops")
+			}, nil
+		}
+		if done, _, err := e.s.ReactRecords(e.ctx, "given", sh, keys[0].Seq, recs[1:3], lost); err != nil || done != 0 || !wrote {
+			e.Fatalf("ReactRecords from a position the reactor is not at = done %d, %v (wrote %t); want none done", done, err, wrote)
+		}
+		if e.reached("given", keys[2]) {
+			e.Fatal("the position moved from one the reactor was not at")
+		}
+		if skipped, err := e.s.Skipped(e.ctx, "given"); err != nil || len(skipped) != 0 {
+			e.Fatalf("Skipped = %v, %v; want nothing of the reaction that recorded nothing", skipped, err)
+		}
+		// Events the reaction is not done with stay.
+		some := func(_ context.Context, rs []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
+			return 1, nil, errors.New("boom")
+		}
+		if done, _, err := e.s.ReactRecords(e.ctx, "given", sh, keys[1].Seq, recs[2:4], some); err == nil || done != 1 {
+			e.Fatalf("ReactRecords with a reaction that fails on the second event = done %d, %v; want one done and the error", done, err)
+		}
+		if !e.reached("given", keys[2]) || e.reached("given", keys[3]) {
+			e.Fatal("the position is not after the one event done")
+		}
+		// A pause before the progress is told with it; ReactShard reads
+		// nothing after.
+		if err := e.s.Pause(e.ctx, "given", "ops"); err != nil {
+			e.Fatal(err)
+		}
+		if done, paused, err := e.s.ReactRecords(e.ctx, "given", sh, keys[2].Seq, recs[3:4], all); err != nil || !paused || done != 1 {
+			e.Fatalf("ReactRecords of a paused reactor = done %d, paused %t, %v; want the pause told", done, paused, err)
+		}
+		if read, _, paused, err := e.s.ReactShard(e.ctx, "given", sh, 10, all); err != nil || !paused || read != 0 {
+			e.Fatalf("ReactShard of the paused reactor = read %d, paused %t, %v", read, paused, err)
+		}
+	},
+
 	"MultiShardBatchesTellWhetherEventsAreLeft": func(e *env) {
 		a, b := e.findDifferentShardStreams()
 		ra, rb := e.append(a.ID, 0, 3), e.append(b.ID, 0, 3)

@@ -154,6 +154,171 @@ func TestAReactorDoesNotReadItsPositionsForItsProcesssEvents(t *testing.T) {
 	}
 }
 
+// A reactor that knows where it is on a shard has the events its own
+// process appended after that as a read would give them: it reacts to them
+// with no read, and its progress is the one round trip.
+func TestAReactorDoesNotReadItsProcesssEvents(t *testing.T) {
+	t.Parallel()
+	log := &sqlLog{}
+	tr := newFixtureWith(t, own, log.option())
+	var mu sync.Mutex
+	var amounts []int64
+	var unstamped int
+	urdr.React(urdr.NewReactor(tr.app, "bonus", urdr.WithWorkers(1)), tr.accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+		mu.Lock()
+		defer mu.Unlock()
+		amounts = append(amounts, r.Event.GetDeposited().GetAmount())
+		if r.RecordedAt.IsZero() || r.ID != "a" || r.Version != uint64(len(amounts)) {
+			unstamped++
+		}
+		return nil
+	})
+	tr.migrate(t)
+	urdrtest.Run(t, tr.app)
+	ctx := t.Context()
+	reacted := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(amounts)
+	}
+	deposit := func(amount int64) {
+		t.Helper()
+		was := reacted()
+		if _, err := tr.deposit.Execute(ctx, depositReq("a", amount)); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "the reaction", func() bool { return reacted() == was+1 })
+	}
+	// One account, so one shard, which the reactor is on after the first.
+	settled(t, log, func() { deposit(1) })
+	const reading, progress = "EXISTS (SELECT 1 FROM urdr_paused WHERE name = $1),", "urdr: another process recorded the progress"
+	reads, recorded, was := log.with(reading), log.with(progress), reacted()
+	const n = 20
+	for i := range n {
+		deposit(int64(100 + i))
+	}
+	urdrtest.Settle(t, tr.app)
+	// The store's poll can tell of an event before the process has noted
+	// that it appended it: the reactor reads that one.
+	if got := log.with(reading) - reads; got > n/2 {
+		t.Errorf("the reactor read %d rounds for %d events of its process, want few or none", got, n)
+	}
+	if got := log.with(progress) - recorded; got == 0 {
+		t.Errorf("the reactor recorded no progress for %d events: the log does not see its statements", n)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for i, amount := range amounts[was:] {
+		if amount != int64(100+i) {
+			t.Fatalf("the reactions after the first were to deposits of %v, want 100 and on in their order", amounts[was:])
+		}
+	}
+	if unstamped != 0 {
+		t.Errorf("%d reactions had an event without its time, stream or version", unstamped)
+	}
+}
+
+// A reaction to an event its process appended, with no read, is to the event
+// a read would give: decoded from what was stored, and through the stream's
+// upcaster.
+func TestAReactionWithNoReadIsToTheUpcastEvent(t *testing.T) {
+	t.Parallel()
+	log := &sqlLog{}
+	tr := newFixtureWith(t, own, log.option())
+	// A withdrawal is read as a deposit of nothing.
+	tr.accounts.Upcast(func(e *testv1.AccountEvent) *testv1.AccountEvent {
+		if e.HasWithdrawn() {
+			return testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{}.Build()}.Build()
+		}
+		return e
+	})
+	var deposits, withdrawals atomic.Int64
+	urdr.React(urdr.NewReactor(tr.app, "bonus", urdr.WithWorkers(1)), tr.accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+		if r.Event.HasWithdrawn() {
+			withdrawals.Add(1)
+		}
+		deposits.Add(1)
+		return nil
+	})
+	tr.migrate(t)
+	urdrtest.Run(t, tr.app)
+	ctx := t.Context()
+	settled(t, log, func() {
+		was := deposits.Load()
+		if _, err := tr.deposit.Execute(ctx, depositReq("a", 100)); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "the reaction", func() bool { return deposits.Load() == was+1 })
+	})
+	const reading = "EXISTS (SELECT 1 FROM urdr_paused WHERE name = $1),"
+	reads, was := log.with(reading), deposits.Load()
+	const n = 10
+	for i := range n {
+		if _, err := tr.withdraw.Execute(ctx, withdrawReq("a", 1)); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "the reaction to a withdrawal", func() bool { return deposits.Load() == was+int64(i)+1 })
+	}
+	if withdrawals.Load() != 0 {
+		t.Errorf("%d reactions were to a withdrawal as the command made it, want every one upcast", withdrawals.Load())
+	}
+	if got := log.with(reading) - reads; got == n {
+		t.Errorf("the reactor read a round for each of %d events: the test is not of a reaction with no read", n)
+	}
+}
+
+// A reactor paused by its own process reacts to nothing after Pause
+// returns, the events its process appends neither, which it would not read.
+func TestAReactorPausedByItsProcessDoesNotReactToItsProcesssEvents(t *testing.T) {
+	t.Parallel()
+	log := &sqlLog{}
+	tr := newFixtureWith(t, own, log.option())
+	var reacted atomic.Int64
+	r := urdr.NewReactor(tr.app, "bonus", urdr.WithWorkers(1))
+	urdr.React(r, tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+		reacted.Add(1)
+		return nil
+	})
+	tr.migrate(t)
+	urdrtest.Run(t, tr.app)
+	ctx := awaitCtx(t)
+	deposit := func() {
+		t.Helper()
+		if _, err := tr.deposit.Execute(ctx, depositReq("a", 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settled(t, log, func() {
+		was := reacted.Load()
+		deposit()
+		eventually(t, "the reaction", func() bool { return reacted.Load() == was+1 })
+	})
+	// The reactor knows where it is: it would react to the next with no read.
+	for range 3 {
+		was := reacted.Load()
+		deposit()
+		eventually(t, "the reaction", func() bool { return reacted.Load() == was+1 })
+	}
+	was := reacted.Load()
+	if err := r.Pause(ctx); err != nil {
+		t.Fatal(err)
+	}
+	deposit()
+	deposit()
+	urdrtest.Settle(t, tr.app)
+	status, err := tr.app.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reacted.Load() - was; got != 0 || len(status.Reactors) != 1 || status.Reactors[0].Behind != 2 {
+		t.Fatalf("the paused reactor reacted %d times and is behind as %+v; want no reaction and the two events behind", got, status.Reactors)
+	}
+	if err := r.Resume(ctx); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the reactions once resumed", func() bool { return reacted.Load() == was+2 })
+}
+
 // The events another process appended are not among the heads a process
 // knows until the store tells of them: the process then reads all heads
 // once, not each reactor its positions.

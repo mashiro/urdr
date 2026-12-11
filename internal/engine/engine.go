@@ -186,6 +186,13 @@ func (e *Engine) purgeOnce(ctx context.Context) {
 	}
 }
 
+// Resume tells this process's followers at once what the store's notice
+// tells them later: that a reactor was paused or resumed, an event skipped,
+// or a failure forgotten, by this process.
+func (e *Engine) Resume() {
+	e.resumed.broadcast()
+}
+
 // Resumed returns a channel closed when a stopped projection's failure may
 // have been forgotten, or a failure being retried skipped
 // (coord.NoticeResumed).

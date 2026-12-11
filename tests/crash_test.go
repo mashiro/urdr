@@ -201,6 +201,24 @@ func mails(t *testing.T, path string) []string {
 type crashStore struct {
 	store.Store
 	crash func(at string)
+	// taken is the file the store notes in which way a reactor went on:
+	// the crash tests tell from it that each way was taken.
+	taken string
+}
+
+// The ways a reactor goes on without a round's read.
+const (
+	wayPassed  = "passed"
+	wayNoRead  = "no-read"
+	takenAfter = ".taken"
+)
+
+func (s crashStore) PassShard(ctx context.Context, reactor string, shard int16, from, to uint64) (bool, error) {
+	ok, err := s.Store.PassShard(ctx, reactor, shard, from, to)
+	if ok && s.taken != "" {
+		_ = mail(s.taken, wayPassed)
+	}
+	return ok, err
 }
 
 func (s crashStore) Append(ctx context.Context, a store.Append, inline func(context.Context, store.Tx, []store.Record) error) ([]store.Record, error) {
@@ -217,7 +235,20 @@ func (s crashStore) Append(ctx context.Context, a store.Append, inline func(cont
 }
 
 func (s crashStore) ReactShard(ctx context.Context, reactor string, shard int16, limit int, react store.ReactFunc) (int, int, bool, error) {
-	return s.Store.ReactShard(ctx, reactor, shard, limit, func(ctx context.Context, records []store.Record, steps []store.Step) (int, func(context.Context, store.Writer) error, error) {
+	return s.Store.ReactShard(ctx, reactor, shard, limit, s.inProgress(react))
+}
+
+func (s crashStore) ReactRecords(ctx context.Context, reactor string, shard int16, from uint64, records []store.Record, react store.ReactFunc) (int, bool, error) {
+	if s.taken != "" {
+		_ = mail(s.taken, wayNoRead)
+	}
+	return s.Store.ReactRecords(ctx, reactor, shard, from, records, s.inProgress(react))
+}
+
+// inProgress is react with the crash in the transaction storing its
+// progress.
+func (s crashStore) inProgress(react store.ReactFunc) store.ReactFunc {
+	return func(ctx context.Context, records []store.Record, steps []store.Step) (int, func(context.Context, store.Writer) error, error) {
 		n, write, err := react(ctx, records, steps)
 		if write == nil {
 			return n, nil, err
@@ -229,7 +260,7 @@ func (s crashStore) ReactShard(ctx context.Context, reactor string, shard int16,
 			s.crash(crashInProgress)
 			return nil
 		}, err
-	})
+	}
 }
 
 // runCrashChild runs the application as the point at needs, until it
@@ -255,7 +286,7 @@ func runCrashChild(at string) {
 	case crashUnderLoad:
 		bonusAfter = 20 * time.Millisecond
 	}
-	a := newCrashApp(crashStore{Store: s, crash: crash}, os.Getenv(envCrashMails), bonusAfter, crash)
+	a := newCrashApp(crashStore{Store: s, crash: crash, taken: os.Getenv(envCrashMails) + takenAfter}, os.Getenv(envCrashMails), bonusAfter, crash)
 	switch at {
 	case crashAfterCommit:
 		_, err = a.deposit.Execute(ctx, withID(depositReq("a", 5), "c1"))

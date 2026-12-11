@@ -27,6 +27,8 @@ type lag struct {
 	// notices had found no heads seen then and what resumeGen was.
 	read            bool
 	unread, resumes uint64
+	// fast tells that behind last compared the heads, and read no positions.
+	fast bool
 }
 
 func newLag(e *Engine, name string, shards []int16) *lag {
@@ -40,7 +42,8 @@ func (l *lag) behind(ctx context.Context, resumeGen uint64) ([]int16, error) {
 	// the events they tell of.
 	at, failed := l.e.heads.at(l.shards)
 	l.at = at
-	if l.read && failed == l.unread && resumeGen == l.resumes && l.e.listening.Load() {
+	l.fast = l.read && failed == l.unread && resumeGen == l.resumes && l.e.listening.Load()
+	if l.fast {
 		var behind []int16
 		for _, sh := range l.shards {
 			if at[sh] > l.caughtUp[sh] {

@@ -173,6 +173,16 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 			t.Fatalf("round %d: the child process ended with %v before it was killed:\n%s", round, err, out.String())
 		}
 	}
+	// The processes killed went on without a round's read in both ways:
+	// the test is of them too.
+	ways := map[string]int{}
+	for _, way := range mails(t, c.mails+takenAfter) {
+		ways[way]++
+	}
+	t.Logf("the killed processes passed events %d times and reacted with no read %d times", ways[wayPassed], ways[wayNoRead])
+	if ways[wayPassed] == 0 || ways[wayNoRead] == 0 {
+		t.Errorf("the killed processes passed events %d times and reacted with no read %d times, want both", ways[wayPassed], ways[wayNoRead])
+	}
 	sent := readLoadLog(t, logPath)
 	acked, failed := 0, map[string]int{}
 	for _, s := range sent {

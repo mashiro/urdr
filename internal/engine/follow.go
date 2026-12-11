@@ -491,6 +491,19 @@ func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, 
 	react store.ReactFunc, setErr func(store.EventKey, error) (paused bool), backoffs map[int16]time.Duration) {
 	w := waiter{e: e}
 	lag := newLag(e, reactor, shards)
+	// pos is where the reactor is on a shard, while the loop knows: after
+	// a round, or a statement that passes events, left it nothing, and
+	// until anything else happens to the shard or the positions are read.
+	// A round for events of the process's own after it needs no read.
+	pos := map[int16]uint64{}
+	var last uint64
+	handle := react
+	react = func(ctx context.Context, records []store.Record, steps []store.Step) (int, func(context.Context, store.Writer) error, error) {
+		if len(records) > 0 {
+			last = records[len(records)-1].Seq
+		}
+		return handle(ctx, records, steps)
+	}
 	for ctx.Err() == nil {
 		woken, _ := e.lagged.waitGen()
 		resumedNow, resumeGen := e.resumed.waitGen()
@@ -511,6 +524,10 @@ func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, 
 			continue
 		}
 
+		if !lag.fast {
+			// A pause, a reset or a skipped event may be why they were read.
+			clear(pos)
+		}
 		didWork := false
 		hadMore := false
 		isPaused := false
@@ -519,6 +536,8 @@ func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, 
 				return
 			}
 			noticed := e.Resumed()
+			at := pos[sh]
+			delete(pos, sh)
 			// The events the process appended itself since the reactor
 			// caught up, when the reactor takes none of them, are passed in
 			// one statement that reads none, with no round. The statement
@@ -530,10 +549,30 @@ func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, 
 					delete(backoffs, sh)
 					setErr(store.EventKey{Shard: sh}, nil)
 					lag.caught(sh)
+					pos[sh] = to
 					continue
 				}
+				at = 0
 			}
-			n, done, paused, err := e.Store.ReactShard(ctx, reactor, sh, limit, react)
+			// The events the process appended itself after the reactor's
+			// position, which the loop knows, need no read: the process has
+			// them as a read would give them, no reaction to them was begun
+			// that could have recorded a step, and the progress tells of a
+			// position that moved and of a pause.
+			var n, done int
+			var paused bool
+			var err error
+			last = 0
+			if e.resumed.generation() != resumeGen {
+				// Paused, perhaps, since the positions were looked at.
+				at = 0
+			}
+			if own := e.heads.records(sh, at, lag.at[sh]); len(own) > 0 && len(own) <= limit {
+				n = len(own)
+				done, paused, err = e.Store.ReactRecords(ctx, reactor, sh, at, own, react)
+			} else {
+				n, done, paused, err = e.Store.ReactShard(ctx, reactor, sh, limit, react)
+			}
 			if ctx.Err() != nil {
 				return
 			}
@@ -552,6 +591,9 @@ func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, 
 				}
 				if n < limit && done == n {
 					lag.caught(sh)
+					if n > 0 && last > 0 {
+						pos[sh] = last
+					}
 				}
 				continue
 			}

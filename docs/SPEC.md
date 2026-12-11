@@ -257,13 +257,18 @@ for standard CQRS views while keeping full PostgreSQL SQL when needed:
   their protobuf result under `(reactor, event_key, step_name)` so retries
   do not repeat completed steps; steps are deleted when the shard cursor
   passes the event or the stream is deleted. A reaction knows the steps
-  recorded when its round read its events: while two processes react to
-  one event, as when a lease changes hands, each can run a step the other
-  is recording, and both get the result recorded first.
+  recorded when its round read its events, and none for an event of its
+  own process that it reacts to for the first time, with no read: while
+  two processes react to one event, as when a lease changes hands, each
+  can run a step the other is recording, and both get the result recorded
+  first.
 - **Pausing a reactor**: recorded in `urdr_paused` under the reactor's
-  name, taking effect across all processes and shards. Pausing forgets
-  recorded failures and refuses skips while paused; resuming continues
-  from each shard's recorded sequence.
+  name, taking effect across all processes and shards: at once in the
+  process that pauses, and in the others when the store's notice reaches
+  them, at the latest by their next poll. Until then such a process reacts
+  to the events it appends itself. Pausing forgets recorded failures and
+  refuses skips while paused; resuming continues from each shard's
+  recorded sequence.
 - **Awaiting a reactor**: `Reactor.Await(ctx, token)` returns once the
   reactor has passed every event of the token on this database, whether its
   reaction succeeded or the event was skipped. It is a wait, not a

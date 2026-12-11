@@ -526,10 +526,27 @@ func (s *Store) ReactShard(ctx context.Context, reactor string, shard int16, lim
 	if len(recs) == 0 {
 		return 0, 0, false, nil
 	}
+	done, paused, err = s.reactRecords(ctx, started, reactor, shard, curSeq, recs, steps, react)
+	return len(recs), done, paused, err
+}
+
+// ReactRecords reacts to events the caller has, with no read.
+func (s *Store) ReactRecords(ctx context.Context, reactor string, shard int16, from uint64, records []store.Record, react store.ReactFunc) (done int, paused bool, err error) {
+	if len(records) == 0 {
+		return 0, false, nil
+	}
+	return s.reactRecords(ctx, time.Now(), reactor, shard, int64(from), records, nil, react)
+}
+
+// reactRecords runs react for the events recs of the shard, which follow
+// the position curSeq, with the steps recorded for them, and records the
+// progress of those done: nothing when the reactor's position is not the
+// one the events follow.
+func (s *Store) reactRecords(ctx context.Context, started time.Time, reactor string, shard int16, curSeq int64, recs []store.Record, steps []store.Step,
+	react store.ReactFunc) (done int, paused bool, err error) {
 	ctx, round := tracing.Advance(ctx, &s.tracer, tracing.KindReactor, reactor, started)
 	round.Read(recs, false)
 	defer func() { round.End(err) }()
-	read = len(recs)
 	expectedSeq := curSeq
 	remaining := recs
 
@@ -589,28 +606,28 @@ func (s *Store) ReactShard(ctx context.Context, reactor string, shard int16, lim
 				cancel()
 			}
 			if werr != nil {
-				return read, done, false, werr
+				return done, false, werr
 			}
 			if !committed {
 				// Lost CAS race; stop processing remaining events.
-				return read, done, false, rerr
+				return done, false, rerr
 			}
 			done += n
 			expectedSeq = lastSeq
 			remaining = remaining[n:]
 			s.announce(coord.NoticeAdvanced)
 			if pausedNow {
-				return read, done, true, rerr
+				return done, true, rerr
 			}
 		}
 		if rerr != nil {
-			return read, done, false, rerr
+			return done, false, rerr
 		}
 		if n == 0 {
 			break
 		}
 	}
-	return read, done, false, nil
+	return done, false, nil
 }
 
 // Reached reports whether follower name has passed every key in keys.

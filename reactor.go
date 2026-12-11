@@ -340,6 +340,7 @@ func (r *Reactor) Retry(ctx context.Context, key store.EventKey) (err error) {
 func (r *Reactor) SkipFailed(ctx context.Context, key store.EventKey) (err error) {
 	ctx, end := r.app.telemetry.start(ctx, "urdr.skip "+r.name, attribute.String("urdr.reactor", r.name), eventKeyAttr(key))
 	defer func() { end(err) }()
+	defer r.app.engine.Resume()
 	if err := r.app.engine.Store.SkipReaction(ctx, r.name, key, ActorFrom(ctx)); err != nil {
 		return skipFailedErr(err, "reactor "+r.name, key)
 	}
@@ -350,6 +351,8 @@ func (r *Reactor) SkipFailed(ctx context.Context, key store.EventKey) (err error
 func (r *Reactor) Pause(ctx context.Context) (err error) {
 	ctx, end := r.app.telemetry.start(ctx, "urdr.pause "+r.name, attribute.String("urdr.reactor", r.name))
 	defer func() { end(err) }()
+	// The reactors of this process know before the store's notice comes.
+	defer r.app.engine.Resume()
 	return adminsvc.PauseError(r.app.engine.Store.Pause(ctx, r.name, ActorFrom(ctx)), r.name)
 }
 
@@ -357,6 +360,7 @@ func (r *Reactor) Pause(ctx context.Context) (err error) {
 func (r *Reactor) Resume(ctx context.Context) (err error) {
 	ctx, end := r.app.telemetry.start(ctx, "urdr.resume "+r.name, attribute.String("urdr.reactor", r.name))
 	defer func() { end(err) }()
+	defer r.app.engine.Resume()
 	return adminsvc.PauseError(r.app.engine.Store.Unpause(ctx, r.name, ActorFrom(ctx)), r.name)
 }
 
@@ -529,6 +533,7 @@ func (r *Reactor) setErr(shard int16, err error) {
 func (r *Reactor) giveUp(ctx context.Context, key store.EventKey, err error) {
 	ctx, end := r.app.telemetry.startRoot(ctx, "urdr.skip "+r.name, append(tracing.Reactor(r.name), eventKeyAttr(key))...)
 	serr := r.app.engine.Store.SkipReaction(ctx, r.name, key, giveUpActor)
+	r.app.engine.Resume()
 	switch {
 	case serr == nil:
 		end(nil)

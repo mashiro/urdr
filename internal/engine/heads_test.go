@@ -2,6 +2,7 @@ package engine
 
 import (
 	"testing"
+	"time"
 
 	"github.com/mashiro/urdr/store"
 )
@@ -55,5 +56,61 @@ func TestHeadsTellTheEventsAReactorPasses(t *testing.T) {
 	}
 	if h.passes(3, 1, ownKept+2, passed) {
 		t.Error("more events than the process keeps are passed")
+	}
+}
+
+// A process has the events it appended whole for a reaction with no read:
+// the last few of a shard, when it appended every one after the position
+// and none is large or without the store's time.
+func TestHeadsGiveTheEventsAProcessAppended(t *testing.T) {
+	t.Parallel()
+	h := &heads{}
+	at := time.Now()
+	keep := func(seq uint64, data []byte, storedAt time.Time) {
+		h.keep(store.Record{Shard: 3, Seq: seq, Stream: store.StreamRef{Type: "account", ID: "a"}, Case: "deposited", Data: data, StoredAt: storedAt})
+	}
+	keep(1, []byte("a"), at)
+	keep(2, []byte("b"), at)
+	// Another process appended 3.
+	keep(4, []byte("d"), at)
+	keep(5, make([]byte, ownData+1), at)
+	keep(6, []byte("f"), time.Time{})
+	keep(7, []byte("g"), at)
+	for _, c := range []struct {
+		name     string
+		shard    int16
+		from, to uint64
+		want     int
+	}{
+		{"the events after the position", 3, 1, 2, 1},
+		{"no event", 3, 2, 2, 0},
+		{"a shard the reactor has no position on", 3, 0, 2, 0},
+		{"an event of another process among them", 3, 2, 4, 0},
+		{"after the event of another process", 3, 3, 4, 1},
+		{"a large event", 3, 4, 5, 0},
+		{"an event without the store's time", 3, 5, 6, 0},
+		{"a shard the process appended nothing to", 4, 1, 2, 0},
+	} {
+		got := h.records(c.shard, c.from, c.to)
+		if len(got) != c.want {
+			t.Errorf("%s: %d records, want %d", c.name, len(got), c.want)
+		}
+		for i, r := range got {
+			if r.Seq != c.from+uint64(i)+1 {
+				t.Errorf("%s: record %d is of %d", c.name, i, r.Seq)
+			}
+		}
+	}
+	for seq := uint64(8); seq <= 7+ownWhole; seq++ {
+		keep(seq, []byte("x"), at)
+	}
+	if got := h.records(3, 6, 7); got != nil {
+		t.Errorf("an event the process no longer keeps whole: %d records, want none", len(got))
+	}
+	if got := h.records(3, 7, 7+ownWhole); len(got) != ownWhole {
+		t.Errorf("the events kept whole: %d records, want %d", len(got), ownWhole)
+	}
+	if got := h.records(3, 6, 7+ownWhole); got != nil {
+		t.Errorf("more events than the process keeps whole: %d records, want none", len(got))
 	}
 }
