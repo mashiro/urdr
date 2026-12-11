@@ -434,3 +434,104 @@ func TestAViewWithALongNameHasItsTablesAndIndexes(t *testing.T) {
 		t.Errorf("%d tables with %d indexes each, %v; want 2 with 3", tables, perTable, err)
 	}
 }
+
+// A projection's first build is its lease, the transaction's BEGIN with the
+// read of its version, its schema, its other statements with the read of
+// the shards that hold events, COMMIT with what its last events' handlers
+// executed, and the lease given back.
+func TestABuildBeginsWithItsVersionAndCommitsWithItsLastStatements(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, calls := tracedStore(t)
+	build := func(name string) int64 {
+		t.Helper()
+		version := store.ProjectionVersion{Version: 1, Digest: "d"}
+		calls.calls.Store(0)
+		err := s.Replay(ctx, name, nil, []string{name},
+			func(ctx context.Context, tx store.Tx) error {
+				if _, ok, err := s.ProjectionVersion(ctx, tx, name); err != nil || ok {
+					return fmt.Errorf("the version before the build = %v, %v", ok, err)
+				}
+				if err := tx.Exec(ctx, "CREATE TABLE "+name+" (k TEXT PRIMARY KEY)"); err != nil {
+					return err
+				}
+				return s.SetProjectionVersion(ctx, tx, name, version)
+			},
+			func(ctx context.Context, tx store.Tx, records []store.Record) error {
+				for _, r := range records {
+					if err := tx.Exec(ctx, "INSERT INTO "+name+" VALUES ($1)", r.Key().String()); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := calls.calls.Load()
+		got, err := s.ProjectionVersions(ctx, []string{name})
+		if err != nil || got[name] != version {
+			t.Fatalf("the version after the build = %v, %v", got, err)
+		}
+		return n
+	}
+	if n := build("first"); n > 6 {
+		t.Errorf("a build on a database without events used %d database calls, want at most 6", n)
+	}
+	a := keyedAppend("1", 0, "", "added")
+	a.Outcome = nil
+	if _, err := s.Append(ctx, a, nil); err != nil {
+		t.Fatal(err)
+	}
+	// The read of the shard's events more.
+	if n := build("second"); n > 7 {
+		t.Errorf("a build on a database with an event used %d database calls, want at most 7", n)
+	}
+	var rows int
+	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM second`).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("the build's table has %d rows, %v; want 1", rows, err)
+	}
+}
+
+// A database migrated by an earlier version is brought up to date: it gets
+// the columns a new database has from the start.
+func TestMigrateBringsAnOlderDatabaseUpToDate(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := postgrestest.Pool(t)
+	s := postgres.New(pool)
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	columns := func() int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, `
+			SELECT count(*) FROM information_schema.columns
+			WHERE (table_name, column_name) IN (('urdr_commands', 'request_hash'), ('urdr_timers', 'scheduled'),
+			                                    ('urdr_timers', 'was_scheduled'), ('urdr_events', 'stored_at'))`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := columns(); n != 4 {
+		t.Fatalf("a new database has %d of the columns, want 4", n)
+	}
+	if _, err := pool.Exec(ctx, `
+		ALTER TABLE urdr_commands DROP COLUMN request_hash;
+		ALTER TABLE urdr_timers DROP COLUMN scheduled, DROP COLUMN was_scheduled;
+		ALTER TABLE urdr_events DROP COLUMN stored_at;
+		UPDATE urdr_meta SET value = '0' WHERE key = 'schema_version'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := postgres.New(pool).Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := columns(); n != 4 {
+		t.Fatalf("the database brought up to date has %d of the columns, want 4", n)
+	}
+	a := keyedAppend("1", 0, "", "added")
+	if _, err := s.Append(ctx, a, nil); err != nil {
+		t.Fatal(err)
+	}
+}
