@@ -1352,3 +1352,49 @@ had nothing left on. That read now tells whether the reactor is paused as
 well, and the reactor keeps the positions unless it is: the first event its
 process appends to such a shard needs no read either. A run with every
 statement logged had 16 reads of rounds, where the one before had 792.
+
+## Every statement of a run, by what sends it
+
+One simulator minute on main after the changes above, with every statement
+logged: 252,970 statements of eleven databases for 16,172 commands with an
+id, 15.6 for each. Each of the 98 kinds of statement is counted in one row,
+and none is left over.
+
+| What sends them | Statements | Share | For each command | What bounds them |
+| --- | --- | --- | --- | --- |
+| a transaction's isolation level and index scans, two for each transaction, in its round trip | 65,082 | 25.7% | 4.02 | the transactions |
+| a command: its id and outcome, its streams, its shard's head, its events | 65,057 | 25.7% | 4.02 | the commands, one round trip each |
+| the application's own tables, in inline projections and queries | 44,481 | 17.6% | 2.75 | the application |
+| a reaction's progress: three statements in one round trip | 42,364 | 16.7% | 2.62 | the reactions |
+| a command's read of its stream's state | 11,621 | 4.6% | 0.72 | the commands whose state is not kept |
+| the poll | 9,019 | 3.6% | 0.56 | the time, ten a second for each process |
+| the pass of events none of a reactor's handlers takes | 7,012 | 2.8% | 0.43 | the events passed, one statement for a run of them |
+| the workers' heartbeat, three statements in one round trip | 3,285 | 1.3% | 0.20 | the time |
+| the timers of reactions | 2,500 | 1.0% | 0.15 | the reactions that set one |
+| the schedule: the look for what is due, and its claims | 1,169 | 0.5% | 0.07 | the time and the commands due |
+| the build of an inline projection's tables at Migrate, a read for each shard | 583 | 0.2% | 0.04 | once for a projection's version |
+| requests, the registry and what a process reads when it starts | 501 | 0.2% | 0.03 | the start of a process |
+| leases: taken, renewed in one statement, given back | 256 | 0.1% | 0.02 | the time and the reactors |
+| a reactor's read of its positions | 33 | 0.0% | 0.00 | the start of a process, a pause, a skip |
+| a reactor's round that reads its events | 7 | 0.0% | 0.00 | see below |
+
+The seven rounds that read were counted by why in the same run, by a build
+that counts them: all seven were for an event the process did not know as
+its own yet when its reactor was woken for it.
+No round read for a first event on a shard, for a position the reactor did
+not know, or after a pass the store refused.
+
+What the statements of a transaction cost beside its round trip was
+measured with `pgbench` on a quiet database, one client: a pipeline of a
+`SELECT 1` took 0.022 ms, with the isolation level set before it 0.025 to
+0.028 ms, and with the index scans set as well 0.027 to 0.029 ms. The two
+settings are 0.005 to 0.007 ms of a transaction; the 3.5 s the log shows
+for them is the logging of 65,082 lines. A statement more or less in a
+round trip is about 0.003 ms, so folding the three statements of a
+reaction's progress into one would save about 0.08 s of such a run.
+
+The poll reads the shards' heads, which alone took 0.042 to 0.047 ms where
+the whole poll took 0.059 to 0.063 ms and a `SELECT 1` 0.022 ms: what it
+reads beside the heads, to tell of pauses, requests, failures and the
+schedule, is 0.017 ms of it. How often it runs is `WithPollInterval`, the
+time another process's events may wait, which is the application's to set.
