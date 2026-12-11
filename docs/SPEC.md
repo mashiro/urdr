@@ -207,7 +207,10 @@ for standard CQRS views while keeping full PostgreSQL SQL when needed:
   needs no read-before-write and pipelines directly into the command's
   transaction. urdr manages the backing table (`urdr_view_<name>_v<N>`),
   declared typed secondary indexes, point lookups (`Get`), and keyset-
-  paginated queries (`List`, `ListBy`).
+  paginated queries (`List`, `ListBy`). A table's, an index's or an index
+  column's name longer than the 63 bytes PostgreSQL keeps is cut and ends
+  in a digest of the whole name, so a view of any name has a table for
+  each version and all its indexes.
 - **Typed Event Views (`View`)**: an event-driven materialized view keyed
   by `string` with protobuf value `V`, handling events from one or more
   stream types. Switching between `Inline()` and `Background()` is one

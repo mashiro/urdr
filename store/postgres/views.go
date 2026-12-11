@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -26,12 +28,32 @@ func safeIdent(s string) string {
 	return b.String()
 }
 
+// maxIdent is how many bytes of a name PostgreSQL keeps.
+const maxIdent = 63
+
+// shortIdent returns name as PostgreSQL keeps it whole: a longer name is
+// cut and ends in a digest of all of it, so that names PostgreSQL would cut
+// to the same bytes (a view's versions, its indexes) stay apart.
+func shortIdent(name string) string {
+	if len(name) <= maxIdent {
+		return name
+	}
+	sum := sha256.Sum256([]byte(name))
+	digest := hex.EncodeToString(sum[:6])
+	return name[:maxIdent-len(digest)-1] + "_" + digest
+}
+
 func viewTableName(view string, version int64) string {
-	return fmt.Sprintf("urdr_view_%s_v%d", safeIdent(view), version)
+	return shortIdent(fmt.Sprintf("urdr_view_%s_v%d", safeIdent(view), version))
 }
 
 func indexColName(name string) string {
-	return "idx_" + safeIdent(name)
+	return shortIdent("idx_" + safeIdent(name))
+}
+
+// viewIndexName names the index of a view's table on an index column.
+func viewIndexName(tbl, col string) string {
+	return shortIdent(tbl + "_" + col)
 }
 
 func indexSQLType(kind store.IndexKind) string {
@@ -118,7 +140,7 @@ func viewRelations(spec store.ViewSpec) []string {
 	tbl := strings.ToLower(viewTableName(spec.Name, spec.Version))
 	relations := []string{tbl}
 	for _, idx := range spec.Indexes {
-		relations = append(relations, tbl+"_"+strings.ToLower(indexColName(idx.Name)))
+		relations = append(relations, strings.ToLower(viewIndexName(viewTableName(spec.Name, spec.Version), indexColName(idx.Name))))
 	}
 	return relations
 }
@@ -162,7 +184,7 @@ func viewDDL(spec store.ViewSpec) (ddl []string, unrecorded []store.ViewSpec) {
 	ddl = []string{b.String()}
 	for _, idx := range spec.Indexes {
 		col := indexColName(idx.Name)
-		ddl = append(ddl, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s_%s ON %s (%s, key)", tbl, col, tbl, col))
+		ddl = append(ddl, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s (%s, key)", viewIndexName(tbl, col), tbl, col))
 	}
 	// The view's version travels with them when its name can be quoted
 	// whatever the server's settings for strings: between dollar signs,
