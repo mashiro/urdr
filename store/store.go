@@ -186,6 +186,13 @@ type Followers interface {
 	// reactor is paused it reads nothing and returns paused=true.
 	ReactShard(ctx context.Context, reactor string, shard int16, limit int, react ReactFunc) (read, done int, paused bool, err error)
 
+	// PassShard moves the reactor's seq on shard from from to to without a
+	// reaction, when it is at from and the reactor is not paused, and
+	// reports whether it did. It is for a caller that knows the events
+	// after from up to to, and that the reactor reacts to none of them. A
+	// reactor that has recorded no seq on the shard is at none.
+	PassShard(ctx context.Context, reactor string, shard int16, from, to uint64) (passed bool, err error)
+
 	// AcquireLease tries to acquire a distributed lease for name using
 	// external coord.Leases when configured or PostgreSQL urdr_leases
 	// otherwise.

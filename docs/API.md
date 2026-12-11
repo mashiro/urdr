@@ -650,6 +650,16 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
 	})
 ```
 
+- **The events a reactor takes**: `urdr.ReactTo` is a handler of one case
+  of the stream's events, the one its accessor returns, and `urdr.React` a
+  handler of every case. A reactor passes the events none of its handlers
+  takes: its position moves past them, `Await` returns for them, and no
+  handler runs. Those its own process appended it passes in one statement,
+  without a round. It passes none of a stream type
+  that has an upcaster, which may give a stored event another case. An
+  accessor that is another function takes the cases whose message is of the
+  type it returns, and those it returns a message for when the event holds
+  the case's empty message; every case when there is none.
 - **Idempotency & steps**: `r.IdempotencyKey(effect)` derives a
   deterministic UUID from `(run_id, stream_type, stream_id, version, effect)`.
   `urdr.Step` and `urdr.StepResult` record completed side effects in
@@ -918,7 +928,10 @@ Key invariants every adapter satisfies (verified by `store/storetest`):
   with its progress (`Skip`, `ChangeTimer`, `ForgetSteps`) it writes through
   a `store.Writer`, which executes and reads nothing, so that a store can
   send the statements with the progress and its commit. `ReactShard` gives
-  the reaction the steps recorded for the events it read.
+  the reaction the steps recorded for the events it read. `PassShard`
+  moves a reactor's position from one given to another with no reaction,
+  for a caller that knows the events between and that the reactor reacts
+  to none.
 - **1-RT snapshot loading**: `LoadFromSnapshot` returns the latest
   snapshot and all subsequent events in a single round trip.
 - **Transient retries**: `store/postgres` automatically retries

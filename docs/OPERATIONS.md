@@ -25,7 +25,7 @@ commit the process stopped on.
 | A reaction's progress transaction | Nothing of that transaction: timer changes, step cleanup, and shard `seq` commit together | As above |
 | A scheduled or timer command, after its transaction commits and before `Done` clears it | The command's events and outcome; the `urdr_schedule` row still claimed | The claim expires after a minute; the command runs again under its id, replays its outcome, and is cleared |
 | `Migrate` seeding a new reactor (`WithNewEventsOnly`) | All shard cursors recorded in one transaction: all or none | Next `Migrate` or `Run` records them |
-| A process holding a shard lease (`urdr_leases` or `coord/redis`) killed before release | The lease row/key stays until `expires_at` (default 15 s) | Another process acquires the lease once expired; even if two processes overlap due to clock skew or GC pause, PostgreSQL `SERIALIZABLE` CAS on `urdr_followers` commits only one |
+| A process holding a shard lease (`urdr_leases` or `coord/redis`) killed before release | The lease row/key stays until `expires_at` (default 15 s) | Another process acquires the lease once expired; even if two processes overlap due to clock skew or GC pause, the compare-and-set of `urdr_followers`, in a `SERIALIZABLE` transaction or in the one statement that passes events, commits only one |
 | A lease is stored in `urdr_leases` but its answer does not reach the process (its context ends, or the connection breaks, after the statement was sent) | A lease row nobody holds, until `expires_at` | The process remembers the owner it asked with and deletes that row before its next attempt for the lease, so it does not wait for its own row to expire; other processes wait for `expires_at` as for a killed process |
 | After a commit, before a notice is sent | The committed data and incremented `urdr_shards.seq` | Other processes discover the change via `coord/redis` or the shard and control-table poll (default 100 ms) |
 | A subscriber, after handling an event and before saving its `cursor` | The subscriber's own store decides | It resubscribes from its saved `cursor` and handles the event again |
@@ -102,7 +102,9 @@ to two processes:
 - Lost notices are recovered automatically by `urdr_shards` polling.
 - Failing `Leases` fall back to PostgreSQL's `urdr_leases` table.
 - Overlapping leases cannot corrupt data because every `urdr_followers`
-  update checks the expected `seq` inside a `SERIALIZABLE` transaction.
+  update checks the expected `seq`: inside a `SERIALIZABLE` transaction, or,
+  for the statement that passes events no handler takes, in the one
+  statement that moves it.
 
 ## 3. Side effects outside the database
 
@@ -327,8 +329,31 @@ projection's version when it has one, and the event range) as one batch; what
 the projection writes, the checkpoint statement and COMMIT follow. A round
 that finds nothing is that batch and a ROLLBACK.
 
-A reactor's round reads whether the reactor is paused, its position, the
-events after it and the steps recorded for them as one batch outside a
+A process keeps the stream type and the case of the last 128 events it
+appended to each shard. When every event a shard has after the head a
+reactor caught up at is among them and none of the reactor's handlers takes
+any, the reactor sends one statement in place of a round: it moves the
+position from that head to the shard's, through the primary key, when the
+position is there and the reactor is not paused, and removes the failures
+recorded up to it. It reads no event. Such an event costs the reactor that
+one round trip; it has no span and is not counted among the reactions
+applied, as an event a round passes for a handler of another case is. When
+the statement moves nothing, because the reactor is paused or its position
+is elsewhere, a round follows. An event of another process, one the store's poll told the
+process of before its own append returned, one that follows an event the
+reactor has yet to react to, and the first event of a shard the reactor has
+no position on, are passed by a round as before: with a read and a progress
+transaction, and no handler.
+
+The statement is a transaction of its own, at the pool's isolation level
+(read committed unless the pool sets another) and not SERIALIZABLE: it changes one row, which it finds by its key and the position
+it expects, so of a round's progress and such a statement on the same
+position, or of two such statements, one moves it and the other finds it
+moved. A pause that commits while the statement runs can find the position
+moved after it, past events no handler takes.
+
+A round reads whether the reactor is paused, its position, the
+events after it and the steps recorded for them, all as one batch outside a
 transaction, so that a reaction's steps read nothing: a step that runs is
 one statement and one that is replayed is none. For the events a reaction
 finished, the progress transaction is one round trip, a batch without BEGIN

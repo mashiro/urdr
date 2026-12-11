@@ -134,6 +134,12 @@ func newCrashApp(s store.Store, mails string, bonusAfter time.Duration, crash fu
 		}
 		return nil
 	})
+	// The auditor takes the deposits alone: the other events its process
+	// appended it passes without a round.
+	urdr.ReactTo(urdr.NewReactor(app, "auditor"), a.accounts, (*testv1.AccountEvent).GetDeposited,
+		func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent], _ *testv1.Deposited) error {
+			return mail(auditsPath(mails), r.IdempotencyKey("audit"))
+		})
 	urdr.Publish(urdr.NewRelay(app, "outbox", filePublisher{path: publishedPath(mails), crash: crash}), a.accounts)
 	return a
 }
@@ -141,6 +147,9 @@ func newCrashApp(s store.Store, mails string, bonusAfter time.Duration, crash fu
 // noticesPath is the file the mailer's step writes to, beside the
 // mailer's.
 func noticesPath(mails string) string { return mails + ".notices" }
+
+// auditsPath is the file the auditor writes to, beside the mailer's.
+func auditsPath(mails string) string { return mails + ".audits" }
 
 // publishedPath is the file the relay's Publisher writes to, beside the
 // mailer's.

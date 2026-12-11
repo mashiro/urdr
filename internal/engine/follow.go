@@ -427,7 +427,7 @@ func (r *round) passes(ctx context.Context, seq uint64) bool {
 }
 
 // React runs a sharded reactor across workers shard groups until ctx ends.
-func (e *Engine) React(ctx context.Context, reactor string, workers int, limit int,
+func (e *Engine) React(ctx context.Context, reactor string, workers int, limit int, passed Passed,
 	react store.ReactFunc, setErr func(store.EventKey, error) (paused bool)) {
 	groups := ShardGroups(e.Store.Shards(), workers)
 	members, leave := e.joinWorkers(ctx, "urdr:react:"+reactor, len(groups))
@@ -436,13 +436,13 @@ func (e *Engine) React(ctx context.Context, reactor string, workers int, limit i
 	for gi, group := range groups {
 		leaseName := fmt.Sprintf("urdr:react:%s:g%d", reactor, gi)
 		wg.Go(func() {
-			e.runReactGroup(ctx, members, gi, reactor, leaseName, group, limit, react, setErr)
+			e.runReactGroup(ctx, members, gi, reactor, leaseName, group, limit, passed, react, setErr)
 		})
 	}
 	wg.Wait()
 }
 
-func (e *Engine) runReactGroup(ctx context.Context, members *membership, group int, reactor, leaseName string, shards []int16, limit int,
+func (e *Engine) runReactGroup(ctx context.Context, members *membership, group int, reactor, leaseName string, shards []int16, limit int, passed Passed,
 	react store.ReactFunc, setErr func(store.EventKey, error) (paused bool)) {
 	backoffs := map[int16]time.Duration{}
 	for ctx.Err() == nil {
@@ -474,7 +474,7 @@ func (e *Engine) runReactGroup(ctx context.Context, members *membership, group i
 			}
 		}()
 
-		e.reactLoop(lctx, reactor, shards, limit, react, setErr, backoffs)
+		e.reactLoop(lctx, reactor, shards, limit, passed, react, setErr, backoffs)
 		cancel()
 		releaseAssignment()
 		_ = lease.Release(context.Background())
@@ -487,7 +487,7 @@ func (e *Engine) runReactGroup(ctx context.Context, members *membership, group i
 	}
 }
 
-func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, limit int,
+func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, limit int, passed Passed,
 	react store.ReactFunc, setErr func(store.EventKey, error) (paused bool), backoffs map[int16]time.Duration) {
 	w := waiter{e: e}
 	lag := newLag(e, reactor, shards)
@@ -519,6 +519,20 @@ func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, 
 				return
 			}
 			noticed := e.Resumed()
+			// The events the process appended itself since the reactor
+			// caught up, when the reactor takes none of them, are passed in
+			// one statement that reads none, with no round. The statement
+			// moves the position only from where the process thinks it is,
+			// and while the reactor is not paused: a round follows when it
+			// does not.
+			if from, to := lag.caughtUp[sh], lag.at[sh]; e.heads.passes(sh, from, to, passed) {
+				if ok, err := e.Store.PassShard(ctx, reactor, sh, from, to); err == nil && ok {
+					delete(backoffs, sh)
+					setErr(store.EventKey{Shard: sh}, nil)
+					lag.caught(sh)
+					continue
+				}
+			}
 			n, done, paused, err := e.Store.ReactShard(ctx, reactor, sh, limit, react)
 			if ctx.Err() != nil {
 				return

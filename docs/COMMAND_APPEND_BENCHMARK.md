@@ -1200,3 +1200,45 @@ append would have to return the time the store gave its events, which a
 reaction's timers are ordered by. The request is recorded before delivery
 so that a reaction run again sends what it sent, which DISTRIBUTION.md
 promises. Both are kept.
+
+## The events a reactor does not take
+
+A counter in the reactor, for one run: the reactors whose handlers are all
+`ReactTo` read 15,839 events, and no handler took 8,440 of them. Each was a
+round of two round trips, the read and the progress, to run nothing: 2,041
+of the 2,375 events of the shop's orders that its payments reactor read,
+1,806 of the 2,243 of its carts that the reactor placing orders read. Rounds
+that read no event at all were 68 of 25,576.
+
+A process knows the events it appended itself. A reactor now tells the
+cases its handlers take, and when every event a shard has after the head the
+reactor caught up at is the process's own and none is taken, it moves its
+position past them with one statement that reads no event.
+
+Two earlier forms read the log to find the events to pass. The first was
+sent with the read of every round of a reactor that passes any event: the progress transactions fell from 13,939 to
+9,112, but its 9,585 statements took 1.30 ms each on average, 12.4 s
+of a run's 79.7 s. The second was sent alone, only when the process knew
+that the events were its own: 4,848 statements of 1.82 ms on average, and
+the time of all statements rose from 75.0 to 83.6 s. Both were dropped for
+the statement that reads nothing.
+
+One run before and one after, both with the responses of remote commands
+not written, counted from the durations the databases logged:
+
+| Statements of eleven databases | Before | After |
+| --- | --- | --- |
+| command batches | 11,126 | 11,270 |
+| rounds' reads | 13,750 | 9,310 |
+| progress transactions | 13,939 | 9,524 |
+| statements that pass events, sent | 0 | 4,626 |
+| round trips of reactors for each command batch | 2.49 | 2.08 |
+| all statements for each command batch | 22.5 | 19.7 |
+| time of all statements | 75.0 s | 72.0 s |
+
+A statement that passes events took 0.74 ms on average with its bind, and
+the poll, which the change does not touch, 1.09 ms before and 1.21 ms after.
+The times are of one run each on a machine that runs eleven databases, and
+say no more than that the change did not add to them. The appends that
+failed on their shard's sequence were 27 in the run after, and no statement
+that passes events failed.

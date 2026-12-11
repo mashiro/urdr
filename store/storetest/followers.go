@@ -105,6 +105,113 @@ var followersTests = map[string]func(*env){
 		}
 	},
 
+	"PassShardMovesAReactorFromWhereItIs": func(e *env) {
+		// One stream, so one shard.
+		w := store.Write{Stream: ref("picky"), Expected: 0}
+		for i := range 6 {
+			w.Events = append(w.Events, store.NewEvent{Case: "withdrawn", Data: []byte{byte(i + 1)}})
+		}
+		recs, err := e.s.Append(e.ctx, store.Append{Writes: []store.Write{w}}, nil)
+		if err != nil || len(recs) != 6 {
+			e.Fatalf("Append = %v, %v", recs, err)
+		}
+		sh, keys := recs[0].Shard, eventKeys(recs)
+		pass := func(from, to uint64) bool {
+			e.Helper()
+			ok, err := e.s.PassShard(e.ctx, "picky", sh, from, to)
+			if err != nil {
+				e.Fatalf("PassShard: %v", err)
+			}
+			return ok
+		}
+		round := func(limit int) {
+			e.Helper()
+			react := func(_ context.Context, rs []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
+				return len(rs), nil, nil
+			}
+			if read, done, _, err := e.s.ReactShard(e.ctx, "picky", sh, limit, react); err != nil || read != limit || done != limit {
+				e.Fatalf("ReactShard = read %d, done %d, %v; want %d", read, done, err, limit)
+			}
+		}
+		// A reactor with no position on the shard is at none.
+		if pass(0, keys[1].Seq) || e.reached("picky", keys[0]) {
+			e.Fatal("a reactor with no position on the shard was passed on")
+		}
+		round(2)
+		// Not from a position it is not at, before it or after it.
+		if pass(keys[0].Seq, keys[3].Seq) || pass(keys[2].Seq, keys[3].Seq) || e.reached("picky", keys[2]) {
+			e.Fatal("the reactor was passed on from a position it is not at")
+		}
+		// A failure recorded for an event it passes goes with it.
+		if _, _, err := e.s.ReportFailure(e.ctx, "picky", store.Failure{Name: "picky", Key: keys[2], Error: "boom"}); err != nil {
+			e.Fatal(err)
+		}
+		if !pass(keys[1].Seq, keys[3].Seq) || !e.reached("picky", keys[3]) || e.reached("picky", keys[4]) {
+			e.Fatal("the reactor was not passed on from its position to the one given")
+		}
+		if fs, err := e.s.Failures(e.ctx); err != nil || len(fs) != 0 {
+			e.Fatalf("Failures after the pass = %v, %v; want none", fs, err)
+		}
+		// A round goes on from there.
+		round(1)
+		if !e.reached("picky", keys[4]) || e.reached("picky", keys[5]) {
+			e.Fatal("the round after a pass did not begin at the position passed to")
+		}
+		// Not while the reactor is paused.
+		if err := e.s.Pause(e.ctx, "picky", "ops"); err != nil {
+			e.Fatal(err)
+		}
+		if pass(keys[4].Seq, keys[5].Seq) || e.reached("picky", keys[5]) {
+			e.Fatal("a paused reactor was passed on")
+		}
+		if err := e.s.Unpause(e.ctx, "picky", "ops"); err != nil {
+			e.Fatal(err)
+		}
+		if !pass(keys[4].Seq, keys[5].Seq) || !e.reached("picky", keys[5]) {
+			e.Fatal("the reactor was not passed on once it was resumed")
+		}
+	},
+
+	"ARoundRecordsNothingOnceItsReactorWasPassedOn": func(e *env) {
+		// PassShard moves the position outside a round's transaction: a round
+		// that read the position before loses to it, as to another round.
+		w := store.Write{Stream: ref("raced"), Expected: 0}
+		for i := range 4 {
+			w.Events = append(w.Events, store.NewEvent{Case: "withdrawn", Data: []byte{byte(i + 1)}})
+		}
+		recs, err := e.s.Append(e.ctx, store.Append{Writes: []store.Write{w}}, nil)
+		if err != nil || len(recs) != 4 {
+			e.Fatalf("Append = %v, %v", recs, err)
+		}
+		sh, keys := recs[0].Shard, eventKeys(recs)
+		first := func(_ context.Context, rs []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
+			return len(rs), nil, nil
+		}
+		if _, done, _, err := e.s.ReactShard(e.ctx, "raced", sh, 1, first); err != nil || done != 1 {
+			e.Fatalf("the first round = done %d, %v", done, err)
+		}
+		wrote := false
+		raced := func(ctx context.Context, rs []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
+			if ok, err := e.s.PassShard(ctx, "raced", sh, keys[0].Seq, keys[2].Seq); err != nil || !ok {
+				e.Fatalf("PassShard during a round = %t, %v", ok, err)
+			}
+			return len(rs), func(ctx context.Context, w store.Writer) error {
+				wrote = true
+				return e.s.Skip(ctx, w, "raced", rs[0].Key(), "ops")
+			}, nil
+		}
+		read, done, _, err := e.s.ReactShard(e.ctx, "raced", sh, 1, raced)
+		if err != nil || read != 1 || done != 0 || !wrote {
+			e.Fatalf("the round whose reactor was passed on = read %d, done %d, %v (wrote %t); want one event read and none done", read, done, err, wrote)
+		}
+		if !e.reached("raced", keys[2]) || e.reached("raced", keys[3]) {
+			e.Fatal("the position is not where PassShard moved it")
+		}
+		if skipped, err := e.s.Skipped(e.ctx, "raced"); err != nil || len(skipped) != 0 {
+			e.Fatalf("Skipped = %v, %v; want nothing of the round that lost", skipped, err)
+		}
+	},
+
 	"MultiShardBatchesTellWhetherEventsAreLeft": func(e *env) {
 		a, b := e.findDifferentShardStreams()
 		ra, rb := e.append(a.ID, 0, 3), e.append(b.ID, 0, 3)

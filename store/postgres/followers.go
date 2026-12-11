@@ -370,6 +370,39 @@ func (s *Store) AdvanceShard(ctx context.Context, projection string, shard int16
 	return applied, nil
 }
 
+// PassShard moves the reactor's position on the shard from from to to.
+func (s *Store) PassShard(ctx context.Context, reactor string, shard int16, from, to uint64) (bool, error) {
+	var passed bool
+	if err := s.pool.QueryRow(ctx, passShardSQL, reactor, shard, to, from).Scan(&passed); err != nil {
+		return false, err
+	}
+	if passed {
+		s.announce(coord.NoticeAdvanced)
+	}
+	return passed, nil
+}
+
+// passShardSQL moves a reactor's position on a shard ($1, $2) to $3 when it
+// is at $4 and the reactor is not paused, through the primary key, and
+// tells whether it did. It reads no event. With the position it removes the
+// failures recorded up to it, as the progress of a round does. It is sent
+// alone, at the pool's isolation level and not SERIALIZABLE: it changes one
+// row it finds by its key and the position expected, so that a round's
+// progress on the same position, or another such statement, and it do not
+// both move the position; a pause that commits while it runs is as one
+// after it.
+const passShardSQL = `
+	WITH moved AS (
+		UPDATE urdr_followers SET seq = $3, updated_at = now()
+		WHERE name = $1 AND shard = $2 AND seq = $4
+			AND NOT EXISTS (SELECT 1 FROM urdr_paused WHERE name = $1)
+		RETURNING seq
+	), forgotten AS (
+		DELETE FROM urdr_failures
+		WHERE name = $1 AND shard = $2 AND (seq = 0 OR seq <= $3) AND EXISTS (SELECT 1 FROM moved)
+	)
+	SELECT EXISTS (SELECT 1 FROM moved)`
+
 // reactorProgressSQL moves a reactor's position on a shard ($1, $2) to $3
 // when it is at $4, through the primary key and without a read: a read of a
 // small table can take a predicate lock on all of it, and the rounds of

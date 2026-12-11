@@ -216,10 +216,14 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if behind := s.Reactors[0].Behind; behind == 0 {
+		var behind uint64
+		for _, r := range s.Reactors {
+			behind += uint64(r.Behind)
+		}
+		if behind == 0 {
 			break
 		} else if time.Now().After(deadline) {
-			t.Fatalf("the mailer is still %d events behind", behind)
+			t.Fatalf("the reactors are still %d events behind", behind)
 		}
 	}
 	urdrtest.Settle(t, a.app)
@@ -257,6 +261,10 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 	for _, m := range mails(t, noticesPath(c.mails)) {
 		notices[m] = true
 	}
+	audits := map[string]bool{}
+	for _, m := range mails(t, auditsPath(c.mails)) {
+		audits[m] = true
+	}
 	var deposited int64
 	var unmailed []store.EventKey
 	for _, id := range loadAccounts {
@@ -270,6 +278,9 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 				if !receipts[e.IdempotencyKey("receipt")] {
 					t.Errorf("the deposit at %s was not mailed", e.Key())
 					unmailed = append(unmailed, e.Key())
+				}
+				if !audits[e.IdempotencyKey("audit")] {
+					t.Errorf("the deposit at %s was passed by the reactor that takes the deposits alone", e.Key())
 				}
 				if !notices[e.IdempotencyKey("notice")] {
 					t.Errorf("the step of the deposit at %s was not done", e.Key())
