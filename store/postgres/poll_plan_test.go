@@ -90,4 +90,8 @@ func TestThePollDoesNotReadTheWholeSchedule(t *testing.T) {
 	if strings.Contains(text, "Seq Scan on urdr_schedule") || !strings.Contains(text, "urdr_schedule_next") {
 		t.Errorf("the poll reads the whole schedule:\n%s", text)
 	}
+	// What it tells of the reactors' positions, it reads in one pass.
+	if n := strings.Count(text, "on urdr_followers"); n != 1 {
+		t.Errorf("the poll reads urdr_followers %d times, want once:\n%s", n, text)
+	}
 }
