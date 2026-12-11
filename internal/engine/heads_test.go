@@ -114,3 +114,65 @@ func TestHeadsGiveTheEventsAProcessAppended(t *testing.T) {
 		t.Errorf("more events than the process keeps whole: %d records, want none", len(got))
 	}
 }
+
+// Heads the store's poll saw while the process waits for an append of its
+// own are held until that append is back: the events are likely its own,
+// which it then knows whole, and a reactor reads none of them. Events of
+// another process among them wake the reactors then, or at the poll after.
+func TestHeadsSeenDuringAnAppendWaitForIt(t *testing.T) {
+	t.Parallel()
+	head := func(h *heads) uint64 {
+		at, _ := h.at([]int16{0})
+		return at[0]
+	}
+	appended := func(h *heads, seq uint64) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.raise(0, seq)
+	}
+
+	h := &heads{}
+	if !h.saw([]uint64{5}) || head(h) != 5 {
+		t.Fatalf("with no append in flight the head seen = %d, want 5 at once", head(h))
+	}
+
+	// The process's own event 6 is seen before its append is back.
+	first := h.begin()
+	if h.saw([]uint64{6}) || head(h) != 5 {
+		t.Fatalf("with an append in flight the head = %d, want 5 still", head(h))
+	}
+	appended(h, 6)
+	if h.end(first) || head(h) != 6 {
+		t.Fatalf("after the append the head = %d and it was told again, want 6 told by the append alone", head(h))
+	}
+
+	// Another process's event 8 is seen with the process's own 7.
+	second := h.begin()
+	if h.saw([]uint64{8}) {
+		t.Fatal("the heads seen with an append in flight were told at once")
+	}
+	// An append begun since does not hold them longer.
+	third := h.begin()
+	appended(h, 7)
+	if !h.end(second) || head(h) != 8 {
+		t.Fatalf("after the append the head = %d, want the 8 seen, told", head(h))
+	}
+
+	// The poll after tells what the one before saw, whatever is in flight.
+	if h.saw([]uint64{9}) || head(h) != 8 {
+		t.Fatalf("with an append in flight the head = %d, want 8 still", head(h))
+	}
+	if !h.saw([]uint64{9}) || head(h) != 9 {
+		t.Fatalf("at the poll after the head = %d, want 9, told", head(h))
+	}
+	if h.end(third) {
+		t.Fatal("an append that ended with nothing held told of events")
+	}
+
+	// An append that fails gives up what it held all the same.
+	failed := h.begin()
+	h.saw([]uint64{10})
+	if !h.end(failed) || head(h) != 10 {
+		t.Fatalf("after an append that failed the head = %d, want 10, told", head(h))
+	}
+}

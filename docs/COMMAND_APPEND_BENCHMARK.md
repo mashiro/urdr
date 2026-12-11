@@ -1339,7 +1339,9 @@ The first round of a reactor on a shard is the one that learns where an
 earlier process left it and which steps that one recorded, once for each
 reactor and shard in a process's life: the run is a minute on new
 databases, so it counts them all. The 77 are one event in about two
-hundred. The simulator runs one process for each database, so they are
-likely events the poll told of before the append that made them returned,
-which was not looked into: each costs the read it would have cost before,
-0.03% of the run's statements together.
+hundred. A build that counted them found every event the poll told of
+first, 85 in its run, among the process's own a moment later, and none of
+another process: the poll had read the head between an append's commit and
+its return. Heads seen while an append is in flight are since held until it
+is back, or until the next poll. A run with every statement logged then had
+792 reads of rounds, where the two before had 873 and 900.

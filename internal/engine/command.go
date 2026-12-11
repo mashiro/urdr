@@ -15,6 +15,7 @@ import (
 	statuspb "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -190,7 +191,15 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 				return nil
 			}
 		}
+		flight := e.heads.begin()
 		records, err := e.Store.Append(ctx, a, inline)
+		if err == nil {
+			e.appended(records)
+		}
+		if e.heads.end(flight) {
+			// Heads the store saw meanwhile, which are not this append's.
+			e.lagged.tell(coord.NoticeEvents)
+		}
 		var also alsoError
 		switch {
 		case errors.As(err, &also):
@@ -217,7 +226,6 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 		case err != nil:
 			return Result[S]{}, Failure(err)
 		}
-		e.appended(records)
 		if c.Appended != nil {
 			c.Appended(records)
 		}

@@ -23,6 +23,81 @@ type heads struct {
 	// sequence: what a reactor passes without a round when its handlers
 	// take none of them.
 	own map[int16]*ownEvents
+	// flying are the appends of the process that are not back yet, by the
+	// order they began in, of which begun is the last.
+	flying map[uint64]struct{}
+	begun  uint64
+	// held are the heads the store saw while appends were in flight, which
+	// are told once those that began by heldAt are back (saw).
+	held   []uint64
+	heldAt uint64
+}
+
+// begin notes an append of the process that begins, and returns what end
+// takes when it is back.
+func (h *heads) begin() uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.flying == nil {
+		h.flying = map[uint64]struct{}{}
+	}
+	h.begun++
+	h.flying[h.begun] = struct{}{}
+	return h.begun
+}
+
+// end notes that the append is back, with its events recorded or with
+// none, and reports whether heads that were held for it are news.
+func (h *heads) end(flight uint64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.flying, flight)
+	if h.held == nil {
+		return false
+	}
+	for f := range h.flying {
+		if f <= h.heldAt {
+			return false
+		}
+	}
+	return h.release(nil)
+}
+
+// saw takes the heads the store has seen, and reports whether a log grew.
+// While an append of the process is in flight, a head that grew is likely
+// that append's event, seen before the append is back: a reactor woken
+// for it would read what the process is about to know whole. The heads
+// are held until the appends in flight are back, and no longer than the
+// next time the store sees heads, so that another process's events wait
+// for one poll at the most.
+func (h *heads) saw(seen []uint64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.held != nil || len(h.flying) == 0 {
+		return h.release(seen)
+	}
+	for shard, seq := range seen {
+		if seq > h.seq[int16(shard)] {
+			h.held, h.heldAt = slices.Clone(seen), h.begun
+			return false
+		}
+	}
+	return false
+}
+
+// release raises the heads held and those seen, and reports whether a
+// log grew. The caller holds the lock.
+func (h *heads) release(seen []uint64) bool {
+	grew := false
+	for _, heads := range [][]uint64{h.held, seen} {
+		for shard, seq := range heads {
+			if h.raise(int16(shard), seq) {
+				grew = true
+			}
+		}
+	}
+	h.held = nil
+	return grew
 }
 
 // ownKept is how many of a shard's events the process keeps the stream type
@@ -169,17 +244,15 @@ func (e *Engine) appended(records []store.Record) {
 func (e *Engine) sawHeads(n coord.Notice) {
 	seen := e.Store.SeenHeads()
 	h := &e.heads
-	h.mu.Lock()
 	grew := seen == nil
 	if grew {
+		h.mu.Lock()
 		h.unseen++
+		h.mu.Unlock()
 	}
-	for shard, seq := range seen {
-		if h.raise(int16(shard), seq) {
-			grew = true
-		}
+	if h.saw(seen) {
+		grew = true
 	}
-	h.mu.Unlock()
 	if grew {
 		e.lagged.tell(n)
 	}
