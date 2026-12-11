@@ -546,14 +546,18 @@ urdr.On(ledger, accounts, func(ctx context.Context, tx store.Tx, e urdr.Envelope
   and rounds that change other rows. A statement no index serves still
   scans the table, and conflicts with every change of it; give the tables a
   projection changes by key an index on that key.
-- In an inline projection, change a row whose key the handler knows with an
-  upsert (`INSERT ... ON CONFLICT (key) DO UPDATE`), not with `UPDATE ...
-  WHERE key = $1`: the upsert reads nothing, while the update reads the
-  row, which under SERIALIZABLE locks the index page it read and fails the
-  commands that add a row there. In the EC example's cart service this took
-  the commands sent again from 1.8% to 0.4%
-  (docs/COMMAND_APPEND_BENCHMARK.md). A row every command writes, such as a
-  total, still fails one of two commands that write it at once.
+- A statement that finds a row by its key (`UPDATE ... WHERE key = $1`,
+  `DELETE ... WHERE key = $1`) reads the index page the key is on, and under
+  SERIALIZABLE a command that adds a row to that page conflicts with it. In
+  an inline projection whose commands both change rows and add them, two
+  such commands can fail each other and are sent again. An upsert (`INSERT
+  ... ON CONFLICT (key) DO UPDATE`) changes the row without the read. Look
+  for serialization failures that name read/write dependencies before
+  rewriting a statement: in the EC example the cart service had them (10 of
+  261 commands) and the order service, with an UPDATE by key as well, had 1
+  of 1,824 (docs/COMMAND_APPEND_BENCHMARK.md). A row every command writes,
+  such as a total, fails one of two commands that write it at once either
+  way.
 
 ### `Envelope` and `Metadata`
 
