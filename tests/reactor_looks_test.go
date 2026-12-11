@@ -14,6 +14,7 @@ import (
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -627,5 +628,57 @@ func TestAReactorPassesNoEventAnUpcasterOrAFunctionMayTake(t *testing.T) {
 	urdrtest.Settle(t, tr.app)
 	if upcast.Load() != 1 || large.Load() != 1 {
 		t.Errorf("reactions to the withdrawal read as a deposit = %d, to the deposit over 50 = %d; want 1 and 1", upcast.Load(), large.Load())
+	}
+}
+
+// Another process's event that the store sees while the process waits for
+// an append of its own does not wait for that append: one that takes long
+// would keep the reactors from the events of every other process.
+func TestAnotherProcesssEventDoesNotWaitForASlowAppend(t *testing.T) {
+	t.Parallel()
+	_, another := testStore(t)
+	slow, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	free := func() { once.Do(func() { close(release) }) }
+	defer free()
+	app := urdr.New(another())
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	// The append of a deposit to the slow account stays in flight.
+	urdr.On(urdr.NewInline(app, "slow"), accounts, func(_ context.Context, _ store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+		if e.ID == "slow" {
+			close(slow)
+			<-release
+		}
+		return nil
+	})
+	var reacted atomic.Int32
+	urdr.React(urdr.NewReactor(app, "bonus"), accounts, func(_ context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
+		if r.ID == "other" {
+			reacted.Add(1)
+		}
+		return nil
+	})
+	deposit := testv1.NewAccountServiceDepositCommand(accounts, Account.Deposit)
+	if err := app.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Run(t, app)
+	urdrtest.Settle(t, app)
+	done := make(chan error, 1)
+	go func() {
+		_, err := deposit.Execute(t.Context(), depositReq("slow", 1))
+		done <- err
+	}()
+	<-slow
+	// Another process appends meanwhile.
+	other := urdr.New(another())
+	elsewhere := testv1.NewAccountServiceDepositCommand(urdr.NewStream[Account, *testv1.AccountEvent](other, "account"), Account.Deposit)
+	if _, err := elsewhere.Execute(t.Context(), depositReq("other", 1)); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the reaction to the other process's event while the append is in flight", func() bool { return reacted.Load() == 1 })
+	free()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

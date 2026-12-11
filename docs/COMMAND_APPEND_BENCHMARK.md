@@ -1343,5 +1343,5 @@ hundred. A build that counted them found every event the poll told of
 first, 85 in its run, among the process's own a moment later, and none of
 another process: the poll had read the head between an append's commit and
 its return. Heads seen while an append is in flight are since held until it
-is back, or until the next poll. A run with every statement logged then had
+is back, for 20 ms at the most. A run with every statement logged then had
 792 reads of rounds, where the two before had 873 and 900.
