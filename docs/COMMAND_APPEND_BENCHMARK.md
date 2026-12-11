@@ -1472,3 +1472,96 @@ commit at a time. The poll is ten statements of about 0.06 ms a second for
 each process, 0.6 ms; a notice with each commit costs more than that from
 about six commits a second among concurrent writers, and adds a listening
 connection to each process. The poll was kept.
+
+## Fewer statements in a command's batch, measured in pairs
+
+The six runs above could not tell a gain of a few percent from none. The
+same question was put again so that the machine's load, which moved the
+median from 0.60 to 0.78 ms between runs, cancels: one process for each
+variant, 3,000 commands each, the variants taken in turn in 24 rounds, the
+order of the turn rotated, and each variant compared with the unchanged
+batch of its own round. The variants were built for the measurement and are
+not in the tree. `existing-stream` is one caller on one stream;
+`parallel` is eight callers, each command on a new stream; both send a
+command id. The machine ran other work at a load of 8 to 11 on 8 cores
+throughout, so only the differences are evidence.
+
+| A command's batch | `existing-stream`, against the batch as it is | `parallel`, against the batch as it is |
+| --- | --- | --- |
+| without the read of a taken id's outcome and without the guard, 72 rounds | -0.032 ms (-4.1%), 95% interval -0.050 to -0.013 | -0.012 ms (-5.1%), -0.019 to -0.005 |
+| the two folded into the statements beside them, 24 rounds | -0.022 ms (-2.8%), -0.066 to +0.023 | +0.002 ms (+0.6%), -0.012 to +0.015 |
+| the two settings made by the connection instead of the batch, 24 rounds | -0.017 ms (-2.2%), -0.044 to +0.011 | -0.004 ms (-1.8%), -0.018 to +0.009 |
+
+Leaving the two statements out, which commits refused commands and answers
+a command sent again with nothing, is 4 to 5% of a command that does
+nothing but append. It is the most that folding them could gain.
+
+Folded, the statements keep their work. The claim of the id and the read of
+the outcome recorded under a taken one became one statement, the claim's
+row beside the outcome's with `UNION ALL`, the read behind `NOT EXISTS
+(SELECT 1 FROM c)`; the guard became a column of the last check statement
+that fails for a refused command, with the reason in its message. The
+store's tests and `tests/` passed on it. Its gain is not told from none in
+either benchmark, and on one stream with eight callers
+(`one-stream-parallel`) it was -0.009 ms, -0.032 to +0.015, with no aborted
+command in any variant.
+
+The first form of the folded claim read the outcome through `LEFT JOIN
+LATERAL (... WHERE key = $1 AND c.key IS NULL)`. It passed the same tests
+and took `parallel` from 0.229 to 0.469 ms for a command, slower in 24
+rounds of 24. Its plan, read with `EXPLAIN ANALYZE` in a SERIALIZABLE
+transaction, joins with the filter `c.key IS NULL` and so searches the
+index for the id the statement has just claimed, which leaves a predicate
+lock on a page of the index (`pg_locks`); the plan of the second form puts
+the read behind a one-time filter, never runs it, and leaves no such lock.
+A fold of these statements that reads right can cost that much, and the
+one that does not gains nothing that can be measured. The batch was kept as
+it is.
+
+The settings made by the connection (`default_transaction_isolation` and
+`enable_seqscan` in its options, and neither statement in the batch) stand
+for every way to set them outside the batch: the role's or the database's
+settings and a statement after connecting send the same batch. Their gain
+is not told from none, and they would make every other statement of the
+connection SERIALIZABLE and averse to sequential scans, the application's
+own among them. A batch without the settings at all was 0.037 ms faster on
+`parallel` in 14 rounds; that is READ COMMITTED against SERIALIZABLE, not
+two statements, and no gain to be had. The two statements were kept.
+
+## The count on a second run
+
+A second simulator minute on the same commit, every statement logged and
+each kind put in its row by the same rules:
+
+| What sends them | First run | For each command | Second run | For each command |
+| --- | --- | --- | --- | --- |
+| all | 182,693 | 14.55 | 199,992 | 14.32 |
+| a transaction's isolation level and index scans | 51,116 | 4.07 | 56,498 | 4.05 |
+| a command: its id and outcome, its streams, its shard's head, its events | 50,481 | 4.02 | 56,096 | 4.02 |
+| the application's own tables | 34,615 | 2.76 | 37,949 | 2.72 |
+| a reaction's progress | 14,855 | 1.18 | 16,520 | 1.18 |
+| a command's read of its stream's state | 9,312 | 0.74 | 9,909 | 0.71 |
+| the poll | 9,386 | 0.75 | 9,268 | 0.66 |
+| the pass of events none of a reactor's handlers takes | 5,358 | 0.43 | 6,060 | 0.43 |
+| the workers' heartbeat | 3,328 | 0.27 | 3,277 | 0.23 |
+| the timers of reactions | 1,926 | 0.15 | 2,119 | 0.15 |
+| the schedule | 931 | 0.07 | 925 | 0.07 |
+| the build of an inline projection's tables at Migrate | 576 | 0.05 | 576 | 0.04 |
+| requests, the registry and what a process reads when it starts | 515 | 0.04 | 503 | 0.04 |
+| leases | 257 | 0.02 | 262 | 0.02 |
+| a reactor's read of its positions | 37 | 0.00 | 30 | 0.00 |
+| a reactor's round that reads its events | 0 | 0.00 | 0 | 0.00 |
+
+Both runs have 96 kinds of statement and 12,555 and 13,962 commands with an
+id. What a command or a reaction sends is the same for each command in
+both, to 0.03 of a statement. What the time sends is the same in both
+whatever the commands: the poll, 9,386 and 9,268, the heartbeat, the
+schedule and the leases. The poll is therefore a cost of each process for
+each second, ten statements of about 0.06 ms, and not of a command: 0.75
+of a statement for each command at this rate, less at a higher one.
+`WithPollInterval` sets it, and with a `coord.Signal` the store polls once
+a second.
+
+The simulator runs one process for each database, which is the best case
+for what a process knows of its own events. The counts are of two minutes
+on one machine.
