@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -153,6 +155,57 @@ func (a *App) stale(ctx context.Context) ([]versioned, error) {
 	return stale, nil
 }
 
+// seed gives each of the reactors that has no position one, in one
+// database call for them all, in a span start begins.
+func (a *App) seed(ctx context.Context, start func(context.Context, string, ...attribute.KeyValue) (context.Context, func(error)), reactors []*Reactor) (err error) {
+	if len(reactors) == 0 {
+		return nil
+	}
+	names := make([]string, len(reactors))
+	newEventsOnly := make(map[string]bool, len(reactors))
+	for i, r := range reactors {
+		names[i] = r.name
+		newEventsOnly[r.name] = r.newEventsOnly
+	}
+	ctx, end := start(ctx, "urdr.seed", attribute.StringSlice("urdr.reactors", names))
+	defer func() { end(err) }()
+	if err := a.engine.Store.Seed(ctx, newEventsOnly); err != nil {
+		return fmt.Errorf("seeding reactors: %w", err)
+	}
+	return nil
+}
+
+// seeding seeds the reactors a Run runs, once and together, before the
+// first of them follows.
+type seeding struct {
+	app      *App
+	reactors []*Reactor
+	mu       sync.Mutex
+	done     bool
+}
+
+// once reports whether the reactors are seeded; it tries until they are or
+// ctx ends.
+func (s *seeding) once(ctx context.Context) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for !s.done {
+		if ctx.Err() != nil {
+			return false
+		}
+		err := s.app.seed(ctx, s.app.telemetry.startRoot, s.reactors)
+		if err == nil {
+			s.done = true
+			break
+		}
+		slog.WarnContext(ctx, "urdr: seeding reactors failed; retrying", "err", err)
+		if !engine.Sleep(ctx, time.Second) {
+			return false
+		}
+	}
+	return true
+}
+
 // Migrate creates urdr's tables, managed view tables and indexes, seeds new
 // reactors, and builds any new or upgraded SQL projections.
 func (a *App) Migrate(ctx context.Context) (err error) {
@@ -165,15 +218,23 @@ func (a *App) Migrate(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	// The views' tables and the reactors' cursors, each kind together.
+	specs := make([]store.ViewSpec, len(a.managedViews))
+	for i, v := range a.managedViews {
+		specs[i] = v.viewSpec()
+	}
+	active, err := a.engine.Store.EnsureViews(ctx, specs)
+	if err != nil {
+		return err
+	}
 	for _, v := range a.managedViews {
-		if err := v.migrate(ctx); err != nil {
+		version, ok := active[v.viewName()]
+		if err := v.migrate(ctx, version, ok); err != nil {
 			return err
 		}
 	}
-	for _, r := range a.reactors {
-		if err := r.seed(ctx, a.telemetry.start); err != nil {
-			return fmt.Errorf("%s %s: %w", r.kind(), r.name, err)
-		}
+	if err := a.seed(ctx, a.telemetry.start, a.reactors); err != nil {
+		return err
 	}
 	for _, p := range stale {
 		if err := p.build(ctx); err != nil && !errors.Is(err, errBuilt) {
@@ -250,9 +311,15 @@ func (a *App) Run(ctx context.Context, opts ...RunOption) {
 			followers = append(followers, b.run)
 		}
 	}
+	seeds := &seeding{app: a}
 	for _, r := range a.reactors {
 		if c.runs(r.asFollower()) {
-			followers = append(followers, r.run)
+			seeds.reactors = append(seeds.reactors, r)
+			followers = append(followers, func(ctx context.Context) {
+				if seeds.once(ctx) {
+					r.run(ctx)
+				}
+			})
 		}
 	}
 	a.engine.Run(ctx, c.runs(Schedules), followers...)

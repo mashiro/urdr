@@ -205,20 +205,70 @@ var uniquesTests = map[string]func(*env){
 }
 
 var viewsTests = map[string]func(*env){
-	// EnsureView creates versioned tables idempotently, initializes the active
+	// EnsureViews creates the tables of several views and returns the active
+	// version of each: the version given for a new view, and the one that
+	// was active for a view that had one.
+	"SeveralViewsAreEnsuredTogether": func(e *env) {
+		if got, err := e.s.EnsureViews(e.ctx, nil); err != nil || len(got) != 0 {
+			e.Fatalf("EnsureViews of none = %v, %v", got, err)
+		}
+		if _, err := e.s.EnsureViews(e.ctx, []store.ViewSpec{{Name: "carts", Version: 1}}); err != nil {
+			e.Fatal(err)
+		}
+		specs := []store.ViewSpec{
+			{Name: "carts", Version: 2, Indexes: []store.ViewIndex{{Name: "owner", Kind: store.IndexString}}},
+			{Name: "orders", Version: 3},
+		}
+		for range 2 {
+			got, err := e.s.EnsureViews(e.ctx, specs)
+			if err != nil || len(got) != 2 || got["carts"] != 1 || got["orders"] != 3 {
+				e.Fatalf("EnsureViews = %v, %v; want carts at 1 and orders at 3", got, err)
+			}
+		}
+		// The tables are there: a row of each version is written and read.
+		e.inTx(func(ctx context.Context, tx store.Tx) error {
+			return e.s.ApplyViewsTx(ctx, tx, []store.ViewMutation{
+				{View: "carts", Version: 2, Indexes: specs[0].Indexes, Upserts: []store.ViewRow{{Key: "c1", Data: []byte("cart"), Indexes: map[string]any{"owner": "a"}}}},
+				{View: "orders", Version: 3, Upserts: []store.ViewRow{{Key: "o1", Data: []byte("order")}}},
+			})
+		})
+		// Views that exist are ensured beside a transaction that has written
+		// one and not committed: a process starts while commands run.
+		e.inTx(func(ctx context.Context, tx store.Tx) error {
+			if err := e.s.ApplyViewsTx(ctx, tx, []store.ViewMutation{
+				{View: "orders", Version: 3, Upserts: []store.ViewRow{{Key: "o2", Data: []byte("order")}}},
+			}); err != nil {
+				return err
+			}
+			soon, cancel := context.WithTimeout(e.ctx, 10*time.Second)
+			defer cancel()
+			if got, err := e.s.EnsureViews(soon, specs); err != nil || got["orders"] != 3 {
+				e.Errorf("EnsureViews beside a writer of a view = %v, %v", got, err)
+			}
+			return nil
+		})
+		if data, ok, err := e.s.GetView(e.ctx, "carts", 2, "c1"); err != nil || !ok || string(data) != "cart" {
+			e.Errorf("carts v2 row = %q, %v, %v", data, ok, err)
+		}
+		if data, ok, err := e.s.GetView(e.ctx, "orders", 3, "o1"); err != nil || !ok || string(data) != "order" {
+			e.Errorf("orders v3 row = %q, %v, %v", data, ok, err)
+		}
+	},
+
+	// EnsureViews creates versioned tables idempotently, initializes the active
 	// version once, and ActivateView switches the active version for blue-green
 	// queries.
 	"EnsureAndActiveViewVersion": func(e *env) {
 		if v, ok, err := e.s.ActiveViewVersion(e.ctx, "orders"); err != nil || ok || v != 0 {
-			e.Fatalf("ActiveViewVersion before EnsureView = %d, %v, %v; want 0, false", v, ok, err)
+			e.Fatalf("ActiveViewVersion before EnsureViews = %d, %v, %v; want 0, false", v, ok, err)
 		}
 		spec1 := store.ViewSpec{Name: "orders", Version: 1}
-		if err := e.s.EnsureView(e.ctx, spec1); err != nil {
-			e.Fatalf("EnsureView v1: %v", err)
+		if _, err := e.s.EnsureViews(e.ctx, []store.ViewSpec{spec1}); err != nil {
+			e.Fatalf("EnsureViews v1: %v", err)
 		}
 		// Idempotent repeat.
-		if err := e.s.EnsureView(e.ctx, spec1); err != nil {
-			e.Fatalf("EnsureView v1 again: %v", err)
+		if _, err := e.s.EnsureViews(e.ctx, []store.ViewSpec{spec1}); err != nil {
+			e.Fatalf("EnsureViews v1 again: %v", err)
 		}
 		if v, ok, err := e.s.ActiveViewVersion(e.ctx, "orders"); err != nil || !ok || v != 1 {
 			e.Fatalf("ActiveViewVersion = %d, %v, %v; want 1, true", v, ok, err)
@@ -226,11 +276,11 @@ var viewsTests = map[string]func(*env){
 
 		// Ensure v2 does not flip active version away from v1.
 		spec2 := store.ViewSpec{Name: "orders", Version: 2}
-		if err := e.s.EnsureView(e.ctx, spec2); err != nil {
-			e.Fatalf("EnsureView v2: %v", err)
+		if _, err := e.s.EnsureViews(e.ctx, []store.ViewSpec{spec2}); err != nil {
+			e.Fatalf("EnsureViews v2: %v", err)
 		}
 		if v, ok, err := e.s.ActiveViewVersion(e.ctx, "orders"); err != nil || !ok || v != 1 {
-			e.Fatalf("ActiveViewVersion after EnsureView v2 = %d, %v, %v; want 1, true", v, ok, err)
+			e.Fatalf("ActiveViewVersion after EnsureViews v2 = %d, %v, %v; want 1, true", v, ok, err)
 		}
 
 		// Write distinct data to v1 and v2.
@@ -291,7 +341,7 @@ var viewsTests = map[string]func(*env){
 			Version: 1,
 			Indexes: []store.ViewIndex{{Name: "cents", Kind: store.IndexInt64}},
 		}
-		if err := e.s.EnsureView(e.ctx, spec); err != nil {
+		if _, err := e.s.EnsureViews(e.ctx, []store.ViewSpec{spec}); err != nil {
 			e.Fatal(err)
 		}
 
@@ -358,10 +408,10 @@ var viewsTests = map[string]func(*env){
 	"GetViewsTxApplyViewsTxAndResetView": func(e *env) {
 		spec1 := store.ViewSpec{Name: "totals", Version: 1}
 		spec2 := store.ViewSpec{Name: "totals", Version: 2}
-		if err := e.s.EnsureView(e.ctx, spec1); err != nil {
+		if _, err := e.s.EnsureViews(e.ctx, []store.ViewSpec{spec1}); err != nil {
 			e.Fatal(err)
 		}
-		if err := e.s.EnsureView(e.ctx, spec2); err != nil {
+		if _, err := e.s.EnsureViews(e.ctx, []store.ViewSpec{spec2}); err != nil {
 			e.Fatal(err)
 		}
 		e.inTx(func(ctx context.Context, tx store.Tx) error {
@@ -436,7 +486,7 @@ var viewsTests = map[string]func(*env){
 	// keyset pagination.
 	"ListViewPrimaryKeyAndPagination": func(e *env) {
 		spec := store.ViewSpec{Name: "items", Version: 1}
-		if err := e.s.EnsureView(e.ctx, spec); err != nil {
+		if _, err := e.s.EnsureViews(e.ctx, []store.ViewSpec{spec}); err != nil {
 			e.Fatal(err)
 		}
 		e.inTx(func(ctx context.Context, tx store.Tx) error {
@@ -530,7 +580,7 @@ var viewsTests = map[string]func(*env){
 			{Name: "created_at", Kind: store.IndexTime},
 		}
 		spec := store.ViewSpec{Name: "users", Version: 1, Indexes: indexes}
-		if err := e.s.EnsureView(e.ctx, spec); err != nil {
+		if _, err := e.s.EnsureViews(e.ctx, []store.ViewSpec{spec}); err != nil {
 			e.Fatal(err)
 		}
 		t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

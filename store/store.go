@@ -236,10 +236,11 @@ type Followers interface {
 	// paused (ErrNotFailing).
 	SkipReaction(ctx context.Context, reactor string, key EventKey, actor string) error
 
-	// Seed initializes a reactor's shard cursors if nothing is recorded for it
-	// yet: at 0 on every shard, or at current shard heads when newEventsOnly
-	// is true. Does nothing if the reactor already has cursors recorded.
-	Seed(ctx context.Context, reactor string, newEventsOnly bool) error
+	// Seed initializes the shard cursors of each reactor named that has
+	// none recorded yet, together: at 0 on every shard, or at the current
+	// shard heads when newEventsOnly is true for the reactor. It does nothing
+	// for a reactor that has cursors recorded.
+	Seed(ctx context.Context, newEventsOnly map[string]bool) error
 
 	// Progress reports aggregate progress across all shards for name.
 	Progress(ctx context.Context, name string) (Progress, error)

@@ -413,25 +413,39 @@ func (sv *StreamView[S, E, V]) viewName() string          { return sv.name }
 func (sv *StreamView[S, E, V]) viewStreamTypes() []string { return []string{sv.stream.typ} }
 func (sv *StreamView[S, E, V]) isBackground() bool        { return false }
 
-func (sv *StreamView[S, E, V]) migrate(ctx context.Context) error {
-	spec := store.ViewSpec{Name: sv.name, Version: sv.version, Indexes: sv.idxSpecs}
-	if err := sv.app.engine.Store.EnsureView(ctx, spec); err != nil {
-		return err
-	}
-	active, ok, err := sv.app.engine.Store.ActiveViewVersion(ctx, sv.name)
-	if err != nil {
-		return err
-	}
+func (sv *StreamView[S, E, V]) viewSpec() store.ViewSpec {
+	return store.ViewSpec{Name: sv.name, Version: sv.version, Indexes: sv.idxSpecs}
+}
+
+func (sv *StreamView[S, E, V]) migrate(ctx context.Context, active int64, ok bool) error {
 	if ok && active > sv.version {
 		return fmt.Errorf("view %s: database is at version %d, application is at %d", sv.name, active, sv.version)
 	}
 	if ok && active < sv.version {
+		if due, err := rebuildDue(ctx, sv.app, sv.name, sv.version); err != nil || !due {
+			return err
+		}
 		if err := sv.rebuild(ctx); err != nil {
 			return err
 		}
 		return sv.app.engine.Store.ActivateView(ctx, sv.name, sv.version)
 	}
 	return nil
+}
+
+// rebuildDue reports whether the view's active version is still older than
+// version. The version a process read for all its views when it started
+// can be old by the time it comes to this one: another process that
+// started with it may have rebuilt the view since.
+func rebuildDue(ctx context.Context, app *App, view string, version int64) (bool, error) {
+	active, ok, err := app.engine.Store.ActiveViewVersion(ctx, view)
+	if err != nil {
+		return false, err
+	}
+	if ok && active > version {
+		return false, fmt.Errorf("view %s: database is at version %d, application is at %d", view, active, version)
+	}
+	return !ok || active < version, nil
 }
 
 func (sv *StreamView[S, E, V]) buildMutation(id string, state S) (store.ViewMutation, error) {
@@ -734,15 +748,11 @@ func (v *View[V]) viewStreamTypes() []string {
 	return types
 }
 
-func (v *View[V]) migrate(ctx context.Context) error {
-	spec := store.ViewSpec{Name: v.name, Version: v.version, Indexes: v.idxSpecs}
-	if err := v.app.engine.Store.EnsureView(ctx, spec); err != nil {
-		return err
-	}
-	active, ok, err := v.app.engine.Store.ActiveViewVersion(ctx, v.name)
-	if err != nil {
-		return err
-	}
+func (v *View[V]) viewSpec() store.ViewSpec {
+	return store.ViewSpec{Name: v.name, Version: v.version, Indexes: v.idxSpecs}
+}
+
+func (v *View[V]) migrate(ctx context.Context, active int64, ok bool) error {
 	if ok && active > v.version {
 		return fmt.Errorf("view %s: database is at version %d, application is at %d", v.name, active, v.version)
 	}
@@ -754,6 +764,9 @@ func (v *View[V]) migrate(ctx context.Context) error {
 			return nil
 		}
 		// Inline view: replay synchronously and activate.
+		if due, err := rebuildDue(ctx, v.app, v.name, v.version); err != nil || !due {
+			return err
+		}
 		if err := v.rebuild(ctx); err != nil {
 			return err
 		}
@@ -1051,7 +1064,10 @@ type managedView interface {
 	viewName() string
 	viewStreamTypes() []string
 	isBackground() bool
-	migrate(ctx context.Context) error
+	viewSpec() store.ViewSpec
+	// migrate brings the view to its version, from the version that is
+	// active, if one is.
+	migrate(ctx context.Context, active int64, ok bool) error
 	rebuild(ctx context.Context) error
 }
 

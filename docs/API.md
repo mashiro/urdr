@@ -819,9 +819,11 @@ app := urdr.New(s,
 - `app.Migrate(ctx)`: creates urdr's tables, persists/verifies `shard_count`,
   creates view tables and secondary indexes, seeds `WithNewEventsOnly`
   reactors, and builds new/upgraded inline views and SQL projections. The
-  schema is one query, a view's table and indexes another, a reactor's
-  seed one statement and the projections' versions one read; a projection
-  built on a database without events reads no shard.
+  schema and what a database starts with are one query; on a migrated
+  database the views cost one read for them all, the reactors one call and
+  the projections' versions one read, however many there are of each, and
+  no view's table is locked. A projection built on a database without
+  events reads no shard.
 - `app.Run(ctx, opts...)`: runs background views, SQL projections,
   reactors, relays, and scheduled commands (`urdr.Only(...)`,
   `urdr.Except(...)`, `urdr.Schedules`).
@@ -941,7 +943,7 @@ Key invariants every adapter satisfies (verified by `store/storetest`):
   clock, and `StoredAt`, the store's at the append. `StoredAt` orders what
   has no sequence to go by: the shard heads `ReadAfter` merges and a
   timer's changes by events of different shards (`TimerChange.StoredAt`).
-- **Managed views**: `EnsureView`, `ActiveViewVersion`, `ActivateView`,
+- **Managed views**: `EnsureViews`, `ActiveViewVersion`, `ActivateView`,
   `GetView`, `GetViewsTx`, `ApplyViewsTx`, `ResetView`, and `ListView`
   with typed secondary indexes and keyset pagination.
 - **Sharded followers**: `BehindShards`, `AdvanceShard`, `ReactShard`,
