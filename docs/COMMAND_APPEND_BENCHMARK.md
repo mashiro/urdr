@@ -1664,3 +1664,68 @@ small tables from that, whatever the application writes, and it was kept
 in every batch: a batch that carried only the store's statements could do
 without it only while each of them is known never to scan, and making the
 settings by the connection gained no time that could be measured.
+
+## Appends of a process to one shard, in turns
+
+Two transactions that move one shard's sequence at once cannot both commit
+under SERIALIZABLE: the second waits for the first and is refused, and the
+store sends it again after a pause. A lock of the shard in PostgreSQL was
+tried and dropped above for what it did to several processes on one
+stream. The appends of one process now take turns for a shard in the
+process, as its commands on one stream do: nothing is locked in PostgreSQL,
+and an append waits for the one before it instead of being refused behind
+it.
+
+Eight writers of one process each appended 20 events to a stream of their
+own, all eight on one shard: 160 appends took 231 to 253 round trips
+before, and take 160 (`TestAppendsOfAProcessToOneShardAreNotSentAgain`,
+appends alone, with a command id, and with an inline callback).
+
+`BenchmarkExecute`, the build before against the build with turns in
+pairs, 20 rounds of 2,000 commands, ms for a command (`parallel` is
+commands on new streams, on any of 64 shards):
+
+| Benchmark | Callers | Before | With turns | Difference, 95% interval | Faster in |
+| --- | --- | --- | --- | --- | --- |
+| `parallel` | 8 | 0.224 | 0.177 | -0.050, -0.065 to -0.034 | 18 of 20 |
+| `parallel` | 32 | 0.345 | 0.174 | -0.169, -0.185 to -0.154 | 20 of 20 |
+| `one-stream-parallel` | 8 | 0.544 | 0.540 | +0.012, -0.015 to +0.038 | 11 |
+| `one-stream-parallel` | 32 | 0.576 | 0.559 | -0.022, -0.050 to +0.006 | 14 |
+| `one-stream-view-parallel` | 8 | 0.746 | 0.749 | +0.026, -0.025 to +0.077 | 9 |
+| `one-stream-view-parallel` | 32 | 0.768 | 0.773 | +0.005, -0.036 to +0.046 | 11 |
+| `existing-stream` | 1 | 0.683 | 0.698 | +0.034, -0.021 to +0.088 | 6 |
+| `stream-view` | 1 | 0.558 | 0.547 | +0.009, -0.040 to +0.058 | 10 |
+
+Commands on streams of many shards are a fifth faster from eight callers
+and twice as fast from 32; the others, which never had two appends on one
+shard at once or already took turns for their stream, are not told from
+before. In a logged simulator minute PostgreSQL refused no transaction at
+a shard's counter, where it had refused 33, 43 and 50; what it still
+refused was 11 at the example's row of a day's sales and one for its read
+and write dependencies. `mise run crash` passed.
+
+`existing-stream` leaned slower in two of the runs, so it was run again
+alone against the build before, 72 rounds: +0.002 ms, 95% interval -0.018
+to +0.021, faster in 31; `parallel` beside it was -0.062 ms, -0.077 to
+-0.046, faster in 68 of 72.
+
+Several processes were stood for by several stores on one database, each
+with its own pool and its own turns. Eight writers in all appended 150
+events each, with a command id, to eight streams of one shard, three runs
+of each (round trips for an append, and appends a second):
+
+| Stores and their writers | Before | With turns |
+| --- | --- | --- |
+| 1 of 8 | 1.06 to 1.13, 1,519 to 1,639 | 1.00, 2,367 to 2,691 |
+| 2 of 4 | 1.07 to 1.11, 1,638 to 1,865 | 1.04 to 1.18, 1,931 to 2,200 |
+| 4 of 2 | 1.08 to 1.09, 1,527 to 1,639 | 1.08 to 1.10, 1,553 to 1,973 |
+| 8 of 1 | 1.09 to 1.14, 1,516 to 1,657 | 1.07 to 1.13, 1,487 to 1,503 |
+
+One process appends half again as fast to a shard, and several are not
+slower than before: a store with one writer takes turns with nobody, and
+appends of different stores are refused behind each other as they were.
+
+An append that writes no event moves no sequence and takes no turn
+(`TestAnAppendWithoutEventsWaitsForNoTurn`). The simulator and the
+benchmarks run one process for each database; the stores above share a
+machine and a PostgreSQL with each other.
