@@ -239,6 +239,10 @@ func (s *Store) Migrate(ctx context.Context, also func(context.Context, store.Tx
 		if err := s.initMetaAndShards(ctx); err != nil {
 			return err
 		}
+		// Learn the database's identity here, not in the first command.
+		if _, err := s.Source(ctx); err != nil {
+			return err
+		}
 	}
 	if also == nil {
 		return nil
@@ -256,7 +260,7 @@ func (s *Store) Migrate(ctx context.Context, also func(context.Context, store.Tx
 }
 
 func (s *Store) isMigrated(ctx context.Context) (bool, error) {
-	rows, err := s.pool.Query(ctx, `SELECT key, value FROM urdr_meta WHERE key IN ('schema_version', 'shard_count')`)
+	rows, err := s.pool.Query(ctx, `SELECT key, value FROM urdr_meta WHERE key IN ('schema_version', 'shard_count', 'source_id')`)
 	if err != nil {
 		// Table doesn't exist yet (42P01).
 		return false, nil
@@ -283,6 +287,11 @@ func (s *Store) isMigrated(ctx context.Context) (bool, error) {
 		}
 		if n != s.shards {
 			return false, fmt.Errorf("postgres: database has %d shards, store configured with %d", n, s.shards)
+		}
+		// The database's identity came with the read: the process's first
+		// command does not read it.
+		if id := vals["source_id"]; id != "" {
+			s.source.Store(&id)
 		}
 		return true, nil
 	}

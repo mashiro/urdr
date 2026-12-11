@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 
@@ -135,7 +137,11 @@ func TestARejectionOnAKeptStateOfADeletedStreamIsTheFreshOnes(t *testing.T) {
 	ctx := awaitCtx(t)
 	f := newFixture(t)
 	f.migrate(t)
-	kept, empty, fresh := newFixtureFor(f.db, f.another), newFixtureFor(f.db, f.another), newFixtureFor(f.db, f.another)
+	// conditional counts the rejections a process records on the condition
+	// that its streams are where it keeps them.
+	var conditional atomic.Int64
+	spied := func() store.Store { return rejectSpy{Store: f.another(), conditional: &conditional} }
+	kept, empty, fresh := newFixtureFor(f.db, spied), newFixtureFor(f.db, spied), newFixtureFor(f.db, f.another)
 	// One process keeps the stream without events, another with one.
 	_, err := empty.withdraw.Execute(ctx, withdrawReq("1", 100))
 	wantCode(t, err, connect.CodeFailedPrecondition)
@@ -157,12 +163,34 @@ func TestARejectionOnAKeptStateOfADeletedStreamIsTheFreshOnes(t *testing.T) {
 		return fmt.Sprintf("%v (recorded %d)", err, recorded)
 	}
 	want := outcome(fresh, "w1")
+	conditional.Store(0)
 	if got := outcome(kept, "w2"); got != want {
 		t.Errorf("on a state kept from before the deletion: %s, want as read now: %s", got, want)
 	}
+	// Both decided on what they kept first, or the test compares nothing.
+	if n := conditional.Load(); n != 1 {
+		t.Errorf("the process that kept the stream recorded %d rejections on its kept state, want its one try", n)
+	}
+	conditional.Store(0)
 	if got := outcome(empty, "w3"); got != want {
 		t.Errorf("on a kept stream without events: %s, want as read now: %s", got, want)
 	}
+	if n := conditional.Load(); n != 1 {
+		t.Errorf("the process that kept the stream without events recorded %d rejections on its kept state, want its one try", n)
+	}
+}
+
+// rejectSpy counts the rejections recorded on the condition of versions.
+type rejectSpy struct {
+	store.Store
+	conditional *atomic.Int64
+}
+
+func (s rejectSpy) Reject(ctx context.Context, o store.Outcome, at []store.StreamVersion, retention time.Duration) error {
+	if len(at) > 0 {
+		s.conditional.Add(1)
+	}
+	return s.Store.Reject(ctx, o, at, retention)
 }
 
 // A process that keeps the events of a stream another process deleted

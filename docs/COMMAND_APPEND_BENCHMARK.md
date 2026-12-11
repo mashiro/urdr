@@ -1001,3 +1001,34 @@ run after the change (10 customers, one minute, a fifth of the traces
 sampled): 2,817 steps at 1.00 database calls each, with no `SELECT` among
 them, and one statement directly under a reaction, the load of a stream its
 process did not keep. The simulator reported no problems.
+
+## What is left above one call
+
+The simulator run of "What a reaction reads" had 2,217 sampled commands and
+2,244 database calls under them, 1.012 a command. The 27 calls beside the
+commands' own:
+
+- 4 read the database's identity, once in a process: its first command. A
+  process learns it now from the read `Migrate` makes anyway.
+- 5 loaded a stream the process did not keep. A command cannot be decided
+  without the stream's state.
+- 18 were batches sent again after a serialization failure. 6 of them failed
+  on the row of their shard's sequence: two streams of one shard appended at
+  the same moment, which the contiguous sequence of a shard does not allow.
+  One failed on a row of EC's that every order updates. 10 were commands of
+  EC's cart service, failed at their commit by each other's reads: every
+  cart command changed a column of the carts table that an index had, so
+  each added an entry to the index pages the others had read. With the
+  index on the customer alone and room left on the table's pages, the cart
+  service sent 1 of 164 commands again instead of 10 of 261.
+
+The run after both changes: 1,412 sampled commands at 1.006 database calls
+each, none reading the identity, 3 loading a stream and 6 sent again.
+
+A handler that reads a stream's latest state (`StateAt(ctx, id, 0)`) is one
+database call, as a read of a view is: 1,960 such reads in the run, most of
+them EC's check of a session against its account, at a median of 6.5 ms
+beside 5.9 ms for a read of the catalog's table. The latest state is read from the
+database because another process may have appended; reading only the events
+after those the process keeps would answer for a stream deleted meanwhile,
+and at these streams' lengths the call, not its rows, is the cost.
