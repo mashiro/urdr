@@ -1391,7 +1391,11 @@ measured with `pgbench` on a quiet database, one client: a pipeline of a
 settings are 0.005 to 0.007 ms of a transaction; the 3.5 s the log shows
 for them is the logging of 65,082 lines. A statement more or less in a
 round trip is about 0.003 ms, so folding the three statements of a
-reaction's progress into one would save about 0.08 s of such a run.
+reaction's progress into one would save about 0.08 s of such a run. They
+are one statement since, for a reaction that writes nothing with its
+progress: a run after had 12,100 progress statements and 2,079 failure
+cleanups and pause checks beside them, where this one had 14,119 of each,
+and 14.4 statements for each command.
 
 The poll reads the shards' heads, which alone took 0.042 to 0.047 ms where
 the whole poll took 0.059 to 0.063 ms and a `SELECT 1` 0.022 ms: what it

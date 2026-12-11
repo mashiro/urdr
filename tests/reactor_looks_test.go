@@ -49,6 +49,19 @@ func (l *sqlLog) TraceBatchQuery(_ context.Context, _ *pgx.Conn, d pgx.TraceBatc
 }
 func (*sqlLog) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
+// startingWith counts the statements that begin with prefix, leading
+// space aside.
+func (l *sqlLog) startingWith(prefix string) (n int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, sql := range l.sent {
+		if strings.HasPrefix(strings.TrimSpace(sql), strings.TrimSpace(prefix)) {
+			n++
+		}
+	}
+	return n
+}
+
 // with counts the statements sent so far whose text has part.
 func (l *sqlLog) with(part string) (n int) {
 	l.mu.Lock()
@@ -216,6 +229,37 @@ func TestAReactorDoesNotReadItsProcesssEvents(t *testing.T) {
 	}
 	if unstamped != 0 {
 		t.Errorf("%d reactions had an event without its time, stream or version", unstamped)
+	}
+}
+
+// A reaction that writes nothing with its progress records it in one
+// statement, which forgets the shard's failures and tells of a pause too.
+func TestAReactionsProgressIsOneStatement(t *testing.T) {
+	t.Parallel()
+	log := &sqlLog{}
+	tr := newFixtureWith(t, own, log.option())
+	var reacted atomic.Int32
+	urdr.React(urdr.NewReactor(tr.app, "bonus", urdr.WithWorkers(1)), tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+		reacted.Add(1)
+		return nil
+	})
+	tr.migrate(t)
+	urdrtest.Run(t, tr.app)
+	const n = 10
+	for i := range n {
+		if _, err := tr.deposit.Execute(t.Context(), depositReq("a", int64(i+1))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eventually(t, "the reactions", func() bool { return reacted.Load() == n })
+	urdrtest.Settle(t, tr.app)
+	if got := log.with("urdr: another process recorded the progress"); got == 0 {
+		t.Fatal("no progress was recorded: the log does not see its statements")
+	}
+	for _, alone := range []string{"DELETE FROM urdr_failures", "SELECT EXISTS (SELECT 1 FROM urdr_paused WHERE name = $1)"} {
+		if got := log.startingWith(alone); got != 0 {
+			t.Errorf("%d statements beside the progress began with %q, want none", got, strings.TrimSpace(alone))
+		}
 	}
 }
 

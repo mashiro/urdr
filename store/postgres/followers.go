@@ -422,6 +422,26 @@ const reactorProgressSQL = `
 	SELECT recorded FROM w
 	WHERE recorded OR ('` + positionMoved + ` (' || recorded::text || ')')::int = 0`
 
+// reactorProgressAloneSQL is reactorProgressSQL for a reaction that writes
+// nothing with its progress, which is most: it forgets the shard's failures
+// up to the position and tells whether the reactor is paused as well, the
+// two statements that otherwise follow the progress and a reaction's
+// writes.
+const reactorProgressAloneSQL = `
+	WITH won AS (
+		INSERT INTO urdr_followers (name, shard, seq, updated_at) VALUES ($1, $2, $3, now())
+		ON CONFLICT (name, shard) DO UPDATE SET seq = EXCLUDED.seq, updated_at = EXCLUDED.updated_at
+		WHERE urdr_followers.seq = $4
+		RETURNING (xmax = 0) AS inserted
+	), w AS (
+		SELECT COALESCE((SELECT NOT inserted OR $4 = 0 FROM won), false) AS recorded
+	), forgotten AS (
+		DELETE FROM urdr_failures
+		WHERE name = $1 AND shard = $2 AND (seq = 0 OR seq <= $3) AND (SELECT recorded FROM w)
+	)
+	SELECT recorded, EXISTS (SELECT 1 FROM urdr_paused WHERE name = $1) FROM w
+	WHERE recorded OR ('` + positionMoved + ` (' || recorded::text || ')')::int = 0`
+
 // positionMoved begins the message of the error reactorProgressSQL fails with.
 const positionMoved = `urdr: another process recorded the progress of the reactor`
 
@@ -574,7 +594,12 @@ func (s *Store) reactRecords(ctx context.Context, started time.Time, reactor str
 						return err
 					}
 				}
+				alone := len(writes) == 0
 				err := s.runBatchTx(recCtx, func(batch *pgx.Batch) {
+					if alone {
+						batch.Queue(reactorProgressAloneSQL, reactor, shard, lastSeq, expectedSeq)
+						return
+					}
 					batch.Queue(reactorProgressSQL, reactor, shard, lastSeq, expectedSeq)
 					for _, w := range writes {
 						batch.Queue(w.sql, w.args...)
@@ -586,6 +611,9 @@ func (s *Store) reactRecords(ctx context.Context, started time.Time, reactor str
 					batch.Queue(`SELECT EXISTS (SELECT 1 FROM urdr_paused WHERE name = $1)`, reactor)
 				}, func(br pgx.BatchResults, statements int) error {
 					var recorded bool
+					if alone {
+						return br.QueryRow().Scan(&recorded, &pausedNow)
+					}
 					if err := br.QueryRow().Scan(&recorded); err != nil {
 						return err
 					}
