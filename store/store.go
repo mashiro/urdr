@@ -295,6 +295,10 @@ type Rebuild interface {
 	Replay(ctx context.Context, projection string, types, tables []string, reset func(context.Context, Tx) error, apply func(context.Context, Tx, []Record) error) error
 
 	ProjectionVersion(ctx context.Context, tx Tx, projection string) (ProjectionVersion, bool, error)
+	// ProjectionVersions returns the stored versions of the projections
+	// named that have one, read outside a transaction: what a process reads
+	// when it starts, to find whether a projection is to be built.
+	ProjectionVersions(ctx context.Context, projections []string) (map[string]ProjectionVersion, error)
 	SetProjectionVersion(ctx context.Context, tx Tx, projection string, v ProjectionVersion) error
 }
 

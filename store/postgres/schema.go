@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -226,15 +227,8 @@ func (s *Store) Migrate(ctx context.Context, also func(context.Context, store.Tx
 	if ok, err := s.isMigrated(ctx); err != nil {
 		return err
 	} else if !ok {
-		if err := s.schemaTx(ctx, func(tx pgx.Tx) error {
-			for _, stmt := range schemaDDL {
-				if _, err := tx.Exec(ctx, stmt); err != nil {
-					return fmt.Errorf("postgres: migrate DDL: %w", err)
-				}
-			}
-			return nil
-		}); err != nil {
-			return err
+		if err := s.execDDL(ctx, schemaDDL...); err != nil {
+			return fmt.Errorf("postgres: migrate DDL: %w", err)
 		}
 		if err := s.initMetaAndShards(ctx); err != nil {
 			return err
@@ -300,26 +294,12 @@ func (s *Store) isMigrated(ctx context.Context) (bool, error) {
 
 // schemaTx serializes catalog changes across concurrent application startups.
 // READ COMMITTED takes a fresh catalog snapshot after acquiring the lock.
-func (s *Store) schemaTx(ctx context.Context, fn func(pgx.Tx) error) error {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(1970431090)`); err != nil {
-		return err
-	}
-	if err := fn(tx); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
-func (s *Store) execDDL(ctx context.Context, stmt string) error {
-	return s.schemaTx(ctx, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, stmt)
-		return err
-	})
+// execDDL runs statements that change the schema as one transaction, after
+// the others that do: they are one query, which PostgreSQL runs in order as
+// a transaction, in one round trip. The statements take no arguments.
+func (s *Store) execDDL(ctx context.Context, statements ...string) error {
+	_, err := s.pool.Exec(ctx, "SELECT pg_advisory_xact_lock(1970431090);\n"+strings.Join(statements, ";\n"))
+	return err
 }
 
 func (s *Store) initMetaAndShards(ctx context.Context) error {
@@ -344,19 +324,11 @@ func (s *Store) initMetaAndShards(ctx context.Context) error {
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO urdr_meta (key, value) VALUES ('schema_version', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value `,
-			schemaVersion,
-		); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO urdr_meta(key,value) VALUES('source_id',gen_random_uuid()::TEXT) ON CONFLICT(key) DO NOTHING`); err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx,
-			`INSERT INTO urdr_shards (shard, seq) SELECT generate_series(0, $1::INT2), 0 ON CONFLICT (shard) DO NOTHING`,
-			int16(s.shards-1),
-		)
-		return err
+		// The version, the database's identity and its shards together.
+		var batch pgx.Batch
+		batch.Queue(`INSERT INTO urdr_meta (key, value) VALUES ('schema_version', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value `, schemaVersion)
+		batch.Queue(`INSERT INTO urdr_meta(key,value) VALUES('source_id',gen_random_uuid()::TEXT) ON CONFLICT(key) DO NOTHING`)
+		batch.Queue(`INSERT INTO urdr_shards (shard, seq) SELECT generate_series(0, $1::INT2), 0 ON CONFLICT (shard) DO NOTHING`, int16(s.shards-1))
+		return tx.SendBatch(ctx, &batch).Close()
 	})
 }

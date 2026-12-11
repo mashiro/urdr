@@ -544,7 +544,8 @@ urdr.On(ledger, accounts, func(ctx context.Context, tx store.Tx, e urdr.Envelope
   statement is sent as it is executed.
 - A rebuild, the first build of an inline projection and the retry of a
   skipped event send what the handlers execute the same way: a rebuild with
-  its next read of events, 200 at a time, and a retry before its COMMIT.
+  its next read of events, 200 at a time, or before its COMMIT for the
+  last of them, and a retry before its COMMIT.
   One that has a statement PostgreSQL refuses is run once more from its
   start with every statement sent as it is executed. What a projection's
   reset or schema (`WithReset`, `WithSchema`) executes is sent as it is
@@ -817,7 +818,10 @@ app := urdr.New(s,
 
 - `app.Migrate(ctx)`: creates urdr's tables, persists/verifies `shard_count`,
   creates view tables and secondary indexes, seeds `WithNewEventsOnly`
-  reactors, and builds new/upgraded inline views and SQL projections.
+  reactors, and builds new/upgraded inline views and SQL projections. The
+  schema is one query, a view's table and indexes another, a reactor's
+  seed one statement and the projections' versions one read; a projection
+  built on a database without events reads no shard.
 - `app.Run(ctx, opts...)`: runs background views, SQL projections,
   reactors, relays, and scheduled commands (`urdr.Only(...)`,
   `urdr.Except(...)`, `urdr.Schedules`).

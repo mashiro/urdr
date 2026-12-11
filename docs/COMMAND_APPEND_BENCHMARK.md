@@ -1849,3 +1849,40 @@ writes its timers and its skipped entry in one batch
 eight for four statements), and a round is not run again for a statement
 that was not answered because its context ended
 (`TestARoundIsRunAgainOnlyForARefusedStatement`).
+
+## `Migrate` on a new database
+
+Every test of an application migrates a database of its own, and so does a
+process that starts. Counted with a tracer on the pool, `app.Migrate` on a
+new database sent each statement of urdr's schema in a round trip of its
+own, read all 64 shards to build a projection that has no event to read,
+and created a view's table and each of its indexes in transactions of
+their own. Now the schema is one query of several statements, which
+PostgreSQL runs as one transaction; a replay asks first which shards hold
+events and reads those, stopping at a read that is not full; a view's
+table and indexes are one query; a reactor's seed is one statement; and
+the versions of an application's projections are read in one query, with
+the migration's lease and transaction only when one is to be built. A
+seeded reactor's seed does not read the shards' counters (its plan has
+them under a one-time filter, never executed), so it leaves no predicate
+lock on them. A reset forgets a projection's progress, failures and
+skipped events in one batch (`TestAResetForgetsAProjectionInOneDatabaseCall`,
+seven database calls to five).
+Database calls of `app.Migrate`, with five of a kind registered:
+
+| Registered | New database, before | after | Migrated database, before | after |
+| --- | --- | --- | --- | --- |
+| Nothing | 52 | 8 | 5 | 1 |
+| 5 inline projections with a schema | 417 | 64 | 10 | 2 |
+| 5 background projections with a schema | 112 | 74 | 10 | 2 |
+| 5 stream views | 92 | 23 | 45 | 16 |
+| 5 reactors | 72 | 13 | 20 | 6 |
+
+`TestMigratingANewDatabaseSendsItsSchemaTogether`,
+`TestAReplayReadsNoShardWithoutEvents`,
+`TestEnsuringAViewIsTwoDatabaseCalls` and
+`TestSeedingAReactorIsOneDatabaseCall` hold the counts of the store's
+part, and `TestMigratingAMigratedDatabaseIsACallAndOneForEachOfItsParts`
+those of a process that starts. The EC example's `shop` tests, which migrate three databases for
+each test, took 90.0 and 87.2 s before and 77.4, 80.0, 79.3, 79.6 and
+83.9 s after, on a machine that ran other work.

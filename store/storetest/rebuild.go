@@ -49,6 +49,24 @@ func (e *env) ledgerVersion() (v store.ProjectionVersion, ok bool) {
 }
 
 var rebuildTests = map[string]func(*env){
+	// ProjectionVersions reads the recorded versions of the projections named.
+	"TheVersionsOfProjectionsAreReadTogether": func(e *env) {
+		got, err := e.s.ProjectionVersions(e.ctx, []string{"ledger", "other"})
+		if err != nil || len(got) != 0 {
+			e.Fatalf("versions of unrecorded projections = %v, %v", got, err)
+		}
+		want := store.ProjectionVersion{Version: 2, Digest: "two"}
+		e.inTx(func(ctx context.Context, tx store.Tx) error {
+			if err := e.s.SetProjectionVersion(ctx, tx, "unasked", store.ProjectionVersion{Version: 9, Digest: "nine"}); err != nil {
+				return err
+			}
+			return e.s.SetProjectionVersion(ctx, tx, "ledger", want)
+		})
+		got, err = e.s.ProjectionVersions(e.ctx, []string{"ledger", "other"})
+		if err != nil || len(got) != 1 || got["ledger"] != want {
+			e.Fatalf("versions = %v, %v; want ledger's %+v alone", got, err, want)
+		}
+	},
 	// ProjectionVersion is recorded inside its transaction and rolls back on failure.
 	"TheProjectionsVersionIsRecordedInItsTransaction": func(e *env) {
 		if v, ok := e.ledgerVersion(); ok {

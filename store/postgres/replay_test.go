@@ -63,11 +63,12 @@ func TestAReplaysStatementsAreSentWithItsNextRead(t *testing.T) {
 	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM applied`).Scan(&rows); err != nil || rows != 10 {
 		t.Fatalf("the replay left %d rows, %v; want 10", rows, err)
 	}
-	// Each of the 5 batches of events reads once, and sends what it executed
-	// before that read with it.
+	// Each of the 5 batches of events sends what it executed before its read
+	// and reads; what it executes after goes with the next shard's events,
+	// and the last batch's is sent before COMMIT.
 	const batches = 5
-	if with > without+2*batches {
-		t.Fatalf("a replay executing 15 statements used %d database calls, %d without them; want at most %d", with, without, without+2*batches)
+	if with > without+2*batches+1 {
+		t.Fatalf("a replay executing 20 statements used %d database calls, %d without them; want at most %d", with, without, without+2*batches+1)
 	}
 
 	// A statement PostgreSQL refuses fails the Exec that executed it.

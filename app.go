@@ -122,27 +122,67 @@ type versioned interface {
 	build(ctx context.Context) error
 }
 
+// anyStale reports whether a projection of the application is to be built,
+// from the versions recorded for them.
+func (a *App) anyStale(ctx context.Context) (bool, error) {
+	if len(a.versioned) == 0 {
+		return false, nil
+	}
+	names := make([]string, len(a.versioned))
+	for i, p := range a.versioned {
+		names[i] = p.projectionTables().name
+	}
+	recorded, err := a.engine.Store.ProjectionVersions(ctx, names)
+	if err != nil {
+		return false, err
+	}
+	for _, p := range a.versioned {
+		t := p.projectionTables()
+		v, ok := recorded[t.name]
+		stale, err := t.staleAt(v, ok)
+		if err != nil {
+			return false, fmt.Errorf("projection %s: %w", t.name, err)
+		}
+		if stale {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // Migrate creates urdr's tables, managed view tables and indexes, seeds new
 // reactors, and builds any new or upgraded SQL projections.
 func (a *App) Migrate(ctx context.Context) (err error) {
 	ctx, end := a.telemetry.start(ctx, "urdr.migrate")
 	defer func() { end(err) }()
-	var stale []versioned
-	err = a.engine.Store.Migrate(ctx, func(ctx context.Context, tx store.Tx) error {
-		stale = stale[:0]
-		for _, p := range a.versioned {
-			ok, err := p.projectionTables().stale(ctx, tx)
-			if err != nil {
-				return fmt.Errorf("projection %s: %w", p.projectionTables().name, err)
-			}
-			if ok {
-				stale = append(stale, p)
-			}
-		}
-		return nil
-	})
+	if err := a.engine.Store.Migrate(ctx, nil); err != nil {
+		return err
+	}
+	// The versions are read together. Only with a projection to build are
+	// they read again in a transaction, under the migration's lease: another
+	// process may have built it since.
+	build, err := a.anyStale(ctx)
 	if err != nil {
 		return err
+	}
+	var stale []versioned
+	if build {
+		err := a.engine.Store.Migrate(ctx, func(ctx context.Context, tx store.Tx) error {
+			stale = stale[:0]
+			for _, p := range a.versioned {
+				ok, err := p.projectionTables().stale(ctx, tx)
+				if err != nil {
+					return fmt.Errorf("projection %s: %w", p.projectionTables().name, err)
+				}
+				if ok {
+					stale = append(stale, p)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
 	}
 	for _, v := range a.managedViews {
 		if err := v.migrate(ctx); err != nil {

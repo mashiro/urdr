@@ -1002,29 +1002,16 @@ func (s *Store) SkipReaction(ctx context.Context, reactor string, key store.Even
 
 // Seed initializes shard cursors for reactor if nothing is recorded yet.
 func (s *Store) Seed(ctx context.Context, reactor string, newEventsOnly bool) error {
-	return s.runTx(ctx, func(tx pgx.Tx) error {
-		var exists bool
-		if err := tx.QueryRow(ctx,
-			`SELECT EXISTS (SELECT 1 FROM urdr_followers WHERE name = $1)`, reactor,
-		).Scan(&exists); err != nil {
-			return err
-		}
-		if exists {
-			return nil
-		}
-		if newEventsOnly {
-			_, err := tx.Exec(ctx, `
-				INSERT INTO urdr_followers (name, shard, seq, updated_at)
-				SELECT $1, shard, seq, now() FROM urdr_shards
-				ON CONFLICT (name, shard) DO NOTHING`, reactor)
-			return err
-		}
-		_, err := tx.Exec(ctx, `
-			INSERT INTO urdr_followers (name, shard, seq, updated_at)
-			SELECT $1, shard, 0, now() FROM urdr_shards
-			ON CONFLICT (name, shard) DO NOTHING`, reactor)
-		return err
-	})
+	seq := "0"
+	if newEventsOnly {
+		seq = "seq"
+	}
+	// One statement: a reactor that has a shard has them all.
+	return s.execBatchTx(ctx, `
+		INSERT INTO urdr_followers (name, shard, seq, updated_at)
+		SELECT $1, shard, `+seq+`, now() FROM urdr_shards
+		WHERE NOT EXISTS (SELECT 1 FROM urdr_followers WHERE name = $1)
+		ON CONFLICT (name, shard) DO NOTHING`, reactor)
 }
 
 // Progress reports aggregate follower progress across all shards in O(shards).
@@ -1372,16 +1359,11 @@ func (s *Store) Reset(ctx context.Context, projection string, tables []string, r
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM urdr_followers WHERE name = $1`, projection); err != nil {
-			return err
+		var forget pgx.Batch
+		for _, table := range []string{"urdr_followers", "urdr_failures", "urdr_skipped"} {
+			forget.Queue(`DELETE FROM `+table+` WHERE name = $1`, projection)
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM urdr_failures WHERE name = $1`, projection); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `DELETE FROM urdr_skipped WHERE name = $1`, projection); err != nil {
-			return err
-		}
-		return nil
+		return tx.SendBatch(ctx, &forget).Close()
 	})
 	if err != nil {
 		return err
@@ -1418,7 +1400,20 @@ func (s *Store) Replay(ctx context.Context, projection string, types, tables []s
 				}
 			}
 			kept := &inlineTx{pgxTx: pgxTx{tx: tx}, ctx: ctx, direct: sent}
-			for sh := range int16(s.shards) {
+			// The shards that hold events: a read of each of the others would
+			// find nothing.
+			rows, err := tx.Query(ctx, `
+				SELECT n::INT2 FROM generate_series(0, $1::INT4) AS n
+				WHERE EXISTS (SELECT 1 FROM urdr_events WHERE shard = n::INT2)
+				ORDER BY n`, s.shards-1)
+			if err != nil {
+				return err
+			}
+			shards, err := pgx.CollectRows(rows, pgx.RowTo[int16])
+			if err != nil {
+				return err
+			}
+			for _, sh := range shards {
 				var afterSeq int64
 				for {
 					recs, err := replayed(ctx, kept, sh, afterSeq)
@@ -1443,12 +1438,19 @@ func (s *Store) Replay(ctx context.Context, projection string, types, tables []s
 							return err
 						}
 					}
+					if len(recs) < replayEvents {
+						// The shard's last events.
+						break
+					}
 				}
 			}
 			return kept.sent(ctx)
 		})
 	})
 }
+
+// replayEvents is how many events a replay reads and applies at a time.
+const replayEvents = 200
 
 // replayed reads the events of shard after afterSeq that a replay applies
 // next, and sends what the replay's handlers executed with that read.
@@ -1461,7 +1463,7 @@ func replayed(ctx context.Context, kept *inlineTx, shard int16, afterSeq int64) 
 		FROM urdr_events
 		WHERE shard = $1 AND seq > $2
 		ORDER BY seq ASC
-		LIMIT 200`, shard, afterSeq)
+		LIMIT $3`, shard, afterSeq, replayEvents)
 	br := kept.tx.SendBatch(ctx, batch)
 	if err := readKept(br, batch.QueuedQueries[:statements]); err != nil {
 		_ = br.Close()
@@ -1494,6 +1496,26 @@ func (s *Store) ProjectionVersion(ctx context.Context, tx store.Tx, projection s
 		return store.ProjectionVersion{}, false, err
 	}
 	return v, true, nil
+}
+
+// ProjectionVersions returns the stored versions of projections.
+func (s *Store) ProjectionVersions(ctx context.Context, projections []string) (map[string]store.ProjectionVersion, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT name, version, digest FROM urdr_projection_versions WHERE name = ANY($1)`, projections)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	versions := make(map[string]store.ProjectionVersion, len(projections))
+	for rows.Next() {
+		var name string
+		var v store.ProjectionVersion
+		if err := rows.Scan(&name, &v.Version, &v.Digest); err != nil {
+			return nil, err
+		}
+		versions[name] = v
+	}
+	return versions, rows.Err()
 }
 
 // SetProjectionVersion stores the version for projection inside tx.
