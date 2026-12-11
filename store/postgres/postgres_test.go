@@ -211,8 +211,8 @@ func TestViewsIndexesAndKeysetPagination(t *testing.T) {
 		Version: 1,
 		Indexes: []store.ViewIndex{{Name: "items", Kind: store.IndexInt64}},
 	}
-	if err := s.EnsureView(ctx, spec); err != nil {
-		t.Fatalf("EnsureView: %v", err)
+	if _, err := s.EnsureViews(ctx, []store.ViewSpec{spec}); err != nil {
+		t.Fatalf("EnsureViews: %v", err)
 	}
 
 	ref := store.StreamRef{Type: "cart", ID: "c1"}
@@ -265,8 +265,8 @@ func TestViewsIndexesAndKeysetPagination(t *testing.T) {
 
 	// Blue-green version activation.
 	spec2 := store.ViewSpec{Name: "cart_summaries", Version: 2, Indexes: spec.Indexes}
-	if err := s.EnsureView(ctx, spec2); err != nil {
-		t.Fatalf("EnsureView v2: %v", err)
+	if _, err := s.EnsureViews(ctx, []store.ViewSpec{spec2}); err != nil {
+		t.Fatalf("EnsureViews v2: %v", err)
 	}
 	v, ok, err := s.ActiveViewVersion(ctx, "cart_summaries")
 	if err != nil || !ok || v != 1 {

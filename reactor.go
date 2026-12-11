@@ -40,9 +40,6 @@ type Reactor struct {
 
 	mu   sync.Mutex
 	errs map[int16]error
-
-	seedMu sync.Mutex
-	seeded bool
 }
 
 // ReactorOption configures a reactor or relay.
@@ -414,36 +411,9 @@ func (r *Reactor) kind() string {
 	return "reactor"
 }
 
-func (r *Reactor) seed(ctx context.Context, start func(context.Context, string, ...attribute.KeyValue) (context.Context, func(error))) error {
-	ctx, end := start(ctx, "urdr.seed "+r.name, attribute.String("urdr.reactor", r.name))
-	err := r.app.engine.Store.Seed(ctx, r.name, r.newEventsOnly)
-	end(err)
-	return err
-}
-
-func (r *Reactor) seedOnce(ctx context.Context) bool {
-	r.seedMu.Lock()
-	defer r.seedMu.Unlock()
-	for !r.seeded {
-		err := r.seed(ctx, r.app.telemetry.startRoot)
-		if err == nil {
-			r.seeded = true
-			break
-		}
-		slog.WarnContext(ctx, "urdr: seeding reactor failed; retrying", "reactor", r.name, "err", err)
-		if !engine.Sleep(ctx, time.Second) {
-			return false
-		}
-	}
-	return true
-}
-
 const recordEvery = 100 * time.Millisecond
 
 func (r *Reactor) run(ctx context.Context) {
-	if !r.seedOnce(ctx) {
-		return
-	}
 	rep := &reporter{store: r.app.engine.Store, telemetry: r.app.telemetry, name: r.name, reactor: r.name, who: tracing.Reactor(r.name)}
 	var sinceMu sync.Mutex
 	since := map[int16]time.Time{}

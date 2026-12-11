@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/mashiro/urdr/store"
 )
@@ -222,20 +224,24 @@ var schemaDDL = []string{
 // Migrate creates urdr's PostgreSQL tables, persists/verifies shard_count,
 // initializes all shard rows, and runs also if non-nil.
 func (s *Store) Migrate(ctx context.Context, also func(context.Context, store.Tx) error) error {
-	// Fast check: if already migrated with matching version and shard_count,
-	// skip DDL statements so concurrent/repeated Migrate calls are instant.
-	if ok, err := s.isMigrated(ctx); err != nil {
+	// A migrated database of this version and shard count is found so in
+	// one call, so concurrent and repeated Migrate calls are instant.
+	ok, err := s.migrated(ctx)
+	if err != nil {
 		return err
-	} else if !ok {
-		if err := s.execDDL(ctx, schemaDDL...); err != nil {
+	}
+	if !ok {
+		// The schema and what a database starts with are one query, and so
+		// one transaction.
+		if err := s.execDDL(ctx, append(slices.Clone(schemaDDL), s.startStatements()...)...); err != nil {
 			return fmt.Errorf("postgres: migrate DDL: %w", err)
 		}
-		if err := s.initMetaAndShards(ctx); err != nil {
+		// The read verifies the migration and learns the database's
+		// identity here, not in the first command.
+		if ok, err := s.migrated(ctx); err != nil {
 			return err
-		}
-		// Learn the database's identity here, not in the first command.
-		if _, err := s.Source(ctx); err != nil {
-			return err
+		} else if !ok {
+			return errors.New("postgres: the database is not migrated after its migration")
 		}
 	}
 	if also == nil {
@@ -253,43 +259,49 @@ func (s *Store) Migrate(ctx context.Context, also func(context.Context, store.Tx
 	})
 }
 
-func (s *Store) isMigrated(ctx context.Context) (bool, error) {
-	rows, err := s.pool.Query(ctx, `SELECT key, value FROM urdr_meta WHERE key IN ('schema_version', 'shard_count', 'source_id')`)
+// migrated reports whether the database has this version's schema, and
+// learns the database's identity when it has. A database migrated with
+// another number of shards is an error, whatever its version.
+func (s *Store) migrated(ctx context.Context) (bool, error) {
+	// The rows carry an error of the query.
+	rows, _ := s.pool.Query(ctx, `SELECT key, value FROM urdr_meta WHERE key IN ('schema_version', 'shard_count', 'source_id')`)
+	vals, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
+		var kv [2]string
+		return kv, row.Scan(&kv[0], &kv[1])
+	})
 	if err != nil {
-		// Table doesn't exist yet (42P01).
-		return false, nil
-	}
-	defer rows.Close()
-	vals := map[string]string{}
-	for rows.Next() {
-		var k, v string
-		if err := rows.Scan(&k, &v); err != nil {
-			return false, err
+		// A new database has no table to read.
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "42P01" {
+			return false, nil
 		}
-		vals[k] = v
-	}
-	if err := rows.Err(); err != nil {
 		return false, err
 	}
-	if vals["schema_version"] != schemaVersion {
+	meta := map[string]string{}
+	for _, kv := range vals {
+		meta[kv[0]] = kv[1]
+	}
+	sc, ok := meta["shard_count"]
+	if !ok {
 		return false, nil
 	}
-	if sc, ok := vals["shard_count"]; ok {
-		n, err := strconv.Atoi(sc)
-		if err != nil {
-			return false, fmt.Errorf("postgres: invalid shard_count %q in urdr_meta: %w", sc, err)
-		}
-		if n != s.shards {
-			return false, fmt.Errorf("postgres: database has %d shards, store configured with %d", n, s.shards)
-		}
-		// The database's identity came with the read: the process's first
-		// command does not read it.
-		if id := vals["source_id"]; id != "" {
-			s.source.Store(&id)
-		}
-		return true, nil
+	n, err := strconv.Atoi(sc)
+	if err != nil {
+		return false, fmt.Errorf("postgres: invalid shard_count %q in urdr_meta: %w", sc, err)
 	}
-	return false, nil
+	if n != s.shards {
+		return false, fmt.Errorf("postgres: database has %d shards, store configured with %d", n, s.shards)
+	}
+	if meta["schema_version"] != schemaVersion {
+		return false, nil
+	}
+	// The database's identity came with the read: the process's first
+	// command does not read it.
+	id := meta["source_id"]
+	if id == "" {
+		return false, nil
+	}
+	s.source.Store(&id)
+	return true, nil
 }
 
 // schemaTx serializes catalog changes across concurrent application startups.
@@ -302,33 +314,19 @@ func (s *Store) execDDL(ctx context.Context, statements ...string) error {
 	return err
 }
 
-func (s *Store) initMetaAndShards(ctx context.Context) error {
-	return s.runTx(ctx, func(tx pgx.Tx) error {
-		var existing string
-		err := tx.QueryRow(ctx, `SELECT value FROM urdr_meta WHERE key = 'shard_count'`).Scan(&existing)
-		if err == nil {
-			n, convErr := strconv.Atoi(existing)
-			if convErr != nil {
-				return fmt.Errorf("postgres: invalid shard_count %q: %w", existing, convErr)
-			}
-			if n != s.shards {
-				return fmt.Errorf("postgres: database has %d shards, store configured with %d", n, s.shards)
-			}
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		} else {
-			if _, err := tx.Exec(ctx,
-				`INSERT INTO urdr_meta (key, value) VALUES ('shard_count', $1) ON CONFLICT (key) DO NOTHING`,
-				strconv.Itoa(s.shards),
-			); err != nil {
-				return err
-			}
-		}
-		// The version, the database's identity and its shards together.
-		var batch pgx.Batch
-		batch.Queue(`INSERT INTO urdr_meta (key, value) VALUES ('schema_version', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value `, schemaVersion)
-		batch.Queue(`INSERT INTO urdr_meta(key,value) VALUES('source_id',gen_random_uuid()::TEXT) ON CONFLICT(key) DO NOTHING`)
-		batch.Queue(`INSERT INTO urdr_shards (shard, seq) SELECT generate_series(0, $1::INT2), 0 ON CONFLICT (shard) DO NOTHING`, int16(s.shards-1))
-		return tx.SendBatch(ctx, &batch).Close()
-	})
+// startStatements are what a database starts with: its number of shards,
+// which the first migration decides, the schema's version, the database's
+// identity and a row for each shard. A database of another number of
+// shards keeps its version and its rows.
+func (s *Store) startStatements() []string {
+	shards := strconv.Itoa(s.shards)
+	mine := `EXISTS (SELECT 1 FROM urdr_meta WHERE key = 'shard_count' AND value = '` + shards + `')`
+	return []string{
+		`INSERT INTO urdr_meta (key, value) VALUES ('shard_count', '` + shards + `') ON CONFLICT (key) DO NOTHING`,
+		`INSERT INTO urdr_meta (key, value) SELECT 'schema_version', '` + schemaVersion + `' WHERE ` + mine + `
+			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+		`INSERT INTO urdr_meta (key, value) VALUES ('source_id', gen_random_uuid()::TEXT) ON CONFLICT (key) DO NOTHING`,
+		`INSERT INTO urdr_shards (shard, seq) SELECT n, 0 FROM generate_series(0, ` + strconv.Itoa(s.shards-1) + `) AS n WHERE ` + mine + `
+			ON CONFLICT (shard) DO NOTHING`,
+	}
 }

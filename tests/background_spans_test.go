@@ -519,7 +519,7 @@ func TestARoundsSpanIsTheParentOfItsStatements(t *testing.T) {
 		t.Error("urdr.migrate is the parent of no statement")
 	}
 	// Seeding the reactor is in a span of its own, in Migrate and in Run.
-	seeds := tr.named("urdr.seed bonus")
+	seeds := tr.named("urdr.seed")
 	if len(seeds) != 2 {
 		t.Fatalf("%d urdr.seed spans, want Migrate's and Run's", len(seeds))
 	}
@@ -549,12 +549,12 @@ func TestWhatRunDoesBesidesFollowingIsTraced(t *testing.T) {
 	if build := tr.span(t, "urdr.rebuild ledger"); build.Parent().SpanID() != migrate.SpanContext().SpanID() {
 		t.Error("building a projection's tables is not a child of urdr.migrate")
 	}
-	seed := tr.span(t, "urdr.seed mailer")
+	seed := tr.span(t, "urdr.seed")
 	if seed.Parent().SpanID() != migrate.SpanContext().SpanID() {
-		t.Error("seeding a reactor as the application migrates is not a child of urdr.migrate")
+		t.Error("seeding the reactors as the application migrates is not a child of urdr.migrate")
 	}
-	if attr(seed, "urdr.reactor").AsString() != "mailer" {
-		t.Errorf("urdr.seed's attributes = %v, want the reactor", seed.Attributes())
+	if got := attr(seed, "urdr.reactors").AsStringSlice(); !slices.Equal(got, []string{"mailer"}) {
+		t.Errorf("urdr.seed's attributes = %v, want the reactors", seed.Attributes())
 	}
 
 	urdrtest.Run(t, tr.app)
@@ -569,7 +569,7 @@ func TestWhatRunDoesBesidesFollowingIsTraced(t *testing.T) {
 			t.Errorf("%s has a parent", name)
 		}
 	}
-	tr.spanWhere(t, "urdr.seed mailer", isRoot)
+	tr.spanWhere(t, "urdr.seed", isRoot)
 	// The reaction fails: the failure is recorded, and the reactor waits
 	// before it tries again.
 	at := func(s sdktrace.ReadOnlySpan) bool {
@@ -630,7 +630,7 @@ func TestWhatRunDoesIsNotUnderTheSpanRunWasCalledIn(t *testing.T) {
 		tr.span(t, name)
 	}
 	// Run's own, not the one of the migration before it.
-	tr.spanWhere(t, "urdr.seed mailer", isRoot)
+	tr.spanWhere(t, "urdr.seed", isRoot)
 	for _, s := range tr.spans.Ended() {
 		if s.SpanContext().TraceID() == process.SpanContext().TraceID() {
 			t.Errorf("%s is in the trace of the span Run was called in", s.Name())

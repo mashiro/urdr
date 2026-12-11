@@ -1131,30 +1131,55 @@ var followersTests = map[string]func(*env){
 		}
 	},
 
+	// Seed seeds each of several reactors as it does one, and leaves a
+	// reactor that has cursors where it is.
+	"SeveralReactorsAreSeededTogether": func(e *env) {
+		if err := e.s.Seed(e.ctx, nil); err != nil {
+			e.Fatalf("Seed of none: %v", err)
+		}
+		recs, sh := e.sameShard("acc", 3)
+		keys := eventKeys(recs)
+		e.reactShard(e.s, "existing", sh, 1)
+		for range 2 {
+			if err := e.s.Seed(e.ctx, map[string]bool{"fresh": true, "whole": false, "existing": true}); err != nil {
+				e.Fatalf("Seed of several: %v", err)
+			}
+		}
+		if p, err := e.s.Progress(e.ctx, "fresh"); err != nil || p.TotalEvents != 3 || p.Behind != 0 {
+			e.Errorf("Progress(fresh) = %+v, %v; want TotalEvents=3, Behind=0", p, err)
+		}
+		if p, err := e.s.Progress(e.ctx, "whole"); err != nil || p.TotalEvents != 0 || p.Behind != 3 {
+			e.Errorf("Progress(whole) = %+v, %v; want TotalEvents=0, Behind=3", p, err)
+		}
+		if !e.reached("existing", keys[0]) || e.reached("existing", keys[1]) {
+			e.Error("Seed of several moved the existing reactor")
+		}
+	},
+
 	// Seed initializes a new reactor's cursors at 0 (newEventsOnly=false) or at
 	// current shard heads (newEventsOnly=true), and is a no-op once recorded.
 	"SeedInitializesReactorCursors": func(e *env) {
-		if err := e.s.Seed(e.ctx, "early", true); err != nil {
+		if err := e.s.Seed(e.ctx, map[string]bool{"early": true}); err != nil {
 			e.Fatalf("Seed(early): %v", err)
 		}
 		recs, sh := e.sameShard("acc", 3)
 		keys := eventKeys(recs)
 		e.reactShard(e.s, "existing", sh, 1)
 
-		if err := e.s.Seed(e.ctx, "fresh", true); err != nil {
+		if err := e.s.Seed(e.ctx, map[string]bool{"fresh": true}); err != nil {
 			e.Fatalf("Seed(fresh): %v", err)
 		}
-		if err := e.s.Seed(e.ctx, "whole", false); err != nil {
+		if err := e.s.Seed(e.ctx, map[string]bool{"whole": false}); err != nil {
 			e.Fatalf("Seed(whole): %v", err)
 		}
 		// Seeding an already-recorded reactor does nothing.
-		if err := e.s.Seed(e.ctx, "existing", true); err != nil {
+		if err := e.s.Seed(e.ctx, map[string]bool{"existing": true}); err != nil {
 			e.Fatalf("Seed(existing): %v", err)
 		}
-		if err := e.s.Seed(e.ctx, "fresh", false); err != nil {
+		if err := e.s.Seed(e.ctx, map[string]bool{"fresh": false}); err != nil {
 			e.Fatalf("Seed(fresh again): %v", err)
 		}
-		if err := e.s.Seed(e.ctx, "early", true); err != nil {
+		if err := e.s.Seed(e.ctx, map[string]bool{"early": true}); err != nil {
 			e.Fatalf("Seed(early again): %v", err)
 		}
 

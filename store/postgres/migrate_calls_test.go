@@ -4,7 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -30,8 +34,10 @@ func TestMigratingANewDatabaseSendsItsSchemaTogether(t *testing.T) {
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if n := calls.calls.Load(); n > 12 {
-		t.Errorf("migrating a new database used %d database calls, want at most 12", n)
+	// The call that finds no schema, the schema with what a database starts
+	// with, and the read of what it holds.
+	if n := calls.calls.Load(); n > 3 {
+		t.Errorf("migrating a new database used %d database calls, want at most 3", n)
 	}
 	calls.calls.Store(0)
 	if err := postgres.New(pool).Migrate(ctx, nil); err != nil {
@@ -45,6 +51,100 @@ func TestMigratingANewDatabaseSendsItsSchemaTogether(t *testing.T) {
 	a.Outcome = nil
 	if _, err := s.Append(ctx, a, nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A database keeps the number of shards it was migrated with: a store of
+// another number is refused, on the database's schema version and on an
+// older one, and leaves the database as it was.
+func TestMigrateRefusesAnotherNumberOfShards(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := postgrestest.Pool(t)
+	if err := postgres.New(pool, postgres.WithShards(4)).Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	refused := func() {
+		t.Helper()
+		err := postgres.New(pool, postgres.WithShards(8)).Migrate(ctx, nil)
+		if err == nil || !strings.Contains(err.Error(), "database has 4 shards, store configured with 8") {
+			t.Fatalf("Migrate with another number of shards = %v", err)
+		}
+		var shards int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM urdr_shards`).Scan(&shards); err != nil || shards != 4 {
+			t.Fatalf("the database has %d shard rows, %v; want 4", shards, err)
+		}
+	}
+	refused()
+	if _, err := pool.Exec(ctx, `UPDATE urdr_meta SET value = '0' WHERE key = 'schema_version'`); err != nil {
+		t.Fatal(err)
+	}
+	refused()
+	var version string
+	if err := pool.QueryRow(ctx, `SELECT value FROM urdr_meta WHERE key = 'schema_version'`).Scan(&version); err != nil || version != "0" {
+		t.Fatalf("the refused migration left schema version %q, %v; want it untouched", version, err)
+	}
+	// The store of the database's number brings the schema up to date and
+	// keeps the database's identity.
+	var before, after string
+	if err := pool.QueryRow(ctx, `SELECT value FROM urdr_meta WHERE key = 'source_id'`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	s := postgres.New(pool, postgres.WithShards(4))
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ = s.Source(ctx); after != before || before == "" {
+		t.Fatalf("the database's identity = %q after the migration, %q before", after, before)
+	}
+	if err := pool.QueryRow(ctx, `SELECT value FROM urdr_meta WHERE key = 'schema_version'`).Scan(&version); err != nil || version == "0" {
+		t.Fatalf("schema version after the migration = %q, %v", version, err)
+	}
+}
+
+// Two processes that migrate a new database with different numbers of
+// shards take turns: the database has the first's number and its shards
+// alone, and the other is refused.
+func TestMigratingANewDatabaseWithTwoNumbersOfShardsKeepsOne(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := postgrestest.Pool(t)
+	// Both find a new database, and wait here for the schema's lock.
+	held, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Rollback(context.Background()) }()
+	if _, err := held.Exec(ctx, `SELECT pg_advisory_xact_lock(1970431090)`); err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan error, 2)
+	for _, shards := range []int{4, 8} {
+		go func() { results <- postgres.New(pool, postgres.WithShards(shards)).Migrate(ctx, nil) }()
+	}
+	for waiting := 0; waiting < 2; {
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := held.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	first, second := <-results, <-results
+	if (first == nil) == (second == nil) {
+		t.Fatalf("the migrations = %v and %v; want one refused", first, second)
+	}
+	if err := errors.Join(first, second); !strings.Contains(err.Error(), "shards, store configured with") {
+		t.Fatalf("the refused migration = %v", err)
+	}
+	var count string
+	var rows int
+	if err := pool.QueryRow(ctx, `SELECT (SELECT value FROM urdr_meta WHERE key = 'shard_count'), (SELECT count(*) FROM urdr_shards)`).Scan(&count, &rows); err != nil {
+		t.Fatal(err)
+	}
+	if count != strconv.Itoa(rows) {
+		t.Fatalf("the database has %s shards and %d shard rows", count, rows)
 	}
 }
 
@@ -78,7 +178,9 @@ func TestAReplayReadsNoShardWithoutEvents(t *testing.T) {
 }
 
 // A view's table and indexes are created and its version is recorded in one
-// database call.
+// database call, between the read that finds them missing and the read of
+// the view's version; a view that has them costs the one read, whatever
+// PostgreSQL made of the names, and waits for no writer of the view.
 func TestEnsuringAViewIsOneDatabaseCall(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -86,20 +188,58 @@ func TestEnsuringAViewIsOneDatabaseCall(t *testing.T) {
 	spec := store.ViewSpec{Name: "summary", Version: 1, Indexes: []store.ViewIndex{
 		{Name: "owner", Kind: store.IndexString}, {Name: "total", Kind: store.IndexInt64},
 	}}
-	for _, state := range []string{"new", "existing"} {
+	// Names PostgreSQL folds to lower case, and cuts at 63 bytes.
+	folded := store.ViewSpec{Name: "Summary_Of_" + strings.Repeat("Long", 15), Version: 1, Indexes: []store.ViewIndex{
+		{Name: "Owner", Kind: store.IndexString},
+	}}
+	specs := []store.ViewSpec{spec, folded}
+	for _, c := range []struct {
+		state string
+		want  int64
+	}{{"new", 3}, {"existing", 1}} {
 		calls.calls.Store(0)
-		if err := s.EnsureView(ctx, spec); err != nil {
+		if _, err := s.EnsureViews(ctx, specs); err != nil {
 			t.Fatal(err)
 		}
-		if n := calls.calls.Load(); n != 1 {
-			t.Errorf("ensuring a %s view used %d database calls, want 1", state, n)
+		if n := calls.calls.Load(); n != c.want {
+			t.Errorf("ensuring %s views used %d database calls, want %d", c.state, n, c.want)
 		}
+	}
+	// A command that has written the view and not committed holds the lock
+	// CREATE INDEX IF NOT EXISTS would wait for.
+	writing, err := s.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writing.Rollback(context.Background()) }()
+	if _, err := writing.Exec(ctx, `INSERT INTO urdr_view_summary_v1 (key, data) VALUES ('held', '')`); err != nil {
+		t.Fatal(err)
+	}
+	soon, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if _, err := s.EnsureViews(soon, specs); err != nil {
+		t.Fatalf("ensuring views one of which is being written: %v", err)
+	}
+	if err := writing.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// An index added without a new version fails on the column the table
+	// does not have, and the error names the view among those ensured.
+	added := store.ViewSpec{Name: "summary", Version: 1, Indexes: append(slices.Clone(spec.Indexes), store.ViewIndex{Name: "at", Kind: store.IndexTime})}
+	if _, err := s.EnsureViews(ctx, []store.ViewSpec{{Name: "other", Version: 1}, added}); err == nil || !strings.Contains(err.Error(), "ensure view summary v1") {
+		t.Fatalf("ensuring a view with an index its table has no column for = %v", err)
+	}
+	// An index the view's table does not have is created, on a table whose
+	// version has the column.
+	wider := store.ViewSpec{Name: "summary", Version: 2, Indexes: append(slices.Clone(spec.Indexes), store.ViewIndex{Name: "at", Kind: store.IndexTime})}
+	if active, err := s.EnsureViews(ctx, []store.ViewSpec{wider}); err != nil || active["summary"] != 1 {
+		t.Fatalf("ensuring the view's next version = %v, %v; want version 1 active", active, err)
 	}
 	// A name that cannot be quoted in the query is recorded in a call of
 	// its own.
 	for _, name := range []string{"odd$v$name", "odd$v", "o'dd"} {
 		odd := store.ViewSpec{Name: name, Version: 3}
-		if err := s.EnsureView(ctx, odd); err != nil {
+		if _, err := s.EnsureViews(ctx, []store.ViewSpec{odd}); err != nil {
 			t.Fatal(err)
 		}
 		if v, ok, err := s.ActiveViewVersion(ctx, odd.Name); err != nil || !ok || v != 3 {
@@ -142,7 +282,7 @@ func TestSeedingAReactorIsOneDatabaseCall(t *testing.T) {
 	}{{"all", false, 0}, {"new", true, 2}} {
 		for _, state := range []string{"new", "seeded"} {
 			calls.calls.Store(0)
-			if err := s.Seed(ctx, c.reactor, c.newOnly); err != nil {
+			if err := s.Seed(ctx, map[string]bool{c.reactor: c.newOnly}); err != nil {
 				t.Fatal(err)
 			}
 			if n := calls.calls.Load(); n != 1 {

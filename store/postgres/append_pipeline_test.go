@@ -52,7 +52,7 @@ func TestAppendWithViewsBoundsDatabaseCallsAndRollsBack(t *testing.T) {
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.EnsureView(ctx, store.ViewSpec{Name: "summary", Version: 1}); err != nil {
+	if _, err := s.EnsureViews(ctx, []store.ViewSpec{{Name: "summary", Version: 1}}); err != nil {
 		t.Fatal(err)
 	}
 	a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "1"}, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}, Views: []store.ViewMutation{{View: "summary", Version: 1, Upserts: []store.ViewRow{{Key: "1", Data: []byte("first")}}}}}
@@ -203,7 +203,7 @@ func TestAppendViewMutationsRemainAtomicAndOrdered(t *testing.T) {
 	}
 	indexes := []store.ViewIndex{{Name: "name", Kind: store.IndexString}, {Name: "count", Kind: store.IndexInt64}, {Name: "active", Kind: store.IndexBool}, {Name: "at", Kind: store.IndexTime}}
 	for _, name := range []string{"a", "b"} {
-		if err := s.EnsureView(ctx, store.ViewSpec{Name: name, Version: 1, Indexes: indexes}); err != nil {
+		if _, err := s.EnsureViews(ctx, []store.ViewSpec{{Name: name, Version: 1, Indexes: indexes}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -631,7 +631,7 @@ func TestKeyedAppendBoundsDatabaseCalls(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	s, calls := tracedStore(t)
-	if err := s.EnsureView(ctx, store.ViewSpec{Name: "summary", Version: 1}); err != nil {
+	if _, err := s.EnsureViews(ctx, []store.ViewSpec{{Name: "summary", Version: 1}}); err != nil {
 		t.Fatal(err)
 	}
 	noSQL := func(context.Context, store.Tx, []store.Record) error { return nil }
@@ -778,7 +778,7 @@ func TestStaleAppendWaitsForNoLock(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	s, _ := tracedStore(t)
-	if err := s.EnsureView(ctx, store.ViewSpec{Name: "summary", Version: 1, Indexes: []store.ViewIndex{{Name: "count", Kind: store.IndexInt64}}}); err != nil {
+	if _, err := s.EnsureViews(ctx, []store.ViewSpec{{Name: "summary", Version: 1, Indexes: []store.ViewIndex{{Name: "count", Kind: store.IndexInt64}}}}); err != nil {
 		t.Fatal(err)
 	}
 	ref := store.StreamRef{Type: "cart", ID: "1"}
@@ -856,7 +856,7 @@ func TestRefusedAppendCommitsNothing(t *testing.T) {
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.EnsureView(ctx, store.ViewSpec{Name: "summary", Version: 1}); err != nil {
+	if _, err := s.EnsureViews(ctx, []store.ViewSpec{{Name: "summary", Version: 1}}); err != nil {
 		t.Fatal(err)
 	}
 	writes := func(a store.Append, value string) store.Append {
@@ -1379,7 +1379,7 @@ func TestAViewsRoundIsThreeDatabaseCalls(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	s, calls := tracedStore(t)
-	if err := s.EnsureView(ctx, store.ViewSpec{Name: "summary", Version: 1}); err != nil {
+	if _, err := s.EnsureViews(ctx, []store.ViewSpec{{Name: "summary", Version: 1}}); err != nil {
 		t.Fatal(err)
 	}
 	a := keyedAppend("1", 0, "", "added", "added", "added")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -61,9 +62,94 @@ func defaultIndexVal(kind store.IndexKind) any {
 	return nil
 }
 
-// EnsureView creates the versioned view table and secondary indexes if they
-// do not exist, and initializes urdr_views.active_version when not set yet.
-func (s *Store) EnsureView(ctx context.Context, spec store.ViewSpec) error {
+// EnsureViews creates the tables and indexes of the specs that lack one,
+// and returns the active versions of their views. One read finds what is
+// there: specs that lack nothing cost no other call and take no lock, where
+// CREATE INDEX IF NOT EXISTS would lock the table of an index that exists
+// against the view's writers. What is missing is created in one query.
+func (s *Store) EnsureViews(ctx context.Context, specs []store.ViewSpec) (map[string]int64, error) {
+	if len(specs) == 0 {
+		return nil, nil
+	}
+	names := make([]string, len(specs))
+	var relations []string
+	for i, spec := range specs {
+		names[i] = spec.Name
+		relations = append(relations, viewRelations(spec)...)
+	}
+	active, there, err := s.viewsThere(ctx, names, relations)
+	if err != nil {
+		return nil, err
+	}
+	var ddl []string
+	var lacking, unrecorded []store.ViewSpec
+	for _, spec := range specs {
+		_, recorded := active[spec.Name]
+		if recorded && !slices.ContainsFunc(viewRelations(spec), func(r string) bool { return !there[r] }) {
+			continue
+		}
+		statements, apart := viewDDL(spec)
+		ddl = append(ddl, statements...)
+		lacking = append(lacking, spec)
+		unrecorded = append(unrecorded, apart...)
+	}
+	if len(ddl) == 0 {
+		return active, nil
+	}
+	if err := s.execDDL(ctx, ddl...); err != nil {
+		// Each apart, to tell which view's statements fail.
+		for _, spec := range lacking {
+			statements, _ := viewDDL(spec)
+			if err := s.execDDL(ctx, statements...); err != nil {
+				return nil, fmt.Errorf("postgres: ensure view %s v%d: %w", spec.Name, spec.Version, err)
+			}
+		}
+	}
+	if err := s.recordViews(ctx, unrecorded); err != nil {
+		return nil, err
+	}
+	active, _, err = s.viewsThere(ctx, names, nil)
+	return active, err
+}
+
+// viewRelations returns the names PostgreSQL gives spec's table and
+// indexes: unquoted in the statements that create them, so in lower case.
+func viewRelations(spec store.ViewSpec) []string {
+	tbl := strings.ToLower(viewTableName(spec.Name, spec.Version))
+	relations := []string{tbl}
+	for _, idx := range spec.Indexes {
+		relations = append(relations, tbl+"_"+strings.ToLower(indexColName(idx.Name)))
+	}
+	return relations
+}
+
+// viewsThere reads the active versions of the views named and which of the
+// relations exist, in one query.
+func (s *Store) viewsThere(ctx context.Context, names, relations []string) (active map[string]int64, there map[string]bool, err error) {
+	rows, _ := s.pool.Query(ctx, `
+		SELECT true, name, active_version FROM urdr_views WHERE name = ANY($1)
+		UNION ALL
+		SELECT false, r, 0 FROM unnest($2::TEXT[]) AS r WHERE to_regclass(quote_ident(r)) IS NOT NULL`,
+		names, relations)
+	active, there = make(map[string]int64, len(names)), make(map[string]bool, len(relations))
+	var view bool
+	var name string
+	var version int64
+	_, err = pgx.ForEachRow(rows, []any{&view, &name, &version}, func() error {
+		if view {
+			active[name] = version
+		} else {
+			there[name] = true
+		}
+		return nil
+	})
+	return active, there, err
+}
+
+// viewDDL returns the statements that create spec's table and indexes and
+// record its version when the view has none. A view whose name cannot be
+// quoted in a statement is returned to be recorded apart.
+func viewDDL(spec store.ViewSpec) (ddl []string, unrecorded []store.ViewSpec) {
 	tbl := viewTableName(spec.Name, spec.Version)
 	var b strings.Builder
 	fmt.Fprintf(&b, "CREATE TABLE IF NOT EXISTS %s (\n", tbl)
@@ -73,7 +159,7 @@ func (s *Store) EnsureView(ctx context.Context, spec store.ViewSpec) error {
 		fmt.Fprintf(&b, ",\n\t%s %s", indexColName(idx.Name), indexSQLType(idx.Kind))
 	}
 	b.WriteString("\n)")
-	ddl := []string{b.String()}
+	ddl = []string{b.String()}
 	for _, idx := range spec.Indexes {
 		col := indexColName(idx.Name)
 		ddl = append(ddl, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s_%s ON %s (%s, key)", tbl, col, tbl, col))
@@ -82,24 +168,26 @@ func (s *Store) EnsureView(ctx context.Context, spec store.ViewSpec) error {
 	// whatever the server's settings for strings: between dollar signs,
 	// when it has none.
 	const quote = "$v$"
-	record := !strings.Contains(spec.Name, "$")
-	if record {
-		ddl = append(ddl, fmt.Sprintf(`INSERT INTO urdr_views (name, active_version, updated_at)
-			VALUES (%s%s%s, %d, now()) ON CONFLICT (name) DO NOTHING`, quote, spec.Name, quote, spec.Version))
+	if strings.Contains(spec.Name, "$") {
+		return ddl, []store.ViewSpec{spec}
 	}
-	if err := s.execDDL(ctx, ddl...); err != nil {
-		return fmt.Errorf("postgres: ensure view %s v%d: %w", spec.Name, spec.Version, err)
+	return append(ddl, fmt.Sprintf(`INSERT INTO urdr_views (name, active_version, updated_at)
+		VALUES (%s%s%s, %d, now()) ON CONFLICT (name) DO NOTHING`, quote, spec.Name, quote, spec.Version)), nil
+}
+
+// recordViews records the versions of views that have none.
+func (s *Store) recordViews(ctx context.Context, specs []store.ViewSpec) error {
+	for _, spec := range specs {
+		if _, err := s.pool.Exec(ctx, `
+			INSERT INTO urdr_views (name, active_version, updated_at)
+			VALUES ($1, $2, now())
+			ON CONFLICT (name) DO NOTHING`,
+			spec.Name, spec.Version,
+		); err != nil {
+			return err
+		}
 	}
-	if record {
-		return nil
-	}
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO urdr_views (name, active_version, updated_at)
-		VALUES ($1, $2, now())
-		ON CONFLICT (name) DO NOTHING`,
-		spec.Name, spec.Version,
-	)
-	return err
+	return nil
 }
 
 // ActiveViewVersion returns the active version serving queries for view.

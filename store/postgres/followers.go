@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -1000,18 +1001,34 @@ func (s *Store) SkipReaction(ctx context.Context, reactor string, key store.Even
 	return nil
 }
 
-// Seed initializes shard cursors for reactor if nothing is recorded yet.
-func (s *Store) Seed(ctx context.Context, reactor string, newEventsOnly bool) error {
-	seq := "0"
-	if newEventsOnly {
-		seq = "seq"
+// Seed initializes the shard cursors of each reactor that has none, in
+// one transaction.
+func (s *Store) Seed(ctx context.Context, newEventsOnly map[string]bool) error {
+	if len(newEventsOnly) == 0 {
+		return nil
 	}
-	// One statement: a reactor that has a shard has them all.
-	return s.execBatchTx(ctx, `
-		INSERT INTO urdr_followers (name, shard, seq, updated_at)
-		SELECT $1, shard, `+seq+`, now() FROM urdr_shards
-		WHERE NOT EXISTS (SELECT 1 FROM urdr_followers WHERE name = $1)
-		ON CONFLICT (name, shard) DO NOTHING`, reactor)
+	reactors := slices.Sorted(maps.Keys(newEventsOnly))
+	return s.runBatchTx(ctx, func(batch *pgx.Batch) {
+		for _, reactor := range reactors {
+			seq := "0"
+			if newEventsOnly[reactor] {
+				seq = "seq"
+			}
+			// One statement: a reactor that has a shard has them all.
+			batch.Queue(`
+				INSERT INTO urdr_followers (name, shard, seq, updated_at)
+				SELECT $1, shard, `+seq+`, now() FROM urdr_shards
+				WHERE NOT EXISTS (SELECT 1 FROM urdr_followers WHERE name = $1)
+				ON CONFLICT (name, shard) DO NOTHING`, reactor)
+		}
+	}, func(br pgx.BatchResults, statements int) error {
+		for range statements {
+			if _, err := br.Exec(); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // Progress reports aggregate follower progress across all shards in O(shards).

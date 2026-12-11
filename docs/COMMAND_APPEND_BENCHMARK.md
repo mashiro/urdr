@@ -1885,7 +1885,7 @@ Database calls of `app.Migrate`, with five of a kind registered:
 `TestAReplayReadsNoShardWithoutEvents`,
 `TestEnsuringAViewIsOneDatabaseCall` and
 `TestSeedingAReactorIsOneDatabaseCall` hold the counts of the store's
-part, and `TestMigratingAMigratedDatabaseIsACallAndOneForEachOfItsParts`
+part, and `TestMigratingAMigratedDatabaseIsACallAndOneForEachKindOfItsParts`
 those of a process that starts. The EC example's `shop` tests, which
 migrate eleven databases for each test, took 90.0 and 87.2 s before and
 77.4, 80.0, 79.3, 79.6 and 83.9 s after, on a machine that ran other work.
@@ -1920,6 +1920,56 @@ the next into it, and a view's name with a dollar sign in it is recorded
 in a call of its own. The store's `Migrate` keeps its hook and the lease
 it runs under: the contract's tests and an application's own migration
 run their statements there.
+
+A third pass made what a process does when it starts one database call
+for each kind of its parts, not for each part. The store's `EnsureViews`
+takes all of an application's views and `Seed` all of its reactors, and
+the singular methods are gone from the contract. `EnsureViews` reads the
+active versions and which of the tables and indexes exist in one query,
+and creates what is missing in another: views that lack nothing cost that
+one read. The statements sent each time before took a `ShareLock` on the
+table of each index that existed (`CREATE INDEX IF NOT EXISTS` locks
+before it looks), so a process that started waited for the view's writers,
+and with all views in one query would have held one view's lock while it
+waited for another's; now it takes none
+(`TestEnsuringAViewIsOneDatabaseCall` ensures a view a transaction is
+writing). An index added without a new version is still missing, so its
+statement is sent and fails on the column the table does not have, in an
+error that names the view. `Run` seeds the reactors it runs in one call,
+in one `urdr.seed` span with the reactors' names, where each reactor
+seeded itself (`TestRunSeedsTheReactorsItRunsTogether`). What a database
+starts with (its number of shards, the schema's version, its identity and
+a row for each shard) is in the schema's query, which leaves a new
+database three calls: the read that finds no schema, that query, and the
+read that verifies it and learns the identity. A database of another
+number of shards is refused before any statement, and two migrations of a
+new database with different numbers leave the first's
+(`TestMigrateRefusesAnotherNumberOfShards`,
+`TestMigratingANewDatabaseWithTwoNumbersOfShardsKeepsOne`).
+Database calls of `app.Migrate` after the three passes, with five of a
+kind registered:
+
+| Registered | New database | Migrated database |
+| --- | --- | --- |
+| Nothing | 3 | 1 |
+| 5 inline projections with a schema | 39 | 2 |
+| 5 background projections with a schema | 39 | 2 |
+| 5 stream views | 6 | 2 |
+| 5 reactors | 4 | 2 |
+
+On a connection that is open, the store's `Migrate` of a new database
+takes 13.4 and 15.0 ms (medians of 30 databases, twice) where it took 15.9
+and 17.8 ms. The schema's query alone, sent without urdr, takes 12.0 to
+13.3 ms: its 30 `CREATE` statements 11.3 to 12.9 ms, the six statements
+that bring an older database up to date 0.6 ms, and the commit's wait for
+the write-ahead log 0.1 to 0.7 ms. What is left is PostgreSQL creating 22
+tables and their indexes. A pool's first connection adds 5.6 ms to
+whichever call is first. A test database copied from a template that has
+the schema is created in 12.9 ms where an empty one takes 11.4 ms, and the
+schema's query on it takes 1.8 ms; with it urdr's `tests`, a database
+for each test, took 35.2 and 42.4 s where they took 36.0 and 45.2 s without,
+within what two runs of the same code differ by, so the test databases
+are created empty as before.
 
 The first build of a projection by `Migrate` and the rebuild of a view go
 through the same replay, and

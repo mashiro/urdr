@@ -413,15 +413,11 @@ func (sv *StreamView[S, E, V]) viewName() string          { return sv.name }
 func (sv *StreamView[S, E, V]) viewStreamTypes() []string { return []string{sv.stream.typ} }
 func (sv *StreamView[S, E, V]) isBackground() bool        { return false }
 
-func (sv *StreamView[S, E, V]) migrate(ctx context.Context) error {
-	spec := store.ViewSpec{Name: sv.name, Version: sv.version, Indexes: sv.idxSpecs}
-	if err := sv.app.engine.Store.EnsureView(ctx, spec); err != nil {
-		return err
-	}
-	active, ok, err := sv.app.engine.Store.ActiveViewVersion(ctx, sv.name)
-	if err != nil {
-		return err
-	}
+func (sv *StreamView[S, E, V]) viewSpec() store.ViewSpec {
+	return store.ViewSpec{Name: sv.name, Version: sv.version, Indexes: sv.idxSpecs}
+}
+
+func (sv *StreamView[S, E, V]) migrate(ctx context.Context, active int64, ok bool) error {
 	if ok && active > sv.version {
 		return fmt.Errorf("view %s: database is at version %d, application is at %d", sv.name, active, sv.version)
 	}
@@ -734,15 +730,11 @@ func (v *View[V]) viewStreamTypes() []string {
 	return types
 }
 
-func (v *View[V]) migrate(ctx context.Context) error {
-	spec := store.ViewSpec{Name: v.name, Version: v.version, Indexes: v.idxSpecs}
-	if err := v.app.engine.Store.EnsureView(ctx, spec); err != nil {
-		return err
-	}
-	active, ok, err := v.app.engine.Store.ActiveViewVersion(ctx, v.name)
-	if err != nil {
-		return err
-	}
+func (v *View[V]) viewSpec() store.ViewSpec {
+	return store.ViewSpec{Name: v.name, Version: v.version, Indexes: v.idxSpecs}
+}
+
+func (v *View[V]) migrate(ctx context.Context, active int64, ok bool) error {
 	if ok && active > v.version {
 		return fmt.Errorf("view %s: database is at version %d, application is at %d", v.name, active, v.version)
 	}
@@ -1051,7 +1043,10 @@ type managedView interface {
 	viewName() string
 	viewStreamTypes() []string
 	isBackground() bool
-	migrate(ctx context.Context) error
+	viewSpec() store.ViewSpec
+	// migrate brings the view to its version, from the version that is
+	// active, if one is.
+	migrate(ctx context.Context, active int64, ok bool) error
 	rebuild(ctx context.Context) error
 }
 

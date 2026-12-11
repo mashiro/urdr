@@ -83,10 +83,12 @@ type ViewQuery struct {
 // their declared secondary indexes, batched mutations, keyset-paginated
 // queries, and blue-green active version pointers.
 type Views interface {
-	// EnsureView creates the versioned table and secondary indexes for spec
-	// if they do not exist yet, and initializes the active version pointer
-	// when the view has none yet.
-	EnsureView(ctx context.Context, spec ViewSpec) error
+	// EnsureViews creates the versioned table and secondary indexes of each
+	// of specs that do not exist yet, initializes the active version pointer
+	// of each view that has none, and returns the active version of each
+	// view: what a process does when it starts. It changes nothing, and
+	// waits for no writer of a view, when all of them exist.
+	EnsureViews(ctx context.Context, specs []ViewSpec) (map[string]int64, error)
 
 	// ActiveViewVersion returns the active version currently serving queries
 	// for view, or (0, false, nil) when none is recorded yet.
