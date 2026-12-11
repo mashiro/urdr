@@ -1848,7 +1848,12 @@ writes its timers and its skipped entry in one batch
 (`TestARetriedReactionsWritesAreSentTogether`, eleven database calls to
 eight for four statements), and a round is not run again for a statement
 that was not answered because its context ended
-(`TestARoundIsRunAgainOnlyForARefusedStatement`).
+(`TestARoundIsRunAgainForAStatementThatFails`). It is for a statement the
+driver cannot send, as one with an argument that is not of its column's
+type: the first build with this rule ran a round again only for an error
+of PostgreSQL's, and a projection with such a statement was retried for
+ever instead of stopping on its event
+(`TestBackgroundProjectionStopsOnTheEventWhoseStatementCannotBeSent`).
 
 ## `Migrate` on a new database
 

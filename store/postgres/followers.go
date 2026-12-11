@@ -1578,14 +1578,13 @@ func (f keptFailure) Unwrap() error { return f.error }
 
 // runApplied runs round, a projection's round that takes whether its
 // statements are sent as they are executed. A round whose kept statement
-// PostgreSQL refused for what it is, and not for another transaction, is run
-// once more that way: the statement then fails in the Exec of its event. One
-// that was not answered, as when the connection or the context ended, is
-// not.
+// failed for what it is, refused by PostgreSQL or not sent by the driver, and
+// not for another transaction, is run once more that way: the statement then
+// fails in the Exec of its event. A round whose context ended is not.
 func runApplied(round func(sent bool) error) error {
 	err := round(false)
-	var refused *pgconn.PgError
-	if kept := (keptFailure{}); errors.As(err, &kept) && errors.As(kept.error, &refused) && !isRetryableTxErr(err) {
+	ended := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	if kept := (keptFailure{}); errors.As(err, &kept) && !ended && !isRetryableTxErr(err) {
 		return round(true)
 	}
 	return err

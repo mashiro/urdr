@@ -8,9 +8,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// A round is run once more for a statement PostgreSQL refused, and not for
-// one that was not answered: the round's context ended.
-func TestARoundIsRunAgainOnlyForARefusedStatement(t *testing.T) {
+// A round is run once more for a statement that failed for what it is, and
+// not for another transaction's sake or because the round's context ended.
+func TestARoundIsRunAgainForAStatementThatFails(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name string
@@ -18,6 +18,7 @@ func TestARoundIsRunAgainOnlyForARefusedStatement(t *testing.T) {
 		runs int
 	}{
 		{"refused", keptFailure{&pgconn.PgError{Code: "23505"}}, 2},
+		{"not sent", keptFailure{errors.New("unable to encode an argument")}, 2},
 		{"another transaction's", keptFailure{&pgconn.PgError{Code: "40001"}}, 1},
 		{"cancelled", keptFailure{context.Canceled}, 1},
 		{"out of time", keptFailure{context.DeadlineExceeded}, 1},
