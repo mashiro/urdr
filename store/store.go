@@ -207,8 +207,8 @@ type Followers interface {
 	// otherwise.
 	AcquireLease(ctx context.Context, name string) (coord.Lease, bool, error)
 
-	// FollowerPositions reads current heads and committed follower positions in one
-	// snapshot for the requested shards. Unknown shards are omitted; duplicates
+	// FollowerPositions reads current heads and committed follower positions, and
+	// whether the follower is paused, in one snapshot for the requested shards. Unknown shards are omitted; duplicates
 	// appear once. An empty request returns no positions.
 	FollowerPositions(ctx context.Context, name string, shards []int16) ([]FollowerPosition, error)
 
@@ -761,4 +761,7 @@ type Worker struct {
 type FollowerPosition struct {
 	Shard     int16
 	Head, Seq uint64
+	// Paused tells that the follower was paused in the snapshot, on every
+	// shard: a reactor that is does not react from the position.
+	Paused bool
 }

@@ -13,7 +13,10 @@ type progressReader func(context.Context, string, []int16) ([]store.FollowerPosi
 type progressResult struct {
 	reached bool
 	behind  []int16
-	err     error
+	// caught are the positions on the shards asked for that the follower
+	// has nothing left on, unless it is paused.
+	caught map[int16]uint64
+	err    error
 }
 type progressRequest struct {
 	ctx    context.Context
@@ -37,9 +40,10 @@ func (p *progressReads) reached(ctx context.Context, name string, keys []store.E
 
 // behind shares fresh progress snapshots with other workers and token waiters.
 // Unknown shards are omitted, just as they are by Store.BehindShards.
-func (p *progressReads) behind(ctx context.Context, name string, shards []int16, read progressReader) ([]int16, error) {
+// caught are the follower's positions on the shards it has nothing left on.
+func (p *progressReads) behind(ctx context.Context, name string, shards []int16, read progressReader) (behind []int16, caught map[int16]uint64, err error) {
 	result := p.request(ctx, name, progressRequest{ctx: ctx, shards: slices.Clone(shards), read: read})
-	return result.behind, result.err
+	return result.behind, result.caught, result.err
 }
 
 func (p *progressReads) request(ctx context.Context, name string, r progressRequest) progressResult {
@@ -110,8 +114,16 @@ func (p *progressReads) run(name string) {
 			result := progressResult{reached: err == nil, err: err}
 			if err == nil {
 				for _, shard := range r.shards {
-					if pos, ok := byShard[shard]; ok && pos.Head > pos.Seq {
+					pos, ok := byShard[shard]
+					switch {
+					case !ok:
+					case pos.Head > pos.Seq:
 						result.behind = append(result.behind, shard)
+					case pos.Head == pos.Seq && !pos.Paused:
+						if result.caught == nil {
+							result.caught = map[int16]uint64{}
+						}
+						result.caught[shard] = pos.Seq
 					}
 				}
 				for _, k := range r.keys {

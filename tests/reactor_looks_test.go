@@ -219,6 +219,59 @@ func TestAReactorDoesNotReadItsProcesssEvents(t *testing.T) {
 	}
 }
 
+// A reactor that read its positions and found nothing left on a shard knows
+// where it is there: it reacts to the first event its process appends to
+// the shard with no read, on a shard that never had an event as on one that
+// had some before the process started.
+func TestAReactorDoesNotReadTheFirstEventOnAShardItHadCaughtUpOn(t *testing.T) {
+	t.Parallel()
+	log := &sqlLog{}
+	tr := newFixtureWith(t, own, log.option())
+	tr.migrate(t)
+	const reading = "EXISTS (SELECT 1 FROM urdr_paused WHERE name = $1),"
+	const accounts = 12
+	run := func(f *fixture, round int) {
+		t.Helper()
+		var reacted atomic.Int32
+		urdr.React(urdr.NewReactor(f.app, "bonus", urdr.WithWorkers(1)), f.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+			reacted.Add(1)
+			return nil
+		})
+		const positions = "LEFT JOIN urdr_followers"
+		before := log.with(positions)
+		ctx, stop := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { defer close(done); f.app.Run(ctx) }()
+		defer func() { stop(); <-done }()
+		// Caught up on every shard, with its positions read: once it has its
+		// shards, and once more when the process listens for notices.
+		urdrtest.Settle(t, f.app)
+		eventually(t, "the reactor's read of its positions", func() bool { return log.with(positions) > before })
+		for last, since := log.with(positions), time.Now(); time.Since(since) < 300*time.Millisecond; time.Sleep(10 * time.Millisecond) {
+			if now := log.with(positions); now != last {
+				last, since = now, time.Now()
+			}
+		}
+		reads := log.with(reading)
+		for i := range accounts {
+			if _, err := f.deposit.Execute(t.Context(), depositReq(fmt.Sprintf("account-%d", i), 1)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		eventually(t, "the reactions", func() bool { return int(reacted.Load()) == accounts })
+		urdrtest.Settle(t, f.app)
+		// The store's poll can tell of an event before the process has noted
+		// that it appended it: the reactor reads that one.
+		if got := log.with(reading) - reads; got > accounts/3 {
+			t.Errorf("process %d: the reactor read %d rounds for the first %d events of its process on shards it had caught up on, want few or none", round, got, accounts)
+		}
+	}
+	run(tr, 1)
+	// Another process, on shards that have events.
+	again := newFixtureFor(tr.db, tr.another)
+	run(again, 2)
+}
+
 // A reaction to an event its process appended, with no read, is to the event
 // a read would give: decoded from what was stored, and through the stream's
 // upcaster.

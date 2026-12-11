@@ -407,8 +407,11 @@ events, which the process then has and its reactors need not read, and an
 event of another process among them waits that long at the most. The reactor reads its own
 positions only when it takes its shards, when the store has seen no heads, after a
 failure was forgotten or a reactor paused or resumed, and while the process
-is not listening for notices. It does not read which reactors are paused
-before a round: the round reads that with its events.
+is not listening for notices. That read tells it where it is on the shards
+it has nothing left on, and whether it is paused: unless it is, it reacts
+to the events its process appends there next with no read, the first of
+them too. It does not read which reactors are paused before a round: the
+round reads that with its events.
 
 A background projection or view finds the shards it is behind on the same
 way. It reads its positions when it takes its shards, when the store has

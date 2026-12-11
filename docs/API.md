@@ -958,8 +958,9 @@ one transaction, and reports whether the shards may have events after the
 batch's. Callbacks may run again after rollback and must keep writes in
 the supplied transaction. `AdvanceShard` remains the per-shard failure-isolation
 path; it applied fewer events than its limit when the shard had no more. `HeartbeatWorker` registers expiring placement hints, and
-`FollowerPositions` returns shard heads and committed follower positions in one
-snapshot for only the requested shards. Unknown shards are omitted. The engine
+`FollowerPositions` returns shard heads and committed follower positions, and
+whether the follower is paused, in one snapshot for only the requested shards.
+Unknown shards are omitted. The engine
 coalesces concurrent worker progress checks and queued await reads without
 retaining results for later callers; each token retains its own unknown-position
 and cancellation semantics. Projection groups owned by one process coalesce

@@ -1345,3 +1345,10 @@ another process: the poll had read the head between an append's commit and
 its return. Heads seen while an append is in flight are since held until it
 is back, for 20 ms at the most. A run with every statement logged then had
 792 reads of rounds, where the two before had 873 and 900.
+
+The first round of a reactor on a shard read to learn where the reactor
+was, which the read of its positions had told already for every shard it
+had nothing left on. That read now tells whether the reactor is paused as
+well, and the reactor keeps the positions unless it is: the first event its
+process appends to such a shard needs no read either. A run with every
+statement logged had 16 reads of rounds, where the one before had 792.
