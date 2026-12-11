@@ -167,7 +167,8 @@ type Followers interface {
 	// AdvanceShard, in one SERIALIZABLE transaction for (projection, shard):
 	// reads up to limit events on shard after the follower's recorded seq,
 	// calls apply, and advances urdr_followers.seq. Returns how many events
-	// were applied and committed.
+	// were applied and committed: fewer than limit when the shard had no
+	// more.
 	AdvanceShard(ctx context.Context, projection string, shard int16, limit int, versioned bool, apply AdvanceFunc) (n int, err error)
 
 	// AdvanceShards applies a bounded batch across the given shards atomically.
@@ -175,7 +176,9 @@ type Followers interface {
 	// Duplicate shard IDs are ignored; an empty set does no work. Callbacks may
 	// be retried and must keep their effects in tx. An error rolls back every
 	// view change and checkpoint. AdvanceShard isolates a failing shard.
-	AdvanceShards(ctx context.Context, projection string, shards []int16, limit int, versioned bool, apply AdvanceFunc) (n int, err error)
+	// more reports whether the shards may have events after the batch's:
+	// when it is false, they had none.
+	AdvanceShards(ctx context.Context, projection string, shards []int16, limit int, versioned bool, apply AdvanceFunc) (n int, more bool, err error)
 
 	// ReactShard reads up to limit events on shard after the reactor's
 	// recorded seq, calls react outside a write transaction, and commits

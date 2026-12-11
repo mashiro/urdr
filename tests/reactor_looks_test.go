@@ -188,3 +188,67 @@ func TestAReactorLearnsOfAnotherProcesssEventsFromTheHeads(t *testing.T) {
 		t.Errorf("the process read the shards' heads %d times for another process's events, want never: its poll has them", got)
 	}
 }
+
+// A background view finds what it is behind on as a reactor does: from the
+// heads its process knows, not from its positions each time it is woken.
+func TestABackgroundViewDoesNotReadItsPositionsForItsProcesssEvents(t *testing.T) {
+	t.Parallel()
+	log := &sqlLog{}
+	tr := newFixtureWith(t, own, log.option())
+	var applied atomic.Int64
+	totals := urdr.NewView(tr.app, "bg_totals",
+		urdr.BackgroundMode[*testv1.DomainTotalsView](),
+		urdr.WithViewWorkers[*testv1.DomainTotalsView](1),
+	)
+	urdr.Project(totals, tr.accounts, func(_ context.Context, w *urdr.ViewTx[*testv1.DomainTotalsView], e urdr.Envelope[*testv1.AccountEvent]) error {
+		w.Put(e.ID, testv1.DomainTotalsView_builder{Domain: e.ID, AccountCount: 1}.Build())
+		applied.Add(1)
+		return nil
+	})
+	tr.migrate(t)
+	urdrtest.Run(t, tr.app)
+	ctx := t.Context()
+	done := int64(0)
+	deposit := func(n int64) {
+		t.Helper()
+		for range n {
+			done++
+			if _, err := tr.deposit.Execute(ctx, depositReq(fmt.Sprint(done), 1)); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, "the view's row", func() bool { return applied.Load() >= done })
+		}
+	}
+	const positions = "LEFT JOIN urdr_followers"
+	settled(t, log, func() { deposit(1) })
+	before, was := log.with(positions), applied.Load()
+	deposit(20)
+	if got := log.with(positions) - before; got != 0 {
+		t.Errorf("the view read its positions %d times for 20 events of its process, want never", got)
+	}
+	if applied.Load() == was {
+		t.Error("the view applied no event: the test sees no such statements")
+	}
+
+	// Another process's events reach the view through the heads the store
+	// saw, again without a read of the positions.
+	other := newFixtureFor(tr.db, tr.another)
+	before, was = log.with(positions), applied.Load()
+	for i := range 20 {
+		if _, err := other.deposit.Execute(ctx, depositReq(fmt.Sprint("other-", i), 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eventually(t, "the other process's events in the view", func() bool { return applied.Load() >= was+20 })
+	if got := log.with(positions) - before; got != 0 {
+		t.Errorf("the view read its positions %d times for another process's events, want never", got)
+	}
+
+	// A rebuild puts the view behind on shards whose heads did not move:
+	// the view reads its positions again, and applies every event again.
+	was = applied.Load()
+	if err := totals.Rebuild(ctx); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "every event in the rebuilt view", func() bool { return applied.Load() >= was+done+20 })
+}

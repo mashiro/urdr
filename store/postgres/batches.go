@@ -13,26 +13,31 @@ import (
 )
 
 // AdvanceShards coalesces bounded projection work across independent shards.
-func (s *Store) AdvanceShards(ctx context.Context, projection string, shards []int16, limit int, versioned bool, apply store.AdvanceFunc) (int, error) {
+func (s *Store) AdvanceShards(ctx context.Context, projection string, shards []int16, limit int, versioned bool, apply store.AdvanceFunc) (int, bool, error) {
 	if limit <= 0 || len(shards) == 0 {
-		return 0, nil
+		return 0, false, nil
 	}
 	shards = slices.Clone(shards)
 	slices.Sort(shards)
 	shards = slices.Compact(shards)
 	for _, sh := range shards {
 		if sh < 0 || int(sh) >= s.shards {
-			return 0, store.ErrUnknownPosition
+			return 0, false, store.ErrUnknownPosition
 		}
 	}
 	if len(shards) == 1 {
-		return s.AdvanceShard(ctx, projection, shards[0], limit, versioned, apply)
+		n, err := s.AdvanceShard(ctx, projection, shards[0], limit, versioned, apply)
+		return n, n == limit, err
 	}
 	// Every included shard receives at least one slot; never exceed the bound.
-	if len(shards) > limit {
+	// The shards left out may have events, and so may one whose slots were
+	// all filled.
+	more := len(shards) > limit
+	if more {
 		shards = shards[:limit]
 	}
 	perShard := limit / len(shards)
+	full := false
 	applied := 0
 	resumed := false
 	var round *tracing.Round
@@ -43,6 +48,7 @@ func (s *Store) AdvanceShards(ctx context.Context, projection string, shards []i
 		started = time.Now()
 		applied = 0
 		resumed = false
+		full = false
 		if versioned {
 			batch.Queue(`SELECT version, digest FROM urdr_projection_versions WHERE name=$1`, projection)
 		}
@@ -88,6 +94,14 @@ ORDER BY events.shard, events.seq`, shards, projection, perShard)
 		}
 		if len(records) == 0 {
 			return errEmptyProjection
+		}
+		for start := 0; start < len(records); {
+			stop := start + 1
+			for stop < len(records) && records[stop].Shard == records[start].Shard {
+				stop++
+			}
+			full = full || stop-start == perShard
+			start = stop
 		}
 		return nil
 	}, func(tx pgx.Tx) error {
@@ -146,10 +160,10 @@ RETURNING f.stopped`, projection, appliedShards, sequences)
 		}
 	})
 	if errors.Is(err, errEmptyProjection) {
-		return 0, nil
+		return 0, more, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if applied > 0 {
 		s.announce(coord.NoticeAdvanced)
@@ -157,5 +171,5 @@ RETURNING f.stopped`, projection, appliedShards, sequences)
 			s.announce(coord.NoticeResumed)
 		}
 	}
-	return applied, nil
+	return applied, more || full, nil
 }

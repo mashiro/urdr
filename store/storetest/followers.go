@@ -105,12 +105,54 @@ var followersTests = map[string]func(*env){
 		}
 	},
 
+	"MultiShardBatchesTellWhetherEventsAreLeft": func(e *env) {
+		a, b := e.findDifferentShardStreams()
+		ra, rb := e.append(a.ID, 0, 3), e.append(b.ID, 0, 3)
+		shards := []int16{ra[0].Shard, rb[0].Shard}
+		advance := func(name string, shards []int16, limit int) (int, bool) {
+			n, more, err := e.s.AdvanceShards(e.ctx, name, shards, limit, false, versionless(seeRecords(name)))
+			if err != nil {
+				e.Fatal(err)
+			}
+			return n, more
+		}
+		// A batch that leaves events tells of them; the rounds end with one
+		// that tells of none, and by then every event was applied.
+		applied, rounds := 0, 0
+		for more := true; more; rounds++ {
+			var n int
+			n, more = advance("some", shards, 4)
+			if applied += n; rounds == 0 && !more {
+				e.Fatalf("a batch of %d of six events told of none left", n)
+			}
+			if rounds > 6 {
+				e.Fatal("the batches never told of no events left")
+			}
+		}
+		if applied != 6 {
+			e.Fatalf("applied %d events when a batch told of none left, want all six", applied)
+		}
+		if n, more := advance("some", shards, 4); n != 0 || more {
+			e.Fatalf("a batch after the last = %d, %v; want no events and none left", n, more)
+		}
+		if n, more := advance("all", shards, 100); n != 6 || more {
+			e.Fatalf("a batch with room for every event = %d, %v; want six and none left", n, more)
+		}
+		// One shard goes the same way.
+		if n, more := advance("one", shards[:1], 2); n != 2 || !more {
+			e.Fatalf("a batch of two of a shard's three events = %d, %v; want two and more left", n, more)
+		}
+		if n, more := advance("one", shards[:1], 2); n != 1 || more {
+			e.Fatalf("a batch of a shard's last event = %d, %v; want one and none left", n, more)
+		}
+	},
+
 	"MultiShardBatchesAreAtomicAndBounded": func(e *env) {
 		a, b := e.findDifferentShardStreams()
 		ra, rb := e.append(a.ID, 0, 3), e.append(b.ID, 0, 3)
 		shards := []int16{ra[0].Shard, rb[0].Shard}
 		boom := errors.New("rollback all shards")
-		n, err := e.s.AdvanceShards(e.ctx, "batch", shards, 4, false, func(ctx context.Context, tx store.Tx, rs []store.Record, _ *store.ProjectionVersion) error {
+		n, _, err := e.s.AdvanceShards(e.ctx, "batch", shards, 4, false, func(ctx context.Context, tx store.Tx, rs []store.Record, _ *store.ProjectionVersion) error {
 			if len(rs) > 4 {
 				e.Errorf("unbounded batch: %d", len(rs))
 			}
@@ -130,7 +172,7 @@ var followersTests = map[string]func(*env){
 			wg.Go(func() {
 				s := e.h.Open()
 				for {
-					n, err := s.AdvanceShards(e.ctx, "batch", shards, 4, false, versionless(seeRecords("batch")))
+					n, _, err := s.AdvanceShards(e.ctx, "batch", shards, 4, false, versionless(seeRecords("batch")))
 					if err != nil {
 						e.Error(err)
 						return

@@ -211,7 +211,25 @@ func TestATimerKeepsItsIDAcrossPartitions(t *testing.T) {
 	reminder(g, urdr.NewReactor(g.app, "reminder", urdr.WithWorkers(3)))
 	run(t, g.app)
 	st := f.another()
-	depositsToA(t, g, 7)
+	second := depositsToA(t, g, 7)
+	// This wait timed out once on CI with nothing logged: when it does,
+	// tell whether the reactor reacted, and who holds its leases.
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		ctx := context.Background()
+		var leases string
+		if err := f.db.QueryRow(ctx, `SELECT COALESCE(string_agg(name || ' by ' || owner || ' until ' || expires_at::text, '; '), 'none') FROM urdr_leases`).Scan(&leases); err != nil {
+			leases = err.Error()
+		}
+		var positions string
+		if err := f.db.QueryRow(ctx, `SELECT COALESCE(string_agg(s.shard::text || ': head ' || s.seq::text || ', reminder at ' || COALESCE(w.seq, 0)::text, '; '), 'none')
+			FROM urdr_shards s LEFT JOIN urdr_followers w ON w.name = 'reminder' AND w.shard = s.shard WHERE s.seq > 0`).Scan(&positions); err != nil {
+			positions = err.Error()
+		}
+		t.Logf("the second deposit is at %s; shards: %s; leases: %s; timers: %+v", second.Token, positions, leases, timers(t, st))
+	})
 	eventually(t, "the timer is replaced", func() bool {
 		got := timers(t, st)
 		return len(got) == 1 && amount(t, got[remindA]) == 7

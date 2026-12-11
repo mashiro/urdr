@@ -936,9 +936,10 @@ than groups do not add follower parallelism. Use consistent group counts across
 a deployment; serializable transactions remain authoritative during transitions.
 
 `store.Followers.AdvanceShards` applies a bounded, sorted multi-shard batch in
-one transaction. Callbacks may run again after rollback and must keep writes in
+one transaction, and reports whether the shards may have events after the
+batch's. Callbacks may run again after rollback and must keep writes in
 the supplied transaction. `AdvanceShard` remains the per-shard failure-isolation
-path. `HeartbeatWorker` registers expiring placement hints, and
+path; it applied fewer events than its limit when the shard had no more. `HeartbeatWorker` registers expiring placement hints, and
 `FollowerPositions` returns shard heads and committed follower positions in one
 snapshot for only the requested shards. Unknown shards are omitted. The engine
 coalesces concurrent worker progress checks and queued await reads without
