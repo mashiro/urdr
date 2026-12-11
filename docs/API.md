@@ -983,7 +983,12 @@ a reaction that needs no response and expects no rejection: it returns only an
 error, and a rejection is a `urdr.Skip` error that carries the `*connect.Error`.
 
 The effect name is stable across retries and deployments. urdr records the request
-before delivery and the successful response before continuing. Changing a request
+before delivery. The successful response is recorded when the reaction fails or
+gives up on its event after it, so that the retries do not call the destination
+again; a reaction that finishes writes nothing for it, and one that runs again
+before its progress was recorded sends the recorded request again, which the
+destination answers from its record (an urdr application keeps command outcomes
+forever unless `WithCommandIDRetention` says otherwise). Changing a request
 under the same effect is an error. The destination must persist command outcomes;
 its idempotency key includes the triggering run, stream/version, reactor, remote
 operation, and effect name. Requests are cloned, never modified in place. Use

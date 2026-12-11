@@ -126,7 +126,9 @@ type cause struct {
 	stepMu  sync.Mutex
 	steps   map[string]store.Step
 	running map[string]chan struct{}
-	test    *testReaction
+	// late are the steps done and not written (cause.step).
+	late []store.Step
+	test *testReaction
 }
 
 func (c *cause) write(s store.Store) func(context.Context, store.Writer) error {
@@ -468,8 +470,13 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, test *testReactio
 			continue
 		}
 		if err != nil {
+			c.keep(ctx)
 			return nil, engine.ApplyError{Key: rec.Key(), Err: fmt.Errorf("%s %s at %s (%s version %d): %w", r.kind(), r.name, rec.Key(), rec.Stream, rec.Version, err)}
 		}
+	}
+	if c.skipped != "" {
+		// The steps of an event the reaction gave up on stay.
+		c.keep(ctx)
 	}
 	return c, nil
 }
