@@ -1010,11 +1010,12 @@ commands' own:
 
 - 4 read the database's identity, once in a process: its first command. A
   process learns it now from the read `Migrate` makes anyway.
-- 5 loaded a stream the process did not keep. In this run and the four
-  after it, every such load was among the first three sampled runs of a
-  command in its service after the service started: the reads before the
-  command has found four new streams in a row and takes the next for new ("A command that keeps
-  creating streams").
+- 5 loaded a stream the process did not keep. This run and the four after
+  it had 33 such loads, each among the first three sampled runs of its
+  command in a service that had just started: 30 read a stream that had no
+  event yet, 3 a product that had one. That is what the reads of a command
+  look like before it has found four new streams in a row and takes the
+  next for new ("A command that keeps creating streams").
 - 18 were batches sent again after a serialization failure. 6 of them failed
   on the row of their shard's sequence: two streams of one shard appended at
   the same moment ("Commands that race on a stream or a shard" has what was
@@ -1040,10 +1041,12 @@ the shard's sequence row. In the two runs after the upserts, 4,611 sampled
 commands took 1.008 database calls each: none read the identity, 15 loaded a
 stream, and 20 were sent again, all of them on a row two commands wrote at
 once: 14 on a shard's sequence (0.3% of the commands) and 6 on EC's daily
-total (6 of the 688 commands that write it), none at a commit. EC keeps
-that total in its inline projection: the row is already changed with an
-upsert, and one more call for 0.9% of the commands that write it is less
-than the round a background projection would add to each.
+total (6 of the 688 commands that write it), none at a commit. That row
+is already changed with an upsert. One run with the projection in the
+background instead: none of 325 sampled commands of that service was sent
+again, and the projection ran 171 sampled rounds of its own beside them,
+where inline 6 of 688 commands took a second call for that row. EC keeps it
+inline.
 
 A handler that reads a stream's latest state (`StateAt(ctx, id, 0)`) is one
 database call, as a read of a view is: 1,960 such reads in the run, most of

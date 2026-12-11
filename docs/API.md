@@ -551,10 +551,9 @@ urdr.On(ledger, accounts, func(ctx context.Context, tx store.Tx, e urdr.Envelope
   WHERE key = $1`: the upsert reads nothing, while the update reads the
   row, which under SERIALIZABLE locks the index page it read and fails the
   commands that add a row there. In the EC example's cart service this took
-  the commands sent again from 3.8% to 0.4%
+  the commands sent again from 1.8% to 0.4%
   (docs/COMMAND_APPEND_BENCHMARK.md). A row every command writes, such as a
-  total, still lets one of two commands at a time through; keep such a
-  total in a background projection when the retries matter.
+  total, still fails one of two commands that write it at once.
 
 ### `Envelope` and `Metadata`
 
