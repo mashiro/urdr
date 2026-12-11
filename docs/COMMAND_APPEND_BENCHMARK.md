@@ -1200,7 +1200,8 @@ append would have to return the time the store gave its events, which a
 reaction's timers are ordered by. The request is recorded before delivery
 so that a reaction run again sends what it sent, which DISTRIBUTION.md
 promises. Both were kept then; the read is gone for a process's own events
-since, as told below.
+since, and so is the request's write for a reaction that finishes, as told
+below.
 
 ## The events a reactor does not take
 
@@ -1287,3 +1288,38 @@ by the store's notice, at the latest by its next poll, and reacts to its own
 events until it does, where a round's read told it before each reaction.
 The run before was of a build with a counter in the reactor's loop, which
 sends nothing.
+
+## What a process still sends by the clock
+
+A remote command's request is no longer written before delivery: the
+destination holds a command id for the request it took, and fails another
+sent under it, so a reaction writes its request, with its response, only
+when it does not finish. The leases a process holds are renewed in one
+statement, where each renewed itself. One run before both and two after,
+with every statement logged:
+
+| Statements of eleven databases | Before | After | After |
+| --- | --- | --- | --- |
+| commands with an id | 11,479 | 16,048 | 13,251 |
+| steps written | 6,952 | 0 | 0 |
+| steps forgotten with progress | 6,037 | 0 | 0 |
+| lease renewals | 1,768 | 116 | 116 |
+| polls | 9,271 | 9,529 | 9,422 |
+| all statements for each command | 17.76 | 15.85 | 16.05 |
+
+The two runs after differ by a fifth in the commands they ran, on a machine
+that was busy with other work, so the time of the statements tells nothing
+of the change, and the counts do.
+
+What a process sends whether it has work or not is then the poll, ten times
+a second, the workers' heartbeat (three statements in one round trip, under
+twice a second for each database) and one renewal for all its leases. The poll is the largest
+of them: in the second run after it was 14% of the time of all statements,
+8.4 s of 59.2 s, on eleven databases that ran about twenty commands a second
+each. Its bind took 0.09 ms and its execute 0.10 ms at the median; the mean
+of each was 0.4 ms, since one in a hundred took 6.7 ms or more on the busy
+machine. On a quiet database the statement's round trip is 0.064 ms; reading
+`urdr_followers` once for both of the values it reads twice would make it
+0.058 ms, which was left. The cost does not grow with the commands, and
+`WithPollInterval` or a `coord.Signal`, with which the poll runs once a
+second, lowers it.
