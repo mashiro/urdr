@@ -1729,3 +1729,34 @@ An append that writes no event moves no sequence and takes no turn
 (`TestAnAppendWithoutEventsWaitsForNoTurn`). The simulator and the
 benchmarks run one process for each database; the stores above share a
 machine and a PostgreSQL with each other.
+
+## The example's row of a day's sales, inline or in the background
+
+What PostgreSQL still refuses in the EC simulator is the analytics
+service's inline projection: it adds each paid order to the day's row of
+`sales_days` in the transaction of the command that takes the order in, so
+two such commands at once conflict on the row and one is sent again, 11
+times in the logged minute. The projection was made a background one
+(`NewBackground` for `NewInline`, the example's tests passing) and the
+minute run again, counting the analytics database alone:
+
+| The sales projection | Statements | Time in PostgreSQL | Refused transactions |
+| --- | --- | --- | --- |
+| inline | 16,684 | 3,690 ms | 11, for a concurrent update |
+| in the background | 22,656 | 5,659 ms | 1, for read and write dependencies |
+
+In the background nothing conflicts on the row, and the database does half
+again as much: each round of the projection is a transaction of its own
+with its version read and its position, where the inline one rides on the
+command's. Eleven commands sent again cost less than that, and the example
+keeps the inline projection.
+
+The poll is what a process pays to learn what other processes committed:
+every shard's head, the reactors' progress, pauses, requests and the
+schedule. Nothing a process does itself tells it that. PostgreSQL offers a
+read by the clock (the poll, ten statements of about 0.06 ms a second for a
+process, whatever the commands), a notice with each commit (measured above:
+0.150 ms against 0.055 ms for a statement among eight writers) and logical
+replication, a slot and a connection for each process. Outside PostgreSQL a
+`coord.Signal` brings the notices and leaves one poll a second. No other
+way was found to try.
