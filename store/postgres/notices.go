@@ -204,12 +204,13 @@ func (s *Store) readPollState(ctx context.Context) (pollState, bool) {
 	err := s.pool.QueryRow(pctx, `
 		SELECT
 			COALESCE((SELECT array_agg(seq ORDER BY shard) FROM urdr_shards), '{}'),
-			(SELECT MAX(updated_at) FROM urdr_followers),
-			COALESCE((SELECT COUNT(*) FROM urdr_followers), 0),
+			f.advanced,
+			f.followers,
 			COALESCE((SELECT MAX(id) FROM urdr_requests), 0),
 			COALESCE((SELECT COUNT(*) FROM urdr_paused), 0),
 			COALESCE((SELECT COUNT(*) FROM urdr_failures), 0),
-			(SELECT MIN(next_at) FROM urdr_schedule)`).
+			(SELECT MIN(next_at) FROM urdr_schedule)
+		FROM (SELECT MAX(updated_at) AS advanced, COUNT(*) AS followers FROM urdr_followers) f`).
 		Scan(&st.heads, &maxAdv, &st.followerCnt, &st.maxReq, &st.pausedCnt, &st.failureCnt, &minSched)
 	if err != nil {
 		return pollState{}, false

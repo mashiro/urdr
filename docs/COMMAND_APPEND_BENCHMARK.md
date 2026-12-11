@@ -1318,8 +1318,28 @@ of them: in the second run after it was 14% of the time of all statements,
 8.4 s of 59.2 s, on eleven databases that ran about twenty commands a second
 each. Its bind took 0.09 ms and its execute 0.10 ms at the median; the mean
 of each was 0.4 ms, since one in a hundred took 6.7 ms or more on the busy
-machine. On a quiet database the statement's round trip is 0.064 ms; reading
-`urdr_followers` once for both of the values it reads twice would make it
-0.058 ms, which was left. The cost does not grow with the commands, and
-`WithPollInterval` or a `coord.Signal`, with which the poll runs once a
-second, lowers it.
+machine. On a quiet database the statement's round trip was 0.063 to
+0.069 ms, of which 0.022 ms is the round trip of a `SELECT 1`; it read
+`urdr_followers` twice, and reads it once since, at 0.059 to 0.063 ms. The
+cost does not grow with the commands, and `WithPollInterval` or a
+`coord.Signal`, with which the poll runs once a second, lowers it.
+
+The reads a reactor's rounds still make were counted by why, in one run of a
+build that counts them, with 823 in all before and these 862:
+
+| Why a round read | Reads |
+| --- | --- |
+| the reactor's first round on the shard in the process | 774 |
+| an event the process does not know as its own yet | 77 |
+| nothing left to read when the round ran | 6 |
+| the round after one that read nothing | 4 |
+| a pass the store refused | 1 |
+
+The first round of a reactor on a shard is the one that learns where an
+earlier process left it and which steps that one recorded, once for each
+reactor and shard in a process's life: the run is a minute on new
+databases, so it counts them all. The 77 are one event in about two
+hundred. The simulator runs one process for each database, so they are
+likely events the poll told of before the append that made them returned,
+which was not looked into: each costs the read it would have cost before,
+0.03% of the run's statements together.
