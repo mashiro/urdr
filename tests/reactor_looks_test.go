@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -20,16 +21,22 @@ import (
 type sqlLog struct {
 	mu   sync.Mutex
 	sent []string
+	// args has each statement's first argument, when that is a string.
+	args []string
 }
 
-func (l *sqlLog) add(sql string) {
+func (l *sqlLog) add(sql string, args []any) {
+	first := ""
+	if len(args) > 0 {
+		first, _ = args[0].(string)
+	}
 	l.mu.Lock()
-	l.sent = append(l.sent, sql)
+	l.sent, l.args = append(l.sent, sql), append(l.args, first)
 	l.mu.Unlock()
 }
 
 func (l *sqlLog) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
-	l.add(d.SQL)
+	l.add(d.SQL, d.Args)
 	return ctx
 }
 func (*sqlLog) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
@@ -37,7 +44,7 @@ func (l *sqlLog) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBa
 	return ctx
 }
 func (l *sqlLog) TraceBatchQuery(_ context.Context, _ *pgx.Conn, d pgx.TraceBatchQueryData) {
-	l.add(d.SQL)
+	l.add(d.SQL, d.Args)
 }
 func (*sqlLog) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
@@ -62,7 +69,7 @@ func (l *sqlLog) option() []poolOption {
 // is listening by then, which makes a reactor read them once more.
 func settled(t *testing.T, log *sqlLog, own func()) {
 	t.Helper()
-	for range 100 {
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
 		before := log.with("LEFT JOIN urdr_followers")
 		own()
 		if log.with("LEFT JOIN urdr_followers") == before && before > 0 {
@@ -251,4 +258,209 @@ func TestABackgroundViewDoesNotReadItsPositionsForItsProcesssEvents(t *testing.T
 		t.Fatal(err)
 	}
 	eventually(t, "every event in the rebuilt view", func() bool { return applied.Load() >= was+done+20 })
+}
+
+// A reactor whose handlers take one case of a stream's events passes the
+// others its own process appended in one statement each, with no round: no
+// handler runs for them, and Await returns for them.
+func TestAReactorPassesTheEventsNoHandlerTakesInOneStatement(t *testing.T) {
+	t.Parallel()
+	log := &sqlLog{}
+	tr := newFixtureWith(t, own, log.option())
+	var deposits, any atomic.Int64
+	r := urdr.NewReactor(tr.app, "deposits", urdr.WithWorkers(1))
+	urdr.ReactTo(r, tr.accounts, (*testv1.AccountEvent).GetDeposited, func(context.Context, urdr.Reaction[*testv1.AccountEvent], *testv1.Deposited) error {
+		deposits.Add(1)
+		return nil
+	})
+	// A reactor with a handler of every case takes them all.
+	urdr.React(urdr.NewReactor(tr.app, "all", urdr.WithWorkers(1)), tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+		any.Add(1)
+		return nil
+	})
+	// So does one whose accessor cannot be asked which cases it takes: it
+	// panics on the empty message of a case.
+	urdr.ReactTo(urdr.NewReactor(tr.app, "careful", urdr.WithWorkers(1)), tr.accounts,
+		func(e *testv1.AccountEvent) *testv1.Deposited {
+			if e.HasWithdrawn() && e.GetWithdrawn().GetAmount() == 0 {
+				panic("a withdrawal of nothing")
+			}
+			return e.GetDeposited()
+		},
+		func(context.Context, urdr.Reaction[*testv1.AccountEvent], *testv1.Deposited) error { return nil })
+	tr.migrate(t)
+	urdrtest.Run(t, tr.app)
+	ctx := awaitCtx(t)
+	res, err := tr.deposit.Execute(ctx, depositReq("a", 100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Await(ctx, res.Token); err != nil {
+		t.Fatal(err)
+	}
+	// A reactor that reads its positions, as when its process begins to
+	// listen, takes a round for what they tell it is behind on.
+	// Await reads the reactor's positions itself, so it is not what waits.
+	settled(t, log, func() {
+		was := deposits.Load()
+		if _, err := tr.deposit.Execute(ctx, depositReq("a", 1)); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "the reaction to a deposit", func() bool { return deposits.Load() == was+1 })
+	})
+	urdrtest.Settle(t, tr.app)
+	const progress, passing = "urdr: another process recorded the progress", "UPDATE urdr_followers SET seq = $3, updated_at = now()"
+	sent := func(part, name string) int {
+		log.mu.Lock()
+		defer log.mu.Unlock()
+		n := 0
+		for i, sql := range log.sent {
+			if strings.Contains(sql, part) && log.args[i] == name {
+				n++
+			}
+		}
+		return n
+	}
+	progressOf := func(name string) int { return sent(progress, name) }
+	before, beforeAll, beforeCareful := progressOf("deposits"), progressOf("all"), progressOf("careful")
+	reactions, taken := any.Load(), deposits.Load()
+	passes := sent(passing, "deposits")
+	const n = 10
+	for range n {
+		res, err := tr.withdraw.Execute(ctx, withdrawReq("a", 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The reactor passes the withdrawal, which Await waits for.
+		if err := r.Await(ctx, res.Token); err != nil {
+			t.Fatal(err)
+		}
+	}
+	urdrtest.Settle(t, tr.app)
+	// The store's poll can tell of an event before the process has noted
+	// that it appended it: the reactor then passes that one in a round.
+	got, recorded := sent(passing, "deposits")-passes, progressOf("deposits")-before
+	if got == 0 || got+recorded != n || deposits.Load() != taken {
+		t.Errorf("the reactor sent %d statements that pass events, recorded the progress of %d rounds and ran its handler %d times more for %d events it does not take; want a statement or a round for each, statements among them, and no reaction",
+			got, recorded, deposits.Load()-taken, n)
+	}
+	if got := sent(passing, "all") + sent(passing, "careful"); got != 0 {
+		t.Errorf("the reactors that take every case sent %d statements that pass events, want none", got)
+	}
+	if got := progressOf("all") - beforeAll; got == 0 || any.Load()-reactions != n {
+		t.Errorf("the reactor of every case recorded its progress %d times and ran its handler %d times for %d events; want a reaction to each", got, any.Load()-reactions, n)
+	}
+	if got := progressOf("careful") - beforeCareful; got == 0 {
+		t.Errorf("the reactor whose accessor panics on an empty message recorded no progress for %d events; want it to take every case", n)
+	}
+	if _, err := tr.deposit.Execute(ctx, depositReq("a", 5)); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the reaction to a deposit after the withdrawals", func() bool { return deposits.Load() == taken+1 })
+}
+
+// A paused reactor passes nothing, the events no handler takes neither:
+// its position stays until it is resumed.
+func TestAPausedReactorPassesNoEvent(t *testing.T) {
+	t.Parallel()
+	tr := newFixtureWith(t, own, nil)
+	var deposits atomic.Int64
+	r := urdr.NewReactor(tr.app, "deposits", urdr.WithWorkers(1))
+	urdr.ReactTo(r, tr.accounts, (*testv1.AccountEvent).GetDeposited, func(context.Context, urdr.Reaction[*testv1.AccountEvent], *testv1.Deposited) error {
+		deposits.Add(1)
+		return nil
+	})
+	tr.migrate(t)
+	urdrtest.Run(t, tr.app)
+	ctx := awaitCtx(t)
+	withdraw := func() string {
+		t.Helper()
+		res, err := tr.withdraw.Execute(ctx, withdrawReq("a", 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Token
+	}
+	res, err := tr.deposit.Execute(ctx, depositReq("a", 100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Await(ctx, res.Token); err != nil {
+		t.Fatal(err)
+	}
+	// The reactor passes a withdrawal while it runs.
+	if err := r.Await(ctx, withdraw()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Pause(ctx); err != nil {
+		t.Fatal(err)
+	}
+	withdraw()
+	last := withdraw()
+	urdrtest.Settle(t, tr.app)
+	status, err := tr.app.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(status.Reactors) != 1 || status.Reactors[0].Behind != 2 {
+		t.Fatalf("the paused reactor is behind as %+v, want the two withdrawals since it was paused", status.Reactors)
+	}
+	if err := r.Resume(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Await(ctx, last); err != nil {
+		t.Fatal(err)
+	}
+	if deposits.Load() != 1 {
+		t.Errorf("the handler ran %d times, want once for the deposit", deposits.Load())
+	}
+}
+
+// An upcaster may give a stored event another case, and a function that is
+// no accessor of a case may return a message for some of a case's events:
+// the reactor passes none of the events either could take.
+func TestAReactorPassesNoEventAnUpcasterOrAFunctionMayTake(t *testing.T) {
+	t.Parallel()
+	tr := newFixture(t)
+	// A withdrawal is read as a deposit of nothing.
+	tr.accounts.Upcast(func(e *testv1.AccountEvent) *testv1.AccountEvent {
+		if e.HasWithdrawn() {
+			return testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{}.Build()}.Build()
+		}
+		return e
+	})
+	var upcast, large atomic.Int64
+	urdr.ReactTo(urdr.NewReactor(tr.app, "deposits"), tr.accounts, (*testv1.AccountEvent).GetDeposited,
+		func(_ context.Context, _ urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
+			if d.GetAmount() == 0 {
+				upcast.Add(1)
+			}
+			return nil
+		})
+	urdr.ReactTo(urdr.NewReactor(tr.app, "large"), tr.accounts,
+		func(e *testv1.AccountEvent) *testv1.Deposited {
+			if d := e.GetDeposited(); d.GetAmount() > 50 {
+				return d
+			}
+			return nil
+		},
+		func(context.Context, urdr.Reaction[*testv1.AccountEvent], *testv1.Deposited) error {
+			large.Add(1)
+			return nil
+		})
+	tr.migrate(t)
+	urdrtest.Run(t, tr.app)
+	ctx := t.Context()
+	for _, amount := range []int64{100, 10} {
+		if _, err := tr.deposit.Execute(ctx, depositReq("a", amount)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tr.withdraw.Execute(ctx, withdrawReq("a", 1)); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, tr.app)
+	if upcast.Load() != 1 || large.Load() != 1 {
+		t.Errorf("reactions to the withdrawal read as a deposit = %d, to the deposit over 50 = %d; want 1 and 1", upcast.Load(), large.Load())
+	}
 }

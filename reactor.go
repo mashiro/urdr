@@ -15,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/mashiro/urdr/internal/adminsvc"
 	"github.com/mashiro/urdr/internal/engine"
@@ -26,9 +27,12 @@ import (
 // Reactor reacts to events with side effects and commands, running sharded
 // across all shards of the PostgreSQL event log.
 type Reactor struct {
-	app           *App
-	name          string
-	handlers      map[string][]reactionHandler
+	app      *App
+	name     string
+	handlers map[string][]reactionHandler
+	// takes tells, for each handler of a stream type, the cases of the
+	// type's events it takes; nil for every case.
+	takes         map[string][]func() []string
 	workers       int
 	giveUpAfter   time.Duration
 	newEventsOnly bool
@@ -167,7 +171,23 @@ func (c *cause) changeTimer(command, id string, sc *store.Scheduled) {
 
 // React registers a handler for stream's events on reactor r.
 func React[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], fn func(ctx context.Context, r Reaction[E]) error) {
+	react(r, stream, nil, fn)
+}
+
+// react is React for a handler that takes the events of the cases named
+// alone; of every case when cases is nil.
+func react[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], cases []string, fn func(ctx context.Context, r Reaction[E]) error) {
 	r.app.register("adding a handler to " + r.name)
+	if r.takes == nil {
+		r.takes = map[string][]func() []string{}
+	}
+	r.takes[stream.typ] = append(r.takes[stream.typ], func() []string {
+		// An upcaster may give a stored event another case.
+		if stream.upcast != nil {
+			return nil
+		}
+		return cases
+	})
 	r.handlers[stream.typ] = append(r.handlers[stream.typ], func(ctx context.Context, rec store.Record, c *cause) error {
 		e, err := stream.decode(rec)
 		if err != nil {
@@ -180,12 +200,100 @@ func React[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], fn 
 // ReactTo registers a handler for a single event case of stream on reactor r.
 func ReactTo[S State[S, E], E, V proto.Message](r *Reactor, stream *Stream[S, E], get func(E) V,
 	fn func(ctx context.Context, r Reaction[E], event V) error) {
-	React(r, stream, func(ctx context.Context, re Reaction[E]) error {
+	react(r, stream, casesTaken(stream.oneof, get), func(ctx context.Context, re Reaction[E]) error {
 		if v := get(re.Event); v.ProtoReflect().IsValid() {
 			return fn(ctx, re, v)
 		}
 		return nil
 	})
+}
+
+// casesTaken returns the cases of a union whose events get returns a message
+// for: those it does for an event that holds the case's empty message, and
+// those whose message is of the type it returns. It returns nil, for
+// every case, when it finds none or get panics: get is then no accessor of
+// a case.
+func casesTaken[E, V proto.Message](oneof protoreflect.OneofDescriptor, get func(E) V) []string {
+	var zero E
+	var none V
+	want := none.ProtoReflect().Descriptor()
+	var cases []string
+	fields := oneof.Fields()
+	for i := range fields.Len() {
+		f := fields.Get(i)
+		if f.Message() == nil {
+			continue
+		}
+		e := zero.ProtoReflect().New()
+		e.Set(f, e.NewField(f))
+		taken, ok := f.Message() == want, true
+		if !taken {
+			taken, ok = returnsFor(get, e.Interface().(E))
+		}
+		if !ok {
+			return nil
+		}
+		if taken {
+			cases = append(cases, string(f.Name()))
+		}
+	}
+	return cases
+}
+
+// returnsFor reports whether get returns a message for the event; ok is
+// false when it panics, as a function may that expects more of an event
+// than a case's empty message.
+func returnsFor[E, V proto.Message](get func(E) V, e E) (returns, ok bool) {
+	defer func() {
+		if recover() != nil {
+			returns, ok = false, false
+		}
+	}()
+	return get(e).ProtoReflect().IsValid(), true
+}
+
+// passed returns the events none of the reactor's handlers takes, for its
+// rounds to pass without a reaction: nil, no event, for a relay, and for a
+// reactor that takes every event of the application's stream types.
+func (r *Reactor) passed() engine.Passed {
+	if r.relay != nil {
+		return nil
+	}
+	passed, any := engine.Passed{}, false
+	for typ, oneof := range r.app.streams {
+		handlers, takes := r.handlers[typ], r.takes[typ]
+		if len(handlers) == 0 {
+			any = true
+			continue
+		}
+		passed[typ] = []string{}
+		if len(takes) != len(handlers) {
+			continue
+		}
+		taken := map[string]bool{}
+		every := false
+		for _, take := range takes {
+			of := take()
+			every = every || of == nil
+			for _, name := range of {
+				taken[name] = true
+			}
+		}
+		if every {
+			continue
+		}
+		fields := oneof.Fields()
+		for i := range fields.Len() {
+			if name := string(fields.Get(i).Name()); !taken[name] {
+				passed[typ] = append(passed[typ], name)
+				any = true
+			}
+		}
+	}
+	if !any {
+		return nil
+	}
+	return passed
 }
 
 // Skip marks a reaction error as final so the reactor skips the event.
@@ -372,7 +480,7 @@ func (r *Reactor) run(ctx context.Context) {
 		return r.giveUpAfter > 0 && sinceAt[failing.Shard] == failing && !t.IsZero() && time.Since(t) >= r.giveUpAfter
 	}
 
-	r.app.engine.React(ctx, r.name, r.workers, engine.BatchSize, react, func(failing store.EventKey, err error) (paused bool) {
+	r.app.engine.React(ctx, r.name, r.workers, engine.BatchSize, r.passed(), react, func(failing store.EventKey, err error) (paused bool) {
 		if err == nil {
 			rep.passed(failing.Shard)
 			sinceMu.Lock()
