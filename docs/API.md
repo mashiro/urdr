@@ -546,6 +546,14 @@ urdr.On(ledger, accounts, func(ctx context.Context, tx store.Tx, e urdr.Envelope
   and rounds that change other rows. A statement no index serves still
   scans the table, and conflicts with every change of it; give the tables a
   projection changes by key an index on that key.
+- In an inline projection, change a row whose key the handler knows with an
+  upsert (`INSERT ... ON CONFLICT (key) DO UPDATE`), not with `UPDATE ...
+  WHERE key = $1`: the upsert reads nothing, while the update reads the
+  row, which under SERIALIZABLE locks the index page it read and fails the
+  commands that add a row there. In the EC example's cart service this took
+  the commands sent again from 1.8% to 0.4%
+  (docs/COMMAND_APPEND_BENCHMARK.md). A row every command writes, such as a
+  total, still fails one of two commands that write it at once.
 
 ### `Envelope` and `Metadata`
 
