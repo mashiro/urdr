@@ -382,7 +382,8 @@ one statement and one that is replayed is none. For the events a reaction
 finished, the progress transaction is one round trip, a batch without BEGIN
 or COMMIT: the new position, what the reaction writes (timer changes, step
 cleanup, a skipped event), the failure cleanup and the pause check travel
-together. The reaction gives those statements before they are sent and reads
+together, and for a reaction that writes nothing they are the position's
+one statement. The reaction gives those statements before they are sent and reads
 nothing through them (`store.Writer`). The position statement moves the
 position row through its primary key only from the position the round read,
 without reading it, so that the rounds of other shards do not conflict on a
