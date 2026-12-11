@@ -495,6 +495,12 @@ func (s *Store) appendBatch(ctx context.Context, a store.Append, inline func(con
 		return cmp.Or(cmp.Compare(x.Type, y.Type), cmp.Compare(x.ID, y.ID))
 	})
 	slices.SortStableFunc(writes, func(i, j int) int { return cmp.Compare(shards[i], shards[j]) })
+	// moved is the shards whose sequence the append moves, those of its
+	// streams with events.
+	moved := make([]int16, len(writes))
+	for n, i := range writes {
+		moved[n] = shards[i]
+	}
 	perWrite := make([][]store.Record, len(a.Writes))
 	at := s.recordedNow()
 	// records is the records of a write whose first event has the sequence
@@ -644,10 +650,12 @@ func (s *Store) appendBatch(ctx context.Context, a store.Append, inline func(con
 	}
 	var err error
 	if inline == nil {
-		err = s.runBatchTx(ctx, queue(guardsWrites), read(guardsWrites))
+		err = retryTx(ctx, func() error {
+			return s.inTurn(ctx, moved, func() error { return s.batchTx(ctx, queue(guardsWrites), read(guardsWrites)) })
+		})
 	} else {
 		err = retryTx(ctx, func() error {
-			return s.appendInline(ctx, queue, read, inline, func() []store.Record {
+			return s.appendInline(ctx, moved, queue, read, inline, func() []store.Record {
 				unconfirmed := make([][]store.Record, len(a.Writes))
 				for i := range a.Writes {
 					unconfirmed[i] = records(i, 0, time.Time{})
@@ -779,25 +787,31 @@ func (s *Store) appendFast(ctx context.Context, a store.Append) ([]store.Record,
 	if combined {
 		query += viewSQL + appendResultSQL(n)
 		args = append(args, viewArgs...)
-		err = s.runBatchTx(ctx, func(batch *pgx.Batch) {
-			batch.Queue(query, args...)
-		}, func(br pgx.BatchResults, _ int) error {
-			return scan(br.QueryRow())
+		err = retryTx(ctx, func() error {
+			return s.inTurn(ctx, []int16{sh}, func() error {
+				return s.batchTx(ctx, func(batch *pgx.Batch) {
+					batch.Queue(query, args...)
+				}, func(br pgx.BatchResults, _ int) error {
+					return scan(br.QueryRow())
+				})
+			})
 		})
 		if err == nil {
 			err = validate()
 		}
 	} else {
 		query += appendResultSQL(n)
-		err = s.runBegunTx(ctx, func(batch *pgx.Batch) {
-			batch.Queue(query, args...)
-		}, func(br pgx.BatchResults, _ int) error {
-			return scan(br.QueryRow())
-		}, func(tx pgx.Tx) error {
-			if err := validate(); err != nil {
-				return err
-			}
-			return s.ApplyViewsTx(ctx, &pgxTx{tx: tx}, a.Views)
+		err = s.inTurn(ctx, []int16{sh}, func() error {
+			return s.runBegunTx(ctx, func(batch *pgx.Batch) {
+				batch.Queue(query, args...)
+			}, func(br pgx.BatchResults, _ int) error {
+				return scan(br.QueryRow())
+			}, func(tx pgx.Tx) error {
+				if err := validate(); err != nil {
+					return err
+				}
+				return s.ApplyViewsTx(ctx, &pgxTx{tx: tx}, a.Views)
+			})
 		})
 	}
 	if isNoSuchStream(err) {
@@ -1090,7 +1104,7 @@ func bytesOrEmpty(b []byte) []byte {
 // asks for the sequences (store.ErrUnconfirmed), is called again in the
 // transaction of the append, once that is confirmed, with the records it
 // stored.
-func (s *Store) appendInline(ctx context.Context, queues func(appendGuard) func(*pgx.Batch), reads func(appendGuard) func(br pgx.BatchResults, statements int) error,
+func (s *Store) appendInline(ctx context.Context, moved []int16, queues func(appendGuard) func(*pgx.Batch), reads func(appendGuard) func(br pgx.BatchResults, statements int) error,
 	inline func(context.Context, store.Tx, []store.Record) error, unconfirmed, confirmed func() []store.Record) error {
 	queue, read := queues(unguarded), reads(unguarded)
 	var conn *pgxpool.Conn
@@ -1134,13 +1148,19 @@ func (s *Store) appendInline(ctx context.Context, queues func(appendGuard) func(
 	err := kept.run(func() error { return inline(ctx, kept, early) })
 	switch {
 	case kept.begin != nil && err == nil:
+		// The callback has run and has sent nothing: the append and what it
+		// executed are one round trip, which takes the shards' turns. An
+		// append whose callback goes on in its transaction takes none, since
+		// the callback may send appends of its own.
 		batch := kept.take()
-		return s.batchTx(ctx, func(b *pgx.Batch) {
-			queues(guardsAll)(b)
-			for _, q := range batch.QueuedQueries {
-				b.Queue(q.SQL, q.Arguments...)
-			}
-		}, reads(guardsAll))
+		return s.inTurn(ctx, moved, func() error {
+			return s.batchTx(ctx, func(b *pgx.Batch) {
+				queues(guardsAll)(b)
+				for _, q := range batch.QueuedQueries {
+					b.Queue(q.SQL, q.Arguments...)
+				}
+			}, reads(guardsAll))
+		})
 	case kept.begin != nil:
 		return again()
 	case kept.tx == nil:

@@ -12,6 +12,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -89,6 +90,10 @@ type Store struct {
 
 	// strayLeases are the leases this process may have stored without
 	// learning so, by name: the owners it asked with and when each expires.
+	// shardTurns holds a value for each shard an append of this process is
+	// being sent to (inTurn).
+	shardTurns []chan struct{}
+
 	strayMu     sync.Mutex
 	strayLeases map[string]map[string]time.Time
 
@@ -161,6 +166,10 @@ func New(pool *pgxpool.Pool, opts ...Option) *Store {
 		pollInterval: o.pollInterval,
 		noticeSubs:   map[uint64]chan coord.Notice{},
 		pubPending:   map[coord.Notice]struct{}{},
+		shardTurns:   make([]chan struct{}, o.shards),
+	}
+	for i := range s.shardTurns {
+		s.shardTurns[i] = make(chan struct{}, 1)
 	}
 	return s
 }
@@ -502,4 +511,38 @@ func (s *Store) Source(ctx context.Context) (string, error) {
 	}
 	s.source.Store(&id)
 	return id, nil
+}
+
+// inTurn runs send, which sends an append that moves the sequences of shards
+// and has its answer, while no other append of this process is being sent to
+// one of them. An append that moves none waits for nothing. Two
+// transactions that move one shard's sequence at once cannot both commit
+// under SERIALIZABLE: PostgreSQL makes the second wait for the first and then
+// refuses it, and it is sent again. Taking turns in the process saves those
+// round trips; the appends of other processes are still refused that way,
+// which is what keeps a shard's sequence without gaps. The turns are taken in
+// the order of the shards, so that two appends to the same two shards cannot
+// each wait for the other.
+func (s *Store) inTurn(ctx context.Context, shards []int16, send func() error) error {
+	if len(shards) > 1 {
+		shards = slices.Clone(shards)
+		slices.Sort(shards)
+		shards = slices.Compact(shards)
+	}
+	for i, sh := range shards {
+		select {
+		case s.shardTurns[sh] <- struct{}{}:
+		case <-ctx.Done():
+			for _, held := range shards[:i] {
+				<-s.shardTurns[held]
+			}
+			return ctx.Err()
+		}
+	}
+	defer func() {
+		for _, sh := range shards {
+			<-s.shardTurns[sh]
+		}
+	}()
+	return send()
 }

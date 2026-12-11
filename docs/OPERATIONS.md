@@ -210,6 +210,15 @@ back itself when one fails. View mutations are conditional on a successful
 append, and no success or notification is returned before the commit result
 has been read. A failed batch is drained before its connection returns to the
 pool, and needs no ROLLBACK; neither does a successful one.
+Two transactions that move one shard's sequence at once cannot both commit
+under SERIALIZABLE: PostgreSQL refuses the second (`could not serialize
+access due to concurrent update`) and it is sent again. The appends of a
+process that write events to one shard therefore take turns in the
+process. Appends of different processes to one shard are still refused
+that way and sent again, which is what the server log shows of them. An
+append that writes no event takes no turn, and neither does one whose
+inline callback reads or fails and so runs in the append's transaction: the
+callback may send appends of its own.
 Repeated mutations of one view table and multi-row upserts use the ordered
 transaction path. A new prepared statement can require additional protocol
 synchronization; one batch is not a promise of one network round trip for an
