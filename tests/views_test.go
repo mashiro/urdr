@@ -2,15 +2,18 @@ package urdr_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"connectrpc.com/connect/v2"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -634,5 +637,106 @@ func TestStreamViewGetManyOmitsMissingAndReturnsIndependentMessages(t *testing.T
 	empty, err := view.GetMany(ctx, nil)
 	if err != nil || len(empty) != 0 {
 		t.Fatalf("empty = %v %v", empty, err)
+	}
+}
+
+// A stream view's rebuild folds the events it replays: it reads a stream
+// only when the events before the ones at hand are no longer at hand.
+func TestStreamViewRebuildFoldsTheEventsItReplays(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	calls := &dbCalls{}
+	_, open := testStore(t, func(cfg *pgxpool.Config) { cfg.ConnConfig.Tracer = calls })
+	app := urdr.New(open())
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	opened := urdr.NewCommand(accounts, (*testv1.OpenRequest).GetAccountId, Account.OpenAccount)
+	deposits := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId,
+		func(_ Account, _ context.Context, cmd *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {
+			events := make([]*testv1.AccountEvent, cmd.GetAmount())
+			for i := range events {
+				events[i] = testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 1}.Build()}.Build()
+			}
+			return events, nil
+		})
+	view := urdr.NewStreamView(app, accounts, "replayed_accounts", projectAccountView)
+	if err := app.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rebuild := func() int64 {
+		t.Helper()
+		calls.n.Store(0)
+		if err := view.Rebuild(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return calls.n.Load()
+	}
+	shardOf := func(token string) int16 {
+		t.Helper()
+		keys, err := store.ParseToken(token)
+		if err != nil || len(keys) == 0 {
+			t.Fatalf("token %q: %v", token, err)
+		}
+		return keys[0].Shard
+	}
+	without := rebuild()
+	const streams = 20
+	shards := map[int16]string{}
+	for i := range streams {
+		id := fmt.Sprintf("short-%d", i)
+		res, err := opened.Execute(ctx, openReq(id, id+"@example.com"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		shards[shardOf(res.Token)] = id
+		if _, err := deposits.Execute(ctx, depositReq(id, 2)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A read of events for each shard that has some, their writes with it.
+	if with := rebuild(); with > without+int64(len(shards)) {
+		t.Fatalf("a rebuild of %d streams in %d shards used %d database calls, %d without them; want at most %d",
+			streams, len(shards), with, without, without+int64(len(shards)))
+	}
+
+	// A stream of more events than a read takes is folded on from one read
+	// to the next, and one whose events are further apart is read.
+	res, err := opened.Execute(ctx, openReq("apart", "apart@example.com"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shard := shardOf(res.Token)
+	shards[shard] = "apart"
+	if _, err := deposits.Execute(ctx, depositReq("apart", 5)); err != nil {
+		t.Fatal(err)
+	}
+	long := ""
+	for i := 0; long == ""; i++ {
+		id := fmt.Sprintf("long-%d", i)
+		res, err := opened.Execute(ctx, openReq(id, id+"@example.com"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		shards[shardOf(res.Token)] = id
+		if shardOf(res.Token) == shard {
+			long = id
+		}
+	}
+	if _, err := deposits.Execute(ctx, depositReq(long, 450)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := deposits.Execute(ctx, depositReq("apart", 7)); err != nil {
+		t.Fatal(err)
+	}
+	// The shard of the long stream is read three times, and the stream that
+	// is apart once more.
+	if with := rebuild(); with > without+int64(len(shards))+2+1 {
+		t.Fatalf("a rebuild with a long stream used %d database calls, %d without events; want at most %d",
+			with, without, without+int64(len(shards))+2+1)
+	}
+	for id, want := range map[string]int64{"short-0": 2, "apart": 12, long: 450} {
+		got, ok, err := view.Get(ctx, id)
+		if err != nil || !ok || got.GetBalance() != want {
+			t.Errorf("the rebuilt view of %s = %v, %v, %v; want a balance of %d", id, got, ok, err, want)
+		}
 	}
 }

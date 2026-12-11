@@ -353,6 +353,16 @@ executed, which names the event the statement belongs to, so the server
 log has the failed statement twice. A read through the round's `tx` sends
 the statements before it first. A round that finds nothing is the first batch and a ROLLBACK.
 
+A rebuild is one transaction that reads the events of a shard 200 at a
+time. What the handlers execute for those events is sent in the batch of
+the next read, and what the handler of a retried event executes in one
+batch before COMMIT. A statement PostgreSQL refuses rolls the transaction
+back, and the rebuild or retry is run once more from its start with each
+statement sent as it is executed: the error names the event, and the
+handlers before it ran twice. A round, rebuild or retry is run once more
+only for a statement PostgreSQL refused, not when the connection or its
+context ended. What a reset or a schema executes is sent as it is executed.
+
 A process keeps the stream type and the case of the last 128 events it
 appended to each shard. When every event a shard has after the head a
 reactor caught up at is among them and none of the reactor's handlers takes
