@@ -1501,10 +1501,15 @@ the outcome recorded under a taken one became one statement, the claim's
 row beside the outcome's with `UNION ALL`, the read behind `NOT EXISTS
 (SELECT 1 FROM c)`; the guard became a column of the last check statement
 that fails for a refused command, with the reason in its message. The
-store's tests and `tests/` passed on it. Its gain is not told from none in
-either benchmark, and on one stream with eight callers
-(`one-stream-parallel`) it was -0.009 ms, -0.032 to +0.015, with no aborted
-command in any variant.
+store's tests and `tests/` passed on it. In 24 rounds its interval on
+`existing-stream` holds both no gain and all that leaving the statements
+out gains, so it was run again alone against the batch as it is, 72 rounds
+in alternating order: -0.009 ms (-1.5%), 95% interval -0.019 to +0.001,
+faster in 41 rounds of 72. On `parallel` it gains nothing, and on one
+stream with eight callers (`one-stream-parallel`) it was -0.009 ms, -0.032
+to +0.015, with no aborted command in any variant. The fold is worth at
+most 0.019 ms of a command from one caller, 3%, and most likely half of
+that; from eight callers it is worth nothing.
 
 The first form of the folded claim read the outcome through `LEFT JOIN
 LATERAL (... WHERE key = $1 AND c.key IS NULL)`. It passed the same tests
@@ -1514,17 +1519,18 @@ transaction, joins with the filter `c.key IS NULL` and so searches the
 index for the id the statement has just claimed, which leaves a predicate
 lock on a page of the index (`pg_locks`); the plan of the second form puts
 the read behind a one-time filter, never runs it, and leaves no such lock.
-A fold of these statements that reads right can cost that much, and the
-one that does not gains nothing that can be measured. The batch was kept as
-it is.
+A fold of these statements that reads right, and passes every test, can
+cost that much; the one that does not gains at most 3% for one caller. The
+batch was kept as it is.
 
 The settings made by the connection (`default_transaction_isolation` and
 `enable_seqscan` in its options, and neither statement in the batch) stand
 for every way to set them outside the batch: the role's or the database's
-settings and a statement after connecting send the same batch. Their gain
-is not told from none, and they would make every other statement of the
-connection SERIALIZABLE and averse to sequential scans, the application's
-own among them. A batch without the settings at all was 0.037 ms faster on
+settings and a statement after connecting send the same batch. Their
+interval holds no gain and a gain of 0.04 ms alike. They were not taken up
+for what they change: every other statement of the connection would be
+SERIALIZABLE and averse to sequential scans, the application's own among
+them. A batch without the settings at all was 0.037 ms faster on
 `parallel` in 14 rounds; that is READ COMMITTED against SERIALIZABLE, not
 two statements, and no gain to be had. The two statements were kept.
 
