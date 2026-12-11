@@ -55,6 +55,12 @@ func (s *Store) tryAcquireDBLease(ctx context.Context, name string) (coord.Lease
 	ttl := s.leaseTTL
 	expiresAt := time.Now().Add(ttl)
 	token := uuid.NewString()
+	// A lease of an earlier attempt whose answer never arrived is nobody's.
+	if stray := s.strays(name); len(stray) > 0 {
+		if _, err := s.pool.Exec(ctx, `DELETE FROM urdr_leases WHERE name = $1 AND owner = ANY($2)`, name, stray); err != nil {
+			return nil, false, err
+		}
+	}
 	var owner string
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO urdr_leases (name, owner, expires_at)
@@ -70,6 +76,9 @@ func (s *Store) tryAcquireDBLease(ctx context.Context, name string) (coord.Lease
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, false, nil
 		}
+		// PostgreSQL may have stored the lease all the same, or may yet: the
+		// statement was sent. No one would release it before it expires.
+		s.stray(name, token, expiresAt)
 		return nil, false, err
 	}
 	if owner != token {
@@ -86,6 +95,41 @@ func (s *Store) tryAcquireDBLease(ctx context.Context, name string) (coord.Lease
 	}
 	go l.renewLoop()
 	return l, true, nil
+}
+
+// stray remembers a lease that may be stored under owner although the
+// process does not hold it.
+func (s *Store) stray(name, owner string, expiresAt time.Time) {
+	s.strayMu.Lock()
+	defer s.strayMu.Unlock()
+	if s.strayLeases == nil {
+		s.strayLeases = map[string]map[string]time.Time{}
+	}
+	if s.strayLeases[name] == nil {
+		s.strayLeases[name] = map[string]time.Time{}
+	}
+	s.strayLeases[name][owner] = expiresAt
+}
+
+// strays returns the owners of the leases of name that may be stored
+// although the process does not hold them, forgetting those that have
+// expired. They are kept until then: the statement of one may still be
+// on its way when the next attempt deletes.
+func (s *Store) strays(name string) []string {
+	s.strayMu.Lock()
+	defer s.strayMu.Unlock()
+	var owners []string
+	for owner, expiresAt := range s.strayLeases[name] {
+		if time.Now().After(expiresAt) {
+			delete(s.strayLeases[name], owner)
+			continue
+		}
+		owners = append(owners, owner)
+	}
+	if len(s.strayLeases[name]) == 0 {
+		delete(s.strayLeases, name)
+	}
+	return owners
 }
 
 type dbLease struct {

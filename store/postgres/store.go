@@ -87,6 +87,11 @@ type Store struct {
 
 	tracer tracing.Tracer
 
+	// strayLeases are the leases this process may have stored without
+	// learning so, by name: the owners it asked with and when each expires.
+	strayMu     sync.Mutex
+	strayLeases map[string]map[string]time.Time
+
 	// now is the clock events are recorded at instead of the process's, in a test.
 	now func() time.Time
 
