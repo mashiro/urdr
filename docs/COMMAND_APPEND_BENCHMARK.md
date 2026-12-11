@@ -1088,3 +1088,15 @@ follower over, beside 22,612 batches. A COMMIT is also where the order and
 payment services failed on a read once or twice in each of the four runs
 before, a heartbeat's in the one run whose statements were logged; the run
 after had none.
+
+## What a reactor asks before a round
+
+The same logs, every statement of the eleven databases in one run counted
+by its text: 9,155 command batches, and 79,243 times `SELECT name FROM
+urdr_paused ORDER BY name`. Each group of a reactor's shards listed the
+paused reactors whenever the process was woken, before looking for the
+shards it was behind on: 111 times for 20 events of one reactor in a test.
+Statements sent outside a round have no span, which is why the traces did
+not show them. A round reads whether its reactor is paused with its events,
+and tells with its progress, so the list is not read any more.
+
