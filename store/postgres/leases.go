@@ -51,7 +51,14 @@ func waitForLease(ctx context.Context, name string, acquire func(context.Context
 	}
 }
 
+// leaseAnswer is how long the statement that takes a lease has, whatever
+// becomes of its caller.
+const leaseAnswer = 2 * time.Second
+
 func (s *Store) tryAcquireDBLease(ctx context.Context, name string) (coord.Lease, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	ttl := s.leaseTTL
 	expiresAt := time.Now().Add(ttl)
 	token := uuid.NewString()
@@ -61,8 +68,14 @@ func (s *Store) tryAcquireDBLease(ctx context.Context, name string) (coord.Lease
 			return nil, false, err
 		}
 	}
+	// The statement is not the caller's to cut short: one that PostgreSQL
+	// runs while its caller stops would store a lease nobody knows of. It
+	// is sent to its end, and a caller that stopped meanwhile gives the
+	// lease back.
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaseAnswer)
+	defer cancel()
 	var owner string
-	err := s.pool.QueryRow(ctx, `
+	err := s.pool.QueryRow(actx, `
 		INSERT INTO urdr_leases (name, owner, expires_at)
 		VALUES ($1, $2, $3)
 		ON CONFLICT (name) DO UPDATE
@@ -91,6 +104,13 @@ func (s *Store) tryAcquireDBLease(ctx context.Context, name string) (coord.Lease
 	}
 	if owner != token {
 		return nil, false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		_, derr := s.pool.Exec(actx, `DELETE FROM urdr_leases WHERE name = $1 AND owner = $2`, name, token)
+		if derr != nil {
+			s.stray(name, token, expiresAt)
+		}
+		return nil, false, err
 	}
 	l := &dbLease{
 		store:  s,

@@ -158,3 +158,64 @@ func TestALeaseTakenWhileItsProcessStopsIsNotLeftBehind(t *testing.T) {
 	}
 	_ = held.Release(ctx)
 }
+
+// stoppedBeforeAnswer is a connection whose process stops, once it is
+// armed, a moment after PostgreSQL had the time to run what was written;
+// the answer comes all the same.
+type stoppedBeforeAnswer struct {
+	net.Conn
+	armed *atomic.Bool
+	gone  context.CancelFunc
+}
+
+func (c stoppedBeforeAnswer) Read(b []byte) (int, error) {
+	if c.armed.CompareAndSwap(true, false) {
+		time.Sleep(100 * time.Millisecond)
+		c.gone()
+	}
+	return c.Conn.Read(b)
+}
+
+// A process that stops while PostgreSQL takes a lease for it has the answer
+// all the same, and gives the lease back: the statement is not cut short
+// with its caller, which would leave a lease nobody knows of.
+func TestALeaseTakenAsItsProcessStopsIsGivenBack(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cfg := postgrestest.Pool(t).Config()
+	var armed atomic.Bool
+	running, stop := context.WithCancel(ctx)
+	defer stop()
+	dial := (&net.Dialer{}).DialContext
+	cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return stoppedBeforeAnswer{conn, &armed, stop}, nil
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	s := postgres.New(pool)
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	warm, ok, err := s.AcquireLease(ctx, "warm")
+	if err != nil || !ok {
+		t.Fatalf("AcquireLease = %v, %v", ok, err)
+	}
+	if err := warm.Release(ctx); err != nil {
+		t.Fatal(err)
+	}
+	armed.Store(true)
+	if _, ok, err := s.AcquireLease(running, "work"); ok || !errors.Is(err, context.Canceled) {
+		t.Fatalf("AcquireLease of a process that stops = %v, %v; want it refused as the process stopped", ok, err)
+	}
+	var stored int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM urdr_leases WHERE name = 'work'`).Scan(&stored); err != nil || stored != 0 {
+		t.Fatalf("%d leases left behind, %v; want none", stored, err)
+	}
+}
