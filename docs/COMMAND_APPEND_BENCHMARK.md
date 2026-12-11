@@ -1060,7 +1060,12 @@ failures on a read, each at a COMMIT ("What a process does without work").
 The 88 appends that failed in three later runs, each matched with the
 appends other connections sent on its shard in the 50 ms before it: 63 had
 one of another stream, the shard's sequence; 4 one of the same stream; 21
-none that was logged as an append.
+none in those 50 ms. With a second's window, the 125 appends that failed in
+four runs each had another connection's append on their shard before them:
+the append such a one ran into had begun more than 50 ms earlier. An append
+fails this way when two commands write to one shard at once, which the
+shard's sequence makes of them: 22 to 37 in a run of some 11,000 command
+batches.
 One run with that projection in the
 background instead: none of that service's 325 sampled commands was sent
 again, and the projection ran 171 sampled rounds of its own beside them.
@@ -1174,3 +1179,24 @@ It does not grow with the commands, `WithPollInterval` sets it, and a
 process with a Signal polls once a second. The renewals of leases were 1.6 %
 of the time (1,528), the heartbeats of workers 1.2 % (988 of three
 statements), and the looks for due commands 1.5 % (870).
+
+## What a reaction still asks
+
+In that first run, a reactor's round was two round trips around its
+handler, and a remote command one more:
+
+| Round trip | Count | Database time |
+| --- | --- | --- |
+| the round's read: paused and position, events, steps | 15,028 | 9.6 s |
+| the request of a remote command, before delivery | 6,279 | 2.5 s |
+| the round's progress, with what the reaction wrote | 15,180 | 5.5 s |
+
+of 55.6 s for 285,379 statements. The read is where a reactor learns that
+it is paused before it starts a reaction, where it is, and which steps an
+earlier run of the reaction recorded. A process could react to the events
+it appended itself without it, from the records it has: it would then learn
+of a pause by the store's notice, up to a poll later than now, and the
+append would have to return the time the store gave its events, which a
+reaction's timers are ordered by. The request is recorded before delivery
+so that a reaction run again sends what it sent, which DISTRIBUTION.md
+promises. Both are kept.
