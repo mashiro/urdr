@@ -43,8 +43,11 @@ must be reconciled and refunded when the order is already canceled.
 
 - PostgreSQL transactions remain authoritative within a cell. Events, outcomes,
   and inline views commit together. Persisted events trigger outgoing work; each
-  remote request is recorded by its reactor before delivery. Retrying after a lost
-  response reuses the same command identity and returns the original outcome.
+  remote request carries a command identity of its event, and its destination binds
+  the identity to the request's payload. A reactor records a request, and its
+  response, when its reaction does not finish. Retrying after a lost response reuses
+  the same command identity and returns the original outcome; a retry with another
+  payload fails.
 - Delivery is at least once. Destination deduplication and result recording commit
   atomically with domain changes. Acknowledgement follows destination commit.
 - Source identity and command identity are stable across retries, process restarts,

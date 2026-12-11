@@ -487,10 +487,13 @@ There is no separate remote-delivery queue dashboard yet.
 
 Remote delivery is at least once. Keep destination command outcomes for the entire
 supported outage/replay period (`WithCommandIDRetention` must reflect this).
-The request step is written before delivery, and the response step when the
-reaction fails or gives up on its event after it; a reaction that finishes forgets
-both with its progress. A reaction that runs again before that sends the recorded
-request again, so destination deduplication remains necessary during replay. A source
+The request and response steps are written when the reaction fails or gives up on
+its event; a reaction that finishes writes neither. A reaction that runs again with
+nothing recorded (its process stopped) sends its request again under the same
+command id, so destination deduplication remains necessary during replay, and an
+urdr destination fails a request that differs from the one it took under the id
+(`the command id was used for another command`, which the source reports as a
+failed reaction whose request changed, not as a rejection). A source
 restart after destination commit retries the same identity. HTTP authorization and
 service credentials belong to the configured typed client.
 

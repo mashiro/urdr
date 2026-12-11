@@ -1000,14 +1000,20 @@ _ = response
 a reaction that needs no response and expects no rejection: it returns only an
 error, and a rejection is a `urdr.Skip` error that carries the `*connect.Error`.
 
-The effect name is stable across retries and deployments. urdr records the request
-before delivery. The successful response is recorded when the reaction fails or
-gives up on its event after it, so that the retries do not call the destination
-again; a reaction that finishes writes nothing for it, and one that runs again
-before its progress was recorded sends the recorded request again, which the
-destination answers from its record (an urdr application keeps command outcomes
-forever unless `WithCommandIDRetention` says otherwise). Changing a request
-under the same effect is an error. The destination must persist command outcomes;
+The effect name is stable across retries and deployments. The request and
+the successful response are recorded when the reaction fails or gives up on its
+event, so that the retries send the request it sent and do not call the
+destination again once it answered; a reaction that finishes writes nothing for
+them, and one that runs again before its progress was recorded (a process that
+stopped) sends its request again, which the destination answers from its record
+(an urdr application keeps command outcomes forever unless
+`WithCommandIDRetention` says otherwise). Changing a request under the same
+effect is an error (`FailedPrecondition`, never a rejection): before delivery
+when the request was recorded or sent in the same reaction, and otherwise from
+an urdr destination, which holds a command id for the request it took. A
+destination of another kind that does not compare requests answers a changed one
+with the first one's outcome, so a reaction that sends to one makes its request
+from its event alone. The destination must persist command outcomes;
 its idempotency key includes the triggering run, stream/version, reactor, remote
 operation, and effect name. Requests are cloned, never modified in place. Use
 `WithRemoteTimeout` to bound an attempt (default 10 seconds). A timeout does not

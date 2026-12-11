@@ -53,16 +53,28 @@ func NewRemoteCommand[C, R proto.Message](name string, call func(context.Context
 	return &RemoteCommand[C, R]{name: name, call: call, setID: setID, timeout: o.timeout}
 }
 
-// Send persists the request before delivery, and separates a destination
-// business rejection from a retryable delivery failure. The successful
-// response is kept for the reaction, and recorded when the reaction fails or
-// gives up on its event, so that its retries do not call the destination
-// again. A reaction that finishes writes nothing for the response: it forgets
-// its steps with its progress, and one that runs again before that (a process
-// that stopped, a lease that changed hands) sends the recorded request again
-// under the same command id, which the destination answers from its record. Return err from the reaction for urdr to retry; handle rejected with
-// a business transition or compensating command. This is at-least-once delivery,
-// not a distributed transaction. The caller's request is never mutated.
+// Send sends the request under a command id of its event, reactor,
+// destination and effect, and separates a destination business rejection
+// from a retryable delivery failure. The request and the successful response
+// are kept for the reaction, and recorded when the reaction fails or gives up
+// on its event, so that its retries send the request it sent, and do not call
+// the destination again once it answered. A reaction that finishes writes
+// nothing for them, and one that runs again with nothing recorded (a process
+// that stopped, a lease that changed hands) sends its request again under the
+// same command id, which the destination answers from its record.
+//
+// A request that differs from the one recorded, or sent before with the
+// effect in the reaction, is FailedPrecondition, before delivery. One that
+// differs from what a reaction sent and did not record is not known here: an
+// urdr destination holds a command id for the request it took, and answers
+// another with an error Send returns as err, FailedPrecondition too, never as
+// rejected; a destination of another kind must tell the two apart itself, or
+// the reaction must make its request from its event alone.
+//
+// Return err from the reaction for urdr to retry; handle rejected with a
+// business transition or compensating command. This is at-least-once
+// delivery, not a distributed transaction. The caller's request is never
+// mutated.
 func (c *RemoteCommand[C, R]) Send(ctx context.Context, cause Cause, effect string, req C) (result R, rejected *connect.Error, err error) {
 	rc := reactionOf(cause)
 	if err := outsideSteps(ctx, "RemoteCommand.Send"); err != nil {
@@ -82,25 +94,37 @@ func (c *RemoteCommand[C, R]) Send(ctx context.Context, cause Cause, effect stri
 	// A length-delimited identity avoids collisions between destination and effect
 	// names. The UUID also keeps step names within the storage contract's bound.
 	step := "remote/" + key
-	saved, err := StepResult(ctx, cause, step+"/request", func(context.Context) (C, error) { return request, nil })
+	changed := func() error {
+		return connect.Errorf(connect.CodeFailedPrecondition, "remote effect %q on %q changed its request", effect, c.name)
+	}
+	// The destination answers a request sent again from its record, and
+	// holds the command id for the request it took, so the request and the
+	// response are late steps: written when the reaction does not finish.
+	saved, err := stepResult(ctx, cause, step+"/request", true, func(context.Context) (C, error) { return request, nil })
 	if err != nil {
 		return result, nil, err
 	}
 	if !proto.Equal(saved, request) {
-		return result, nil, connect.Errorf(connect.CodeFailedPrecondition, "remote effect %q on %q changed its request", effect, c.name)
+		return result, nil, changed()
 	}
-	// The destination answers a request sent again from its record, so the
-	// response is a late step: written when the reaction does not finish.
+	reused := false
 	result, err = stepResult(ctx, cause, step+"/response", true, func(ctx context.Context) (R, error) {
 		attempt, cancel := context.WithTimeout(ctx, c.timeout)
 		defer cancel()
 		response, callErr := c.call(attempt, proto.Clone(saved).(C))
 		var decision *connect.Error
-		if errors.As(callErr, &decision) && engine.IsDecision(decision.Code()) {
+		if reused = engine.IDReused(callErr); !reused && errors.As(callErr, &decision) && engine.IsDecision(decision.Code()) {
 			rejected = decision
 		}
 		return response, callErr
 	})
+	if reused {
+		// The destination took another request under the command id: the
+		// one this reaction sent before it ran again with nothing recorded.
+		// This one is not what the reaction sent, and is not recorded as it.
+		rc.unlate(step + "/request")
+		return result, nil, changed()
+	}
 	if rejected != nil {
 		return result, rejected, nil
 	}

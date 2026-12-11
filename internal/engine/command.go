@@ -11,6 +11,7 @@ import (
 	"connectrpc.com/connect/v2/connectproto"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	statuspb "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/protobuf/proto"
 
@@ -366,8 +367,7 @@ func replay[S any](ctx context.Context, c Command[S], o store.Outcome) (Result[S
 		same = (i < len(c.Generated) && c.Generated[i]) || streams[i] == c.Streams[i]
 	}
 	if !same {
-		return Result[S]{}, connect.NewError(connect.CodeInvalidArgument,
-			"the command id was used for another command")
+		return Result[S]{}, idReused()
 	}
 	if len(o.Rejection) > 0 {
 		status := new(statuspb.Status)
@@ -430,6 +430,42 @@ func ContextCode(err error) (connect.Code, bool) {
 		return connect.CodeDeadlineExceeded, true
 	}
 	return 0, false
+}
+
+// idReusedDomain and idReusedReason are the google.rpc.ErrorInfo of the
+// error for a command id that was used for another command.
+const idReusedDomain, idReusedReason = "urdr", "COMMAND_ID_REUSED"
+
+// idReused is the error for a command sent under the command id of
+// another: InvalidArgument, with a detail that tells it from a command's
+// own rejection (IDReused).
+func idReused() *connect.Error {
+	err := connect.NewError(connect.CodeInvalidArgument, "the command id was used for another command")
+	if detail, derr := connectproto.NewErrorDetail(&errdetails.ErrorInfo{Domain: idReusedDomain, Reason: idReusedReason}); derr == nil {
+		err = err.WithDetail(detail)
+	}
+	return err
+}
+
+// IDReused reports whether err is that of a command sent under the
+// command id of another: the command was not decided on, and what was
+// recorded under the id is another command's. The detail it is told by
+// crosses an RPC.
+func IDReused(err error) bool {
+	var ce *connect.Error
+	if !errors.As(err, &ce) || ce.Code() != connect.CodeInvalidArgument {
+		return false
+	}
+	for _, detail := range ce.Details() {
+		if detail.Type != string((*errdetails.ErrorInfo)(nil).ProtoReflect().Descriptor().FullName()) {
+			continue
+		}
+		info := new(errdetails.ErrorInfo)
+		if proto.Unmarshal(detail.Value, info) == nil && info.GetDomain() == idReusedDomain && info.GetReason() == idReusedReason {
+			return true
+		}
+	}
+	return false
 }
 
 // IsDecision reports whether code is a domain decision recorded under a
