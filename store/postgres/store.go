@@ -92,6 +92,12 @@ type Store struct {
 	strayMu     sync.Mutex
 	strayLeases map[string]map[string]time.Time
 
+	// renewed are the leases the process holds, which renewLoop renews
+	// together while renewing is set.
+	renewMu  sync.Mutex
+	renewed  map[*dbLease]struct{}
+	renewing bool
+
 	// now is the clock events are recorded at instead of the process's, in a test.
 	now func() time.Time
 

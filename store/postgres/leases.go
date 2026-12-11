@@ -119,9 +119,8 @@ func (s *Store) tryAcquireDBLease(ctx context.Context, name string) (coord.Lease
 		ttl:    ttl,
 		expiry: expiresAt,
 		lost:   make(chan struct{}),
-		stop:   make(chan struct{}),
 	}
-	go l.renewLoop()
+	s.renew(l)
 	return l, true, nil
 }
 
@@ -168,9 +167,7 @@ type dbLease struct {
 	expiry time.Time
 
 	lost     chan struct{}
-	stop     chan struct{}
 	lostOnce sync.Once
-	stopOnce sync.Once
 }
 
 func (l *dbLease) Lost() <-chan struct{} { return l.lost }
@@ -180,7 +177,7 @@ func (l *dbLease) markLost() {
 }
 
 func (l *dbLease) Release(ctx context.Context) error {
-	l.stopOnce.Do(func() { close(l.stop) })
+	l.store.unrenew(l)
 	l.markLost()
 	rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -191,36 +188,98 @@ func (l *dbLease) Release(ctx context.Context) error {
 	return err
 }
 
-func (l *dbLease) renewLoop() {
-	interval := max(l.ttl/3, 500*time.Millisecond)
+// renew has the lease renewed with the others the process holds, by a
+// loop that runs while it holds any.
+func (s *Store) renew(l *dbLease) {
+	s.renewMu.Lock()
+	defer s.renewMu.Unlock()
+	if s.renewed == nil {
+		s.renewed = map[*dbLease]struct{}{}
+	}
+	s.renewed[l] = struct{}{}
+	if !s.renewing {
+		s.renewing = true
+		go s.renewLoop(l.ttl)
+	}
+}
+
+// unrenew ends the renewal of a lease: one released, or lost.
+func (s *Store) unrenew(l *dbLease) {
+	s.renewMu.Lock()
+	defer s.renewMu.Unlock()
+	delete(s.renewed, l)
+}
+
+// renewLoop renews the leases the process holds, all of them in one
+// statement each time, until it holds none. A lease that expires within
+// the margin with no renewal, or whose row is no longer its owner's, is
+// lost.
+func (s *Store) renewLoop(ttl time.Duration) {
+	interval := max(ttl/3, 500*time.Millisecond)
+	// Lost is closed before a lease expires when it could not be renewed.
+	margin := max(ttl/5, 250*time.Millisecond)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	for {
-		select {
-		case <-l.stop:
+	for range ticker.C {
+		s.renewMu.Lock()
+		if len(s.renewed) == 0 {
+			s.renewing = false
+			s.renewMu.Unlock()
 			return
-		case <-ticker.C:
-			// Close Lost before actual expiry if we fail to renew in time.
-			margin := max(l.ttl/5, 250*time.Millisecond)
+		}
+		var held []*dbLease
+		var names, owners []string
+		for l := range s.renewed {
 			if time.Until(l.expiry) <= margin {
+				delete(s.renewed, l)
 				l.markLost()
-				return
-			}
-			newExpiry := time.Now().Add(l.ttl)
-			rctx, cancel := context.WithTimeout(context.Background(), max(interval/2, time.Second))
-			tag, err := l.store.pool.Exec(rctx,
-				`UPDATE urdr_leases SET expires_at = $1 WHERE name = $2 AND owner = $3`,
-				newExpiry, l.name, l.owner,
-			)
-			cancel()
-			if err != nil || tag.RowsAffected() == 0 {
-				if time.Until(l.expiry) <= margin || (err == nil && tag.RowsAffected() == 0) {
-					l.markLost()
-					return
-				}
 				continue
 			}
-			l.expiry = newExpiry
+			held, names, owners = append(held, l), append(names, l.name), append(owners, l.owner)
+		}
+		s.renewMu.Unlock()
+		if len(held) == 0 {
+			continue
+		}
+		newExpiry := time.Now().Add(ttl)
+		kept, err := s.renewLeases(names, owners, newExpiry, max(interval/2, time.Second))
+		if err != nil {
+			// They are renewed the next time, or lost within the margin.
+			continue
+		}
+		for _, l := range held {
+			if kept[l.owner] {
+				l.expiry = newExpiry
+				continue
+			}
+			s.unrenew(l)
+			l.markLost()
 		}
 	}
+}
+
+// renewLeases sets the expiry of the leases with the names that are their
+// owners' still, and returns the owners of those it set.
+func (s *Store) renewLeases(names, owners []string, expiresAt time.Time, within time.Duration) (map[string]bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), within)
+	defer cancel()
+	rows, err := s.pool.Query(ctx, `
+		UPDATE urdr_leases l SET expires_at = $1
+		FROM unnest($2::text[], $3::text[]) AS held(name, owner)
+		WHERE l.name = held.name AND l.owner = held.owner
+		RETURNING l.owner`,
+		expiresAt, names, owners,
+	)
+	if err != nil {
+		return nil, err
+	}
+	kept, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	set := make(map[string]bool, len(kept))
+	for _, owner := range kept {
+		set[owner] = true
+	}
+	return set, nil
 }
