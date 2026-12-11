@@ -508,7 +508,8 @@ func TestARoundsSpanIsTheParentOfItsStatements(t *testing.T) {
 		}
 		if name == "urdr.advance ledger" {
 			got = slices.DeleteFunc(got, func(name string) bool { return name == "pool.acquire" })
-			if want := []string{"WITH"}; !slices.Equal(got, want) {
+			// The checkpoint, sent with COMMIT.
+			if want := []string{"batch start"}; !slices.Equal(got, want) {
 				t.Errorf("%s is the parent of the statements %q, want %q", name, got, want)
 			}
 		}

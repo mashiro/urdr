@@ -1177,13 +1177,25 @@ func TestInlineCallbackUsesTheWholeOfPgxTx(t *testing.T) {
 	}
 }
 
-// A background projection's round sends BEGIN with the read of its events:
-// that batch, the checkpoint and COMMIT, beside what the projection writes.
+// A background projection's round is two round trips: BEGIN with the read
+// of its events, and what the projection executes with the checkpoint and
+// COMMIT.
 func TestAdvanceSendsBeginWithItsRead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	s, calls := tracedStore(t)
-	apply := func(context.Context, store.Tx, []store.Record, *store.ProjectionVersion) error { return nil }
+	if _, err := s.Pool().Exec(ctx, `CREATE TABLE applied (round text, seq bigint)`); err != nil {
+		t.Fatal(err)
+	}
+	round := ""
+	apply := func(ctx context.Context, tx store.Tx, records []store.Record, _ *store.ProjectionVersion) error {
+		for _, r := range records {
+			if err := tx.Exec(ctx, `INSERT INTO applied VALUES ($1, $2)`, round, int64(r.Seq)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	var shards []int16
 	for i := range 3 {
 		a := keyedAppend(fmt.Sprint(i), 0, "", "added")
@@ -1196,20 +1208,27 @@ func TestAdvanceSendsBeginWithItsRead(t *testing.T) {
 	}
 	for _, versioned := range []bool{false, true} {
 		name := fmt.Sprintf("one-%v", versioned)
+		round = name
 		calls.calls.Store(0)
 		if n, err := s.AdvanceShard(ctx, name, shards[0], 10, versioned, apply); err != nil || n == 0 {
 			t.Fatalf("AdvanceShard = %d, %v; want events applied", n, err)
 		}
-		if n := calls.calls.Load(); n != 3 {
-			t.Errorf("a round on one shard (versioned %v) used %d database calls, want 3", versioned, n)
+		if n := calls.calls.Load(); n != 2 {
+			t.Errorf("a round on one shard (versioned %v) used %d database calls, want 2", versioned, n)
 		}
 		name = fmt.Sprintf("many-%v", versioned)
+		round = name
 		calls.calls.Store(0)
 		if n, _, err := s.AdvanceShards(ctx, name, []int16{0, 1, 2, 3, shards[0], shards[1], shards[2]}, 100, versioned, apply); err != nil || n != 3 {
 			t.Fatalf("AdvanceShards = %d, %v; want 3 events applied", n, err)
 		}
-		if n := calls.calls.Load(); n != 3 {
-			t.Errorf("a round on several shards (versioned %v) used %d database calls, want 3", versioned, n)
+		if n := calls.calls.Load(); n != 2 {
+			t.Errorf("a round on several shards (versioned %v) used %d database calls, want 2", versioned, n)
+		}
+		var one, many int
+		if err := s.Pool().QueryRow(ctx, `SELECT count(*) FILTER (WHERE round LIKE 'one-%'), count(*) FILTER (WHERE round LIKE 'many-%') FROM applied WHERE round IN ($1, $2)`,
+			fmt.Sprintf("one-%v", versioned), name).Scan(&one, &many); err != nil || one == 0 || many != 3 {
+			t.Errorf("the rounds wrote %d and %d rows (%v), want some and 3", one, many, err)
 		}
 		// Nothing left to read: the batch and the rollback.
 		calls.calls.Store(0)
@@ -1346,5 +1365,69 @@ func TestACommandsClaimLeavesNoPredicateLockOnItsKeysIndex(t *testing.T) {
 		if _, err := s.Append(ctx, keyedAppend("1", uint64(i), fmt.Sprintf("k%d", i), "added"), inline); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// What a background projection's round executes is sent with its checkpoint:
+// a statement that fails fails the round, which is run once more with each
+// statement sent as it is executed, so that the failure is its Exec's. The
+// round leaves nothing behind and its checkpoint where it was. A read
+// through the Tx sees what the round executed before it.
+func TestAProjectionRoundsStatementsAreSentWithItsCheckpoint(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, _ := tracedStore(t)
+	if _, err := s.Pool().Exec(ctx, `CREATE TABLE applied (seq bigint PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	a := keyedAppend("1", 0, "", "added", "added")
+	a.Outcome = nil
+	records, err := s.Append(ctx, a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shard := records[0].Shard
+	var runs, failedIn int
+	twice := func(ctx context.Context, tx store.Tx, records []store.Record, _ *store.ProjectionVersion) error {
+		runs++
+		for i := range 2 {
+			if err := tx.Exec(ctx, `INSERT INTO applied VALUES ($1)`, int64(records[0].Seq)); err != nil {
+				failedIn = i + 1
+				return err
+			}
+		}
+		return nil
+	}
+	var violation *pgconn.PgError
+	if n, err := s.AdvanceShard(ctx, "p", shard, 10, false, twice); !errors.As(err, &violation) || violation.Code != "23505" || n != 0 {
+		t.Fatalf("a round with a failing statement = %d, %v; want a unique violation", n, err)
+	}
+	if runs != 2 || failedIn != 2 {
+		t.Fatalf("the round ran %d times and its Exec %d failed, want the second Exec of a second run", runs, failedIn)
+	}
+	var rows int
+	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM applied`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("the failed round left %d rows, %v", rows, err)
+	}
+	reads := func(ctx context.Context, tx store.Tx, records []store.Record, _ *store.ProjectionVersion) error {
+		for _, r := range records {
+			if err := tx.Exec(ctx, `INSERT INTO applied VALUES ($1)`, int64(r.Seq)); err != nil {
+				return err
+			}
+		}
+		var seen int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM applied`).Scan(&seen); err != nil {
+			return err
+		}
+		if seen != len(records) {
+			return fmt.Errorf("a read in the round saw %d of its %d rows", seen, len(records))
+		}
+		return nil
+	}
+	if n, err := s.AdvanceShard(ctx, "p", shard, 10, false, reads); err != nil || n != 2 {
+		t.Fatalf("the round again = %d, %v; want 2 events applied", n, err)
+	}
+	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM applied`).Scan(&rows); err != nil || rows != 2 {
+		t.Fatalf("the round left %d rows, %v; want 2", rows, err)
 	}
 }

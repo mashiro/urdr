@@ -344,7 +344,12 @@ type Notices interface {
 // reactions when shutting down.
 const RecordTimeout = 5 * time.Second
 
-// AdvanceFunc applies a shard batch inside AdvanceShard's transaction.
+// AdvanceFunc applies a shard batch inside AdvanceShard's transaction. A
+// store may keep what it gives tx.Exec and send it with the round's
+// checkpoint and commit: Exec then returns nil for a statement that has yet
+// to fail. A store that does so calls the function again for a round whose
+// kept statement failed, with a tx whose Exec sends each statement and
+// returns its failure, so that the function can say which record's it was.
 type AdvanceFunc func(ctx context.Context, tx Tx, records []Record, version *ProjectionVersion) error
 
 // ReactFunc reacts to a shard batch outside a write transaction. steps are

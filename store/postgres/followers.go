@@ -283,53 +283,50 @@ func (s *Store) AdvanceShard(ctx context.Context, projection string, shard int16
 	var started time.Time
 	var version *store.ProjectionVersion
 	var records []store.Record
-	err := s.runObservedBegunTx(ctx, func(batch *pgx.Batch) {
-		started = time.Now()
-		applied = 0
-		clearedStopped = false
-		if versioned {
-			batch.Queue(`SELECT version, digest FROM urdr_projection_versions WHERE name = $1`, projection)
-		}
-		batch.Queue(projectionEventsSQL, shard, projection, limit)
-	}, func(br pgx.BatchResults, _ int) error {
-		version = nil
-		if versioned {
-			v := new(store.ProjectionVersion)
-			err := br.QueryRow().Scan(&v.Version, &v.Digest)
-			if err == nil {
-				version = v
-			} else if !errors.Is(err, pgx.ErrNoRows) {
+	err := runApplied(func(sent bool) error {
+		return s.runObservedBegunTx(ctx, func(batch *pgx.Batch) {
+			started = time.Now()
+			applied = 0
+			clearedStopped = false
+			if versioned {
+				batch.Queue(`SELECT version, digest FROM urdr_projection_versions WHERE name = $1`, projection)
+			}
+			batch.Queue(projectionEventsSQL, shard, projection, limit)
+		}, func(br pgx.BatchResults, _ int) error {
+			version = nil
+			if versioned {
+				v := new(store.ProjectionVersion)
+				err := br.QueryRow().Scan(&v.Version, &v.Digest)
+				if err == nil {
+					version = v
+				} else if !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+			}
+			rows, err := br.Query()
+			if err != nil {
 				return err
 			}
-		}
-		rows, err := br.Query()
-		if err != nil {
-			return err
-		}
-		records, err = scanRecords(rows)
-		rows.Close()
-		if err != nil {
-			return err
-		}
-		if len(records) == 0 {
-			return errEmptyProjection
-		}
-		return nil
-	}, func(tx pgx.Tx) error {
-		rctx, r := tracing.Advance(ctx, &s.tracer, tracing.KindProjection, projection, started)
-		round = &r
-		round.Read(records, false)
+			records, err = scanRecords(rows)
+			rows.Close()
+			if err != nil {
+				return err
+			}
+			if len(records) == 0 {
+				return errEmptyProjection
+			}
+			return nil
+		}, func(tx pgx.Tx) error {
+			rctx, r := tracing.Advance(ctx, &s.tracer, tracing.KindProjection, projection, started)
+			round = &r
+			round.Read(records, false)
 
-		if err := apply(rctx, &pgxTx{tx: tx}, records, version); err != nil {
-			return err
-		}
-
-		lastSeq := int64(records[len(records)-1].Seq)
-		// Read events and advance the checkpoint in the same SERIALIZABLE
-		// transaction. The cleanup depends on the checkpoint CTE, so both
-		// writes commit together without another client round trip.
-		var wasStopped bool
-		err := tx.QueryRow(rctx, `
+			lastSeq := int64(records[len(records)-1].Seq)
+			// The events were read and the checkpoint advances in the same
+			// SERIALIZABLE transaction. The cleanup depends on the checkpoint
+			// CTE, so both are one statement.
+			err := commitApplied(rctx, tx, sent, func(tx store.Tx) error { return apply(rctx, tx, records, version) }, func(batch *pgx.Batch) {
+				batch.Queue(`
 			WITH advanced AS (
 				INSERT INTO urdr_followers (name, shard, seq, updated_at)
 				VALUES ($1, $2, $3, now()) ON CONFLICT (name, shard) DO UPDATE SET seq = EXCLUDED.seq, updated_at = EXCLUDED.updated_at RETURNING seq
@@ -338,21 +335,28 @@ func (s *Store) AdvanceShard(ctx context.Context, projection string, shard int16
 			WHERE name = $1 AND shard = $2 AND (seq = 0 OR seq <= $3)
 			  AND EXISTS (SELECT 1 FROM advanced)
 			RETURNING stopped`,
-			projection, shard, lastSeq,
-		).Scan(&wasStopped)
-		if err == nil && wasStopped {
-			clearedStopped = true
-		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		applied = len(records)
-		return nil
-	}, func(err error, attempt int, elapsed time.Duration) {
-		if round != nil {
-			round.Transaction(attempt, elapsed)
-			round.End(err)
-			round = nil
-		}
+					projection, shard, lastSeq)
+			}, func(br pgx.BatchResults) error {
+				var wasStopped bool
+				err := br.QueryRow().Scan(&wasStopped)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return nil
+				}
+				clearedStopped = err == nil && wasStopped
+				return err
+			})
+			if err != nil {
+				return err
+			}
+			applied = len(records)
+			return nil
+		}, func(err error, attempt int, elapsed time.Duration) {
+			if round != nil {
+				round.Transaction(attempt, elapsed)
+				round.End(err)
+				round = nil
+			}
+		})
 	})
 	if errors.Is(err, errEmptyProjection) {
 		return 0, nil
@@ -1464,4 +1468,50 @@ func (s *Store) SetProjectionVersion(ctx context.Context, tx store.Tx, projectio
 		VALUES ($1, $2, $3) ON CONFLICT (name) DO UPDATE SET version = EXCLUDED.version, digest = EXCLUDED.digest `,
 		projection, v.Version, v.Digest,
 	)
+}
+
+// commitApplied runs apply, a projection's round, in the transaction tx that
+// read the round's events, and commits it. What apply gives Exec is kept and
+// sent with the statement checkpoint queues and with COMMIT, in one round
+// trip; read reads the checkpoint's result. A read through the Tx, or pgx's
+// transaction (Tx), sends what was kept first, and every statement after it
+// as it is executed.
+//
+// A kept statement that fails is not the failure of the Exec that gave it,
+// so apply cannot say which event's it was: the round then fails with a
+// keptFailure, and is to be run again with sent set, which sends each
+// statement as it is executed.
+func commitApplied(ctx context.Context, tx pgx.Tx, sent bool, apply func(store.Tx) error, checkpoint func(*pgx.Batch), read func(pgx.BatchResults) error) error {
+	kept := &inlineTx{pgxTx: pgxTx{tx: tx}, ctx: ctx, direct: sent}
+	if err := apply(kept); err != nil || kept.failed != nil {
+		if kept.failed != nil {
+			return keptFailure{kept.failed}
+		}
+		return err
+	}
+	batch := kept.take()
+	checkpoint(batch)
+	return tx.(*begunTx).commitWith(ctx, batch, func(br pgx.BatchResults, statements []*pgx.QueuedQuery) error {
+		if err := readKept(br, statements[:len(statements)-1]); err != nil {
+			return keptFailure{err}
+		}
+		return read(br)
+	})
+}
+
+// keptFailure is the failure of a statement a round kept and sent later.
+type keptFailure struct{ error }
+
+func (f keptFailure) Unwrap() error { return f.error }
+
+// runApplied runs round, a projection's round that takes whether its
+// statements are sent as they are executed. A round whose kept statement
+// PostgreSQL refused for what it is, and not for another transaction, is run
+// once more that way: the statement then fails in the Exec of its event.
+func runApplied(round func(sent bool) error) error {
+	err := round(false)
+	if kept := (keptFailure{}); errors.As(err, &kept) && !isRetryableTxErr(err) {
+		return round(true)
+	}
+	return err
 }

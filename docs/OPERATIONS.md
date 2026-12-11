@@ -346,8 +346,12 @@ statements outside the store's transactions, such as queries on the pool.
 
 A background projection's round sends BEGIN SERIALIZABLE with its read (the
 projection's version when it has one, and the event range) as one batch; what
-the projection writes, the checkpoint statement and COMMIT follow. A round
-that finds nothing is that batch and a ROLLBACK.
+the projection gives `Exec`, the checkpoint statement and COMMIT follow as
+another. A statement of the projection that PostgreSQL refuses fails that
+batch; the round is then run once more with each statement sent as it is
+executed, which names the event the statement belongs to, so the server
+log has the failed statement twice. A read through the round's `tx` sends
+the statements before it first. A round that finds nothing is the first batch and a ROLLBACK.
 
 A process keeps the stream type and the case of the last 128 events it
 appended to each shard. When every event a shard has after the head a

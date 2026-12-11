@@ -1745,8 +1745,10 @@ minute run again, counting the analytics database alone:
 | inline | 16,684 | 3,690 ms | 11, for a concurrent update |
 | in the background | 22,656 | 5,659 ms | 1, for read and write dependencies |
 
-In the background nothing conflicts on the row, and the database does half
-again as much: each round of the projection is a transaction of its own
+The times are of the statements, without the commits. In the background
+nothing conflicts on the row, and the database does half again as much,
+beside a commit of its own for each of the 1,261 rounds, 4.7 ms each on
+this machine: each round of the projection is a transaction of its own
 with its version read and its position, where the inline one rides on the
 command's. Eleven commands sent again cost less than that, and the example
 keeps the inline projection.
@@ -1760,3 +1762,37 @@ process, whatever the commands), a notice with each commit (measured above:
 replication, a slot and a connection for each process. Outside PostgreSQL a
 `coord.Signal` brings the notices and leaves one poll a second. No other
 way was found to try.
+
+## A background projection's round in two round trips
+
+That run showed what a background projection's round sends: BEGIN with the
+read of its events, then each statement of its handlers as a round trip of
+its own, the checkpoint as another, and COMMIT as another. An inline
+callback's statements already travel with COMMIT. A round's now do too: what
+its handlers give `Exec` is kept and sent with the checkpoint and COMMIT, so
+a round is two round trips whatever it executes
+(`TestAdvanceSendsBeginWithItsRead`, four and six database calls before for
+a round that writes one row for an event). A statement that fails fails the
+round when it is sent, and a read through the round's `Tx` sends what was
+kept before it (`TestAProjectionRoundsStatementsAreSentWithItsCheckpoint`).
+The engine stops a projection on the event whose handler failed, and a
+statement that fails with COMMIT belongs to no handler's `Exec`: the first
+build of this retried such a round for ever. A round whose kept statement
+PostgreSQL refuses is therefore run once more with each statement sent as
+it is executed, and stops on its event as before
+(`TestBackgroundProjectionStopsOnTheEventWhoseStatementFails`).
+
+The build before against this one in pairs, ms:
+
+| Benchmark | Before | After | Difference, 95% interval | Faster in |
+| --- | --- | --- | --- | --- |
+| `BenchmarkCatchUp/projection`, for each event of 20,000 | 0.339 | 0.058 | -0.285, -0.319 to -0.251 | 10 of 10 |
+| `BenchmarkExecuteAndAwait`, a command and the wait for its projection | 3.005 | 2.165 | -0.867, -1.156 to -0.577 | 12 of 12 |
+
+A projection that writes a row for an event passes stored events six times
+as fast, and a command whose caller waits for the projection answers a
+quarter sooner. `mise run crash` passed. The EC example has no background
+projection. With its sales projection made one for a minute, as above, the
+analytics database committed 1,716 rounds for 2,148 commands where it had
+committed 1,261 for 2,246: rounds that end sooner take fewer events each.
+That is one minute of each.

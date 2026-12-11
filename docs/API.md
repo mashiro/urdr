@@ -532,6 +532,16 @@ urdr.On(ledger, accounts, func(ctx context.Context, tx store.Tx, e urdr.Envelope
   function, every statement is sent as it is executed. A handler can run
   more than once for an event, and for a command that is then refused: do
   nothing in it but through `tx`.
+- A background projection's round is two round trips whatever its handlers
+  execute: one that begins its transaction and reads its events, and one
+  that sends what the handlers gave `tx.Exec` with the round's checkpoint
+  and COMMIT. `Exec` returns nil there too. A statement PostgreSQL
+  refuses fails the round once it is sent, and the round is run once more
+  with every statement sent as it is executed, so that the failure is
+  returned by the `Exec` of the event it belongs to and the projection stops
+  on that event: a handler runs twice for such a round. A read through `tx`
+  sends the statements before it first; after `postgres.Tx(tx)` every
+  statement is sent as it is executed.
 - To use native `pgx/v5` APIs (`CopyFrom`, `SendBatch`, `pgx.CollectRows`),
   unwrap `postgres.Pool(app.Store())` for queries or `postgres.Tx(tx)`
   inside projection callbacks.
