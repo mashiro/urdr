@@ -169,7 +169,7 @@ func TestAdvanceShardBoundsDatabaseCallsAndRollsBack(t *testing.T) {
 	shards := []int16{more[0].Shard, recs[0].Shard}
 	calls.calls.Store(0)
 	calls.statements.Store(0)
-	n, err = s.AdvanceShards(ctx, "totals", shards, 10, false, func(_ context.Context, _ store.Tx, got []store.Record, _ *store.ProjectionVersion) error {
+	n, _, err = s.AdvanceShards(ctx, "totals", shards, 10, false, func(_ context.Context, _ store.Tx, got []store.Record, _ *store.ProjectionVersion) error {
 		if len(got) != 1 || got[0].Key() != more[0].Key() {
 			t.Fatalf("mixed checkpoints replayed or skipped records: %+v", got)
 		}
@@ -185,7 +185,7 @@ func TestAdvanceShardBoundsDatabaseCallsAndRollsBack(t *testing.T) {
 	if got := calls.statements.Load(); got > 5 {
 		t.Errorf("batch advance used %d SQL statements, want at most 5 excluding application writes", got)
 	}
-	n, err = s.AdvanceShards(ctx, "totals", shards, 10, false, func(context.Context, store.Tx, []store.Record, *store.ProjectionVersion) error {
+	n, _, err = s.AdvanceShards(ctx, "totals", shards, 10, false, func(context.Context, store.Tx, []store.Record, *store.ProjectionVersion) error {
 		t.Fatal("batch replayed committed events")
 		return nil
 	})
@@ -489,7 +489,7 @@ func TestProjectionDoesNotPredicateLockOtherCheckpoints(t *testing.T) {
 			}
 			var n int
 			if multi {
-				n, err = s.AdvanceShards(ctx, "totals", shards, 10, false, apply)
+				n, _, err = s.AdvanceShards(ctx, "totals", shards, 10, false, apply)
 			} else {
 				n, err = s.AdvanceShard(ctx, "totals", shards[0], 10, false, apply)
 			}
@@ -549,7 +549,7 @@ func TestEmptyProjectionDoesNotRewriteCheckpoints(t *testing.T) {
 	if n, err := s.AdvanceShard(ctx, "empty", 0, 10, false, apply); err != nil || n != 0 {
 		t.Fatalf("empty advance=%d,%v", n, err)
 	}
-	if n, err := s.AdvanceShards(ctx, "empty", []int16{0, 1}, 10, false, apply); err != nil || n != 0 {
+	if n, more, err := s.AdvanceShards(ctx, "empty", []int16{0, 1}, 10, false, apply); err != nil || n != 0 || more {
 		t.Fatalf("empty multi advance=%d,%v", n, err)
 	}
 	if err := pool.QueryRow(ctx, `SELECT xmin::text FROM urdr_followers WHERE name='empty' AND shard=0`).Scan(&after); err != nil {
@@ -1205,7 +1205,7 @@ func TestAdvanceSendsBeginWithItsRead(t *testing.T) {
 		}
 		name = fmt.Sprintf("many-%v", versioned)
 		calls.calls.Store(0)
-		if n, err := s.AdvanceShards(ctx, name, []int16{0, 1, 2, 3, shards[0], shards[1], shards[2]}, 100, versioned, apply); err != nil || n != 3 {
+		if n, _, err := s.AdvanceShards(ctx, name, []int16{0, 1, 2, 3, shards[0], shards[1], shards[2]}, 100, versioned, apply); err != nil || n != 3 {
 			t.Fatalf("AdvanceShards = %d, %v; want 3 events applied", n, err)
 		}
 		if n := calls.calls.Load(); n != 3 {

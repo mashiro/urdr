@@ -18,7 +18,7 @@ type projectBatches struct {
 	wg      sync.WaitGroup
 	pending []projectRequest
 	running bool
-	advance func(context.Context, []int16, store.AdvanceFunc) (int, error)
+	advance func(context.Context, []int16, store.AdvanceFunc) (int, bool, error)
 	apply   store.AdvanceFunc
 }
 
@@ -28,13 +28,14 @@ type projectRequest struct {
 	result chan projectResult
 }
 type projectResult struct {
-	n   int
-	err error
+	n    int
+	more bool
+	err  error
 }
 
-func (b *projectBatches) submit(ctx context.Context, shards []int16) (int, error) {
+func (b *projectBatches) submit(ctx context.Context, shards []int16) (int, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	r := projectRequest{ctx: ctx, shards: slices.Clone(shards), result: make(chan projectResult, 1)}
 	b.mu.Lock()
@@ -46,9 +47,9 @@ func (b *projectBatches) submit(ctx context.Context, shards []int16) (int, error
 	b.mu.Unlock()
 	select {
 	case result := <-r.result:
-		return result.n, result.err
+		return result.n, result.more, result.err
 	case <-ctx.Done():
-		return 0, ctx.Err()
+		return 0, false, ctx.Err()
 	}
 }
 
@@ -94,7 +95,7 @@ func (b *projectBatches) run() {
 			stops = append(stops, context.AfterFunc(r.ctx, cancel))
 		}
 		counts := make(map[int16]int, len(shards))
-		n, err := b.advance(ctx, shards, func(ctx context.Context, tx store.Tx, records []store.Record, version *store.ProjectionVersion) error {
+		n, more, err := b.advance(ctx, shards, func(ctx context.Context, tx store.Tx, records []store.Record, version *store.ProjectionVersion) error {
 			clear(counts)
 			for _, r := range records {
 				counts[r.Shard]++
@@ -126,7 +127,9 @@ func (b *projectBatches) run() {
 		}
 		cancel()
 		for _, r := range active {
-			result := projectResult{err: err}
+			// more is of all the batch's shards: a request whose own shards
+			// had no more may be told of some, and looks once again.
+			result := projectResult{more: more, err: err}
 			if err == nil {
 				for _, sh := range r.shards {
 					result.n += counts[sh]

@@ -62,7 +62,7 @@ func ShardGroups(total, n int) [][]int16 {
 func (e *Engine) Project(ctx context.Context, name string, workers int, versioned bool,
 	apply store.AdvanceFunc, stop, setErr func(store.EventKey, error), onCaughtUp func(context.Context)) {
 	groups := ShardGroups(e.Store.Shards(), workers)
-	batches := &projectBatches{apply: apply, advance: func(ctx context.Context, shards []int16, apply store.AdvanceFunc) (int, error) {
+	batches := &projectBatches{apply: apply, advance: func(ctx context.Context, shards []int16, apply store.AdvanceFunc) (int, bool, error) {
 		return e.advanceShards(ctx, name, shards, BatchSize, versioned, apply)
 	}}
 	members, leave := e.joinWorkers(ctx, "urdr:proj:"+name, len(groups))
@@ -165,14 +165,16 @@ func (e *Engine) projectLoop(ctx context.Context, name string, shards []int16, v
 	apply store.AdvanceFunc, batches *projectBatches, stop, setErr func(store.EventKey, error), onCaughtUp func(context.Context),
 	stoppedShards map[int16]bool, backoffs map[int16]time.Duration, clearStopped func(context.Context)) time.Duration {
 	w := waiter{e: e}
+	lag := newLag(e, name, shards)
 	for ctx.Err() == nil {
-		woken, _ := e.wake.waitGen()
-		resumed := e.resumed.wait()
+		woken, _ := e.lagged.waitGen()
+		resumedNow, resumeGen := e.resumed.waitGen()
+		resumed := resumedNow.done
 
 		// Clear locally-stopped flags if resumed externally.
 		clearStopped(ctx)
 
-		behind, err := e.progress.behind(ctx, name, shards, e.Store.FollowerPositions)
+		behind, err := lag.behind(ctx, resumeGen)
 		if err != nil {
 			if ctx.Err() != nil {
 				return 0
@@ -189,7 +191,7 @@ func (e *Engine) projectLoop(ctx context.Context, name string, shards []int16, v
 		behind = slices.DeleteFunc(behind, func(sh int16) bool { return stoppedShards[sh] })
 		var batchFailure *ApplyError
 		if len(behind) > 0 {
-			n, err := batches.submit(ctx, behind)
+			n, more, err := batches.submit(ctx, behind)
 			if ctx.Err() != nil {
 				return 0
 			}
@@ -197,9 +199,12 @@ func (e *Engine) projectLoop(ctx context.Context, name string, shards []int16, v
 				for _, sh := range behind {
 					delete(backoffs, sh)
 					setErr(store.EventKey{Shard: sh}, nil)
+					if !more {
+						lag.caught(sh)
+					}
 				}
 				didWork = n > 0
-				hadMore = n > 0
+				hadMore = more
 				behind = nil
 			} else {
 				var failure ApplyError
@@ -230,9 +235,11 @@ func (e *Engine) projectLoop(ctx context.Context, name string, shards []int16, v
 				setErr(store.EventKey{Shard: sh}, nil)
 				if n > 0 {
 					didWork = true
-					if n == BatchSize {
-						hadMore = true
-					}
+				}
+				if n == BatchSize {
+					hadMore = true
+				} else {
+					lag.caught(sh)
 				}
 				continue
 			}
@@ -310,7 +317,7 @@ func (e *Engine) projectLoop(ctx context.Context, name string, shards []int16, v
 
 // advanceShards tracks each shard's local completion only after the entire
 // transaction commits. Retried and failed attempts never satisfy Await.
-func (e *Engine) advanceShards(ctx context.Context, name string, shards []int16, limit int, versioned bool, apply store.AdvanceFunc) (int, error) {
+func (e *Engine) advanceShards(ctx context.Context, name string, shards []int16, limit int, versioned bool, apply store.AdvanceFunc) (int, bool, error) {
 	var rounds []*round
 	recorded := false
 	end := func(ok bool) {
@@ -320,7 +327,7 @@ func (e *Engine) advanceShards(ctx context.Context, name string, shards []int16,
 		rounds = nil
 	}
 	defer func() { end(recorded) }()
-	n, err := e.Store.AdvanceShards(ctx, name, shards, limit, versioned, func(ctx context.Context, tx store.Tx, records []store.Record, v *store.ProjectionVersion) error {
+	n, more, err := e.Store.AdvanceShards(ctx, name, shards, limit, versioned, func(ctx context.Context, tx store.Tx, records []store.Record, v *store.ProjectionVersion) error {
 		end(false)
 		for start := 0; start < len(records); {
 			stop := start + 1
@@ -333,7 +340,7 @@ func (e *Engine) advanceShards(ctx context.Context, name string, shards []int16,
 		return apply(ctx, tx, records, v)
 	})
 	recorded = err == nil && n > 0
-	return n, err
+	return n, more, err
 }
 
 func (e *Engine) advanceShard(ctx context.Context, name string, shard int16, limit int, versioned bool, apply store.AdvanceFunc) (int, error) {
@@ -483,17 +490,7 @@ func (e *Engine) runReactGroup(ctx context.Context, members *membership, group i
 func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, limit int,
 	react store.ReactFunc, setErr func(store.EventKey, error) (paused bool), backoffs map[int16]time.Duration) {
 	w := waiter{e: e}
-	// caughtUp is the head each shard had when the reactor was last found
-	// to have nothing left on it. read tells that the reactor has read its
-	// positions since it took the shards; unread and resumes, how many
-	// notices had found no heads seen then and how often a failure had been
-	// forgotten, a reactor paused or an event skipped. The reactor reads
-	// its positions again after any of those. A pause is why it must: one
-	// that falls between the two reads of a round leaves the round without
-	// events and without an error, and the shard would count as caught up
-	// at a head whose events the reactor never read.
-	caughtUp := map[int16]uint64{}
-	read, unread, resumes := false, uint64(0), uint64(0)
+	lag := newLag(e, reactor, shards)
 	for ctx.Err() == nil {
 		woken, _ := e.lagged.waitGen()
 		resumedNow, resumeGen := e.resumed.waitGen()
@@ -502,38 +499,16 @@ func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, 
 		// Whether the reactor is paused is not asked here: a round on a
 		// shard that is behind tells, and a paused reactor that is behind
 		// on none has nothing to hold back.
-		//
-		// The heads are taken before anything is read: a round reads at
-		// least the events they tell of.
-		at, failed := e.heads.at(shards)
-		var behind []int16
-		if read && failed == unread && resumeGen == resumes && e.listening.Load() {
-			for _, sh := range shards {
-				if at[sh] > caughtUp[sh] {
-					behind = append(behind, sh)
-				}
+		behind, err := lag.behind(ctx, resumeGen)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
 			}
-		} else {
-			// Its positions say where it is; the heads the process knows
-			// may be behind what other processes appended.
-			var err error
-			behind, err = e.progress.behind(ctx, reactor, shards, e.Store.FollowerPositions)
-			if err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				slog.WarnContext(ctx, "urdr: checking reactor behind shards failed; retrying", "reactor", reactor, "err", err)
-				if !Sleep(ctx, retryDelay) {
-					return
-				}
-				continue
+			slog.WarnContext(ctx, "urdr: checking reactor behind shards failed; retrying", "reactor", reactor, "err", err)
+			if !Sleep(ctx, retryDelay) {
+				return
 			}
-			for _, sh := range shards {
-				if !slices.Contains(behind, sh) {
-					caughtUp[sh] = max(caughtUp[sh], at[sh])
-				}
-			}
-			read, unread, resumes = true, failed, resumeGen
+			continue
 		}
 
 		didWork := false
@@ -562,7 +537,7 @@ func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, 
 					}
 				}
 				if n < limit && done == n {
-					caughtUp[sh] = max(caughtUp[sh], at[sh])
+					lag.caught(sh)
 				}
 				continue
 			}

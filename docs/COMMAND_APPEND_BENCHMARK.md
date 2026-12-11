@@ -1129,6 +1129,19 @@ and in one after:
 | all heads | 0 | 10,032 |
 
 The simulator's customers sent more commands in the second run. A process
-with a reactor reads all heads for each notice of events, its own appends'
-among them.
+with a reactor read all heads for each notice of events there, its own
+appends' among them: 10,032 reads. The store's poll for its notices reads
+the database every 100 ms as it is; it now returns every shard's head, a
+notice a Signal brings is told after one such read, and the process takes
+the heads from the store. A run with that: 11,244 command batches, 271,028
+statements, 24.1 for each command batch, no read of all heads, the
+reactors' positions read 52 times, and the poll 9,878 times where it was
+9,689.
 
+A background projection or view asked for its positions the same way, each
+time the process was woken and again after each batch: 42 times for 20
+events of its process in a test. It now finds its lag as a reactor does,
+and reads its positions for none of the 20, nor for 20 events of another
+process. `AdvanceShards` tells whether its shards may have events left, so
+that a batch which took all of them needs no second look. The example
+shop's views are all inline, so its runs do not show this.

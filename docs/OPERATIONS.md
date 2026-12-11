@@ -358,6 +358,13 @@ failure was forgotten or a reactor paused or resumed, and while the process
 is not listening for notices. It does not read which reactors are paused
 before a round: the round reads that with its events.
 
+A background projection or view finds the shards it is behind on the same
+way. It reads its positions when it takes its shards, when the store has
+seen no heads, after a reset or rebuild, a forgotten failure or a skipped
+event, and while the process is not listening; otherwise a batch that took
+every event of its shards leaves them caught up at the heads known before
+it.
+
 A reaction's timer change is one statement that reads nothing: an upsert of
 the timer's row in `urdr_timers`, which a change older than the row's does
 not pass, and with it an upsert of the timer's one row in `urdr_schedule`
