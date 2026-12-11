@@ -1449,6 +1449,20 @@ The statements of a command are one round trip. Each sets what the next
 ones are gated by (the claim of the command's id, the validation of its
 streams), and a setting made by a statement gates only those after it, so
 they are not one statement; a statement in a round trip is about 0.003 ms.
+What fewer statements could gain at the most was measured by leaving two of
+them out altogether, in a build for the measurement: the read of an outcome
+recorded under the command's id, and the guard that fails a refused command.
+`BenchmarkExecute/existing-stream`, six runs of three seconds each, taken in
+turn:
+
+| A command's batch | Median | Fastest | Slowest |
+| --- | --- | --- | --- |
+| as it is, five statements beside the settings | 0.888 ms | 0.726 ms | 0.997 ms |
+| without the two | 0.924 ms | 0.750 ms | 1.104 ms |
+
+The runs of the two overlap from end to end: leaving the statements out,
+which folding them into others cannot beat, gains nothing this benchmark
+can see.
 
 A notice from PostgreSQL in place of the poll was measured with `pgbench`
 on a quiet database: a `SELECT pg_notify(...)` took 0.022 to 0.023 ms where
