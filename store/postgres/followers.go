@@ -1366,8 +1366,9 @@ func (s *Store) Reset(ctx context.Context, projection string, tables []string, r
 	defer func() { _ = lease.Release(context.Background()) }()
 
 	err = runApplied(func(sent bool) error {
-		return s.runTx(ctx, func(tx pgx.Tx) error {
+		return s.runVersionedTx(ctx, projection, func(tx pgx.Tx, recorded readVersion) error {
 			kept := &inlineTx{pgxTx: pgxTx{tx: tx}, ctx: ctx, direct: sent, scripts: true}
+			kept.versions = map[string]readVersion{projection: recorded}
 			if err := kept.applied(func() error { return dropped(ctx, kept, tables, reset) }); err != nil {
 				return err
 			}
@@ -1376,7 +1377,10 @@ func (s *Store) Reset(ctx context.Context, projection string, tables []string, r
 					return keptFailure{err}
 				}
 			}
-			return kept.sent(ctx)
+			if err := kept.sendScript(ctx); err != nil {
+				return keptFailure{err}
+			}
+			return commitKept(ctx, tx, kept)
 		})
 	})
 	if err != nil {
@@ -1409,7 +1413,7 @@ func (s *Store) Replay(ctx context.Context, projection string, types, tables []s
 	defer func() { _ = lease.Release(context.Background()) }()
 
 	return runApplied(func(sent bool) error {
-		return s.runTx(ctx, func(tx pgx.Tx) error {
+		return s.runVersionedTx(ctx, projection, func(tx pgx.Tx, recorded readVersion) error {
 			typeSet := map[string]struct{}{}
 			for _, t := range types {
 				typeSet[t] = struct{}{}
@@ -1417,6 +1421,7 @@ func (s *Store) Replay(ctx context.Context, projection string, types, tables []s
 			// The reset's statements without arguments, a schema among them,
 			// are one query; the others go with the read below.
 			first := &inlineTx{pgxTx: pgxTx{tx: tx}, ctx: ctx, direct: sent, scripts: true}
+			first.versions = map[string]readVersion{projection: recorded}
 			if err := first.applied(func() error { return dropped(ctx, first, tables, reset) }); err != nil {
 				return err
 			}
@@ -1480,10 +1485,48 @@ func (s *Store) Replay(ctx context.Context, projection string, types, tables []s
 					}
 				}
 			}
-			return kept.sent(ctx)
+			// What the last events' handlers executed goes with COMMIT.
+			return commitKept(ctx, tx, kept)
 		})
 	})
 }
+
+// runVersionedTx runs fn in a SERIALIZABLE transaction whose BEGIN travels
+// with the read of projection's version: a reset that asks for the version,
+// to decide whether to build, costs no call.
+func (s *Store) runVersionedTx(ctx context.Context, projection string, fn func(tx pgx.Tx, recorded readVersion) error) error {
+	var recorded readVersion
+	return s.runBegunTx(ctx, func(batch *pgx.Batch) {
+		batch.Queue(projectionVersionSQL, projection)
+	}, func(br pgx.BatchResults, _ int) error {
+		recorded = readVersion{}
+		err := br.QueryRow().Scan(&recorded.version.Version, &recorded.version.Digest)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		recorded.found = err == nil
+		return err
+	}, func(tx pgx.Tx) error { return fn(tx, recorded) })
+}
+
+// commitKept sends the statements kept keeps with the transaction's COMMIT.
+// A statement that fails is a keptFailure.
+func commitKept(ctx context.Context, tx pgx.Tx, kept *inlineTx) error {
+	return tx.(*begunTx).commitWith(ctx, kept.take(), func(br pgx.BatchResults, statements []*pgx.QueuedQuery) error {
+		if err := readKept(br, statements); err != nil {
+			return keptFailure{err}
+		}
+		return nil
+	})
+}
+
+// readVersion is a projection's version as a transaction read it.
+type readVersion struct {
+	version store.ProjectionVersion
+	found   bool
+}
+
+const projectionVersionSQL = `SELECT version, digest FROM urdr_projection_versions WHERE name = $1`
 
 // replayEvents is how many events a replay reads and applies at a time.
 const replayEvents = 200
@@ -1520,11 +1563,15 @@ func replayed(ctx context.Context, kept *inlineTx, shard int16, afterSeq int64) 
 
 // ProjectionVersion returns the stored version for projection inside tx.
 func (s *Store) ProjectionVersion(ctx context.Context, tx store.Tx, projection string) (store.ProjectionVersion, bool, error) {
+	// A replay's transaction read the version as it began.
+	if kept, ok := tx.(*inlineTx); ok {
+		if read, ok := kept.versions[projection]; ok {
+			delete(kept.versions, projection)
+			return read.version, read.found, nil
+		}
+	}
 	var v store.ProjectionVersion
-	err := tx.QueryRow(ctx,
-		`SELECT version, digest FROM urdr_projection_versions WHERE name = $1`,
-		projection,
-	).Scan(&v.Version, &v.Digest)
+	err := tx.QueryRow(ctx, projectionVersionSQL, projection).Scan(&v.Version, &v.Digest)
 	if errors.Is(err, store.ErrNoRows) {
 		return store.ProjectionVersion{}, false, nil
 	}
@@ -1556,6 +1603,10 @@ func (s *Store) ProjectionVersions(ctx context.Context, projections []string) (m
 
 // SetProjectionVersion stores the version for projection inside tx.
 func (s *Store) SetProjectionVersion(ctx context.Context, tx store.Tx, projection string, v store.ProjectionVersion) error {
+	// What the transaction read as it began is not the version from here.
+	if kept, ok := tx.(*inlineTx); ok {
+		delete(kept.versions, projection)
+	}
 	return tx.Exec(ctx, `
 		INSERT INTO urdr_projection_versions (name, version, digest)
 		VALUES ($1, $2, $3) ON CONFLICT (name) DO UPDATE SET version = EXCLUDED.version, digest = EXCLUDED.digest `,

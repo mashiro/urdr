@@ -356,9 +356,10 @@ the statements before it first. A round that finds nothing is the first batch an
 
 A rebuild is one transaction that reads the events of a shard 200 at a
 time, and only the shards that hold events. What the handlers execute for
-those events is sent in the batch of the next read, or before COMMIT for
+those events is sent in the batch of the next read, or with COMMIT for
 the last of them, and what the handler of a retried event executes in one
-batch before COMMIT. A statement PostgreSQL refuses rolls the transaction
+batch before COMMIT. The transaction's BEGIN is sent with the read of the
+projection's version. A statement PostgreSQL refuses rolls the transaction
 back, and the rebuild or retry is run once more from its start with each
 statement sent as it is executed: the error names the event, and the
 handlers before it ran twice. A round, rebuild or retry is run once more

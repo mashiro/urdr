@@ -1975,6 +1975,37 @@ for each test, took 35.2 and 42.4 s where they took 36.0 and 45.2 s without,
 within what two runs of the same code differ by, so the test databases
 are created empty as before.
 
+A fourth pass took the first build of a projection, which cost seven
+database calls on a database without events: its lease, BEGIN, the read
+of its version, its schema, its other statements with the read of the
+shards that hold events, COMMIT, and the lease given back. A replay's and
+a reset's BEGIN now travels with the read of the projection's version,
+which the reset is answered from, and COMMIT with the statements kept
+last (`TestABuildBeginsWithItsVersionAndCommitsWithItsLastStatements`:
+eight calls to six for a build with a table to drop, ten to seven with an
+event to apply). With five of a kind on a new database, `app.Migrate`
+takes 34 calls where it took 39 with inline projections and 29 where it
+took 39 with background projections: six and five for each
+(`TestMigratingANewDatabaseBuildsAProjectionInFewCalls`). Two of those
+are the lease, 0.35 to 0.5 ms for a build. A lock PostgreSQL holds for
+the transaction would take no call of its own, but the statement that
+waits for it takes the transaction's snapshot first: a `SERIALIZABLE`
+transaction that waited for `pg_advisory_xact_lock` sees none of what the
+holder committed (0 rows where a new transaction sees 1), so a build that
+waited would build again on top of the other's. The lease stays.
+
+What the schema's query costs is what PostgreSQL takes to create its
+tables. On new databases, in one loop, medians of 30 twice: 22 tables of
+one `INT8` column take 2.2 and 2.6 ms, with a primary key 5.0 and 5.2 ms,
+with a `TEXT` key (which adds a TOAST table and its index to each) 7.9
+and 8.4 ms, with eight more indexes 8.5 and 9.1 ms, and urdr's schema
+11.9 and 12.7 ms: its 22 tables and their indexes, and beyond those its
+columns, their defaults and its keys of several columns. Leaving the six
+statements that bring an older database up to date out of a new
+database's query changes nothing that can be measured: 13.0, 13.7 and
+14.0 ms for the migration against 13.2 and 14.2 ms (medians of 40), so
+they are sent as before.
+
 The first build of a projection by `Migrate` and the rebuild of a view go
 through the same replay, and
 `TestAFirstBuildAndAViewsRebuildSendTheirStatementsWithTheirReads` holds
