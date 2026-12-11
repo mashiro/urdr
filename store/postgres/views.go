@@ -78,8 +78,20 @@ func (s *Store) EnsureView(ctx context.Context, spec store.ViewSpec) error {
 		col := indexColName(idx.Name)
 		ddl = append(ddl, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s_%s ON %s (%s, key)", tbl, col, tbl, col))
 	}
+	// The view's version travels with them when its name can be quoted
+	// whatever the server's settings for strings: between dollar signs,
+	// when it has none.
+	const quote = "$v$"
+	record := !strings.Contains(spec.Name, "$")
+	if record {
+		ddl = append(ddl, fmt.Sprintf(`INSERT INTO urdr_views (name, active_version, updated_at)
+			VALUES (%s%s%s, %d, now()) ON CONFLICT (name) DO NOTHING`, quote, spec.Name, quote, spec.Version))
+	}
 	if err := s.execDDL(ctx, ddl...); err != nil {
 		return fmt.Errorf("postgres: ensure view %s v%d: %w", spec.Name, spec.Version, err)
+	}
+	if record {
+		return nil
 	}
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO urdr_views (name, active_version, updated_at)

@@ -1348,28 +1348,38 @@ func (s *Store) Reset(ctx context.Context, projection string, tables []string, r
 	}
 	defer func() { _ = lease.Release(context.Background()) }()
 
-	err = s.runTx(ctx, func(tx pgx.Tx) error {
-		for i := len(tables) - 1; i >= 0; i-- {
-			if _, err := tx.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", tables[i])); err != nil {
+	err = runApplied(func(sent bool) error {
+		return s.runTx(ctx, func(tx pgx.Tx) error {
+			kept := &inlineTx{pgxTx: pgxTx{tx: tx}, ctx: ctx, direct: sent, scripts: true}
+			if err := kept.applied(func() error { return dropped(ctx, kept, tables, reset) }); err != nil {
 				return err
 			}
-		}
-		if reset != nil {
-			if err := reset(ctx, &pgxTx{tx: tx}); err != nil {
-				return err
+			for _, table := range []string{"urdr_followers", "urdr_failures", "urdr_skipped"} {
+				if err := kept.Exec(ctx, `DELETE FROM `+table+` WHERE name = $1`, projection); err != nil {
+					return keptFailure{err}
+				}
 			}
-		}
-		var forget pgx.Batch
-		for _, table := range []string{"urdr_followers", "urdr_failures", "urdr_skipped"} {
-			forget.Queue(`DELETE FROM `+table+` WHERE name = $1`, projection)
-		}
-		return tx.SendBatch(ctx, &forget).Close()
+			return kept.sent(ctx)
+		})
 	})
 	if err != nil {
 		return err
 	}
 	s.announce(coord.NoticeResumed)
 	return nil
+}
+
+// dropped drops tables, the last first, and runs reset if there is one.
+func dropped(ctx context.Context, tx store.Tx, tables []string, reset func(context.Context, store.Tx) error) error {
+	for i := len(tables) - 1; i >= 0; i-- {
+		if err := tx.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", tables[i])); err != nil {
+			return err
+		}
+	}
+	if reset == nil {
+		return nil
+	}
+	return reset(ctx, tx)
 }
 
 // Replay runs reset and applies all existing events of types in batches.
@@ -1383,36 +1393,45 @@ func (s *Store) Replay(ctx context.Context, projection string, types, tables []s
 
 	return runApplied(func(sent bool) error {
 		return s.runTx(ctx, func(tx pgx.Tx) error {
-			for i := len(tables) - 1; i >= 0; i-- {
-				if _, err := tx.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", tables[i])); err != nil {
-					return err
-				}
-			}
 			typeSet := map[string]struct{}{}
 			for _, t := range types {
 				typeSet[t] = struct{}{}
 			}
-			// Sent as it is executed: a schema is several statements in one
-			// Exec, which a batch does not take.
-			if reset != nil {
-				if err := reset(ctx, &pgxTx{tx: tx}); err != nil {
-					return err
-				}
+			// The reset's statements without arguments, a schema among them,
+			// are one query; the others go with the read below.
+			first := &inlineTx{pgxTx: pgxTx{tx: tx}, ctx: ctx, direct: sent, scripts: true}
+			if err := first.applied(func() error { return dropped(ctx, first, tables, reset) }); err != nil {
+				return err
 			}
-			kept := &inlineTx{pgxTx: pgxTx{tx: tx}, ctx: ctx, direct: sent}
+			if err := first.sendScript(ctx); err != nil {
+				return keptFailure{err}
+			}
 			// The shards that hold events: a read of each of the others would
 			// find nothing.
-			rows, err := tx.Query(ctx, `
+			batch := first.take()
+			statements := batch.Len()
+			batch.Queue(`
 				SELECT n::INT2 FROM generate_series(0, $1::INT4) AS n
 				WHERE EXISTS (SELECT 1 FROM urdr_events WHERE shard = n::INT2)
 				ORDER BY n`, s.shards-1)
+			br := tx.SendBatch(ctx, batch)
+			if err := readKept(br, batch.QueuedQueries[:statements]); err != nil {
+				_ = br.Close()
+				return keptFailure{err}
+			}
+			rows, err := br.Query()
 			if err != nil {
+				_ = br.Close()
 				return err
 			}
 			shards, err := pgx.CollectRows(rows, pgx.RowTo[int16])
+			if cerr := br.Close(); err == nil {
+				err = cerr
+			}
 			if err != nil {
 				return err
 			}
+			kept := &inlineTx{pgxTx: pgxTx{tx: tx}, ctx: ctx, direct: sent}
 			for _, sh := range shards {
 				var afterSeq int64
 				for {

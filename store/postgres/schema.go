@@ -298,7 +298,7 @@ func (s *Store) isMigrated(ctx context.Context) (bool, error) {
 // the others that do: they are one query, which PostgreSQL runs in order as
 // a transaction, in one round trip. The statements take no arguments.
 func (s *Store) execDDL(ctx context.Context, statements ...string) error {
-	_, err := s.pool.Exec(ctx, "SELECT pg_advisory_xact_lock(1970431090);\n"+strings.Join(statements, ";\n"))
+	_, err := s.pool.Exec(ctx, "SELECT pg_advisory_xact_lock(1970431090)"+statementsApart+strings.Join(statements, statementsApart))
 	return err
 }
 
