@@ -1935,7 +1935,11 @@ waited for another's; now it takes none
 (`TestEnsuringAViewIsOneDatabaseCall` ensures a view a transaction is
 writing). An index added without a new version is still missing, so its
 statement is sent and fails on the column the table does not have, in an
-error that names the view. `Run` seeds the reactors it runs in one call,
+error that names the view. A view whose version is behind is read once
+more before it is rebuilt, since the one read is older by then: a process
+that started with another does not rebuild what the other has
+(`TestAViewAnotherProcessRebuiltIsNotRebuiltAgain`). `Run` seeds the
+reactors it runs in one call,
 in one `urdr.seed` span with the reactors' names, where each reactor
 seeded itself (`TestRunSeedsTheReactorsItRunsTogether`). What a database
 starts with (its number of shards, the schema's version, its identity and

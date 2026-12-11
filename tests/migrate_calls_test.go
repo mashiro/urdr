@@ -3,6 +3,7 @@ package urdr_test
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -177,5 +178,59 @@ func TestRunSeedsTheReactorsItRunsTogether(t *testing.T) {
 	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil || !slices.Equal(names, []string{"maila", "mailc"}) {
 		t.Errorf("the reactors with positions = %v, %v; want those Run runs", names, err)
+	}
+}
+
+// staleViews is a store whose EnsureViews answers with the active versions
+// it is given: what a process read before another activated a version.
+type staleViews struct {
+	store.Store
+	active map[string]int64
+}
+
+func (s staleViews) EnsureViews(context.Context, []store.ViewSpec) (map[string]int64, error) {
+	return s.active, nil
+}
+
+// A process that read a view's active version when it started, and comes to
+// the view after another process rebuilt it, does not rebuild it again.
+func TestAViewAnotherProcessRebuiltIsNotRebuiltAgain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	calls := &dbCalls{}
+	_, open := testStore(t, func(cfg *pgxpool.Config) { cfg.ConnConfig.Tracer = calls })
+	build := func(s store.Store, version int) *urdr.App {
+		app := urdr.New(s)
+		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+		urdr.NewStreamView(app, accounts, "summary", projectAccountView, urdr.WithViewVersion[*testv1.AccountView](version))
+		return app
+	}
+	for _, version := range []int{1, 2} {
+		if err := build(open(), version).Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The rebuild of the second version, for what a rebuild costs.
+	rebuilt := calls.n.Load()
+	calls.n.Store(0)
+	late := build(staleViews{Store: open(), active: map[string]int64{"summary": 1}}, 2)
+	calls.n.Store(0)
+	if err := late.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The database found migrated, and the view's version read again.
+	if n := calls.n.Load(); n > 2 {
+		t.Errorf("migrating with an old read of the view's version used %d database calls, want at most 2 (both migrations before used %d)", n, rebuilt)
+	}
+	// A version the application is behind is refused there too.
+	if err := build(staleViews{Store: open(), active: map[string]int64{"summary": 1}}, 2).Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := build(open(), 3).Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	err := build(staleViews{Store: open(), active: map[string]int64{"summary": 1}}, 2).Migrate(ctx)
+	if err == nil || !strings.Contains(err.Error(), "database is at version 3, application is at 2") {
+		t.Fatalf("migrating behind the database's version = %v", err)
 	}
 }

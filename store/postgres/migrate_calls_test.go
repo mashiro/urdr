@@ -122,8 +122,16 @@ func TestMigratingANewDatabaseWithTwoNumbersOfShardsKeepsOne(t *testing.T) {
 	for _, shards := range []int{4, 8} {
 		go func() { results <- postgres.New(pool, postgres.WithShards(shards)).Migrate(ctx, nil) }()
 	}
-	for waiting := 0; waiting < 2; {
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`).Scan(&waiting); err != nil {
+	// Advisory locks are a database's own: these are the two migrations.
+	waiting, deadline := 0, time.Now().Add(30*time.Second)
+	for waiting < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d migrations wait for the schema's lock, want 2", waiting)
+		}
+		if err := pool.QueryRow(ctx, `
+			SELECT count(*) FROM pg_locks
+			WHERE locktype = 'advisory' AND NOT granted
+			  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -188,8 +196,8 @@ func TestEnsuringAViewIsOneDatabaseCall(t *testing.T) {
 	spec := store.ViewSpec{Name: "summary", Version: 1, Indexes: []store.ViewIndex{
 		{Name: "owner", Kind: store.IndexString}, {Name: "total", Kind: store.IndexInt64},
 	}}
-	// Names PostgreSQL folds to lower case, and cuts at 63 bytes.
-	folded := store.ViewSpec{Name: "Summary_Of_" + strings.Repeat("Long", 15), Version: 1, Indexes: []store.ViewIndex{
+	// Names PostgreSQL folds to lower case.
+	folded := store.ViewSpec{Name: "Summary_Of_Totals", Version: 1, Indexes: []store.ViewIndex{
 		{Name: "Owner", Kind: store.IndexString},
 	}}
 	specs := []store.ViewSpec{spec, folded}

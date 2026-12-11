@@ -232,6 +232,21 @@ var viewsTests = map[string]func(*env){
 				{View: "orders", Version: 3, Upserts: []store.ViewRow{{Key: "o1", Data: []byte("order")}}},
 			})
 		})
+		// Views that exist are ensured beside a transaction that has written
+		// one and not committed: a process starts while commands run.
+		e.inTx(func(ctx context.Context, tx store.Tx) error {
+			if err := e.s.ApplyViewsTx(ctx, tx, []store.ViewMutation{
+				{View: "orders", Version: 3, Upserts: []store.ViewRow{{Key: "o2", Data: []byte("order")}}},
+			}); err != nil {
+				return err
+			}
+			soon, cancel := context.WithTimeout(e.ctx, 10*time.Second)
+			defer cancel()
+			if got, err := e.s.EnsureViews(soon, specs); err != nil || got["orders"] != 3 {
+				e.Errorf("EnsureViews beside a writer of a view = %v, %v", got, err)
+			}
+			return nil
+		})
 		if data, ok, err := e.s.GetView(e.ctx, "carts", 2, "c1"); err != nil || !ok || string(data) != "cart" {
 			e.Errorf("carts v2 row = %q, %v, %v", data, ok, err)
 		}

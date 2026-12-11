@@ -422,12 +422,30 @@ func (sv *StreamView[S, E, V]) migrate(ctx context.Context, active int64, ok boo
 		return fmt.Errorf("view %s: database is at version %d, application is at %d", sv.name, active, sv.version)
 	}
 	if ok && active < sv.version {
+		if due, err := rebuildDue(ctx, sv.app, sv.name, sv.version); err != nil || !due {
+			return err
+		}
 		if err := sv.rebuild(ctx); err != nil {
 			return err
 		}
 		return sv.app.engine.Store.ActivateView(ctx, sv.name, sv.version)
 	}
 	return nil
+}
+
+// rebuildDue reports whether the view's active version is still older than
+// version. The version a process read for all its views when it started
+// can be old by the time it comes to this one: another process that
+// started with it may have rebuilt the view since.
+func rebuildDue(ctx context.Context, app *App, view string, version int64) (bool, error) {
+	active, ok, err := app.engine.Store.ActiveViewVersion(ctx, view)
+	if err != nil {
+		return false, err
+	}
+	if ok && active > version {
+		return false, fmt.Errorf("view %s: database is at version %d, application is at %d", view, active, version)
+	}
+	return !ok || active < version, nil
 }
 
 func (sv *StreamView[S, E, V]) buildMutation(id string, state S) (store.ViewMutation, error) {
@@ -746,6 +764,9 @@ func (v *View[V]) migrate(ctx context.Context, active int64, ok bool) error {
 			return nil
 		}
 		// Inline view: replay synchronously and activate.
+		if due, err := rebuildDue(ctx, v.app, v.name, v.version); err != nil || !due {
+			return err
+		}
 		if err := v.rebuild(ctx); err != nil {
 			return err
 		}
