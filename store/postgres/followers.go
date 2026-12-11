@@ -779,37 +779,47 @@ func (s *Store) RetryReaction(ctx context.Context, reactor string, key store.Eve
 				)
 				return err
 			}
-			if write != nil {
-				if err := write(ctx, &pgxTx{tx: tx}); err != nil {
-					return err
-				}
+			if write == nil {
+				return nil
 			}
-			return nil
+			// What write executes is urdr's own, and is sent together.
+			kept := &inlineTx{pgxTx: pgxTx{tx: tx}, ctx: ctx}
+			if err := kept.run(func() error { return write(ctx, kept) }); err != nil {
+				return err
+			}
+			return kept.flush(ctx)
 		})
 	})
 }
 
 // Retry forgets a skipped event for name and passes it to apply in one tx.
+// What apply executes is sent together, as a projection's round is.
 func (s *Store) Retry(ctx context.Context, name string, key store.EventKey, apply func(context.Context, store.Tx, store.Record) error) error {
-	return s.runTx(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx,
-			`DELETE FROM urdr_skipped WHERE name = $1 AND shard = $2 AND seq = $3`,
-			name, key.Shard, int64(key.Seq),
-		)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() == 0 {
-			return store.ErrNotSkipped
-		}
-		rec, err := s.eventTx(ctx, tx, key)
-		if errors.Is(err, store.ErrUnknownPosition) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		return apply(ctx, &pgxTx{tx: tx}, rec)
+	return runApplied(func(sent bool) error {
+		return s.runTx(ctx, func(tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx,
+				`DELETE FROM urdr_skipped WHERE name = $1 AND shard = $2 AND seq = $3`,
+				name, key.Shard, int64(key.Seq),
+			)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				return store.ErrNotSkipped
+			}
+			rec, err := s.eventTx(ctx, tx, key)
+			if errors.Is(err, store.ErrUnknownPosition) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			kept := &inlineTx{pgxTx: pgxTx{tx: tx}, ctx: ctx, direct: sent}
+			if err := kept.applied(func() error { return apply(ctx, kept, rec) }); err != nil {
+				return err
+			}
+			return kept.sent(ctx)
+		})
 	})
 }
 
@@ -1381,6 +1391,7 @@ func (s *Store) Reset(ctx context.Context, projection string, tables []string, r
 }
 
 // Replay runs reset and applies all existing events of types in batches.
+// What apply executes is sent with the next read of events.
 func (s *Store) Replay(ctx context.Context, projection string, types, tables []string, reset func(context.Context, store.Tx) error, apply func(context.Context, store.Tx, []store.Record) error) error {
 	lease, err := s.waitLease(ctx, "urdr:rebuild:"+projection)
 	if err != nil {
@@ -1388,61 +1399,85 @@ func (s *Store) Replay(ctx context.Context, projection string, types, tables []s
 	}
 	defer func() { _ = lease.Release(context.Background()) }()
 
-	return s.runTx(ctx, func(tx pgx.Tx) error {
-		for i := len(tables) - 1; i >= 0; i-- {
-			if _, err := tx.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", tables[i])); err != nil {
-				return err
-			}
-		}
-		if reset != nil {
-			if err := reset(ctx, &pgxTx{tx: tx}); err != nil {
-				return err
-			}
-		}
-		typeSet := map[string]struct{}{}
-		for _, t := range types {
-			typeSet[t] = struct{}{}
-		}
-		for sh := range int16(s.shards) {
-			var afterSeq int64
-			for {
-				rows, err := tx.Query(ctx, `
-					SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-					       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
-					FROM urdr_events
-					WHERE shard = $1 AND seq > $2
-					ORDER BY seq ASC
-					LIMIT 200`, sh, afterSeq)
-				if err != nil {
+	return runApplied(func(sent bool) error {
+		return s.runTx(ctx, func(tx pgx.Tx) error {
+			for i := len(tables) - 1; i >= 0; i-- {
+				if _, err := tx.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", tables[i])); err != nil {
 					return err
 				}
-				recs, err := scanRecords(rows)
-				rows.Close()
-				if err != nil {
+			}
+			typeSet := map[string]struct{}{}
+			for _, t := range types {
+				typeSet[t] = struct{}{}
+			}
+			// Sent as it is executed: a schema is several statements in one
+			// Exec, which a batch does not take.
+			if reset != nil {
+				if err := reset(ctx, &pgxTx{tx: tx}); err != nil {
 					return err
 				}
-				if len(recs) == 0 {
-					break
-				}
-				afterSeq = int64(recs[len(recs)-1].Seq)
-				filtered := recs
-				if len(typeSet) > 0 {
-					filtered = make([]store.Record, 0, len(recs))
-					for _, r := range recs {
-						if _, ok := typeSet[r.Stream.Type]; ok {
-							filtered = append(filtered, r)
+			}
+			kept := &inlineTx{pgxTx: pgxTx{tx: tx}, ctx: ctx, direct: sent}
+			for sh := range int16(s.shards) {
+				var afterSeq int64
+				for {
+					recs, err := replayed(ctx, kept, sh, afterSeq)
+					if err != nil {
+						return err
+					}
+					if len(recs) == 0 {
+						break
+					}
+					afterSeq = int64(recs[len(recs)-1].Seq)
+					filtered := recs
+					if len(typeSet) > 0 {
+						filtered = make([]store.Record, 0, len(recs))
+						for _, r := range recs {
+							if _, ok := typeSet[r.Stream.Type]; ok {
+								filtered = append(filtered, r)
+							}
+						}
+					}
+					if len(filtered) > 0 {
+						if err := kept.applied(func() error { return apply(ctx, kept, filtered) }); err != nil {
+							return err
 						}
 					}
 				}
-				if len(filtered) > 0 {
-					if err := apply(ctx, &pgxTx{tx: tx}, filtered); err != nil {
-						return err
-					}
-				}
 			}
-		}
-		return nil
+			return kept.sent(ctx)
+		})
 	})
+}
+
+// replayed reads the events of shard after afterSeq that a replay applies
+// next, and sends what the replay's handlers executed with that read.
+func replayed(ctx context.Context, kept *inlineTx, shard int16, afterSeq int64) ([]store.Record, error) {
+	batch := kept.take()
+	statements := batch.Len()
+	batch.Queue(`
+		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
+		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
+		FROM urdr_events
+		WHERE shard = $1 AND seq > $2
+		ORDER BY seq ASC
+		LIMIT 200`, shard, afterSeq)
+	br := kept.tx.SendBatch(ctx, batch)
+	if err := readKept(br, batch.QueuedQueries[:statements]); err != nil {
+		_ = br.Close()
+		return nil, keptFailure{err}
+	}
+	rows, err := br.Query()
+	if err != nil {
+		_ = br.Close()
+		return nil, err
+	}
+	recs, err := scanRecords(rows)
+	rows.Close()
+	if cerr := br.Close(); err == nil {
+		err = cerr
+	}
+	return recs, err
 }
 
 // ProjectionVersion returns the stored version for projection inside tx.
@@ -1483,10 +1518,7 @@ func (s *Store) SetProjectionVersion(ctx context.Context, tx store.Tx, projectio
 // statement as it is executed.
 func commitApplied(ctx context.Context, tx pgx.Tx, sent bool, apply func(store.Tx) error, checkpoint func(*pgx.Batch), read func(pgx.BatchResults) error) error {
 	kept := &inlineTx{pgxTx: pgxTx{tx: tx}, ctx: ctx, direct: sent}
-	if err := apply(kept); err != nil || kept.failed != nil {
-		if kept.failed != nil {
-			return keptFailure{kept.failed}
-		}
+	if err := kept.applied(func() error { return apply(kept) }); err != nil {
 		return err
 	}
 	batch := kept.take()
@@ -1502,15 +1534,36 @@ func commitApplied(ctx context.Context, tx pgx.Tx, sent bool, apply func(store.T
 // keptFailure is the failure of a statement a round kept and sent later.
 type keptFailure struct{ error }
 
+// applied runs apply, which was given t. A statement of it that was sent
+// and failed is a keptFailure, whatever apply returned.
+func (t *inlineTx) applied(apply func() error) error {
+	err := apply()
+	if t.failed != nil {
+		return keptFailure{t.failed}
+	}
+	return err
+}
+
+// sent sends the kept statements. A statement that fails is a keptFailure.
+func (t *inlineTx) sent(ctx context.Context) error {
+	if err := t.flush(ctx); err != nil {
+		return keptFailure{err}
+	}
+	return nil
+}
+
 func (f keptFailure) Unwrap() error { return f.error }
 
 // runApplied runs round, a projection's round that takes whether its
 // statements are sent as they are executed. A round whose kept statement
 // PostgreSQL refused for what it is, and not for another transaction, is run
-// once more that way: the statement then fails in the Exec of its event.
+// once more that way: the statement then fails in the Exec of its event. One
+// that was not answered, as when the connection or the context ended, is
+// not.
 func runApplied(round func(sent bool) error) error {
 	err := round(false)
-	if kept := (keptFailure{}); errors.As(err, &kept) && !isRetryableTxErr(err) {
+	var refused *pgconn.PgError
+	if kept := (keptFailure{}); errors.As(err, &kept) && errors.As(kept.error, &refused) && !isRetryableTxErr(err) {
 		return round(true)
 	}
 	return err

@@ -1373,6 +1373,45 @@ func TestACommandsClaimLeavesNoPredicateLockOnItsKeysIndex(t *testing.T) {
 // statement sent as it is executed, so that the failure is its Exec's. The
 // round leaves nothing behind and its checkpoint where it was. A read
 // through the Tx sees what the round executed before it.
+// A background view's round reads its events, prefetches the rows it folds
+// into, and sends their writes with its checkpoint and COMMIT.
+func TestAViewsRoundIsThreeDatabaseCalls(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, calls := tracedStore(t)
+	if err := s.EnsureView(ctx, store.ViewSpec{Name: "summary", Version: 1}); err != nil {
+		t.Fatal(err)
+	}
+	a := keyedAppend("1", 0, "", "added", "added", "added")
+	a.Outcome = nil
+	records, err := s.Append(ctx, a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls.calls.Store(0)
+	n, err := s.AdvanceShard(ctx, "summary", records[0].Shard, 10, false, func(ctx context.Context, tx store.Tx, records []store.Record, _ *store.ProjectionVersion) error {
+		if _, err := s.GetViewsTx(ctx, tx, "summary", 1, []string{"1"}); err != nil {
+			return err
+		}
+		for _, r := range records {
+			m := store.ViewMutation{View: "summary", Version: 1, Upserts: []store.ViewRow{{Key: r.Stream.ID, Data: r.Data}}}
+			if err := s.ApplyViewsTx(ctx, tx, []store.ViewMutation{m}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil || n != 3 {
+		t.Fatalf("the round = %d, %v; want 3 events applied", n, err)
+	}
+	if got := calls.calls.Load(); got != 3 {
+		t.Errorf("a view's round used %d database calls, want 3", got)
+	}
+	if _, ok, err := s.GetView(ctx, "summary", 1, "1"); err != nil || !ok {
+		t.Fatalf("the view's row: %v, %v", ok, err)
+	}
+}
+
 func TestAProjectionRoundsStatementsAreSentWithItsCheckpoint(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

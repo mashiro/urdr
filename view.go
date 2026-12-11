@@ -454,25 +454,50 @@ func (sv *StreamView[S, E, V]) buildMutation(id string, state S) (store.ViewMuta
 }
 
 func (sv *StreamView[S, E, V]) rebuild(ctx context.Context) error {
+	// A stream's state and the version it is at.
+	type folded struct {
+		state   S
+		version uint64
+	}
+	// The streams of the events applied last. A stream's events are replayed
+	// in order, so one whose events go on is folded on from here.
+	var before map[string]folded
 	return sv.app.engine.Store.Replay(ctx, sv.name, []string{sv.stream.typ}, nil,
 		func(ctx context.Context, tx store.Tx) error {
+			before = nil
 			return sv.app.engine.Store.ResetView(ctx, tx, sv.name, sv.version)
 		},
 		func(ctx context.Context, tx store.Tx, records []store.Record) error {
-			// Fold unique streams encountered in this batch from the full stream
-			// state? Replay reads events in order per shard, so group by stream.
-			seen := map[string]struct{}{}
-			var muts []store.ViewMutation
+			streams := make(map[string]folded)
+			var ids []string
 			for _, r := range records {
-				if _, ok := seen[r.Stream.ID]; ok {
-					continue
+				id := r.Stream.ID
+				at, ok := streams[id]
+				if !ok {
+					ids = append(ids, id)
+					at = before[id]
 				}
-				seen[r.Stream.ID] = struct{}{}
-				state, _, err := sv.stream.fold(ctx, r.Stream.ID, 0)
-				if err != nil {
-					return err
+				if r.Version > at.version+1 {
+					// The events before this one are not at hand.
+					state, version, err := sv.stream.fold(ctx, id, 0)
+					if err != nil {
+						return err
+					}
+					at = folded{state, version}
 				}
-				m, err := sv.buildMutation(r.Stream.ID, state)
+				if r.Version == at.version+1 {
+					e, err := sv.stream.decode(r)
+					if err != nil {
+						return err
+					}
+					at = folded{at.state.Apply(e), r.Version}
+				}
+				streams[id] = at
+			}
+			before = streams
+			muts := make([]store.ViewMutation, 0, len(ids))
+			for _, id := range ids {
+				m, err := sv.buildMutation(id, streams[id].state)
 				if err != nil {
 					return err
 				}

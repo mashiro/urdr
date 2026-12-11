@@ -1796,3 +1796,56 @@ projection. With its sales projection made one for a minute, as above, the
 analytics database committed 1,716 rounds for 2,148 commands where it had
 committed 1,261 for 2,246: rounds that end sooner take fewer events each.
 That is one minute of each.
+
+### A rebuild and a retry
+
+A rebuild (`Rebuild`, and the first build of an inline projection by
+`Migrate`) read 200 events and then sent each statement of their handlers
+as a round trip of its own; the retry of a skipped event did the same for
+its one event. A rebuild's statements now travel with its next read of
+events, and a retry's in one batch before COMMIT
+(`TestAReplaysStatementsAreSentWithItsNextRead`,
+`TestARetriedEventsStatementsAreSentTogether`). One whose statement
+PostgreSQL refuses is run once more from its start with each statement sent
+as it is executed, so that the error still names the event.
+
+`BenchmarkCatchUp/rebuild` rebuilds an inline projection that writes a row
+for each of 5,000 events. The build before against this one, alternating,
+ms for each event:
+
+| | Before | After |
+| --- | --- | --- |
+| Six runs each | 0.186 to 0.207 | 0.011 to 0.018 |
+| Mean | 0.198 | 0.015 |
+
+A rebuild of such a projection is thirteen times as fast. One that fails
+runs its handlers again from the first event. A background view's round
+kept its writes already and is three round trips, the third being the
+prefetch of the rows it folds into (`TestAViewsRoundIsThreeDatabaseCalls`).
+
+A stream view's rebuild read each stream of a batch of events from the
+database to fold it, a round trip for each stream. It now folds the events
+the rebuild replays: a stream's events arrive in order, so its state is
+folded from the first of them, and on from the batch before. Only a stream
+whose events are further apart is read
+(`TestStreamViewRebuildFoldsTheEventsItReplays`).
+`BenchmarkStreamViewRebuild`, three events to a stream, 6,000 events, the
+build before against this one, alternating, ms for each event:
+
+| | Before | After |
+| --- | --- | --- |
+| Six runs each | 0.083 to 0.099 | 0.011 to 0.015 |
+| Mean | 0.091 | 0.013 |
+
+What a reset or a schema executes is still sent as it is executed. Kept,
+it made 11 resets of the test suite fail and run again: a schema is several
+statements in one `Exec`, and PostgreSQL takes one statement for each
+element of a batch ("cannot insert multiple commands into a prepared
+statement"). With the reset sent as before, the only rounds, rebuilds and
+retries the suite and the EC example's tests run again are those of the
+five tests that make a statement fail. The retry of a skipped reaction
+writes its timers and its skipped entry in one batch
+(`TestARetriedReactionsWritesAreSentTogether`, eleven database calls to
+eight for four statements), and a round is not run again for a statement
+that was not answered because its context ended
+(`TestARoundIsRunAgainOnlyForARefusedStatement`).

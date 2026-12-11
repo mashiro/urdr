@@ -221,6 +221,7 @@ type Followers interface {
 	RetryReaction(ctx context.Context, reactor string, key EventKey, react RetryFunc) error
 
 	// Retry atomically forgets a skipped event for name and passes it to apply.
+	// What apply executes may be kept as in Replay.
 	Retry(ctx context.Context, name string, key EventKey, apply func(context.Context, Tx, Record) error) error
 
 	// SkipFailed skips the failing event for projection on key.Shard (or the
@@ -288,7 +289,9 @@ type Rebuild interface {
 	Reset(ctx context.Context, projection string, tables []string, reset func(context.Context, Tx) error) error
 
 	// Replay runs reset and applies every existing event of types (all types
-	// when empty) in batches to apply.
+	// when empty) in batches to apply. A store may keep what apply executes
+	// and send it later in the transaction, and run the replay again when a
+	// kept statement fails: Exec then returns nil.
 	Replay(ctx context.Context, projection string, types, tables []string, reset func(context.Context, Tx) error, apply func(context.Context, Tx, []Record) error) error
 
 	ProjectionVersion(ctx context.Context, tx Tx, projection string) (ProjectionVersion, bool, error)

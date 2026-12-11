@@ -420,4 +420,24 @@ func TestBackgroundProjectionStopsOnTheEventWhoseStatementFails(t *testing.T) {
 	if at != failed.Seq || !stopped {
 		t.Errorf("the failure is recorded on seq %d (stopped %v), want stopped on %d", at, stopped, failed.Seq)
 	}
+
+	// A retry of the event fails on the same statement, and leaves the
+	// event skipped.
+	if err := ledger.SkipFailed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Await(awaitCtx(t), tokens[3]); err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, ledger.Retry(ctx, failed), connect.CodeFailedPrecondition)
+	skipped, err := ledger.Skipped(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skipped) != 1 || skipped[0].Key != failed {
+		t.Errorf("skipped = %v, want the event %s still", skipped, failed)
+	}
+	if got := ledgerRows(t, f.db); got != 3 {
+		t.Errorf("ledger rows = %d, want 3 without the skipped one", got)
+	}
 }

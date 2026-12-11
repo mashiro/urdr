@@ -333,9 +333,9 @@ func catchUp(b *testing.B, newDB newDB) (*urdr.App, *urdr.Stream[Account, *testv
 }
 
 // BenchmarkCatchUp measures a follower passing events already stored, per
-// event: a background projection writing a row for each, and reactors
-// doing nothing, doing nothing with 4 workers, and sending a command to
-// another stream.
+// event: a background projection writing a row for each, an inline
+// projection rebuilt from them, and reactors doing nothing, doing nothing
+// with 4 workers, and sending a command to another stream.
 func BenchmarkCatchUp(b *testing.B) {
 	onStores(b, func(b *testing.B, newDB newDB) {
 		b.Run("projection", func(b *testing.B) {
@@ -349,6 +349,19 @@ func BenchmarkCatchUp(b *testing.B) {
 			b.StartTimer()
 			urdrtest.Run(b, app)
 			await(b, ledger, token)
+		})
+		b.Run("rebuild", func(b *testing.B) {
+			app, accounts, _ := catchUp(b, newDB)
+			ledger := urdr.NewInline(app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
+			urdr.On(ledger, accounts, projectLedger)
+			b.StopTimer()
+			if err := app.Migrate(b.Context()); err != nil {
+				b.Fatal(err)
+			}
+			b.StartTimer()
+			if err := ledger.Rebuild(b.Context()); err != nil {
+				b.Fatal(err)
+			}
 		})
 		reactor := func(opts ...urdr.ReactorOption) func(b *testing.B) {
 			return func(b *testing.B) {
@@ -374,6 +387,39 @@ func BenchmarkCatchUp(b *testing.B) {
 			urdrtest.Run(b, app)
 			wait(b, done)
 		})
+	})
+}
+
+// BenchmarkStreamViewRebuild measures the rebuild of a stream view, per
+// event: three events to a stream.
+func BenchmarkStreamViewRebuild(b *testing.B) {
+	onStores(b, func(b *testing.B, newDB newDB) {
+		b.StopTimer()
+		open := newDB(b)
+		ctx := b.Context()
+		app := urdr.New(open())
+		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+		deposits := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId,
+			func(_ Account, _ context.Context, cmd *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {
+				events := make([]*testv1.AccountEvent, cmd.GetAmount())
+				for i := range events {
+					events[i] = testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 1}.Build()}.Build()
+				}
+				return events, nil
+			})
+		sv := urdr.NewStreamView(app, accounts, "account_bench", projectAccountView)
+		if err := app.Migrate(ctx); err != nil {
+			b.Fatal(err)
+		}
+		for left := b.N; left > 0; left -= 3 {
+			if _, err := deposits.Execute(ctx, depositReq(urdr.NewID(), int64(min(left, 3)))); err != nil {
+				b.Fatal(err)
+			}
+		}
+		b.StartTimer()
+		if err := sv.Rebuild(ctx); err != nil {
+			b.Fatal(err)
+		}
 	})
 }
 
