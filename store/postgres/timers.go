@@ -124,42 +124,59 @@ func (s *Store) ChangeTimer(ctx context.Context, tx store.Writer, c store.TimerC
 		c.Schedule != nil)
 }
 
+// dueSQL claims the commands due now, the earliest first, passing over those
+// another process is claiming, and deletes the rows cancelled timers left.
+// now() is the time the transaction began, in each of its statements.
+const dueSQL = `
+WITH due AS (
+	SELECT key, timer, command, data, due_at, next_at, attempts,
+	       trace_parent, caused_by, correlation_id, actor
+	FROM urdr_schedule
+	WHERE next_at <= now()
+	ORDER BY next_at ASC, key ASC
+	LIMIT $1
+	FOR UPDATE SKIP LOCKED
+), gone AS (
+	DELETE FROM urdr_schedule s USING due WHERE s.key = due.key AND due.command = $2
+), claimed AS (
+	UPDATE urdr_schedule s
+	SET next_at = now() + $3 * INTERVAL '1 microsecond', claim_until = now() + $3 * INTERVAL '1 microsecond'
+	FROM due WHERE s.key = due.key AND due.command <> $2
+	RETURNING s.key, s.claim_until
+)
+SELECT due.key, due.timer, due.command, due.data, due.due_at, due.next_at, due.attempts,
+       due.trace_parent, due.caused_by, due.correlation_id, due.actor, claimed.claim_until
+FROM due JOIN claimed ON claimed.key = due.key
+ORDER BY due.next_at ASC, due.key ASC`
+
+// nextDueSQL reads how long it is until the next command is due, after the
+// claims dueSQL made in the transaction.
+const nextDueSQL = `SELECT (SELECT MIN(next_at) FROM urdr_schedule WHERE next_at > now()) - now()`
+
 // Due claims up to limit scheduled commands that are due now using
-// SELECT ... FOR UPDATE SKIP LOCKED.
+// SELECT ... FOR UPDATE SKIP LOCKED, in one round trip.
 func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Duration, error) {
 	if limit <= 0 {
 		return nil, -1, nil
 	}
 	var due []store.Scheduled
 	var nextDelay time.Duration = -1
-	err := s.runTx(ctx, func(tx pgx.Tx) error {
+	err := s.runBatchTx(ctx, func(batch *pgx.Batch) {
+		batch.Queue(dueSQL, limit, cancelledCommand, scheduleClaimDuration.Microseconds())
+		batch.Queue(nextDueSQL)
+	}, func(br pgx.BatchResults, _ int) error {
 		due = nil
 		nextDelay = -1
-		var now time.Time
-		if err := tx.QueryRow(ctx, `SELECT now()`).Scan(&now); err != nil {
-			return err
-		}
-		claimUntil := now.Add(scheduleClaimDuration)
-		rows, err := tx.Query(ctx, `
-			SELECT key, timer, command, data, due_at, next_at, attempts,
-			       trace_parent, caused_by, correlation_id, actor
-			FROM urdr_schedule
-			WHERE next_at <= $1
-			ORDER BY next_at ASC, key ASC
-			LIMIT $2
-			FOR UPDATE SKIP LOCKED`,
-			now, limit,
-		)
+		rows, err := br.Query()
 		if err != nil {
 			return err
 		}
-		var keys, cancelled []string
 		for rows.Next() {
 			var sc store.Scheduled
 			var causedBy string
 			if err := rows.Scan(
 				&sc.Key, &sc.Timer, &sc.Command, &sc.Data, &sc.Due, &sc.Next, &sc.Attempts,
-				&sc.TraceContext, &causedBy, &sc.Origin.CorrelationID, &sc.Origin.Actor,
+				&sc.TraceContext, &causedBy, &sc.Origin.CorrelationID, &sc.Origin.Actor, &sc.Claim,
 			); err != nil {
 				rows.Close()
 				return err
@@ -169,57 +186,41 @@ func (s *Store) Due(ctx context.Context, limit int) ([]store.Scheduled, time.Dur
 				rows.Close()
 				return err
 			}
-			if sc.Command == cancelledCommand {
-				cancelled = append(cancelled, sc.Key)
-				continue
-			}
 			sc.Origin.CausedBy = cb
-			sc.Claim = claimUntil
 			due = append(due, sc)
-			keys = append(keys, sc.Key)
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		if len(cancelled) > 0 {
-			if _, err := tx.Exec(ctx, `DELETE FROM urdr_schedule WHERE key = ANY($1) AND command = $2`, cancelled, cancelledCommand); err != nil {
-				return err
-			}
-		}
-		if len(keys) > 0 {
-			if _, err := tx.Exec(ctx, `
-				UPDATE urdr_schedule
-				SET next_at = $1, claim_until = $1
-				WHERE key = ANY($2)`,
-				claimUntil, keys,
-			); err != nil {
-				return err
-			}
-		}
-		var earliest *time.Time
-		if err := tx.QueryRow(ctx,
-			`SELECT MIN(next_at) FROM urdr_schedule WHERE next_at > $1`, now,
-		).Scan(&earliest); err != nil {
+		var next *time.Duration
+		if err := br.QueryRow().Scan(&next); err != nil {
 			return err
 		}
-		if earliest != nil {
-			nextDelay = max(earliest.Sub(now), 0)
+		if next != nil {
+			nextDelay = max(*next, 0)
 		}
 		return nil
 	})
 	return due, nextDelay, err
 }
 
+// execBatchTx runs one statement as a SERIALIZABLE transaction in a single
+// round trip.
+func (s *Store) execBatchTx(ctx context.Context, sql string, args ...any) error {
+	return s.runBatchTx(ctx, func(batch *pgx.Batch) { batch.Queue(sql, args...) },
+		func(br pgx.BatchResults, _ int) error {
+			_, err := br.Exec()
+			return err
+		})
+}
+
 // Done deletes a claimed scheduled command if its claim still matches.
 func (s *Store) Done(ctx context.Context, sc store.Scheduled) error {
-	return s.runTx(ctx, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx,
-			`DELETE FROM urdr_schedule WHERE key = $1 AND claim_until = $2`,
-			sc.Key, sc.Claim.UTC(),
-		)
-		return err
-	})
+	return s.execBatchTx(ctx,
+		`DELETE FROM urdr_schedule WHERE key = $1 AND claim_until = $2`,
+		sc.Key, sc.Claim.UTC(),
+	)
 }
 
 // PutOff delays a failed scheduled command with exponential backoff (1s..1h)
@@ -229,17 +230,14 @@ func (s *Store) PutOff(ctx context.Context, sc store.Scheduled) error {
 	if delay > time.Hour {
 		delay = time.Hour
 	}
-	return s.runTx(ctx, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
-			UPDATE urdr_schedule
-			SET attempts = attempts + 1,
-			    next_at = now() + $1::INTERVAL,
-			    claim_until = NULL
-			WHERE key = $2 AND claim_until = $3`,
-			delay, sc.Key, sc.Claim.UTC(),
-		)
-		return err
-	})
+	return s.execBatchTx(ctx, `
+		UPDATE urdr_schedule
+		SET attempts = attempts + 1,
+		    next_at = now() + $1::INTERVAL,
+		    claim_until = NULL
+		WHERE key = $2 AND claim_until = $3`,
+		delay, sc.Key, sc.Claim.UTC(),
+	)
 }
 
 // Unschedule deletes a scheduled command by key.
