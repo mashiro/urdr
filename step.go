@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"unicode/utf8"
 
 	"connectrpc.com/connect/v2"
@@ -153,9 +154,9 @@ func outsideSteps(ctx context.Context, what string) error {
 // returned is the one fn returned in this call.
 //
 // A late step is one whose function may run again at no cost once the
-// reaction has finished, a remote command's response: it is not written
-// when it is done, but kept for the reaction, and recorded when the
-// reaction does not finish (keep).
+// reaction has finished, a remote command's request and its response: it
+// is not written when it is done, but kept for the reaction, and recorded
+// when the reaction does not finish (keep).
 func (c *cause) step(ctx context.Context, name, typ string, late bool, fn func(context.Context) ([]byte, error)) (data []byte, own bool, err error) {
 	if name == "" {
 		return nil, false, connect.NewError(connect.CodeInvalidArgument, "a step needs a name")
@@ -237,7 +238,7 @@ func (c *cause) claim(ctx context.Context, name string) (store.Step, bool, error
 					steps[st.Name] = st
 				}
 			}
-			c.steps, c.running = steps, map[string]chan struct{}{}
+			c.steps, c.running, c.written = steps, map[string]chan struct{}{}, len(steps) > 0
 		}
 		if st, ok := c.steps[name]; ok {
 			c.stepMu.Unlock()
@@ -295,7 +296,9 @@ func (c *cause) run(ctx context.Context, name, typ string, late bool, fn func(co
 
 // keep records the late steps of a reaction that does not finish: one that
 // failed, or gave up on its event. A step that cannot be written is run
-// again when the reaction is, which is what a late step allows.
+// again when the reaction is, which is what a late step allows, and so
+// are those done after it, which are not written: a remote command's
+// response is not recorded without its request.
 func (c *cause) keep(ctx context.Context) {
 	c.stepMu.Lock()
 	late := c.late
@@ -303,9 +306,18 @@ func (c *cause) keep(ctx context.Context) {
 	c.stepMu.Unlock()
 	for _, st := range late {
 		if _, err := c.record(ctx, st); err != nil {
-			slog.WarnContext(ctx, "urdr: recording a step of a reaction that did not finish failed; the step runs again", "reactor", c.reactor, "event_key", c.key, "step", st.Name, "err", err)
+			slog.WarnContext(ctx, "urdr: recording a step of a reaction that did not finish failed; the step and those after it run again", "reactor", c.reactor, "event_key", c.key, "step", st.Name, "err", err)
+			return
 		}
 	}
+}
+
+// unlate forgets a late step that is not to be recorded: a remote
+// command's request the destination did not take.
+func (c *cause) unlate(name string) {
+	c.stepMu.Lock()
+	defer c.stepMu.Unlock()
+	c.late = slices.DeleteFunc(c.late, func(st store.Step) bool { return st.Name == name })
 }
 
 // record records a step that ran, and returns the one recorded: another
@@ -319,14 +331,20 @@ func (c *cause) record(ctx context.Context, st store.Step) (store.Step, error) {
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.RecordTimeout)
 	defer cancel()
-	return c.app.engine.Store.RecordStep(rctx, st)
+	st, err := c.app.engine.Store.RecordStep(rctx, st)
+	if err == nil {
+		c.stepMu.Lock()
+		c.written = true
+		c.stepMu.Unlock()
+	}
+	return st, err
 }
 
-// stepped reports whether steps are recorded for the reaction's event, as
-// far as the reaction knows: it called one that was recorded or that it
-// recorded.
+// stepped reports whether steps are recorded for the reaction's event in
+// the database, as far as the reaction knows: its round read some, or it
+// recorded one. A late step that was not written is none.
 func (c *cause) stepped() bool {
 	c.stepMu.Lock()
 	defer c.stepMu.Unlock()
-	return len(c.steps) > 0
+	return c.written
 }

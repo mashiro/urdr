@@ -132,7 +132,10 @@ type cause struct {
 	running map[string]chan struct{}
 	// late are the steps done and not written (cause.step).
 	late []store.Step
-	test *testReaction
+	// written tells that steps are recorded for the event in the database,
+	// as far as the reaction knows (stepped).
+	written bool
+	test    *testReaction
 }
 
 func (c *cause) write(s store.Store) func(context.Context, store.Writer) error {
@@ -570,7 +573,7 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, test *testReactio
 	}()
 	c = &cause{eventRecord: rec, reactor: r.name, key: rec.Key(), storedAt: storedAt(rec), origin: following(rec), app: r.app, test: test}
 	if recorded != nil {
-		c.steps, c.running = recorded, map[string]chan struct{}{}
+		c.steps, c.running, c.written = recorded, map[string]chan struct{}{}, len(recorded) > 0
 	}
 	ctx = withOrigin(ctx, c.origin)
 	for _, h := range r.handlers[rec.Stream.Type] {

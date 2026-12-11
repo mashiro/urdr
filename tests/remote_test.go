@@ -284,11 +284,12 @@ func TestSendAcceptedSkipsInAReactionTest(t *testing.T) {
 	}
 }
 
-// A response is recorded so that a reaction that runs again does not call
-// the destination again. A reaction that finishes forgets its steps with
-// its progress, so it writes the request before delivery and nothing for
-// the response; one that fails after the response keeps it.
-func TestRemoteCommandRecordsTheResponseOnlyForAReactionThatDoesNotFinish(t *testing.T) {
+// A request and its response are recorded so that a reaction that runs
+// again sends what it sent, and does not call the destination again. A
+// reaction that finishes has nothing to run again, so it writes neither,
+// and forgets no step with its progress; one that fails after the response
+// keeps both.
+func TestRemoteCommandRecordsItsStepsOnlyForAReactionThatDoesNotFinish(t *testing.T) {
 	t.Parallel()
 	log := &sqlLog{}
 	source, destination := newFixtureWith(t, own, log.option()), newFixture(t)
@@ -318,21 +319,20 @@ func TestRemoteCommandRecordsTheResponseOnlyForAReactionThatDoesNotFinish(t *tes
 		})
 	source.migrate(t)
 	urdrtest.Run(t, source.app)
-	const steps = "INSERT INTO urdr_steps"
+	const steps, forgets = "INSERT INTO urdr_steps", "DELETE FROM urdr_steps"
 	if _, err := source.deposit.Execute(t.Context(), depositReq("1", 10)); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, source.app)
-	// A reaction run again would call once more, and write no more for it.
-	if got, events := log.with(steps), countEvents(t, destination.db); got != 1 || events != 1 {
-		t.Fatalf("a send in a reaction that finished wrote %d steps for %d events of the destination, want the request alone and one event", got, events)
+	if got, forgot, events := log.with(steps), log.with(forgets), countEvents(t, destination.db); got != 0 || forgot != 0 || events != 1 {
+		t.Fatalf("a send in a reaction that finished wrote %d steps and forgot steps %d times for %d events of the destination, want no step and one event", got, forgot, events)
 	}
 	calls.Store(1)
 	if _, err := source.deposit.Execute(t.Context(), depositReq("2", 20)); err != nil {
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, source.app)
-	if got := log.with(steps) - 1; got != 2 || calls.Load() != 2 || fails.Load() != 2 {
+	if got := log.with(steps); got != 2 || calls.Load() != 2 || fails.Load() != 2 {
 		t.Fatalf("a send in a reaction that failed after it wrote %d steps in %d calls and %d runs, want the request and the response, one call and two runs",
 			got, calls.Load()-1, fails.Load())
 	}
@@ -342,10 +342,10 @@ func TestRemoteCommandRecordsTheResponseOnlyForAReactionThatDoesNotFinish(t *tes
 	}
 }
 
-// A reaction that runs again with its request recorded and no response (a
-// process that stopped before the reactor's progress was recorded) sends
-// the recorded request again under its command id, and the destination
-// answers from its record with the response it gave.
+// A reaction that runs again with nothing recorded (a process that stopped
+// before the reactor's progress was recorded) sends its request again under
+// the command id, and the destination answers from its record with the
+// response it gave.
 func TestRemoteCommandSentAgainGetsTheResponseTheDestinationRecorded(t *testing.T) {
 	t.Parallel()
 	source, destination := newFixture(t), newFixture(t)
@@ -387,15 +387,11 @@ func TestRemoteCommandSentAgainGetsTheResponseTheDestinationRecorded(t *testing.
 	}
 	cancel()
 	<-done
-	// The reaction that was stopped recorded its response; a process that
-	// stops with no time for that leaves the request alone.
-	tag, err := source.db.Exec(t.Context(), `DELETE FROM urdr_steps WHERE step_name LIKE '%/response'`)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("deleting the response recorded = %v, %v; want the one of the reaction that was stopped", tag, err)
-	}
-	var left int
-	if err := source.db.QueryRow(t.Context(), `SELECT COUNT(*) FROM urdr_steps`).Scan(&left); err != nil || left != 1 {
-		t.Fatalf("steps left = %d, %v; want the request", left, err)
+	// The reaction that was stopped recorded its request and its response;
+	// a process that stops with no time for that leaves nothing.
+	tag, err := source.db.Exec(t.Context(), `DELETE FROM urdr_steps`)
+	if err != nil || tag.RowsAffected() != 2 {
+		t.Fatalf("deleting the steps recorded = %v, %v; want the request and the response of the reaction that was stopped", tag, err)
 	}
 
 	app := urdr.New(source.another())
@@ -424,5 +420,69 @@ func TestRemoteCommandSentAgainGetsTheResponseTheDestinationRecorded(t *testing.
 	}
 	if !proto.Equal(again, responses[0]) || responses[0].GetVersion() != 1 || responses[0].GetToken() == "" {
 		t.Fatalf("the reaction run again got %v, want the first response %v", again, responses[0])
+	}
+}
+
+// A reaction that runs again with nothing recorded and makes another
+// request (it reads something that changed) does not get the first
+// request's outcome as its own, nor a rejection to act on: the destination
+// holds the command id for the request it took, and the send fails.
+func TestRemoteCommandChangedWhenSentAgainFails(t *testing.T) {
+	t.Parallel()
+	source, destination := newFixture(t), newFixture(t)
+	destination.migrate(t)
+	remote := testv1.NewAccountServiceDepositRemote(testv1.RespondAccountServiceDeposit(destination.deposit))
+	delivered := make(chan struct{})
+	urdr.ReactTo(urdr.NewReactor(source.app, "transfer"), source.accounts, (*testv1.AccountEvent).GetDeposited,
+		func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
+			if err := remote.SendAccepted(ctx, re, "credit", depositReq(re.ID, d.GetAmount())); err != nil {
+				return err
+			}
+			close(delivered)
+			<-ctx.Done()
+			return ctx.Err()
+		})
+	source.migrate(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { source.app.Run(ctx); close(done) }()
+	if _, err := source.deposit.Execute(t.Context(), depositReq("1", 10)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-delivered:
+	case <-t.Context().Done():
+		t.Fatal("delivery did not complete")
+	}
+	cancel()
+	<-done
+	// A process that stops with no time to record its steps leaves none.
+	if _, err := source.db.Exec(t.Context(), `DELETE FROM urdr_steps`); err != nil {
+		t.Fatal(err)
+	}
+
+	app := urdr.New(source.another())
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	var mu sync.Mutex
+	var decisions []*connect.Error
+	var errs []error
+	urdr.ReactTo(urdr.NewReactor(app, "transfer"), accounts, (*testv1.AccountEvent).GetDeposited,
+		func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
+			_, decision, err := remote.Send(ctx, re, "credit", depositReq(re.ID, d.GetAmount()+1))
+			mu.Lock()
+			decisions, errs = append(decisions, decision), append(errs, err)
+			mu.Unlock()
+			return nil
+		})
+	urdrtest.Run(t, app)
+	urdrtest.Settle(t, app)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(errs) != 1 || decisions[0] != nil || connect.CodeOf(errs[0]) != connect.CodeFailedPrecondition || !strings.Contains(errs[0].Error(), "changed its request") {
+		t.Fatalf("the changed request sent again = rejections %v, errors %v; want one error that it changed, FailedPrecondition", decisions, errs)
+	}
+	if events := countEvents(t, destination.db); events != 1 {
+		t.Fatalf("the destination's events = %d, want the first request's one", events)
 	}
 }

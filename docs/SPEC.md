@@ -361,8 +361,9 @@ steps, and timers), and tag-based dynamic consistency boundaries (DCB).
 
 PostgreSQL remains authoritative within each independently writable cell. Events
 are the source of truth; inline views and uniqueness share the local transaction.
-Remote commands run from durable reactors, with named effects, immutable request
-payloads, destination deduplication, and response checkpoints. Delivery is at least
+Remote commands run from durable reactors, with named effects, a command id the
+destination binds to the request's payload, destination deduplication, and request
+and response checkpoints for reactions that do not finish. Delivery is at least
 once. Business rejections require explicit transitions/compensation; transport
 failures remain pending and retry. There is no atomic cross-cell commit.
 
