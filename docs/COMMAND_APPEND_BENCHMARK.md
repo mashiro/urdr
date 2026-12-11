@@ -1402,3 +1402,11 @@ the whole poll took 0.059 to 0.063 ms and a `SELECT 1` 0.022 ms: what it
 reads beside the heads, to tell of pauses, requests, failures and the
 schedule, is 0.017 ms of it. How often it runs is `WithPollInterval`, the
 time another process's events may wait, which is the application's to set.
+
+The seven rounds that still read were for heads that were held and told
+early: the store sees heads with every notice, those of the process's own
+events too, and a second sight of them told what was held. A build that
+counted found each such event the process's own, 0 to 15 ms after the read.
+Heads are since held until the appends in flight are back or 20 ms have
+passed, whatever notices come. A run with every statement logged then had
+no read of a reactor's round, for 14,204 commands.

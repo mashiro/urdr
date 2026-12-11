@@ -158,12 +158,16 @@ func TestHeadsSeenDuringAnAppendWaitForIt(t *testing.T) {
 		t.Fatalf("after the append the head = %d, want the 8 seen, told", head(h))
 	}
 
-	// The poll after tells what the one before saw, whatever is in flight.
+	// Heads seen again while some are held are held with them: the store
+	// sees heads with every notice, those of the process's own events too.
 	if h.saw([]uint64{9}) || head(h) != 8 {
 		t.Fatalf("with an append in flight the head = %d, want 8 still", head(h))
 	}
-	if !h.saw([]uint64{9}) || head(h) != 9 {
-		t.Fatalf("at the poll after the head = %d, want 9, told", head(h))
+	if h.saw([]uint64{10}) || head(h) != 8 {
+		t.Fatalf("at heads seen again with an append in flight the head = %d, want 8 still", head(h))
+	}
+	if !h.expire() || head(h) != 10 {
+		t.Fatalf("after the time heads are held for the head = %d, want 10, told", head(h))
 	}
 	if h.end(third) {
 		t.Fatal("an append that ended with nothing held told of events")
