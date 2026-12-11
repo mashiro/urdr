@@ -1629,3 +1629,38 @@ for each thousand commands as the commands of a minute rose from 12,555 to
 16,366. What the fold is known to gain is the statements, a seventh of what
 PostgreSQL parses, binds and logs for a command, and not time;
 `mise run crash` passed on it.
+
+## What a transaction's index-scan setting is for, and what refuses a transaction
+
+The transactions PostgreSQL refused in the logged minutes, by the statement
+it refused them at, the two runs before the fold and the one after it:
+
+| Refused at | Before, first run | Before, second run | After the fold |
+| --- | --- | --- | --- |
+| the shard's counter, for a concurrent update | 33 | 43 | 50 |
+| for each thousand commands | 2.6 | 3.1 | 3.1 |
+| the application's row of a day's sales, for a concurrent update | 6 | 6 | 16 |
+| the schedule's claim, for a concurrent update | 2 | 0 | 0 |
+| anywhere, for read and write dependencies | 1 | 3 | 1 |
+
+None is refused at the claim of a command's id or the check of its stream.
+Two commands on one shard at once refuse one of them at the counter, three
+in a thousand before the fold and after it. The rest of the rise from 3.3
+to 4.0 in a thousand is the example's own row for a day's sales, which
+every order of the day updates.
+
+Each transaction sends `enable_seqscan = off` beside its isolation level,
+two of its statements. One more minute was run without that setting in the
+batches, in a build for the measurement. The store's tests and `tests/`
+passed but for those that count statements, and a command sent 10.22
+statements where it sent 12.10. PostgreSQL refused 46 transactions for
+their read and write dependencies where it had refused 1: 29 at the
+workers' heartbeat, which reads the few rows of `urdr_workers`, and 14 at
+`DELETE FROM cart_lines WHERE cart_id = $1`, a statement of the
+application's inline projection on a table of few rows. A sequential scan
+locks the whole table for SERIALIZABLE, so carts that have nothing in
+common conflict. The setting is what keeps an application's statements on
+small tables from that, whatever the application writes, and it was kept
+in every batch: a batch that carried only the store's statements could do
+without it only while each of them is known never to scan, and making the
+settings by the connection gained no time that could be measured.
