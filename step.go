@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"unicode/utf8"
 
 	"connectrpc.com/connect/v2"
@@ -61,7 +62,7 @@ import (
 // both calls return it. Two processes react to one event only while a
 // lease changes hands.
 func Step(ctx context.Context, c Cause, name string, fn func(context.Context) error) error {
-	_, _, err := reactionOf(c).step(ctx, name, "", func(ctx context.Context) ([]byte, error) { return nil, fn(ctx) })
+	_, _, err := reactionOf(c).step(ctx, name, "", false, func(ctx context.Context) ([]byte, error) { return nil, fn(ctx) })
 	return err
 }
 
@@ -78,10 +79,15 @@ func Step(ctx context.Context, c Cause, name string, fn func(context.Context) er
 // done, and the reaction fails until the step can be read, or the event
 // is skipped. Step fails likewise on a step recorded with a result.
 func StepResult[T proto.Message](ctx context.Context, c Cause, name string, fn func(context.Context) (T, error)) (T, error) {
+	return stepResult(ctx, c, name, false, fn)
+}
+
+// stepResult is StepResult, for a late step when late is true (cause.step).
+func stepResult[T proto.Message](ctx context.Context, c Cause, name string, late bool, fn func(context.Context) (T, error)) (T, error) {
 	var zero, result T
 	typ := zero.ProtoReflect().Descriptor().FullName()
 	empty := func() T { return zero.ProtoReflect().Type().New().Interface().(T) }
-	data, own, err := reactionOf(c).step(ctx, name, string(typ), func(ctx context.Context) ([]byte, error) {
+	data, own, err := reactionOf(c).step(ctx, name, string(typ), late, func(ctx context.Context) ([]byte, error) {
 		var err error
 		if result, err = fn(ctx); err != nil {
 			return nil, err
@@ -145,7 +151,12 @@ func outsideSteps(ctx context.Context, what string) error {
 // runs fn and records what it returns with typ, the full name of the
 // result's message (empty for none). own reports whether the result
 // returned is the one fn returned in this call.
-func (c *cause) step(ctx context.Context, name, typ string, fn func(context.Context) ([]byte, error)) (data []byte, own bool, err error) {
+//
+// A late step is one whose function may run again at no cost once the
+// reaction has finished, a remote command's response: it is not written
+// when it is done, but kept for the reaction, and recorded when the
+// reaction does not finish (keep).
+func (c *cause) step(ctx context.Context, name, typ string, late bool, fn func(context.Context) ([]byte, error)) (data []byte, own bool, err error) {
 	if name == "" {
 		return nil, false, connect.NewError(connect.CodeInvalidArgument, "a step needs a name")
 	}
@@ -169,7 +180,7 @@ func (c *cause) step(ctx context.Context, name, typ string, fn func(context.Cont
 	}
 	span.SetAttributes(attribute.String("urdr.outcome", stepOutcome(ok)))
 	if !ok {
-		if data, st, err = c.run(ctx, name, typ, fn); err != nil {
+		if data, st, err = c.run(ctx, name, typ, late, fn); err != nil {
 			return nil, false, err
 		}
 		// Unless another process recorded the step first.
@@ -251,13 +262,16 @@ func (c *cause) claim(ctx context.Context, name string) (store.Step, bool, error
 // what it returns with typ, and returns that and the step recorded:
 // another process's when it recorded the step first. Done, whether it
 // failed or not, it lets the calls that wait for the name go on.
-func (c *cause) run(ctx context.Context, name, typ string, fn func(context.Context) ([]byte, error)) (data []byte, st store.Step, err error) {
+func (c *cause) run(ctx context.Context, name, typ string, late bool, fn func(context.Context) ([]byte, error)) (data []byte, st store.Step, err error) {
 	recorded := false
 	defer func() {
 		c.stepMu.Lock()
 		defer c.stepMu.Unlock()
 		if recorded {
 			c.steps[name] = st
+			if late {
+				c.late = append(c.late, st)
+			}
 		}
 		close(c.running[name])
 		delete(c.running, name)
@@ -269,11 +283,29 @@ func (c *cause) run(ctx context.Context, name, typ string, fn func(context.Conte
 	if data, err = fn(context.WithValue(ctx, stepKey{}, &stepScope{c: c, name: name, outer: outer})); err != nil {
 		return nil, store.Step{}, err
 	}
-	if st, err = c.record(ctx, store.Step{Reactor: c.reactor, Key: c.key, Name: name, Type: typ, Data: data}); err != nil {
-		return nil, store.Step{}, err
+	st = store.Step{Reactor: c.reactor, Key: c.key, Name: name, Type: typ, Data: data}
+	if !late {
+		if st, err = c.record(ctx, st); err != nil {
+			return nil, store.Step{}, err
+		}
 	}
 	recorded = true
 	return data, st, nil
+}
+
+// keep records the late steps of a reaction that does not finish: one that
+// failed, or gave up on its event. A step that cannot be written is run
+// again when the reaction is, which is what a late step allows.
+func (c *cause) keep(ctx context.Context) {
+	c.stepMu.Lock()
+	late := c.late
+	c.late = nil
+	c.stepMu.Unlock()
+	for _, st := range late {
+		if _, err := c.record(ctx, st); err != nil {
+			slog.WarnContext(ctx, "urdr: recording a step of a reaction that did not finish failed; the step runs again", "reactor", c.reactor, "event_key", c.key, "step", st.Name, "err", err)
+		}
+	}
 }
 
 // record records a step that ran, and returns the one recorded: another

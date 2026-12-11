@@ -1145,3 +1145,29 @@ and reads its positions for none of the 20, nor for 20 events of another
 process. `AdvanceShards` tells whether its shards may have events left, so
 that a batch which took all of them needs no second look. The example
 shop's views are all inline, so its runs do not show this.
+
+## What a remote command writes
+
+A run with each statement's duration logged in place of its text
+(`log_min_duration_statement = 0`), on the eleven databases: 285,379
+statements for 13,074 command batches. 12,477 of them recorded a step, each
+in a round trip of its own, and every one was a remote command's: 6,279
+requests, written before delivery, and 6,198 responses, written after. The
+example shop calls no `Step` of its own.
+
+A reaction that finishes forgets its steps in the transaction of its
+progress, so a response row was written to be deleted. The destination
+answers a request sent again from its record of the command id, which is
+what `RemoteCommand` asks of it, so the response is recorded only when the
+reaction fails or gives up on its event after it, for the retries. The run
+after: 6,292 requests and no response written, one round trip less for each
+remote command sent. The durations of the two runs do not compare: every
+statement's mean was higher in the second, on a machine that was busier.
+
+The store's poll was the statement the first run's databases spent the most
+time on, 6.0 s of 55.6 s: 8,767 polls, ten a second for each process, at a
+median of 0.25 ms (0.10 ms to bind, 0.15 ms to run) and a mean of 0.68 ms.
+It does not grow with the commands, `WithPollInterval` sets it, and a
+process with a Signal polls once a second. The renewals of leases were 1.6 %
+of the time (1,528), the heartbeats of workers 1.2 % (988 of three
+statements), and the looks for due commands 1.5 % (870).

@@ -281,3 +281,59 @@ func TestSendAcceptedSkipsInAReactionTest(t *testing.T) {
 		t.Fatalf("rejected: err %v, skipped %q", got.Err, got.Skipped)
 	}
 }
+
+// A response is recorded so that a reaction that runs again does not call
+// the destination again. A reaction that finishes forgets its steps with
+// its progress, so it writes the request before delivery and nothing for
+// the response; one that fails after the response keeps it.
+func TestRemoteCommandRecordsTheResponseOnlyForAReactionThatDoesNotFinish(t *testing.T) {
+	t.Parallel()
+	log := &sqlLog{}
+	source, destination := newFixtureWith(t, own, log.option()), newFixture(t)
+	destination.migrate(t)
+	var calls, fails atomic.Int32
+	remote := testv1.NewAccountServiceDepositRemote(func(ctx context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
+		calls.Add(1)
+		return testv1.RespondAccountServiceDeposit(destination.deposit)(ctx, req)
+	})
+	urdr.ReactTo(urdr.NewReactor(source.app, "transfer"), source.accounts, (*testv1.AccountEvent).GetDeposited,
+		func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
+			res, decision, err := remote.Send(ctx, re, "credit", depositReq(re.ID, d.GetAmount()))
+			if err != nil {
+				return err
+			}
+			if decision != nil {
+				return decision
+			}
+			if res.GetVersion() != 1 {
+				return fmt.Errorf("the response has version %d, want 1", res.GetVersion())
+			}
+			// The second deposit's reaction fails once after its response.
+			if d.GetAmount() == 20 && fails.Add(1) == 1 {
+				return errors.New("failed after the response")
+			}
+			return nil
+		})
+	source.migrate(t)
+	urdrtest.Run(t, source.app)
+	const steps = "INSERT INTO urdr_steps"
+	if _, err := source.deposit.Execute(t.Context(), depositReq("1", 10)); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, source.app)
+	if got := log.with(steps); got != 1 || calls.Load() != 1 {
+		t.Fatalf("a send in a reaction that finished wrote %d steps in %d calls, want the request alone and one call", got, calls.Load())
+	}
+	if _, err := source.deposit.Execute(t.Context(), depositReq("2", 20)); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, source.app)
+	if got := log.with(steps) - 1; got != 2 || calls.Load() != 2 || fails.Load() != 2 {
+		t.Fatalf("a send in a reaction that failed after it wrote %d steps in %d calls and %d runs, want the request and the response, one call and two runs",
+			got, calls.Load()-1, fails.Load())
+	}
+	var left int
+	if err := source.db.QueryRow(t.Context(), `SELECT COUNT(*) FROM urdr_steps`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("steps left = %d, %v; want none once the reactions finished", left, err)
+	}
+}

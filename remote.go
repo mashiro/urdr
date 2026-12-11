@@ -53,9 +53,14 @@ func NewRemoteCommand[C, R proto.Message](name string, call func(context.Context
 	return &RemoteCommand[C, R]{name: name, call: call, setID: setID, timeout: o.timeout}
 }
 
-// Send persists the request before delivery, checkpoints a successful response,
-// and separates a destination business rejection from a retryable delivery
-// failure. Return err from the reaction for urdr to retry; handle rejected with
+// Send persists the request before delivery, and separates a destination
+// business rejection from a retryable delivery failure. The successful
+// response is kept for the reaction, and recorded when the reaction fails or
+// gives up on its event, so that its retries do not call the destination
+// again. A reaction that finishes writes nothing for the response: it forgets
+// its steps with its progress, and one that runs again before that (a process
+// that stopped, a lease that changed hands) sends the recorded request again
+// under the same command id, which the destination answers from its record. Return err from the reaction for urdr to retry; handle rejected with
 // a business transition or compensating command. This is at-least-once delivery,
 // not a distributed transaction. The caller's request is never mutated.
 func (c *RemoteCommand[C, R]) Send(ctx context.Context, cause Cause, effect string, req C) (result R, rejected *connect.Error, err error) {
@@ -84,7 +89,9 @@ func (c *RemoteCommand[C, R]) Send(ctx context.Context, cause Cause, effect stri
 	if !proto.Equal(saved, request) {
 		return result, nil, connect.Errorf(connect.CodeFailedPrecondition, "remote effect %q on %q changed its request", effect, c.name)
 	}
-	result, err = StepResult(ctx, cause, step+"/response", func(ctx context.Context) (R, error) {
+	// The destination answers a request sent again from its record, so the
+	// response is a late step: written when the reaction does not finish.
+	result, err = stepResult(ctx, cause, step+"/response", true, func(ctx context.Context) (R, error) {
 		attempt, cancel := context.WithTimeout(ctx, c.timeout)
 		defer cancel()
 		response, callErr := c.call(attempt, proto.Clone(saved).(C))
