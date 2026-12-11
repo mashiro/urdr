@@ -692,10 +692,11 @@ func TestStreamViewRebuildFoldsTheEventsItReplays(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// A read of events for each shard that has some, their writes with it.
-	if with := rebuild(); with > without+int64(len(shards)) {
+	// A read of events for each shard that has some, the writes of one with
+	// the next, and the last shard's writes.
+	if with := rebuild(); with > without+int64(len(shards))+1 {
 		t.Fatalf("a rebuild of %d streams in %d shards used %d database calls, %d without them; want at most %d",
-			streams, len(shards), with, without, without+int64(len(shards)))
+			streams, len(shards), with, without, without+int64(len(shards))+1)
 	}
 
 	// A stream of more events than a read takes is folded on from one read
@@ -729,9 +730,9 @@ func TestStreamViewRebuildFoldsTheEventsItReplays(t *testing.T) {
 	}
 	// The shard of the long stream is read three times, and the stream that
 	// is apart once more.
-	if with := rebuild(); with > without+int64(len(shards))+2+1 {
+	if with := rebuild(); with > without+int64(len(shards))+1+2+1 {
 		t.Fatalf("a rebuild with a long stream used %d database calls, %d without events; want at most %d",
-			with, without, without+int64(len(shards))+2+1)
+			with, without, without+int64(len(shards))+1+2+1)
 	}
 	for id, want := range map[string]int64{"short-0": 2, "apart": 12, long: 450} {
 		got, ok, err := view.Get(ctx, id)

@@ -73,24 +73,21 @@ func (s *Store) EnsureView(ctx context.Context, spec store.ViewSpec) error {
 		fmt.Fprintf(&b, ",\n\t%s %s", indexColName(idx.Name), indexSQLType(idx.Kind))
 	}
 	b.WriteString("\n)")
-	if err := s.execDDL(ctx, b.String()); err != nil {
-		return fmt.Errorf("postgres: ensure view %s v%d: %w", spec.Name, spec.Version, err)
-	}
+	ddl := []string{b.String()}
 	for _, idx := range spec.Indexes {
 		col := indexColName(idx.Name)
-		if err := s.execDDL(ctx, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s_%s ON %s (%s, key)", tbl, col, tbl, col)); err != nil {
-			return err
-		}
+		ddl = append(ddl, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s_%s ON %s (%s, key)", tbl, col, tbl, col))
 	}
-	return s.runTx(ctx, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
-			INSERT INTO urdr_views (name, active_version, updated_at)
-			VALUES ($1, $2, now())
-			ON CONFLICT (name) DO NOTHING`,
-			spec.Name, spec.Version,
-		)
-		return err
-	})
+	if err := s.execDDL(ctx, ddl...); err != nil {
+		return fmt.Errorf("postgres: ensure view %s v%d: %w", spec.Name, spec.Version, err)
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO urdr_views (name, active_version, updated_at)
+		VALUES ($1, $2, now())
+		ON CONFLICT (name) DO NOTHING`,
+		spec.Name, spec.Version,
+	)
+	return err
 }
 
 // ActiveViewVersion returns the active version serving queries for view.

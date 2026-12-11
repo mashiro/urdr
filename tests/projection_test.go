@@ -441,3 +441,48 @@ func TestBackgroundProjectionStopsOnTheEventWhoseStatementFails(t *testing.T) {
 		t.Errorf("ledger rows = %d, want 3 without the skipped one", got)
 	}
 }
+
+// A statement PostgreSQL refuses before it runs it, as one on a table that
+// does not exist, stops the projection on its event too.
+func TestBackgroundProjectionStopsOnTheEventWhoseStatementCannotBePrepared(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	ledger := urdr.NewBackground(f.app, "ledger")
+	urdr.On(ledger, f.accounts, func(ctx context.Context, tx store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+		if e.Event.GetDeposited().GetAmount() == 13 {
+			return tx.Exec(ctx, `INSERT INTO no_such_table (event_key) VALUES ($1)`, e.Key().String())
+		}
+		return projectLedger(ctx, tx, e)
+	})
+	f.migrate(t, ledgerTable)
+	var tokens []string
+	for _, amount := range []int64{1, 13, 2} {
+		res, err := f.deposit.Execute(ctx, depositReq("1", amount))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokens = append(tokens, res.Token)
+	}
+	run(t, f.app)
+	wantCode(t, ledger.Await(awaitCtx(t), tokens[2]), connect.CodeInternal)
+	failed, err := store.ParseEventKey(tokens[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var at uint64
+	var stopped bool
+	if err := f.db.QueryRow(ctx, `SELECT seq, stopped FROM urdr_failures WHERE name = 'ledger' AND shard = $1`, failed.Shard).Scan(&at, &stopped); err != nil {
+		t.Fatal(err)
+	}
+	if at != failed.Seq || !stopped {
+		t.Errorf("the failure is recorded on seq %d (stopped %v), want stopped on %d", at, stopped, failed.Seq)
+	}
+	if err := ledger.SkipFailed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Await(awaitCtx(t), tokens[2]); err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, ledger.Retry(ctx, failed), connect.CodeFailedPrecondition)
+}
