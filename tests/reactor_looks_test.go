@@ -85,3 +85,85 @@ func TestAReactorDoesNotListThePausedBeforeItsRounds(t *testing.T) {
 		t.Errorf("the reactor listed the paused reactors %d times for %d events, want never", got, n)
 	}
 }
+
+// A reactor knows the events its own process appended, and where the shards
+// were when it last caught up: it reads its positions when it begins, and
+// not again for each event.
+func TestAReactorDoesNotReadItsPositionsForItsProcesssEvents(t *testing.T) {
+	t.Parallel()
+	log := &sqlLog{}
+	tr := newFixtureWith(t, own, log.option())
+	var reacted atomic.Int64
+	// One worker has all the shards, and has read its positions before its
+	// first reaction.
+	urdr.React(urdr.NewReactor(tr.app, "bonus", urdr.WithWorkers(1)), tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+		reacted.Add(1)
+		return nil
+	})
+	tr.migrate(t)
+	urdrtest.Run(t, tr.app)
+	ctx := t.Context()
+	deposit := func(from, to int) {
+		t.Helper()
+		for i := from; i < to; i++ {
+			if _, err := tr.deposit.Execute(ctx, depositReq(fmt.Sprint(i), 1)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		eventually(t, "the reactions", func() bool { return reacted.Load() == int64(to) })
+	}
+	const positions = "LEFT JOIN urdr_followers"
+	deposit(0, 5)
+	if log.with(positions) == 0 {
+		t.Fatal("the reactor read no positions when it began: the test sees no such statements")
+	}
+	before, rounds := log.with(positions), log.with("urdr: another process recorded the progress")
+	deposit(5, 25)
+	if got := log.with(positions) - before; got != 0 {
+		t.Errorf("the reactor read its positions %d times for 20 events of its process, want never", got)
+	}
+	// The progress of the reaction counted last may be recorded after it.
+	if got := log.with("urdr: another process recorded the progress") - rounds; got < 19 {
+		t.Errorf("the reactor recorded its progress %d times for 20 events, want a round for each", got)
+	}
+}
+
+// The events another process appended are not among the heads a process
+// knows until the store tells of them: the process then reads all heads
+// once, not each reactor its positions.
+func TestAReactorLearnsOfAnotherProcesssEventsFromTheHeads(t *testing.T) {
+	t.Parallel()
+	log := &sqlLog{}
+	tr := newFixtureWith(t, own, log.option())
+	var reacted atomic.Int64
+	urdr.React(urdr.NewReactor(tr.app, "bonus", urdr.WithWorkers(1)), tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
+		reacted.Add(1)
+		return nil
+	})
+	tr.migrate(t)
+	urdrtest.Run(t, tr.app)
+	ctx := t.Context()
+	if _, err := tr.deposit.Execute(ctx, depositReq("own", 1)); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the reaction to the process's own event", func() bool { return reacted.Load() == 1 })
+	const positions, heads = "LEFT JOIN urdr_followers", "SELECT shard, seq FROM urdr_shards"
+	if log.with(positions) == 0 {
+		t.Fatal("the reactor read no positions when it began: the test sees no such statements")
+	}
+	positionsBefore, headsBefore := log.with(positions), log.with(heads)
+	other := newFixtureFor(tr.db, tr.another)
+	const n = 20
+	for i := range n {
+		if _, err := other.deposit.Execute(ctx, depositReq(fmt.Sprint(i), 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eventually(t, "the reactions to the other process's events", func() bool { return reacted.Load() == n+1 })
+	if got := log.with(positions) - positionsBefore; got != 0 {
+		t.Errorf("the reactor read its positions %d times for another process's events, want never", got)
+	}
+	if got := log.with(heads) - headsBefore; got == 0 {
+		t.Error("the process read no heads for another process's events")
+	}
+}

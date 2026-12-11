@@ -553,9 +553,12 @@ urdr.On(ledger, accounts, func(ctx context.Context, tx store.Tx, e urdr.Envelope
   such commands can fail each other and are sent again. An upsert (`INSERT
   ... ON CONFLICT (key) DO UPDATE`) changes the row without the read. Look
   for serialization failures that name read/write dependencies before
-  rewriting a statement: in the EC example the cart service had them (10 of
-  261 commands) and the order service, with an UPDATE by key as well, had 1
-  of 1,824 (docs/COMMAND_APPEND_BENCHMARK.md). A row every command writes,
+  rewriting a statement: in the EC example the cart service had them in 10
+  of 261 sampled commands, and the order service, with an UPDATE by key as
+  well, once in a run (docs/COMMAND_APPEND_BENCHMARK.md).
+  An upsert inserts the row when there is none, where the UPDATE would
+  change nothing: it needs a value for every column that has no default,
+  and suits a row the projection is certain to have written. A row every command writes,
   such as a total, fails one of two commands that write it at once either
   way.
 
