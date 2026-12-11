@@ -400,7 +400,12 @@ had when the reactor last caught up there. The process keeps the heads it
 knows: those of the events it appended, and those the store had seen when
 it told of events appended by another process. The store's poll of the
 database (100 ms by default) reads every shard's head, and a notice a
-Signal brings is told after one such read. The reactor reads its own
+Signal brings is told after one such read. Heads the store sees while the
+process waits for an append of its own are kept from the reactors until that
+append is back, and no longer than the next time the store sees heads: they
+are mostly that append's events, which the process then has and its reactors
+need not read, and an event of another process among them waits for one poll
+at the most. The reactor reads its own
 positions only when it takes its shards, when the store has seen no heads, after a
 failure was forgotten or a reactor paused or resumed, and while the process
 is not listening for notices. It does not read which reactors are paused
