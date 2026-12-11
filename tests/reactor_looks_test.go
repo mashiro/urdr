@@ -237,12 +237,21 @@ func TestAReactorDoesNotReadTheFirstEventOnAShardItHadCaughtUpOn(t *testing.T) {
 			reacted.Add(1)
 			return nil
 		})
+		const positions = "LEFT JOIN urdr_followers"
+		before := log.with(positions)
 		ctx, stop := context.WithCancel(t.Context())
 		done := make(chan struct{})
 		go func() { defer close(done); f.app.Run(ctx) }()
 		defer func() { stop(); <-done }()
-		// Caught up on every shard, with its positions read.
+		// Caught up on every shard, with its positions read: once it has its
+		// shards, and once more when the process listens for notices.
 		urdrtest.Settle(t, f.app)
+		eventually(t, "the reactor's read of its positions", func() bool { return log.with(positions) > before })
+		for last, since := log.with(positions), time.Now(); time.Since(since) < 300*time.Millisecond; time.Sleep(10 * time.Millisecond) {
+			if now := log.with(positions); now != last {
+				last, since = now, time.Now()
+			}
+		}
 		reads := log.with(reading)
 		for i := range accounts {
 			if _, err := f.deposit.Execute(t.Context(), depositReq(fmt.Sprintf("account-%d", i), 1)); err != nil {
