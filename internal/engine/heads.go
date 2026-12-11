@@ -92,17 +92,19 @@ func (h *heads) expire() bool {
 // While an append of the process is in flight, a head that grew is likely
 // that append's event, seen before the append is back: a reactor woken
 // for it would read what the process is about to know whole. The heads
-// are held until the appends in flight are back, and no longer than the
-// next time the store sees heads or heldFor (expire), so that another
-// process's events wait that long at the most.
+// are held until the appends in flight are back, and no longer than
+// heldFor (expire), so that another process's events wait that long at the
+// most. The store's heads only grow, so the last seen stand for all held.
 func (h *heads) saw(seen []uint64) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.held != nil || len(h.flying) == 0 {
+	if len(h.flying) == 0 {
 		return h.release(seen)
 	}
 	for shard, seq := range seen {
 		if seq > h.seq[int16(shard)] {
+			// With those held before: the appends in flight now are to be
+			// back before they are told.
 			h.held, h.heldAt = slices.Clone(seen), h.begun
 			return false
 		}
