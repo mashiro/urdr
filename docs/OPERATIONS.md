@@ -143,7 +143,7 @@ timestamp. Never restore individual tables in isolation.
 | `urdr_commands` | Command deduplication outcomes and immutable request hashes |
 | `urdr_routes` | Authoritative immutable domain/partition-to-cell assignments |
 | `urdr_unique` | Cross-stream unique claims (`urdr.Unique`) |
-| `urdr_view_<name>_v<N>` & `urdr_views` | Materialized `StreamView`/`View` rows and active blue-green version pointers |
+| `urdr_view_<name>_v<N>` & `urdr_views` | Materialized `StreamView`/`View` rows and active blue-green version pointers. A table name longer than 63 bytes is cut and ends in a digest of the whole name |
 | `urdr_followers` | Per-shard `seq` for every background view, SQL projection, reactor, and relay |
 | `urdr_paused`, `urdr_failures`, `urdr_skipped` | Reactor pause state, active failures, and skipped events |
 | `urdr_steps` | Recorded step results for in-flight or skipped reactions |

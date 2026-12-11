@@ -390,3 +390,47 @@ func TestAResetsStatementsAreSentTogether(t *testing.T) {
 		t.Fatalf("the failed reset left its table: %v, %v", exists, err)
 	}
 }
+
+// A view whose name makes its table's or an index's name longer than
+// PostgreSQL keeps (63 bytes) has a table for each version and its indexes
+// all the same.
+func TestAViewWithALongNameHasItsTablesAndIndexes(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, calls := tracedStore(t)
+	name := "summary_of_" + strings.Repeat("long_", 12)
+	indexes := []store.ViewIndex{{Name: "owner_of_" + strings.Repeat("far_", 12), Kind: store.IndexString}, {Name: "total", Kind: store.IndexInt64}}
+	for version := int64(1); version <= 2; version++ {
+		spec := store.ViewSpec{Name: name, Version: version, Indexes: indexes}
+		if _, err := s.EnsureViews(ctx, []store.ViewSpec{spec}); err != nil {
+			t.Fatal(err)
+		}
+		calls.calls.Store(0)
+		if _, err := s.EnsureViews(ctx, []store.ViewSpec{spec}); err != nil {
+			t.Fatal(err)
+		}
+		if n := calls.calls.Load(); n != 1 {
+			t.Errorf("ensuring version %d again used %d database calls, want 1", version, n)
+		}
+		m := store.ViewMutation{View: name, Version: version, Indexes: indexes,
+			Upserts: []store.ViewRow{{Key: "k", Data: fmt.Appendf(nil, "v%d", version), Indexes: map[string]any{indexes[0].Name: "a", "total": version}}}}
+		if err := s.Migrate(ctx, func(ctx context.Context, tx store.Tx) error {
+			return s.ApplyViewsTx(ctx, tx, []store.ViewMutation{m})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Each version kept its own row.
+	for version := int64(1); version <= 2; version++ {
+		if data, ok, err := s.GetView(ctx, name, version, "k"); err != nil || !ok || string(data) != fmt.Sprintf("v%d", version) {
+			t.Errorf("version %d's row = %q, %v, %v", version, data, ok, err)
+		}
+	}
+	// A table for each version, each with its key's index and its two.
+	var tables, perTable int
+	if err := s.Pool().QueryRow(ctx, `
+		SELECT count(DISTINCT tablename), count(*) / count(DISTINCT tablename)
+		FROM pg_indexes WHERE tablename LIKE 'urdr_view_summary_of_%'`).Scan(&tables, &perTable); err != nil || tables != 2 || perTable != 3 {
+		t.Errorf("%d tables with %d indexes each, %v; want 2 with 3", tables, perTable, err)
+	}
+}
