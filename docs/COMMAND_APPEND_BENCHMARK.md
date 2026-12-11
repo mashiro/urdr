@@ -1242,3 +1242,20 @@ The times are of one run each on a machine that runs eleven databases, and
 say no more than that the change did not add to them. The appends that
 failed on their shard's sequence were 27 in the run after, and no statement
 that passes events failed.
+
+A counter in the reactor's loop, for one run more, told what became of the
+events each time a reactor that can pass any was behind. That run logged no
+statements and had more events than the two of the table:
+
+| Events after the head the reactor caught up at | Events | Of them no handler takes |
+| --- | --- | --- |
+| all the process's own, none taken: passed | 8,863 | 8,863 |
+| all the process's own, a taken one among them: a round | 8,863 | 605 |
+| the first of a shard for the reactor: a round | 770 | not counted |
+| one of them not known as the process's own: a round | 35 | not counted |
+
+The two first counts are equal by chance; they are sums over six services
+that differ in each. 8,357 statements moved the 8,863 events. The 605 cost
+nothing of their own: their round ran a handler for another event. The
+rounds left for events no handler takes are the 770, which a database that
+is not new has had already, and the 35.
