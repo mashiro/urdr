@@ -79,6 +79,14 @@ func (s *Store) tryAcquireDBLease(ctx context.Context, name string) (coord.Lease
 		// PostgreSQL may have stored the lease all the same, or may yet: the
 		// statement was sent. No one would release it before it expires.
 		s.stray(name, token, expiresAt)
+		if ctx.Err() != nil {
+			// The caller stops, and may attempt no more: the process that
+			// takes its place would wait for the lease to expire. A statement
+			// PostgreSQL has yet to run stays a stray all the same.
+			dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			_, _ = s.pool.Exec(dctx, `DELETE FROM urdr_leases WHERE name = $1 AND owner = $2`, name, token)
+			cancel()
+		}
 		return nil, false, err
 	}
 	if owner != token {
