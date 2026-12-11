@@ -123,6 +123,10 @@ func TestAReactorDoesNotReadItsPositionsForItsProcesssEvents(t *testing.T) {
 		t.Errorf("the reactor read its positions %d times for 20 events of its process, want never", got)
 	}
 	// The progress of the reaction counted last may be recorded after it.
+	// The events are the process's own: it asks the database for no heads.
+	if got := log.with("FROM urdr_shards ORDER BY shard"); got != 0 {
+		t.Errorf("the process read the shards' heads %d times, want never: its poll has them", got)
+	}
 	if got := log.with("urdr: another process recorded the progress") - rounds; got < 19 {
 		t.Errorf("the reactor recorded its progress %d times for 20 events, want a round for each", got)
 	}
@@ -163,7 +167,8 @@ func TestAReactorLearnsOfAnotherProcesssEventsFromTheHeads(t *testing.T) {
 	if got := log.with(positions) - positionsBefore; got != 0 {
 		t.Errorf("the reactor read its positions %d times for another process's events, want never", got)
 	}
-	if got := log.with(heads) - headsBefore; got == 0 {
-		t.Error("the process read no heads for another process's events")
+	// The store's poll saw the heads: the process reads them from it.
+	if got := log.with(heads) - headsBefore; got != 0 {
+		t.Errorf("the process read the shards' heads %d times for another process's events, want never: its poll has them", got)
 	}
 }

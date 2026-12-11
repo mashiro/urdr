@@ -312,6 +312,13 @@ type RequestQueue interface {
 // requests change.
 type Notices interface {
 	Listen(ctx context.Context, notify func(coord.Notice)) error
+	// SeenHeads returns, for each shard, a sequence number its log has
+	// reached, without reading: at least that of every event of another
+	// process that Listen has told of (NoticeEvents, and whatever was
+	// there at NoticeListening). It may lack the events its own process
+	// appended, which Append returned. It is nil while no Listen has seen
+	// the heads.
+	SeenHeads() []uint64
 }
 
 // RecordTimeout bounds how long ReactShard takes to commit completed
