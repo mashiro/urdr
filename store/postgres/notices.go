@@ -192,7 +192,6 @@ type pollState struct {
 	maxReq       int64
 	pausedCnt    int64
 	failureCnt   int64
-	schedCnt     int64
 	minSchedNext time.Time
 	hasSchedNext bool
 }
@@ -210,9 +209,8 @@ func (s *Store) readPollState(ctx context.Context) (pollState, bool) {
 			COALESCE((SELECT MAX(id) FROM urdr_requests), 0),
 			COALESCE((SELECT COUNT(*) FROM urdr_paused), 0),
 			COALESCE((SELECT COUNT(*) FROM urdr_failures), 0),
-			COALESCE((SELECT COUNT(*) FROM urdr_schedule), 0),
 			(SELECT MIN(next_at) FROM urdr_schedule)`).
-		Scan(&st.heads, &maxAdv, &st.followerCnt, &st.maxReq, &st.pausedCnt, &st.failureCnt, &st.schedCnt, &minSched)
+		Scan(&st.heads, &maxAdv, &st.followerCnt, &st.maxReq, &st.pausedCnt, &st.failureCnt, &minSched)
 	if err != nil {
 		return pollState{}, false
 	}
@@ -268,7 +266,10 @@ func (s *Store) pollLoop(ctx context.Context, interval time.Duration, last pollS
 			if resumed {
 				emit(coord.NoticeResumed)
 			}
-			if cur.schedCnt != last.schedCnt || cur.hasSchedNext != last.hasSchedNext ||
+			// The schedule's first command is all that is read of it, through
+			// its index: what is due next is what the one that waits for it
+			// has to know, and the schedule may be long.
+			if cur.hasSchedNext != last.hasSchedNext ||
 				(cur.hasSchedNext && !cur.minSchedNext.Equal(last.minSchedNext)) {
 				emit(coord.NoticeScheduled)
 			}
