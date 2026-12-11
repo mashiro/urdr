@@ -1410,3 +1410,51 @@ counted found each such event the process's own, 0 to 15 ms after the read.
 Heads are since held until the appends in flight are back or 20 ms have
 passed, whatever notices come. A run with every statement logged then had
 no read of a reactor's round, for 14,204 commands.
+
+## The count again, and what was tried against what is left
+
+One more simulator minute on main after the two changes above, with every
+statement logged: 182,693 statements of 96 kinds for 12,555 commands with
+an id, 14.55 for each, each kind counted in one row.
+
+| What sends them | Statements | Share | For each command |
+| --- | --- | --- | --- |
+| a transaction's isolation level and index scans | 51,116 | 28.0% | 4.07 |
+| a command: its id and outcome, its streams, its shard's head, its events | 50,481 | 27.6% | 4.02 |
+| the application's own tables | 34,615 | 18.9% | 2.76 |
+| a reaction's progress | 14,855 | 8.1% | 1.18 |
+| the poll | 9,386 | 5.1% | 0.75 |
+| a command's read of its stream's state | 9,312 | 5.1% | 0.74 |
+| the pass of events none of a reactor's handlers takes | 5,358 | 2.9% | 0.43 |
+| the workers' heartbeat | 3,328 | 1.8% | 0.27 |
+| the timers of reactions | 1,926 | 1.1% | 0.15 |
+| the schedule | 931 | 0.5% | 0.07 |
+| the build of an inline projection's tables at Migrate | 576 | 0.3% | 0.05 |
+| requests, the registry and what a process reads when it starts | 515 | 0.3% | 0.04 |
+| leases | 257 | 0.1% | 0.02 |
+| a reactor's read of its positions | 37 | 0.0% | 0.00 |
+| a reactor's round that reads its events | 0 | 0.0% | 0.00 |
+
+The two settings of a transaction cannot be one statement. `SELECT
+set_config('transaction_isolation', 'serializable', true),
+set_config('enable_seqscan', 'off', true)` fails with `SET TRANSACTION
+ISOLATION LEVEL must be called before any query`, in a transaction block
+and in a pipeline alike: the level is to be set by a statement that takes
+no snapshot, and the other setting by one that may be sent outside a
+transaction block. With BEGIN and COMMIT a batch would send three
+statements for them where it sends two. They are 0.005 to 0.007 ms of a
+transaction.
+
+The statements of a command are one round trip. Each sets what the next
+ones are gated by (the claim of the command's id, the validation of its
+streams), and a setting made by a statement gates only those after it, so
+they are not one statement; a statement in a round trip is about 0.003 ms.
+
+A notice from PostgreSQL in place of the poll was measured with `pgbench`
+on a quiet database: a `SELECT pg_notify(...)` took 0.022 to 0.023 ms where
+a `SELECT 1` took 0.021 ms for one client, and 0.150 ms where a `SELECT 1`
+took 0.055 ms for eight clients at once, since notices are queued one
+commit at a time. The poll is ten statements of about 0.06 ms a second for
+each process, 0.6 ms; a notice with each commit costs more than that from
+about six commits a second among concurrent writers, and adds a listening
+connection to each process. The poll was kept.
