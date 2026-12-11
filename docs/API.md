@@ -546,11 +546,11 @@ urdr.On(ledger, accounts, func(ctx context.Context, tx store.Tx, e urdr.Envelope
   skipped event send what the handlers execute the same way: a rebuild with
   its next read of events, 200 at a time, or before its COMMIT for the
   last of them, and a retry before its COMMIT.
-  One that has a statement PostgreSQL refuses is run once more from its
-  start with every statement sent as it is executed. What a projection's
-  reset or schema (`WithReset`, `WithSchema`) executes is sent as it is
-  executed: a schema is several statements in one `Exec`, which cannot
-  travel with others.
+  One that has a statement that fails is run once more from its start
+  with every statement sent as it is executed. What a projection's reset
+  or schema (`WithReset`, `WithSchema`) executes is kept too: its
+  statements without arguments, a schema of several among them, are sent
+  as one query, and the others as a batch.
 - To use native `pgx/v5` APIs (`CopyFrom`, `SendBatch`, `pgx.CollectRows`),
   unwrap `postgres.Pool(app.Store())` for queries or `postgres.Tx(tx)`
   inside projection callbacks.

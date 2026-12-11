@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -29,6 +30,11 @@ type inlineTx struct {
 	begin func(context.Context) error
 	// failed is the failure of a statement that was sent.
 	failed error
+	// scripts keeps statements without arguments apart, in script, and sends
+	// them as one query: a schema is several statements in one Exec, which
+	// a batch does not take.
+	scripts bool
+	script  []string
 }
 
 func (t *inlineTx) Exec(ctx context.Context, sql string, args ...any) error {
@@ -38,8 +44,36 @@ func (t *inlineTx) Exec(ctx context.Context, sql string, args ...any) error {
 	if t.direct {
 		return t.pgxTx.Exec(ctx, sql, args...)
 	}
+	if t.scripts && len(args) == 0 {
+		// After what was executed before it.
+		if t.batch.Len() > 0 {
+			if err := t.flush(ctx); err != nil {
+				return err
+			}
+		}
+		t.script = append(t.script, sql)
+		return nil
+	}
+	if err := t.sendScript(ctx); err != nil {
+		return err
+	}
 	t.batch.Queue(sql, args...)
 	return nil
+}
+
+// statementsApart separates the statements of one query. The line break
+// before it ends a comment that a statement ends in.
+const statementsApart = "\n;\n"
+
+// sendScript sends the kept statements without arguments as one query.
+func (t *inlineTx) sendScript(ctx context.Context) error {
+	if t.failed != nil || len(t.script) == 0 {
+		return t.failed
+	}
+	script := strings.Join(t.script, statementsApart)
+	t.script = nil
+	_, t.failed = t.tx.Exec(ctx, script)
+	return t.failed
 }
 
 func (t *inlineTx) Query(ctx context.Context, sql string, args ...any) (store.Rows, error) {
@@ -81,8 +115,8 @@ func (t *inlineTx) flush(ctx context.Context) error {
 		t.begin = nil
 		t.failed = begin(ctx)
 	}
-	if t.failed != nil || t.batch.Len() == 0 {
-		return t.failed
+	if err := t.sendScript(ctx); err != nil || t.batch.Len() == 0 {
+		return err
 	}
 	batch := t.take()
 	br := t.tx.SendBatch(ctx, batch)

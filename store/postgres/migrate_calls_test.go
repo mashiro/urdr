@@ -2,6 +2,8 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -75,9 +77,9 @@ func TestAReplayReadsNoShardWithoutEvents(t *testing.T) {
 	}
 }
 
-// A view's table and indexes are created in one database call, and its
-// version is recorded in another.
-func TestEnsuringAViewIsTwoDatabaseCalls(t *testing.T) {
+// A view's table and indexes are created and its version is recorded in one
+// database call.
+func TestEnsuringAViewIsOneDatabaseCall(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	s, calls := tracedStore(t)
@@ -89,8 +91,19 @@ func TestEnsuringAViewIsTwoDatabaseCalls(t *testing.T) {
 		if err := s.EnsureView(ctx, spec); err != nil {
 			t.Fatal(err)
 		}
-		if n := calls.calls.Load(); n != 2 {
-			t.Errorf("ensuring a %s view used %d database calls, want 2", state, n)
+		if n := calls.calls.Load(); n != 1 {
+			t.Errorf("ensuring a %s view used %d database calls, want 1", state, n)
+		}
+	}
+	// A name that cannot be quoted in the query is recorded in a call of
+	// its own.
+	for _, name := range []string{"odd$v$name", "odd$v", "o'dd"} {
+		odd := store.ViewSpec{Name: name, Version: 3}
+		if err := s.EnsureView(ctx, odd); err != nil {
+			t.Fatal(err)
+		}
+		if v, ok, err := s.ActiveViewVersion(ctx, odd.Name); err != nil || !ok || v != 3 {
+			t.Fatalf("the view %s's active version = %d, %v, %v; want 3", name, v, ok, err)
 		}
 	}
 	if v, ok, err := s.ActiveViewVersion(ctx, "summary"); err != nil || !ok || v != 1 {
@@ -171,5 +184,61 @@ func TestAResetForgetsAProjectionInOneDatabaseCall(t *testing.T) {
 	var rows int
 	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM urdr_followers WHERE name = 'p'`).Scan(&rows); err != nil || rows != 0 {
 		t.Fatalf("the reset left %d shards of progress, %v", rows, err)
+	}
+}
+
+// What a reset executes is sent together: its statements without arguments,
+// a schema of several among them, as one query, and the others as a batch
+// with the statements that forget the projection's progress.
+func TestAResetsStatementsAreSentTogether(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, calls := tracedStore(t)
+	if _, err := s.Pool().Exec(ctx, `CREATE TABLE a (n bigint PRIMARY KEY); CREATE TABLE b (n bigint PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	runs := 0
+	schema := func(ctx context.Context, tx store.Tx) error {
+		runs++
+		if err := tx.Exec(ctx, `CREATE TABLE a (n bigint PRIMARY KEY); CREATE TABLE b (n bigint PRIMARY KEY)`); err != nil {
+			return err
+		}
+		// A statement that ends in a comment does not take the next into it.
+		if err := tx.Exec(ctx, `CREATE INDEX a_n ON a (n) -- by n`); err != nil {
+			return err
+		}
+		if err := tx.Exec(ctx, `CREATE INDEX b_n ON b (n)`); err != nil {
+			return err
+		}
+		return s.SetProjectionVersion(ctx, tx, "p", store.ProjectionVersion{Version: 2, Digest: "two"})
+	}
+	calls.calls.Store(0)
+	if err := s.Reset(ctx, "p", []string{"a", "b"}, schema); err != nil {
+		t.Fatal(err)
+	}
+	// The lease taken and released, BEGIN, the query, the batch and COMMIT.
+	if n := calls.calls.Load(); n > 2+4 || runs != 1 {
+		t.Errorf("a reset used %d database calls in %d runs, want at most 6 in one", n, runs)
+	}
+	if got, err := s.ProjectionVersions(ctx, []string{"p"}); err != nil || got["p"].Version != 2 {
+		t.Fatalf("the reset recorded %v, %v; want version 2", got, err)
+	}
+	// A statement PostgreSQL refuses fails the Exec that executed it.
+	failed := errors.New("the reset's second statement")
+	err := s.Reset(ctx, "p", nil, func(ctx context.Context, tx store.Tx) error {
+		if err := tx.Exec(ctx, `CREATE TABLE c (n bigint PRIMARY KEY)`); err != nil {
+			return err
+		}
+		if err := tx.Exec(ctx, `CREATE TABLE a (n bigint PRIMARY KEY)`); err != nil {
+			return fmt.Errorf("%w: %w", failed, err)
+		}
+		return nil
+	})
+	if !errors.Is(err, failed) {
+		t.Fatalf("a reset with a failing statement = %v, want the failure of its Exec", err)
+	}
+	var exists bool
+	if err := s.Pool().QueryRow(ctx, `SELECT to_regclass('c') IS NOT NULL`).Scan(&exists); err != nil || exists {
+		t.Fatalf("the failed reset left its table: %v, %v", exists, err)
 	}
 }

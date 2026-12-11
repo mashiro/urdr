@@ -313,14 +313,6 @@ func (t *tables) check(recorded store.ProjectionVersion) error {
 	return nil
 }
 
-func (t *tables) stale(ctx context.Context, tx store.Tx) (bool, error) {
-	recorded, ok, err := t.app.engine.Store.ProjectionVersion(ctx, tx, t.name)
-	if err != nil {
-		return false, err
-	}
-	return t.staleAt(recorded, ok)
-}
-
 // staleAt reports whether the tables are to be built, given the version
 // recorded for them, if one is.
 func (t *tables) staleAt(recorded store.ProjectionVersion, ok bool) (bool, error) {

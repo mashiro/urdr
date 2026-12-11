@@ -1837,13 +1837,11 @@ build before against this one, alternating, ms for each event:
 | Six runs each | 0.083 to 0.099 | 0.011 to 0.015 |
 | Mean | 0.091 | 0.013 |
 
-What a reset or a schema executes is still sent as it is executed. Kept,
-it made 11 resets of the test suite fail and run again: a schema is several
-statements in one `Exec`, and PostgreSQL takes one statement for each
-element of a batch ("cannot insert multiple commands into a prepared
-statement"). With the reset sent as before, the only rounds, rebuilds and
-retries the suite and the EC example's tests run again are those of the
-five tests that make a statement fail. The retry of a skipped reaction
+What a reset or a schema executes was at first still sent as it is
+executed (it is kept since, as below). Kept in a batch, it made 11 resets
+of the test suite fail and run again: a schema is several statements in
+one `Exec`, and PostgreSQL takes one statement for each element of a batch
+("cannot insert multiple commands into a prepared statement"). The retry of a skipped reaction
 writes its timers and its skipped entry in one batch
 (`TestARetriedReactionsWritesAreSentTogether`, eleven database calls to
 eight for four statements), and a round is not run again for a statement
@@ -1878,14 +1876,14 @@ Database calls of `app.Migrate`, with five of a kind registered:
 | Registered | New database, before | after | Migrated database, before | after |
 | --- | --- | --- | --- | --- |
 | Nothing | 52 | 8 | 5 | 1 |
-| 5 inline projections with a schema | 417 | 64 | 10 | 2 |
-| 5 background projections with a schema | 112 | 74 | 10 | 2 |
-| 5 stream views | 92 | 23 | 45 | 16 |
+| 5 inline projections with a schema | 417 | 44 | 10 | 2 |
+| 5 background projections with a schema | 112 | 44 | 10 | 2 |
+| 5 stream views | 92 | 18 | 45 | 11 |
 | 5 reactors | 72 | 13 | 20 | 6 |
 
 `TestMigratingANewDatabaseSendsItsSchemaTogether`,
 `TestAReplayReadsNoShardWithoutEvents`,
-`TestEnsuringAViewIsTwoDatabaseCalls` and
+`TestEnsuringAViewIsOneDatabaseCall` and
 `TestSeedingAReactorIsOneDatabaseCall` hold the counts of the store's
 part, and `TestMigratingAMigratedDatabaseIsACallAndOneForEachOfItsParts`
 those of a process that starts. The EC example's `shop` tests, which
@@ -1894,8 +1892,36 @@ migrate eleven databases for each test, took 90.0 and 87.2 s before and
 Those tests ran one shop at a time; with two at once, which the test
 server's connections allow, they take 62.7, 65.8 and 67.6 s.
 
-A stream view still costs a process that starts three database calls: its
-table and indexes, its version's row, and the read of its active version.
-The table and indexes are sent each time, so that an index added without a
-new version fails there, on a column the table does not have, and not in
-the first query that uses it.
+A second pass took what was left of those counts. A reset's statements
+without arguments, a schema of several statements among them, are kept and
+sent as one query, and its other statements as a batch: with the first
+read of a replay, or with the statements that forget a projection's
+progress (`TestAResetsStatementsAreSentTogether`, ten database calls to
+six for a reset of two tables, a schema, an index and a version). Sent that
+way, no reset of the test suite or of the EC example's tests is run again
+but the two whose schema is not SQL. The projections to build are those
+whose versions the one read finds stale; each build reads its version
+again under its own lease, so the transaction that read them all under
+the migration's lease is gone. A view's version is recorded in the query
+that creates its table, which leaves a stream view two database calls
+when a process starts: that query, sent each time so that an index added
+without a new version fails there, on a column the table does not have,
+and the read of its active version. A new database with nothing
+registered takes 21 to 26 ms for its 8 calls and one with five
+projections 31 to 37 ms for its 44: what remains is PostgreSQL creating
+the tables. On a migrated database, over a hundred runs, `Migrate` takes
+0.21 ms with nothing registered (one call), 0.35 ms with five inline
+projections (two calls), 1.06 ms with five reactors (six calls) and
+1.99 ms with five stream views (eleven calls): 0.17 to 0.18 ms for each
+call, so a reactor costs a process that starts 0.17 ms and a view
+0.36 ms, once. The statements of a query are set apart by a line break
+and a semicolon, so that a statement that ends in a comment does not take
+the next into it, and a view's name with a dollar sign in it is recorded
+in a call of its own. The store's `Migrate` keeps its hook and the lease
+it runs under: the contract's tests and an application's own migration
+run their statements there.
+
+The first build of a projection by `Migrate` and the rebuild of a view go
+through the same replay, and
+`TestAFirstBuildAndAViewsRebuildSendTheirStatementsWithTheirReads` holds
+that their statements cost no database call for each event.
