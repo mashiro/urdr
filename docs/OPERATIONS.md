@@ -88,7 +88,15 @@ Pausing a reactor or relay (`Reactor.Pause`, `urdr pause`, or the console)
 writes a row to `urdr_paused` under the reactor's name, forgets recorded
 failures across all of its shards, and announces `coord.NoticeResumed`.
 Every process running any shard of that reactor stops starting new
-reactions; in-progress reactions finish and commit. While paused, events
+reactions; in-progress reactions finish and commit. The process
+that pauses a reactor tells its own reactors before `Pause` returns. Another
+process that the notice has yet to reach, at the latest by its next poll,
+reacts to the events it appends itself until it does: it reads nothing for
+them, and so not that the reactor is paused. The progress of such a
+reaction is recorded and tells the process of the pause. It is the same
+with an event another process skipped, or a reactor it reset: the process
+may react once more to an event of its own, and its progress finds the
+position moved and records nothing. While paused, events
 accumulate in `urdr_events` and lag metrics (`urdr.lag`, `urdr.paused`)
 reflect the pause without failing `/readyz`. Scheduled commands already in
 `urdr_schedule` still run when due, and streams with un-reacted events
@@ -351,6 +359,21 @@ it expects, so of a round's progress and such a statement on the same
 position, or of two such statements, one moves it and the other finds it
 moved. A pause that commits while the statement runs can find the position
 moved after it, past events no handler takes.
+
+A reactor that a round, or a statement that passes events, left nothing on
+a shard knows where it is there. While it does, it reacts to the events its
+own process appends after that with no read: the process keeps the last 16
+events it appended to each shard whole, those of no more than 8 KiB of data,
+as a read would give them, with the time the store gave them. No reaction
+was begun for them that could have recorded a step, and the progress
+transaction tells of a position another process moved and of a pause, so
+such a reaction is its handler and one round trip. The reactor knows its
+position no more once a reaction fails or leaves events, its positions are
+read again (after a pause, a resume, a skipped event, a forgotten failure,
+or while the process is not listening), or its lease is lost: a round
+follows. A round also follows for the events of another process, for more
+than the process keeps, and for one the store's poll told of before the
+process's own append returned.
 
 A round reads whether the reactor is paused, its position, the
 events after it and the steps recorded for them, all as one batch outside a

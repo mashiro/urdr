@@ -206,6 +206,65 @@ func keyed(a store.Append, key string) store.Append {
 var eventsTests = map[string]func(*env){
 	// Append gives the events the versions after the expected one and
 	// contiguous per-shard sequences, and stores what they came with.
+	"AppendReturnsTheRecordsAReadReturns": func(e *env) {
+		// What a process has of the events it appended is what a read of
+		// them gives, the time the store gave them too: a reaction to an
+		// event is the same whichever it is given.
+		same := func(what string, got []store.Record) {
+			e.Helper()
+			for _, r := range got {
+				read, err := e.s.Event(e.ctx, r.Key())
+				if err != nil {
+					e.Fatalf("%s: Event(%v): %v", what, r.Key(), err)
+				}
+				if r.StoredAt.IsZero() || !r.StoredAt.Equal(read.StoredAt) || !r.RecordedAt.Equal(read.RecordedAt) {
+					e.Errorf("%s: the record of %v is stored at %v and recorded at %v, a read has %v and %v", what, r.Key(), r.StoredAt, r.RecordedAt, read.StoredAt, read.RecordedAt)
+				}
+				if r.Stream != read.Stream || r.Version != read.Version || r.Case != read.Case || string(r.Data) != string(read.Data) ||
+					r.TraceContext != read.TraceContext || r.Metadata != read.Metadata {
+					e.Errorf("%s: the record of %v is %+v, a read has %+v", what, r.Key(), r, read)
+				}
+			}
+		}
+		meta := store.Metadata{Command: "x.v1.Open", RunID: "run", Origin: store.Origin{
+			CausedBy: store.EventKey{Shard: 3, Seq: 7}, CorrelationID: "corr", Actor: "alice"}}
+		trace := "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+		one, err := e.s.Append(e.ctx, store.Append{TraceContext: trace, Metadata: meta,
+			Writes: []store.Write{{Stream: ref("same-1"), Events: []store.NewEvent{{Case: "opened", Data: []byte("a")}}}}}, nil)
+		if err != nil || len(one) != 1 {
+			e.Fatalf("Append = %v, %v", one, err)
+		}
+		same("one event", one)
+		three, err := e.s.Append(e.ctx, store.Append{TraceContext: trace, Metadata: meta,
+			Writes: []store.Write{{Stream: ref("same-4"), Events: []store.NewEvent{
+				{Case: "opened", Data: []byte("f")}, {Case: "deposited", Data: []byte("g")}, {Case: "withdrawn", Data: []byte("h")}}}}}, nil)
+		if err != nil || len(three) != 3 {
+			e.Fatalf("Append of three events = %v, %v", three, err)
+		}
+		same("three events of one stream", three)
+		several, err := e.s.Append(e.ctx, store.Append{TraceContext: trace, Metadata: meta,
+			Writes: []store.Write{
+				{Stream: ref("same-1"), Expected: 1, Events: []store.NewEvent{{Case: "deposited", Data: []byte("b")}, {Case: "withdrawn", Data: []byte("c")}}},
+				{Stream: ref("same-2"), Events: []store.NewEvent{{Case: "opened", Data: []byte("d")}}},
+			}}, nil)
+		if err != nil || len(several) != 3 {
+			e.Fatalf("Append to two streams = %v, %v", several, err)
+		}
+		same("two streams", several)
+		inline, err := e.s.Append(e.ctx, store.Append{TraceContext: trace, Metadata: meta,
+			Writes: []store.Write{{Stream: ref("same-3"), Events: []store.NewEvent{{Case: "opened", Data: []byte("e")}}}}},
+			func(_ context.Context, _ store.Tx, rs []store.Record) error {
+				if rs[0].Seq == 0 {
+					return store.ErrUnconfirmed
+				}
+				return nil
+			})
+		if err != nil || len(inline) != 1 {
+			e.Fatalf("Append with an inline callback = %v, %v", inline, err)
+		}
+		same("with an inline callback", inline)
+	},
+
 	"AppendStoresTheEvents": func(e *env) {
 		before := time.Now().Add(-time.Minute)
 		causedBy := store.EventKey{Shard: 0, Seq: 7}

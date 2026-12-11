@@ -186,6 +186,15 @@ type Followers interface {
 	// reactor is paused it reads nothing and returns paused=true.
 	ReactShard(ctx context.Context, reactor string, shard int16, limit int, react ReactFunc) (read, done int, paused bool, err error)
 
+	// ReactRecords is ReactShard for events the caller has: records are the
+	// events of shard after from, in order and with none left out, as an
+	// append returned them. It reads nothing: not whether the reactor is
+	// paused, which the progress tells, and not the steps recorded for the
+	// events, of which react is given none; it is for events no reaction
+	// was begun for. It records progress as ReactShard does, and nothing
+	// when the reactor's seq is not from.
+	ReactRecords(ctx context.Context, reactor string, shard int16, from uint64, records []Record, react ReactFunc) (done int, paused bool, err error)
+
 	// PassShard moves the reactor's seq on shard from from to to without a
 	// reaction, when it is at from and the reactor is not paused, and
 	// reports whether it did. It is for a caller that knows the events
@@ -642,7 +651,8 @@ type Record struct {
 	// appended it.
 	RecordedAt time.Time
 	// StoredAt is the store's clock at the append, set on a record read from
-	// the log. An event appended after another was stored has a later
+	// the log and on those an append returns, not on those an inline
+	// callback has before the append. An event appended after another was stored has a later
 	// StoredAt whichever processes appended them, which RecordedAt does not
 	// promise: it orders the events of different shards.
 	StoredAt     time.Time

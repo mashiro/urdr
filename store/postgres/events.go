@@ -394,8 +394,8 @@ const appendToken = `COALESCE(NULLIF(current_setting('urdr.token', true), '') ||
 // it assigned; the second also keeps the token, in a setting local to the
 // transaction, for the statement of the command's other shard.
 const (
-	appendSeqSQL   = ` SELECT seq FROM s`
-	appendTokenSQL = ` SELECT seq, set_config('urdr.token', ` + appendToken + `, true) FROM s`
+	appendSeqSQL   = ` SELECT seq, now() FROM s`
+	appendTokenSQL = ` SELECT seq, now(), set_config('urdr.token', ` + appendToken + `, true) FROM s`
 )
 
 // appendOutcomeSQL completes appendEventsSQL with the command's outcome, whose
@@ -449,12 +449,12 @@ func (s *Store) appendBatch(ctx context.Context, a store.Append, inline func(con
 	at := s.recordedNow()
 	// records is the records of a write whose first event has the sequence
 	// first, or none yet when first is 0.
-	records := func(i int, first uint64) []store.Record {
+	records := func(i int, first uint64, storedAt time.Time) []store.Record {
 		w := a.Writes[i]
 		recs := make([]store.Record, len(w.Events))
 		for j, ev := range w.Events {
 			recs[j] = store.Record{Stream: w.Stream, Version: w.Expected + uint64(j) + 1,
-				Shard: shards[i], RecordedAt: at,
+				Shard: shards[i], RecordedAt: at, StoredAt: storedAt,
 				Data: ev.Data, Case: ev.Case, TraceContext: a.TraceContext, Metadata: a.Metadata, Decoded: ev.Decoded}
 			if first > 0 {
 				recs[j].Seq = first + uint64(j)
@@ -552,14 +552,15 @@ func (s *Store) appendBatch(ctx context.Context, a store.Append, inline func(con
 			more--
 			w := a.Writes[i]
 			var endSeq int64
-			dest := []any{&endSeq}
+			var storedAt time.Time
+			dest := []any{&endSeq, &storedAt}
 			if n < len(writes)-1 && shards[writes[n+1]] != shards[i] {
 				dest = append(dest, new(string))
 			}
 			if err := br.QueryRow().Scan(dest...); err != nil {
 				return err
 			}
-			perWrite[i] = records(i, uint64(endSeq)-uint64(len(w.Events))+1)
+			perWrite[i] = records(i, uint64(endSeq)-uint64(len(w.Events))+1, storedAt)
 		}
 		for range more {
 			if _, err := br.Exec(); err != nil {
@@ -579,7 +580,7 @@ func (s *Store) appendBatch(ctx context.Context, a store.Append, inline func(con
 			return s.appendInline(ctx, queue, read, inline, func() []store.Record {
 				unconfirmed := make([][]store.Record, len(a.Writes))
 				for i := range a.Writes {
-					unconfirmed[i] = records(i, 0)
+					unconfirmed[i] = records(i, 0, time.Time{})
 				}
 				return slices.Concat(unconfirmed...)
 			}, func() []store.Record { return slices.Concat(perWrite...) })
@@ -690,8 +691,9 @@ func (s *Store) appendFast(ctx context.Context, a store.Append) ([]store.Record,
 	var isDel bool
 	var endSeq *int64
 	var recordedAt *time.Time
+	var storedAt time.Time
 	scan := func(row pgx.Row) error {
-		return row.Scan(&isDel, &endSeq, &recordedAt)
+		return row.Scan(&isDel, &endSeq, &recordedAt, &storedAt)
 	}
 	validate := func() error {
 		if isDel {
@@ -738,7 +740,7 @@ func (s *Store) appendFast(ctx context.Context, a store.Append) ([]store.Record,
 	startSeq := uint64(*endSeq - n + 1)
 	for i, ev := range w.Events {
 		records[i] = store.Record{Stream: w.Stream, Version: w.Expected + uint64(i) + 1,
-			Shard: sh, Seq: startSeq + uint64(i), RecordedAt: *recordedAt,
+			Shard: sh, Seq: startSeq + uint64(i), RecordedAt: *recordedAt, StoredAt: storedAt,
 			Data: ev.Data, Case: ev.Case, TraceContext: a.TraceContext, Metadata: a.Metadata, Decoded: ev.Decoded}
 	}
 	return records, nil
@@ -773,10 +775,10 @@ func isNoSuchStream(err error) bool {
 func appendResultSQL(n int64) string {
 	if n == 1 {
 		return ` SELECT EXISTS (SELECT 1 FROM del),
-   (SELECT seq FROM ins), (SELECT recorded_at FROM ins)`
+   (SELECT seq FROM ins), (SELECT recorded_at FROM ins), now()`
 	}
 	return ` SELECT EXISTS (SELECT 1 FROM del),
-  (SELECT MAX(seq) FROM ins), (SELECT MIN(recorded_at) FROM ins)`
+  (SELECT MAX(seq) FROM ins), (SELECT MIN(recorded_at) FROM ins), now()`
 }
 
 // Delete removes a stream's events, snapshots, steps, unique claims, and

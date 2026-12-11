@@ -34,6 +34,40 @@ const ownKept = 128
 type ownEvents struct {
 	seq       [ownKept]uint64
 	typ, kind [ownKept]string
+	// recs are the last of them whole, for a reaction with no read: those
+	// whose data is no more than ownData.
+	recs [ownWhole]store.Record
+}
+
+// ownWhole is how many of a shard's events the process keeps whole, and
+// ownData the most data one of them has: 8 MiB for 64 shards at the most.
+const (
+	ownWhole = 16
+	ownData  = 8 << 10
+)
+
+// records returns the events the shard has after from and up to to, when
+// the process appended every one of them and keeps them whole; nil
+// otherwise.
+func (h *heads) records(shard int16, from, to uint64) []store.Record {
+	if from == 0 || to <= from || to-from > ownWhole {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	own := h.own[shard]
+	if own == nil {
+		return nil
+	}
+	out := make([]store.Record, 0, to-from)
+	for seq := from + 1; seq <= to; seq++ {
+		r := own.recs[seq%ownWhole]
+		if r.Seq != seq {
+			return nil
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 // keep records the stream type and the case of an event the process
@@ -49,6 +83,14 @@ func (h *heads) keep(r store.Record) {
 	}
 	i := r.Seq % ownKept
 	own.seq[i], own.typ[i], own.kind[i] = r.Seq, r.Stream.Type, r.Case
+	if len(r.Data) <= ownData && !r.StoredAt.IsZero() {
+		// Without the message the command made: a reaction decodes its own,
+		// as it does of a record it read.
+		r.Decoded = nil
+		own.recs[r.Seq%ownWhole] = r
+	} else {
+		own.recs[r.Seq%ownWhole] = store.Record{}
+	}
 }
 
 // Passed are the events a reactor passes without a reaction: of a stream

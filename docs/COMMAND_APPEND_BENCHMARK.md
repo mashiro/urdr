@@ -1199,7 +1199,8 @@ of a pause by the store's notice, up to a poll later than now, and the
 append would have to return the time the store gave its events, which a
 reaction's timers are ordered by. The request is recorded before delivery
 so that a reaction run again sends what it sent, which DISTRIBUTION.md
-promises. Both are kept.
+promises. Both were kept then; the read is gone for a process's own events
+since, as told below.
 
 ## The events a reactor does not take
 
@@ -1259,3 +1260,30 @@ that differ in each. 8,357 statements moved the 8,863 events. The 605 cost
 nothing of their own: their round ran a handler for another event. The
 rounds left for events no handler takes are the 770, which a database that
 is not new has had already, and the 35.
+
+## A process's own events without the read
+
+An append now returns its events as a read gives them, with the time the
+store gave them, and a process keeps the last 16 of each shard whole. A
+reactor that knows where it is on a shard reacts to the events its process
+appended after that with no read. One run before and one after, both with
+every statement logged:
+
+| Statements of eleven databases | Before | After |
+| --- | --- | --- |
+| command batches | 11,824 | 11,678 |
+| rounds' reads | 9,653 | 874 |
+| progress transactions | 9,902 | 10,157 |
+| statements that pass events, sent | 4,856 | 4,798 |
+| round trips of reactors for each command batch | 2.06 | 1.36 |
+| all statements for each command batch | 19.3 | 17.5 |
+| time of all statements | 67.8 s | 64.9 s |
+
+The poll took 8.1 s before and 8.8 s after. The simulator's services are
+one process for each database, so nearly every event is the process's own:
+with more processes on a database, the events of the others are read as
+before. The price is the pause: a process learns of one another process made
+by the store's notice, at the latest by its next poll, and reacts to its own
+events until it does, where a round's read told it before each reaction.
+The run before was of a build with a counter in the reactor's loop, which
+sends nothing.

@@ -681,7 +681,8 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   - `WithGiveUpAfter(d)` automatically skips an event after failing for
     `d`.
   - `reactor.Pause(ctx)` / `reactor.Resume(ctx)` pause/resume across all
-    processes.
+    processes. Another process reacts to the events it appends itself until
+    the notice of the pause reaches it, at the latest by its next poll.
   - `reactor.SkipFailed(ctx, key)` skips a failing event (`store.EventKey{}`
     skips the first failing shard).
   - `reactor.Skipped(ctx)` and `reactor.Retry(ctx, key)` inspect and
@@ -928,7 +929,11 @@ Key invariants every adapter satisfies (verified by `store/storetest`):
   with its progress (`Skip`, `ChangeTimer`, `ForgetSteps`) it writes through
   a `store.Writer`, which executes and reads nothing, so that a store can
   send the statements with the progress and its commit. `ReactShard` gives
-  the reaction the steps recorded for the events it read. `PassShard`
+  the reaction the steps recorded for the events it read. `ReactRecords`
+  is the round for events the caller has, as an append returned them,
+  from the position it gives: it reads nothing, and records progress as
+  `ReactShard` does. `Append` returns its events as a read does, with the
+  time the store gave them (`Record.StoredAt`). `PassShard`
   moves a reactor's position from one given to another with no reaction,
   for a caller that knows the events between and that the reactor reacts
   to none.
