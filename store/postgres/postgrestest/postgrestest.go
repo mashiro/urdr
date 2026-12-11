@@ -16,10 +16,57 @@ import (
 	"github.com/mashiro/urdr/store/postgres"
 )
 
-// dbSem bounds the number of simultaneously active test databases per test
+// dbSem bounds the number of tests with test databases at a time per test
 // binary so parallel tests do not overwhelm a single-node PostgreSQL
-// container with hundreds of concurrent DDL schema-change jobs.
+// container with hundreds of concurrent DDL schema-change jobs. A test
+// takes one place for all its databases: one that waited for a place for
+// its second database while it held its first would wait for ever beside
+// as many others that do.
 var dbSem = make(chan struct{}, 4)
+
+// holding counts the databases of each test that has a place in dbSem.
+var (
+	holdingMu sync.Mutex
+	holding   = map[testing.TB]int{}
+)
+
+// hold takes a place in dbSem for t unless t has one, and counts a
+// database of t.
+func hold(t testing.TB) {
+	holdingMu.Lock()
+	n := holding[t]
+	if n > 0 {
+		holding[t] = n + 1
+	}
+	holdingMu.Unlock()
+	if n > 0 {
+		return
+	}
+	dbSem <- struct{}{}
+	holdingMu.Lock()
+	holding[t]++
+	first := holding[t] == 1
+	holdingMu.Unlock()
+	if !first {
+		// Another goroutine of the test took its place meanwhile.
+		<-dbSem
+	}
+}
+
+// unhold counts a database of t less, and gives up t's place with its
+// last one.
+func unhold(t testing.TB) {
+	holdingMu.Lock()
+	holding[t]--
+	last := holding[t] == 0
+	if last {
+		delete(holding, t)
+	}
+	holdingMu.Unlock()
+	if last {
+		<-dbSem
+	}
+}
 
 var (
 	adminMu    sync.Mutex
@@ -63,12 +110,12 @@ func Pool(t testing.TB, maxConns ...int32) *pgxpool.Pool {
 	t.Helper()
 	baseURL := URL(t)
 
-	dbSem <- struct{}{}
+	hold(t)
 	released := false
 	release := func() {
 		if !released {
 			released = true
-			<-dbSem
+			unhold(t)
 		}
 	}
 
