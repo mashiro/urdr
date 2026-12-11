@@ -1049,8 +1049,15 @@ database calls each: none read the identity, 15 loaded a stream, and 20
 were sent again, every one for a concurrent update: 13 of the 3,923
 commands of the other services (0.3%), and 7 of the 688 of EC's analytics
 service (1.0%), whose inline projection also adds each paid order to a
-daily total and to its products' totals with upserts. The spans do not say
-which row a concurrent update was on. One run with that projection in the
+daily total and to its products' totals with upserts. The databases' logs
+of one more run name the statement that failed, for every command and not
+the sampled ones alone: of 46 failures, 31 were the append's statement,
+which changes the row of the shard's sequence, 12 the upsert of the daily
+total, and 3 were reads in the order service: one at its projection's `UPDATE
+orders ... WHERE order_id = $1`, one at the append's statement and one at a
+COMMIT. With that UPDATE an upsert as well, the four runs after had 4
+failures on a read, each at a COMMIT ("What a process does without work").
+One run with that projection in the
 background instead: none of that service's 325 sampled commands was sent
 again, and the projection ran 171 sampled rounds of its own beside them.
 EC keeps it inline: 7 second calls in 688 commands are fewer than a round
@@ -1063,3 +1070,21 @@ beside 5.9 ms for a read of the catalog's table. The latest state is read from t
 database because another process may have appended; reading only the events
 after those the process keeps would answer for a stream deleted meanwhile,
 and at these streams' lengths the call, not its rows, is the cost.
+
+## What a process does without work
+
+The statements logged by the order service's database in one simulator run
+(90 seconds): 7,692 batches, and 722 transactions with a BEGIN and a COMMIT
+of their own, about 3,000 database calls. 341 were a follower's heartbeat
+among its workers, three calls each; 352 a look for scheduled commands that
+are due, five calls or six; 14 the clearing of a command that had run,
+three calls. The others were the process starting.
+
+Each is one call now: a batch as a command's is, without BEGIN or COMMIT,
+and the look for due commands claims them in one statement. The run after,
+on all eleven databases: 110 such transactions in all (16 in the order
+service's database), every one of them a process starting or taking a
+follower over, beside 22,612 batches. A COMMIT is also where the order and
+payment services failed on a read once or twice in each of the four runs
+before, a heartbeat's in the one run whose statements were logged; the run
+after had none.

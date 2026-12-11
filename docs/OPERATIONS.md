@@ -367,7 +367,9 @@ first.
 
 Schema version 2 adds `urdr_workers`; `Migrate` upgrades version 1 without
 rewriting events. Every follower process refreshes its membership each second,
-with a 5-second database-clock expiry. Graceful shutdown withdraws the member;
+with a 5-second database-clock expiry. A refresh is one database round trip,
+a batch without BEGIN or COMMIT, as is a look for scheduled commands that are
+due and the clearing or putting off of one that ran. Graceful shutdown withdraws the member;
 a killed process expires. Reassignment cancels local work and releases leases.
 Actual recovery also depends on the lease expiry (normally 15 seconds), in-flight
 transactions, and database availability. Expired records in an active scope are
