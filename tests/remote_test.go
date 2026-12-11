@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -11,8 +13,10 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"github.com/mashiro/urdr/internal/gen/urdrtest/v1/urdrtestv1connect"
 	"github.com/mashiro/urdr/urdrtest"
 	"google.golang.org/protobuf/proto"
 )
@@ -426,12 +430,51 @@ func TestRemoteCommandSentAgainGetsTheResponseTheDestinationRecorded(t *testing.
 // A reaction that runs again with nothing recorded and makes another
 // request (it reads something that changed) does not get the first
 // request's outcome as its own, nor a rejection to act on: the destination
-// holds the command id for the request it took, and the send fails.
+// holds the command id for the request it took, and the send fails. What
+// tells the send so crosses an RPC, and a service that forwards it.
 func TestRemoteCommandChangedWhenSentAgainFails(t *testing.T) {
 	t.Parallel()
-	source, destination := newFixture(t), newFixture(t)
-	destination.migrate(t)
-	remote := testv1.NewAccountServiceDepositRemote(testv1.RespondAccountServiceDeposit(destination.deposit))
+	type deposit = func(context.Context, *testv1.DepositRequest) (*testv1.DepositResponse, error)
+	for name, reach := range map[string]func(*testing.T, deposit) deposit{
+		"in the process": func(_ *testing.T, d deposit) deposit { return d },
+		"over an RPC":    func(t *testing.T, d deposit) deposit { return depositEndpoint(t, d).Deposit },
+		"forwarded": func(t *testing.T, d deposit) deposit {
+			return depositEndpoint(t, urdr.Forward(depositEndpoint(t, d).Deposit)).Deposit
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			source, destination := newFixture(t), newFixture(t)
+			destination.migrate(t)
+			changedWhenSentAgain(t, source, reach(t, testv1.RespondAccountServiceDeposit(destination.deposit)), destination)
+		})
+	}
+}
+
+// depositingAccount serves an account service's Deposit with a handler.
+type depositingAccount struct {
+	urdrtestv1connect.UnimplementedAccountServiceHandler
+	deposit urdr.Handler[*testv1.DepositRequest, *testv1.DepositResponse]
+}
+
+func (s depositingAccount) Deposit(ctx context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
+	return s.deposit(ctx, req)
+}
+
+// depositEndpoint serves deposit over HTTP and returns its client.
+func depositEndpoint(t *testing.T, deposit urdr.Handler[*testv1.DepositRequest, *testv1.DepositResponse]) urdrtestv1connect.AccountServiceClient {
+	t.Helper()
+	server := connect.NewServer()
+	urdrtestv1connect.RegisterAccountServiceHandler(server, depositingAccount{deposit: deposit})
+	mux := http.NewServeMux()
+	connecthttp.Mount(mux, server)
+	httpServer := httptest.NewServer(mux)
+	t.Cleanup(httpServer.Close)
+	return urdrtestv1connect.NewAccountServiceClient(connect.NewClient(connecthttp.NewTransport(httpServer.Client(), httpServer.URL)))
+}
+
+func changedWhenSentAgain(t *testing.T, source *fixture, deposit func(context.Context, *testv1.DepositRequest) (*testv1.DepositResponse, error), destination *fixture) {
+	remote := testv1.NewAccountServiceDepositRemote(deposit)
 	delivered := make(chan struct{})
 	urdr.ReactTo(urdr.NewReactor(source.app, "transfer"), source.accounts, (*testv1.AccountEvent).GetDeposited,
 		func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
