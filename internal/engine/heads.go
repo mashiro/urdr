@@ -1,27 +1,23 @@
 package engine
 
 import (
-	"context"
 	"sync"
-	"time"
 
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
 )
 
 // heads is what the process knows of where the shards' logs end: the events
-// it appended itself, and what it read when the store told of events
-// appended elsewhere. A reactor compares them with where it last caught up,
-// instead of reading its positions each time it is woken.
+// it appended itself, and the heads the store had seen when it told of
+// events appended elsewhere. A reactor compares them with where it last
+// caught up, instead of reading its positions each time it is woken.
 type heads struct {
 	mu  sync.Mutex
 	seq map[int16]uint64
-	// unread counts the reads that failed: after one, the heads may be
-	// behind, and a reactor reads its positions.
-	unread uint64
-	// reading is set while a read runs, and again when a notice came during
-	// it: the read may not have seen what the notice was about.
-	reading, again bool
+	// unseen counts the notices of events that came while the store had
+	// seen no heads: after one, the heads may be behind, and a reactor
+	// reads its positions.
+	unseen uint64
 }
 
 // raise records that the shard's log reaches seq, and reports whether that
@@ -37,7 +33,8 @@ func (h *heads) raise(shard int16, seq uint64) bool {
 	return true
 }
 
-// at returns the known heads of the shards and how many reads failed.
+// at returns the known heads of the shards and how many notices found no
+// heads seen.
 func (h *heads) at(shards []int16) (map[int16]uint64, uint64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -45,7 +42,7 @@ func (h *heads) at(shards []int16) (map[int16]uint64, uint64) {
 	for _, sh := range shards {
 		out[sh] = h.seq[sh]
 	}
-	return out, h.unread
+	return out, h.unseen
 }
 
 // appended records the events this process appended and wakes the reactors.
@@ -61,49 +58,24 @@ func (e *Engine) appended(records []store.Record) {
 	e.lagged.tell(coord.NoticeEvents)
 }
 
-// readHeads reads the shards' heads after a notice of events appended
-// elsewhere, and wakes the reactors when a log grew or the read failed. One
-// read runs at a time; a notice during it is answered by one more.
-func (e *Engine) readHeads(ctx context.Context, n coord.Notice) {
-	// A reactor reads its positions when it begins: without one running,
-	// nothing asks for the heads.
-	if e.reactors.Load() == 0 {
-		return
-	}
+// sawHeads takes the heads the store had seen when it told of events, and
+// wakes the reactors when a log grew or the store had seen none. A notice of
+// the process's own events finds nothing new: appended raised their heads.
+func (e *Engine) sawHeads(n coord.Notice) {
+	seen := e.Store.SeenHeads()
 	h := &e.heads
 	h.mu.Lock()
-	if h.reading {
-		h.again = true
-		h.mu.Unlock()
-		return
+	grew := seen == nil
+	if grew {
+		h.unseen++
 	}
-	h.reading = true
-	h.mu.Unlock()
-	go func() {
-		for {
-			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-			seqs, err := e.Store.ShardHeads(rctx)
-			cancel()
-			h.mu.Lock()
-			grew := err != nil
-			if err != nil {
-				h.unread++
-			}
-			for shard, seq := range seqs {
-				if h.raise(int16(shard), seq) {
-					grew = true
-				}
-			}
-			again := h.again && ctx.Err() == nil
-			h.again = false
-			h.reading = again
-			h.mu.Unlock()
-			if grew {
-				e.lagged.tell(n)
-			}
-			if !again {
-				return
-			}
+	for shard, seq := range seen {
+		if h.raise(int16(shard), seq) {
+			grew = true
 		}
-	}()
+	}
+	h.mu.Unlock()
+	if grew {
+		e.lagged.tell(n)
+	}
 }

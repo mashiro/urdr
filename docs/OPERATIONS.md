@@ -349,10 +349,11 @@ them.
 
 A reactor runs a round on a shard when the shard's head is past the head it
 had when the reactor last caught up there. The process keeps the heads it
-knows: those of the events it appended, and one read of every shard's head
-when the store tells of events appended by another process (its poll of
-the database, 100 ms by default, or the Signal). The reactor reads its own
-positions only when it takes its shards, after such a read failed, after a
+knows: those of the events it appended, and those the store had seen when
+it told of events appended by another process. The store's poll of the
+database (100 ms by default) reads every shard's head, and a notice a
+Signal brings is told after one such read. The reactor reads its own
+positions only when it takes its shards, when the store has seen no heads, after a
 failure was forgotten or a reactor paused or resumed, and while the process
 is not listening for notices. It does not read which reactors are paused
 before a round: the round reads that with its events.

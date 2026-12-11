@@ -422,8 +422,6 @@ func (r *round) passes(ctx context.Context, seq uint64) bool {
 // React runs a sharded reactor across workers shard groups until ctx ends.
 func (e *Engine) React(ctx context.Context, reactor string, workers int, limit int,
 	react store.ReactFunc, setErr func(store.EventKey, error) (paused bool)) {
-	e.reactors.Add(1)
-	defer e.reactors.Add(-1)
 	groups := ShardGroups(e.Store.Shards(), workers)
 	members, leave := e.joinWorkers(ctx, "urdr:react:"+reactor, len(groups))
 	defer leave()
@@ -488,7 +486,7 @@ func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, 
 	// caughtUp is the head each shard had when the reactor was last found
 	// to have nothing left on it. read tells that the reactor has read its
 	// positions since it took the shards; unread and resumes, how many
-	// reads of the heads had failed then and how often a failure had been
+	// notices had found no heads seen then and how often a failure had been
 	// forgotten, a reactor paused or an event skipped. The reactor reads
 	// its positions again after any of those. A pause is why it must: one
 	// that falls between the two reads of a round leaves the round without

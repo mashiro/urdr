@@ -96,6 +96,10 @@ type Store struct {
 	now func() time.Time
 
 	// In-process notice fan-out so local commits wake local followers immediately.
+	// seen are the shards' heads the poll last saw (SeenHeads).
+	seenMu sync.Mutex
+	seen   []uint64
+
 	noticeMu   sync.Mutex
 	noticeSubs map[uint64]chan coord.Notice
 	noticeSeq  uint64

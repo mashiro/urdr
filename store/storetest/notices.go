@@ -167,6 +167,26 @@ var noticesTests = map[string]func(*env){
 		e.changes(e.h.Open(), e.s, true)
 	},
 
+	// By the time Listen tells of another process's events, SeenHeads has
+	// their sequence numbers, without a read by the caller.
+	"SeenHeadsHaveTheEventsListenToldOf": func(e *env) {
+		l := e.listen(e.s)
+		before := e.s.SeenHeads()
+		if len(before) != e.s.Shards() {
+			e.Fatalf("SeenHeads after NoticeListening has %d shards, want %d", len(before), e.s.Shards())
+		}
+		l.drain()
+		recs, err := e.h.Open().Append(e.ctx, events("1", 0, 2), nil)
+		if err != nil || len(recs) != 2 {
+			e.Fatalf("Append: %v, %v", recs, err)
+		}
+		l.told(coord.NoticeEvents, false)
+		last := recs[len(recs)-1]
+		if got := e.s.SeenHeads()[last.Shard]; got < last.Seq {
+			e.Errorf("SeenHeads()[%d] = %d after NoticeEvents, want at least %d", last.Shard, got, last.Seq)
+		}
+	},
+
 	// A transaction that rolls back announces nothing.
 	"ListenHearsNothingOfARollback": func(e *env) {
 		l := e.listen(e.s)

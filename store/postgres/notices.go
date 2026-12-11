@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -106,6 +107,10 @@ func (s *Store) Listen(ctx context.Context, notify func(coord.Notice)) error {
 					if n == coord.NoticeListening {
 						markReady()
 					}
+					if n == coord.NoticeEvents || n == coord.NoticeListening {
+						// The heads the notice is about, before it is told.
+						s.readPollState(ctx)
+					}
 					emit(n)
 				})
 				if ctx.Err() != nil {
@@ -158,8 +163,29 @@ func (s *Store) watchCrossProcess(ctx context.Context, initial pollState, hasIni
 	s.pollLoop(ctx, interval, initial, hasInitial, emit)
 }
 
+// sawHeads keeps the shards' heads a read saw, each at its highest.
+func (s *Store) sawHeads(heads []int64) {
+	s.seenMu.Lock()
+	defer s.seenMu.Unlock()
+	if len(s.seen) != len(heads) {
+		s.seen = make([]uint64, len(heads))
+	}
+	for shard, seq := range heads {
+		s.seen[shard] = max(s.seen[shard], uint64(seq))
+	}
+}
+
+// SeenHeads returns the shards' heads the store's Listen has seen: those of
+// its poll, read before each notice of events that it or a Signal brings.
+func (s *Store) SeenHeads() []uint64 {
+	s.seenMu.Lock()
+	defer s.seenMu.Unlock()
+	return slices.Clone(s.seen)
+}
+
 type pollState struct {
 	sumSeq       int64
+	heads        []int64
 	maxAdv       time.Time
 	hasAdv       bool
 	followerCnt  int64
@@ -178,7 +204,7 @@ func (s *Store) readPollState(ctx context.Context) (pollState, bool) {
 	var maxAdv, minSched *time.Time
 	err := s.pool.QueryRow(pctx, `
 		SELECT
-			COALESCE((SELECT SUM(seq) FROM urdr_shards), 0),
+			COALESCE((SELECT array_agg(seq ORDER BY shard) FROM urdr_shards), '{}'),
 			(SELECT MAX(updated_at) FROM urdr_followers),
 			COALESCE((SELECT COUNT(*) FROM urdr_followers), 0),
 			COALESCE((SELECT MAX(id) FROM urdr_requests), 0),
@@ -186,10 +212,14 @@ func (s *Store) readPollState(ctx context.Context) (pollState, bool) {
 			COALESCE((SELECT COUNT(*) FROM urdr_failures), 0),
 			COALESCE((SELECT COUNT(*) FROM urdr_schedule), 0),
 			(SELECT MIN(next_at) FROM urdr_schedule)`).
-		Scan(&st.sumSeq, &maxAdv, &st.followerCnt, &st.maxReq, &st.pausedCnt, &st.failureCnt, &st.schedCnt, &minSched)
+		Scan(&st.heads, &maxAdv, &st.followerCnt, &st.maxReq, &st.pausedCnt, &st.failureCnt, &st.schedCnt, &minSched)
 	if err != nil {
 		return pollState{}, false
 	}
+	for _, seq := range st.heads {
+		st.sumSeq += seq
+	}
+	s.sawHeads(st.heads)
 	if maxAdv != nil {
 		st.maxAdv = *maxAdv
 		st.hasAdv = true

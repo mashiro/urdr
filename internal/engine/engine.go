@@ -56,8 +56,6 @@ type Engine struct {
 	// one grew, or that they may be out of date, to the reactors.
 	heads  heads
 	lagged signal
-	// reactors counts the reactors running in the process.
-	reactors atomic.Int32
 	// listening reports whether notifications are arriving in this process.
 	listening atomic.Bool
 	// tails shares reads between the Tails at the same position.
@@ -112,14 +110,14 @@ func (e *Engine) Listen(ctx context.Context) {
 			switch n {
 			case coord.NoticeListening:
 				e.wake.tell(n)
-				e.readHeads(ctx, n)
+				e.sawHeads(n)
 				e.advanced.tell(n)
 				e.due.broadcast()
 				e.resumed.broadcast()
 				e.requested.broadcast()
 			case coord.NoticeEvents:
 				e.wake.tell(n)
-				e.readHeads(ctx, n)
+				e.sawHeads(n)
 			case coord.NoticeAdvanced:
 				e.advanced.tell(n)
 			case coord.NoticeScheduled:
