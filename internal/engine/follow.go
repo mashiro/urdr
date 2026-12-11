@@ -487,19 +487,9 @@ func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, 
 		woken, _ := e.wake.waitGen()
 		resumed := e.resumed.wait()
 
-		// Check if paused before querying shards.
-		pausedNames, perr := e.Store.Paused(ctx)
-		if perr == nil && slices.Contains(pausedNames, reactor) {
-			clear(backoffs)
-			for _, sh := range shards {
-				setErr(store.EventKey{Shard: sh}, nil)
-			}
-			if !w.resume(ctx, resumed) {
-				return
-			}
-			continue
-		}
-
+		// Whether the reactor is paused is not asked here: a round on a
+		// shard that is behind tells, and a paused reactor that is behind
+		// on none has nothing to hold back.
 		behind, err := e.progress.behind(ctx, reactor, shards, e.Store.FollowerPositions)
 		if err != nil {
 			if ctx.Err() != nil {
