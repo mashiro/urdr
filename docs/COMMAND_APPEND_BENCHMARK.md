@@ -1883,6 +1883,14 @@ Database calls of `app.Migrate`, with five of a kind registered:
 `TestEnsuringAViewIsTwoDatabaseCalls` and
 `TestSeedingAReactorIsOneDatabaseCall` hold the counts of the store's
 part, and `TestMigratingAMigratedDatabaseIsACallAndOneForEachOfItsParts`
-those of a process that starts. The EC example's `shop` tests, which migrate three databases for
-each test, took 90.0 and 87.2 s before and 77.4, 80.0, 79.3, 79.6 and
-83.9 s after, on a machine that ran other work.
+those of a process that starts. The EC example's `shop` tests, which
+migrate eleven databases for each test, took 90.0 and 87.2 s before and
+77.4, 80.0, 79.3, 79.6 and 83.9 s after, on a machine that ran other work.
+Those tests ran one shop at a time; with two at once, which the test
+server's connections allow, they take 62.7, 65.8 and 67.6 s.
+
+A stream view still costs a process that starts three database calls: its
+table and indexes, its version's row, and the read of its active version.
+The table and indexes are sent each time, so that an index added without a
+new version fails there, on a column the table does not have, and not in
+the first query that uses it.
