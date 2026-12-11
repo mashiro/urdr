@@ -1161,12 +1161,15 @@ answers a request sent again from its record of the command id, which is
 what `RemoteCommand` asks of it, so the response is recorded only when the
 reaction fails or gives up on its event after it, for the retries. The run
 after: 6,292 requests and no response written, one round trip less for each
-remote command sent. The durations of the two runs do not compare: every
-statement's mean was higher in the second, on a machine that was busier.
+remote command sent. The destinations were not called again more often: a
+command id came a second time in 80 of 13,074 command batches before and
+in 69 of 11,124 after, 0.6 % in both. The durations of the two runs do not
+compare: the machine was busier in the second, where the poll, which the
+change does not touch, took 1.03 ms on average against 0.65 ms.
 
 The store's poll was the statement the first run's databases spent the most
-time on, 6.0 s of 55.6 s: 8,767 polls, ten a second for each process, at a
-median of 0.25 ms (0.10 ms to bind, 0.15 ms to run) and a mean of 0.68 ms.
+time on, 5.8 s of 55.6 s: 8,970 polls, ten a second for each process, at a
+median of 0.16 ms (0.08 ms to bind, 0.08 ms to run) and a mean of 0.65 ms.
 It does not grow with the commands, `WithPollInterval` sets it, and a
 process with a Signal polls once a second. The renewals of leases were 1.6 %
 of the time (1,528), the heartbeats of workers 1.2 % (988 of three

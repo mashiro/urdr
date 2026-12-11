@@ -439,8 +439,10 @@ There is no separate remote-delivery queue dashboard yet.
 
 Remote delivery is at least once. Keep destination command outcomes for the entire
 supported outage/replay period (`WithCommandIDRetention` must reflect this).
-Request/response steps protect unfinished source reactions; completed steps may be
-cleaned up, so destination deduplication remains necessary during replay. A source
+The request step is written before delivery, and the response step when the
+reaction fails or gives up on its event after it; a reaction that finishes forgets
+both with its progress. A reaction that runs again before that sends the recorded
+request again, so destination deduplication remains necessary during replay. A source
 restart after destination commit retries the same identity. HTTP authorization and
 service credentials belong to the configured typed client.
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/urdrtest"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestRemoteCommandRetriesLostReplyWithoutRepeatingWrite(t *testing.T) {
@@ -321,9 +323,11 @@ func TestRemoteCommandRecordsTheResponseOnlyForAReactionThatDoesNotFinish(t *tes
 		t.Fatal(err)
 	}
 	urdrtest.Settle(t, source.app)
-	if got := log.with(steps); got != 1 || calls.Load() != 1 {
-		t.Fatalf("a send in a reaction that finished wrote %d steps in %d calls, want the request alone and one call", got, calls.Load())
+	// A reaction run again would call once more, and write no more for it.
+	if got, events := log.with(steps), countEvents(t, destination.db); got != 1 || events != 1 {
+		t.Fatalf("a send in a reaction that finished wrote %d steps for %d events of the destination, want the request alone and one event", got, events)
 	}
+	calls.Store(1)
 	if _, err := source.deposit.Execute(t.Context(), depositReq("2", 20)); err != nil {
 		t.Fatal(err)
 	}
@@ -335,5 +339,90 @@ func TestRemoteCommandRecordsTheResponseOnlyForAReactionThatDoesNotFinish(t *tes
 	var left int
 	if err := source.db.QueryRow(t.Context(), `SELECT COUNT(*) FROM urdr_steps`).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("steps left = %d, %v; want none once the reactions finished", left, err)
+	}
+}
+
+// A reaction that runs again with its request recorded and no response (a
+// process that stopped before the reactor's progress was recorded) sends
+// the recorded request again under its command id, and the destination
+// answers from its record with the response it gave.
+func TestRemoteCommandSentAgainGetsTheResponseTheDestinationRecorded(t *testing.T) {
+	t.Parallel()
+	source, destination := newFixture(t), newFixture(t)
+	destination.migrate(t)
+	var mu sync.Mutex
+	var requests []*testv1.DepositRequest
+	var responses []*testv1.DepositResponse
+	remote := testv1.NewAccountServiceDepositRemote(func(ctx context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
+		res, err := testv1.RespondAccountServiceDeposit(destination.deposit)(ctx, req)
+		if err == nil {
+			mu.Lock()
+			requests, responses = append(requests, req), append(responses, res)
+			mu.Unlock()
+		}
+		return res, err
+	})
+	delivered := make(chan struct{})
+	urdr.ReactTo(urdr.NewReactor(source.app, "transfer"), source.accounts, (*testv1.AccountEvent).GetDeposited,
+		func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
+			if err := remote.SendAccepted(ctx, re, "credit", depositReq(re.ID, d.GetAmount())); err != nil {
+				return err
+			}
+			close(delivered)
+			<-ctx.Done()
+			return ctx.Err()
+		})
+	source.migrate(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { source.app.Run(ctx); close(done) }()
+	if _, err := source.deposit.Execute(t.Context(), depositReq("1", 10)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-delivered:
+	case <-t.Context().Done():
+		t.Fatal("delivery did not complete")
+	}
+	cancel()
+	<-done
+	// The reaction that was stopped recorded its response; a process that
+	// stops with no time for that leaves the request alone.
+	tag, err := source.db.Exec(t.Context(), `DELETE FROM urdr_steps WHERE step_name LIKE '%/response'`)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("deleting the response recorded = %v, %v; want the one of the reaction that was stopped", tag, err)
+	}
+	var left int
+	if err := source.db.QueryRow(t.Context(), `SELECT COUNT(*) FROM urdr_steps`).Scan(&left); err != nil || left != 1 {
+		t.Fatalf("steps left = %d, %v; want the request", left, err)
+	}
+
+	app := urdr.New(source.another())
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	var again *testv1.DepositResponse
+	urdr.ReactTo(urdr.NewReactor(app, "transfer"), accounts, (*testv1.AccountEvent).GetDeposited,
+		func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
+			res, decision, err := remote.Send(ctx, re, "credit", depositReq(re.ID, d.GetAmount()))
+			if decision != nil {
+				return decision
+			}
+			again = res
+			return err
+		})
+	urdrtest.Run(t, app)
+	urdrtest.Settle(t, app)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) < 2 || countEvents(t, destination.db) != 1 {
+		t.Fatalf("calls = %d and the destination's events = %d, want the request sent again and one event", len(requests), countEvents(t, destination.db))
+	}
+	for i := 1; i < len(requests); i++ {
+		if !proto.Equal(requests[i], requests[0]) || !proto.Equal(responses[i], responses[0]) {
+			t.Fatalf("call %d sent %v and got %v, want the first call's %v and %v", i+1, requests[i], responses[i], requests[0], responses[0])
+		}
+	}
+	if !proto.Equal(again, responses[0]) || responses[0].GetVersion() != 1 || responses[0].GetToken() == "" {
+		t.Fatalf("the reaction run again got %v, want the first response %v", again, responses[0])
 	}
 }
