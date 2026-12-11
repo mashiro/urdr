@@ -257,11 +257,14 @@ the first stream was accepted, its stream rows are written in the order of
 the streams' types and ids, and its sequences are assigned in the order of
 the shards. The statements
 are sent before the first answer arrives: a refused command id, a deleted
-stream or a stale version is reported from its own statement's result, and the
-rollback discards whatever the later statements did. A batch commits when
-its last statement is done, so a last statement fails for a refused command
-and PostgreSQL rolls the batch back; the server log then has one `invalid input syntax for type
-integer: "urdr: a refused command rolls back (false)"` error for each
+stream or a stale version is reported from its own statement's result. The
+statement that claims a command's id also answers the outcome recorded
+under a taken one. A batch commits when
+its last statement is done, so the statement that checks the command's last
+stream fails for a refused command; PostgreSQL skips the statements after
+it and rolls the batch back, and the server log then has one `invalid input syntax for type
+integer: "urdr: a refused command rolls back (false)"` error, `(true)` for
+a deleted stream, for each
 stale or deleted-stream command on that path, beside the
 serialization failures it already logs. A command whose id was taken wrote
 nothing, so its batch commits and nothing is logged for it; a command that took a stream another

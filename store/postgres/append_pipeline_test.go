@@ -1270,3 +1270,81 @@ func TestReactShardBoundsDatabaseCalls(t *testing.T) {
 		t.Errorf("a paused round used %d database calls, want 1", n)
 	}
 }
+
+// A command's batch is the two settings of its transaction and a statement
+// each for its id, its stream and its events: the outcome recorded under a
+// taken id is read by the statement that claims it, and a refused command
+// fails in the statement that checks its stream.
+func TestACommandsBatchHasAStatementForItsIDItsStreamAndItsEvents(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, calls := tracedStore(t)
+	unkeyed := keyedAppend("2", 0, "", "added")
+	unkeyed.Outcome = nil
+	if _, err := s.Pool().Exec(ctx, `CREATE TABLE seen (stream text)`); err != nil {
+		t.Fatal(err)
+	}
+	writes := func(ctx context.Context, tx store.Tx, records []store.Record) error {
+		return tx.Exec(ctx, `INSERT INTO seen VALUES ($1)`, records[0].Stream.ID)
+	}
+	for _, step := range []struct {
+		name   string
+		a      store.Append
+		inline func(context.Context, store.Tx, []store.Record) error
+		want   int64
+	}{
+		{"with an id", keyedAppend("1", 0, "k1", "added"), nil, 5},
+		{"with an id and no events", keyedAppend("1", 1, "k2"), nil, 5},
+		{"with an id and a callback's statement", keyedAppend("1", 1, "k3", "added"), writes, 6},
+		{"without an id", unkeyed, nil, 3},
+	} {
+		calls.calls.Store(0)
+		calls.statements.Store(0)
+		if _, err := s.Append(ctx, step.a, step.inline); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if got := calls.calls.Load(); got != 1 {
+			t.Errorf("%s: %d round trips, want 1", step.name, got)
+		}
+		if got := calls.statements.Load(); got != step.want {
+			t.Errorf("%s: %d statements, want %d", step.name, got, step.want)
+		}
+	}
+}
+
+// The statement that claims a command's id does not look for the id it has
+// just claimed: a search of the key's index for it leaves a predicate lock on
+// a page of the index, and commands with other ids then conflict.
+func TestACommandsClaimLeavesNoPredicateLockOnItsKeysIndex(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := postgrestest.Pool(t)
+	s := postgres.New(pool)
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, err := pool.Exec(ctx, `CREATE FUNCTION check_claim_predicate() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN
+ IF EXISTS(SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND mode='SIReadLock'
+ AND relation IN ('urdr_commands'::regclass, 'urdr_commands_pkey'::regclass)) THEN
+ RAISE EXCEPTION 'a command claim predicate locks its key';
+ END IF;
+ RETURN NEW;
+ END $$;
+ CREATE TRIGGER check_claim_predicate BEFORE INSERT ON urdr_events
+ FOR EACH ROW EXECUTE FUNCTION check_claim_predicate()`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// More appends than PostgreSQL plans for their values, after which it
+	// may keep one plan for all.
+	for i := range 12 {
+		var inline func(context.Context, store.Tx, []store.Record) error
+		if i%2 == 1 {
+			inline = func(context.Context, store.Tx, []store.Record) error { return nil }
+		}
+		if _, err := s.Append(ctx, keyedAppend("1", uint64(i), fmt.Sprintf("k%d", i), "added"), inline); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

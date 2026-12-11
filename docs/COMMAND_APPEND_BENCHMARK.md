@@ -1571,3 +1571,61 @@ a second.
 The simulator runs one process for each database, which is the best case
 for what a process knows of its own events. The counts are of two minutes
 on one machine.
+
+## The fold, in the tree
+
+The fold was then made, with a test for what the first form did wrong:
+`TestACommandsClaimLeavesNoPredicateLockOnItsKeysIndex` fails a command
+whose claim leaves a predicate lock on `urdr_commands` or its key's index,
+and failed on the `LATERAL` form before the form in the tree was written.
+The statement that claims a command's id answers the outcome recorded under
+a taken one, and the last statement that checks a command's streams fails
+for a refused command, in a batch with the store's statements alone and in
+one that carries an inline callback's statements. A command with an id is
+five statements where it was seven: the two settings, its id, its stream,
+its events with its outcome.
+
+The count rows above put the read of a taken id's outcome with the
+application's own tables: its text names `urdr_commands` after the 90
+characters the rows were told by. It was one statement for each command.
+With it in the command's row, the two runs before the fold and a third
+simulator minute after it:
+
+| What sends them | Before, first run | Before, second run | After |
+| --- | --- | --- | --- |
+| commands with an id | 12,555 | 13,962 | 16,366 |
+| all statements, for each command | 14.55 | 14.32 | 12.10 |
+| a command: its id and outcome, its streams, its shard's head, its events | 5.04 | 5.03 | 3.04 |
+| a transaction's isolation level and index scans | 4.07 | 4.05 | 4.02 |
+| the application's own tables | 1.74 | 1.70 | 1.65 |
+| a reaction's progress | 1.18 | 1.18 | 1.17 |
+| a command's read of its stream's state | 0.74 | 0.71 | 0.74 |
+| the poll | 0.75 | 0.66 | 0.55 |
+| the pass of events none of a reactor's handlers takes | 0.43 | 0.43 | 0.44 |
+
+A command sends two statements fewer, in both kinds of batch. In time the
+tree's build is not told from the one before it. The two were run in pairs,
+2,000 commands a round. `existing-stream`, `parallel` and
+`one-stream-parallel` send a command with an id and an inline projection's
+statement, `stream-view` and `one-stream-view-parallel` one with an id and a
+view:
+
+| Benchmark | Rounds | The fold against the build before it | Faster in |
+| --- | --- | --- | --- |
+| `existing-stream` | 72 | -0.002 ms, 95% interval -0.022 to +0.018 | 35 |
+| `stream-view` | 72 | -0.021 ms, -0.041 to -0.001 | 45 |
+| `stream-view`, an earlier 30 | 30 | +0.031 ms, +0.000 to +0.062 | 11 |
+| `parallel` | 30 | +0.019 ms, -0.012 to +0.049 | 13 |
+| `one-stream-parallel` | 30 | +0.016 ms, -0.040 to +0.072 | 16 |
+| `one-stream-view-parallel` | 30 | +0.049 ms, -0.021 to +0.119 | 14 |
+
+The two runs of `stream-view` disagree in sign, each just outside no
+difference, and together are -0.005 ms: the machine's load, 7 to 12 on 8
+cores, moves a round more than the fold does. No command was aborted in any
+round. In the logged simulator minutes PostgreSQL refused a transaction for
+its read and write dependencies 1 and 3 times before the fold and once
+after it, and for a concurrent update 41, 49 and 66 times, 3.3, 3.5 and 4.0
+for each thousand commands as the commands of a minute rose from 12,555 to
+16,366. What the fold is known to gain is the statements, a seventh of what
+PostgreSQL parses, binds and logs for a command, and not time;
+`mise run crash` passed on it.
