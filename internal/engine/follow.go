@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -526,7 +527,13 @@ func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, 
 
 		if !lag.fast {
 			// A pause, a reset or a skipped event may be why they were read.
+			// On the shards the reactor has nothing left on, it is where
+			// they were read to be, and no reaction to what comes after
+			// was begun.
+			// A paused reactor has none: a round's read is what tells it
+			// so before a reaction.
 			clear(pos)
+			maps.Copy(pos, lag.positions)
 		}
 		didWork := false
 		hadMore := false
@@ -536,7 +543,7 @@ func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, 
 				return
 			}
 			noticed := e.Resumed()
-			at := pos[sh]
+			at, known := pos[sh]
 			delete(pos, sh)
 			// The events the process appended itself since the reactor
 			// caught up, when the reactor takes none of them, are passed in
@@ -552,7 +559,7 @@ func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, 
 					pos[sh] = to
 					continue
 				}
-				at = 0
+				known = false
 			}
 			// The events the process appended itself after the reactor's
 			// position, which the loop knows, need no read: the process has
@@ -565,9 +572,13 @@ func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, 
 			last = 0
 			if e.resumed.generation() != resumeGen {
 				// Paused, perhaps, since the positions were looked at.
-				at = 0
+				known = false
 			}
-			if own := e.heads.records(sh, at, lag.at[sh]); len(own) > 0 && len(own) <= limit {
+			var own []store.Record
+			if known {
+				own = e.heads.records(sh, at, lag.at[sh])
+			}
+			if len(own) > 0 && len(own) <= limit {
 				n = len(own)
 				done, paused, err = e.Store.ReactRecords(ctx, reactor, sh, at, own, react)
 			} else {

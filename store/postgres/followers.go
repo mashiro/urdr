@@ -676,7 +676,8 @@ func (s *Store) FollowerPositions(ctx context.Context, name string, shards []int
 	if len(shards) == 0 {
 		return nil, nil
 	}
-	rows, err := s.pool.Query(ctx, `SELECT s.shard, s.seq, COALESCE(f.seq, 0)
+	rows, err := s.pool.Query(ctx, `SELECT s.shard, s.seq, COALESCE(f.seq, 0),
+  EXISTS (SELECT 1 FROM urdr_paused p WHERE p.name=$1)
  FROM urdr_shards s LEFT JOIN urdr_followers f ON f.name=$1 AND f.shard=s.shard
  WHERE s.shard=ANY($2) ORDER BY s.shard`, name, shards)
 	if err != nil {
@@ -687,7 +688,7 @@ func (s *Store) FollowerPositions(ctx context.Context, name string, shards []int
 	for rows.Next() {
 		var p store.FollowerPosition
 		var head, seq int64
-		if err := rows.Scan(&p.Shard, &head, &seq); err != nil {
+		if err := rows.Scan(&p.Shard, &head, &seq, &p.Paused); err != nil {
 			return nil, err
 		}
 		p.Head, p.Seq = uint64(head), uint64(seq)

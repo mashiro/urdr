@@ -76,8 +76,15 @@ var followersTests = map[string]func(*env){
 			e.Fatal(err)
 		}
 		p, err = e.s.FollowerPositions(e.ctx, "positions", []int16{sh})
-		if err != nil || len(p) != 1 || p[0].Seq != rs[0].Seq {
+		if err != nil || len(p) != 1 || p[0].Seq != rs[0].Seq || p[0].Paused {
 			e.Fatalf("committed progress %v, %v", p, err)
+		}
+		if err := e.s.Pause(e.ctx, "positions", "operator"); err != nil {
+			e.Fatal(err)
+		}
+		p, err = e.s.FollowerPositions(e.ctx, "positions", []int16{sh})
+		if err != nil || len(p) != 1 || !p[0].Paused || p[0].Seq != rs[0].Seq {
+			e.Fatalf("progress of a paused follower %v, %v; want it paused where it was", p, err)
 		}
 		if got, err := e.s.FollowerPositions(e.ctx, "positions", nil); err != nil || len(got) != 0 {
 			e.Fatalf("empty progress %v %v", got, err)

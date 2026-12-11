@@ -152,13 +152,17 @@ func TestProgressSharesWorkerAndAwaitReads(t *testing.T) {
 			return []store.FollowerPosition{{Shard: 1, Head: 10, Seq: 10}, {Shard: 2, Head: 10, Seq: 5}}, nil
 		}
 		first := make(chan struct{})
-		go func() { defer close(first); _, _ = reads.behind(t.Context(), "v", []int16{1}, read) }()
+		go func() { defer close(first); _, _, _ = reads.behind(t.Context(), "v", []int16{1}, read) }()
 		<-entered
 		worker := make(chan []int16, 1)
 		go func() {
-			got, err := reads.behind(t.Context(), "v", []int16{1, 2, 3}, read)
+			got, caught, err := reads.behind(t.Context(), "v", []int16{1, 2, 3}, read)
 			if err != nil {
 				t.Error(err)
+			}
+			// Where it is on the shard it has nothing left on, and on no other.
+			if len(caught) != 1 || caught[1] != 10 {
+				t.Errorf("caught = %v, want shard 1 at 10", caught)
 			}
 			worker <- got
 		}()

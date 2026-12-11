@@ -84,7 +84,7 @@ func TestHeadsGiveTheEventsAProcessAppended(t *testing.T) {
 	}{
 		{"the events after the position", 3, 1, 2, 1},
 		{"no event", 3, 2, 2, 0},
-		{"a shard the reactor has no position on", 3, 0, 2, 0},
+		{"from the start of the shard", 3, 0, 2, 2},
 		{"an event of another process among them", 3, 2, 4, 0},
 		{"after the event of another process", 3, 3, 4, 1},
 		{"a large event", 3, 4, 5, 0},

@@ -150,7 +150,7 @@ const (
 // the process appended every one of them and keeps them whole; nil
 // otherwise.
 func (h *heads) records(shard int16, from, to uint64) []store.Record {
-	if from == 0 || to <= from || to-from > ownWhole {
+	if to <= from || to-from > ownWhole {
 		return nil
 	}
 	h.mu.Lock()

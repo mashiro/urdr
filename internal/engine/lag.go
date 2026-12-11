@@ -29,6 +29,10 @@ type lag struct {
 	unread, resumes uint64
 	// fast tells that behind last compared the heads, and read no positions.
 	fast bool
+	// positions are the follower's positions on the shards it had nothing
+	// left on when behind last read them, and nil when it read none or the
+	// follower was paused.
+	positions map[int16]uint64
 }
 
 func newLag(e *Engine, name string, shards []int16) *lag {
@@ -43,6 +47,7 @@ func (l *lag) behind(ctx context.Context, resumeGen uint64) ([]int16, error) {
 	at, failed := l.e.heads.at(l.shards)
 	l.at = at
 	l.fast = l.read && failed == l.unread && resumeGen == l.resumes && l.e.listening.Load()
+	l.positions = nil
 	if l.fast {
 		var behind []int16
 		for _, sh := range l.shards {
@@ -54,10 +59,11 @@ func (l *lag) behind(ctx context.Context, resumeGen uint64) ([]int16, error) {
 	}
 	// The positions say where the follower is; the heads the process knows
 	// may be behind what other processes appended.
-	behind, err := l.e.progress.behind(ctx, l.name, l.shards, l.e.Store.FollowerPositions)
+	behind, caught, err := l.e.progress.behind(ctx, l.name, l.shards, l.e.Store.FollowerPositions)
 	if err != nil {
 		return nil, err
 	}
+	l.positions = caught
 	for _, sh := range l.shards {
 		if !slices.Contains(behind, sh) {
 			l.caught(sh)
