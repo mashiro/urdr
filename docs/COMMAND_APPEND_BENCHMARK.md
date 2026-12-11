@@ -1016,37 +1016,45 @@ commands' own:
   event yet, 3 a product that had one. That is what the reads of a command
   look like before it has found four new streams in a row and takes the
   next for new ("A command that keeps creating streams").
-- 18 were batches sent again after a serialization failure. 6 of them failed
-  on the row of their shard's sequence: two streams of one shard appended at
-  the same moment ("Commands that race on a stream or a shard" has what was
-  tried against it). One failed on a row of EC's that every order of a day
-  updates, its daily total. 10 were commands of EC's cart service, failed at
-  their commit by each other's reads.
+- 18 were batches sent again after a serialization failure. PostgreSQL
+  gives two reasons. 7 were a concurrent update, a row two commands changed
+  at once ("Commands that race on a stream or a shard"): 6 in the order and
+  notification services and 1 in EC's analytics service, whose projection
+  adds every paid order to totals. 11 were a read another command wrote
+  under: 10 commands of EC's cart service and 1 of its order service.
 
-The cart service's projection changed a cart's row with `UPDATE carts ...
-WHERE cart_id = $1` on every event. Under SERIALIZABLE a statement that
-reads a row by its key locks the page of the index it read, and a command
-that opens another cart adds an entry to that page. Two changes to EC, with
-the cart commands sent again of those sampled:
+A statement that finds a row by its key, such as `UPDATE carts ... WHERE
+cart_id = $1`, locks the index page it read under SERIALIZABLE, and a
+command that adds a row adds an entry to that page. Two transactions that
+each change one row so and add another: the second to commit fails. With
+the change made by `INSERT ... ON CONFLICT (cart_id) DO UPDATE` both
+commit (tried on a table of 50 rows with its index scanned). The cart service's projection
+changed a cart's row with such an UPDATE on every event, and an index held
+a column every command changed. Two changes to EC, with the sampled cart
+commands sent again for each reason:
 
-| EC's carts projection | Cart commands sent again | Checkout |
+| EC's carts projection | For a read | For a concurrent update |
 | --- | --- | --- |
-| as it was (one run) | 10 of 261 | 7 of 78 |
-| no index on the column every command changes (two runs) | 7 of 380 | 4 of 110 |
-| and the row changed with an upsert on its key (two runs) | 2 of 566 | 0 of 161 |
+| as it was (one run) | 10 of 261 | 0 |
+| no index on the column every command changes (two runs) | 2 of 380 | 5 |
+| and the row changed with an upsert on its key (two runs) | 0 of 566 | 2 |
 
-The index alone did not settle it: its first run had 1 of 164 and its second
-6 of 216. An upsert on the key reads nothing; the two failures left were on
-the shard's sequence row. In the two runs after the upserts, 4,611 sampled
-commands took 1.008 database calls each: none read the identity, 15 loaded a
-stream, and 20 were sent again, all of them on a row two commands wrote at
-once: 14 on a shard's sequence (0.3% of the commands) and 6 on EC's daily
-total (6 of the 688 commands that write it), none at a commit. That row
-is already changed with an upsert. One run with the projection in the
-background instead: none of 325 sampled commands of that service was sent
-again, and the projection ran 171 sampled rounds of its own beside them,
-where inline 6 of 688 commands took a second call for that row. EC keeps it
-inline.
+Of the checkouts, 7 of 78, then 1 of 110, then none of 161 were sent again
+for a read. The index did most of it; two runs cannot tell the upsert's
+part from chance, and the two transactions above are what says it removes
+the read.
+
+In the two runs after the upserts, 4,611 sampled commands took 1.008
+database calls each: none read the identity, 15 loaded a stream, and 20
+were sent again, every one for a concurrent update: 13 of the 3,923
+commands of the other services (0.3%), and 7 of the 688 of EC's analytics
+service (1.0%), whose inline projection also adds each paid order to a
+daily total and to its products' totals with upserts. The spans do not say
+which row a concurrent update was on. One run with that projection in the
+background instead: none of that service's 325 sampled commands was sent
+again, and the projection ran 171 sampled rounds of its own beside them.
+EC keeps it inline: 7 second calls in 688 commands are fewer than a round
+for every second one.
 
 A handler that reads a stream's latest state (`StateAt(ctx, id, 0)`) is one
 database call, as a read of a view is: 1,960 such reads in the run, most of
