@@ -44,17 +44,18 @@ func (s *Store) AdvanceShards(ctx context.Context, projection string, shards []i
 	var started time.Time
 	var version *store.ProjectionVersion
 	var records []store.Record
-	err := s.runObservedBegunTx(ctx, func(batch *pgx.Batch) {
-		started = time.Now()
-		applied = 0
-		resumed = false
-		full = false
-		if versioned {
-			batch.Queue(`SELECT version, digest FROM urdr_projection_versions WHERE name=$1`, projection)
-		}
-		// One parameterized range per shard, returned as one ordered result.
-		// The inner LIMIT applies independently to each shard.
-		batch.Queue(`
+	err := runApplied(func(sent bool) error {
+		return s.runObservedBegunTx(ctx, func(batch *pgx.Batch) {
+			started = time.Now()
+			applied = 0
+			resumed = false
+			full = false
+			if versioned {
+				batch.Queue(`SELECT version, digest FROM urdr_projection_versions WHERE name=$1`, projection)
+			}
+			// One parameterized range per shard, returned as one ordered result.
+			// The inner LIMIT applies independently to each shard.
+			batch.Queue(`
 WITH positions AS (
  INSERT INTO urdr_followers (name,shard,seq)
  SELECT $2, shard, 0 FROM unnest($1::smallint[]) AS shards(shard) ORDER BY shard
@@ -72,57 +73,55 @@ CROSS JOIN LATERAL (
  ORDER BY e.seq LIMIT $3
 ) AS events
 ORDER BY events.shard, events.seq`, shards, projection, perShard)
-	}, func(br pgx.BatchResults, _ int) error {
-		version = nil
-		if versioned {
-			v := new(store.ProjectionVersion)
-			err := br.QueryRow().Scan(&v.Version, &v.Digest)
-			if err == nil {
-				version = v
-			} else if !errors.Is(err, pgx.ErrNoRows) {
+		}, func(br pgx.BatchResults, _ int) error {
+			version = nil
+			if versioned {
+				v := new(store.ProjectionVersion)
+				err := br.QueryRow().Scan(&v.Version, &v.Digest)
+				if err == nil {
+					version = v
+				} else if !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+			}
+			rows, err := br.Query()
+			if err != nil {
 				return err
 			}
-		}
-		rows, err := br.Query()
-		if err != nil {
-			return err
-		}
-		records, err = scanRecords(rows)
-		rows.Close()
-		if err != nil {
-			return err
-		}
-		if len(records) == 0 {
-			return errEmptyProjection
-		}
-		for start := 0; start < len(records); {
-			stop := start + 1
-			for stop < len(records) && records[stop].Shard == records[start].Shard {
-				stop++
+			records, err = scanRecords(rows)
+			rows.Close()
+			if err != nil {
+				return err
 			}
-			full = full || stop-start == perShard
-			start = stop
-		}
-		return nil
-	}, func(tx pgx.Tx) error {
-		rctx, r := tracing.Advance(ctx, &s.tracer, tracing.KindProjection, projection, started)
-		round = &r
-		round.Read(records, false)
-		if err := apply(rctx, &pgxTx{tx: tx}, records, version); err != nil {
-			return err
-		}
-		// Advance every included checkpoint and clear its failures in one
-		// statement, retaining deterministic shard lock ordering.
-		appliedShards := make([]int16, 0, len(shards))
-		sequences := make([]int64, 0, len(shards))
-		for i, rec := range records {
-			if i+1 < len(records) && records[i+1].Shard == rec.Shard {
-				continue
+			if len(records) == 0 {
+				return errEmptyProjection
 			}
-			appliedShards = append(appliedShards, rec.Shard)
-			sequences = append(sequences, int64(rec.Seq))
-		}
-		rows, err := tx.Query(rctx, `
+			for start := 0; start < len(records); {
+				stop := start + 1
+				for stop < len(records) && records[stop].Shard == records[start].Shard {
+					stop++
+				}
+				full = full || stop-start == perShard
+				start = stop
+			}
+			return nil
+		}, func(tx pgx.Tx) error {
+			rctx, r := tracing.Advance(ctx, &s.tracer, tracing.KindProjection, projection, started)
+			round = &r
+			round.Read(records, false)
+			// Advance every included checkpoint and clear its failures in one
+			// statement, retaining deterministic shard lock ordering.
+			appliedShards := make([]int16, 0, len(shards))
+			sequences := make([]int64, 0, len(shards))
+			for i, rec := range records {
+				if i+1 < len(records) && records[i+1].Shard == rec.Shard {
+					continue
+				}
+				appliedShards = append(appliedShards, rec.Shard)
+				sequences = append(sequences, int64(rec.Seq))
+			}
+			err := commitApplied(rctx, tx, sent, func(tx store.Tx) error { return apply(rctx, tx, records, version) }, func(batch *pgx.Batch) {
+				batch.Queue(`
 WITH advanced AS (
  INSERT INTO urdr_followers (name,shard,seq,updated_at)
  SELECT $1, p.shard, p.seq, now()
@@ -134,30 +133,33 @@ WITH advanced AS (
 DELETE FROM urdr_failures f USING advanced a
 WHERE f.name=$1 AND f.shard=a.shard AND (f.seq=0 OR f.seq<=a.seq)
 RETURNING f.stopped`, projection, appliedShards, sequences)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var stopped bool
-			if err := rows.Scan(&stopped); err != nil {
-				rows.Close()
+			}, func(br pgx.BatchResults) error {
+				rows, err := br.Query()
+				if err != nil {
+					return err
+				}
+				defer rows.Close()
+				for rows.Next() {
+					var stopped bool
+					if err := rows.Scan(&stopped); err != nil {
+						return err
+					}
+					resumed = resumed || stopped
+				}
+				return rows.Err()
+			})
+			if err != nil {
 				return err
 			}
-			resumed = resumed || stopped
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-
-		applied = len(records)
-		return nil
-	}, func(err error, attempt int, elapsed time.Duration) {
-		if round != nil {
-			round.Transaction(attempt, elapsed)
-			round.End(err)
-			round = nil
-		}
+			applied = len(records)
+			return nil
+		}, func(err error, attempt int, elapsed time.Duration) {
+			if round != nil {
+				round.Transaction(attempt, elapsed)
+				round.End(err)
+				round = nil
+			}
+		})
 	})
 	if errors.Is(err, errEmptyProjection) {
 		return 0, more, nil

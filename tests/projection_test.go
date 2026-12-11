@@ -362,3 +362,62 @@ func TestOnEventAppliesOnlyItsEvent(t *testing.T) {
 		t.Errorf("emails = %d (%q), want the opening's only", n, email)
 	}
 }
+
+// A statement of a background projection that PostgreSQL refuses stops the
+// projection on the event whose handler executed it, as an error the handler
+// returns does: the events before it in the round are applied, and none
+// after it.
+func TestBackgroundProjectionStopsOnTheEventWhoseStatementFails(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	ledger := urdr.NewBackground(f.app, "ledger")
+	urdr.On(ledger, f.accounts, func(ctx context.Context, tx store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+		if e.Event.GetDeposited().GetAmount() == 13 {
+			// No account: the column is NOT NULL.
+			return tx.Exec(ctx, `INSERT INTO ledger (event_key, account_id, version, amount, recorded_at) VALUES ($1, NULL, 0, 0, now())`, e.Key().String())
+		}
+		return projectLedger(ctx, tx, e)
+	})
+	f.migrate(t, ledgerTable)
+	var tokens []string
+	for _, amount := range []int64{1, 13, 2, 3} {
+		res, err := f.deposit.Execute(ctx, depositReq("1", amount))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokens = append(tokens, res.Token)
+	}
+	run(t, f.app)
+	err := ledger.Await(awaitCtx(t), tokens[3])
+	wantCode(t, err, connect.CodeInternal)
+	if ledger.Err() == nil {
+		t.Error("Err() = nil, want the projection's error")
+	}
+	if got := ledgerRows(t, f.db); got != 1 {
+		t.Errorf("ledger rows = %d, want 1", got)
+	}
+	before, err := store.ParseEventKey(tokens[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed, err := store.ParseEventKey(tokens[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seq uint64
+	if err := f.db.QueryRow(ctx, `SELECT seq FROM urdr_followers WHERE name = 'ledger' AND shard = $1`, before.Shard).Scan(&seq); err != nil {
+		t.Fatal(err)
+	}
+	if seq != before.Seq {
+		t.Errorf("the projection stopped at shard %d seq %d, want %d", before.Shard, seq, before.Seq)
+	}
+	var at uint64
+	var stopped bool
+	if err := f.db.QueryRow(ctx, `SELECT seq, stopped FROM urdr_failures WHERE name = 'ledger' AND shard = $1`, failed.Shard).Scan(&at, &stopped); err != nil {
+		t.Fatal(err)
+	}
+	if at != failed.Seq || !stopped {
+		t.Errorf("the failure is recorded on seq %d (stopped %v), want stopped on %d", at, stopped, failed.Seq)
+	}
+}

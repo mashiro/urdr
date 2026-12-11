@@ -484,7 +484,10 @@ type Background struct {
 
 func (*Background) follower() {}
 
-// NewBackground registers a background raw SQL projection.
+// NewBackground registers a background raw SQL projection. What its
+// handlers give tx.Exec in a round is sent with the round's checkpoint and
+// COMMIT; a round with a statement that fails is run once more with each
+// statement sent as it is executed, so a handler can run twice for an event.
 func NewBackground(app *App, name string, opts ...ProjectionOption) *Background {
 	app.addProjection(name)
 	o := projectionOpts(name, opts)
