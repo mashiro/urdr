@@ -544,7 +544,7 @@ urdr.On(ledger, accounts, func(ctx context.Context, tx store.Tx, e urdr.Envelope
   statement is sent as it is executed.
 - A rebuild, the first build of an inline projection and the retry of a
   skipped event send what the handlers execute the same way: a rebuild with
-  its next read of events, 200 at a time, or before its COMMIT for the
+  its next read of events, 200 at a time, or with its COMMIT for the
   last of them, and a retry before its COMMIT.
   One that has a statement that fails is run once more from its start
   with every statement sent as it is executed. What a projection's reset

@@ -1985,22 +1985,26 @@ last (`TestABuildBeginsWithItsVersionAndCommitsWithItsLastStatements`:
 eight calls to six for a build with a table to drop, ten to seven with an
 event to apply). With five of a kind on a new database, `app.Migrate`
 takes 34 calls where it took 39 with inline projections and 29 where it
-took 39 with background projections: six and five for each. Two of those
-are the lease. A lock PostgreSQL holds for the transaction would take
-none, but the statement that waits for it takes the transaction's
-snapshot first, so the build that waited would not see what the other
-built; a lock held for the session does not survive a pooler that gives
-each transaction a connection. The lease stays.
+took 39 with background projections: six and five for each
+(`TestMigratingANewDatabaseBuildsAProjectionInFewCalls`). Two of those
+are the lease, 0.35 to 0.5 ms for a build. A lock PostgreSQL holds for
+the transaction would take no call of its own, but the statement that
+waits for it takes the transaction's snapshot first: a `SERIALIZABLE`
+transaction that waited for `pg_advisory_xact_lock` sees none of what the
+holder committed (0 rows where a new transaction sees 1), so a build that
+waited would build again on top of the other's. The lease stays.
 
-What the schema's query costs is what PostgreSQL takes to create that
-many tables. On new databases, medians of 25: 22 tables of one `INT8`
-column take 3.9 ms, with a primary key 8.1 ms, with a `TEXT` key (which
-adds a TOAST table and its index to each) 14.3 ms, and with eight more
-indexes 15.0 ms (11.6 ms at the least), where urdr's 22 tables and their
-indexes take 12.0 to 13.3 ms. Leaving the six statements that bring an
-older database up to date out of a new database's query changes nothing
-that can be measured: 13.0, 13.7 and 14.0 ms against 13.2 and 14.2 ms
-(medians of 40), so they are sent as before.
+What the schema's query costs is what PostgreSQL takes to create its
+tables. On new databases, in one loop, medians of 30 twice: 22 tables of
+one `INT8` column take 2.2 and 2.6 ms, with a primary key 5.0 and 5.2 ms,
+with a `TEXT` key (which adds a TOAST table and its index to each) 7.9
+and 8.4 ms, with eight more indexes 8.5 and 9.1 ms, and urdr's schema
+11.9 and 12.7 ms: its 22 tables and their indexes, and beyond those its
+columns, their defaults and its keys of several columns. Leaving the six
+statements that bring an older database up to date out of a new
+database's query changes nothing that can be measured: 13.0, 13.7 and
+14.0 ms for the migration against 13.2 and 14.2 ms (medians of 40), so
+they are sent as before.
 
 The first build of a projection by `Migrate` and the rebuild of a view go
 through the same replay, and

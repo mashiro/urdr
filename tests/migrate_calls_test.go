@@ -234,3 +234,38 @@ func TestAViewAnotherProcessRebuiltIsNotRebuiltAgain(t *testing.T) {
 		t.Fatalf("migrating behind the database's version = %v", err)
 	}
 }
+
+// On a new database Migrate builds each projection in its lease's two
+// database calls and three more for a background projection, four for an
+// inline one, beside the three of the database and the read of the
+// projections' versions.
+func TestMigratingANewDatabaseBuildsAProjectionInFewCalls(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		kind string
+		each int64
+	}{{"background", 2 + 3}, {"inline", 2 + 4}} {
+		calls := &dbCalls{}
+		_, open := testStore(t, func(cfg *pgxpool.Config) { cfg.ConnConfig.Tracer = calls })
+		app := urdr.New(open())
+		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+		const projections = 5
+		for i := range projections {
+			name := c.kind + string(rune('a'+i))
+			schema := urdr.WithSchema("CREATE TABLE IF NOT EXISTS "+name+" (k text PRIMARY KEY)", name)
+			h := func(context.Context, store.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil }
+			if c.kind == "inline" {
+				urdr.On(urdr.NewInline(app, name, schema), accounts, h)
+			} else {
+				urdr.On(urdr.NewBackground(app, name, schema), accounts, h)
+			}
+		}
+		calls.n.Store(0)
+		if err := app.Migrate(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if n, want := calls.n.Load(), 3+1+projections*c.each; n > want {
+			t.Errorf("migrating a new database with %d %s projections used %d database calls, want at most %d", projections, c.kind, n, want)
+		}
+	}
+}

@@ -1603,6 +1603,10 @@ func (s *Store) ProjectionVersions(ctx context.Context, projections []string) (m
 
 // SetProjectionVersion stores the version for projection inside tx.
 func (s *Store) SetProjectionVersion(ctx context.Context, tx store.Tx, projection string, v store.ProjectionVersion) error {
+	// What the transaction read as it began is not the version from here.
+	if kept, ok := tx.(*inlineTx); ok {
+		delete(kept.versions, projection)
+	}
 	return tx.Exec(ctx, `
 		INSERT INTO urdr_projection_versions (name, version, digest)
 		VALUES ($1, $2, $3) ON CONFLICT (name) DO UPDATE SET version = EXCLUDED.version, digest = EXCLUDED.digest `,

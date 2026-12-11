@@ -325,9 +325,10 @@ func TestAResetForgetsAProjectionInOneDatabaseCall(t *testing.T) {
 	if err := s.Reset(ctx, "p", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	// The lease taken and released, BEGIN, the statements and COMMIT.
-	if n := calls.calls.Load(); n > 2+3 {
-		t.Errorf("a reset used %d database calls, want at most 5", n)
+	// The lease taken and released, BEGIN with the read of the version, and
+	// the statements with COMMIT.
+	if n := calls.calls.Load(); n > 2+2 {
+		t.Errorf("a reset used %d database calls, want at most 4", n)
 	}
 	var rows int
 	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM urdr_followers WHERE name = 'p'`).Scan(&rows); err != nil || rows != 0 {
@@ -364,9 +365,10 @@ func TestAResetsStatementsAreSentTogether(t *testing.T) {
 	if err := s.Reset(ctx, "p", []string{"a", "b"}, schema); err != nil {
 		t.Fatal(err)
 	}
-	// The lease taken and released, BEGIN, the query, the batch and COMMIT.
-	if n := calls.calls.Load(); n > 2+4 || runs != 1 {
-		t.Errorf("a reset used %d database calls in %d runs, want at most 6 in one", n, runs)
+	// The lease taken and released, BEGIN with the read of the version, the
+	// query, and the batch with COMMIT.
+	if n := calls.calls.Load(); n > 2+3 || runs != 1 {
+		t.Errorf("a reset used %d database calls in %d runs, want at most 5 in one", n, runs)
 	}
 	if got, err := s.ProjectionVersions(ctx, []string{"p"}); err != nil || got["p"].Version != 2 {
 		t.Fatalf("the reset recorded %v, %v; want version 2", got, err)
