@@ -216,6 +216,7 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 		case err != nil:
 			return Result[S]{}, Failure(err)
 		}
+		e.appended(records)
 		if c.Appended != nil {
 			c.Appended(records)
 		}

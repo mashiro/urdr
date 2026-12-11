@@ -422,6 +422,8 @@ func (r *round) passes(ctx context.Context, seq uint64) bool {
 // React runs a sharded reactor across workers shard groups until ctx ends.
 func (e *Engine) React(ctx context.Context, reactor string, workers int, limit int,
 	react store.ReactFunc, setErr func(store.EventKey, error) (paused bool)) {
+	e.reactors.Add(1)
+	defer e.reactors.Add(-1)
 	groups := ShardGroups(e.Store.Shards(), workers)
 	members, leave := e.joinWorkers(ctx, "urdr:react:"+reactor, len(groups))
 	defer leave()
@@ -483,23 +485,57 @@ func (e *Engine) runReactGroup(ctx context.Context, members *membership, group i
 func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, limit int,
 	react store.ReactFunc, setErr func(store.EventKey, error) (paused bool), backoffs map[int16]time.Duration) {
 	w := waiter{e: e}
+	// caughtUp is the head each shard had when the reactor was last found
+	// to have nothing left on it. read tells that the reactor has read its
+	// positions since it took the shards; unread and resumes, how many
+	// reads of the heads had failed then and how often a failure had been
+	// forgotten, a reactor paused or an event skipped. The reactor reads
+	// its positions again after any of those. A pause is why it must: one
+	// that falls between the two reads of a round leaves the round without
+	// events and without an error, and the shard would count as caught up
+	// at a head whose events the reactor never read.
+	caughtUp := map[int16]uint64{}
+	read, unread, resumes := false, uint64(0), uint64(0)
 	for ctx.Err() == nil {
-		woken, _ := e.wake.waitGen()
-		resumed := e.resumed.wait()
+		woken, _ := e.lagged.waitGen()
+		resumedNow, resumeGen := e.resumed.waitGen()
+		resumed := resumedNow.done
 
 		// Whether the reactor is paused is not asked here: a round on a
 		// shard that is behind tells, and a paused reactor that is behind
 		// on none has nothing to hold back.
-		behind, err := e.progress.behind(ctx, reactor, shards, e.Store.FollowerPositions)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
+		//
+		// The heads are taken before anything is read: a round reads at
+		// least the events they tell of.
+		at, failed := e.heads.at(shards)
+		var behind []int16
+		if read && failed == unread && resumeGen == resumes && e.listening.Load() {
+			for _, sh := range shards {
+				if at[sh] > caughtUp[sh] {
+					behind = append(behind, sh)
+				}
 			}
-			slog.WarnContext(ctx, "urdr: checking reactor behind shards failed; retrying", "reactor", reactor, "err", err)
-			if !Sleep(ctx, retryDelay) {
-				return
+		} else {
+			// Its positions say where it is; the heads the process knows
+			// may be behind what other processes appended.
+			var err error
+			behind, err = e.progress.behind(ctx, reactor, shards, e.Store.FollowerPositions)
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				slog.WarnContext(ctx, "urdr: checking reactor behind shards failed; retrying", "reactor", reactor, "err", err)
+				if !Sleep(ctx, retryDelay) {
+					return
+				}
+				continue
 			}
-			continue
+			for _, sh := range shards {
+				if !slices.Contains(behind, sh) {
+					caughtUp[sh] = max(caughtUp[sh], at[sh])
+				}
+			}
+			read, unread, resumes = true, failed, resumeGen
 		}
 
 		didWork := false
@@ -510,7 +546,7 @@ func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, 
 				return
 			}
 			noticed := e.Resumed()
-			read, done, paused, err := e.Store.ReactShard(ctx, reactor, sh, limit, react)
+			n, done, paused, err := e.Store.ReactShard(ctx, reactor, sh, limit, react)
 			if ctx.Err() != nil {
 				return
 			}
@@ -521,11 +557,14 @@ func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, 
 			if err == nil {
 				delete(backoffs, sh)
 				setErr(store.EventKey{Shard: sh}, nil)
-				if read > 0 {
+				if n > 0 {
 					didWork = true
-					if read == limit || done < read {
+					if n == limit || done < n {
 						hadMore = true
 					}
+				}
+				if n < limit && done == n {
+					caughtUp[sh] = max(caughtUp[sh], at[sh])
 				}
 				continue
 			}

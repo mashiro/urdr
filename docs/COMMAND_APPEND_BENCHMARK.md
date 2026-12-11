@@ -1052,11 +1052,15 @@ service (1.0%), whose inline projection also adds each paid order to a
 daily total and to its products' totals with upserts. The databases' logs
 of one more run name the statement that failed, for every command and not
 the sampled ones alone: of 46 failures, 31 were the append's statement,
-which changes the row of the shard's sequence, 12 the upsert of the daily
-total, and 3 were reads in the order service: one at its projection's `UPDATE
+which changes the rows of the stream and of the shard's sequence, 12 the
+upsert of the daily total, and 3 were reads in the order service: one at its projection's `UPDATE
 orders ... WHERE order_id = $1`, one at the append's statement and one at a
 COMMIT. With that UPDATE an upsert as well, the four runs after had 4
 failures on a read, each at a COMMIT ("What a process does without work").
+The 88 appends that failed in three later runs, each matched with the
+appends other connections sent on its shard in the 50 ms before it: 63 had
+one of another stream, the shard's sequence; 4 one of the same stream; 21
+none that was logged as an append.
 One run with that projection in the
 background instead: none of that service's 325 sampled commands was sent
 again, and the projection ran 171 sampled rounds of its own beside them.
@@ -1083,11 +1087,13 @@ three calls. The others were the process starting.
 Each is one call now: a batch as a command's is, without BEGIN or COMMIT,
 and the look for due commands claims them in one statement. The run after,
 on all eleven databases: 110 such transactions in all (16 in the order
-service's database), every one of them a process starting or taking a
-follower over, beside 22,612 batches. A COMMIT is also where the order and
+service's database) beside 22,612 batches. About 80 were a process starting; about 30,
+spread over the run, were a process claiming the requests made of it
+(`urdr_requests`), some seven calls each, which it still does. A COMMIT is also where the order and
 payment services failed on a read once or twice in each of the four runs
-before, a heartbeat's in the one run whose statements were logged; the run
-after had none.
+before, a heartbeat's in the one run whose statements were logged. A
+heartbeat still reads the workers of its scope and can fail so, as a batch
+that is sent again: none in the run after, one in the run after that.
 
 ## What a reactor asks before a round
 
@@ -1099,4 +1105,30 @@ shards it was behind on: 111 times for 20 events of one reactor in a test.
 Statements sent outside a round have no span, which is why the traces did
 not show them. A round reads whether its reactor is paused with its events,
 and tells with its progress, so the list is not read any more.
+
+Next in that count was the read of a reactor's positions beside the shards'
+heads, 35,901 times: each group of a reactor's shards asked which of them it
+was behind on whenever the process was woken, 42 times for 20 events in a
+test. A process now keeps the heads it knows, from the events it appended
+itself and from one read of all heads when the store tells of events
+appended elsewhere, and a reactor compares them with the head each shard
+had when it last caught up. It reads its positions when it takes its
+shards, after a read of the heads failed, after a failure was forgotten or
+a reactor paused or resumed, and while the process is not listening.
+
+The statements the eleven databases logged in a run before both changes
+and in one after:
+
+| Statement | Before | After |
+| --- | --- | --- |
+| command batches | 9,155 | 11,749 |
+| all statements | 334,939 | 290,527 |
+| statements for each command batch | 36.6 | 24.7 |
+| list of the paused reactors | 79,243 | 0 |
+| a reactor's positions beside the heads | 35,901 | 47 |
+| all heads | 0 | 10,032 |
+
+The simulator's customers sent more commands in the second run. A process
+with a reactor reads all heads for each notice of events, its own appends'
+among them.
 
