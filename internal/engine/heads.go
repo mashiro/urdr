@@ -3,6 +3,7 @@ package engine
 import (
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
@@ -63,13 +64,37 @@ func (h *heads) end(flight uint64) bool {
 	return h.release(nil)
 }
 
+// heldFor is how long heads the store saw are held at the most: longer
+// than an append takes to come back once it is committed, and short beside
+// the time the store's poll takes to see another process's events.
+const heldFor = 20 * time.Millisecond
+
+// holding reports whether heads are held.
+func (h *heads) holding() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.held != nil
+}
+
+// expire tells the heads held, whatever is in flight, and reports whether
+// a log grew: heldFor after they were seen, since the store tells of
+// events only when a head moves, and an append may take long to come back.
+func (h *heads) expire() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.held == nil {
+		return false
+	}
+	return h.release(nil)
+}
+
 // saw takes the heads the store has seen, and reports whether a log grew.
 // While an append of the process is in flight, a head that grew is likely
 // that append's event, seen before the append is back: a reactor woken
 // for it would read what the process is about to know whole. The heads
 // are held until the appends in flight are back, and no longer than the
-// next time the store sees heads, so that another process's events wait
-// for one poll at the most.
+// next time the store sees heads or heldFor (expire), so that another
+// process's events wait that long at the most.
 func (h *heads) saw(seen []uint64) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -252,6 +277,12 @@ func (e *Engine) sawHeads(n coord.Notice) {
 	}
 	if h.saw(seen) {
 		grew = true
+	} else if h.holding() {
+		time.AfterFunc(heldFor, func() {
+			if h.expire() {
+				e.lagged.tell(coord.NoticeEvents)
+			}
+		})
 	}
 	if grew {
 		e.lagged.tell(n)

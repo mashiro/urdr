@@ -169,10 +169,25 @@ func TestHeadsSeenDuringAnAppendWaitForIt(t *testing.T) {
 		t.Fatal("an append that ended with nothing held told of events")
 	}
 
+	// An append that does not come back does not hold them for long: the
+	// store tells of events only when it sees a head move, which may be
+	// never again.
+	slow := h.begin()
+	if h.saw([]uint64{12}) || !h.holding() {
+		t.Fatal("with an append in flight the heads seen were not held")
+	}
+	if !h.expire() || head(h) != 12 || h.holding() {
+		t.Fatalf("after the time heads are held for the head = %d, want 12, told", head(h))
+	}
+	if h.expire() {
+		t.Fatal("with nothing held, the time told of events")
+	}
+	h.end(slow)
+
 	// An append that fails gives up what it held all the same.
 	failed := h.begin()
-	h.saw([]uint64{10})
-	if !h.end(failed) || head(h) != 10 {
-		t.Fatalf("after an append that failed the head = %d, want 10, told", head(h))
+	h.saw([]uint64{13})
+	if !h.end(failed) || head(h) != 13 {
+		t.Fatalf("after an append that failed the head = %d, want 13, told", head(h))
 	}
 }
