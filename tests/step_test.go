@@ -572,11 +572,12 @@ func TestAStepIsTracedInsideItsReaction(t *testing.T) {
 			t.Errorf("%s: the step's spans = %+v, want one like %+v", what, got, want)
 		}
 	}
-	// The first step called reads the event's steps, and a step that ran
-	// is written in a transaction; a failed one writes nothing.
-	check("the first try's charge", steps(reactions[0], "charge"), step{"ran", false, []string{"SELECT", "WITH"}})
+	// The event's steps came with the round's read, so no step reads them:
+	// a step that ran is written in one statement, a failed one writes
+	// nothing and a replayed one costs no database call.
+	check("the first try's charge", steps(reactions[0], "charge"), step{"ran", false, []string{"WITH"}})
 	check("the first try's mail", steps(reactions[0], "mail"), step{"ran", true, nil})
-	check("the retry's charge", steps(reactions[1], "charge"), step{"replayed", false, []string{"SELECT"}})
+	check("the retry's charge", steps(reactions[1], "charge"), step{"replayed", false, nil})
 	check("the retry's mail", steps(reactions[1], "mail"), step{"ran", false, []string{"WITH"}})
 	for _, reaction := range reactions {
 		if got := statements(reaction); len(got) != 0 {

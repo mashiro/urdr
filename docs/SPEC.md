@@ -189,7 +189,9 @@ test, waiting until background work has caught up.
   steps can be deleted once every background projection and reactor has
   passed its last event on that shard; its id is never reused. Under
   PostgreSQL `SERIALIZABLE`, `Delete` and `Append` on the same stream
-  serialize automatically.
+  serialize automatically. Another process that keeps the stream's events
+  in memory answers `StateAt` at a version from them until it runs a
+  command on the stream or drops them.
 - **Personal data** is the application's to design (field encryption,
   optional fields). urdr treats no data specially.
 
@@ -254,7 +256,10 @@ for standard CQRS views while keeping full PostgreSQL SQL when needed:
 - **Steps**: named side effects inside a reaction (`urdr.Step`) record
   their protobuf result under `(reactor, event_key, step_name)` so retries
   do not repeat completed steps; steps are deleted when the shard cursor
-  passes the event or the stream is deleted.
+  passes the event or the stream is deleted. A reaction knows the steps
+  recorded when its round read its events: while two processes react to
+  one event, as when a lease changes hands, each can run a step the other
+  is recording, and both get the result recorded first.
 - **Pausing a reactor**: recorded in `urdr_paused` under the reactor's
   name, taking effect across all processes and shards. Pausing forgets
   recorded failures and refuses skips while paused; resuming continues

@@ -218,7 +218,7 @@ var coordTests = map[string]func(*env){
 			both := make(chan struct{})
 			release := sync.OnceFunc(func() { close(both) })
 			defer release()
-			react := func(ctx context.Context, records []store.Record) (int, func(context.Context, store.Writer) error, error) {
+			react := func(ctx context.Context, records []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
 				said(read)
 				select {
 				case <-both:
@@ -343,7 +343,7 @@ var coordTests = map[string]func(*env){
 				}
 				lost := make(chan result, 1)
 				go func() {
-					read, done, _, err := b.ReactShard(e.ctx, name, sh, 100, func(ctx context.Context, records []store.Record) (int, func(context.Context, store.Writer) error, error) {
+					read, done, _, err := b.ReactShard(e.ctx, name, sh, 100, func(ctx context.Context, records []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
 						close(reading)
 						select {
 						case <-moved:

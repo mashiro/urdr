@@ -326,8 +326,10 @@ projection's version when it has one, and the event range) as one batch; what
 the projection writes, the checkpoint statement and COMMIT follow. A round
 that finds nothing is that batch and a ROLLBACK.
 
-A reactor's round reads whether the reactor is paused, its position and the
-events after it as one batch outside a transaction. For the events a reaction
+A reactor's round reads whether the reactor is paused, its position, the
+events after it and the steps recorded for them as one batch outside a
+transaction, so that a reaction's steps read nothing: a step that runs is
+one statement and one that is replayed is none. For the events a reaction
 finished, the progress transaction is one round trip, a batch without BEGIN
 or COMMIT: the new position, what the reaction writes (timer changes, step
 cleanup, a skipped event), the failure cleanup and the pause check travel

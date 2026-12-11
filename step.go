@@ -54,8 +54,12 @@ import (
 // Cancel fail with fn's context): their ids count the commands the
 // reaction issues, and a step that is not run again would issue none. A
 // reaction may run steps at the same time, from goroutines it waits for.
-// A reaction that calls no step costs no statement; the first call reads
-// the event's steps, and each step that runs is one write.
+// The steps recorded for the event come with the events the reactor's
+// round reads: a step that runs is one write, and one that is replayed
+// costs no statement. A step another process records after the round read
+// is not seen, and fn runs again here; the step recorded first stays, and
+// both calls return it. Two processes react to one event only while a
+// lease changes hands.
 func Step(ctx context.Context, c Cause, name string, fn func(context.Context) error) error {
 	_, _, err := reactionOf(c).step(ctx, name, "", func(ctx context.Context) ([]byte, error) { return nil, fn(ctx) })
 	return err
@@ -200,8 +204,9 @@ func resultName(typ string) string {
 // runs the step (run). A call of a name another call has claimed waits
 // until that one is done, or ctx ends, and then looks again: it finds the
 // step recorded, or, when the other one failed, claims the name itself.
-// The first call reads the event's steps from the database, once for the
-// reaction; a test's are the ones it gave.
+// The event's steps are those its round read; the first call of a
+// reaction that was given none (a retry of a skipped event) reads them
+// from the database, once for the reaction; a test's are the ones it gave.
 func (c *cause) claim(ctx context.Context, name string) (store.Step, bool, error) {
 	for {
 		c.stepMu.Lock()

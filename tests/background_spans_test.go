@@ -423,7 +423,7 @@ func TestARoundWithNothingToReadLeavesNoSpan(t *testing.T) {
 	s.Trace(tr.tp)
 	ctx := t.Context()
 	apply := func(context.Context, store.Tx, []store.Record, *store.ProjectionVersion) error { return nil }
-	react := func(_ context.Context, records []store.Record) (int, func(context.Context, store.Writer) error, error) {
+	react := func(_ context.Context, records []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
 		return len(records), nil, nil
 	}
 	// Nothing stored: neither round has anything to read.

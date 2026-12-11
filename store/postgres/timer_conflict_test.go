@@ -84,7 +84,7 @@ func TestTimerChangesOfDifferentTimersDoNotConflict(t *testing.T) {
 		for sh := range shards {
 			wg.Go(func() {
 				for {
-					read, _, _, err := s.ReactShard(ctx, "mailer", sh, 1, func(_ context.Context, recs []store.Record) (int, func(context.Context, store.Writer) error, error) {
+					read, _, _, err := s.ReactShard(ctx, "mailer", sh, 1, func(_ context.Context, recs []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
 						r := recs[0]
 						return 1, func(ctx context.Context, tx store.Writer) error {
 							c := store.TimerChange{Timer: timerOf(r), Key: r.Key(), StoredAt: r.StoredAt}
@@ -142,7 +142,7 @@ func TestATimerChangeIsOneStatement(t *testing.T) {
 	}
 	for i := range recs {
 		calls.calls.Store(0)
-		_, done, _, err := s.ReactShard(ctx, "mailer", recs[0].Shard, 1, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
+		_, done, _, err := s.ReactShard(ctx, "mailer", recs[0].Shard, 1, func(_ context.Context, rs []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
 			r := rs[0]
 			return 1, func(ctx context.Context, tx store.Writer) error {
 				return s.ChangeTimer(ctx, tx, store.TimerChange{Timer: timerOf(r), Key: r.Key(), StoredAt: r.StoredAt, Schedule: scheduleFor(r)})
@@ -174,7 +174,7 @@ func TestATimerChangeTakesAKeyAnotherTimerHolds(t *testing.T) {
 	}
 	timers := []string{"mailer/x.v1.Do/old", "mailer/x.v1.Do/new"}
 	for i := range recs {
-		_, done, _, err := s.ReactShard(ctx, "mailer", recs[0].Shard, 1, func(_ context.Context, rs []store.Record) (int, func(context.Context, store.Writer) error, error) {
+		_, done, _, err := s.ReactShard(ctx, "mailer", recs[0].Shard, 1, func(_ context.Context, rs []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
 			r := rs[0]
 			return 1, func(ctx context.Context, tx store.Writer) error {
 				return s.ChangeTimer(ctx, tx, store.TimerChange{Timer: timers[i], Key: r.Key(), StoredAt: r.StoredAt,

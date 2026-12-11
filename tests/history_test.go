@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"connectrpc.com/connect/v2"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	"github.com/mashiro/urdr/store"
 )
@@ -240,4 +241,48 @@ func TestLoadingStopsReadingWhenTheLoopEnds(t *testing.T) {
 	if n != 1 {
 		t.Errorf("a canceled load gave %d pairs, want 1", n)
 	}
+}
+
+// The state at a version the process keeps the stream's events of is built
+// from them: the events up to a version do not change. The latest state,
+// and a version beyond the events kept, are read.
+func TestTheStateAtAVersionTheProcessKeepsIsNotRead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	tr := newTracedOn(t, sqlTraced)
+	tr.migrate(t)
+	for _, amount := range []int64{1, 2, 3} {
+		if _, err := tr.deposit.Execute(ctx, depositReq("1", amount)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// stateAt is StateAt and the number of its database calls.
+	stateAt := func(version uint64) (Account, uint64, int, error) {
+		ctx, span := tr.tracer.Start(ctx, "read")
+		state, at, err := tr.accounts.StateAt(ctx, "1", version)
+		span.End()
+		return state, at, len(statementsUnder(tr, span.(sdktrace.ReadOnlySpan))), err
+	}
+	for version, balance := range map[uint64]int64{1: 1, 2: 3, 3: 6} {
+		state, at, calls, err := stateAt(version)
+		if err != nil || state.Balance != balance || at != version {
+			t.Errorf("state at %d = %+v at %d, %v; want a balance of %d", version, state, at, err, balance)
+		}
+		if calls != 0 {
+			t.Errorf("the state at %d cost %d database calls, want none", version, calls)
+		}
+	}
+	// Another process appends: the version is beyond what this one keeps.
+	other := newFixtureFor(tr.db, tr.another)
+	if _, err := other.deposit.Execute(ctx, depositReq("1", 4)); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []uint64{4, 0} {
+		state, at, calls, err := stateAt(version)
+		if err != nil || state.Balance != 10 || at != 4 || calls != 1 {
+			t.Errorf("state at %d = %+v at %d, %v in %d database calls; want a balance of 10 at 4, read in one", version, state, at, err, calls)
+		}
+	}
+	_, _, _, err := stateAt(5)
+	wantCode(t, err, connect.CodeNotFound)
 }
