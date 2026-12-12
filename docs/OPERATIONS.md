@@ -561,6 +561,24 @@ with their data where supported. They cannot use the event DB's transaction for
 atomic cross-DB updates. Monitor replication lag before serving freshness-sensitive
 queries; a local view's `Await` does not wait for an external projection.
 
+### Rebuilding an application-owned read model
+
+For an offline rebuild, stop all writers to that read model and the
+corresponding reactor on every process. Keep the source event log and
+reactor checkpoints. Prepare an empty destination, including empty deduplication
+state, and run `stream.Replay(ctx, apply)` for the registered stream type.
+The application owns the destination schema and credentials. A crash can
+leave a partial result. Restart replay with the same idempotent handler.
+Keep reads off the partial result. Switch to the rebuilt destination,
+resume the reactor and verify catch-up before serving fresh reads.
+
+Live processing may repeat events in the replay range. Keep receipts with
+the data they describe. Restoring the destination to an earlier point than
+the reactor checkpoint requires replay even when the reactor shows no lag.
+A new reactor name starts from history by default and can also build a
+separate destination while the old one serves reads. Never replay unrelated
+side effects such as charging a customer.
+
 ### Batch query and forwarding boundaries
 
 `GetMany` performs one row-fetch query rather than one per key. Active-version

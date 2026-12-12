@@ -57,7 +57,8 @@ type Reacted struct {
 // ids of the commands sent, Metadata.RunID and Version the idempotency
 // keys, and Metadata.Actor is the actor the reaction acts as
 // (urdr.ActorFrom). React fails the test when the reactor has no handler
-// for the stream's events.
+// for the stream's events. Observe handlers receive a position scoped to
+// the synthetic source "urdrtest" when the envelope has a key.
 func React[S urdr.State[S, E], E proto.Message](t testing.TB, r *urdr.Reactor, stream *urdr.Stream[S, E], e urdr.Envelope[E], opts ...ReactOption) Reacted {
 	t.Helper()
 	o := &reactSettings{}
@@ -70,7 +71,7 @@ func React[S urdr.State[S, E], E proto.Message](t testing.TB, r *urdr.Reactor, s
 	}
 	m := e.Metadata
 	res := testreact.React(t.Context(), r, stream, store.Record{
-		Stream: store.StreamRef{ID: e.ID}, Version: e.Version, Shard: e.Key().Shard, Seq: e.Key().Seq, RecordedAt: e.RecordedAt, Data: data,
+		Source: "urdrtest", Stream: store.StreamRef{ID: e.ID}, Version: e.Version, Shard: e.Key().Shard, Seq: e.Key().Seq, RecordedAt: e.RecordedAt, Data: data,
 		Metadata: store.Metadata{Command: m.Command, RunID: m.RunID, CausedBy: m.CausedBy, CorrelationID: m.CorrelationID, Actor: m.Actor},
 	}, testreact.Given{Rejections: o.rejections, Steps: o.steps})
 	if errors.Is(res.Err, testreact.ErrNoHandler) {

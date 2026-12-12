@@ -1019,6 +1019,41 @@ wall clocks and concurrent transaction serialization can disagree.
 See [DISTRIBUTION.md](DISTRIBUTION.md) for cell boundaries and deployment limits.
 
 
+## Application-owned read models
+
+The PostgreSQL connection passed to urdr is for urdr's state. An application
+can keep a read model anywhere that can accept a write, including a remote
+service. Register a handler on a reactor before migration. Only the handler
+needs access to the destination.
+
+```go
+indexer := urdr.NewReactor(app, "cart-search")
+index := func(ctx context.Context, d urdr.Delivery[*cartv1.CartEvent]) error {
+    return search.ApplyOnce(ctx, d.Position, d.ID, d.Event)
+}
+urdr.Observe(indexer, carts, index)
+```
+
+Here `search.ApplyOnce` is application code. It must durably apply the
+change once per position in this index, for example by committing a
+receipt and the change together. A current-state index can instead reject
+older or equal stream versions. `Position` is an opaque source-scoped event
+identity, stable across retries and replay. Never sort it. Handlers for
+different shards can run concurrently.
+
+The reactor handles worker placement, retries and checkpoints. Return an
+error to retry. `indexer.Await(ctx, result.Token)` and generated queries
+with an `after` field can wait on this reactor. The wait covers the
+handler's acknowledgement, including any skips. If the handler enqueues
+work, the wait covers enqueueing only. Do not skip failed writes when a
+query requires every change.
+
+For a bounded replay, call `carts.Replay(ctx, index)`. It reads all cart
+IDs through the shard heads captured at the start, in order within each
+shard, using the stream's upcaster. It stops at the first error. It does
+not change the reactor's checkpoints or run other handlers. See the
+[recovery procedure](OPERATIONS.md#rebuilding-an-application-owned-read-model).
+
 ## Independent databases and durable remote commands
 
 Events remain the authoritative state. Typed inline views and `Unique` share the

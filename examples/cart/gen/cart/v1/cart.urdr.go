@@ -134,8 +134,8 @@ func NewCartServiceGetCartQuery[S urdr.State[S, E], E proto.Message](urdrStream 
 	return urdr.StateQuery(urdrStream, (*GetCartRequest).GetCartId, urdrRead, urdr.WithResponseVersion((*GetCartResponse).SetVersion))
 }
 
-// NewCartServiceGetSkuTotalsQuery answers GetSkuTotals with the query once the background view or projection
-// has applied the consistency token in its after (urdr.AwaitQuery).
+// NewCartServiceGetSkuTotalsQuery answers GetSkuTotals after the view, projection or reactor
+// has reached the consistency token in its after (urdr.AwaitQuery).
 func NewCartServiceGetSkuTotalsQuery(urdrAwaiter urdr.Awaiter, urdrQuery urdr.Handler[*GetSkuTotalsRequest, *GetSkuTotalsResponse]) urdr.Handler[*GetSkuTotalsRequest, *GetSkuTotalsResponse] {
 	return urdr.AwaitQuery(urdrAwaiter, (*GetSkuTotalsRequest).GetAfter, urdrQuery)
 }
