@@ -222,6 +222,8 @@ func (c *Command[S]) buildAppend(retention time.Duration, versions []uint64, eve
 // The callback sees a scoped token even before Execute returns.
 func (c *Command[S]) withResult(source string, base Result[S]) func(context.Context, store.Tx, []store.Record) error {
 	return func(ctx context.Context, tx store.Tx, records []store.Record) error {
+		// Also is given the append's result: it runs once the events
+		// have their sequences.
 		if len(records) > 0 && records[0].Seq == 0 {
 			return store.ErrUnconfirmed
 		}
@@ -232,7 +234,8 @@ func (c *Command[S]) withResult(source string, base Result[S]) func(context.Cont
 		}
 		res := base
 		res.Token = store.ScopePosition(source, tokenOf(records))
-		// Send statements immediately so the caller sees its own SQL errors.
+		// The failure of a statement of Also is Also's, not the command's:
+		// its statements are sent as it executes them.
 		if im, ok := tx.(store.Immediate); ok {
 			if err := im.Immediately(ctx); err != nil {
 				return err
