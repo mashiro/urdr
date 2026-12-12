@@ -1,8 +1,8 @@
 # Distributed event-sourced applications
 
 PostgreSQL supports source-scoped positions, named remote commands, durable
-placement and automatic expansion for dedicated single-stream partitions. Local
-experiments have not established increasing throughput with cell count.
+placement and automatic expansion for dedicated single-stream partitions. The
+[cell load tests](#cell-load-tests) compare local configurations.
 
 ## Product contract
 
@@ -134,6 +134,63 @@ third-cell failure, a PostgreSQL connection blackout with an offline YAML
 restart, delayed acknowledgements, expired membership and stale writers.
 See [operational limits](OPERATIONS.md#directory-outages) for in-flight
 changes. These tests establish behavior under the described faults only.
+
+## Cell load tests
+
+Run `mise run load-cells` on an otherwise idle host with Docker Compose.
+The task creates fresh PostgreSQL containers for each configuration and
+deletes them and their volumes afterwards. It uses the repository's pinned
+image and leaves PostgreSQL durability settings enabled. Each cell shares
+its CPU and memory budget between its event and reporting databases.
+The directory runs separately with 1 CPU and 512 MiB throughout. CPU
+quotas use a 10 ms period. The Go clients, routers, handlers and workers
+share one host process outside those quotas.
+
+- For growth, give each cell 0.5 CPU, 384 MiB and eight concurrent clients.
+- For a fixed total, divide 2 CPUs and 1536 MiB across the cells and keep
+  32 clients. Both series share the four-cell measurement.
+
+Each client sends one command at a time through its assigned entry cell.
+Every command resolves a fresh cart ID with `routing.Discover` and calls
+`AddItem` over loopback Connect with a unique command ID. The handler
+accepts the first addition on an empty stream. The client checks version
+one and a nonempty token. The SKU observer runs concurrently. After the
+run, the test drains every observer and compares total quantities and
+receipt counts with the number of successful commands.
+
+Round zero warms up the system for five seconds. Rounds one and two each
+run for twenty seconds after redistribution finishes. Throughput counts
+successful commands over elapsed time including the final in-flight calls.
+p95 and p99 include routing and the RPC. The client never retries.
+`conflicts` counts event database serialization failures and deadlocks,
+including those handled internally. `behind` and `lag` are the total
+backlog and maximum reactor lag sampled after each round. They do not
+capture peaks during a round.
+
+This workload measures fresh writes after expansion. It does not measure
+hot streams, the cost of moving existing data, cross-host latency, failure
+isolation or a production capacity limit.
+
+### Local sample
+
+One run on a shared Docker Desktop host (8 virtual CPUs, about 8 GB) gave
+the results below. Values separated by a slash are successive rounds.
+Cells ran in table order. The four-cell row belongs to both comparisons.
+
+| Cells | CPU per cell | MiB per cell | Clients | Writes/s | p95 ms | p99 ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.5 | 384 | 8 | 327.0 / 566.4 | 61.9 / 40.4 | 92.8 / 64.6 |
+| 2 | 0.5 | 384 | 16 | 493.4 / 592.1 | 90.1 / 75.2 | 199.5 / 124.3 |
+| 4 | 0.5 | 384 | 32 | 1327.5 / 1203.8 | 71.8 / 74.5 | 115.3 / 116.1 |
+| 2 | 1 | 768 | 32 | 1077.3 / 781.1 | 84.5 / 112.1 | 161.7 / 197.5 |
+| 1 | 2 | 1536 | 32 | 681.4 / 1233.4 | 136.9 / 59.7 | 362.6 / 99.8 |
+
+The ten measured rounds completed 166,158 commands with zero client errors
+and zero reported serialization failures or deadlocks. At round boundaries
+the largest backlog was 31 events and the largest reported lag was 315 ms.
+All final receipt and quantity checks passed. Other workloads were active
+on this host. The wide variation between rounds, particularly for a single
+2 CPU cell, precludes a reliable ranking at fixed total resources.
 
 ## Implementation order and acceptance
 
