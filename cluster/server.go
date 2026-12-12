@@ -42,9 +42,13 @@ func reference(s string) string {
 }
 
 func openDB(ctx context.Context, ref string) (*postgres.Store, error) {
-	dsn := os.Getenv(reference(ref))
+	name := reference(ref)
+	if name == "" {
+		return nil, errors.New("expected an environment variable name")
+	}
+	dsn := os.Getenv(name)
 	if dsn == "" {
-		return nil, errors.New("missing database environment variable")
+		return nil, fmt.Errorf("missing database environment variable %s", name)
 	}
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
@@ -60,6 +64,42 @@ type Operator struct {
 	dir *postgres.Store
 }
 
+func (cfg *config) validate(server bool) (map[string]string, error) {
+	if cfg.Buckets == 0 {
+		cfg.Buckets = 1024
+	}
+	if cfg.Domain == "" || cfg.StreamType == "" || cfg.Buckets < 1 || cfg.Buckets > 65536 {
+		return nil, errors.New("domain and stream_type required, buckets must be 1..65536")
+	}
+	if reference(cfg.Directory.DSN) == "" {
+		return nil, errors.New("directory.dsn must reference an environment variable")
+	}
+	seed := map[string]string{}
+	for i, db := range cfg.Databases {
+		if !memberName.MatchString(db.Name) {
+			return nil, fmt.Errorf("invalid databases[%d].name", i)
+		}
+		if reference(db.DSN) == "" {
+			return nil, fmt.Errorf("databases[%d].dsn must reference an environment variable", i)
+		}
+		if _, ok := seed[db.Name]; ok {
+			return nil, errors.New("duplicate database name")
+		}
+		seed[db.Name] = reference(db.DSN)
+	}
+	if server {
+		switch {
+		case cfg.Listen == "":
+			return nil, errors.New("listen is required")
+		case cfg.Token != "" && (reference(cfg.Token) == "" || os.Getenv(reference(cfg.Token)) == ""):
+			return nil, errors.New("token must reference a nonempty environment variable")
+		case !cfg.Insecure && (cfg.Token == "" || cfg.Cert == "" || cfg.Key == ""):
+			return nil, errors.New("token, cert and key required for TLS")
+		}
+	}
+	return seed, nil
+}
+
 // Open reads YAML and connects to the directory. Only the server seeds it.
 func Open(ctx context.Context, path string, server bool) (*Operator, error) {
 	f, err := os.Open(path)
@@ -70,14 +110,12 @@ func Open(ctx context.Context, path string, server bool) (*Operator, error) {
 	var cfg config
 	dec := yaml.NewDecoder(f)
 	dec.KnownFields(true)
-	if dec.Decode(&cfg) != nil {
-		return nil, errors.New("invalid cluster YAML")
+	if dec.Decode(&cfg) != nil || dec.Decode(new(any)) != io.EOF {
+		return nil, errors.New("invalid cluster YAML: expected one document with known fields")
 	}
-	if cfg.Buckets == 0 {
-		cfg.Buckets = 1024
-	}
-	if cfg.Domain == "" || cfg.StreamType == "" || cfg.Buckets < 1 || cfg.Buckets > 65536 {
-		return nil, errors.New("invalid storage domain")
+	seed, err := cfg.validate(server)
+	if err != nil {
+		return nil, err
 	}
 	dir, err := openDB(ctx, cfg.Directory.DSN)
 	if err != nil {
@@ -85,15 +123,16 @@ func Open(ctx context.Context, path string, server bool) (*Operator, error) {
 	}
 	op := &Operator{&Registry{dir.Pool()}, cfg, dir}
 	if !server {
-		return op, nil
-	}
-	seed := map[string]string{}
-	for _, db := range cfg.Databases {
-		if _, ok := seed[db.Name]; ok {
+		var matches bool
+		if err := dir.Pool().QueryRow(ctx, `SELECT value=json_build_array($1::text,$2::text,$3::int)::text FROM urdr_meta WHERE key='server_layout'`, cfg.Domain, cfg.StreamType, cfg.Buckets).Scan(&matches); err != nil {
 			dir.Close()
-			return nil, errors.New("duplicate database name")
+			return nil, errors.New("cannot read directory layout: check directory access and start the server first")
 		}
-		seed[db.Name] = reference(db.DSN)
+		if !matches {
+			dir.Close()
+			return nil, errors.New("directory layout mismatch: check domain, stream_type and buckets")
+		}
+		return op, nil
 	}
 	if err = dir.Migrate(ctx, nil); err == nil {
 		// Pin the layout before any replica can attach the first member.
@@ -101,7 +140,8 @@ func Open(ctx context.Context, path string, server bool) (*Operator, error) {
 		tag, err = dir.Pool().Exec(ctx, `INSERT INTO urdr_meta(key,value) VALUES('server_layout',json_build_array($1::text,$2::text,$3::int)::text)
  ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value WHERE urdr_meta.value=EXCLUDED.value`, cfg.Domain, cfg.StreamType, cfg.Buckets)
 		if err == nil && tag.RowsAffected() != 1 {
-			err = errors.New("layout mismatch")
+			dir.Close()
+			return nil, errors.New("directory layout mismatch: check domain, stream_type and buckets")
 		}
 		if err == nil {
 			op.Registry, err = Bootstrap(ctx, dir, seed)
@@ -109,7 +149,7 @@ func Open(ctx context.Context, path string, server bool) (*Operator, error) {
 	}
 	if err != nil {
 		dir.Close()
-		return nil, errors.New("cannot initialize directory")
+		return nil, errors.New("cannot initialize directory: check directory access and initial databases")
 	}
 	return op, nil
 }
@@ -131,18 +171,6 @@ func (r *Registry) members(ctx context.Context) ([]member, error) {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[member])
-}
-
-// Status prints placement without disclosing connection information.
-func (o *Operator) Status(ctx context.Context, w io.Writer) error {
-	ms, err := o.members(ctx)
-	if err != nil {
-		return err
-	}
-	for _, m := range ms {
-		_, _ = fmt.Fprintf(w, "%s %s generation=%d buckets=%d moving=%d\n", m.Name, m.State, m.Generation, m.Owned, m.Moving)
-	}
-	return nil
 }
 
 type runtime struct {
@@ -215,7 +243,7 @@ func (o *Operator) Serve(parent context.Context) error {
 		}
 	}()
 	if err := rt.sync(ctx); err != nil {
-		return errors.New("cluster enrollment failed")
+		return errors.New("cluster enrollment failed: check directory access and run cluster status with member credentials")
 	}
 	data := Handler(rt.c, o.Registry)
 	srv := http.Server{Addr: cfg.Listen, ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -243,7 +271,7 @@ func (o *Operator) Serve(parent context.Context) error {
 			if errors.Is(err, http.ErrServerClosed) {
 				return nil
 			}
-			return errors.New("cluster listener stopped")
+			return errors.New("cluster listener stopped: check listen address and TLS files")
 		case <-ticker.C:
 			if err := rt.sync(ctx); err != nil {
 				slog.WarnContext(ctx, "cluster reconciliation pending")
