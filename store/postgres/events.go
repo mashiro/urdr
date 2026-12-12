@@ -582,53 +582,14 @@ func (s *Store) appendBatch(ctx context.Context, a store.Append, inline func(con
 			clear(perWrite)
 			if keyed {
 				more--
-				rows, err := br.Query()
-				if err != nil {
-					return err
-				}
-				if !rows.Next() {
-					rows.Close()
-					if err := rows.Err(); err != nil {
-						return err
-					}
-					return errors.Join(store.ErrDuplicateCommand, pgx.ErrNoRows)
-				}
-				if rows.RawValues()[0] == nil {
-					taken, _, err := scanOutcome(afterClaim{rows})
-					rows.Close()
-					if err != nil {
-						return errors.Join(store.ErrDuplicateCommand, err)
-					}
-					return &store.DuplicateCommandError{Outcome: taken}
-				}
-				rows.Close()
-				if err := rows.Err(); err != nil {
+				if err := readAppendClaim(br); err != nil {
 					return err
 				}
 			}
 			for n := range checks {
 				more--
-				var deleted, expected bool
-				var accepted string
-				dest := []any{&deleted, &expected, &accepted}
-				if guard != unguarded && n == len(checks)-1 {
-					dest = append(dest, new(*int32))
-				}
-				if err := br.QueryRow().Scan(dest...); err != nil {
-					var refused *pgconn.PgError
-					if _, reason, found := strings.Cut(err.Error(), appendRefused); found && errors.As(err, &refused) {
-						if strings.HasPrefix(reason, "true") {
-							return store.ErrDeleted
-						}
-						return store.ErrVersionConflict
-					}
+				if err := readAppendCheck(br.QueryRow(), guard != unguarded && n == len(checks)-1); err != nil {
 					return err
-				}
-				if deleted {
-					return store.ErrDeleted
-				}
-				if !expected {
-					return store.ErrVersionConflict
 				}
 			}
 			for n, i := range writes {
@@ -673,6 +634,58 @@ func (s *Store) appendBatch(ctx context.Context, a store.Append, inline func(con
 		return nil, err
 	}
 	return slices.Concat(perWrite...), nil
+}
+
+// readAppendClaim returns the recorded outcome as an error if the key was taken.
+func readAppendClaim(br pgx.BatchResults) error {
+	rows, err := br.Query()
+	if err != nil {
+		return err
+	}
+	if !rows.Next() {
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		return errors.Join(store.ErrDuplicateCommand, pgx.ErrNoRows)
+	}
+	if rows.RawValues()[0] == nil {
+		taken, _, err := scanOutcome(afterClaim{rows})
+		rows.Close()
+		if err != nil {
+			return errors.Join(store.ErrDuplicateCommand, err)
+		}
+		return &store.DuplicateCommandError{Outcome: taken}
+	}
+	rows.Close()
+	return rows.Err()
+}
+
+// readAppendCheck translates both a refused row and a guard failure into the stream error.
+func readAppendCheck(row pgx.Row, guarded bool) error {
+	var deleted, expected bool
+	var accepted string
+	dest := []any{&deleted, &expected, &accepted}
+	if guarded {
+		dest = append(dest, new(*int32))
+	}
+	if err := row.Scan(dest...); err != nil {
+		var refused *pgconn.PgError
+		if _, reason, found := strings.Cut(err.Error(), appendRefused); found && errors.As(err, &refused) {
+			if strings.HasPrefix(reason, "true") {
+				return store.ErrDeleted
+			}
+			return store.ErrVersionConflict
+		}
+		return err
+	}
+	if deleted {
+		return store.ErrDeleted
+	}
+	if !expected {
+		return store.ErrVersionConflict
+	}
+	return nil
 }
 
 const appendGate = `current_setting('urdr.append', true) = 'true'`
