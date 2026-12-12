@@ -153,6 +153,10 @@ mise run gen            # regenerate protobuf and urdr wiring code
 mise run console:build  # rebuild the embedded web console
 ```
 
+`mise run load` runs [a dedicated k6 target](tests/load) on a fresh
+PostgreSQL database. It has its own [Proto service](testdata/proto/urdrtest/load/v1/load.proto)
+and reports telemetry as `urdr-load` when enabled.
+
 Each mode creates carts and adds items. The default mode reads both
 `GetCart` and `GetTotals`. The two SKU modes call only `GetSkuTotals`
 after each addition, using the same SKUs across each user's successive
@@ -170,6 +174,7 @@ carts. Compare those two modes to measure the cost of waiting. Compare
 - `httpjson/` — plain HTTP/JSON handler adapter.
 - `urdrtest/` — test helpers for handlers, reactions, and end-to-end runs.
 - `cmd/urdr/`, `cmd/protoc-gen-urdr/` — CLI and protobuf code generator.
+- `tests/load/` — standalone k6 server and workloads.
 - `examples/cart/`, `examples/starter/` — example applications.
 
 For the independent-database design, see [DISTRIBUTION.md](docs/DISTRIBUTION.md).

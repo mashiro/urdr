@@ -1,8 +1,21 @@
 version: "2"
 linters:
   enable:
+    - depguard
     - exhaustive
   settings:
+    depguard:
+      rules:
+        load:
+          files: ["**/tests/load/*.go", "**/tests/load/**/*.go"]
+          deny:
+            - pkg: github.com/mashiro/urdr/examples/
+              desc: Use the load service and its own generated types.
+        examples:
+          files: ["**/examples/**/*.go"]
+          deny:
+            - pkg: github.com/mashiro/urdr/internal/gen/urdrtest/load/
+              desc: Define application messages in the example's own proto.
     exhaustive:
       # A switch over an event union's cases must name every event; the
       # not-set case is a corrupt event, not one to handle.

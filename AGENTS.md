@@ -61,8 +61,9 @@ they are scripts in `mise-tasks/`.
 - `mise run test:redis`: runs `coord/redis` and `publish/redis` tests.
 - `mise run bench [flags]`: runs benchmarks (`tests/bench_test.go`) on
   PostgreSQL (`mise run db:up`).
-- `mise run load [k6 flags]`: builds and starts `examples/cart` on a fresh
-  PostgreSQL database and drives it with `tests/load/cart.js`. Telemetry
+- `mise run load [k6 flags]`: builds the dedicated server in `tests/load`
+  on a fresh PostgreSQL database and drives it with `tests/load/cart.js`.
+  Its OTLP service name is `urdr-load`. Telemetry
   is off by default (`OTEL_SDK_DISABLED=true`); pass
   `OTEL_SDK_DISABLED=false` when inspecting traces with `otelop`. Set
   `LOAD_ADDR` when something else serves `127.0.0.1:8080`, and pass
