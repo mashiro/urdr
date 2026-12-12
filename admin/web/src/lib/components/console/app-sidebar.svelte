@@ -26,7 +26,7 @@ beside each page. -->
 			'/requests': live.active.length ? { n: live.active.length, tone: 'plain' } : undefined
 		};
 	});
-	const readable = $derived(live.app?.streamTypes.some((t) => t.readable) ?? false);
+	const readable = $derived(live.readableTypes.length > 0);
 	const health = $derived(live.error ? 'down' : healthOf(live.status));
 	const healthText = {
 		ok: 'Everything runs',

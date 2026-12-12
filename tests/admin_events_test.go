@@ -232,4 +232,6 @@ func TestAdminServiceListsTheStreamsOfAType(t *testing.T) {
 
 	_, err = client.ListStreams(ctx, urdrv1.ListStreamsRequest_builder{StreamType: "other"}.Build())
 	wantCode(t, err, connect.CodeNotFound)
+	_, err = client.ReadStream(ctx, urdrv1.ReadStreamRequest_builder{StreamType: "other", StreamId: "a3"}.Build())
+	wantCode(t, err, connect.CodeNotFound)
 }

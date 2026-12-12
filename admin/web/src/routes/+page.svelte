@@ -70,7 +70,7 @@
 			note={activity.value ? `${count(activity.total)} in the ${windows[activity.window].label.toLowerCase()}` : 'across all shards'}
 		>
 			{#snippet help()}<Term term="totalEvents">Total events</Term>{/snippet}
-			{#if !activity.value}–{:else if live.app?.streamTypes.some((t) => t.readable)}<a class="link" href={links.live()}>{count(activity.value.totalEvents)}</a>{:else}{count(activity.value.totalEvents)}{/if}
+			{#if !activity.value}–{:else if live.readableTypes.length > 0}<a class="link" href={links.live()}>{count(activity.value.totalEvents)}</a>{:else}{count(activity.value.totalEvents)}{/if}
 		</Stat>
 		<Stat
 			label="Background work running"
