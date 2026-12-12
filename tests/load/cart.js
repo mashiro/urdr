@@ -1,4 +1,4 @@
-// A k6 load test of the cart example (examples/cart) over Connect's JSON
+// A k6 workload against the dedicated load server over Connect's JSON
 // protocol: mise run load starts the server and runs it.
 //
 // Each virtual user adds items to its own carts. The default workload reads
@@ -71,13 +71,13 @@ const params = {
   headers: { "Content-Type": "application/json", "Connect-Protocol-Version": "1" },
 };
 
-// call calls one of CartService's methods and returns the response, or
+// call calls one of LoadService's methods and returns the response, or
 // null when the call failed its check.
 function call(op, req, ok) {
   if (commandIDs && (op === "CreateCart" || op === "AddItem")) {
     req.commandId = `${__VU}-${__ITER}-${op}-${Date.now()}`;
   }
-  const res = http.post(`${baseURL}/cart.v1.CartService/${op}`, JSON.stringify(req), {
+  const res = http.post(`${baseURL}/urdrtest.load.v1.LoadService/${op}`, JSON.stringify(req), {
     ...params,
     tags: { op },
   });

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Runs the k6 load test of the cart example over HTTP on a fresh database of the PostgreSQL that db:up starts; test and check do not run it"
+#MISE description="Runs k6 against the dedicated load server on a fresh PostgreSQL database"
 #MISE depends=["db:up"]
 #USAGE arg "[flags]..." help="k6 run flags, such as -e VUS=1,16 -e DURATION=1m or -e MODE=aggregate or -e MODE=await (tests/load/cart.js lists its variables)"
 set -euo pipefail
@@ -26,13 +26,13 @@ cleanup() {
 }
 trap 'rm -rf "$tmp"; cleanup' EXIT
 trap 'exit 130' INT TERM
-go build -o "$tmp/cart" ./examples/cart/cmd/cart
+go build -o "$tmp/load" ./tests/load
 
 # LOAD_ADDR moves the server when something else serves the default address.
 addr="${LOAD_ADDR:-127.0.0.1:8080}"
 export ADDR=$addr
 serving() {
-    curl -so /dev/null -H 'Content-Type: application/json' -d '{}' "http://$addr/cart.v1.CartService/GetCart"
+    curl -so /dev/null -H 'Content-Type: application/json' -d '{}' "http://$addr/urdrtest.load.v1.LoadService/GetCart"
 }
 export OTEL_SDK_DISABLED="${OTEL_SDK_DISABLED:-true}"
 db="urdr_load_$(date +%s)_$$"
@@ -42,17 +42,17 @@ if serving; then
     echo "load: something else serves $addr" >&2
     exit 1
 fi
-DATABASE_URL=$url "$tmp/cart" 2>"$tmp/cart.log" &
+DATABASE_URL=$url "$tmp/load" 2>"$tmp/load.log" &
 pid=$!
 until serving; do
     if ! kill -0 "$pid" 2>/dev/null; then
-        cat "$tmp/cart.log" >&2
+        cat "$tmp/load.log" >&2
         exit 1
     fi
     sleep 0.2
 done
 echo "== postgres"
 k6 run -q -e "BASE_URL=http://$addr" "$@" tests/load/cart.js || status=$?
-grep -E 'level=(WARN|ERROR)| (WARN|ERROR) ' "$tmp/cart.log" >&2 || true
+grep -E 'level=(WARN|ERROR)| (WARN|ERROR) ' "$tmp/load.log" >&2 || true
 cleanup
 exit "$status"
