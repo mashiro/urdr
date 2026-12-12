@@ -805,6 +805,8 @@ func (s *Service) readEvent(ctx context.Context, reader Events, r store.Record) 
 	if err != nil {
 		return nil, err
 	}
-	r.Source = source
+	if r.Source == "" {
+		r.Source = source
+	}
 	return reader.Event(r)
 }

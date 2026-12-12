@@ -19,6 +19,14 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
+const historyColumns = `shard,seq,stream_type,stream_id,version,event_case,data,recorded_at,stored_at,
+ command,run_id,caused_by,correlation_id,actor,trace_parent`
+
+// streamHistory is only for stream reads. Imported events keep their source
+// key and must never enter the destination's reactor or subscription log.
+const streamHistory = `(SELECT ` + historyColumns + `, ''::text AS origin FROM urdr_events
+ UNION ALL SELECT ` + historyColumns + `, origin FROM urdr_imports) AS history`
+
 // Load streams a stream's events in version order (or newest first).
 func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range) iter.Seq2[store.Record, error] {
 	return func(yield func(store.Record, error) bool) {
@@ -42,14 +50,14 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 		}
 		var q string
 		if r.DataOnly {
-			q = `SELECT version, seq, data, event_case FROM urdr_events
+			q = `SELECT origin, version, seq, data, event_case FROM ` + streamHistory + `
 				WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
 				  AND version > $4 AND ($5::INT8 = 0 OR version < $5)
 				ORDER BY version ` + order + limitSQL
 		} else {
-			q = `SELECT version, seq, data, event_case, recorded_at,
+			q = `SELECT origin, version, seq, data, event_case, recorded_at,
 				        command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
-				FROM urdr_events
+				FROM ` + streamHistory + `
 				WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
 				  AND version > $4 AND ($5::INT8 = 0 OR version < $5)
 				ORDER BY version ` + order + limitSQL
@@ -64,14 +72,14 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 			rec := store.Record{Stream: stream, Shard: shard}
 			var ver, seq int64
 			if r.DataOnly {
-				if err := rows.Scan(&ver, &seq, &rec.Data, &rec.Case); err != nil {
+				if err := rows.Scan(&rec.Source, &ver, &seq, &rec.Data, &rec.Case); err != nil {
 					yield(store.Record{}, err)
 					return
 				}
 			} else {
 				var causedBy string
 				if err := rows.Scan(
-					&ver, &seq, &rec.Data, &rec.Case, &rec.RecordedAt,
+					&rec.Source, &ver, &seq, &rec.Data, &rec.Case, &rec.RecordedAt,
 					&rec.Metadata.Command, &rec.Metadata.RunID, &causedBy,
 					&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext, &rec.StoredAt,
 				); err != nil {
@@ -110,11 +118,11 @@ func (s *Store) LoadFromSnapshot(ctx context.Context, stream store.StreamRef, st
 			WHERE shard = $1 AND stream_type = $2 AND stream_id = $3 AND state_version = $4
 			  AND ($5::INT8 = 0 OR version <= $5)
 		)
-		SELECT 0::INT2 AS kind, version, 0::INT8 AS seq, data, ''::TEXT AS event_case
+		SELECT 0::INT2 AS kind, ''::text AS origin, version, 0::INT8 AS seq, data, ''::TEXT AS event_case
 		FROM snap
 		UNION ALL
-		SELECT 1::INT2 AS kind, version, seq, data, event_case
-		FROM urdr_events
+		SELECT 1::INT2 AS kind, origin, version, seq, data, event_case
+		FROM `+streamHistory+`
 		WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
 		  AND version > COALESCE((SELECT version FROM snap), 0)
 		  AND ($5::INT8 = 0 OR version <= $5)
@@ -130,10 +138,11 @@ func (s *Store) LoadFromSnapshot(ctx context.Context, stream store.StreamRef, st
 	var records []store.Record
 	for rows.Next() {
 		var kind int16
+		var source string
 		var ver, seq int64
 		var data []byte
 		var evCase string
-		if err := rows.Scan(&kind, &ver, &seq, &data, &evCase); err != nil {
+		if err := rows.Scan(&kind, &source, &ver, &seq, &data, &evCase); err != nil {
 			return store.Snapshot{}, false, nil, err
 		}
 		if kind == 0 {
@@ -142,7 +151,7 @@ func (s *Store) LoadFromSnapshot(ctx context.Context, stream store.StreamRef, st
 			continue
 		}
 		records = append(records, store.Record{
-			Stream:  stream,
+			Stream: stream, Source: source,
 			Shard:   shard,
 			Version: uint64(ver),
 			Seq:     uint64(seq),
@@ -525,6 +534,14 @@ func (s *Store) appendBatch(ctx context.Context, a store.Append, inline func(con
 	}
 	queue := func(guard appendGuard) func(*pgx.Batch) {
 		return func(batch *pgx.Batch) {
+			if len(checks) > 1 {
+				// Fail inside the batch so even a pipelined commit rolls back.
+				batch.Queue(`DO $$ BEGIN
+ IF EXISTS (SELECT FROM urdr_meta WHERE key='partition_cell') THEN
+  RAISE EXCEPTION 'urdr: movable cells require single-stream commands';
+ END IF;
+END $$`)
+			}
 			if keyed {
 				batch.Queue(appendClaimSQL, a.Outcome.Key, outcomeCutoff(a.Retention))
 			}
@@ -579,6 +596,12 @@ func (s *Store) appendBatch(ctx context.Context, a store.Append, inline func(con
 	read := func(guard appendGuard) func(br pgx.BatchResults, more int) error {
 		return func(br pgx.BatchResults, more int) error {
 			clear(perWrite)
+			if len(checks) > 1 {
+				more--
+				if _, err := br.Exec(); err != nil {
+					return err
+				}
+			}
 			if keyed {
 				more--
 				if err := readAppendClaim(br); err != nil {
@@ -901,6 +924,7 @@ func (s *Store) Delete(ctx context.Context, stream store.StreamRef, followers []
 			)`, shard, stream.Type, stream.ID)
 		batch.Queue(`DELETE FROM urdr_events WHERE shard = $1 AND stream_type = $2 AND stream_id = $3`,
 			shard, stream.Type, stream.ID)
+		batch.Queue(`DELETE FROM urdr_imports WHERE shard = $1 AND stream_type = $2 AND stream_id = $3`, shard, stream.Type, stream.ID)
 		batch.Queue(`DELETE FROM urdr_snapshots WHERE shard = $1 AND stream_type = $2 AND stream_id = $3`,
 			shard, stream.Type, stream.ID)
 		batch.Queue(`DELETE FROM urdr_streams WHERE stream_type = $1 AND stream_id = $2`,

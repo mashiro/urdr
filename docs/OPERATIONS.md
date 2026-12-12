@@ -20,7 +20,7 @@ commit the process stopped on.
 | A command after commit | Events, unique claims and outcome | Retry with the same ID to get the saved outcome |
 | An observer after writing but before acknowledgement | Progress may lag the destination | Deduplicate each redelivered position |
 | A reaction, after its side effects and before its shard progress is stored | The commands it sent (each in its own transaction) and completed `urdr.Step` rows, not its timer changes or `urdr_followers.seq` | After the shard lease expires (or on restart), the reactor repeats those events: recorded steps return their saved results, commands replay their outcomes, and timer changes apply once |
-| A step of a reaction, after its side effect and before `RecordStep` commits | Nothing of the step | The reaction runs again and repeats the step (§3) |
+| A step of a reaction, after its side effect and before `RecordStep` commits | Nothing of the step | The reaction runs again and repeats the step (`3) |
 | A reaction's progress transaction | Nothing of that transaction: timer changes, step cleanup, and shard `seq` commit together | As above |
 | A scheduled or timer command, after its transaction commits and before `Done` clears it | The command's events and outcome; the `urdr_schedule` row still claimed | The claim expires after a minute; the command runs again under its id, replays its outcome, and is cleared |
 | `Migrate` creating urdr's tables in a new database | The tables, the number of shards, the schema's version, the database's identity and the shards' rows are one transaction: all or none | Next `Migrate` creates them |
@@ -147,7 +147,10 @@ ahead of its data.
 | `urdr_streams` | Per-stream latest version and update time |
 | `urdr_events` | All events, indexed by `(shard, stream_type, stream_id, version)` and `(shard, seq)` |
 | `urdr_commands` | Command deduplication outcomes and immutable request hashes |
-| `urdr_routes` | Authoritative immutable domain/partition-to-cell assignments |
+| `urdr_routes` | Domain and key assignments, previous owners and handoff phases |
+| `urdr_domains`, `urdr_cells` | Movable domains and enrolled database identities |
+| `urdr_partitions` | Per-stream write permissions and peer cell |
+| `urdr_imports` | Imported stream history with original source IDs |
 | `urdr_unique` | Cross-stream unique claims (`urdr.Unique`) |
 | `urdr_followers` | Per-shard `seq` for every reactor, and relay |
 | `urdr_paused`, `urdr_failures`, `urdr_skipped` | Reactor pause state, active failures, and skipped events |
@@ -389,7 +392,7 @@ restart after destination commit retries the same identity. HTTP authorization a
 service credentials belong to the configured typed client.
 
 A stalled destination stalls its dependent reactor shard; unrelated cells have
-independent workers. Per-destination queues, circuit breakers, and migration fencing
+independent workers. Per-destination queues and circuit breakers
 are not implemented. Do not assume complete failure isolation inside one reactor.
 External read-model updates must be idempotent and commit their consumed position
 with their data where supported. They cannot use the event DB's transaction for
@@ -441,3 +444,56 @@ application choice. It preserves local causes for diagnostics but forwards no
 HTTP metadata and performs no automatic retry. A failed forwarded command can
 have an unknown outcome; retry only with its original command ID. Durable
 background delivery still requires `RemoteCommand.Send`.
+
+### Moving streams between cells
+
+1. Back up the directory and cells together. Stop traffic and workers for
+   initial enrollment. Check that keys equal stream IDs, command IDs are
+   unique across the domain, and all cells have identical stream definitions,
+   shard counts, reactor registrations and outcome retention. Use distinct
+   databases and permanent names. Upgrade all processes and migrate every
+   database. A restored clone has the same source ID and cannot be a new cell.
+2. Call [`OpenPartitions`](API.md#moving-existing-streams) with the full set
+   of cells. It registers existing streams, tombstones and command outcomes,
+   takes table locks and installs persistent ownership triggers. Enrollment
+   commits per cell. On error keep traffic stopped, correct the cause and
+   reopen with the same identities. Never edit routes or disable the triggers.
+   Dedicated cells exclude unique claims, scheduled work, two-stream commands
+   and application writes through the event transaction.
+3. Deploy routers using `Partitions` for all reads and writes. Start workers
+   on each cell. Use shared application read models or arrange their transfer
+   separately. Keep operator access to all stores inside trusted infrastructure.
+   Adding a fresh cell requires updating the client set everywhere before
+   routing traffic to it. Existing enrolled cells can keep serving requests.
+4. Preview `Plan` before `Rebalance`, or call `Move` for a specific key.
+   Use a context deadline and small batches. A move locks one directory row,
+   drains writers on the source and checks reactor progress. For
+   `store.ErrBehind`, catch up lagging reactors and resolve skipped events
+   before retrying. Keep reactor registrations stable throughout. A long
+   stream increases the write pause, storage cost and first fold latency.
+   Snapshots rebuild from history. Other keys remain writable subject to
+   shared connection pools, database capacity and shard contention.
+
+Inspect unfinished moves on the directory database.
+
+```sql
+SELECT domain, partition_key, previous_cell, target, phase
+FROM urdr_routes WHERE phase <> '';
+```
+
+Retry `Move` with the same key, previous cell and target after a timeout,
+crash or lost reply. In `copying` the source may already be fenced. The
+destination stages history and outcomes only after the source fence commits.
+In `copied` the destination is staged. In `activating` the directory points
+to it and the final step enables writes. Recovery proceeds forward. Never
+promote a partial copy during an outage. A failed dependency can leave the
+key unavailable until recovery. Retry requests through the router with the
+original command ID. Verify the new owner, stream version and worker progress.
+
+Retain every former owner, including its log, checkpoints and ownership rows.
+An old token still requires `Await` on its original database. A new owner
+delivers only new events. Rebuild application data from every original log,
+preserving per-stream version order across moves and deduplicating by scoped
+position. External effects and independent subscriptions have their own
+progress. Deleting a stream on the current cell does not erase former copies.
+Restore a consistent set of directory and cell backups with traffic stopped.

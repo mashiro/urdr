@@ -15,6 +15,15 @@ func ScopePosition(source, position string) string {
 	return "s1." + base64.RawURLEncoding.EncodeToString([]byte(source)) + "." + base64.RawURLEncoding.EncodeToString([]byte(position))
 }
 
+// ScopeOutcome returns the command position on its original database.
+// Outcomes copied between cells already carry that database's identity.
+func ScopeOutcome(source, token string) string {
+	if strings.HasPrefix(token, "s1.") {
+		return token
+	}
+	return ScopePosition(source, token)
+}
+
 // PositionSource decodes a scoped token or subscription cursor. Callers must
 // compare source with the intended database before using the local position.
 func PositionSource(value string) (source, position string, err error) {

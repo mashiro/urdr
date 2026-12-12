@@ -164,9 +164,9 @@ For the independent-database design, see [DISTRIBUTION.md](docs/DISTRIBUTION.md)
 ### Independent PostgreSQL cells
 
 Typed remote commands and durable reactor retries connect independently
-operated event-sourced databases. `routing` assigns new partition keys to cells without relocating
-existing keys. For [application-owned read models](docs/API.md#application-owned-read-models),
-`urdr.Observe` delivers typed events to a handler and `Stream.Replay` feeds
-history to the same handler. Only the application knows where it writes. See [the distribution contract](docs/DISTRIBUTION.md)
-for current guarantees and limits; automatic migration and cross-cell atomic
-transactions are not provided.
+operated event-sourced databases. `routing` assigns new partition keys to cells.
+For dedicated single-stream-type cells, [`postgres.OpenPartitions`](docs/API.md#moving-existing-streams)
+also supports moving existing streams to new capacity. Each handoff pauses
+writes to that key and preserves the original log for delivery and replay.
+Applications own their [read models](docs/API.md#application-owned-read-models).
+See [DISTRIBUTION.md](docs/DISTRIBUTION.md) for limits and acceptance tests.

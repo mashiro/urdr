@@ -17,6 +17,7 @@ import (
 // Envelope is a stored event together with its stream, version, timestamp,
 // and metadata. Its place in the log is Key.
 type Envelope[E proto.Message] struct {
+	Origin     string // Original database for imported history, empty for local events.
 	Type       string
 	ID         string
 	Version    uint64
@@ -46,6 +47,7 @@ func (e Envelope[E]) IdempotencyKey(effect string) string {
 
 func envelope[E proto.Message](r store.Record, e E) Envelope[E] {
 	return Envelope[E]{
+		Origin:     r.Source,
 		Type:       r.Stream.Type,
 		ID:         r.Stream.ID,
 		Version:    r.Version,
