@@ -205,7 +205,9 @@ test, waiting until background work has caught up.
   events and skips 0% of the log). Delivery is at least once with retries;
   progress per shard is recorded after reactions succeed. PostgreSQL can
   commit concurrent checkpoints for the same reactor together. Each
-  checkpoint compares its own previous position. Reactions that also
+  checkpoint compares its own previous position. The writer limit per
+  reactor follows the Go CPU budget by default and can be fixed per store.
+  Individual retries share that limit. Reactions that also
   write steps, timers or skips retain their own transaction. Idempotency keys are
   derived from `(run_id, stream_type, stream_id, version, effect)` so they
   stay stable across restores.

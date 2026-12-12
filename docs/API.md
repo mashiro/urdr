@@ -622,6 +622,12 @@ app := urdr.New(s,
   HTTP servers or web frameworks.
 - **PostgreSQL options (`store/postgres`)**:
   - `postgres.WithShards(n)` (default 64)
+  - `postgres.WithCheckpointWriters(n)` limits concurrent checkpoint-only
+    transactions per reactor in this store, including individual retries.
+    Omit it or pass zero to use `ceil(GOMAXPROCS / 4)`. A positive value
+    fixes the limit. Both modes respect the pool's maximum connection
+    count. Negative values panic. This setting is independent of
+    `urdr.WithWorkers`, which controls shard assignments.
   - `postgres.WithSignal(coord.Signal)` (optional; defaults to in-proc +
     shard/control-table polling)
   - `postgres.WithLeases(coord.Leases)` (optional; defaults to row-based
@@ -671,7 +677,7 @@ need them — never in `urdr`, `store`, `coord`, or `publish`.
 | --- | --- |
 | `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveBatch`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer` |
 | `github.com/mashiro/urdr/store` | Adapter contract: `Store`, `Database`, `Events`, `Uniques`, `Log`, `Followers`, `Steps`, `Overview`, `Timers`, `RequestQueue`, `Notices`, `Tx`, `EventKey`, `Cursor`, `TokenFor` |
-| `github.com/mashiro/urdr/store/postgres` | PostgreSQL native adapter (`pgx/v5`): `New`, `Store`, `Option`, `WithShards`, `WithSignal`, `WithLeases`, `WithLeaseTTL`, `WithPollInterval`, `Pool`, `Tx` |
+| `github.com/mashiro/urdr/store/postgres` | PostgreSQL native adapter (`pgx/v5`): `New`, `Store`, `Option`, `WithShards`, `WithCheckpointWriters`, `WithSignal`, `WithLeases`, `WithLeaseTTL`, `WithPollInterval`, `Pool`, `Tx` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/store/storetest` | Store contract test suite: `TestStore`, `Harness` |
 | `github.com/mashiro/urdr/coord` | Coordination contract: `Signal`, `Leases`, `Lease`, `Notice` |

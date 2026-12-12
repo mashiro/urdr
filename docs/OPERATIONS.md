@@ -342,14 +342,27 @@ destination calls, but a slow destination can also delay other shards
 assigned to the same worker.
 
 Each PostgreSQL store groups queued checkpoint-only updates by reactor,
-up to 32 requests per transaction with two concurrent writers per reactor.
+up to 32 requests per transaction. By default each reactor gets one writer
+per four units of `GOMAXPROCS`, rounded up. For example, 8 allows two
+writers and 16 allows four. New submissions pick up changes to the Go CPU
+budget. Writers above a reduced limit finish their current work and retire.
+Use `postgres.WithCheckpointWriters(n)` with a positive number for a fixed
+limit. Both modes cap concurrency at the pool's maximum connections.
+Reactors share the pool with commands and queries.
+
+This CPU-based starting point does not measure database capacity. Compare
+throughput, pool wait time and reactor lag under sustained load before
+raising the limit. More writers can reduce the number of updates per batch.
+
 There is no batching delay on an idle writer. A slow commit can hold up
 the other shards in its group. If the transaction fails, callers retry
 their checkpoints separately, with the same expected positions. A lost
 comparison does not advance that shard again. A crash or an uncertain
 commit can still lead to redelivery.
 
-The load application's report writers use a separate queue and commit
+The load server accepts `CHECKPOINT_WRITERS` and `REPORT_WRITERS`
+independently. Each defaults to automatic sizing against its own pool.
+The application's report writers use a separate queue and commit
 receipts with SKU changes before acknowledging delivery. Losing the reports
 database stalls this index. Other cells keep their own queues. Adding a
 process adds writers and database load. It does not move data or split a

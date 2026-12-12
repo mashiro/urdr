@@ -20,7 +20,7 @@ func TestLoadReads(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	app, service, err := newServer(ctx, postgrestest.Open(t), postgrestest.Pool(t))
+	app, service, err := newServer(ctx, postgrestest.Open(t), postgrestest.Pool(t), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestReportDeduplicatesAcrossBatchBoundaries(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	reports := postgrestest.Pool(t)
-	if _, _, err := newServer(ctx, postgrestest.Open(t), reports); err != nil {
+	if _, _, err := newServer(ctx, postgrestest.Open(t), reports, 1); err != nil {
 		t.Fatal(err)
 	}
 	s := &server{reports: reports}
@@ -98,7 +98,7 @@ func TestFailedReportBatchLeavesNoReceipts(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	reports := postgrestest.Pool(t)
-	if _, _, err := newServer(ctx, postgrestest.Open(t), reports); err != nil {
+	if _, _, err := newServer(ctx, postgrestest.Open(t), reports, 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := reports.Exec(ctx, "ALTER TABLE totals ADD CHECK (sku <> 'rejected')"); err != nil {
@@ -122,5 +122,20 @@ func TestFailedReportBatchLeavesNoReceipts(t *testing.T) {
 	}
 	if err := reports.QueryRow(ctx, "SELECT items FROM totals WHERE sku='accepted'").Scan(&count); err != nil || count != 3 {
 		t.Fatalf("items = %d, %v", count, err)
+	}
+}
+
+func TestWriterSetting(t *testing.T) {
+	for raw, want := range map[string]int{"": 0, "0": 0, "1": 1, "4": 4} {
+		t.Setenv("REPORT_WRITERS", raw)
+		if n, err := writerSetting("REPORT_WRITERS"); err != nil || n != want {
+			t.Errorf("%q = %d, %v, want %d", raw, n, err, want)
+		}
+	}
+	for _, raw := range []string{"-1", "many"} {
+		t.Setenv("CHECKPOINT_WRITERS", raw)
+		if _, err := writerSetting("CHECKPOINT_WRITERS"); err == nil {
+			t.Errorf("accepted %q", raw)
+		}
 	}
 }
