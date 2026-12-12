@@ -80,7 +80,10 @@ func TestReportDeduplicatesAcrossBatchBoundaries(t *testing.T) {
 		return urdr.Delivery[*loadv1.CartEvent]{Position: position, Envelope: urdr.Envelope[*loadv1.CartEvent]{Event: e}}
 	}
 	a, b, c := item("a", 2), item("b", 3), item("c", 7)
-	for _, batch := range [][]urdr.Delivery[*loadv1.CartEvent]{{a, b}, {a}, {b, c}, {a, b, c}} {
+	if err := s.writeReports(ctx, [][]urdr.Delivery[*loadv1.CartEvent]{{a}, {a, b}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, batch := range [][]urdr.Delivery[*loadv1.CartEvent]{{a}, {b, c}, {a, b, c}} {
 		if err := s.apply(ctx, batch); err != nil {
 			t.Fatal(err)
 		}
@@ -88,5 +91,36 @@ func TestReportDeduplicatesAcrossBatchBoundaries(t *testing.T) {
 	var got int64
 	if err := reports.QueryRow(ctx, "SELECT items FROM totals WHERE sku='apple'").Scan(&got); err != nil || got != 12 {
 		t.Fatalf("apple total = %d, %v, want 12", got, err)
+	}
+}
+
+func TestFailedReportBatchLeavesNoReceipts(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	reports := postgrestest.Pool(t)
+	if _, _, err := newServer(ctx, postgrestest.Open(t), reports); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reports.Exec(ctx, "ALTER TABLE totals ADD CHECK (sku <> 'rejected')"); err != nil {
+		t.Fatal(err)
+	}
+	s := &server{reports: reports}
+	delivery := func(sku string) []urdr.Delivery[*loadv1.CartEvent] {
+		event := loadv1.ItemAdded_builder{Sku: sku, Quantity: 3}.CartEvent()
+		return []urdr.Delivery[*loadv1.CartEvent]{{Position: sku, Envelope: urdr.Envelope[*loadv1.CartEvent]{Event: event}}}
+	}
+	good, bad := delivery("accepted"), delivery("rejected")
+	if err := s.writeReports(ctx, [][]urdr.Delivery[*loadv1.CartEvent]{good, bad}); err == nil {
+		t.Fatal("batch succeeded despite rejected SKU")
+	}
+	var count int
+	if err := reports.QueryRow(ctx, "SELECT count(*) FROM receipts").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("receipts = %d, %v", count, err)
+	}
+	if err := s.apply(ctx, good); err != nil {
+		t.Fatal(err)
+	}
+	if err := reports.QueryRow(ctx, "SELECT items FROM totals WHERE sku='accepted'").Scan(&count); err != nil || count != 3 {
+		t.Fatalf("items = %d, %v", count, err)
 	}
 }

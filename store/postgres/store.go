@@ -25,6 +25,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mashiro/urdr/coord"
+	"github.com/mashiro/urdr/internal/coalesce"
 	"github.com/mashiro/urdr/internal/tracing"
 	"github.com/mashiro/urdr/store"
 )
@@ -78,6 +79,7 @@ func WithPollInterval(d time.Duration) Option {
 
 // Store implements store.Store on PostgreSQL.
 type Store struct {
+	progress     *coalesce.Group[checkpoint]
 	source       atomic.Pointer[string]
 	pool         *pgxpool.Pool
 	shards       int
@@ -168,6 +170,7 @@ func New(pool *pgxpool.Pool, opts ...Option) *Store {
 		pubPending:   map[coord.Notice]struct{}{},
 		shardTurns:   make([]chan struct{}, o.shards),
 	}
+	s.progress = coalesce.New(store.RecordTimeout, s.commitProgress)
 	for i := range s.shardTurns {
 		s.shardTurns[i] = make(chan struct{}, 1)
 	}

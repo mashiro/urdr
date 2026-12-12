@@ -203,8 +203,10 @@ test, waiting until background work has caught up.
 - **Reactors** run in the background across the log's shards (replacing
   virtual stream-hash partitioning: each shard worker reads 100% relevant
   events and skips 0% of the log). Delivery is at least once with retries;
-  progress per shard is recorded after reactions succeed (batched within
-  100 ms, flushed on graceful shutdown within 5 s). Idempotency keys are
+  progress per shard is recorded after reactions succeed. PostgreSQL can
+  commit concurrent checkpoints for the same reactor together. Each
+  checkpoint compares its own previous position. Reactions that also
+  write steps, timers or skips retain their own transaction. Idempotency keys are
   derived from `(run_id, stream_type, stream_id, version, effect)` so they
   stay stable across restores.
 - **Steps**: named side effects inside a reaction (`urdr.Step`) record

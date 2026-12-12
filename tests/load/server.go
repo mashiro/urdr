@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/internal/coalesce"
 	loadv1 "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/gen/urdrtest/load/v1/loadv1connect"
 	"github.com/mashiro/urdr/store"
@@ -64,7 +67,11 @@ func newServer(ctx context.Context, s store.Store, reports *pgxpool.Pool, opts .
 		return nil, nil, err
 	}
 	totals := urdr.NewReactor(app, "sku_index", urdr.WithWorkers(32))
-	urdr.ObserveBatch(totals, carts, srv.apply)
+	reportWriter := coalesce.New(5*time.Second, srv.writeReports)
+	urdr.ObserveBatch(totals, carts, func(ctx context.Context, batch []urdr.Delivery[*loadv1.CartEvent]) error {
+		_, err := reportWriter.Do(ctx, "sku", batch)
+		return err
+	})
 	srv.LoadServiceCommands = loadv1.BindLoadServiceCommands(
 		loadv1.NewLoadServiceCreateCartCommand(carts, cart.create),
 		loadv1.NewLoadServiceAddItemCommand(carts, cart.add),
@@ -79,11 +86,19 @@ func newServer(ctx context.Context, s store.Store, reports *pgxpool.Pool, opts .
 	return app, loadv1connect.ServeLoadService(srv), nil
 }
 
+// writeReports combines deliveries already waiting at this destination.
+// Each observer acknowledges only after the reports transaction commits.
+func (s *server) writeReports(ctx context.Context, group [][]urdr.Delivery[*loadv1.CartEvent]) error {
+	if len(group) == 1 {
+		return s.apply(ctx, group[0])
+	}
+	return s.apply(ctx, slices.Concat(group...))
+}
+
 // apply commits receipts and increments together. Sort keys so concurrent
 // batches that touch the same SKUs take their locks in the same order.
 func (s *server) apply(ctx context.Context, batch []urdr.Delivery[*loadv1.CartEvent]) error {
-	// Most read-after-write rounds contain one event. Avoid building arrays
-	// and sorting a singleton while retaining the same receipt transaction.
+	// Avoid arrays and sorting when only one event is ready.
 	if len(batch) == 1 {
 		d := batch[0]
 		item := d.Event.GetItemAdded()
@@ -112,7 +127,9 @@ func (s *server) apply(ctx context.Context, batch []urdr.Delivery[*loadv1.CartEv
 		return nil
 	}
 	_, err := s.reports.Exec(ctx, `WITH incoming AS (
- SELECT * FROM unnest($1::text[], $2::text[], $3::int[]) AS i(position, sku, quantity)
+ SELECT DISTINCT ON (position) position, sku, quantity
+ FROM unnest($1::text[], $2::text[], $3::int[]) AS i(position, sku, quantity)
+ ORDER BY position
  ), fresh AS (
  INSERT INTO receipts SELECT position FROM incoming ON CONFLICT DO NOTHING RETURNING position
  )

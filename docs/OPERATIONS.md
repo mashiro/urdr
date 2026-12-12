@@ -341,6 +341,20 @@ A hot shard advances at the speed of its handler. Batch writes can reduce
 destination calls, but a slow destination can also delay other shards
 assigned to the same worker.
 
+Each PostgreSQL store groups queued checkpoint-only updates by reactor,
+up to 32 requests per transaction with two concurrent writers per reactor.
+There is no batching delay on an idle writer. A slow commit can hold up
+the other shards in its group. If the transaction fails, callers retry
+their checkpoints separately, with the same expected positions. A lost
+comparison does not advance that shard again. A crash or an uncertain
+commit can still lead to redelivery.
+
+The load application's report writers use a separate queue and commit
+receipts with SKU changes before acknowledging delivery. Losing the reports
+database stalls this index. Other cells keep their own queues. Adding a
+process adds writers and database load. It does not move data or split a
+hot shard. Monitor lag and commit latency on both databases.
+
 ## Independent cells and external read models
 
 Each cell has its own database, event log, local admin API/console, and recovery
