@@ -342,21 +342,8 @@ func (s *Store) batchTx(ctx context.Context, queue func(*pgx.Batch), read func(b
 	var batch pgx.Batch
 	batch.Queue(batchIsolationSQL)
 	batch.Queue(batchIndexScansSQL)
-	queue(&batch)
-	br := conn.SendBatch(ctx, &batch)
-	for range 2 {
-		if _, err := br.Exec(); err != nil {
-			_ = br.Close()
-			return err
-		}
-	}
-	if err := read(br, batch.Len()-2); err != nil {
-		_ = br.Close()
-		return err
-	}
-	// Close reads the commit's result: nothing escapes before it is
-	// confirmed.
-	return br.Close()
+	// Closing the batch confirms the implicit commit.
+	return sendTxBatch(ctx, conn, &batch, queue, read)
 }
 
 // runBegunTx runs a SERIALIZABLE transaction whose BEGIN travels with its
@@ -407,15 +394,22 @@ func begin(ctx context.Context, conn *pgxpool.Conn, queue func(*pgx.Batch), read
 	var batch pgx.Batch
 	batch.Queue(beginSQL)
 	batch.Queue(indexScansSQL)
-	queue(&batch)
-	br := conn.SendBatch(ctx, &batch)
-	for range 2 {
+	return sendTxBatch(ctx, conn, &batch, queue, read)
+}
+
+// sendTxBatch consumes the transaction setup statements before handing
+// the caller its own results. Close reports any remaining server error.
+func sendTxBatch(ctx context.Context, conn *pgxpool.Conn, batch *pgx.Batch, queue func(*pgx.Batch), read func(pgx.BatchResults, int) error) error {
+	setup := batch.Len()
+	queue(batch)
+	br := conn.SendBatch(ctx, batch)
+	for range setup {
 		if _, err := br.Exec(); err != nil {
 			_ = br.Close()
 			return err
 		}
 	}
-	if err := read(br, batch.Len()-2); err != nil {
+	if err := read(br, batch.Len()-setup); err != nil {
 		_ = br.Close()
 		return err
 	}
