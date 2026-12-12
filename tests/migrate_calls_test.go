@@ -244,16 +244,16 @@ func TestAViewAnotherProcessRebuiltIsNotRebuiltAgain(t *testing.T) {
 	}
 }
 
-// On a new database Migrate builds each projection in the database call
-// that takes its lease and three more for a background projection, four
-// for an inline one, beside the three of the database and the read of the
+// On a new database Migrate builds each projection in its lease's two
+// database calls and three more for a background projection, four for an
+// inline one, beside the three of the database and the read of the
 // projections' versions.
 func TestMigratingANewDatabaseBuildsAProjectionInFewCalls(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		kind string
 		each int64
-	}{{"background", 1 + 3}, {"inline", 1 + 4}} {
+	}{{"background", 2 + 3}, {"inline", 2 + 4}} {
 		calls := &dbCalls{}
 		_, open := testStore(t, func(cfg *pgxpool.Config) { cfg.ConnConfig.Tracer = calls })
 		app := urdr.New(open())

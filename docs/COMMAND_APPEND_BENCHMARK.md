@@ -1992,22 +1992,17 @@ the transaction would take no call of its own, but the statement that
 waits for it takes the transaction's snapshot first: a `SERIALIZABLE`
 transaction that waited for `pg_advisory_xact_lock` sees none of what the
 holder committed (0 rows where a new transaction sees 1), so a build that
-waited would build again on top of the other's. The lease stays, and so
-does the call that takes it: the build begins only once it is held.
+waited would build again on top of the other's. The lease stays.
 
-The call that gave the lease back is gone. The statement that deletes
-the lease's row is queued after COMMIT in the batch that commits the
-build: PostgreSQL runs it once the transaction is committed, and skips it
-when a statement before it or COMMIT fails, in which case the build's
-next run still holds the lease and the build gives it back when it ends
-(`TestAResetsStatementsAreSentTogether`). The delete cannot be in the
-build's transaction: the lease's renewals change its row while the build
-runs, and a `SERIALIZABLE` transaction that deletes a row changed after
-its snapshot fails. A build is five calls where it was six, six where it
-was seven with an event to apply, a reset three where it was four, and
-with five of a kind on a new database `app.Migrate` takes 29 calls where
-it took 34 with inline projections and 24 where it took 29 with
-background projections.
+Giving the lease back in the round trip of COMMIT was tried: the delete
+of the lease's row queued after COMMIT in the batch that commits, which
+PostgreSQL skips when the commit fails (it cannot be inside the
+transaction, since a `SERIALIZABLE` transaction that deletes a row the
+lease's renewal changed after its snapshot fails). It took a build from
+six calls to five and a reset from four to three, and it put the lease
+into the transaction's commit: a field, a branch and a flag there for a
+fifth of a millisecond of a build. It was taken out again; the lease is
+released by its holder, in a call of its own.
 
 The reactors' seed was a batch in a `SERIALIZABLE` transaction, a
 statement for each reactor, and pgx prepares a batch's statements in a

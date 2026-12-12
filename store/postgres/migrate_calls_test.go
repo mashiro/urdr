@@ -345,12 +345,11 @@ func TestAResetForgetsAProjectionInOneDatabaseCall(t *testing.T) {
 	if err := s.Reset(ctx, "p", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	// The lease taken, BEGIN with the read of the version, and the
-	// statements with COMMIT and the lease's release.
-	if n := calls.calls.Load(); n > 1+2 {
-		t.Errorf("a reset used %d database calls, want at most 3", n)
+	// The lease taken and released, BEGIN with the read of the version, and
+	// the statements with COMMIT.
+	if n := calls.calls.Load(); n > 2+2 {
+		t.Errorf("a reset used %d database calls, want at most 4", n)
 	}
-	// The lease went with the commit.
 	var leases int
 	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM urdr_leases`).Scan(&leases); err != nil || leases != 0 {
 		t.Fatalf("the reset left %d leases, %v", leases, err)
@@ -390,10 +389,10 @@ func TestAResetsStatementsAreSentTogether(t *testing.T) {
 	if err := s.Reset(ctx, "p", []string{"a", "b"}, schema); err != nil {
 		t.Fatal(err)
 	}
-	// The lease taken, BEGIN with the read of the version, the query, and
-	// the batch with COMMIT and the lease's release.
-	if n := calls.calls.Load(); n > 1+3 || runs != 1 {
-		t.Errorf("a reset used %d database calls in %d runs, want at most 4 in one", n, runs)
+	// The lease taken and released, BEGIN with the read of the version, the
+	// query, and the batch with COMMIT.
+	if n := calls.calls.Load(); n > 2+3 || runs != 1 {
+		t.Errorf("a reset used %d database calls in %d runs, want at most 5 in one", n, runs)
 	}
 	if got, err := s.ProjectionVersions(ctx, []string{"p"}); err != nil || got["p"].Version != 2 {
 		t.Fatalf("the reset recorded %v, %v; want version 2", got, err)
@@ -416,8 +415,8 @@ func TestAResetsStatementsAreSentTogether(t *testing.T) {
 	if err := s.Pool().QueryRow(ctx, `SELECT to_regclass('c') IS NOT NULL`).Scan(&exists); err != nil || exists {
 		t.Fatalf("the failed reset left its table: %v, %v", exists, err)
 	}
-	// A statement that fails beside COMMIT keeps the lease for the run that
-	// follows, and the reset gives it back when it ends.
+	// A reset whose last statement fails holds the lease for the run that
+	// follows, and gives it back when it ends.
 	runs = 0
 	err = s.Reset(ctx, "p", nil, func(ctx context.Context, tx store.Tx) error {
 		runs++
@@ -523,8 +522,8 @@ func TestABuildBeginsWithItsVersionAndCommitsWithItsLastStatements(t *testing.T)
 		}
 		return n
 	}
-	if n := build("first"); n > 5 {
-		t.Errorf("a build on a database without events used %d database calls, want at most 5", n)
+	if n := build("first"); n > 6 {
+		t.Errorf("a build on a database without events used %d database calls, want at most 6", n)
 	}
 	a := keyedAppend("1", 0, "", "added")
 	a.Outcome = nil
@@ -532,8 +531,8 @@ func TestABuildBeginsWithItsVersionAndCommitsWithItsLastStatements(t *testing.T)
 		t.Fatal(err)
 	}
 	// The read of the shard's events more.
-	if n := build("second"); n > 6 {
-		t.Errorf("a build on a database with an event used %d database calls, want at most 6", n)
+	if n := build("second"); n > 7 {
+		t.Errorf("a build on a database with an event used %d database calls, want at most 7", n)
 	}
 	var rows int
 	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM second`).Scan(&rows); err != nil || rows != 1 {

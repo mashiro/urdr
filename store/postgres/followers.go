@@ -1378,7 +1378,6 @@ func (s *Store) Reset(ctx context.Context, projection string, tables []string, r
 			if err := kept.sendScript(ctx); err != nil {
 				return keptFailure{err}
 			}
-			releaseWith(tx, lease)
 			return commitKept(ctx, tx, kept)
 		})
 	})
@@ -1484,9 +1483,7 @@ func (s *Store) Replay(ctx context.Context, projection string, types, tables []s
 					}
 				}
 			}
-			// What the last events' handlers executed goes with COMMIT, and
-			// the lease's release after it.
-			releaseWith(tx, lease)
+			// What the last events' handlers executed goes with COMMIT.
 			return commitKept(ctx, tx, kept)
 		})
 	})
