@@ -24,10 +24,8 @@ type Store interface {
 	Events
 	Log
 	Followers
-	Views
 	Uniques
 	Steps
-	Rebuild
 	Overview
 	Timers
 	RequestQueue
@@ -91,7 +89,7 @@ type Events interface {
 	// (ErrDuplicateCommand, as a *DuplicateCommandError when the store has
 	// the recorded outcome at hand), checks expected stream versions
 	// (ErrVersionConflict), increments shard sequence(s), inserts events,
-	// applies a.Uniques and a.Views, stores a.Snapshots, calls inline if
+	// applies a.Uniques, stores a.Snapshots, calls inline if
 	// non-nil, and records a.Outcome. Returns the appended records in write
 	// order.
 	//
@@ -151,7 +149,7 @@ type Log interface {
 	ReadLatest(ctx context.Context, limit int) (records []Record, cursor Cursor, err error)
 }
 
-// Followers advances sharded background views, SQL projections, reactors,
+// Followers advances sharded reactors,
 // and relays, and manages leases, failures, pauses, and skipped events.
 type Followers interface {
 	// HeartbeatWorker registers a process for one follower scope and returns
@@ -163,22 +161,6 @@ type Followers interface {
 	// BehindShards returns the subset of shards (all shards when empty) where
 	// urdr_shards.seq > urdr_followers.seq for name.
 	BehindShards(ctx context.Context, name string, shards []int16) ([]int16, error)
-
-	// AdvanceShard, in one SERIALIZABLE transaction for (projection, shard):
-	// reads up to limit events on shard after the follower's recorded seq,
-	// calls apply, and advances urdr_followers.seq. Returns how many events
-	// were applied and committed: fewer than limit when the shard had no
-	// more.
-	AdvanceShard(ctx context.Context, projection string, shard int16, limit int, versioned bool, apply AdvanceFunc) (n int, err error)
-
-	// AdvanceShards applies a bounded batch across the given shards atomically.
-	// Records are ordered by shard then sequence, with at most limit in total.
-	// Duplicate shard IDs are ignored; an empty set does no work. Callbacks may
-	// be retried and must keep their effects in tx. An error rolls back every
-	// view change and checkpoint. AdvanceShard isolates a failing shard.
-	// more reports whether the shards may have events after the batch's:
-	// when it is false, they had none.
-	AdvanceShards(ctx context.Context, projection string, shards []int16, limit int, versioned bool, apply AdvanceFunc) (n int, more bool, err error)
 
 	// ReactShard reads up to limit events on shard after the reactor's
 	// recorded seq, calls react outside a write transaction, and commits
@@ -220,16 +202,6 @@ type Followers interface {
 	// then atomically forgets the skipped entry and runs write.
 	RetryReaction(ctx context.Context, reactor string, key EventKey, react RetryFunc) error
 
-	// Retry atomically forgets a skipped event for name and passes it to apply.
-	// What apply executes may be kept as in Replay.
-	Retry(ctx context.Context, name string, key EventKey, apply func(context.Context, Tx, Record) error) error
-
-	// SkipFailed skips the failing event for projection on key.Shard (or the
-	// first failing shard when key.IsZero()), records it as skipped, advances
-	// the shard cursor past it, forgets the failure, records RequestSkipFailed,
-	// and announces NoticeAdvanced and NoticeResumed.
-	SkipFailed(ctx context.Context, projection string, key EventKey, actor string) error
-
 	// SkipReaction skips the failing event for reactor on key.Shard, records
 	// it as skipped, advances the shard cursor past it, forgets the failure,
 	// records RequestSkipFailed, and announces NoticeResumed. Refuses when
@@ -259,10 +231,6 @@ type Followers interface {
 	// Failures returns all recorded failures ordered by Name and Shard.
 	Failures(ctx context.Context) ([]Failure, error)
 
-	// Resume clears all stopped failures for projection (ErrNotStopped if
-	// none), records RequestResume, and announces NoticeResumed.
-	Resume(ctx context.Context, projection, actor string) error
-
 	// Pause pauses reactor across all shards (ErrPaused if already paused),
 	// clears its failures, records RequestPause, and announces NoticeResumed.
 	Pause(ctx context.Context, reactor, actor string) error
@@ -281,27 +249,6 @@ type Steps interface {
 	Steps(ctx context.Context, reactor string, key EventKey) ([]Step, error)
 	RecordStep(ctx context.Context, s Step) (Step, error)
 	ForgetSteps(ctx context.Context, tx Writer, reactor string, key EventKey) error
-}
-
-// Rebuild tracks projection/view schema versions and resets or replays them.
-type Rebuild interface {
-	// Reset runs reset, clears all shard cursors, failures, and skipped events
-	// for projection, and announces NoticeResumed. A store may keep what
-	// reset executes as in Replay.
-	Reset(ctx context.Context, projection string, tables []string, reset func(context.Context, Tx) error) error
-
-	// Replay runs reset and applies every existing event of types (all types
-	// when empty) in batches to apply. A store may keep what reset and apply
-	// execute and send it later in the transaction, and run the replay again
-	// when a kept statement fails: Exec then returns nil.
-	Replay(ctx context.Context, projection string, types, tables []string, reset func(context.Context, Tx) error, apply func(context.Context, Tx, []Record) error) error
-
-	ProjectionVersion(ctx context.Context, tx Tx, projection string) (ProjectionVersion, bool, error)
-	// ProjectionVersions returns the stored versions of the projections
-	// named that have one, read outside a transaction: what a process reads
-	// when it starts, to find whether a projection is to be built.
-	ProjectionVersions(ctx context.Context, projections []string) (map[string]ProjectionVersion, error)
-	SetProjectionVersion(ctx context.Context, tx Tx, projection string, v ProjectionVersion) error
 }
 
 // Overview stores registered application metadata and recent event counts.
@@ -353,14 +300,6 @@ type Notices interface {
 // reactions when shutting down.
 const RecordTimeout = 5 * time.Second
 
-// AdvanceFunc applies a shard batch inside AdvanceShard's transaction. A
-// store may keep what it gives tx.Exec and send it with the round's
-// checkpoint and commit: Exec then returns nil for a statement that has yet
-// to fail. A store that does so calls the function again for a round whose
-// kept statement failed, with a tx whose Exec sends each statement and
-// returns its failure, so that the function can say which record's it was.
-type AdvanceFunc func(ctx context.Context, tx Tx, records []Record, version *ProjectionVersion) error
-
 // ReactFunc reacts to a shard batch outside a write transaction. steps are
 // the steps recorded for the records' events when the store read them, in
 // the order of their events: a reaction whose event has none there runs its
@@ -373,13 +312,7 @@ type ReactFunc func(ctx context.Context, records []Record, steps []Step) (done i
 // RetryFunc retries a skipped event outside a write transaction.
 type RetryFunc func(ctx context.Context, r Record) (write func(context.Context, Writer) error, err error)
 
-// ProjectionVersion records a projection's schema version and DDL digest.
-type ProjectionVersion struct {
-	Version int64
-	Digest  string
-}
-
-// Failure is a background projection or reactor failing on an event on a shard.
+// Failure is a reactor failing on an event on a shard.
 type Failure struct {
 	Name      string
 	Key       EventKey
@@ -395,7 +328,6 @@ type Kind string
 const (
 	KindStreamType Kind = "stream"
 	KindUnion      Kind = "union"
-	KindProjection Kind = "projection"
 	KindReactor    Kind = "reactor"
 	KindCommand    Kind = "command"
 )
@@ -675,7 +607,7 @@ type Record struct {
 	TraceContext string
 	Metadata     Metadata
 	// Decoded optionally carries the already-decoded event message in memory
-	// (e.g. from Append to inline projections and state cache) so callers
+	// (e.g. from Append to the state cache) so callers
 	// avoid redundant protobuf unmarshaling.
 	Decoded any
 }
@@ -694,7 +626,6 @@ type NewEvent struct {
 type Append struct {
 	Writes  []Write
 	Uniques []UniqueOp
-	Views   []ViewMutation
 	// Snapshots are stored with the events, each unless a newer version is
 	// already stored for its StateVersion, or
 	// not at all.
@@ -745,9 +676,8 @@ var (
 	ErrDuplicateCommand = errors.New("urdr: the command's key is already recorded")
 	ErrUnknownPosition  = errors.New("urdr: no event has the key")
 	ErrDeleted          = errors.New("urdr: the stream was deleted")
-	ErrBehind           = errors.New("urdr: a projection or reactor has not passed the stream's events")
+	ErrBehind           = errors.New("urdr: a reactor has not passed the stream's events")
 	ErrNotSkipped       = errors.New("urdr: the event was not skipped")
-	ErrNotStopped       = errors.New("urdr: the projection has not stopped")
 	ErrPaused           = errors.New("urdr: the reactor is already paused")
 	ErrNotPaused        = errors.New("urdr: the reactor is not paused")
 	ErrNotFailing       = errors.New("urdr: it does not fail on the event")

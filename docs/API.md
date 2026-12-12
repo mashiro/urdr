@@ -8,7 +8,7 @@ main features end to end.
 github.com/mashiro/urdr/cmd/urdr@latest new <dir>`) writes a Go module
 (`--module`, the directory's name by default) with a task service on
 PostgreSQL: commands with ids and expected versions, a query from stream
-state, a list from an indexed inline `StreamView` with keyset pagination,
+state, a task list with keyset pagination,
 a reactor, a bearer-token check setting the actor, handler tests and HTTP
 tests on `postgrestest.Open(t)`, and a server configured from environment
 variables (`DATABASE_URL`, `USERS`, `CORS_ORIGINS`, `ADMIN_ADDR`). It
@@ -30,21 +30,15 @@ Design rules:
 - **Go's Opaque protobuf API** (`default_api_level=API_OPAQUE`):
   `X_builder{...}.Build()`, getters, and `Which…()` case constants. Proto
   files stay plain `proto3`.
-- **Proto-first read models before raw SQL**: most read models are typed
-  protobuf messages managed by `StreamView` (inline, batched writes,
-  derived from post-command state) or `View` (inline or background, event-driven with
-  automatic batch coalescing and blue-green rebuilds), plus `Unique` for
-  cross-stream uniqueness. Raw SQL projections (`NewInline`,
-  `NewBackground`) remain available via `store.Tx` and `postgres.Pool` /
-  `postgres.Tx` when complex SQL is needed.
-- **PostgreSQL-native, sharded event log**: events are stored in a
+- **Application storage**: use typed events to maintain your own indexes.
+  urdr manages delivery progress. The handler owns persistence and receipts.
   sharded log (default 64 shards) with per-shard contiguous sequences
   `(shard, seq)`. Commands return a compact string consistency `Token`
   scoped to the database source instead of a global monotonic counter.
 
 ## 1. Proto
 
-Commands, responses, events, and read-model views are defined in `.proto`.
+Commands, responses, events, and query messages are defined in `.proto`.
 Each stream type's events live in one message with a `oneof`. Every RPC
 has its own request and response messages, as Buf's standard lint expects.
 A command's response carries `version` and `token` (a string consistency
@@ -185,7 +179,7 @@ Errors from a handler:
   an event.
 
 **Loading external input (`Load` / `DecideWith`)**: when a decision needs
-data from outside the stream (another view, another stream's `StateAt`, a
+data from outside the stream (an index, another stream's `StateAt`, a
 remote service), load it once in a `Load` function before deciding:
 
 ```go
@@ -223,7 +217,7 @@ addItemRPC := urdr.Respond(addItem, func(r urdr.Result[Cart]) *cartv1.AddItemRes
 | `Type`, `ID` | The stream type and ID (first stream for `NewCommand2`) |
 | `IDs` | All stream IDs in command order |
 | `Version`, `Versions` | Stream version(s) after the command |
-| `Token` | Opaque, source-scoped consistency token; pass to `View.Get(..., urdr.After(token))` or `AwaitQuery` |
+| `Token` | Opaque, source-scoped consistency token; pass to `AwaitQuery` |
 | `State` | Post-command state `S` (`urdr.Both[A, B]` for `NewCommand2`) |
 
 **Two-stream atomic commands (`NewCommand2` / `NewCommand2With`)**:
@@ -349,144 +343,12 @@ ID) must be distinct fields outside the same `oneof`.
 `go tool urdr proto third_party/proto` to vendor urdr's protos and
 `buf/validate/validate.proto`, and run `buf generate`.
 
-## 4. Read models: Views, Uniqueness, and SQL Projections
+## 4. Read models and uniqueness
 
-urdr provides three layers of read models so applications write zero SQL
-for standard CQRS views while retaining full PostgreSQL SQL when needed.
+See [Application-owned read models](#application-owned-read-models) for
+delivery, retries and replay.
 
-### Layer 1A: `StreamView` (inline, derived from stream state)
-
-A `StreamView` materializes a stream's post-command state `S` directly
-into a protobuf message `V` inside the command's PostgreSQL transaction
-with **zero view read-before-write**. View mutations are batched; the
-command also validates and appends events and commits its transaction. A
-single-stream append without a command id, uniqueness claims or a stateful
-inline callback uses one CTE followed by the view batch in the same
-transaction. Any other single-stream command sends its command-id claim,
-validation, events, unique claims, view writes and outcome as one batch
-between BEGIN and COMMIT. Returning `nil` deletes the row.
-
-```go
-var ownerIndex = urdr.StringIndex("owner", (*tasksv1.Task).GetOwner)
-
-views := urdr.NewStreamView(app, tasks, "tasks",
-	func(id string, t Task) *tasksv1.Task {
-		if !t.Created {
-			return nil
-		}
-		return tasksv1.Task_builder{TaskId: id, Title: t.Title, Owner: t.Owner, Done: t.Done}.Build()
-	},
-	urdr.WithIndexes(ownerIndex),
-)
-```
-
-Typed secondary index declarations:
-
-- `urdr.StringIndex[V](name, func(V) string)`
-- `urdr.IntIndex[V](name, func(V) int64)`
-- `urdr.BoolIndex[V](name, func(V) bool)`
-- `urdr.TimeIndex[V](name, func(V) time.Time)`
-
-Querying a `StreamView`:
-
-```go
-// Point lookup by primary key (stream ID):
-task, ok, err := views.Get(ctx, id)
-
-// Indexed query with built-in keyset pagination:
-page, err := views.List(ctx,
-	ownerIndex.Eq(owner),
-	urdr.PageToken(req.GetPageToken()),
-	urdr.PageSize(req.GetPageSize()),
-)
-```
-
-Index query options: `idx.Asc()`, `idx.Desc()`, `idx.Eq(v)`, `idx.Gt(v)`,
-`idx.Gte(v)`, `idx.Lt(v)`, `idx.Lte(v)`, plus top-level `urdr.Desc()`,
-`urdr.PageToken(tok)`, `urdr.PageSize(n)`.
-
-Options on `NewStreamView`:
-
-- `urdr.WithIndexes[V](idxs...)`: creates backing secondary indexes on
-  PostgreSQL automatically during `app.Migrate`.
-- `urdr.WithViewVersion[V](n)`: schema version (default 1). Raising `n`
-  rebuilds the view from existing events during `app.Migrate`.
-
-Call `views.Rebuild(ctx)` to rebuild a `StreamView` explicitly.
-
-### Layer 1B: `View` (event-driven, inline or background)
-
-A `View[V]` materializes a protobuf message `V` from one or more stream
-types, either synchronously inside command transactions
-(`urdr.InlineMode[V]()`, default) or asynchronously per shard across
-application processes (`urdr.BackgroundMode[V]()`).
-
-```go
-totals := urdr.NewView[*cartv1.GetSkuTotalsResponse](app, "sku_totals",
-	urdr.BackgroundMode[*cartv1.GetSkuTotalsResponse](),
-	urdr.WithViewVersion[*cartv1.GetSkuTotalsResponse](1),
-	urdr.WithViewWorkers[*cartv1.GetSkuTotalsResponse](8),
-)
-
-urdr.Project(totals, carts, func(_ context.Context, w *urdr.ViewTx[*cartv1.GetSkuTotalsResponse], e urdr.Envelope[*cartv1.CartEvent]) error {
-	var sku string
-	var delta int64
-	switch e.Event.WhichEvent() {
-	case cartv1.CartEvent_ItemAdded_case:
-		added := e.Event.GetItemAdded()
-		sku, delta = added.GetSku(), int64(added.GetQuantity())
-	case cartv1.CartEvent_ItemRemoved_case:
-		removed := e.Event.GetItemRemoved()
-		sku, delta = removed.GetSku(), -int64(removed.GetQuantity())
-	case cartv1.CartEvent_Created_case:
-		return nil
-	}
-	w.Update(sku, func(cur *cartv1.GetSkuTotalsResponse) *cartv1.GetSkuTotalsResponse {
-		cur.SetItems(cur.GetItems() + delta)
-		return cur
-	})
-	return nil
-})
-```
-
-`urdr.ProjectEvent(view, stream, getter, fn)` handles a single event case
-without a `switch`.
-
-`ViewTx[V]` methods:
-
-- `w.Put(key, val)`: sets the row (nil deletes it).
-- `w.Update(key, func(cur V) V)`: read-modify-write (receives a fresh
-  empty `V` if absent; returning nil deletes).
-- `w.UpdateIfExists(key, func(cur V) V)`: modifies only if the row exists.
-- `w.Delete(key)`: deletes the row.
-
-For each batch of events, urdr automatically prefetches every key touched
-by `Update`/`UpdateIfExists` in **one** PostgreSQL query, coalesces all
-mutations in memory in event order, and flushes all upserts and deletes in
-one batched write.
-
-Querying a `View[V]` with optional read-your-writes consistency:
-
-```go
-v, ok, err := totals.Get(ctx, sku, urdr.After(req.GetAfter()))
-page, err := totals.List(ctx, urdr.AfterToken(req.GetAfter()), urdr.PageSize(20))
-```
-
-`*urdr.View[V]` implements `urdr.Awaiter` (`Await(ctx, token)`), so it can
-be passed directly to `urdr.AwaitQuery` and generated
-`New<Service><RPC>Query` helpers.
-
-**Zero-downtime blue-green rebuilds**: raising `WithViewVersion[V](n)` on
-a background `View` keeps the previous active version (`v(n-1)`) serving
-all queries while workers backfill `v(n)` in a versioned table
-(`urdr_view_<name>_v<n>`). Once `v(n)` catches up across all shards, urdr
-atomically flips `active_version` in `urdr_views` to `n`.
-
-Operating a background `View`: `Await(ctx, token)`, `Rebuild(ctx)`,
-`Resume(ctx)`, `SkipFailed(ctx, key)`, `Skipped(ctx)`, `Retry(ctx, key)`,
-`Err()`.
-
-### Layer 2: `Unique` (cross-stream uniqueness)
+### `Unique` (cross-stream uniqueness)
 
 `Unique` enforces unique values across streams (such as email addresses or
 slugs) atomically inside command transactions, backed by
@@ -515,88 +377,6 @@ urdr.ClaimUnique(emails, accounts, func(e urdr.Envelope[*accountv1.AccountEvent]
   `ref, ok, err := emails.LookupStream(ctx, "a@example.com")` resolve an
   owner in O(1).
 
-### Layer 3: Raw SQL projections (escape hatch)
-
-For arbitrary relational schemas, joins, or PostgreSQL-specific queries,
-register a raw SQL projection with `urdr.NewInline` or
-`urdr.NewBackground`:
-
-```go
-ledger := urdr.NewBackground(app, "ledger",
-	urdr.WithSchema(`CREATE TABLE ledger (shard INT2, seq INT8, account_id TEXT, amount INT8, PRIMARY KEY (shard, seq))`, "ledger"),
-	urdr.WithVersion(1),
-	urdr.WithProjectionWorkers(8), // or urdr.SingleWriter() for 1 sequential worker
-)
-
-urdr.On(ledger, accounts, func(ctx context.Context, tx store.Tx, e urdr.Envelope[*accountv1.AccountEvent]) error {
-	// tx.Exec / tx.Query / tx.QueryRow, or postgres.Tx(tx) for native pgx.Tx
-	return nil
-})
-```
-
-- `urdr.On`, `urdr.OnEvent`, and `urdr.OnBatch` receive `store.Tx`
-  (`Exec`, `Query`, `QueryRow`).
-- In an inline projection prefer `tx.Exec`: the handler runs before the
-  command's events are appended, and what it gives `Exec` is sent together
-  with them, so that the projection costs the command no round trip. `Exec`
-  returns nil there, and a statement that fails fails the command once it
-  is sent. A read through `tx` sends the append and the statements before
-  it first, and the commit becomes a round trip of its own. A handler that
-  calls `e.Key()` is run again once the events have their keys, in the
-  append's transaction, and so are its stream's handlers from then on: one
-  more round trip. After `postgres.Tx(tx)`, and in `ExecuteWith`'s
-  function, every statement is sent as it is executed. A handler can run
-  more than once for an event, and for a command that is then refused: do
-  nothing in it but through `tx`.
-- A background projection's round is two round trips whatever its handlers
-  execute: one that begins its transaction and reads its events, and one
-  that sends what the handlers gave `tx.Exec` with the round's checkpoint
-  and COMMIT. `Exec` returns nil there too. A statement PostgreSQL
-  refuses fails the round once it is sent, and the round is run once more
-  with every statement sent as it is executed, so that the failure is
-  returned by the `Exec` of the event it belongs to and the projection stops
-  on that event: a handler runs twice for such a round. A read through `tx`
-  sends the statements before it first; after `postgres.Tx(tx)` every
-  statement is sent as it is executed.
-- A rebuild, the first build of an inline projection and the retry of a
-  skipped event send what the handlers execute the same way: a rebuild with
-  its next read of events, 200 at a time, or with its COMMIT for the
-  last of them, and a retry before its COMMIT.
-  One that has a statement that fails is run once more from its start
-  with every statement sent as it is executed. What a projection's reset
-  or schema (`WithReset`, `WithSchema`) executes is kept too: its
-  statements without arguments, a schema of several among them, are sent
-  as one query, and the others as a batch.
-- To use native `pgx/v5` APIs (`CopyFrom`, `SendBatch`, `pgx.CollectRows`),
-  unwrap `postgres.Pool(app.Store())` for queries or `postgres.Tx(tx)`
-  inside projection callbacks.
-- `urdr.WithSchema(ddl, tables...)`, `urdr.WithReset(fn)`,
-  `urdr.WithVersion(n)`, `urdr.WithProjectionWorkers(n)`, and
-  `urdr.SingleWriter()` configure lifecycle and parallelism.
-- A unique constraint violation in an inline SQL projection fails the
-  command with `AlreadyExists`.
-- The statements of a projection callback run with PostgreSQL's
-  `enable_seqscan` off, so that changing one row of a small table by its key
-  does not lock all of the table under SERIALIZABLE and fail the commands
-  and rounds that change other rows. A statement no index serves still
-  scans the table, and conflicts with every change of it; give the tables a
-  projection changes by key an index on that key.
-- A statement that finds a row by its key (`UPDATE ... WHERE key = $1`,
-  `DELETE ... WHERE key = $1`) reads the index page the key is on, and under
-  SERIALIZABLE a command that adds a row to that page conflicts with it. In
-  an inline projection whose commands both change rows and add them, two
-  such commands can fail each other and are sent again. An upsert (`INSERT
-  ... ON CONFLICT (key) DO UPDATE`) changes the row without the read. Look
-  for serialization failures that name read/write dependencies before
-  rewriting a statement: in the EC example the cart service had them in 10
-  of 261 sampled commands, and the order service, with an UPDATE by key as
-  well, once in a run (docs/COMMAND_APPEND_BENCHMARK.md).
-  An upsert inserts the row when there is none, where the UPDATE would
-  change nothing: it needs a value for every column that has no default,
-  and suits a row the projection is certain to have written. A row every command writes,
-  such as a total, fails one of two commands that write it at once either
-  way.
-
 ### `Envelope` and `Metadata`
 
 ```go
@@ -622,21 +402,16 @@ read the actor with `urdr.ActorFrom(ctx)`.
 ## 5. Queries
 
 - **Stream state (`StateQuery`)**: answers directly from a stream's
-  current folded state (strong consistency, no projection required):
+  current folded state (strong consistency):
 
   ```go
   getCart := urdr.StateQuery(carts, (*cartv1.GetCartRequest).GetCartId, Cart.Get,
     urdr.WithResponseVersion((*cartv1.GetCartResponse).SetVersion))
   ```
 
-- **Typed Views**: call `StreamView.Get` / `StreamView.List` or
-  `View.Get` / `View.List` directly. For a background `View`, pass
-  `urdr.After(token)` / `urdr.AfterToken(token)` or wrap the RPC in
-  `urdr.AwaitQuery(view, (*Req).GetAfter, handler)`.
-- **Raw SQL queries**: read via `postgres.Pool(app.Store())`. Wrap
-  background SQL projection queries with `urdr.AwaitQuery(proj, (*Req).GetAfter, handler)`
-  (`*urdr.Background`, `*urdr.View[V]` and `*urdr.Reactor` implement
-  `urdr.Awaiter`).
+- **Application queries**: pass a reactor to
+  `urdr.AwaitQuery(reactor, (*Req).GetAfter, handler)`. The handler
+  reads the destination after the reactor reaches the supplied token.
 - **Keyset pagination (`Paginate`)**: for custom SQL lists,
   `urdr.Paginate(ctx, token, size, fetch, keyFn, urdr.WithPageSize(def, max))`
   returns `urdr.Page[T]` with `Items` and `Next`.
@@ -650,7 +425,7 @@ read the actor with `urdr.ActorFrom(ctx)`.
     process that appended it reads nothing. The latest state is always
     read.
   - `carts.Delete(ctx, id)` deletes events, snapshots, and recorded
-    steps once all background views, projections, and reactors have passed
+    steps once all reactors have passed
     the stream's last event; future commands fail with `FailedPrecondition`.
 
 ## 6. Reacting to events
@@ -775,7 +550,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
 ## 8. Changing events and snapshots
 
 - **Upcasting**: `stream.Upcast(func(e E) E { ... })` transforms older
-  event cases on every read (commands, queries, views, projections,
+  event cases on every read (commands, queries,
   reactors, subscriptions) while leaving stored bytes immutable.
 - **Snapshots**: `stream.SnapshotEvery(n, stateVersion)` persists state
   every `n` versions so `LoadFromSnapshot` loads the latest snapshot and
@@ -799,8 +574,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   `examples/cart` and the starter do.
 - **Status & health**: `app.Status(ctx)` returns aggregated `TotalEvents`,
   `Behind`, `Lag`, `Skipped`, `Paused`, and `Failure` (with `Key`) for
-  every background view, SQL projection, reactor, and relay. `app.Check()`
-  reports any stopped projection/view for `/readyz`.
+  every reactor and relay. `app.Check()` checks database connectivity.
 - **Admin server & web console**:
   ```go
   urdr.AdminServer("127.0.0.1:9090",
@@ -814,7 +588,7 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   Or serve standalone directly from PostgreSQL via `admin.Serve(ctx, addr, s, opts...)` / `admin.Standalone(s, opts...)` with `admin.BasicAuth`, `admin.OIDCAuth`, or `admin.AuthFunc`.
 - **CLI (`cmd/urdr`)**: operates `AdminService` over Connect (links no
   database driver):
-  `status`, `rebuild`, `pause`, `resume`, `skip [--event <shard:seq>]`,
+  `status`, `pause`, `resume`, `skip [--event <shard:seq>]`,
   `skipped`, `retry <name> <shard:seq>`, `requests`, `scheduled`,
   `unschedule`, `streams`, `read`, `event <shard:seq>`, `state`,
   `watch [--cursor <tok>]`, `proto <dir>`, `new <dir>`.
@@ -837,14 +611,8 @@ app := urdr.New(s,
 ```
 
 - `app.Migrate(ctx)`: creates urdr's tables, persists/verifies `shard_count`,
-  creates view tables and secondary indexes, seeds `WithNewEventsOnly`
-  reactors, and builds new/upgraded inline views and SQL projections. The
-  schema and what a database starts with are one query; on a migrated
-  database the views cost one read for them all, the reactors one call and
-  the projections' versions one read, however many there are of each, and
-  no view's table is locked. A projection built on a database without
-  events reads no shard.
-- `app.Run(ctx, opts...)`: runs background views, SQL projections,
+  and seeds new reactors. Applications migrate their own databases.
+- `app.Run(ctx, opts...)`: runs
   reactors, relays, and scheduled commands (`urdr.Only(...)`,
   `urdr.Except(...)`, `urdr.Schedules`).
 - `app.Serve(ctx, addr, opts...)`: starts extensions, runs `app.Run`
@@ -889,9 +657,6 @@ app := urdr.New(s,
 | Handling another stream type's event in `Apply`, `Project`, `On`, or `React` | compiler (`Which…()`, `Envelope[E]`, `Reaction[E]`) |
 | Binding a handler to a stream of another state type | compiler (`Decide[S, E, C]`, `Decide2`) |
 | Answering a two-stream RPC from a one-stream command | compiler (`*Command[Both[A, B], C]`) |
-| Querying a view index with the wrong value type (e.g. `intIndex.Eq("foo")`) | compiler (`Index[V, T]`) |
-| Passing an inline `*StreamView` or `*Inline` to `urdr.AwaitQuery` | compiler (`Awaiter` implemented only by `*View[V]`, `*Background` and `*Reactor`) |
-| Reading a `StreamView` or `View` into the wrong protobuf type | compiler (`*StreamView[S, E, V]`, `*View[V]`) |
 | Using an admin option on `app.Serve` or a serve option on `AdminServer` | compiler (`ServeOption`, `AdminOption`) |
 | Sending or scheduling a command without a `Cause` | compiler (`Cause`) |
 | Missing an event case in a `switch` | `exhaustive` linter |
@@ -904,8 +669,8 @@ need them — never in `urdr`, `store`, `coord`, or `publish`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `StreamView`, `View`, `ViewTx`, `Index`, `Unique`, `UniqueTx`, `Inline`, `Background`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer` |
-| `github.com/mashiro/urdr/store` | Adapter contract: `Store`, `Database`, `Events`, `Views`, `Uniques`, `Log`, `Followers`, `Steps`, `Rebuild`, `Overview`, `Timers`, `RequestQueue`, `Notices`, `Tx`, `EventKey`, `Cursor`, `TokenFor` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveBatch`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer` |
+| `github.com/mashiro/urdr/store` | Adapter contract: `Store`, `Database`, `Events`, `Uniques`, `Log`, `Followers`, `Steps`, `Overview`, `Timers`, `RequestQueue`, `Notices`, `Tx`, `EventKey`, `Cursor`, `TokenFor` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL native adapter (`pgx/v5`): `New`, `Store`, `Option`, `WithShards`, `WithSignal`, `WithLeases`, `WithLeaseTTL`, `WithPollInterval`, `Pool`, `Tx` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
 | `github.com/mashiro/urdr/store/storetest` | Store contract test suite: `TestStore`, `Harness` |
@@ -933,7 +698,7 @@ need them — never in `urdr`, `store`, `coord`, or `publish`.
 ## 13. The adapter contract
 
 `store.Store` is composed of focused interfaces: `Database`, `Events`,
-`Views`, `Uniques`, `Log`, `Followers`, `Steps`, `Rebuild`, `Overview`,
+`Uniques`, `Log`, `Followers`, `Steps`, `Overview`,
 `Timers`, `RequestQueue`, and `Notices`.
 
 Key invariants every adapter satisfies (verified by `store/storetest`):
@@ -944,7 +709,7 @@ Key invariants every adapter satisfies (verified by `store/storetest`):
   within a shard.
 - **Atomic command commit**: `Append` atomically checks deleted streams,
   expected versions, and `Outcome.Key` deduplication; increments shard
-  sequences; inserts events; applies `Uniques`, inline `Views`, and any
+  sequences; inserts events; applies `Uniques` and any
   raw SQL callback on `store.Tx`; stores `Snapshots`; and records
   `Outcome` with its compact consistency `Token`. A store may call the
   callback before the append is confirmed, with records whose `Seq` is 0,
@@ -963,13 +728,10 @@ Key invariants every adapter satisfies (verified by `store/storetest`):
   clock, and `StoredAt`, the store's at the append. `StoredAt` orders what
   has no sequence to go by: the shard heads `ReadAfter` merges and a
   timer's changes by events of different shards (`TimerChange.StoredAt`).
-- **Managed views**: `EnsureViews`, `ActiveViewVersion`, `ActivateView`,
-  `GetView`, `GetViewsTx`, `ApplyViewsTx`, `ResetView`, and `ListView`
-  with typed secondary indexes and keyset pagination.
-- **Sharded followers**: `BehindShards`, `AdvanceShard`, `ReactShard`,
+- **Sharded followers**: `BehindShards`, `ReactShard`,
   `Reached(ctx, name, token)`, `Progress`, `Pause`/`Unpause`,
-  `ReportFailure`/`Failures`, `SkipFailed`/`SkipReaction`/`Skipped`,
-  `Retry`/`RetryReaction`, and `AcquireLease`. What a reaction records
+  `ReportFailure`/`Failures`, `SkipReaction`/`Skipped`,
+  `RetryReaction`, and `AcquireLease`. What a reaction records
   with its progress (`Skip`, `ChangeTimer`, `ForgetSteps`) it writes through
   a `store.Writer`, which executes and reads nothing, so that a store can
   send the statements with the progress and its commit. `ReactShard` gives
@@ -1007,11 +769,7 @@ whether the follower is paused, in one snapshot for only the requested shards.
 Unknown shards are omitted. The engine
 coalesces concurrent worker progress checks and queued await reads without
 retaining results for later callers; each token retains its own unknown-position
-and cancellation semantics. Projection groups owned by one process coalesce
-queued work into bounded transactions while retaining their individual leases.
-The group count controls distributed placement, not a promise of simultaneous
-local projection transactions. A failed shared batch rolls back every included
-checkpoint before per-shard error isolation.
+and cancellation semantics.
 
 `Log.ReadAfter` preserves increasing sequences within each shard. It chooses
 among shard heads by event time, but does not promise global timestamp order:
@@ -1048,6 +806,23 @@ handler's acknowledgement, including any skips. If the handler enqueues
 work, the wait covers enqueueing only. Do not skip failed writes when a
 query requires every change.
 
+For batches, use a dedicated reactor with one handler:
+
+```go
+indexer := urdr.NewReactor(app, "cart-index")
+apply := func(ctx context.Context, batch []urdr.Delivery[*cartv1.CartEvent]) error {
+    return index.ApplyOnce(ctx, batch)
+}
+urdr.ObserveBatch(indexer, carts, apply)
+```
+
+Each nonempty batch follows one shard in sequence order. Concurrent calls
+may cover different shards. A failed batch retries from its first pending
+event. Batch boundaries can change, so use individual positions as receipts.
+A skip or give-up policy can invoke the handler on individual events to
+identify the failure. Use `carts.ReplayBatch(ctx, apply)` for a bounded
+rebuild into a separate index. The application decides when to switch reads.
+
 For a bounded replay, call `carts.Replay(ctx, index)`. It reads all cart
 IDs through the shard heads captured at the start, in order within each
 shard, using the stream's upcaster. It stops at the first error. It does
@@ -1056,12 +831,7 @@ not change the reactor's checkpoints or run other handlers. See the
 
 ## Independent databases and durable remote commands
 
-Events remain the authoritative state. Typed inline views and `Unique` share the
-command's database and transaction. External search, analytics, and other read
-models can live in separate databases through reactors or `EventService`
-subscribers; they are asynchronous. A built-in background `View` still uses its
-application's database. `SQLProjection` receives that database's transaction;
-it is not a distributed transaction across arbitrary databases.
+Events and unique claims commit together. Application handlers run asynchronously.
 
 For commands with a proto `command_id`, code generation provides
 `New<Service><Method>Remote(call, ...urdr.RemoteOption)`. Pass a typed Connect
@@ -1134,25 +904,9 @@ own durable consumed-source checkpoints; local `Await` is not a cross-DB barrier
 
 ### Batch reads and typed RPC forwarding
 
-`StreamView.GetMany(ctx, ids)` and `View.GetMany(ctx, keys, After(token))`
-return `map[string]V` with one independently decoded message per existing key.
-Missing keys are omitted and duplicate keys collapse. An empty list performs
-no storage read; an explicit `After` barrier is still validated and awaited.
-`View` resolves its active version once for the whole batch, so a rebuild does
-not mix versions within a response. `StreamView` uses its configured version,
-just like `Get`. PostgreSQL fetches the rows in one query; resolving an active
-version requires one additional query, independent of the number of keys.
-These reads do not authorize rows: filter by the caller's ownership/permissions
-before returning them. Bound public request sizes in proto, as `GetTasks` in
-the starter does. There is no cross-cell snapshot guarantee.
-
-```go
-rows, err := summaries.GetMany(ctx, req.GetCartIds())
-if err != nil {
-    return nil, err
-}
-return cartv1.GetCartsResponse_builder{Carts: rows}.Build(), nil
-```
+Bound public key lists and check ownership of each item before returning it.
+The starter uses individual stream reads. For bulk access, implement a
+batch query against your own index.
 
 Use `urdr.Forward(client.Method)` when a local handler deliberately exposes a
 trusted remote RPC's error contract. It returns a typed `Handler[C, R]` and

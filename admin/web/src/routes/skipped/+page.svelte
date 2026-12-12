@@ -19,11 +19,10 @@
 	type Row = SkippedEvent & { follower: string };
 
 	const only = $derived(page.url.searchParams.get('name') ?? '');
-	// The followers that skipped events: background projections and reactors.
+	// The followers that skipped events: reactors.
 	const followers = $derived.by(() => {
 		const s = live.status;
 		const names = [
-			...(s?.projections ?? []).filter((p) => p.skipped > 0).map((p) => p.name),
 			...(s?.reactors ?? []).filter((p) => p.skipped > 0).map(reactorOf)
 		];
 		return [...new Set(names)].filter((n) => !only || n === only).sort();
@@ -71,7 +70,7 @@
 
 <PageHeader
 	title="Skipped events"
-	lead="Events background projections and reactors gave up on. Retry one once its cause is fixed."
+	lead="Events reactors gave up on. Retry one once its cause is fixed."
 >
 	{#if only}<Button variant="outline" size="sm" href={links.skipped()}>Show every follower</Button>{/if}
 </PageHeader>
@@ -90,7 +89,7 @@
 {:else if !live.status || (rows.loading && !rows.value)}
 	<Skeleton class="h-40 rounded-lg" />
 {:else if !rows.value?.length}
-	<Empty>{only ? `${only} skipped no event.` : 'No background projection or reactor skipped an event.'}</Empty>
+	<Empty>{only ? `${only} skipped no event.` : 'No reactor skipped an event.'}</Empty>
 {:else}
 	<div class="overflow-x-auto rounded-lg border">
 		<Table.Root class="min-w-[760px]">
@@ -120,7 +119,7 @@
 							</Button>
 						</Table.Cell>
 						<Table.Cell class="font-mono">
-							<a class="link" href={live.app?.reactors.some((x) => x.name === r.follower) ? links.reactor(r.follower) : links.projection(r.follower)}
+							<a class="link" href={links.reactor(r.follower)}
 								>{r.follower}</a
 							>
 						</Table.Cell>

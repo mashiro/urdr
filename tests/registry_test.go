@@ -22,8 +22,8 @@ func TestRunRecordsWhatTheAppRegistered(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixtureOn(t, partitioned)
-	ledger := urdr.NewBackground(f.app, "ledger", urdr.WithReset(func(ctx context.Context, tx store.Tx) error { return nil }))
-	urdr.On(ledger, f.accounts, projectLedger)
+	ledger := urdr.NewReactor(f.app, "ledger")
+	urdr.Observe(ledger, f.accounts, ledgerWriter(f.db))
 	bonus := urdr.NewReactor(f.app, "bonus", urdr.WithWorkers(2))
 	urdr.React(bonus, f.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error { return nil })
 	f.migrate(t, ledgerTable)
@@ -58,8 +58,7 @@ func TestRunRecordsWhatTheAppRegistered(t *testing.T) {
 	want := []key{
 		{store.KindCommand, "urdrtest.v1.DepositRequest"}, {store.KindCommand, "urdrtest.v1.OpenRequest"},
 		{store.KindCommand, "urdrtest.v1.WithdrawRequest"},
-		{store.KindProjection, "balances"}, {store.KindProjection, "ledger"},
-		{store.KindReactor, "bonus"},
+		{store.KindReactor, "bonus"}, {store.KindReactor, "ledger"},
 		{store.KindStreamType, "account"},
 		{store.KindUnion, "urdrtest.v1.AccountEvent"},
 	}
@@ -67,11 +66,6 @@ func TestRunRecordsWhatTheAppRegistered(t *testing.T) {
 		t.Fatalf("entries = %v, want %v", keys, want)
 	}
 
-	var p urdrv1.Projection
-	if err := proto.Unmarshal(data[key{store.KindProjection, "ledger"}], &p); err != nil || !p.GetBackground() || !p.GetRebuildable() ||
-		!slices.Equal(p.GetStreamTypes(), []string{"account"}) {
-		t.Errorf("ledger = %v, %v; want a background projection of account that can be rebuilt", &p, err)
-	}
 	var r urdrv1.Reactor
 	if err := proto.Unmarshal(data[key{store.KindReactor, "bonus"}], &r); err != nil || r.GetWorkers() != 2 ||
 		!slices.Equal(r.GetStreamTypes(), []string{"account"}) {
@@ -137,7 +131,7 @@ func TestRunRecordsWhatTheAppRegistered(t *testing.T) {
 		t.Error("account was recorded readable")
 	}
 	st.SetReadable(true)
-	if len(app.GetProjections()) != 2 || !proto.Equal(app.GetProjections()[1], &p) || !proto.Equal(app.GetReactors()[0], &r) ||
+	if len(app.GetReactors()) != 2 || !proto.Equal(app.GetReactors()[0], &r) ||
 		!proto.Equal(app.GetStreamTypes()[0], &st) || !proto.Equal(app.GetUnions()[0], &u) || !proto.Equal(app.GetCommands()[0], &c) {
 		t.Errorf("GetApplication = %v, want what Run recorded", app)
 	}
@@ -168,7 +162,7 @@ func TestTheRegistryReturnsEveryEntry(t *testing.T) {
 		// Each after the clock moved on, which SQLite's times need.
 		time.Sleep(20 * time.Millisecond)
 		err := s.Register(ctx, []store.RegistryEntry{
-			{Kind: store.KindProjection, Name: "p", Digest: digest, Data: []byte(digest), Version: "v" + digest},
+			{Kind: store.KindReactor, Name: "p", Digest: digest, Data: []byte(digest), Version: "v" + digest},
 			{Kind: store.KindUnion, Name: "u", Digest: digest, Data: []byte(digest), Version: "v" + digest},
 		})
 		if err != nil {
@@ -196,7 +190,7 @@ func TestTheRegistryReturnsEveryEntry(t *testing.T) {
 	for _, e := range got {
 		digests = append(digests, string(e.Kind)+":"+e.Digest+":"+string(e.Data)+":"+e.Version)
 	}
-	if want := []string{"projection:a:a:va", "projection:b:b:vb", "union:a:a:va", "union:b:b:vb"}; !slices.Equal(digests, want) {
+	if want := []string{"reactor:a:a:va", "reactor:b:b:vb", "union:a:a:va", "union:b:b:vb"}; !slices.Equal(digests, want) {
 		t.Fatalf("registry = %v, want %v", digests, want)
 	}
 	if a, b := got[0], got[1]; !a.FirstSeenAt.Before(b.FirstSeenAt) || !a.LastSeenAt.After(b.LastSeenAt) {

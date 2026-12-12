@@ -11,7 +11,7 @@ import (
 
 func TestCommandTokensAreBoundToTheirDatabase(t *testing.T) {
 	a, b := newFixture(t), newFixture(t)
-	view := urdr.NewBackground(b.app, "other")
+	reactor := urdr.NewReactor(b.app, "other")
 	a.migrate(t)
 	b.migrate(t)
 	first, err := a.deposit.Execute(t.Context(), depositReq("1", 1))
@@ -33,7 +33,7 @@ func TestCommandTokensAreBoundToTheirDatabase(t *testing.T) {
 	if sourceA == sourceB {
 		t.Fatal("independent databases shared an identity")
 	}
-	wantCode(t, view.Await(t.Context(), first.Token), connect.CodeInvalidArgument)
+	wantCode(t, reactor.Await(t.Context(), first.Token), connect.CodeInvalidArgument)
 	again := urdr.New(a.another())
 	if err := again.Migrate(t.Context()); err != nil {
 		t.Fatal(err)

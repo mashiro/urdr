@@ -9,7 +9,7 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/urdrtest"
 )
 
 // depositsInCents rewrites the old Deposited into MoneyIn.
@@ -29,7 +29,7 @@ func TestUpcastRewritesOldEventsWhereverTheyAreRead(t *testing.T) {
 	f.accounts.Upcast(depositsInCents)
 	var mu sync.Mutex
 	var projected []bool // whether each projected event was a MoneyIn
-	urdr.On(urdr.NewInline(f.app, "cases"), f.accounts, func(_ context.Context, _ store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.Observe(urdr.NewReactor(f.app, "cases"), f.accounts, func(_ context.Context, e urdr.Delivery[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
 		projected = append(projected, e.Event.WhichEvent() == testv1.AccountEvent_MoneyIn_case)
@@ -53,6 +53,8 @@ func TestUpcastRewritesOldEventsWhereverTheyAreRead(t *testing.T) {
 	if again.State.MoneyIns != 2 || again.State.Balance != 7 {
 		t.Errorf("state rebuilt from events = %+v, want both deposits as MoneyIn", again.State)
 	}
+	run(t, f.app)
+	urdrtest.Settle(t, f.app)
 	mu.Lock()
 	if len(projected) != 2 || !projected[0] || !projected[1] {
 		t.Errorf("projected %v, want two MoneyIn", projected)

@@ -1117,7 +1117,7 @@ type GetTotalsRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	CartId string
-	// Optional. The inline summary already includes committed writes.
+	// Optional. Current state already includes committed writes.
 	// If supplied, the token must belong to this database.
 	After string
 }
@@ -1247,7 +1247,7 @@ type GetSkuTotalsRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	Sku string
-	// Empty reads the current projection. A token waits for its events.
+	// Empty reads the current SKU index. A token waits for its events.
 	After string
 }
 

@@ -44,7 +44,12 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer pool.Close()
-	app, service, err := newServer(ctx, postgres.New(pool), urdr.WithExtensions(otel.New(otel.WithoutSDKSetup())))
+	reports, err := pgxpool.New(ctx, os.Getenv("REPORT_URL"))
+	if err != nil {
+		return err
+	}
+	defer reports.Close()
+	app, service, err := newServer(ctx, postgres.New(pool), reports, urdr.WithExtensions(otel.New(otel.WithoutSDKSetup())))
 	if err != nil {
 		return err
 	}

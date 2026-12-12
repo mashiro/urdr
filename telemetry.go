@@ -42,7 +42,7 @@ func newTelemetry(tp trace.TracerProvider, mp metric.MeterProvider) telemetry {
 	t.commands, _ = meter.Int64Counter("urdr.commands", metric.WithDescription("Commands run, by command and outcome."))
 	t.duration, _ = meter.Float64Histogram("urdr.command.duration", metric.WithUnit("s"), metric.WithDescription("How long commands take."),
 		metric.WithExplicitBucketBoundaries(durationBuckets...))
-	t.applied, _ = meter.Int64Counter("urdr.events.applied", metric.WithDescription("Events applied by background projections and reactors."))
+	t.applied, _ = meter.Int64Counter("urdr.events.applied", metric.WithDescription("Events applied by reactors."))
 	t.failed, _ = meter.Int64Counter("urdr.reactions.failed", metric.WithDescription("Reactions that failed and will be retried."))
 	return t
 }

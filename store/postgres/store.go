@@ -88,10 +88,6 @@ type Store struct {
 
 	tracer tracing.Tracer
 
-	// viewHints maps a view name to the last active version GetView saw.
-	// Every read checks the hint against urdr_views in PostgreSQL.
-	viewHints sync.Map
-
 	// strayLeases are the leases this process may have stored without
 	// learning so, by name: the owners it asked with and when each expires.
 	// shardTurns holds a value for each shard an append of this process is
@@ -271,7 +267,7 @@ func isRetryableTxErr(err error) bool {
 // PostgreSQL prefers for a table of few rows, locks all of the table under
 // SERIALIZABLE, so that transactions changing different rows of it by key
 // fail each other with SQLSTATE 40001: urdr's own small tables, and those an
-// application writes in an inline callback or a projection. The setting is
+// application writes in an inline callback. The setting is
 // local to the transaction and travels with BEGIN.
 const (
 	beginSQL      = "BEGIN ISOLATION LEVEL SERIALIZABLE"
@@ -348,28 +344,6 @@ func (s *Store) batchTx(ctx context.Context, queue func(*pgx.Batch), read func(b
 	batch.Queue(batchIndexScansSQL)
 	// Closing the batch confirms the implicit commit.
 	return sendTxBatch(ctx, conn, &batch, queue, read)
-}
-
-// runBegunTx runs a SERIALIZABLE transaction whose BEGIN travels with its
-// first statements: BEGIN and the statements queue queues are one round trip,
-// read reads their results, fn runs in the transaction with a pgx.Tx, and
-// COMMIT follows. It retries serialization conflicts like runTx.
-func (s *Store) runBegunTx(ctx context.Context, queue func(*pgx.Batch), read func(br pgx.BatchResults, statements int) error, fn func(tx pgx.Tx) error) error {
-	return s.runObservedBegunTx(ctx, queue, read, fn, nil)
-}
-
-// runObservedBegunTx is runBegunTx reporting each attempt once its commit or
-// rollback has finished.
-func (s *Store) runObservedBegunTx(ctx context.Context, queue func(*pgx.Batch), read func(br pgx.BatchResults, statements int) error, fn func(tx pgx.Tx) error, finished func(error, int, time.Duration)) error {
-	started, attempt := time.Now(), 0
-	return retryTx(ctx, func() error {
-		attempt++
-		err := s.begunTx(ctx, queue, read, fn)
-		if finished != nil {
-			finished(err, attempt, time.Since(started))
-		}
-		return err
-	})
 }
 
 func (s *Store) begunTx(ctx context.Context, queue func(*pgx.Batch), read func(br pgx.BatchResults, statements int) error, fn func(tx pgx.Tx) error) error {

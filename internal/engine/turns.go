@@ -33,7 +33,7 @@ type inTurn struct{}
 // take waits for the turns of the streams and returns the context to
 // run the command in and what gives the turns back. A command sent
 // while another has its turns in the same context, such as from an
-// inline projection, takes none: waiting for a stream its sender holds
+// transaction callback, takes none: waiting for a stream its sender holds
 // would never end. waited is how long the command waited, 0 when every
 // turn was free.
 func (t *turns) take(ctx context.Context, streams []store.StreamRef) (in context.Context, give func(), waited time.Duration, err error) {

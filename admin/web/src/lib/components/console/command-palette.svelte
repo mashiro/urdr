@@ -1,9 +1,8 @@
-<!-- Finds a page, a projection, a reactor, a stream type or an event by its
+<!-- Finds a page, a reactor, a stream type or an event by its
 key, opened with Ctrl+K (⌘K) or the header's search button. -->
 <script lang="ts">
 	import ArrowRightIcon from '@lucide/svelte/icons/arrow-right';
 	import HashIcon from '@lucide/svelte/icons/hash';
-	import LayersIcon from '@lucide/svelte/icons/layers';
 	import ListIcon from '@lucide/svelte/icons/list';
 	import SearchIcon from '@lucide/svelte/icons/search';
 	import ZapIcon from '@lucide/svelte/icons/zap';
@@ -50,8 +49,8 @@ key, opened with Ctrl+K (⌘K) or the header's search button. -->
 	<Kbd class="ms-auto hidden sm:inline-flex">{mac ? '⌘' : 'Ctrl'} K</Kbd>
 </Button>
 
-<Command.Dialog bind:open title="Search the console" description="Go to a page, a projection, a reactor, a stream type or an event">
-	<Command.Input placeholder="Search pages, projections, reactors, stream types, or type an event key (e.g. 0:1)…" bind:value={search} />
+<Command.Dialog bind:open title="Search the console" description="Go to a page, a reactor, a stream type or an event">
+	<Command.Input placeholder="Search pages, reactors, stream types, or type an event key (e.g. 0:1)…" bind:value={search} />
 	<Command.List>
 		<Command.Empty>Nothing matches.</Command.Empty>
 		{#if eventKey !== undefined && readable}
@@ -70,16 +69,6 @@ key, opened with Ctrl+K (⌘K) or the header's search button. -->
 				{/each}
 			</Command.Group>
 		{/each}
-		{#if live.app?.projections.length}
-			<Command.Group heading="Projections">
-				{#each live.app.projections as p (p.name)}
-					<Command.Item value="projection {p.name}" onSelect={() => go(links.projection(p.name))}>
-						<LayersIcon /><span class="font-mono">{p.name}</span>
-						<span class="text-muted-foreground ms-auto text-xs">{p.background ? 'background' : 'inline'}</span>
-					</Command.Item>
-				{/each}
-			</Command.Group>
-		{/if}
 		{#if live.app?.reactors.length}
 			<Command.Group heading="Reactors">
 				{#each live.app.reactors as r (r.name)}

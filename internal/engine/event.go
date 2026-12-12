@@ -10,8 +10,8 @@ import (
 )
 
 // EncodeEvent encodes an event of a stream type, whose cases are the oneof:
-// an event with no case set cannot be stored. It attaches Decoded so inline
-// views and the state cache avoid redundant unmarshaling.
+// an event with no case set cannot be stored. It attaches Decoded so the
+// unique claim handler avoids redundant unmarshaling.
 func EncodeEvent(oneof protoreflect.OneofDescriptor, e proto.Message) (store.NewEvent, error) {
 	field := e.ProtoReflect().WhichOneof(oneof)
 	if field == nil {

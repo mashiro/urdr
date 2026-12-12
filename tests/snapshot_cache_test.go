@@ -29,7 +29,7 @@ func TestCommandsOnAStreamWithSnapshotsKeepItsState(t *testing.T) {
 			continue
 		}
 		got := statementsUnder(tr, tr.named(name)[before])
-		// The append, with what the inline projection executed and, at
+		// The append, with what the transaction callback executed and, at
 		// every third version, the snapshot.
 		want := []string{"batch start"}
 		if !slices.Equal(got, want) {

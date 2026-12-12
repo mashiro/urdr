@@ -47,7 +47,7 @@ func TestStatusCountsACommandThatRunsOrIsScheduledWhileTheProgressIsRead(t *test
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := &changingStore{overdue: overdue}
-			st, err := adminsvc.ReadStatus(t.Context(), s, []string{"projection"}, []string{"reactor"})
+			st, err := adminsvc.ReadStatus(t.Context(), s, []string{"reactor"})
 			if err != nil {
 				t.Fatal(err)
 			}

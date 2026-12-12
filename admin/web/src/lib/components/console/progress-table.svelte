@@ -1,4 +1,4 @@
-<!-- How far background projections or reactors are, as a table. -->
+<!-- Reactor progress. -->
 <script lang="ts">
 	import { Progress as Bar } from '#lib/components/ui/progress/index.js';
 	import * as Table from '#lib/components/ui/table/index.js';

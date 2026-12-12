@@ -278,14 +278,14 @@ const appendSnapshotSQL = `INSERT INTO urdr_snapshots (shard, stream_type, strea
  WHERE excluded.version > urdr_snapshots.version`
 
 // Append atomically appends events across one or more streams, applies unique
-// claims, inline views, and any raw SQL inline callback, and records the
+// claims and any transaction callback, and records the
 // command outcome in one SERIALIZABLE transaction.
 func (s *Store) Append(ctx context.Context, a store.Append, inline func(context.Context, store.Tx, []store.Record) error) ([]store.Record, error) {
 	if len(a.Writes) == 0 {
 		return nil, nil
 	}
 	// Validate and append a single stream in one CTE, including independent
-	// view mutations when possible. Stateful callbacks use the general path.
+	// metadata. Stateful callbacks use the general path.
 	if len(a.Writes) == 1 && len(a.Writes[0].Events) > 0 &&
 		a.Outcome == nil && len(a.Uniques) == 0 && len(a.Snapshots) == 0 && inline == nil {
 		recs, err := s.appendFast(ctx, a)
@@ -432,7 +432,7 @@ var appendChecks = func() (sql [2][2][3]string) {
 
 // appendEventsSQL assigns one stream's shard sequences and writes its events
 // in a single statement, so they need no result of an earlier one. It writes only when the check statement before it accepted the stream
-// (appendGate), as the unique and view statements of the batch do: a stale
+// (appendGate), as the unique statements of the batch do: a stale
 // command then does not queue behind other writers for locks it would only
 // roll back. The shard counter is reached through its unique key: a plain UPDATE can
 // become a sequential scan and lock every shard's counter under SERIALIZABLE.
@@ -475,7 +475,7 @@ const appendOutcomeSQL = `, cmd AS (
 )`
 
 // appendBatch appends to one stream or two. The key claim, the streams'
-// validation, the sequences, the events, the unique claims, the views and the
+// validation, the sequences, the events, the unique claims and the
 // outcome travel as one batch that is its own transaction, one round trip in
 // all; what an inline callback executes travels with them (appendInline).
 // Every statement is sent before the first answer arrives,
@@ -569,7 +569,6 @@ func (s *Store) appendBatch(ctx context.Context, a store.Append, inline func(con
 				queueOutcome(batch, *a.Outcome)
 			}
 			queueUniques(batch, a.Uniques, appendGate)
-			queueViews(batch, a.Views, appendGate)
 			for _, w := range a.Snapshots {
 				batch.Queue(appendSnapshotSQL, store.Shard(w.Stream, s.shards), w.Stream.Type, w.Stream.ID, w.StateVersion, int64(w.Snapshot.Version), w.Snapshot.Data)
 			}
@@ -721,8 +720,7 @@ func queueUniques(batch *pgx.Batch, uniques []store.UniqueOp, gate string) {
 }
 
 // appendFast validates a single stream and assigns its shard sequence in one
-// statement. Independent view writes can join that statement, guarded by ins,
-// so a version conflict cannot commit a view change.
+// statement.
 func (s *Store) appendFast(ctx context.Context, a store.Append) ([]store.Record, error) {
 	w := a.Writes[0]
 	sh := store.Shard(w.Stream, s.shards)
@@ -800,37 +798,18 @@ func (s *Store) appendFast(ctx context.Context, a store.Append) ([]store.Record,
 		}
 		return nil
 	}
-	viewSQL, viewArgs, combined := appendViewCTEs(a.Views, len(args))
-	var err error
-	if combined {
-		query += viewSQL + appendResultSQL(n)
-		args = append(args, viewArgs...)
-		err = retryTx(ctx, func() error {
-			return s.inTurn(ctx, []int16{sh}, func() error {
-				return s.batchTx(ctx, func(batch *pgx.Batch) {
-					batch.Queue(query, args...)
-				}, func(br pgx.BatchResults, _ int) error {
-					return scan(br.QueryRow())
-				})
-			})
-		})
-		if err == nil {
-			err = validate()
-		}
-	} else {
-		query += appendResultSQL(n)
-		err = s.inTurn(ctx, []int16{sh}, func() error {
-			return s.runBegunTx(ctx, func(batch *pgx.Batch) {
+	query += appendResultSQL(n)
+	err := retryTx(ctx, func() error {
+		return s.inTurn(ctx, []int16{sh}, func() error {
+			return s.batchTx(ctx, func(batch *pgx.Batch) {
 				batch.Queue(query, args...)
 			}, func(br pgx.BatchResults, _ int) error {
 				return scan(br.QueryRow())
-			}, func(tx pgx.Tx) error {
-				if err := validate(); err != nil {
-					return err
-				}
-				return s.ApplyViewsTx(ctx, &pgxTx{tx: tx}, a.Views)
 			})
 		})
+	})
+	if err == nil {
+		err = validate()
 	}
 	if isNoSuchStream(err) {
 		return nil, store.ErrVersionConflict

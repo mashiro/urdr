@@ -42,9 +42,6 @@ type Stream[S State[S, E], E proto.Message] struct {
 	marshal         func(S) ([]byte, error)
 	unmarshal       func([]byte) (S, error)
 
-	// Inline StreamViews and Unique rules bound to this stream type; computed
-	// pre-flight and pipelined into Store.Append in 1 transaction.
-	views   []func(id string, state S) (store.ViewMutation, error)
 	uniques []func(ref store.StreamRef, version uint64, ev store.NewEvent) (store.UniqueOp, bool, error)
 }
 
@@ -143,7 +140,7 @@ func (s *Stream[S, E]) decode(r store.Record) (E, error) {
 	return s.current(e), nil
 }
 
-func (s *Stream[S, E]) buildInlineOps(ref store.StreamRef, afterVersion uint64, events []store.NewEvent, state S) ([]store.UniqueOp, []store.ViewMutation, error) {
+func (s *Stream[S, E]) uniqueOps(ref store.StreamRef, afterVersion uint64, events []store.NewEvent) ([]store.UniqueOp, error) {
 	var uniques []store.UniqueOp
 	if len(s.uniques) > 0 && len(events) > 0 {
 		startVer := afterVersion - uint64(len(events))
@@ -152,7 +149,7 @@ func (s *Stream[S, E]) buildInlineOps(ref store.StreamRef, afterVersion uint64, 
 			for _, ufn := range s.uniques {
 				op, ok, err := ufn(ref, ver, ev)
 				if err != nil {
-					return nil, nil, err
+					return nil, err
 				}
 				if ok {
 					uniques = append(uniques, op)
@@ -160,18 +157,7 @@ func (s *Stream[S, E]) buildInlineOps(ref store.StreamRef, afterVersion uint64, 
 			}
 		}
 	}
-	var views []store.ViewMutation
-	if len(s.views) > 0 && len(events) > 0 {
-		views = make([]store.ViewMutation, 0, len(s.views))
-		for _, vfn := range s.views {
-			m, err := vfn(ref.ID, state)
-			if err != nil {
-				return nil, nil, err
-			}
-			views = append(views, m)
-		}
-	}
-	return uniques, views, nil
+	return uniques, nil
 }
 
 const noVersion = ^uint64(0)
@@ -464,15 +450,9 @@ func (s *Stream[S, E]) StateAt(ctx context.Context, id string, version uint64) (
 }
 
 // Delete permanently deletes a stream's events, snapshots, unique claims, and
-// steps once every background view, SQL projection, and reactor has passed it.
+// steps once every reactor has passed it.
 func (s *Stream[S, E]) Delete(ctx context.Context, id string) error {
 	var followers []string
-	for _, v := range s.app.bgViews {
-		followers = append(followers, v.viewName())
-	}
-	for _, b := range s.app.background {
-		followers = append(followers, b.name)
-	}
 	for _, r := range s.app.reactors {
 		followers = append(followers, r.name)
 	}
@@ -481,7 +461,7 @@ func (s *Stream[S, E]) Delete(ctx context.Context, id string) error {
 	end(err)
 	s.app.cache.forget(s.ref(id))
 	if errors.Is(err, store.ErrBehind) {
-		return connect.Errorf(connect.CodeFailedPrecondition, "a projection or reactor has not passed the events of %s yet", s.ref(id))
+		return connect.Errorf(connect.CodeFailedPrecondition, "a reactor has not passed the events of %s yet", s.ref(id))
 	}
 	if err != nil {
 		return engine.Failure(err)

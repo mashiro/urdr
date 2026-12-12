@@ -31,14 +31,13 @@ service CartService {
   rpc GetCart(GetCartRequest) returns (GetCartResponse) {
     option (urdr.v1.query) = {stream_id: "cart_id"};
   }
-  // Reads one cart's item count from its inline summary.
+  // Reads one cart's item count from current state.
   rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
   // Counts units of a SKU across carts, optionally waiting for a command.
   rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse) {
     option (urdr.v1.query) = {after: "after"};
   }
-  // Lists the carts holding items, a page at a time, from the inline stream
-  // view.
+  // Lists the carts holding items, a page at a time, in cart ID order.
   rpc ListCarts(ListCartsRequest) returns (ListCartsResponse);
   // Reads summaries by ID in one batch. Missing or empty carts are omitted.
   rpc GetCarts(GetCartsRequest) returns (GetCartsResponse);
@@ -124,7 +123,7 @@ message GetCartResponse {
 
 message GetTotalsRequest {
   string cart_id = 1;
-  // Optional. The inline summary already includes committed writes.
+  // Optional. Current state already includes committed writes.
   // If supplied, the token must belong to this database.
   string after = 2;
 }
@@ -135,7 +134,7 @@ message GetTotalsResponse {
 
 message GetSkuTotalsRequest {
   string sku = 1 [(buf.validate.field).string.min_len = 1];
-  // Empty reads the current projection. A token waits for its events.
+  // Empty reads the current SKU index. A token waits for its events.
   string after = 2;
 }
 

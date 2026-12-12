@@ -120,8 +120,8 @@ func (e *env) changes(s, listening store.Store, found bool) {
 		firstRec = recs[0]
 	})
 	change(coord.NoticeAdvanced, func() {
-		if n, err := s.AdvanceShard(e.ctx, "ledger", firstRec.Shard, 10, false, versionless(none)); err != nil || n != 1 {
-			e.Fatalf("AdvanceShard = %d, %v", n, err)
+		if _, n, _, err := s.ReactShard(e.ctx, "ledger", firstRec.Shard, 10, acknowledge); err != nil || n != 1 {
+			e.Fatalf("ReactShard = %d, %v", n, err)
 		}
 	})
 	change(coord.NoticeScheduled, func() {
@@ -132,16 +132,6 @@ func (e *env) changes(s, listening store.Store, found bool) {
 	change(coord.NoticeRequested, func() {
 		if _, err := s.Request(e.ctx, store.Request{Kind: store.RequestRebuild, Name: "p"}); err != nil {
 			e.Fatalf("Request: %v", err)
-		}
-	})
-	recs2, err := s.Append(e.ctx, events("1", 1, 1), nil)
-	if err != nil {
-		e.Fatalf("Append 2: %v", err)
-	}
-	e.stopOn("ledger", recs2[0].Key(), "boom")
-	change(coord.NoticeResumed, func() {
-		if err := s.Resume(e.ctx, "ledger", "ops"); err != nil {
-			e.Fatalf("Resume: %v", err)
 		}
 	})
 	change(coord.NoticeResumed, func() {

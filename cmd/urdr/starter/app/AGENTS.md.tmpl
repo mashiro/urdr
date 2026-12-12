@@ -10,7 +10,7 @@ the directory `go list -m -f '{{"{{"}}.Dir{{"}}"}}' github.com/mashiro/urdr` pri
 - `proto/tasks/v1/tasks.proto`: the service, its requests and responses,
   and a task's events (`TaskEvent`, a message with a `oneof`).
 - `tasks/tasks.go`: the state (`Task` and its `Apply`), the handlers, the
-  inline `StreamView` (`tasks`) indexed by `ownerIndex`, and `New`, which
+  task list, and `New`, which
   wires them and the reactor. `tasks/auth.go` is the bearer-token check.
 - `cmd/server/main.go`: the server, set up from environment variables.
 - `gen/` is written by `buf generate`, and `third_party/proto` by
@@ -56,14 +56,9 @@ USERS=alice:dev-token go run ./cmd/server
   does not do it again once it is done. A reaction sends a command (kept in a
   variable in `tasks.New`) with its `Send` or `Schedule`, which give it an
   id from the event; `Send` returns a rejection as a value to handle.
-- **Views and projections.** `tasks` is kept by an inline
-  `urdr.NewStreamView` derived from `Task` via `projectTask` in the
-  command's PostgreSQL transaction, so it is current when the command
-  returns; cross-stream or background read models use `urdr.NewView`
-  (`urdr.AwaitQuery` waits for a command's consistency token). When
-  `projectTask` or its indexes change, pass `urdr.WithViewVersion(2)`
-  (default is 1) and raise it on each later change: `app.Migrate` then
-  rebuilds the view from every event.
+- **Queries.** Use current stream state for authorization. The small
+  example folds history for a list. For larger lists, maintain an index
+  with `urdr.ObserveBatch` and query that index.
 - **Application-owned read models.** Use `urdr.Observe` on a reactor to
   deliver typed events to your own handler. Keep storage inside the
   handler. Deduplicate by `Delivery.Position` and return success after
@@ -81,4 +76,4 @@ USERS=alice:dev-token go run ./cmd/server
   `urdrtest.WithActor("alice")`: the handlers decide by the actor. The
   rest runs on a fresh PostgreSQL database (`postgrestest.Open(t)`)
   with `urdrtest.Run(t, app)`; before reading what a reactor or a
-  background view did, call `urdrtest.Settle(t, app)` instead of sleeping.
+  observer did, call `urdrtest.Settle(t, app)` instead of sleeping.

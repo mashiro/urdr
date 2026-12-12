@@ -31,12 +31,6 @@ const (
 	AdminServiceGetStatusProcedure = "/urdr.v1.AdminService/GetStatus"
 	// AdminServiceGetActivityProcedure is the procedure name of the AdminService's GetActivity RPC.
 	AdminServiceGetActivityProcedure = "/urdr.v1.AdminService/GetActivity"
-	// AdminServiceRebuildProjectionProcedure is the procedure name of the AdminService's
-	// RebuildProjection RPC.
-	AdminServiceRebuildProjectionProcedure = "/urdr.v1.AdminService/RebuildProjection"
-	// AdminServiceResumeProjectionProcedure is the procedure name of the AdminService's
-	// ResumeProjection RPC.
-	AdminServiceResumeProjectionProcedure = "/urdr.v1.AdminService/ResumeProjection"
 	// AdminServiceSkipFailedEventProcedure is the procedure name of the AdminService's SkipFailedEvent
 	// RPC.
 	AdminServiceSkipFailedEventProcedure = "/urdr.v1.AdminService/SkipFailedEvent"
@@ -95,20 +89,6 @@ var (
 			StreamType: connect.StreamTypeUnary,
 			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("GetActivity"),
 			Procedure:  AdminServiceGetActivityProcedure,
-		}
-	})
-	adminServiceRebuildProjectionSpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("RebuildProjection"),
-			Procedure:  AdminServiceRebuildProjectionProcedure,
-		}
-	})
-	adminServiceResumeProjectionSpec = sync.OnceValue(func() connect.Spec {
-		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_urdr_v1_admin_proto.Services().ByName("AdminService").Methods().ByName("ResumeProjection"),
-			Procedure:  AdminServiceResumeProjectionProcedure,
 		}
 	})
 	adminServiceSkipFailedEventSpec = sync.OnceValue(func() connect.Spec {
@@ -222,17 +202,11 @@ var (
 type AdminServiceClient interface {
 	// What the application registered.
 	GetApplication(context.Context, *v1.GetApplicationRequest) (*v1.GetApplicationResponse, error)
-	// How far each background projection and reactor is.
+	// How far each reactor is.
 	GetStatus(context.Context, *v1.GetStatusRequest) (*v1.GetStatusResponse, error)
 	// How many events were stored lately, by stream type, case and time.
 	GetActivity(context.Context, *v1.GetActivityRequest) (*v1.GetActivityResponse, error)
-	// Requests that a projection's tables be emptied and every event applied
-	// again, by a process running the application (any for an inline
-	// projection, one running it for a background one).
-	RebuildProjection(context.Context, *v1.RebuildProjectionRequest) (*v1.RebuildProjectionResponse, error)
-	// Restarts a background projection that stopped on an event.
-	ResumeProjection(context.Context, *v1.ResumeProjectionRequest) (*v1.ResumeProjectionResponse, error)
-	// Gives up on the event a background projection or a reactor partition
+	// Gives up on the event a reactor partition
 	// fails on, stopped on it or retrying it, and goes on after it.
 	SkipFailedEvent(context.Context, *v1.SkipFailedEventRequest) (*v1.SkipFailedEventResponse, error)
 	// Makes a reactor begin no more reactions, in every process running it,
@@ -240,12 +214,12 @@ type AdminServiceClient interface {
 	PauseReactor(context.Context, *v1.PauseReactorRequest) (*v1.PauseReactorResponse, error)
 	// Makes a paused reactor go on from where it was.
 	ResumeReactor(context.Context, *v1.ResumeReactorRequest) (*v1.ResumeReactorResponse, error)
-	// The events a background projection or reactor gave up on.
+	// The events a reactor gave up on.
 	ListSkippedEvents(context.Context, *v1.ListSkippedEventsRequest) (*v1.ListSkippedEventsResponse, error)
 	// Requests that a skipped event be applied, or reacted to, again, by a
-	// process running the background projection or reactor.
+	// process running the reactor.
 	RetrySkippedEvent(context.Context, *v1.RetrySkippedEventRequest) (*v1.RetrySkippedEventResponse, error)
-	// The requests RebuildProjection and RetrySkippedEvent made, and the
+	// The requests RetrySkippedEvent made, and the
 	// resumes, skips, pauses and unschedules done, newest first.
 	ListRequests(context.Context, *v1.ListRequestsRequest) (*v1.ListRequestsResponse, error)
 	// A request, by its id.
@@ -304,17 +278,11 @@ func (s AdminServiceWatchEventsClientStream) Close() error {
 type AdminServiceHandler interface {
 	// What the application registered.
 	GetApplication(context.Context, *v1.GetApplicationRequest) (*v1.GetApplicationResponse, error)
-	// How far each background projection and reactor is.
+	// How far each reactor is.
 	GetStatus(context.Context, *v1.GetStatusRequest) (*v1.GetStatusResponse, error)
 	// How many events were stored lately, by stream type, case and time.
 	GetActivity(context.Context, *v1.GetActivityRequest) (*v1.GetActivityResponse, error)
-	// Requests that a projection's tables be emptied and every event applied
-	// again, by a process running the application (any for an inline
-	// projection, one running it for a background one).
-	RebuildProjection(context.Context, *v1.RebuildProjectionRequest) (*v1.RebuildProjectionResponse, error)
-	// Restarts a background projection that stopped on an event.
-	ResumeProjection(context.Context, *v1.ResumeProjectionRequest) (*v1.ResumeProjectionResponse, error)
-	// Gives up on the event a background projection or a reactor partition
+	// Gives up on the event a reactor partition
 	// fails on, stopped on it or retrying it, and goes on after it.
 	SkipFailedEvent(context.Context, *v1.SkipFailedEventRequest) (*v1.SkipFailedEventResponse, error)
 	// Makes a reactor begin no more reactions, in every process running it,
@@ -322,12 +290,12 @@ type AdminServiceHandler interface {
 	PauseReactor(context.Context, *v1.PauseReactorRequest) (*v1.PauseReactorResponse, error)
 	// Makes a paused reactor go on from where it was.
 	ResumeReactor(context.Context, *v1.ResumeReactorRequest) (*v1.ResumeReactorResponse, error)
-	// The events a background projection or reactor gave up on.
+	// The events a reactor gave up on.
 	ListSkippedEvents(context.Context, *v1.ListSkippedEventsRequest) (*v1.ListSkippedEventsResponse, error)
 	// Requests that a skipped event be applied, or reacted to, again, by a
-	// process running the background projection or reactor.
+	// process running the reactor.
 	RetrySkippedEvent(context.Context, *v1.RetrySkippedEventRequest) (*v1.RetrySkippedEventResponse, error)
-	// The requests RebuildProjection and RetrySkippedEvent made, and the
+	// The requests RetrySkippedEvent made, and the
 	// resumes, skips, pauses and unschedules done, newest first.
 	ListRequests(context.Context, *v1.ListRequestsRequest) (*v1.ListRequestsResponse, error)
 	// A request, by its id.
@@ -363,8 +331,6 @@ func RegisterAdminServiceHandler(server *connect.Server, svc AdminServiceHandler
 		connect.Method{Spec: adminServiceGetApplicationSpec(), Handler: adapter.getApplication},
 		connect.Method{Spec: adminServiceGetStatusSpec(), Handler: adapter.getStatus},
 		connect.Method{Spec: adminServiceGetActivitySpec(), Handler: adapter.getActivity},
-		connect.Method{Spec: adminServiceRebuildProjectionSpec(), Handler: adapter.rebuildProjection},
-		connect.Method{Spec: adminServiceResumeProjectionSpec(), Handler: adapter.resumeProjection},
 		connect.Method{Spec: adminServiceSkipFailedEventSpec(), Handler: adapter.skipFailedEvent},
 		connect.Method{Spec: adminServicePauseReactorSpec(), Handler: adapter.pauseReactor},
 		connect.Method{Spec: adminServiceResumeReactorSpec(), Handler: adapter.resumeReactor},
@@ -411,14 +377,6 @@ func (UnimplementedAdminServiceHandler) GetStatus(context.Context, *v1.GetStatus
 
 func (UnimplementedAdminServiceHandler) GetActivity(context.Context, *v1.GetActivityRequest) (*v1.GetActivityResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.GetActivity is not implemented")
-}
-
-func (UnimplementedAdminServiceHandler) RebuildProjection(context.Context, *v1.RebuildProjectionRequest) (*v1.RebuildProjectionResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.RebuildProjection is not implemented")
-}
-
-func (UnimplementedAdminServiceHandler) ResumeProjection(context.Context, *v1.ResumeProjectionRequest) (*v1.ResumeProjectionResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "urdr.v1.AdminService.ResumeProjection is not implemented")
 }
 
 func (UnimplementedAdminServiceHandler) SkipFailedEvent(context.Context, *v1.SkipFailedEventRequest) (*v1.SkipFailedEventResponse, error) {
@@ -504,22 +462,6 @@ func (c *adminServiceClient) GetStatus(ctx context.Context, req *v1.GetStatusReq
 func (c *adminServiceClient) GetActivity(ctx context.Context, req *v1.GetActivityRequest) (*v1.GetActivityResponse, error) {
 	var res v1.GetActivityResponse
 	if err := c.client.CallUnary(ctx, adminServiceGetActivitySpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *adminServiceClient) RebuildProjection(ctx context.Context, req *v1.RebuildProjectionRequest) (*v1.RebuildProjectionResponse, error) {
-	var res v1.RebuildProjectionResponse
-	if err := c.client.CallUnary(ctx, adminServiceRebuildProjectionSpec(), req, &res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-func (c *adminServiceClient) ResumeProjection(ctx context.Context, req *v1.ResumeProjectionRequest) (*v1.ResumeProjectionResponse, error) {
-	var res v1.ResumeProjectionResponse
-	if err := c.client.CallUnary(ctx, adminServiceResumeProjectionSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -677,30 +619,6 @@ func (h adminServiceHandler) getActivity(ctx context.Context, _ connect.Spec, st
 		return err
 	}
 	res, err := h.svc.GetActivity(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
-func (h adminServiceHandler) rebuildProjection(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.RebuildProjectionRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.RebuildProjection(ctx, &req)
-	if err != nil {
-		return err
-	}
-	return stream.Send(res)
-}
-
-func (h adminServiceHandler) resumeProjection(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req v1.ResumeProjectionRequest
-	if err := stream.Receive(&req); err != nil {
-		return err
-	}
-	res, err := h.svc.ResumeProjection(ctx, &req)
 	if err != nil {
 		return err
 	}

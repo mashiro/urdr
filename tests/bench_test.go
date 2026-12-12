@@ -2,6 +2,7 @@ package urdr_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -18,7 +19,7 @@ import (
 )
 
 // The benchmarks measure urdr's main paths on PostgreSQL: running
-// commands (inline SQL projection and StreamView), reading streams, and
+// commands, reading streams, and
 // background work catching up. go test runs them only when asked with
 // -bench (mise run bench), never in mise run test.
 
@@ -36,8 +37,7 @@ func onStores(b *testing.B, fn func(b *testing.B, newDB newDB)) {
 	})
 }
 
-// bench is an app with the account stream, a deposit command and the
-// inline projection of balances, on a migrated database.
+// bench is an app with the account stream, a deposit command and a no-op command, on a migrated database.
 type bench struct {
 	app      *urdr.App
 	accounts *urdr.Stream[Account, *testv1.AccountEvent]
@@ -51,7 +51,6 @@ func newBench(b *testing.B, s store.Store, opts ...func(*bench)) *bench {
 	b.Helper()
 	app := urdr.New(s)
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	urdr.On(urdr.NewInline(app, "balances"), accounts, projectBalances)
 	bn := &bench{
 		app:      app,
 		accounts: accounts,
@@ -66,9 +65,6 @@ func newBench(b *testing.B, s store.Store, opts ...func(*bench)) *bench {
 	}
 	ctx := b.Context()
 	if err := app.Migrate(ctx); err != nil {
-		b.Fatal(err)
-	}
-	if _, err := postgres.Pool(s).Exec(ctx, `CREATE TABLE IF NOT EXISTS balances (account_id text PRIMARY KEY, balance bigint NOT NULL)`); err != nil {
 		b.Fatal(err)
 	}
 	return bn
@@ -91,14 +87,7 @@ func (bn *bench) fill(b *testing.B, n int) string {
 	return id
 }
 
-// BenchmarkExecute runs deposits: each on a new stream, each with a new
-// command id on one existing stream, a command that decides no event and only
-// records its outcome, with StreamView
-// (batched inline materialized view with no view read-before-write), one repeated with
-// its command id (replaying the recorded outcome), on new streams from
-// GOMAXPROCS goroutines, and on one stream from GOMAXPROCS goroutines, which
-// race and re-decide: with command ids and a StreamView, and without command
-// ids with the inline projection.
+// BenchmarkExecute measures appends, retries and contention.
 func BenchmarkExecute(b *testing.B) {
 	onStores(b, func(b *testing.B, newDB newDB) {
 		open := newDB(b)
@@ -128,21 +117,9 @@ func BenchmarkExecute(b *testing.B) {
 				}
 			}
 		})
-		// viewed is a deposit with a command id on an app whose only read
-		// model is a StreamView.
-		viewed := func(b *testing.B) *urdr.Command[Account, *testv1.DepositRequest] {
+		keyed := func(b *testing.B) *urdr.Command[Account, *testv1.DepositRequest] {
 			app := urdr.New(newDB(b)())
 			accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-			urdr.NewStreamView(app, accounts, "account_views", func(id string, a Account) *testv1.AccountView {
-				return testv1.AccountView_builder{
-					AccountId: id,
-					Email:     a.Email,
-					Balance:   a.Balance,
-					Active:    a.Open,
-				}.Build()
-			}, urdr.WithIndexes(
-				urdr.IntIndex("balance", (*testv1.AccountView).GetBalance),
-			))
 			deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
 				urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
 			if err := app.Migrate(ctx); err != nil {
@@ -150,8 +127,8 @@ func BenchmarkExecute(b *testing.B) {
 			}
 			return deposit
 		}
-		b.Run("stream-view", func(b *testing.B) {
-			deposit := viewed(b)
+		b.Run("stream-keyed", func(b *testing.B) {
+			deposit := keyed(b)
 			for b.Loop() {
 				id := urdr.NewID()
 				if _, err := deposit.Execute(ctx, withID(depositReq(id, 1), id)); err != nil {
@@ -159,8 +136,8 @@ func BenchmarkExecute(b *testing.B) {
 				}
 			}
 		})
-		b.Run("one-stream-view-parallel", func(b *testing.B) {
-			deposit := viewed(b)
+		b.Run("one-stream-keyed-parallel", func(b *testing.B) {
+			deposit := keyed(b)
 			id := urdr.NewID()
 			var aborted atomic.Int64
 			b.RunParallel(func(pb *testing.PB) {
@@ -265,14 +242,14 @@ func BenchmarkRead(b *testing.B) {
 }
 
 // BenchmarkExecuteAndAwait runs a deposit on a new stream and waits until a
-// running background projection has applied it, as a client reading its
+// running background observer has applied it, as a client reading its
 // own write does: the latency from a command to its read model.
 func BenchmarkExecuteAndAwait(b *testing.B) {
 	onStores(b, func(b *testing.B, newDB newDB) {
-		var ledger *urdr.Background
+		var ledger *urdr.Reactor
 		bn := newBench(b, newDB(b)(), func(bn *bench) {
-			ledger = urdr.NewBackground(bn.app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
-			urdr.On(ledger, bn.accounts, projectLedger)
+			ledger = urdr.NewReactor(bn.app, "ledger")
+			urdr.ObserveBatch(ledger, bn.accounts, checkPositions)
 		})
 		urdrtest.Run(b, bn.app)
 		ctx := b.Context()
@@ -332,16 +309,20 @@ func catchUp(b *testing.B, newDB newDB) (*urdr.App, *urdr.Stream[Account, *testv
 	return app, urdr.NewStream[Account, *testv1.AccountEvent](app, "account"), store.ScopePosition(source, store.FormatToken(keys...))
 }
 
-// BenchmarkCatchUp measures a follower passing events already stored, per
-// event: a background projection writing a row for each, an inline
-// projection rebuilt from them, and reactors doing nothing, doing nothing
-// with 4 workers, and sending a command to another stream.
+func checkPositions(_ context.Context, batch []urdr.Delivery[*testv1.AccountEvent]) error {
+	for _, e := range batch {
+		if e.Position == "" {
+			return errors.New("missing position")
+		}
+	}
+	return nil
+}
 func BenchmarkCatchUp(b *testing.B) {
 	onStores(b, func(b *testing.B, newDB newDB) {
-		b.Run("projection", func(b *testing.B) {
+		b.Run("observe-batch", func(b *testing.B) {
 			app, accounts, token := catchUp(b, newDB)
-			ledger := urdr.NewBackground(app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
-			urdr.On(ledger, accounts, projectLedger)
+			ledger := urdr.NewReactor(app, "ledger")
+			urdr.ObserveBatch(ledger, accounts, checkPositions)
 			b.StopTimer()
 			if err := app.Migrate(b.Context()); err != nil {
 				b.Fatal(err)
@@ -351,15 +332,8 @@ func BenchmarkCatchUp(b *testing.B) {
 			await(b, ledger, token)
 		})
 		b.Run("rebuild", func(b *testing.B) {
-			app, accounts, _ := catchUp(b, newDB)
-			ledger := urdr.NewInline(app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
-			urdr.On(ledger, accounts, projectLedger)
-			b.StopTimer()
-			if err := app.Migrate(b.Context()); err != nil {
-				b.Fatal(err)
-			}
-			b.StartTimer()
-			if err := ledger.Rebuild(b.Context()); err != nil {
+			_, accounts, _ := catchUp(b, newDB)
+			if err := accounts.ReplayBatch(b.Context(), checkPositions); err != nil {
 				b.Fatal(err)
 			}
 		})
@@ -390,42 +364,7 @@ func BenchmarkCatchUp(b *testing.B) {
 	})
 }
 
-// BenchmarkStreamViewRebuild measures the rebuild of a stream view, per
-// event: three events to a stream.
-func BenchmarkStreamViewRebuild(b *testing.B) {
-	onStores(b, func(b *testing.B, newDB newDB) {
-		b.StopTimer()
-		open := newDB(b)
-		ctx := b.Context()
-		app := urdr.New(open())
-		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-		deposits := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId,
-			func(_ Account, _ context.Context, cmd *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {
-				events := make([]*testv1.AccountEvent, cmd.GetAmount())
-				for i := range events {
-					events[i] = testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 1}.Build()}.Build()
-				}
-				return events, nil
-			})
-		sv := urdr.NewStreamView(app, accounts, "account_bench", projectAccountView)
-		if err := app.Migrate(ctx); err != nil {
-			b.Fatal(err)
-		}
-		for left := b.N; left > 0; left -= 3 {
-			if _, err := deposits.Execute(ctx, depositReq(urdr.NewID(), int64(min(left, 3)))); err != nil {
-				b.Fatal(err)
-			}
-		}
-		b.StartTimer()
-		if err := sv.Rebuild(ctx); err != nil {
-			b.Fatal(err)
-		}
-	})
-}
-
-// reactions registers a reactor running react (or nothing) on the
-// accounts' events, and returns a channel closed once it has reacted to
-// b.N of them.
+// reactions signals when the reactor has handled b.N events.
 func reactions(b *testing.B, app *urdr.App, accounts *urdr.Stream[Account, *testv1.AccountEvent],
 	react func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error, opts ...urdr.ReactorOption) <-chan struct{} {
 	b.Helper()
@@ -450,8 +389,8 @@ func reactions(b *testing.B, app *urdr.App, accounts *urdr.Stream[Account, *test
 // rather than hanging: a reaction that keeps failing is retried for ever.
 const waitFor = 5 * time.Minute
 
-// await waits until the projection has applied all events named in token.
-func await(b *testing.B, p *urdr.Background, token string) {
+// await waits until the observer has applied all events named in token.
+func await(b *testing.B, p *urdr.Reactor, token string) {
 	b.Helper()
 	ctx, cancel := context.WithTimeout(b.Context(), waitFor)
 	defer cancel()
@@ -467,51 +406,5 @@ func wait(b *testing.B, done <-chan struct{}) {
 	case <-done:
 	case <-time.After(waitFor):
 		b.Fatalf("background work did not finish within %v", waitFor)
-	}
-}
-
-// BenchmarkViewReadMany compares the same requested rows, including decoding,
-// using repeated Get calls or one GetMany. Each operation is a complete page.
-func BenchmarkViewReadMany(b *testing.B) {
-	for _, size := range []int{10, 100} {
-		b.Run(fmt.Sprintf("keys=%d", size), func(b *testing.B) {
-			s := postgres.New(postgrestest.Pool(b, 8))
-			app := urdr.New(s)
-			stream := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-			view := urdr.NewStreamView(app, stream, "batch_read", func(id string, a Account) *testv1.AccountView {
-				return testv1.AccountView_builder{AccountId: id, Balance: a.Balance}.Build()
-			})
-			deposit := urdr.NewCommand(stream, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
-			if err := app.Migrate(b.Context()); err != nil {
-				b.Fatal(err)
-			}
-			keys := make([]string, size)
-			for i := range keys {
-				keys[i] = fmt.Sprint(i)
-				if _, err := deposit.Execute(b.Context(), depositReq(keys[i], 100)); err != nil {
-					b.Fatal(err)
-				}
-			}
-			b.Run("Get-loop", func(b *testing.B) {
-				b.ReportAllocs()
-				for b.Loop() {
-					for _, id := range keys {
-						_, ok, err := view.Get(b.Context(), id)
-						if err != nil || !ok {
-							b.Fatalf("Get: %v %v", ok, err)
-						}
-					}
-				}
-			})
-			b.Run("GetMany", func(b *testing.B) {
-				b.ReportAllocs()
-				for b.Loop() {
-					rows, err := view.GetMany(b.Context(), keys)
-					if err != nil || len(rows) != size {
-						b.Fatalf("GetMany: %d %v", len(rows), err)
-					}
-				}
-			})
-		})
 	}
 }

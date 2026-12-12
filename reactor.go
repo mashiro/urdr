@@ -36,6 +36,7 @@ type Reactor struct {
 	giveUpAfter   time.Duration
 	newEventsOnly bool
 	relay         *Relay
+	batch         store.ReactFunc
 
 	mu   sync.Mutex
 	errs map[int16]error
@@ -75,7 +76,7 @@ func (*Reactor) follower() {}
 
 // NewReactor registers a reactor on app.
 func NewReactor(app *App, name string, opts ...ReactorOption) *Reactor {
-	app.addProjection(name)
+	app.addReactor(name)
 	r := &Reactor{
 		app:      app,
 		name:     name,
@@ -176,6 +177,9 @@ func React[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], fn 
 // react is React for a handler that takes the events of the cases named
 // alone; of every case when cases is nil.
 func react[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], cases []string, fn func(ctx context.Context, r Reaction[E]) error) {
+	if r.batch != nil {
+		panic("urdr: a batch observer needs its own reactor")
+	}
 	r.app.register("adding a handler to " + r.name)
 	if r.takes == nil {
 		r.takes = map[string][]func() []string{}
@@ -382,7 +386,7 @@ func (r *Reactor) Err() error {
 // ends. A handler that answers after a step of a process awaits the reactor
 // with the token of its command; what the reaction did is then there to read.
 func (r *Reactor) Await(ctx context.Context, token string) error {
-	return awaitFollower(ctx, r.app, r.name, token, func() error { return nil })
+	return awaitFollower(ctx, r.app, r.name, token)
 }
 
 func (r *Reactor) asFollower() Follower {
@@ -413,6 +417,9 @@ func (r *Reactor) run(ctx context.Context) {
 	}
 
 	react := r.reactBatch
+	if r.batch != nil {
+		react = r.batch
+	}
 	if r.relay != nil {
 		react = r.relay.batch()
 	}

@@ -100,7 +100,7 @@ func TestStandaloneSignsInWithOIDC(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	f.unluckyLedger(t, urdr.WithReset(resetLedger))
+	f.unluckyLedger(t)
 	run(t, f.app)
 	idp := oidctest.New(t)
 	url := oidcServer(t, idp, "", func(a admin.Auth) http.Handler { return admin.Standalone(f.another(), admin.WithAuth(a)) })
@@ -123,17 +123,17 @@ func TestStandaloneSignsInWithOIDC(t *testing.T) {
 	// Signed in, the browser is back on the page it asked for, and its
 	// RPCs are the user's.
 	ab := browser(t)
-	page := url + "/projections/ledger?tab=requests"
+	page := url + "/reactors/ledger?tab=requests"
 	if at, status := signIn(t, idp, ab, alice, page); at != page || status != http.StatusOK {
 		t.Errorf("alice signed in at %s (%d), want %s", at, status, page)
 	}
 	aliceClient := clientWith(ab, url)
 	awaitRecorded(t, aliceClient)
-	rebuilt, err := aliceClient.RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "ledger"}.Build())
+	_, err = aliceClient.PauseReactor(ctx, urdrv1.PauseReactorRequest_builder{Name: "ledger"}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := awaitRequest(t, aliceClient, rebuilt.GetRequestId()); r.GetActor() != "alice@example.com" {
+	if r := pauseRecord(t, aliceClient); r.GetActor() != "alice@example.com" {
 		t.Errorf("request = %v, want it requested by alice@example.com", r)
 	}
 	// The sign-in begun is forgotten once done: the browser keeps the
@@ -159,7 +159,7 @@ func TestStandaloneSignsInWithOIDC(t *testing.T) {
 	if _, err := bobClient.GetStatus(ctx, &urdrv1.GetStatusRequest{}); err != nil {
 		t.Errorf("bob's GetStatus = %v", err)
 	}
-	_, err = bobClient.RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "ledger"}.Build())
+	_, err = bobClient.PauseReactor(ctx, urdrv1.PauseReactorRequest_builder{Name: "ledger"}.Build())
 	wantCode(t, err, connect.CodePermissionDenied)
 
 	// Whom no rule matches is refused once signed in, and so is an email
@@ -197,11 +197,11 @@ func TestStandaloneSignsInWithOIDC(t *testing.T) {
 	// An ID token the provider issued to the client works as a bearer
 	// token, for the urdr command; another does not.
 	operator := clientWith(&http.Client{Transport: bearerTransport(idp.IDToken(t, alice))}, url)
-	if _, err := operator.ResumeProjection(ctx, urdrv1.ResumeProjectionRequest_builder{Name: "ledger"}.Build()); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Errorf("alice's ResumeProjection with an ID token = %v, want FailedPrecondition (not stopped)", err)
+	if _, err := operator.PauseReactor(ctx, urdrv1.PauseReactorRequest_builder{Name: "ledger"}.Build()); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Errorf("alice's ResumeReactor with an ID token = %v, want FailedPrecondition (not stopped)", err)
 	}
 	viewer := clientWith(&http.Client{Transport: bearerTransport(idp.IDToken(t, bob))}, url)
-	_, err = viewer.ResumeProjection(ctx, urdrv1.ResumeProjectionRequest_builder{Name: "ledger"}.Build())
+	_, err = viewer.ResumeReactor(ctx, urdrv1.ResumeReactorRequest_builder{Name: "ledger"}.Build())
 	wantCode(t, err, connect.CodePermissionDenied)
 	for name, token := range map[string]string{
 		"another client's": idp.IDToken(t, map[string]any{"sub": "1", "roles": []string{"urdr-operator"}, "aud": "another"}),
@@ -225,7 +225,7 @@ func TestStandaloneSignsInWithOIDC(t *testing.T) {
 		data = bytes.Replace(data, []byte(`"o":false`), []byte(`"o":true`), 1)
 		forged := browser(t)
 		forged.Jar.SetCookies(at, []*http.Cookie{{Name: c.Name, Value: base64.RawURLEncoding.EncodeToString(data) + "." + sig}})
-		_, err = clientWith(forged, url).RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "ledger"}.Build())
+		_, err = clientWith(forged, url).PauseReactor(ctx, urdrv1.PauseReactorRequest_builder{Name: "ledger"}.Build())
 		wantCode(t, err, connect.CodeUnauthenticated)
 	}
 
@@ -252,7 +252,7 @@ func TestAdminServerSignsInWithOIDCBehindAProxy(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	f.unluckyLedger(t, urdr.WithReset(resetLedger))
+	f.unluckyLedger(t)
 	run(t, f.app)
 	idp := oidctest.New(t)
 	var mu sync.Mutex
@@ -278,11 +278,11 @@ func TestAdminServerSignsInWithOIDCBehindAProxy(t *testing.T) {
 		t.Errorf("alice signed in at %s (%d), want %s", at, status, page)
 	}
 	aliceClient := clientWith(ab, url+"/ops")
-	rebuilt, err := aliceClient.RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "ledger"}.Build())
+	_, err = aliceClient.PauseReactor(ctx, urdrv1.PauseReactorRequest_builder{Name: "ledger"}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := awaitRequest(t, aliceClient, rebuilt.GetRequestId()); r.GetActor() != "alice@example.com" {
+	if r := pauseRecord(t, aliceClient); r.GetActor() != "alice@example.com" {
 		t.Errorf("request = %v, want it requested by alice@example.com", r)
 	}
 	mu.Lock()
@@ -293,7 +293,7 @@ func TestAdminServerSignsInWithOIDCBehindAProxy(t *testing.T) {
 
 	bb := browser(t)
 	signIn(t, idp, bb, bob, url+"/ops/")
-	_, err = clientWith(bb, url+"/ops").RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "ledger"}.Build())
+	_, err = clientWith(bb, url+"/ops").PauseReactor(ctx, urdrv1.PauseReactorRequest_builder{Name: "ledger"}.Build())
 	wantCode(t, err, connect.CodePermissionDenied)
 }
 

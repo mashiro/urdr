@@ -20,8 +20,8 @@ func panics(fn func()) (v any) {
 func TestRegisteringAfterRunPanics(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	ledger := urdr.NewBackground(f.app, "ledger")
-	urdr.On(ledger, f.accounts, projectLedger)
+	ledger := urdr.NewReactor(f.app, "ledger")
+	urdr.Observe(ledger, f.accounts, ledgerWriter(f.db))
 	f.migrate(t, ledgerTable)
 	run(t, f.app)
 	// The ledger passing an event shows Run has started.
@@ -30,14 +30,13 @@ func TestRegisteringAfterRunPanics(t *testing.T) {
 	}
 	for what, fn := range map[string]func(){
 		"a reactor": func() { urdr.NewReactor(f.app, "late") },
-		"a handler": func() { urdr.On(ledger, f.accounts, projectLedger) },
+		"a handler": func() { urdr.Observe(ledger, f.accounts, ledgerWriter(f.db)) },
 		"an upcast": func() { f.accounts.Upcast(func(e *testv1.AccountEvent) *testv1.AccountEvent { return e }) },
 		"a stream":  func() { urdr.NewStream[Account, *testv1.AccountEvent](f.app, "late") },
 		"a command": func() {
 			urdr.NewCommand(f.accounts, (*testv1.NoopRequest).GetAccountId,
 				func(Account, context.Context, *testv1.NoopRequest) ([]*testv1.AccountEvent, error) { return nil, nil })
 		},
-		"a projection": func() { urdr.NewBackground(f.app, "late_background") },
 	} {
 		if v := panics(fn); v == nil || !strings.Contains(fmt.Sprint(v), "after Run started") {
 			t.Errorf("registering %s after Run: panic = %v, want one saying Run started", what, v)
@@ -59,7 +58,7 @@ func TestAPointerStatePanics(t *testing.T) {
 }
 
 // A reactor's partitions record under its name followed by "#", so a
-// projection or reactor whose name holds one could be taken for a
+// reactor whose name holds one could be taken for a
 // partition of another reactor: pausing that one would forget its
 // failure.
 func TestANameHoldingThePartitionsMarkerPanics(t *testing.T) {
@@ -67,9 +66,7 @@ func TestANameHoldingThePartitionsMarkerPanics(t *testing.T) {
 	f := newFixture(t)
 	app := f.app
 	for what, register := range map[string]func(){
-		"an inline projection":    func() { urdr.NewInline(app, "mail#x") },
-		"a background projection": func() { urdr.NewBackground(app, "mail#0/2") },
-		"a reactor":               func() { urdr.NewReactor(app, "mail#") },
+		"a reactor": func() { urdr.NewReactor(app, "mail#") },
 	} {
 		if v := panics(register); v == nil || !strings.Contains(fmt.Sprint(v), "reserved character") {
 			t.Errorf("registering %s whose name holds a #: panic = %v, want one saying so", what, v)

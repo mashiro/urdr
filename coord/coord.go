@@ -92,15 +92,11 @@ const (
 	NoticeListening Notice = iota
 	// NoticeEvents: events were appended.
 	NoticeEvents
-	// NoticeAdvanced: a projection or reactor advanced.
+	// NoticeAdvanced: a reactor advanced.
 	NoticeAdvanced
 	// NoticeScheduled: a command was scheduled.
 	NoticeScheduled
-	// NoticeResumed: a stopped projection's failure was forgotten (Resume,
-	// SkipFailed, Reset, or passing the event), or a projection or reactor
-	// partition that was retrying an event was made to skip it
-	// (SkipFailed, SkipReaction), or a reactor was paused or resumed
-	// (Pause, Unpause).
+	// NoticeResumed: a reactor was paused, resumed or advanced past a failure.
 	NoticeResumed
 	// NoticeRequested: work was requested (Request).
 	NoticeRequested

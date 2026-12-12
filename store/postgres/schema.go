@@ -97,11 +97,6 @@ var schemaDDL = []string{
 		stream_id   TEXT NOT NULL,
 		PRIMARY KEY (namespace, value)
 	)`,
-	`CREATE TABLE IF NOT EXISTS urdr_views (
-		name           TEXT        PRIMARY KEY,
-		active_version INT8        NOT NULL DEFAULT 0,
-		updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
-	)`,
 	`CREATE TABLE IF NOT EXISTS urdr_followers (
 		name       TEXT        NOT NULL,
 		shard      INT2        NOT NULL,
@@ -145,11 +140,6 @@ var schemaDDL = []string{
 		data        BYTEA,
 		recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 		PRIMARY KEY (reactor, shard, seq, step_name)
-	)`,
-	`CREATE TABLE IF NOT EXISTS urdr_projection_versions (
-		name    TEXT PRIMARY KEY,
-		version INT8 NOT NULL,
-		digest  TEXT NOT NULL DEFAULT ''
 	)`,
 	`CREATE TABLE IF NOT EXISTS urdr_schedule (
 		key            TEXT        NOT NULL,

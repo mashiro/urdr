@@ -31,7 +31,7 @@ message CommandOptions {
   string version = 3;
   // The response's string field for the command's consistency token
   // ("token" when the response has one), which read-your-writes queries
-  // pass to await background views or projections.
+  // pass to await reactor delivery.
   string token = 4;
   // The response's string field for the stream's id when the command made
   // the id (urdr.WithNewID): defaults to the request's stream_id field name.
@@ -47,7 +47,7 @@ message CommandOptions {
 }
 
 // How protoc-gen-urdr binds a query RPC: answering from a stream's state
-// (stream_id), or from a background view/projection after awaiting a
+// (stream_id), or from an application index after awaiting a
 // command's consistency token (after).
 message QueryOptions {
   // The request's string field naming the stream whose state answers it,

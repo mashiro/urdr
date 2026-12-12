@@ -49,7 +49,7 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	ledger, u := f.unluckyLedger(t, urdr.WithReset(resetLedger))
+	ledger, u := f.unluckyLedger(t)
 	run(t, f.app)
 	client := standaloneClient(t, f, admin.WithActor("ops"))
 
@@ -57,20 +57,19 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 	if s := app.GetStreamTypes()[0]; s.GetName() != "account" || s.GetUnion() != "urdrtest.v1.AccountEvent" || !s.HasLastSeenAt() || !s.GetReadable() {
 		t.Errorf("stream types = %v", app.GetStreamTypes())
 	}
-	if len(app.GetProjections()) != 2 || !app.GetProjections()[1].GetBackground() || !app.GetProjections()[1].GetRebuildable() {
-		t.Errorf("projections = %v, want balances and the ledger", app.GetProjections())
+	if len(app.GetReactors()) != 1 || app.GetReactors()[0].GetName() != "ledger" {
+		t.Fatalf("reactors = %v", app.GetReactors())
 	}
-
 	last := deposits(t, f, 1, 13, 2)
-	eventually(t, "the projection stops", func() bool { return ledger.Err() != nil })
+	eventually(t, "the observer stops", func() bool { return ledger.Err() != nil })
 	status, err := client.GetStatus(ctx, &urdrv1.GetStatusRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := status.GetProjections()[0]; p.GetName() != "ledger" || !p.GetStopped() || p.GetBehind() != 2 {
+	if p := status.GetReactors()[0]; p.GetName() != "ledger" || p.GetError() == "" || p.GetBehind() != 2 {
 		t.Errorf("status = %v, want the ledger stopped 2 behind", status)
 	}
-	failing := status.GetProjections()[0].GetFailing()
+	failing := status.GetReactors()[0].GetFailing()
 
 	got, err := client.GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: last.Token}.Build())
 	if err != nil {
@@ -111,26 +110,26 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 		t.Errorf("requests = %v, want the skip by ops", rs)
 	}
 	// The app learns of a skip in another process from the database.
-	eventually(t, "the projection resumes", func() bool { return ledger.Err() == nil })
+	eventually(t, "the observer resumes", func() bool { return ledger.Err() == nil })
 	if err := ledger.Await(ctx, last.Token); err != nil {
 		t.Fatal(err)
 	}
-	_, err = client.ResumeProjection(ctx, urdrv1.ResumeProjectionRequest_builder{Name: "ledger"}.Build())
+	_, err = client.ResumeReactor(ctx, urdrv1.ResumeReactorRequest_builder{Name: "ledger"}.Build())
 	wantCode(t, err, connect.CodeFailedPrecondition)
 
 	u.fixed.Store(true)
-	rebuilt, err := client.RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "ledger"}.Build())
+	retried, err := client.RetrySkippedEvent(ctx, urdrv1.RetrySkippedEventRequest_builder{Name: "ledger", EventKey: failing}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantSucceeded(t, client, rebuilt.GetRequestId())
+	wantSucceeded(t, client, retried.GetRequestId())
 	if err := ledger.Await(ctx, last.Token); err != nil {
 		t.Fatal(err)
 	}
 	if got := ledgerRows(t, f.db); got != 3 {
 		t.Errorf("ledger rows = %d, want 3", got)
 	}
-	r, err := client.GetRequest(ctx, urdrv1.GetRequestRequest_builder{Id: rebuilt.GetRequestId()}.Build())
+	r, err := client.GetRequest(ctx, urdrv1.GetRequestRequest_builder{Id: retried.GetRequestId()}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +142,7 @@ func TestStandaloneReadOnlyRefusesChanges(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	urdr.NewBackground(f.app, "ledger", urdr.WithReset(resetLedger))
+	urdr.NewReactor(f.app, "ledger")
 	f.migrate(t, ledgerTable)
 	run(t, f.app)
 	client := standaloneClient(t, f, admin.WithReadOnly())
@@ -158,11 +157,9 @@ func TestStandaloneReadOnlyRefusesChanges(t *testing.T) {
 		"GetApplication":         false,
 		"GetStatus":              false,
 		"GetActivity":            false,
-		"RebuildProjection":      true,
-		"ResumeProjection":       true,
+		"ResumeReactor":          true,
 		"SkipFailedEvent":        true,
 		"PauseReactor":           true,
-		"ResumeReactor":          true,
 		"ListSkippedEvents":      false,
 		"RetrySkippedEvent":      true,
 		"ListRequests":           false,
@@ -256,7 +253,7 @@ func TestStandaloneForgetsWhatNoProcessRecordsAnyMore(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	urdr.NewBackground(f.app, "ledger", urdr.WithReset(resetLedger))
+	urdr.NewReactor(f.app, "ledger")
 	f.migrate(t, ledgerTable)
 	run(t, f.app)
 	client := standaloneClient(t, f)
@@ -265,12 +262,12 @@ func TestStandaloneForgetsWhatNoProcessRecordsAnyMore(t *testing.T) {
 	// As if a deploy renamed old_ledger two hours ago, and a process
 	// running recent_ledger stopped half an hour ago.
 	for name, ago := range map[string]time.Duration{"old_ledger": 2 * time.Hour, "recent_ledger": 30 * time.Minute} {
-		data, err := proto.Marshal(urdrv1.Projection_builder{Name: name, Background: true, Rebuildable: true}.Build())
+		data, err := proto.Marshal(urdrv1.Reactor_builder{Name: name}.Build())
 		if err != nil {
 			t.Fatal(err)
 		}
 		insert := `INSERT INTO urdr_registry (kind, name, digest, data, version, first_seen_at, last_seen_at)
-			VALUES ('projection', $1, 'old', $2, '', $3, $3)`
+			VALUES ('reactor', $1, 'old', $2, '', $3, $3)`
 		seenAt := time.Now().Add(-ago)
 		if _, err := f.db.Exec(ctx, insert, name, data, seenAt); err != nil {
 			t.Fatal(err)
@@ -282,12 +279,12 @@ func TestStandaloneForgetsWhatNoProcessRecordsAnyMore(t *testing.T) {
 		t.Fatal(err)
 	}
 	var names []string
-	for _, p := range status.GetProjections() {
+	for _, p := range status.GetReactors() {
 		names = append(names, p.GetName())
 	}
 	if slices.Sort(names); !slices.Equal(names, []string{"ledger", "recent_ledger"}) {
-		t.Errorf("projections in status = %v, want ledger and recent_ledger", names)
+		t.Errorf("observers in status = %v, want ledger and recent_ledger", names)
 	}
-	_, err = client.RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "old_ledger"}.Build())
+	_, err = client.PauseReactor(ctx, urdrv1.PauseReactorRequest_builder{Name: "old_ledger"}.Build())
 	wantCode(t, err, connect.CodeNotFound)
 }

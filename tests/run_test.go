@@ -10,11 +10,11 @@ import (
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 )
 
-// worker is an app on the fixture's database with the ledger projection and
+// worker is an app on the fixture's database with the ledger observer and
 // a counting reactor, as another process would set them up.
 type worker struct {
 	app     *urdr.App
-	ledger  *urdr.Background
+	ledger  *urdr.Reactor
 	mail    *urdr.Reactor
 	reacted atomic.Int64
 }
@@ -22,8 +22,8 @@ type worker struct {
 func newWorker(f *fixture) *worker {
 	w := &worker{app: urdr.New(f.another())}
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](w.app, "account")
-	w.ledger = urdr.NewBackground(w.app, "ledger")
-	urdr.On(w.ledger, accounts, projectLedger)
+	w.ledger = urdr.NewReactor(w.app, "ledger")
+	urdr.Observe(w.ledger, accounts, ledgerWriter(f.db))
 	w.mail = urdr.NewReactor(w.app, "mail")
 	urdr.React(w.mail, accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error {
 		w.reacted.Add(1)
@@ -52,7 +52,7 @@ func TestOnlyRunsTheNamedFollowers(t *testing.T) {
 
 	worker := newWorker(f)
 	run(t, worker.app, urdr.Only(worker.ledger))
-	// Await works in the process that does not run the projection.
+	// Await works in the process that does not run the observer.
 	if err := web.ledger.Await(awaitCtx(t), res.Token); err != nil {
 		t.Fatal(err)
 	}

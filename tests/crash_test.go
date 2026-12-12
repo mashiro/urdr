@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
@@ -45,7 +44,7 @@ const (
 	// After a command with the id c1 commits, before it returns.
 	crashAfterCommit = "after-commit"
 	// In a transfer's transaction, between its two streams' events in the
-	// inline projection.
+	// transaction callback.
 	crashInAppend = "in-append"
 	// After the mailer's reaction did everything, before its progress is
 	// stored.
@@ -90,15 +89,6 @@ type crashApp struct {
 func newCrashApp(s store.Store, mails string, bonusAfter time.Duration, crash func(at string)) *crashApp {
 	app := urdr.New(s)
 	a := &crashApp{app: app, accounts: urdr.NewStream[Account, *testv1.AccountEvent](app, "account")}
-	urdr.On(urdr.NewInline(app, "balances"), a.accounts, func(ctx context.Context, tx store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
-		if err := projectBalances(ctx, tx, e); err != nil {
-			return err
-		}
-		if e.Event.WhichEvent() == testv1.AccountEvent_Withdrawn_case && e.Metadata.Command == "urdrtest.v1.TransferRequest" {
-			crash(crashInAppend)
-		}
-		return nil
-	})
 	a.deposit = urdr.NewCommand(a.accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
 		urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
 	a.withdraw = urdr.NewCommand(a.accounts, (*testv1.WithdrawRequest).GetAccountId, Account.Withdraw,
@@ -222,6 +212,15 @@ func (s crashStore) PassShard(ctx context.Context, reactor string, shard int16, 
 }
 
 func (s crashStore) Append(ctx context.Context, a store.Append, inline func(context.Context, store.Tx, []store.Record) error) ([]store.Record, error) {
+	if len(a.Writes) == 2 {
+		inline = func(_ context.Context, _ store.Tx, records []store.Record) error {
+			if records[0].Seq == 0 {
+				return store.ErrUnconfirmed
+			}
+			s.crash(crashInAppend)
+			return nil
+		}
+	}
 	records, err := s.Store.Append(ctx, a, inline)
 	if err == nil && a.Outcome != nil {
 		switch {
@@ -340,9 +339,6 @@ func newCrashed(t *testing.T) *crashed {
 	if err := a.app.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.db.Exec(t.Context(), balancesTable); err != nil {
-		t.Fatal(err)
-	}
 	return c
 }
 
@@ -390,21 +386,14 @@ func (c *crashed) outcomes(t *testing.T, key string) int {
 	return c.count(t, `SELECT count(*) FROM urdr_commands WHERE key = $1`, key)
 }
 
-// balance is an account's balance in the inline projection (0 without a
-// row).
-func (c *crashed) balance(t *testing.T, account string) int64 {
+func (c *crashed) balance(t *testing.T, id string) int64 {
 	t.Helper()
-	var b int64
-	err := c.db.QueryRow(t.Context(), `SELECT balance FROM balances WHERE account_id = $1`, account).Scan(&b)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatal(err)
-	}
-	return b
+	return accountBalance(t, c.another(), id)
 }
 
 // A command that committed before its process stopped, so that its client
 // got no response, is replayed when the client sends it again with its
-// id: the events, its outcome and the inline projection were stored
+// id: the events, its outcome and the transaction callback were stored
 // together, and it does not run twice.
 func TestACommandCommittedBeforeACrashIsReplayed(t *testing.T) {
 	t.Parallel()
@@ -437,9 +426,9 @@ func TestACommandCommittedBeforeACrashIsReplayed(t *testing.T) {
 }
 
 // A process stopping inside a command's transaction, on two streams, after
-// its events were appended and while the inline projection applied them,
+// its events were appended and while the transaction callback applied them,
 // leaves nothing of it: no events on either stream, no outcome under its
-// id, no row of the projection. Sent again, it runs once.
+// id, no row of the observer. Sent again, it runs once.
 func TestACrashInsideACommandLeavesNothingOfIt(t *testing.T) {
 	t.Parallel()
 	c := newCrashed(t)
@@ -451,7 +440,7 @@ func TestACrashInsideACommandLeavesNothingOfIt(t *testing.T) {
 	if got := c.outcomes(t, "app/t1"); got != 0 {
 		t.Errorf("the transfer's outcome is recorded %d times, want none", got)
 	}
-	if c.balance(t, "a") != 10 || c.count(t, `SELECT count(*) FROM balances WHERE account_id = 'b'`) != 0 {
+	if c.balance(t, "a") != 10 || c.events(t, "b") != 0 {
 		t.Errorf("balance of a = %d, b has a row: want 10 and no row", c.balance(t, "a"))
 	}
 	a := c.app(time.Hour)

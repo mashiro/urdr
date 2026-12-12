@@ -7,12 +7,10 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect/v2"
-	"github.com/jackc/pgx/v5/pgconn"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -24,7 +22,6 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -193,78 +190,6 @@ func TestAReactionContinuesTheTraceOfTheCommandThatCausedIt(t *testing.T) {
 	if sent.Parent().SpanID() != reaction.SpanContext().SpanID() {
 		t.Error("the command the reaction sent is not a child of the reaction")
 	}
-}
-
-func TestABackgroundProjectionContinuesTheTraceOfTheCommandThatWroteTheEvent(t *testing.T) {
-	t.Parallel()
-	tr := newTraced(t)
-	ledger := urdr.NewBackground(tr.app, "ledger")
-	var retried atomic.Bool
-	urdr.On(ledger, tr.accounts, func(context.Context, store.Tx, urdr.Envelope[*testv1.AccountEvent]) error {
-		if !retried.Swap(true) {
-			return &pgconn.PgError{Code: "40001", Message: "retry the projection transaction"}
-		}
-		return nil
-	})
-	tr.migrate(t)
-	// Both events exist before projection starts. A rollback adds another attempt.
-	for _, id := range []string{"1", "2"} {
-		if _, err := tr.deposit.Execute(context.Background(), depositReq(id, 1)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	run(t, tr.app)
-	urdrtest.Settle(t, tr.app)
-
-	eventually(t, "both events are projected", func() bool {
-		var commands, projected []sdktrace.ReadOnlySpan
-		for _, s := range tr.spans.Ended() {
-			switch s.Name() {
-			case "urdr.command urdrtest.v1.DepositRequest":
-				commands = append(commands, s)
-			case "urdr.project ledger":
-				projected = append(projected, s)
-			}
-		}
-		if len(commands) != 2 || len(projected) < 3 {
-			return false
-		}
-		byStream := make(map[string]sdktrace.ReadOnlySpan, len(commands))
-		for _, c := range commands {
-			byStream[attr(c, "urdr.stream").AsString()] = c
-		}
-		completed := map[string]bool{}
-		// Every attempt, including the rolled-back one, must retain its parent.
-		for _, p := range projected {
-			stream := attr(p, "urdr.stream").AsString()
-			c, ok := byStream[stream]
-			if !ok || p.Parent().SpanID() != c.SpanContext().SpanID() || p.SpanContext().TraceID() != c.SpanContext().TraceID() {
-				t.Fatalf("the projection of %s is not a child of its command", stream)
-			}
-			if p.Status().Code != codes.Error {
-				completed[stream] = true
-			}
-		}
-		return len(completed) == 2
-	})
-	eventually(t, "the retried transaction is visible on its advance span", func() bool {
-		for _, span := range tr.spans.Ended() {
-			if span.Name() != "urdr.advance ledger" {
-				continue
-			}
-			attempt := attr(span, "urdr.tx.attempt").AsInt64()
-			if attempt < 1 {
-				t.Fatalf("advance has no transaction attempt: %v", span.Attributes())
-			}
-			if attr(span, "urdr.tx.elapsed_ms").AsFloat64() <= 0 {
-				t.Fatal("advance has no cumulative transaction duration")
-			}
-			if attempt >= 2 && span.Status().Code != codes.Error {
-				return true
-			}
-		}
-		return false
-	})
 }
 
 func TestAScheduledCommandContinuesTheTraceOfTheReactionThatScheduledIt(t *testing.T) {
@@ -447,10 +372,10 @@ func TestADeliveredEventLinksToTheCommandThatAppendedIt(t *testing.T) {
 	}
 }
 
-func TestHowFarProjectionsAreIsAMetric(t *testing.T) {
+func TestHowFarObserversAreIsAMetric(t *testing.T) {
 	t.Parallel()
 	tr := newTraced(t)
-	urdr.On(urdr.NewBackground(tr.app, "stuck"), tr.accounts, func(context.Context, store.Tx, urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.Observe(urdr.NewReactor(tr.app, "stuck"), tr.accounts, func(context.Context, urdr.Delivery[*testv1.AccountEvent]) error {
 		return errors.New("stuck")
 	})
 	tr.migrate(t)
@@ -462,7 +387,7 @@ func TestHowFarProjectionsAreIsAMetric(t *testing.T) {
 	run(t, tr.app)
 
 	gauges := map[string]int64{}
-	eventually(t, "the projection is reported stopped", func() bool {
+	eventually(t, "the observer is reported stopped", func() bool {
 		var rm metricdata.ResourceMetrics
 		if err := tr.metrics.Collect(context.Background(), &rm); err != nil {
 			t.Fatal(err)
@@ -585,7 +510,7 @@ func TestAStaleRejectionNotRecordedIsTracedAsAFailure(t *testing.T) {
 	}
 }
 
-// A reactor and a background projection pass events of stream types they
+// A reactor and a background observer pass events of stream types they
 // have no handler for: no span, not counted as applied.
 func TestEventsWithNoHandlerAreNotTraced(t *testing.T) {
 	t.Parallel()
@@ -602,7 +527,7 @@ func TestEventsWithNoHandlerAreNotTraced(t *testing.T) {
 		reacted = append(reacted, r.Key().String())
 		return nil
 	})
-	urdr.On(urdr.NewBackground(tr.app, "seen"), tr.accounts, func(_ context.Context, _ store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+	urdr.Observe(urdr.NewReactor(tr.app, "seen"), tr.accounts, func(_ context.Context, e urdr.Delivery[*testv1.AccountEvent]) error {
 		mu.Lock()
 		defer mu.Unlock()
 		projected = append(projected, e.Key().String())
@@ -633,7 +558,7 @@ func TestEventsWithNoHandlerAreNotTraced(t *testing.T) {
 	mu.Unlock()
 	var spans []string
 	for _, s := range tr.spans.Ended() {
-		if s.Name() == "urdr.react mailer" || s.Name() == "urdr.project seen" {
+		if s.Name() == "urdr.react mailer" || s.Name() == "urdr.react seen" {
 			spans = append(spans, s.Name())
 		}
 	}
@@ -651,7 +576,7 @@ func TestEventsWithNoHandlerAreNotTraced(t *testing.T) {
 			}
 			for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
 				want := int64(len(reacted))
-				if _, ok := dp.Attributes.Value("urdr.projection"); ok {
+				if v, ok := dp.Attributes.Value("urdr.reactor"); ok && v.AsString() == "seen" {
 					want = int64(len(projected))
 				}
 				if dp.Value != want {

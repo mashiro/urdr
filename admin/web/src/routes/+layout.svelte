@@ -30,10 +30,6 @@
 		const p = page.params;
 		if (page.error) return [{ label: page.status === 404 ? 'Not found' : 'Error' }];
 		switch (page.route.id) {
-			case '/projections':
-				return [{ label: 'Projections' }];
-			case '/projections/[name]':
-				return [{ label: 'Projections', href: links.projections() }, { label: p.name ?? '', mono: true }];
 			case '/reactors':
 				return [{ label: 'Reactors' }];
 			case '/reactors/[name]':

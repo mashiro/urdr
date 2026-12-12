@@ -109,8 +109,6 @@ func authenticated(next http.Handler, a Auth) http.Handler {
 // changes are the procedures that change the application: refused with
 // WithReadOnly, and to a user who is not an operator.
 var changes = []string{
-	urdrv1connect.AdminServiceRebuildProjectionProcedure,
-	urdrv1connect.AdminServiceResumeProjectionProcedure,
 	urdrv1connect.AdminServiceSkipFailedEventProcedure,
 	urdrv1connect.AdminServicePauseReactorProcedure,
 	urdrv1connect.AdminServiceResumeReactorProcedure,

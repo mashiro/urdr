@@ -133,8 +133,8 @@ var databaseTests = map[string]func(*env){
 			return len(rs), nil, nil
 		}
 		for sh := range int16(s.Shards()) {
-			if _, err := s.AdvanceShard(e.ctx, "ledger", sh, 10, false, versionless(none)); err != nil {
-				e.Fatalf("AdvanceShard: %v", err)
+			if _, _, _, err := s.ReactShard(e.ctx, "ledger", sh, 10, acknowledge); err != nil {
+				e.Fatalf("ReactShard: %v", err)
 			}
 			if _, _, _, err := s.ReactShard(e.ctx, "mailer", sh, 10, react); err != nil {
 				e.Fatalf("ReactShard: %v", err)
@@ -145,12 +145,12 @@ var databaseTests = map[string]func(*env){
 		}
 		recs := e.append("traced", 0, 1)
 		sh := recs[0].Shard
-		if n, err := s.AdvanceShard(e.ctx, "ledger", sh, 10, false, versionless(none)); err != nil || n != 1 {
-			e.Fatalf("AdvanceShard = %d, %v", n, err)
+		if _, n, _, err := s.ReactShard(e.ctx, "ledger", sh, 10, acknowledge); err != nil || n != 1 {
+			e.Fatalf("ReactShard = %d, %v", n, err)
 		}
 		advanced := len(spans.names())
 		if advanced == 0 {
-			e.Error("a projection's round that read an event left no span")
+			e.Error("a reactor's round that read an event left no span")
 		}
 		if _, done, _, err := s.ReactShard(e.ctx, "mailer", sh, 10, react); err != nil || done != 1 {
 			e.Fatalf("ReactShard = done %d, %v", done, err)
@@ -1083,7 +1083,7 @@ var eventsTests = map[string]func(*env){
 		// Refused while a named follower has not passed stream 1's last event
 		// on its shard.
 		sh := gone[0].Shard
-		e.advanceShard("ledger", sh, 1, none)
+		e.reactShard(e.s, "ledger", sh, 1)
 		if err := e.s.Delete(e.ctx, ref("1"), []string{"ledger"}); !errors.Is(err, store.ErrBehind) {
 			e.Fatalf("Delete while follower is behind = %v, want ErrBehind", err)
 		}
@@ -1092,7 +1092,7 @@ var eventsTests = map[string]func(*env){
 		}
 		// Advance ledger past gone[1].Seq on sh, then Delete succeeds.
 		for !e.reached("ledger", gone[1].Key()) {
-			e.advanceShard("ledger", sh, 1, none)
+			e.reactShard(e.s, "ledger", sh, 1)
 		}
 		if err := e.s.Delete(e.ctx, ref("1"), []string{"ledger"}); err != nil {
 			e.Fatalf("Delete: %v", err)

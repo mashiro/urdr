@@ -1,6 +1,5 @@
 <script lang="ts">
 	import ArrowRightIcon from '@lucide/svelte/icons/arrow-right';
-	import LayersIcon from '@lucide/svelte/icons/layers';
 	import SendIcon from '@lucide/svelte/icons/send';
 	import ZapIcon from '@lucide/svelte/icons/zap';
 	import { untrack } from 'svelte';
@@ -28,13 +27,10 @@
 	const types = $derived((app?.streamTypes ?? []).map((t) => t.name));
 	const short = (name: string) => name.slice(name.lastIndexOf('.') + 1);
 	const commandsOf = (t: string) => (app?.commands ?? []).filter((c) => c.streamTypes.includes(t));
-	const projectionsOf = (t: string) => (app?.projections ?? []).filter((p) => p.streamTypes.includes(t));
 	const reactorsOf = (t: string) => (app?.reactors ?? []).filter((r) => r.streamTypes.includes(t));
 	const unlinked = $derived([
-		...(app?.projections ?? []).filter((p) => !p.streamTypes.length).map((p) => ({ name: p.name, href: links.projection(p.name), kind: 'projection' })),
 		...(app?.reactors ?? []).filter((r) => !r.streamTypes.length).map((r) => ({ name: r.name, href: links.reactor(r.name), kind: 'reactor' }))
 	]);
-	const projectionProgress = (name: string) => live.status?.projections.find((p) => p.name === name);
 	// worst is a reactor's progress (or worst entry if multiple).
 	const worst = (name: string): Progress | undefined => partitions(live.status?.reactors, name).sort(byHealth)[0];
 	const series = (t: string) => activity.buckets.map((b) => b.by[t] ?? 0);
@@ -42,7 +38,7 @@
 
 <PageHeader
 	title="Application map"
-	lead="How the application's parts connect: the commands that append events to each stream type, and the projections and reactors that read them."
+	lead="How the application's parts connect: the commands that append events to each stream type, and the reactors that read them."
 >
 	<WindowPicker />
 </PageHeader>
@@ -53,7 +49,7 @@
 	<Empty>The application registered no stream type.</Empty>
 {:else}
 	<section aria-label="Parts" class="grid grid-cols-2 gap-3 md:grid-cols-4">
-		{#each [{ n: app.commands.length, label: 'Commands', term: 'command' }, { n: types.length, label: 'Stream types', term: 'streamType' }, { n: app.projections.length, label: 'Projections', term: 'projection' }, { n: app.reactors.length, label: 'Reactors', term: 'reactor' }] as const as s (s.label)}
+		{#each [{ n: app.commands.length, label: 'Commands', term: 'command' }, { n: types.length, label: 'Stream types', term: 'streamType' }, { n: app.reactors.length, label: 'Reactors', term: 'reactor' }] as const as s (s.label)}
 			<div class="bg-card rounded-xl border px-4 py-3">
 				<div class="text-2xl font-semibold tabular-nums">{s.n}</div>
 				<div class="text-muted-foreground text-sm"><Term term={s.term}>{s.label}</Term></div>
@@ -67,7 +63,6 @@
 
 	{#each app.streamTypes as t (t.name)}
 		{@const commands = commandsOf(t.name)}
-		{@const projections = projectionsOf(t.name)}
 		{@const reactors = reactorsOf(t.name)}
 		{@const color = streamColor(types, t.name)}
 		<section aria-label="Stream type {t.name}" class="grid grid-cols-1 items-stretch gap-3 lg:grid-cols-[minmax(0,0.9fr)_1rem_minmax(0,1.2fr)_1rem_minmax(0,1.4fr)]">
@@ -129,17 +124,6 @@
 					<Card.Description>Read by</Card.Description>
 				</Card.Header>
 				<Card.Content class="flex flex-col gap-1.5 px-4">
-					{#each projections as p (p.name)}
-						{@const s = projectionProgress(p.name)}
-						<a href={links.projection(p.name)} class="hover:bg-muted flex items-center gap-2 rounded-md px-1.5 py-1 text-sm">
-							<LayersIcon class="text-muted-foreground size-4 shrink-0" />
-							<span class="truncate font-mono">{p.name}</span>
-							<span class="ms-auto flex shrink-0 items-center gap-1">
-								<Badge variant="secondary">{p.background ? 'background' : 'inline'}</Badge>
-								{#if s}<ProgressState progress={s} short />{/if}
-							</span>
-						</a>
-					{/each}
 					{#each reactors as r (r.name)}
 						{@const s = worst(r.name)}
 						<a href={links.reactor(r.name)} class="hover:bg-muted flex items-center gap-2 rounded-md px-1.5 py-1 text-sm">
@@ -151,7 +135,7 @@
 							</span>
 						</a>
 					{/each}
-					{#if !projections.length && !reactors.length}
+					{#if !reactors.length}
 						<p class="text-muted-foreground text-sm">Nothing reads its events but the commands.</p>
 					{/if}
 				</Card.Content>
@@ -164,7 +148,7 @@
 			<Card.Header>
 				<Card.Title>Not on the map</Card.Title>
 				<Card.Description>
-					Projections and reactors recorded without the stream types they read: by an older urdr, or registered with no handler.
+					Reactors recorded without the stream types they read: by an older urdr, or registered with no handler.
 				</Card.Description>
 			</Card.Header>
 			<Card.Content class="flex flex-wrap gap-2">

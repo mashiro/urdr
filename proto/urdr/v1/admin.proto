@@ -9,22 +9,15 @@ import "urdr/v1/urdr.proto";
 
 option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
 
-// Operates an application: its background work, its projections and its
-// streams. Serve it only to operators.
+// Operates the application's workers and streams. Serve it only to operators.
 service AdminService {
   // What the application registered.
   rpc GetApplication(GetApplicationRequest) returns (GetApplicationResponse);
-  // How far each background projection and reactor is.
+  // How far each reactor is.
   rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
   // How many events were stored lately, by stream type, case and time.
   rpc GetActivity(GetActivityRequest) returns (GetActivityResponse);
-  // Requests that a projection's tables be emptied and every event applied
-  // again, by a process running the application (any for an inline
-  // projection, one running it for a background one).
-  rpc RebuildProjection(RebuildProjectionRequest) returns (RebuildProjectionResponse);
-  // Restarts a background projection that stopped on an event.
-  rpc ResumeProjection(ResumeProjectionRequest) returns (ResumeProjectionResponse);
-  // Gives up on the event a background projection or a reactor partition
+  // Gives up on the event a reactor partition
   // fails on, stopped on it or retrying it, and goes on after it.
   rpc SkipFailedEvent(SkipFailedEventRequest) returns (SkipFailedEventResponse);
   // Makes a reactor begin no more reactions, in every process running it,
@@ -32,12 +25,12 @@ service AdminService {
   rpc PauseReactor(PauseReactorRequest) returns (PauseReactorResponse);
   // Makes a paused reactor go on from where it was.
   rpc ResumeReactor(ResumeReactorRequest) returns (ResumeReactorResponse);
-  // The events a background projection or reactor gave up on.
+  // The events a reactor gave up on.
   rpc ListSkippedEvents(ListSkippedEventsRequest) returns (ListSkippedEventsResponse);
   // Requests that a skipped event be applied, or reacted to, again, by a
-  // process running the background projection or reactor.
+  // process running the reactor.
   rpc RetrySkippedEvent(RetrySkippedEventRequest) returns (RetrySkippedEventResponse);
-  // The requests RebuildProjection and RetrySkippedEvent made, and the
+  // The requests RetrySkippedEvent made, and the
   // resumes, skips, pauses and unschedules done, newest first.
   rpc ListRequests(ListRequestsRequest) returns (ListRequestsResponse);
   // A request, by its id.
@@ -73,13 +66,14 @@ message GetApplicationResponse {
 }
 
 // What an application registered: its stream types, the event unions they
-// hold their events in, its projections, its reactors and its commands.
+// hold their events in, its reactors and its commands.
 // Run records each of them in the database, so that a console reading the
 // database alone can show them.
 message Application {
   repeated StreamType stream_types = 1;
   repeated EventUnion unions = 2;
-  repeated Projection projections = 3;
+  reserved 3;
+  reserved "projections";
   repeated Reactor reactors = 4;
   // urdr's version in the application: for one read from its database,
   // in the process that last recorded what it registered.
@@ -125,21 +119,6 @@ message CommandType {
   google.protobuf.FileDescriptorSet files = 3;
 }
 
-// A projection.
-message Projection {
-  string name = 1;
-  // Whether it runs in the background rather than inline.
-  bool background = 2;
-  // Whether it has WithSchema or WithReset, so that it can be rebuilt.
-  bool rebuildable = 3;
-  // When a process running the application last recorded it, for an
-  // application read from its database (admin.Standalone); unset when the
-  // application serving AdminService registered it.
-  google.protobuf.Timestamp last_seen_at = 4;
-  // The types of the streams whose events it applies.
-  repeated string stream_types = 5;
-}
-
 // A reactor.
 message Reactor {
   string name = 1;
@@ -156,8 +135,9 @@ message Reactor {
 message GetStatusRequest {}
 
 message GetStatusResponse {
-  // The background projections and the reactors, by name.
-  repeated Progress projections = 1;
+  // Former projection progress.
+  reserved 1;
+  reserved "projections";
   repeated Progress reactors = 2;
   // Scheduled commands that are due and not yet run.
   uint32 overdue = 3;
@@ -198,7 +178,7 @@ message ActivityCount {
   uint32 count = 4;
 }
 
-// How far a background projection or a reactor is.
+// How far a reactor is.
 message Progress {
   string name = 1;
   // Total events passed across all shards.
@@ -212,9 +192,7 @@ message Progress {
   // Why it stopped, or the error it is retrying, as the process running it
   // recorded it; empty when it runs fine.
   string error = 6;
-  // Whether a background projection has stopped (error says why) and waits
-  // for ResumeProjection, SkipFailedEvent or RebuildProjection, rather than
-  // retrying by itself.
+  // Historical workers could stop on a failed event.
   bool stopped = 7;
   // The event_key ("<shard>:<seq>") it fails on (empty when unknown), when it
   // began failing there, and when that was last recorded; unset when it
@@ -227,24 +205,8 @@ message Progress {
   bool paused = 11;
 }
 
-message RebuildProjectionRequest {
-  // A background or inline projection's name.
-  string name = 1;
-}
-
-message RebuildProjectionResponse {
-  // The request's id, for GetRequest.
-  uint64 request_id = 1;
-}
-
-message ResumeProjectionRequest {
-  string name = 1;
-}
-
-message ResumeProjectionResponse {}
-
 message SkipFailedEventRequest {
-  // A background projection's name, or a reactor partition's as GetStatus
+  // A reactor partition's name as GetStatus
   // names it.
   string name = 1;
   // The event_key ("<shard>:<seq>") it fails on, or empty for whichever
@@ -269,7 +231,7 @@ message ResumeReactorRequest {
 message ResumeReactorResponse {}
 
 message ListSkippedEventsRequest {
-  // A background projection's or a reactor's name.
+  // A reactor's name.
   string name = 1;
 }
 
@@ -277,7 +239,7 @@ message ListSkippedEventsResponse {
   repeated SkippedEvent events = 1;
 }
 
-// An event a background projection or a reactor gave up on.
+// An event a reactor gave up on.
 message SkippedEvent {
   string event_key = 1;
   string error = 2;
@@ -295,7 +257,7 @@ message RetrySkippedEventResponse {
 }
 
 message ListRequestsRequest {
-  // The projection's or reactor's name; empty for every request.
+  // The reactor's name; empty for every request.
   string name = 1;
   // The id of the request after which to list, from the previous page's
   // last; 0 from the newest.
@@ -325,17 +287,17 @@ message CancelRequestRequest {
 message CancelRequestResponse {}
 
 // Work requested of the processes running the application: the process
-// running the projection or reactor claims and runs it. A resume, a skip,
+// running the reactor claims and runs it. A resume, a skip,
 // a pause or an unschedule is done at once, and recorded as a request that
 // succeeded.
 message Request {
   uint64 id = 1;
   RequestKind kind = 2;
-  // The projection's or reactor's name, or the key of the scheduled
+  // The reactor's name, or the key of the scheduled
   // command an unschedule deleted.
   string name = 3;
   // The event_key ("<shard>:<seq>") a retry applies again, a skip gave up
-  // on, or a resumed projection had stopped on.
+  // on, or an older worker stopped on.
   string event_key = 4;
   // Who requested it, as the admin server's interceptors named them
   // (urdr.WithActor), or as admin.Standalone authenticated or named them
@@ -351,14 +313,14 @@ message Request {
 
 enum RequestKind {
   REQUEST_KIND_UNSPECIFIED = 0;
-  // RebuildProjection.
+  // A historical rebuild request.
   REQUEST_KIND_REBUILD = 1;
   // RetrySkippedEvent.
   REQUEST_KIND_RETRY = 2;
-  // ResumeProjection, or urdr.Background.Resume; ResumeReactor, or
+  // ResumeReactor, or
   // urdr.Reactor.Resume, of a paused reactor.
   REQUEST_KIND_RESUME = 3;
-  // SkipFailedEvent, or urdr.Background.SkipFailed.
+  // SkipFailedEvent, or urdr.Reactor.SkipFailed.
   REQUEST_KIND_SKIP_FAILED = 4;
   // CancelScheduledCommand; its name is the command's key.
   REQUEST_KIND_UNSCHEDULE = 5;
@@ -376,7 +338,7 @@ enum RequestState {
   REQUEST_STATE_FAILED = 4;
   REQUEST_STATE_CANCELED = 5;
   // No process ran it within a day of the request (none runs the
-  // projection or reactor), or the processes running it stopped three
+  // reactor), or the processes running it stopped three
   // times before it finished.
   REQUEST_STATE_EXPIRED = 6;
 }

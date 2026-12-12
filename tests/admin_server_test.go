@@ -272,7 +272,7 @@ func TestAdminServiceRefusesAFormPost(t *testing.T) {
 	f.migrate(t)
 	srv := httptest.NewServer(f.app.AdminHandler())
 	t.Cleanup(srv.Close)
-	res, err := http.Post(srv.URL+"/urdr.v1.AdminService/RebuildProjection", "application/x-www-form-urlencoded", strings.NewReader("name=balances"))
+	res, err := http.Post(srv.URL+"/urdr.v1.AdminService/PauseReactor", "application/x-www-form-urlencoded", strings.NewReader("name=balances"))
 	if err != nil {
 		t.Fatal(err)
 	}

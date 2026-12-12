@@ -41,24 +41,6 @@ func (a *App) application() *urdrv1.Application {
 	}
 	slices.SortFunc(unions, func(x, y *urdrv1.EventUnion) int { return cmp.Compare(x.GetName(), y.GetName()) })
 
-	var projections []*urdrv1.Projection
-	for _, mv := range a.managedViews {
-		projections = append(projections, urdrv1.Projection_builder{
-			Name: mv.viewName(), Background: mv.isBackground(), Rebuildable: true, StreamTypes: mv.viewStreamTypes(),
-		}.Build())
-	}
-	for _, p := range a.inlines {
-		projections = append(projections, urdrv1.Projection_builder{
-			Name: p.name, Rebuildable: p.tables.reset != nil, StreamTypes: slices.Sorted(maps.Keys(p.handlers)),
-		}.Build())
-	}
-	for _, p := range a.background {
-		projections = append(projections, urdrv1.Projection_builder{
-			Name: p.name, Background: true, Rebuildable: p.tables.reset != nil, StreamTypes: slices.Sorted(maps.Keys(p.handlers)),
-		}.Build())
-	}
-	slices.SortFunc(projections, func(x, y *urdrv1.Projection) int { return cmp.Compare(x.GetName(), y.GetName()) })
-
 	var reactors []*urdrv1.Reactor
 	for _, r := range a.reactors {
 		reactors = append(reactors, urdrv1.Reactor_builder{
@@ -76,7 +58,7 @@ func (a *App) application() *urdrv1.Application {
 	}
 
 	return urdrv1.Application_builder{
-		StreamTypes: streams, Unions: unions, Projections: projections, Reactors: reactors, Commands: commands,
+		StreamTypes: streams, Unions: unions, Reactors: reactors, Commands: commands,
 		Version: adminsvc.Version(),
 	}.Build()
 }
@@ -168,9 +150,6 @@ func (a *App) registryEntries() []store.RegistryEntry {
 	}
 	for _, u := range app.GetUnions() {
 		add(store.KindUnion, u.GetName(), u)
-	}
-	for _, p := range app.GetProjections() {
-		add(store.KindProjection, p.GetName(), p)
 	}
 	for _, r := range app.GetReactors() {
 		add(store.KindReactor, r.GetName(), r)

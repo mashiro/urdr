@@ -1,4 +1,4 @@
-<!-- The state of a background projection or reactor, as a badge;
+<!-- The state of a reactor, as a badge;
 with detail, the error it fails with shows when the badge is hovered. -->
 <script lang="ts">
 	import CircleAlertIcon from '@lucide/svelte/icons/circle-alert';

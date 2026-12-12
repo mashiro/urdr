@@ -21,6 +21,7 @@ cleanup() {
     if [ -n "$db" ]; then
         pg_sql -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" >/dev/null ||
             echo "load: could not drop the database $db" >&2
+        pg_sql -c "DROP DATABASE IF EXISTS ${db}_report WITH (FORCE)" >/dev/null
         db=
     fi
 }
@@ -42,7 +43,8 @@ if serving; then
     echo "load: something else serves $addr" >&2
     exit 1
 fi
-DATABASE_URL=$url "$tmp/load" 2>"$tmp/load.log" &
+pg_sql -c "CREATE DATABASE ${db}_report" >/dev/null
+REPORT_URL="${url/$db/${db}_report}" DATABASE_URL=$url "$tmp/load" 2>"$tmp/load.log" &
 pid=$!
 until serving; do
     if ! kill -0 "$pid" 2>/dev/null; then

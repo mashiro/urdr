@@ -7,7 +7,7 @@ work. Local experiments have not established increasing throughput with cell cou
 
 ## Product contract
 
-An application defines typed commands, events, views, and business transitions.
+An application defines typed commands, events, and business transitions.
 urdr owns durable execution, delivery, retries, routing, and operational progress.
 A single database is the default local deployment. Independent databases and
 application processes provide additional capacity and separate failure domains.
@@ -18,7 +18,7 @@ A **cell** is an independently operated application/database deployment. A
 Logical log shards inside a database are not cells. Domains (orders, inventory,
 payments) describe business ownership; each domain can have multiple cells.
 
-Commands and inline views commit atomically inside one cell. NewCommand2 and
+Commands commit atomically inside one cell. NewCommand2 and
 Unique have that same boundary. Cross-cell commands must fail before writes if
 an atomic operation spans cells; they must never silently become partial writes.
 Cross-cell business processes use explicit events and compensating commands.
@@ -26,7 +26,7 @@ Cross-cell business processes use explicit events and compensating commands.
 ## Application experience
 
 1. Define commands, events, query contracts, and partition keys in proto.
-2. Write deterministic state transitions and typed views in Go.
+2. Write deterministic state transitions and typed observers in Go.
 3. Define an order process: request reservation, request payment, confirm order;
    on rejection, release reservation or refund payment as appropriate.
 4. Start with one local PostgreSQL deployment. Configure additional cell endpoints
@@ -42,7 +42,7 @@ must be reconciled and refunded when the order is already canceled.
 ## Storage and delivery guarantees
 
 - PostgreSQL transactions remain authoritative within a cell. Events, outcomes,
-  and inline views commit together. Persisted events trigger outgoing work; each
+  and unique claims commit together. Persisted events trigger outgoing work; each
   remote request carries a command identity of its event, and its destination binds
   the identity to the request's payload. A reactor records a request, and its
   response, when its reaction does not finish. Retrying after a lost response reuses
@@ -77,7 +77,7 @@ other events on the same source reactor shard.
 
 Moving existing data requires a persisted migration state machine: prepare,
 copy, catch up, fence source writes, cut over ownership, verify, and retire the
-old copy. Outcomes, timers, pending deliveries, views, and cursors are part of
+old copy. Outcomes, timers, pending deliveries, application read models, and cursors are part of
 migration, not just events. Initial support may require a bounded write pause;
 zero-downtime migration is not implied. Until this exists, only explicit static
 placement of new partitions is supported and advertised.
@@ -91,7 +91,7 @@ queries to every cell. Global uniqueness requires an explicit owning domain.
 
 1. Restore PostgreSQL as the standard adapter with the complete store contract,
    generated starter, admin tools, Docker lifecycle, and all existing tests.
-   Preserve sharded contiguous logs and atomic projection checkpoints.
+   Preserve sharded contiguous logs and durable reactor checkpoints.
 2. Introduce source-scoped identities and tokens, explicit named command effects,
    typed remote command execution, and deterministic tests for lost responses,
    concurrent duplicates, and rejected commands.
@@ -115,13 +115,13 @@ implementation status explicit; do not describe this plan as shipped features.
 
 ## Read-model placement
 
-Inline views share the event database and commit with the command. External
+Applications choose storage for their asynchronous indexes. Their
 read models may use a different PostgreSQL database, Redis, or a search engine
 through application handlers registered with `Observe` or through subscribers.
 Each cell delivers independently. A shared read model must distinguish
 sources, even when shard and sequence numbers coincide. Replay each source
 separately. A hot key still runs on its owning shard. A failed handler
 delays that shard, and a shared destination can bottleneck many cells. They are asynchronous and require idempotent
-updates and durable source checkpoints. The built-in background `View` still
-uses the event database. Cross-database freshness barriers and aggregated
-operational UI are not implemented.
+updates and durable source checkpoints. When adding capacity, migrate
+receipts with the index or replay retained events into a new target,
+catch it up and switch reads. A token waits on one source only.

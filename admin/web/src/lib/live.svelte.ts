@@ -126,7 +126,7 @@ export function reactorOf(p: Progress): string {
 	return i < 0 ? p.name : p.name.slice(0, i);
 }
 
-// done is how much of the events a projection or reactor passed, in percent:
+// done is how much of the events a reactor passed, in percent:
 // its total events passed against those passed and behind.
 export function done(p: Progress): number {
 	const all = p.totalEvents + p.behind;
@@ -136,12 +136,12 @@ export function done(p: Progress): number {
 
 // Health is how the application's background work is: "ok" when all of it
 // runs, "warn" when some retries or a scheduled command is overdue, "bad"
-// when a projection stopped.
+// when a reactor stopped.
 export type Health = 'ok' | 'warn' | 'bad' | 'unknown';
 
 export function healthOf(status: GetStatusResponse | undefined): Health {
 	if (!status) return 'unknown';
-	const all = [...status.projections, ...status.reactors];
+	const all = status.reactors;
 	if (all.some((p) => p.stopped)) return 'bad';
 	if (all.some((p) => p.error) || status.overdue > 0) return 'warn';
 	return 'ok';

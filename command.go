@@ -40,7 +40,7 @@ type Command[S any, C proto.Message] struct {
 	kept         []keptStream
 	load         func(ctx context.Context, cmd C) (any, error)
 	decide       func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error)
-	buildInline  func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent, next S) ([]store.UniqueOp, []store.ViewMutation, error)
+	buildUniques func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent) ([]store.UniqueOp, error)
 	snapshot     func(refs []store.StreamRef, before, after []uint64, state S) []store.SnapshotWrite
 }
 
@@ -153,8 +153,8 @@ func NewCommandWith[S State[S, E], E, C proto.Message, I any](stream *Stream[S, 
 			out, state, err := apply(stream, state, events)
 			return [][]store.NewEvent{out}, state, err
 		},
-		func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent, next S) ([]store.UniqueOp, []store.ViewMutation, error) {
-			return stream.buildInlineOps(streams[0], versions[0], events[0], next)
+		func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent) ([]store.UniqueOp, error) {
+			return stream.uniqueOps(streams[0], versions[0], events[0])
 		},
 		func(refs []store.StreamRef, before, after []uint64, state S) []store.SnapshotWrite {
 			return stream.snapshot(refs[0], before[0], after[0], state)
@@ -212,7 +212,7 @@ func newCommand[S any, C proto.Message](
 	fold func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (S, []uint64, bool, error),
 	load func(ctx context.Context, cmd C) (any, error),
 	decide func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error),
-	buildInline func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent, next S) ([]store.UniqueOp, []store.ViewMutation, error),
+	buildUniques func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent) ([]store.UniqueOp, error),
 	snapshot func(refs []store.StreamRef, before, after []uint64, state S) []store.SnapshotWrite,
 ) *Command[S, C] {
 	var zero C
@@ -223,18 +223,18 @@ func newCommand[S any, C proto.Message](
 		opt(&o)
 	}
 	c := &Command[S, C]{
-		app:         app,
-		name:        string(msg.Descriptor().FullName()),
-		newID:       o.newID,
-		expected:    o.expected,
-		authorize:   o.authorize,
-		streams:     streams,
-		fold:        fold,
-		kept:        kept,
-		load:        load,
-		decide:      decide,
-		buildInline: buildInline,
-		snapshot:    snapshot,
+		app:          app,
+		name:         string(msg.Descriptor().FullName()),
+		newID:        o.newID,
+		expected:     o.expected,
+		authorize:    o.authorize,
+		streams:      streams,
+		fold:         fold,
+		kept:         kept,
+		load:         load,
+		decide:       decide,
+		buildUniques: buildUniques,
+		snapshot:     snapshot,
 	}
 	if o.commandID != nil {
 		c.commandID = o.commandID
@@ -284,7 +284,7 @@ func (c *Command[S, C]) Execute(ctx context.Context, cmd C) (Result[S], error) {
 }
 
 // ExecuteWith runs the command and also runs also inside the appending
-// PostgreSQL transaction after inline views and projections.
+// PostgreSQL transaction after appending the events.
 func (c *Command[S, C]) ExecuteWith(ctx context.Context, cmd C, also func(ctx context.Context, tx store.Tx, res Result[S]) error) (Result[S], error) {
 	var key string
 	if c.commandID != nil {
@@ -375,12 +375,8 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		expected = c.expected(cmd)
 	}
 	var in any
-	var inlineFn func(context.Context, store.Tx, []store.Record) error
 	// snapshots is what the last append was to store with its events.
 	var snapshots []store.SnapshotWrite
-	if c.app.hasInlineCallbacks(refs) {
-		inlineFn = c.app.applyInline
-	}
 	requestHash, err := c.requestHash(cmd, key)
 	if err != nil {
 		return Result[S]{}, err
@@ -414,13 +410,12 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		Decide: func(ctx context.Context, state S) ([][]store.NewEvent, S, error) {
 			return c.decide(ctx, state, cmd, in)
 		},
-		BuildInline: c.buildInline,
+		BuildUniques: c.buildUniques,
 		Snapshots: func(refs []store.StreamRef, before, after []uint64, next S) []store.SnapshotWrite {
 			snapshots = c.snapshot(refs, before, after, next)
 			return snapshots
 		},
-		Inline: inlineFn,
-		Also:   c.also(also),
+		Also: c.also(also),
 	})
 	observation.replayed, observation.stale = res.Replayed, res.Stale
 	if err != nil {

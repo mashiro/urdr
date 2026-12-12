@@ -1,7 +1,7 @@
 // Command urdr operates a running urdr application through its
 // AdminService (urdr.AdminServer): it shows how far the background
-// projections and reactors are, rebuilds and resumes projections, pauses
-// and resumes reactors, skips the events projections and reactors fail
+// reactors are, pauses
+// and resumes reactors, skips the events reactors fail
 // on, lists and retries skipped events, lists the requests made, lists
 // and cancels scheduled commands, reads streams, events and a stream's
 // state, and watches the events
@@ -17,14 +17,13 @@
 //
 // The commands are:
 //
-//	status                          how far each background projection and reactor is
-//	rebuild <projection>            empties a projection's tables and applies every event again
+//	status                          how far each reactor is
 //	pause <reactor>                 pauses a reactor in every process, until it is resumed: its events wait
-//	resume <name>                   restarts a background projection that stopped on an event, or resumes a paused reactor
-//	skip <name>                     gives up on the event a background view, projection or reactor fails on (at --event, if given), and goes on after it
-//	skipped <name>                  lists the events a background projection or reactor gave up on
+//	resume <name>                   resumes a paused reactor
+//	skip <name>                     gives up on the event a reactor fails on (at --event, if given), and goes on after it
+//	skipped <name>                  lists the events a reactor gave up on
 //	retry <name> <event-key>        applies, or reacts to, a skipped event again
-//	requests [name]                 lists the requests rebuild and retry made, and the pauses, resumes, skips and unschedules, newest first, before --before (an id), at most --limit
+//	requests [name]                 lists operator requests, newest first, before --before (an id), at most --limit
 //	scheduled [command]             lists the commands scheduled to run later (of the command message's full name, if given), the soonest first, at most --limit
 //	unschedule <key>                deletes a scheduled command, by the key scheduled lists, so that it never runs
 //	read <stream-type> <stream-id>  a page of a stream's events, after --after and before --before (versions), at most --limit; --newest first
@@ -34,8 +33,7 @@
 //	proto <dir>                     writes urdr's protos (urdr/v1) and protovalidate's (buf/validate) into dir, for the application's buf workspace
 //	new <dir>                       starts an application in a new directory: a module (--module, the directory's name by default) with a service of tasks, its buf workspace and urdr's protos
 //
-// rebuild and retry request the work of a process running the projection
-// or reactor and wait until it finished, or with --no-wait print the
+// retry requests work from a reactor and waits for completion, or prints the
 // request's id.
 //
 // The global options are:
@@ -122,27 +120,23 @@ func (c *cli) command() *ucli.Command {
 				Usage: "give up on the command after this `duration`; 0 (or less) never; watch runs until interrupted"},
 		},
 		Commands: []*ucli.Command{
-			{Name: "status", Usage: "how far each background projection and reactor is", Action: c.status},
-			{
-				Name: "rebuild", Usage: "empties a projection's tables and applies every event again", Arguments: args("projection"), Action: c.rebuild,
-				Flags: []ucli.Flag{noWait()},
-			},
+			{Name: "status", Usage: "how far each reactor is", Action: c.status},
 			{Name: "pause", Usage: "pauses a reactor in every process, until it is resumed: its events wait", Arguments: args("reactor"), Action: c.pause},
-			{Name: "resume", Usage: "restarts a background projection that stopped on an event, or resumes a paused reactor", Arguments: args("name"), Action: c.resume},
+			{Name: "resume", Usage: "resumes a paused reactor", Arguments: args("name"), Action: c.resume},
 			{
-				Name: "skip", Usage: "gives up on the event a background view, projection or reactor fails on, and goes on after it", Arguments: args("name"), Action: c.skip,
+				Name: "skip", Usage: "gives up on the event a reactor fails on, and goes on after it", Arguments: args("name"), Action: c.skip,
 				Flags: []ucli.Flag{
 					&ucli.StringFlag{Name: "event", Usage: "skip only if it fails on this `event-key` (shard:seq), as status shows it (FAILING)"},
 				},
 			},
-			{Name: "skipped", Usage: "lists the events a background projection or reactor gave up on", Arguments: args("name"), Action: c.skipped},
+			{Name: "skipped", Usage: "lists the events a reactor gave up on", Arguments: args("name"), Action: c.skipped},
 			{
 				Name: "retry", Usage: "applies, or reacts to, a skipped event again", Action: c.retry,
 				Arguments: args("name", "event-key"),
 				Flags:     []ucli.Flag{noWait()},
 			},
 			{
-				Name: "requests", Usage: "lists the requests rebuild and retry made, and the pauses, resumes, skips and unschedules, newest first", Action: c.requests,
+				Name: "requests", Usage: "lists operator requests, newest first", Action: c.requests,
 				Arguments: []ucli.Argument{&ucli.StringArg{Name: "name"}},
 				Flags: []ucli.Flag{
 					&ucli.Uint64Flag{Name: "before", Usage: "list the requests made before the one with this `id`"},
@@ -213,8 +207,8 @@ func (c *cli) command() *ucli.Command {
 	}
 }
 
-// noWait returns the flag that makes rebuild and retry print the
-// request's id rather than wait for a process running the projection or
+// noWait returns the flag that makes retry print the
+// request ID without waiting for the
 // reactor to finish it.
 func noWait() ucli.Flag {
 	return &ucli.BoolFlag{Name: "no-wait", Usage: "print the request's id rather than wait until it finished"}

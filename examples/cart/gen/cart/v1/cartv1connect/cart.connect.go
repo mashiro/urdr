@@ -108,12 +108,11 @@ type CartServiceClient interface {
 	RemoveItem(context.Context, *v1.RemoveItemRequest) (*v1.RemoveItemResponse, error)
 	// Reads the cart's state: current once a command on it returned.
 	GetCart(context.Context, *v1.GetCartRequest) (*v1.GetCartResponse, error)
-	// Reads one cart's item count from its inline summary.
+	// Reads one cart's item count from current state.
 	GetTotals(context.Context, *v1.GetTotalsRequest) (*v1.GetTotalsResponse, error)
 	// Counts units of a SKU across carts, optionally waiting for a command.
 	GetSkuTotals(context.Context, *v1.GetSkuTotalsRequest) (*v1.GetSkuTotalsResponse, error)
-	// Lists the carts holding items, a page at a time, from the inline stream
-	// view.
+	// Lists the carts holding items, a page at a time, in cart ID order.
 	ListCarts(context.Context, *v1.ListCartsRequest) (*v1.ListCartsResponse, error)
 	// Reads summaries by ID in one batch. Missing or empty carts are omitted.
 	GetCarts(context.Context, *v1.GetCartsRequest) (*v1.GetCartsResponse, error)
@@ -132,12 +131,11 @@ type CartServiceHandler interface {
 	RemoveItem(context.Context, *v1.RemoveItemRequest) (*v1.RemoveItemResponse, error)
 	// Reads the cart's state: current once a command on it returned.
 	GetCart(context.Context, *v1.GetCartRequest) (*v1.GetCartResponse, error)
-	// Reads one cart's item count from its inline summary.
+	// Reads one cart's item count from current state.
 	GetTotals(context.Context, *v1.GetTotalsRequest) (*v1.GetTotalsResponse, error)
 	// Counts units of a SKU across carts, optionally waiting for a command.
 	GetSkuTotals(context.Context, *v1.GetSkuTotalsRequest) (*v1.GetSkuTotalsResponse, error)
-	// Lists the carts holding items, a page at a time, from the inline stream
-	// view.
+	// Lists the carts holding items, a page at a time, in cart ID order.
 	ListCarts(context.Context, *v1.ListCartsRequest) (*v1.ListCartsResponse, error)
 	// Reads summaries by ID in one batch. Missing or empty carts are omitted.
 	GetCarts(context.Context, *v1.GetCartsRequest) (*v1.GetCartsResponse, error)

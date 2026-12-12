@@ -141,7 +141,7 @@ func readLoadLog(t *testing.T, path string) []*sentCommand {
 // The application is killed again and again while it runs commands,
 // reactions and timers, then run once more with every command sent again
 // by its id, as a client retrying would. Every command has run once, as
-// its client was told if it was; the inline projection matches the
+// its client was told if it was; the transaction callback matches the
 // events; every deposit was reacted to, with its mail sent at least once
 // under its idempotency key and its command sent once; nothing failed.
 func TestCrashesUnderLoad(t *testing.T) {
@@ -261,7 +261,7 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 		t.Errorf("%d steps are recorded once every reaction succeeded, want none", n)
 	}
 
-	// The inline projection matches the events, and every deposit on the
+	// The transaction callback matches the events, and every deposit on the
 	// load's accounts was copied once and mailed, in a step too.
 	receipts := map[string]bool{}
 	for _, m := range mails(t, c.mails) {
@@ -306,7 +306,7 @@ func crashesUnderLoad(t *testing.T, c *crashed, rounds int) {
 			t.Fatal(err)
 		}
 		if got := c.balance(t, id); got != state.Balance {
-			t.Errorf("%s: the inline projection has %d, the events make %d", id, got, state.Balance)
+			t.Errorf("%s: the transaction callback has %d, the events make %d", id, got, state.Balance)
 		}
 	}
 	if copied != deposited {

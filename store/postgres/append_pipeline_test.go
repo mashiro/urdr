@@ -48,206 +48,6 @@ func (c *appendCalls) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatch
 }
 func (*appendCalls) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-func TestAppendWithViewsBoundsDatabaseCallsAndRollsBack(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	s, calls := tracedStore(t)
-	if _, err := s.EnsureViews(ctx, []store.ViewSpec{{Name: "summary", Version: 1}}); err != nil {
-		t.Fatal(err)
-	}
-	a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "1"}, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}, Views: []store.ViewMutation{{View: "summary", Version: 1, Upserts: []store.ViewRow{{Key: "1", Data: []byte("first")}}}}}
-	calls.calls.Store(0)
-	records, err := s.Append(ctx, a, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := calls.calls.Load(); got > 1 {
-		t.Errorf("append with a view used %d database calls, want at most 1 batch including BEGIN and COMMIT", got)
-	}
-	first := records[0]
-	a.Views[0].Upserts[0].Data = []byte("stale")
-	calls.calls.Store(0)
-	if _, err := s.Append(ctx, a, nil); !errors.Is(err, store.ErrVersionConflict) {
-		t.Fatalf("stale append: %v", err)
-	}
-	// The batch has no BEGIN: PostgreSQL rolls back what a statement of it
-	// fails, and no ROLLBACK follows.
-	if got := calls.calls.Load(); got != 1 {
-		t.Errorf("a refused append used %d database calls, want its 1 batch", got)
-	}
-	data, ok, err := s.GetView(ctx, "summary", 1, "1")
-	if err != nil || !ok || string(data) != "first" {
-		t.Fatalf("view after conflict = %q, %v, %v", data, ok, err)
-	}
-	a.Writes[0].Expected = 1
-	a.Views[0].View = "missing"
-	if _, err := s.Append(ctx, a, nil); err == nil {
-		t.Fatal("missing view must abort append")
-	}
-	a.Views[0].View = "summary"
-	a.Writes[0].Events = append(a.Writes[0].Events, store.NewEvent{Case: "added", Data: []byte("second")})
-	a.Views[0].Upserts[0].Data = []byte("latest")
-	records, err = s.Append(ctx, a, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(records) != 2 || records[0].Seq != first.Seq+1 || records[1].Version != 3 {
-		t.Fatalf("records after rollback: %+v", records)
-	}
-	data, ok, err = s.GetView(ctx, "summary", 1, "1")
-	if err != nil || !ok || string(data) != "latest" {
-		t.Fatalf("view after append = %q, %v, %v", data, ok, err)
-	}
-	a.Writes[0].Expected = 3
-	a.Writes[0].Events = a.Writes[0].Events[:1]
-	a.Outcome = &store.Outcome{Key: "deduplicated", Streams: []store.StreamVersion{{Stream: a.Writes[0].Stream, Version: 4}}}
-	calls.calls.Store(0)
-	if _, err := s.Append(ctx, a, nil); err != nil {
-		t.Fatal(err)
-	}
-	if got := calls.calls.Load(); got > 3 {
-		t.Errorf("deduplicated append used %d database calls, want at most 3", got)
-	}
-	if _, err := s.Append(ctx, a, nil); !errors.Is(err, store.ErrDuplicateCommand) {
-		t.Fatalf("repeated command: %v", err)
-	}
-
-}
-
-func TestAdvanceShardBoundsDatabaseCallsAndRollsBack(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	s, calls := tracedStore(t)
-	recs, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "1"}, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fail := errors.New("apply failed")
-	if n, err := s.AdvanceShard(ctx, "totals", recs[0].Shard, 10, false, func(context.Context, store.Tx, []store.Record, *store.ProjectionVersion) error { return fail }); n != 0 || !errors.Is(err, fail) {
-		t.Fatalf("failed advance = %d, %v", n, err)
-	}
-	calls.calls.Store(0)
-	n, err := s.AdvanceShard(ctx, "totals", recs[0].Shard, 10, false, func(_ context.Context, _ store.Tx, got []store.Record, _ *store.ProjectionVersion) error {
-		if len(got) != 1 || got[0].Seq != recs[0].Seq {
-			t.Fatalf("records after rollback = %+v", got)
-		}
-		return nil
-	})
-	if err != nil || n != 1 {
-		t.Fatalf("advance = %d, %v", n, err)
-	}
-	if got := calls.calls.Load(); got > 4 {
-		t.Errorf("advance used %d database calls, want at most 4 excluding application writes", got)
-	}
-	n, err = s.AdvanceShard(ctx, "totals", recs[0].Shard, 10, false, func(context.Context, store.Tx, []store.Record, *store.ProjectionVersion) error {
-		t.Fatal("already applied")
-		return nil
-	})
-	if err != nil || n != 0 {
-		t.Fatalf("empty advance = %d, %v", n, err)
-	}
-	// A mixed batch must use each shard's own checkpoint: the first is caught
-	// up, while the second has no checkpoint yet.
-	more, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "2"}, Events: []store.NewEvent{{Case: "added", Data: []byte("second")}}}}}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if more[0].Shard == recs[0].Shard {
-		t.Fatal("test streams must use different shards")
-	}
-	shards := []int16{more[0].Shard, recs[0].Shard}
-	calls.calls.Store(0)
-	calls.statements.Store(0)
-	n, _, err = s.AdvanceShards(ctx, "totals", shards, 10, false, func(_ context.Context, _ store.Tx, got []store.Record, _ *store.ProjectionVersion) error {
-		if len(got) != 1 || got[0].Key() != more[0].Key() {
-			t.Fatalf("mixed checkpoints replayed or skipped records: %+v", got)
-		}
-		return nil
-	})
-	if err != nil || n != 1 {
-		t.Fatalf("batch advance=%d,%v", n, err)
-	}
-	if got := calls.calls.Load(); got > 4 {
-		t.Errorf("batch advance used %d database calls, want at most 4 excluding application writes", got)
-	}
-	// The four of the round and the transaction's setting, sent with BEGIN.
-	if got := calls.statements.Load(); got > 5 {
-		t.Errorf("batch advance used %d SQL statements, want at most 5 excluding application writes", got)
-	}
-	n, _, err = s.AdvanceShards(ctx, "totals", shards, 10, false, func(context.Context, store.Tx, []store.Record, *store.ProjectionVersion) error {
-		t.Fatal("batch replayed committed events")
-		return nil
-	})
-	if err != nil || n != 0 {
-		t.Fatalf("empty batch advance=%d,%v", n, err)
-	}
-}
-
-func TestAppendViewMutationsRemainAtomicAndOrdered(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	s := postgres.New(postgrestest.Pool(t))
-	if err := s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	indexes := []store.ViewIndex{{Name: "name", Kind: store.IndexString}, {Name: "count", Kind: store.IndexInt64}, {Name: "active", Kind: store.IndexBool}, {Name: "at", Kind: store.IndexTime}}
-	for _, name := range []string{"a", "b"} {
-		if _, err := s.EnsureViews(ctx, []store.ViewSpec{{Name: name, Version: 1, Indexes: indexes}}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	row := func(value string) store.ViewRow {
-		return store.ViewRow{Key: "key", Data: []byte(value), Indexes: map[string]any{"name": value, "count": int64(42), "active": true}}
-	}
-	a := store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "1"}, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}, Views: []store.ViewMutation{
-		{View: "a", Version: 1, Indexes: indexes, Upserts: []store.ViewRow{row("first")}},
-		{View: "b", Version: 1, Indexes: indexes, Upserts: []store.ViewRow{row("other")}},
-	}}
-	if _, err := s.Append(ctx, a, nil); err != nil {
-		t.Fatal(err)
-	}
-	a.Views = []store.ViewMutation{{View: "a", Version: 1, Deletes: []string{"key"}}}
-	if _, err := s.Append(ctx, a, nil); !errors.Is(err, store.ErrVersionConflict) {
-		t.Fatalf("stale delete = %v", err)
-	}
-	if data, ok, err := s.GetView(ctx, "a", 1, "key"); err != nil || !ok || string(data) != "first" {
-		t.Fatalf("conflicted delete = %q, %v, %v", data, ok, err)
-	}
-	a.Writes[0].Expected = 1
-	if _, err := s.Append(ctx, a, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok, err := s.GetView(ctx, "a", 1, "key"); err != nil || ok {
-		t.Fatalf("delete = %v, %v", ok, err)
-	}
-	a.Writes[0].Expected = 2
-	a.Views = []store.ViewMutation{
-		{View: "a", Version: 1, Indexes: indexes, Upserts: []store.ViewRow{row("intermediate")}},
-		{View: "a", Version: 1, Indexes: indexes, Upserts: []store.ViewRow{row("last")}},
-	}
-	if _, err := s.Append(ctx, a, nil); err != nil {
-		t.Fatal(err)
-	}
-	if data, ok, err := s.GetView(ctx, "a", 1, "key"); err != nil || !ok || string(data) != "last" {
-		t.Fatalf("ordered mutations = %q, %v, %v", data, ok, err)
-	}
-	rows, err := s.ListView(ctx, store.ViewQuery{View: "a", Version: 1, Index: "count", MinOp: store.OpEq, MinVal: int64(42)})
-	if err != nil || len(rows) != 1 {
-		t.Fatalf("indexed rows = %+v, %v", rows, err)
-	}
-	if err := s.Delete(ctx, a.Writes[0].Stream, nil); err != nil {
-		t.Fatal(err)
-	}
-	a.Writes[0].Expected = 3
-	a.Views = []store.ViewMutation{{View: "b", Version: 1, Deletes: []string{"key"}}}
-	if _, err := s.Append(ctx, a, nil); !errors.Is(err, store.ErrDeleted) {
-		t.Fatalf("deleted stream = %v", err)
-	}
-	if data, ok, err := s.GetView(ctx, "b", 1, "key"); err != nil || !ok || string(data) != "other" {
-		t.Fatalf("view after deleted stream append = %q, %v, %v", data, ok, err)
-	}
-}
-
 func TestAppendBatchReusesConnectionAfterRollback(t *testing.T) {
 	for _, retryable := range []bool{true, false} {
 		t.Run(fmt.Sprintf("retryable=%v", retryable), func(t *testing.T) {
@@ -438,153 +238,6 @@ func TestCommandClaimRollsBackWithInlineFailure(t *testing.T) {
 	}
 }
 
-func TestProjectionDoesNotPredicateLockOtherCheckpoints(t *testing.T) {
-	for _, multi := range []bool{false, true} {
-		t.Run(fmt.Sprint(multi), func(t *testing.T) {
-			t.Parallel()
-			ctx := t.Context()
-			cfg := postgrestest.Pool(t).Config()
-			cfg.ConnConfig.RuntimeParams["enable_indexscan"] = "off"
-			cfg.ConnConfig.RuntimeParams["enable_bitmapscan"] = "off"
-			pool, err := pgxpool.NewWithConfig(ctx, cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer pool.Close()
-			s := postgres.New(pool)
-			if err := s.Migrate(ctx, nil); err != nil {
-				t.Fatal(err)
-			}
-			first := store.StreamRef{Type: "cart", ID: "first"}
-			second := store.StreamRef{Type: "cart", ID: "second"}
-			for store.Shard(first, s.Shards()) == store.Shard(second, s.Shards()) {
-				second.ID += "x"
-			}
-			var shards []int16
-			for _, ref := range []store.StreamRef{first, second} {
-				records, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}}, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				shards = append(shards, records[0].Shard)
-			}
-			apply := func(ctx context.Context, tx store.Tx, _ []store.Record, _ *store.ProjectionVersion) error {
-				var wide bool
-				err := postgres.Tx(tx).QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND mode='SIReadLock' AND locktype='relation' AND relation='urdr_followers'::regclass)`).Scan(&wide)
-				if wide {
-					t.Error("projection predicate locks unrelated checkpoints")
-				}
-				return err
-			}
-			var n int
-			if multi {
-				n, _, err = s.AdvanceShards(ctx, "totals", shards, 10, false, apply)
-			} else {
-				n, err = s.AdvanceShard(ctx, "totals", shards[0], 10, false, apply)
-			}
-			want := 1
-			if multi {
-				want = 2
-			}
-			if err != nil || n != want {
-				t.Fatalf("advance=%d,%v want %d", n, err, want)
-			}
-		})
-	}
-}
-
-func TestAdvanceShardRejectsUnknownShardWithoutCreatingCheckpoint(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	pool := postgrestest.Pool(t)
-	s := postgres.New(pool)
-	if err := s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	for _, sh := range []int16{-1, int16(s.Shards())} {
-		_, err := s.AdvanceShard(ctx, "unknown", sh, 1, false, func(context.Context, store.Tx, []store.Record, *store.ProjectionVersion) error {
-			t.Error("callback on unknown shard")
-			return nil
-		})
-		if !errors.Is(err, store.ErrUnknownPosition) {
-			t.Fatalf("invalid shard %d: %v", sh, err)
-		}
-	}
-	var count int
-	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM urdr_followers WHERE name='unknown'`).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("invalid checkpoint count=%d err=%v", count, err)
-	}
-}
-
-// An existing checkpoint keeps its row version until the projection advances it.
-func TestProjectionClaimsWithoutUpdating(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	s := postgrestest.Open(t)
-	if err := s.Seed(ctx, map[string]bool{"one": false, "many": false}); err != nil {
-		t.Fatal(err)
-	}
-	records, err := s.Append(ctx, keyedAppend("cart", 0, "create", "created"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	shard := records[0].Shard
-	apply := func(ctx context.Context, tx store.Tx, _ []store.Record, _ *store.ProjectionVersion) error {
-		var updates int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM urdr_followers
-			WHERE xmin = pg_current_xact_id()::xid`).Scan(&updates); err != nil {
-			return err
-		}
-		if updates != 0 {
-			t.Errorf("claim rewrote %d checkpoints before apply", updates)
-		}
-		return nil
-	}
-	if n, err := s.AdvanceShard(ctx, "one", shard, 10, false, apply); err != nil || n != 1 {
-		t.Fatalf("advance = %d, %v", n, err)
-	}
-	if n, _, err := s.AdvanceShards(ctx, "many", []int16{shard, shard ^ 1}, 10, false, apply); err != nil || n != 1 {
-		t.Fatalf("multi-shard advance = %d, %v", n, err)
-	}
-}
-
-func TestEmptyProjectionDoesNotRewriteCheckpoints(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	pool := postgrestest.Pool(t)
-	s := postgres.New(pool)
-	if err := s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `INSERT INTO urdr_followers (name,shard,seq) VALUES ('empty',0,0)`); err != nil {
-		t.Fatal(err)
-	}
-	var before, after string
-	if err := pool.QueryRow(ctx, `SELECT xmin::text FROM urdr_followers WHERE name='empty' AND shard=0`).Scan(&before); err != nil {
-		t.Fatal(err)
-	}
-	apply := func(context.Context, store.Tx, []store.Record, *store.ProjectionVersion) error {
-		t.Error("empty projection invoked apply")
-		return nil
-	}
-	if n, err := s.AdvanceShard(ctx, "empty", 0, 10, false, apply); err != nil || n != 0 {
-		t.Fatalf("empty advance=%d,%v", n, err)
-	}
-	if n, more, err := s.AdvanceShards(ctx, "empty", []int16{0, 1}, 10, false, apply); err != nil || n != 0 || more {
-		t.Fatalf("empty multi advance=%d,%v", n, err)
-	}
-	if err := pool.QueryRow(ctx, `SELECT xmin::text FROM urdr_followers WHERE name='empty' AND shard=0`).Scan(&after); err != nil {
-		t.Fatal(err)
-	}
-	if before != after {
-		t.Errorf("empty advance rewrote checkpoint: xmin %s -> %s", before, after)
-	}
-	var count int
-	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM urdr_followers WHERE name='empty'`).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("empty advance created checkpoints: %d,%v", count, err)
-	}
-}
-
 func TestKeyedNewStreamDoesNotPredicateLockOtherStreams(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -653,16 +306,13 @@ func keyedAppend(id string, expected uint64, key string, cases ...string) store.
 }
 
 // A command with a command id sends its key claim, validation, sequence,
-// events, unique claims, views and outcome together. BEGIN and COMMIT travel
+// events, unique claims and outcome together. BEGIN and COMMIT travel
 // with them; with an inline callback BEGIN travels with them and COMMIT
 // follows the callback.
 func TestKeyedAppendBoundsDatabaseCalls(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	s, calls := tracedStore(t)
-	if _, err := s.EnsureViews(ctx, []store.ViewSpec{{Name: "summary", Version: 1}}); err != nil {
-		t.Fatal(err)
-	}
 	noSQL := func(context.Context, store.Tx, []store.Record) error { return nil }
 	steps := []struct {
 		name   string
@@ -677,15 +327,14 @@ func TestKeyedAppendBoundsDatabaseCalls(t *testing.T) {
 		{"no events", keyedAppend("1", 4, "k5"), nil, 0},
 		{"no events with an inline callback", keyedAppend("1", 4, "k6"), noSQL, 0},
 	}
-	withView := keyedAppend("1", 4, "k7", "added")
-	withView.Views = []store.ViewMutation{{View: "summary", Version: 1, Upserts: []store.ViewRow{{Key: "1", Data: []byte("v")}}}}
-	withView.Uniques = []store.UniqueOp{{Namespace: "sku", Stream: withView.Writes[0].Stream, Claim: []string{"a"}}}
+	withClaim := keyedAppend("1", 4, "k7", "added")
+	withClaim.Uniques = []store.UniqueOp{{Namespace: "sku", Stream: withClaim.Writes[0].Stream, Claim: []string{"a"}}}
 	steps = append(steps, struct {
 		name   string
 		a      store.Append
 		inline func(context.Context, store.Tx, []store.Record) error
 		events int
-	}{"views and unique claims", withView, nil, 1})
+	}{"unique claims", withClaim, nil, 1})
 	for _, step := range steps {
 		calls.calls.Store(0)
 		records, err := s.Append(ctx, step.a, step.inline)
@@ -728,9 +377,6 @@ func TestKeyedAppendBoundsDatabaseCalls(t *testing.T) {
 		if want := int(w.Expected) + step.events; stored != want {
 			t.Errorf("%s: stream is at version %d, want %d", step.name, stored, want)
 		}
-	}
-	if data, ok, err := s.GetView(ctx, "summary", 1, "1"); err != nil || !ok || string(data) != "v" {
-		t.Errorf("view = %q, %v, %v", data, ok, err)
 	}
 	if ref, ok, err := s.LookupUnique(ctx, "sku", "a"); err != nil || !ok || ref.ID != "1" {
 		t.Errorf("unique owner = %v, %v, %v", ref, ok, err)
@@ -801,32 +447,19 @@ func TestKeyedAppendReportsItsOwnRefusal(t *testing.T) {
 }
 
 // A stale command is refused from what it read. It must not queue behind the
-// writers of its shard, its view rows or the unique values it would claim for
+// writers of its shard, or the unique values it would claim for
 // locks it would only roll back.
 func TestStaleAppendWaitsForNoLock(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	s, _ := tracedStore(t)
-	if _, err := s.EnsureViews(ctx, []store.ViewSpec{{Name: "summary", Version: 1, Indexes: []store.ViewIndex{{Name: "count", Kind: store.IndexInt64}}}}); err != nil {
-		t.Fatal(err)
-	}
 	ref := store.StreamRef{Type: "cart", ID: "1"}
 	withWrites := func(a store.Append) store.Append {
-		a.Views = []store.ViewMutation{{View: "summary", Version: 1, Indexes: []store.ViewIndex{{Name: "count", Kind: store.IndexInt64}},
-			Deletes: []string{"old"},
-			Upserts: []store.ViewRow{{Key: "1", Data: []byte("v"), Indexes: map[string]any{"count": int64(1)}}, {Key: "2", Data: []byte("w")}}}}
 		a.Uniques = []store.UniqueOp{{Namespace: "sku", Stream: ref, Claim: []string{"a"}, Release: []string{"b"}}}
 		return a
 	}
 	if _, err := s.Append(ctx, withWrites(keyedAppend("1", 0, "k1", "added")), nil); err != nil {
 		t.Fatal(err)
-	}
-	if data, ok, err := s.GetView(ctx, "summary", 1, "2"); err != nil || !ok || string(data) != "w" {
-		t.Fatalf("view row = %q, %v, %v", data, ok, err)
-	}
-	rows, err := s.ListView(ctx, store.ViewQuery{View: "summary", Version: 1, Index: "count", Limit: 10})
-	if err != nil || len(rows) != 2 || rows[0].Key != "2" || rows[1].Key != "1" {
-		t.Fatalf("view rows by index = %+v, %v", rows, err)
 	}
 	writer, err := s.Pool().Begin(ctx)
 	if err != nil {
@@ -835,7 +468,6 @@ func TestStaleAppendWaitsForNoLock(t *testing.T) {
 	defer func() { _ = writer.Rollback(context.Background()) }()
 	for _, lock := range []string{
 		`UPDATE urdr_shards SET seq = seq`,
-		`UPDATE urdr_view_summary_v1 SET data = data`,
 		`UPDATE urdr_unique SET value = value`,
 		`INSERT INTO urdr_unique (namespace, value, stream_type, stream_id) VALUES ('sku', 'c', 'cart', 'other')`,
 	} {
@@ -870,7 +502,7 @@ func TestStaleAppendWaitsForNoLock(t *testing.T) {
 }
 
 // A refused command sent together with its COMMIT must leave nothing behind:
-// no key, no stream row, no event, no unique value, no view row.
+// no key, no stream row, no event, no unique value.
 func TestRefusedAppendCommitsNothing(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -885,13 +517,9 @@ func TestRefusedAppendCommitsNothing(t *testing.T) {
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.EnsureViews(ctx, []store.ViewSpec{{Name: "summary", Version: 1}}); err != nil {
-		t.Fatal(err)
-	}
 	writes := func(a store.Append, value string) store.Append {
 		ref := a.Writes[0].Stream
 		a.Uniques = []store.UniqueOp{{Namespace: "sku", Stream: ref, Claim: []string{value}}}
-		a.Views = []store.ViewMutation{{View: "summary", Version: 1, Upserts: []store.ViewRow{{Key: ref.ID, Data: []byte(value)}}}}
 		return a
 	}
 	// One connection runs every statement often enough to use generic plans.
@@ -941,14 +569,6 @@ func TestRefusedAppendCommitsNothing(t *testing.T) {
 		}
 		if n := count(`SELECT count(*) FROM urdr_unique WHERE value <> 'first'`); n != 0 {
 			t.Errorf("%s: %d unique values left", c.name, n)
-		}
-		if data, ok, err := s.GetView(ctx, "summary", 1, "1"); err != nil || !ok || string(data) != "first" {
-			t.Errorf("%s: view = %q, %v, %v", c.name, data, ok, err)
-		}
-		for _, id := range []string{"new", "gone"} {
-			if _, ok, err := s.GetView(ctx, "summary", 1, id); err != nil || ok {
-				t.Errorf("%s: view row %s = %v, %v", c.name, id, ok, err)
-			}
 		}
 	}
 	if _, err := s.Append(ctx, writes(keyedAppend("1", 8, "ok8", "added"), "first"), nil); err != nil {
@@ -1256,73 +876,6 @@ func TestInlineCallbackUsesTheWholeOfPgxTx(t *testing.T) {
 	}
 }
 
-// A background projection's round is two round trips: BEGIN with the read
-// of its events, and what the projection executes with the checkpoint and
-// COMMIT.
-func TestAdvanceSendsBeginWithItsRead(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	s, calls := tracedStore(t)
-	if _, err := s.Pool().Exec(ctx, `CREATE TABLE applied (round text, seq bigint)`); err != nil {
-		t.Fatal(err)
-	}
-	round := ""
-	apply := func(ctx context.Context, tx store.Tx, records []store.Record, _ *store.ProjectionVersion) error {
-		for _, r := range records {
-			if err := tx.Exec(ctx, `INSERT INTO applied VALUES ($1, $2)`, round, int64(r.Seq)); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	var shards []int16
-	for i := range 3 {
-		a := keyedAppend(fmt.Sprint(i), 0, "", "added")
-		a.Outcome = nil
-		records, err := s.Append(ctx, a, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		shards = append(shards, records[0].Shard)
-	}
-	for _, versioned := range []bool{false, true} {
-		name := fmt.Sprintf("one-%v", versioned)
-		round = name
-		calls.calls.Store(0)
-		if n, err := s.AdvanceShard(ctx, name, shards[0], 10, versioned, apply); err != nil || n == 0 {
-			t.Fatalf("AdvanceShard = %d, %v; want events applied", n, err)
-		}
-		if n := calls.calls.Load(); n != 2 {
-			t.Errorf("a round on one shard (versioned %v) used %d database calls, want 2", versioned, n)
-		}
-		name = fmt.Sprintf("many-%v", versioned)
-		round = name
-		calls.calls.Store(0)
-		if n, _, err := s.AdvanceShards(ctx, name, []int16{0, 1, 2, 3, shards[0], shards[1], shards[2]}, 100, versioned, apply); err != nil || n != 3 {
-			t.Fatalf("AdvanceShards = %d, %v; want 3 events applied", n, err)
-		}
-		if n := calls.calls.Load(); n != 2 {
-			t.Errorf("a round on several shards (versioned %v) used %d database calls, want 2", versioned, n)
-		}
-		var one, many int
-		if err := s.Pool().QueryRow(ctx, `SELECT count(*) FILTER (WHERE round LIKE 'one-%'), count(*) FILTER (WHERE round LIKE 'many-%') FROM applied WHERE round IN ($1, $2)`,
-			fmt.Sprintf("one-%v", versioned), name).Scan(&one, &many); err != nil || one == 0 || many != 3 {
-			t.Errorf("the rounds wrote %d and %d rows (%v), want some and 3", one, many, err)
-		}
-		// Nothing left to read: the batch and the rollback.
-		calls.calls.Store(0)
-		if n, err := s.AdvanceShard(ctx, name, shards[0], 10, versioned, apply); err != nil || n != 0 {
-			t.Fatalf("AdvanceShard with nothing to read = %d, %v; want 0", n, err)
-		}
-		if n := calls.calls.Load(); n != 2 {
-			t.Errorf("an empty round (versioned %v) used %d database calls, want 2", versioned, n)
-		}
-	}
-}
-
-// A reactor's round reads its position and its events in one round trip, and
-// records its progress in three: BEGIN with the position check, the progress
-// with its cleanup, and COMMIT.
 func TestReactShardBoundsDatabaseCalls(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1444,108 +997,5 @@ func TestACommandsClaimLeavesNoPredicateLockOnItsKeysIndex(t *testing.T) {
 		if _, err := s.Append(ctx, keyedAppend("1", uint64(i), fmt.Sprintf("k%d", i), "added"), inline); err != nil {
 			t.Fatal(err)
 		}
-	}
-}
-
-// What a background projection's round executes is sent with its checkpoint:
-// a statement that fails fails the round, which is run once more with each
-// statement sent as it is executed, so that the failure is its Exec's. The
-// round leaves nothing behind and its checkpoint where it was. A read
-// through the Tx sees what the round executed before it.
-// A background view's round reads its events, prefetches the rows it folds
-// into, and sends their writes with its checkpoint and COMMIT.
-func TestAViewsRoundIsThreeDatabaseCalls(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	s, calls := tracedStore(t)
-	if _, err := s.EnsureViews(ctx, []store.ViewSpec{{Name: "summary", Version: 1}}); err != nil {
-		t.Fatal(err)
-	}
-	a := keyedAppend("1", 0, "", "added", "added", "added")
-	a.Outcome = nil
-	records, err := s.Append(ctx, a, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	calls.calls.Store(0)
-	n, err := s.AdvanceShard(ctx, "summary", records[0].Shard, 10, false, func(ctx context.Context, tx store.Tx, records []store.Record, _ *store.ProjectionVersion) error {
-		if _, err := s.GetViewsTx(ctx, tx, "summary", 1, []string{"1"}); err != nil {
-			return err
-		}
-		for _, r := range records {
-			m := store.ViewMutation{View: "summary", Version: 1, Upserts: []store.ViewRow{{Key: r.Stream.ID, Data: r.Data}}}
-			if err := s.ApplyViewsTx(ctx, tx, []store.ViewMutation{m}); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil || n != 3 {
-		t.Fatalf("the round = %d, %v; want 3 events applied", n, err)
-	}
-	if got := calls.calls.Load(); got != 3 {
-		t.Errorf("a view's round used %d database calls, want 3", got)
-	}
-	if _, ok, err := s.GetView(ctx, "summary", 1, "1"); err != nil || !ok {
-		t.Fatalf("the view's row: %v, %v", ok, err)
-	}
-}
-
-func TestAProjectionRoundsStatementsAreSentWithItsCheckpoint(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	s, _ := tracedStore(t)
-	if _, err := s.Pool().Exec(ctx, `CREATE TABLE applied (seq bigint PRIMARY KEY)`); err != nil {
-		t.Fatal(err)
-	}
-	a := keyedAppend("1", 0, "", "added", "added")
-	a.Outcome = nil
-	records, err := s.Append(ctx, a, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	shard := records[0].Shard
-	var runs, failedIn int
-	twice := func(ctx context.Context, tx store.Tx, records []store.Record, _ *store.ProjectionVersion) error {
-		runs++
-		for i := range 2 {
-			if err := tx.Exec(ctx, `INSERT INTO applied VALUES ($1)`, int64(records[0].Seq)); err != nil {
-				failedIn = i + 1
-				return err
-			}
-		}
-		return nil
-	}
-	var violation *pgconn.PgError
-	if n, err := s.AdvanceShard(ctx, "p", shard, 10, false, twice); !errors.As(err, &violation) || violation.Code != "23505" || n != 0 {
-		t.Fatalf("a round with a failing statement = %d, %v; want a unique violation", n, err)
-	}
-	if runs != 2 || failedIn != 2 {
-		t.Fatalf("the round ran %d times and its Exec %d failed, want the second Exec of a second run", runs, failedIn)
-	}
-	var rows int
-	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM applied`).Scan(&rows); err != nil || rows != 0 {
-		t.Fatalf("the failed round left %d rows, %v", rows, err)
-	}
-	reads := func(ctx context.Context, tx store.Tx, records []store.Record, _ *store.ProjectionVersion) error {
-		for _, r := range records {
-			if err := tx.Exec(ctx, `INSERT INTO applied VALUES ($1)`, int64(r.Seq)); err != nil {
-				return err
-			}
-		}
-		var seen int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM applied`).Scan(&seen); err != nil {
-			return err
-		}
-		if seen != len(records) {
-			return fmt.Errorf("a read in the round saw %d of its %d rows", seen, len(records))
-		}
-		return nil
-	}
-	if n, err := s.AdvanceShard(ctx, "p", shard, 10, false, reads); err != nil || n != 2 {
-		t.Fatalf("the round again = %d, %v; want 2 events applied", n, err)
-	}
-	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM applied`).Scan(&rows); err != nil || rows != 2 {
-		t.Fatalf("the round left %d rows, %v; want 2", rows, err)
 	}
 }

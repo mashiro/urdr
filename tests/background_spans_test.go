@@ -76,51 +76,6 @@ func linksToTrace(s sdktrace.ReadOnlySpan, id trace.TraceID) bool {
 // isRoot reports whether the span has no parent.
 func isRoot(s sdktrace.ReadOnlySpan) bool { return !s.Parent().IsValid() }
 
-func TestABackgroundProjectionsRoundIsTraced(t *testing.T) {
-	t.Parallel()
-	tr := newTraced(t)
-	ledger := urdr.NewBackground(tr.app, "ledger")
-	urdr.On(ledger, tr.accounts, func(context.Context, store.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
-	tr.migrate(t)
-	urdrtest.Run(t, tr.app)
-	ctx, request := tr.tracer.Start(context.Background(), "request")
-	res, err := tr.deposit.Execute(ctx, depositReq("1", 5))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.End()
-	urdrtest.Settle(t, tr.app)
-
-	command := tr.span(t, "urdr.command urdrtest.v1.DepositRequest")
-	// The round that read the event: a trace of its own, linked to the
-	// command that appended it.
-	round := tr.spanWhere(t, "urdr.advance ledger", atEvent(res.Token))
-	if !isRoot(round) || round.SpanContext().TraceID() == request.SpanContext().TraceID() {
-		t.Error("the round is not a trace of its own")
-	}
-	if !linksTo(round, command.SpanContext()) {
-		t.Errorf("the round has the links %v, want one to the command that appended its event", round.Links())
-	}
-	if attr(round, "urdr.projection").AsString() != "ledger" || attr(round, "urdr.events").AsInt64() != 1 {
-		t.Errorf("the round's attributes = %v, want the projection and one event", round.Attributes())
-	}
-	// The event's span stays the command's child, and links to the round
-	// it was applied in.
-	project := tr.span(t, "urdr.project ledger")
-	if project.Parent().SpanID() != command.SpanContext().SpanID() {
-		t.Error("urdr.project is not a child of the command")
-	}
-	if !linksTo(project, round.SpanContext()) {
-		t.Errorf("urdr.project has the links %v, want one to its round", project.Links())
-	}
-	// A round of each projection that read events, and no other.
-	for _, s := range tr.named("urdr.advance ledger") {
-		if attr(s, "urdr.events").AsInt64() == 0 {
-			t.Error("a round that read no event left a span")
-		}
-	}
-}
-
 func TestAReactorsRoundIsTraced(t *testing.T) {
 	t.Parallel()
 	t.Run("own lease", func(t *testing.T) { reactorsRoundIsTraced(t, own) })
@@ -223,9 +178,9 @@ func notified(s sdktrace.ReadOnlySpan) []string {
 func TestANoticeIsAnEventOfTheWorkItWakes(t *testing.T) {
 	t.Parallel()
 	tr := newTraced(t)
-	ledger := urdr.NewBackground(tr.app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
-	urdr.On(ledger, tr.accounts, projectLedger)
-	tr.migrate(t)
+	ledger := urdr.NewReactor(tr.app, "ledger")
+	urdr.Observe(ledger, tr.accounts, ledgerWriter(tr.db))
+	tr.migrate(t, ledgerTable)
 	list := testv1.NewAccountServiceListLedgerQuery(ledger, listLedger(tr.db))
 	// Run inside a span, which is not the notices' parent.
 	running, process := tr.tracer.Start(t.Context(), "process")
@@ -234,7 +189,7 @@ func TestANoticeIsAnEventOfTheWorkItWakes(t *testing.T) {
 	ctx, request := tr.tracer.Start(awaitCtx(t), "request")
 	defer request.End()
 
-	// A notice wakes a query that waits for the projection, unless it
+	// A notice wakes a query that waits for the observer, unless it
 	// was quicker: commands go on until it was woken once.
 	woken := func(name string) func() bool {
 		return func() bool {
@@ -251,7 +206,7 @@ func TestANoticeIsAnEventOfTheWorkItWakes(t *testing.T) {
 			return false
 		}
 	}
-	eventually(t, "a notice wakes a query waiting for the projection", woken("urdr.await ledger"))
+	eventually(t, "a notice wakes a query waiting for the observer", woken("urdr.await ledger"))
 	for _, s := range tr.named("urdr.await ledger") {
 		for _, e := range s.Events() {
 			if e.Name != "urdr.notified" {
@@ -274,15 +229,15 @@ func TestWhatAPollFindsHasNoNotifiedSpan(t *testing.T) {
 	t.Parallel()
 	signal := &coordtest.LostSignal{}
 	tr := newTracedWith(t, func() (coord.Signal, coord.Leases) { return signal, nil }, nil)
-	ledger := urdr.NewBackground(tr.app, "ledger")
-	urdr.On(ledger, tr.accounts, func(context.Context, store.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
+	ledger := urdr.NewReactor(tr.app, "ledger")
+	urdr.Observe(ledger, tr.accounts, func(context.Context, urdr.Delivery[*testv1.AccountEvent]) error { return nil })
 	tr.migrate(t)
 	urdrtest.Run(t, tr.app)
 	res, err := tr.open.Execute(t.Context(), openReq("1", "a@example.com"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The projection read the event, and the notices went to the Signal.
+	// The observer read the event, and the notices went to the Signal.
 	tr.spanWhere(t, "urdr.advance ledger", atEvent(res.Token))
 	urdrtest.Settle(t, tr.app)
 	eventually(t, "notices were published to the Signal", func() bool {
@@ -293,12 +248,12 @@ func TestWhatAPollFindsHasNoNotifiedSpan(t *testing.T) {
 	}
 }
 
-func TestAwaitingAProjectionIsTracedInsideTheRequest(t *testing.T) {
+func TestAwaitingAnObserverIsTracedInsideTheRequest(t *testing.T) {
 	t.Parallel()
 	tr := newTraced(t)
-	ledger := urdr.NewBackground(tr.app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
-	urdr.On(ledger, tr.accounts, projectLedger)
-	tr.migrate(t)
+	ledger := urdr.NewReactor(tr.app, "ledger")
+	urdr.Observe(ledger, tr.accounts, ledgerWriter(tr.db))
+	tr.migrate(t, ledgerTable)
 	list := testv1.NewAccountServiceListLedgerQuery(ledger, listLedger(tr.db))
 	urdrtest.Run(t, tr.app)
 
@@ -316,22 +271,22 @@ func TestAwaitingAProjectionIsTracedInsideTheRequest(t *testing.T) {
 	if await.Parent().SpanID() != request.SpanContext().SpanID() {
 		t.Error("urdr.await is not a child of the request")
 	}
-	// It looked at the database, unless the projection's round told it.
-	if attr(await, "urdr.projection").AsString() != "ledger" || attr(await, "urdr.token").AsString() != res.Token ||
+	// It looked at the database, unless the observer's round told it.
+	if attr(await, "urdr.reactor").AsString() != "ledger" || attr(await, "urdr.token").AsString() != res.Token ||
 		attr(await, "urdr.polls").AsInt64() < 1 && !attr(await, "urdr.local").AsBool() {
-		t.Errorf("urdr.await's attributes = %v, want the projection, the token and at least one look", await.Attributes())
+		t.Errorf("urdr.await's attributes = %v, want the observer, the token and at least one look", await.Attributes())
 	}
 }
 
-// A query waiting for a projection while a round of it in the same
-// process applies the event learns from the round that the projection
+// A query waiting for an observer while a round of it in the same
+// process applies the event learns from the round that the observer
 // passed it, without looking at the database.
 func TestAwaitLearnsFromARoundInItsProcess(t *testing.T) {
 	t.Parallel()
 	tr := newTraced(t)
 	applying, release := make(chan struct{}, 1), make(chan struct{})
-	ledger := urdr.NewBackground(tr.app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
-	urdr.On(ledger, tr.accounts, func(ctx context.Context, tx store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+	ledger := urdr.NewReactor(tr.app, "ledger")
+	urdr.Observe(ledger, tr.accounts, func(ctx context.Context, e urdr.Delivery[*testv1.AccountEvent]) error {
 		select {
 		case applying <- struct{}{}:
 		default:
@@ -341,9 +296,9 @@ func TestAwaitLearnsFromARoundInItsProcess(t *testing.T) {
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		return projectLedger(ctx, tx, e)
+		return ledgerWriter(tr.db)(ctx, e)
 	})
-	tr.migrate(t)
+	tr.migrate(t, ledgerTable)
 	list := testv1.NewAccountServiceListLedgerQuery(ledger, listLedger(tr.db))
 	urdrtest.Run(t, tr.app)
 
@@ -359,7 +314,7 @@ func TestAwaitLearnsFromARoundInItsProcess(t *testing.T) {
 		_, err := list(awaitCtx(t), listLedgerReq("1", res.Token, "", 0))
 		listed <- err
 	}()
-	eventually(t, "the query waits for the projection", func() bool {
+	eventually(t, "the query waits for the observer", func() bool {
 		return slices.ContainsFunc(tr.spans.Started(), func(s sdktrace.ReadWriteSpan) bool { return s.Name() == "urdr.await ledger" })
 	})
 	close(release)
@@ -420,12 +375,11 @@ func TestARoundWithNothingToReadLeavesNoSpan(t *testing.T) {
 	s := tr.another()
 	s.Trace(tr.tp)
 	ctx := t.Context()
-	apply := func(context.Context, store.Tx, []store.Record, *store.ProjectionVersion) error { return nil }
 	react := func(_ context.Context, records []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
 		return len(records), nil, nil
 	}
 	// Nothing stored: neither round has anything to read.
-	if _, err := s.AdvanceShard(ctx, "ledger", 0, 10, false, apply); err != nil {
+	if _, _, _, err := s.ReactShard(ctx, "ledger", 0, 10, react); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, _, err := s.ReactShard(ctx, "bonus", 0, 10, react); err != nil {
@@ -442,8 +396,8 @@ func TestARoundWithNothingToReadLeavesNoSpan(t *testing.T) {
 	sh := tokenKey(t, res.Token).Shard
 	// One round each reads the event, and the next finds nothing again.
 	for range 2 {
-		eventually(t, "the projection reads the event", func() bool {
-			_, err := s.AdvanceShard(ctx, "ledger", sh, 10, false, apply)
+		eventually(t, "the observer reads the event", func() bool {
+			_, _, _, err := s.ReactShard(ctx, "ledger", sh, 10, react)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -458,7 +412,7 @@ func TestARoundWithNothingToReadLeavesNoSpan(t *testing.T) {
 		})
 	}
 	if a, r := len(tr.named("urdr.advance ledger")), len(tr.named("urdr.advance bonus")); a != 1 || r != 1 {
-		t.Errorf("%d projection and %d reactor round spans for one event, want one each", a, r)
+		t.Errorf("%d observer and %d reactor round spans for one event, want one each", a, r)
 	}
 }
 
@@ -474,8 +428,8 @@ func TestARoundsSpanIsTheParentOfItsStatements(t *testing.T) {
 	t.Parallel()
 	tr := newTracedOn(t, sqlTraced)
 	// With a schema, so that its rounds check the version of its tables.
-	ledger := urdr.NewBackground(tr.app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
-	urdr.On(ledger, tr.accounts, func(context.Context, store.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
+	ledger := urdr.NewReactor(tr.app, "ledger")
+	urdr.Observe(ledger, tr.accounts, func(context.Context, urdr.Delivery[*testv1.AccountEvent]) error { return nil })
 	urdr.React(urdr.NewReactor(tr.app, "bonus"), tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error { return nil })
 	tr.migrate(t)
 	urdrtest.Run(t, tr.app)
@@ -532,19 +486,14 @@ func TestARoundsSpanIsTheParentOfItsStatements(t *testing.T) {
 func TestWhatRunDoesBesidesFollowingIsTraced(t *testing.T) {
 	t.Parallel()
 	tr := newTraced(t)
-	ledger := urdr.NewBackground(tr.app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
-	urdr.On(ledger, tr.accounts, projectLedger)
 	failing := errors.New("the mail server is down")
 	mailer := urdr.NewReactor(tr.app, "mailer")
 	urdr.React(mailer, tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error { return failing })
 	tr.migrate(t)
 
 	// Migrating records the reactor's names and builds the new
-	// projection's tables, inside its span.
+	// observer's tables, inside its span.
 	migrate := tr.span(t, "urdr.migrate")
-	if build := tr.span(t, "urdr.rebuild ledger"); build.Parent().SpanID() != migrate.SpanContext().SpanID() {
-		t.Error("building a projection's tables is not a child of urdr.migrate")
-	}
 	seed := tr.span(t, "urdr.seed")
 	if seed.Parent().SpanID() != migrate.SpanContext().SpanID() {
 		t.Error("seeding the reactors as the application migrates is not a child of urdr.migrate")
@@ -595,8 +544,8 @@ func TestWhatRunDoesBesidesFollowingIsTraced(t *testing.T) {
 func TestWhatRunDoesIsNotUnderTheSpanRunWasCalledIn(t *testing.T) {
 	t.Parallel()
 	tr := newTraced(t)
-	ledger := urdr.NewBackground(tr.app, "ledger")
-	urdr.On(ledger, tr.accounts, func(context.Context, store.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
+	ledger := urdr.NewReactor(tr.app, "ledger")
+	urdr.Observe(ledger, tr.accounts, func(context.Context, urdr.Delivery[*testv1.AccountEvent]) error { return nil })
 	urdr.React(urdr.NewReactor(tr.app, "later"), tr.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
 		if r.Event.WhichEvent() != testv1.AccountEvent_Opened_case {
 			return nil
@@ -696,8 +645,8 @@ func TestAnIdleAppsStatementsAreNotUnderTheSpanRunWasCalledIn(t *testing.T) {
 		}}
 	})
 	// With a schema, so that its rounds check the version of its tables.
-	ledger := urdr.NewBackground(tr.app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
-	urdr.On(ledger, tr.accounts, func(context.Context, store.Tx, urdr.Envelope[*testv1.AccountEvent]) error { return nil })
+	ledger := urdr.NewReactor(tr.app, "ledger")
+	urdr.Observe(ledger, tr.accounts, func(context.Context, urdr.Delivery[*testv1.AccountEvent]) error { return nil })
 	urdr.React(urdr.NewReactor(tr.app, "bonus"), tr.accounts, func(context.Context, urdr.Reaction[*testv1.AccountEvent]) error { return nil })
 	tr.migrate(t)
 	ctx, process := tr.tracer.Start(t.Context(), "process")
@@ -769,34 +718,4 @@ func operationsAreTraced(t *testing.T, c components) {
 	if got := attr(deleted, "urdr.stream").AsString(); got != "account-1" {
 		t.Errorf("urdr.delete names the stream %q", got)
 	}
-}
-
-func TestARequestIsTraced(t *testing.T) {
-	t.Parallel()
-	tr := newTraced(t)
-	ledger := urdr.NewBackground(tr.app, "ledger", urdr.WithReset(resetLedger))
-	urdr.On(ledger, tr.accounts, projectLedger)
-	tr.migrate(t, ledgerTable)
-	urdrtest.Run(t, tr.app)
-	// Asked for in a span, as the admin server does: the request runs
-	// later, in a trace of its own.
-	ctx, operator := tr.tracer.Start(t.Context(), "operator")
-	id, err := tr.another().Request(ctx, store.Request{Kind: store.RequestRebuild, Name: "ledger", Actor: "ops"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	operator.End()
-
-	request := tr.span(t, "urdr.request rebuild ledger")
-	if !isRoot(request) || request.Status().Code == codes.Error {
-		t.Errorf("urdr.request has the parent %v and the status %v, want none and no error", request.Parent(), request.Status())
-	}
-	if attr(request, "urdr.request").AsInt64() != int64(id) || attr(request, "urdr.request.kind").AsString() != "rebuild" ||
-		attr(request, "urdr.request.name").AsString() != "ledger" {
-		t.Errorf("urdr.request's attributes = %v, want the request's id, kind and name", request.Attributes())
-	}
-	// The work is its child.
-	tr.spanWhere(t, "urdr.rebuild ledger", func(s sdktrace.ReadOnlySpan) bool {
-		return s.Parent().SpanID() == request.SpanContext().SpanID()
-	})
 }

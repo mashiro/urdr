@@ -208,7 +208,7 @@ var logTests = map[string]func(*env){
 
 	// Under concurrent appends across multiple processes, every shard's log is
 	// gap-free (1..head), ReadAfter returns every event once, and concurrent
-	// AdvanceShard processes apply each event once per shard in seq order.
+	// ReactShard processes apply each event once per shard in seq order.
 	"ConcurrentShardedAppendsLeaveContiguousShardLogs": func(e *env) {
 		const writers, each = 6, 8
 		total := writers * each
@@ -235,7 +235,7 @@ var logTests = map[string]func(*env){
 			})
 		}
 
-		// Two processes concurrently advance a projection across all shards.
+		// Two processes concurrently advance a reactor across all shards.
 		var advancing sync.WaitGroup
 		defer func() {
 			stop()
@@ -254,10 +254,12 @@ var logTests = map[string]func(*env){
 					}
 					didWork := false
 					for _, sh := range behind {
-						n, err := s.AdvanceShard(ctx, "ledger", sh, 1+p*3, false, versionless(seeRecords("ledger")))
+						_, n, _, err := s.ReactShard(ctx, "ledger", sh, 1+p*3, func(_ context.Context, rs []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
+							return len(rs), func(ctx context.Context, w store.Writer) error { return see(ctx, w, "ledger", eventKeys(rs)...) }, nil
+						})
 						if err != nil {
 							if ctx.Err() == nil {
-								e.Errorf("AdvanceShard: %v", err)
+								e.Errorf("ReactShard: %v", err)
 							}
 							return
 						}
@@ -310,7 +312,7 @@ var logTests = map[string]func(*env){
 			e.Fatalf("readLog = %d events, %v; want %d", len(all), err, total)
 		}
 
-		e.eventually("projection applies every event", func() bool {
+		e.eventually("reactor applies every event", func() bool {
 			return e.count(`SELECT count(*) FROM storetest_seen WHERE tag = 'ledger'`) >= total
 		})
 		stop()
@@ -318,7 +320,7 @@ var logTests = map[string]func(*env){
 
 		got := e.seen("ledger")
 		if len(got) != total {
-			e.Fatalf("projection applied %d events, want %d", len(got), total)
+			e.Fatalf("reactor applied %d events, want %d", len(got), total)
 		}
 		// Per-shard order is strictly contiguous 1..head.
 		byShard := map[int16][]uint64{}
@@ -328,7 +330,7 @@ var logTests = map[string]func(*env){
 		for sh, seqs := range byShard {
 			for i, seq := range seqs {
 				if seq != uint64(i+1) {
-					e.Errorf("projection shard %d seq[%d] = %d, want %d", sh, i, seq, i+1)
+					e.Errorf("reactor shard %d seq[%d] = %d, want %d", sh, i, seq, i+1)
 				}
 			}
 		}

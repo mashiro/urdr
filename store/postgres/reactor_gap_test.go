@@ -56,26 +56,6 @@ func TestAReactorPassesTheSequencesOfADeletedStream(t *testing.T) {
 	}
 }
 
-// A view's active version does not go back: an application at an older
-// version that finishes its rebuild after a newer one activated leaves the
-// newer one active.
-func TestAViewsActiveVersionDoesNotGoBack(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	s := postgres.New(postgrestest.Pool(t))
-	if err := s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	for _, v := range []int64{3, 2} {
-		if err := s.ActivateView(ctx, "summary", v); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if active, ok, err := s.ActiveViewVersion(ctx, "summary"); err != nil || !ok || active != 3 {
-		t.Errorf("active version = %d, %v, %v; want 3", active, ok, err)
-	}
-}
-
 // A round records nothing, neither its position nor what its reaction wrote,
 // once its reactor's position is no longer the one it read from: moved by
 // another process, or taken away by a reset.

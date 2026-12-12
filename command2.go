@@ -77,16 +77,16 @@ func NewCommand2With[A State[A, EA], EA proto.Message, B State[B, EB], EB proto.
 			}
 			return [][]store.NewEvent{outA, outB}, Both[A, B]{A: sa, B: sb, AID: state.AID, BID: state.BID}, nil
 		},
-		func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent, next Both[A, B]) ([]store.UniqueOp, []store.ViewMutation, error) {
-			ua, va, err := a.buildInlineOps(streams[0], versions[0], events[0], next.A)
+		func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent) ([]store.UniqueOp, error) {
+			ua, err := a.uniqueOps(streams[0], versions[0], events[0])
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
-			ub, vb, err := b.buildInlineOps(streams[1], versions[1], events[1], next.B)
+			ub, err := b.uniqueOps(streams[1], versions[1], events[1])
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
-			return append(ua, ub...), append(va, vb...), nil
+			return append(ua, ub...), nil
 		},
 		func(refs []store.StreamRef, before, after []uint64, state Both[A, B]) []store.SnapshotWrite {
 			return append(a.snapshot(refs[0], before[0], after[0], state.A), b.snapshot(refs[1], before[1], after[1], state.B)...)

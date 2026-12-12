@@ -1,11 +1,9 @@
 // Package urdr builds distributed CQRS + Event Sourcing applications on
-// PostgreSQL: commands decide events from stream state, typed views and
-// projections materialize read models, and queries read them. See docs/API.md.
+// PostgreSQL. Applications handle typed events and own their read models.
 package urdr
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -24,7 +22,7 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-// App holds an application's streams, views, unique namespaces, projections,
+// App holds an application's streams, unique namespaces,
 // reactors, and relays. Register everything before calling Migrate or Run.
 type App struct {
 	engine       *engine.Engine
@@ -33,18 +31,9 @@ type App struct {
 	streams      map[string]protoreflect.OneofDescriptor
 	readables    []Readable
 	commands     map[string]boundCommand
-	projections  map[string]bool
+	reactorNames map[string]bool
 	uniques      map[string]bool
-	managedViews []managedView
-	inlineViews  []inlineViewRunner
-	bgViews      []bgViewRunner
-	inlines      []*Inline
-	// inlineKeys holds the stream types an inline handler of which asked
-	// for an event's key before the event had one.
-	inlineKeys sync.Map
-	background []*Background
-	reactors   []*Reactor
-	versioned  []versioned
+	reactors     []*Reactor
 
 	extensions     []Extension
 	tracerProvider trace.TracerProvider
@@ -77,12 +66,12 @@ func WithCommandIDRetention(d time.Duration) Option {
 // New returns an App backed by store s.
 func New(s store.Store, opts ...Option) *App {
 	a := &App{
-		engine:      engine.New(s),
-		streams:     map[string]protoreflect.OneofDescriptor{},
-		commands:    map[string]boundCommand{},
-		projections: map[string]bool{},
-		uniques:     map[string]bool{},
-		cache:       newStateCache(defaultStateCache),
+		engine:       engine.New(s),
+		streams:      map[string]protoreflect.OneofDescriptor{},
+		commands:     map[string]boundCommand{},
+		reactorNames: map[string]bool{},
+		uniques:      map[string]bool{},
+		cache:        newStateCache(defaultStateCache),
 	}
 	for _, opt := range opts {
 		opt(a)
@@ -119,43 +108,6 @@ type boundCommand struct {
 	streamTypes []string
 }
 
-type versioned interface {
-	projectionTables() *tables
-	build(ctx context.Context) error
-}
-
-// stale returns the projections of the application that are to be built,
-// from the versions recorded for them, read together. A build reads its
-// projection's version again under its lease: another process may have
-// built it since.
-func (a *App) stale(ctx context.Context) ([]versioned, error) {
-	if len(a.versioned) == 0 {
-		return nil, nil
-	}
-	names := make([]string, len(a.versioned))
-	for i, p := range a.versioned {
-		names[i] = p.projectionTables().name
-	}
-	recorded, err := a.engine.Store.ProjectionVersions(ctx, names)
-	if err != nil {
-		return nil, err
-	}
-	var stale []versioned
-	for _, p := range a.versioned {
-		t := p.projectionTables()
-		v, ok := recorded[t.name]
-		build, err := t.staleAt(v, ok)
-		if err != nil {
-			return nil, fmt.Errorf("projection %s: %w", t.name, err)
-		}
-		if build {
-			stale = append(stale, p)
-		}
-	}
-	return stale, nil
-}
-
-// seed gives each of the reactors that has no position one, in one
 // database call for them all, in a span start begins.
 func (a *App) seed(ctx context.Context, start func(context.Context, string, ...attribute.KeyValue) (context.Context, func(error)), reactors []*Reactor) (err error) {
 	if len(reactors) == 0 {
@@ -206,46 +158,17 @@ func (s *seeding) once(ctx context.Context) bool {
 	return true
 }
 
-// Migrate creates urdr's tables, managed view tables and indexes, seeds new
-// reactors, and builds any new or upgraded SQL projections.
+// Migrate initializes the event database and seeds new reactors.
 func (a *App) Migrate(ctx context.Context) (err error) {
 	ctx, end := a.telemetry.start(ctx, "urdr.migrate")
 	defer func() { end(err) }()
 	if err := a.engine.Store.Migrate(ctx, nil); err != nil {
 		return err
 	}
-	stale, err := a.stale(ctx)
-	if err != nil {
-		return err
-	}
-	// The views' tables and the reactors' cursors, each kind together.
-	specs := make([]store.ViewSpec, len(a.managedViews))
-	for i, v := range a.managedViews {
-		specs[i] = v.viewSpec()
-	}
-	active, err := a.engine.Store.EnsureViews(ctx, specs)
-	if err != nil {
-		return err
-	}
-	for _, v := range a.managedViews {
-		version, ok := active[v.viewName()]
-		if err := v.migrate(ctx, version, ok); err != nil {
-			return err
-		}
-	}
-	if err := a.seed(ctx, a.telemetry.start, a.reactors); err != nil {
-		return err
-	}
-	for _, p := range stale {
-		if err := p.build(ctx); err != nil && !errors.Is(err, errBuilt) {
-			return fmt.Errorf("projection %s: %w", p.projectionTables().name, err)
-		}
-	}
-	return nil
+	return a.seed(ctx, a.telemetry.start, a.reactors)
 }
 
-// Follower is background work Run executes: a background *View, *Background,
-// *Reactor, *Relay, or Schedules.
+// Follower selects a reactor, relay or scheduler for Run.
 type Follower interface {
 	follower()
 }
@@ -291,7 +214,7 @@ func (c *runConfig) runs(f Follower) bool {
 	return (c.only == nil || c.only[f]) && !c.except[f]
 }
 
-// Run executes all selected background views, SQL projections, reactors,
+// Run executes all selected reactors,
 // relays, scheduled commands, registry heartbeats, and operator requests
 // until ctx ends.
 func (a *App) Run(ctx context.Context, opts ...RunOption) {
@@ -301,16 +224,6 @@ func (a *App) Run(ctx context.Context, opts ...RunOption) {
 		opt(&c)
 	}
 	followers := []func(context.Context){a.record, func(ctx context.Context) { a.serveRequests(ctx, &c) }}
-	for _, v := range a.bgViews {
-		if c.runs(v) {
-			followers = append(followers, v.run)
-		}
-	}
-	for _, b := range a.background {
-		if c.runs(b) {
-			followers = append(followers, b.run)
-		}
-	}
 	seeds := &seeding{app: a}
 	for _, r := range a.reactors {
 		if c.runs(r.asFollower()) {
@@ -331,74 +244,13 @@ func (a *App) register(what string) {
 	}
 }
 
-func (a *App) addProjection(name string) {
+func (a *App) addReactor(name string) {
 	a.register("registering " + name)
 	if strings.Contains(name, "#") || strings.Contains(name, "@") {
 		panic(fmt.Sprintf("urdr: the name %q contains a reserved character (# or @)", name))
 	}
-	if a.projections[name] {
-		panic(fmt.Sprintf("urdr: projection %q is already registered", name))
+	if a.reactorNames[name] {
+		panic(fmt.Sprintf("urdr: reactor %q is already registered", name))
 	}
-	a.projections[name] = true
-}
-
-// hasInlineCallbacks reports whether an inline projection or view handles the
-// events of one of the streams: only then does a command on them have to
-// call back between its append and COMMIT.
-func (a *App) hasInlineCallbacks(streams []store.StreamRef) bool {
-	for _, ref := range streams {
-		for _, v := range a.inlineViews {
-			if v.handles(ref.Type) {
-				return true
-			}
-		}
-		for _, p := range a.inlines {
-			if len(p.handlers[ref.Type]) > 0 {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (a *App) applyInline(ctx context.Context, tx store.Tx, records []store.Record) error {
-	if len(records) == 0 {
-		return nil
-	}
-	// The store calls this before the append is confirmed when it can: the
-	// records then have no sequences, and a handler that asked for an
-	// event's key has to run again once they have.
-	var unconfirmed *atomic.Bool
-	if records[0].Seq == 0 {
-		// Not again for the streams whose handlers asked before.
-		for _, r := range records {
-			if _, asked := a.inlineKeys.Load(r.Stream.Type); asked {
-				return store.ErrUnconfirmed
-			}
-		}
-		unconfirmed = new(atomic.Bool)
-		ctx = context.WithValue(ctx, unconfirmedKey{}, unconfirmed)
-	}
-	err := a.applyInlineTo(ctx, tx, records)
-	if unconfirmed != nil && unconfirmed.Load() {
-		for _, r := range records {
-			a.inlineKeys.Store(r.Stream.Type, struct{}{})
-		}
-		return store.ErrUnconfirmed
-	}
-	return err
-}
-
-func (a *App) applyInlineTo(ctx context.Context, tx store.Tx, records []store.Record) error {
-	for _, v := range a.inlineViews {
-		if err := v.applyRecords(ctx, tx, records); err != nil {
-			return err
-		}
-	}
-	for _, p := range a.inlines {
-		if err := p.apply(ctx, tx, records); err != nil {
-			return err
-		}
-	}
-	return nil
+	a.reactorNames[name] = true
 }

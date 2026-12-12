@@ -121,9 +121,9 @@ func TestAwaitQueryReadsAfterTheCommandsEvent(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	ledger := urdr.NewBackground(f.app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
-	urdr.On(ledger, f.accounts, projectLedger)
-	f.migrate(t)
+	ledger := urdr.NewReactor(f.app, "ledger")
+	urdr.Observe(ledger, f.accounts, ledgerWriter(f.db))
+	f.migrate(t, ledgerTable)
 	list := testv1.NewAccountServiceListLedgerQuery(ledger, listLedger(f.db))
 	urdrtest.Run(t, f.app)
 
@@ -336,9 +336,9 @@ func TestQueryErrors(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	ledger := urdr.NewBackground(f.app, "ledger", urdr.WithSchema(ledgerTable, "ledger"))
-	urdr.On(ledger, f.accounts, projectLedger)
-	f.migrate(t)
+	ledger := urdr.NewReactor(f.app, "ledger")
+	urdr.Observe(ledger, f.accounts, ledgerWriter(f.db))
+	f.migrate(t, ledgerTable)
 	if _, err := f.open.Execute(ctx, openReq("1", "a@example.com")); err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +351,7 @@ func TestQueryErrors(t *testing.T) {
 	_, err := none(ctx, getAccountReq("1"))
 	wantCode(t, err, connect.CodeInternal)
 
-	// The projection does not run, so waiting runs into the deadline.
+	// The observer does not run, so waiting runs into the deadline.
 	deposited, err := f.deposit.Execute(ctx, depositReq("1", 5))
 	if err != nil {
 		t.Fatal(err)

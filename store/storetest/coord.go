@@ -108,8 +108,8 @@ var coordTests = map[string]func(*env){
 			l.told(coord.NoticeEvents, true)
 			l.stop()
 
-			if n, err := listening.AdvanceShard(e.ctx, "ledger-"+c.name, recs[0].Shard, 100, false, versionless(none)); err != nil || n == 0 {
-				e.Fatalf("%s: AdvanceShard = %d, %v", c.name, n, err)
+			if _, n, _, err := listening.ReactShard(e.ctx, "ledger-"+c.name, recs[0].Shard, 100, acknowledge); err != nil || n == 0 {
+				e.Fatalf("%s: ReactShard = %d, %v", c.name, n, err)
 			}
 
 			l = e.listen(listening)

@@ -9,16 +9,15 @@ import (
 	"github.com/mashiro/urdr"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
-	"github.com/mashiro/urdr/store"
 )
 
-// seen collects the metadata of the events an inline projection applies.
+// seen collects the metadata of the events an transaction callback applies.
 type seen struct {
 	mu   sync.Mutex
 	meta map[uint64]urdr.Metadata
 }
 
-func (s *seen) project(_ context.Context, _ store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
+func (s *seen) project(_ context.Context, e urdr.Delivery[*testv1.AccountEvent]) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.meta[e.Version] = e.Metadata
@@ -36,7 +35,7 @@ func TestEventsRecordWhereTheyCameFrom(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	s := &seen{meta: map[uint64]urdr.Metadata{}}
-	urdr.On(urdr.NewInline(f.app, "metadata"), f.accounts, s.project)
+	urdr.Observe(urdr.NewReactor(f.app, "metadata"), f.accounts, s.project)
 	bonus := urdr.NewReactor(f.app, "bonus")
 	urdr.React(bonus, f.accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
 		switch r.Event.WhichEvent() {
@@ -92,12 +91,14 @@ func TestARequestsRunIsItsCorrelationByDefault(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	s := &seen{meta: map[uint64]urdr.Metadata{}}
-	urdr.On(urdr.NewInline(f.app, "metadata"), f.accounts, s.project)
+	urdr.Observe(urdr.NewReactor(f.app, "metadata"), f.accounts, s.project)
 	f.migrate(t)
 
 	if _, err := f.deposit.Execute(context.Background(), depositReq("1", 1)); err != nil {
 		t.Fatal(err)
 	}
+	run(t, f.app)
+	eventually(t, "metadata delivered", func() bool { _, ok := s.at(1); return ok })
 	m, _ := s.at(1)
 	if m.CorrelationID == "" || m.CorrelationID != m.RunID || m.Actor != "" {
 		t.Errorf("metadata = %+v; want the run id as the correlation id and no actor", m)
