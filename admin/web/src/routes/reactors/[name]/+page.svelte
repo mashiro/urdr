@@ -6,6 +6,7 @@
 	import { page } from '$app/state';
 	import { toast } from 'svelte-sonner';
 	import { streamColor } from '#lib/look.js';
+	import ScheduledState from '#lib/components/console/scheduled-state.svelte';
 	import Confirm from '#lib/components/console/confirm.svelte';
 	import Empty from '#lib/components/console/empty.svelte';
 	import Failure from '#lib/components/console/failure.svelte';
@@ -223,15 +224,7 @@
 								<Table.Cell class="font-mono">{c.command}</Table.Cell>
 								<Table.Cell>{clock(c.dueAt)}</Table.Cell>
 								<Table.Cell class="pe-4">
-									{#if c.attempts > 0}
-										<Badge variant="outline" class="text-warning">Failed {count(c.attempts)}×</Badge>
-										<span class="text-muted-foreground ms-1 text-xs">next {clock(c.nextAt)}</span>
-									{:else if c.dueAt && Number(c.dueAt.seconds) * 1000 <= live.now}
-										<Badge variant="outline" class="text-warning">Overdue</Badge>
-										<span class="text-muted-foreground ms-1 text-xs">{ago(c.dueAt, live.now)}</span>
-									{:else}
-										<span class="text-muted-foreground">Waiting</span>
-									{/if}
+									<ScheduledState command={c} />
 								</Table.Cell>
 							</Table.Row>
 						{/each}
