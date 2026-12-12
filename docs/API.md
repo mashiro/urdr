@@ -777,6 +777,10 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   `urdr.version`), metrics, and OTLP logs. A process without an `App`, such
   as a gateway that only routes requests, sets up the same SDK with
   `stop, err := otel.Start(ctx, otel.WithServiceName("gateway"))`.
+  The extension sets the SDK up when the `App` serves. To trace what runs
+  before that, `app.Migrate` above all, set the SDK up first with
+  `otel.Start` and pass the extension `otel.WithoutSDKSetup()`, as
+  `examples/cart` and the starter do.
 - **Status & health**: `app.Status(ctx)` returns aggregated `TotalEvents`,
   `Behind`, `Lag`, `Skipped`, `Paused`, and `Failure` (with `Key`) for
   every background view, SQL projection, reactor, and relay. `app.Check()`

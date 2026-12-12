@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"time"
 
 	"github.com/exaring/otelpgx"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -34,8 +35,18 @@ func main() {
 		log.Fatal(err)
 	}
 	defer closeStore()
-	app, services, err := cart.New(ctx, s,
-		urdr.WithExtensions(otel.New(otel.WithServiceName("urdr-example-cart"))))
+	// The SDK is set up before the App is made, not when it serves, so that
+	// the migration cart.New runs is traced too.
+	stopTelemetry, err := otel.Start(ctx, otel.WithServiceName("urdr-example-cart"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer func() {
+		flush, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_ = stopTelemetry(flush)
+	}()
+	app, services, err := cart.New(ctx, s, urdr.WithExtensions(otel.New(otel.WithoutSDKSetup())))
 	if err != nil {
 		log.Fatal(err)
 	}

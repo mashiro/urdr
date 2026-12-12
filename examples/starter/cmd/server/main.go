@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -54,7 +55,18 @@ func run(ctx context.Context) error {
 	defer closeStore()
 	var opts []urdr.Option
 	if os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "" {
-		opts = append(opts, urdr.WithExtensions(otel.New(otel.WithServiceName("starter"))))
+		// The SDK is set up before the App is made, not when it serves, so
+		// that the migration tasks.New runs is traced too.
+		stopTelemetry, err := otel.Start(ctx, otel.WithServiceName("starter"))
+		if err != nil {
+			return err
+		}
+		defer func() {
+			flush, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			_ = stopTelemetry(flush)
+		}()
+		opts = append(opts, urdr.WithExtensions(otel.New(otel.WithoutSDKSetup())))
 	}
 	app, server, err := tasks.New(ctx, s, opts...)
 	if err != nil {
