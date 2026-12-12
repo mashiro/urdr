@@ -537,3 +537,28 @@ func TestMigrateBringsAnOlderDatabaseUpToDate(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A process records what it is made of in one database call, however many
+// entries it has.
+func TestRegisteringIsOneDatabaseCall(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, calls := tracedStore(t)
+	entries := make([]store.RegistryEntry, 20)
+	for i := range entries {
+		entries[i] = store.RegistryEntry{Kind: store.KindCommand, Name: fmt.Sprintf("c%d", i), Digest: "d", Data: []byte("x"), Version: "v1"}
+	}
+	for range 2 {
+		calls.calls.Store(0)
+		if err := s.Register(ctx, entries); err != nil {
+			t.Fatal(err)
+		}
+		if n := calls.calls.Load(); n != 1 {
+			t.Errorf("registering %d entries used %d database calls, want 1", len(entries), n)
+		}
+	}
+	got, err := s.Registry(ctx)
+	if err != nil || len(got) != len(entries) {
+		t.Fatalf("the registry has %d entries, %v; want %d", len(got), err, len(entries))
+	}
+}

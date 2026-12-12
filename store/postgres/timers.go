@@ -579,8 +579,8 @@ func (s *Store) Register(ctx context.Context, entries []store.RegistryEntry) err
 	if len(entries) == 0 {
 		return nil
 	}
-	return s.runTx(ctx, func(tx pgx.Tx) error {
-		var batch pgx.Batch
+	// The entries are one transaction and one round trip.
+	return s.runBatchTx(ctx, func(batch *pgx.Batch) {
 		for _, e := range entries {
 			batch.Queue(`
 				INSERT INTO urdr_registry (kind, name, digest, data, version, first_seen_at, last_seen_at)
@@ -590,14 +590,13 @@ func (s *Store) Register(ctx context.Context, entries []store.RegistryEntry) err
 				string(e.Kind), e.Name, e.Digest, e.Data, e.Version,
 			)
 		}
-		br := tx.SendBatch(ctx, &batch)
-		for range batch.Len() {
+	}, func(br pgx.BatchResults, statements int) error {
+		for range statements {
 			if _, err := br.Exec(); err != nil {
-				_ = br.Close()
 				return err
 			}
 		}
-		return br.Close()
+		return nil
 	})
 }
 

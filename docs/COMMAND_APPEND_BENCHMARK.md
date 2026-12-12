@@ -2016,9 +2016,20 @@ projections' versions were each two spans. What a process sends once as
 it starts gains nothing from a prepared statement, so those two reads and
 the read of the views are sent without one
 (`TestMigratingAMigratedDatabaseIsACallAndOneForEachKindOfItsParts`
-counts the preparations on new connections: one for each kind before,
-none now). The reactors' seed is a batch in a `SERIALIZABLE` transaction
-and is prepared as before, a round trip for a process that starts.
+counts the preparations on new connections: one for each of the three
+reads before, none now). The reactors' seed is a batch in a
+`SERIALIZABLE` transaction and is prepared as before: its span, the
+preparation and the batch, is 0.9 to 1.9 ms for a service that starts.
+What a process records of itself when it runs (`urdr.register`, 20
+entries for the orders service) was BEGIN, a batch and COMMIT, 2.0, 9.7
+and 0.5 ms there; it is one batch that PostgreSQL runs as a transaction
+(`TestRegisteringIsOneDatabaseCall`). A test opens connections of its
+own, so none of its statements is prepared for a second use; with every
+statement sent unprepared (`default_query_exec_mode=exec`) urdr's `tests`
+took 51.0, 51.4, 55.6 and 56.3 s where they took 50.5, 56.7, 58.4 and
+58.8 s as they are, on a machine at a load of ten to sixteen: no
+difference beyond what two runs differ by, and the tests keep the mode an
+application runs in.
 
 The first build of a projection by `Migrate` and the rebuild of a view go
 through the same replay, and
