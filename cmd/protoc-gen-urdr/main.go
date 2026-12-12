@@ -134,11 +134,11 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 		}
 		c := command{service: s, method: m, newID: o.GetNewId()}
 		var err error
-		if c.streamID, err = stringField(m.Input, o.GetStreamId()); err != nil {
+		if c.streamID, err = scalarField(m.Input, o.GetStreamId(), protoreflect.StringKind); err != nil {
 			return nil, fmt.Errorf("%s: stream_id: %w", m.Desc.FullName(), err)
 		}
 		if o.GetSecondStreamId() != "" {
-			if c.second, err = stringField(m.Input, o.GetSecondStreamId()); err != nil {
+			if c.second, err = scalarField(m.Input, o.GetSecondStreamId(), protoreflect.StringKind); err != nil {
 				return nil, fmt.Errorf("%s: second_stream_id: %w", m.Desc.FullName(), err)
 			}
 			if c.second == c.streamID {
@@ -149,28 +149,28 @@ func commandsOf(s *protogen.Service) ([]command, error) {
 			}
 		}
 		if o.GetCommandId() != "" {
-			if c.commandID, err = stringField(m.Input, o.GetCommandId()); err != nil {
+			if c.commandID, err = scalarField(m.Input, o.GetCommandId(), protoreflect.StringKind); err != nil {
 				return nil, fmt.Errorf("%s: command_id: %w", m.Desc.FullName(), err)
 			}
 		}
 		if o.GetExpectedVersion() != "" {
-			if c.expected, err = uint64Field(m.Input, o.GetExpectedVersion()); err != nil {
+			if c.expected, err = scalarField(m.Input, o.GetExpectedVersion(), protoreflect.Uint64Kind); err != nil {
 				return nil, fmt.Errorf("%s: expected_version: %w", m.Desc.FullName(), err)
 			}
 		}
-		if c.version, err = responseField(m.Output, o.GetVersion(), "version"); err != nil {
+		if c.version, err = responseField(m.Output, o.GetVersion(), "version", protoreflect.Uint64Kind); err != nil {
 			return nil, fmt.Errorf("%s: version: %w", m.Desc.FullName(), err)
 		}
-		if c.token, err = responseIDField(m.Output, o.GetToken(), "token"); err != nil {
+		if c.token, err = responseField(m.Output, o.GetToken(), "token", protoreflect.StringKind); err != nil {
 			return nil, fmt.Errorf("%s: token: %w", m.Desc.FullName(), err)
 		}
-		if c.id, err = responseIDField(m.Output, o.GetId(), string(c.streamID.Desc.Name())); err != nil {
+		if c.id, err = responseField(m.Output, o.GetId(), string(c.streamID.Desc.Name()), protoreflect.StringKind); err != nil {
 			return nil, fmt.Errorf("%s: id: %w", m.Desc.FullName(), err)
 		}
 		if c.second != nil {
 			// The second stream's id is answered in the response's field
 			// named as the request's; the id option may not name it.
-			if c.secondID, err = responseIDField(m.Output, "", string(c.second.Desc.Name())); err != nil {
+			if c.secondID, err = responseField(m.Output, "", string(c.second.Desc.Name()), protoreflect.StringKind); err != nil {
 				return nil, err
 			}
 		}
@@ -233,17 +233,17 @@ func queriesOf(s *protogen.Service) ([]query, error) {
 		case o.GetStreamId() != "" && o.GetAfter() != "":
 			return nil, fmt.Errorf("%s: a query names stream_id or after, not both", m.Desc.FullName())
 		case o.GetStreamId() != "":
-			if q.streamID, err = stringField(m.Input, o.GetStreamId()); err != nil {
+			if q.streamID, err = scalarField(m.Input, o.GetStreamId(), protoreflect.StringKind); err != nil {
 				return nil, fmt.Errorf("%s: stream_id: %w", m.Desc.FullName(), err)
 			}
-			if q.version, err = responseField(m.Output, o.GetVersion(), "version"); err != nil {
+			if q.version, err = responseField(m.Output, o.GetVersion(), "version", protoreflect.Uint64Kind); err != nil {
 				return nil, fmt.Errorf("%s: version: %w", m.Desc.FullName(), err)
 			}
 		case o.GetAfter() != "":
 			if o.GetVersion() != "" {
 				return nil, fmt.Errorf("%s: version is for a query on a stream's state (stream_id)", m.Desc.FullName())
 			}
-			if q.after, err = stringField(m.Input, o.GetAfter()); err != nil {
+			if q.after, err = scalarField(m.Input, o.GetAfter(), protoreflect.StringKind); err != nil {
 				return nil, fmt.Errorf("%s: after: %w", m.Desc.FullName(), err)
 			}
 		default:
@@ -254,79 +254,27 @@ func queriesOf(s *protogen.Service) ([]query, error) {
 	return queries, nil
 }
 
-func uint64Field(msg *protogen.Message, name string) (*protogen.Field, error) {
-	for _, f := range msg.Fields {
-		if string(f.Desc.Name()) == name {
-			if f.Desc.Kind() != protoreflect.Uint64Kind || f.Desc.IsList() {
-				return nil, fmt.Errorf("%s.%s is not a uint64", msg.Desc.FullName(), name)
-			}
-			return f, nil
-		}
-	}
-	return nil, fmt.Errorf("%s has no field %q", msg.Desc.FullName(), name)
-}
-
-func stringField(msg *protogen.Message, name string) (*protogen.Field, error) {
-	for _, f := range msg.Fields {
-		if string(f.Desc.Name()) == name {
-			if f.Desc.Kind() != protoreflect.StringKind || f.Desc.IsList() || f.Desc.IsMap() {
-				return nil, fmt.Errorf("%s.%s is not a string", msg.Desc.FullName(), name)
-			}
-			return f, nil
-		}
-	}
-	return nil, fmt.Errorf("%s has no field %q", msg.Desc.FullName(), name)
-}
-
-// responseField is the response's uint64 field the option names, or the
-// one named by default when the option names none (nil if there is none).
-func responseField(msg *protogen.Message, named, byDefault string) (*protogen.Field, error) {
-	name := named
-	if name == "" {
-		name = byDefault
-	}
+func scalarField(msg *protogen.Message, name string, kind protoreflect.Kind) (*protogen.Field, error) {
 	for _, f := range msg.Fields {
 		if string(f.Desc.Name()) != name {
 			continue
 		}
-		if f.Desc.Kind() != protoreflect.Uint64Kind || f.Desc.IsList() {
-			if named == "" {
-				return nil, nil
-			}
-			return nil, fmt.Errorf("%s.%s is not a uint64", msg.Desc.FullName(), name)
+		if f.Desc.Kind() != kind || f.Desc.IsList() || f.Desc.IsMap() {
+			return nil, fmt.Errorf("%s.%s is not a %s", msg.Desc.FullName(), name, kind)
 		}
 		return f, nil
-	}
-	if named == "" {
-		return nil, nil
 	}
 	return nil, fmt.Errorf("%s has no field %q", msg.Desc.FullName(), name)
 }
 
-// responseIDField is the response's string field the option names for the
-// stream id, or the one named as the request's stream id field when the
-// option names none (nil if there is none).
-func responseIDField(msg *protogen.Message, named, byDefault string) (*protogen.Field, error) {
-	name := named
-	if name == "" {
-		name = byDefault
+// responseField requires an explicitly named field. A default name only
+// selects a field if it exists and has the expected scalar type.
+func responseField(msg *protogen.Message, named, fallback string, kind protoreflect.Kind) (*protogen.Field, error) {
+	if named != "" {
+		return scalarField(msg, named, kind)
 	}
-	for _, f := range msg.Fields {
-		if string(f.Desc.Name()) != name {
-			continue
-		}
-		if f.Desc.Kind() != protoreflect.StringKind || f.Desc.IsList() || f.Desc.IsMap() {
-			if named == "" {
-				return nil, nil
-			}
-			return nil, fmt.Errorf("%s.%s is not a string", msg.Desc.FullName(), name)
-		}
-		return f, nil
-	}
-	if named == "" {
-		return nil, nil
-	}
-	return nil, fmt.Errorf("%s has no field %q", msg.Desc.FullName(), name)
+	field, _ := scalarField(msg, fallback, kind)
+	return field, nil
 }
 
 func generate(gen *protogen.Plugin, file *protogen.File) error {
