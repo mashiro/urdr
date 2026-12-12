@@ -1,4 +1,5 @@
 """Build both binaries and exercise an isolated cluster. Run from the repository root."""
+import argparse
 import collections
 import concurrent.futures
 import hashlib
@@ -144,7 +145,8 @@ def disconnect():
     print("Recovered lost response and redelivered unacknowledged event across replicas")
 
 
-def main():
+def main(retire_founder):
+    retiring, survivor = ("db-1", "db-2") if retire_founder else ("db-2", "db-1")
     build()
     dc("up", "-d", "--wait", "directory", "db-1", "db-2", "projection")
     sql("projection", "create table lines(pos text primary key,cart text,version bigint,quantity int,lag_ms numeric,phase text,unique(cart,version))")
@@ -180,8 +182,14 @@ def main():
     moved = add("right", "11", "moved")
     assert sql("db-2", "select count(*) from urdr_events where stream_id='11'") != "0"
     dc("stop", "-t", "1", "directory")
-    add("left", "11", "offline-directory")
+    version, token = add("left", "11", "offline-directory").split()
+    assert request("right", "state", cart="11") == f"{version} {version}"
+    receipt = f"select count(*) from lines where cart='11' and version={int(version)}"
+    assert sql("projection", receipt) == "0"
     dc("start", "--wait", "directory")
+    request("right", "wait", token=token)
+    assert sql("projection", receipt) == "1"
+    print("Directory recovered, offline write acknowledged and projected once")
     for db, other in [("db-2", "db-1"), ("db-1", "db-2")]:
         good = sql(other, "select stream_id from urdr_events where exists(select from urdr_partitions where state='active' and urdr_partitions.stream_id=urdr_partition_id(urdr_events.stream_id)) limit 1")
         unavailable = sql(db, "select stream_id from urdr_events where exists(select from urdr_partitions where state='active' and urdr_partitions.stream_id=urdr_partition_id(urdr_events.stream_id)) limit 1")
@@ -199,13 +207,18 @@ def main():
     dc("stop", "-t", "1", "third")
     dc("restart", "-t", "1", "server")
     until(lambda: request("left", "state", cart="11"))
-    measure("drain", lambda: admin("remove", "db-2"))
-    until(lambda: "db-2 detached" in admin("status"))
-    print(admin("status"))
-    dc("stop", "-t", "1", "db-2")
-    dc("restart", "-t", "1", "server")
+    measure("drain", lambda: admin("remove", retiring))
+    until(lambda: f"{retiring} detached" in admin("status"))
+    settled = admin("status")
+    print(settled)
+    if retire_founder:
+        assert f"name: {retiring}" in dc("exec", "-T", "server", "cat", "/demo/urdr.yaml")
+    dc("stop", "-t", "1", retiring)
+    dc("restart", "-t", "1", "server", "replica")
     until(lambda: request("right", "state", cart="11"))
-    assert "db-2 detached" in admin("status")
+    until(lambda: rpc("replica", "ReadHistory", streamId="11"))
+    assert admin("status") == settled
+    print(f"{retiring} remained detached and membership generations unchanged after both restarts")
     assert identity() == initial
     print("App identities unchanged")
     assert add("right", "11", "old") == old
@@ -219,7 +232,7 @@ def main():
         assert e.read().strip() == b"invalid_argument"
     assert rpc("replica", "ReadHistory", streamId="11")["throughVersion"] == str(totals["11"])
     measure("retired")
-    assert sql("db-1", "select count(*) from urdr_commands") == str(len(ledger))
+    assert sql(survivor, "select count(*) from urdr_commands") == str(len(ledger))
     assert sql("projection", "select sum(quantity) from lines") == str(len(ledger))
     assert len(set(ledger.values())) == len(ledger)
     for cart, count in totals.items():
@@ -228,8 +241,12 @@ def main():
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--retire-founder", action="store_true",
+                        help="retire the database still named in the initial YAML")
+    args = parser.parse_args()
     try:
-        main()
+        main(args.retire_founder)
     except Exception:
         print(dc("logs", "--tail", "10", "server"))
         raise

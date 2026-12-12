@@ -101,7 +101,17 @@ and removes only that project's containers and volumes.
 
 ```sh
 mise exec -- python3 tests/cluster/run.py
+mise exec -- python3 tests/cluster/run.py --retire-founder
 ```
+
+The default run retires the added database, returning buckets to their
+first owner. The second run retires the original database while it is
+still listed in the mounted YAML. Both runs stop the retired database,
+restart both server replicas and compare membership generations, states
+and bucket counts before and after startup. During the directory outage
+the second App reads the first App's newly committed version. The test
+checks that its projection row is absent, restores the directory, waits
+for that command's token and checks for exactly one matching row.
 
 The [Compose file](../tests/cluster/compose.yaml) uses disposable
 credentials and plaintext HTTP for the local test. It places only
