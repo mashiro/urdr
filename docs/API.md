@@ -381,6 +381,7 @@ urdr.ClaimUnique(emails, accounts, func(e urdr.Envelope[*accountv1.AccountEvent]
 
 ```go
 type Envelope[E proto.Message] struct {
+	Origin     string         // source database ID for imported history
 	Type       string         // stream type, e.g. "cart"
 	ID         string         // stream id, e.g. "42"
 	Version    uint64         // event version in its stream
@@ -902,12 +903,56 @@ method suitable for remote commands or a gateway. `BindAtomic` checks two keys
 and refuses a cross-cell operation before invoking a destination. The ordinary
 `NewCommand2` contract remains local to its application's database.
 
-Cell names are permanent logical identities; endpoints can change. Existing keys
-retain their owner when cells are added. A bounded placement cache avoids repeated
-directory queries; cache misses need the authoritative directory. This release
-has no partition migration or write-fencing protocol. Do not manually change
-assignments or direct writes around the router. Global lists need a dedicated read
-model; they are not automatically fanned out. See [the distribution contract](DISTRIBUTION.md).
+Cell names are permanent logical identities. Endpoints can change. Adding cells
+leaves existing assignments in place. Static routers cache placements and need
+the directory on misses. Global lists need a dedicated read model.
+
+### Moving existing streams
+
+Use a separate directory database and dedicated cell databases with equal
+shard counts. Migrate all stores first. Follow the [enrollment procedure](OPERATIONS.md#moving-streams-between-cells)
+before enabling traffic. Each key must equal the ID of one stream of the
+declared type. Use the same domain, names and typed clients on every router.
+
+```go
+cells := map[string]*postgres.Store{"east": east, "west": west}
+partitions, err := postgres.OpenPartitions(ctx, directory, "orders", "order", cells)
+if err != nil {
+    return err
+}
+router := routing.New(partitions, "orders", clients)
+```
+
+Use `router` with `routing.Bind` for reads and writes. The router checks cached
+ownership on the cell and resolves stale entries again through the directory.
+From an operator process, preview up to ten moves and execute the reviewed list.
+
+```go
+plan, err := partitions.Plan(ctx, "west", 10)
+if err != nil {
+    return err
+}
+for _, move := range plan {
+    if err := partitions.Move(ctx, move); err != nil {
+        return err
+    }
+}
+```
+
+`Rebalance(ctx, "west", 10)` plans and executes in one call and returns the
+completed moves even on error. It balances assigned key counts and prioritizes
+unfinished moves. To move a known hot key, call `Move` with
+`postgres.Move{Key: "42", From: "east", To: "west"}`. `Advance` commits one
+phase and returns true when complete. Retry the same move after interruption.
+The destination must never have owned that key. Concurrent plans can become stale.
+
+Enrolled cells support single-stream commands only. Keep uniqueness, timers,
+schedules, two-stream operations and custom transactional writes outside these
+cells. Use domain-wide unique command IDs. Route retries with the same ID after
+`postgres.ErrMoving` or a rejected stale write. Direct reads from old owners
+can return stale state. `History` retains the original log coordinates, so
+interpret `Envelope.Key()` with `Origin` (the serving database when empty).
+`Replay` and subscriptions read each database's own log only.
 
 Command tokens, subscription cursors, and exported event keys contain a persistent
 database source ID. `Await` and subscriptions reject another database's position

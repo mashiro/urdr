@@ -320,9 +320,13 @@ and response checkpoints for reactions that do not finish. Delivery is at least
 once. Business rejections require explicit transitions/compensation; transport
 failures remain pending and retry. There is no atomic cross-cell commit.
 
-`routing` persists immutable initial placement and exposes typed method bindings.
-Adding cells places new keys without moving old data. Migration, destination write
-fencing, and cross-cell operational dashboards are not yet provided. Tokens and
+`routing` persists placements and exposes typed method bindings. New cells
+can take new keys immediately. Explicit handoffs can redistribute existing
+single-stream partitions in enrolled PostgreSQL cells. A write lock on the
+partition drains writers before copying. The old owner becomes permanently
+read-only for that stream before the destination can accept commands.
+Imported events rebuild stream state while original logs retain responsibility
+for delivery. Cross-cell operational dashboards remain future work. Tokens and
 subscription cursors identify their source database and reject a different source.
 Application storage is independent of urdr's PostgreSQL store. An application
 can consume committed events without accepting a database transaction.

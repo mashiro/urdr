@@ -7,7 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ResolveRoute returns a partition's immutable owner, assigning candidate only
+// ResolveRoute returns a partition's current owner, assigning candidate only
 // when the key is new. Use this store as routing.Directory; all routers for a
 // domain must share the same directory database.
 func (s *Store) ResolveRoute(ctx context.Context, domain, key, candidate string) (string, error) {
@@ -19,7 +19,14 @@ func (s *Store) ResolveRoute(ctx context.Context, domain, key, candidate string)
 		if _, err := tx.Exec(ctx, `INSERT INTO urdr_routes(domain,partition_key,cell) VALUES($1,$2,$3) ON CONFLICT(domain,partition_key) DO NOTHING`, domain, key, candidate); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `SELECT cell FROM urdr_routes WHERE domain=$1 AND partition_key=$2`, domain, key).Scan(&owner)
+		var phase string
+		if err := tx.QueryRow(ctx, `SELECT cell,phase FROM urdr_routes WHERE domain=$1 AND partition_key=$2`, domain, key).Scan(&owner, &phase); err != nil {
+			return err
+		}
+		if phase == "copied" || phase == "activating" {
+			return ErrMoving
+		}
+		return nil
 	})
 	return owner, err
 }

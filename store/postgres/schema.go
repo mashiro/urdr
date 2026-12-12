@@ -14,13 +14,25 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-const schemaVersion = "7"
+const schemaVersion = "8"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_routes (
  domain TEXT NOT NULL, partition_key TEXT NOT NULL, cell TEXT NOT NULL,
  PRIMARY KEY(domain,partition_key)
  )`,
+	`ALTER TABLE urdr_routes ADD COLUMN IF NOT EXISTS target TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE urdr_routes ADD COLUMN IF NOT EXISTS previous_cell TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE urdr_routes ADD COLUMN IF NOT EXISTS visited TEXT[] NOT NULL DEFAULT '{}'`,
+	`ALTER TABLE urdr_routes ADD COLUMN IF NOT EXISTS phase TEXT NOT NULL DEFAULT ''`,
+	`CREATE TABLE IF NOT EXISTS urdr_domains (
+       domain TEXT PRIMARY KEY, stream_type TEXT NOT NULL, shards INT NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS urdr_cells (
+       domain TEXT NOT NULL, cell TEXT NOT NULL, stream_type TEXT NOT NULL, source_id TEXT UNIQUE NOT NULL,
+       PRIMARY KEY(domain,cell))`,
+	`CREATE TABLE IF NOT EXISTS urdr_partitions (
+       stream_type TEXT NOT NULL, stream_id TEXT NOT NULL, state TEXT NOT NULL, peer TEXT NOT NULL DEFAULT '',
+       PRIMARY KEY(stream_type,stream_id))`,
 	`CREATE TABLE IF NOT EXISTS urdr_workers (
   scope TEXT NOT NULL, id TEXT NOT NULL, disabled INT8[] NOT NULL,
   expires_at TIMESTAMPTZ NOT NULL, PRIMARY KEY(scope,id)
@@ -198,6 +210,9 @@ var schemaDDL = []string{
 	// recorded_at was the database's.
 	`ALTER TABLE urdr_events ADD COLUMN IF NOT EXISTS stored_at TIMESTAMPTZ`,
 	`ALTER TABLE urdr_events ALTER COLUMN stored_at SET DEFAULT now()`,
+	// Imported history participates in folds but never in local log delivery.
+	`CREATE TABLE IF NOT EXISTS urdr_imports (LIKE urdr_events, origin TEXT NOT NULL,
+       PRIMARY KEY(shard,stream_type,stream_id,version))`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS urdr_events_log ON urdr_events (shard, seq)`,
 	`CREATE INDEX IF NOT EXISTS urdr_events_recent ON urdr_events (recorded_at DESC)`,
 	`CREATE INDEX IF NOT EXISTS urdr_commands_recorded_at ON urdr_commands (recorded_at)`,

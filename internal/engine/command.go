@@ -64,7 +64,7 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 	if err != nil {
 		return Result[S]{}, Failure(err)
 	}
-	defer func() { result.Token = store.ScopePosition(source, result.Token) }()
+	defer func() { result.Token = store.ScopeOutcome(source, result.Token) }()
 
 	if c.Prepare != nil {
 		if err := c.Prepare(ctx); err != nil {

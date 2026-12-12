@@ -1,9 +1,8 @@
 # Distributed event-sourced applications
 
-Status: PostgreSQL is the standard backend. Source-scoped positions, named remote
-commands and immutable initial partition placement are implemented. Migration, authoritative write fencing, aggregated
-cross-cell operations, and capacity beyond the measured local setup remain future
-work. Local experiments have not established increasing throughput with cell count.
+PostgreSQL supports source-scoped positions, named remote commands, durable
+placement and explicit moves for dedicated single-stream partitions. Local
+experiments have not established increasing throughput with cell count.
 
 ## Product contract
 
@@ -65,22 +64,21 @@ must be reconciled and refunded when the order is already canceled.
 
 ## Routing, growth, and failure isolation
 
-The implemented directory persists one immutable owner per domain/partition key.
-Hashing chooses a candidate only for a previously unassigned key. Adding cells
-does not move existing keys. Routers cache up to 4096 assignments; a cache miss
-requires the directory. Removing an owner from configuration produces an error.
-There is no versioned map or authoritative destination write fencing yet: clients
-must use the router, and operators must not modify persisted assignments. The
-directory is a shared dependency for new keys and cache misses. Per-destination
-bounded queues and circuit breakers remain future work; a remote outage can block
-other events on the same source reactor shard.
+The directory assigns each new key once. Hashing chooses its first candidate.
+Adding cells leaves old keys in place unless an operator requests moves.
+Routers cache up to 4096 assignments. Movable domains validate cache hits on
+the owner. Cache misses, stale routes, new keys and handoffs depend on the
+directory. A failed owner makes its keys unavailable. A remote outage can
+also block other events on the same reactor shard.
 
-Moving existing data requires a persisted migration state machine: prepare,
-copy, catch up, fence source writes, cut over ownership, verify, and retire the
-old copy. Outcomes, timers, pending deliveries, application read models, and cursors are part of
-migration, not just events. Initial support may require a bounded write pause;
-zero-downtime migration is not implied. Until this exists, only explicit static
-placement of new partitions is supported and advertised.
+[Partition moves](OPERATIONS.md#moving-streams-between-cells) require a
+dedicated stream type with the stream ID as partition key. Each handoff
+pauses one key while it copies history and command outcomes and switches
+ownership. PostgreSQL fences stale writes. Original logs, workers and
+checkpoints stay in place. A busy stream still has a single writer at a
+time. Move independent keys off a hot cell or increase its resources.
+Planning scans the domain and balances key counts. Operators choose when
+to add capacity and can explicitly place keys using observed load.
 
 Read-your-writes is scoped to the command's source. Cross-domain read models are
 asynchronous; callers wait for explicitly named causal progress where necessary.
@@ -98,12 +96,10 @@ queries to every cell. Global uniqueness requires an explicit owning domain.
 3. Remote command integration tests cover independent databases, lost replies,
    timeouts after commit, process restarts, business rejections, and changed payloads.
    Application-specific compensation remains explicit domain logic.
-4. Initial `routing.Bind` and durable placement are implemented; generated partition
-   annotations and authoritative write fencing remain future work. Test stale
-   maps and cross-cell atomic command rejection. Expose queue/ownership state in
-   admin and telemetry before claiming operational completeness.
-5. Implement and crash-test partition migration before advertising automatic
-   expansion for existing data.
+4. Typed routing and durable placement are implemented. Generated partition
+   annotations and cross-cell queue and ownership dashboards remain future work.
+5. PostgreSQL tests cover stale routes, interrupted commits and process exit
+   during handoff. General multi-stream migration remains outside this protocol.
 6. Compare one, two, and four independent cells with equal per-cell resources and
    offered concurrency scaled accordingly; also report a fixed-total-resource
    comparison separately. Check correctness, p95/p99, queue age, retries, and

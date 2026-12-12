@@ -1,7 +1,5 @@
 // Package routing assigns partition keys to independently writable cells.
-// Placements are durable and immutable: adding cells assigns new keys without
-// relocating existing data. Moving existing partitions requires a separate,
-// fenced migration protocol and is deliberately not exposed here.
+// Adding cells assigns new keys. Moving a key requires an explicit handoff.
 package routing
 
 import (
@@ -16,11 +14,18 @@ import (
 )
 
 // Directory atomically returns a key's existing owner or persists candidate as
-// its first owner. Implementations must never overwrite an existing assignment.
+// its first owner. ResolveRoute must never overwrite an existing assignment.
 // PostgreSQL's Store implements this contract. Keep one authoritative directory
 // per domain; restoring or replacing it independently can misroute data.
 type Directory interface {
 	ResolveRoute(ctx context.Context, domain, key, candidate string) (string, error)
+}
+
+// MutableDirectory validates cached routes against the current owner's
+// write fence. A stale route must be resolved again before dispatch.
+type MutableDirectory interface {
+	Directory
+	CurrentRoute(ctx context.Context, domain, key, cell string) (bool, error)
 }
 
 // Router resolves partition keys to typed clients (or typed local handlers).
@@ -78,7 +83,15 @@ func (r *Router[T]) owner(ctx context.Context, key string) (string, error) {
 	owner, ok := r.cached[key]
 	r.mu.Unlock()
 	if ok {
-		return owner, nil
+		if d, movable := r.directory.(MutableDirectory); movable {
+			current, err := d.CurrentRoute(ctx, r.domain, key, owner)
+			// A cached owner may have gone offline after handing off the key.
+			if err == nil && current {
+				return owner, nil
+			}
+		} else {
+			return owner, nil
+		}
 	}
 	hash := sha256.Sum256([]byte(key))
 	candidate := r.names[binary.BigEndian.Uint64(hash[:8])%uint64(len(r.names))]
@@ -99,8 +112,8 @@ func (r *Router[T]) owner(ctx context.Context, key string) (string, error) {
 			r.ring[r.next] = key
 			r.next = (r.next + 1) % cacheSize
 		}
-		r.cached[key] = owner
 	}
+	r.cached[key] = owner
 	return owner, nil
 }
 
