@@ -165,8 +165,10 @@ For the independent-database design, see [DISTRIBUTION.md](docs/DISTRIBUTION.md)
 
 Typed remote commands and durable reactor retries connect independently
 operated event-sourced databases. `routing` assigns new partition keys to cells.
-For dedicated single-stream-type cells, [`postgres.OpenPartitions`](docs/API.md#moving-existing-streams)
-automatically moves existing streams when reopened with new cells. Each handoff pauses
+For dedicated single-stream-type cells, [`postgres.OpenCell`](docs/API.md#starting-a-self-registering-cell)
+takes just the shared directory connection and this cell's name, service URL
+and database. Starting another cell automatically redistributes existing keys.
+Existing routers discover it without a restart. Each handoff pauses
 writes to that key and preserves the original log for delivery and replay.
 Applications own their [read models](docs/API.md#application-owned-read-models).
 See [DISTRIBUTION.md](docs/DISTRIBUTION.md) for limits and acceptance tests.

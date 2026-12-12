@@ -105,67 +105,99 @@ func (p *Partitions) transfer(ctx context.Context, m Move, src, dst *Store) erro
 		return err
 	}
 	defer func() { _ = from.Rollback(context.Background()) }()
-	tag, err := from.Exec(ctx, `UPDATE urdr_partitions SET state='retired',peer=$3
- WHERE stream_type=$1 AND stream_id=$2 AND (state='active' OR (state='retired' AND peer=$3))`, p.typ, m.Key, m.To)
+	ref := store.StreamRef{Type: p.typ, ID: m.Key}
+	shard := store.Shard(ref, src.shards)
+	if err := retire(ctx, from, ref, shard, m.To); err != nil {
+		return err
+	}
+	origin, err := src.Source(ctx)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() != 1 {
-		return errors.New("postgres: source does not own partition")
-	}
-	ref := store.StreamRef{Type: p.typ, ID: m.Key}
-	shard := store.Shard(ref, src.shards)
-	var behind bool
-	if err := from.QueryRow(ctx, `WITH last AS (SELECT max(seq) AS seq FROM urdr_events WHERE shard=$1 AND stream_type=$2 AND stream_id=$3)
- SELECT EXISTS(SELECT FROM (SELECT name FROM urdr_registry WHERE kind='reactor'
- UNION SELECT name FROM urdr_followers WHERE shard=$1) r CROSS JOIN last
- LEFT JOIN urdr_followers f ON f.name=r.name AND f.shard=$1 WHERE COALESCE(f.seq,0)<last.seq)
- OR EXISTS(SELECT FROM urdr_events e JOIN urdr_skipped s USING(shard,seq) WHERE e.shard=$1 AND e.stream_type=$2 AND e.stream_id=$3)`, shard, p.typ, m.Key).Scan(&behind); err != nil {
-		return err
-	}
-	if behind {
-		return store.ErrBehind
-	}
 	return pgx.BeginFunc(ctx, dst.pool, func(to pgx.Tx) error {
-		tag, err := to.Exec(ctx, `INSERT INTO urdr_partitions(stream_type,stream_id,state,peer) VALUES($1,$2,'active',$3) ON CONFLICT DO NOTHING`, p.typ, m.Key, m.From)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() == 0 {
-			var staged bool
-			if err := to.QueryRow(ctx, `SELECT state='staged' AND peer=$3 FROM urdr_partitions WHERE stream_type=$1 AND stream_id=$2`, p.typ, m.Key, m.From).Scan(&staged); err != nil {
-				return err
-			}
-			if !staged {
-				return errors.New("postgres: conflicting destination")
-			}
-			return nil
-		}
-		origin, err := src.Source(ctx)
-		if err != nil {
-			return err
-		}
-		if err := copyStream(ctx, from, to, ref, shard, origin); err != nil {
-			return err
-		}
-		if _, err := to.Exec(ctx, `UPDATE urdr_partitions SET state='staged' WHERE stream_type=$1 AND stream_id=$2`, p.typ, m.Key); err != nil {
+		if err := stageStream(ctx, to, ref, m.From, func() error {
+			return copyStream(ctx, from, to, ref, shard, streamCopy{origin: origin})
+		}); err != nil {
 			return err
 		}
 		return from.Commit(ctx)
 	})
 }
 
-func copyStream(ctx context.Context, from, to pgx.Tx, ref store.StreamRef, shard int16, origin string) error {
+func retire(ctx context.Context, from pgx.Tx, ref store.StreamRef, shard int16, peer string) error {
+	tag, err := from.Exec(ctx, `UPDATE urdr_partitions SET state='retired',peer=$3
+ WHERE stream_type=$1 AND stream_id=$2 AND (state='active' OR (state='retired' AND peer=$3))`, ref.Type, ref.ID, peer)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("postgres: source does not own partition")
+	}
+	var behind bool
+	if err := from.QueryRow(ctx, `WITH last AS (SELECT max(seq) AS seq FROM urdr_events WHERE shard=$1 AND stream_type=$2 AND stream_id=$3)
+ SELECT EXISTS(SELECT FROM (SELECT name FROM urdr_registry WHERE kind='reactor'
+ UNION SELECT name FROM urdr_followers WHERE shard=$1) r CROSS JOIN last
+ LEFT JOIN urdr_followers f ON f.name=r.name AND f.shard=$1 WHERE COALESCE(f.seq,0)<last.seq)
+ OR EXISTS(SELECT FROM urdr_events e JOIN urdr_skipped s USING(shard,seq) WHERE e.shard=$1 AND e.stream_type=$2 AND e.stream_id=$3)`, shard, ref.Type, ref.ID).Scan(&behind); err != nil {
+		return err
+	}
+	if behind {
+		return store.ErrBehind
+	}
+	return nil
+}
+
+func stageStream(ctx context.Context, to pgx.Tx, ref store.StreamRef, peer string, copyData func() error) error {
+	tag, err := to.Exec(ctx, `INSERT INTO urdr_partitions(stream_type,stream_id,state,peer) VALUES($1,$2,'active',$3) ON CONFLICT DO NOTHING`, ref.Type, ref.ID, peer)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		var staged bool
+		if err := to.QueryRow(ctx, `SELECT state='staged' AND peer=$3 FROM urdr_partitions WHERE stream_type=$1 AND stream_id=$2`, ref.Type, ref.ID, peer).Scan(&staged); err != nil {
+			return err
+		}
+		if !staged {
+			return errors.New("postgres: conflicting destination")
+		}
+		return nil
+	}
+	if err := copyData(); err != nil {
+		return err
+	}
+	if _, err := to.Exec(ctx, `UPDATE urdr_partitions SET state='staged' WHERE stream_type=$1 AND stream_id=$2`, ref.Type, ref.ID); err != nil {
+		return err
+	}
+	return nil
+}
+
+// streamCopy identifies the original database and any directory staging
+// domain. A direct handoff uses only origin. Export writes the outbox and
+// import reads the inbox with the already scoped positions.
+type streamCopy struct{ origin, inbox, outbox string }
+
+func copyStream(ctx context.Context, from, to pgx.Tx, ref store.StreamRef, shard int16, path streamCopy) error {
+	origin, inbox, outbox := path.origin, path.inbox, path.outbox
 	args := []any{shard, ref.Type, ref.ID}
 	var version int64
 	var updated, deleted *time.Time
-	if err := from.QueryRow(ctx, `SELECT COALESCE(s.version,0),s.updated_at,d.deleted_at
+	if inbox != "" {
+		if err := from.QueryRow(ctx, `SELECT version,updated_at,deleted_at FROM urdr_transfers WHERE domain=$1 AND stream_id=$2`, inbox, ref.ID).Scan(&version, &updated, &deleted); err != nil {
+			return err
+		}
+	} else if err := from.QueryRow(ctx, `SELECT COALESCE(s.version,0),s.updated_at,d.deleted_at
  FROM (VALUES ($1::int2,$2::text,$3::text)) AS k(shard,stream_type,stream_id)
  LEFT JOIN urdr_streams s USING(shard,stream_type,stream_id)
  LEFT JOIN urdr_deleted d USING(shard,stream_type,stream_id)`, args...).Scan(&version, &updated, &deleted); err != nil {
 		return err
 	}
-	if deleted != nil {
+	eventsTable, commandsTable := "urdr_imports", "urdr_commands"
+	if outbox != "" {
+		eventsTable, commandsTable = "urdr_transfer_events", "urdr_transfer_commands"
+		if _, err := to.Exec(ctx, `INSERT INTO urdr_transfers(domain,stream_id,version,updated_at,deleted_at) VALUES($1,$2,$3,$4,$5)`, outbox, ref.ID, version, updated, deleted); err != nil {
+			return err
+		}
+	} else if deleted != nil {
 		if _, err := to.Exec(ctx, `INSERT INTO urdr_deleted(shard,stream_type,stream_id,deleted_at) VALUES($1,$2,$3,$4)`, shard, ref.Type, ref.ID, deleted); err != nil {
 			return err
 		}
@@ -174,20 +206,26 @@ func copyStream(ctx context.Context, from, to pgx.Tx, ref store.StreamRef, shard
 			return err
 		}
 	}
-	rows, err := from.Query(ctx, `SELECT `+historyColumns+`,
+	var rows pgx.Rows
+	var err error
+	if inbox != "" {
+		rows, err = from.Query(ctx, `SELECT `+historyColumns+`,origin FROM urdr_transfer_events WHERE domain=$1 AND stream_id=$2 ORDER BY version`, inbox, ref.ID)
+	} else {
+		rows, err = from.Query(ctx, `SELECT `+historyColumns+`,
     COALESCE(NULLIF(origin,''),$4) AS origin FROM `+streamHistory+`
     WHERE shard=$1 AND stream_type=$2 AND stream_id=$3 ORDER BY version`, shard, ref.Type, ref.ID, origin)
+	}
 	if err != nil {
 		return err
 	}
-	count, err := copyRows(ctx, to, "urdr_imports", rows, origin)
+	count, err := copyRows(ctx, to, eventsTable, rows, origin, outbox)
 	if err != nil {
 		return err
 	}
 	if count != version {
 		return fmt.Errorf("postgres: copied %d events for version %d", count, version)
 	}
-	if count > 0 {
+	if count > 0 && outbox == "" {
 		var complete bool
 		if err := to.QueryRow(ctx, `SELECT min(version)=1 AND max(version)=$4 AND count(*)=$4
    FROM urdr_imports WHERE shard=$1 AND stream_type=$2 AND stream_id=$3`, shard, ref.Type, ref.ID, version).Scan(&complete); err != nil {
@@ -197,21 +235,29 @@ func copyStream(ctx context.Context, from, to pgx.Tx, ref store.StreamRef, shard
 			return errors.New("postgres: imported history is incomplete")
 		}
 	}
-	commands, err := from.Query(ctx, `SELECT `+outcomeColumns+` FROM urdr_commands WHERE stream_type=$1 AND stream_id=$2`, ref.Type, ref.ID)
+	var commands pgx.Rows
+	if inbox != "" {
+		commands, err = from.Query(ctx, `SELECT `+outcomeColumns+` FROM urdr_transfer_commands WHERE domain=$1 AND stream_id=$2`, inbox, ref.ID)
+	} else {
+		commands, err = from.Query(ctx, `SELECT `+outcomeColumns+` FROM urdr_commands WHERE stream_type=$1 AND stream_id=$2`, ref.Type, ref.ID)
+	}
 	if err != nil {
 		return err
 	}
-	_, err = copyRows(ctx, to, "urdr_commands", commands, origin)
+	_, err = copyRows(ctx, to, commandsTable, commands, origin, outbox)
 	return err
 }
 
 // copyRows streams the source query directly into the staging transaction.
 // Command tokens already scoped by a prior move keep that original source.
-func copyRows(ctx context.Context, to pgx.Tx, table string, rows pgx.Rows, source string) (int64, error) {
+func copyRows(ctx context.Context, to pgx.Tx, table string, rows pgx.Rows, source, domain string) (int64, error) {
 	defer rows.Close()
 	var columns []string
 	for _, field := range rows.FieldDescriptions() {
 		columns = append(columns, field.Name)
+	}
+	if domain != "" {
+		columns = append(columns, "domain")
 	}
 	tokenIndex := slices.Index(columns, "token")
 	return to.CopyFrom(ctx, pgx.Identifier{table}, columns, pgx.CopyFromFunc(func() ([]any, error) {
@@ -222,7 +268,10 @@ func copyRows(ctx context.Context, to pgx.Tx, table string, rows pgx.Rows, sourc
 		if err != nil {
 			return nil, err
 		}
-		if tokenIndex >= 0 {
+		if domain != "" {
+			v = append(v, domain)
+		}
+		if tokenIndex >= 0 && source != "" {
 			v[tokenIndex] = store.ScopeOutcome(source, v[tokenIndex].(string))
 		}
 		return v, nil

@@ -65,13 +65,21 @@ must be reconciled and refunded when the order is already canceled.
 ## Routing, growth, and failure isolation
 
 The directory assigns each new key once. Hashing chooses its first candidate.
-Static directories keep existing assignments. For movable domains, reopening
+Static directories keep existing assignments. [Self-registering cells](API.md#starting-a-self-registering-cell)
+publish endpoints in the directory and move data through it. The local
+database verifies local ownership. Remote keys and fresh placements need
+the directory. PostgreSQL notifications wake workers and periodic checks
+recover missed work. A lost connection never transfers ownership. Directory
+write capacity, temporary storage and availability limit expansion. Each
+cell uses a stable service address across replicas.
+
+For domains with an explicit store map, reopening
 `OpenPartitions` with new cells schedules redistribution in the directory.
 Routers with the full set of cells share a per-domain PostgreSQL lease to
 reduce duplicate planning. The handoff protocol protects each key even if
-a lease expires. A worker can resume after a process exits. No service
-discovery or load-based migration runs between membership changes.
-Routers cache up to 4096 assignments. Movable domains validate cache hits on
+a lease expires. A worker can resume after a process exits. Explicit maps require a configuration
+update on each router. Neither mode migrates keys based on request rates.
+Explicit-map routers cache up to 4096 assignments and validate cache hits on
 the owner. Cache misses, stale routes, new keys and handoffs depend on the
 directory. A failed owner makes its keys unavailable. A remote outage can
 also block other events on the same reactor shard.

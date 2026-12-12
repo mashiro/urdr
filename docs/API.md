@@ -907,7 +907,65 @@ Cell names are permanent logical identities. Endpoints can change. Static router
 existing assignments when adding cells. They cache placements and need the
 directory on misses. Global lists need a dedicated read model.
 
+### Starting a self-registering cell
+
+For a dedicated stream type, create a shared directory database and a
+separate event database for each cell. Each service reads its own YAML
+document. Keep the file with the service's secrets.
+
+```yaml
+directory: postgres://directory/urdr
+cell:
+  name: tokyo-1
+  endpoint: https://tokyo-1.example.org
+  database: postgres://localhost/urdr
+```
+
+Use the same domain and registered stream type in every instance. In this
+example `config` is an `io.Reader`, `ctx` lasts until service shutdown, and
+`newOrdersClient` takes a service URL and returns a typed client.
+
+```go
+cell, err := postgres.OpenCell(ctx, "orders", "order", config)
+if err != nil {
+    return err
+}
+defer cell.Close()
+app := urdr.New(cell.Store())
+router := routing.Discover(cell, newOrdersClient)
+```
+
+Register local commands, queries and workers on `app` as usual. Bind the
+gateway's calls using `routing.Bind` or call `router.Resolve(ctx, orderID)`.
+The endpoint must serve the local handlers directly. Sending the same call
+back through the gateway would recurse. Clients are created on demand and
+replaced when an address changes. Use a shared HTTP transport.
+
+Start another instance with a different name, endpoint and fresh local
+database. Existing routers keep running with their original configuration.
+The new cell requests automatic redistribution by key count. Optional
+`cell.WaitRebalanced(ctx)` waits for its expansion. Use a deadline.
+A grant for a new key may return `postgres.ErrMoving` if the chosen owner
+does not acknowledge it within two seconds. Retry through the router with
+the original command ID.
+
+`OpenCell` opens and migrates both stores with default options. `Close`
+stops workers and closes those pools. For existing migrated stores, use
+`postgres.JoinCell(ctx, directory, local, postgres.CellConfig{Domain: "orders",
+StreamType: "order", Name: name, Endpoint: endpoint})`. The caller owns
+these pools. Use one stable service URL per logical cell across replicas.
+The [operational requirements](OPERATIONS.md#self-registering-cells) include
+initial enrollment, trust, temporary directory storage and recovery.
+
+Both cell modes require one stream ID per key, single-stream commands,
+domain-wide command IDs and equal shard counts. Keep timers, schedules,
+unique claims, two-stream commands and custom transaction writes outside
+these cells. The application manages its read models.
+
 ### Moving existing streams
+
+`OpenPartitions` is the alternative for deployments with an explicitly
+configured set of stores. Keep each domain in one mode.
 
 Use a separate directory database and dedicated cell databases with equal
 shard counts. Migrate all stores first. Follow the [enrollment procedure](OPERATIONS.md#moving-streams-between-cells)

@@ -66,7 +66,7 @@ func OpenPartitions(ctx context.Context, dir *Store, domain, streamType string, 
 		seen[source] = true
 		sources[name] = source
 	}
-	pending, err := p.register(ctx, names, sources)
+	pending, err := p.register(ctx, names, sources, false)
 	if err != nil {
 		return nil, err
 	}
@@ -88,17 +88,19 @@ func OpenPartitions(ctx context.Context, dir *Store, domain, streamType string, 
 // register serializes membership changes on the domain row. The initial set
 // establishes a baseline. A later insertion durably requests redistribution,
 // even if enrollment or the process stops before a worker starts.
-func (p *Partitions) register(ctx context.Context, names []string, sources map[string]string) ([]string, error) {
+func (p *Partitions) register(ctx context.Context, names []string, sources map[string]string, discovery bool) ([]string, error) {
 	var pending []string
 	err := pgx.BeginFunc(ctx, p.dir.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `INSERT INTO urdr_domains(domain,stream_type,shards) VALUES($1,$2,$3)
- ON CONFLICT(domain) DO UPDATE SET shards=EXCLUDED.shards
- WHERE urdr_domains.stream_type=EXCLUDED.stream_type AND urdr_domains.shards=EXCLUDED.shards`, p.domain, p.typ, p.cells[names[0]].shards)
+		tag, err := tx.Exec(ctx, `INSERT INTO urdr_domains(domain,stream_type,shards,discovery) VALUES($1,$2,$3,$4)
+ ON CONFLICT(domain) DO UPDATE SET discovery=EXCLUDED.discovery
+ WHERE urdr_domains.stream_type=EXCLUDED.stream_type AND urdr_domains.shards=EXCLUDED.shards
+ AND (urdr_domains.discovery=EXCLUDED.discovery OR (EXCLUDED.discovery AND NOT EXISTS(
+ SELECT FROM urdr_routes WHERE domain=$1 AND phase<>'')))`, p.domain, p.typ, p.cells[names[0]].shards, discovery)
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() != 1 {
-			return errors.New("postgres: domain stream type or shard count changed")
+			return errors.New("postgres: incompatible domain, shard count or discovery mode")
 		}
 		var existing, missing bool
 		if err := tx.QueryRow(ctx, `SELECT count(*)>0,count(*) FILTER (WHERE NOT (cell=ANY($2)))>0
