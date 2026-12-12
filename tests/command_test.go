@@ -11,7 +11,6 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connectproto"
-	"github.com/mashiro/urdr/store"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 
 	"github.com/mashiro/urdr"
@@ -46,14 +45,8 @@ func TestExecuteAppendsEventsAndReportsWhereTheyLanded(t *testing.T) {
 	if got := res.Version; got != 2 {
 		t.Errorf("version = %d, want 2", got)
 	}
-	k1, err := store.ParseEventKey(first)
-	if err != nil {
-		t.Fatal(err)
-	}
-	k2, err := store.ParseEventKey(res.Token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	k1 := tokenKey(t, first)
+	k2 := tokenKey(t, res.Token)
 	if k2.Shard != k1.Shard || k2.Seq <= k1.Seq {
 		t.Errorf("key = %s, want same shard and seq after %s", k2, k1)
 	}

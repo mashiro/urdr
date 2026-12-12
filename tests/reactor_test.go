@@ -430,10 +430,7 @@ func TestASlowRetriedReactionHoldsUpNothingElse(t *testing.T) {
 	eventually(t, "the reactor skips the event", func() bool { return passed(t, f.db, "slow", res.Token) })
 
 	retrying.Store(true)
-	resKey, err := store.ParseEventKey(res.Token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	resKey := tokenKey(t, res.Token)
 	done := make(chan error, 1)
 	go func() { done <- slow.Retry(ctx, resKey) }()
 	<-started
@@ -483,10 +480,7 @@ func TestConcurrentRetriesReactOnce(t *testing.T) {
 	})
 
 	retrying.Store(true)
-	resKey, err := store.ParseEventKey(res.Token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	resKey := tokenKey(t, res.Token)
 	errs := make(chan error, 2)
 	for range 2 {
 		go func() { errs <- r.Retry(ctx, resKey) }()

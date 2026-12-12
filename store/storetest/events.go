@@ -501,10 +501,9 @@ var eventsTests = map[string]func(*env){
 			"writes": writes, "reads": reads, "reads and asks for the sequences": asks,
 		} {
 			key := "k " + name
-			keyed := events("1", version, 1)
-			keyed.Outcome = &store.Outcome{Key: key, Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("1"), Version: version + 1}}}
+			first := keyed(events("1", version, 1), key)
 			id++
-			if _, err := e.s.Append(e.ctx, keyed, inline(id)); err != nil {
+			if _, err := e.s.Append(e.ctx, first, inline(id)); err != nil {
 				e.Fatalf("an inline that %s: Append: %v", name, err)
 			}
 			stored += id
@@ -513,8 +512,7 @@ var eventsTests = map[string]func(*env){
 				e.Errorf("an inline that %s: a stale append = %v, want ErrVersionConflict", name, err)
 			}
 			version++
-			again := events("1", version, 1)
-			again.Outcome = &store.Outcome{Key: key, Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("1"), Version: version + 1}}}
+			again := keyed(events("1", version, 1), key)
 			id++
 			if _, err := e.s.Append(e.ctx, again, inline(id)); !errors.Is(err, store.ErrDuplicateCommand) {
 				e.Errorf("an inline that %s: an append with a taken command id = %v, want ErrDuplicateCommand", name, err)
@@ -532,8 +530,7 @@ var eventsTests = map[string]func(*env){
 		called := 0
 		counts := func(context.Context, store.Tx, []store.Record) error { called++; return nil }
 		for i, want := range []error{nil, store.ErrDuplicateCommand} {
-			none := events("1", version, 0)
-			none.Outcome = &store.Outcome{Key: "k none", Command: "x.v1.Do", Streams: []store.StreamVersion{{Stream: ref("1"), Version: version}}}
+			none := keyed(events("1", version, 0), "k none")
 			if _, err := e.s.Append(e.ctx, none, counts); !errors.Is(err, want) {
 				e.Errorf("append %d without an event = %v, want %v", i, err, want)
 			}

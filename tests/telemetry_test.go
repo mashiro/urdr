@@ -72,6 +72,18 @@ func newTracedWith(t *testing.T, c components, pgOpts func(trace.TracerProvider)
 	}
 }
 
+// statementsUnder returns the names of the statements and batches sent
+// directly under the span.
+func statementsUnder(tr *traced, parent sdktrace.ReadOnlySpan) (out []string) {
+	for _, s := range tr.spans.Ended() {
+		if s.InstrumentationScope().Name == "github.com/exaring/otelpgx" && s.Parent().SpanID() == parent.SpanContext().SpanID() &&
+			s.Name() != "pool.acquire" {
+			out = append(out, s.Name())
+		}
+	}
+	return out
+}
+
 // span returns the ended span with the name, failing the test when there is
 // none within ten seconds.
 func (tr *traced) span(t *testing.T, name string) sdktrace.ReadOnlySpan {

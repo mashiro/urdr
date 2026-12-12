@@ -9,8 +9,6 @@ import (
 
 	"connectrpc.com/connect/v2"
 
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 )
@@ -30,22 +28,13 @@ func TestACommandWithAnIdDoesNotReadItsOutcomeFirst(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	under := func(parent sdktrace.ReadOnlySpan) (out []string) {
-		for _, s := range tr.spans.Ended() {
-			if s.InstrumentationScope().Name == "github.com/exaring/otelpgx" && s.Parent().SpanID() == parent.SpanContext().SpanID() &&
-				s.Name() != "pool.acquire" {
-				out = append(out, s.Name())
-			}
-		}
-		return out
-	}
 	const name = "urdr.command urdrtest.v1.DepositRequest"
 	before := len(tr.named(name))
 	first, err := tr.deposit.Execute(ctx, withID(depositReq("1", 5), "d1"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := under(tr.named(name)[before]), []string{"batch start"}; !slices.Equal(got, want) {
+	if got, want := statementsUnder(tr, tr.named(name)[before]), []string{"batch start"}; !slices.Equal(got, want) {
 		t.Errorf("the command ran %q, want %q", got, want)
 	}
 	before = len(tr.named(name))
@@ -54,7 +43,7 @@ func TestACommandWithAnIdDoesNotReadItsOutcomeFirst(t *testing.T) {
 	// the refused claim: PostgreSQL rolled the batch back itself. The
 	// refusal carried the outcome, and the state at its version is of the
 	// events kept.
-	if got, want := under(tr.named(name)[before]), []string{"batch start"}; !slices.Equal(got, want) {
+	if got, want := statementsUnder(tr, tr.named(name)[before]), []string{"batch start"}; !slices.Equal(got, want) {
 		t.Errorf("the command sent again ran %q, want %q", got, want)
 	}
 	if err != nil || again.Token != first.Token || again.Version != first.Version {

@@ -5,8 +5,6 @@ import (
 	"slices"
 	"testing"
 
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 )
@@ -40,16 +38,7 @@ func TestWritesOfInlineViewsAndProjectionsTravelWithCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	command := tr.named("urdr.command urdrtest.v1.DepositRequest")[before]
-	under := func(parent sdktrace.ReadOnlySpan) (out []string) {
-		for _, s := range tr.spans.Ended() {
-			if s.InstrumentationScope().Name == "github.com/exaring/otelpgx" && s.Parent().SpanID() == parent.SpanContext().SpanID() &&
-				s.Name() != "pool.acquire" {
-				out = append(out, s.Name())
-			}
-		}
-		return out
-	}
-	if got, want := under(command), []string{"batch start", "SELECT", "batch start"}; !slices.Equal(got, want) {
+	if got, want := statementsUnder(tr, command), []string{"batch start", "SELECT", "batch start"}; !slices.Equal(got, want) {
 		t.Errorf("the command ran %q, want %q", got, want)
 	}
 	got, ok, err := totals.Get(ctx, "all")

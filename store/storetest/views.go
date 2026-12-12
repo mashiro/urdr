@@ -204,6 +204,36 @@ var uniquesTests = map[string]func(*env){
 	},
 }
 
+func rowKeys(rows []store.ViewRow) []string {
+	out := make([]string, len(rows))
+	for i, r := range rows {
+		out[i] = r.Key
+	}
+	return out
+}
+
+// pagedKeys lists the keys of every page of q, following its keyset.
+func (e *env) pagedKeys(q store.ViewQuery) []string {
+	e.Helper()
+	var out []string
+	for {
+		rows, err := e.s.ListView(e.ctx, q)
+		if err != nil {
+			e.Fatalf("ListView(%+v): %v", q, err)
+		}
+		if len(rows) == 0 {
+			return out
+		}
+		out = append(out, rowKeys(rows)...)
+		last := rows[len(rows)-1]
+		q.HasAfter = true
+		q.AfterKey = last.Key
+		if q.Index != "" {
+			q.AfterVal = last.Indexes[q.Index]
+		}
+	}
+}
+
 var viewsTests = map[string]func(*env){
 	// EnsureViews creates the tables of several views and returns the active
 	// version of each: the version given for a new view, and the one that
@@ -502,13 +532,6 @@ var viewsTests = map[string]func(*env){
 				},
 			}})
 		})
-		rowKeys := func(rows []store.ViewRow) []string {
-			out := make([]string, len(rows))
-			for i, r := range rows {
-				out[i] = r.Key
-			}
-			return out
-		}
 		// Full ascending & descending.
 		asc, err := e.s.ListView(e.ctx, store.ViewQuery{View: "items"})
 		if err != nil || !slices.Equal(rowKeys(asc), []string{"a", "b", "c", "d", "e"}) {
@@ -531,39 +554,13 @@ var viewsTests = map[string]func(*env){
 		}
 
 		// Keyset pagination ASC (page size 2).
-		var paged []string
-		q := store.ViewQuery{View: "items", Limit: 2}
-		for {
-			rows, err := e.s.ListView(e.ctx, q)
-			if err != nil {
-				e.Fatalf("ListView page ASC: %v", err)
-			}
-			if len(rows) == 0 {
-				break
-			}
-			paged = append(paged, rowKeys(rows)...)
-			q.HasAfter = true
-			q.AfterKey = rows[len(rows)-1].Key
-		}
+		paged := e.pagedKeys(store.ViewQuery{View: "items", Limit: 2})
 		if !slices.Equal(paged, []string{"a", "b", "c", "d", "e"}) {
 			e.Errorf("paged ASC = %v, want a..e", paged)
 		}
 
 		// Keyset pagination DESC (page size 2).
-		paged = nil
-		q = store.ViewQuery{View: "items", Desc: true, Limit: 2}
-		for {
-			rows, err := e.s.ListView(e.ctx, q)
-			if err != nil {
-				e.Fatalf("ListView page DESC: %v", err)
-			}
-			if len(rows) == 0 {
-				break
-			}
-			paged = append(paged, rowKeys(rows)...)
-			q.HasAfter = true
-			q.AfterKey = rows[len(rows)-1].Key
-		}
+		paged = e.pagedKeys(store.ViewQuery{View: "items", Desc: true, Limit: 2})
 		if !slices.Equal(paged, []string{"e", "d", "c", "b", "a"}) {
 			e.Errorf("paged DESC = %v, want e..a", paged)
 		}
@@ -599,35 +596,8 @@ var viewsTests = map[string]func(*env){
 				},
 			}})
 		})
-		rowKeys := func(rows []store.ViewRow) []string {
-			out := make([]string, len(rows))
-			for i, r := range rows {
-				out[i] = r.Key
-			}
-			return out
-		}
-		paginate := func(base store.ViewQuery) []string {
-			e.Helper()
-			var out []string
-			q := base
-			for {
-				rows, err := e.s.ListView(e.ctx, q)
-				if err != nil {
-					e.Fatalf("ListView(%+v): %v", q, err)
-				}
-				if len(rows) == 0 {
-					return out
-				}
-				out = append(out, rowKeys(rows)...)
-				last := rows[len(rows)-1]
-				q.HasAfter = true
-				q.AfterKey = last.Key
-				q.AfterVal = last.Indexes[q.Index]
-			}
-		}
-
 		// IndexString: Eq + tie-breaking by key + pagination.
-		if got := paginate(store.ViewQuery{
+		if got := e.pagedKeys(store.ViewQuery{
 			View: "users", Index: "status", IndexKind: store.IndexString,
 			MinOp: store.OpEq, MinVal: "open", Limit: 1,
 		}); !slices.Equal(got, []string{"u1", "u3"}) {
@@ -635,13 +605,13 @@ var viewsTests = map[string]func(*env){
 		}
 
 		// IndexInt64: DESC with ties (score=10 shared by u1, u3) paginated by 2.
-		if got := paginate(store.ViewQuery{
+		if got := e.pagedKeys(store.ViewQuery{
 			View: "users", Index: "score", IndexKind: store.IndexInt64, Desc: true, Limit: 2,
 		}); !slices.Equal(got, []string{"u4", "u2", "u3", "u1", "u5"}) {
 			e.Errorf("score DESC = %v, want u4, u2, u3, u1, u5", got)
 		}
 		// IndexInt64: range (0, 25].
-		if got := paginate(store.ViewQuery{
+		if got := e.pagedKeys(store.ViewQuery{
 			View: "users", Index: "score", IndexKind: store.IndexInt64,
 			MinOp: store.OpGt, MinVal: int64(0), MaxOp: store.OpLte, MaxVal: int64(25), Limit: 2,
 		}); !slices.Equal(got, []string{"u1", "u3", "u2"}) {
@@ -649,26 +619,26 @@ var viewsTests = map[string]func(*env){
 		}
 
 		// IndexBool: Eq(true) DESC, and full ASC pagination across false/true.
-		if got := paginate(store.ViewQuery{
+		if got := e.pagedKeys(store.ViewQuery{
 			View: "users", Index: "active", IndexKind: store.IndexBool,
 			MinOp: store.OpEq, MinVal: true, Desc: true, Limit: 2,
 		}); !slices.Equal(got, []string{"u4", "u3", "u1"}) {
 			e.Errorf("active == true DESC = %v, want u4, u3, u1", got)
 		}
-		if got := paginate(store.ViewQuery{
+		if got := e.pagedKeys(store.ViewQuery{
 			View: "users", Index: "active", IndexKind: store.IndexBool, Limit: 2,
 		}); !slices.Equal(got, []string{"u2", "u5", "u1", "u3", "u4"}) {
 			e.Errorf("active ASC = %v, want u2, u5, u1, u3, u4", got)
 		}
 
 		// IndexTime: range [t0, t0+1h] ASC and DESC with tie at t0+1h (u2, u4).
-		if got := paginate(store.ViewQuery{
+		if got := e.pagedKeys(store.ViewQuery{
 			View: "users", Index: "created_at", IndexKind: store.IndexTime,
 			MinOp: store.OpGte, MinVal: t0, MaxOp: store.OpLte, MaxVal: t0.Add(time.Hour), Limit: 2,
 		}); !slices.Equal(got, []string{"u1", "u2", "u4"}) {
 			e.Errorf("created_at [t0, t0+1h] ASC = %v, want u1, u2, u4", got)
 		}
-		if got := paginate(store.ViewQuery{
+		if got := e.pagedKeys(store.ViewQuery{
 			View: "users", Index: "created_at", IndexKind: store.IndexTime,
 			MinOp: store.OpGte, MinVal: t0, MaxOp: store.OpLte, MaxVal: t0.Add(time.Hour), Desc: true, Limit: 2,
 		}); !slices.Equal(got, []string{"u4", "u2", "u1"}) {

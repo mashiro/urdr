@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,13 +35,8 @@ func (e *env) wantSteps(reactor string, key store.EventKey, want ...store.Step) 
 	if err != nil {
 		e.Fatalf("Steps(%s, %v): %v", reactor, key, err)
 	}
-	if len(got) != len(want) {
+	if !slices.EqualFunc(got, want, sameStep) {
 		e.Fatalf("Steps(%s, %v) = %+v, want %+v", reactor, key, got, want)
-	}
-	for i := range got {
-		if !sameStep(got[i], want[i]) {
-			e.Fatalf("Steps(%s, %v) = %+v, want %+v", reactor, key, got, want)
-		}
 	}
 }
 
@@ -89,16 +85,8 @@ var stepsTests = map[string]func(*env){
 		want := [][]store.Step{{charge, mail, last}, {last}}
 		calls := 0
 		_, done, _, err := e.s.ReactShard(e.ctx, "mailer", shard, 10, func(_ context.Context, rs []store.Record, steps []store.Step) (int, func(context.Context, store.Writer) error, error) {
-			if calls < len(want) {
-				if len(steps) != len(want[calls]) {
-					e.Errorf("call %d was given the steps %+v, want %+v", calls, steps, want[calls])
-				} else {
-					for i := range steps {
-						if !sameStep(steps[i], want[calls][i]) {
-							e.Errorf("call %d was given the steps %+v, want %+v", calls, steps, want[calls])
-						}
-					}
-				}
+			if calls < len(want) && !slices.EqualFunc(steps, want[calls], sameStep) {
+				e.Errorf("call %d was given the steps %+v, want %+v", calls, steps, want[calls])
 			}
 			calls++
 			// One event a call, and something to record with it, so that

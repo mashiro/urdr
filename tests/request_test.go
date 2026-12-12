@@ -16,6 +16,19 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
+// operatorClient serves the admin API with an interceptor that identifies the operator.
+func operatorClient(t *testing.T, app *urdr.App, opts ...urdr.AdminOption) urdrv1connect.AdminServiceClient {
+	t.Helper()
+	actor := func(next connect.ServerFunc) connect.ServerFunc {
+		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+			return next(urdr.WithActor(ctx, "ops"), spec, stream)
+		}
+	}
+	srv := httptest.NewServer(app.AdminHandler(append(opts, urdr.Interceptors(actor))...))
+	t.Cleanup(srv.Close)
+	return clientWith(srv.Client(), srv.URL)
+}
+
 // awaitRequest waits until the request finished or expired.
 func awaitRequest(t *testing.T, client urdrv1connect.AdminServiceClient, id uint64) *urdrv1.Request {
 	t.Helper()
@@ -56,14 +69,7 @@ func TestARequestRunsInTheProcessRunningTheProjection(t *testing.T) {
 	urdr.On(otherLedger, otherAccounts, projectLedger)
 	run(t, other)
 
-	actor := func(next connect.ServerFunc) connect.ServerFunc {
-		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
-			return next(urdr.WithActor(ctx, "ops"), spec, stream)
-		}
-	}
-	srv := httptest.NewServer(f.app.AdminHandler(urdr.Interceptors(actor)))
-	t.Cleanup(srv.Close)
-	client := urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
+	client := operatorClient(t, f.app)
 
 	last := deposits(t, f, 1, 2)
 	if err := otherLedger.Await(ctx, last.Token); err != nil {
@@ -213,14 +219,7 @@ func TestResumesAndSkipsAreInTheRequests(t *testing.T) {
 	f := newFixture(t)
 	ledger, _ := f.unluckyLedger(t)
 	run(t, f.app)
-	actor := func(next connect.ServerFunc) connect.ServerFunc {
-		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
-			return next(urdr.WithActor(ctx, "ops"), spec, stream)
-		}
-	}
-	srv := httptest.NewServer(f.app.AdminHandler(urdr.Interceptors(actor)))
-	t.Cleanup(srv.Close)
-	client := urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
+	client := operatorClient(t, f.app)
 
 	deposits(t, f, 1)
 	thirteen := deposits(t, f, 13)

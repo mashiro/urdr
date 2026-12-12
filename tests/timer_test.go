@@ -300,10 +300,7 @@ func TestReactingAgainDoesNotSetATimerAgain(t *testing.T) {
 
 	retrying.Store(true)
 	for _, tok := range []string{canceled.Token, sent.Token} {
-		k, err := store.ParseEventKey(tok)
-		if err != nil {
-			t.Fatal(err)
-		}
+		k := tokenKey(t, tok)
 		if err := r.Retry(ctx, k); err != nil {
 			t.Fatal(err)
 		}

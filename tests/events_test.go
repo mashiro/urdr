@@ -151,6 +151,34 @@ func TestSubscriptionAfterAnUnknownPositionIsRefused(t *testing.T) {
 	wantCode(t, err, connect.CodeInvalidArgument)
 }
 
+// zeroWithdrawals returns the token of the last withdrawal.
+func zeroWithdrawals(ctx context.Context, t *testing.T, f *fixture, n int) string {
+	t.Helper()
+	var last string
+	for range n {
+		res, err := f.withdraw.Execute(ctx, withdrawReq("1", 0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		last = res.Token
+	}
+	return last
+}
+
+// receiveResponses keeps checkpoints in their original positions among events.
+func receiveResponses(t *testing.T, stream urdrv1connect.EventServiceSubscribeClientStream, n int) []*urdrv1.SubscribeResponse {
+	t.Helper()
+	responses := make([]*urdrv1.SubscribeResponse, n)
+	for i := range responses {
+		msg, err := stream.Receive()
+		if err != nil {
+			t.Fatal(err)
+		}
+		responses[i] = msg
+	}
+	return responses
+}
+
 func TestASubscriptionSendsOnlyTheEventsAskedFor(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -162,14 +190,7 @@ func TestASubscriptionSendsOnlyTheEventsAskedFor(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Enough left out in a row for a checkpoint.
-	var last string
-	for range 100 {
-		res, err := f.withdraw.Execute(setupCtx, withdrawReq("1", 0))
-		if err != nil {
-			t.Fatal(err)
-		}
-		last = res.Token
-	}
+	last := zeroWithdrawals(setupCtx, t, f, 100)
 	deposited, err := f.deposit.Execute(setupCtx, depositReq("1", 5))
 	if err != nil {
 		t.Fatal(err)
@@ -181,18 +202,8 @@ func TestASubscriptionSendsOnlyTheEventsAskedFor(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = stream.Close() }()
-	var got []*urdrv1.SubscribeResponse
-	for len(got) < 3 {
-		msg, err := stream.Receive()
-		if err != nil {
-			t.Fatal(err)
-		}
-		got = append(got, msg)
-	}
-	lastKey, err := store.ParseEventKey(last)
-	if err != nil {
-		t.Fatal(err)
-	}
+	got := receiveResponses(t, stream, 3)
+	lastKey := tokenKey(t, last)
 	cpCur, err := store.DecodeCursor(got[1].GetCursor())
 	if err != nil {
 		t.Fatal(err)
@@ -307,10 +318,7 @@ func TestASubscriptionResumesAfterADeletedEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	goneKey, err := store.ParseEventKey(gone.Token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	goneKey := tokenKey(t, gone.Token)
 	if err := f.accounts.Delete(ctx, "1"); err != nil {
 		t.Fatal(err)
 	}
@@ -369,14 +377,7 @@ func TestAnExposedStreamTypeSendsItsTranslation(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Enough left out in a row by the translation for a checkpoint.
-	var last string
-	for range 100 {
-		res, err := f.withdraw.Execute(ctx, withdrawReq("1", 0))
-		if err != nil {
-			t.Fatal(err)
-		}
-		last = res.Token
-	}
+	last := zeroWithdrawals(ctx, t, f, 100)
 	withdrawn, err := f.withdraw.Execute(ctx, withdrawReq("1", 2))
 	if err != nil {
 		t.Fatal(err)
@@ -387,14 +388,7 @@ func TestAnExposedStreamTypeSendsItsTranslation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = stream.Close() }()
-	var got []*urdrv1.SubscribeResponse
-	for len(got) < 4 {
-		msg, err := stream.Receive()
-		if err != nil {
-			t.Fatal(err)
-		}
-		got = append(got, msg)
-	}
+	got := receiveResponses(t, stream, 4)
 	opening := testv1.PublicAccountEvent_builder{Opened: &testv1.AccountOpened{}}.Build()
 	change := func(cents int64) *testv1.PublicAccountEvent {
 		return testv1.PublicAccountEvent_builder{BalanceChanged: testv1.BalanceChanged_builder{Cents: cents}.Build()}.Build()
@@ -412,10 +406,7 @@ func TestAnExposedStreamTypeSendsItsTranslation(t *testing.T) {
 	for i, msg := range got {
 		w := want[i]
 		if w.event == nil {
-			k, err := store.ParseEventKey(w.key)
-			if err != nil {
-				t.Fatal(err)
-			}
+			k := tokenKey(t, w.key)
 			cur, err := store.DecodeCursor(msg.GetCursor())
 			if err != nil {
 				t.Fatal(err)

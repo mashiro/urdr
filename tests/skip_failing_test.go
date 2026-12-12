@@ -111,10 +111,7 @@ func TestARetryingProjectionSkipsTheEventItFailsOn(t *testing.T) {
 	deposits(t, f, 1)
 	failing := deposits(t, f, 13)
 	last := deposits(t, f, 2)
-	failingKey, err := store.ParseEventKey(failing.Token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	failingKey := tokenKey(t, failing.Token)
 	eventually(t, "the failure is recorded", func() bool { return projection(t, f.app, "ledger").Failing == failingKey })
 	if _, err := client.SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: "ledger", EventKey: failing.Token}.Build()); err != nil {
 		t.Fatal(err)
@@ -186,10 +183,7 @@ func TestAReactorSkipsTheEventItKeepsFailingOn(t *testing.T) {
 	if _, err := f.deposit.Execute(ctx, depositReq("next", 1)); err != nil {
 		t.Fatal(err)
 	}
-	stuckKey, err := store.ParseEventKey(stuck.Token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	stuckKey := tokenKey(t, stuck.Token)
 	eventually(t, "the reaction fails", func() bool { return mail.Err() != nil })
 	wantCode(t, mail.SkipFailed(ctx, store.EventKey{Shard: stuckKey.Shard, Seq: stuckKey.Seq + 1}), connect.CodeFailedPrecondition)
 	if err := mail.SkipFailed(ctx, stuckKey); err != nil {
@@ -232,10 +226,7 @@ func TestAReactorGivesUpOnAnEventAfterAWhile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stuckKey, err := store.ParseEventKey(stuck.Token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	stuckKey := tokenKey(t, stuck.Token)
 	if _, err := f.deposit.Execute(ctx, depositReq("next", 1)); err != nil {
 		t.Fatal(err)
 	}
@@ -342,10 +333,7 @@ func TestSkipFailedEventSkipsTheEventAReactorPartitionFailsOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stuckKey, err := store.ParseEventKey(stuck.Token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	stuckKey := tokenKey(t, stuck.Token)
 	var failing *urdrv1.Progress
 	eventually(t, "the failure is recorded", func() bool {
 		status, err := client.GetStatus(ctx, &urdrv1.GetStatusRequest{})

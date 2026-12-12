@@ -345,10 +345,7 @@ func TestARelaySkipsTheEventItsPublisherRefuses(t *testing.T) {
 	}
 	refused := 4
 	unlucky := tokens[refused]
-	unluckyKey, err := store.ParseEventKey(unlucky)
-	if err != nil {
-		t.Fatal(err)
-	}
+	unluckyKey := tokenKey(t, unlucky)
 	b.refusing(func(messages []publish.Message) error {
 		if slices.Contains(ids(messages), unlucky) {
 			return errors.New("too large")

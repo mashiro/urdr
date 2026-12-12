@@ -76,10 +76,7 @@ func TestRetryingASkippedEventOfADeletedStreamClearsIt(t *testing.T) {
 	if err := f.accounts.Delete(ctx, "1"); err != nil {
 		t.Fatal(err)
 	}
-	key, err := store.ParseEventKey(res.Token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	key := tokenKey(t, res.Token)
 	if err := skipper.Retry(ctx, key); err != nil {
 		t.Fatalf("Retry = %v, want the entry cleared", err)
 	}

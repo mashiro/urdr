@@ -525,17 +525,6 @@ func TestAStepIsTracedInsideItsReaction(t *testing.T) {
 	}
 	urdrtest.Settle(t, tr.app)
 
-	// statements returns the statements run directly under the span.
-	statements := func(parent sdktrace.ReadOnlySpan) []string {
-		var out []string
-		for _, s := range tr.spans.Ended() {
-			if s.InstrumentationScope().Name == "github.com/exaring/otelpgx" && s.Parent().SpanID() == parent.SpanContext().SpanID() &&
-				s.Name() != "pool.acquire" {
-				out = append(out, s.Name())
-			}
-		}
-		return out
-	}
 	reactions := tr.named("urdr.react billing")
 	if len(reactions) != 2 {
 		t.Fatalf("%d urdr.react spans, want the failed reaction's and its retry's", len(reactions))
@@ -556,7 +545,7 @@ func TestAStepIsTracedInsideItsReaction(t *testing.T) {
 			if attr(s, "urdr.reactor").AsString() != "billing" {
 				t.Errorf("urdr.step billing has the attributes %v, want its reactor", s.Attributes())
 			}
-			out = append(out, step{attr(s, "urdr.outcome").AsString(), s.Status().Description != "", statements(s)})
+			out = append(out, step{attr(s, "urdr.outcome").AsString(), s.Status().Description != "", statementsUnder(tr, s)})
 		}
 		return out
 	}
@@ -574,7 +563,7 @@ func TestAStepIsTracedInsideItsReaction(t *testing.T) {
 	check("the retry's charge", steps(reactions[1], "charge"), step{"replayed", false, nil})
 	check("the retry's mail", steps(reactions[1], "mail"), step{"ran", false, []string{"WITH"}})
 	for _, reaction := range reactions {
-		if got := statements(reaction); len(got) != 0 {
+		if got := statementsUnder(tr, reaction); len(got) != 0 {
 			t.Errorf("urdr.react billing is the parent of the statements %q, want only its steps'", got)
 		}
 	}
@@ -586,18 +575,18 @@ func TestAStepIsTracedInsideItsReaction(t *testing.T) {
 	}
 	for name, write := range map[string][]string{"billing": {"DELETE"}, "bonus": nil} {
 		round := tr.spanWhere(t, "urdr.advance "+name, at)
-		if got := statements(round); !slices.Equal(got, []string{"batch start"}) {
+		if got := statementsUnder(tr, round); !slices.Equal(got, []string{"batch start"}) {
 			t.Errorf("the round of %s ran %q, want one batch", name, got)
 			continue
 		}
 		batch := tr.spanWhere(t, "batch start", func(s sdktrace.ReadOnlySpan) bool {
 			return s.Parent().SpanID() == round.SpanContext().SpanID()
 		})
-		if got, want := statements(batch), reactorRound(write...); !slices.Equal(got, want) {
+		if got, want := statementsUnder(tr, batch), reactorRound(write...); !slices.Equal(got, want) {
 			t.Errorf("the round of %s sent %q, want %q", name, got, want)
 		}
 	}
-	if got := statements(tr.span(t, "urdr.react bonus")); len(got) != 0 {
+	if got := statementsUnder(tr, tr.span(t, "urdr.react bonus")); len(got) != 0 {
 		t.Errorf("a reaction without steps ran the statements %q", got)
 	}
 	if left := stepsRecorded(t, tr.db, "billing"); len(left) != 0 {
