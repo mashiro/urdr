@@ -100,24 +100,10 @@ func (b *projectBatches) run() {
 			for _, r := range records {
 				counts[r.Shard]++
 			}
-			err := b.apply(ctx, tx, records, version)
-			var failure ApplyError
-			if errors.As(err, &failure) && failure.Run <= 1 {
-				// Preserve the original failing event when isolating a shared
-				// batch; replaying its handler first could report a new error
-				// on an earlier event. Prefix replay uses a shard-local index.
-				failure.Index = 0
-				for _, rec := range records {
-					if rec.Key() == failure.Key {
-						break
-					}
-					if rec.Shard == failure.Key.Shard {
-						failure.Index++
-					}
-				}
-				return failure
+			if err := b.apply(ctx, tx, records, version); err != nil {
+				return shardFailure(records, err)
 			}
-			return err
+			return nil
 		})
 		if n == 0 {
 			clear(counts)
@@ -138,4 +124,24 @@ func (b *projectBatches) run() {
 			r.result <- result
 		}
 	}
+}
+
+// shardFailure preserves the original failing event when isolating a shared
+// batch. Replaying its handler first could report a new error on an earlier
+// event. Prefix replay uses a shard-local index.
+func shardFailure(records []store.Record, err error) error {
+	var failure ApplyError
+	if !errors.As(err, &failure) || failure.Run > 1 {
+		return err
+	}
+	failure.Index = 0
+	for _, rec := range records {
+		if rec.Key() == failure.Key {
+			break
+		}
+		if rec.Shard == failure.Key.Shard {
+			failure.Index++
+		}
+	}
+	return failure
 }
