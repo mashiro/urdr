@@ -16,7 +16,7 @@ user renames and completes.
 Start a local PostgreSQL node (for tests and running locally):
 
 ```sh
-docker run --rm -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=urdr -e POSTGRES_INITDB_ARGS="--locale=C" postgres:18.6
+docker run --rm -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=urdr -e POSTGRES_INITDB_ARGS="--locale=C" postgres:19.0
 ```
 
 Then build and test:
