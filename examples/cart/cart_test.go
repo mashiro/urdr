@@ -19,15 +19,13 @@ import (
 	"github.com/mashiro/urdr/urdrtest"
 )
 
-// client serves the example on a fresh database and returns a client for
-// it, and the app.
+// serve leaves background work stopped until the test starts it.
 func serve(t *testing.T) (cartv1connect.CartServiceClient, *urdr.App) {
 	t.Helper()
 	app, services, err := cart.New(t.Context(), postgres.New(postgrestest.Pool(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	urdrtest.Run(t, app)
 	srv := httptest.NewServer(app.Handler(services...))
 	t.Cleanup(srv.Close)
 	return cartv1connect.NewCartServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL))), app
@@ -35,7 +33,8 @@ func serve(t *testing.T) (cartv1connect.CartServiceClient, *urdr.App) {
 
 func client(t *testing.T) cartv1connect.CartServiceClient {
 	t.Helper()
-	c, _ := serve(t)
+	c, app := serve(t)
+	urdrtest.Run(t, app)
 	return c
 }
 
@@ -45,7 +44,7 @@ func addItem(cartID, sku string, quantity int32) *cartv1.AddItemRequest {
 
 func TestCart(t *testing.T) {
 	t.Parallel()
-	c := client(t)
+	c, _ := serve(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -76,8 +75,8 @@ func TestCart(t *testing.T) {
 		t.Errorf("reading a cart with no events: %v, want not_found", err)
 	}
 
-	// The totals are projected in the background: read after the command.
-	totals, err := c.GetTotals(ctx, cartv1.GetTotalsRequest_builder{CartId: "42", After: added.GetToken()}.Build())
+	// The inline summary is current even with the background worker stopped.
+	totals, err := c.GetTotals(ctx, cartv1.GetTotalsRequest_builder{CartId: "42"}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +129,7 @@ func TestCreateCartMakesUpAnID(t *testing.T) {
 		t.Errorf("a repeat created %s, want %s again", again.GetCartId(), created.GetCartId())
 	}
 	// The cart is there: its totals start at 0, and creating it again is refused.
-	totals, err := c.GetTotals(ctx, cartv1.GetTotalsRequest_builder{CartId: created.GetCartId(), After: created.GetToken()}.Build())
+	totals, err := c.GetTotals(ctx, cartv1.GetTotalsRequest_builder{CartId: created.GetCartId()}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +148,11 @@ func TestCartRejections(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	_, err := c.AddItem(ctx, addItem("42", "apple", 0))
+	_, err := c.GetTotals(ctx, cartv1.GetTotalsRequest_builder{CartId: "42", After: "invalid"}.Build())
+	if connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Errorf("invalid token: %v, want invalid_argument", err)
+	}
+	_, err = c.AddItem(ctx, addItem("42", "apple", 0))
 	if connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Errorf("adding nothing: %v, want invalid_argument", err)
 	}
@@ -159,24 +162,37 @@ func TestCartRejections(t *testing.T) {
 	}
 }
 
-func TestCartTotalsSettle(t *testing.T) {
+func TestSkuTotalsAcrossCarts(t *testing.T) {
 	t.Parallel()
 	c, app := serve(t)
-	ctx := t.Context()
-	for _, sku := range []string{"apple", "pear"} {
-		if _, err := c.AddItem(ctx, addItem("7", sku, 2)); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	read := func(after string, want int64) {
+		t.Helper()
+		got, err := c.GetSkuTotals(ctx, cartv1.GetSkuTotalsRequest_builder{Sku: "apple", After: after}.Build())
+		if err != nil || got.GetItems() != want {
+			t.Fatalf("apple total = %v, %v, want %d", got, err, want)
+		}
+	}
+	for _, req := range []*cartv1.AddItemRequest{
+		addItem("7", "apple", 2),
+		addItem("8", "apple", 3),
+		addItem("7", "pear", 4),
+	} {
+		if _, err := c.AddItem(ctx, req); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// Waits for every background projection, without passing positions.
+	read("", 0)
+	urdrtest.Run(t, app)
+	// A single command token need not cover the other cart's shard.
 	urdrtest.Settle(t, app)
-	totals, err := c.GetTotals(ctx, cartv1.GetTotalsRequest_builder{CartId: "7"}.Build())
+	read("", 5)
+	removed, err := c.RemoveItem(ctx, cartv1.RemoveItemRequest_builder{CartId: "7", Sku: "apple"}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if items := totals.GetItems(); items != 4 {
-		t.Errorf("items = %d, want 4", items)
-	}
+	read(removed.GetToken(), 3)
 }
 
 func TestListCartsPageByPage(t *testing.T) {

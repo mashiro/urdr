@@ -39,7 +39,7 @@ func Console(prefix string) urdr.HandlerOption {
 // prefix, a path ending in "/", for an admin server's own router. The
 // console calls the AdminService at the root of the same origin. It
 // panics when the prefix is not such a path. The console's pages are paths
-// under the prefix (/admin/projections/cart_totals): a path that is not
+// under the prefix (/admin/projections/sku_totals): a path that is not
 // one of the console's files is served index.html, and the console shows
 // the page, or that there is none. A path under _app/, where the console's
 // scripts and styles are, or more than 16 directories deep is not found
@@ -150,7 +150,7 @@ func consoleHandler(prefix, mode string) http.Handler {
 }
 
 // maxPageDepth is how many directories below the prefix a page of the
-// console's may be. Its deepest are one (/projections/cart_totals); a
+// console's may be. Its deepest are one (/projections/sku_totals); a
 // deeper path is not found rather than answered with a page that grows
 // with it.
 const maxPageDepth = 16

@@ -53,6 +53,10 @@ func (cartRPCs) GetTotals(context.Context, *cartv1.GetTotalsRequest) (*cartv1.Ge
 	return nil, connect.NewError(connect.CodeUnimplemented, "not served here")
 }
 
+func (cartRPCs) GetSkuTotals(context.Context, *cartv1.GetSkuTotalsRequest) (*cartv1.GetSkuTotalsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "not served here")
+}
+
 func (cartRPCs) ListCarts(context.Context, *cartv1.ListCartsRequest) (*cartv1.ListCartsResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "not served here")
 }

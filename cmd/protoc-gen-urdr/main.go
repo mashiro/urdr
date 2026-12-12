@@ -44,7 +44,7 @@
 //	rpc GetCart(GetCartRequest) returns (GetCartResponse) {
 //	  option (urdr.v1.query) = {stream_id: "cart_id"};
 //	}
-//	rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse) {
+//	rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse) {
 //	  option (urdr.v1.query) = {after: "after"};
 //	}
 //

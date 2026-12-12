@@ -134,25 +134,25 @@ func NewCartServiceGetCartQuery[S urdr.State[S, E], E proto.Message](urdrStream 
 	return urdr.StateQuery(urdrStream, (*GetCartRequest).GetCartId, urdrRead, urdr.WithResponseVersion((*GetCartResponse).SetVersion))
 }
 
-// NewCartServiceGetTotalsQuery answers GetTotals with the query once the background view or projection
+// NewCartServiceGetSkuTotalsQuery answers GetSkuTotals with the query once the background view or projection
 // has applied the consistency token in its after (urdr.AwaitQuery).
-func NewCartServiceGetTotalsQuery(urdrAwaiter urdr.Awaiter, urdrQuery urdr.Handler[*GetTotalsRequest, *GetTotalsResponse]) urdr.Handler[*GetTotalsRequest, *GetTotalsResponse] {
-	return urdr.AwaitQuery(urdrAwaiter, (*GetTotalsRequest).GetAfter, urdrQuery)
+func NewCartServiceGetSkuTotalsQuery(urdrAwaiter urdr.Awaiter, urdrQuery urdr.Handler[*GetSkuTotalsRequest, *GetSkuTotalsResponse]) urdr.Handler[*GetSkuTotalsRequest, *GetSkuTotalsResponse] {
+	return urdr.AwaitQuery(urdrAwaiter, (*GetSkuTotalsRequest).GetAfter, urdrQuery)
 }
 
 // CartServiceQueries serves the query RPCs of CartService marked (urdr.v1.query) with
 // their handlers (from New<Service><RPC>Query). Embed it in the service's
 // implementation, which adds the other RPCs.
 type CartServiceQueries struct {
-	GetCartHandler   urdr.Handler[*GetCartRequest, *GetCartResponse]
-	GetTotalsHandler urdr.Handler[*GetTotalsRequest, *GetTotalsResponse]
+	GetCartHandler      urdr.Handler[*GetCartRequest, *GetCartResponse]
+	GetSkuTotalsHandler urdr.Handler[*GetSkuTotalsRequest, *GetSkuTotalsResponse]
 }
 
 // BindCartServiceQueries serves the query RPCs of CartService with the queries.
-func BindCartServiceQueries(getCartQuery urdr.Handler[*GetCartRequest, *GetCartResponse], getTotalsQuery urdr.Handler[*GetTotalsRequest, *GetTotalsResponse]) CartServiceQueries {
+func BindCartServiceQueries(getCartQuery urdr.Handler[*GetCartRequest, *GetCartResponse], getSkuTotalsQuery urdr.Handler[*GetSkuTotalsRequest, *GetSkuTotalsResponse]) CartServiceQueries {
 	return CartServiceQueries{
-		GetCartHandler:   getCartQuery,
-		GetTotalsHandler: getTotalsQuery,
+		GetCartHandler:      getCartQuery,
+		GetSkuTotalsHandler: getSkuTotalsQuery,
 	}
 }
 
@@ -161,9 +161,9 @@ func (q CartServiceQueries) GetCart(ctx context.Context, req *GetCartRequest) (*
 	return q.GetCartHandler(ctx, req)
 }
 
-// GetTotals serves the GetTotals RPC.
-func (q CartServiceQueries) GetTotals(ctx context.Context, req *GetTotalsRequest) (*GetTotalsResponse, error) {
-	return q.GetTotalsHandler(ctx, req)
+// GetSkuTotals serves the GetSkuTotals RPC.
+func (q CartServiceQueries) GetSkuTotals(ctx context.Context, req *GetSkuTotalsRequest) (*GetSkuTotalsResponse, error) {
+	return q.GetSkuTotalsHandler(ctx, req)
 }
 
 // CartEvent wraps the event in a CartEvent.

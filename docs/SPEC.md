@@ -218,6 +218,9 @@ for standard CQRS views while keeping full PostgreSQL SQL when needed:
   a background batch, urdr prefetches all keys needed by `Update` in one
   query, folds mutations in memory in exact event order, and flushes one
   batched upsert/delete in the same transaction as the shard cursor.
+  The cart example reads a single cart's count from the inline summary.
+  Its background view groups units by SKU across carts. A token on
+  `GetSkuTotals` covers the named shard positions only.
 - **Zero-downtime blue-green rebuilds (Background `View`)**: raising
   `WithVersion(n)` creates a new table (`urdr_view_<name>_v<n>`) and
   backfills it across shards in the background while the previous version

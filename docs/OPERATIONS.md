@@ -64,6 +64,18 @@ failover policy. Asynchronous replicas can lose acknowledged recent commits;
 configure synchronous replication when that tradeoff is unacceptable. urdr does
 not implement database failover or weaken PostgreSQL durability settings.
 
+### Cart example during projection downtime
+
+`GetTotals` reads the inline `cart_summaries` row, so it stays current
+while background workers are stopped. `GetSkuTotals` without a token can
+return an older count or zero before the first event is applied. With
+`after`, it waits for the named positions and can fail if the projection
+stops or the request times out.
+
+On an existing example database, the new `sku_totals` follower starts
+from the beginning of the retained cart events. It uses its own table
+and checkpoints. The old per-cart `cart_totals` table is left untouched.
+
 ## 2. Outages and decisions
 
 urdr distinguishes a domain decision from a failure to decide. A decision
