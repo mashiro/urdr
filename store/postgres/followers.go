@@ -301,6 +301,32 @@ const reactorProgressAloneSQL = `
 	SELECT recorded, EXISTS (SELECT 1 FROM urdr_paused WHERE name = $1) FROM w
 	WHERE recorded OR ('` + positionMoved + ` (' || recorded::text || ')')::int = 0`
 
+type checkpoint struct {
+	reactor        string
+	shard          int16
+	expected, last int64
+	paused         bool
+}
+
+// commitProgress sends one compare-and-set per shard in one transaction.
+// A lost comparison rolls back the group. The callers then retry their
+// checkpoints separately, without running application handlers again.
+func (s *Store) commitProgress(ctx context.Context, group []checkpoint) error {
+	return s.runBatchTx(ctx, func(batch *pgx.Batch) {
+		for _, p := range group {
+			batch.Queue(reactorProgressAloneSQL, p.reactor, p.shard, p.last, p.expected)
+		}
+	}, func(br pgx.BatchResults, _ int) error {
+		for i := range group {
+			var recorded bool
+			if err := br.QueryRow().Scan(&recorded, &group[i].paused); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // positionMoved begins the message of the error reactorProgressSQL fails with.
 const positionMoved = `urdr: another process recorded the progress of the reactor`
 
@@ -453,12 +479,16 @@ func (s *Store) reactRecords(ctx context.Context, started time.Time, reactor str
 						return err
 					}
 				}
-				alone := len(writes) == 0
-				err := s.runBatchTx(recCtx, func(batch *pgx.Batch) {
-					if alone {
-						batch.Queue(reactorProgressAloneSQL, reactor, shard, lastSeq, expectedSeq)
-						return
+				if len(writes) == 0 {
+					progress, err := s.progress.Do(recCtx, reactor, checkpoint{reactor: reactor, shard: shard, last: lastSeq, expected: expectedSeq})
+					pausedNow = progress.paused
+					moved = isPositionMoved(err)
+					if moved {
+						return nil
 					}
+					return err
+				}
+				err := s.runBatchTx(recCtx, func(batch *pgx.Batch) {
 					batch.Queue(reactorProgressSQL, reactor, shard, lastSeq, expectedSeq)
 					for _, w := range writes {
 						batch.Queue(w.sql, w.args...)
@@ -470,9 +500,6 @@ func (s *Store) reactRecords(ctx context.Context, started time.Time, reactor str
 					batch.Queue(`SELECT EXISTS (SELECT 1 FROM urdr_paused WHERE name = $1)`, reactor)
 				}, func(br pgx.BatchResults, statements int) error {
 					var recorded bool
-					if alone {
-						return br.QueryRow().Scan(&recorded, &pausedNow)
-					}
 					if err := br.QueryRow().Scan(&recorded); err != nil {
 						return err
 					}

@@ -820,7 +820,16 @@ Each nonempty batch follows one shard in sequence order. Concurrent calls
 may cover different shards. A failed batch retries from its first pending
 event. Batch boundaries can change, so use individual positions as receipts.
 A skip or give-up policy can invoke the handler on individual events to
-identify the failure. Use `carts.ReplayBatch(ctx, apply)` for a bounded
+identify the failure.
+
+A handler can combine concurrent calls into a destination transaction
+when their effects are independent. The [load application](../tests/load/server.go)
+combines queued SKU increments across shards. It deduplicates positions
+within the transaction and against earlier receipts. Each caller waits for
+commit. Keep separate queues for unrelated destinations. The PostgreSQL
+store groups checkpoint writes independently of the handler.
+
+Use `carts.ReplayBatch(ctx, apply)` for a bounded
 rebuild into a separate index. The application decides when to switch reads.
 
 For a bounded replay, call `carts.Replay(ctx, index)`. It reads all cart
