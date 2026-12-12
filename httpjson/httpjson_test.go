@@ -215,7 +215,7 @@ func TestHandleAnswersAsAConnectServerDoes(t *testing.T) {
 		{"form", http.MethodPost, "application/x-www-form-urlencoded", ok, nil, 415},
 		{"no type", http.MethodPost, "", ok, nil, 415},
 		{"latin-1", http.MethodPost, "application/json; charset=iso-8859-1", ok, nil, 415},
-		{"another parameter", http.MethodPost, "application/json; foo=bar", ok, nil, 415},
+		{"another parameter", http.MethodPost, "application/json; foo=bar", ok, nil, 200},
 		{"utf-8", http.MethodPost, "application/json; charset=UTF-8", ok, nil, 200},
 		// A command answers no other method.
 		{"GET", http.MethodGet, "", "", nil, 405},

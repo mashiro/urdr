@@ -83,7 +83,9 @@ func TestAdminServerRunsTheExtensionsInterceptorsAndItsOwn(t *testing.T) {
 	})
 	defer func() {
 		cancel()
-		<-served
+		if err := <-served; err != nil {
+			t.Errorf("Serve: %v", err)
+		}
 	}()
 	awaitServing(t, adminAddr)
 

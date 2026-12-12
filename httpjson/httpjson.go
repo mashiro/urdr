@@ -232,18 +232,15 @@ func httpStatus(code connect.Code) int {
 }
 
 // isJSON reports whether a Content-Type header names JSON as Connect
-// takes it: application/json, with no parameter but a UTF-8 charset.
+// takes it: application/json, whose parameters are ignored except that a
+// charset must be UTF-8.
 func isJSON(contentType string) bool {
 	t, params, err := mime.ParseMediaType(contentType)
 	if err != nil || t != "application/json" {
 		return false
 	}
-	for name, value := range params {
-		if name != "charset" || !strings.EqualFold(value, "utf-8") {
-			return false
-		}
-	}
-	return true
+	charset, ok := params["charset"]
+	return !ok || strings.EqualFold(charset, "utf-8")
 }
 
 // read reads the request body into the message, as a Connect server
