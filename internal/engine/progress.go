@@ -111,36 +111,42 @@ func (p *progressReads) run(name string) {
 			byShard[pos.Shard] = pos
 		}
 		for _, r := range active {
-			result := progressResult{reached: err == nil, err: err}
-			if err == nil {
-				for _, shard := range r.shards {
-					pos, ok := byShard[shard]
-					switch {
-					case !ok:
-					case pos.Head > pos.Seq:
-						result.behind = append(result.behind, shard)
-					case pos.Head == pos.Seq && !pos.Paused:
-						if result.caught == nil {
-							result.caught = map[int16]uint64{}
-						}
-						result.caught[shard] = pos.Seq
-					}
-				}
-				for _, k := range r.keys {
-					if k.Seq == 0 {
-						continue
-					}
-					pos, ok := byShard[k.Shard]
-					if !ok || k.Seq > pos.Head {
-						result = progressResult{err: store.ErrUnknownPosition}
-						break
-					}
-					if k.Seq > pos.Seq {
-						result.reached = false
-					}
-				}
-			}
-			r.result <- result
+			r.result <- r.evaluate(byShard, err)
 		}
 	}
+}
+
+// evaluate answers one request from the shared snapshot. A missing shard
+// is omitted from a worker's progress but invalidates a token naming it.
+func (r progressRequest) evaluate(byShard map[int16]store.FollowerPosition, err error) progressResult {
+	if err != nil {
+		return progressResult{err: err}
+	}
+	result := progressResult{reached: true}
+	for _, shard := range r.shards {
+		pos, ok := byShard[shard]
+		switch {
+		case !ok:
+		case pos.Head > pos.Seq:
+			result.behind = append(result.behind, shard)
+		case pos.Head == pos.Seq && !pos.Paused:
+			if result.caught == nil {
+				result.caught = map[int16]uint64{}
+			}
+			result.caught[shard] = pos.Seq
+		}
+	}
+	for _, k := range r.keys {
+		if k.Seq == 0 {
+			continue
+		}
+		pos, ok := byShard[k.Shard]
+		if !ok || k.Seq > pos.Head {
+			return progressResult{err: store.ErrUnknownPosition}
+		}
+		if k.Seq > pos.Seq {
+			result.reached = false
+		}
+	}
+	return result
 }
