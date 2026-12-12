@@ -24,6 +24,9 @@ type begunTx struct {
 	closed     bool
 	// committed is set by commitWith.
 	committed bool
+	// release is a lease that commitWith gives back in the round trip of
+	// COMMIT, after it.
+	release *dbLease
 }
 
 // commitWith sends the statements of batch and COMMIT together, and read
@@ -32,13 +35,18 @@ func (tx *begunTx) commitWith(ctx context.Context, batch *pgx.Batch, read func(p
 	if tx.closed {
 		return pgx.ErrTxClosed
 	}
-	if batch.Len() == 0 {
+	if batch.Len() == 0 && tx.release == nil {
 		err := tx.Commit(ctx)
 		tx.committed = err == nil
 		return err
 	}
 	statements := batch.QueuedQueries
 	batch.Queue("commit")
+	if tx.release != nil {
+		// PostgreSQL runs it once the transaction is committed, and not at
+		// all when a statement before it or COMMIT fails.
+		batch.Queue(releaseLeaseSQL, tx.release.name, tx.release.owner)
+	}
 	br := tx.conn.SendBatch(ctx, batch)
 	tx.closed = true
 	if err := read(br, statements); err != nil {
@@ -46,7 +54,14 @@ func (tx *begunTx) commitWith(ctx context.Context, batch *pgx.Batch, read func(p
 		return err
 	}
 	tag, err := br.Exec()
-	if cerr := br.Close(); err == nil {
+	if err == nil && tx.release != nil {
+		// The commit stands whatever becomes of the release: a lease not
+		// given back here is released by its holder.
+		if _, rerr := br.Exec(); rerr == nil {
+			tx.release.released.Store(true)
+		}
+		_ = br.Close()
+	} else if cerr := br.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {

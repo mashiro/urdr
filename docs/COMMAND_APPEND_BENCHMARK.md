@@ -1992,7 +1992,33 @@ the transaction would take no call of its own, but the statement that
 waits for it takes the transaction's snapshot first: a `SERIALIZABLE`
 transaction that waited for `pg_advisory_xact_lock` sees none of what the
 holder committed (0 rows where a new transaction sees 1), so a build that
-waited would build again on top of the other's. The lease stays.
+waited would build again on top of the other's. The lease stays, and so
+does the call that takes it: the build begins only once it is held.
+
+The call that gave the lease back is gone. The statement that deletes
+the lease's row is queued after COMMIT in the batch that commits the
+build: PostgreSQL runs it once the transaction is committed, and skips it
+when a statement before it or COMMIT fails, in which case the build's
+next run still holds the lease and the build gives it back when it ends
+(`TestAResetsStatementsAreSentTogether`). The delete cannot be in the
+build's transaction: the lease's renewals change its row while the build
+runs, and a `SERIALIZABLE` transaction that deletes a row changed after
+its snapshot fails. A build is five calls where it was six, six where it
+was seven with an event to apply, a reset three where it was four, and
+with five of a kind on a new database `app.Migrate` takes 29 calls where
+it took 34 with inline projections and 24 where it took 29 with
+background projections.
+
+The reactors' seed was a batch in a `SERIALIZABLE` transaction, a
+statement for each reactor, and pgx prepares a batch's statements in a
+round trip before it: two round trips for a process that starts. It is
+one statement for all the reactors, sent without preparing it
+(`TestSeedingAReactorIsOneDatabaseCall`: three reactors, one call of one
+statement). It needs no transaction around it: a statement sees the
+shards' counters at one moment, a counter is the sequence of the shard's
+last committed event whatever the isolation, and the rows are inserted in
+one order, so two processes that seed the same reactors wait for each
+other in turn and the second inserts nothing.
 
 What the schema's query costs is what PostgreSQL takes to create its
 tables. On new databases, in one loop, medians of 30 twice: 22 tables of
@@ -2026,9 +2052,10 @@ it starts gains nothing from a prepared statement, so those two reads and
 the read of the views are sent without one
 (`TestMigratingAMigratedDatabaseIsACallAndOneForEachKindOfItsParts`
 counts the preparations on new connections: one for each of the three
-reads before, none now). The reactors' seed is a batch in a
-`SERIALIZABLE` transaction and is prepared as before: its span, the
-preparation and the batch, is 0.9 to 1.9 ms for a service that starts.
+reads before, none now). The reactors' seed was a batch in a
+`SERIALIZABLE` transaction, prepared in a round trip before it: its span
+was 0.9 to 1.9 ms for a service that starts. It is one statement, not
+prepared, as said above.
 What a process records of itself when it runs (`urdr.register`, 20
 entries for the orders service) was BEGIN, a batch and COMMIT, 2.0, 9.7
 and 0.5 ms there; it is one batch that PostgreSQL runs as a transaction

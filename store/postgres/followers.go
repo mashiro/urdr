@@ -1008,26 +1008,24 @@ func (s *Store) Seed(ctx context.Context, newEventsOnly map[string]bool) error {
 		return nil
 	}
 	reactors := slices.Sorted(maps.Keys(newEventsOnly))
-	return s.runBatchTx(ctx, func(batch *pgx.Batch) {
-		for _, reactor := range reactors {
-			seq := "0"
-			if newEventsOnly[reactor] {
-				seq = "seq"
-			}
-			// One statement: a reactor that has a shard has them all.
-			batch.Queue(`
-				INSERT INTO urdr_followers (name, shard, seq, updated_at)
-				SELECT $1, shard, `+seq+`, now() FROM urdr_shards
-				WHERE NOT EXISTS (SELECT 1 FROM urdr_followers WHERE name = $1)
-				ON CONFLICT (name, shard) DO NOTHING`, reactor)
-		}
-	}, func(br pgx.BatchResults, statements int) error {
-		for range statements {
-			if _, err := br.Exec(); err != nil {
-				return err
-			}
-		}
-		return nil
+	fromNow := make([]bool, len(reactors))
+	for i, reactor := range reactors {
+		fromNow[i] = newEventsOnly[reactor]
+	}
+	// One statement, which sees the shards as they are at one moment: a
+	// reactor that has a shard has them all, and one that another process
+	// seeds meanwhile keeps that process's rows. A process seeds once, as
+	// it starts, so the statement is not prepared. The rows are in one
+	// order, so that two processes seeding wait for each other in turn.
+	return retryTx(ctx, func() error {
+		_, err := s.pool.Exec(ctx, `
+			INSERT INTO urdr_followers (name, shard, seq, updated_at)
+			SELECT r.name, s.shard, CASE WHEN r.from_now THEN s.seq ELSE 0 END, now()
+			FROM unnest($1::TEXT[], $2::BOOL[]) AS r(name, from_now), urdr_shards s
+			WHERE NOT EXISTS (SELECT 1 FROM urdr_followers f WHERE f.name = r.name)
+			ORDER BY r.name, s.shard
+			ON CONFLICT (name, shard) DO NOTHING`, once, reactors, fromNow)
+		return err
 	})
 }
 
@@ -1380,6 +1378,7 @@ func (s *Store) Reset(ctx context.Context, projection string, tables []string, r
 			if err := kept.sendScript(ctx); err != nil {
 				return keptFailure{err}
 			}
+			releaseWith(tx, lease)
 			return commitKept(ctx, tx, kept)
 		})
 	})
@@ -1485,7 +1484,9 @@ func (s *Store) Replay(ctx context.Context, projection string, types, tables []s
 					}
 				}
 			}
-			// What the last events' handlers executed goes with COMMIT.
+			// What the last events' handlers executed goes with COMMIT, and
+			// the lease's release after it.
+			releaseWith(tx, lease)
 			return commitKept(ctx, tx, kept)
 		})
 	})

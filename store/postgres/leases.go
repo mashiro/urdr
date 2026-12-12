@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -168,6 +169,19 @@ type dbLease struct {
 
 	lost     chan struct{}
 	lostOnce sync.Once
+	// released is set when a transaction gave the lease back as it
+	// committed: Release then sends nothing.
+	released atomic.Bool
+}
+
+const releaseLeaseSQL = `DELETE FROM urdr_leases WHERE name = $1 AND owner = $2`
+
+// releaseWith has the transaction tx give the lease back in the round trip
+// of its COMMIT. A transaction that does not commit leaves it to Release.
+func releaseWith(tx pgx.Tx, lease coord.Lease) {
+	if l, ok := lease.(*dbLease); ok {
+		tx.(*begunTx).release = l
+	}
 }
 
 func (l *dbLease) Lost() <-chan struct{} { return l.lost }
@@ -179,12 +193,12 @@ func (l *dbLease) markLost() {
 func (l *dbLease) Release(ctx context.Context) error {
 	l.store.unrenew(l)
 	l.markLost()
+	if l.released.Load() {
+		return nil
+	}
 	rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	_, err := l.store.pool.Exec(rctx,
-		`DELETE FROM urdr_leases WHERE name = $1 AND owner = $2`,
-		l.name, l.owner,
-	)
+	_, err := l.store.pool.Exec(rctx, releaseLeaseSQL, l.name, l.owner)
 	return err
 }
 
