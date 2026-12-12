@@ -4,15 +4,15 @@
 	import { untrack } from 'svelte';
 	import { page } from '$app/state';
 	import JsonView from '#lib/components/console/json-view.svelte';
+	import ScheduledState from '#lib/components/console/scheduled-state.svelte';
 	import Confirm from '#lib/components/console/confirm.svelte';
 	import Empty from '#lib/components/console/empty.svelte';
 	import Failure from '#lib/components/console/failure.svelte';
 	import PageHeader from '#lib/components/console/page-header.svelte';
-	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 	import * as Table from '#lib/components/ui/table/index.js';
-	import { admin, ago, clock, count, served } from '#lib/api.js';
+	import { admin, clock, count, served } from '#lib/api.js';
 	import { links } from '#lib/links.js';
 	import { live } from '#lib/live.svelte.js';
 	import { Action } from '#lib/query.svelte.js';
@@ -88,7 +88,6 @@
 		}
 	}
 
-	const due = (c: ScheduledCommand) => (c.dueAt ? Number(c.dueAt.seconds) * 1000 <= live.now : false);
 	const putOff = (c: ScheduledCommand) => c.attempts > 0;
 </script>
 
@@ -153,15 +152,7 @@
 						</Table.Cell>
 						<Table.Cell>{clock(c.dueAt)}</Table.Cell>
 						<Table.Cell>
-							{#if putOff(c)}
-								<Badge variant="outline" class="text-warning">Failed {count(c.attempts)}×</Badge>
-								<span class="text-muted-foreground ms-1 text-xs">next {clock(c.nextAt)}</span>
-							{:else if due(c)}
-								<Badge variant="outline" class="text-warning">Overdue</Badge>
-								<span class="text-muted-foreground ms-1 text-xs">{ago(c.dueAt, live.now)}</span>
-							{:else}
-								<span class="text-muted-foreground">Waiting</span>
-							{/if}
+							<ScheduledState command={c} />
 						</Table.Cell>
 						<Table.Cell>{c.actor || '–'}</Table.Cell>
 						<Table.Cell class="pe-4 text-end">
