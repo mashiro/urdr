@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 
@@ -151,15 +150,6 @@ func (l *Relay) publish(ctx context.Context, messages []publish.Message) (err er
 	who := reactorAttrs(l.r)
 	ctx, span := t.tracer.Start(ctx, "urdr.publish "+l.r.name, trace.WithSpanKind(trace.SpanKindProducer),
 		trace.WithAttributes(append(who, attribute.Int("urdr.messages", len(messages)))...))
-	defer func() {
-		attrs := metric.WithAttributes(who...)
-		if err != nil {
-			fail(span, err)
-			t.failed.Add(ctx, 1, attrs)
-		} else {
-			t.applied.Add(ctx, int64(len(messages)), attrs)
-		}
-		span.End()
-	}()
+	defer func() { t.endReaction(ctx, span, who, int64(len(messages)), err) }()
 	return l.pub.Publish(ctx, messages)
 }

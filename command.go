@@ -10,7 +10,6 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 
@@ -302,6 +301,39 @@ func reactionKey(reactor string, key store.EventKey, n int) string {
 	return fmt.Sprintf("reaction/%s/%s/%d", reactor, key.String(), n)
 }
 
+// requestHash binds an idempotency key to the payload independently of
+// the command ID, which may be assigned by the caller or a reaction.
+func (c *Command[S, C]) requestHash(cmd C, key string) ([]byte, error) {
+	if key == "" {
+		return nil, nil
+	}
+	payload := proto.Clone(cmd).(C)
+	if c.setCommandID != nil {
+		c.setCommandID(payload, "")
+	}
+	data, err := (proto.MarshalOptions{Deterministic: true}).Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	hash := sha256.Sum256(data)
+	return hash[:], nil
+}
+
+// cacheAppended gives each stream its contiguous run of committed events.
+func (c *Command[S, C]) cacheAppended(refs []store.StreamRef, records []store.Record) {
+	for i, ref := range refs {
+		from := slices.IndexFunc(records, func(r store.Record) bool { return r.Stream == ref })
+		if from < 0 {
+			continue
+		}
+		to := from + 1
+		for to < len(records) && records[to].Stream == ref {
+			to++
+		}
+		c.kept[i].appended(ref, records[from:to])
+	}
+}
+
 func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authorizeOnce bool, also func(context.Context, store.Tx, Result[S]) error) (_ Result[S], err error) {
 	refs := c.streams(cmd)
 	generated := make([]bool, len(refs))
@@ -316,42 +348,18 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		generated[i] = true
 		c.kept[i].seed(refs[i].ID)
 	}
-	t := c.app.telemetry
-	start := time.Now()
-	ctx, span := t.tracer.Start(ctx, "urdr.command "+c.name, trace.WithAttributes(
-		attribute.String("urdr.command", c.name), streamAttr(refs[0].String())))
-	replayed, denied, stale := false, false, false
+	ctx, observation := c.app.telemetry.startCommand(ctx, c.name, refs[0])
+	defer func() { observation.end(ctx, err) }()
 	authorize := func(ctx context.Context) error {
 		err := c.authorized(ctx, cmd)
-		denied = err != nil
+		observation.denied = err != nil
 		return err
 	}
-	defer func() {
-		result := outcome(err)
-		switch {
-		case replayed:
-			result = "replayed"
-		case denied && engine.IsDecision(connect.CodeOf(err)):
-			result = "denied"
-		case stale:
-			result = "stale"
-		}
-		if span.IsRecording() {
-			span.SetAttributes(attribute.String("urdr.outcome", result))
-			if err != nil && !stale && !engine.IsDecision(connect.CodeOf(err)) {
-				fail(span, err)
-			}
-		}
-		span.End()
-		attrs := metric.WithAttributes(attribute.String("urdr.command", c.name), attribute.String("urdr.outcome", result))
-		t.commands.Add(ctx, 1, attrs)
-		t.duration.Record(ctx, time.Since(start).Seconds(), attrs)
-	}()
 	if len(refs) == 2 && refs[0] == refs[1] {
 		return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names %s twice", refs[0])
 	}
-	if len(refs) == 2 && span.IsRecording() {
-		span.SetAttributes(attribute.String("urdr.stream.other", refs[1].String()))
+	if len(refs) == 2 && observation.span.IsRecording() {
+		observation.span.SetAttributes(attribute.String("urdr.stream.other", refs[1].String()))
 	}
 	if !authorizeOnce {
 		if err := authorize(ctx); err != nil {
@@ -373,18 +381,9 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 	if c.app.hasInlineCallbacks(refs) {
 		inlineFn = c.app.applyInline
 	}
-	var requestHash []byte
-	if key != "" {
-		payload := proto.Clone(cmd).(C)
-		if c.setCommandID != nil {
-			c.setCommandID(payload, "")
-		}
-		data, err := (proto.MarshalOptions{Deterministic: true}).Marshal(payload)
-		if err != nil {
-			return Result[S]{}, err
-		}
-		hash := sha256.Sum256(data)
-		requestHash = hash[:]
+	requestHash, err := c.requestHash(cmd, key)
+	if err != nil {
+		return Result[S]{}, err
 	}
 	res, err := engine.Execute(ctx, c.app.engine, engine.Command[S]{
 		RequestHash:  requestHash,
@@ -410,17 +409,7 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		},
 		Fold: c.fold,
 		Appended: func(records []store.Record) {
-			for i, ref := range refs {
-				from := slices.IndexFunc(records, func(r store.Record) bool { return r.Stream == ref })
-				if from < 0 {
-					continue
-				}
-				to := from + 1
-				for to < len(records) && records[to].Stream == ref {
-					to++
-				}
-				c.kept[i].appended(ref, records[from:to])
-			}
+			c.cacheAppended(refs, records)
 		},
 		Decide: func(ctx context.Context, state S) ([][]store.NewEvent, S, error) {
 			return c.decide(ctx, state, cmd, in)
@@ -433,25 +422,11 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		Inline: inlineFn,
 		Also:   c.also(also),
 	})
-	replayed, stale = res.Replayed, res.Stale
+	observation.replayed, observation.stale = res.Replayed, res.Stale
 	if err != nil {
 		return Result[S]{}, err
 	}
-	refs = res.Streams
-	if span.IsRecording() {
-		if generated[0] {
-			span.SetAttributes(streamAttr(refs[0].String()))
-		}
-		if len(refs) == 2 && generated[1] {
-			span.SetAttributes(attribute.String("urdr.stream.other", refs[1].String()))
-		}
-		span.SetAttributes(
-			attribute.Int64("urdr.version", int64(res.Versions[0])),
-			attribute.String("urdr.token", res.Token),
-			attribute.Int("urdr.attempts", res.Attempts),
-			attribute.Bool("urdr.cached", res.Cached),
-		)
-	}
+	recordCommandResult(observation.span, &res, generated)
 	// What the process keeps of a stream starts at the snapshot the
 	// append stored.
 	if !res.Replayed {

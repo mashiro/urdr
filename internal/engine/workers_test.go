@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store"
 )
 
@@ -58,5 +59,54 @@ func TestReassignmentCancelsOnlyLostGroup(t *testing.T) {
 	if _, cancel, ok := m.claim(ended, 0); ok {
 		cancel()
 		t.Fatal("cancelled claim succeeded")
+	}
+}
+
+type groupLeaseStore struct {
+	store.Store
+	assigned context.Context
+	lost     chan struct{}
+	releases int
+}
+
+func (s *groupLeaseStore) AcquireLease(ctx context.Context, name string) (coord.Lease, bool, error) {
+	s.assigned = ctx
+	return s, true, nil
+}
+
+func (s *groupLeaseStore) Lost() <-chan struct{} { return s.lost }
+
+func (s *groupLeaseStore) Release(ctx context.Context) error {
+	s.releases++
+	return nil
+}
+
+func TestGroupLeaseStopsWorkOnLossOrReassignment(t *testing.T) {
+	for _, reason := range []string{"lost", "reassigned"} {
+		t.Run(reason, func(t *testing.T) {
+			s := &groupLeaseStore{lost: make(chan struct{})}
+			e := Engine{Store: s}
+			m := newMembershipState("a", 1)
+			m.update(map[int]string{0: "a"})
+			delay := e.withGroupLease(t.Context(), m, 0, "group", func(ctx context.Context) time.Duration {
+				if reason == "lost" {
+					close(s.lost)
+				} else {
+					m.update(map[int]string{0: "b"})
+				}
+				select {
+				case <-ctx.Done():
+				case <-time.After(time.Second):
+					t.Fatal("work continued without ownership")
+				}
+				if s.releases != 0 {
+					t.Fatal("lease released before work returned")
+				}
+				return time.Minute
+			})
+			if delay != time.Minute || s.releases != 1 || s.assigned.Err() == nil {
+				t.Fatalf("delay = %v, releases = %d, assignment error = %v", delay, s.releases, s.assigned.Err())
+			}
+		})
 	}
 }

@@ -119,45 +119,11 @@ func (e *Engine) runProjectGroup(ctx context.Context, members *membership, group
 			}
 		}
 		members.disable(group, false)
-		assigned, releaseAssignment, active := members.claim(ctx, group)
-		if !active {
+		delay := e.withGroupLease(ctx, members, group, leaseName, func(owned context.Context) time.Duration {
+			return e.projectLoop(owned, name, shards, versioned, apply, batches, stop, setErr, onCaughtUp, stoppedShards, backoffs, clearStopped)
+		})
+		if delay > 0 && !Sleep(ctx, delay) {
 			return
-		}
-		lease, ok, err := e.Store.AcquireLease(assigned, leaseName)
-		if err != nil {
-			releaseAssignment()
-			if !Sleep(ctx, retryDelay) {
-				return
-			}
-			continue
-		}
-		if !ok {
-			releaseAssignment()
-			if !Sleep(ctx, 200*time.Millisecond) {
-				return
-			}
-			continue
-		}
-		lctx, cancel := context.WithCancel(assigned)
-		go func() {
-			select {
-			case <-lease.Lost():
-				cancel()
-			case <-lctx.Done():
-			}
-		}()
-
-		yieldDelay := e.projectLoop(lctx, name, shards, versioned, apply, batches, stop, setErr, onCaughtUp, stoppedShards, backoffs, clearStopped)
-		cancel()
-		releaseAssignment()
-		_ = lease.Release(context.Background())
-		if ctx.Err() != nil {
-			return
-		}
-		if yieldDelay > 0 {
-			if !Sleep(ctx, yieldDelay) {
-				return
-			}
 		}
 	}
 }
@@ -447,42 +413,11 @@ func (e *Engine) runReactGroup(ctx context.Context, members *membership, group i
 	react store.ReactFunc, setErr func(store.EventKey, error) (paused bool)) {
 	backoffs := map[int16]time.Duration{}
 	for ctx.Err() == nil {
-		assigned, releaseAssignment, active := members.claim(ctx, group)
-		if !active {
-			return
-		}
-		lease, ok, err := e.Store.AcquireLease(assigned, leaseName)
-		if err != nil {
-			releaseAssignment()
-			if !Sleep(ctx, retryDelay) {
-				return
-			}
-			continue
-		}
-		if !ok {
-			releaseAssignment()
-			if !Sleep(ctx, 200*time.Millisecond) {
-				return
-			}
-			continue
-		}
-		lctx, cancel := context.WithCancel(assigned)
-		go func() {
-			select {
-			case <-lease.Lost():
-				cancel()
-			case <-lctx.Done():
-			}
-		}()
-
-		e.reactLoop(lctx, reactor, shards, limit, passed, react, setErr, backoffs)
-		cancel()
-		releaseAssignment()
-		_ = lease.Release(context.Background())
-		if ctx.Err() != nil {
-			return
-		}
-		if !Sleep(ctx, 100*time.Millisecond) {
+		delay := e.withGroupLease(ctx, members, group, leaseName, func(owned context.Context) time.Duration {
+			e.reactLoop(owned, reactor, shards, limit, passed, react, setErr, backoffs)
+			return 100 * time.Millisecond
+		})
+		if delay > 0 && !Sleep(ctx, delay) {
 			return
 		}
 	}
@@ -789,19 +724,7 @@ type waiter struct {
 }
 
 func (w *waiter) wait(ctx context.Context, woken <-chan struct{}) bool {
-	var timeout <-chan time.Time
-	if !w.e.listening.Load() {
-		t := time.NewTimer(pollInterval)
-		defer t.Stop()
-		timeout = t.C
-	}
-	select {
-	case <-ctx.Done():
-		return false
-	case <-woken:
-	case <-timeout:
-	}
-	return true
+	return w.waitAny(ctx, woken, nil)
 }
 
 func (w *waiter) waitAny(ctx context.Context, a, b <-chan struct{}) bool {

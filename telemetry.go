@@ -3,6 +3,7 @@ package urdr
 import (
 	"context"
 	"encoding/hex"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel"
@@ -46,8 +47,31 @@ func newTelemetry(tp trace.TracerProvider, mp metric.MeterProvider) telemetry {
 	return t
 }
 
-func outcome(err error) string {
+type commandTrace struct {
+	telemetry *telemetry
+	name      string
+	started   time.Time
+	span      trace.Span
+	replayed  bool
+	denied    bool
+	stale     bool
+}
+
+func (t *telemetry) startCommand(ctx context.Context, name string, stream store.StreamRef) (context.Context, commandTrace) {
+	started := time.Now()
+	ctx, span := t.tracer.Start(ctx, "urdr.command "+name, trace.WithAttributes(
+		attribute.String("urdr.command", name), streamAttr(stream.String())))
+	return ctx, commandTrace{telemetry: t, name: name, started: started, span: span}
+}
+
+func (c commandTrace) outcome(err error) string {
 	switch {
+	case c.replayed:
+		return "replayed"
+	case c.denied && engine.IsDecision(connect.CodeOf(err)):
+		return "denied"
+	case c.stale:
+		return "stale"
 	case err == nil:
 		return "accepted"
 	case engine.IsDecision(connect.CodeOf(err)):
@@ -55,6 +79,51 @@ func outcome(err error) string {
 	default:
 		return connect.CodeOf(err).String()
 	}
+}
+
+func (c commandTrace) end(ctx context.Context, err error) {
+	result := c.outcome(err)
+	if c.span.IsRecording() {
+		c.span.SetAttributes(attribute.String("urdr.outcome", result))
+		if err != nil && !c.stale && !engine.IsDecision(connect.CodeOf(err)) {
+			fail(c.span, err)
+		}
+	}
+	c.span.End()
+	attrs := metric.WithAttributes(attribute.String("urdr.command", c.name), attribute.String("urdr.outcome", result))
+	c.telemetry.commands.Add(ctx, 1, attrs)
+	c.telemetry.duration.Record(ctx, time.Since(c.started).Seconds(), attrs)
+}
+
+func recordCommandResult[S any](span trace.Span, res *engine.Result[S], generated []bool) {
+	if !span.IsRecording() {
+		return
+	}
+	refs := res.Streams
+	if generated[0] {
+		span.SetAttributes(streamAttr(refs[0].String()))
+	}
+	if len(refs) == 2 && generated[1] {
+		span.SetAttributes(attribute.String("urdr.stream.other", refs[1].String()))
+	}
+	span.SetAttributes(
+		attribute.Int64("urdr.version", int64(res.Versions[0])),
+		attribute.String("urdr.token", res.Token),
+		attribute.Int("urdr.attempts", res.Attempts),
+		attribute.Bool("urdr.cached", res.Cached),
+	)
+}
+
+// endReaction counts successful events individually and a failed batch once.
+func (t telemetry) endReaction(ctx context.Context, span trace.Span, who []attribute.KeyValue, count int64, err error) {
+	attrs := metric.WithAttributes(who...)
+	if err != nil {
+		fail(span, err)
+		t.failed.Add(ctx, 1, attrs)
+	} else {
+		t.applied.Add(ctx, count, attrs)
+	}
+	span.End()
 }
 
 func fail(span trace.Span, err error) {
