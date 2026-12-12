@@ -8,11 +8,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store/postgres"
-	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
 // polls keeps the statement the store's poll sends.
@@ -37,13 +35,8 @@ func (*polls) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
 func TestThePollDoesNotReadTheWholeSchedule(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	cfg := postgrestest.Pool(t).Config()
 	seen := &polls{}
-	cfg.ConnConfig.Tracer = seen
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	pool := tracedPool(t, seen)
 	defer pool.Close()
 	s := postgres.New(pool)
 	if err := s.Migrate(ctx, nil); err != nil {

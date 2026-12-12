@@ -9,10 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
-	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
 // timerStore opens a migrated store that counts its rolled back transactions
@@ -20,13 +18,8 @@ import (
 func timerStore(t *testing.T) (*postgres.Store, *rollbacks, *appendCalls) {
 	t.Helper()
 	ctx := t.Context()
-	cfg := postgrestest.Pool(t).Config()
 	rb, calls := &rollbacks{}, &appendCalls{}
-	cfg.ConnConfig.Tracer = both{rb, calls}
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	pool := tracedPool(t, both{rb, calls})
 	t.Cleanup(pool.Close)
 	s := postgres.New(pool)
 	if err := s.Migrate(ctx, nil); err != nil {

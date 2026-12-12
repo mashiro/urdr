@@ -51,19 +51,7 @@ func (*appendCalls) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndD
 func TestAppendWithViewsBoundsDatabaseCallsAndRollsBack(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	base := postgrestest.Pool(t)
-	cfg := base.Config()
-	calls := &appendCalls{}
-	cfg.ConnConfig.Tracer = calls
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	s := postgres.New(pool)
-	if err := s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
+	s, calls := tracedStore(t)
 	if _, err := s.EnsureViews(ctx, []store.ViewSpec{{Name: "summary", Version: 1}}); err != nil {
 		t.Fatal(err)
 	}
@@ -129,18 +117,7 @@ func TestAppendWithViewsBoundsDatabaseCallsAndRollsBack(t *testing.T) {
 func TestAdvanceShardBoundsDatabaseCallsAndRollsBack(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	cfg := postgrestest.Pool(t).Config()
-	calls := &appendCalls{}
-	cfg.ConnConfig.Tracer = calls
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	s := postgres.New(pool)
-	if err := s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
+	s, calls := tracedStore(t)
 	recs, err := s.Append(ctx, store.Append{Writes: []store.Write{{Stream: store.StreamRef{Type: "cart", ID: "1"}, Events: []store.NewEvent{{Case: "added", Data: []byte("event")}}}}}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -606,17 +583,25 @@ func TestKeyedNewStreamDoesNotPredicateLockOtherStreams(t *testing.T) {
 	}
 }
 
+// tracedPool opens a pool on the test database with the supplied tracer.
+// The caller closes it after the work being traced finishes.
+func tracedPool(t *testing.T, tracer pgx.QueryTracer) *pgxpool.Pool {
+	t.Helper()
+	cfg := postgrestest.Pool(t).Config()
+	cfg.ConnConfig.Tracer = tracer
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pool
+}
+
 // tracedStore opens a migrated store whose database calls are counted.
 func tracedStore(t *testing.T) (*postgres.Store, *appendCalls) {
 	t.Helper()
 	ctx := t.Context()
-	cfg := postgrestest.Pool(t).Config()
 	calls := &appendCalls{}
-	cfg.ConnConfig.Tracer = calls
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	pool := tracedPool(t, calls)
 	t.Cleanup(pool.Close)
 	s := postgres.New(pool)
 	if err := s.Migrate(ctx, nil); err != nil {
