@@ -192,20 +192,10 @@ func TestATimerKeepsItsIDAcrossPartitions(t *testing.T) {
 	f := newFixtureOn(t, partitioned)
 	reminder(f, urdr.NewReactor(f.app, "reminder"))
 	f.migrate(t)
-	first, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		f.app.Run(first)
-		close(done)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		<-done
-	})
+	stop := runContext(ctx, t, f.app)
 	res := depositsToA(t, f, 5)
 	eventually(t, "the reactor passes the deposit", func() bool { return passed(t, f.db, "reminder", res.Token) })
-	cancel()
-	<-done
+	stop()
 
 	g := anotherProcess(f)
 	reminder(g, urdr.NewReactor(g.app, "reminder", urdr.WithWorkers(3)))
@@ -293,16 +283,7 @@ func TestReactingAgainDoesNotSetATimerAgain(t *testing.T) {
 		return urdr.Skip(errors.New("later"))
 	})
 	f.migrate(t)
-	running, stop := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		f.app.Run(running)
-		close(done)
-	}()
-	t.Cleanup(func() {
-		stop()
-		<-done
-	})
+	stop := runContext(ctx, t, f.app)
 	canceled := depositsToA(t, f, 5)
 	if _, err := f.withdraw.Execute(ctx, withdrawReq("a", 1)); err != nil {
 		t.Fatal(err)
@@ -316,7 +297,6 @@ func TestReactingAgainDoesNotSetATimerAgain(t *testing.T) {
 	})
 	// Stopped, so that a timer set again would stay to be seen.
 	stop()
-	<-done
 
 	retrying.Store(true)
 	for _, tok := range []string{canceled.Token, sent.Token} {

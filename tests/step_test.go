@@ -180,19 +180,13 @@ func TestAProcessStartedAfterAStepGoesOnAfterIt(t *testing.T) {
 			return ctx.Err()
 		})
 	f.migrate(t)
-	first, stop := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		f.app.Run(first)
-		close(done)
-	}()
+	stop := runContext(ctx, t, f.app)
 	res, err := f.open.Execute(ctx, openReq("1", "a@example.com"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	<-charged
 	stop()
-	<-done
 	if passed(t, f.db, "billing", res.Token) {
 		t.Fatal("the reactor passed an event whose reaction did not end")
 	}

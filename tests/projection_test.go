@@ -65,19 +65,28 @@ func ledgerRows(t *testing.T, db *pgxpool.Pool) int {
 	return n
 }
 
-// run runs the app's background work until the test ends.
-func run(t *testing.T, app *urdr.App, opts ...urdr.RunOption) {
+// run runs the app's background work until the test ends or stop is called.
+func run(t *testing.T, app *urdr.App, opts ...urdr.RunOption) (stop func()) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
+	return runContext(context.Background(), t, app, opts...)
+}
+
+// runContext returns a function that waits for the background work to stop
+// so the next process can start from the positions it left behind.
+func runContext(ctx context.Context, t *testing.T, app *urdr.App, opts ...urdr.RunOption) func() {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		app.Run(ctx, opts...)
 		close(done)
 	}()
-	t.Cleanup(func() {
+	stop := func() {
 		cancel()
 		<-done
-	})
+	}
+	t.Cleanup(stop)
+	return stop
 }
 
 func awaitCtx(t *testing.T) context.Context {
@@ -262,12 +271,7 @@ func TestBackgroundProjectionResumesWhereItStopped(t *testing.T) {
 	urdr.On(ledger, f.accounts, projectLedger)
 	f.migrate(t, ledgerTable)
 
-	first, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		f.app.Run(first)
-		close(done)
-	}()
+	stop := run(t, f.app)
 	res, err := f.deposit.Execute(ctx, depositReq("1", 10))
 	if err != nil {
 		t.Fatal(err)
@@ -275,8 +279,7 @@ func TestBackgroundProjectionResumesWhereItStopped(t *testing.T) {
 	if err := ledger.Await(awaitCtx(t), res.Token); err != nil {
 		t.Fatal(err)
 	}
-	cancel()
-	<-done
+	stop()
 
 	// A new process continues from the recorded cursor; the ledger's
 	// primary key would stop it on a repeated event.

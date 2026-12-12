@@ -167,24 +167,14 @@ func TestAPauseHoldsInEveryProcessAndAfterARestart(t *testing.T) {
 
 	mails := &reacted{}
 	var seen *reacted
-	start := func() (*urdr.App, context.CancelFunc, <-chan struct{}) {
+	start := func() (*urdr.App, func()) {
 		app := urdr.New(f.another())
 		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 		urdr.React(urdr.NewReactor(app, "mailer", urdr.WithWorkers(2)), accounts, mails.react)
 		seen = witness(app, accounts)
-		runCtx, stop := context.WithCancel(context.Background())
-		done := make(chan struct{})
-		go func() {
-			app.Run(runCtx)
-			close(done)
-		}()
-		t.Cleanup(func() {
-			stop()
-			<-done
-		})
-		return app, stop, done
+		return app, run(t, app)
 	}
-	app, stop, done := start()
+	app, stop := start()
 	seen.settled(t, app, tokenKey(t, first.Token))
 	if got := mails.to(); len(got) != 0 {
 		t.Errorf("the reactor paused before it first ran reacted to %v, want nothing", got)
@@ -193,10 +183,9 @@ func TestAPauseHoldsInEveryProcessAndAfterARestart(t *testing.T) {
 		t.Errorf("progress = %+v, want mailer paused", p)
 	}
 	stop()
-	<-done
 
 	// The next process finds it paused too.
-	app, _, _ = start()
+	app, _ = start()
 	second := deposits(t, f, 2)
 	seen.settled(t, app, tokenKey(t, second.Token))
 	if got := mails.to(); len(got) != 0 {
@@ -504,23 +493,13 @@ func TestAReactorRepartitionedWhilePausedGoesOnWhenResumed(t *testing.T) {
 	f.migrate(t)
 	var mails reacted
 	var seen *reacted
-	start := func(opts ...urdr.ReactorOption) (*urdr.App, *urdr.Reactor, context.CancelFunc, <-chan struct{}) {
+	start := func(opts ...urdr.ReactorOption) (*urdr.App, *urdr.Reactor, func()) {
 		app := urdr.New(f.another())
 		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 		mailer := urdr.NewReactor(app, "mailer", opts...)
 		urdr.React(mailer, accounts, mails.react)
 		seen = witness(app, accounts)
-		runCtx, stop := context.WithCancel(context.Background())
-		done := make(chan struct{})
-		go func() {
-			app.Run(runCtx)
-			close(done)
-		}()
-		t.Cleanup(func() {
-			stop()
-			<-done
-		})
-		return app, mailer, stop, done
+		return app, mailer, run(t, app)
 	}
 	// to stores a deposit to each account and returns the events' keys.
 	to := func(ids ...string) []store.EventKey {
@@ -536,7 +515,7 @@ func TestAReactorRepartitionedWhilePausedGoesOnWhenResumed(t *testing.T) {
 		return keys
 	}
 
-	app, mailer, stop, done := start()
+	app, mailer, stop := start()
 	before := to("a", "b")
 	urdrtest.Settle(t, app)
 	if err := mailer.Pause(ctx); err != nil {
@@ -545,10 +524,9 @@ func TestAReactorRepartitionedWhilePausedGoesOnWhenResumed(t *testing.T) {
 	waiting := to("c", "d", "e", "f")
 	seen.settled(t, app, waiting...)
 	stop()
-	<-done
 
 	// The next version runs it with three workers.
-	app, mailer, _, _ = start(urdr.WithWorkers(3))
+	app, mailer, _ = start(urdr.WithWorkers(3))
 	waiting = append(waiting, to("g", "h")...)
 	seen.settled(t, app, waiting[len(waiting)-2:]...)
 	gotBefore := mails.to()
@@ -790,39 +768,27 @@ func TestANewReactorWithNewEventsOnlyStartsAfterTheEventsThereAre(t *testing.T) 
 
 func TestWithNewEventsOnlyDoesNothingForAReactorThatHasRun(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	f := newFixtureOn(t, partitioned)
 	f.migrate(t)
 	var mails reacted
-	start := func(opts ...urdr.ReactorOption) (*urdr.App, context.CancelFunc, <-chan struct{}) {
+	start := func(opts ...urdr.ReactorOption) (*urdr.App, func()) {
 		app := urdr.New(f.another())
 		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 		urdr.React(urdr.NewReactor(app, "mailer", opts...), accounts, mails.react)
-		runCtx, stop := context.WithCancel(ctx)
-		done := make(chan struct{})
-		go func() {
-			app.Run(runCtx)
-			close(done)
-		}()
-		t.Cleanup(func() {
-			stop()
-			<-done
-		})
-		return app, stop, done
+		return app, run(t, app)
 	}
 	// It runs once before any event is stored: its position is recorded.
-	app, stop, done := start()
+	app, stop := start()
 	urdrtest.Settle(t, app)
 	first := deposits(t, f, 1)
 	urdrtest.Settle(t, app)
 	stop()
-	<-done
 	// Stored while no process runs the reactor.
 	second := deposits(t, f, 2)
 	third := deposits(t, f, 3)
 
 	// The next version adds the option, and workers.
-	app, _, _ = start(urdr.WithNewEventsOnly(), urdr.WithWorkers(2))
+	app, _ = start(urdr.WithNewEventsOnly(), urdr.WithWorkers(2))
 	urdrtest.Settle(t, app)
 	if got, want := mails.to(), []store.EventKey{tokenKey(t, first.Token), tokenKey(t, second.Token), tokenKey(t, third.Token)}; !slices.Equal(got, want) {
 		t.Errorf("the reactor reacted to %v, want what was stored while it did not run too: %v", got, want)
@@ -940,16 +906,7 @@ func TestMigrateLeavesAReactorWithOtherWorkersToRun(t *testing.T) {
 	}
 
 	old := version(2)
-	runCtx, stop := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		old.Run(runCtx)
-		close(done)
-	}()
-	t.Cleanup(func() {
-		stop()
-		<-done
-	})
+	stop := run(t, old)
 	to(1, "a", "b", "c")
 	urdrtest.Settle(t, old)
 	unlucky := to(13, "d")
@@ -969,7 +926,6 @@ func TestMigrateLeavesAReactorWithOtherWorkersToRun(t *testing.T) {
 	urdrtest.Settle(t, old)
 	once("before the old process stopped,")
 	stop()
-	<-done
 
 	urdrtest.Run(t, next)
 	to(1, "g")

@@ -325,19 +325,13 @@ func TestAReactorResumesWhereItStoppedInANewProcess(t *testing.T) {
 		return nil
 	})
 	f.migrate(t)
-	runCtx, stop := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		f.app.Run(runCtx)
-		close(done)
-	}()
+	stop := run(t, f.app)
 	res, err := f.deposit.Execute(ctx, depositReq("1", 1))
 	if err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "the first process passes the deposit", func() bool { return passed(t, f.db, "counter", res.Token) })
 	stop()
-	<-done
 
 	app := urdr.New(f.another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
