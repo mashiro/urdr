@@ -568,7 +568,7 @@ func (s *Store) PurgeRequests(ctx context.Context, age time.Duration) error {
 		DELETE FROM urdr_requests
 		WHERE state IN ($1, $2, $3, $4)
 		  AND COALESCE(finished_at, requested_at) <= now() - $5::INTERVAL`,
-		int16(store.RequestSucceeded), int16(store.RequestFailed),
+		once, int16(store.RequestSucceeded), int16(store.RequestFailed),
 		int16(store.RequestCanceled), int16(store.RequestExpired), age,
 	)
 	return err

@@ -1021,7 +1021,10 @@ func (s *Store) Purge(ctx context.Context, retention time.Duration) error {
 		return nil
 	}
 	cutoff := time.Now().Add(-retention)
-	_, err := s.pool.Exec(ctx, `DELETE FROM urdr_commands WHERE recorded_at < $1`, cutoff)
+	// A purge is an hour after the last, and a pool keeps a connection no
+	// longer by default: preparing the statement would be a round trip
+	// for each purge.
+	_, err := s.pool.Exec(ctx, `DELETE FROM urdr_commands WHERE recorded_at < $1`, once, cutoff)
 	return err
 }
 

@@ -19,6 +19,18 @@ import (
 type appendCalls struct {
 	calls      atomic.Int64
 	statements atomic.Int64
+	// prepares counts the round trips that prepare a statement its
+	// connection has not sent before.
+	prepares atomic.Int64
+}
+
+func (c *appendCalls) TracePrepareStart(ctx context.Context, _ *pgx.Conn, _ pgx.TracePrepareStartData) context.Context {
+	return ctx
+}
+func (c *appendCalls) TracePrepareEnd(_ context.Context, _ *pgx.Conn, data pgx.TracePrepareEndData) {
+	if !data.AlreadyPrepared {
+		c.prepares.Add(1)
+	}
 }
 
 func (c *appendCalls) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {

@@ -2006,6 +2006,15 @@ database's query changes nothing that can be measured: 13.0, 13.7 and
 14.0 ms for the migration against 13.2 and 14.2 ms (medians of 40), so
 they are sent as before.
 
+The query with a kind of its statements left out, each on a new schema in
+one loop (medians of 30, three runs), says where the rest is: whole 11.2,
+11.4 and 11.9 ms; without its eight indexes 10.6, 10.6 and 10.7 ms;
+without the statements for an older database 11.0, 11.2 and 11.3 ms;
+without the four that write its first rows 10.8, 10.9 and 11.2 ms; and
+with its tables and indexes alone 10.5, 10.9 and 11.0 ms. The 22
+`CREATE TABLE` statements are 10.6 ms of it, and everything else less
+than a millisecond together.
+
 The counts above are of statements and batches. A statement a connection
 has not sent before costs a round trip more: pgx prepares it first, and a
 batch prepares its new statements together in one. The EC example's
@@ -2023,7 +2032,12 @@ preparation and the batch, is 0.9 to 1.9 ms for a service that starts.
 What a process records of itself when it runs (`urdr.register`, 20
 entries for the orders service) was BEGIN, a batch and COMMIT, 2.0, 9.7
 and 0.5 ms there; it is one batch that PostgreSQL runs as a transaction
-(`TestRegisteringIsOneDatabaseCall`). A test opens connections of its
+(`TestRegisteringIsOneDatabaseCall`). The purge of old outcomes and of
+finished requests is an hour after the last, and a pool keeps a
+connection an hour at most by default, so each purge prepared its two
+statements again; they are sent without one
+(`TestPurgingIsACallEachOnAConnectionThatHasNotPurged`: two calls and
+two preparations before, two calls now). A test opens connections of its
 own, so none of its statements is prepared for a second use; with every
 statement sent unprepared (`default_query_exec_mode=exec`) urdr's `tests`
 took 51.0, 51.4, 55.6 and 56.3 s where they took 50.5, 56.7, 58.4 and
