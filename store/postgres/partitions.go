@@ -16,15 +16,30 @@ type Partitions struct {
 	dir         *Store
 	domain, typ string
 	cells       map[string]*Store
+	cancel      context.CancelFunc
+	done        chan struct{}
+	workerErr   error
 }
 
 // ErrMoving means neither endpoint can safely serve this key yet.
 var ErrMoving = errors.New("postgres: partition handoff in progress")
 
+// PartitionOption configures how a router handles new cells.
+type PartitionOption func(*partitionOptions)
+
+type partitionOptions struct{ auto bool }
+
+// WithAutoRebalance controls whether this process runs pending cell expansions.
+// The default is true. Disable during a staged rollout until all routers know the new cells.
+func WithAutoRebalance(enabled bool) PartitionOption {
+	return func(o *partitionOptions) { o.auto = enabled }
+}
+
 // OpenPartitions enrolls dedicated cells, installing database write fences.
 // Quiesce existing cells for initial enrollment. Subsequent opens validate
-// identities and leave in-progress transfers alone. Migrate all stores first.
-func OpenPartitions(ctx context.Context, dir *Store, domain, streamType string, cells map[string]*Store) (*Partitions, error) {
+// identities and automatically redistribute keys to added cells in the background.
+// Migrate all stores first. Pass a service lifetime context and call Close on shutdown.
+func OpenPartitions(ctx context.Context, dir *Store, domain, streamType string, cells map[string]*Store, opts ...PartitionOption) (*Partitions, error) {
 	if dir == nil || domain == "" || streamType == "" || len(cells) == 0 {
 		return nil, errors.New("postgres: directory, domain, stream type and cells required")
 	}
@@ -51,32 +66,65 @@ func OpenPartitions(ctx context.Context, dir *Store, domain, streamType string, 
 		seen[source] = true
 		sources[name] = source
 	}
-	tag, err := dir.pool.Exec(ctx, `INSERT INTO urdr_domains(domain,stream_type,shards) VALUES($1,$2,$3)
- ON CONFLICT(domain) DO UPDATE SET shards=EXCLUDED.shards WHERE urdr_domains.stream_type=EXCLUDED.stream_type AND urdr_domains.shards=EXCLUDED.shards`, domain, streamType, cells[names[0]].shards)
+	pending, err := p.register(ctx, names, sources)
 	if err != nil {
 		return nil, err
-	}
-	if tag.RowsAffected() != 1 {
-		return nil, errors.New("postgres: domain stream type or shard count changed")
-	}
-	for _, name := range names {
-		source := sources[name]
-		tag, err := dir.pool.Exec(ctx, `INSERT INTO urdr_cells(domain,cell,stream_type,source_id) VALUES($1,$2,$3,$4)
-   ON CONFLICT(domain,cell) DO UPDATE SET source_id=EXCLUDED.source_id
-   WHERE urdr_cells.source_id=EXCLUDED.source_id AND urdr_cells.stream_type=EXCLUDED.stream_type`, domain, name, streamType, source)
-		if err != nil {
-			return nil, err
-		}
-		if tag.RowsAffected() != 1 {
-			return nil, fmt.Errorf("postgres: identity changed for cell %q", name)
-		}
 	}
 	for _, name := range names {
 		if err := p.enroll(ctx, name, id); err != nil {
 			return nil, fmt.Errorf("postgres: enroll %s: %w", name, err)
 		}
 	}
+	cfg := partitionOptions{auto: true}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	if cfg.auto && len(pending) > 0 {
+		p.startRebalance(ctx, pending)
+	}
 	return p, nil
+}
+
+// register serializes membership changes on the domain row. The initial set
+// establishes a baseline. A later insertion durably requests redistribution,
+// even if enrollment or the process stops before a worker starts.
+func (p *Partitions) register(ctx context.Context, names []string, sources map[string]string) ([]string, error) {
+	var pending []string
+	err := pgx.BeginFunc(ctx, p.dir.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `INSERT INTO urdr_domains(domain,stream_type,shards) VALUES($1,$2,$3)
+ ON CONFLICT(domain) DO UPDATE SET shards=EXCLUDED.shards
+ WHERE urdr_domains.stream_type=EXCLUDED.stream_type AND urdr_domains.shards=EXCLUDED.shards`, p.domain, p.typ, p.cells[names[0]].shards)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return errors.New("postgres: domain stream type or shard count changed")
+		}
+		var existing, missing bool
+		if err := tx.QueryRow(ctx, `SELECT count(*)>0,count(*) FILTER (WHERE NOT (cell=ANY($2)))>0
+ FROM urdr_cells WHERE domain=$1`, p.domain, names).Scan(&existing, &missing); err != nil {
+			return err
+		}
+		for _, name := range names {
+			var requested bool
+			err := tx.QueryRow(ctx, `INSERT INTO urdr_cells(domain,cell,stream_type,source_id,rebalance)
+ VALUES($1,$2,$3,$4,$5)
+ ON CONFLICT(domain,cell) DO UPDATE SET source_id=EXCLUDED.source_id
+ WHERE urdr_cells.source_id=EXCLUDED.source_id AND urdr_cells.stream_type=EXCLUDED.stream_type
+ RETURNING rebalance`, p.domain, name, p.typ, sources[name], existing).Scan(&requested)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("postgres: identity changed for cell %q", name)
+			}
+			if err != nil {
+				return err
+			}
+			if requested && !missing {
+				pending = append(pending, name)
+			}
+		}
+		return nil
+	})
+	return pending, err
 }
 
 func partitionSource(ctx context.Context, s *Store) (string, error) {

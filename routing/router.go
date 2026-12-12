@@ -1,5 +1,5 @@
 // Package routing assigns partition keys to independently writable cells.
-// Adding cells assigns new keys. Moving a key requires an explicit handoff.
+// The directory controls placement and handoffs when cells are added.
 package routing
 
 import (
