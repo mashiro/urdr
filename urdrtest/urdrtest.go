@@ -59,9 +59,7 @@ func DecideWith[S urdr.State[S, E], E, C proto.Message, I any](t testing.TB, dec
 	t.Helper()
 	o := options(opts)
 	var state S
-	for _, e := range given {
-		state = state.Apply(current(o, e))
-	}
+	state = applyEvents(o, state, given)
 	events, err := decide(state, o.context(t), cmd, in)
 	if err == nil {
 		err = check(events)
@@ -69,9 +67,7 @@ func DecideWith[S urdr.State[S, E], E, C proto.Message, I any](t testing.TB, dec
 	if err != nil {
 		return Decision[S, E]{t: t, State: state, Err: rejection(err)}
 	}
-	for _, e := range events {
-		state = state.Apply(current(o, e))
-	}
+	state = applyEvents(o, state, events)
 	return Decision[S, E]{t: t, Events: events, State: state}
 }
 
@@ -127,6 +123,14 @@ func Upcast[E proto.Message](fn func(E) E) Option {
 			return fn(e), true
 		})
 	}
+}
+
+// applyEvents folds both given and decided events in their current shape.
+func applyEvents[S urdr.State[S, E], E proto.Message](o *settings, state S, events []E) S {
+	for _, e := range events {
+		state = state.Apply(current(o, e))
+	}
+	return state
 }
 
 // current returns an event in its current shape.
@@ -222,12 +226,8 @@ func Decide2With[A urdr.State[A, EA], EA proto.Message, B urdr.State[B, EB], EB 
 	t.Helper()
 	o := options(opts)
 	state := urdr.Both[A, B]{AID: o.ids[0], BID: o.ids[1]}
-	for _, e := range givenA {
-		state.A = state.A.Apply(current(o, e))
-	}
-	for _, e := range givenB {
-		state.B = state.B.Apply(current(o, e))
-	}
+	state.A = applyEvents(o, state.A, givenA)
+	state.B = applyEvents(o, state.B, givenB)
 	ea, eb, err := decide(state, o.context(t), cmd, in)
 	if err == nil {
 		err = errors.Join(check(ea), check(eb))
@@ -235,12 +235,8 @@ func Decide2With[A urdr.State[A, EA], EA proto.Message, B urdr.State[B, EB], EB 
 	if err != nil {
 		return Decision2[A, EA, B, EB]{t: t, State: state, Err: rejection(err)}
 	}
-	for _, e := range ea {
-		state.A = state.A.Apply(current(o, e))
-	}
-	for _, e := range eb {
-		state.B = state.B.Apply(current(o, e))
-	}
+	state.A = applyEvents(o, state.A, ea)
+	state.B = applyEvents(o, state.B, eb)
 	return Decision2[A, EA, B, EB]{t: t, EventsA: ea, EventsB: eb, State: state}
 }
 
