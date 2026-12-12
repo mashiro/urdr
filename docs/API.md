@@ -588,8 +588,9 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   `urdr.AdminStreams(app.Streams()...)` lets it read every stream type of
   the application.
   Or serve standalone directly from PostgreSQL via `admin.Serve(ctx, addr, s, opts...)` / `admin.Standalone(s, opts...)` with `admin.BasicAuth`, `admin.OIDCAuth`, or `admin.AuthFunc`.
-- **CLI (`cmd/urdr`)**: operates `AdminService` over Connect (links no
-  database driver):
+- **CLI (`cmd/urdr`)**: operates `AdminService` over Connect. The same binary serves
+  PostgreSQL storage with `server` and manages membership with `cluster`.
+  Application administration commands include
   `status`, `pause`, `resume`, `skip [--event <shard:seq>]`,
   `skipped`, `retry <name> <shard:seq>`, `requests`, `scheduled`,
   `unschedule`, `streams`, `read`, `event <shard:seq>`, `state`,
@@ -908,7 +909,29 @@ Cell names are permanent logical identities. Endpoints can change. Static router
 existing assignments when adding cells. They cache placements and need the
 directory on misses. Global lists need a dedicated read model.
 
+### Independent storage service
+
+`urdr.Connect(endpoint, httpClient, opts...)` returns an App for one stream
+type. Pass nil for the default HTTP client. Register the same generated
+single-stream commands, state queries, Observe or ObserveBatch and use
+`app.Run(ctx)`. Use `app.Check(ctx)` for readiness. Migrate runs on the
+server. See the [cart application](../examples/cart/cmd/cluster/main.go)
+and [wire protocol](../proto/urdr/v1/cluster.proto).
+
+Supply stable stream IDs and command IDs for caller retries. Without an
+ID, only retries inside the current call share a generated ID. The request
+fingerprint excludes the ID. The server retains outcomes indefinitely.
+The App folds paginated history and retries conflicts within WithMaxAttempts.
+StateAt reads a particular version or the current state. The endpoint
+supports live observers and Await. Administrative history, explicit replay,
+local snapshots, transactional callbacks, multi-stream commands, Unique,
+reactions, timers and relays require other modes. Use a new subscriber
+name to consume the log from the beginning. See the
+[operations guide](CLUSTER_SERVER.md).
+
 ### Storage clusters
+
+The rest of this section covers direct connections.
 
 Use this mode to scale the number of application servers independently of
 the number of event databases. Each server opens its own handle with the

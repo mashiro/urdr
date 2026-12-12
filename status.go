@@ -38,6 +38,9 @@ type Progress struct {
 
 // Status reads aggregate progress across all shards from PostgreSQL.
 func (a *App) Status(ctx context.Context) (Status, error) {
+	if a.remote != nil {
+		return Status{}, singleStoreError()
+	}
 	reactors := make([]string, len(a.reactors))
 	for i, r := range a.reactors {
 		reactors[i] = r.name
@@ -82,6 +85,9 @@ func progresses(ps []adminsvc.Progress) []Progress {
 
 // Check verifies connectivity to the event database.
 func (a *App) Check(ctx context.Context) error {
+	if a.remote != nil {
+		return a.remote.check(ctx)
+	}
 	if a.cluster != nil {
 		if a.cluster.Ready() {
 			return nil

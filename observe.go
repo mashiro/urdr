@@ -117,6 +117,9 @@ func (s *Stream[S, E]) Replay(ctx context.Context, apply func(context.Context, D
 // ReplayBatch replays bounded batches through the initial shard heads.
 // The destination controls deduplication and publication of the rebuilt data.
 func (s *Stream[S, E]) ReplayBatch(ctx context.Context, apply func(context.Context, []Delivery[E]) error) error {
+	if s.app.remote != nil {
+		return singleStoreError()
+	}
 	type capture struct {
 		db     store.Store
 		source string

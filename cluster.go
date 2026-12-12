@@ -115,7 +115,7 @@ func (a *App) runCluster(ctx context.Context, c *runConfig) {
 }
 
 func (a *App) singleStore(feature string) {
-	if a.cluster != nil {
+	if a.cluster != nil || a.remote != nil {
 		panic("urdr: " + feature + " requires a single store")
 	}
 }

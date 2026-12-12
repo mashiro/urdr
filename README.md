@@ -26,6 +26,9 @@ subscriptions over Connect, and telemetry.
   [storage cluster](docs/API.md#storage-clusters) lets any number of App
   instances use multiple writable PostgreSQL databases. Add a database
   without adding an API server or changing the command and query handlers.
+- **[Independent storage server](docs/CLUSTER_SERVER.md)**. Run
+  `urdr server --config urdr.yaml` and point Apps at one endpoint with
+  `urdr.Connect`. Add or retire databases without changing the Apps.
 - **Application-owned read models**: use `Observe` or `ObserveBatch` on
   a reactor. The application chooses its database, schema and indexes.
   Deduplicate by `Delivery.Position` and acknowledge after committing.

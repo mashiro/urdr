@@ -312,6 +312,17 @@ steps, and timers), and tag-based dynamic consistency boundaries (DCB).
 
 ## Storage clusters
 
+In [server mode](CLUSTER_SERVER.md), the application owns the typed
+decision and projection. A separate generic service owns the pools,
+placement and delivery. One logical endpoint serves one trusted domain.
+The owner checks version and ownership when recording every decision.
+Delivery is at least once per original source and shard. A successful wait
+confirms the named subscriber acknowledged through that position. There
+is no total order across sources and no transaction spanning the read
+model and the acknowledgement.
+
+The following describes direct connections.
+
 A [cluster](API.md#storage-clusters) separates App membership from event
 database ownership. One registration serves every member. Each App resolves
 stream IDs locally, and each PostgreSQL owner validates authority. No

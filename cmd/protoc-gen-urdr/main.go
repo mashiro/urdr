@@ -562,6 +562,7 @@ func genCommand1(g *protogen.GeneratedFile, c command, idDoc, streamGetter, opts
 	option := g.QualifiedGoIdent(urdrPkg.Ident("CommandOption"))
 	g.P("// New", c.service.GoName, m.GoName, "Command binds ", m.Input.GoIdent.GoName, " to the stream and the handler: the stream id is")
 	g.P(idDoc, ". urdrOpts are the command's other options.")
+	g.P("// The same binding works with urdr.Connect. Supply a stable stream ID for retries.")
 	g.P("func New", c.service.GoName, m.GoName, "Command[S ", state, "[S, E], E ", msg, "](urdrStream *", urdrPkg.Ident("Stream"), "[S, E], urdrDecide ",
 		urdrPkg.Ident("Decide"), "[S, E, *", req, "], urdrOpts ...", option, "[*", req, "]) *", urdrPkg.Ident("Command"), "[S, *", req, "] {")
 	g.P("return ", urdrPkg.Ident("NewCommand"), "(urdrStream, (*", req, ").", streamGetter, ", urdrDecide, ", opts, "...)")

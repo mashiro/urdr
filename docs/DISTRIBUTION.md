@@ -65,6 +65,18 @@ must be reconciled and refunded when the order is already canceled.
 - External payment providers must honor idempotency or support reconciliation.
   urdr cannot atomically commit a database transaction with an arbitrary HTTP API.
 
+## Independent storage service
+
+The [cluster server](CLUSTER_SERVER.md) uses the direct routing machinery
+below inside a separately deployed process. With S servers and C live
+members this requires S × C sets of pools and placement workers. App
+replicas only maintain HTTP connections to the logical endpoint and their
+own read models. The directory also stores subscription progress and
+sealed logs from retired members. Its throughput and disk space constrain
+delivery and retirement. No consensus replication or automatic failover
+is implied. The [Docker acceptance test](../tests/cluster/run.py) exercises
+real process and network boundaries.
+
 ## Direct database routing
 
 [Storage clusters](API.md#storage-clusters) reuse bucket placement and

@@ -289,7 +289,7 @@ func (c *Command[S, C]) Execute(ctx context.Context, cmd C) (Result[S], error) {
 // ExecuteWith runs the command and also runs also inside the appending
 // PostgreSQL transaction after appending the events.
 func (c *Command[S, C]) ExecuteWith(ctx context.Context, cmd C, also func(ctx context.Context, tx store.Tx, res Result[S]) error) (Result[S], error) {
-	if also != nil && c.app.cluster != nil {
+	if also != nil && (c.app.cluster != nil || c.app.remote != nil) {
 		return Result[S]{}, singleStoreError()
 	}
 	var key string
@@ -347,7 +347,7 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		if ref.ID != "" {
 			continue
 		}
-		if c.newID == nil || (c.app.cluster != nil && key != "") {
+		if c.newID == nil || ((c.app.cluster != nil || c.app.remote != nil) && key != "") {
 			return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names no %s id", ref.Type)
 		}
 		refs[i].ID = c.newID()
@@ -386,6 +386,9 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 	requestHash, err := c.requestHash(cmd, key)
 	if err != nil {
 		return Result[S]{}, err
+	}
+	if c.app.remote != nil {
+		return c.executeRemote(ctx, cmd, refs, key, requestHash, expected)
 	}
 	e, err := c.app.owner(refs[0])
 	if err != nil {
@@ -483,7 +486,7 @@ func (c *Command[S, C]) authorized(ctx context.Context, cmd C) error {
 // Send runs the command on behalf of a reaction under a deterministic
 // command id derived from the triggering event.
 func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Result[S], rejected *connect.Error, err error) {
-	if c.app.cluster != nil {
+	if c.app.cluster != nil || c.app.remote != nil {
 		return Result[S]{}, nil, singleStoreError()
 	}
 	rc := reactionOf(cause)
@@ -556,7 +559,7 @@ func (c *Command[S, C]) sendInTest(ctx context.Context, test *testReaction, cmd 
 
 // ScheduleAt schedules cmd to run at at under app command id.
 func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time, cmd C) error {
-	if c.app.cluster != nil {
+	if c.app.cluster != nil || c.app.remote != nil {
 		return singleStoreError()
 	}
 	if id == "" {
@@ -580,7 +583,7 @@ func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time,
 
 // Unschedule cancels a command scheduled via ScheduleAt.
 func (c *Command[S, C]) Unschedule(ctx context.Context, id string) error {
-	if c.app.cluster != nil {
+	if c.app.cluster != nil || c.app.remote != nil {
 		return singleStoreError()
 	}
 	if err := c.app.engine.Store.Unschedule(ctx, appKey(id)); err != nil {
@@ -591,7 +594,7 @@ func (c *Command[S, C]) Unschedule(ctx context.Context, id string) error {
 
 // Schedule sets a reactor timer named id to send cmd at at.
 func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at time.Time, cmd C) error {
-	if c.app.cluster != nil {
+	if c.app.cluster != nil || c.app.remote != nil {
 		return singleStoreError()
 	}
 	rc := reactionOf(cause)
@@ -613,7 +616,7 @@ func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at
 
 // Cancel cancels a reactor timer named id.
 func (c *Command[S, C]) Cancel(ctx context.Context, cause Cause, id string) error {
-	if c.app.cluster != nil {
+	if c.app.cluster != nil || c.app.remote != nil {
 		return singleStoreError()
 	}
 	rc := reactionOf(cause)
