@@ -184,7 +184,8 @@ For the independent-database design, see [DISTRIBUTION.md](docs/DISTRIBUTION.md)
 
 Typed remote commands and durable reactor retries connect independently
 operated event-sourced databases. `routing` assigns new partition keys to cells without relocating
-existing keys. External search and reporting data can live in separate stores via
-asynchronous reactors or subscribers. See [the distribution contract](docs/DISTRIBUTION.md)
+existing keys. For [application-owned read models](docs/API.md#application-owned-read-models),
+`urdr.Observe` delivers typed events to a handler and `Stream.Replay` feeds
+history to the same handler. Only the application knows where it writes. See [the distribution contract](docs/DISTRIBUTION.md)
 for current guarantees and limits; automatic migration and cross-cell atomic
 transactions are not provided.

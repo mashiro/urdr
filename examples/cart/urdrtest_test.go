@@ -11,6 +11,7 @@ import (
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/examples/cart"
 	cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
+	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
 )
 
@@ -121,4 +122,28 @@ func TestDecideRunsAsTheActor(t *testing.T) {
 	urdrtest.Decide(t, ownerOnly, nil, req, urdrtest.WithActor("alice")).
 		Then(cartv1.ItemAdded_builder{Sku: "apple", Quantity: 1}.CartEvent())
 	urdrtest.Decide(t, ownerOnly, nil, req).ThenRejected(connect.CodePermissionDenied)
+}
+
+// A cart index can consume events without knowing how urdr stores them.
+func TestObserveCartWithoutADatabase(t *testing.T) {
+	t.Parallel()
+	app := urdr.New(nil)
+	carts := urdr.NewStream[cart.Cart, *cartv1.CartEvent](app, "cart")
+	index := urdr.NewReactor(app, "cart-index")
+	items := map[string]int32{}
+	urdr.Observe(index, carts, func(_ context.Context, d urdr.Delivery[*cartv1.CartEvent]) error {
+		if item := d.Event.GetItemAdded(); item != nil {
+			items[d.Position] = item.GetQuantity()
+		}
+		return nil
+	})
+	event := urdr.Envelope[*cartv1.CartEvent]{ID: "1", Version: 1, Event: added("apple", 2)}.WithKey(store.EventKey{Shard: 1, Seq: 1})
+	for range 2 {
+		if got := urdrtest.React(t, index, carts, event); got.Err != nil {
+			t.Fatal(got.Err)
+		}
+	}
+	if len(items) != 1 || items[store.ScopePosition("urdrtest", "1:1")] != 2 {
+		t.Fatalf("indexed items = %v", items)
+	}
 }

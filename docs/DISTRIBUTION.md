@@ -117,7 +117,11 @@ implementation status explicit; do not describe this plan as shipped features.
 
 Inline views share the event database and commit with the command. External
 read models may use a different PostgreSQL database, Redis, or a search engine
-through reactors/subscribers. They are asynchronous and require idempotent
+through application handlers registered with `Observe` or through subscribers.
+Each cell delivers independently. A shared read model must distinguish
+sources, even when shard and sequence numbers coincide. Replay each source
+separately. A hot key still runs on its owning shard. A failed handler
+delays that shard, and a shared destination can bottleneck many cells. They are asynchronous and require idempotent
 updates and durable source checkpoints. The built-in background `View` still
 uses the event database. Cross-database freshness barriers and aggregated
 operational UI are not implemented.

@@ -377,8 +377,12 @@ failures remain pending and retry. There is no atomic cross-cell commit.
 Adding cells places new keys without moving old data. Migration, destination write
 fencing, and cross-cell operational dashboards are not yet provided. Tokens and
 subscription cursors identify their source database and reject a different source.
-External read models can live in separate stores through asynchronous subscribers
-or reactors; built-in views remain local. See [DISTRIBUTION.md](DISTRIBUTION.md) for guarantees and limits.
+Application storage is independent of urdr's PostgreSQL store. An application
+can consume committed events without accepting a database transaction.
+`Observe` delivers typed events at least once on a reactor. The application
+owns its writes and deduplicates by source-scoped position. `Stream.Replay`
+can reconstruct a read model without rewinding live consumers. Built-in
+views remain local. See [DISTRIBUTION.md](DISTRIBUTION.md) for guarantees and limits.
 
 ### Batched materialized reads
 

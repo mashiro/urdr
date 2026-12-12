@@ -718,8 +718,8 @@ func genQuery(g *protogen.GeneratedFile, q query) {
 	name := "New" + q.service.GoName + m.GoName + "Query"
 	if q.after != nil {
 		getter, _ := q.after.MethodName("Get")
-		g.P("// ", name, " answers ", m.GoName, " with the query once the background view or projection")
-		g.P("// has applied the consistency token in its ", q.after.Desc.Name(), " (urdr.AwaitQuery).")
+		g.P("// ", name, " answers ", m.GoName, " after the view, projection or reactor")
+		g.P("// has reached the consistency token in its ", q.after.Desc.Name(), " (urdr.AwaitQuery).")
 		g.P("func ", name, "(urdrAwaiter ", urdrPkg.Ident("Awaiter"), ", urdrQuery ", handler, ") ", handler, " {")
 		g.P("return ", urdrPkg.Ident("AwaitQuery"), "(urdrAwaiter, (*", req, ").", getter, ", urdrQuery)")
 		g.P("}")
