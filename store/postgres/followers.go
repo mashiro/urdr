@@ -294,29 +294,9 @@ func (s *Store) AdvanceShard(ctx context.Context, projection string, shard int16
 			}
 			batch.Queue(projectionEventsSQL, shard, projection, limit)
 		}, func(br pgx.BatchResults, _ int) error {
-			version = nil
-			if versioned {
-				v := new(store.ProjectionVersion)
-				err := br.QueryRow().Scan(&v.Version, &v.Digest)
-				if err == nil {
-					version = v
-				} else if !errors.Is(err, pgx.ErrNoRows) {
-					return err
-				}
-			}
-			rows, err := br.Query()
-			if err != nil {
-				return err
-			}
-			records, err = scanRecords(rows)
-			rows.Close()
-			if err != nil {
-				return err
-			}
-			if len(records) == 0 {
-				return errEmptyProjection
-			}
-			return nil
+			var err error
+			records, version, err = readProjectionBatch(br, versioned)
+			return err
 		}, func(tx pgx.Tx) error {
 			rctx, r := tracing.Advance(ctx, &s.tracer, tracing.KindProjection, projection, started)
 			round = &r
