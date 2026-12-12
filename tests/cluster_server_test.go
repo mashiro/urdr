@@ -18,6 +18,7 @@ import (
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestRemoteRoundTrip(t *testing.T) {
@@ -31,8 +32,12 @@ func TestRemoteRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := cluster.Handler(c, reg)
-	var lost atomic.Bool
+	var lost, interrupted atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if lost.Load() && strings.HasSuffix(r.URL.Path, "/ReadHistory") && interrupted.CompareAndSwap(false, true) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/CommitDecision") && lost.CompareAndSwap(false, true) {
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, r)
@@ -52,7 +57,7 @@ func TestRemoteRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !lost.Load() || old.Version != 1 {
+	if !lost.Load() || !interrupted.Load() || old.Version != 1 || old.State.Balance != 7 {
 		t.Fatal("lost response was not recovered")
 	}
 	rpc := urdrv1connect.NewClusterServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
@@ -105,7 +110,7 @@ func TestRemoteRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	again, err := cmd.Execute(ctx, req)
-	if err != nil || again.Token != old.Token || again.Version != 1 {
+	if err != nil || again.Token != old.Token || again.Version != 1 || again.State.Balance != 7 {
 		t.Fatal(again, err)
 	}
 	if _, err = cmd.Execute(ctx, withID(depositReq("11", 8), "one")); connect.CodeOf(err) != connect.CodeInvalidArgument {
@@ -128,5 +133,57 @@ func TestRemoteRoundTrip(t *testing.T) {
 	}
 	if len(seen) != 2 {
 		t.Fatal(len(seen))
+	}
+}
+
+func TestRemoteHistoryTail(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir, a := postgrestest.Open(t), postgrestest.Open(t)
+	c := accountCluster(t, dir, map[string]*postgres.Store{"a": a})
+	service := cluster.NewService(c, nil)
+	seed, err := proto.Marshal(testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 1}.Build()}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := make([]*v1.DecidedEvent, 257)
+	for i := range events {
+		events[i] = v1.DecidedEvent_builder{EventCase: "deposited", Data: seed}.Build()
+	}
+	commit := func(expected uint64, id string, batch []*v1.DecidedEvent) {
+		_, err := service.CommitDecision(ctx, v1.CommitDecisionRequest_builder{StreamId: "11", Command: "seed", CommandId: id, ExpectedVersion: expected, Events: batch}.Build())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit(0, "initial", events)
+	var reads atomic.Int32
+	h := cluster.Handler(c, nil)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reads.Add(1); h.ServeHTTP(w, r) }))
+	defer srv.Close()
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](urdr.Connect(srv.URL, srv.Client()), "account")
+	accounts.Upcast(func(e *testv1.AccountEvent) *testv1.AccountEvent {
+		d := e.GetDeposited()
+		d.SetAmount(d.GetAmount() + 1)
+		return e
+	})
+	check := func(at, want uint64) {
+		got, v, err := accounts.StateAt(ctx, "11", at)
+		if err != nil || v != want || got.Balance != 2*int64(want) {
+			t.Fatal(got, v, err)
+		}
+	}
+	check(0, 257)
+	reads.Store(0)
+	commit(257, "peer", events[:1])
+	check(0, 258)
+	check(0, 258)
+	if n := reads.Load(); n != 2 {
+		t.Errorf("want one validated tail request per read, got %d", n)
+	}
+	check(1, 1)
+	srv.Close()
+	if _, _, err := accounts.StateAt(ctx, "11", 0); err == nil {
+		t.Fatal("served cached state without a live owner")
 	}
 }

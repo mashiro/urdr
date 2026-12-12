@@ -451,6 +451,9 @@ background delivery still requires `RemoteCommand.Send`.
 ### Storage clusters
 
 For independent servers follow the [server runbook](CLUSTER_SERVER.md#runbook).
+Use `urdr cluster status` on a server host to check placement, member
+identity, archive progress and subscriber lag. A missing member credential
+in the operator shell leaves its live head and lag unknown.
 Only server replicas and local operators need storage credentials. The
 following steps apply to Apps using direct database connections.
 

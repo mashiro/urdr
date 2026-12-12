@@ -10,11 +10,16 @@ x-db: &db
 x-app: &app
   image: postgres:19.0
   entrypoint: [/app]
-  volumes: ["../../bin/cluster/app:/app:ro"]
+  volumes: ["${URDR_DEMO_BIN:-../../bin/cluster}/app:/app:ro"]
   networks: [front]
   ports: ["127.0.0.1::8080"]
   environment:
-    URDR_URL: http://server:8080
+    URDR_DISABLE_CACHE: ${URDR_DISABLE_CACHE:-0}
+    URDR_URL: http://gateway:8080
+    OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-urdr-cluster}
+    OTEL_TRACES_SAMPLER: traceidratio
+    OTEL_TRACES_SAMPLER_ARG: "0.1"
     PROJECTION_URL: postgres://postgres:demo@projection/postgres?sslmode=disable
 services:
   directory: *db
@@ -28,13 +33,17 @@ services:
     image: postgres:19.0
     entrypoint: [/urdr, server]
     working_dir: /demo
-    volumes: ["../../bin/cluster/urdr:/urdr:ro", "./urdr.yaml:/demo/urdr.yaml:ro"]
+    volumes: ["${URDR_DEMO_BIN:-../../bin/cluster}/urdr:/urdr:ro", "./urdr.yaml:/demo/urdr.yaml:ro"]
     networks: [front, storage]
     environment:
       DIRECTORY_URL: postgres://postgres:demo@directory/postgres?sslmode=disable&connect_timeout=2
       DATABASE_1_URL: postgres://postgres:demo@db-1/postgres?sslmode=disable&connect_timeout=2
       DATABASE_2_URL: postgres://postgres:demo@db-2/postgres?sslmode=disable&connect_timeout=2
   replica: *server
+  gateway:
+    image: nginx:1.29
+    networks: [front]
+    volumes: ["./nginx.conf:/etc/nginx/nginx.conf:ro"]
   left: *app
   right: *app
   third: *app

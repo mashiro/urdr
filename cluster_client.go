@@ -3,6 +3,7 @@ package urdr
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -38,24 +39,61 @@ func Connect(endpoint string, client *http.Client, opts ...Option) *App {
 }
 
 func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64) (state S, version uint64, err error) {
+	// Reuse only immutable events. Always ask the current owner for the
+	// head, even when this process was the last writer.
+	ref := s.ref(id)
+	cache := s.app.cache
+	keep := through == 0 && cache != nil
+	var kept cachedState
+	var size int64
+	if keep {
+		kept, _, _ = cache.get(ref)
+		state, version, err = s.foldKept(id, kept)
+		if err != nil {
+			return state, version, err
+		}
+		// Readers may still hold this slice when concurrent folds append.
+		kept.events = slices.Clip(kept.events)
+		for _, e := range kept.events {
+			size += eventSize(e.data)
+		}
+	}
+	start := version
 	for {
 		page, err := s.app.remote.ReadHistory(ctx, v1.ReadHistoryRequest_builder{StreamId: id, AfterVersion: version, ThroughVersion: through}.Build())
 		if err != nil {
 			return state, version, err
 		}
+		if through != 0 && page.GetThroughVersion() != through || page.GetThroughVersion() < version {
+			return state, version, connect.NewError(connect.CodeDataLoss, "history version changed")
+		}
 		through = page.GetThroughVersion()
 		for _, record := range page.GetRecords() {
-			if record.GetVersion() != version+1 {
+			if record.GetVersion() != version+1 || record.GetVersion() > through || record.GetStreamId() != id {
 				return state, version, connect.NewError(connect.CodeDataLoss, "history gap")
 			}
-			event, err := s.decode(store.Record{Stream: s.ref(id), Version: record.GetVersion(), Case: record.GetEvent().GetEventCase(), Data: record.GetEvent().GetData()})
+			event, err := s.decode(store.Record{Stream: ref, Version: record.GetVersion(), Case: record.GetEvent().GetEventCase(), Data: record.GetEvent().GetData()})
 			if err != nil {
 				return state, version, err
+			}
+			if keep {
+				data := record.GetEvent().GetData()
+				size += eventSize(data)
+				if cache.fits(ref, size) {
+					// Upcasters may mutate their input. Retain the wire bytes only.
+					kept.events = append(kept.events, cachedEvent{data: data})
+				} else {
+					keep = false
+					kept = cachedState{}
+				}
 			}
 			state = state.Apply(event)
 			version++
 		}
 		if version == through {
+			if keep && version > start {
+				cache.put(ref, kept, false)
+			}
 			return state, version, nil
 		}
 		if len(page.GetRecords()) == 0 {
@@ -76,7 +114,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 	prepared := false
 	var last error
 	for attempt := 0; attempt < c.app.engine.MaxAttempts; attempt++ {
-		if attempt > 0 && !remotePause(ctx) {
+		if attempt > 0 && !remoteRetry(ctx, attempt) {
 			return zero, ctx.Err()
 		}
 		if attempt > 0 || len(hash) > 0 {
@@ -90,7 +128,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 			}
 			if lookup.HasOutcome() {
 				var empty S
-				return c.remoteResult(ctx, refs, lookup.GetOutcome(), empty)
+				return c.remoteResult(ctx, refs, lookup.GetOutcome(), empty, attempt)
 			}
 		}
 		if !prepared && c.load != nil {
@@ -146,12 +184,12 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 			}
 			return zero, err
 		}
-		return c.remoteResult(ctx, refs, out, next)
+		return c.remoteResult(ctx, refs, out, next, attempt)
 	}
 	return zero, last
 }
 
-func (c *Command[S, C]) remoteResult(ctx context.Context, refs []store.StreamRef, out *v1.CommitDecisionResponse, next S) (Result[S], error) {
+func (c *Command[S, C]) remoteResult(ctx context.Context, refs []store.StreamRef, out *v1.CommitDecisionResponse, next S, attempt int) (Result[S], error) {
 	var zero Result[S]
 	var err error
 	if len(out.GetRejection()) > 0 {
@@ -170,19 +208,32 @@ func (c *Command[S, C]) remoteResult(ctx context.Context, refs []store.StreamRef
 		return zero, rejection
 	}
 	if out.GetReplayed() {
-		next, _, _, err = c.fold(ctx, nil, refs, []uint64{out.GetVersion()}, true)
-		if err != nil {
-			return zero, err
+		// A lost response can be recovered while the new owner is still
+		// catching up. Retry only the pinned read within the original budget.
+		for {
+			next, _, _, err = c.fold(ctx, nil, refs, []uint64{out.GetVersion()}, true)
+			if err == nil {
+				break
+			}
+			attempt++
+			if connect.CodeOf(err) != connect.CodeUnavailable || attempt >= c.app.engine.MaxAttempts {
+				return zero, err
+			}
+			if !remoteRetry(ctx, attempt) {
+				return zero, ctx.Err()
+			}
 		}
 	}
 	return result(engine.Result[S]{Streams: refs, Versions: []uint64{out.GetVersion()}, Token: out.GetToken(), State: next}), nil
 }
 
-func remotePause(ctx context.Context) bool {
+func remotePause(ctx context.Context) bool { return remoteRetry(ctx, 1) }
+
+func remoteRetry(ctx context.Context, attempt int) bool {
 	select {
 	case <-ctx.Done():
 		return false
-	case <-time.After(30 * time.Millisecond):
+	case <-time.After(time.Duration(min(attempt, 4)) * 30 * time.Millisecond):
 		return true
 	}
 }
