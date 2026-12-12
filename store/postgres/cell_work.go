@@ -17,7 +17,6 @@ func (c *Cell) run(ctx context.Context) {
 	var workers sync.WaitGroup
 	workers.Go(func() { c.listen(ctx) })
 	workers.Go(func() { c.loop(ctx, c.replicaWake, c.syncRoutes) })
-	workers.Go(func() { c.loop(ctx, c.grantWake, c.grants) })
 	workers.Go(func() { c.loop(ctx, c.moveWake, c.handoffs) })
 	workers.Wait()
 }
@@ -49,21 +48,6 @@ func (c *Cell) loop(ctx context.Context, notified <-chan struct{}, step func(con
 		case <-notified:
 		}
 	}
-}
-
-func (c *Cell) grants(ctx context.Context) (bool, error) {
-	rows, err := c.dir.pool.Query(ctx, `SELECT partition_key FROM urdr_routes WHERE domain=$1 AND cell=$2 AND phase='grant' LIMIT 128`, c.cfg.Domain, c.cfg.Name)
-	if err != nil {
-		return false, err
-	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return false, err
-	}
-	if len(keys) == 0 {
-		return false, nil
-	}
-	return len(keys) == 128, c.grant(ctx, keys)
 }
 
 func (c *Cell) handoffs(ctx context.Context) (bool, error) {
@@ -100,8 +84,8 @@ func (c *Cell) handoffs(ctx context.Context) (bool, error) {
 }
 
 // schedule plans one bounded batch per domain from settled owners. During
-// simultaneous joins an inbound stream cannot yet be donated to the next
-// cell. Counting those streams too early would leave the last cell short.
+// simultaneous joins an inbound bucket cannot yet be donated to the next
+// cell. Counting those buckets too early would leave the last cell short.
 func (c *Cell) schedule(ctx context.Context) (bool, error) {
 	d, n := c.cfg.Domain, c.cfg.Name
 	var pending bool
@@ -140,7 +124,7 @@ func (c *Cell) schedule(ctx context.Context) (bool, error) {
 func (c *Cell) advance(ctx context.Context, key string) error {
 	d, n := c.cfg.Domain, c.cfg.Name
 	ref := store.StreamRef{Type: c.cfg.StreamType, ID: key}
-	shard := store.Shard(ref, c.local.shards)
+
 	return pgx.BeginFunc(ctx, c.dir.pool, func(tx pgx.Tx) error {
 		var owner, target, previous, phase string
 		err := tx.QueryRow(ctx, `SELECT cell,target,previous_cell,phase FROM urdr_routes WHERE domain=$1 AND partition_key=$2 FOR UPDATE SKIP LOCKED`, d, key).Scan(&owner, &target, &previous, &phase)
@@ -152,28 +136,25 @@ func (c *Cell) advance(ctx context.Context, key string) error {
 			// Freeze first. A lost directory commit can repeat the export from
 			// the retained source, but cannot grant a second writer.
 			err = pgx.BeginFunc(ctx, c.local.pool, func(from pgx.Tx) error {
-				// A static assignment adopted during enrollment may have no events or guard.
-				if _, err := from.Exec(ctx, `INSERT INTO urdr_partitions(stream_type,stream_id,state) VALUES($1,$2,'active') ON CONFLICT DO NOTHING`, ref.Type, key); err != nil {
-					return err
-				}
-				if err := retire(ctx, from, ref, shard, target); err != nil {
-					return err
-				}
-				return copyStream(ctx, from, tx, ref, shard, streamCopy{origin: c.source, outbox: d})
+				return c.exportBucket(ctx, from, tx, ref, target)
 			})
 			if err != nil {
 				return err
 			}
 			_, err = tx.Exec(ctx, `UPDATE urdr_routes SET phase='import' WHERE domain=$1 AND partition_key=$2 RETURNING pg_notify('urdr_cell_changes','')`, d, key)
 		case phase == "import" && target == n:
+			ids, errIDs := bucketMembers(ctx, tx, `SELECT stream_id FROM urdr_transfers WHERE domain=$1 AND bucket=$2`, d, key)
+			if errIDs != nil {
+				return errIDs
+			}
 			err = pgx.BeginFunc(ctx, c.local.pool, func(to pgx.Tx) error {
-				return stageStream(ctx, to, ref, previous, func() error { return copyStream(ctx, tx, to, ref, shard, streamCopy{inbox: d}) })
+				return stageStream(ctx, to, ref, previous, func() error { return c.copyMembers(ctx, tx, to, ids, streamCopy{inbox: d}) })
 			})
 			if err != nil {
 				return err
 			}
 			for _, table := range []string{"urdr_transfer_events", "urdr_transfer_commands", "urdr_transfers"} {
-				if _, err = tx.Exec(ctx, "DELETE FROM "+table+" WHERE domain=$1 AND stream_id=$2", d, key); err != nil {
+				if _, err = tx.Exec(ctx, "DELETE FROM "+table+" WHERE domain=$1 AND stream_id=ANY($2::text[])", d, ids); err != nil {
 					return err
 				}
 			}

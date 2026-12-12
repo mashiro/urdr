@@ -13,6 +13,7 @@ import (
 // Partitions is a routing.MutableDirectory for dedicated single-stream-type
 // cells. A stream ID is a partition key. Use the same cell IDs on every host.
 type Partitions struct {
+	buckets     int
 	dir         *Store
 	domain, typ string
 	cells       map[string]*Store
@@ -71,7 +72,7 @@ func OpenPartitions(ctx context.Context, dir *Store, domain, streamType string, 
 		return nil, err
 	}
 	for _, name := range names {
-		if err := p.enroll(ctx, name, id); err != nil {
+		if err := p.enroll(ctx, name, id, sources[name]); err != nil {
 			return nil, fmt.Errorf("postgres: enroll %s: %w", name, err)
 		}
 	}
@@ -88,24 +89,47 @@ func OpenPartitions(ctx context.Context, dir *Store, domain, streamType string, 
 // register serializes membership changes on the domain row. The initial set
 // establishes a baseline. A later insertion durably requests redistribution,
 // even if enrollment or the process stops before a worker starts.
-func (p *Partitions) register(ctx context.Context, names []string, sources map[string]string, discovery bool) ([]string, error) {
+func (p *Partitions) register(ctx context.Context, names []string, sources map[string]string, adoptData bool) ([]string, error) {
+	discovery := p.buckets > 0
 	var pending []string
 	err := pgx.BeginFunc(ctx, p.dir.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `INSERT INTO urdr_domains(domain,stream_type,shards,discovery) VALUES($1,$2,$3,$4)
+		tag, err := tx.Exec(ctx, `INSERT INTO urdr_domains(domain,stream_type,shards,discovery,buckets) VALUES($1,$2,$3,$4,$5)
  ON CONFLICT(domain) DO UPDATE SET discovery=EXCLUDED.discovery
  WHERE urdr_domains.stream_type=EXCLUDED.stream_type AND urdr_domains.shards=EXCLUDED.shards
- AND (urdr_domains.discovery=EXCLUDED.discovery OR (EXCLUDED.discovery AND NOT EXISTS(
- SELECT FROM urdr_routes WHERE domain=$1 AND phase<>'')))`, p.domain, p.typ, p.cells[names[0]].shards, discovery)
+ AND urdr_domains.discovery=EXCLUDED.discovery AND urdr_domains.buckets=EXCLUDED.buckets`, p.domain, p.typ, p.cells[names[0]].shards, discovery, p.buckets)
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() != 1 {
-			return errors.New("postgres: incompatible domain, shard count or discovery mode")
+			return errors.New("postgres: incompatible domain, bucket count, shard count or discovery mode")
 		}
 		var existing, missing bool
 		if err := tx.QueryRow(ctx, `SELECT count(*)>0,count(*) FILTER (WHERE NOT (cell=ANY($2)))>0
  FROM urdr_cells WHERE domain=$1`, p.domain, names).Scan(&existing, &missing); err != nil {
 			return err
+		}
+		if existing && adoptData {
+			// A founder may be retrying after registration committed but local setup failed.
+			var founder bool
+			if err := tx.QueryRow(ctx, `SELECT count(*)=$3 FROM urdr_routes WHERE domain=$1 AND cell=$2 AND cardinality(visited)=0`, p.domain, names[0], p.buckets).Scan(&founder); err != nil {
+				return err
+			}
+			if !founder {
+				return errors.New("postgres: added cells must be empty")
+			}
+		}
+		if discovery && !existing {
+			var occupied bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_routes WHERE domain=$1)`, p.domain).Scan(&occupied); err != nil {
+				return err
+			}
+			if occupied {
+				return errors.New("postgres: bucket routing requires a fresh domain")
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO urdr_routes(domain,partition_key,cell)
+ SELECT $1,lpad(i::text,5,'0'),$2 FROM generate_series(0,$3::int-1) i`, p.domain, names[0], p.buckets); err != nil {
+				return err
+			}
 		}
 		for _, name := range names {
 			var requested bool
@@ -165,7 +189,7 @@ BEGIN
   IF NEW.second_type<>'' THEN RAISE EXCEPTION 'urdr: two-stream outcomes cannot move independently'; END IF;
   IF typ='' THEN RETURN NEW; END IF;
  END IF;
- PERFORM 1 FROM urdr_partitions WHERE stream_type=typ AND stream_id=id AND state='active' FOR SHARE;
+ PERFORM 1 FROM urdr_partitions WHERE stream_type=typ AND stream_id=urdr_partition_id(id) AND state='active' FOR SHARE;
  IF NOT FOUND THEN RAISE EXCEPTION 'urdr: partition %/% is fenced',typ,id USING ERRCODE='UR001'; END IF;
  IF TG_OP='DELETE' THEN RETURN OLD; END IF;
  RETURN NEW;
@@ -177,17 +201,28 @@ CREATE TRIGGER urdr_ownership BEFORE INSERT OR UPDATE ON urdr_unique FOR EACH RO
 CREATE TRIGGER urdr_ownership BEFORE INSERT OR UPDATE ON urdr_schedule FOR EACH ROW EXECUTE FUNCTION urdr_check_owner();
 CREATE TRIGGER urdr_ownership BEFORE INSERT OR UPDATE ON urdr_timers FOR EACH ROW EXECUTE FUNCTION urdr_check_owner();`
 
-func (p *Partitions) enroll(ctx context.Context, name, directory string) error {
+func (p *Partitions) enroll(ctx context.Context, name, directory, source string) error {
 	cell := p.cells[name]
 	return pgx.BeginFunc(ctx, cell.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(1970431090)`); err != nil {
 			return err
 		}
 		var same bool
-		err := tx.QueryRow(ctx, `SELECT value=json_build_array($1::text,$2::text,$3::text,$4::text)::text FROM urdr_meta WHERE key='partition_cell'`, directory, p.domain, p.typ, name).Scan(&same)
+		err := tx.QueryRow(ctx, `SELECT value=json_build_array($1::text,$2::text,$3::text,$4::text)::text AND COALESCE((SELECT value::int FROM urdr_meta WHERE key='partition_buckets'),0)=$5 FROM urdr_meta WHERE key='partition_cell'`, directory, p.domain, p.typ, name, p.buckets).Scan(&same)
 		if err == nil {
 			if !same {
-				return errors.New("database already belongs to another cell")
+				return errors.New("database already belongs to another cell or bucket layout")
+			}
+			if p.buckets > 0 {
+				// Never recreate missing directory state from one member's local database.
+				var valid bool
+				if err := p.dir.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_cells c JOIN urdr_domains d USING(domain)
+ WHERE domain=$1 AND cell=$2 AND source_id=$3 AND d.buckets=$4 AND d.discovery AND d.stream_type=$5 AND d.shards=$6)`, p.domain, name, source, p.buckets, p.typ, cell.shards).Scan(&valid); err != nil {
+					return err
+				}
+				if !valid {
+					return errors.New("postgres: directory does not match enrolled cell")
+				}
 			}
 			return nil
 		}
@@ -207,29 +242,11 @@ func (p *Partitions) enroll(ctx context.Context, name, directory string) error {
 		if incompatible {
 			return errors.New("requires a dedicated stream type without unique claims, schedules, timers or two-stream outcomes")
 		}
-		rows, err := tx.Query(ctx, `SELECT stream_id FROM urdr_streams UNION SELECT stream_id FROM urdr_commands UNION SELECT stream_id FROM urdr_deleted`)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var key string
-			if err := rows.Scan(&key); err != nil {
+		if p.buckets > 0 {
+			if err := p.installBuckets(ctx, tx, name, source); err != nil {
 				return err
 			}
-			owner, err := p.dir.ResolveRoute(ctx, p.domain, key, name)
-			if err != nil {
-				return err
-			}
-			if owner != name {
-				return fmt.Errorf("key %q already belongs to %q", key, owner)
-			}
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO urdr_partitions SELECT $1,stream_id,'active','' FROM (
-   SELECT stream_id FROM urdr_streams UNION SELECT stream_id FROM urdr_commands UNION SELECT stream_id FROM urdr_deleted) ids`, p.typ); err != nil {
+		} else if err := p.installKeys(ctx, tx, name); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, fences); err != nil {
@@ -275,4 +292,34 @@ func (p *Partitions) ResolveRoute(ctx context.Context, domain, key, candidate st
 		return "", ErrMoving
 	}
 	return owner, nil
+}
+
+func (p *Partitions) installKeys(ctx context.Context, tx pgx.Tx, name string) error {
+	rows, err := tx.Query(ctx, `SELECT stream_id FROM urdr_streams UNION SELECT stream_id FROM urdr_commands UNION SELECT stream_id FROM urdr_deleted`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return err
+		}
+		owner, err := p.dir.ResolveRoute(ctx, p.domain, key, name)
+		if err != nil {
+			return err
+		}
+		if owner != name {
+			return fmt.Errorf("key %q already belongs to %q", key, owner)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO urdr_partitions SELECT $1,stream_id,'active','' FROM (
+   SELECT stream_id FROM urdr_streams UNION SELECT stream_id FROM urdr_commands UNION SELECT stream_id FROM urdr_deleted) ids`, p.typ); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `CREATE FUNCTION urdr_partition_id(text) RETURNS text IMMUTABLE LANGUAGE sql AS $$ SELECT $1 $$`)
+	return err
 }

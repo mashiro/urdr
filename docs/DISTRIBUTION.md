@@ -64,17 +64,22 @@ must be reconciled and refunded when the order is already canceled.
 
 ## Routing, growth, and failure isolation
 
-The directory assigns each new key once. Hashing chooses its first candidate.
-Static directories keep existing assignments. [Self-registering cells](API.md#starting-a-self-registering-cell)
-publish endpoints in the directory and move data through it. The local
-database verifies ownership and resolves replicated remote routes. Only a
-miss needs a directory lookup. PostgreSQL notifications wake workers and
-periodic checks recover missed work. A lost connection never transfers
-ownership. Directory write capacity, temporary storage and availability
-limit expansion. Each cell uses a stable service address across replicas.
-Replicating all placements costs one row per key per cell. Assignment and
-cutover enqueue one update per enrolled cell. An offline member accumulates
-pending changes, coalesced by key. Keep this cost in capacity estimates.
+[Self-registering cells](API.md#starting-a-self-registering-cell) partition
+the entire key space up front, following the fixed partition approach in
+[Dynamo, section 6.2, strategy 3](https://15799.courses.cs.cmu.edu/fall2013/static/papers/amazon-dynamo-sosp2007.pdf#page=12).
+urdr uses one fenced writer per bucket. The bucket number is the first
+16 bits of SHA-256 of the UTF-8 stream ID, big endian, modulo the bucket
+count. The local database uses one function for routing, fencing and
+indexed enumeration. Adding streams never publishes routes.
+
+For B buckets and C cells the directory stores B assignments and each
+cell stores B routes and C peer addresses. Each cutover enqueues one
+update per cell, coalesced by bucket. Local indexes grow with local data.
+More buckets allow finer redistribution but increase bootstrap and
+handoff work, including transfers of empty buckets. A transfer collects
+the bucket's stream IDs in memory and stages its history and outcomes in
+the directory. A large bucket can delay the entire batch. Directory
+availability, write capacity and temporary storage still limit expansion.
 
 For domains with an explicit store map, reopening
 `OpenPartitions` with new cells schedules redistribution in the directory.
@@ -88,13 +93,11 @@ directory. A failed owner makes its keys unavailable. A remote outage can
 also block other events on the same reactor shard.
 
 [Partition moves](OPERATIONS.md#moving-streams-between-cells) require a
-dedicated stream type with the stream ID as partition key. Each handoff
-pauses one key while it copies history and command outcomes and switches
-ownership. PostgreSQL fences stale writes. Original logs, workers and
-checkpoints stay in place. A busy stream still has a single writer at a
-time. Move independent keys off a hot cell or increase its resources.
-Planning scans the domain and balances key counts. Operators choose when
-to add capacity and can explicitly place keys using observed load.
+dedicated stream type. Each handoff pauses a bucket in discovery mode or
+one stream with an explicit map. PostgreSQL fences stale writes. Original
+logs, workers and checkpoints stay in place. A busy stream still has a single
+writer at a time. Move independent work off a hot cell or increase its
+resources. Only explicit maps support moving a specific stream manually.
 
 Read-your-writes is scoped to the command's source. Cross-domain read models are
 asynchronous; callers wait for explicitly named causal progress where necessary.
@@ -123,9 +126,8 @@ argument depends on keeping each database's committed ownership history.
 [Das et al., SWIM](https://www.cs.cornell.edu/projects/spinglass/public_pdfs/SWIM.pdf)
 separates membership dissemination from failure detection and discusses
 false suspicions. urdr uses PostgreSQL notifications and durable updates.
-A heartbeat only affects fresh placement and which replicas a cutover waits
-for. An unreachable member may still serve its existing keys. The directory
-never uses a timeout to grant those keys to another cell.
+A heartbeat only affects which replicas a cutover waits for. An isolated
+member may still serve existing and new keys in its active buckets.
 
 The outage tests cover a cold route after a simultaneous directory and
 third-cell failure, a PostgreSQL connection blackout with an offline YAML

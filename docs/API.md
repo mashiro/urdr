@@ -943,24 +943,27 @@ replaced when an address changes. Use a shared HTTP transport.
 
 Start another instance with a different name, endpoint and fresh local
 database. Existing routers keep running with their original configuration.
-The new cell requests automatic redistribution by key count. Optional
+The new cell requests automatic redistribution by bucket count. Optional
 `cell.WaitRebalanced(ctx)` waits for its expansion. Use a deadline.
-A grant for a new key may return `postgres.ErrMoving` if the chosen owner
-does not acknowledge it within two seconds. Retry through the router with
-the original command ID.
 
-Existing local and replicated remote routes resolve from the local database.
-A first placement, a missing route or an unfinished handoff can require the
-directory. A stale address or a suspended owner can still fail a request.
+The first cell owns all 1024 buckets by default. To choose a different count
+before enrollment, set YAML `cell.buckets` or `CellConfig.Buckets` to 1–65536.
+Zero selects the default. Use the same count on every cell and restart.
+The count is independent of log shards. It limits the number of cells that
+can own data. A bucket moves as one unit, including all its streams.
+
+The router hashes every stream ID locally, even on the first request during
+a directory outage. Missing assignments and inactive local guards return
+`postgres.ErrMoving`. A stale address or an unavailable owner can fail a call.
 Keep the same command ID across retries. The store checks ownership on
 stream reads and fences writes. Custom application read models need their
 own freshness rules.
 
 `OpenCell` normally opens and migrates both stores with default options.
 During an outage an enrolled cell can reopen with the same local database,
-domain, stream type, name and endpoint. An offline restart returns
-`postgres.ErrDirectoryUnavailable` for missing placements until it verifies
-the directory identity again. `Close`
+domain, stream type, bucket count, name and endpoint. After an offline restart,
+`WaitRebalanced` returns `postgres.ErrDirectoryUnavailable` until the worker
+verifies the directory identity again. `Close`
 stops workers and closes those pools. For existing migrated stores, use
 `postgres.JoinCell(ctx, directory, local, postgres.CellConfig{Domain: "orders",
 StreamType: "order", Name: name, Endpoint: endpoint})`. The caller owns

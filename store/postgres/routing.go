@@ -16,7 +16,7 @@ func (s *Store) ResolveRoute(ctx context.Context, domain, key, candidate string)
 	}
 	var owner string
 	err := s.runTx(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO urdr_routes(domain,partition_key,cell) VALUES($1,$2,$3) ON CONFLICT(domain,partition_key) DO NOTHING`, domain, key, candidate); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO urdr_routes(domain,partition_key,cell) SELECT $1,$2,$3 WHERE NOT EXISTS(SELECT FROM urdr_domains WHERE domain=$1 AND discovery) ON CONFLICT(domain,partition_key) DO NOTHING`, domain, key, candidate); err != nil {
 			return err
 		}
 		var phase string
