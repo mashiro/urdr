@@ -62,24 +62,10 @@ func (s *Store) ReadShardAfter(ctx context.Context, shard int16, afterSeq uint64
 func scanRecords(rows pgx.Rows) ([]store.Record, error) {
 	var out []store.Record
 	for rows.Next() {
-		var rec store.Record
-		var ver, seq int64
-		var causedBy string
-		if err := rows.Scan(
-			&rec.Shard, &seq, &rec.Stream.Type, &rec.Stream.ID, &ver,
-			&rec.Case, &rec.Data, &rec.RecordedAt,
-			&rec.Metadata.Command, &rec.Metadata.RunID, &causedBy,
-			&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext, &rec.StoredAt,
-		); err != nil {
-			return nil, err
-		}
-		cb, err := store.ParseEventKey(causedBy)
+		rec, err := scanRecord(rows)
 		if err != nil {
 			return nil, err
 		}
-		rec.Version = uint64(ver)
-		rec.Seq = uint64(seq)
-		rec.Metadata.CausedBy = cb
 		out = append(out, rec)
 	}
 	return out, rows.Err()
@@ -788,7 +774,7 @@ func (s *Store) Retry(ctx context.Context, name string, key store.EventKey, appl
 			if tag.RowsAffected() == 0 {
 				return store.ErrNotSkipped
 			}
-			rec, err := s.eventTx(ctx, tx, key)
+			rec, err := scanRecord(tx.QueryRow(ctx, eventByKeySQL, key.Shard, int64(key.Seq)))
 			if errors.Is(err, store.ErrUnknownPosition) {
 				return nil
 			}
@@ -802,37 +788,6 @@ func (s *Store) Retry(ctx context.Context, name string, key store.EventKey, appl
 			return kept.sent(ctx)
 		})
 	})
-}
-
-func (s *Store) eventTx(ctx context.Context, tx pgx.Tx, key store.EventKey) (store.Record, error) {
-	var rec store.Record
-	var ver, seq int64
-	var causedBy string
-	err := tx.QueryRow(ctx, `
-		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
-		FROM urdr_events WHERE shard = $1 AND seq = $2`,
-		key.Shard, int64(key.Seq),
-	).Scan(
-		&rec.Shard, &seq, &rec.Stream.Type, &rec.Stream.ID, &ver,
-		&rec.Case, &rec.Data, &rec.RecordedAt,
-		&rec.Metadata.Command, &rec.Metadata.RunID, &causedBy,
-		&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext, &rec.StoredAt,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return store.Record{}, store.ErrUnknownPosition
-	}
-	if err != nil {
-		return store.Record{}, err
-	}
-	cb, err := store.ParseEventKey(causedBy)
-	if err != nil {
-		return store.Record{}, err
-	}
-	rec.Version = uint64(ver)
-	rec.Seq = uint64(seq)
-	rec.Metadata.CausedBy = cb
-	return rec, nil
 }
 
 // SkipFailed skips the failing event for projection, advances its shard cursor,
