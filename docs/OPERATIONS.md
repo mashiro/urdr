@@ -148,7 +148,8 @@ ahead of its data.
 | `urdr_events` | All events, indexed by `(shard, stream_type, stream_id, version)` and `(shard, seq)` |
 | `urdr_commands` | Command deduplication outcomes and immutable request hashes |
 | `urdr_routes` | Domain and key assignments, previous owners and handoff phases |
-| `urdr_domains`, `urdr_cells` | Movable domains and enrolled database identities |
+| `urdr_domains`, `urdr_cells` | Movable domains, cell identities, endpoints and pending expansions |
+| `urdr_transfers`, `urdr_transfer_events`, `urdr_transfer_commands` | Temporary copies for self-registering cells in the directory |
 | `urdr_partitions` | Per-stream write permissions and peer cell |
 | `urdr_imports` | Imported stream history with original source IDs |
 | `urdr_unique` | Cross-stream unique claims (`urdr.Unique`) |
@@ -445,7 +446,51 @@ HTTP metadata and performs no automatic retry. A failed forwarded command can
 have an unknown outcome; retry only with its original command ID. Durable
 background delivery still requires `RemoteCommand.Send`.
 
+### Self-registering cells
+
+Follow [the setup example](API.md#starting-a-self-registering-cell). Back up
+the directory and cells together. Stop traffic and workers before enrolling
+an existing database. Use identical stream definitions, reactor registrations,
+shard counts and command retention. Finish pending manual moves and stop
+explicit-map processes before switching a domain to discovery. Switching is
+one-way. Start all existing owners before resuming traffic. Keep the service
+endpoint ready for local requests when advertising a new cell. Check
+readiness at the service load balancer. Each replica needs the directory
+and its own database credentials. Restrict directory writes to trusted
+services and authenticate requests to the advertised endpoints. Use TLS.
+The directory holds sensitive event history and outcomes during moves.
+Include it in the same access, backup and retention controls as event logs.
+
+Each process uses one extra directory connection for `LISTEN`. The workers
+check durable state periodically even if notifications are missed. A new key
+gets one owner, which installs its local write guard during `grant`. Offline
+cells retain their assignment and address, including eligibility for new
+keys. Restore their service at that address or rejoin with the same name
+and database and a new endpoint. Never start a fresh database under an
+existing identity. Local owners can route already granted keys during a
+directory outage. New and remote keys and handoffs need the directory.
+
+The inbound worker plans up to 100 transfers per round by key count.
+The next batch in that domain waits for current transfers to finish, so
+a stalled move delays later expansions. Unrelated active keys can still
+serve requests. The source waits for reactor progress and fences writes during `export`. A
+directory transaction stores the history, tombstone and command outcomes
+and marks `import`. The destination commits its staged copy. The directory
+then switches owners, deletes the temporary rows and records `activate`.
+The destination enables its guard and clears the phase. A crash can leave
+a key unavailable. Restart the affected services with the same configuration.
+Workers retry these durable steps. Check `urdr_routes.phase` and
+`urdr_cells.rebalance` using the queries below. Resolve any skipped events
+or reactor lag. Never edit assignments to force a transfer.
+
+The old logs and checkpoints remain on their original owners for delivery,
+replay and waits. Keep former owners and separately manage application read
+models. Deletion on a new owner cannot erase the old copies. The same hot
+key limits and consistent backup requirements apply to both modes.
+
 ### Moving streams between cells
+
+The following procedure uses the explicit `OpenPartitions` store map.
 
 1. Back up the directory and cells together. Stop traffic and workers for
    initial enrollment. Check that keys equal stream IDs, command IDs are

@@ -31,6 +31,7 @@ type MutableDirectory interface {
 // Router resolves partition keys to typed clients (or typed local handlers).
 // Cell names identify persistent logical destinations, not process addresses.
 type Router[T any] struct {
+	lookup    func(context.Context, string) (string, T, error)
 	directory Directory
 	domain    string
 	clients   map[string]T
@@ -64,12 +65,50 @@ func New[T any](directory Directory, domain string, clients map[string]T) *Route
 
 // Resolve returns the cell client for key, durably assigning a new key if needed.
 func (r *Router[T]) Resolve(ctx context.Context, key string) (T, error) {
-	var zero T
-	owner, err := r.owner(ctx, key)
-	if err != nil {
-		return zero, err
+	_, client, err := r.resolveClient(ctx, key)
+	return client, err
+}
+
+func (r *Router[T]) resolveClient(ctx context.Context, key string) (string, T, error) {
+	if r.lookup != nil {
+		return r.lookup(ctx, key)
 	}
-	return r.clients[owner], nil
+	name, err := r.owner(ctx, key)
+	return name, r.clients[name], err
+}
+
+// Discovery returns the current owner and its advertised service URL.
+type Discovery interface {
+	ResolveEndpoint(ctx context.Context, key string) (name, endpoint string, err error)
+}
+
+// Discover creates clients on demand and replaces a client's cached address
+// when its owner advertises a new one. Share transports across clients.
+func Discover[T any](directory Discovery, client func(endpoint string) T) *Router[T] {
+	if directory == nil || client == nil {
+		panic("routing: discovery and client factory required")
+	}
+	type entry struct {
+		endpoint string
+		client   T
+	}
+	clients := map[string]entry{}
+	var mu sync.Mutex
+	return &Router[T]{lookup: func(ctx context.Context, key string) (string, T, error) {
+		name, endpoint, err := directory.ResolveEndpoint(ctx, key)
+		if err != nil {
+			var zero T
+			return "", zero, err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		e, ok := clients[name]
+		if !ok || e.endpoint != endpoint {
+			e = entry{endpoint, client(endpoint)}
+			clients[name] = e
+		}
+		return name, e.client, nil
+	}}
 }
 
 func (r *Router[T]) owner(ctx context.Context, key string) (string, error) {
@@ -135,17 +174,17 @@ func Bind[T, C, R any](router *Router[T], key func(C) string, call func(T, conte
 func BindAtomic[T, C, R any](router *Router[T], first, second func(C) string, call func(T, context.Context, C) (R, error)) func(context.Context, C) (R, error) {
 	return func(ctx context.Context, req C) (R, error) {
 		var zero R
-		a, err := router.owner(ctx, first(req))
+		a, client, err := router.resolveClient(ctx, first(req))
 		if err != nil {
 			return zero, err
 		}
-		b, err := router.owner(ctx, second(req))
+		b, _, err := router.resolveClient(ctx, second(req))
 		if err != nil {
 			return zero, err
 		}
 		if a != b {
 			return zero, ErrCrossCell
 		}
-		return call(router.clients[a], ctx, req)
+		return call(client, ctx, req)
 	}
 }

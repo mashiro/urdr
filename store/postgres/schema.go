@@ -14,7 +14,7 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-const schemaVersion = "9"
+const schemaVersion = "10"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_routes (
@@ -31,6 +31,11 @@ var schemaDDL = []string{
        domain TEXT NOT NULL, cell TEXT NOT NULL, stream_type TEXT NOT NULL, source_id TEXT UNIQUE NOT NULL,
        PRIMARY KEY(domain,cell))`,
 	`ALTER TABLE urdr_cells ADD COLUMN IF NOT EXISTS rebalance BOOLEAN NOT NULL DEFAULT false`,
+	`ALTER TABLE urdr_domains ADD COLUMN IF NOT EXISTS discovery BOOLEAN NOT NULL DEFAULT false`,
+	`ALTER TABLE urdr_cells ADD COLUMN IF NOT EXISTS endpoint TEXT NOT NULL DEFAULT ''`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS urdr_cell_endpoint ON urdr_cells(domain,endpoint) WHERE endpoint<>''`,
+	`CREATE INDEX IF NOT EXISTS urdr_route_work ON urdr_routes(domain,cell,phase,partition_key) WHERE phase<>''`,
+	`CREATE INDEX IF NOT EXISTS urdr_route_target ON urdr_routes(domain,target,phase,partition_key) WHERE phase<>''`,
 	`CREATE TABLE IF NOT EXISTS urdr_partitions (
        stream_type TEXT NOT NULL, stream_id TEXT NOT NULL, state TEXT NOT NULL, peer TEXT NOT NULL DEFAULT '',
        PRIMARY KEY(stream_type,stream_id))`,
@@ -214,6 +219,13 @@ var schemaDDL = []string{
 	// Imported history participates in folds but never in local log delivery.
 	`CREATE TABLE IF NOT EXISTS urdr_imports (LIKE urdr_events, origin TEXT NOT NULL,
        PRIMARY KEY(shard,stream_type,stream_id,version))`,
+	`CREATE TABLE IF NOT EXISTS urdr_transfers (
+ domain TEXT NOT NULL, stream_id TEXT NOT NULL, version BIGINT NOT NULL,
+ updated_at TIMESTAMPTZ, deleted_at TIMESTAMPTZ, PRIMARY KEY(domain,stream_id))`,
+	`CREATE TABLE IF NOT EXISTS urdr_transfer_events (LIKE urdr_imports, domain TEXT NOT NULL,
+ PRIMARY KEY(domain,stream_id,version))`,
+	`CREATE TABLE IF NOT EXISTS urdr_transfer_commands (LIKE urdr_commands, domain TEXT NOT NULL,
+ PRIMARY KEY(domain,stream_id,key))`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS urdr_events_log ON urdr_events (shard, seq)`,
 	`CREATE INDEX IF NOT EXISTS urdr_events_recent ON urdr_events (recorded_at DESC)`,
 	`CREATE INDEX IF NOT EXISTS urdr_commands_recorded_at ON urdr_commands (recorded_at)`,
