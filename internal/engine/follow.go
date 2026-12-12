@@ -158,24 +158,31 @@ func (e *Engine) projectLoop(ctx context.Context, name string, shards []int16, v
 		behind = slices.DeleteFunc(behind, func(sh int16) bool { return stoppedShards[sh] })
 		var batchFailure *ApplyError
 		if len(behind) > 0 {
-			n, more, err := batches.submit(ctx, behind)
+			// Only a local comparison can be repeated without a database
+			// read. Never add a stopped shard back to a filtered group.
+			var refresh func() []int16
+			if lag.fast && len(stoppedShards) == 0 {
+				refresh = lag.refresh
+			}
+			result := batches.submit(ctx, behind, refresh)
+			behind = result.shards
 			if ctx.Err() != nil {
 				return 0
 			}
-			if err == nil {
+			if result.err == nil {
 				for _, sh := range behind {
 					delete(backoffs, sh)
 					setErr(store.EventKey{Shard: sh}, nil)
-					if !more {
+					if !result.more {
 						lag.caught(sh)
 					}
 				}
-				didWork = n > 0
-				hadMore = more
+				didWork = result.n > 0
+				hadMore = result.more
 				behind = nil
 			} else {
 				var failure ApplyError
-				if errors.As(err, &failure) && failure.Run <= 1 {
+				if errors.As(result.err, &failure) && failure.Run <= 1 {
 					batchFailure = &failure
 				}
 			}

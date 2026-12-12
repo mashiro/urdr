@@ -88,6 +88,10 @@ type Store struct {
 
 	tracer tracing.Tracer
 
+	// viewHints maps a view name to the last active version GetView saw.
+	// Every read checks the hint against urdr_views in PostgreSQL.
+	viewHints sync.Map
+
 	// strayLeases are the leases this process may have stored without
 	// learning so, by name: the owners it asked with and when each expires.
 	// shardTurns holds a value for each shard an append of this process is

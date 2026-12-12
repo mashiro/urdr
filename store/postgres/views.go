@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/mashiro/urdr/store"
 )
@@ -255,13 +256,54 @@ func (s *Store) resolveViewVersion(ctx context.Context, view string, version int
 
 // GetView reads one row by key from view (active version when version == 0).
 func (s *Store) GetView(ctx context.Context, view string, version int64, key string) ([]byte, bool, error) {
-	ver, err := s.resolveViewVersion(ctx, view, version)
+	if version > 0 {
+		return s.getRow(ctx, view, version, key)
+	}
+	if last, ok := s.viewHints.Load(view); ok {
+		hint := last.(int64)
+		active, data, found, err := s.getActiveRow(ctx, view, hint, key)
+		if err == nil {
+			if active == hint {
+				return data, found, nil
+			}
+			s.viewHints.Store(view, active)
+			return s.getRow(ctx, view, active, key)
+		}
+		// A previous version's table may have been removed after activation.
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.Code != "42P01" {
+			return nil, false, err
+		}
+	}
+	active, err := s.resolveViewVersion(ctx, view, 0)
 	if err != nil {
 		return nil, false, err
 	}
-	tbl := viewTableName(view, ver)
+	data, found, err := s.getRow(ctx, view, active, key)
+	if err == nil {
+		s.viewHints.Store(view, active)
+	}
+	return data, found, err
+}
+
+// getActiveRow checks the active version and reads the hinted table in one
+// snapshot. A blue-green switch costs one more read of the new table.
+func (s *Store) getActiveRow(ctx context.Context, view string, hint int64, key string) (int64, []byte, bool, error) {
+	q := fmt.Sprintf(`SELECT v.active_version, t.key IS NOT NULL, t.data
+FROM (
+    SELECT COALESCE((SELECT active_version FROM urdr_views WHERE name=$1), 1) AS active_version
+) v
+LEFT JOIN %s t ON v.active_version=$2 AND t.key=$3`, viewTableName(view, hint))
+	var active int64
+	var found bool
 	var data []byte
-	err = s.pool.QueryRow(ctx, fmt.Sprintf(`SELECT data FROM %s WHERE key = $1`, tbl), key).Scan(&data)
+	err := s.pool.QueryRow(ctx, q, view, hint, key).Scan(&active, &found, &data)
+	return active, data, found, err
+}
+
+func (s *Store) getRow(ctx context.Context, view string, version int64, key string) ([]byte, bool, error) {
+	tbl := viewTableName(view, version)
+	var data []byte
+	err := s.pool.QueryRow(ctx, fmt.Sprintf(`SELECT data FROM %s WHERE key = $1`, tbl), key).Scan(&data)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
 	}

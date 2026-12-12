@@ -23,22 +23,27 @@ type projectBatches struct {
 }
 
 type projectRequest struct {
-	ctx    context.Context
-	shards []int16
-	result chan projectResult
+	ctx     context.Context
+	shards  []int16
+	refresh func() []int16
+	result  chan projectResult
 }
 type projectResult struct {
-	n    int
-	more bool
-	err  error
+	shards []int16
+	n      int
+	more   bool
+	err    error
 }
 
-func (b *projectBatches) submit(ctx context.Context, shards []int16) (int, bool, error) {
+func (b *projectBatches) submit(ctx context.Context, shards []int16, refresh func() []int16) projectResult {
 	if err := ctx.Err(); err != nil {
-		return 0, false, err
+		return projectResult{err: err}
 	}
 	r := projectRequest{ctx: ctx, shards: slices.Clone(shards), result: make(chan projectResult, 1)}
 	b.mu.Lock()
+	if b.running {
+		r.refresh = refresh
+	}
 	b.pending = append(b.pending, r)
 	if !b.running {
 		b.running = true
@@ -47,9 +52,9 @@ func (b *projectBatches) submit(ctx context.Context, shards []int16) (int, bool,
 	b.mu.Unlock()
 	select {
 	case result := <-r.result:
-		return result.n, result.more, result.err
+		return result
 	case <-ctx.Done():
-		return 0, false, ctx.Err()
+		return projectResult{err: ctx.Err()}
 	}
 }
 
@@ -64,7 +69,13 @@ func (b *projectBatches) run() {
 		}
 		size, end := 0, 0
 		for end < len(b.pending) {
-			next := len(b.pending[end].shards)
+			r := &b.pending[end]
+			// Other shards in this group can fall behind while the previous
+			// transaction runs. Include them before sizing the next batch.
+			if r.refresh != nil {
+				r.shards = r.refresh()
+			}
+			next := len(r.shards)
 			if end > 0 && size+next > BatchSize {
 				break
 			}
@@ -115,7 +126,7 @@ func (b *projectBatches) run() {
 		for _, r := range active {
 			// more is of all the batch's shards: a request whose own shards
 			// had no more may be told of some, and looks once again.
-			result := projectResult{more: more, err: err}
+			result := projectResult{shards: r.shards, more: more, err: err}
 			if err == nil {
 				for _, sh := range r.shards {
 					result.n += counts[sh]
