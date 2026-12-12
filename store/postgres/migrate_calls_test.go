@@ -303,6 +303,26 @@ func TestSeedingAReactorIsOneDatabaseCall(t *testing.T) {
 			t.Errorf("the reactor %s has %d shards and is at %d on the events' shard, %v; want 64 and %d", c.reactor, rows, at, err, c.at)
 		}
 	}
+	// A process seeds once, as it starts: its reactors are one statement
+	// that its connection does not prepare.
+	postgres.Pool(s).Reset()
+	calls.calls.Store(0)
+	calls.statements.Store(0)
+	calls.prepares.Store(0)
+	if err := s.Seed(ctx, map[string]bool{"all": true, "third": true, "fourth": false}); err != nil {
+		t.Fatal(err)
+	}
+	// A batch would prepare its statements in a round trip before it.
+	if n, q, p := calls.calls.Load(), calls.statements.Load(), calls.prepares.Load(); n != 1 || q != 1 || p != 0 {
+		t.Errorf("seeding three reactors used %d database calls of %d statements and prepared %d, want 1, 1 and 0", n, q, p)
+	}
+	for name, want := range map[string]int64{"all": 0, "third": 2, "fourth": 0} {
+		var rows, at int64
+		if err := s.Pool().QueryRow(ctx, `SELECT count(*), max(seq) FILTER (WHERE shard = $2) FROM urdr_followers WHERE name = $1`,
+			name, records[0].Shard).Scan(&rows, &at); err != nil || rows != 64 || at != want {
+			t.Errorf("the reactor %s has %d shards and is at %d on the events' shard, %v; want 64 and %d", name, rows, at, err, want)
+		}
+	}
 }
 
 // A reset forgets the projection's progress, its failures and its skipped
@@ -325,10 +345,15 @@ func TestAResetForgetsAProjectionInOneDatabaseCall(t *testing.T) {
 	if err := s.Reset(ctx, "p", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	// The lease taken and released, BEGIN with the read of the version, and
-	// the statements with COMMIT.
-	if n := calls.calls.Load(); n > 2+2 {
-		t.Errorf("a reset used %d database calls, want at most 4", n)
+	// The lease taken, BEGIN with the read of the version, and the
+	// statements with COMMIT and the lease's release.
+	if n := calls.calls.Load(); n > 1+2 {
+		t.Errorf("a reset used %d database calls, want at most 3", n)
+	}
+	// The lease went with the commit.
+	var leases int
+	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM urdr_leases`).Scan(&leases); err != nil || leases != 0 {
+		t.Fatalf("the reset left %d leases, %v", leases, err)
 	}
 	var rows int
 	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM urdr_followers WHERE name = 'p'`).Scan(&rows); err != nil || rows != 0 {
@@ -365,10 +390,10 @@ func TestAResetsStatementsAreSentTogether(t *testing.T) {
 	if err := s.Reset(ctx, "p", []string{"a", "b"}, schema); err != nil {
 		t.Fatal(err)
 	}
-	// The lease taken and released, BEGIN with the read of the version, the
-	// query, and the batch with COMMIT.
-	if n := calls.calls.Load(); n > 2+3 || runs != 1 {
-		t.Errorf("a reset used %d database calls in %d runs, want at most 5 in one", n, runs)
+	// The lease taken, BEGIN with the read of the version, the query, and
+	// the batch with COMMIT and the lease's release.
+	if n := calls.calls.Load(); n > 1+3 || runs != 1 {
+		t.Errorf("a reset used %d database calls in %d runs, want at most 4 in one", n, runs)
 	}
 	if got, err := s.ProjectionVersions(ctx, []string{"p"}); err != nil || got["p"].Version != 2 {
 		t.Fatalf("the reset recorded %v, %v; want version 2", got, err)
@@ -390,6 +415,27 @@ func TestAResetsStatementsAreSentTogether(t *testing.T) {
 	var exists bool
 	if err := s.Pool().QueryRow(ctx, `SELECT to_regclass('c') IS NOT NULL`).Scan(&exists); err != nil || exists {
 		t.Fatalf("the failed reset left its table: %v, %v", exists, err)
+	}
+	// A statement that fails beside COMMIT keeps the lease for the run that
+	// follows, and the reset gives it back when it ends.
+	runs = 0
+	err = s.Reset(ctx, "p", nil, func(ctx context.Context, tx store.Tx) error {
+		runs++
+		var held int
+		if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM urdr_leases`).Scan(&held); err != nil || held != 1 {
+			return fmt.Errorf("run %d holds %d leases, %v", runs, held, err)
+		}
+		if err := tx.Exec(ctx, `INSERT INTO a VALUES ($1)`, "not a number"); err != nil {
+			return fmt.Errorf("%w: %w", failed, err)
+		}
+		return nil
+	})
+	if !errors.Is(err, failed) || runs != 2 {
+		t.Fatalf("a reset whose last statement fails = %v in %d runs, want the failure of its Exec in 2", err, runs)
+	}
+	var leases int
+	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM urdr_leases`).Scan(&leases); err != nil || leases != 0 {
+		t.Fatalf("the failed resets left %d leases, %v", leases, err)
 	}
 }
 
@@ -477,8 +523,8 @@ func TestABuildBeginsWithItsVersionAndCommitsWithItsLastStatements(t *testing.T)
 		}
 		return n
 	}
-	if n := build("first"); n > 6 {
-		t.Errorf("a build on a database without events used %d database calls, want at most 6", n)
+	if n := build("first"); n > 5 {
+		t.Errorf("a build on a database without events used %d database calls, want at most 5", n)
 	}
 	a := keyedAppend("1", 0, "", "added")
 	a.Outcome = nil
@@ -486,8 +532,8 @@ func TestABuildBeginsWithItsVersionAndCommitsWithItsLastStatements(t *testing.T)
 		t.Fatal(err)
 	}
 	// The read of the shard's events more.
-	if n := build("second"); n > 7 {
-		t.Errorf("a build on a database with an event used %d database calls, want at most 7", n)
+	if n := build("second"); n > 6 {
+		t.Errorf("a build on a database with an event used %d database calls, want at most 6", n)
 	}
 	var rows int
 	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM second`).Scan(&rows); err != nil || rows != 1 {
