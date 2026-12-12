@@ -2006,6 +2006,20 @@ database's query changes nothing that can be measured: 13.0, 13.7 and
 14.0 ms for the migration against 13.2 and 14.2 ms (medians of 40), so
 they are sent as before.
 
+The counts above are of statements and batches. A statement a connection
+has not sent before costs a round trip more: pgx prepares it first, and a
+batch prepares its new statements together in one. The EC example's
+services, traced as they start (their SDK set up with `otel.Start` before
+the `App` is made, so that the migration before `Serve` is traced), show
+it: the read that finds the database migrated and the read of the
+projections' versions were each two spans. What a process sends once as
+it starts gains nothing from a prepared statement, so those two reads and
+the read of the views are sent without one
+(`TestMigratingAMigratedDatabaseIsACallAndOneForEachKindOfItsParts`
+counts the preparations on new connections: one for each kind before,
+none now). The reactors' seed is a batch in a `SERIALIZABLE` transaction
+and is prepared as before, a round trip for a process that starts.
+
 The first build of a projection by `Migrate` and the rebuild of a view go
 through the same replay, and
 `TestAFirstBuildAndAViewsRebuildSendTheirStatementsWithTheirReads` holds

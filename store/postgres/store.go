@@ -312,6 +312,12 @@ func (s *Store) runObservedTx(ctx context.Context, fn func(tx pgx.Tx) error, fin
 	})
 }
 
+// once sends a statement without preparing it, as the first argument of a
+// query: a statement a connection has not sent before is prepared in a
+// round trip of its own, which one a process sends once as it starts would
+// pay each time.
+const once = pgx.QueryExecModeExec
+
 // runBatchTx runs the statements queue queues as one SERIALIZABLE transaction
 // in a single round trip, and read reads the results of the given number of
 // statements. It retries serialization conflicts like runTx. The batch has

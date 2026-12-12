@@ -13,7 +13,21 @@ import (
 )
 
 // dbCalls counts round trips: a batch is one.
-type dbCalls struct{ n atomic.Int64 }
+type dbCalls struct {
+	n atomic.Int64
+	// prepares counts the round trips that prepare a statement the
+	// connection has not sent before, each beside the statement's own.
+	prepares atomic.Int64
+}
+
+func (c *dbCalls) TracePrepareStart(ctx context.Context, _ *pgx.Conn, _ pgx.TracePrepareStartData) context.Context {
+	return ctx
+}
+func (c *dbCalls) TracePrepareEnd(_ context.Context, _ *pgx.Conn, data pgx.TracePrepareEndData) {
+	if !data.AlreadyPrepared {
+		c.prepares.Add(1)
+	}
+}
 
 func (c *dbCalls) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
 	c.n.Add(1)

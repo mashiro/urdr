@@ -152,7 +152,7 @@ func (s *Store) viewsThere(ctx context.Context, names, relations []string) (acti
 		SELECT true, name, active_version FROM urdr_views WHERE name = ANY($1)
 		UNION ALL
 		SELECT false, r, 0 FROM unnest($2::TEXT[]) AS r WHERE to_regclass(quote_ident(r)) IS NOT NULL`,
-		names, relations)
+		once, names, relations)
 	active, there = make(map[string]int64, len(names)), make(map[string]bool, len(relations))
 	var view bool
 	var name string

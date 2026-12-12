@@ -264,7 +264,7 @@ func (s *Store) Migrate(ctx context.Context, also func(context.Context, store.Tx
 // another number of shards is an error, whatever its version.
 func (s *Store) migrated(ctx context.Context) (bool, error) {
 	// The rows carry an error of the query.
-	rows, _ := s.pool.Query(ctx, `SELECT key, value FROM urdr_meta WHERE key IN ('schema_version', 'shard_count', 'source_id')`)
+	rows, _ := s.pool.Query(ctx, `SELECT key, value FROM urdr_meta WHERE key IN ('schema_version', 'shard_count', 'source_id')`, once)
 	vals, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
 		var kv [2]string
 		return kv, row.Scan(&kv[0], &kv[1])
