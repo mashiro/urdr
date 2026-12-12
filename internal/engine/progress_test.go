@@ -13,82 +13,72 @@ import (
 )
 
 func TestProgressSharesSnapshotButValidatesEachToken(t *testing.T) {
-	var reads progressReads
-	var calls atomic.Int64
-	entered, release := make(chan struct{}), make(chan struct{})
-	read := func(ctx context.Context, _ string, shards []int16) ([]store.FollowerPosition, error) {
-		if calls.Add(1) == 1 {
-			close(entered)
-			select {
-			case <-release:
-			case <-ctx.Done():
-				return nil, ctx.Err()
+	synctest.Test(t, func(t *testing.T) {
+		var reads progressReads
+		var calls atomic.Int64
+		entered, release := make(chan struct{}), make(chan struct{})
+		read := func(ctx context.Context, _ string, shards []int16) ([]store.FollowerPosition, error) {
+			if calls.Add(1) == 1 {
+				close(entered)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
 			}
+			return []store.FollowerPosition{{Shard: 1, Head: 10, Seq: 5}}, nil
 		}
-		return []store.FollowerPosition{{Shard: 1, Head: 10, Seq: 5}}, nil
-	}
-	first := make(chan error, 1)
-	go func() {
-		_, err := reads.reached(t.Context(), "v", []store.EventKey{{Shard: 1, Seq: 1}}, read)
-		first <- err
-	}()
-	<-entered
-	results := make(chan error, 32)
-	for i := range 32 {
+		first := make(chan error, 1)
 		go func() {
-			seq := uint64(5)
-			if i%2 == 1 {
-				seq = 11
-			}
-			ok, err := reads.reached(t.Context(), "v", []store.EventKey{{Shard: 1, Seq: seq}}, read)
-			if seq == 11 {
-				if !errors.Is(err, store.ErrUnknownPosition) {
-					results <- errors.New("invalid token accepted")
+			_, err := reads.reached(t.Context(), "v", []store.EventKey{{Shard: 1, Seq: 1}}, read)
+			first <- err
+		}()
+		<-entered
+		results := make(chan error, 32)
+		for i := range 32 {
+			go func() {
+				seq := uint64(5)
+				if i%2 == 1 {
+					seq = 11
+				}
+				ok, err := reads.reached(t.Context(), "v", []store.EventKey{{Shard: 1, Seq: seq}}, read)
+				if seq == 11 {
+					if !errors.Is(err, store.ErrUnknownPosition) {
+						results <- errors.New("invalid token accepted")
+						return
+					}
+				} else if err != nil || !ok {
+					results <- errors.New("valid token rejected")
 					return
 				}
-			} else if err != nil || !ok {
-				results <- errors.New("valid token rejected")
-				return
-			}
-			results <- nil
-		}()
-	}
-	// Keep the first query in flight until all later requests are queued.
-	deadline := time.NewTimer(time.Second)
-	defer deadline.Stop()
-	for {
-		reads.mu.Lock()
-		n := len(reads.pending["v"])
-		reads.mu.Unlock()
-		if n == 32 {
-			break
+				results <- nil
+			}()
 		}
-		select {
-		case <-deadline.C:
-			t.Fatal("requests did not queue")
-		default:
-			time.Sleep(time.Millisecond)
+		// Keep the first query in flight until all later requests are queued.
+		synctest.Wait()
+		if n := len(reads.pending["v"]); n != 32 {
+			t.Errorf("queued requests=%d, want 32", n)
 		}
-	}
-	close(release)
-	if err := <-first; err != nil {
-		t.Fatal(err)
-	}
-	for range 32 {
-		if err := <-results; err != nil {
+		close(release)
+		if err := <-first; err != nil {
 			t.Fatal(err)
 		}
-	}
-	if calls.Load() != 2 {
-		t.Fatalf("queries=%d, want 2", calls.Load())
-	}
-	// A later call must read again, never inherit a positive result after reset.
-	ok, err := reads.reached(t.Context(), "v", []store.EventKey{{Shard: 1, Seq: 5}}, func(context.Context, string, []int16) ([]store.FollowerPosition, error) {
-		return []store.FollowerPosition{{Shard: 1, Head: 10, Seq: 0}}, nil
+		for range 32 {
+			if err := <-results; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if calls.Load() != 2 {
+			t.Fatalf("queries=%d, want 2", calls.Load())
+		}
+		// A later call must read again, never inherit a positive result after reset.
+		ok, err := reads.reached(t.Context(), "v", []store.EventKey{{Shard: 1, Seq: 5}}, func(context.Context, string, []int16) ([]store.FollowerPosition, error) {
+			return []store.FollowerPosition{{Shard: 1, Head: 10, Seq: 0}}, nil
+		})
+		if err != nil || ok {
+			t.Fatalf("reset progress=%v,%v", ok, err)
+		}
 	})
-	if err != nil || ok {
-		t.Fatalf("reset progress=%v,%v", ok, err)
-	}
 }
 
 func TestProgressCallerCancellationDoesNotCancelOtherWaiters(t *testing.T) {
