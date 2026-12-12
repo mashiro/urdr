@@ -12,7 +12,6 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -518,16 +517,7 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, test *testReactio
 	ctx, links := continuing(ctx, rec.TraceContext)
 	ctx, span := t.tracer.Start(ctx, "urdr.react "+r.name, trace.WithSpanKind(trace.SpanKindConsumer), trace.WithLinks(links...),
 		trace.WithAttributes(append(who, streamAttr(rec.Stream.String()), eventAttr(rec), eventKeyAttr(rec.Key()))...))
-	defer func() {
-		attrs := metric.WithAttributes(who...)
-		if err != nil {
-			fail(span, err)
-			t.failed.Add(ctx, 1, attrs)
-		} else {
-			t.applied.Add(ctx, 1, attrs)
-		}
-		span.End()
-	}()
+	defer func() { t.endReaction(ctx, span, who, 1, err) }()
 	c = &cause{eventRecord: rec, reactor: r.name, key: rec.Key(), storedAt: storedAt(rec), origin: following(rec), app: r.app, test: test}
 	if recorded != nil {
 		c.steps, c.running, c.written = recorded, map[string]chan struct{}{}, len(recorded) > 0

@@ -114,6 +114,18 @@ func recordCommandResult[S any](span trace.Span, res *engine.Result[S], generate
 	)
 }
 
+// endReaction counts successful events individually and a failed batch once.
+func (t telemetry) endReaction(ctx context.Context, span trace.Span, who []attribute.KeyValue, count int64, err error) {
+	attrs := metric.WithAttributes(who...)
+	if err != nil {
+		fail(span, err)
+		t.failed.Add(ctx, 1, attrs)
+	} else {
+		t.applied.Add(ctx, count, attrs)
+	}
+	span.End()
+}
+
 func fail(span trace.Span, err error) {
 	span.RecordError(err)
 	span.SetStatus(codes.Error, err.Error())
