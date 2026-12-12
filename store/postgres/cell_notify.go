@@ -29,20 +29,24 @@ func (c *Cell) listenOnce(ctx context.Context) {
 	if err := conn.QueryRow(ctx, `SELECT 'urdr_grants_'||md5($1::text)`, c.cfg.Name).Scan(&channel); err != nil {
 		return
 	}
-	if _, err := conn.Exec(ctx, "LISTEN "+channel+"; LISTEN urdr_cell_changes"); err != nil {
+	if _, err := conn.Exec(ctx, "LISTEN "+channel+"; LISTEN urdr_cell_changes; LISTEN urdr_routes_changed"); err != nil {
 		return
 	}
 	// Inspect committed state after subscribing, including work missed offline.
 	wake(c.grantWake)
 	wake(c.moveWake)
+	wake(c.replicaWake)
 	for {
 		n, err := conn.WaitForNotification(ctx)
 		if err != nil {
 			return
 		}
-		if n.Channel == channel {
+		switch n.Channel {
+		case "urdr_routes_changed":
+			wake(c.replicaWake)
+		case channel:
 			wake(c.grantWake)
-		} else {
+		default:
 			wake(c.moveWake)
 		}
 	}

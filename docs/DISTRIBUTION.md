@@ -67,11 +67,14 @@ must be reconciled and refunded when the order is already canceled.
 The directory assigns each new key once. Hashing chooses its first candidate.
 Static directories keep existing assignments. [Self-registering cells](API.md#starting-a-self-registering-cell)
 publish endpoints in the directory and move data through it. The local
-database verifies local ownership. Remote keys and fresh placements need
-the directory. PostgreSQL notifications wake workers and periodic checks
-recover missed work. A lost connection never transfers ownership. Directory
-write capacity, temporary storage and availability limit expansion. Each
-cell uses a stable service address across replicas.
+database verifies ownership and resolves replicated remote routes. Only a
+miss needs a directory lookup. PostgreSQL notifications wake workers and
+periodic checks recover missed work. A lost connection never transfers
+ownership. Directory write capacity, temporary storage and availability
+limit expansion. Each cell uses a stable service address across replicas.
+Replicating all placements costs one row per key per cell. Assignment and
+cutover enqueue one update per enrolled cell. An offline member accumulates
+pending changes, coalesced by key. Keep this cost in capacity estimates.
 
 For domains with an explicit store map, reopening
 `OpenPartitions` with new cells schedules redistribution in the directory.
@@ -97,6 +100,38 @@ Read-your-writes is scoped to the command's source. Cross-domain read models are
 asynchronous; callers wait for explicitly named causal progress where necessary.
 Global lists and search use dedicated read models rather than mandatory fan-out
 queries to every cell. Global uniqueness requires an explicit owning domain.
+
+## Routing during failures
+
+[Adya et al., Slicer, sections 4.3–4.5](https://files.usenix.org/s3fs-public/cdn/osdi16-adya.pdf)
+separates forwarding from assignment decisions and checks serving authority
+at the destination. urdr applies this separation by persisting routing hints
+per cell and retaining a local ownership guard. Slicer uses leases for
+consistent assignments. urdr permanently retires the former guard for a
+moved key. A later move must choose a fresh destination. The number of
+former owners therefore orders the route versions. Each service address
+has its own increasing version. Repeated or reordered updates cannot roll
+either value back.
+
+[Burrows, Chubby, section 2.4](https://research.google.com/archive/chubby-osdi06.pdf)
+describes checking a sequencer at the server to reject delayed operations.
+Here each write takes a shared lock on an active guard through commit.
+The mover must take a conflicting lock and retire the source before the
+new owner can become active. A stale route cannot authorize a write. This
+argument depends on keeping each database's committed ownership history.
+
+[Das et al., SWIM](https://www.cs.cornell.edu/projects/spinglass/public_pdfs/SWIM.pdf)
+separates membership dissemination from failure detection and discusses
+false suspicions. urdr uses PostgreSQL notifications and durable updates.
+A heartbeat only affects fresh placement and which replicas a cutover waits
+for. An unreachable member may still serve its existing keys. The directory
+never uses a timeout to grant those keys to another cell.
+
+The outage tests cover a cold route after a simultaneous directory and
+third-cell failure, a PostgreSQL connection blackout with an offline YAML
+restart, delayed acknowledgements, expired membership and stale writers.
+See [operational limits](OPERATIONS.md#directory-outages) for in-flight
+changes. These tests establish behavior under the described faults only.
 
 ## Implementation order and acceptance
 

@@ -120,6 +120,11 @@ func (p *Partitions) register(ctx context.Context, names []string, sources map[s
 			if err != nil {
 				return err
 			}
+			if discovery {
+				if err := seedRoutes(ctx, tx, p.domain, name); err != nil {
+					return err
+				}
+			}
 			if requested && !missing {
 				pending = append(pending, name)
 			}

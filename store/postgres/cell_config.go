@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.yaml.in/yaml/v3"
@@ -22,23 +23,34 @@ func OpenCell(ctx context.Context, domain, streamType string, config io.Reader) 
 	if decoder.Decode(&settings) != nil || decoder.Decode(new(any)) != io.EOF || settings.Directory == "" || settings.Cell.Database == "" {
 		return nil, errors.New("postgres: expected a single YAML document with directory and cell.name, cell.endpoint, cell.database")
 	}
-	open := func(dsn string) (*Store, error) {
+	open := func(dsn string, directory bool) (*Store, error) {
 		pool, err := pgxpool.New(ctx, dsn)
 		if err != nil {
 			return nil, errors.New("postgres: invalid cell or directory connection settings")
 		}
 		s := New(pool)
-		if err := s.Migrate(ctx, nil); err != nil {
+		probe := ctx
+		if directory {
+			var cancel context.CancelFunc
+			probe, cancel = context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+		}
+		if err := s.Migrate(probe, nil); err != nil {
+			// An enrolled local store can resume when the directory is
+			// unreachable. Preserve migration errors from a reachable store.
+			if directory && pool.Ping(probe) != nil && ctx.Err() == nil {
+				return s, nil
+			}
 			s.Close()
 			return nil, err
 		}
 		return s, nil
 	}
-	dir, err := open(settings.Directory)
+	dir, err := open(settings.Directory, true)
 	if err != nil {
 		return nil, err
 	}
-	local, err := open(settings.Cell.Database)
+	local, err := open(settings.Cell.Database, false)
 	if err != nil {
 		dir.Close()
 		return nil, err

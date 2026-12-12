@@ -325,7 +325,11 @@ can take new keys immediately. Adding cells to an enrolled PostgreSQL domain
 automatically redistributes existing single-stream partitions by key count.
 Initial enrollment establishes the baseline. Pending work survives restarts.
 Self-registering cells announce a stable service address in the shared
-directory. Each cell accesses its own event database. The directory carries
+directory. Each cell persists routing information in its own event database.
+Local reads and writes to a settled stream can continue through a directory
+outage. Other cells with a replicated route can reach the same owner. An
+unreachable cell retains its keys. Only a fenced handoff can reassign them.
+An expired heartbeat excludes a cell from new placements. The directory carries
 temporary copies of moving streams. Processes with an explicit store map
 can disable automatic execution per process. A write lock on the
 partition drains writers before copying. The old owner becomes permanently

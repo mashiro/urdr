@@ -27,9 +27,29 @@ const historyColumns = `shard,seq,stream_type,stream_id,version,event_case,data,
 const streamHistory = `(SELECT ` + historyColumns + `, ''::text AS origin FROM urdr_events
  UNION ALL SELECT ` + historyColumns + `, origin FROM urdr_imports) AS history`
 
+// checkRead rejects stale routed reads at the serving cell. Delivery and
+// replay continue to use the original log independently of current ownership.
+func (s *Store) checkRead(ctx context.Context, ref store.StreamRef) error {
+	if !s.cellReads.Load() {
+		return nil
+	}
+	var active bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_partitions WHERE stream_type=$1 AND stream_id=$2 AND state='active')`, ref.Type, ref.ID).Scan(&active); err != nil {
+		return err
+	}
+	if !active {
+		return ErrMoving
+	}
+	return nil
+}
+
 // Load streams a stream's events in version order (or newest first).
 func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range) iter.Seq2[store.Record, error] {
 	return func(yield func(store.Record, error) bool) {
+		if err := s.checkRead(ctx, stream); err != nil {
+			yield(store.Record{}, err)
+			return
+		}
 		if r.After > math.MaxInt64 {
 			return
 		}
@@ -107,6 +127,9 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 
 // LoadFromSnapshot loads a stream's snapshot and subsequent events in one query.
 func (s *Store) LoadFromSnapshot(ctx context.Context, stream store.StreamRef, stateVersion string, upTo uint64) (store.Snapshot, bool, []store.Record, error) {
+	if err := s.checkRead(ctx, stream); err != nil {
+		return store.Snapshot{}, false, nil, err
+	}
 	shard := store.Shard(stream, s.shards)
 	upToArg := int64(0)
 	if upTo > 0 && upTo <= math.MaxInt64 {
@@ -255,6 +278,9 @@ func (s *Store) Streams(ctx context.Context, f store.StreamFilter) ([]store.Stre
 
 // LoadSnapshot returns a stream's snapshot for stateVersion at or before upTo.
 func (s *Store) LoadSnapshot(ctx context.Context, stream store.StreamRef, stateVersion string, upTo uint64) (store.Snapshot, bool, error) {
+	if err := s.checkRead(ctx, stream); err != nil {
+		return store.Snapshot{}, false, err
+	}
 	shard := store.Shard(stream, s.shards)
 	upToArg := int64(0)
 	if upTo > 0 && upTo <= math.MaxInt64 {

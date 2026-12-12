@@ -168,7 +168,9 @@ operated event-sourced databases. `routing` assigns new partition keys to cells.
 For dedicated single-stream-type cells, [`postgres.OpenCell`](docs/API.md#starting-a-self-registering-cell)
 takes just the shared directory connection and this cell's name, service URL
 and database. Starting another cell automatically redistributes existing keys.
-Existing routers discover it without a restart. Each handoff pauses
+Existing routers discover it without a restart. Each cell stores a durable
+routing table. During [directory outages](docs/OPERATIONS.md#directory-outages)
+replicated keys can still reach their serving cells. Each handoff pauses
 writes to that key and preserves the original log for delivery and replay.
 Applications own their [read models](docs/API.md#application-owned-read-models).
 See [DISTRIBUTION.md](docs/DISTRIBUTION.md) for limits and acceptance tests.
