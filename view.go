@@ -2,8 +2,6 @@ package urdr
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,7 +10,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mashiro/urdr/internal/engine"
@@ -63,135 +60,51 @@ func TimeIndex[V proto.Message](name string, get func(V) time.Time) Index[V, tim
 	return Index[V, time.Time]{name: name, kind: store.IndexTime, get: get}
 }
 
-// ListOption configures View.List and StreamView.List queries.
-type ListOption func(*listConfig)
-
-type listConfig struct {
-	index     string
-	indexKind store.IndexKind
-	desc      bool
-	minOp     store.ViewRangeOp
-	minVal    any
-	maxOp     store.ViewRangeOp
-	maxVal    any
-	pageToken string
-	pageSize  int32
-	afterTok  string
-}
-
-// PageToken resumes listing from the previous page's Next token.
-func PageToken(token string) ListOption {
-	return func(c *listConfig) { c.pageToken = token }
-}
-
-// PageSize sets the maximum number of items to return (default 50, max 1000).
-func PageSize(n int32) ListOption {
-	return func(c *listConfig) { c.pageSize = n }
-}
-
-// Desc sorts the list in descending order.
-func Desc() ListOption {
-	return func(c *listConfig) { c.desc = true }
-}
-
-// AfterToken makes a background View's List wait until the view has passed
-// the command consistency token before reading.
-func AfterToken(token string) ListOption {
-	return func(c *listConfig) { c.afterTok = token }
-}
-
-// Asc sorts the list by this secondary index in ascending order.
-func (idx Index[V, T]) Asc() ListOption {
-	return func(c *listConfig) {
-		c.index = idx.name
-		c.indexKind = idx.kind
-		c.desc = false
-	}
-}
-
-// Desc sorts the list by this secondary index in descending order.
-func (idx Index[V, T]) Desc() ListOption {
-	return func(c *listConfig) {
-		c.index = idx.name
-		c.indexKind = idx.kind
-		c.desc = true
-	}
-}
-
-// Eq filters rows where this index equals v.
-func (idx Index[V, T]) Eq(v T) ListOption {
-	return func(c *listConfig) {
-		c.index = idx.name
-		c.indexKind = idx.kind
-		c.minOp = store.OpEq
-		c.minVal = v
-	}
-}
-
-// Gt filters rows where this index is strictly greater than v.
-func (idx Index[V, T]) Gt(v T) ListOption {
-	return func(c *listConfig) {
-		c.index = idx.name
-		c.indexKind = idx.kind
-		c.minOp = store.OpGt
-		c.minVal = v
-	}
-}
-
-// Gte filters rows where this index is greater than or equal to v.
-func (idx Index[V, T]) Gte(v T) ListOption {
-	return func(c *listConfig) {
-		c.index = idx.name
-		c.indexKind = idx.kind
-		c.minOp = store.OpGte
-		c.minVal = v
-	}
-}
-
-// Lt filters rows where this index is strictly less than v.
-func (idx Index[V, T]) Lt(v T) ListOption {
-	return func(c *listConfig) {
-		c.index = idx.name
-		c.indexKind = idx.kind
-		c.maxOp = store.OpLt
-		c.maxVal = v
-	}
-}
-
-// Lte filters rows where this index is less than or equal to v.
-func (idx Index[V, T]) Lte(v T) ListOption {
-	return func(c *listConfig) {
-		c.index = idx.name
-		c.indexKind = idx.kind
-		c.maxOp = store.OpLte
-		c.maxVal = v
-	}
-}
-
-// GetOption configures View.Get.
-type GetOption func(*getConfig)
-
-type getConfig struct {
-	after string
-}
-
-// After makes a background View's Get wait until the view has passed the
-// command consistency token before reading.
-func After(token string) GetOption {
-	return func(c *getConfig) { c.after = token }
-}
-
 // ViewOption configures a StreamView or View.
 type ViewOption[V proto.Message] func(*viewOptions[V])
 
 type viewOptions[V proto.Message] struct {
+	viewDefinition[V]
 	background bool
-	version    int64
 	workers    int
-	indexes    []ViewIndexDecl[V]
 }
 
-// Inline updates a View synchronously inside the command's PostgreSQL
+// viewDefinition describes the table shared by the read and write paths.
+type viewDefinition[V proto.Message] struct {
+	app        *App
+	name       string
+	version    int64
+	indexes    []ViewIndexDecl[V]
+	idxSpecs   []store.ViewIndex
+	indexNames map[string]bool
+}
+
+func configureView[V proto.Message](app *App, name string, opts []ViewOption[V]) viewOptions[V] {
+	descriptorOf[V]()
+	if app.projections[name] {
+		panic(fmt.Sprintf("urdr: projection or view %q is already registered", name))
+	}
+	o := viewOptions[V]{viewDefinition: viewDefinition[V]{app: app, name: name, version: 1}}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	o.idxSpecs = make([]store.ViewIndex, len(o.indexes))
+	o.indexNames = make(map[string]bool, len(o.indexes))
+	for i, idx := range o.indexes {
+		spec := idx.spec()
+		o.idxSpecs[i] = spec
+		o.indexNames[spec.Name] = true
+	}
+	return o
+}
+
+func (d *viewDefinition[V]) viewName() string { return d.name }
+
+func (d *viewDefinition[V]) viewSpec() store.ViewSpec {
+	return store.ViewSpec{Name: d.name, Version: d.version, Indexes: d.idxSpecs}
+}
+
+// InlineMode updates a View synchronously inside the command's PostgreSQL
 // transaction.
 func InlineMode[V proto.Message]() ViewOption[V] {
 	return func(o *viewOptions[V]) { o.background = false }
@@ -231,140 +144,13 @@ func newProto[V proto.Message]() V {
 	return zero.ProtoReflect().Type().New().Interface().(V)
 }
 
-type viewCursor struct {
-	Key string `json:"k"`
-	Str string `json:"s,omitempty"`
-	Int int64  `json:"i,omitempty"`
-	Bol bool   `json:"b,omitempty"`
-	Tim int64  `json:"t,omitempty"`
-}
-
-func encodeViewCursor(row store.ViewRow, idx string, kind store.IndexKind) string {
-	c := viewCursor{Key: row.Key}
-	if idx != "" {
-		v := row.Indexes[idx]
-		switch kind {
-		case store.IndexString:
-			c.Str, _ = v.(string)
-		case store.IndexInt64:
-			c.Int, _ = v.(int64)
-		case store.IndexBool:
-			c.Bol, _ = v.(bool)
-		case store.IndexTime:
-			if t, ok := v.(time.Time); ok {
-				c.Tim = t.UnixNano()
-			}
-		}
-	}
-	b, _ := json.Marshal(c)
-	return base64.RawURLEncoding.EncodeToString(b)
-}
-
-func decodeViewCursor(tok string, idx string, kind store.IndexKind) (key string, val any, err error) {
-	raw, err := base64.RawURLEncoding.DecodeString(tok)
-	if err != nil {
-		return "", nil, err
-	}
-	var c viewCursor
-	if err := json.Unmarshal(raw, &c); err != nil {
-		return "", nil, err
-	}
-	if idx == "" {
-		return c.Key, nil, nil
-	}
-	switch kind {
-	case store.IndexString:
-		return c.Key, c.Str, nil
-	case store.IndexInt64:
-		return c.Key, c.Int, nil
-	case store.IndexBool:
-		return c.Key, c.Bol, nil
-	case store.IndexTime:
-		return c.Key, time.Unix(0, c.Tim).UTC(), nil
-	}
-	return c.Key, nil, nil
-}
-
-func listManagedView[V proto.Message](ctx context.Context, s store.Store, name string, version int64,
-	await func(context.Context, string) error, idxSpecs map[string]store.IndexKind, opts ...ListOption) (Page[V], error) {
-	cfg := listConfig{pageSize: 50}
-	for _, opt := range opts {
-		opt(&cfg)
-	}
-	if cfg.pageSize < 0 {
-		return Page[V]{}, connect.Errorf(connect.CodeInvalidArgument, "page size %d is negative", cfg.pageSize)
-	}
-	if cfg.pageSize == 0 {
-		cfg.pageSize = 50
-	}
-	if cfg.pageSize > 1000 {
-		cfg.pageSize = 1000
-	}
-	if cfg.index != "" {
-		if _, ok := idxSpecs[cfg.index]; !ok {
-			return Page[V]{}, connect.Errorf(connect.CodeInvalidArgument, "view %s has no index %q", name, cfg.index)
-		}
-	}
-	if cfg.afterTok != "" && await != nil {
-		if err := await(ctx, cfg.afterTok); err != nil {
-			return Page[V]{}, queryFailure(err)
-		}
-	}
-	q := store.ViewQuery{
-		View:      name,
-		Version:   version,
-		Index:     cfg.index,
-		IndexKind: cfg.indexKind,
-		Desc:      cfg.desc,
-		MinOp:     cfg.minOp,
-		MinVal:    cfg.minVal,
-		MaxOp:     cfg.maxOp,
-		MaxVal:    cfg.maxVal,
-		Limit:     int(cfg.pageSize) + 1,
-	}
-	if cfg.pageToken != "" {
-		k, v, err := decodeViewCursor(cfg.pageToken, cfg.index, cfg.indexKind)
-		if err != nil {
-			return Page[V]{}, connect.NewError(connect.CodeInvalidArgument, "invalid page token").WithCause(err)
-		}
-		q.HasAfter = true
-		q.AfterKey = k
-		q.AfterVal = v
-	}
-	rows, err := s.ListView(ctx, q)
-	if err != nil {
-		return Page[V]{}, queryFailure(err)
-	}
-	var next string
-	if len(rows) > int(cfg.pageSize) {
-		rows = rows[:cfg.pageSize]
-		next = encodeViewCursor(rows[len(rows)-1], cfg.index, cfg.indexKind)
-	}
-	items := make([]V, len(rows))
-	for i, row := range rows {
-		msg := newProto[V]()
-		if err := proto.Unmarshal(row.Data, msg); err != nil {
-			return Page[V]{}, engine.Failure(fmt.Errorf("urdr: decoding view %s key %q: %w", name, row.Key, err))
-		}
-		items[i] = msg
-	}
-	return Page[V]{Items: items, Next: next}, nil
-}
-
-// --- StreamView: zero-read-before-write inline materialized view of a stream ---
-
 // StreamView is an inline materialized view derived directly from a stream's
 // post-command state S. It commits atomically in the command's PostgreSQL
-// transaction in 1 round trip with zero read-before-write.
+// transaction without reading the view first.
 type StreamView[S State[S, E], E, V proto.Message] struct {
-	app      *App
-	stream   *Stream[S, E]
-	name     string
-	version  int64
-	project  func(id string, state S) V
-	indexes  []ViewIndexDecl[V]
-	idxSpecs []store.ViewIndex
-	idxMap   map[string]store.IndexKind
+	viewDefinition[V]
+	stream  *Stream[S, E]
+	project func(id string, state S) V
 }
 
 // NewStreamView registers an inline materialized view derived from stream's
@@ -378,93 +164,72 @@ func NewStreamView[S State[S, E], E, V proto.Message](
 	opts ...ViewOption[V],
 ) *StreamView[S, E, V] {
 	app.register("registering stream view " + name)
-	descriptorOf[V]()
-	if app.projections[name] {
-		panic(fmt.Sprintf("urdr: projection or view %q is already registered", name))
-	}
-	o := viewOptions[V]{version: 1}
-	for _, opt := range opts {
-		opt(&o)
-	}
-	specs := make([]store.ViewIndex, len(o.indexes))
-	idxMap := make(map[string]store.IndexKind, len(o.indexes))
-	for i, idx := range o.indexes {
-		sp := idx.spec()
-		specs[i] = sp
-		idxMap[sp.Name] = sp.Kind
-	}
-	sv := &StreamView[S, E, V]{
-		app:      app,
-		stream:   stream,
-		name:     name,
-		version:  o.version,
-		project:  project,
-		indexes:  o.indexes,
-		idxSpecs: specs,
-		idxMap:   idxMap,
-	}
+	o := configureView(app, name, opts)
+	sv := &StreamView[S, E, V]{viewDefinition: o.viewDefinition, stream: stream, project: project}
 	app.projections[name] = true
 	app.managedViews = append(app.managedViews, sv)
 	stream.views = append(stream.views, sv.buildMutation)
 	return sv
 }
 
-func (sv *StreamView[S, E, V]) viewName() string          { return sv.name }
 func (sv *StreamView[S, E, V]) viewStreamTypes() []string { return []string{sv.stream.typ} }
 func (sv *StreamView[S, E, V]) isBackground() bool        { return false }
 
-func (sv *StreamView[S, E, V]) viewSpec() store.ViewSpec {
-	return store.ViewSpec{Name: sv.name, Version: sv.version, Indexes: sv.idxSpecs}
-}
-
 func (sv *StreamView[S, E, V]) migrate(ctx context.Context, active int64, ok bool) error {
-	if ok && active > sv.version {
-		return fmt.Errorf("view %s: database is at version %d, application is at %d", sv.name, active, sv.version)
-	}
-	if ok && active < sv.version {
-		if due, err := rebuildDue(ctx, sv.app, sv.name, sv.version); err != nil || !due {
-			return err
-		}
-		if err := sv.rebuild(ctx); err != nil {
-			return err
-		}
-		return sv.app.engine.Store.ActivateView(ctx, sv.name, sv.version)
-	}
-	return nil
+	return sv.migrateInline(ctx, active, ok, sv.rebuild)
 }
 
-// rebuildDue reports whether the view's active version is still older than
-// version. The version a process read for all its views when it started
-// can be old by the time it comes to this one: another process that
-// started with it may have rebuilt the view since.
-func rebuildDue(ctx context.Context, app *App, view string, version int64) (bool, error) {
-	active, ok, err := app.engine.Store.ActiveViewVersion(ctx, view)
+func (d *viewDefinition[V]) migrateInline(ctx context.Context, active int64, ok bool, rebuild func(context.Context) error) error {
+	if !ok || active == d.version {
+		return nil
+	}
+	if active > d.version {
+		return d.newerVersionError(active)
+	}
+	// Another process may have rebuilt the table since migration started.
+	active, ok, err := d.app.engine.Store.ActiveViewVersion(ctx, d.name)
 	if err != nil {
-		return false, err
+		return err
 	}
-	if ok && active > version {
-		return false, fmt.Errorf("view %s: database is at version %d, application is at %d", view, active, version)
+	if ok && active > d.version {
+		return d.newerVersionError(active)
 	}
-	return !ok || active < version, nil
+	if ok && active == d.version {
+		return nil
+	}
+	if err := rebuild(ctx); err != nil {
+		return err
+	}
+	return d.app.engine.Store.ActivateView(ctx, d.name, d.version)
+}
+
+func (d *viewDefinition[V]) newerVersionError(active int64) error {
+	return fmt.Errorf("view %s: database is at version %d, application is at %d", d.name, active, d.version)
 }
 
 func (sv *StreamView[S, E, V]) buildMutation(id string, state S) (store.ViewMutation, error) {
-	v := sv.project(id, state)
 	m := store.ViewMutation{View: sv.name, Version: sv.version, Indexes: sv.idxSpecs}
-	if !v.ProtoReflect().IsValid() {
-		m.Deletes = []string{id}
-		return m, nil
-	}
-	data, err := proto.Marshal(v)
-	if err != nil {
+	if err := appendViewRow(&m, id, sv.project(id, state), sv.indexes); err != nil {
 		return store.ViewMutation{}, err
 	}
-	idxVals := make(map[string]any, len(sv.indexes))
-	for _, idx := range sv.indexes {
-		idxVals[idx.spec().Name] = idx.extract(v)
-	}
-	m.Upserts = []store.ViewRow{{Key: id, Data: data, Indexes: idxVals}}
 	return m, nil
+}
+
+func appendViewRow[V proto.Message](m *store.ViewMutation, key string, val V, indexes []ViewIndexDecl[V]) error {
+	if !val.ProtoReflect().IsValid() {
+		m.Deletes = append(m.Deletes, key)
+		return nil
+	}
+	data, err := proto.Marshal(val)
+	if err != nil {
+		return err
+	}
+	row := store.ViewRow{Key: key, Data: data, Indexes: make(map[string]any, len(indexes))}
+	for _, idx := range indexes {
+		row.Indexes[idx.spec().Name] = idx.extract(val)
+	}
+	m.Upserts = append(m.Upserts, row)
+	return nil
 }
 
 func (sv *StreamView[S, E, V]) rebuild(ctx context.Context) error {
@@ -524,55 +289,19 @@ func (sv *StreamView[S, E, V]) rebuild(ctx context.Context) error {
 
 // Get reads the materialized view row for id.
 func (sv *StreamView[S, E, V]) Get(ctx context.Context, id string) (V, bool, error) {
-	var zero V
-	data, ok, err := sv.app.engine.Store.GetView(ctx, sv.name, sv.version, id)
-	if err != nil || !ok {
-		return zero, false, err
-	}
-	msg := newProto[V]()
-	if err := proto.Unmarshal(data, msg); err != nil {
-		return zero, false, fmt.Errorf("urdr: decoding view %s key %q: %w", sv.name, id, err)
-	}
-	return msg, true, nil
+	return sv.get(ctx, sv.version, id)
 }
 
 // GetMany reads materialized rows in one batch, keyed by ID. Missing IDs are
 // omitted and duplicate IDs return one entry. Messages belong to the caller.
 func (sv *StreamView[S, E, V]) GetMany(ctx context.Context, ids []string) (map[string]V, error) {
-	return getManyViews[V](ctx, sv.app.engine.Store, sv.name, sv.version, ids)
-}
-
-func getManyViews[V proto.Message](ctx context.Context, s store.Views, name string, version int64, keys []string) (map[string]V, error) {
-	out := make(map[string]V)
-	if len(keys) == 0 {
-		return out, nil
-	}
-	unique := make([]string, 0, len(keys))
-	seen := make(map[string]struct{}, len(keys))
-	for _, key := range keys {
-		if _, ok := seen[key]; !ok {
-			unique = append(unique, key)
-			seen[key] = struct{}{}
-		}
-	}
-	rows, err := s.GetViews(ctx, name, version, unique)
-	if err != nil {
-		return nil, err
-	}
-	for key, data := range rows {
-		msg := newProto[V]()
-		if err := proto.Unmarshal(data, msg); err != nil {
-			return nil, fmt.Errorf("urdr: decoding view %s key %q: %w", name, key, err)
-		}
-		out[key] = msg
-	}
-	return out, nil
+	return sv.getMany(ctx, sv.version, ids)
 }
 
 // List queries the view with keyset pagination and optional typed secondary
 // index filters/ordering.
 func (sv *StreamView[S, E, V]) List(ctx context.Context, opts ...ListOption) (Page[V], error) {
-	return listManagedView[V](ctx, sv.app.engine.Store, sv.name, sv.version, nil, sv.idxMap, opts...)
+	return sv.list(ctx, sv.version, nil, opts...)
 }
 
 // Rebuild empties and replays the StreamView from all existing events.
@@ -580,70 +309,13 @@ func (sv *StreamView[S, E, V]) Rebuild(ctx context.Context) error {
 	return sv.rebuild(ctx)
 }
 
-// --- View: event-driven typed materialized view (Inline OR Background) ---
-
-// ViewTx collects typed mutations for a batch of events in a View handler.
-// Read-modify-write calls (Update / UpdateIfExists) are automatically
-// prefetched in one query, folded in memory in event order, and flushed in
-// one batched upsert/delete.
-type ViewTx[V proto.Message] struct {
-	ops []viewOp[V]
-}
-
-type viewOpKind int
-
-const (
-	viewPut viewOpKind = iota
-	viewUpdate
-	viewUpdateIfExists
-	viewDelete
-)
-
-type viewOp[V proto.Message] struct {
-	kind   viewOpKind
-	key    string
-	val    V
-	update func(V) V
-}
-
-// Put writes val at key (or deletes key if val is nil/invalid).
-func (w *ViewTx[V]) Put(key string, val V) {
-	if !val.ProtoReflect().IsValid() {
-		w.Delete(key)
-		return
-	}
-	w.ops = append(w.ops, viewOp[V]{kind: viewPut, key: key, val: val})
-}
-
-// Update modifies the row at key (passing a fresh zero message if key does
-// not exist yet). Returning nil deletes the row.
-func (w *ViewTx[V]) Update(key string, fn func(cur V) V) {
-	w.ops = append(w.ops, viewOp[V]{kind: viewUpdate, key: key, update: fn})
-}
-
-// UpdateIfExists modifies the row at key only if it already exists. Returning
-// nil deletes the row.
-func (w *ViewTx[V]) UpdateIfExists(key string, fn func(cur V) V) {
-	w.ops = append(w.ops, viewOp[V]{kind: viewUpdateIfExists, key: key, update: fn})
-}
-
-// Delete deletes the row at key.
-func (w *ViewTx[V]) Delete(key string) {
-	w.ops = append(w.ops, viewOp[V]{kind: viewDelete, key: key})
-}
-
 // View is a typed protobuf materialized view updated from one or more stream
 // types, either inline in the command transaction or asynchronously per shard
 // in the background.
 type View[V proto.Message] struct {
-	app        *App
-	name       string
+	viewDefinition[V]
 	background bool
-	version    int64
 	workers    int
-	indexes    []ViewIndexDecl[V]
-	idxSpecs   []store.ViewIndex
-	idxMap     map[string]store.IndexKind
 	handlers   map[string][]func(context.Context, *ViewTx[V], store.Record) error
 
 	// Background runtime state (follower name may be "<name>@v<N>" during
@@ -659,39 +331,20 @@ type View[V proto.Message] struct {
 // InlineMode[V]() (the default) for synchronous command-transaction updates.
 func NewView[V proto.Message](app *App, name string, opts ...ViewOption[V]) *View[V] {
 	app.register("registering view " + name)
-	descriptorOf[V]()
-	if app.projections[name] {
-		panic(fmt.Sprintf("urdr: projection or view %q is already registered", name))
-	}
-	o := viewOptions[V]{version: 1}
-	for _, opt := range opts {
-		opt(&o)
-	}
+	o := configureView(app, name, opts)
 	if o.workers == 0 {
 		o.workers = app.defaultWorkers()
-	}
-	specs := make([]store.ViewIndex, len(o.indexes))
-	idxMap := make(map[string]store.IndexKind, len(o.indexes))
-	for i, idx := range o.indexes {
-		sp := idx.spec()
-		specs[i] = sp
-		idxMap[sp.Name] = sp.Kind
 	}
 	followerKey := name
 	if o.version > 1 {
 		followerKey = fmt.Sprintf("%s@v%d", name, o.version)
 	}
 	v := &View[V]{
-		app:         app,
-		name:        name,
-		background:  o.background,
-		version:     o.version,
-		workers:     o.workers,
-		indexes:     o.indexes,
-		idxSpecs:    specs,
-		idxMap:      idxMap,
-		handlers:    map[string][]func(context.Context, *ViewTx[V], store.Record) error{},
-		followerKey: followerKey,
+		viewDefinition: o.viewDefinition,
+		background:     o.background,
+		workers:        o.workers,
+		handlers:       map[string][]func(context.Context, *ViewTx[V], store.Record) error{},
+		followerKey:    followerKey,
 	}
 	app.projections[name] = true
 	app.managedViews = append(app.managedViews, v)
@@ -736,7 +389,6 @@ func ProjectEvent[S State[S, E], E, EV, V proto.Message](
 
 func (v *View[V]) follower() {}
 
-func (v *View[V]) viewName() string     { return v.name }
 func (v *View[V]) followerName() string { return v.followerKey }
 func (v *View[V]) isBackground() bool   { return v.background }
 func (v *View[V]) viewStreamTypes() []string {
@@ -748,29 +400,17 @@ func (v *View[V]) viewStreamTypes() []string {
 	return types
 }
 
-func (v *View[V]) viewSpec() store.ViewSpec {
-	return store.ViewSpec{Name: v.name, Version: v.version, Indexes: v.idxSpecs}
-}
-
 func (v *View[V]) migrate(ctx context.Context, active int64, ok bool) error {
+	if !v.background {
+		return v.migrateInline(ctx, active, ok, v.rebuild)
+	}
 	if ok && active > v.version {
-		return fmt.Errorf("view %s: database is at version %d, application is at %d", v.name, active, v.version)
+		return v.newerVersionError(active)
 	}
 	if ok && active < v.version {
-		if v.background {
-			// Blue-green mode: backfill v<version> in background while v<active> keeps serving!
-			v.blueGreen.Store(true)
-			v.followerKey = fmt.Sprintf("%s@v%d", v.name, v.version)
-			return nil
-		}
-		// Inline view: replay synchronously and activate.
-		if due, err := rebuildDue(ctx, v.app, v.name, v.version); err != nil || !due {
-			return err
-		}
-		if err := v.rebuild(ctx); err != nil {
-			return err
-		}
-		return v.app.engine.Store.ActivateView(ctx, v.name, v.version)
+		// Keep serving the active table until the new version catches up.
+		v.blueGreen.Store(true)
+		v.followerKey = fmt.Sprintf("%s@v%d", v.name, v.version)
 	}
 	return nil
 }
@@ -790,116 +430,19 @@ func (v *View[V]) applyRecords(ctx context.Context, tx store.Tx, records []store
 	if len(w.ops) == 0 {
 		return nil
 	}
-	// Collect keys that need prefetching (first op on a key is Update or UpdateIfExists).
-	needSet := map[string]struct{}{}
-	written := map[string]bool{}
-	for _, op := range w.ops {
-		switch op.kind {
-		case viewPut, viewDelete:
-			written[op.key] = true
-		case viewUpdate, viewUpdateIfExists:
-			if !written[op.key] {
-				needSet[op.key] = struct{}{}
-			}
-		}
-	}
-	prefetched := map[string][]byte{}
-	if len(needSet) > 0 {
-		keys := make([]string, 0, len(needSet))
-		for k := range needSet {
-			keys = append(keys, k)
-		}
+
+	var rows map[string][]byte
+	if keys := w.prefetchKeys(); len(keys) > 0 {
 		var err error
-		prefetched, err = v.app.engine.Store.GetViewsTx(ctx, tx, v.name, v.version, keys)
+		rows, err = v.app.engine.Store.GetViewsTx(ctx, tx, v.name, v.version, keys)
 		if err != nil {
 			return err
-		}
-	}
-
-	// Fold all operations in memory in exact event order, coalescing repeated
-	// updates to the same key into 1 final upsert or delete!
-	type entry struct {
-		exists bool
-		val    V
-	}
-	state := make(map[string]entry, len(w.ops))
-	var order []string
-	load := func(key string) (entry, error) {
-		if e, ok := state[key]; ok {
-			return e, nil
-		}
-		order = append(order, key)
-		raw, ok := prefetched[key]
-		if !ok {
-			return entry{}, nil
-		}
-		msg := newProto[V]()
-		if err := proto.Unmarshal(raw, msg); err != nil {
-			return entry{}, err
-		}
-		return entry{exists: true, val: msg}, nil
-	}
-
-	for _, op := range w.ops {
-		switch op.kind {
-		case viewPut:
-			if _, seen := state[op.key]; !seen {
-				order = append(order, op.key)
-			}
-			state[op.key] = entry{exists: true, val: op.val}
-		case viewDelete:
-			if _, seen := state[op.key]; !seen {
-				order = append(order, op.key)
-			}
-			state[op.key] = entry{exists: false}
-		case viewUpdate:
-			cur, err := load(op.key)
-			if err != nil {
-				return err
-			}
-			arg := cur.val
-			if !cur.exists {
-				arg = newProto[V]()
-			}
-			next := op.update(arg)
-			if !next.ProtoReflect().IsValid() {
-				state[op.key] = entry{exists: false}
-			} else {
-				state[op.key] = entry{exists: true, val: next}
-			}
-		case viewUpdateIfExists:
-			cur, err := load(op.key)
-			if err != nil {
-				return err
-			}
-			if !cur.exists {
-				continue
-			}
-			next := op.update(cur.val)
-			if !next.ProtoReflect().IsValid() {
-				state[op.key] = entry{exists: false}
-			} else {
-				state[op.key] = entry{exists: true, val: next}
-			}
 		}
 	}
 
 	m := store.ViewMutation{View: v.name, Version: v.version, Indexes: v.idxSpecs}
-	for _, k := range order {
-		e := state[k]
-		if !e.exists {
-			m.Deletes = append(m.Deletes, k)
-			continue
-		}
-		data, err := proto.Marshal(e.val)
-		if err != nil {
-			return err
-		}
-		idxVals := make(map[string]any, len(v.indexes))
-		for _, idx := range v.indexes {
-			idxVals[idx.spec().Name] = idx.extract(e.val)
-		}
-		m.Upserts = append(m.Upserts, store.ViewRow{Key: k, Data: data, Indexes: idxVals})
+	if err := w.fold(rows, &m, v.indexes); err != nil {
+		return err
 	}
 	if len(m.Upserts) == 0 && len(m.Deletes) == 0 {
 		return nil
@@ -974,47 +517,38 @@ func (v *View[V]) Await(ctx context.Context, token string) error {
 // Get reads the row for key from the view (awaiting After(token) first when
 // provided on a background view).
 func (v *View[V]) Get(ctx context.Context, key string, opts ...GetOption) (V, bool, error) {
-	var zero V
-	var cfg getConfig
-	for _, opt := range opts {
-		opt(&cfg)
-	}
-	if cfg.after != "" {
-		if err := v.Await(ctx, cfg.after); err != nil {
-			return zero, false, queryFailure(err)
-		}
-	}
-	data, ok, err := v.app.engine.Store.GetView(ctx, v.name, 0, key)
-	if err != nil || !ok {
+	if err := v.awaitRead(ctx, opts); err != nil {
+		var zero V
 		return zero, false, err
 	}
-	msg := newProto[V]()
-	if err := proto.Unmarshal(data, msg); err != nil {
-		return zero, false, fmt.Errorf("urdr: decoding view %s key %q: %w", v.name, key, err)
-	}
-	return msg, true, nil
+	return v.get(ctx, 0, key)
 }
 
 // GetMany reads rows in one batch after the optional consistency barrier.
 // Missing keys are omitted, duplicates collapse, and the active view version
 // is resolved once for the entire batch. After is validated even for no keys.
 func (v *View[V]) GetMany(ctx context.Context, keys []string, opts ...GetOption) (map[string]V, error) {
+	if err := v.awaitRead(ctx, opts); err != nil {
+		return nil, err
+	}
+	return v.getMany(ctx, 0, keys)
+}
+
+func (v *View[V]) awaitRead(ctx context.Context, opts []GetOption) error {
 	var cfg getConfig
 	for _, opt := range opts {
 		opt(&cfg)
 	}
-	if cfg.after != "" {
-		if err := v.Await(ctx, cfg.after); err != nil {
-			return nil, queryFailure(err)
-		}
+	if err := v.Await(ctx, cfg.after); err != nil {
+		return queryFailure(err)
 	}
-	return getManyViews[V](ctx, v.app.engine.Store, v.name, 0, keys)
+	return nil
 }
 
 // List queries the view with keyset pagination and optional typed secondary
 // index filters/ordering.
 func (v *View[V]) List(ctx context.Context, opts ...ListOption) (Page[V], error) {
-	return listManagedView[V](ctx, v.app.engine.Store, v.name, 0, v.Await, v.idxMap, opts...)
+	return v.list(ctx, 0, v.Await, opts...)
 }
 
 // Rebuild empties and rebuilds the view from scratch.
