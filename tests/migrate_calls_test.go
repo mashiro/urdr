@@ -21,7 +21,7 @@ import (
 func TestMigratingAMigratedDatabaseIsACallAndOneForEachKindOfItsParts(t *testing.T) {
 	t.Parallel()
 	calls := &dbCalls{}
-	_, open := testStore(t, func(cfg *pgxpool.Config) { cfg.ConnConfig.Tracer = calls })
+	pool, open := testStore(t, func(cfg *pgxpool.Config) { cfg.ConnConfig.Tracer = calls })
 	build := func(projections, reactors, views int) *urdr.App {
 		app := urdr.New(open())
 		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
@@ -52,9 +52,18 @@ func TestMigratingAMigratedDatabaseIsACallAndOneForEachKindOfItsParts(t *testing
 			t.Fatal(err)
 		}
 		app := build(c.projections, c.reactors, c.views)
+		// New connections, as a process that starts has.
+		pool.Reset()
 		calls.n.Store(0)
+		calls.prepares.Store(0)
 		if err := app.Migrate(t.Context()); err != nil {
 			t.Fatal(err)
+		}
+		// What a process sends once as it starts is not prepared first: a
+		// statement's preparation is a round trip of its own.
+		if n := calls.prepares.Load(); n != 0 {
+			t.Errorf("migrating again with %d projections, %d reactors and %d views prepared %d statements, want none",
+				c.projections, c.reactors, c.views, n)
 		}
 		if n := calls.n.Load(); n > c.want {
 			t.Errorf("migrating again with %d projections, %d reactors and %d views used %d database calls, want at most %d",

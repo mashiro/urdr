@@ -2006,6 +2006,31 @@ database's query changes nothing that can be measured: 13.0, 13.7 and
 14.0 ms for the migration against 13.2 and 14.2 ms (medians of 40), so
 they are sent as before.
 
+The counts above are of statements and batches. A statement a connection
+has not sent before costs a round trip more: pgx prepares it first, and a
+batch prepares its new statements together in one. The EC example's
+services, traced as they start (their SDK set up with `otel.Start` before
+the `App` is made, so that the migration before `Serve` is traced), show
+it: the read that finds the database migrated and the read of the
+projections' versions were each two spans. What a process sends once as
+it starts gains nothing from a prepared statement, so those two reads and
+the read of the views are sent without one
+(`TestMigratingAMigratedDatabaseIsACallAndOneForEachKindOfItsParts`
+counts the preparations on new connections: one for each of the three
+reads before, none now). The reactors' seed is a batch in a
+`SERIALIZABLE` transaction and is prepared as before: its span, the
+preparation and the batch, is 0.9 to 1.9 ms for a service that starts.
+What a process records of itself when it runs (`urdr.register`, 20
+entries for the orders service) was BEGIN, a batch and COMMIT, 2.0, 9.7
+and 0.5 ms there; it is one batch that PostgreSQL runs as a transaction
+(`TestRegisteringIsOneDatabaseCall`). A test opens connections of its
+own, so none of its statements is prepared for a second use; with every
+statement sent unprepared (`default_query_exec_mode=exec`) urdr's `tests`
+took 51.0, 51.4, 55.6 and 56.3 s where they took 50.5, 56.7, 58.4 and
+58.8 s as they are, on a machine at a load of ten to sixteen: no
+difference beyond what two runs differ by, and the tests keep the mode an
+application runs in.
+
 The first build of a projection by `Migrate` and the rebuild of a view go
 through the same replay, and
 `TestAFirstBuildAndAViewsRebuildSendTheirStatementsWithTheirReads` holds

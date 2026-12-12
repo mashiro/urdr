@@ -1584,7 +1584,7 @@ func (s *Store) ProjectionVersion(ctx context.Context, tx store.Tx, projection s
 // ProjectionVersions returns the stored versions of projections.
 func (s *Store) ProjectionVersions(ctx context.Context, projections []string) (map[string]store.ProjectionVersion, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT name, version, digest FROM urdr_projection_versions WHERE name = ANY($1)`, projections)
+		`SELECT name, version, digest FROM urdr_projection_versions WHERE name = ANY($1)`, once, projections)
 	if err != nil {
 		return nil, err
 	}
