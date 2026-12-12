@@ -1048,6 +1048,12 @@ operation, and effect name. Requests are cloned, never modified in place. Use
 `WithRemoteTimeout` to bound an attempt (default 10 seconds). A timeout does not
 prove rejection: retry with the same identity, then compensate a late success if
 necessary. Do not wrap `RemoteCommand.Send` in `Step`; it manages its own steps.
+A reaction may send remote commands of different effects at once, each from
+a goroutine of its own, and wait for them all: an effect's identity is its
+name, not the order of the sends, so a reaction that runs again sends none
+of those delivered a second time. A local command's `Send` takes its
+identity from the order of the reaction's sends, which must stay the same
+from one run to the next.
 Business decisions and delivery errors occupy separate return values.
 For an isolated `urdrtest.React` test, supply the event version and `Metadata.RunID`
 and inject a fake typed RPC method into the remote constructor; remote callbacks

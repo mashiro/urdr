@@ -529,3 +529,63 @@ func changedWhenSentAgain(t *testing.T, source *fixture, deposit func(context.Co
 		t.Fatalf("the destination's events = %d, want the first request's one", events)
 	}
 }
+
+// A reaction sends remote commands of different effects at once: each is
+// delivered once and recorded as its own step, and the reaction that fails
+// after them and runs again sends none of them a second time.
+func TestAReactionSendsRemoteCommandsAtOnce(t *testing.T) {
+	source, destination := newFixture(t), newFixture(t)
+	destination.migrate(t)
+	const sends = 4
+	var calls atomic.Int32
+	inFlight := make(chan struct{}, sends)
+	all := make(chan struct{})
+	remote := testv1.NewAccountServiceDepositRemote(func(ctx context.Context, req *testv1.DepositRequest) (*testv1.DepositResponse, error) {
+		// No call returns before every one of them is in flight.
+		if calls.Add(1) == sends {
+			close(all)
+		}
+		inFlight <- struct{}{}
+		select {
+		case <-all:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return testv1.RespondAccountServiceDeposit(destination.deposit)(ctx, req)
+	})
+	var runs atomic.Int32
+	urdr.ReactTo(urdr.NewReactor(source.app, "transfer"), source.accounts, (*testv1.AccountEvent).GetDeposited,
+		func(ctx context.Context, re urdr.Reaction[*testv1.AccountEvent], d *testv1.Deposited) error {
+			errs := make(chan error, sends)
+			for i := range sends {
+				go func() {
+					_, decision, err := remote.Send(ctx, re, fmt.Sprintf("credit/%d", i), depositReq(fmt.Sprintf("%s-%d", re.ID, i), d.GetAmount()))
+					if err == nil && decision != nil {
+						err = decision
+					}
+					errs <- err
+				}()
+			}
+			for range sends {
+				if err := <-errs; err != nil {
+					return err
+				}
+			}
+			if runs.Add(1) == 1 {
+				return errors.New("the reaction fails after its sends")
+			}
+			return nil
+		})
+	source.migrate(t)
+	urdrtest.Run(t, source.app)
+	if _, err := source.deposit.Execute(t.Context(), depositReq("1", 10)); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, source.app)
+	if runs.Load() != 2 || calls.Load() != sends {
+		t.Fatalf("the reaction ran %d times and called the destination %d times, want 2 and %d", runs.Load(), calls.Load(), sends)
+	}
+	if n := countEvents(t, destination.db); n != sends {
+		t.Fatalf("destination events = %d, want %d", n, sends)
+	}
+}
