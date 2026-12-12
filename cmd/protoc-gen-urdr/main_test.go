@@ -536,3 +536,25 @@ func TestBatchQueryRemainsAnApplicationHandler(t *testing.T) {
 		}
 	}
 }
+
+func TestRepeatedResponseTokenIsIgnoredOnlyWhenImplicit(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		out, err := run(t, func(f *descriptorpb.FileDescriptorProto) {
+			for _, field := range message(f, "DepositResponse").GetField() {
+				if field.GetName() == "token" {
+					field.Label = descriptorpb.FieldDescriptorProto_LABEL_REPEATED.Enum()
+				}
+			}
+			if explicit {
+				commandOption(f, "Deposit").SetToken("token")
+			}
+		})
+		if explicit {
+			if err == nil || !strings.Contains(err.Error(), "DepositResponse.token is not a string") {
+				t.Fatalf("explicit token error = %v", err)
+			}
+		} else if err != nil || strings.Contains(out["internal/gen/urdrtest/v1/account.urdr.go"], "func RespondAccountServiceDeposit[") {
+			t.Fatalf("expected no generated responder for an implicit repeated token, err = %v", err)
+		}
+	}
+}
