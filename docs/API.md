@@ -903,9 +903,9 @@ method suitable for remote commands or a gateway. `BindAtomic` checks two keys
 and refuses a cross-cell operation before invoking a destination. The ordinary
 `NewCommand2` contract remains local to its application's database.
 
-Cell names are permanent logical identities. Endpoints can change. Adding cells
-leaves existing assignments in place. Static routers cache placements and need
-the directory on misses. Global lists need a dedicated read model.
+Cell names are permanent logical identities. Endpoints can change. Static routers keep
+existing assignments when adding cells. They cache placements and need the
+directory on misses. Global lists need a dedicated read model.
 
 ### Moving existing streams
 
@@ -920,12 +920,27 @@ partitions, err := postgres.OpenPartitions(ctx, directory, "orders", "order", ce
 if err != nil {
     return err
 }
+defer partitions.Close()
 router := routing.New(partitions, "orders", clients)
 ```
 
 Use `router` with `routing.Bind` for reads and writes. The router checks cached
 ownership on the cell and resolves stale entries again through the directory.
-From an operator process, preview up to ten moves and execute the reviewed list.
+Pass the service lifetime context. The first open establishes the baseline.
+If only `east` was enrolled, opening the expanded map above starts moving
+existing keys to `west` in the background. Use a new router with the new
+map. An existing router keeps its configuration. No separate call to
+`Rebalance` is required. A normal restart only resumes unfinished work.
+
+`partitions.WaitRebalanced(ctx)` optionally waits for this worker. Use a
+deadline when checking readiness. Canceling the wait leaves the worker
+running. `Close` or canceling the service context stops it. Close the
+database pools after the worker stops.
+
+Pass `postgres.WithAutoRebalance(false)` as the final argument to
+`OpenPartitions` to suppress this worker. Other enabled processes can still
+move keys. For manual placement, disable automatic execution everywhere,
+then preview up to ten moves and execute the reviewed list.
 
 ```go
 plan, err := partitions.Plan(ctx, "west", 10)

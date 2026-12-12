@@ -1,7 +1,7 @@
 # Distributed event-sourced applications
 
 PostgreSQL supports source-scoped positions, named remote commands, durable
-placement and explicit moves for dedicated single-stream partitions. Local
+placement and automatic expansion for dedicated single-stream partitions. Local
 experiments have not established increasing throughput with cell count.
 
 ## Product contract
@@ -65,7 +65,12 @@ must be reconciled and refunded when the order is already canceled.
 ## Routing, growth, and failure isolation
 
 The directory assigns each new key once. Hashing chooses its first candidate.
-Adding cells leaves old keys in place unless an operator requests moves.
+Static directories keep existing assignments. For movable domains, reopening
+`OpenPartitions` with new cells schedules redistribution in the directory.
+Routers with the full set of cells share a per-domain PostgreSQL lease to
+reduce duplicate planning. The handoff protocol protects each key even if
+a lease expires. A worker can resume after a process exits. No service
+discovery or load-based migration runs between membership changes.
 Routers cache up to 4096 assignments. Movable domains validate cache hits on
 the owner. Cache misses, stale routes, new keys and handoffs depend on the
 directory. A failed owner makes its keys unavailable. A remote outage can

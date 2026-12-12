@@ -463,10 +463,21 @@ background delivery still requires `RemoteCommand.Send`.
 3. Deploy routers using `Partitions` for all reads and writes. Start workers
    on each cell. Use shared application read models or arrange their transfer
    separately. Keep operator access to all stores inside trusted infrastructure.
-   Adding a fresh cell requires updating the client set everywhere before
-   routing traffic to it. Existing enrolled cells can keep serving requests.
-4. Preview `Plan` before `Rebalance`, or call `Move` for a specific key.
-   Use a context deadline and small batches. A move locks one directory row,
+4. To expand, prepare the new cell and its workers. Open the full map with
+   the new cell and switch traffic to updated routers. An older router may
+   fail requests for keys owned by the new cell. During a staged rollout,
+   use `postgres.WithAutoRebalance(false)` on all processes and keep traffic
+   on the old set until the expanded routers are ready. The flag only
+   suppresses moves. A router can still place new keys on any configured cell.
+   Reopen with the default settings to start pending work.
+5. The first enrollment and schema upgrades leave existing placements intact.
+   Each added cell gets a durable request. A directory lease coordinates
+   routers. A worker plans up to 100 keys per target per round, moves them
+   serially and repeats until no candidates remain. It logs errors and retries
+   with backoff. Keep a process with the complete map running. Restarting
+   with the same configuration resumes unfinished work. For manual moves
+   use `Plan`, `Rebalance` or `Move` with a deadline.
+6. A move locks one directory row,
    drains writers on the source and checks reactor progress. For
    `store.ErrBehind`, catch up lagging reactors and resolve skipped events
    before retrying. Keep reactor registrations stable throughout. A long
@@ -474,14 +485,16 @@ background delivery still requires `RemoteCommand.Send`.
    Snapshots rebuild from history. Other keys remain writable subject to
    shared connection pools, database capacity and shard contention.
 
-Inspect unfinished moves on the directory database.
+Inspect pending expansions and unfinished moves on the directory database.
 
 ```sql
+SELECT domain, cell FROM urdr_cells WHERE rebalance;
+
 SELECT domain, partition_key, previous_cell, target, phase
 FROM urdr_routes WHERE phase <> '';
 ```
 
-Retry `Move` with the same key, previous cell and target after a timeout,
+For manual recovery, retry `Move` with the same key, previous cell and target after a timeout,
 crash or lost reply. In `copying` the source may already be fenced. The
 destination stages history and outcomes only after the source fence commits.
 In `copied` the destination is staged. In `activating` the directory points

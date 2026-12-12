@@ -14,7 +14,7 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-const schemaVersion = "8"
+const schemaVersion = "9"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_routes (
@@ -30,6 +30,7 @@ var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_cells (
        domain TEXT NOT NULL, cell TEXT NOT NULL, stream_type TEXT NOT NULL, source_id TEXT UNIQUE NOT NULL,
        PRIMARY KEY(domain,cell))`,
+	`ALTER TABLE urdr_cells ADD COLUMN IF NOT EXISTS rebalance BOOLEAN NOT NULL DEFAULT false`,
 	`CREATE TABLE IF NOT EXISTS urdr_partitions (
        stream_type TEXT NOT NULL, stream_id TEXT NOT NULL, state TEXT NOT NULL, peer TEXT NOT NULL DEFAULT '',
        PRIMARY KEY(stream_type,stream_id))`,
