@@ -558,6 +558,10 @@ func (s *Store) appendBatch(ctx context.Context, a store.Append, inline func(con
 		}
 		return recs
 	}
+	// No stream row or outcome trigger fires for an unkeyed decision
+	// without events. Lock its bucket in the same transaction, including
+	// when only the inline callback has writes.
+	lockOwner := s.cellReads.Load() && len(checks) == 1 && len(writes) == 0 && !keyed
 	queue := func(guard appendGuard) func(*pgx.Batch) {
 		return func(batch *pgx.Batch) {
 			if len(checks) > 1 {
@@ -567,6 +571,10 @@ func (s *Store) appendBatch(ctx context.Context, a store.Append, inline func(con
   RAISE EXCEPTION 'urdr: movable cells require single-stream commands';
  END IF;
 END $$`)
+			}
+			if lockOwner {
+				ref := a.Writes[0].Stream
+				batch.Queue(`SELECT urdr_lock_owner($1,$2)`, ref.Type, ref.ID)
 			}
 			if keyed {
 				batch.Queue(appendClaimSQL, a.Outcome.Key, outcomeCutoff(a.Retention))
@@ -622,7 +630,7 @@ END $$`)
 	read := func(guard appendGuard) func(br pgx.BatchResults, more int) error {
 		return func(br pgx.BatchResults, more int) error {
 			clear(perWrite)
-			if len(checks) > 1 {
+			if len(checks) > 1 || lockOwner {
 				more--
 				if _, err := br.Exec(); err != nil {
 					return err

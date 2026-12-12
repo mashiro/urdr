@@ -256,6 +256,7 @@ var _ urdrv1connect.EventServiceHandler = (*EventService)(nil)
 // NewEventService returns an EventService exposing the stream types. It
 // panics if a stream type is exposed twice.
 func NewEventService(app *App, streams ...Exposed) *EventService {
+	app.singleStore("EventService")
 	exposed := map[string]publication{}
 	for _, s := range streams {
 		x := s.published()

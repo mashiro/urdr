@@ -13,9 +13,9 @@ on the use case, let the application choose.**
   models in plain Go; the framework handles storage, sharding, batching,
   pagination, event delivery, reactions, timers and operations.
 - **Horizontally scalable, easy to operate**: one container and one Go
-  process is a complete local deployment; multiple stateless Go processes can share one PostgreSQL database. Independent
-  database cells are the expansion design in DISTRIBUTION.md; adding ordinary
-  read replicas does not distribute writes. No mandatory sidecar.
+  process is a complete local deployment. Multiple stateless Go processes
+  can share one PostgreSQL database. A storage cluster can also distribute
+  writes for one stream type across independent databases. No mandatory sidecar.
 - **Go**.
 - **Clients call commands and queries over Connect** (connect-go v2), or
   through another web framework's handlers, which call them as Go
@@ -309,6 +309,20 @@ exactly-once publishing to an external broker (two-phase commit with the
 broker), durable multi-event workflow coroutines (use events, reactors,
 steps, and timers), and tag-based dynamic consistency boundaries (DCB).
 
+
+## Storage clusters
+
+A [cluster](API.md#storage-clusters) separates App membership from event
+database ownership. One registration serves every member. Each App resolves
+stream IDs locally, and each PostgreSQL owner validates authority. No
+command needs a global counter, write coordinator or directory lookup.
+Within a bucket the handoff drains writers and transfers stream histories
+and outcomes. Single-stream atomicity and original source identities
+survive moves. The original logs retain independent shard sequences,
+delivery progress, retries and token waits. Capacity grows by adding named
+databases and updating each App's configuration. A failed owner retains
+its buckets. See [DISTRIBUTION.md](DISTRIBUTION.md#direct-database-routing)
+for the failure model and measurements.
 
 ## Independent cells
 

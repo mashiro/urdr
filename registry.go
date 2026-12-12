@@ -164,12 +164,12 @@ func (a *App) registryEntries() []store.RegistryEntry {
 // every adminsvc.RecordEvery until ctx ends, so that what no process runs
 // any more falls behind and is forgotten. It retries while the database
 // fails (it may not be migrated yet).
-func (a *App) record(ctx context.Context) {
+func (a *App) record(ctx context.Context, db store.Store) {
 	entries := a.registryEntries()
 	for {
 		for backoff := time.Second; ; backoff = min(backoff*2, time.Minute) {
 			rctx, end := a.telemetry.startRoot(ctx, "urdr.register")
-			err := a.engine.Store.Register(rctx, entries)
+			err := db.Register(rctx, entries)
 			end(err)
 			if err == nil || ctx.Err() != nil {
 				break

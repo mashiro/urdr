@@ -59,7 +59,10 @@ type server struct {
 }
 
 func newServer(ctx context.Context, s store.Store, reports *pgxpool.Pool, reportWriters int, opts ...urdr.Option) (*urdr.App, urdr.HandlerOption, error) {
-	app := urdr.New(s, opts...)
+	return bindServer(ctx, urdr.New(s, opts...), reports, reportWriters)
+}
+
+func bindServer(ctx context.Context, app *urdr.App, reports *pgxpool.Pool, reportWriters int) (*urdr.App, urdr.HandlerOption, error) {
 	carts := urdr.NewStream[cart, *loadv1.CartEvent](app, "cart")
 	srv := &server{carts: carts, reports: reports}
 	if _, err := reports.Exec(ctx, `CREATE TABLE IF NOT EXISTS receipts (position text PRIMARY KEY);

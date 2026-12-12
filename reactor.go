@@ -36,14 +36,19 @@ type Reactor struct {
 	giveUpAfter   time.Duration
 	newEventsOnly bool
 	relay         *Relay
-	batch         store.ReactFunc
+	batch         func(context.Context, store.Store, []store.Record, []store.Step) (int, func(context.Context, store.Writer) error, error)
 
 	mu   sync.Mutex
-	errs map[int16]error
+	errs map[workerShard]error
 }
 
 // ReactorOption configures a reactor or relay.
 type ReactorOption func(*Reactor)
+
+type workerShard struct {
+	source string
+	shard  int16
+}
 
 // WithWorkers sets how many shard worker groups run the reactor concurrently
 // (default min(shards, 8)).
@@ -82,10 +87,13 @@ func NewReactor(app *App, name string, opts ...ReactorOption) *Reactor {
 		name:     name,
 		handlers: map[string][]reactionHandler{},
 		workers:  app.defaultWorkers(),
-		errs:     map[int16]error{},
+		errs:     map[workerShard]error{},
 	}
 	for _, opt := range opts {
 		opt(r)
+	}
+	if r.newEventsOnly {
+		app.singleStore("WithNewEventsOnly")
 	}
 	app.reactors = append(app.reactors, r)
 	return r
@@ -114,6 +122,7 @@ func reactionOf(c Cause) *cause {
 }
 
 type cause struct {
+	db          store.Store
 	eventRecord store.Record
 	reactor     string
 	key         store.EventKey
@@ -171,6 +180,7 @@ func (c *cause) changeTimer(command, id string, sc *store.Scheduled) {
 
 // React registers a handler for stream's events on reactor r.
 func React[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], fn func(ctx context.Context, r Reaction[E]) error) {
+	r.app.singleStore("React")
 	react(r, stream, nil, fn)
 }
 
@@ -203,6 +213,7 @@ func react[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], cas
 // ReactTo registers a handler for a single event case of stream on reactor r.
 func ReactTo[S State[S, E], E, V proto.Message](r *Reactor, stream *Stream[S, E], get func(E) V,
 	fn func(ctx context.Context, r Reaction[E], event V) error) {
+	r.app.singleStore("ReactTo")
 	react(r, stream, casesTaken(stream.oneof, get), func(ctx context.Context, re Reaction[E]) error {
 		if v := get(re.Event); v.ProtoReflect().IsValid() {
 			return fn(ctx, re, v)
@@ -316,11 +327,17 @@ func (r *Reactor) Skipped(ctx context.Context) ([]Skipped, error) {
 
 // Retry reacts again to a skipped event.
 func (r *Reactor) Retry(ctx context.Context, key store.EventKey) (err error) {
+	if r.app.cluster != nil {
+		return singleStoreError()
+	}
+	return r.retry(ctx, r.app.engine.Store, key)
+}
+
+func (r *Reactor) retry(ctx context.Context, st store.Store, key store.EventKey) (err error) {
 	ctx, end := r.app.telemetry.start(ctx, "urdr.retry "+r.name, attribute.String("urdr.reactor", r.name), eventKeyAttr(key))
 	defer func() { end(err) }()
-	st := r.app.engine.Store
 	err = st.RetryReaction(ctx, r.name, key, func(ctx context.Context, rec store.Record) (func(context.Context, store.Writer) error, error) {
-		c, err := r.react(ctx, rec, nil, nil)
+		c, err := r.react(ctx, st, rec, nil, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -343,6 +360,9 @@ func (r *Reactor) Retry(ctx context.Context, key store.EventKey) (err error) {
 func (r *Reactor) SkipFailed(ctx context.Context, key store.EventKey) (err error) {
 	ctx, end := r.app.telemetry.start(ctx, "urdr.skip "+r.name, attribute.String("urdr.reactor", r.name), eventKeyAttr(key))
 	defer func() { end(err) }()
+	if r.app.cluster != nil {
+		return singleStoreError()
+	}
 	defer r.app.engine.Resume()
 	if err := r.app.engine.Store.SkipReaction(ctx, r.name, key, ActorFrom(ctx)); err != nil {
 		return skipFailedErr(err, "reactor "+r.name, key)
@@ -355,6 +375,9 @@ func (r *Reactor) Pause(ctx context.Context) (err error) {
 	ctx, end := r.app.telemetry.start(ctx, "urdr.pause "+r.name, attribute.String("urdr.reactor", r.name))
 	defer func() { end(err) }()
 	// The reactors of this process know before the store's notice comes.
+	if r.app.cluster != nil {
+		return singleStoreError()
+	}
 	defer r.app.engine.Resume()
 	return adminsvc.PauseError(r.app.engine.Store.Pause(ctx, r.name, ActorFrom(ctx)), r.name)
 }
@@ -363,6 +386,9 @@ func (r *Reactor) Pause(ctx context.Context) (err error) {
 func (r *Reactor) Resume(ctx context.Context) (err error) {
 	ctx, end := r.app.telemetry.start(ctx, "urdr.resume "+r.name, attribute.String("urdr.reactor", r.name))
 	defer func() { end(err) }()
+	if r.app.cluster != nil {
+		return singleStoreError()
+	}
 	defer r.app.engine.Resume()
 	return adminsvc.PauseError(r.app.engine.Store.Unpause(ctx, r.name, ActorFrom(ctx)), r.name)
 }
@@ -405,20 +431,23 @@ func (r *Reactor) kind() string {
 
 const recordEvery = 100 * time.Millisecond
 
-func (r *Reactor) run(ctx context.Context) {
-	rep := &reporter{store: r.app.engine.Store, telemetry: r.app.telemetry, name: r.name, reactor: r.name, who: tracing.Reactor(r.name)}
+func (r *Reactor) run(ctx context.Context, source string, e *engine.Engine) {
+	rep := &reporter{store: e.Store, telemetry: r.app.telemetry, name: r.name, reactor: r.name, who: tracing.Reactor(r.name)}
 	var sinceMu sync.Mutex
 	since := map[int16]timedFailure{}
 	clearFailure := func(shard int16) {
 		sinceMu.Lock()
 		delete(since, shard)
 		sinceMu.Unlock()
-		r.setErr(shard, nil)
+		r.setErr(workerShard{source, shard}, nil)
 	}
 
-	react := r.reactBatch
+	batch := r.reactBatch
 	if r.batch != nil {
-		react = r.batch
+		batch = r.batch
+	}
+	react := func(ctx context.Context, records []store.Record, steps []store.Step) (int, func(context.Context, store.Writer) error, error) {
+		return batch(ctx, e.Store, records, steps)
 	}
 	if r.relay != nil {
 		react = r.relay.batch()
@@ -431,7 +460,7 @@ func (r *Reactor) run(ctx context.Context) {
 		return r.giveUpAfter > 0 && first.key == failing && !first.at.IsZero() && time.Since(first.at) >= r.giveUpAfter
 	}
 
-	r.app.engine.React(ctx, r.name, r.workers, engine.BatchSize, r.passed(), react, func(failing store.EventKey, err error) (paused bool) {
+	e.React(ctx, r.name, r.workers, engine.BatchSize, r.passed(), react, func(failing store.EventKey, err error) (paused bool) {
 		if err == nil {
 			rep.passed(failing.Shard)
 			clearFailure(failing.Shard)
@@ -450,15 +479,15 @@ func (r *Reactor) run(ctx context.Context) {
 			since[failing.Shard] = timedFailure{key: failing, at: f.Since}
 			sinceMu.Unlock()
 		}
-		r.setErr(failing.Shard, err)
+		r.setErr(workerShard{source, failing.Shard}, err)
 		if ok && due(failing) {
-			r.giveUp(ctx, failing, err)
+			r.giveUp(ctx, e, failing, err)
 		}
 		return false
 	})
 }
 
-func (r *Reactor) reactBatch(ctx context.Context, records []store.Record, steps []store.Step) (int, func(context.Context, store.Writer) error, error) {
+func (r *Reactor) reactBatch(ctx context.Context, db store.Store, records []store.Record, steps []store.Step) (int, func(context.Context, store.Writer) error, error) {
 	start := time.Now()
 	for j, rec := range records {
 		if len(r.handlers[rec.Stream.Type]) == 0 {
@@ -475,18 +504,18 @@ func (r *Reactor) reactBatch(ctx context.Context, records []store.Record, steps 
 				recorded[st.Name] = st
 			}
 		}
-		c, err := r.react(ctx, rec, nil, recorded)
+		c, err := r.react(ctx, db, rec, nil, recorded)
 		if err != nil {
 			return j, nil, err
 		}
-		if write := c.write(r.app.engine.Store); write != nil || ctx.Err() != nil || time.Since(start) >= recordEvery {
+		if write := c.write(db); write != nil || ctx.Err() != nil || time.Since(start) >= recordEvery {
 			return j + 1, write, nil
 		}
 	}
 	return len(records), nil, nil
 }
 
-func (r *Reactor) setErr(shard int16, err error) {
+func (r *Reactor) setErr(shard workerShard, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err == nil {
@@ -496,10 +525,10 @@ func (r *Reactor) setErr(shard int16, err error) {
 	}
 }
 
-func (r *Reactor) giveUp(ctx context.Context, key store.EventKey, err error) {
+func (r *Reactor) giveUp(ctx context.Context, e *engine.Engine, key store.EventKey, err error) {
 	ctx, end := r.app.telemetry.startRoot(ctx, "urdr.skip "+r.name, append(tracing.Reactor(r.name), eventKeyAttr(key))...)
-	serr := r.app.engine.Store.SkipReaction(ctx, r.name, key, giveUpActor)
-	r.app.engine.Resume()
+	serr := e.Store.SkipReaction(ctx, r.name, key, giveUpActor)
+	e.Resume()
 	switch {
 	case serr == nil:
 		end(nil)
@@ -515,7 +544,7 @@ func (r *Reactor) giveUp(ctx context.Context, key store.EventKey, err error) {
 	}
 }
 
-func (r *Reactor) react(ctx context.Context, rec store.Record, test *testReaction, recorded map[string]store.Step) (c *cause, err error) {
+func (r *Reactor) react(ctx context.Context, db store.Store, rec store.Record, test *testReaction, recorded map[string]store.Step) (c *cause, err error) {
 	if len(r.handlers[rec.Stream.Type]) == 0 {
 		return &cause{reactor: r.name, key: rec.Key(), storedAt: storedAt(rec)}, nil
 	}
@@ -525,7 +554,7 @@ func (r *Reactor) react(ctx context.Context, rec store.Record, test *testReactio
 	ctx, span := t.tracer.Start(ctx, "urdr.react "+r.name, trace.WithSpanKind(trace.SpanKindConsumer), trace.WithLinks(links...),
 		trace.WithAttributes(append(who, streamAttr(rec.Stream.String()), eventAttr(rec), eventKeyAttr(rec.Key()))...))
 	defer func() { t.endReaction(ctx, span, who, 1, err) }()
-	c = &cause{eventRecord: rec, reactor: r.name, key: rec.Key(), storedAt: storedAt(rec), origin: following(rec), app: r.app, test: test}
+	c = &cause{db: db, eventRecord: rec, reactor: r.name, key: rec.Key(), storedAt: storedAt(rec), origin: following(rec), app: r.app, test: test}
 	if recorded != nil {
 		c.steps, c.running, c.written = recorded, map[string]chan struct{}{}, len(recorded) > 0
 	}
@@ -589,7 +618,7 @@ func init() {
 			return testreact.Result{Err: fmt.Errorf("%w: reactor %s has no handler for %s events", testreact.ErrNoHandler, r.name, rec.Stream.Type)}
 		}
 		test := &testReaction{rejections: given.Rejections, recorded: given.Steps}
-		c, err := r.react(ctx, rec, test, nil)
+		c, err := r.react(ctx, r.app.engine.Store, rec, test, nil)
 		out := testreact.Result{Sent: test.sent, Steps: test.ran, Err: err}
 		if err != nil {
 			return out

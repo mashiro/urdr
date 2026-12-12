@@ -233,3 +233,42 @@ func TestListCartsPageByPage(t *testing.T) {
 		t.Errorf("carts = %v, want a, b and c", ids)
 	}
 }
+
+// The same generated bindings work before enrollment and after a move.
+func TestClusterCart(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	a := postgrestest.Open(t)
+	bind := func(app *urdr.App) (urdr.Handler[*cartv1.AddItemRequest, *cartv1.AddItemResponse], urdr.Handler[*cartv1.GetCartRequest, *cartv1.GetCartResponse]) {
+		carts := urdr.NewStream[cart.Cart, *cartv1.CartEvent](app, "cart")
+		return cartv1.RespondCartServiceAddItem(cartv1.NewCartServiceAddItemCommand(carts, cart.Cart.AddItem)), cartv1.NewCartServiceGetCartQuery(carts, cart.Cart.Get)
+	}
+	add, _ := bind(urdr.New(a))
+	req := addItem("11", "apple", 2)
+	req.SetCommandId("add-apple")
+	original, err := add(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster, err := postgres.OpenCluster(ctx, postgrestest.Open(t), postgres.ClusterConfig{Domain: "carts", StreamType: "cart", Buckets: 12}, map[string]*postgres.Store{"a": a, "b": postgrestest.Open(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cluster.Close)
+	if err := cluster.WaitRebalanced(ctx); err != nil {
+		t.Fatal(err)
+	}
+	add, get := bind(urdr.NewCluster(cluster))
+	again, err := add(ctx, req)
+	if err != nil || again.GetToken() != original.GetToken() {
+		t.Fatal(again, err)
+	}
+	if _, err := add(ctx, addItem("11", "apple", 1)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := get(ctx, cartv1.GetCartRequest_builder{CartId: "11"}.Build())
+	if err != nil || got.GetLines()["apple"] != 3 {
+		t.Fatal(got, err)
+	}
+}

@@ -25,6 +25,8 @@ import (
 // App holds an application's streams, unique namespaces,
 // reactors, and relays. Register everything before calling Migrate or Run.
 type App struct {
+	cluster      store.Cluster
+	engines      sync.Map
 	engine       *engine.Engine
 	telemetry    telemetry
 	cache        *stateCache
@@ -65,7 +67,12 @@ func WithCommandIDRetention(d time.Duration) Option {
 
 // New returns an App backed by store s.
 func New(s store.Store, opts ...Option) *App {
+	return newApp(s, nil, opts...)
+}
+
+func newApp(s store.Store, c store.Cluster, opts ...Option) *App {
 	a := &App{
+		cluster:      c,
 		engine:       engine.New(s),
 		streams:      map[string]protoreflect.OneofDescriptor{},
 		commands:     map[string]boundCommand{},
@@ -82,7 +89,7 @@ func New(s store.Store, opts ...Option) *App {
 	a.extend()
 	a.telemetry = newTelemetry(a.tracerProvider, a.meterProvider)
 	a.engine.Tracer = a.telemetry.tracer
-	if a.tracerProvider != nil {
+	if a.tracerProvider != nil && s != nil {
 		s.Trace(a.tracerProvider)
 	}
 	a.observeStatus(a.telemetry.meter)
@@ -90,7 +97,7 @@ func New(s store.Store, opts ...Option) *App {
 }
 
 // Store returns the underlying store.Store (for passing to postgres.Pool
-// when running raw SQL queries).
+// when running raw SQL queries). It returns nil for a cluster.
 func (a *App) Store() store.Store {
 	return a.engine.Store
 }
@@ -99,6 +106,8 @@ func (a *App) defaultWorkers() int {
 	shards := store.DefaultShards
 	if a.engine.Store != nil {
 		shards = a.engine.Store.Shards()
+	} else if a.cluster != nil {
+		shards = a.logs()[0].db.Shards()
 	}
 	return min(shards, 8)
 }
@@ -109,7 +118,7 @@ type boundCommand struct {
 }
 
 // database call for them all, in a span start begins.
-func (a *App) seed(ctx context.Context, start func(context.Context, string, ...attribute.KeyValue) (context.Context, func(error)), reactors []*Reactor) (err error) {
+func (a *App) seed(ctx context.Context, db store.Store, start func(context.Context, string, ...attribute.KeyValue) (context.Context, func(error)), reactors []*Reactor) (err error) {
 	if len(reactors) == 0 {
 		return nil
 	}
@@ -121,7 +130,7 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 	}
 	ctx, end := start(ctx, "urdr.seed", attribute.StringSlice("urdr.reactors", names))
 	defer func() { end(err) }()
-	if err := a.engine.Store.Seed(ctx, newEventsOnly); err != nil {
+	if err := db.Seed(ctx, newEventsOnly); err != nil {
 		return fmt.Errorf("seeding reactors: %w", err)
 	}
 	return nil
@@ -131,6 +140,7 @@ func (a *App) seed(ctx context.Context, start func(context.Context, string, ...a
 // first of them follows.
 type seeding struct {
 	app      *App
+	db       store.Store
 	reactors []*Reactor
 	mu       sync.Mutex
 	done     bool
@@ -145,7 +155,7 @@ func (s *seeding) once(ctx context.Context) bool {
 		if ctx.Err() != nil {
 			return false
 		}
-		err := s.app.seed(ctx, s.app.telemetry.startRoot, s.reactors)
+		err := s.app.seed(ctx, s.db, s.app.telemetry.startRoot, s.reactors)
 		if err == nil {
 			s.done = true
 			break
@@ -162,10 +172,15 @@ func (s *seeding) once(ctx context.Context) bool {
 func (a *App) Migrate(ctx context.Context) (err error) {
 	ctx, end := a.telemetry.start(ctx, "urdr.migrate")
 	defer func() { end(err) }()
-	if err := a.engine.Store.Migrate(ctx, nil); err != nil {
-		return err
+	for _, log := range a.logs() {
+		if err := log.db.Migrate(ctx, nil); err != nil {
+			return err
+		}
+		if err := a.seed(ctx, log.db, a.telemetry.start, a.reactors); err != nil {
+			return err
+		}
 	}
-	return a.seed(ctx, a.telemetry.start, a.reactors)
+	return nil
 }
 
 // Follower selects a reactor, relay or scheduler for Run.
@@ -223,19 +238,30 @@ func (a *App) Run(ctx context.Context, opts ...RunOption) {
 	for _, opt := range opts {
 		opt(&c)
 	}
-	followers := []func(context.Context){a.record, func(ctx context.Context) { a.serveRequests(ctx, &c) }}
-	seeds := &seeding{app: a}
+	if a.cluster != nil {
+		a.runCluster(ctx, &c)
+		return
+	}
+	a.runSource(ctx, &c, "", a.engine)
+}
+
+func (a *App) runSource(ctx context.Context, c *runConfig, source string, e *engine.Engine) {
+	followers := []func(context.Context){
+		func(ctx context.Context) { a.record(ctx, e.Store) },
+		func(ctx context.Context) { a.serveRequests(ctx, c, e) },
+	}
+	seeds := &seeding{app: a, db: e.Store}
 	for _, r := range a.reactors {
 		if c.runs(r.asFollower()) {
 			seeds.reactors = append(seeds.reactors, r)
 			followers = append(followers, func(ctx context.Context) {
 				if seeds.once(ctx) {
-					r.run(ctx)
+					r.run(ctx, source, e)
 				}
 			})
 		}
 	}
-	a.engine.Run(ctx, c.runs(Schedules), followers...)
+	e.Run(ctx, a.cluster == nil && c.runs(Schedules), followers...)
 }
 
 func (a *App) register(what string) {
