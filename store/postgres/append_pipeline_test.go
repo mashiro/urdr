@@ -516,6 +516,38 @@ func TestAdvanceShardRejectsUnknownShardWithoutCreatingCheckpoint(t *testing.T) 
 	}
 }
 
+// An existing checkpoint keeps its row version until the projection advances it.
+func TestProjectionClaimsWithoutUpdating(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := postgrestest.Open(t)
+	if err := s.Seed(ctx, map[string]bool{"one": false, "many": false}); err != nil {
+		t.Fatal(err)
+	}
+	records, err := s.Append(ctx, keyedAppend("cart", 0, "create", "created"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shard := records[0].Shard
+	apply := func(ctx context.Context, tx store.Tx, _ []store.Record, _ *store.ProjectionVersion) error {
+		var updates int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM urdr_followers
+			WHERE xmin = pg_current_xact_id()::xid`).Scan(&updates); err != nil {
+			return err
+		}
+		if updates != 0 {
+			t.Errorf("claim rewrote %d checkpoints before apply", updates)
+		}
+		return nil
+	}
+	if n, err := s.AdvanceShard(ctx, "one", shard, 10, false, apply); err != nil || n != 1 {
+		t.Fatalf("advance = %d, %v", n, err)
+	}
+	if n, _, err := s.AdvanceShards(ctx, "many", []int16{shard, shard ^ 1}, 10, false, apply); err != nil || n != 1 {
+		t.Fatalf("multi-shard advance = %d, %v", n, err)
+	}
+}
+
 func TestEmptyProjectionDoesNotRewriteCheckpoints(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
