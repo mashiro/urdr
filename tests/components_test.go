@@ -20,17 +20,16 @@ import (
 // come out the same, only later or with work done twice. What each
 // adapter does with them, call by call, is package storetest's to check.
 
-const appliedTable = `CREATE TABLE applied (event_key text NOT NULL, process text NOT NULL)`
+const appliedTable = `CREATE TABLE applied (event_key text PRIMARY KEY, process text NOT NULL)`
 
 // replica is one of several processes of the application on a fixture's
 // database: its own store, the account stream with its commands, a
-// background projection that records each event it applies in applied
-// (which has no key, so an event applied twice is two rows), and a
+// ledger that deduplicates writes by delivery position, and a
 // reactor that deposits 100, a step's result, into each account opened.
 type replica struct {
 	app     *urdr.App
 	open    *urdr.Command[Account, *testv1.OpenRequest]
-	applied *urdr.Background
+	applied *urdr.Reactor
 }
 
 // reactionCounts counts the reactions to each event, in every process.
@@ -42,11 +41,11 @@ type reactionCounts struct {
 func newReplica(f *fixture, name string, seen *reactionCounts, opts ...urdr.ReactorOption) *replica {
 	app := urdr.New(f.another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	urdr.On(urdr.NewInline(app, "balances"), accounts, projectBalances)
 	deposit := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
-	applied := urdr.NewBackground(app, "applied")
-	urdr.On(applied, accounts, func(ctx context.Context, tx store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
-		return tx.Exec(ctx, `INSERT INTO applied (event_key, process) VALUES ($1, $2)`, e.Key().String(), name)
+	applied := urdr.NewReactor(app, "applied")
+	urdr.Observe(applied, accounts, func(ctx context.Context, e urdr.Delivery[*testv1.AccountEvent]) error {
+		_, err := f.db.Exec(ctx, `INSERT INTO applied (event_key, process) VALUES ($1, $2) ON CONFLICT DO NOTHING`, e.Position, name)
+		return err
 	})
 	urdr.React(urdr.NewReactor(app, "bonus", opts...), accounts, func(ctx context.Context, r urdr.Reaction[*testv1.AccountEvent]) error {
 		seen.mu.Lock()
@@ -89,8 +88,10 @@ func checkOnce(t *testing.T, f *fixture, p *replica, accounts int, seen *reactio
 		if err := f.db.QueryRow(t.Context(), `SELECT count(*) FROM applied`).Scan(&applied); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.db.QueryRow(t.Context(), `SELECT coalesce(sum(balance), 0) FROM balances`).Scan(&sum); err != nil {
-			t.Fatal(err)
+		if applied >= events {
+			for i := range accounts {
+				sum += int(f.balance(t, strconv.Itoa(i)))
+			}
 		}
 		if applied >= events && sum >= 100*accounts {
 			break
@@ -103,12 +104,12 @@ func checkOnce(t *testing.T, f *fixture, p *replica, accounts int, seen *reactio
 	// Whatever is still on its way, such as a second process's reaction
 	// to an event the first has recorded.
 	for range 2 {
-		eventually(t, "the projection and the reactor have passed every event", func() bool {
+		eventually(t, "the observer and the reactor have passed every event", func() bool {
 			status, err := p.app.Status(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, progress := range append(status.Projections, status.Reactors...) {
+			for _, progress := range status.Reactors {
 				if progress.Behind > 0 {
 					return false
 				}

@@ -65,20 +65,12 @@ func (f *fakeAdmin) GetStatus(ctx context.Context, _ *urdrv1.GetStatusRequest) (
 		return nil, f.statusErr
 	}
 	return urdrv1.GetStatusResponse_builder{
-		Projections: []*urdrv1.Progress{
-			urdrv1.Progress_builder{Name: "ledger", TotalEvents: 12, Behind: 3, Lag: durationpb.New(1500 * time.Millisecond), Skipped: 1, Error: "no\ttable\n", Stopped: true, Failing: "3:13"}.Build(),
-		},
 		Reactors: []*urdrv1.Progress{
 			urdrv1.Progress_builder{Name: "mailer", TotalEvents: 15, Lag: durationpb.New(0)}.Build(),
 			urdrv1.Progress_builder{Name: "biller", TotalEvents: 14, Behind: 1, Lag: durationpb.New(time.Second), Paused: true}.Build(),
 		},
 		Overdue: 2,
 	}.Build(), nil
-}
-
-func (f *fakeAdmin) RebuildProjection(ctx context.Context, req *urdrv1.RebuildProjectionRequest) (*urdrv1.RebuildProjectionResponse, error) {
-	f.record(ctx, "RebuildProjection "+req.GetName())
-	return urdrv1.RebuildProjectionResponse_builder{RequestId: 1}.Build(), nil
 }
 
 func (f *fakeAdmin) GetRequest(ctx context.Context, req *urdrv1.GetRequestRequest) (*urdrv1.GetRequestResponse, error) {
@@ -96,14 +88,6 @@ func (f *fakeAdmin) GetRequest(ctx context.Context, req *urdrv1.GetRequestReques
 	return urdrv1.GetRequestResponse_builder{Request: urdrv1.Request_builder{
 		Id: req.GetId(), Name: "ledger", State: state, Error: "no table",
 	}.Build()}.Build(), nil
-}
-
-func (f *fakeAdmin) ResumeProjection(ctx context.Context, req *urdrv1.ResumeProjectionRequest) (*urdrv1.ResumeProjectionResponse, error) {
-	f.record(ctx, "ResumeProjection "+req.GetName())
-	if req.GetName() != "ledger" {
-		return nil, connect.Errorf(connect.CodeNotFound, "no background projection is named %q", req.GetName())
-	}
-	return &urdrv1.ResumeProjectionResponse{}, nil
 }
 
 func (f *fakeAdmin) PauseReactor(ctx context.Context, req *urdrv1.PauseReactorRequest) (*urdrv1.PauseReactorResponse, error) {
@@ -133,7 +117,7 @@ func (f *fakeAdmin) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFailedE
 func (f *fakeAdmin) ListSkippedEvents(ctx context.Context, req *urdrv1.ListSkippedEventsRequest) (*urdrv1.ListSkippedEventsResponse, error) {
 	f.record(ctx, "ListSkippedEvents "+req.GetName())
 	if req.GetName() != "ledger" {
-		return nil, connect.Errorf(connect.CodeNotFound, "no background projection is named %q", req.GetName())
+		return nil, connect.Errorf(connect.CodeNotFound, "no reactor is named %q", req.GetName())
 	}
 	return urdrv1.ListSkippedEventsResponse_builder{Events: []*urdrv1.SkippedEvent{
 		urdrv1.SkippedEvent_builder{EventKey: "1:7", Error: "bad amount", RecordedAt: timestamppb.New(time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC))}.Build(),
@@ -287,7 +271,6 @@ func TestStatusPrintsATable(t *testing.T) {
 	}
 	want := []string{
 		"KIND NAME EVENTS BEHIND LAG SKIPPED STATE FAILING ERROR",
-		"projection ledger 12 3 1.5s 1 stopped 3:13 no table",
 		"reactor mailer 15 0 0s 0 - - -",
 		"reactor biller 14 1 1s 0 paused - -",
 		"",
@@ -306,10 +289,6 @@ func TestStatusPrintsJSON(t *testing.T) {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
 	var got struct {
-		Projections []struct {
-			Name    string
-			Stopped bool
-		}
 		Reactors []struct {
 			Name    string
 			Stopped *bool
@@ -320,8 +299,7 @@ func TestStatusPrintsJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
 		t.Fatalf("%v in %s", err, stdout)
 	}
-	if len(got.Projections) != 1 || got.Projections[0].Name != "ledger" || !got.Projections[0].Stopped ||
-		len(got.Reactors) != 2 || got.Reactors[0].Stopped == nil || got.Reactors[0].Paused == nil || !*got.Reactors[1].Paused || got.Overdue != 2 {
+	if len(got.Reactors) != 2 || got.Reactors[0].Stopped == nil || got.Reactors[0].Paused == nil || !*got.Reactors[1].Paused || got.Overdue != 2 {
 		t.Errorf("stdout = %s", stdout)
 	}
 }
@@ -331,8 +309,6 @@ func TestCommandsSendTheirRequestsWithTheHeaders(t *testing.T) {
 	f := &fakeAdmin{}
 	addr := serve(t, f)
 	for _, args := range [][]string{
-		{"rebuild", "ledger"},
-		{"resume", "ledger"},
 		{"pause", "mailer"},
 		{"resume", "mailer"},
 		{"skip", "ledger"},
@@ -345,8 +321,8 @@ func TestCommandsSendTheirRequestsWithTheHeaders(t *testing.T) {
 		}
 	}
 	want := []string{
-		"RebuildProjection ledger", "GetRequest 1", "GetRequest 1", "ResumeProjection ledger", "PauseReactor mailer",
-		"ResumeProjection mailer", "ResumeReactor mailer", "SkipFailedEvent ledger ",
+		"PauseReactor mailer",
+		"ResumeReactor mailer", "SkipFailedEvent ledger ",
 		"SkipFailedEvent ledger 3:13", "RetrySkippedEvent mailer 1:7", "GetRequest 2", "GetRequest 2",
 	}
 	if strings.Join(f.calls, "; ") != strings.Join(want, "; ") {
@@ -406,16 +382,16 @@ func TestAFailedCallExitsWithItsError(t *testing.T) {
 	t.Parallel()
 	addr := serve(t, &fakeAdmin{})
 	code, stdout, stderr := urdr(t, "--addr", addr, "skipped", "nothing")
-	if code != 1 || stdout != "" || !strings.Contains(stderr, `not_found: no background projection is named "nothing"`) {
+	if code != 1 || stdout != "" || !strings.Contains(stderr, `not_found: no reactor is named "nothing"`) {
 		t.Errorf("exit code %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }
 
-func TestResumeSaysWhenNeitherAProjectionNorAReactorHasTheName(t *testing.T) {
+func TestResumeSaysWhenNoReactorHasTheName(t *testing.T) {
 	t.Parallel()
 	addr := serve(t, &fakeAdmin{})
 	for name, want := range map[string]string{
-		"nothing": `not_found: no background projection or reactor is named "nothing"`,
+		"nothing": `not_found: no reactor is named "nothing"`,
 		"idle":    "failed_precondition: reactor idle is not paused",
 	} {
 		code, stdout, stderr := urdr(t, "--addr", addr, "resume", name)
@@ -432,7 +408,6 @@ func TestResumeSaysWhenNeitherAProjectionNorAReactorHasTheName(t *testing.T) {
 func TestAWrongCommandLineExitsWithUsage(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{
-		{"rebuild"},
 		{"retry", "mailer"},
 		{"read", "account", "42", "--limit", "x"},
 		{"-H", "no colon", "status"},
@@ -445,7 +420,7 @@ func TestAWrongCommandLineExitsWithUsage(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{{}, {"help"}, {"-h"}} {
-		if code, stdout, _ := urdr(t, args...); code != 0 || !slices.Contains(lines(stdout), "rebuild empties a projection's tables and applies every event again") {
+		if code, stdout, _ := urdr(t, args...); code != 0 || !slices.Contains(lines(stdout), "resume resumes a paused reactor") {
 			t.Errorf("%q: exit code %d, stdout %q", args, code, stdout)
 		}
 	}
@@ -487,7 +462,7 @@ func TestArgumentsAfterDashDashAreNotFlags(t *testing.T) {
 	}
 }
 
-func TestRebuildAndRetryWaitUntilTheRequestFinished(t *testing.T) {
+func TestRetryWaitUntilTheRequestFinished(t *testing.T) {
 	t.Parallel()
 	f := &fakeAdmin{requestState: urdrv1.RequestState_REQUEST_STATE_FAILED}
 	addr := serve(t, f)
@@ -495,8 +470,8 @@ func TestRebuildAndRetryWaitUntilTheRequestFinished(t *testing.T) {
 	if code != 1 || stdout != "" || !strings.Contains(stderr, "request 2 failed: no table") {
 		t.Errorf("exit code %d, stdout %q, stderr %q; want the request's failure", code, stdout, stderr)
 	}
-	code, stdout, stderr = urdr(t, "--addr", addr, "rebuild", "--no-wait", "ledger")
-	if code != 0 || stdout != "1\n" || stderr != "" {
+	code, stdout, stderr = urdr(t, "--addr", addr, "retry", "--no-wait", "mailer", "1:7")
+	if code != 0 || stdout != "2\n" || stderr != "" {
 		t.Errorf("--no-wait: exit code %d, stdout %q, stderr %q; want the request's id", code, stdout, stderr)
 	}
 }

@@ -43,7 +43,7 @@ func (c *cli) newCommand() *ucli.Command {
 	return &ucli.Command{
 		Name: "new",
 		Usage: "starts an application in a new directory: a Go module with a service of tasks (commands, queries, " +
-			"a projection, a reactor, authentication and a server), its buf workspace, and urdr's protos",
+			"a list query, a reactor, authentication and a server), its buf workspace, and urdr's protos",
 		Arguments: args("dir"),
 		Flags: []ucli.Flag{
 			&ucli.StringFlag{Name: "module", Destination: &module,

@@ -36,7 +36,7 @@ func accountEndpoint(t *testing.T, get urdr.Handler[*testv1.GetAccountRequest, *
 }
 func TestForwardPreservesTrustedRPCVerdictsAcrossHTTP(t *testing.T) {
 	t.Parallel()
-	detailMessage := testv1.AccountView_builder{AccountId: "missing"}.Build()
+	detailMessage := testv1.DepositRequest_builder{AccountId: "missing"}.Build()
 	detail, err := connectproto.NewErrorDetail(detailMessage)
 	if err != nil {
 		t.Fatal(err)

@@ -36,16 +36,8 @@ type Writer interface {
 	Exec(ctx context.Context, sql string, args ...any) error
 }
 
-// Tx is a database transaction passed to SQL projections, view handlers,
-// and migration hooks. On store/postgres, postgres.Tx(tx) unwraps the
-// underlying pgx.Tx for direct pgx.Batch or CopyFrom access.
-//
-// In a command's transaction, a background projection's round, a rebuild,
-// a reset and a retry a store may keep what Exec is given and send it later,
-// with the next read or with the commit: Exec then returns nil. A statement
-// that fails fails the command when it is sent; a round, a rebuild, a reset
-// and a retry are run again with each statement sent as it is executed. Such a Tx is an
-// Immediate.
+// Tx provides transactional access for ExecuteWith and migration hooks.
+// On PostgreSQL, postgres.Tx unwraps the underlying pgx.Tx.
 type Tx interface {
 	Exec(ctx context.Context, sql string, args ...any) error
 	Query(ctx context.Context, sql string, args ...any) (Rows, error)

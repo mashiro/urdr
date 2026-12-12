@@ -87,11 +87,6 @@ func Remote(traceparent string) trace.SpanContext {
 	return trace.SpanContextFromContext(ctx)
 }
 
-// Projection names a background projection.
-func Projection(name string) []attribute.KeyValue {
-	return []attribute.KeyValue{attribute.String("urdr.projection", name)}
-}
-
 // Reactor names a reactor, and its partition, from the name it records
 // its position under (a partition's is "<reactor>#<i>/<n>").
 func Reactor(name string) []attribute.KeyValue {
@@ -104,23 +99,6 @@ func Reactor(name string) []attribute.KeyValue {
 	return []attribute.KeyValue{attribute.String("urdr.reactor", name)}
 }
 
-// Kind is what a follower is: it says which attributes name it.
-type Kind int
-
-// The kinds of followers.
-const (
-	KindProjection Kind = iota
-	KindReactor
-)
-
-// attrs names the follower of the kind.
-func (k Kind) attrs(name string) []attribute.KeyValue {
-	if k == KindReactor {
-		return Reactor(name)
-	}
-	return Projection(name)
-}
-
 // named is how a follower's span of one sort starts.
 type named struct {
 	name string
@@ -129,13 +107,12 @@ type named struct {
 
 type namedKey struct {
 	span string
-	kind Kind
 	name string
 	root bool
 }
 
 // starts holds what Named made, for as long as the process runs: there
-// are as many as the application has projections and reactor partitions.
+// are as many as the application has reactor partitions.
 var starts struct {
 	mu sync.RWMutex
 	m  map[namedKey]named
@@ -148,15 +125,15 @@ var starts struct {
 // does, which is nothing to speak of without an SDK; what else the span
 // says is set once it is known to be recording. The caller does not
 // change the options.
-func Named(span string, kind Kind, name string, root bool) (string, []trace.SpanStartOption) {
-	key := namedKey{span: span, kind: kind, name: name, root: root}
+func Named(span string, name string, root bool) (string, []trace.SpanStartOption) {
+	key := namedKey{span: span, name: name, root: root}
 	starts.mu.RLock()
 	n, ok := starts.m[key]
 	starts.mu.RUnlock()
 	if ok {
 		return n.name, n.opts
 	}
-	n = named{name: span + " " + name, opts: []trace.SpanStartOption{trace.WithAttributes(kind.attrs(name)...)}}
+	n = named{name: span + " " + name, opts: []trace.SpanStartOption{trace.WithAttributes(Reactor(name)...)}}
 	if root {
 		n.opts = append(n.opts, trace.WithNewRoot())
 	}
@@ -187,8 +164,8 @@ type Round struct {
 // the round began when that was before (the read that found the
 // events), or zero. The notice that woke the round (WithNotice) is an
 // event of the span, at the span's start, since it came before.
-func Advance(ctx context.Context, t *Tracer, kind Kind, name string, since time.Time) (context.Context, Round) {
-	spanName, opts := Named("urdr.advance", kind, name, true)
+func Advance(ctx context.Context, t *Tracer, name string, since time.Time) (context.Context, Round) {
+	spanName, opts := Named("urdr.advance", name, true)
 	w, woken := ctx.Value(noticeKey{}).(told)
 	if woken && since.IsZero() {
 		since = time.Now()

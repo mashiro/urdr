@@ -591,15 +591,14 @@ func TestAnOperatorPausesAndResumesAReactor(t *testing.T) {
 	f := newFixture(t)
 	var mails reacted
 	urdr.React(urdr.NewReactor(f.app, "mailer"), f.accounts, mails.react)
-	// A projection, which is no reactor to pause, and which Settle waits
-	// for as it does for a witness.
-	ledger := urdr.NewBackground(f.app, "ledger")
+	// The ledger keeps running while the mailer is paused.
+	ledger := urdr.NewReactor(f.app, "ledger")
 	f.migrate(t)
 	urdrtest.Run(t, f.app)
 	inApp := operatorClient(t, f.app)
 
-	// A projection, and a name nothing has, are not reactors.
-	for _, name := range []string{"ledger", "nothing", "mailer#0/1"} {
+	// Reject unknown names and partition identifiers.
+	for _, name := range []string{"nothing", "mailer#0/1"} {
 		_, err := inApp.PauseReactor(ctx, urdrv1.PauseReactorRequest_builder{Name: name}.Build())
 		wantCode(t, err, connect.CodeNotFound)
 		_, err = inApp.ResumeReactor(ctx, urdrv1.ResumeReactorRequest_builder{Name: name}.Build())
@@ -625,11 +624,11 @@ func TestAnOperatorPausesAndResumesAReactor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rs := status.GetReactors(); len(rs) != 1 || rs[0].GetName() != "mailer" || !rs[0].GetPaused() || rs[0].GetBehind() != 1 {
-		t.Errorf("reactors = %v, want mailer paused, an event behind", rs)
+	if rs := status.GetReactors(); len(rs) != 2 || rs[1].GetName() != "mailer" || !rs[1].GetPaused() || rs[1].GetBehind() != 1 {
+		t.Fatalf("reactors = %v", rs)
 	}
-	if ps := status.GetProjections(); len(ps) != 1 || ps[0].GetName() != "ledger" || ps[0].GetPaused() {
-		t.Errorf("projections = %v, want the ledger, not paused", ps)
+	if ps := status.GetReactors(); len(ps) != 2 || ps[0].GetName() != "ledger" || ps[0].GetPaused() {
+		t.Errorf("reactors = %v, want the ledger, not paused", ps)
 	}
 
 	// The standalone server resumes it on the database alone.

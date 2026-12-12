@@ -21,34 +21,6 @@ const extendEvery = store.RequestClaim / 3
 
 func (a *App) requestWork(c *runConfig) map[string]func(context.Context, store.Request) error {
 	work := map[string]func(context.Context, store.Request) error{}
-	for _, mv := range a.managedViews {
-		if !mv.isBackground() {
-			work[mv.viewName()] = func(ctx context.Context, r store.Request) error {
-				if r.Kind != store.RequestRebuild {
-					return connect.Errorf(connect.CodeFailedPrecondition, "an inline view is only rebuilt")
-				}
-				return mv.rebuild(ctx)
-			}
-		}
-	}
-	for _, bv := range a.bgViews {
-		if c.runs(bv) {
-			work[bv.viewName()] = backgroundWork(bv.rebuild, bv.retry)
-		}
-	}
-	for _, p := range a.inlines {
-		work[p.name] = func(ctx context.Context, r store.Request) error {
-			if r.Kind != store.RequestRebuild {
-				return connect.Errorf(connect.CodeFailedPrecondition, "an inline projection is only rebuilt")
-			}
-			return p.Rebuild(ctx)
-		}
-	}
-	for _, b := range a.background {
-		if c.runs(b) {
-			work[b.name] = backgroundWork(b.Rebuild, b.Retry)
-		}
-	}
 	for _, rc := range a.reactors {
 		if c.runs(rc.asFollower()) {
 			work[rc.name] = func(ctx context.Context, r store.Request) error {
@@ -60,20 +32,6 @@ func (a *App) requestWork(c *runConfig) map[string]func(context.Context, store.R
 		}
 	}
 	return work
-}
-
-func backgroundWork(rebuild func(context.Context) error, retry func(context.Context, store.EventKey) error) func(context.Context, store.Request) error {
-	return func(ctx context.Context, r store.Request) error {
-		switch r.Kind {
-		case store.RequestRebuild:
-			return rebuild(ctx)
-		case store.RequestRetry:
-			return retried(retry(ctx, r.Key))
-		case store.RequestResume, store.RequestSkipFailed, store.RequestUnschedule, store.RequestPause:
-			return connect.Errorf(connect.CodeFailedPrecondition, "a %s request is done when made, not run", r.Kind)
-		}
-		return connect.Errorf(connect.CodeFailedPrecondition, "a %s request is unknown", r.Kind)
-	}
 }
 
 func retried(err error) error {
@@ -141,11 +99,6 @@ func (a *App) runRequest(ctx context.Context, r store.Request, do func(context.C
 	wg.Wait()
 	if ctx.Err() != nil {
 		return false
-	}
-	if errors.As(err, new(outdated)) {
-		slog.WarnContext(ctx, "urdr: leaving a request to the processes running the projection's version", "request", r.ID, "err", err)
-		span.AddEvent("urdr.request.left", trace.WithAttributes(attribute.String("urdr.reason", err.Error())))
-		return true
 	}
 	var failure string
 	if err != nil {

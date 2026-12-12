@@ -106,12 +106,12 @@ func TestConsoleServesItsPagesAtPathsUnderThePrefix(t *testing.T) {
 	// Each page's URLs go up to the prefix; the API's address stays
 	// relative to the prefix.
 	for path, up := range map[string]string{
-		"/ops/console/projections":            "./",
-		"/ops/console/projections/":           "../",
-		"/ops/console/projections/sku_totals": "../",
-		"/ops/console/projections/a%2Fb":      "../",
-		"/ops/console/streams?type=cart":      "./",
-		"/ops/console/a/b/c":                  "../../",
+		"/ops/console/reactors":            "./",
+		"/ops/console/reactors/":           "../",
+		"/ops/console/reactors/sku_totals": "../",
+		"/ops/console/reactors/a%2Fb":      "../",
+		"/ops/console/streams?type=cart":   "./",
+		"/ops/console/a/b/c":               "../../",
 	} {
 		res, index := get(t, srv.URL+path)
 		if res.StatusCode != http.StatusOK || res.Header.Get("Content-Type") != "text/html; charset=utf-8" || res.Header.Get("Cache-Control") != "no-cache" {
@@ -131,7 +131,7 @@ func TestConsoleServesItsPagesAtPathsUnderThePrefix(t *testing.T) {
 	if res, _ := get(t, srv.URL+"/ops/console/"+strings.Repeat("a/", 17)); res.StatusCode != http.StatusNotFound {
 		t.Errorf("a page 17 directories deep: %s, want 404", res.Status)
 	}
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodHead, srv.URL+"/ops/console/projections/sku_totals", nil)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodHead, srv.URL+"/ops/console/reactors/sku_totals", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,9 +146,9 @@ func TestConsoleServesItsPagesAtPathsUnderThePrefix(t *testing.T) {
 	// A browser may leave a character such as "|" unescaped, beside an
 	// escaped "/" (Go's client would escape it).
 	rec := httptest.NewRecorder()
-	admin.ConsoleHandler("/ops/console/").ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ops/console/projections/a%2Fb|c", nil))
+	admin.ConsoleHandler("/ops/console/").ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ops/console/reactors/a%2Fb|c", nil))
 	if want := strings.ReplaceAll(top, `="./`, `="../`); rec.Body.String() != want {
-		t.Errorf("GET /ops/console/projections/a%%2Fb|c:\n%s\nwant\n%s", rec.Body, want)
+		t.Errorf("GET /ops/console/reactors/a%%2Fb|c:\n%s\nwant\n%s", rec.Body, want)
 	}
 	res, index := get(t, srv.URL+"/ops/console/a/b")
 	again, _ := get(t, srv.URL+"/ops/console/a/b", "If-None-Match", res.Header.Get("ETag"))
@@ -219,7 +219,7 @@ func TestAdminServerServesTheConsoleBesideAdminService(t *testing.T) {
 	}
 	// A form on another site cannot call AdminService: Connect takes only
 	// its own content types.
-	res, err := http.PostForm(srv.URL+"/urdr.v1.AdminService/ResumeProjection", url.Values{"name": {"p"}})
+	res, err := http.PostForm(srv.URL+"/urdr.v1.AdminService/ResumeReactor", url.Values{"name": {"p"}})
 	if err != nil {
 		t.Fatal(err)
 	}

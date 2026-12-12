@@ -45,7 +45,7 @@ func get(t *testing.T, srv *httptest.Server, method, path string, header http.He
 func TestTheServerAnswersReadyz(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	ledger, _ := f.unluckyLedger(t)
+	f.migrate(t)
 	srv := httptest.NewServer(f.app.Handler(urdr.Middleware(denyAll)))
 	t.Cleanup(srv.Close)
 
@@ -60,9 +60,7 @@ func TestTheServerAnswersReadyz(t *testing.T) {
 		t.Errorf("POST /readyz = %d, want the middleware's 401", res.StatusCode)
 	}
 
-	deposits(t, f, 1, 13, 2)
-	run(t, f.app)
-	eventually(t, "the projection stops", func() bool { return ledger.Err() != nil })
+	f.db.Close()
 	// The last check's answer stands for up to a second.
 	eventually(t, "GET /readyz answers 503 not ready", func() bool {
 		res, body := get(t, srv, http.MethodGet, "/readyz", nil)

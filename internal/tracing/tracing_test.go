@@ -18,18 +18,16 @@ func TestAFollowersSpanCostsNoMoreThanTheTracerWithoutAnSDK(t *testing.T) {
 		_, span := tr.Start(ctx, "urdr.advance ledger")
 		span.End()
 	})
-	for _, kind := range []Kind{KindProjection, KindReactor} {
-		round := testing.AllocsPerRun(100, func() {
-			_, r := Advance(ctx, tr, kind, "mailer#1/4", time.Time{})
-			r.Read(nil, false)
-			r.End(nil)
-		})
-		if round > bare {
-			t.Errorf("a round's span allocates %v times, the tracer alone %v", round, bare)
-		}
+	round := testing.AllocsPerRun(100, func() {
+		_, r := Advance(ctx, tr, "mailer#1/4", time.Time{})
+		r.Read(nil, false)
+		r.End(nil)
+	})
+	if round > bare {
+		t.Errorf("a round's span allocates %v times, the tracer alone %v", round, bare)
 	}
 	named := testing.AllocsPerRun(100, func() {
-		name, opts := Named("urdr.await", KindProjection, "ledger", false)
+		name, opts := Named("urdr.await", "ledger", false)
 		_, span := tr.Start(ctx, name, opts...)
 		End(span, nil)
 	})
@@ -39,15 +37,15 @@ func TestAFollowersSpanCostsNoMoreThanTheTracerWithoutAnSDK(t *testing.T) {
 }
 
 func TestNamedNamesTheFollower(t *testing.T) {
-	name, opts := Named("urdr.backoff", KindReactor, "mailer#1/4", true)
+	name, opts := Named("urdr.backoff", "mailer#1/4", true)
 	if name != "urdr.backoff mailer#1/4" || len(opts) != 2 {
 		t.Errorf("Named = %q with %d options, want the name, the attributes and a new root", name, len(opts))
 	}
-	again, same := Named("urdr.backoff", KindReactor, "mailer#1/4", true)
+	again, same := Named("urdr.backoff", "mailer#1/4", true)
 	if again != name || &same[0] != &opts[0] {
 		t.Error("Named made the same span's start twice")
 	}
-	if _, child := Named("urdr.backoff", KindReactor, "mailer#1/4", false); len(child) != 1 {
+	if _, child := Named("urdr.backoff", "mailer#1/4", false); len(child) != 1 {
 		t.Errorf("a span that is not a root has %d options, want the attributes", len(child))
 	}
 }

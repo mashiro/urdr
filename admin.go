@@ -14,7 +14,7 @@ import (
 
 // adminApp is the App an admin server operates (AdminServer): its
 // registrations, the streams of the stream types AdminStreams names, and
-// its background projections.
+// its reactors.
 type adminApp struct {
 	app     *App
 	streams map[string]exposure
@@ -75,34 +75,6 @@ func (a *adminApp) Command(name string, data []byte) string {
 	return json
 }
 
-// Resume implements adminsvc.App.
-func (a *adminApp) Resume(ctx context.Context, projection string) error {
-	for _, bv := range a.app.bgViews {
-		if bv.viewName() == projection {
-			return bv.resume(ctx, ActorFrom(ctx))
-		}
-	}
-	b, err := a.background(projection)
-	if err != nil {
-		return err
-	}
-	return b.Resume(ctx)
-}
-
-// SkipFailed implements adminsvc.App.
-func (a *adminApp) SkipFailed(ctx context.Context, projection string, key store.EventKey) error {
-	for _, bv := range a.app.bgViews {
-		if bv.viewName() == projection {
-			return bv.skipFailed(ctx, key, ActorFrom(ctx))
-		}
-	}
-	b, err := a.background(projection)
-	if err != nil {
-		return err
-	}
-	return b.skipFailed(ctx, key)
-}
-
 // Pause implements adminsvc.App.
 func (a *adminApp) Pause(ctx context.Context, reactor string) error {
 	r, err := a.reactor(reactor)
@@ -140,15 +112,6 @@ func (a *adminApp) State(ctx context.Context, streamType, id string, version uin
 // listening.
 func (a *adminApp) Tail(ctx context.Context, cursor store.Cursor, send func(store.Record, store.Cursor) error) error {
 	return a.app.engine.Tail(ctx, cursor, nil, send)
-}
-
-func (a *adminApp) background(name string) (*Background, error) {
-	for _, b := range a.app.background {
-		if b.name == name {
-			return b, nil
-		}
-	}
-	return nil, connect.Errorf(connect.CodeNotFound, "no background projection is named %q", name)
 }
 
 func (a *adminApp) reactor(name string) (*Reactor, error) {

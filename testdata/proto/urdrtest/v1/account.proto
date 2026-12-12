@@ -181,19 +181,3 @@ message Withdrawn {
 message MoneyIn {
   int64 cents = 1;
 }
-
-// Materialized account read model used to test StreamView and View.
-message AccountView {
-  string account_id = 1;
-  string email = 2;
-  int64 balance = 3;
-  bool active = 4;
-  uint64 deposits = 5;
-}
-
-// Aggregate balance summary per email domain used to test event-driven Views.
-message DomainTotalsView {
-  string domain = 1;
-  int64 total_balance = 2;
-  int64 account_count = 3;
-}

@@ -14,7 +14,7 @@ var overviewTests = map[string]func(*env){
 		}
 		entries := []store.RegistryEntry{
 			{Kind: store.KindStreamType, Name: "account", Digest: "d1", Data: []byte("account one"), Version: "v0.1.0"},
-			{Kind: store.KindProjection, Name: "ledger", Digest: "d2", Data: []byte("ledger"), Version: "v0.1.0"},
+			{Kind: store.KindReactor, Name: "ledger", Digest: "d2", Data: []byte("ledger"), Version: "v0.1.0"},
 			{Kind: store.KindCommand, Name: "x.v1.Do", Digest: "d3", Data: []byte{}, Version: "v0.1.0"},
 		}
 		if err := e.s.Register(e.ctx, entries); err != nil {
@@ -55,7 +55,7 @@ var overviewTests = map[string]func(*env){
 		}
 		ask := []store.RegistryEntry{
 			{Kind: store.KindStreamType, Name: "account", Digest: "d4"},
-			{Kind: store.KindProjection, Name: "ledger", Digest: "d2"},
+			{Kind: store.KindReactor, Name: "ledger", Digest: "d2"},
 		}
 		if err := e.s.RegistryData(e.ctx, ask); err != nil {
 			e.Fatalf("RegistryData: %v", err)

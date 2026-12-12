@@ -13,7 +13,6 @@ import (
 	"connectrpc.com/connect/v2/connecthttp"
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/admin"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
@@ -52,7 +51,7 @@ func TestStandaloneAuthenticatesTheOperatorsAndTheViewers(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	ledger, _ := f.unluckyLedger(t, urdr.WithReset(resetLedger))
+	ledger, _ := f.unluckyLedger(t)
 	run(t, f.app)
 	auth, err := admin.BasicAuth(htpasswd(t, "alice"), htpasswd(t, "bob"))
 	if err != nil {
@@ -88,20 +87,23 @@ func TestStandaloneAuthenticatesTheOperatorsAndTheViewers(t *testing.T) {
 	if _, err := bob.GetStatus(ctx, &urdrv1.GetStatusRequest{}); err != nil {
 		t.Errorf("bob's GetStatus = %v", err)
 	}
-	_, err = bob.RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "ledger"}.Build())
+	_, err = bob.PauseReactor(ctx, urdrv1.PauseReactorRequest_builder{Name: "ledger"}.Build())
 	wantCode(t, err, connect.CodePermissionDenied)
-	rebuilt, err := alice.RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "ledger"}.Build())
+	_, err = alice.PauseReactor(ctx, urdrv1.PauseReactorRequest_builder{Name: "ledger"}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Waited for: run after the projection stops below, the rebuild would
+	// Waited for: run after the observer stops below, the rebuild would
 	// start it again.
-	if r := awaitRequest(t, bob, rebuilt.GetRequestId()); r.GetActor() != "alice" {
+	if r := pauseRecord(t, bob); r.GetActor() != "alice" {
 		t.Errorf("request = %v, want it requested by alice", r)
 	}
 	// What Standalone does itself is recorded as by the user too.
+	if _, err := alice.ResumeReactor(ctx, urdrv1.ResumeReactorRequest_builder{Name: "ledger"}.Build()); err != nil {
+		t.Fatal(err)
+	}
 	deposits(t, f, 13)
-	eventually(t, "the projection stops", func() bool { return ledger.Err() != nil })
+	eventually(t, "the observer stops", func() bool { return ledger.Err() != nil })
 	if _, err := alice.SkipFailedEvent(ctx, urdrv1.SkipFailedEventRequest_builder{Name: "ledger"}.Build()); err != nil {
 		t.Fatal(err)
 	}
@@ -114,8 +116,8 @@ func TestStandaloneAuthenticatesTheOperatorsAndTheViewers(t *testing.T) {
 			t.Errorf("request = %v, want it by alice", r)
 		}
 	}
-	if len(list.GetRequests()) != 2 {
-		t.Errorf("requests = %v, want the rebuild and the skip", list.GetRequests())
+	if len(list.GetRequests()) != 3 {
+		t.Errorf("requests = %v, want pause, resume and skip", list.GetRequests())
 	}
 	// Once verified, a password is still checked.
 	_, err = as("alice", "alice-password!").GetStatus(ctx, &urdrv1.GetStatusRequest{})
@@ -126,7 +128,7 @@ func TestStandaloneAuthenticatesTheOperatorsAndTheViewers(t *testing.T) {
 	t.Cleanup(ro.Close)
 	c := &http.Client{Transport: basicTransport{"alice", "alice-password"}}
 	_, err = urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(c, ro.URL))).
-		RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "ledger"}.Build())
+		PauseReactor(ctx, urdrv1.PauseReactorRequest_builder{Name: "ledger"}.Build())
 	wantCode(t, err, connect.CodePermissionDenied)
 }
 
@@ -184,7 +186,7 @@ func TestAdminServerAuthenticatesWithBasicAuth(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	f.unluckyLedger(t, urdr.WithReset(resetLedger))
+	f.unluckyLedger(t)
 	run(t, f.app)
 	auth, err := admin.BasicAuth(htpasswd(t, "alice"), htpasswd(t, "bob"))
 	if err != nil {
@@ -210,18 +212,15 @@ func TestAdminServerAuthenticatesWithBasicAuth(t *testing.T) {
 	if _, err := as("bob", "bob-password").GetStatus(ctx, &urdrv1.GetStatusRequest{}); err != nil {
 		t.Errorf("bob's GetStatus = %v", err)
 	}
-	_, err = as("bob", "bob-password").RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "ledger"}.Build())
+	_, err = as("bob", "bob-password").PauseReactor(ctx, urdrv1.PauseReactorRequest_builder{Name: "ledger"}.Build())
 	wantCode(t, err, connect.CodePermissionDenied)
-	rebuilt, err := as("alice", "alice-password").RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "ledger"}.Build())
+	_, err = as("alice", "alice-password").PauseReactor(ctx, urdrv1.PauseReactorRequest_builder{Name: "ledger"}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := as("bob", "bob-password").GetRequest(ctx, urdrv1.GetRequestRequest_builder{Id: rebuilt.GetRequestId()}.Build())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r.GetRequest().GetActor() != "alice" {
-		t.Errorf("request = %v, want it requested by alice", r.GetRequest())
+	r := pauseRecord(t, as("bob", "bob-password"))
+	if r.GetActor() != "alice" {
+		t.Errorf("request = %v, want it requested by alice", r)
 	}
 }
 
@@ -229,7 +228,7 @@ func TestAdminServerAuthenticatesWithAuthFunc(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	f.unluckyLedger(t, urdr.WithReset(resetLedger))
+	f.unluckyLedger(t)
 	run(t, f.app)
 	// The application's own sign-in: a header naming the user, and
 	// whether they operate.
@@ -265,18 +264,15 @@ func TestAdminServerAuthenticatesWithAuthFunc(t *testing.T) {
 	if _, err := as("bob").GetStatus(ctx, &urdrv1.GetStatusRequest{}); err != nil {
 		t.Errorf("bob's GetStatus = %v", err)
 	}
-	_, err = as("bob").RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "ledger"}.Build())
+	_, err = as("bob").PauseReactor(ctx, urdrv1.PauseReactorRequest_builder{Name: "ledger"}.Build())
 	wantCode(t, err, connect.CodePermissionDenied)
-	rebuilt, err := as("alice").RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "ledger"}.Build())
+	_, err = as("alice").PauseReactor(ctx, urdrv1.PauseReactorRequest_builder{Name: "ledger"}.Build())
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := as("bob").GetRequest(ctx, urdrv1.GetRequestRequest_builder{Id: rebuilt.GetRequestId()}.Build())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r.GetRequest().GetActor() != "alice" {
-		t.Errorf("request = %v, want it requested by alice", r.GetRequest())
+	r := pauseRecord(t, as("bob"))
+	if r.GetActor() != "alice" {
+		t.Errorf("request = %v, want it requested by alice", r)
 	}
 }
 
@@ -297,4 +293,13 @@ func TestAuthFuncPanicsOnNil(t *testing.T) {
 		}
 	}()
 	admin.AuthFunc(nil)
+}
+
+func pauseRecord(t *testing.T, client urdrv1connect.AdminServiceClient) *urdrv1.Request {
+	t.Helper()
+	list, err := client.ListRequests(t.Context(), urdrv1.ListRequestsRequest_builder{Name: "ledger"}.Build())
+	if err != nil || len(list.GetRequests()) != 1 {
+		t.Fatalf("pause requests: %v, %v", list, err)
+	}
+	return list.GetRequests()[0]
 }

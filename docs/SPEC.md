@@ -11,7 +11,7 @@ on the use case, let the application choose.**
 
 - **Easy**: an application developer writes domain logic and typed read
   models in plain Go; the framework handles storage, sharding, batching,
-  indexes, pagination, projections, reactions, timers and operations.
+  pagination, event delivery, reactions, timers and operations.
 - **Horizontally scalable, easy to operate**: one container and one Go
   process is a complete local deployment; multiple stateless Go processes can share one PostgreSQL database. Independent
   database cells are the expansion design in DISTRIBUTION.md; adding ordinary
@@ -21,29 +21,25 @@ on the use case, let the application choose.**
   through another web framework's handlers, which call them as Go
   functions; `httpjson` answers them over plain HTTP with JSON as a
   Connect server would.
-- **Commands, events, views and queries are types defined in `.proto`.**
+- **Commands, events and queries are types defined in `.proto`.**
 - **The database sits behind an adapter (`store.Store`)**, so another
   transactional database can be plugged in. The sole built-in adapter is
   **PostgreSQL** (`store/postgres`), built on `pgx/v5` and PostgreSQL's
   `SERIALIZABLE` transactions.
-- **Each read model chooses when it is updated**: inline in the command's
-  transaction (immediate read-your-writes) or in the background (sharded
-  parallel catch-up, with per-shard `Await` tokens when a query needs to
-  read its own write).
-- **Everything else follows the rule above.**
+- **Read models belong to applications.** Current state is available
+  immediately. An asynchronous index can wait for delivery by token.
 
 ## 2. What a developer writes
 
-Commands, events, views and queries in `.proto`; state, command handlers,
-typed views (`StreamView`, `View`), uniqueness rules (`Unique`), optional
-raw SQL projections (`SQLProjection`), and reactors in plain Go using the
+Commands, events and queries in `.proto`. State, command handlers,
+uniqueness rules (`Unique`), observers and reactors in Go using the
 generated types. The developer API is in [API.md](API.md).
 
 **Testing**: handlers are tested as given events, a command, and the
 events decided (or the rejection), without a database, and a reactor's
 reaction as an event, and the commands it sends and the timers it sets
-or cancels, with the commands' outcomes as the test says; views,
-projections, reactors and queries against a fresh PostgreSQL database per
+or cancels, with the commands' outcomes as the test says. Test
+reactors and queries against a fresh PostgreSQL database per
 test, waiting until background work has caught up.
 
 ## 3. Commands
@@ -93,26 +89,17 @@ test, waiting until background work has caught up.
   command; it does not call external services. This is what makes
   re-decision safe. Side effects belong in reactors (§6).
 - **Inputs from outside the stream**: what a decision needs from elsewhere
-  (another service, another database, a view, another stream's state) is
+  (another service, another database, an index, another stream's state) is
   loaded once per run of the command, before the handler, and passed to it;
   a re-decision reuses it. Loading only reads.
 - **The time of an event**: an event is recorded with the clock of the
-  process that appends it, not the database's, so that an inline projection
-  can be given the event, time included, before the database has stored it
-  and what it executes can travel with the append. The commands of one
+  process that appends it. The commands of one
   process on a stream take turns, so its events' times follow their
   versions; processes whose clocks differ can record a stream's later event
   with an earlier time. Order is the version in a stream and the sequence
   in a shard, never that time. Across shards, where there is no sequence,
   the store orders by its own clock at the append, which it keeps beside
   the event's time.
-- **Inline projections before the append**: an inline SQL projection's
-  handlers run before the command's events are appended, and what they
-  execute is sent with the append and stored with it or not at all. The
-  events have no keys yet; a handler that asks for one, or reads, runs in
-  the append's transaction instead, at the cost of the round trips that
-  takes. A handler may run more than once for an event, and for a command
-  that is refused, and acts only through its transaction.
 - **Creating a stream**: a command may name the new stream's id itself
   when the request names none, and reports it; repeated with the same
   command id, it reports the stream it created the first time.
@@ -186,7 +173,7 @@ test, waiting until background work has caught up.
 - **Metadata**: every event records its command name, run id, causing
   event key (`caused_by`), correlation id, and actor.
 - **Deleting a stream**: a stream's events, snapshots, unique claims, and
-  steps can be deleted once every background projection and reactor has
+  steps can be deleted once every reactor has
   passed its last event on that shard; its id is never reused. Under
   PostgreSQL `SERIALIZABLE`, `Delete` and `Append` on the same stream
   serialize automatically. Another process that keeps the stream's events
@@ -197,58 +184,19 @@ test, waiting until background work has caught up.
 
 ## 5. Read Models, Uniqueness, and Queries
 
-urdr provides three read-model layers so developers avoid SQL boilerplate
-for standard CQRS views while keeping full PostgreSQL SQL when needed:
-
-- **Typed Stream Views (`StreamView`)**: an inline materialized view
-  derived directly from a stream's post-command state `S` (`func(id string,
-  state S) V`), where `V` is a protobuf message. Returning `nil` deletes
-  the row. Because `S` is already in memory during `Append`, `StreamView`
-  needs no read-before-write and pipelines directly into the command's
-  transaction. urdr manages the backing table (`urdr_view_<name>_v<N>`),
-  declared typed secondary indexes, point lookups (`Get`), and keyset-
-  paginated queries (`List`, `ListBy`). A table's, an index's or an index
-  column's name longer than the 63 bytes PostgreSQL keeps is cut and ends
-  in a digest of the whole name, so a view of any name has a table for
-  each version and all its indexes.
-- **Typed Event Views (`View`)**: an event-driven materialized view keyed
-  by `string` with protobuf value `V`, handling events from one or more
-  stream types. Switching between `Inline()` and `Background()` is one
-  option. Handlers write to a `ViewTx[V]` (`Put`, `Update`, `Delete`); in
-  a background batch, urdr prefetches all keys needed by `Update` in one
-  query, folds mutations in memory in exact event order, and flushes one
-  batched upsert/delete in the same transaction as the shard cursor.
-  The cart example reads a single cart's count from the inline summary.
-  Its background view groups units by SKU across carts. A token on
-  `GetSkuTotals` covers the named shard positions only.
-- **Zero-downtime blue-green rebuilds (Background `View`)**: raising
-  `WithVersion(n)` creates a new table (`urdr_view_<name>_v<n>`) and
-  backfills it across shards in the background while the previous version
-  continues serving `Get` and `List` queries. Once the new version catches
-  up, the active version pointer flips atomically.
+- **Application-owned read models**: a dedicated reactor may deliver
+  ordered batches for one stream type within a shard. A successful handler
+  acknowledges the entire batch. A failed attempt may repeat writes.
+  Receipts and effects belong in the same destination transaction.
 - **First-class cross-stream uniqueness (`Unique`)**: declarative claims
   and releases bound to stream events (`Claim`, `Release`, `ReleaseAll`),
   stored in a `urdr_unique` table inside the command's
   transaction. Collisions return `AlreadyExists`, and `Lookup` resolves a
   claimed value to its stream id in O(1).
-- **Raw SQL projections (`SQLProjection`)**: an escape hatch for custom
-  relational tables, joins, and aggregations. Supports `Inline()` and
-  `Background()` (sharded per shard by default, or `SingleWriter()` when a
-  table requires strict cross-shard serialization). Uses a minimal SQL
-  transaction interface in `urdr` core, with `postgres.Pool(s)` and
-  `postgres.Tx(tx)` exposing native `pgx/v5` (`*pgxpool.Pool`, `pgx.Tx`,
-  `pgx.Batch`) directly.
-- **Background execution**: background views and SQL projections run per
-  shard across all application processes via leases. Each shard's writes
-  and cursor update commit in one `SERIALIZABLE` transaction. Transient
-  errors (`IsTransient` or `Unavailable`) are retried with backoff; other
-  errors stop that shard and record the failure until resumed, skipped, or
-  rebuilt.
 - **Reading a stream**: history (with version cursor and newest-first
-  support) and state at any version are read directly without a view.
-- **Queries**: read a `StreamView`, a `View` (with `After(token)` waiting
-  only on the token's shard(s)), a stream's state, or custom SQL. Standard
-  state and view/await queries wire directly from proto options.
+  support) and state at any version are read directly from the stream.
+- **Queries** read stream state or call application handlers. Generated
+  queries with `after` can wait on the reactor that feeds the index.
 
 ## 6. Reacting to events
 
@@ -305,16 +253,16 @@ tag; old snapshots are ignored when the state version changes.
 ## 8. Telemetry and Operations
 
 - OpenTelemetry spans and metrics via the `otel` extension (trace context
-  propagates from commands into views, projections, reactions, timers, and
+  propagates from commands into reactions, timers, and
   subscriptions).
-- Processes register their stream types, event unions, views, projections,
+- Processes register their stream types, event unions,
   reactors, and commands in `urdr_registry` so the admin service, CLI
   (`urdr`), and web console work both embedded and standalone against
   PostgreSQL alone.
 - Exact lag (`EventsBehind`) and oldest-event age are computed directly
   from the 64-row `urdr_shards` / `urdr_followers` join without scanning
   `urdr_events`.
-- Operator requests (rebuild, retry, resume, skip, pause, cancel schedule)
+- Operator requests (retry, resume, skip, pause, cancel schedule)
   go through `urdr_requests` in the database; no process calls another
   process directly.
 
@@ -324,17 +272,13 @@ Multi-node operation is built in:
 
 - Application processes are stateless; any process can execute any command
   and serve any query.
-- Background views, SQL projections, reactors, and relays divide the `N`
+- reactors, and relays divide the `N`
   shards into leaseable shard groups. Multiple processes claim and balance
   shard leases via `urdr_leases` (row-based TTL leases in PostgreSQL) or
   optionally `coord/redis` (`postgres.WithLeases`). Expiring per-follower
   membership assigns groups deterministically, rebalancing on joins and leaves.
-  A process withdraws locally stopped projection groups so another deployment
-  can take over. Membership failure falls back to lease arbitration.
-- Background projections coalesce queued lagging shards across locally owned
-  groups in one bounded transaction, including view writes and all affected
-  checkpoints.
-  Batch failures fall back to per-shard isolation. Concurrent query waiters
+  Membership failure falls back to lease arbitration.
+- Concurrent query waiters
   share queued progress reads; snapshots are never cached across later calls.
 - Log pagination preserves per-shard sequence order even when event wall times
   run backwards. Cross-shard order is best-effort chronological, not a global
@@ -351,9 +295,8 @@ Multi-node operation is built in:
 
 ## 10. Failures and Backups
 
-Every write commits atomically in a PostgreSQL `SERIALIZABLE`
-transaction. Consistent PostgreSQL backups include all
-`urdr_*`, `urdr_view_*`, and application tables together. See [OPERATIONS.md](OPERATIONS.md).
+Back up the event database and each application destination. Reconcile
+them using replay and receipts. See [OPERATIONS.md](OPERATIONS.md).
 
 ## Not in scope
 
@@ -366,7 +309,7 @@ steps, and timers), and tag-based dynamic consistency boundaries (DCB).
 ## Independent cells
 
 PostgreSQL remains authoritative within each independently writable cell. Events
-are the source of truth; inline views and uniqueness share the local transaction.
+are the source of truth; events and uniqueness share the local transaction.
 Remote commands run from durable reactors, with named effects, a command id the
 destination binds to the request's payload, destination deduplication, and request
 and response checkpoints for reactions that do not finish. Delivery is at least
@@ -381,16 +324,8 @@ Application storage is independent of urdr's PostgreSQL store. An application
 can consume committed events without accepting a database transaction.
 `Observe` delivers typed events at least once on a reactor. The application
 owns its writes and deduplicates by source-scoped position. `Stream.Replay`
-can reconstruct a read model without rewinding live consumers. Built-in
-views remain local. See [DISTRIBUTION.md](DISTRIBUTION.md) for guarantees and limits.
-
-### Batched materialized reads
-
-Typed views support keyed batch reads without application N+1 queries. Results
-omit missing keys, collapse duplicates, and never share message instances with
-another read. A batch uses one view version; a background view can await a
-source-scoped consistency token before reading. Authorization and cross-cell
-coordination are not implied by batching.
+can reconstruct an index without rewinding live consumers. See
+[DISTRIBUTION.md](DISTRIBUTION.md) for guarantees and limits.
 
 ### Explicit RPC error contracts
 

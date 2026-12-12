@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"connectrpc.com/connect/v2"
 
 	"github.com/mashiro/urdr"
@@ -46,35 +48,30 @@ func (c cart) get(context.Context, *loadv1.GetCartRequest) (*loadv1.GetCartRespo
 	return loadv1.GetCartResponse_builder{Lines: c.lines}.Build(), nil
 }
 
-func summary(_ string, c cart) *loadv1.GetTotalsResponse {
-	if c.items == 0 {
-		return nil
-	}
-	return loadv1.GetTotalsResponse_builder{Items: c.items}.Build()
-}
-
 type server struct {
 	loadv1.LoadServiceCommands
 	loadv1.LoadServiceQueries
-	summaries *urdr.StreamView[cart, *loadv1.CartEvent, *loadv1.GetTotalsResponse]
-	totals    *urdr.View[*loadv1.GetSkuTotalsResponse]
+	carts   *urdr.Stream[cart, *loadv1.CartEvent]
+	reports *pgxpool.Pool
 }
 
-func newServer(ctx context.Context, s store.Store, opts ...urdr.Option) (*urdr.App, urdr.HandlerOption, error) {
+func newServer(ctx context.Context, s store.Store, reports *pgxpool.Pool, opts ...urdr.Option) (*urdr.App, urdr.HandlerOption, error) {
 	app := urdr.New(s, opts...)
 	carts := urdr.NewStream[cart, *loadv1.CartEvent](app, "cart")
-	srv := &server{
-		summaries: urdr.NewStreamView(app, carts, "cart_summaries", summary),
-		totals:    urdr.NewView[*loadv1.GetSkuTotalsResponse](app, "sku_totals", urdr.BackgroundMode[*loadv1.GetSkuTotalsResponse]()),
+	srv := &server{carts: carts, reports: reports}
+	if _, err := reports.Exec(ctx, `CREATE TABLE IF NOT EXISTS receipts (position text PRIMARY KEY);
+ CREATE TABLE IF NOT EXISTS totals (sku text PRIMARY KEY,items bigint NOT NULL)`); err != nil {
+		return nil, nil, err
 	}
-	urdr.ProjectEvent(srv.totals, carts, (*loadv1.CartEvent).GetItemAdded, projectItem)
+	totals := urdr.NewReactor(app, "sku_index", urdr.WithWorkers(32))
+	urdr.ObserveBatch(totals, carts, srv.apply)
 	srv.LoadServiceCommands = loadv1.BindLoadServiceCommands(
 		loadv1.NewLoadServiceCreateCartCommand(carts, cart.create),
 		loadv1.NewLoadServiceAddItemCommand(carts, cart.add),
 	)
 	srv.LoadServiceQueries = loadv1.BindLoadServiceQueries(
 		loadv1.NewLoadServiceGetCartQuery(carts, cart.get),
-		loadv1.NewLoadServiceGetSkuTotalsQuery(srv.totals, srv.getSkuTotals),
+		loadv1.NewLoadServiceGetSkuTotalsQuery(totals, srv.getSkuTotals),
 	)
 	if err := app.Migrate(ctx); err != nil {
 		return nil, nil, err
@@ -82,26 +79,61 @@ func newServer(ctx context.Context, s store.Store, opts ...urdr.Option) (*urdr.A
 	return app, loadv1connect.ServeLoadService(srv), nil
 }
 
-func projectItem(_ context.Context, w *urdr.ViewTx[*loadv1.GetSkuTotalsResponse], _ urdr.Envelope[*loadv1.CartEvent], item *loadv1.ItemAdded) error {
-	w.Update(item.GetSku(), func(v *loadv1.GetSkuTotalsResponse) *loadv1.GetSkuTotalsResponse {
-		v.SetItems(v.GetItems() + int64(item.GetQuantity()))
-		return v
-	})
-	return nil
+// apply commits receipts and increments together. Sort keys so concurrent
+// batches that touch the same SKUs take their locks in the same order.
+func (s *server) apply(ctx context.Context, batch []urdr.Delivery[*loadv1.CartEvent]) error {
+	// Most read-after-write rounds contain one event. Avoid building arrays
+	// and sorting a singleton while retaining the same receipt transaction.
+	if len(batch) == 1 {
+		d := batch[0]
+		item := d.Event.GetItemAdded()
+		if item == nil {
+			return nil
+		}
+		_, err := s.reports.Exec(ctx, `WITH fresh AS (
+ INSERT INTO receipts VALUES ($1) ON CONFLICT DO NOTHING RETURNING position
+ )
+ INSERT INTO totals SELECT $2::text,$3::bigint FROM fresh
+ ON CONFLICT(sku) DO UPDATE SET items=totals.items+excluded.items`, d.Position, item.GetSku(), int64(item.GetQuantity()))
+		return err
+	}
+	var positions, skus []string
+	var quantities []int32
+	for _, d := range batch {
+		item := d.Event.GetItemAdded()
+		if item == nil {
+			continue
+		}
+		positions = append(positions, d.Position)
+		skus = append(skus, item.GetSku())
+		quantities = append(quantities, item.GetQuantity())
+	}
+	if len(positions) == 0 {
+		return nil
+	}
+	_, err := s.reports.Exec(ctx, `WITH incoming AS (
+ SELECT * FROM unnest($1::text[], $2::text[], $3::int[]) AS i(position, sku, quantity)
+ ), fresh AS (
+ INSERT INTO receipts SELECT position FROM incoming ON CONFLICT DO NOTHING RETURNING position
+ )
+ INSERT INTO totals SELECT sku,sum(quantity) FROM incoming JOIN fresh USING(position)
+ GROUP BY sku ORDER BY sku ON CONFLICT(sku) DO UPDATE SET items=totals.items+excluded.items`, positions, skus, quantities)
+	return err
 }
 
 func (s *server) GetTotals(ctx context.Context, req *loadv1.GetTotalsRequest) (*loadv1.GetTotalsResponse, error) {
-	v, ok, err := s.summaries.Get(ctx, req.GetCartId())
-	if !ok && err == nil {
-		return &loadv1.GetTotalsResponse{}, nil
+	c, _, err := s.carts.StateAt(ctx, req.GetCartId(), 0)
+	if err != nil {
+		return nil, err
 	}
-	return v, err
+	return loadv1.GetTotalsResponse_builder{Items: c.items}.Build(), nil
 }
 
 func (s *server) getSkuTotals(ctx context.Context, req *loadv1.GetSkuTotalsRequest) (*loadv1.GetSkuTotalsResponse, error) {
-	v, ok, err := s.totals.Get(ctx, req.GetSku())
-	if !ok && err == nil {
-		return &loadv1.GetSkuTotalsResponse{}, nil
+	var items int64
+	err := s.reports.QueryRow(ctx, "SELECT COALESCE((SELECT items FROM totals WHERE sku=$1),0)", req.GetSku()).Scan(&items)
+	if err != nil {
+		return nil, err
 	}
-	return v, err
+	return loadv1.GetSkuTotalsResponse_builder{Items: items}.Build(), nil
 }

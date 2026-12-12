@@ -35,10 +35,6 @@ type inlineTx struct {
 	// a batch does not take.
 	scripts bool
 	script  []string
-	// versions holds the versions of projections read with the
-	// transaction's BEGIN, each for the one read that asks for it before
-	// the transaction writes it.
-	versions map[string]readVersion
 }
 
 func (t *inlineTx) Exec(ctx context.Context, sql string, args ...any) error {

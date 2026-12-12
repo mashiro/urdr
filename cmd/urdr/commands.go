@@ -8,7 +8,6 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -27,23 +26,18 @@ func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
 		return c.printJSON(res, protojson.MarshalOptions{})
 	}
 	w := c.table("KIND", "NAME", "EVENTS", "BEHIND", "LAG", "SKIPPED", "STATE", "FAILING", "ERROR")
-	for _, kind := range []struct {
-		name string
-		ps   []*urdrv1.Progress
-	}{{"projection", res.GetProjections()}, {"reactor", res.GetReactors()}} {
-		for _, p := range kind.ps {
-			state := "-"
-			switch {
-			case p.GetStopped():
-				state = "stopped"
-			case p.GetPaused():
-				state = "paused"
-			case p.GetError() != "":
-				state = "retrying"
-			}
-			row(w, kind.name, p.GetName(), p.GetTotalEvents(), p.GetBehind(),
-				p.GetLag().AsDuration().Round(time.Millisecond), p.GetSkipped(), state, p.GetFailing(), p.GetError())
+	for _, p := range res.GetReactors() {
+		state := "-"
+		switch {
+		case p.GetStopped():
+			state = "stopped"
+		case p.GetPaused():
+			state = "paused"
+		case p.GetError() != "":
+			state = "retrying"
 		}
+		row(w, "reactor", p.GetName(), p.GetTotalEvents(), p.GetBehind(),
+			p.GetLag().AsDuration().Round(time.Millisecond), p.GetSkipped(), state, p.GetFailing(), p.GetError())
 	}
 	if err := w.Flush(); err != nil {
 		return err
@@ -52,32 +46,13 @@ func (c *cli) status(ctx context.Context, _ *ucli.Command) error {
 	return err
 }
 
-func (c *cli) rebuild(ctx context.Context, cmd *ucli.Command) error {
-	res, err := c.admin().RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: cmd.StringArg("projection")}.Build())
-	if err != nil {
-		return err
-	}
-	return c.await(ctx, cmd, res.GetRequestId())
-}
-
 func (c *cli) pause(ctx context.Context, cmd *ucli.Command) error {
 	_, err := c.admin().PauseReactor(ctx, urdrv1.PauseReactorRequest_builder{Name: cmd.StringArg("reactor")}.Build())
 	return err
 }
 
-// resume restarts the background projection of the name, or, when the
-// application has none, resumes the reactor of the name: the two share
-// their names' namespace.
 func (c *cli) resume(ctx context.Context, cmd *ucli.Command) error {
-	name := cmd.StringArg("name")
-	_, err := c.admin().ResumeProjection(ctx, urdrv1.ResumeProjectionRequest_builder{Name: name}.Build())
-	if connect.CodeOf(err) != connect.CodeNotFound {
-		return err
-	}
-	_, err = c.admin().ResumeReactor(ctx, urdrv1.ResumeReactorRequest_builder{Name: name}.Build())
-	if connect.CodeOf(err) == connect.CodeNotFound {
-		return connect.Errorf(connect.CodeNotFound, "no background projection or reactor is named %q", name)
-	}
+	_, err := c.admin().ResumeReactor(ctx, urdrv1.ResumeReactorRequest_builder{Name: cmd.StringArg("name")}.Build())
 	return err
 }
 

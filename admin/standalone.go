@@ -8,7 +8,6 @@ package admin
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"slices"
 	"sync"
@@ -97,10 +96,10 @@ func WithReadOnly() Option {
 // Connect for the application whose database the store opens, from what
 // its processes record there while they run (see inUse): it reports the
 // status, reads the events of every stream type recorded (as stored, since
-// upcasting is the application's code) and the scheduled commands, resumes
-// and skips projections, pauses and resumes reactors and cancels scheduled
-// commands itself, and records rebuilds and retries for a process running
-// the projection or reactor to carry out. It serves the web console at "/"
+// upcasting is the application's code) and the scheduled commands, pauses and resumes
+// reactors, skips failures and cancels scheduled
+// commands itself, and records retries for a process running
+// the reactor to carry out. It serves the web console at "/"
 // (ConsoleHandler). The store's database must be migrated by the
 // application. A WatchEvents stream ends when its request's context does,
 // which an http.Server's Shutdown does not end: give the server a
@@ -219,13 +218,6 @@ func (a *standalone) Application(ctx context.Context) (*urdrv1.Application, erro
 				return nil, badEntry(e, err)
 			}
 			b.Unions = append(b.Unions, &m)
-		case store.KindProjection:
-			var m urdrv1.Projection
-			if err := proto.Unmarshal(e.Data, &m); err != nil {
-				return nil, badEntry(e, err)
-			}
-			m.SetLastSeenAt(seen)
-			b.Projections = append(b.Projections, &m)
 		case store.KindReactor:
 			var m urdrv1.Reactor
 			if err := proto.Unmarshal(e.Data, &m); err != nil {
@@ -267,32 +259,6 @@ func (a *standalone) Events(ctx context.Context) (adminsvc.Events, error) {
 		d.commands[c.GetName()] = newMessage(c.GetName(), c.GetFiles())
 	}
 	return d, nil
-}
-
-// Resume implements adminsvc.App.
-func (a *standalone) Resume(ctx context.Context, projection string) error {
-	err := a.store.Resume(ctx, projection, a.Actor(ctx))
-	if errors.Is(err, store.ErrNotStopped) {
-		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s has not stopped", projection)
-	}
-	if err != nil {
-		return engine.Failure(err)
-	}
-	return nil
-}
-
-// SkipFailed implements adminsvc.App.
-func (a *standalone) SkipFailed(ctx context.Context, projection string, key store.EventKey) error {
-	err := a.store.SkipFailed(ctx, projection, key, a.Actor(ctx))
-	switch {
-	case errors.Is(err, store.ErrNotFailing) && !key.IsZero():
-		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s does not fail on event %s", projection, key)
-	case errors.Is(err, store.ErrNotFailing):
-		return connect.Errorf(connect.CodeFailedPrecondition, "projection %s does not fail on an event", projection)
-	case err != nil:
-		return engine.Failure(err)
-	}
-	return nil
 }
 
 // Pause implements adminsvc.App.

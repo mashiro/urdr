@@ -55,7 +55,7 @@ func TestACommandThatKeepsCreatingStreamsStopsReadingThemFirst(t *testing.T) {
 		t.Errorf("the deposit to another process's stream = %+v, want version 2 and a balance of 7", res)
 	}
 	if b := tr.balance(t, "theirs"); b != 7 {
-		t.Errorf("the projection's balance = %d, want 7: the inline callback ran once", b)
+		t.Errorf("the observer's balance = %d, want 7: the inline callback ran once", b)
 	}
 	again, err := tr.deposit.Execute(ctx, withID(depositReq("theirs", 2), "k1"))
 	if err != nil || again.Token != res.Token || again.Version != res.Version {

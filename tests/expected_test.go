@@ -131,7 +131,6 @@ func TestARequestSentAgainWhileTheFirstRunsGetsItsOutcome(t *testing.T) {
 	db, another := testStore(t)
 	app := urdr.New(another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	urdr.On(urdr.NewInline(app, "balances"), accounts, projectBalances)
 	f := &fixture{another: another, db: db, app: app, accounts: accounts,
 		deposit: urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)}
 	waiting, release := make(chan struct{}), make(chan struct{})

@@ -2,6 +2,7 @@ package urdr
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"google.golang.org/protobuf/proto"
@@ -26,6 +27,9 @@ func delivery[E proto.Message](source string, e Envelope[E]) Delivery[E] {
 // destination has accepted the write. A crash before r saves its progress
 // can repeat the call. Different shards can call apply concurrently.
 func Observe[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], apply func(context.Context, Delivery[E]) error) {
+	if apply == nil {
+		panic("urdr: nil observer")
+	}
 	if stream.app != r.app {
 		panic("urdr: observer and stream belong to different applications")
 	}
@@ -42,11 +46,77 @@ func Observe[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], a
 	})
 }
 
+// ObserveBatch registers a dedicated reactor for ordered, single-shard
+// batches. A failed batch can be delivered again with different boundaries.
+// Deduplicate every position at the destination. A skip or give-up policy
+// requires isolating the failing record by retrying individually.
+func ObserveBatch[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], apply func(context.Context, []Delivery[E]) error) {
+	if len(r.handlers) != 0 || apply == nil {
+		panic("urdr: a batch observer needs a handler and its own reactor")
+	}
+	Observe(r, stream, func(ctx context.Context, d Delivery[E]) error { return apply(ctx, []Delivery[E]{d}) })
+	r.batch = func(ctx context.Context, records []store.Record, steps []store.Step) (int, func(context.Context, store.Writer) error, error) {
+		first := -1
+		batch := make([]Delivery[E], 0, len(records))
+		for i, rec := range records {
+			if rec.Stream.Type != stream.typ {
+				continue
+			}
+			if first < 0 {
+				first = i
+			}
+			event, err := stream.decode(rec)
+			if err != nil {
+				return r.reactBatch(ctx, records, steps)
+			}
+			source := rec.Source
+			if source == "" {
+				source, err = r.app.engine.Store.Source(ctx)
+				if err != nil {
+					return 0, nil, err
+				}
+			}
+			batch = append(batch, delivery(source, envelope(rec, event)))
+		}
+		if first < 0 {
+			return len(records), nil, nil
+		}
+		t := r.app.telemetry
+		who := reactorAttrs(r)
+		spanCtx, span := t.tracer.Start(ctx, "urdr.observe "+r.name)
+		err := apply(spanCtx, batch)
+		t.endReaction(spanCtx, span, who, int64(len(batch)), err)
+		if err != nil {
+			if r.giveUpAfter > 0 || errors.As(err, new(skipError)) {
+				return r.reactBatch(ctx, records, steps)
+			}
+			return first, nil, engine.ApplyError{Key: records[first].Key(), Err: err}
+		}
+		return len(records), nil, nil
+	}
+}
+
 // Replay delivers the history of this stream type through the shard heads
 // captured at the start. It stops on the first error. It neither resets the
 // destination nor changes live reactor checkpoints. Each shard is ordered,
 // but there is no cross-shard ordering or snapshot of the destination.
 func (s *Stream[S, E]) Replay(ctx context.Context, apply func(context.Context, Delivery[E]) error) error {
+	return s.ReplayBatch(ctx, func(ctx context.Context, batch []Delivery[E]) error {
+		for _, d := range batch {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := apply(ctx, d); err != nil {
+				return fmt.Errorf("urdr: replay %s at %s: %w", d.ID, d.Key(), err)
+			}
+		}
+		return nil
+	})
+}
+
+// ReplayBatch replays bounded batches through the initial shard heads.
+// The destination controls deduplication and publication of the rebuilt data.
+func (s *Stream[S, E]) ReplayBatch(ctx context.Context, apply func(context.Context, []Delivery[E]) error) error {
 	log := s.app.engine.Store
 	source, err := log.Source(ctx)
 	if err != nil {
@@ -64,7 +134,7 @@ func (s *Stream[S, E]) Replay(ctx context.Context, apply func(context.Context, D
 	return nil
 }
 
-func (s *Stream[S, E]) replayShard(ctx context.Context, source string, shard int16, head uint64, apply func(context.Context, Delivery[E]) error) error {
+func (s *Stream[S, E]) replayShard(ctx context.Context, source string, shard int16, head uint64, apply func(context.Context, []Delivery[E]) error) error {
 	for after := uint64(0); after < head; {
 		// Bound each read by the captured head even if the handler appends events.
 		records, err := s.app.engine.Store.ReadShardAfter(ctx, shard, after, int(min(head-after, engine.BatchSize)))
@@ -72,11 +142,18 @@ func (s *Stream[S, E]) replayShard(ctx context.Context, source string, shard int
 			return err
 		}
 		if len(records) == 0 {
-			return fmt.Errorf("urdr: missing event at %d:%d", shard, after+1)
+			// Deleted streams can leave the rest of the shard empty.
+			return nil
 		}
+		batch := make([]Delivery[E], 0, len(records))
 		for _, rec := range records {
 			if err := ctx.Err(); err != nil {
 				return err
+			}
+			// LIMIT counts surviving rows. A gap can expose a later append.
+			if rec.Seq > head {
+				after = head
+				break
 			}
 			after = rec.Seq
 			if rec.Stream.Type != s.typ {
@@ -86,8 +163,11 @@ func (s *Stream[S, E]) replayShard(ctx context.Context, source string, shard int
 			if err != nil {
 				return err
 			}
-			if err := apply(ctx, delivery(source, envelope(rec, event))); err != nil {
-				return fmt.Errorf("urdr: replay %s at %s: %w", rec.Stream, rec.Key(), err)
+			batch = append(batch, delivery(source, envelope(rec, event)))
+		}
+		if len(batch) > 0 {
+			if err := apply(ctx, batch); err != nil {
+				return err
 			}
 		}
 	}

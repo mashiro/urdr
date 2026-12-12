@@ -1,12 +1,13 @@
 // Package tasks is the application: tasks that each belong to the user who
 // created it. A task's events are its stream; GetTask reads a task from
-// them, and ListTasks lists a user's tasks from an inline StreamView kept
-// atomically in the command's transaction.
+// them, and ListTasks folds the example history on demand.
 package tasks
 
 import (
 	"context"
 	"log/slog"
+	"maps"
+	"slices"
 
 	"connectrpc.com/connect/v2"
 
@@ -57,25 +58,22 @@ func (t Task) mine(ctx context.Context) error {
 	return nil
 }
 
-// ownerIndex indexes tasks by their owner for ListTasks.
-var ownerIndex = urdr.StringIndex("owner", (*tasksv1.Task).GetOwner)
-
 // owned is the authorization check of the commands on a task: the task
-// must be the request's user's, as the tasks view says, or it is not
+// must be the request's user's, as the current state says, or it is not
 // found. It runs before the stream's version is compared with the
 // request's expected version and before a recorded outcome is replayed,
 // so that neither tells anything about another user's task.
 func owned[C interface {
 	proto.Message
 	GetTaskId() string
-}](views *urdr.StreamView[Task, *tasksv1.TaskEvent, *tasksv1.Task]) urdr.CommandOption[C] {
+}](stream *urdr.Stream[Task, *tasksv1.TaskEvent]) urdr.CommandOption[C] {
 	return urdr.WithAuthorization(func(ctx context.Context, req C) *connect.Error {
-		v, ok, err := views.Get(ctx, req.GetTaskId())
+		v, _, err := stream.StateAt(ctx, req.GetTaskId(), 0)
 		switch {
 		case err != nil:
 			slog.ErrorContext(ctx, "tasks: reading a task's owner failed", "err", err)
 			return connect.NewError(connect.CodeUnavailable, "the tasks cannot be read now")
-		case !ok || v.GetOwner() != urdr.ActorFrom(ctx):
+		case !v.Created || v.Owner != urdr.ActorFrom(ctx):
 			return notFound()
 		}
 		return nil
@@ -127,7 +125,7 @@ func (t Task) Get(ctx context.Context, req *tasksv1.GetTaskRequest) (*tasksv1.Ge
 	}.Build()}.Build(), nil
 }
 
-// projectTask derives a task's inline StreamView row from its state.
+// projectTask derives a task's response from its state.
 func projectTask(id string, t Task) *tasksv1.Task {
 	if !t.Created {
 		return nil
@@ -147,7 +145,6 @@ type Server struct {
 	tasksv1.TaskServiceQueries
 	// Tasks is the task stream type, for the admin server to read.
 	Tasks *urdr.Stream[Task, *tasksv1.TaskEvent]
-	views *urdr.StreamView[Task, *tasksv1.TaskEvent, *tasksv1.Task]
 }
 
 var _ tasksv1connect.TaskServiceHandler = (*Server)(nil)
@@ -158,8 +155,6 @@ var _ tasksv1connect.TaskServiceHandler = (*Server)(nil)
 func New(ctx context.Context, s store.Store, opts ...urdr.Option) (*urdr.App, *Server, error) {
 	app := urdr.New(s, opts...)
 	tasks := urdr.NewStream[Task, *tasksv1.TaskEvent](app, "task")
-	views := urdr.NewStreamView(app, tasks, "tasks", projectTask, urdr.WithIndexes(ownerIndex))
-
 	// A reactor runs side effects in the background, at least once per
 	// event: here it only logs, where an application would send a mail or
 	// call another service, passing the key for it to drop repeats.
@@ -176,25 +171,41 @@ func New(ctx context.Context, s store.Store, opts ...urdr.Option) (*urdr.App, *S
 	server := &Server{
 		TaskServiceCommands: tasksv1.BindTaskServiceCommands(
 			tasksv1.NewTaskServiceCreateTaskCommand(tasks, Task.Create),
-			tasksv1.NewTaskServiceRenameTaskCommand(tasks, Task.Rename, owned[*tasksv1.RenameTaskRequest](views)),
-			tasksv1.NewTaskServiceCompleteTaskCommand(tasks, Task.Complete, owned[*tasksv1.CompleteTaskRequest](views)),
+			tasksv1.NewTaskServiceRenameTaskCommand(tasks, Task.Rename, owned[*tasksv1.RenameTaskRequest](tasks)),
+			tasksv1.NewTaskServiceCompleteTaskCommand(tasks, Task.Complete, owned[*tasksv1.CompleteTaskRequest](tasks)),
 		),
 		TaskServiceQueries: tasksv1.BindTaskServiceQueries(
 			tasksv1.NewTaskServiceGetTaskQuery(tasks, Task.Get),
 		),
 		Tasks: tasks,
-		views: views,
 	}
 	return app, server, nil
 }
 
 // ListTasks lists the user's tasks by id, a page at a time.
 func (s *Server) ListTasks(ctx context.Context, req *tasksv1.ListTasksRequest) (*tasksv1.ListTasksResponse, error) {
-	page, err := s.views.List(ctx,
-		ownerIndex.Eq(urdr.ActorFrom(ctx)),
-		urdr.PageToken(req.GetPageToken()),
-		urdr.PageSize(req.GetPageSize()),
-	)
+	page, err := urdr.Paginate(ctx, req.GetPageToken(), req.GetPageSize(), func(ctx context.Context, after *string, limit int) ([]*tasksv1.Task, error) {
+		states := map[string]Task{}
+		err := s.Tasks.Replay(ctx, func(_ context.Context, d urdr.Delivery[*tasksv1.TaskEvent]) error {
+			if after == nil || d.ID > *after {
+				states[d.ID] = states[d.ID].Apply(d.Event)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		var rows []*tasksv1.Task
+		for _, id := range slices.Sorted(maps.Keys(states)) {
+			if states[id].mine(ctx) == nil {
+				rows = append(rows, projectTask(id, states[id]))
+			}
+			if len(rows) == limit {
+				break
+			}
+		}
+		return rows, nil
+	}, (*tasksv1.Task).GetTaskId)
 	if err != nil {
 		return nil, err
 	}
@@ -203,13 +214,14 @@ func (s *Server) ListTasks(ctx context.Context, req *tasksv1.ListTasksRequest) (
 
 // GetTasks filters a batch by ownership just as the single-task read does.
 func (s *Server) GetTasks(ctx context.Context, req *tasksv1.GetTasksRequest) (*tasksv1.GetTasksResponse, error) {
-	tasks, err := s.views.GetMany(ctx, req.GetTaskIds())
-	if err != nil {
-		return nil, err
-	}
-	for id, task := range tasks {
-		if task.GetOwner() != urdr.ActorFrom(ctx) {
-			delete(tasks, id)
+	tasks := map[string]*tasksv1.Task{}
+	for _, id := range req.GetTaskIds() {
+		state, _, err := s.Tasks.StateAt(ctx, id, 0)
+		if err != nil {
+			return nil, err
+		}
+		if state.mine(ctx) == nil {
+			tasks[id] = projectTask(id, state)
 		}
 	}
 	return tasksv1.GetTasksResponse_builder{Tasks: tasks}.Build(), nil

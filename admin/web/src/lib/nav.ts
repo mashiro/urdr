@@ -3,7 +3,6 @@
 import ActivityIcon from '@lucide/svelte/icons/activity';
 import CalendarClockIcon from '@lucide/svelte/icons/calendar-clock';
 import InboxIcon from '@lucide/svelte/icons/inbox';
-import LayersIcon from '@lucide/svelte/icons/layers';
 import LayoutDashboardIcon from '@lucide/svelte/icons/layout-dashboard';
 import ListIcon from '@lucide/svelte/icons/list';
 import NetworkIcon from '@lucide/svelte/icons/network';
@@ -31,13 +30,12 @@ export const groups: { label: string; pages: Page[] }[] = [
 		pages: [
 			{ label: 'Overview', icon: LayoutDashboardIcon, href: links.overview, route: '/', about: 'Health, activity and progress' },
 			{ label: 'Live events', icon: ActivityIcon, href: () => links.live(), route: '/live', readable: true, about: 'Events as they are stored' },
-			{ label: 'Application map', icon: NetworkIcon, href: links.map, route: '/map', about: 'Commands, streams, projections and reactors' }
+			{ label: 'Application map', icon: NetworkIcon, href: links.map, route: '/map', about: 'Commands, streams, reactors' }
 		]
 	},
 	{
 		label: 'Background work',
 		pages: [
-			{ label: 'Projections', icon: LayersIcon, href: links.projections, route: '/projections', about: 'Read models built from the events' },
 			{ label: 'Reactors', icon: ZapIcon, href: links.reactors, route: '/reactors', about: 'What reacts to the events' },
 			{ label: 'Skipped events', icon: SkipForwardIcon, href: () => links.skipped(), route: '/skipped', about: 'Events given up on' },
 			{ label: 'Scheduled', icon: CalendarClockIcon, href: () => links.scheduled(), route: '/scheduled', about: 'Commands to run later' }
@@ -51,6 +49,6 @@ export const groups: { label: string; pages: Page[] }[] = [
 	},
 	{
 		label: 'Operations',
-		pages: [{ label: 'Requests', icon: InboxIcon, href: () => links.requests(), route: '/requests', about: 'Rebuilds, retries, resumes and skips' }]
+		pages: [{ label: 'Requests', icon: InboxIcon, href: () => links.requests(), route: '/requests', about: 'retries, resumes and skips' }]
 	}
 ];

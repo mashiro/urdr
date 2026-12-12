@@ -2,11 +2,9 @@ package urdr_test
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"connectrpc.com/connect/v2"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr"
@@ -103,7 +101,7 @@ func testStoreWith(t *testing.T, c components, opts ...poolOption) (*pgxpool.Poo
 }
 
 // fixture is an app on a fresh database with the account stream, its
-// commands, and an inline projection of balances.
+// commands.
 type fixture struct {
 	// another opens the database again, as another process would.
 	another  func() store.Store
@@ -139,7 +137,6 @@ func newFixtureWith(t *testing.T, c components, pgOpts []poolOption, opts ...urd
 func newFixtureFor(db *pgxpool.Pool, another func() store.Store, opts ...urdr.Option) *fixture {
 	app := urdr.New(another(), opts...)
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	urdr.On(urdr.NewInline(app, "balances"), accounts, projectBalances)
 	return &fixture{
 		another:  another,
 		db:       db,
@@ -169,33 +166,20 @@ func (f *fixture) readable(t *testing.T, n int) {
 	})
 }
 
-const balancesTable = `CREATE TABLE balances (account_id text PRIMARY KEY, balance bigint NOT NULL)`
-
-func projectBalances(ctx context.Context, tx store.Tx, e urdr.Envelope[*testv1.AccountEvent]) error {
-	var change int64
-	switch e.Event.WhichEvent() {
-	case testv1.AccountEvent_Opened_case:
-	case testv1.AccountEvent_Deposited_case:
-		change = e.Event.GetDeposited().GetAmount()
-	case testv1.AccountEvent_Withdrawn_case:
-		change = -e.Event.GetWithdrawn().GetAmount()
-	case testv1.AccountEvent_MoneyIn_case:
-		change = e.Event.GetMoneyIn().GetCents() / 100
-	}
-	return tx.Exec(ctx, `
-		INSERT INTO balances (account_id, balance) VALUES ($1, $2)
-		ON CONFLICT (account_id) DO UPDATE SET balance = balances.balance + $2`, e.ID, change)
-}
-
-// balance reads an account's balance from the inline projection.
+// balance reads committed state through a fresh stream.
 func (f *fixture) balance(t *testing.T, id string) int64 {
 	t.Helper()
-	var b int64
-	err := f.db.QueryRow(t.Context(), `SELECT balance FROM balances WHERE account_id = $1`, id).Scan(&b)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	return accountBalance(t, f.another(), id)
+}
+
+func accountBalance(t *testing.T, s store.Store, id string) int64 {
+	t.Helper()
+	stream := urdr.NewStream[Account, *testv1.AccountEvent](urdr.New(s), "account")
+	state, _, err := stream.StateAt(t.Context(), id, 0)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return b
+	return state.Balance
 }
 
 // migrate creates urdr's tables, the balances, and the given read-model
@@ -206,7 +190,7 @@ func (f *fixture) migrate(t *testing.T, ddl ...string) {
 	if err := f.app.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range append([]string{balancesTable}, ddl...) {
+	for _, q := range ddl {
 		if _, err := f.db.Exec(ctx, q); err != nil {
 			t.Fatal(err)
 		}

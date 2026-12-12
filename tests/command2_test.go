@@ -50,7 +50,7 @@ func TestACommandOnTwoStreamsAppendsToBothOrNeither(t *testing.T) {
 		res.ID != "a" || res.Token == "" {
 		t.Errorf("result = %+v", res)
 	}
-	// The inline projection saw both sides.
+	// The transaction callback saw both sides.
 	if f.balance(t, "a") != 3 || f.balance(t, "b") != 7 {
 		t.Errorf("balances = %d, %d; want 3, 7", f.balance(t, "a"), f.balance(t, "b"))
 	}

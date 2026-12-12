@@ -1,5 +1,5 @@
 // Package engine is what runs behind urdr's API: executing commands,
-// following events for projections, reactors and subscriptions, running
+// following events for reactors and subscriptions, running
 // scheduled commands, and listening for what changed.
 //
 // It works on stored records and callbacks, never on an application's
@@ -41,15 +41,15 @@ type Engine struct {
 	// forever.
 	Retention time.Duration
 	// Tracer starts the spans of the background work that is the
-	// engine's own (waiting for a projection, running the due scheduled
+	// engine's own (waiting for a reactor, running the due scheduled
 	// commands, backing off, purging); the global provider's unless set
 	// before the engine is used.
 	Tracer trace.Tracer
 
 	// commands runs scheduled commands by message name.
 	commands map[string]func(ctx context.Context, s store.Scheduled) (context.Context, error)
-	// wake announces appended events; advanced, projections that advanced
-	// or stopped; due, new scheduled commands; resumed, stopped projections'
+	// wake announces appended events; advanced, reactors that advanced
+	// or stopped; due, new scheduled commands; resumed, stopped reactors'
 	// failures forgotten; requested, new requests.
 	wake, advanced, due, resumed, requested signal
 	// heads are the shards' heads the process knows; lagged announces that
@@ -60,7 +60,7 @@ type Engine struct {
 	listening atomic.Bool
 	// tails shares reads between the Tails at the same position.
 	tails sharedReads
-	// rounds are the projections' rounds in this process, which Await
+	// rounds are the reactors' rounds in this process, which Await
 	// learns from.
 	rounds   rounds
 	progress progressReads
@@ -193,7 +193,7 @@ func (e *Engine) Resume() {
 	e.resumed.broadcast()
 }
 
-// Resumed returns a channel closed when a stopped projection's failure may
+// Resumed returns a channel closed when a stopped reactor's failure may
 // have been forgotten, or a failure being retried skipped
 // (coord.NoticeResumed).
 func (e *Engine) Resumed() <-chan struct{} {
@@ -206,7 +206,7 @@ func (e *Engine) Requested() <-chan struct{} {
 	return e.requested.wait()
 }
 
-// Advanced wakes whatever waits for projections to advance in this process.
+// Advanced wakes whatever waits for reactors to advance in this process.
 func (e *Engine) Advanced() {
 	e.advanced.broadcast()
 }

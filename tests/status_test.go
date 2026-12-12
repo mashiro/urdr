@@ -19,7 +19,7 @@ func adminClient(t *testing.T, f *fixture) urdrv1connect.AdminServiceClient {
 	return urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
 }
 
-func TestStatusReportsHowFarProjectionsAre(t *testing.T) {
+func TestStatusReportsHowFarReactorsAre(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
@@ -31,7 +31,7 @@ func TestStatusReportsHowFarProjectionsAre(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(s.Projections) != 1 || s.Projections[0].Behind != 3 || s.Projections[0].Lag <= 0 {
+	if len(s.Reactors) != 1 || s.Reactors[0].Behind != 3 || s.Reactors[0].Lag <= 0 {
 		t.Fatalf("status = %+v, want the ledger 3 events behind", s)
 	}
 	if err := f.app.Check(ctx); err != nil {
@@ -39,13 +39,15 @@ func TestStatusReportsHowFarProjectionsAre(t *testing.T) {
 	}
 
 	run(t, f.app)
-	eventually(t, "the projection stops", func() bool { return ledger.Err() != nil })
-	wantCode(t, f.app.Check(ctx), connect.CodeUnavailable)
+	eventually(t, "the observer stops", func() bool { return ledger.Err() != nil })
+	if err := f.app.Check(ctx); err != nil {
+		t.Errorf("retrying reactor blocked commands: %v", err)
+	}
 	s, err = f.app.Status(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := s.Projections[0]; p.Behind != 2 || p.Err == nil {
+	if p := s.Reactors[0]; p.Behind != 2 || p.Err == nil {
 		t.Errorf("progress = %+v, want 2 behind and stopped", p)
 	}
 }
@@ -54,17 +56,17 @@ func TestAdminServiceOperatesTheApplication(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	ledger, u := f.unluckyLedger(t, urdr.WithReset(resetLedger))
+	ledger, u := f.unluckyLedger(t)
 	run(t, f.app)
 	client := adminClient(t, f)
 
 	last := deposits(t, f, 1, 13, 2)
-	eventually(t, "the projection stops", func() bool { return ledger.Err() != nil })
+	eventually(t, "the observer stops", func() bool { return ledger.Err() != nil })
 	status, err := client.GetStatus(ctx, &urdrv1.GetStatusRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := status.GetProjections()[0]; p.GetName() != "ledger" || p.GetError() == "" || p.GetBehind() != 2 {
+	if p := status.GetReactors()[0]; p.GetName() != "ledger" || p.GetError() == "" || p.GetBehind() != 2 {
 		t.Errorf("status = %v", status)
 	}
 
@@ -96,11 +98,6 @@ func TestAdminServiceOperatesTheApplication(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantSucceeded(t, client, retried.GetRequestId())
-	rebuilt, err := client.RebuildProjection(ctx, urdrv1.RebuildProjectionRequest_builder{Name: "ledger"}.Build())
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantSucceeded(t, client, rebuilt.GetRequestId())
 	if err := ledger.Await(ctx, last.Token); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +112,7 @@ func TestAdminServiceOperatesTheApplication(t *testing.T) {
 	if len(page.GetEvents()) != 1 || page.GetEvents()[0].GetEvent().GetVersion() != 2 {
 		t.Errorf("page = %v, want version 2", page)
 	}
-	_, err = client.ResumeProjection(ctx, urdrv1.ResumeProjectionRequest_builder{Name: "nothing"}.Build())
+	_, err = client.ResumeReactor(ctx, urdrv1.ResumeReactorRequest_builder{Name: "nothing"}.Build())
 	wantCode(t, err, connect.CodeNotFound)
 	_, err = client.ReadStream(ctx, urdrv1.ReadStreamRequest_builder{StreamType: "secret"}.Build())
 	wantCode(t, err, connect.CodeNotFound)

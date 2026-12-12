@@ -17,9 +17,9 @@ func TestCommandAppendUsesPostDecisionVersions(t *testing.T) {
 	}
 	var inline []uint64
 	c := Command[int]{Streams: refs, Key: "move"}
-	c.BuildInline = func(_ []store.StreamRef, after []uint64, _ [][]store.NewEvent, _ int) ([]store.UniqueOp, []store.ViewMutation, error) {
+	c.BuildUniques = func(_ []store.StreamRef, after []uint64, _ [][]store.NewEvent) ([]store.UniqueOp, error) {
 		inline = after
-		return nil, nil, nil
+		return nil, nil
 	}
 	before := []uint64{3, 9}
 	a, after, err := c.buildAppend(0, before, [][]store.NewEvent{{{}, {}}, nil}, 1)

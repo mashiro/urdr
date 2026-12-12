@@ -39,13 +39,8 @@ func TestExecuteWithCommitsTheCallersWritesWithTheEvents(t *testing.T) {
 	f.migrate(t, receiptsTable)
 	calls := 0
 	res, err := f.deposit.ExecuteWith(ctx, withID(depositReq("1", 10), "d1"), func(ctx context.Context, tx store.Tx, res urdr.Result[Account]) error {
-		// The inline projections ran first, in the same transaction.
-		var balance int64
-		if err := tx.QueryRow(ctx, `SELECT balance FROM balances WHERE account_id = $1`, res.ID).Scan(&balance); err != nil {
-			return err
-		}
-		if balance != 10 || res.State.Balance != 10 || res.Version != 1 || res.Token == "" {
-			t.Errorf("also saw balance %d and %+v, want the deposit's", balance, res)
+		if res.State.Balance != 10 || res.Version != 1 || res.Token == "" {
+			t.Errorf("also saw %+v, want the deposit's", res)
 		}
 		return receipt(&calls)(ctx, tx, res)
 	})

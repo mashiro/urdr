@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -33,16 +32,10 @@ type Command[S any] struct {
 	Fold         func(ctx context.Context, streams []store.StreamRef, upTo []uint64, fresh bool) (state S, versions []uint64, cached bool, err error)
 	Appended     func(records []store.Record)
 	Decide       func(ctx context.Context, state S) ([][]store.NewEvent, S, error)
-	// BuildInline computes pre-flight UniqueOps and ViewMutations (e.g.
-	// StreamViews and Unique rules) from the decided events and post-command
-	// state S so Store.Append can pipeline them in a single transaction.
-	BuildInline func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent, next S) ([]store.UniqueOp, []store.ViewMutation, error)
+	BuildUniques func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent) ([]store.UniqueOp, error)
 	// Snapshots returns the snapshots to store with the events that take
 	// the streams from the versions before to those after, in state next.
 	Snapshots func(streams []store.StreamRef, before, after []uint64, next S) []store.SnapshotWrite
-	// Inline runs stateful inline projections (raw SQL or View Update) inside
-	// Append's transaction. Nil when there are none.
-	Inline func(ctx context.Context, tx store.Tx, records []store.Record) error
 	// Also runs inside Append's transaction after Inline with the Result.
 	Also         func(ctx context.Context, tx store.Tx, res Result[S]) error
 	TraceContext string
@@ -130,12 +123,9 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 			Streams: c.Streams, Before: versions, Versions: after,
 			State: next, Attempts: attempt, Cached: cached,
 		}
-		inline := c.Inline
+		var inline func(context.Context, store.Tx, []store.Record) error
 		if c.Also != nil {
 			inline = c.withResult(source, res)
-		} else if !slices.ContainsFunc(events, func(es []store.NewEvent) bool { return len(es) > 0 }) {
-			// Without events there is no inline work to hold a transaction open for.
-			inline = nil
 		}
 		flight := e.heads.begin()
 		records, err := e.Store.Append(ctx, a, inline)
@@ -183,7 +173,7 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 }
 
 // buildAppend keeps the expected versions on the writes and uses the
-// resulting versions for views, snapshots and the recorded outcome.
+// resulting versions for snapshots and the recorded outcome.
 func (c *Command[S]) buildAppend(retention time.Duration, versions []uint64, events [][]store.NewEvent, next S) (store.Append, []uint64, error) {
 	a := store.Append{
 		Writes:       make([]store.Write, len(c.Streams)),
@@ -196,13 +186,12 @@ func (c *Command[S]) buildAppend(retention time.Duration, versions []uint64, eve
 		a.Writes[i] = store.Write{Stream: ref, Expected: versions[i], Events: events[i]}
 		after[i] = versions[i] + uint64(len(events[i]))
 	}
-	if c.BuildInline != nil {
-		uniques, views, err := c.BuildInline(c.Streams, after, events, next)
+	if c.BuildUniques != nil {
+		uniques, err := c.BuildUniques(c.Streams, after, events)
 		if err != nil {
 			return store.Append{}, nil, err
 		}
 		a.Uniques = uniques
-		a.Views = views
 	}
 	if c.Snapshots != nil {
 		a.Snapshots = c.Snapshots(c.Streams, versions, after, next)
@@ -218,7 +207,7 @@ func (c *Command[S]) buildAppend(retention time.Duration, versions []uint64, eve
 	return a, after, nil
 }
 
-// withResult runs the caller's transaction callback after inline projections.
+// withResult runs the caller's transaction callback after appending the events.
 // The callback sees a scoped token even before Execute returns.
 func (c *Command[S]) withResult(source string, base Result[S]) func(context.Context, store.Tx, []store.Record) error {
 	return func(ctx context.Context, tx store.Tx, records []store.Record) error {
@@ -226,11 +215,6 @@ func (c *Command[S]) withResult(source string, base Result[S]) func(context.Cont
 		// have their sequences.
 		if len(records) > 0 && records[0].Seq == 0 {
 			return store.ErrUnconfirmed
-		}
-		if c.Inline != nil {
-			if err := c.Inline(ctx, tx, records); err != nil {
-				return err
-			}
 		}
 		res := base
 		res.Token = store.ScopePosition(source, tokenOf(records))

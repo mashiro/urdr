@@ -1,5 +1,5 @@
 <!-- What needs an operator, at the top of the overview: the stopped
-projections and failing reactors, each with its error and a
+failing reactors, each with its error and a
 link to it, or that everything runs. -->
 <script lang="ts">
 	import ArrowRightIcon from '@lucide/svelte/icons/arrow-right';
@@ -16,14 +16,13 @@ link to it, or that everything runs. -->
 
 	let { status }: { status: GetStatusResponse } = $props();
 
-	type Row = { p: Progress; kind: 'projection' | 'reactor' };
+	type Row = { p: Progress; kind: 'reactor' };
 	const rows = $derived<Row[]>([
-		...status.projections.filter((p) => p.stopped || p.error).map((p) => ({ p, kind: 'projection' as const })),
 		...status.reactors.filter((p) => p.error).map((p) => ({ p, kind: 'reactor' as const }))
 	].sort((a, b) => Number(b.p.stopped) - Number(a.p.stopped)));
 	const stopped = $derived(rows.filter((r) => r.p.stopped).length);
-	const all = $derived(status.projections.length + status.reactors.length);
-	const href = (r: Row) => (r.kind === 'projection' ? links.projection(r.p.name) : links.reactor(reactorOf(r.p)));
+	const all = $derived(status.reactors.length);
+	const href = (r: Row) => links.reactor(reactorOf(r.p));
 	const firstLine = (s: string) => s.split('\n')[0];
 </script>
 
@@ -49,12 +48,7 @@ link to it, or that everything runs. -->
 					{rows.length === 1 ? '1 needs attention' : `${rows.length} need attention`}
 				</h2>
 				<p class="text-muted-foreground text-sm">
-					{#if stopped}
-						A stopped projection waits for you: fix the cause and resume it, or skip the event. Its queries read data that is
-						getting older.
-					{:else}
 						They retry by themselves, waiting longer each time; skip the event if it can never succeed.
-					{/if}
 				</p>
 			</div>
 		</div>
@@ -73,7 +67,7 @@ link to it, or that everything runs. -->
 						<Item.Title class="font-mono">
 							{r.p.name}
 							<span class="text-muted-foreground font-sans text-xs font-normal">
-								{r.kind === 'projection' ? 'projection' : 'reactor'} · {r.p.stopped ? 'stopped' : 'retrying'}
+								reactor · {r.p.stopped ? 'stopped' : 'retrying'}
 								{#if r.p.failing}on event <span class="font-mono">{r.p.failing}</span>{/if} · {ago(r.p.since, live.now)} · {count(r.p.behind)} behind
 							</span>
 						</Item.Title>
@@ -98,11 +92,10 @@ link to it, or that everything runs. -->
 			<h2 class="font-semibold">Everything runs</h2>
 			<p class="text-muted-foreground text-sm">
 				{#if all}
-					No background projection or reactor fails. {status.projections.length}
-					{status.projections.length === 1 ? 'projection' : 'projections'} and {status.reactors.length}
+					{status.reactors.length}
 					{status.reactors.length === 1 ? 'reactor' : 'reactors'} follow the events.
 				{:else}
-					The application runs no background projection or reactor.
+					The application runs no reactor.
 				{/if}
 			</p>
 		</div>

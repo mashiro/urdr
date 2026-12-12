@@ -21,7 +21,6 @@
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
-	import * as Tabs from '#lib/components/ui/tabs/index.js';
 	import { activity, windows } from '#lib/activity.svelte.js';
 	import { ago, count } from '#lib/api.js';
 	import { links } from '#lib/links.js';
@@ -33,9 +32,8 @@
 	$effect(() => untrack(() => activity.start()));
 
 	const status = $derived(live.status);
-	const projections = $derived([...(status?.projections ?? [])].sort(byHealth));
 	const reactors = $derived([...(status?.reactors ?? [])].sort(byHealth));
-	const all = $derived([...projections, ...reactors]);
+	const all = $derived(reactors);
 	const running = $derived(all.filter((p) => !p.stopped && !p.error && !p.paused).length);
 	const stopped = $derived(all.some((p) => p.stopped));
 	const skipping = $derived(all.filter((p) => p.skipped > 0));
@@ -50,7 +48,6 @@
 		[RequestKind.PAUSE]: 'Pause',
 		[RequestKind.UNSCHEDULE]: 'Unschedule'
 	};
-	let tab = $state('projections');
 </script>
 
 <PageHeader title="Overview" lead="How the application is doing: what needs you, what it stores, and how far its background work is." />
@@ -76,7 +73,7 @@
 			label="Background work running"
 			icon={LayersIcon}
 			tone={stopped ? 'bad' : running < all.length ? 'warn' : 'ok'}
-			note={all.length ? `of ${all.length} projections and reactors` : 'none runs'}
+			note={all.length ? `of ${all.length} reactors` : 'none runs'}
 		>
 			{count(running)}<span class="text-muted-foreground text-lg font-normal"> / {count(all.length)}</span>
 		</Stat>
@@ -164,37 +161,10 @@
 		</Card.Root>
 	{/if}
 
-	<Tabs.Root bind:value={tab} class="gap-3">
-		<div class="flex flex-wrap items-center justify-between gap-2">
-			<Tabs.List>
-				<Tabs.Trigger value="projections">
-					<LayersIcon />Background projections
-					<Badge variant="secondary" class="ms-1 h-5 px-1.5 tabular-nums">{projections.length}</Badge>
-					{#if projections.some((p) => p.stopped || p.error)}
-						<span class={cn('size-2 rounded-full', projections.some((p) => p.stopped) ? 'bg-destructive' : 'bg-warning')}></span>
-					{/if}
-				</Tabs.Trigger>
-				<Tabs.Trigger value="reactors">
-					<ZapIcon />Reactors
-					<Badge variant="secondary" class="ms-1 h-5 px-1.5 tabular-nums">{reactors.length}</Badge>
-					{#if reactors.some((p) => p.error)}<span class="bg-warning size-2 rounded-full"></span>{/if}
-				</Tabs.Trigger>
-			</Tabs.List>
-			<span class="text-muted-foreground text-sm">Stopped and failing come first.</span>
-		</div>
-		<Tabs.Content value="projections">
-			{#if projections.length}
-				<ProgressTable rows={projections} href={(p) => links.projection(p.name)} />
-			{:else}
-				<Empty>The application runs no background projection.</Empty>
-			{/if}
-		</Tabs.Content>
-		<Tabs.Content value="reactors">
-			{#if reactors.length}
-				<ProgressTable rows={reactors} href={(p) => links.reactor(reactorOf(p))} />
-			{:else}
-				<Empty>The application runs no reactor.</Empty>
-			{/if}
-		</Tabs.Content>
-	</Tabs.Root>
+	<h2 class="font-semibold">Reactors</h2>
+	{#if reactors.length}
+		<ProgressTable rows={reactors} href={(p) => links.reactor(reactorOf(p))} />
+	{:else}
+		<Empty>The application runs no reactor.</Empty>
+	{/if}
 {/if}

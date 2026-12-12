@@ -26,13 +26,10 @@ const (
 	maxRetry = time.Minute
 )
 
-// ApplyError is a projection, view, or reactor failing on the event at Index
-// in its shard batch.
+// ApplyError identifies the event blocking reactor progress.
 type ApplyError struct {
-	Index int
-	Run   int
-	Key   store.EventKey
-	Err   error
+	Key store.EventKey
+	Err error
 }
 
 func (e ApplyError) Error() string { return e.Err.Error() }
@@ -55,286 +52,6 @@ func ShardGroups(total, n int) [][]int16 {
 		groups[g] = append(groups[g], int16(sh))
 	}
 	return groups
-}
-
-// Project runs a sharded background projection or view across workers shard
-// groups until ctx ends. Each shard group claims a distributed lease and
-// processes only shards where urdr_shards.seq > urdr_followers.seq.
-func (e *Engine) Project(ctx context.Context, name string, workers int, versioned bool,
-	apply store.AdvanceFunc, stop, setErr func(store.EventKey, error), onCaughtUp func(context.Context)) {
-	groups := ShardGroups(e.Store.Shards(), workers)
-	batches := &projectBatches{apply: apply, advance: func(ctx context.Context, shards []int16, apply store.AdvanceFunc) (int, bool, error) {
-		return e.advanceShards(ctx, name, shards, BatchSize, versioned, apply)
-	}}
-	members, leave := e.joinWorkers(ctx, "urdr:proj:"+name, len(groups))
-	defer leave()
-	var wg sync.WaitGroup
-	for gi, group := range groups {
-		leaseName := fmt.Sprintf("urdr:proj:%s:g%d", name, gi)
-		wg.Go(func() {
-			e.runProjectGroup(ctx, members, gi, name, leaseName, group, versioned, apply, batches, stop, setErr, onCaughtUp)
-		})
-	}
-	wg.Wait()
-	batches.wg.Wait()
-}
-
-func (e *Engine) runProjectGroup(ctx context.Context, members *membership, group int, name, leaseName string, shards []int16,
-	versioned bool, apply store.AdvanceFunc, batches *projectBatches, stop, setErr func(store.EventKey, error), onCaughtUp func(context.Context)) {
-	stoppedShards := map[int16]bool{}
-	backoffs := map[int16]time.Duration{}
-	clearStopped := func(ctx context.Context) {
-		if len(stoppedShards) == 0 {
-			return
-		}
-		fs, err := e.Store.Failures(ctx)
-		if err != nil {
-			return
-		}
-		stillStopped := map[int16]bool{}
-		for _, f := range fs {
-			if f.Name == name && f.Stopped {
-				stillStopped[f.Key.Shard] = true
-			}
-		}
-		for sh := range stoppedShards {
-			if !stillStopped[sh] {
-				delete(stoppedShards, sh)
-				setErr(store.EventKey{Shard: sh}, nil)
-			}
-		}
-	}
-
-	for ctx.Err() == nil {
-		if len(stoppedShards) > 0 {
-			members.disable(group, true)
-			resumed := e.resumed.wait()
-			clearStopped(ctx)
-			if len(stoppedShards) > 0 {
-				w := waiter{e: e}
-				if !w.resume(ctx, resumed) {
-					return
-				}
-				continue
-			}
-		}
-		members.disable(group, false)
-		delay := e.withGroupLease(ctx, members, group, leaseName, func(owned context.Context) time.Duration {
-			return e.projectLoop(owned, name, shards, versioned, apply, batches, stop, setErr, onCaughtUp, stoppedShards, backoffs, clearStopped)
-		})
-		if delay > 0 && !Sleep(ctx, delay) {
-			return
-		}
-	}
-}
-
-func (e *Engine) projectLoop(ctx context.Context, name string, shards []int16, versioned bool,
-	apply store.AdvanceFunc, batches *projectBatches, stop, setErr func(store.EventKey, error), onCaughtUp func(context.Context),
-	stoppedShards map[int16]bool, backoffs map[int16]time.Duration, clearStopped func(context.Context)) time.Duration {
-	w := waiter{e: e}
-	lag := newLag(e, name, shards)
-	for ctx.Err() == nil {
-		woken, _ := e.lagged.waitGen()
-		resumedNow, resumeGen := e.resumed.waitGen()
-		resumed := resumedNow.done
-
-		// Clear locally-stopped flags if resumed externally.
-		clearStopped(ctx)
-
-		behind, err := lag.behind(ctx, resumeGen)
-		if err != nil {
-			if ctx.Err() != nil {
-				return 0
-			}
-			slog.WarnContext(ctx, "urdr: checking behind shards failed; retrying", "projection", name, "err", err)
-			return retryDelay
-		}
-
-		didWork := false
-		hadMore := false
-		newlyStopped := false
-		// Coalesce independent shards before falling back to per-shard error
-		// isolation. A failed group transaction leaves every checkpoint untouched.
-		behind = slices.DeleteFunc(behind, func(sh int16) bool { return stoppedShards[sh] })
-		var batchFailure *ApplyError
-		if len(behind) > 0 {
-			// Only a local comparison can be repeated without a database
-			// read. Never add a stopped shard back to a filtered group.
-			var refresh func() []int16
-			if lag.fast && len(stoppedShards) == 0 {
-				refresh = lag.refresh
-			}
-			result := batches.submit(ctx, behind, refresh)
-			behind = result.shards
-			if ctx.Err() != nil {
-				return 0
-			}
-			if result.err == nil {
-				for _, sh := range behind {
-					delete(backoffs, sh)
-					setErr(store.EventKey{Shard: sh}, nil)
-					if !result.more {
-						lag.caught(sh)
-					}
-				}
-				didWork = result.n > 0
-				hadMore = result.more
-				behind = nil
-			} else {
-				var failure ApplyError
-				if errors.As(result.err, &failure) && failure.Run <= 1 {
-					batchFailure = &failure
-				}
-			}
-		}
-		for _, sh := range behind {
-			if ctx.Err() != nil {
-				return 0
-			}
-			if stoppedShards[sh] {
-				continue
-			}
-			var n int
-			var err error
-			if batchFailure != nil && batchFailure.Key.Shard == sh {
-				err = *batchFailure
-			} else {
-				n, err = e.advanceShard(ctx, name, sh, BatchSize, versioned, apply)
-			}
-			if ctx.Err() != nil {
-				return 0
-			}
-			if err == nil {
-				delete(backoffs, sh)
-				setErr(store.EventKey{Shard: sh}, nil)
-				if n > 0 {
-					didWork = true
-				}
-				if n == BatchSize {
-					hadMore = true
-				} else {
-					lag.caught(sh)
-				}
-				continue
-			}
-			var ae ApplyError
-			if !errors.As(err, &ae) {
-				slog.WarnContext(ctx, "urdr: advancing shard failed; retrying", "projection", name, "shard", sh, "err", err)
-				// Release the lease before retrying so a newer process (e.g.
-				// after a schema version bump) can acquire it immediately.
-				return retryDelay
-			}
-			// Apply events before the failing event in this shard batch.
-			if ae.Index > 0 {
-				if _, berr := e.advanceShard(ctx, name, sh, ae.Index, versioned, apply); berr != nil && ctx.Err() == nil && !e.Store.IsTransient(berr) {
-					slog.WarnContext(ctx, "urdr: applying events before failing one failed", "projection", name, "shard", sh, "err", berr)
-				}
-			}
-			retried := func(ae ApplyError) bool {
-				return e.Store.IsTransient(ae.Err) || connect.CodeOf(ae.Err) == connect.CodeUnavailable
-			}
-			if ae.Run > 1 && !retried(ae) {
-				one, found := ApplyError{}, false
-				for range ae.Run {
-					_, oerr := e.advanceShard(ctx, name, sh, 1, versioned, apply)
-					if ctx.Err() != nil {
-						return 0
-					}
-					if found = errors.As(oerr, &one); found {
-						break
-					}
-					if oerr != nil {
-						break
-					}
-				}
-				if !found {
-					didWork = true
-					continue
-				}
-				ae = one
-			}
-			if retried(ae) {
-				setErr(ae.Key, ae.Err)
-				bo := min(max(backoffs[sh]*2, minRetry), maxRetry)
-				backoffs[sh] = bo
-				slog.WarnContext(ctx, "urdr: projection shard failed temporarily; retrying", "projection", name, "shard", sh, "in", bo, "err", ae.Err)
-				if !e.backOff(ctx, name, tracing.KindProjection, ae.Key, bo, nil, nil) {
-					return 0
-				}
-				didWork = true
-				continue
-			}
-			slog.ErrorContext(ctx, "urdr: projection shard stopped on event", "projection", name, "shard", sh, "key", ae.Key, "err", ae.Err)
-			stop(ae.Key, ae.Err)
-			stoppedShards[sh] = true
-			newlyStopped = true
-			e.advanced.broadcast()
-		}
-
-		if onCaughtUp != nil && !hadMore && len(stoppedShards) == 0 {
-			onCaughtUp(ctx)
-		}
-		if newlyStopped {
-			// Release the lease so another process (e.g. a fixed deploy) can
-			// take over immediately while this process waits for resume.
-			return 0
-		}
-		if hadMore || didWork {
-			continue
-		}
-		if !w.waitAny(ctx, woken.done, resumed) {
-			return 0
-		}
-	}
-	return 0
-}
-
-// advanceShards tracks each shard's local completion only after the entire
-// transaction commits. Retried and failed attempts never satisfy Await.
-func (e *Engine) advanceShards(ctx context.Context, name string, shards []int16, limit int, versioned bool, apply store.AdvanceFunc) (int, bool, error) {
-	var rounds []*round
-	recorded := false
-	end := func(ok bool) {
-		for _, r := range rounds {
-			r.end(ok)
-		}
-		rounds = nil
-	}
-	defer func() { end(recorded) }()
-	n, more, err := e.Store.AdvanceShards(ctx, name, shards, limit, versioned, func(ctx context.Context, tx store.Tx, records []store.Record, v *store.ProjectionVersion) error {
-		end(false)
-		for start := 0; start < len(records); {
-			stop := start + 1
-			for stop < len(records) && records[stop].Shard == records[start].Shard {
-				stop++
-			}
-			rounds = append(rounds, e.rounds.begin(roundKey{name: name, shard: records[start].Shard}, records[start:stop]))
-			start = stop
-		}
-		return apply(ctx, tx, records, v)
-	})
-	recorded = err == nil && n > 0
-	return n, more, err
-}
-
-func (e *Engine) advanceShard(ctx context.Context, name string, shard int16, limit int, versioned bool, apply store.AdvanceFunc) (int, error) {
-	rk := roundKey{name: name, shard: shard}
-	var r *round
-	recorded := false
-	defer func() {
-		if r != nil {
-			r.end(recorded)
-		}
-	}()
-	n, err := e.Store.AdvanceShard(ctx, name, shard, limit, versioned, func(ctx context.Context, tx store.Tx, records []store.Record, version *store.ProjectionVersion) error {
-		if r != nil {
-			r.end(false)
-		}
-		r = e.rounds.begin(rk, records)
-		return apply(ctx, tx, records, version)
-	})
-	recorded = err == nil && n > 0
-	return n, err
 }
 
 type roundKey struct {
@@ -440,10 +157,14 @@ func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, 
 	// A round for events of the process's own after it needs no read.
 	pos := map[int16]uint64{}
 	var last uint64
+	var pending *round
 	handle := react
 	react = func(ctx context.Context, records []store.Record, steps []store.Step) (int, func(context.Context, store.Writer) error, error) {
 		if len(records) > 0 {
 			last = records[len(records)-1].Seq
+			if pending == nil {
+				pending = e.rounds.begin(roundKey{name: reactor, shard: records[0].Shard}, records)
+			}
 		}
 		return handle(ctx, records, steps)
 	}
@@ -526,6 +247,10 @@ func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, 
 			} else {
 				n, done, paused, err = e.Store.ReactShard(ctx, reactor, sh, limit, react)
 			}
+			if pending != nil {
+				pending.end(err == nil && !paused && done == n)
+				pending = nil
+			}
 			if ctx.Err() != nil {
 				return
 			}
@@ -565,7 +290,7 @@ func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, 
 			bo := min(max(backoffs[sh]*2, minRetry), maxRetry)
 			backoffs[sh] = bo
 			slog.WarnContext(ctx, "urdr: a reaction failed; retrying", "reactor", reactor, "shard", sh, "in", bo, "err", ae.Err)
-			if !e.backOff(ctx, reactor, tracing.KindReactor, ae.Key, bo, noticed, func(ctx context.Context) bool {
+			if !e.backOff(ctx, reactor, ae.Key, bo, noticed, func(ctx context.Context) bool {
 				names, err := e.Store.Paused(ctx)
 				return err == nil && slices.Contains(names, reactor)
 			}) {
@@ -593,9 +318,9 @@ func (e *Engine) reactLoop(ctx context.Context, reactor string, shards []int16, 
 	}
 }
 
-func (e *Engine) backOff(ctx context.Context, name string, kind tracing.Kind, key store.EventKey, d time.Duration,
+func (e *Engine) backOff(ctx context.Context, name string, key store.EventKey, d time.Duration,
 	noticed <-chan struct{}, paused func(context.Context) bool) bool {
-	spanName, opts := tracing.Named("urdr.backoff", kind, name, true)
+	spanName, opts := tracing.Named("urdr.backoff", name, true)
 	ctx, span := e.Tracer.Start(ctx, spanName, opts...)
 	defer span.End()
 	if span.IsRecording() {
@@ -627,10 +352,10 @@ func (e *Engine) backOff(ctx context.Context, name string, kind tracing.Kind, ke
 	}
 }
 
-// Await waits until the named projection/view has passed every (shard, seq)
-// encoded in token. Returns stopped's error if any shard stopped, or
+// Await waits until the named reactor has passed every (shard, seq)
+// encoded in token. Returns
 // store.ErrUnknownPosition if token references a seq beyond its shard head.
-func (e *Engine) Await(ctx context.Context, name string, token string, stopped func() error) (err error) {
+func (e *Engine) Await(ctx context.Context, name string, token string) (err error) {
 	local, err := e.LocalToken(ctx, token)
 	if err != nil {
 		return err
@@ -650,7 +375,7 @@ func (e *Engine) Await(ctx context.Context, name string, token string, stopped f
 		}
 	}
 
-	spanName, opts := tracing.Named("urdr.await", tracing.KindProjection, name, false)
+	spanName, opts := tracing.Named("urdr.await", name, false)
 	ctx, span := e.Tracer.Start(ctx, spanName, opts...)
 	polls, here := 0, false
 	defer func() {
@@ -666,9 +391,6 @@ func (e *Engine) Await(ctx context.Context, name string, token string, stopped f
 	w := waiter{e: e}
 	for {
 		woken, _ := e.advanced.waitGen()
-		if err := stopped(); err != nil {
-			return err
-		}
 		// Fast local shortcut when a single-shard round in this process
 		// already read and committed past the requested key.
 		if len(keys) == 1 {

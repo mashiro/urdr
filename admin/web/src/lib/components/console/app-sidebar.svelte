@@ -14,12 +14,9 @@ beside each page. -->
 
 	const badges = $derived.by((): Record<string, Badge | undefined> => {
 		const s = live.status;
-		const projections = s?.projections ?? [];
 		const reactors = s?.reactors ?? [];
-		const skipped = [...projections, ...reactors].reduce((n, p) => n + p.skipped, 0);
-		const failing = projections.filter((p) => p.stopped || p.error).length;
+		const skipped = reactors.reduce((n, p) => n + p.skipped, 0);
 		return {
-			'/projections': failing ? { n: failing, tone: projections.some((p) => p.stopped) ? 'bad' : 'warn' } : undefined,
 			'/reactors': reactors.some((p) => p.error) ? { n: reactors.filter((p) => p.error).length, tone: 'warn' } : undefined,
 			'/skipped': skipped ? { n: skipped, tone: 'plain' } : undefined,
 			'/scheduled': s?.overdue ? { n: s.overdue, tone: 'warn' } : undefined,
@@ -31,7 +28,7 @@ beside each page. -->
 	const healthText = {
 		ok: 'Everything runs',
 		warn: 'Something retries or is overdue',
-		bad: 'A projection stopped',
+		bad: 'A worker stopped',
 		unknown: 'Reading the status',
 		down: 'AdminService does not answer'
 	};

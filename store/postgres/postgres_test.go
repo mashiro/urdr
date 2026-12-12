@@ -121,8 +121,8 @@ func TestAppendLoadSnapshotDelete(t *testing.T) {
 		t.Fatalf("Delete while behind = %v, want ErrBehind", err)
 	}
 	// Advance p1 past ref's shard, then Delete succeeds.
-	n, err := s.AdvanceShard(ctx, "p1", recs[0].Shard, 10, false, func(ctx context.Context, tx store.Tx, rs []store.Record, _ *store.ProjectionVersion) error {
-		return nil
+	_, n, _, err := s.ReactShard(ctx, "p1", recs[0].Shard, 10, func(_ context.Context, rs []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
+		return len(rs), nil, nil
 	})
 	if err != nil || n != 3 {
 		t.Fatalf("AdvanceShard = %d, %v", n, err)
@@ -198,86 +198,6 @@ func TestTwoStreamsCommandDedupAndUniques(t *testing.T) {
 	}, nil)
 	if !s.IsUniqueViolation(err) {
 		t.Fatalf("want unique violation, got %v", err)
-	}
-}
-
-func TestViewsIndexesAndKeysetPagination(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	s := postgrestest.Open(t, postgres.WithShards(4))
-
-	spec := store.ViewSpec{
-		Name:    "cart_summaries",
-		Version: 1,
-		Indexes: []store.ViewIndex{{Name: "items", Kind: store.IndexInt64}},
-	}
-	if _, err := s.EnsureViews(ctx, []store.ViewSpec{spec}); err != nil {
-		t.Fatalf("EnsureViews: %v", err)
-	}
-
-	ref := store.StreamRef{Type: "cart", ID: "c1"}
-	_, err := s.Append(ctx, store.Append{
-		Writes: []store.Write{{Stream: ref, Expected: 0, Events: []store.NewEvent{{Case: "created", Data: []byte("1")}}}},
-		Views: []store.ViewMutation{{
-			View:    "cart_summaries",
-			Version: 1,
-			Indexes: spec.Indexes,
-			Upserts: []store.ViewRow{
-				{Key: "c1", Data: []byte("d1"), Indexes: map[string]any{"items": int64(5)}},
-				{Key: "c2", Data: []byte("d2"), Indexes: map[string]any{"items": int64(12)}},
-				{Key: "c3", Data: []byte("d3"), Indexes: map[string]any{"items": int64(5)}},
-			},
-		}},
-	}, nil)
-	if err != nil {
-		t.Fatalf("Append with views: %v", err)
-	}
-
-	data, ok, err := s.GetView(ctx, "cart_summaries", 0, "c2")
-	if err != nil || !ok || string(data) != "d2" {
-		t.Fatalf("GetView = %q, %v, %v", data, ok, err)
-	}
-
-	// Query by secondary index DESC with keyset pagination (page size 2).
-	p1, err := s.ListView(ctx, store.ViewQuery{
-		View:      "cart_summaries",
-		Index:     "items",
-		IndexKind: store.IndexInt64,
-		Desc:      true,
-		Limit:     2,
-	})
-	if err != nil || len(p1) != 2 || p1[0].Key != "c2" || p1[1].Key != "c3" {
-		t.Fatalf("ListView page 1 = %+v, %v", p1, err)
-	}
-	p2, err := s.ListView(ctx, store.ViewQuery{
-		View:      "cart_summaries",
-		Index:     "items",
-		IndexKind: store.IndexInt64,
-		Desc:      true,
-		HasAfter:  true,
-		AfterKey:  p1[1].Key,
-		AfterVal:  p1[1].Indexes["items"],
-		Limit:     2,
-	})
-	if err != nil || len(p2) != 1 || p2[0].Key != "c1" {
-		t.Fatalf("ListView page 2 = %+v, %v", p2, err)
-	}
-
-	// Blue-green version activation.
-	spec2 := store.ViewSpec{Name: "cart_summaries", Version: 2, Indexes: spec.Indexes}
-	if _, err := s.EnsureViews(ctx, []store.ViewSpec{spec2}); err != nil {
-		t.Fatalf("EnsureViews v2: %v", err)
-	}
-	v, ok, err := s.ActiveViewVersion(ctx, "cart_summaries")
-	if err != nil || !ok || v != 1 {
-		t.Fatalf("ActiveViewVersion = %d, %v, %v", v, ok, err)
-	}
-	if err := s.ActivateView(ctx, "cart_summaries", 2); err != nil {
-		t.Fatalf("ActivateView: %v", err)
-	}
-	v, ok, err = s.ActiveViewVersion(ctx, "cart_summaries")
-	if err != nil || !ok || v != 2 {
-		t.Fatalf("ActiveViewVersion after flip = %d, %v, %v", v, ok, err)
 	}
 }
 

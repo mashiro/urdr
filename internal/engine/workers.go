@@ -20,17 +20,16 @@ const workerTTL = 5 * time.Second
 // membership places leases; it never replaces their exclusion or SQL checks.
 // A stopped group is withdrawn so a healthy rolling deployment can take over.
 type membership struct {
-	mu       sync.Mutex
-	id       string
-	groups   int
-	owners   map[int]string
-	disabled map[int]bool
-	changed  chan struct{}
-	refresh  chan struct{}
+	mu     sync.Mutex
+	id     string
+	groups int
+	owners map[int]string
+
+	changed chan struct{}
 }
 
 func newMembershipState(id string, groups int) *membership {
-	return &membership{id: id, groups: groups, disabled: map[int]bool{}, changed: make(chan struct{}), refresh: make(chan struct{}, 1)}
+	return &membership{id: id, groups: groups, changed: make(chan struct{})}
 }
 
 func assignWorkers(scope string, groups int, members []store.Worker) map[int]string {
@@ -114,34 +113,11 @@ func (m *membership) claim(ctx context.Context, group int) (context.Context, con
 	return nil, nil, false
 }
 
-func (m *membership) disable(group int, disabled bool) {
-	m.mu.Lock()
-	old := m.disabled[group]
-	if disabled {
-		m.disabled[group] = true
-	} else {
-		delete(m.disabled, group)
-	}
-	m.mu.Unlock()
-	if old != disabled {
-		select {
-		case m.refresh <- struct{}{}:
-		default:
-		}
-	}
-}
-
 func (e *Engine) joinWorkers(ctx context.Context, scope string, groups int) (*membership, func()) {
 	m := newMembershipState(rand.Text(), groups)
 	scope += "/groups:" + strconv.Itoa(groups)
 	heartbeat := func() {
-		m.mu.Lock()
 		w := store.Worker{ID: m.id}
-		for g := range m.disabled {
-			w.Disabled = append(w.Disabled, g)
-		}
-		m.mu.Unlock()
-		slices.Sort(w.Disabled)
 		hctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		members, err := e.Store.HeartbeatWorker(hctx, scope, w, workerTTL)
 		cancel()
@@ -164,8 +140,6 @@ func (e *Engine) joinWorkers(ctx context.Context, scope string, groups int) (*me
 			case <-hctx.Done():
 				return
 			case <-ticker.C:
-				heartbeat()
-			case <-m.refresh:
 				heartbeat()
 			}
 		}

@@ -27,7 +27,7 @@ import (
 
 // RecordEvery is how often a running process records again what its App
 // registered, and ForgetAfter how far behind the latest recording a
-// stream type, projection or reactor falls before a console reading the
+// stream type, reactor falls before a console reading the
 // database alone takes it as gone: no process runs it any more.
 const (
 	RecordEvery = 10 * time.Minute
@@ -40,11 +40,6 @@ type App interface {
 	Application(ctx context.Context) (*urdrv1.Application, error)
 	// Events returns what reads the events, as the application is now.
 	Events(ctx context.Context) (Events, error)
-	// Resume restarts the background projection after it stopped on an
-	// event, and SkipFailed gives up on the event it fails on (at the
-	// position, or any when it is 0), as urdr.Background's do.
-	Resume(ctx context.Context, projection string) error
-	SkipFailed(ctx context.Context, projection string, key store.EventKey) error
 	// Pause makes the reactor begin no more reactions until ResumeReactor
 	// makes it go on, as urdr.Reactor's Pause and Resume do.
 	Pause(ctx context.Context, reactor string) error
@@ -111,24 +106,17 @@ func (s *Service) GetStatus(ctx context.Context, _ *urdrv1.GetStatusRequest) (*u
 	if err != nil {
 		return nil, err
 	}
-	var projections []string
-	for _, p := range app.GetProjections() {
-		if p.GetBackground() {
-			projections = append(projections, p.GetName())
-		}
-	}
 	var reactors []string
 	for _, r := range app.GetReactors() {
 		reactors = append(reactors, r.GetName())
 	}
-	st, err := ReadStatus(ctx, s.store, projections, reactors)
+	st, err := ReadStatus(ctx, s.store, reactors)
 	if err != nil {
 		return nil, err
 	}
 	return urdrv1.GetStatusResponse_builder{
-		Projections: progressMessages(st.Projections),
-		Reactors:    progressMessages(st.Reactors),
-		Overdue:     uint32(st.Overdue),
+		Reactors: progressMessages(st.Reactors),
+		Overdue:  uint32(st.Overdue),
 	}.Build(), nil
 }
 
@@ -199,38 +187,6 @@ func progressMessages(ps []Progress) []*urdrv1.Progress {
 	return out
 }
 
-// RebuildProjection implements urdrv1connect.AdminServiceHandler.
-func (s *Service) RebuildProjection(ctx context.Context, req *urdrv1.RebuildProjectionRequest) (*urdrv1.RebuildProjectionResponse, error) {
-	app, err := s.app.Application(ctx)
-	if err != nil {
-		return nil, err
-	}
-	name := req.GetName()
-	i := slices.IndexFunc(app.GetProjections(), func(p *urdrv1.Projection) bool { return p.GetName() == name })
-	if i < 0 {
-		return nil, connect.Errorf(connect.CodeNotFound, "no projection is named %q", name)
-	}
-	if !app.GetProjections()[i].GetRebuildable() {
-		return nil, connect.Errorf(connect.CodeFailedPrecondition, "projection %s has no WithSchema or WithReset to rebuild with", name)
-	}
-	id, err := s.request(ctx, store.Request{Kind: store.RequestRebuild, Name: name})
-	if err != nil {
-		return nil, err
-	}
-	return urdrv1.RebuildProjectionResponse_builder{RequestId: id}.Build(), nil
-}
-
-// ResumeProjection implements urdrv1connect.AdminServiceHandler.
-func (s *Service) ResumeProjection(ctx context.Context, req *urdrv1.ResumeProjectionRequest) (*urdrv1.ResumeProjectionResponse, error) {
-	if err := s.background(ctx, req.GetName()); err != nil {
-		return nil, err
-	}
-	return &urdrv1.ResumeProjectionResponse{}, s.app.Resume(ctx, req.GetName())
-}
-
-// SkipFailedEvent implements urdrv1connect.AdminServiceHandler: for a
-// background projection through the App, and for a reactor partition on
-// the store, which needs none of the application's code.
 func (s *Service) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFailedEventRequest) (*urdrv1.SkipFailedEventResponse, error) {
 	app, err := s.app.Application(ctx)
 	if err != nil {
@@ -256,13 +212,7 @@ func (s *Service) SkipFailedEvent(ctx context.Context, req *urdrv1.SkipFailedEve
 		}
 		return &urdrv1.SkipFailedEventResponse{}, nil
 	}
-	if err := s.background(ctx, name); err != nil {
-		if connect.CodeOf(err) != connect.CodeNotFound {
-			return nil, err
-		}
-		return nil, connect.Errorf(connect.CodeNotFound, "no background projection or reactor is named %q", name)
-	}
-	return &urdrv1.SkipFailedEventResponse{}, s.app.SkipFailed(ctx, name, key)
+	return nil, connect.Errorf(connect.CodeNotFound, "no reactor is named %q", name)
 }
 
 // PauseReactor implements urdrv1connect.AdminServiceHandler.
@@ -314,18 +264,6 @@ func (s *Service) RetrySkippedEvent(ctx context.Context, req *urdrv1.RetrySkippe
 	return urdrv1.RetrySkippedEventResponse_builder{RequestId: id}.Build(), nil
 }
 
-// background checks that the application has the background projection.
-func (s *Service) background(ctx context.Context, name string) error {
-	app, err := s.app.Application(ctx)
-	if err != nil {
-		return err
-	}
-	if !slices.ContainsFunc(app.GetProjections(), func(p *urdrv1.Projection) bool { return p.GetBackground() && p.GetName() == name }) {
-		return connect.Errorf(connect.CodeNotFound, "no background projection is named %q", name)
-	}
-	return nil
-}
-
 // reactor checks that the application has the reactor.
 func (s *Service) reactor(ctx context.Context, name string) error {
 	app, err := s.app.Application(ctx)
@@ -352,19 +290,10 @@ func PauseError(err error, name string) error {
 	return engine.Failure(err)
 }
 
-// skipped returns what the background projection or reactor gave up on.
+// skipped returns what the reactor gave up on.
 func (s *Service) skipped(ctx context.Context, name string) ([]store.Skipped, error) {
-	app, err := s.app.Application(ctx)
-	if err != nil {
+	if err := s.reactor(ctx, name); err != nil {
 		return nil, err
-	}
-	if !slices.ContainsFunc(app.GetReactors(), func(r *urdrv1.Reactor) bool { return r.GetName() == name }) {
-		if err := s.background(ctx, name); err != nil {
-			if connect.CodeOf(err) != connect.CodeNotFound {
-				return nil, err
-			}
-			return nil, connect.Errorf(connect.CodeNotFound, "no background projection or reactor is named %q", name)
-		}
 	}
 	skipped, err := s.store.Skipped(ctx, name)
 	if err != nil {
@@ -784,13 +713,13 @@ func notReadable(streamType string) error {
 	return connect.Errorf(connect.CodeNotFound, "no stream type %q can be read", streamType)
 }
 
-// Status summarizes background views, projections, reactors, and schedules.
+// Status summarizes reactors, and schedules.
 type Status struct {
-	Projections, Reactors []Progress
-	Overdue               int
+	Reactors []Progress
+	Overdue  int
 }
 
-// Progress summarizes one background view, projection, or reactor across all shards.
+// Progress summarizes one reactor across all shards.
 type Progress struct {
 	Name        string
 	TotalEvents uint64
@@ -802,7 +731,7 @@ type Progress struct {
 }
 
 // ReadStatus reads aggregate follower status across all shards from store s.
-func ReadStatus(ctx context.Context, s store.Store, projections, reactors []string) (Status, error) {
+func ReadStatus(ctx context.Context, s store.Store, reactors []string) (Status, error) {
 	var out Status
 	before, err := s.Overdue(ctx)
 	if err != nil {
@@ -817,13 +746,6 @@ func ReadStatus(ctx context.Context, s store.Store, projections, reactors []stri
 		if _, ok := failures[f.Name]; !ok || f.Stopped {
 			failures[f.Name] = f
 		}
-	}
-	for _, name := range projections {
-		p, err := progress(ctx, s, name, failures[name])
-		if err != nil {
-			return Status{}, err
-		}
-		out.Projections = append(out.Projections, p)
 	}
 	var paused []string
 	if len(reactors) > 0 {

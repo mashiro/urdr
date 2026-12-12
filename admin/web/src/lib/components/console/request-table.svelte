@@ -28,12 +28,7 @@
 		}
 	}
 
-	// runner is what runs the request: any process running the application
-	// rebuilds an inline projection.
-	const runner = (r: Request) =>
-		r.kind === RequestKind.REBUILD && live.app?.projections.some((p) => p.name === r.name && !p.background)
-			? 'a process running the application'
-			: `a process running ${r.name}`;
+	const runner = (r: Request) => `a process running ${r.name}`;
 	const pendingFor = (r: Request) => (r.requestedAt ? live.now - Number(r.requestedAt.seconds) * 1000 : 0);
 </script>
 

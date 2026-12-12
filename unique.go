@@ -11,7 +11,7 @@ import (
 
 // Unique enforces cross-stream uniqueness for a namespace (e.g. "user_email",
 // "org_slug") atomically inside command transactions, without requiring a
-// hand-written inline projection table. Duplicate claims return
+// separate table of claims. Duplicate claims return
 // connect.CodeAlreadyExists.
 type Unique struct {
 	app       *App

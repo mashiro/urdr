@@ -5,17 +5,8 @@ import (
 	"slices"
 )
 
-// lag finds the shards a follower, a reactor or a background projection, is
-// behind on. It reads the follower's positions when the follower takes its
-// shards, and after that compares the heads the process knows with the head
-// each shard had when the follower was last found to have nothing left on
-// it. It reads the positions again when the heads may be behind: after a
-// notice found no heads seen, while the process is not listening, and after
-// a failure was forgotten, a reactor paused or resumed, an event skipped or
-// a projection reset. A pause is why a reactor must: one that falls between
-// the two reads of a round leaves the round without events and without an
-// error, and the shard would count as caught up at a head whose events the
-// reactor never read.
+// lag compares local heads with each shard's last caught-up position.
+// Refresh from the store after missed notices, pauses, resumes or skips.
 type lag struct {
 	e      *Engine
 	name   string
@@ -71,13 +62,6 @@ func (l *lag) behind(ctx context.Context, resumeGen uint64) ([]int16, error) {
 // shard.
 func (l *lag) caught(shard int16) {
 	l.caughtUp[shard] = max(l.caughtUp[shard], l.at[shard])
-}
-
-// refresh takes a newer snapshot of the local heads for a queued group.
-// Heads only grow, so this keeps every shard the group already submitted.
-func (l *lag) refresh() []int16 {
-	l.at, _ = l.e.heads.at(l.shards)
-	return l.localBehind()
 }
 
 func (l *lag) localBehind() []int16 {

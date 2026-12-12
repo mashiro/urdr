@@ -98,7 +98,6 @@ func newFaultyFixture(t *testing.T) (*fixture, *faultyStore) {
 	fs := &faultyStore{Store: f.another()}
 	app := urdr.New(fs)
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
-	urdr.On(urdr.NewInline(app, "balances"), accounts, projectBalances)
 	f.app, f.accounts = app, accounts
 	f.deposit = urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
 		urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
@@ -317,7 +316,7 @@ func TestARealDatabaseFailureLeavesTheCommandToRunAgain(t *testing.T) {
 	release := make(chan struct{})
 	var cutOnce sync.Once
 	var cutConn func()
-	urdr.On(urdr.NewInline(f.app, "gate"), f.accounts, func(_ context.Context, tx store.Tx, _ urdr.Envelope[*testv1.AccountEvent]) error {
+	gate := func(_ context.Context, tx store.Tx, _ urdr.Result[Account]) error {
 		cutOnce.Do(func() {
 			netConn := postgres.Tx(tx).Conn().PgConn().Conn()
 			cutConn = func() { _ = netConn.Close() }
@@ -325,13 +324,13 @@ func TestARealDatabaseFailureLeavesTheCommandToRunAgain(t *testing.T) {
 			<-release
 		})
 		return nil
-	})
+	}
 	f.migrate(t)
 	req := withID(depositReq("1", 5), "k")
 
 	errc := make(chan error, 1)
 	go func() {
-		_, err := f.deposit.Execute(ctx, req)
+		_, err := f.deposit.ExecuteWith(ctx, req, gate)
 		errc <- err
 	}()
 	<-reached

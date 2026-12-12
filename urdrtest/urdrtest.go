@@ -296,10 +296,10 @@ func RunContext(ctx context.Context, t testing.TB, app *urdr.App, opts ...urdr.R
 // SettleTimeout is how long Settle waits.
 var SettleTimeout = 10 * time.Second
 
-// Settle waits until every background projection and reactor of the app
+// Settle waits until every reactor of the app
 // has passed every event stored so far and no scheduled command is
 // overdue, so that the test can read their tables or check their side
-// effects. It fails the test when a projection has stopped, or when that
+// effects. It fails the test when a reactor has stopped, or when that
 // does not happen within SettleTimeout (e.g. a reaction keeps failing).
 // The app must be running (Run). It returns once two statuses read one
 // after the other are settled at the same positions, since one status can
@@ -319,13 +319,8 @@ func Settle(t testing.TB, app *urdr.App) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, p := range s.Projections {
-			if p.Stopped {
-				t.Fatalf("projection %s stopped: %v", p.Name, p.Err)
-			}
-		}
 		var waiting, failing []string
-		for _, p := range append(s.Projections, s.Reactors...) {
+		for _, p := range s.Reactors {
 			if p.Behind > 0 && !p.Paused {
 				waiting = append(waiting, fmt.Sprintf("%s (%d behind)", p.Name, p.Behind))
 				if p.Err != nil {
@@ -335,7 +330,7 @@ func Settle(t testing.TB, app *urdr.App) {
 		}
 		if len(waiting) == 0 && s.Overdue == 0 {
 			var at []uint64
-			for _, p := range append(s.Projections, s.Reactors...) {
+			for _, p := range s.Reactors {
 				at = append(at, p.TotalEvents)
 			}
 			if once && slices.Equal(at, settled) {

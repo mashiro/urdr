@@ -31,7 +31,7 @@ func eventually(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// passed reports whether the reactor or projection has passed every shard/seq
+// passed reports whether the reactor has passed every shard/seq
 // named in token.
 func passed(t *testing.T, db *pgxpool.Pool, name, token string) bool {
 	t.Helper()
@@ -376,8 +376,8 @@ func TestASlowReactionHoldsUpNothingElse(t *testing.T) {
 		}
 		return nil
 	})
-	ledger := urdr.NewBackground(f.app, "ledger")
-	urdr.On(ledger, f.accounts, projectLedger)
+	ledger := urdr.NewReactor(f.app, "ledger")
+	urdr.Observe(ledger, f.accounts, ledgerWriter(f.db))
 	f.migrate(t, ledgerTable)
 	run(t, f.app)
 	defer close(release)

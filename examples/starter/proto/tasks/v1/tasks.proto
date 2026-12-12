@@ -34,7 +34,7 @@ service TaskService {
   rpc GetTask(GetTaskRequest) returns (GetTaskResponse) {
     option (urdr.v1.query) = {stream_id: "task_id"};
   }
-  // Lists the caller's tasks, a page at a time, from the inline StreamView.
+  // Lists the caller's tasks, a page at a time, in task ID order.
   rpc ListTasks(ListTasksRequest) returns (ListTasksResponse);
   // Reads the caller's tasks by ID. Missing and other owners' tasks are omitted.
   rpc GetTasks(GetTasksRequest) returns (GetTasksResponse);

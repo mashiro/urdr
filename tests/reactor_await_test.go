@@ -11,7 +11,7 @@ import (
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 )
 
-// A reactor is awaited like a background view: once Await returns, the
+// Once Await returns, the
 // reactor handled the command's events, so what its reaction did is there.
 func TestAwaitingAReactorWaitsUntilItHandledTheCommandsEvents(t *testing.T) {
 	t.Parallel()

@@ -20,8 +20,8 @@ func TestADeletedStreamIsGoneForGood(t *testing.T) {
 	ctx := awaitCtx(t)
 	f := newFixture(t)
 	f.accounts.SnapshotEvery(1, "account-v1")
-	ledger := urdr.NewBackground(f.app, "ledger")
-	urdr.On(ledger, f.accounts, projectLedger)
+	ledger := urdr.NewReactor(f.app, "ledger")
+	urdr.Observe(ledger, f.accounts, ledgerWriter(f.db))
 	f.migrate(t, ledgerTable)
 
 	last := deposits(t, f, 1, 2)

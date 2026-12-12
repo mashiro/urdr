@@ -11,8 +11,6 @@ const query = (params: Record<string, string | undefined>) => {
 export const links = {
 	overview: () => resolve('/'),
 	map: () => resolve('/map'),
-	projections: () => resolve('/projections'),
-	projection: (name: string) => resolve('/projections/[name]', { name: encodeURIComponent(name) }),
 	reactors: () => resolve('/reactors'),
 	reactor: (name: string) => resolve('/reactors/[name]', { name: encodeURIComponent(name) }),
 	skipped: (name?: string) => resolve('/skipped') + query({ name }),

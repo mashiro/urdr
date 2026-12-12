@@ -161,7 +161,7 @@ type CommandOptions_builder struct {
 	Version string
 	// The response's string field for the command's consistency token
 	// ("token" when the response has one), which read-your-writes queries
-	// pass to await background views or projections.
+	// pass to await reactor delivery.
 	Token string
 	// The response's string field for the stream's id when the command made
 	// the id (urdr.WithNewID): defaults to the request's stream_id field name.
@@ -192,7 +192,7 @@ func (b0 CommandOptions_builder) Build() *CommandOptions {
 }
 
 // How protoc-gen-urdr binds a query RPC: answering from a stream's state
-// (stream_id), or from a background view/projection after awaiting a
+// (stream_id), or from an application index after awaiting a
 // command's consistency token (after).
 type QueryOptions struct {
 	state               protoimpl.MessageState `protogen:"opaque.v1"`

@@ -1,10 +1,11 @@
-// Package cart is urdr's example application: a shopping cart read from
-// its state, with an inline StreamView of cart summaries and a background
-// View of units per SKU across carts.
+// Package cart demonstrates stream queries and an application-owned SKU index.
 package cart
 
 import (
 	"context"
+	"maps"
+	"slices"
+	"sync"
 
 	"connectrpc.com/connect/v2"
 
@@ -62,8 +63,7 @@ func (c Cart) RemoveItem(_ context.Context, cmd *cartv1.RemoveItemRequest) ([]*c
 	return urdr.Events(cartv1.ItemRemoved_builder{Sku: cmd.GetSku(), Quantity: quantity}.CartEvent()), nil
 }
 
-// summarizeCart derives a cart's inline StreamView row from its state.
-// Returning nil deletes the row when the cart holds no items.
+// summarizeCart omits empty carts.
 func summarizeCart(id string, c Cart) *cartv1.CartSummary {
 	if len(c.Lines) == 0 {
 		return nil
@@ -79,24 +79,36 @@ func summarizeCart(id string, c Cart) *cartv1.CartSummary {
 	}.Build()
 }
 
-// projectSkuTotals counts units of each SKU across all carts.
-func projectSkuTotals(_ context.Context, w *urdr.ViewTx[*cartv1.GetSkuTotalsResponse], e urdr.Envelope[*cartv1.CartEvent]) error {
-	var sku string
-	var delta int64
-	switch e.Event.WhichEvent() {
-	case cartv1.CartEvent_ItemAdded_case:
-		added := e.Event.GetItemAdded()
-		sku, delta = added.GetSku(), int64(added.GetQuantity())
-	case cartv1.CartEvent_ItemRemoved_case:
-		removed := e.Event.GetItemRemoved()
-		sku, delta = removed.GetSku(), -int64(removed.GetQuantity())
-	case cartv1.CartEvent_Created_case:
-		return nil
+// skuIndex is local to this single-process example. Replay restores it on
+// startup. A multi-process deployment needs a shared durable destination.
+type skuIndex struct {
+	mu       sync.RWMutex
+	versions map[string]uint64
+	counts   map[string]int64
+}
+
+func (idx *skuIndex) apply(_ context.Context, batch []urdr.Delivery[*cartv1.CartEvent]) error {
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	for _, e := range batch {
+		if e.Version <= idx.versions[e.ID] {
+			continue
+		}
+		idx.versions[e.ID] = e.Version
+		var sku string
+		var delta int64
+		switch e.Event.WhichEvent() {
+		case cartv1.CartEvent_ItemAdded_case:
+			added := e.Event.GetItemAdded()
+			sku, delta = added.GetSku(), int64(added.GetQuantity())
+		case cartv1.CartEvent_ItemRemoved_case:
+			removed := e.Event.GetItemRemoved()
+			sku, delta = removed.GetSku(), -int64(removed.GetQuantity())
+		case cartv1.CartEvent_Created_case:
+			continue
+		}
+		idx.counts[sku] += delta
 	}
-	w.Update(sku, func(cur *cartv1.GetSkuTotalsResponse) *cartv1.GetSkuTotalsResponse {
-		cur.SetItems(cur.GetItems() + delta)
-		return cur
-	})
 	return nil
 }
 
@@ -105,14 +117,14 @@ type Server struct {
 	// The command and query RPCs, from protoc-gen-urdr.
 	cartv1.CartServiceCommands
 	cartv1.CartServiceQueries
-	source    string
-	summaries *urdr.StreamView[Cart, *cartv1.CartEvent, *cartv1.CartSummary]
+	source string
+	carts  *urdr.Stream[Cart, *cartv1.CartEvent]
 }
 
 var _ cartv1connect.CartServiceHandler = (*Server)(nil)
 
 // New wires the application on the store, with the App's options (main's
-// extensions, say), and creates its tables. It returns the App and what it
+// extensions, say), and restores the in-memory index. It returns the App and what it
 // serves: the CartService, the cart events for other services to follow,
 // and AdminService with gRPC reflection and the web console on
 // 127.0.0.1:9090; app.Serve or app.Handler serves them (Handler leaves out
@@ -120,11 +132,13 @@ var _ cartv1connect.CartServiceHandler = (*Server)(nil)
 func New(ctx context.Context, s store.Store, opts ...urdr.Option) (*urdr.App, []urdr.ServeOption, error) {
 	app := urdr.New(s, opts...)
 	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
-	summaries := urdr.NewStreamView(app, carts, "cart_summaries", summarizeCart)
-	totals := urdr.NewView[*cartv1.GetSkuTotalsResponse](app, "sku_totals", urdr.BackgroundMode[*cartv1.GetSkuTotalsResponse]())
-	urdr.Project(totals, carts, projectSkuTotals)
-
+	index := &skuIndex{versions: map[string]uint64{}, counts: map[string]int64{}}
+	totals := urdr.NewReactor(app, "sku_index")
+	urdr.ObserveBatch(totals, carts, index.apply)
 	if err := app.Migrate(ctx); err != nil {
+		return nil, nil, err
+	}
+	if err := carts.ReplayBatch(ctx, index.apply); err != nil {
 		return nil, nil, err
 	}
 	source, err := s.Source(ctx)
@@ -140,9 +154,9 @@ func New(ctx context.Context, s store.Store, opts ...urdr.Option) (*urdr.App, []
 		),
 		CartServiceQueries: cartv1.BindCartServiceQueries(
 			cartv1.NewCartServiceGetCartQuery(carts, Cart.Get),
-			cartv1.NewCartServiceGetSkuTotalsQuery(totals, getSkuTotals(totals)),
+			cartv1.NewCartServiceGetSkuTotalsQuery(totals, index.get),
 		),
-		summaries: summaries,
+		carts: carts,
 	}
 	return app, []urdr.ServeOption{
 		cartv1connect.ServeCartService(server),
@@ -151,8 +165,7 @@ func New(ctx context.Context, s store.Store, opts ...urdr.Option) (*urdr.App, []
 	}, nil
 }
 
-// GetTotals reads the summary committed with the cart. An empty cart has
-// no summary row. A token only needs validation, even when workers are down.
+// GetTotals reads current state even when workers are down.
 func (s *Server) GetTotals(ctx context.Context, req *cartv1.GetTotalsRequest) (*cartv1.GetTotalsResponse, error) {
 	if token := req.GetAfter(); token != "" {
 		local, err := store.LocalPosition(s.source, token)
@@ -163,41 +176,60 @@ func (s *Server) GetTotals(ctx context.Context, req *cartv1.GetTotalsRequest) (*
 			return nil, connect.NewError(connect.CodeInvalidArgument, err.Error())
 		}
 	}
-	summary, _, err := s.summaries.Get(ctx, req.GetCartId())
+	state, _, err := s.carts.StateAt(ctx, req.GetCartId(), 0)
 	if err != nil {
 		return nil, err
 	}
-	return cartv1.GetTotalsResponse_builder{Items: summary.GetItems()}.Build(), nil
+	return cartv1.GetTotalsResponse_builder{Items: summarizeCart(req.GetCartId(), state).GetItems()}.Build(), nil
 }
 
-// getSkuTotals reads the aggregate after the generated query has waited
-// for the requested token, if any.
-func getSkuTotals(totals *urdr.View[*cartv1.GetSkuTotalsResponse]) urdr.Handler[*cartv1.GetSkuTotalsRequest, *cartv1.GetSkuTotalsResponse] {
-	return func(ctx context.Context, req *cartv1.GetSkuTotalsRequest) (*cartv1.GetSkuTotalsResponse, error) {
-		v, ok, err := totals.Get(ctx, req.GetSku())
+func (idx *skuIndex) get(_ context.Context, req *cartv1.GetSkuTotalsRequest) (*cartv1.GetSkuTotalsResponse, error) {
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	return cartv1.GetSkuTotalsResponse_builder{Items: idx.counts[req.GetSku()]}.Build(), nil
+}
+
+// ListCarts folds the small example history on demand to include recent writes.
+func (s *Server) ListCarts(ctx context.Context, req *cartv1.ListCartsRequest) (*cartv1.ListCartsResponse, error) {
+	page, err := urdr.Paginate(ctx, req.GetPageToken(), req.GetPageSize(), func(ctx context.Context, after *string, limit int) ([]*cartv1.CartSummary, error) {
+		states := map[string]Cart{}
+		err := s.carts.Replay(ctx, func(_ context.Context, d urdr.Delivery[*cartv1.CartEvent]) error {
+			if after == nil || d.ID > *after {
+				states[d.ID] = states[d.ID].Apply(d.Event)
+			}
+			return nil
+		})
 		if err != nil {
 			return nil, err
 		}
-		if !ok {
-			return cartv1.GetSkuTotalsResponse_builder{}.Build(), nil
+		var rows []*cartv1.CartSummary
+		for _, id := range slices.Sorted(maps.Keys(states)) {
+			if row := summarizeCart(id, states[id]); row != nil {
+				rows = append(rows, row)
+			}
+			if len(rows) == limit {
+				break
+			}
 		}
-		return v, nil
-	}
-}
-
-func (s *Server) ListCarts(ctx context.Context, req *cartv1.ListCartsRequest) (*cartv1.ListCartsResponse, error) {
-	page, err := s.summaries.List(ctx, urdr.PageToken(req.GetPageToken()), urdr.PageSize(req.GetPageSize()))
+		return rows, nil
+	}, (*cartv1.CartSummary).GetCartId)
 	if err != nil {
 		return nil, err
 	}
 	return cartv1.ListCartsResponse_builder{Carts: page.Items, NextPageToken: page.Next}.Build(), nil
 }
 
-// GetCarts answers a keyed batch without one database query per cart.
+// GetCarts returns summaries for the requested nonempty carts.
 func (s *Server) GetCarts(ctx context.Context, req *cartv1.GetCartsRequest) (*cartv1.GetCartsResponse, error) {
-	carts, err := s.summaries.GetMany(ctx, req.GetCartIds())
-	if err != nil {
-		return nil, err
+	rows := map[string]*cartv1.CartSummary{}
+	for _, id := range req.GetCartIds() {
+		state, _, err := s.carts.StateAt(ctx, id, 0)
+		if err != nil {
+			return nil, err
+		}
+		if row := summarizeCart(id, state); row != nil {
+			rows[id] = row
+		}
 	}
-	return cartv1.GetCartsResponse_builder{Carts: carts}.Build(), nil
+	return cartv1.GetCartsResponse_builder{Carts: rows}.Build(), nil
 }

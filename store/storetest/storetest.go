@@ -15,7 +15,7 @@
 // Migrate's store.Tx for a few tables of their own, whose names begin with
 // storetest_). What they check is what urdr counts on: an event is appended
 // only at the version after the one expected, a command's key is recorded once,
-// unique claims and inline views commit atomically with events, each shard's
+// unique claims commit atomically with events, each shard's
 // log is contiguous and ordered, followers advance atomically per shard, and
 // leases and claims belong to one process at a time.
 //
@@ -88,11 +88,10 @@ func TestStore(t *testing.T, newHarness func(t *testing.T) Harness) {
 	run("Database", databaseTests)
 	run("Events", eventsTests)
 	run("Uniques", uniquesTests)
-	run("Views", viewsTests)
 	run("Log", logTests)
 	run("Followers", followersTests)
 	run("Steps", stepsTests)
-	run("Rebuild", rebuildTests)
+
 	run("Overview", overviewTests)
 	run("Timers", timersTests)
 	run("RequestQueue", requestTests)
@@ -204,7 +203,7 @@ func see(ctx context.Context, tx store.Writer, tag string, keys ...store.EventKe
 	return nil
 }
 
-// seeRecords is a projection's handler that records what it is passed under tag.
+// seeRecords is a callback that records what it is passed under tag.
 func seeRecords(tag string) func(context.Context, store.Tx, []store.Record) error {
 	return func(ctx context.Context, tx store.Tx, records []store.Record) error {
 		if records[0].Seq == 0 {
@@ -222,14 +221,11 @@ func eventKeys(records []store.Record) []store.EventKey {
 	return out
 }
 
-// none is an inline/projection handler that does nothing.
+// none is a callback that does nothing.
 func none(context.Context, store.Tx, []store.Record) error { return nil }
 
-// versionless wraps an apply function as store.AdvanceFunc ignoring ProjectionVersion.
-func versionless(apply func(context.Context, store.Tx, []store.Record) error) store.AdvanceFunc {
-	return func(ctx context.Context, tx store.Tx, records []store.Record, _ *store.ProjectionVersion) error {
-		return apply(ctx, tx, records)
-	}
+func acknowledge(_ context.Context, rs []store.Record, _ []store.Step) (int, func(context.Context, store.Writer) error, error) {
+	return len(rs), nil, nil
 }
 
 func ref(id string) store.StreamRef { return store.StreamRef{Type: "account", ID: id} }
@@ -324,22 +320,6 @@ func (e *env) eventually(what string, cond func() bool) {
 	}
 }
 
-// advanceShard advances projection on one shard by n events.
-func (e *env) advanceShard(projection string, shard int16, n int, apply func(context.Context, store.Tx, []store.Record) error) {
-	e.Helper()
-	passed := 0
-	for passed < n {
-		got, err := e.s.AdvanceShard(e.ctx, projection, shard, n-passed, false, versionless(apply))
-		if err != nil {
-			e.Fatalf("AdvanceShard: %v", err)
-		}
-		if got == 0 {
-			e.Fatalf("AdvanceShard(%s, shard %d) passed %d of %d events before stopping", projection, shard, passed, n)
-		}
-		passed += got
-	}
-}
-
 // reactShard has reactor react to its next n events on shard and record them.
 func (e *env) reactShard(s store.Store, reactor string, shard int16, n int) {
 	e.Helper()
@@ -359,16 +339,6 @@ func (e *env) reactShard(s store.Store, reactor string, shard int16, n int) {
 		}
 		passed += done
 	}
-}
-
-// processes returns n distinct Store handles on the test's database.
-func (e *env) processes(n int) []store.Store {
-	out := make([]store.Store, n)
-	out[0] = e.s
-	for i := 1; i < n; i++ {
-		out[i] = e.h.Open()
-	}
-	return out
 }
 
 // reached reports whether follower name has passed every key in keys.
