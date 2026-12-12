@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -12,16 +13,12 @@ import (
 // installBuckets runs under the enrollment lock, before the first write.
 // Only the founding cell may adopt existing streams. Later owners acquire
 // their guards exclusively through a staged handoff, even for empty buckets.
-func (p *Partitions) installBuckets(ctx context.Context, tx pgx.Tx, name, source string) error {
+func (p partitionDomain) installBuckets(ctx context.Context, tx pgx.Tx, name, source string) error {
 	var occupied bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_streams) OR EXISTS(SELECT FROM urdr_commands) OR EXISTS(SELECT FROM urdr_deleted)`).Scan(&occupied); err != nil {
 		return err
 	}
-	if _, err := p.register(ctx, []string{name}, map[string]string{name: source}, occupied); err != nil {
-		return err
-	}
-	// Import only original assignments. A handoff can never grant authority here.
-	ids, err := bucketMembers(ctx, p.dir.pool, `SELECT partition_key FROM urdr_routes WHERE domain=$1 AND cell=$2 AND cardinality(visited)=0`, p.domain, name)
+	ids, err := p.registerBuckets(ctx, name, source, occupied)
 	if err != nil {
 		return err
 	}
@@ -42,7 +39,7 @@ func (p *Partitions) installBuckets(ctx context.Context, tx pgx.Tx, name, source
 	return err
 }
 
-func bucketMembers(ctx context.Context, tx planReader, query string, args ...any) ([]string, error) {
+func queryIDs(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]string, error) {
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -50,18 +47,22 @@ func bucketMembers(ctx context.Context, tx planReader, query string, args ...any
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func (c *Cell) exportBucket(ctx context.Context, from, to pgx.Tx, bucket store.StreamRef, target string) error {
-	if err := retireGuard(ctx, from, bucket, target); err != nil {
-		return err
-	}
-	// Take a fresh snapshot after draining all writers, including first appends.
-	ids, err := bucketMembers(ctx, from, `SELECT stream_id FROM urdr_streams WHERE urdr_partition_id(stream_id)=$1
+// exportBucket fences the source before copying. A lost directory commit
+// can repeat the export from the retained source without a second writer.
+func (c *Cell) exportBucket(ctx context.Context, to pgx.Tx, bucket store.StreamRef, target string) error {
+	return pgx.BeginFunc(ctx, c.local.pool, func(from pgx.Tx) error {
+		if err := retireGuard(ctx, from, bucket, target); err != nil {
+			return err
+		}
+		// Take a fresh snapshot after draining all writers, including first appends.
+		ids, err := queryIDs(ctx, from, `SELECT stream_id FROM urdr_streams WHERE urdr_partition_id(stream_id)=$1
  UNION SELECT stream_id FROM urdr_commands WHERE stream_type<>'' AND urdr_partition_id(stream_id)=$1
  UNION SELECT stream_id FROM urdr_deleted WHERE urdr_partition_id(stream_id)=$1`, bucket.ID)
-	if err != nil {
-		return err
-	}
-	return c.copyMembers(ctx, from, to, ids, streamCopy{origin: c.source, outbox: c.cfg.Domain, bucket: bucket.ID})
+		if err != nil {
+			return err
+		}
+		return c.copyMembers(ctx, from, to, ids, streamCopy{origin: c.source, outbox: c.cfg.Domain, bucket: bucket.ID})
+	})
 }
 
 func (c *Cell) copyMembers(ctx context.Context, from, to pgx.Tx, ids []string, path streamCopy) error {
@@ -76,6 +77,50 @@ func (c *Cell) copyMembers(ctx context.Context, from, to pgx.Tx, ids []string, p
 		if err := copyStream(ctx, from, to, ref, shard, path); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// importBucket stages all streams under one guard. Clear the transfer only
+// after the local commit, in the transaction that publishes the new owner.
+func (c *Cell) importBucket(ctx context.Context, tx pgx.Tx, ref store.StreamRef, previous string) error {
+	ids, err := queryIDs(ctx, tx, `SELECT stream_id FROM urdr_transfers WHERE domain=$1 AND bucket=$2`, c.cfg.Domain, ref.ID)
+	if err != nil {
+		return err
+	}
+	err = pgx.BeginFunc(ctx, c.local.pool, func(to pgx.Tx) error {
+		return stagePartition(ctx, to, ref, previous, func() error {
+			return c.copyMembers(ctx, tx, to, ids, streamCopy{inbox: c.cfg.Domain})
+		})
+	})
+	if err != nil {
+		return err
+	}
+	for _, table := range []string{"urdr_transfer_events", "urdr_transfer_commands", "urdr_transfers"} {
+		if _, err = tx.Exec(ctx, "DELETE FROM "+table+" WHERE domain=$1 AND stream_id=ANY($2::text[])", c.cfg.Domain, ids); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Cell) activateBucket(ctx context.Context, tx pgx.Tx, ref store.StreamRef, previous string) error {
+	// The source is already fenced. Distribute the new owner first.
+	// An offline recipient can catch up after its heartbeat expires.
+	var pending bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_route_queue q JOIN urdr_cells c
+ ON c.domain=q.domain AND c.cell=q.recipient WHERE q.domain=$1 AND q.partition_key=$2 AND c.live_until>now())`, c.cfg.Domain, ref.ID).Scan(&pending); err != nil {
+		return err
+	}
+	if pending {
+		return pgx.ErrNoRows
+	}
+	tag, err := c.local.pool.Exec(ctx, `UPDATE urdr_partitions SET state='active' WHERE stream_type=$1 AND stream_id=$2 AND state IN ('staged','active') AND peer=$3`, ref.Type, ref.ID, previous)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("postgres: missing staged partition")
 	}
 	return nil
 }

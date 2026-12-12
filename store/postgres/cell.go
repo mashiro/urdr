@@ -72,8 +72,8 @@ func JoinCell(ctx context.Context, dir, local *Store, cfg CellConfig) (*Cell, er
 	if directory == source {
 		return nil, errors.New("postgres: directory and cell need distinct databases")
 	}
-	p := &Partitions{buckets: cfg.Buckets, dir: dir, domain: cfg.Domain, typ: cfg.StreamType, cells: map[string]*Store{cfg.Name: local}}
-	if err := p.enroll(ctx, cfg.Name, directory, source); err != nil {
+	p := partitionDomain{buckets: cfg.Buckets, dir: dir, domain: cfg.Domain, typ: cfg.StreamType, shards: local.shards}
+	if err := p.enroll(ctx, local, cfg.Name, directory, source); err != nil {
 		return nil, err
 	}
 	tag, err := dir.pool.Exec(ctx, `UPDATE urdr_cells SET endpoint=$3,address_version=address_version+1,live_until=now()+interval '10 seconds' WHERE domain=$1 AND cell=$2 AND (endpoint<>$3 OR live_until IS NULL)
