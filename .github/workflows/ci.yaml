@@ -56,18 +56,13 @@ jobs:
             ${{ runner.os }}-${{ steps.tools.outputs.hash }}-
       - run: mise run check
       # A run restores the last saved cache and adds to it, so a cache saved
-      # as it is grows with every push until the runner's disk cannot hold
-      # its archive. Go sets the time of an entry it uses, unless that time
-      # is less than an hour old: an entry older than the hour and this run
-      # is one the run did not use, and is left out.
-      - run: |
-          df -h /
-          du -sh ~/go/pkg/mod ~/.cache/go-build ~/.npm
-          find ~/.cache/go-build -type f | wc -l
-          find ~/.cache/go-build -type f -mmin +90 | wc -l
-          find ~/.cache/go-build -type f -mmin +90 -delete
-          du -sh ~/.cache/go-build
-          df -h /
+      # as it is grows with every push: at 9.1 GB of build cache the
+      # runner's disk had no room left for its archive. Go sets the time of
+      # an entry it uses, unless that time is less than an hour old, so an
+      # entry older than the hour and this run is one the run did not use,
+      # and is left out (1.1 GB stays).
+      - if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        run: find ~/.cache/go-build -type f -mmin +90 -delete
       - if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
