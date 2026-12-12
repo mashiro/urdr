@@ -14,6 +14,11 @@ import (
 
 const reportEvery = time.Minute
 
+type timedFailure struct {
+	key store.EventKey
+	at  time.Time
+}
+
 type reporter struct {
 	store     store.Store
 	telemetry telemetry
@@ -22,13 +27,12 @@ type reporter struct {
 	who       []attribute.KeyValue
 
 	mu   sync.Mutex
-	keys map[int16]store.EventKey
-	at   map[int16]time.Time
+	last map[int16]timedFailure
 }
 
 func (r *reporter) report(ctx context.Context, key store.EventKey, err error, stopped bool) (f store.Failure, paused, ok bool) {
 	r.mu.Lock()
-	if !stopped && r.keys != nil && r.keys[key.Shard] == key && time.Since(r.at[key.Shard]) < reportEvery {
+	if last := r.last[key.Shard]; !stopped && last.key == key && time.Since(last.at) < reportEvery {
 		r.mu.Unlock()
 		return store.Failure{}, false, false
 	}
@@ -48,19 +52,16 @@ func (r *reporter) report(ctx context.Context, key store.EventKey, err error, st
 		return store.Failure{}, true, true
 	}
 	r.mu.Lock()
-	if r.keys == nil {
-		r.keys = map[int16]store.EventKey{}
-		r.at = map[int16]time.Time{}
+	if r.last == nil {
+		r.last = map[int16]timedFailure{}
 	}
-	r.keys[key.Shard] = key
-	r.at[key.Shard] = time.Now()
+	r.last[key.Shard] = timedFailure{key: key, at: time.Now()}
 	r.mu.Unlock()
 	return f, false, true
 }
 
 func (r *reporter) passed(shard int16) {
 	r.mu.Lock()
-	delete(r.keys, shard)
-	delete(r.at, shard)
+	delete(r.last, shard)
 	r.mu.Unlock()
 }
