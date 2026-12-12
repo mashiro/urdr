@@ -6,6 +6,7 @@
 package adminsvc
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -535,22 +536,15 @@ func requestMessage(r store.Request) *urdrv1.Request {
 	return b.Build()
 }
 
-// defaultPage is how many events ReadStream reads without a limit.
+// defaultPage limits stream listings and history reads when the caller omits a limit.
 const defaultPage = 100
 
 // ListStreams implements urdrv1connect.AdminServiceHandler.
 func (s *Service) ListStreams(ctx context.Context, req *urdrv1.ListStreamsRequest) (*urdrv1.ListStreamsResponse, error) {
-	reader, err := s.app.Events(ctx)
-	if err != nil {
+	if _, err := s.eventReader(ctx, req.GetStreamType()); err != nil {
 		return nil, err
 	}
-	if !reader.Readable(req.GetStreamType()) {
-		return nil, notReadable(req.GetStreamType())
-	}
-	limit := int(req.GetLimit())
-	if limit == 0 {
-		limit = defaultPage
-	}
+	limit := cmp.Or(int(req.GetLimit()), defaultPage)
 	streams, err := s.store.Streams(ctx, store.StreamFilter{
 		Type:   req.GetStreamType(),
 		Prefix: req.GetIdPrefix(),
@@ -574,17 +568,11 @@ func (s *Service) ListStreams(ctx context.Context, req *urdrv1.ListStreamsReques
 
 // ReadStream implements urdrv1connect.AdminServiceHandler.
 func (s *Service) ReadStream(ctx context.Context, req *urdrv1.ReadStreamRequest) (*urdrv1.ReadStreamResponse, error) {
-	reader, err := s.app.Events(ctx)
+	reader, err := s.eventReader(ctx, req.GetStreamType())
 	if err != nil {
 		return nil, err
 	}
-	if !reader.Readable(req.GetStreamType()) {
-		return nil, notReadable(req.GetStreamType())
-	}
-	limit := int(req.GetLimit())
-	if limit == 0 {
-		limit = defaultPage
-	}
+	limit := cmp.Or(int(req.GetLimit()), defaultPage)
 	ref := store.StreamRef{Type: req.GetStreamType(), ID: req.GetStreamId()}
 	records, err := store.Collect(s.store.Load(ctx, ref, store.Range{After: req.GetAfter(), Before: req.GetBefore(), Newest: req.GetNewest(), Limit: limit}))
 	if err != nil {
@@ -659,7 +647,7 @@ func (s *Service) WatchEvents(ctx context.Context, req *urdrv1.WatchEventsReques
 		return engine.Failure(err)
 	}
 	types := req.GetStreamTypes()
-	reader, err := s.watchReader(ctx, types)
+	reader, err := s.eventReader(ctx, types...)
 	if err != nil {
 		return err
 	}
@@ -680,7 +668,7 @@ func (s *Service) WatchEvents(ctx context.Context, req *urdrv1.WatchEventsReques
 		mu.Lock()
 		defer mu.Unlock()
 		if time.Since(readAt) > time.Minute {
-			if reader, err = s.watchReader(ctx, types); err != nil {
+			if reader, err = s.eventReader(ctx, types...); err != nil {
 				return err
 			}
 			readAt = time.Now()
@@ -778,9 +766,8 @@ func (s *Service) WatchEvents(ctx context.Context, req *urdrv1.WatchEventsReques
 	}
 }
 
-// watchReader returns what reads the events, refusing a stream type it
-// cannot read.
-func (s *Service) watchReader(ctx context.Context, types []string) (Events, error) {
+// eventReader checks every requested stream type before reading any events.
+func (s *Service) eventReader(ctx context.Context, types ...string) (Events, error) {
 	reader, err := s.app.Events(ctx)
 	if err != nil {
 		return nil, err
