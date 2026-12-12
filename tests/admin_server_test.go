@@ -73,21 +73,13 @@ func TestServeServesAdminServiceOnTheAdminAddressAlone(t *testing.T) {
 func TestAdminServerRunsTheExtensionsInterceptorsAndItsOwn(t *testing.T) {
 	t.Parallel()
 	j := &journal{}
-	named := func(name string) connect.ServerInterceptor {
-		return func(next connect.ServerFunc) connect.ServerFunc {
-			return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
-				j.add(name)
-				return next(ctx, spec, stream)
-			}
-		}
-	}
-	f := newFixture(t, urdr.WithExtensions(func(x *urdr.Extender) { x.Interceptors(named("extension")) }))
+	f := newFixture(t, urdr.WithExtensions(func(x *urdr.Extender) { x.Interceptors(j.interceptor("extension")) }))
 	f.migrate(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	_, adminAddr, served := serve(ctx, t, f, func(adminAddr string) []urdr.ServeOption {
-		return []urdr.ServeOption{urdr.Interceptors(named("public")),
-			urdr.AdminServer(adminAddr, urdr.Interceptors(named("admin")))}
+		return []urdr.ServeOption{urdr.Interceptors(j.interceptor("public")),
+			urdr.AdminServer(adminAddr, urdr.Interceptors(j.interceptor("admin")))}
 	})
 	defer func() {
 		cancel()

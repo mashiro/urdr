@@ -36,6 +36,14 @@ func (tr *traced) named(name string) []sdktrace.ReadOnlySpan {
 	return out
 }
 
+// atEvent matches a span by the database-local key of the event.
+func atEvent(token string) func(sdktrace.ReadOnlySpan) bool {
+	key := localToken(token)
+	return func(s sdktrace.ReadOnlySpan) bool {
+		return attr(s, "urdr.event_key").AsString() == key
+	}
+}
+
 // spanWhere returns an ended span with the name that ok accepts, failing
 // the test when there is none within ten seconds.
 func (tr *traced) spanWhere(t *testing.T, name string, ok func(sdktrace.ReadOnlySpan) bool) sdktrace.ReadOnlySpan {
@@ -86,9 +94,7 @@ func TestABackgroundProjectionsRoundIsTraced(t *testing.T) {
 	command := tr.span(t, "urdr.command urdrtest.v1.DepositRequest")
 	// The round that read the event: a trace of its own, linked to the
 	// command that appended it.
-	round := tr.spanWhere(t, "urdr.advance ledger", func(s sdktrace.ReadOnlySpan) bool {
-		return attr(s, "urdr.event_key").AsString() == localToken(res.Token)
-	})
+	round := tr.spanWhere(t, "urdr.advance ledger", atEvent(res.Token))
 	if !isRoot(round) || round.SpanContext().TraceID() == request.SpanContext().TraceID() {
 		t.Error("the round is not a trace of its own")
 	}
@@ -139,9 +145,7 @@ func reactorsRoundIsTraced(t *testing.T, c components) {
 	urdrtest.Settle(t, tr.app)
 
 	command := tr.span(t, "urdr.command urdrtest.v1.OpenRequest")
-	round := tr.spanWhere(t, "urdr.advance bonus", func(s sdktrace.ReadOnlySpan) bool {
-		return attr(s, "urdr.event_key").AsString() == localToken(res.Token)
-	})
+	round := tr.spanWhere(t, "urdr.advance bonus", atEvent(res.Token))
 	if !isRoot(round) || !linksTo(round, command.SpanContext()) {
 		t.Errorf("the round has the parent %v and the links %v, want none and a link to the command", round.Parent(), round.Links())
 	}
@@ -169,9 +173,7 @@ func TestAReactorWithMultipleWorkersTracesItsRounds(t *testing.T) {
 	}
 	urdrtest.Settle(t, tr.app)
 
-	round := tr.spanWhere(t, "urdr.advance bonus", func(s sdktrace.ReadOnlySpan) bool {
-		return attr(s, "urdr.event_key").AsString() == localToken(res.Token)
-	})
+	round := tr.spanWhere(t, "urdr.advance bonus", atEvent(res.Token))
 	if attr(round, "urdr.reactor").AsString() != "bonus" {
 		t.Errorf("urdr.advance bonus has the attributes %v, want the reactor", round.Attributes())
 	}
@@ -192,9 +194,7 @@ func TestARelaysRoundIsTheParentOfItsPublish(t *testing.T) {
 	request.End()
 	urdrtest.Settle(t, tr.app)
 
-	round := tr.spanWhere(t, "urdr.advance broker", func(s sdktrace.ReadOnlySpan) bool {
-		return attr(s, "urdr.event_key").AsString() == localToken(res.Token)
-	})
+	round := tr.spanWhere(t, "urdr.advance broker", atEvent(res.Token))
 	if !isRoot(round) || !linksToTrace(round, request.SpanContext().TraceID()) {
 		t.Errorf("the round has the parent %v and the links %v, want none and a link to the command", round.Parent(), round.Links())
 	}
@@ -283,9 +283,7 @@ func TestWhatAPollFindsHasNoNotifiedSpan(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The projection read the event, and the notices went to the Signal.
-	tr.spanWhere(t, "urdr.advance ledger", func(s sdktrace.ReadOnlySpan) bool {
-		return attr(s, "urdr.event_key").AsString() == localToken(res.Token)
-	})
+	tr.spanWhere(t, "urdr.advance ledger", atEvent(res.Token))
 	urdrtest.Settle(t, tr.app)
 	eventually(t, "notices were published to the Signal", func() bool {
 		return signal.Published.Load() > 0
@@ -497,9 +495,7 @@ func TestARoundsSpanIsTheParentOfItsStatements(t *testing.T) {
 		}
 		return out
 	}
-	at := func(s sdktrace.ReadOnlySpan) bool {
-		return attr(s, "urdr.event_key").AsString() == localToken(res.Token)
-	}
+	at := atEvent(res.Token)
 	for _, name := range []string{"urdr.advance ledger", "urdr.advance bonus"} {
 		round := tr.spanWhere(t, name, at)
 		got := statements(round)
@@ -572,9 +568,7 @@ func TestWhatRunDoesBesidesFollowingIsTraced(t *testing.T) {
 	tr.spanWhere(t, "urdr.seed", isRoot)
 	// The reaction fails: the failure is recorded, and the reactor waits
 	// before it tries again.
-	at := func(s sdktrace.ReadOnlySpan) bool {
-		return attr(s, "urdr.event_key").AsString() == localToken(res.Token)
-	}
+	at := atEvent(res.Token)
 	report := tr.spanWhere(t, "urdr.report mailer", at)
 	if attr(report, "urdr.reactor").AsString() != "mailer" {
 		t.Errorf("urdr.report's attributes = %v, want the reactor", report.Attributes())
@@ -621,9 +615,7 @@ func TestWhatRunDoesIsNotUnderTheSpanRunWasCalledIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr.spanWhere(t, "urdr.report mailer", func(s sdktrace.ReadOnlySpan) bool {
-		return attr(s, "urdr.event_key").AsString() == localToken(res.Token)
-	})
+	tr.spanWhere(t, "urdr.report mailer", atEvent(res.Token))
 	tr.span(t, "urdr.scheduled urdrtest.v1.DepositRequest")
 	for _, name := range []string{"urdr.advance ledger", "urdr.advance mailer", "urdr.backoff mailer", "urdr.schedule",
 		"urdr.register", "urdr.purge"} {

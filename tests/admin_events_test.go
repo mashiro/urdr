@@ -64,10 +64,7 @@ func TestAdminServiceReadsTheEventsAsJSON(t *testing.T) {
 		t.Errorf("event = %v", got)
 	}
 	wantJSON(t, got.GetEvent(), `{"deposited": {"amount": "4"}}`, true)
-	k, err := store.ParseEventKey(last.Token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	k := tokenKey(t, last.Token)
 	_, err = client.GetEvent(ctx, urdrv1.GetEventRequest_builder{EventKey: store.EventKey{Shard: k.Shard, Seq: k.Seq + 1}.String()}.Build())
 	wantCode(t, err, connect.CodeNotFound)
 
@@ -108,10 +105,7 @@ func TestAdminServiceGivesNoJSONForFieldsTheUnionDoesNotHave(t *testing.T) {
 	// the deposited case with a new field 99 (= 1).
 	for _, data := range []string{"980601", "1203980601"} {
 		last := deposits(t, f, 1)
-		k, err := store.ParseEventKey(last.Token)
-		if err != nil {
-			t.Fatal(err)
-		}
+		k := tokenKey(t, last.Token)
 		q := `UPDATE urdr_events SET data = '\x%s'::bytea WHERE shard = %d AND seq = %d`
 		if _, err := f.db.Exec(ctx, fmt.Sprintf(q, data, k.Shard, k.Seq)); err != nil {
 			t.Fatal(err)

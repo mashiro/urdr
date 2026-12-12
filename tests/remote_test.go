@@ -21,6 +21,17 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// runSourceDeposit starts the source and waits for its reactions to a deposit.
+func runSourceDeposit(t *testing.T, source *fixture) {
+	t.Helper()
+	source.migrate(t)
+	urdrtest.Run(t, source.app)
+	if _, err := source.deposit.Execute(t.Context(), depositReq("1", 10)); err != nil {
+		t.Fatal(err)
+	}
+	urdrtest.Settle(t, source.app)
+}
+
 func TestRemoteCommandRetriesLostReplyWithoutRepeatingWrite(t *testing.T) {
 	for _, timeout := range []bool{false, true} {
 		t.Run(fmt.Sprintf("timeout=%v", timeout), func(t *testing.T) {
@@ -60,12 +71,7 @@ func TestRemoteCommandRetriesLostReplyWithoutRepeatingWrite(t *testing.T) {
 					}
 					return err
 				})
-			source.migrate(t)
-			urdrtest.Run(t, source.app)
-			if _, err := source.deposit.Execute(t.Context(), depositReq("1", 10)); err != nil {
-				t.Fatal(err)
-			}
-			urdrtest.Settle(t, source.app)
+			runSourceDeposit(t, source)
 			// A busy machine can time out later calls too: each is one more
 			// call under the same id, which the destination answers from its
 			// record.
@@ -97,12 +103,7 @@ func TestRemoteCommandSeparatesBusinessRejection(t *testing.T) {
 			rejected.Add(1)
 			return nil
 		})
-	source.migrate(t)
-	urdrtest.Run(t, source.app)
-	if _, err := source.deposit.Execute(t.Context(), depositReq("1", 10)); err != nil {
-		t.Fatal(err)
-	}
-	urdrtest.Settle(t, source.app)
+	runSourceDeposit(t, source)
 	if rejected.Load() != 1 {
 		t.Fatalf("rejections = %d", rejected.Load())
 	}
@@ -195,12 +196,7 @@ func TestNamedRemoteEffectsSeparateReactorsAndRejectChangedPayload(t *testing.T)
 				return nil
 			})
 	}
-	source.migrate(t)
-	urdrtest.Run(t, source.app)
-	if _, err := source.deposit.Execute(t.Context(), depositReq("1", 10)); err != nil {
-		t.Fatal(err)
-	}
-	urdrtest.Settle(t, source.app)
+	runSourceDeposit(t, source)
 	if calls.Load() != 2 || changed.Load() != 2 || countEvents(t, destination.db) != 2 {
 		t.Fatalf("effects collided or changed: calls=%d changed=%d", calls.Load(), changed.Load())
 	}
@@ -252,12 +248,7 @@ func TestSendAcceptedSkipsTheEventOnARejection(t *testing.T) {
 			away.Add(1)
 			return remote.SendAccepted(ctx, re, "reserve", withdrawReq(re.ID, d.GetAmount()))
 		})
-	source.migrate(t)
-	urdrtest.Run(t, source.app)
-	if _, err := source.deposit.Execute(t.Context(), depositReq("1", 10)); err != nil {
-		t.Fatal(err)
-	}
-	urdrtest.Settle(t, source.app)
+	runSourceDeposit(t, source)
 	for name, r := range map[string]*urdr.Reactor{"overdraw": overdraw, "reserve": reserve} {
 		skipped, err := r.Skipped(t.Context())
 		if err != nil || len(skipped) != 1 {
@@ -554,12 +545,7 @@ func TestAReactionSendsRemoteCommandsAtOnce(t *testing.T) {
 			}
 			return nil
 		})
-	source.migrate(t)
-	urdrtest.Run(t, source.app)
-	if _, err := source.deposit.Execute(t.Context(), depositReq("1", 10)); err != nil {
-		t.Fatal(err)
-	}
-	urdrtest.Settle(t, source.app)
+	runSourceDeposit(t, source)
 	if runs.Load() != 2 || calls.Load() != sends {
 		t.Fatalf("the reaction ran %d times and called the destination %d times, want 2 and %d", runs.Load(), calls.Load(), sends)
 	}

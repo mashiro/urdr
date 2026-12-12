@@ -25,6 +25,15 @@ func (j *journal) add(entry string) {
 	j.entries = append(j.entries, entry)
 }
 
+func (j *journal) interceptor(name string) connect.ServerInterceptor {
+	return func(next connect.ServerFunc) connect.ServerFunc {
+		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+			j.add(name)
+			return next(ctx, spec, stream)
+		}
+	}
+}
+
 func (j *journal) list() []string {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -80,20 +89,12 @@ func TestAnExtensionFailingToStartStopsThoseStarted(t *testing.T) {
 func TestExtensionsInterceptorsWrapTheApplications(t *testing.T) {
 	t.Parallel()
 	j := &journal{}
-	named := func(name string) connect.ServerInterceptor {
-		return func(next connect.ServerFunc) connect.ServerFunc {
-			return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
-				j.add(name)
-				return next(ctx, spec, stream)
-			}
-		}
-	}
 	f := newFixture(t, urdr.WithExtensions(
-		func(x *urdr.Extender) { x.Interceptors(named("a")) },
-		func(x *urdr.Extender) { x.Interceptors(named("b")) },
+		func(x *urdr.Extender) { x.Interceptors(j.interceptor("a")) },
+		func(x *urdr.Extender) { x.Interceptors(j.interceptor("b")) },
 	))
 	f.migrate(t)
-	srv := httptest.NewServer(f.app.Handler(urdr.ServeEvents(f.accounts), urdr.Interceptors(named("application"))))
+	srv := httptest.NewServer(f.app.Handler(urdr.ServeEvents(f.accounts), urdr.Interceptors(j.interceptor("application"))))
 	t.Cleanup(srv.Close)
 	subscribePastTheEnd(awaitCtx(t), t, srv)
 	if want := []string{"a", "b", "application"}; !slices.Equal(j.list(), want) {

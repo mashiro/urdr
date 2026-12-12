@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"net/http/httptest"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -12,7 +11,6 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
-	"connectrpc.com/connect/v2/connecthttp"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -22,7 +20,6 @@ import (
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/coord/coordtest"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/urdrtest"
@@ -599,14 +596,7 @@ func TestAnOperatorPausesAndResumesAReactor(t *testing.T) {
 	ledger := urdr.NewBackground(f.app, "ledger")
 	f.migrate(t)
 	urdrtest.Run(t, f.app)
-	actor := func(next connect.ServerFunc) connect.ServerFunc {
-		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
-			return next(urdr.WithActor(ctx, "ops"), spec, stream)
-		}
-	}
-	srv := httptest.NewServer(f.app.AdminHandler(urdr.Interceptors(actor)))
-	t.Cleanup(srv.Close)
-	inApp := urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
+	inApp := operatorClient(t, f.app)
 
 	// A projection, and a name nothing has, are not reactors.
 	for _, name := range []string{"ledger", "nothing", "mailer#0/1"} {

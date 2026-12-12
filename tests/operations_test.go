@@ -216,10 +216,7 @@ func TestAReactorRetriesAnEventItSkipped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	openedKey, err := store.ParseEventKey(opened.Token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	openedKey := tokenKey(t, opened.Token)
 	eventually(t, "the reactor skips the opening", func() bool {
 		skipped, err := bonus.Skipped(ctx)
 		return err == nil && len(skipped) == 1 && skipped[0].Key == openedKey

@@ -530,16 +530,7 @@ func TestBackgroundViewBlueGreenVersionUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	runCtx1, stop1 := context.WithCancel(context.Background())
-	done1 := make(chan struct{})
-	go func() {
-		app1.Run(runCtx1)
-		close(done1)
-	}()
-	t.Cleanup(func() {
-		stop1()
-		<-done1
-	})
+	stop1 := run(t, app1)
 
 	if _, err := f.deposit.Execute(ctx, depositReq("acct-1", 5)); err != nil {
 		t.Fatal(err)
@@ -618,7 +609,6 @@ func TestBackgroundViewBlueGreenVersionUpgrade(t *testing.T) {
 
 	// Stop v1 and verify live writes continue updating v2 cleanly.
 	stop1()
-	<-done1
 
 	res3, err := f.deposit.Execute(ctx, depositReq("acct-1", 3))
 	if err != nil {

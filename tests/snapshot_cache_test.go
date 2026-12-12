@@ -3,8 +3,6 @@ package urdr_test
 import (
 	"slices"
 	"testing"
-
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
 
 // A command on a stream that stores snapshots decides on the state the
@@ -16,15 +14,6 @@ func TestCommandsOnAStreamWithSnapshotsKeepItsState(t *testing.T) {
 	tr.accounts.SnapshotEvery(3, "account-v1")
 	tr.migrate(t)
 	ctx := t.Context()
-	under := func(parent sdktrace.ReadOnlySpan) (out []string) {
-		for _, s := range tr.spans.Ended() {
-			if s.InstrumentationScope().Name == "github.com/exaring/otelpgx" && s.Parent().SpanID() == parent.SpanContext().SpanID() &&
-				s.Name() != "pool.acquire" {
-				out = append(out, s.Name())
-			}
-		}
-		return out
-	}
 	const name = "urdr.command urdrtest.v1.DepositRequest"
 	// Past two snapshots: the first commands also prepare the statements.
 	for i := range 8 {
@@ -39,7 +28,7 @@ func TestCommandsOnAStreamWithSnapshotsKeepItsState(t *testing.T) {
 		if i < 4 {
 			continue
 		}
-		got := under(tr.named(name)[before])
+		got := statementsUnder(tr, tr.named(name)[before])
 		// The append, with what the inline projection executed and, at
 		// every third version, the snapshot.
 		want := []string{"batch start"}

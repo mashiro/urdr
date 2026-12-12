@@ -5,8 +5,6 @@ import (
 	"slices"
 	"testing"
 
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 )
@@ -36,15 +34,6 @@ func TestACommandWithoutEventsOnAStreamWithInlineCallbacksIsOneRoundTrip(t *test
 			t.Fatal(err)
 		}
 	}
-	under := func(parent sdktrace.ReadOnlySpan) (out []string) {
-		for _, s := range tr.spans.Ended() {
-			if s.InstrumentationScope().Name == "github.com/exaring/otelpgx" && s.Parent().SpanID() == parent.SpanContext().SpanID() &&
-				s.Name() != "pool.acquire" {
-				out = append(out, s.Name())
-			}
-		}
-		return out
-	}
 	const name = "urdr.command urdrtest.v1.LimitedDepositRequest"
 	for _, id := range []string{"", "n1"} {
 		before := len(tr.named(name))
@@ -52,7 +41,7 @@ func TestACommandWithoutEventsOnAStreamWithInlineCallbacksIsOneRoundTrip(t *test
 		if err != nil || res.Version != 1 {
 			t.Fatalf("the command with the id %q = %+v, %v; want version 1", id, res, err)
 		}
-		if got, want := under(tr.named(name)[before]), []string{"batch start"}; !slices.Equal(got, want) {
+		if got, want := statementsUnder(tr, tr.named(name)[before]), []string{"batch start"}; !slices.Equal(got, want) {
 			t.Errorf("the command with the id %q ran %q, want %q", id, got, want)
 		}
 	}

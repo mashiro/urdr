@@ -1,18 +1,15 @@
 package urdr_test
 
 import (
-	"context"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect/v2"
-	"connectrpc.com/connect/v2/connecthttp"
 
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/admin"
 	urdrv1 "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 )
 
 func TestAdminServiceListsAndCancelsScheduledCommands(t *testing.T) {
@@ -20,14 +17,7 @@ func TestAdminServiceListsAndCancelsScheduledCommands(t *testing.T) {
 	ctx := awaitCtx(t)
 	f := newFixture(t)
 	f.migrate(t)
-	actor := func(next connect.ServerFunc) connect.ServerFunc {
-		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
-			return next(urdr.WithActor(ctx, "ops"), spec, stream)
-		}
-	}
-	srv := httptest.NewServer(f.app.AdminHandler(urdr.AdminStreams(f.accounts), urdr.Interceptors(actor)))
-	t.Cleanup(srv.Close)
-	client := urdrv1connect.NewAdminServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
+	client := operatorClient(t, f.app, urdr.AdminStreams(f.accounts))
 	at := time.Now().Add(time.Hour)
 	for _, id := range []string{"bonus-1", "bonus-2"} {
 		if err := f.deposit.ScheduleAt(urdr.WithActor(ctx, "app"), id, at, depositReq("1", 5)); err != nil {

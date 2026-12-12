@@ -7,23 +7,10 @@ import (
 	"testing"
 
 	"connectrpc.com/connect/v2"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	"github.com/mashiro/urdr"
 	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
 )
-
-// statementsUnder returns the names of the statements and batches sent
-// under the span.
-func statementsUnder(tr *traced, parent sdktrace.ReadOnlySpan) (out []string) {
-	for _, s := range tr.spans.Ended() {
-		if s.InstrumentationScope().Name == "github.com/exaring/otelpgx" && s.Parent().SpanID() == parent.SpanContext().SpanID() &&
-			s.Name() != "pool.acquire" {
-			out = append(out, s.Name())
-		}
-	}
-	return out
-}
 
 // A command whose streams the process does not keep read each of them
 // before deciding. Once the command found four such streams in a row
