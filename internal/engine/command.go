@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connectproto"
@@ -121,75 +122,20 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 			}
 			return decided(ctx, e, c, err)
 		}
-		a := store.Append{
-			Writes:       make([]store.Write, len(c.Streams)),
-			Retention:    e.Retention,
-			TraceContext: c.TraceContext,
-			Metadata:     c.Metadata,
+		a, after, err := c.buildAppend(e.Retention, versions, events, next)
+		if err != nil {
+			return Result[S]{}, Failure(err)
 		}
-		after := make([]uint64, len(c.Streams))
-		for i, ref := range c.Streams {
-			a.Writes[i] = store.Write{Stream: ref, Expected: versions[i], Events: events[i]}
-			after[i] = versions[i] + uint64(len(events[i]))
+		res := Result[S]{
+			Streams: c.Streams, Before: versions, Versions: after,
+			State: next, Attempts: attempt, Cached: cached,
 		}
-		if c.BuildInline != nil {
-			uniques, views, err := c.BuildInline(c.Streams, after, events, next)
-			if err != nil {
-				return Result[S]{}, Failure(err)
-			}
-			a.Uniques = uniques
-			a.Views = views
-		}
-		if c.Snapshots != nil {
-			a.Snapshots = c.Snapshots(c.Streams, versions, after, next)
-		}
-		if c.Key != "" {
-			a.Outcome = &store.Outcome{
-				Key:         c.Key,
-				RequestHash: c.RequestHash,
-				Streams:     streamVersions(c.Streams, after),
-				Command:     c.Name,
-			}
-		}
-		// Without an event the inline callbacks have nothing to apply, and the
-		// append needs no transaction held open for them.
 		inline := c.Inline
-		if !slices.ContainsFunc(events, func(es []store.NewEvent) bool { return len(es) > 0 }) {
-			inline = nil
-		}
 		if c.Also != nil {
-			inline = func(ctx context.Context, tx store.Tx, records []store.Record) error {
-				// Also is given the append's result: it runs once the
-				// events have their sequences.
-				if len(records) > 0 && records[0].Seq == 0 {
-					return store.ErrUnconfirmed
-				}
-				if c.Inline != nil {
-					if err := c.Inline(ctx, tx, records); err != nil {
-						return err
-					}
-				}
-				res := Result[S]{
-					Streams:  c.Streams,
-					Before:   versions,
-					Attempts: attempt,
-					Versions: after,
-					Token:    store.ScopePosition(source, tokenOf(records)),
-					State:    next,
-					Cached:   cached,
-				}
-				// The failure of a statement of Also is Also's, not the
-				// command's: its statements are sent as it executes them.
-				if im, ok := tx.(store.Immediate); ok {
-					if err := im.Immediately(ctx); err != nil {
-						return err
-					}
-				}
-				if err := c.Also(ctx, tx, res); err != nil {
-					return alsoError{err}
-				}
-				return nil
-			}
+			inline = c.withResult(source, res)
+		} else if !slices.ContainsFunc(events, func(es []store.NewEvent) bool { return len(es) > 0 }) {
+			// Without events there is no inline work to hold a transaction open for.
+			inline = nil
 		}
 		flight := e.heads.begin()
 		records, err := e.Store.Append(ctx, a, inline)
@@ -229,18 +175,74 @@ func Execute[S any](ctx context.Context, e *Engine, c Command[S]) (result Result
 		if c.Appended != nil {
 			c.Appended(records)
 		}
-		return Result[S]{
-			Streams:  c.Streams,
-			Before:   versions,
-			Attempts: attempt,
-			Versions: after,
-			Token:    tokenOf(records),
-			State:    next,
-			Cached:   cached,
-		}, nil
+		res.Token = tokenOf(records)
+		return res, nil
 	}
 	return unlessRecorded(ctx, e, c, connect.Errorf(connect.CodeAborted,
 		"%s changed under the command %d times in a row", c.Streams[0], e.MaxAttempts))
+}
+
+// buildAppend keeps the expected versions on the writes and uses the
+// resulting versions for views, snapshots and the recorded outcome.
+func (c *Command[S]) buildAppend(retention time.Duration, versions []uint64, events [][]store.NewEvent, next S) (store.Append, []uint64, error) {
+	a := store.Append{
+		Writes:       make([]store.Write, len(c.Streams)),
+		Retention:    retention,
+		TraceContext: c.TraceContext,
+		Metadata:     c.Metadata,
+	}
+	after := make([]uint64, len(c.Streams))
+	for i, ref := range c.Streams {
+		a.Writes[i] = store.Write{Stream: ref, Expected: versions[i], Events: events[i]}
+		after[i] = versions[i] + uint64(len(events[i]))
+	}
+	if c.BuildInline != nil {
+		uniques, views, err := c.BuildInline(c.Streams, after, events, next)
+		if err != nil {
+			return store.Append{}, nil, err
+		}
+		a.Uniques = uniques
+		a.Views = views
+	}
+	if c.Snapshots != nil {
+		a.Snapshots = c.Snapshots(c.Streams, versions, after, next)
+	}
+	if c.Key != "" {
+		a.Outcome = &store.Outcome{
+			Key:         c.Key,
+			RequestHash: c.RequestHash,
+			Streams:     streamVersions(c.Streams, after),
+			Command:     c.Name,
+		}
+	}
+	return a, after, nil
+}
+
+// withResult runs the caller's transaction callback after inline projections.
+// The callback sees a scoped token even before Execute returns.
+func (c *Command[S]) withResult(source string, base Result[S]) func(context.Context, store.Tx, []store.Record) error {
+	return func(ctx context.Context, tx store.Tx, records []store.Record) error {
+		if len(records) > 0 && records[0].Seq == 0 {
+			return store.ErrUnconfirmed
+		}
+		if c.Inline != nil {
+			if err := c.Inline(ctx, tx, records); err != nil {
+				return err
+			}
+		}
+		res := base
+		res.Token = store.ScopePosition(source, tokenOf(records))
+		// Send statements immediately so the caller sees its own SQL errors.
+		if im, ok := tx.(store.Immediate); ok {
+			if err := im.Immediately(ctx); err != nil {
+				return err
+			}
+		}
+		if err := c.Also(ctx, tx, res); err != nil {
+			return alsoError{err}
+		}
+		return nil
+	}
 }
 
 // unlessRecorded returns the failure of a command, or the outcome recorded
