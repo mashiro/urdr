@@ -125,6 +125,12 @@ func (p *Partitions) transfer(ctx context.Context, m Move, src, dst *Store) erro
 }
 
 func retire(ctx context.Context, from pgx.Tx, ref store.StreamRef, shard int16, peer string) error {
+	if err := retireGuard(ctx, from, ref, peer); err != nil {
+		return err
+	}
+	return checkProgress(ctx, from, ref, shard)
+}
+func retireGuard(ctx context.Context, from pgx.Tx, ref store.StreamRef, peer string) error {
 	tag, err := from.Exec(ctx, `UPDATE urdr_partitions SET state='retired',peer=$3
  WHERE stream_type=$1 AND stream_id=$2 AND (state='active' OR (state='retired' AND peer=$3))`, ref.Type, ref.ID, peer)
 	if err != nil {
@@ -133,6 +139,9 @@ func retire(ctx context.Context, from pgx.Tx, ref store.StreamRef, shard int16, 
 	if tag.RowsAffected() != 1 {
 		return errors.New("postgres: source does not own partition")
 	}
+	return nil
+}
+func checkProgress(ctx context.Context, from pgx.Tx, ref store.StreamRef, shard int16) error {
 	var behind bool
 	if err := from.QueryRow(ctx, `WITH last AS (SELECT max(seq) AS seq FROM urdr_events WHERE shard=$1 AND stream_type=$2 AND stream_id=$3)
  SELECT EXISTS(SELECT FROM (SELECT name FROM urdr_registry WHERE kind='reactor'
@@ -174,7 +183,7 @@ func stageStream(ctx context.Context, to pgx.Tx, ref store.StreamRef, peer strin
 // streamCopy identifies the original database and any directory staging
 // domain. A direct handoff uses only origin. Export writes the outbox and
 // import reads the inbox with the already scoped positions.
-type streamCopy struct{ origin, inbox, outbox string }
+type streamCopy struct{ origin, inbox, outbox, bucket string }
 
 func copyStream(ctx context.Context, from, to pgx.Tx, ref store.StreamRef, shard int16, path streamCopy) error {
 	origin, inbox, outbox := path.origin, path.inbox, path.outbox
@@ -194,7 +203,7 @@ func copyStream(ctx context.Context, from, to pgx.Tx, ref store.StreamRef, shard
 	eventsTable, commandsTable := "urdr_imports", "urdr_commands"
 	if outbox != "" {
 		eventsTable, commandsTable = "urdr_transfer_events", "urdr_transfer_commands"
-		if _, err := to.Exec(ctx, `INSERT INTO urdr_transfers(domain,stream_id,version,updated_at,deleted_at) VALUES($1,$2,$3,$4,$5)`, outbox, ref.ID, version, updated, deleted); err != nil {
+		if _, err := to.Exec(ctx, `INSERT INTO urdr_transfers(domain,stream_id,version,updated_at,deleted_at,bucket) VALUES($1,$2,$3,$4,$5,$6)`, outbox, ref.ID, version, updated, deleted, path.bucket); err != nil {
 			return err
 		}
 	} else if deleted != nil {

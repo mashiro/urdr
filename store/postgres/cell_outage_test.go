@@ -22,7 +22,7 @@ func TestColdRemoteRouteDuringDirectoryOutage(t *testing.T) {
 	defer cancel()
 	dir, a, b, c := postgrestest.Open(t), postgrestest.Open(t), postgrestest.Open(t), postgrestest.Open(t)
 	join := func(name string, s *postgres.Store) *postgres.Cell {
-		cell, err := postgres.JoinCell(ctx, dir, s, postgres.CellConfig{Domain: "carts", StreamType: "cart", Name: name, Endpoint: "https://" + name})
+		cell, err := postgres.JoinCell(ctx, dir, s, postgres.CellConfig{Buckets: 12, Domain: "carts", StreamType: "cart", Name: name, Endpoint: "https://" + name})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -30,8 +30,7 @@ func TestColdRemoteRouteDuringDirectoryOutage(t *testing.T) {
 		return cell
 	}
 	ac := join("a", a)
-	for i := range 12 {
-		k := fmt.Sprint(i)
+	for _, k := range bucketKeys {
 		if _, _, err := ac.ResolveEndpoint(ctx, k); err != nil {
 			t.Fatal(err)
 		}
@@ -48,10 +47,11 @@ func TestColdRemoteRouteDuringDirectoryOutage(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertOwners(t, dir, 3, 4)
-	var key string
-	if err := dir.Pool().QueryRow(ctx, "SELECT partition_key FROM urdr_routes WHERE cell='b' LIMIT 1").Scan(&key); err != nil {
+	var slot int
+	if err := dir.Pool().QueryRow(ctx, "SELECT partition_key::int FROM urdr_routes WHERE cell='b' LIMIT 1").Scan(&slot); err != nil {
 		t.Fatal(err)
 	}
+	key := bucketKeys[slot]
 	// This router has never looked up the key. Remove a third owner too.
 	cc.Close()
 	c.Close()
@@ -87,8 +87,8 @@ func TestColdRemoteRouteDuringDirectoryOutage(t *testing.T) {
 	ac.Close()
 	restarted := join("a", a)
 	exercise(restarted, 2)
-	if _, _, err := restarted.ResolveEndpoint(ctx, "new"); err == nil {
-		t.Fatal("created a new owner without the directory")
+	if _, _, err := restarted.ResolveEndpoint(ctx, "new"); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -102,7 +102,7 @@ func TestCellDirectoryDisconnectAndRecovery(t *testing.T) {
 	directory := postgrestest.Pool(t)
 	db := directory.Config().ConnConfig.Database
 	open := func(name, dsn string) *postgres.Cell {
-		cfg := fmt.Sprintf("directory: %q\ncell:\n  database: %q\n  name: %s\n  endpoint: https://%s\n", directory.Config().ConnString(), dsn, name, name)
+		cfg := fmt.Sprintf("directory: %q\ncell:\n  buckets: 12\n  database: %q\n  name: %s\n  endpoint: https://%s\n", directory.Config().ConnString(), dsn, name, name)
 		c, err := postgres.OpenCell(ctx, "carts", "cart", strings.NewReader(cfg))
 		if err != nil {
 			t.Fatal(err)
@@ -112,7 +112,7 @@ func TestCellDirectoryDisconnectAndRecovery(t *testing.T) {
 	}
 	aDSN := postgrestest.Pool(t).Config().ConnString()
 	a := open("a", aDSN)
-	for _, k := range []string{"1", "2"} {
+	for _, k := range []string{bucketKeys[0], bucketKeys[11]} {
 		if _, _, err := a.ResolveEndpoint(ctx, k); err != nil {
 			t.Fatal(err)
 		}
@@ -138,7 +138,7 @@ func TestCellDirectoryDisconnectAndRecovery(t *testing.T) {
 	for _, route := range []struct {
 		router, owner *postgres.Cell
 		key, name     string
-	}{{a, b, "1", "b"}, {b, a, "2", "a"}} {
+	}{{a, b, bucketKeys[0], "b"}, {b, a, bucketKeys[11], "a"}} {
 		if got, _, err := route.router.ResolveEndpoint(ctx, route.key); err != nil || got != route.name {
 			t.Fatalf("outage: %q %v", got, err)
 		}
@@ -154,8 +154,13 @@ func TestCellDirectoryDisconnectAndRecovery(t *testing.T) {
 			t.Fatal(err, len(history))
 		}
 	}
-	if _, _, err := a.ResolveEndpoint(ctx, "unknown"); err == nil {
-		t.Fatal("assigned a new key during outage")
+	owner, _, err := a.ResolveEndpoint(ctx, "unknown")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := map[string]*postgres.Cell{"a": a, "b": b}[owner]
+	if _, err := dst.Store().Append(ctx, keyedAppend("unknown", 0, "fresh", "added"), nil); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := admin.Exec(ctx, alter+"true"); err != nil {
 		t.Fatal(err)
@@ -166,8 +171,8 @@ func TestCellDirectoryDisconnectAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	for {
-		got, _, err := a.ResolveEndpoint(ctx, "after")
-		if err == nil && got != "" {
+		got, _, err := a.ResolveEndpoint(ctx, bucketKeys[0])
+		if err == nil && got == "c" {
 			break
 		}
 		if ctx.Err() != nil {
@@ -182,8 +187,81 @@ func TestCellDirectoryDisconnectAndRecovery(t *testing.T) {
 }
 
 // A live router with a delayed route update must not observe two serving
-// owners. An expired heartbeat excludes a member from new placements only.
+// owners. An expired heartbeat only affects acknowledgement waits.
 func TestCellPublishesBeforeServing(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dir, a, b := postgrestest.Open(t), postgrestest.Open(t), postgrestest.Open(t)
+	join := func(name string, s *postgres.Store) *postgres.Cell {
+		c, err := postgres.JoinCell(ctx, dir, s, postgres.CellConfig{Buckets: 12, Domain: "carts", StreamType: "cart", Name: name, Endpoint: "https://" + name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(c.Close)
+		return c
+	}
+	first := join("a", a)
+	for _, k := range []string{bucketKeys[0], bucketKeys[11]} {
+		if _, _, err := first.ResolveEndpoint(ctx, k); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.Append(ctx, keyedAppend(k, 0, k, "add"), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Delay a's receipt for the moved key while leaving its local fence live.
+	if _, err := dir.Pool().Exec(ctx, `CREATE FUNCTION hold_address() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN IF OLD.recipient='a' AND OLD.partition_key='00000' THEN RETURN NULL; END IF; RETURN OLD; END $$;
+ CREATE TRIGGER delay_address BEFORE DELETE ON urdr_route_queue FOR EACH ROW EXECUTE FUNCTION hold_address()`); err != nil {
+		t.Fatal(err)
+	}
+	second := join("b", b)
+	for {
+		var owner, phase string
+		if err := dir.Pool().QueryRow(ctx, "SELECT cell,phase FROM urdr_routes WHERE partition_key='00000'").Scan(&owner, &phase); err != nil {
+			t.Fatal(err)
+		}
+		if owner == "b" {
+			if phase != "activate" {
+				t.Fatalf("owner already serving before distribution: %q", phase)
+			}
+			var queued bool
+			if err := dir.Pool().QueryRow(ctx, "SELECT EXISTS(SELECT FROM urdr_route_queue WHERE recipient='a' AND partition_key='00000')").Scan(&queued); err != nil || !queued {
+				t.Fatal("missing route announcement", err)
+			}
+			break
+		}
+	}
+	for _, s := range []*postgres.Store{a, b} {
+		if _, err := s.Append(ctx, keyedAppend(bucketKeys[0], 1, "premature", "bad"), nil); err == nil {
+			t.Fatal("accepted before handoff")
+		}
+	}
+	if _, err := a.Append(ctx, keyedAppend(bucketKeys[11], 1, "unrelated", "ok"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dir.Pool().Exec(ctx, "DROP TRIGGER delay_address ON urdr_route_queue"); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.WaitRebalanced(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dir.Pool().Exec(ctx, "UPDATE urdr_cells SET live_until=now()-interval '1 hour' WHERE cell='b'"); err != nil {
+		t.Fatal(err)
+	}
+	if name, _, err := first.ResolveEndpoint(ctx, bucketKeys[0]); err != nil || name != "b" {
+		t.Fatal(name, err)
+	}
+	if _, err := b.Append(ctx, keyedAppend(bucketKeys[0], 1, "after", "ok"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Append(ctx, keyedAppend(bucketKeys[0], 1, "after", "ok"), nil); err == nil {
+		t.Fatal("expiry handed ownership back")
+	}
+}
+
+func TestBucketOfflineCreation(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -196,62 +274,105 @@ func TestCellPublishesBeforeServing(t *testing.T) {
 		t.Cleanup(c.Close)
 		return c
 	}
-	first := join("a", a)
-	for _, k := range []string{"1", "2"} {
-		if _, _, err := first.ResolveEndpoint(ctx, k); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := a.Append(ctx, keyedAppend(k, 0, k, "add"), nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// Delay a's receipt for the moved key while leaving its local fence live.
-	if _, err := dir.Pool().Exec(ctx, `CREATE FUNCTION hold_address() RETURNS trigger LANGUAGE plpgsql AS $$
- BEGIN IF OLD.recipient='a' AND OLD.partition_key='1' THEN RETURN NULL; END IF; RETURN OLD; END $$;
- CREATE TRIGGER delay_address BEFORE DELETE ON urdr_route_queue FOR EACH ROW EXECUTE FUNCTION hold_address()`); err != nil {
-		t.Fatal(err)
-	}
-	second := join("b", b)
-	for {
-		var owner, phase string
-		if err := dir.Pool().QueryRow(ctx, "SELECT cell,phase FROM urdr_routes WHERE partition_key='1'").Scan(&owner, &phase); err != nil {
-			t.Fatal(err)
-		}
-		if owner == "b" {
-			if phase != "activate" {
-				t.Fatalf("owner already serving before distribution: %q", phase)
-			}
-			var queued bool
-			if err := dir.Pool().QueryRow(ctx, "SELECT EXISTS(SELECT FROM urdr_route_queue WHERE recipient='a' AND partition_key='1')").Scan(&queued); err != nil || !queued {
-				t.Fatal("missing route announcement", err)
-			}
-			break
-		}
-	}
-	for _, s := range []*postgres.Store{a, b} {
-		if _, err := s.Append(ctx, keyedAppend("1", 1, "premature", "bad"), nil); err == nil {
-			t.Fatal("accepted before handoff")
-		}
-	}
-	if _, err := a.Append(ctx, keyedAppend("2", 1, "unrelated", "ok"), nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := dir.Pool().Exec(ctx, "DROP TRIGGER delay_address ON urdr_route_queue"); err != nil {
-		t.Fatal(err)
-	}
+	first, second := join("a", a), join("b", b)
 	if err := second.WaitRebalanced(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := dir.Pool().Exec(ctx, "UPDATE urdr_cells SET live_until=now()-interval '1 hour' WHERE cell='b'"); err != nil {
+	var count int
+	if err := dir.Pool().QueryRow(ctx, "SELECT count(*) FROM urdr_routes").Scan(&count); err != nil || count != 1024 {
+		t.Fatal("missing preassigned routes", count, err)
+	}
+	dir.Close()
+	stores := map[string]*postgres.Store{"https://a": a, "https://b": b}
+	client := func(endpoint string) *postgres.Store { return stores[endpoint] }
+	routers := []*routing.Router[*postgres.Store]{routing.Discover(first, client), routing.Discover(second, client)}
+	type result struct {
+		owner *postgres.Store
+		err   error
+	}
+	seen := map[*postgres.Store]bool{}
+	for i := range 64 {
+		key := fmt.Sprintf("new-%d", i)
+		results := make(chan result, 2)
+		for _, router := range routers {
+			go func() {
+				dst, err := router.Resolve(ctx, key)
+				if err == nil && dst != nil {
+					_, err = dst.Append(ctx, keyedAppend(key, 0, key, "created"), nil)
+				}
+				results <- result{dst, err}
+			}()
+		}
+		x, y := <-results, <-results
+		if x.err != nil {
+			x, y = y, x
+		}
+		if x.owner == nil || x.owner != y.owner || x.err != nil || !errors.Is(y.err, store.ErrDuplicateCommand) {
+			t.Fatal(key, x.err, y.err)
+		}
+		seen[x.owner] = true
+		wrong := a
+		if x.owner == a {
+			wrong = b
+		}
+		if _, err := wrong.Append(ctx, keyedAppend(key, 0, key, "bad"), nil); err == nil {
+			t.Fatal("two writers")
+		}
+	}
+	if len(seen) != 2 {
+		t.Fatal(seen)
+	}
+	for s, want := range map[*postgres.Store]int{a: count, b: count / 2} {
+		var routes, guards int
+		if err := s.Pool().QueryRow(ctx, "SELECT (SELECT count(*) FROM urdr_route_replica),(SELECT count(*) FROM urdr_partitions)").Scan(&routes, &guards); err != nil || routes != count || guards != want {
+			t.Fatal(routes, guards, count, err)
+		}
+	}
+}
+
+// An interruption during initial sync can leave peers on disk with only
+// the first batch of buckets. Do not report this database as ready offline.
+func TestBucketIncompleteBootstrap(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir, a := postgrestest.Open(t), postgrestest.Open(t)
+	cfg := postgres.CellConfig{Domain: "carts", StreamType: "cart", Name: "a", Endpoint: "https://a", Buckets: 12}
+	c, err := postgres.JoinCell(ctx, dir, a, cfg)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if name, _, err := first.ResolveEndpoint(ctx, "1"); err != nil || name != "b" {
-		t.Fatal(name, err)
-	}
-	if _, err := b.Append(ctx, keyedAppend("1", 1, "after", "ok"), nil); err != nil {
+	c.Close()
+	dir.Close()
+	if _, err := a.Pool().Exec(ctx, "DELETE FROM urdr_route_replica WHERE partition_key='00011'"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Append(ctx, keyedAppend("1", 1, "after", "ok"), nil); err == nil {
-		t.Fatal("expiry handed ownership back")
+	if reopened, err := postgres.JoinCell(ctx, dir, a, cfg); err == nil {
+		reopened.Close()
+		t.Fatal("accepted incomplete map")
 	}
+}
+
+func TestBucketRejectsOccupiedTarget(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir, a, b, empty := postgrestest.Open(t), postgrestest.Open(t), postgrestest.Open(t), postgrestest.Open(t)
+	cfg := postgres.CellConfig{Domain: "carts", StreamType: "cart", Name: "a", Endpoint: "https://a", Buckets: 12}
+	c, err := postgres.JoinCell(ctx, dir, a, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := b.Append(ctx, keyedAppend("1", 0, "existing", "data"), nil); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Name, cfg.Endpoint = "b", "https://b"
+	if other, err := postgres.JoinCell(ctx, dir, b, cfg); err == nil {
+		other.Close()
+		t.Fatal("adopted occupied target")
+	}
+	target, err := postgres.JoinCell(ctx, dir, empty, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.Close()
 }

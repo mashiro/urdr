@@ -320,17 +320,14 @@ and response checkpoints for reactions that do not finish. Delivery is at least
 once. Business rejections require explicit transitions/compensation; transport
 failures remain pending and retry. There is no atomic cross-cell commit.
 
-`routing` persists placements and exposes typed method bindings. New cells
-can take new keys immediately. Adding cells to an enrolled PostgreSQL domain
-automatically redistributes existing single-stream partitions by key count.
-Initial enrollment establishes the baseline. Pending work survives restarts.
-Self-registering cells announce a stable service address in the shared
-directory. Each cell persists routing information in its own event database.
-Local reads and writes to a settled stream can continue through a directory
-outage. Other cells with a replicated route can reach the same owner. An
-unreachable cell retains its keys. Only a fenced handoff can reassign them.
-An expired heartbeat excludes a cell from new placements. The directory carries
-temporary copies of moving streams. Processes with an explicit store map
+`routing` persists placements and exposes typed method bindings. Self-registering
+cells publish stable service addresses in the directory. Each cell stores
+a fixed set of hash bucket assignments locally. New streams and existing
+streams in settled buckets can reach their owners during directory outages.
+A failed cell retains its buckets, including future keys in those buckets.
+Adding a cell schedules redistribution by bucket count. The directory
+carries temporary copies of moving streams. Pending work survives restarts.
+Explicit store maps use per-key assignments and balance by key count. They
 can disable automatic execution per process. A write lock on the
 partition drains writers before copying. The old owner becomes permanently
 read-only for that stream before the destination can accept commands.

@@ -34,7 +34,7 @@ func (s *Store) checkRead(ctx context.Context, ref store.StreamRef) error {
 		return nil
 	}
 	var active bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_partitions WHERE stream_type=$1 AND stream_id=$2 AND state='active')`, ref.Type, ref.ID).Scan(&active); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_partitions WHERE stream_type=$1 AND stream_id=urdr_partition_id($2) AND state='active')`, ref.Type, ref.ID).Scan(&active); err != nil {
 		return err
 	}
 	if !active {

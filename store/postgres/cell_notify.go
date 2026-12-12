@@ -25,15 +25,10 @@ func (c *Cell) listenOnce(ctx context.Context) {
 	}
 	conn := pooled.Hijack()
 	defer func() { _ = conn.Close(context.Background()) }()
-	var channel string
-	if err := conn.QueryRow(ctx, `SELECT 'urdr_grants_'||md5($1::text)`, c.cfg.Name).Scan(&channel); err != nil {
-		return
-	}
-	if _, err := conn.Exec(ctx, "LISTEN "+channel+"; LISTEN urdr_cell_changes; LISTEN urdr_routes_changed"); err != nil {
+	if _, err := conn.Exec(ctx, "LISTEN urdr_cell_changes; LISTEN urdr_routes_changed"); err != nil {
 		return
 	}
 	// Inspect committed state after subscribing, including work missed offline.
-	wake(c.grantWake)
 	wake(c.moveWake)
 	wake(c.replicaWake)
 	for {
@@ -44,8 +39,6 @@ func (c *Cell) listenOnce(ctx context.Context) {
 		switch n.Channel {
 		case "urdr_routes_changed":
 			wake(c.replicaWake)
-		case channel:
-			wake(c.grantWake)
 		default:
 			wake(c.moveWake)
 		}

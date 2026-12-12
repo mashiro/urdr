@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// A directory transaction publishes grants, planned cutovers and address changes.
+// A directory transaction publishes buckets, planned cutovers and address changes.
 // The shared domain lock orders publication against the initial snapshot.
 // A changed receipt prevents an older consumer from deleting a newer update.
 // The empty key signals a membership change. Routing keys are nonempty.
@@ -41,7 +41,7 @@ func seedRoutes(ctx context.Context, tx pgx.Tx, domain, name string) error {
 		return err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO urdr_route_queue(domain,recipient,partition_key)
- SELECT domain,$2,partition_key FROM urdr_routes WHERE domain=$1 AND phase IN ('','export','activate')
+ SELECT domain,$2,partition_key FROM urdr_routes WHERE domain=$1
  UNION ALL SELECT $1,$2,'' ON CONFLICT DO NOTHING`, domain, name)
 	return err
 }
@@ -116,7 +116,7 @@ func (c *Cell) syncRoutes(ctx context.Context) (bool, error) {
 	return len(keys) == batch, c.renewMember(ctx)
 }
 
-// renewMember affects new placement and which acknowledgements a move waits
+// renewMember affects which acknowledgements a move waits
 // for. Expiry never revokes a grant. Only the sync worker renews membership.
 func (c *Cell) renewMember(ctx context.Context) error {
 	if time.Since(c.renewed) < 2*time.Second {
@@ -161,8 +161,10 @@ func resumeCell(ctx context.Context, dir, local *Store, cfg CellConfig, source s
 	err := local.pool.QueryRow(ctx, `SELECT value::json->>0 FROM urdr_meta
  WHERE key='partition_cell' AND value::json->>1=$1 AND value::json->>2=$2 AND value::json->>3=$3
  AND EXISTS(SELECT FROM urdr_meta WHERE key='partition_endpoint' AND value=$4)
+ AND EXISTS(SELECT FROM urdr_meta WHERE key='partition_buckets' AND value=$5::int::text)
+ AND (SELECT count(*) FROM urdr_route_replica)=$5::int
  AND EXISTS(SELECT FROM urdr_peer_replica WHERE cell=$3 AND endpoint=$4)`,
-		cfg.Domain, cfg.StreamType, cfg.Name, cfg.Endpoint).Scan(&identity)
+		cfg.Domain, cfg.StreamType, cfg.Name, cfg.Endpoint, cfg.Buckets).Scan(&identity)
 	if err != nil || identity == "" {
 		return nil, cause
 	}

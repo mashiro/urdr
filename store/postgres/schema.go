@@ -14,7 +14,7 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-const schemaVersion = "11"
+const schemaVersion = "12"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_routes (
@@ -31,6 +31,7 @@ var schemaDDL = []string{
        domain TEXT NOT NULL, cell TEXT NOT NULL, stream_type TEXT NOT NULL, source_id TEXT UNIQUE NOT NULL,
        PRIMARY KEY(domain,cell))`,
 	`ALTER TABLE urdr_cells ADD COLUMN IF NOT EXISTS rebalance BOOLEAN NOT NULL DEFAULT false`,
+	`ALTER TABLE urdr_domains ADD COLUMN IF NOT EXISTS buckets INT NOT NULL DEFAULT 0`,
 	`ALTER TABLE urdr_domains ADD COLUMN IF NOT EXISTS discovery BOOLEAN NOT NULL DEFAULT false`,
 	`ALTER TABLE urdr_cells ADD COLUMN IF NOT EXISTS endpoint TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE urdr_cells ADD COLUMN IF NOT EXISTS seeded BOOLEAN NOT NULL DEFAULT false`,
@@ -234,6 +235,8 @@ var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_transfers (
  domain TEXT NOT NULL, stream_id TEXT NOT NULL, version BIGINT NOT NULL,
  updated_at TIMESTAMPTZ, deleted_at TIMESTAMPTZ, PRIMARY KEY(domain,stream_id))`,
+	`ALTER TABLE urdr_transfers ADD COLUMN IF NOT EXISTS bucket TEXT`,
+	`CREATE INDEX IF NOT EXISTS urdr_transfer_bucket ON urdr_transfers(domain,bucket)`,
 	`CREATE TABLE IF NOT EXISTS urdr_transfer_events (LIKE urdr_imports, domain TEXT NOT NULL,
  PRIMARY KEY(domain,stream_id,version))`,
 	`CREATE TABLE IF NOT EXISTS urdr_transfer_commands (LIKE urdr_commands, domain TEXT NOT NULL,

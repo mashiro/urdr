@@ -453,9 +453,9 @@ background delivery still requires `RemoteCommand.Send`.
 Follow [the setup example](API.md#starting-a-self-registering-cell). Back up
 the directory and cells together. Stop traffic and workers before enrolling
 an existing database. Use identical stream definitions, reactor registrations,
-shard counts and command retention. Finish pending manual moves and stop
-explicit-map processes before switching a domain to discovery. Switching is
-one-way. Start all existing owners before resuming traffic. Keep the service
+shard counts, bucket counts and command retention. Start with a fresh domain.
+Only the founding cell may adopt an existing unenrolled database. Use empty
+databases for subsequent cells. Keep the service
 endpoint ready for local requests when advertising a new cell. Check
 readiness at the service load balancer. Each replica needs the directory
 and its own database credentials. Restrict directory writes to trusted
@@ -464,20 +464,19 @@ The directory holds sensitive event history and outcomes during moves.
 Include it in the same access, backup and retention controls as event logs.
 
 Each process uses one extra directory connection for `LISTEN`. The workers
-check durable state periodically even if notifications are missed. A new key
-gets one owner, which installs its local write guard during `grant`. A
-worker refreshes membership after checking the local database and syncing
-routes. After ten seconds without renewal, the directory stops selecting
-that cell for new keys. Until expiry, a new key can still land on a failed
-cell. Previously assigned keys stay there. Restore service at the same
-address or rejoin with the same name and database and a new endpoint.
-Never start a fresh database under an existing identity.
+check durable state periodically even if notifications are missed. A worker
+renews membership after checking the local database and syncing routes.
+After ten seconds without renewal, cutovers stop waiting for its receipts.
+An unavailable owner blocks all its buckets, including new keys. Restore
+service at the same address or rejoin with the same name and database and
+a new endpoint. Never start a fresh database under an existing identity.
 
-The inbound worker plans up to 100 transfers per round by key count.
+The inbound worker plans up to 100 bucket transfers per round.
 The next batch in that domain waits for current transfers to finish, so
-a stalled move delays later expansions. Unrelated active keys can still
-serve requests. The source waits for reactor progress and fences writes during `export`. A
-directory transaction stores the history, tombstone and command outcomes
+a stalled move delays later expansions. Other active buckets can still serve requests.
+During `export` the source fences the bucket, enumerates its streams and
+checks reactor progress. Lag rolls back the fence for retry. A directory
+transaction stores every member's history, tombstone and command outcomes
 and marks `import`. The destination commits its staged copy. The directory
 then switches owners, deletes the temporary rows and records `activate`.
 Before enabling the new guard, the destination waits for the current
@@ -485,7 +484,7 @@ members to persist the new route. A member that stops renewing eventually
 drops out of this wait and catches up from its queue on return. The source
 stays fenced throughout. The destination clears the phase after enabling
 its guard. A crash can leave
-a key unavailable. Restart the affected services with the same configuration.
+a bucket unavailable. Restart the affected services with the same configuration.
 Workers retry these durable steps. Check `urdr_routes.phase` and
 `urdr_cells.rebalance` using the queries below. Resolve any skipped events
 or reactor lag. Never edit assignments to force a transfer.
@@ -509,22 +508,23 @@ FROM urdr_route_queue
 GROUP BY domain, recipient;
 ```
 
-- During a directory outage, serve settled local keys and already replicated
-  remote keys whose owners are reachable. A previous request for that key
-  on this router is unnecessary. Keep the local database and service address
+- During a directory outage, serve new and existing keys in settled buckets
+  with reachable owners. Keep the database, bucket count and service address
   intact on restart. Workers resume after verifying the original directory.
-- New placements, first enrollment, endpoint updates and moves need the
-  directory. A key fenced midway through a transfer can stay unavailable.
+- Enrollment, endpoint updates and moves need the directory. A bucket fenced
+  midway through a transfer can stay unavailable.
   Other active keys remain usable. If a cell is down, its own keys and work
   depending on them can fail or stall. Never promote a stale copy.
-- New grants and address changes allow up to 500 ms for replication before
+- Address changes allow up to 500 ms for replication before
   returning. A lagging or partitioned router may still miss a recent change.
   Keep old service addresses available during endpoint changes. Check the
   queue before planned maintenance. A retired owner rejects live stream
   reads and writes even when a disconnected router still targets it.
-- For upgrades, migrate the directory and all cells, restart every router
-  on the new version and allow initial replication to finish. The directory
-  must be available for this first synchronization. Back up all databases
+- Previous per-stream discovery domains and explicit maps cannot be opened
+  as bucket domains. Schema migration alone cannot safely reassign their data.
+  Keep the previous deployment until an offline repartition into a fresh
+  domain is possible. There is no automated conversion. Avoid mixed versions.
+  Let initial synchronization finish before serving. Back up all databases
   consistently. Independent rollback or two writable copies of one database
   can invalidate the fences. Database failover is an operator responsibility.
 
