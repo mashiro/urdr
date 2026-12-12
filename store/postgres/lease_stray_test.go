@@ -14,6 +14,41 @@ import (
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
+// leaseStore arms the connection only after warming up the lease statements.
+func leaseStore(t *testing.T, wrap func(net.Conn, *atomic.Bool) net.Conn) *postgres.Store {
+	t.Helper()
+	ctx := t.Context()
+	cfg := postgrestest.Pool(t).Config()
+	var armed atomic.Bool
+	dial := (&net.Dialer{}).DialContext
+	cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return wrap(conn, &armed), nil
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	s := postgres.New(pool)
+	if err := s.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Once before, so that the statement is prepared on the connection.
+	warm, ok, err := s.AcquireLease(ctx, "warm")
+	if err != nil || !ok {
+		t.Fatalf("AcquireLease = %v, %v", ok, err)
+	}
+	if err := warm.Release(ctx); err != nil {
+		t.Fatal(err)
+	}
+	armed.Store(true)
+	return s
+}
+
 // lostAnswer is a connection that fails its next read, a moment after
 // PostgreSQL had the time to run what was written, once it is armed.
 type lostAnswer struct {
@@ -34,40 +69,15 @@ func (c lostAnswer) Read(b []byte) (int, error) {
 func TestALeaseTakenWithoutAnAnswerDoesNotBlockItsProcess(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	cfg := postgrestest.Pool(t).Config()
-	var armed atomic.Bool
-	dial := (&net.Dialer{}).DialContext
-	cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		conn, err := dial(ctx, network, addr)
-		if err != nil {
-			return nil, err
-		}
-		return lostAnswer{conn, &armed}, nil
-	}
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	s := postgres.New(pool)
-	if err := s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	// Once before, so that the statement is prepared on the connection.
-	warm, ok, err := s.AcquireLease(ctx, "warm")
-	if err != nil || !ok {
-		t.Fatalf("AcquireLease = %v, %v", ok, err)
-	}
-	if err := warm.Release(ctx); err != nil {
-		t.Fatal(err)
-	}
-	armed.Store(true)
+	s := leaseStore(t, func(conn net.Conn, armed *atomic.Bool) net.Conn {
+		return lostAnswer{conn, armed}
+	})
 	if _, ok, err := s.AcquireLease(ctx, "work"); ok || err == nil {
 		t.Fatalf("AcquireLease whose answer is lost = %v, %v; want an error", ok, err)
 	}
 	// The lease is stored all the same.
 	var stored int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM urdr_leases WHERE name = 'work'`).Scan(&stored); err != nil || stored != 1 {
+	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM urdr_leases WHERE name = 'work'`).Scan(&stored); err != nil || stored != 1 {
 		t.Fatalf("%d leases stored, %v; want the one whose answer was lost", stored, err)
 	}
 	lease, ok, err := s.AcquireLease(ctx, "work")
@@ -78,7 +88,7 @@ func TestALeaseTakenWithoutAnAnswerDoesNotBlockItsProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Another process's lease is still respected.
-	other := postgres.New(pool)
+	other := postgres.New(s.Pool())
 	held, ok, err := other.AcquireLease(ctx, "work")
 	if err != nil || !ok {
 		t.Fatalf("another process's AcquireLease = %v, %v; want the lease", ok, err)
@@ -113,45 +123,20 @@ func (c goneWithAnswer) Read(b []byte) (int, error) {
 func TestALeaseTakenWhileItsProcessStopsIsNotLeftBehind(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	cfg := postgrestest.Pool(t).Config()
-	var armed atomic.Bool
 	running, stop := context.WithCancel(ctx)
 	defer stop()
-	dial := (&net.Dialer{}).DialContext
-	cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		conn, err := dial(ctx, network, addr)
-		if err != nil {
-			return nil, err
-		}
-		return goneWithAnswer{conn, &armed, stop}, nil
-	}
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	s := postgres.New(pool)
-	if err := s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	// Once before, so that the statement is prepared on the connection.
-	warm, ok, err := s.AcquireLease(ctx, "warm")
-	if err != nil || !ok {
-		t.Fatalf("AcquireLease = %v, %v", ok, err)
-	}
-	if err := warm.Release(ctx); err != nil {
-		t.Fatal(err)
-	}
-	armed.Store(true)
+	s := leaseStore(t, func(conn net.Conn, armed *atomic.Bool) net.Conn {
+		return goneWithAnswer{conn, armed, stop}
+	})
 	if _, ok, err := s.AcquireLease(running, "work"); ok || err == nil || running.Err() == nil {
 		t.Fatalf("AcquireLease of a process that stops = %v, %v (stopped: %v); want an error of a stopped process", ok, err, running.Err())
 	}
 	// The process that takes its place has the lease at once.
 	var stored int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM urdr_leases WHERE name = 'work'`).Scan(&stored); err != nil || stored != 0 {
+	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM urdr_leases WHERE name = 'work'`).Scan(&stored); err != nil || stored != 0 {
 		t.Fatalf("%d leases left behind, %v; want none", stored, err)
 	}
-	other := postgres.New(pool)
+	other := postgres.New(s.Pool())
 	held, ok, err := other.AcquireLease(ctx, "work")
 	if err != nil || !ok {
 		t.Fatalf("the next process's AcquireLease = %v, %v; want the lease", ok, err)
@@ -182,40 +167,16 @@ func (c stoppedBeforeAnswer) Read(b []byte) (int, error) {
 func TestALeaseTakenAsItsProcessStopsIsGivenBack(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	cfg := postgrestest.Pool(t).Config()
-	var armed atomic.Bool
 	running, stop := context.WithCancel(ctx)
 	defer stop()
-	dial := (&net.Dialer{}).DialContext
-	cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		conn, err := dial(ctx, network, addr)
-		if err != nil {
-			return nil, err
-		}
-		return stoppedBeforeAnswer{conn, &armed, stop}, nil
-	}
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	s := postgres.New(pool)
-	if err := s.Migrate(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
-	warm, ok, err := s.AcquireLease(ctx, "warm")
-	if err != nil || !ok {
-		t.Fatalf("AcquireLease = %v, %v", ok, err)
-	}
-	if err := warm.Release(ctx); err != nil {
-		t.Fatal(err)
-	}
-	armed.Store(true)
+	s := leaseStore(t, func(conn net.Conn, armed *atomic.Bool) net.Conn {
+		return stoppedBeforeAnswer{conn, armed, stop}
+	})
 	if _, ok, err := s.AcquireLease(running, "work"); ok || !errors.Is(err, context.Canceled) {
 		t.Fatalf("AcquireLease of a process that stops = %v, %v; want it refused as the process stopped", ok, err)
 	}
 	var stored int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM urdr_leases WHERE name = 'work'`).Scan(&stored); err != nil || stored != 0 {
+	if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM urdr_leases WHERE name = 'work'`).Scan(&stored); err != nil || stored != 0 {
 		t.Fatalf("%d leases left behind, %v; want none", stored, err)
 	}
 }

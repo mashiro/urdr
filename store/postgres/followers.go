@@ -38,20 +38,20 @@ func (s *Store) ShardHeads(ctx context.Context) ([]uint64, error) {
 	return heads, rows.Err()
 }
 
-// ReadShardAfter reads up to limit events on shard with seq > afterSeq.
-func (s *Store) ReadShardAfter(ctx context.Context, shard int16, afterSeq uint64, limit int) ([]store.Record, error) {
-	if limit <= 0 {
-		return nil, nil
-	}
-	rows, err := s.pool.Query(ctx, `
+const readShardAfterSQL = `
 		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
 		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
 		FROM urdr_events
 		WHERE shard = $1 AND seq > $2
 		ORDER BY seq ASC
-		LIMIT $3`,
-		shard, int64(afterSeq), limit,
-	)
+		LIMIT $3`
+
+// ReadShardAfter reads up to limit events on shard with seq > afterSeq.
+func (s *Store) ReadShardAfter(ctx context.Context, shard int16, afterSeq uint64, limit int) ([]store.Record, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, readShardAfterSQL, shard, int64(afterSeq), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -108,15 +108,7 @@ func (s *Store) ReadAfter(ctx context.Context, cursor store.Cursor, shards []int
 	// Fetch from all behind shards in 1 pipelined pgx.Batch.
 	var batch pgx.Batch
 	for _, sh := range target {
-		batch.Queue(`
-			SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-			       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
-			FROM urdr_events
-			WHERE shard = $1 AND seq > $2
-			ORDER BY seq ASC
-			LIMIT $3`,
-			sh, int64(cursor[sh]), limit,
-		)
+		batch.Queue(readShardAfterSQL, sh, int64(cursor[sh]), limit)
 	}
 	br := s.pool.SendBatch(ctx, &batch)
 	var queues [][]store.Record
@@ -696,6 +688,20 @@ func (s *Store) FollowerPositions(ctx context.Context, name string, shards []int
 	return positions, rows.Err()
 }
 
+func deleteSkipped(ctx context.Context, tx pgx.Tx, name string, key store.EventKey) error {
+	tag, err := tx.Exec(ctx,
+		`DELETE FROM urdr_skipped WHERE name = $1 AND shard = $2 AND seq = $3`,
+		name, key.Shard, int64(key.Seq),
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return store.ErrNotSkipped
+	}
+	return nil
+}
+
 // RetryReaction retries a skipped event for reactor outside a write tx, then
 // deletes the skipped record and applies write atomically.
 func (s *Store) RetryReaction(ctx context.Context, reactor string, key store.EventKey, react store.RetryFunc) error {
@@ -729,18 +735,11 @@ func (s *Store) RetryReaction(ctx context.Context, reactor string, key store.Eve
 	}
 	return retakingKeys(ctx, func(ctx context.Context) error {
 		return s.runTx(ctx, func(tx pgx.Tx) error {
-			tag, err := tx.Exec(ctx,
-				`DELETE FROM urdr_skipped WHERE name = $1 AND shard = $2 AND seq = $3`,
-				reactor, key.Shard, int64(key.Seq),
-			)
-			if err != nil {
+			if err := deleteSkipped(ctx, tx, reactor, key); err != nil {
 				return err
 			}
-			if tag.RowsAffected() == 0 {
-				return store.ErrNotSkipped
-			}
 			if deleted {
-				_, err = tx.Exec(ctx,
+				_, err := tx.Exec(ctx,
 					`DELETE FROM urdr_steps WHERE reactor = $1 AND shard = $2 AND seq = $3`,
 					reactor, key.Shard, int64(key.Seq),
 				)
@@ -764,15 +763,8 @@ func (s *Store) RetryReaction(ctx context.Context, reactor string, key store.Eve
 func (s *Store) Retry(ctx context.Context, name string, key store.EventKey, apply func(context.Context, store.Tx, store.Record) error) error {
 	return runApplied(func(sent bool) error {
 		return s.runTx(ctx, func(tx pgx.Tx) error {
-			tag, err := tx.Exec(ctx,
-				`DELETE FROM urdr_skipped WHERE name = $1 AND shard = $2 AND seq = $3`,
-				name, key.Shard, int64(key.Seq),
-			)
-			if err != nil {
+			if err := deleteSkipped(ctx, tx, name, key); err != nil {
 				return err
-			}
-			if tag.RowsAffected() == 0 {
-				return store.ErrNotSkipped
 			}
 			rec, err := scanRecord(tx.QueryRow(ctx, eventByKeySQL, key.Shard, int64(key.Seq)))
 			if errors.Is(err, store.ErrUnknownPosition) {
@@ -1418,13 +1410,7 @@ const replayEvents = 200
 func replayed(ctx context.Context, kept *inlineTx, shard int16, afterSeq int64) ([]store.Record, error) {
 	batch := kept.take()
 	statements := batch.Len()
-	batch.Queue(`
-		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
-		FROM urdr_events
-		WHERE shard = $1 AND seq > $2
-		ORDER BY seq ASC
-		LIMIT $3`, shard, afterSeq, replayEvents)
+	batch.Queue(readShardAfterSQL, shard, afterSeq, replayEvents)
 	br := kept.tx.SendBatch(ctx, batch)
 	if err := readKept(br, batch.QueuedQueries[:statements]); err != nil {
 		_ = br.Close()
