@@ -562,3 +562,37 @@ func TestRegisteringIsOneDatabaseCall(t *testing.T) {
 		t.Fatalf("the registry has %d entries, %v; want %d", len(got), err, len(entries))
 	}
 }
+
+// A purge runs once an hour, no more often than a pool replaces its
+// connections, so the connection it is sent on has not sent it before.
+func TestPurgingIsACallEachOnAConnectionThatHasNotPurged(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, calls := tracedStore(t)
+	if _, err := s.Append(ctx, keyedAppend("1", 0, "k1", "added"), nil); err != nil {
+		t.Fatal(err)
+	}
+	postgres.Pool(s).Reset()
+	calls.calls.Store(0)
+	calls.prepares.Store(0)
+	if err := s.Purge(ctx, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PurgeRequests(ctx, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if n, p := calls.calls.Load(), calls.prepares.Load(); n != 2 || p != 0 {
+		t.Errorf("purging used %d database calls and prepared %d statements, want 2 and 0", n, p)
+	}
+	// What is younger than the retention stays, what is older goes.
+	if _, ok, err := s.Outcome(ctx, "k1", 0); err != nil || !ok {
+		t.Fatalf("the outcome after a purge that keeps an hour: %v, %v", ok, err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if err := s.Purge(ctx, 10*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.Outcome(ctx, "k1", 0); err != nil || ok {
+		t.Fatalf("the outcome after a purge that keeps 10 ms: %v, %v", ok, err)
+	}
+}
