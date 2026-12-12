@@ -178,3 +178,35 @@ func (e *Engine) joinWorkers(ctx context.Context, scope string, groups int) (*me
 		_, _ = e.Store.HeartbeatWorker(leave, scope, store.Worker{ID: m.id}, 0)
 	}
 }
+
+// withGroupLease runs work until it yields or loses ownership. It returns
+// the delay before the group should try again, after releasing both claims.
+func (e *Engine) withGroupLease(ctx context.Context, members *membership, group int, name string, work func(context.Context) time.Duration) time.Duration {
+	assigned, releaseAssignment, active := members.claim(ctx, group)
+	if !active {
+		return 0
+	}
+	lease, ok, err := e.Store.AcquireLease(assigned, name)
+	if err != nil || !ok {
+		releaseAssignment()
+		if err != nil {
+			return retryDelay
+		}
+		return 200 * time.Millisecond
+	}
+
+	owned, cancel := context.WithCancel(assigned)
+	defer func() {
+		cancel()
+		releaseAssignment()
+		_ = lease.Release(context.Background())
+	}()
+	go func() {
+		select {
+		case <-lease.Lost():
+			cancel()
+		case <-owned.Done():
+		}
+	}()
+	return work(owned)
+}
