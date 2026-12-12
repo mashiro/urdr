@@ -45,10 +45,7 @@ func get(t *testing.T, srv *httptest.Server, method, path string, header http.He
 func TestTheServerAnswersReadyz(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	u := &unlucky{}
-	ledger := urdr.NewBackground(f.app, "ledger")
-	urdr.On(ledger, f.accounts, u.project)
-	f.migrate(t, ledgerTable)
+	ledger, _ := f.unluckyLedger(t)
 	srv := httptest.NewServer(f.app.Handler(urdr.Middleware(denyAll)))
 	t.Cleanup(srv.Close)
 

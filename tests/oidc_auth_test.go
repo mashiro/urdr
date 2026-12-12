@@ -100,10 +100,7 @@ func TestStandaloneSignsInWithOIDC(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	u := &unlucky{}
-	ledger := urdr.NewBackground(f.app, "ledger", urdr.WithReset(resetLedger))
-	urdr.On(ledger, f.accounts, u.project)
-	f.migrate(t, ledgerTable)
+	f.unluckyLedger(t, urdr.WithReset(resetLedger))
 	run(t, f.app)
 	idp := oidctest.New(t)
 	url := oidcServer(t, idp, "", func(a admin.Auth) http.Handler { return admin.Standalone(f.another(), admin.WithAuth(a)) })
@@ -255,10 +252,7 @@ func TestAdminServerSignsInWithOIDCBehindAProxy(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	u := &unlucky{}
-	ledger := urdr.NewBackground(f.app, "ledger", urdr.WithReset(resetLedger))
-	urdr.On(ledger, f.accounts, u.project)
-	f.migrate(t, ledgerTable)
+	f.unluckyLedger(t, urdr.WithReset(resetLedger))
 	run(t, f.app)
 	idp := oidctest.New(t)
 	var mu sync.Mutex

@@ -52,10 +52,7 @@ func TestStandaloneAuthenticatesTheOperatorsAndTheViewers(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	u := &unlucky{}
-	ledger := urdr.NewBackground(f.app, "ledger", urdr.WithReset(resetLedger))
-	urdr.On(ledger, f.accounts, u.project)
-	f.migrate(t, ledgerTable)
+	ledger, _ := f.unluckyLedger(t, urdr.WithReset(resetLedger))
 	run(t, f.app)
 	auth, err := admin.BasicAuth(htpasswd(t, "alice"), htpasswd(t, "bob"))
 	if err != nil {
@@ -187,10 +184,7 @@ func TestAdminServerAuthenticatesWithBasicAuth(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	u := &unlucky{}
-	ledger := urdr.NewBackground(f.app, "ledger", urdr.WithReset(resetLedger))
-	urdr.On(ledger, f.accounts, u.project)
-	f.migrate(t, ledgerTable)
+	f.unluckyLedger(t, urdr.WithReset(resetLedger))
 	run(t, f.app)
 	auth, err := admin.BasicAuth(htpasswd(t, "alice"), htpasswd(t, "bob"))
 	if err != nil {
@@ -235,10 +229,7 @@ func TestAdminServerAuthenticatesWithAuthFunc(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	u := &unlucky{}
-	ledger := urdr.NewBackground(f.app, "ledger", urdr.WithReset(resetLedger))
-	urdr.On(ledger, f.accounts, u.project)
-	f.migrate(t, ledgerTable)
+	f.unluckyLedger(t, urdr.WithReset(resetLedger))
 	run(t, f.app)
 	// The application's own sign-in: a header naming the user, and
 	// whether they operate.

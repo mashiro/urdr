@@ -23,10 +23,7 @@ func TestStatusReportsHowFarProjectionsAre(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	u := &unlucky{}
-	ledger := urdr.NewBackground(f.app, "ledger")
-	urdr.On(ledger, f.accounts, u.project)
-	f.migrate(t, ledgerTable)
+	ledger, _ := f.unluckyLedger(t)
 
 	deposits(t, f, 1, 13, 2)
 	// Not running yet: everything is behind.
@@ -57,10 +54,7 @@ func TestAdminServiceOperatesTheApplication(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	u := &unlucky{}
-	ledger := urdr.NewBackground(f.app, "ledger", urdr.WithReset(resetLedger))
-	urdr.On(ledger, f.accounts, u.project)
-	f.migrate(t, ledgerTable)
+	ledger, u := f.unluckyLedger(t, urdr.WithReset(resetLedger))
 	run(t, f.app)
 	client := adminClient(t, f)
 

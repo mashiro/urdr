@@ -211,10 +211,7 @@ func TestResumesAndSkipsAreInTheRequests(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	u := &unlucky{}
-	ledger := urdr.NewBackground(f.app, "ledger")
-	urdr.On(ledger, f.accounts, u.project)
-	f.migrate(t, ledgerTable)
+	ledger, _ := f.unluckyLedger(t)
 	run(t, f.app)
 	actor := func(next connect.ServerFunc) connect.ServerFunc {
 		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {

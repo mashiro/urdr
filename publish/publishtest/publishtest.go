@@ -6,6 +6,7 @@
 package publishtest
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -172,24 +173,17 @@ func check(t *testing.T, got, want []publish.Message) {
 			if string(g.Value) != string(w.Value) {
 				t.Errorf("message %s of %s has the value %x, want %x", w.ID, key, g.Value, w.Value)
 			}
-			sorted := func(hs []publish.Header) []publish.Header {
-				hs = slices.Clone(hs)
-				slices.SortFunc(hs, func(a, b publish.Header) int { return compare(a.Key+"\x00"+a.Value, b.Key+"\x00"+b.Value) })
-				return hs
-			}
-			if !slices.Equal(sorted(g.Headers), sorted(w.Headers)) {
+			if !slices.Equal(sortedHeaders(g.Headers), sortedHeaders(w.Headers)) {
 				t.Errorf("message %s of %s has the headers %v, want %v", w.ID, key, g.Headers, w.Headers)
 			}
 		}
 	}
 }
 
-func compare(a, b string) int {
-	switch {
-	case a < b:
-		return -1
-	case a > b:
-		return 1
-	}
-	return 0
+func sortedHeaders(headers []publish.Header) []publish.Header {
+	sorted := slices.Clone(headers)
+	slices.SortFunc(sorted, func(a, b publish.Header) int {
+		return cmp.Compare(a.Key+"\x00"+a.Value, b.Key+"\x00"+b.Value)
+	})
+	return sorted
 }

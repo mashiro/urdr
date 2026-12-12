@@ -45,10 +45,7 @@ func TestAProjectionStoppedInOneProcessIsResumedFromAnother(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	u := &unlucky{}
-	ledger := urdr.NewBackground(f.app, "ledger")
-	urdr.On(ledger, f.accounts, u.project)
-	f.migrate(t, ledgerTable)
+	ledger, u := f.unluckyLedger(t)
 	run(t, f.app)
 	// The other process does not run the projection.
 	other, otherLedger := ledgerApp(t, f, u)
@@ -81,10 +78,7 @@ func TestEveryProcessStoppedOnTheEventResumes(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	u := &unlucky{}
-	ledger := urdr.NewBackground(f.app, "ledger")
-	urdr.On(ledger, f.accounts, u.project)
-	f.migrate(t, ledgerTable)
+	ledger, u := f.unluckyLedger(t)
 	other, otherLedger := ledgerApp(t, f, u)
 	run(t, f.app)
 	run(t, other)
@@ -141,10 +135,7 @@ func TestRebuildingAStoppedProjectionResumesItEverywhere(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	u := &unlucky{}
-	ledger := urdr.NewBackground(f.app, "ledger", urdr.WithReset(resetLedger))
-	urdr.On(ledger, f.accounts, u.project)
-	f.migrate(t, ledgerTable)
+	ledger, u := f.unluckyLedger(t, urdr.WithReset(resetLedger))
 	run(t, f.app)
 	other, otherLedger := ledgerApp(t, f, u, urdr.WithReset(resetLedger))
 
@@ -170,10 +161,7 @@ func TestSkipFailedEventSkipsOnlyTheEventItNames(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	u := &unlucky{}
-	ledger := urdr.NewBackground(f.app, "ledger")
-	urdr.On(ledger, f.accounts, u.project)
-	f.migrate(t, ledgerTable)
+	ledger, _ := f.unluckyLedger(t)
 	run(t, f.app)
 	client := adminClient(t, f)
 

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/mashiro/urdr/coord"
@@ -725,7 +724,6 @@ var followersTests = map[string]func(*env){
 
 		// Concurrent AcquireLease across processes: exactly 1 winner.
 		const callers = 12
-		var acquired atomic.Int64
 		leases := make(chan coord.Lease, callers)
 		var wg sync.WaitGroup
 		for i := range callers {
@@ -740,18 +738,18 @@ var followersTests = map[string]func(*env){
 					return
 				}
 				if ok {
-					acquired.Add(1)
 					leases <- l
 				}
 			})
 		}
 		wg.Wait()
 		close(leases)
+		acquired := len(leases)
 		for l := range leases {
 			_ = l.Release(context.Background())
 		}
-		if n := acquired.Load(); n != 1 {
-			e.Errorf("%d of %d concurrent AcquireLease calls succeeded, want 1", n, callers)
+		if acquired != 1 {
+			e.Errorf("%d of %d concurrent AcquireLease calls succeeded, want 1", acquired, callers)
 		}
 	},
 

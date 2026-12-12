@@ -205,3 +205,14 @@ func TestDecide2GivesTheStreamsIDs(t *testing.T) {
 		t.Errorf("state = %+v", d.State)
 	}
 }
+
+func TestDecide2UpcastsGivenAndDecidedEventsOnBothStreams(t *testing.T) {
+	t.Parallel()
+	given := func(amount int64) []*testv1.AccountEvent {
+		return urdr.Events(testv1.Deposited_builder{Amount: amount}.AccountEvent())
+	}
+	d := urdrtest.Decide2(t, transfer, given(10), given(2), transferReq("a", "b", 3), urdrtest.Upcast(depositsInCents))
+	if d.State.A.Balance != 7 || d.State.A.MoneyIns != 1 || d.State.B.Balance != 5 || d.State.B.MoneyIns != 2 {
+		t.Errorf("state = %+v, want balances 7 and 5 with 1 and 2 upcast deposits", d.State)
+	}
+}

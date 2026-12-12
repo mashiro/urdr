@@ -255,19 +255,13 @@ func TestARelayResumesWhereItStoppedInANewProcess(t *testing.T) {
 	b := &broker{}
 	urdr.Publish(urdr.NewRelay(f.app, "broker", b), f.accounts)
 	f.migrate(t)
-	runCtx, stop := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		f.app.Run(runCtx)
-		close(done)
-	}()
+	stop := run(t, f.app)
 	first, err := f.deposit.Execute(ctx, depositReq("1", 1))
 	if err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "the first process passes the deposit", func() bool { return passed(t, f.db, "broker", first.Token) })
 	stop()
-	<-done
 	// Stored while no process runs the relay.
 	second, err := f.deposit.Execute(ctx, depositReq("1", 2))
 	if err != nil {

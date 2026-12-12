@@ -49,10 +49,7 @@ func TestStandaloneOperatesTheApplicationFromItsDatabase(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	u := &unlucky{}
-	ledger := urdr.NewBackground(f.app, "ledger", urdr.WithReset(resetLedger))
-	urdr.On(ledger, f.accounts, u.project)
-	f.migrate(t, ledgerTable)
+	ledger, u := f.unluckyLedger(t, urdr.WithReset(resetLedger))
 	run(t, f.app)
 	client := standaloneClient(t, f, admin.WithActor("ops"))
 

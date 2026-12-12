@@ -65,19 +65,28 @@ func ledgerRows(t *testing.T, db *pgxpool.Pool) int {
 	return n
 }
 
-// run runs the app's background work until the test ends.
-func run(t *testing.T, app *urdr.App, opts ...urdr.RunOption) {
+// run runs the app's background work until the test ends or stop is called.
+func run(t *testing.T, app *urdr.App, opts ...urdr.RunOption) (stop func()) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
+	return runContext(context.Background(), t, app, opts...)
+}
+
+// runContext returns a function that waits for the background work to stop
+// so the next process can start from the positions it left behind.
+func runContext(ctx context.Context, t *testing.T, app *urdr.App, opts ...urdr.RunOption) func() {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		app.Run(ctx, opts...)
 		close(done)
 	}()
-	t.Cleanup(func() {
+	stop := func() {
 		cancel()
 		<-done
-	})
+	}
+	t.Cleanup(stop)
+	return stop
 }
 
 func awaitCtx(t *testing.T) context.Context {
@@ -223,14 +232,7 @@ func TestBackgroundProjectionStopsOnAnEventItCannotApply(t *testing.T) {
 	// Stored before the projection runs, so they come in one batch on account 1's
 	// shard: the failing event rolls the batch back, and the one before it is
 	// applied on its own.
-	var tokens []string
-	for _, amount := range []int64{1, 13, 2, 3} {
-		res, err := f.deposit.Execute(ctx, depositReq("1", amount))
-		if err != nil {
-			t.Fatal(err)
-		}
-		tokens = append(tokens, res.Token)
-	}
+	tokens := deposited(t, f, 1, 13, 2, 3)
 	run(t, f.app)
 	err := ledger.Await(awaitCtx(t), tokens[3])
 	wantCode(t, err, connect.CodeInternal)
@@ -241,10 +243,7 @@ func TestBackgroundProjectionStopsOnAnEventItCannotApply(t *testing.T) {
 	if got := ledgerRows(t, f.db); got != 1 {
 		t.Errorf("ledger rows = %d, want 1", got)
 	}
-	wantKey, err := store.ParseEventKey(tokens[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	wantKey := tokenKey(t, tokens[0])
 	var seq uint64
 	if err := f.db.QueryRow(ctx, `SELECT seq FROM urdr_followers WHERE name = 'ledger' AND shard = $1`, wantKey.Shard).Scan(&seq); err != nil {
 		t.Fatal(err)
@@ -262,12 +261,7 @@ func TestBackgroundProjectionResumesWhereItStopped(t *testing.T) {
 	urdr.On(ledger, f.accounts, projectLedger)
 	f.migrate(t, ledgerTable)
 
-	first, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		f.app.Run(first)
-		close(done)
-	}()
+	stop := run(t, f.app)
 	res, err := f.deposit.Execute(ctx, depositReq("1", 10))
 	if err != nil {
 		t.Fatal(err)
@@ -275,8 +269,7 @@ func TestBackgroundProjectionResumesWhereItStopped(t *testing.T) {
 	if err := ledger.Await(awaitCtx(t), res.Token); err != nil {
 		t.Fatal(err)
 	}
-	cancel()
-	<-done
+	stop()
 
 	// A new process continues from the recorded cursor; the ledger's
 	// primary key would stop it on a repeated event.
@@ -363,6 +356,18 @@ func TestOnEventAppliesOnlyItsEvent(t *testing.T) {
 	}
 }
 
+func wantLedgerFailure(t *testing.T, db *pgxpool.Pool, failed store.EventKey) {
+	t.Helper()
+	var at uint64
+	var stopped bool
+	if err := db.QueryRow(t.Context(), `SELECT seq, stopped FROM urdr_failures WHERE name = 'ledger' AND shard = $1`, failed.Shard).Scan(&at, &stopped); err != nil {
+		t.Fatal(err)
+	}
+	if at != failed.Seq || !stopped {
+		t.Errorf("the failure is recorded on seq %d (stopped %v), want stopped on %d", at, stopped, failed.Seq)
+	}
+}
+
 // A statement of a background projection that PostgreSQL refuses stops the
 // projection on the event whose handler executed it, as an error the handler
 // returns does: the events before it in the round are applied, and none
@@ -380,14 +385,7 @@ func TestBackgroundProjectionStopsOnTheEventWhoseStatementFails(t *testing.T) {
 		return projectLedger(ctx, tx, e)
 	})
 	f.migrate(t, ledgerTable)
-	var tokens []string
-	for _, amount := range []int64{1, 13, 2, 3} {
-		res, err := f.deposit.Execute(ctx, depositReq("1", amount))
-		if err != nil {
-			t.Fatal(err)
-		}
-		tokens = append(tokens, res.Token)
-	}
+	tokens := deposited(t, f, 1, 13, 2, 3)
 	run(t, f.app)
 	err := ledger.Await(awaitCtx(t), tokens[3])
 	wantCode(t, err, connect.CodeInternal)
@@ -397,14 +395,8 @@ func TestBackgroundProjectionStopsOnTheEventWhoseStatementFails(t *testing.T) {
 	if got := ledgerRows(t, f.db); got != 1 {
 		t.Errorf("ledger rows = %d, want 1", got)
 	}
-	before, err := store.ParseEventKey(tokens[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	failed, err := store.ParseEventKey(tokens[1])
-	if err != nil {
-		t.Fatal(err)
-	}
+	before := tokenKey(t, tokens[0])
+	failed := tokenKey(t, tokens[1])
 	var seq uint64
 	if err := f.db.QueryRow(ctx, `SELECT seq FROM urdr_followers WHERE name = 'ledger' AND shard = $1`, before.Shard).Scan(&seq); err != nil {
 		t.Fatal(err)
@@ -412,14 +404,7 @@ func TestBackgroundProjectionStopsOnTheEventWhoseStatementFails(t *testing.T) {
 	if seq != before.Seq {
 		t.Errorf("the projection stopped at shard %d seq %d, want %d", before.Shard, seq, before.Seq)
 	}
-	var at uint64
-	var stopped bool
-	if err := f.db.QueryRow(ctx, `SELECT seq, stopped FROM urdr_failures WHERE name = 'ledger' AND shard = $1`, failed.Shard).Scan(&at, &stopped); err != nil {
-		t.Fatal(err)
-	}
-	if at != failed.Seq || !stopped {
-		t.Errorf("the failure is recorded on seq %d (stopped %v), want stopped on %d", at, stopped, failed.Seq)
-	}
+	wantLedgerFailure(t, f.db, failed)
 
 	// A retry of the event fails on the same statement, and leaves the
 	// event skipped.
@@ -456,28 +441,11 @@ func TestBackgroundProjectionStopsOnTheEventWhoseStatementCannotBePrepared(t *te
 		return projectLedger(ctx, tx, e)
 	})
 	f.migrate(t, ledgerTable)
-	var tokens []string
-	for _, amount := range []int64{1, 13, 2} {
-		res, err := f.deposit.Execute(ctx, depositReq("1", amount))
-		if err != nil {
-			t.Fatal(err)
-		}
-		tokens = append(tokens, res.Token)
-	}
+	tokens := deposited(t, f, 1, 13, 2)
 	run(t, f.app)
 	wantCode(t, ledger.Await(awaitCtx(t), tokens[2]), connect.CodeInternal)
-	failed, err := store.ParseEventKey(tokens[1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	var at uint64
-	var stopped bool
-	if err := f.db.QueryRow(ctx, `SELECT seq, stopped FROM urdr_failures WHERE name = 'ledger' AND shard = $1`, failed.Shard).Scan(&at, &stopped); err != nil {
-		t.Fatal(err)
-	}
-	if at != failed.Seq || !stopped {
-		t.Errorf("the failure is recorded on seq %d (stopped %v), want stopped on %d", at, stopped, failed.Seq)
-	}
+	failed := tokenKey(t, tokens[1])
+	wantLedgerFailure(t, f.db, failed)
 	if err := ledger.SkipFailed(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -502,28 +470,11 @@ func TestBackgroundProjectionStopsOnTheEventWhoseStatementCannotBeSent(t *testin
 		return projectLedger(ctx, tx, e)
 	})
 	f.migrate(t, ledgerTable)
-	var tokens []string
-	for _, amount := range []int64{1, 13, 2} {
-		res, err := f.deposit.Execute(ctx, depositReq("1", amount))
-		if err != nil {
-			t.Fatal(err)
-		}
-		tokens = append(tokens, res.Token)
-	}
+	tokens := deposited(t, f, 1, 13, 2)
 	run(t, f.app)
 	wantCode(t, ledger.Await(awaitCtx(t), tokens[2]), connect.CodeInternal)
-	failed, err := store.ParseEventKey(tokens[1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	var at uint64
-	var stopped bool
-	if err := f.db.QueryRow(ctx, `SELECT seq, stopped FROM urdr_failures WHERE name = 'ledger' AND shard = $1`, failed.Shard).Scan(&at, &stopped); err != nil {
-		t.Fatal(err)
-	}
-	if at != failed.Seq || !stopped {
-		t.Errorf("the failure is recorded on seq %d (stopped %v), want stopped on %d", at, stopped, failed.Seq)
-	}
+	failed := tokenKey(t, tokens[1])
+	wantLedgerFailure(t, f.db, failed)
 	if err := ledger.SkipFailed(ctx); err != nil {
 		t.Fatal(err)
 	}

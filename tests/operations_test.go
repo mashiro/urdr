@@ -28,6 +28,16 @@ func (u *unlucky) project(ctx context.Context, tx store.Tx, e urdr.Envelope[*tes
 	return projectLedger(ctx, tx, e)
 }
 
+// unluckyLedger installs the failing projection without starting workers.
+func (f *fixture) unluckyLedger(t *testing.T, opts ...urdr.ProjectionOption) (*urdr.Background, *unlucky) {
+	t.Helper()
+	u := &unlucky{}
+	ledger := urdr.NewBackground(f.app, "ledger", opts...)
+	urdr.On(ledger, f.accounts, u.project)
+	f.migrate(t, ledgerTable)
+	return ledger, u
+}
+
 // deposits deposits the amounts into account 1, returning the last result.
 func deposits(t *testing.T, f *fixture, amounts ...int64) urdr.Result[Account] {
 	t.Helper()
@@ -45,10 +55,7 @@ func deposits(t *testing.T, f *fixture, amounts ...int64) urdr.Result[Account] {
 func TestAStoppedProjectionResumes(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	u := &unlucky{}
-	ledger := urdr.NewBackground(f.app, "ledger")
-	urdr.On(ledger, f.accounts, u.project)
-	f.migrate(t, ledgerTable)
+	ledger, u := f.unluckyLedger(t)
 	run(t, f.app)
 
 	wantCode(t, ledger.Resume(awaitCtx(t)), connect.CodeFailedPrecondition) // not stopped
@@ -75,10 +82,7 @@ func TestAProjectionSkipsTheEventItStoppedOnAndRetriesItLater(t *testing.T) {
 	t.Parallel()
 	ctx := awaitCtx(t)
 	f := newFixture(t)
-	u := &unlucky{}
-	ledger := urdr.NewBackground(f.app, "ledger")
-	urdr.On(ledger, f.accounts, u.project)
-	f.migrate(t, ledgerTable)
+	ledger, u := f.unluckyLedger(t)
 	run(t, f.app)
 
 	wantCode(t, ledger.SkipFailed(ctx), connect.CodeFailedPrecondition) // not stopped

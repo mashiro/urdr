@@ -84,16 +84,10 @@ func TestRepartitioningGoesOnFromWhereTheReactorWas(t *testing.T) {
 	}
 	urdr.React(urdr.NewReactor(f.app, "mail", urdr.WithWorkers(1)), f.accounts, react)
 	f.migrate(t)
-	first, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		f.app.Run(first)
-		close(done)
-	}()
+	stop := runContext(ctx, t, f.app)
 	last := deposits(t, f, 1, 2, 3)
 	eventually(t, "the reactor passes the deposits", func() bool { return passed(t, f.db, "mail", last.Token) })
-	cancel()
-	<-done
+	stop()
 
 	// The same reactor with 3 worker groups, in a new process.
 	app := urdr.New(f.another())
@@ -135,16 +129,8 @@ func TestRepartitioningBackDoesNotReactAgain(t *testing.T) {
 			count++
 			return nil
 		})
-		running, cancel := context.WithCancel(ctx)
-		done := make(chan struct{})
-		go func() {
-			app.Run(running)
-			close(done)
-		}()
-		defer func() {
-			cancel()
-			<-done
-		}()
+		stop := runContext(ctx, t, app)
+		defer stop()
 		res, err := deposit.Execute(ctx, depositReq(strconv.Itoa(int(amount)), amount))
 		if err != nil {
 			t.Fatal(err)

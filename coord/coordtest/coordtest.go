@@ -320,7 +320,6 @@ func TestLeases(t *testing.T, makeLeases func(t *testing.T) (a, b coord.Leases))
 		a, b := makeLeases(t)
 		ctx := t.Context()
 		const callers = 16
-		var acquired atomic.Int64
 		var wg sync.WaitGroup
 		leases := make(chan coord.Lease, callers)
 		for i := range callers {
@@ -335,18 +334,18 @@ func TestLeases(t *testing.T, makeLeases func(t *testing.T) (a, b coord.Leases))
 					return
 				}
 				if ok {
-					acquired.Add(1)
 					leases <- l
 				}
 			})
 		}
 		wg.Wait()
 		close(leases)
+		acquired := len(leases)
 		for l := range leases {
 			_ = l.Release(ctx)
 		}
-		if n := acquired.Load(); n != 1 {
-			t.Errorf("%d of %d callers acquired the lease at once, want 1", n, callers)
+		if acquired != 1 {
+			t.Errorf("%d of %d callers acquired the lease at once, want 1", acquired, callers)
 		}
 	})
 }
