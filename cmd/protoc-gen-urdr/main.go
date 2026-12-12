@@ -17,9 +17,9 @@
 //     the option's second_stream_id, the request's field naming a second
 //     stream, they take two streams and a handler deciding on both
 //     (urdr.NewCommand2, urdr.NewCommand2With);
-//   - Respond<Service><RPC>, when the response has uint64 fields for the stream's
-//     version and the command's position (named version and position, or
-//     as the option's version and position say): the RPC, answering with
+//   - Respond<Service><RPC>, when the response has a uint64 version and a
+//     string consistency token (named version and token, or as the
+//     option's version and token say): the RPC, answering with
 //     them, and with the stream's id when the response has a string field
 //     named as the request's stream id field (or as the option's id says);
 //     for a command on two streams, they are the first stream's, and a
@@ -277,6 +277,30 @@ func responseField(msg *protogen.Message, named, fallback string, kind protorefl
 	return field, nil
 }
 
+// checkHandlerNames checks the command and query bindings together.
+func checkHandlerNames(s *protogen.Service, commands []command, queries []query) error {
+	// <RPC>Handler names a field of the structs serving the
+	// commands and queries, beside their methods.
+	bound := make([]*protogen.Method, 0, len(commands)+len(queries))
+	for _, c := range commands {
+		bound = append(bound, c.method)
+	}
+	for _, q := range queries {
+		bound = append(bound, q.method)
+	}
+	names := map[string]bool{}
+	for _, m := range bound {
+		names[m.GoName] = true
+	}
+	for _, m := range bound {
+		if names[m.GoName+"Handler"] {
+			return fmt.Errorf("%s: an RPC named %sHandler takes the name of the field serving %s; rename one of them",
+				s.Desc.FullName(), m.GoName, m.GoName)
+		}
+	}
+	return nil
+}
+
 func generate(gen *protogen.Plugin, file *protogen.File) error {
 	type service struct {
 		s        *protogen.Service
@@ -298,30 +322,13 @@ func generate(gen *protogen.Plugin, file *protogen.File) error {
 		if err != nil {
 			return err
 		}
-		if len(commands) > 0 || len(queries) > 0 {
-			// <RPC>Handler names a field of the structs serving the
-			// commands and queries, beside their methods.
-			var bound []*protogen.Method
-			for _, c := range commands {
-				bound = append(bound, c.method)
-			}
-			for _, q := range queries {
-				bound = append(bound, q.method)
-			}
-			names := map[string]bool{}
-			for _, m := range bound {
-				names[m.GoName] = true
-			}
-			for _, m := range bound {
-				if names[m.GoName+"Handler"] {
-					return fmt.Errorf("%s: an RPC named %sHandler takes the name of the field serving %s; rename one of them",
-						s.Desc.FullName(), m.GoName, m.GoName)
-				}
-			}
+		if len(commands) == 0 && len(queries) == 0 {
+			continue
 		}
-		if len(commands) > 0 || len(queries) > 0 {
-			services = append(services, service{s, commands, queries})
+		if err := checkHandlerNames(s, commands, queries); err != nil {
+			return err
 		}
+		services = append(services, service{s, commands, queries})
 	}
 	unions, err := unionsOf(file)
 	if err != nil {
