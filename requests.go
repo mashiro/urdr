@@ -33,17 +33,7 @@ func (a *App) requestWork(c *runConfig) map[string]func(context.Context, store.R
 	}
 	for _, bv := range a.bgViews {
 		if c.runs(bv) {
-			work[bv.viewName()] = func(ctx context.Context, r store.Request) error {
-				switch r.Kind {
-				case store.RequestRebuild:
-					return bv.rebuild(ctx)
-				case store.RequestRetry:
-					return retried(bv.retry(ctx, r.Key))
-				case store.RequestResume, store.RequestSkipFailed, store.RequestUnschedule, store.RequestPause:
-					return connect.Errorf(connect.CodeFailedPrecondition, "a %s request is done when made, not run", r.Kind)
-				}
-				return connect.Errorf(connect.CodeFailedPrecondition, "a %s request is unknown", r.Kind)
-			}
+			work[bv.viewName()] = backgroundWork(bv.rebuild, bv.retry)
 		}
 	}
 	for _, p := range a.inlines {
@@ -56,17 +46,7 @@ func (a *App) requestWork(c *runConfig) map[string]func(context.Context, store.R
 	}
 	for _, b := range a.background {
 		if c.runs(b) {
-			work[b.name] = func(ctx context.Context, r store.Request) error {
-				switch r.Kind {
-				case store.RequestRebuild:
-					return b.Rebuild(ctx)
-				case store.RequestRetry:
-					return retried(b.Retry(ctx, r.Key))
-				case store.RequestResume, store.RequestSkipFailed, store.RequestUnschedule, store.RequestPause:
-					return connect.Errorf(connect.CodeFailedPrecondition, "a %s request is done when made, not run", r.Kind)
-				}
-				return connect.Errorf(connect.CodeFailedPrecondition, "a %s request is unknown", r.Kind)
-			}
+			work[b.name] = backgroundWork(b.Rebuild, b.Retry)
 		}
 	}
 	for _, rc := range a.reactors {
@@ -80,6 +60,20 @@ func (a *App) requestWork(c *runConfig) map[string]func(context.Context, store.R
 		}
 	}
 	return work
+}
+
+func backgroundWork(rebuild func(context.Context) error, retry func(context.Context, store.EventKey) error) func(context.Context, store.Request) error {
+	return func(ctx context.Context, r store.Request) error {
+		switch r.Kind {
+		case store.RequestRebuild:
+			return rebuild(ctx)
+		case store.RequestRetry:
+			return retried(retry(ctx, r.Key))
+		case store.RequestResume, store.RequestSkipFailed, store.RequestUnschedule, store.RequestPause:
+			return connect.Errorf(connect.CodeFailedPrecondition, "a %s request is done when made, not run", r.Kind)
+		}
+		return connect.Errorf(connect.CodeFailedPrecondition, "a %s request is unknown", r.Kind)
+	}
 }
 
 func retried(err error) error {
