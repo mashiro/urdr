@@ -121,6 +121,7 @@ mise run bench          # benchmarks on PostgreSQL
 mise run load           # cart state and item count
 mise run load -e MODE=aggregate  # read SKU counts as projected
 mise run load -e MODE=await      # wait for the write before reading SKU counts
+mise run load-cells     # compare routed writes with 1, 2 and 4 limited PostgreSQL cells
 mise run crash          # crash-recovery test loop on PostgreSQL
 mise run gen            # regenerate protobuf and urdr wiring code
 mise run console:build  # rebuild the embedded web console
@@ -144,6 +145,10 @@ Each mode creates carts and adds items. The default mode reads both
 after each addition, using the same SKUs across each user's successive
 carts. Compare those two modes to measure the cost of waiting. Compare
 `AddItem` rates across workloads since the number of reads differs.
+
+`mise run load-cells` uses the same cart service to measure routed writes
+on disposable PostgreSQL instances. See [cell load tests](docs/DISTRIBUTION.md#cell-load-tests)
+for the resource limits, workload and interpretation.
 
 ## Repository layout
 
