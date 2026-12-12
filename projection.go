@@ -517,10 +517,14 @@ func (p *Background) on(streamType string, h handler) {
 
 // Await waits until the projection has applied every shard/seq in token.
 func (p *Background) Await(ctx context.Context, token string) error {
+	return awaitFollower(ctx, p.app, p.name, token, p.Err)
+}
+
+func awaitFollower(ctx context.Context, app *App, name, token string, stopped func() error) error {
 	if token == "" {
 		return nil
 	}
-	err := p.app.engine.Await(ctx, p.name, token, p.Err)
+	err := app.engine.Await(ctx, name, token, stopped)
 	switch {
 	case err == nil || errors.Is(err, ctx.Err()) || connect.CodeOf(err) == connect.CodeInvalidArgument:
 		return err

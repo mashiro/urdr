@@ -383,18 +383,7 @@ func (r *Reactor) Err() error {
 // ends. A handler that answers after a step of a process awaits the reactor
 // with the token of its command; what the reaction did is then there to read.
 func (r *Reactor) Await(ctx context.Context, token string) error {
-	if token == "" {
-		return nil
-	}
-	err := r.app.engine.Await(ctx, r.name, token, func() error { return nil })
-	switch {
-	case err == nil || errors.Is(err, ctx.Err()) || connect.CodeOf(err) == connect.CodeInvalidArgument:
-		return err
-	case errors.Is(err, store.ErrUnknownPosition):
-		return connect.Errorf(connect.CodeInvalidArgument, "no event for token %q", token)
-	default:
-		return engine.Failure(err)
-	}
+	return awaitFollower(ctx, r.app, r.name, token, func() error { return nil })
 }
 
 func (r *Reactor) asFollower() Follower {
