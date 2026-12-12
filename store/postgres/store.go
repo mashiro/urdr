@@ -40,17 +40,28 @@ const (
 type Option func(*options)
 
 type options struct {
-	shards       int
-	signal       coord.Signal
-	leases       coord.Leases
-	leaseTTL     time.Duration
-	pollInterval time.Duration
+	checkpointWriters int
+	shards            int
+	signal            coord.Signal
+	leases            coord.Leases
+	leaseTTL          time.Duration
+	pollInterval      time.Duration
 }
 
 // WithShards sets the number of logical shards in the event log (default 64).
 // This is persisted on the first Migrate and must match on subsequent runs.
 func WithShards(n int) Option {
 	return func(o *options) { o.shards = n }
+}
+
+// WithCheckpointWriters limits concurrent checkpoint-only transactions per
+// reactor in this store. Zero (the default) uses one writer per four Go CPUs,
+// rounded up. Both modes are capped by the pool's maximum connections.
+func WithCheckpointWriters(n int) Option {
+	if n < 0 {
+		panic("postgres: checkpoint writers must be nonnegative")
+	}
+	return func(o *options) { o.checkpointWriters = n }
 }
 
 // WithSignal configures an external coord.Signal (such as coord/redis) for
@@ -170,7 +181,9 @@ func New(pool *pgxpool.Pool, opts ...Option) *Store {
 		pubPending:   map[coord.Notice]struct{}{},
 		shardTurns:   make([]chan struct{}, o.shards),
 	}
-	s.progress = coalesce.New(store.RecordTimeout, s.commitProgress)
+	s.progress = coalesce.New(store.RecordTimeout, coalesce.Limits{
+		Writers: o.checkpointWriters, MaxConns: pool.Stat().MaxConns(),
+	}, s.commitProgress)
 	for i := range s.shardTurns {
 		s.shardTurns[i] = make(chan struct{}, 1)
 	}

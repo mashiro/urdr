@@ -32,7 +32,7 @@ func TestConcurrentCheckpoints(t *testing.T) {
 	calls := &checkpointCalls{}
 	pool := tracedPool(t, calls)
 	t.Cleanup(pool.Close)
-	s := postgres.New(pool)
+	s := postgres.New(pool, postgres.WithCheckpointWriters(2))
 	if err := s.Migrate(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -74,4 +74,14 @@ func TestConcurrentCheckpoints(t *testing.T) {
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM urdr_followers WHERE name='index' AND seq=CASE WHEN shard=7 THEN 2 ELSE 1 END").Scan(&count); err != nil || count != shards {
 		t.Fatalf("checkpoints = %d, %v", count, err)
 	}
+}
+
+func TestCheckpointWritersRejectsNegativeLimit(t *testing.T) {
+	t.Parallel()
+	defer func() {
+		if recover() == nil {
+			t.Fatal("negative writer limit accepted")
+		}
+	}()
+	postgres.WithCheckpointWriters(-1)
 }

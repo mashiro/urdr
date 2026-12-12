@@ -3,9 +3,11 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
+	"strconv"
 	"time"
 
 	"github.com/exaring/otelpgx"
@@ -24,7 +26,27 @@ func main() {
 	}
 }
 
+func writerSetting(name string) (int, error) {
+	raw := os.Getenv(name)
+	if raw == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("%s must be a nonnegative integer, got %q", name, raw)
+	}
+	return n, nil
+}
+
 func run(ctx context.Context) error {
+	checkpointWriters, err := writerSetting("CHECKPOINT_WRITERS")
+	if err != nil {
+		return err
+	}
+	reportWriters, err := writerSetting("REPORT_WRITERS")
+	if err != nil {
+		return err
+	}
 	cfg, err := pgxpool.ParseConfig(os.Getenv("DATABASE_URL"))
 	if err != nil {
 		return err
@@ -49,7 +71,9 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer reports.Close()
-	app, service, err := newServer(ctx, postgres.New(pool), reports, urdr.WithExtensions(otel.New(otel.WithoutSDKSetup())))
+	events := postgres.New(pool, postgres.WithCheckpointWriters(checkpointWriters))
+	app, service, err := newServer(ctx, events, reports, reportWriters,
+		urdr.WithExtensions(otel.New(otel.WithoutSDKSetup())))
 	if err != nil {
 		return err
 	}

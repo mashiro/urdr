@@ -58,7 +58,7 @@ type server struct {
 	reports *pgxpool.Pool
 }
 
-func newServer(ctx context.Context, s store.Store, reports *pgxpool.Pool, opts ...urdr.Option) (*urdr.App, urdr.HandlerOption, error) {
+func newServer(ctx context.Context, s store.Store, reports *pgxpool.Pool, reportWriters int, opts ...urdr.Option) (*urdr.App, urdr.HandlerOption, error) {
 	app := urdr.New(s, opts...)
 	carts := urdr.NewStream[cart, *loadv1.CartEvent](app, "cart")
 	srv := &server{carts: carts, reports: reports}
@@ -67,7 +67,9 @@ func newServer(ctx context.Context, s store.Store, reports *pgxpool.Pool, opts .
 		return nil, nil, err
 	}
 	totals := urdr.NewReactor(app, "sku_index", urdr.WithWorkers(32))
-	reportWriter := coalesce.New(5*time.Second, srv.writeReports)
+	reportWriter := coalesce.New(5*time.Second, coalesce.Limits{
+		Writers: reportWriters, MaxConns: reports.Stat().MaxConns(),
+	}, srv.writeReports)
 	urdr.ObserveBatch(totals, carts, func(ctx context.Context, batch []urdr.Delivery[*loadv1.CartEvent]) error {
 		_, err := reportWriter.Do(ctx, "sku", batch)
 		return err
