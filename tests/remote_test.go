@@ -111,6 +111,23 @@ func TestRemoteCommandSeparatesBusinessRejection(t *testing.T) {
 	}
 }
 
+// stopAfterDelivery stops the source after the deposit reaches the destination
+// but before the reaction records its progress.
+func stopAfterDelivery(t *testing.T, source *fixture, delivered <-chan struct{}) {
+	t.Helper()
+	source.migrate(t)
+	stop := runContext(t.Context(), t, source.app)
+	defer stop()
+	if _, err := source.deposit.Execute(t.Context(), depositReq("1", 10)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-delivered:
+	case <-t.Context().Done():
+		t.Fatal("delivery did not complete")
+	}
+}
+
 func TestRemoteCommandRestartsAfterDelivery(t *testing.T) {
 	source, destination := newFixture(t), newFixture(t)
 	destination.migrate(t)
@@ -133,21 +150,8 @@ func TestRemoteCommandRestartsAfterDelivery(t *testing.T) {
 			<-ctx.Done()
 			return ctx.Err()
 		})
-	source.migrate(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan struct{})
-	go func() { source.app.Run(ctx); close(done) }()
-	if _, err := source.deposit.Execute(t.Context(), depositReq("1", 10)); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-delivered:
-	case <-t.Context().Done():
-		t.Fatal("delivery did not complete")
-	}
-	cancel()
-	<-done
+	stopAfterDelivery(t, source, delivered)
+
 	app := urdr.New(source.another())
 	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
 	urdr.ReactTo(urdr.NewReactor(app, "transfer"), accounts, (*testv1.AccountEvent).GetDeposited,
@@ -376,21 +380,8 @@ func TestRemoteCommandSentAgainGetsTheResponseTheDestinationRecorded(t *testing.
 			<-ctx.Done()
 			return ctx.Err()
 		})
-	source.migrate(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan struct{})
-	go func() { source.app.Run(ctx); close(done) }()
-	if _, err := source.deposit.Execute(t.Context(), depositReq("1", 10)); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-delivered:
-	case <-t.Context().Done():
-		t.Fatal("delivery did not complete")
-	}
-	cancel()
-	<-done
+	stopAfterDelivery(t, source, delivered)
+
 	// The reaction that was stopped recorded its request and its response;
 	// a process that stops with no time for that leaves nothing.
 	tag, err := source.db.Exec(t.Context(), `DELETE FROM urdr_steps`)
@@ -485,21 +476,8 @@ func changedWhenSentAgain(t *testing.T, source *fixture, deposit func(context.Co
 			<-ctx.Done()
 			return ctx.Err()
 		})
-	source.migrate(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan struct{})
-	go func() { source.app.Run(ctx); close(done) }()
-	if _, err := source.deposit.Execute(t.Context(), depositReq("1", 10)); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-delivered:
-	case <-t.Context().Done():
-		t.Fatal("delivery did not complete")
-	}
-	cancel()
-	<-done
+	stopAfterDelivery(t, source, delivered)
+
 	// A process that stops with no time to record its steps leaves none.
 	if _, err := source.db.Exec(t.Context(), `DELETE FROM urdr_steps`); err != nil {
 		t.Fatal(err)
