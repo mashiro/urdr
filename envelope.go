@@ -62,6 +62,9 @@ func awaitFollower(ctx context.Context, app *App, name, token string) error {
 	if token == "" {
 		return nil
 	}
+	if app.remote != nil {
+		return app.remote.await(ctx, name, token)
+	}
 	e, err := app.tokenEngine(token)
 	if err != nil {
 		return err
@@ -85,7 +88,7 @@ type Skipped struct {
 }
 
 func skipped(ctx context.Context, app *App, name string) ([]Skipped, error) {
-	if app.cluster != nil {
+	if app.cluster != nil || app.remote != nil {
 		return nil, singleStoreError()
 	}
 	records, err := app.engine.Store.Skipped(ctx, name)

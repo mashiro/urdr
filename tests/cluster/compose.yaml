@@ -1,0 +1,44 @@
+x-db: &db
+  image: postgres:19.0
+  environment: {POSTGRES_PASSWORD: demo}
+  networks: [storage]
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U postgres -h 127.0.0.1"]
+    interval: 1s
+    timeout: 3s
+    retries: 60
+x-app: &app
+  image: postgres:19.0
+  entrypoint: [/app]
+  volumes: ["../../bin/cluster/app:/app:ro"]
+  networks: [front]
+  ports: ["127.0.0.1::8080"]
+  environment:
+    URDR_URL: http://server:8080
+    PROJECTION_URL: postgres://postgres:demo@projection/postgres?sslmode=disable
+services:
+  directory: *db
+  db-1: *db
+  db-2: *db
+  projection:
+    <<: *db
+    networks: [front]
+  server: &server
+    ports: ["127.0.0.1::8080"]
+    image: postgres:19.0
+    entrypoint: [/urdr, server]
+    working_dir: /demo
+    volumes: ["../../bin/cluster/urdr:/urdr:ro", "./urdr.yaml:/demo/urdr.yaml:ro"]
+    networks: [front, storage]
+    environment:
+      DIRECTORY_URL: postgres://postgres:demo@directory/postgres?sslmode=disable&connect_timeout=2
+      DATABASE_1_URL: postgres://postgres:demo@db-1/postgres?sslmode=disable&connect_timeout=2
+      DATABASE_2_URL: postgres://postgres:demo@db-2/postgres?sslmode=disable&connect_timeout=2
+  replica: *server
+  left: *app
+  right: *app
+  third: *app
+networks:
+  storage:
+    internal: true
+  front: {}

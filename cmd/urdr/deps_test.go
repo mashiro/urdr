@@ -7,10 +7,8 @@ import (
 	"testing"
 )
 
-// The urdr command links no database driver, nor urdr's adapters, Redis
-// or a broker's client: it calls an application's AdminService, so that a new adapter
-// does not grow it.
-func TestTheCommandLinksNoDatabaseDriver(t *testing.T) {
+// The generic cluster server needs PostgreSQL and no business types.
+func TestTheCommandLinksOnlyClusterDependencies(t *testing.T) {
 	t.Parallel()
 	out, err := exec.CommandContext(t.Context(), "go", "list", "-deps", ".").Output()
 	if err != nil {
@@ -21,13 +19,12 @@ func TestTheCommandLinksNoDatabaseDriver(t *testing.T) {
 		t.Fatalf("go list -deps: %v", err)
 	}
 	forbidden := []string{
-		"database/sql",
-		"github.com/jackc/pgx",
+		urdrModule + "/examples", urdrModule + "/internal/gen/urdrtest",
 		"modernc.org/sqlite",
 		"github.com/go-sql-driver/mysql",
 		"github.com/redis/go-redis",
 		"github.com/twmb/franz-go",
-		urdrModule + "/store/postgres",
+
 		urdrModule + "/coord/redis",
 		urdrModule + "/publish/kafka",
 		urdrModule + "/publish/redis",

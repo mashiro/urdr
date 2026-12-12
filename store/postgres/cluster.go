@@ -38,10 +38,11 @@ type Cluster struct {
 	add    sync.Mutex
 	wg     sync.WaitGroup
 
-	mu      sync.RWMutex
-	members map[string]*Cell
-	changed chan struct{}
-	routes  []assignment
+	mu       sync.RWMutex
+	members  map[string]*Cell
+	watchers map[string]context.CancelFunc
+	changed  chan struct{}
+	routes   []assignment
 }
 
 var _ store.Cluster = (*Cluster)(nil)
@@ -62,7 +63,7 @@ func OpenCluster(ctx context.Context, dir *Store, cfg ClusterConfig, databases m
 		return nil, err
 	}
 	life, cancel := context.WithCancel(ctx)
-	c := &Cluster{ctx: life, cancel: cancel, dir: dir, cfg: cfg, members: map[string]*Cell{}, changed: make(chan struct{}), routes: make([]assignment, cfg.Buckets)}
+	c := &Cluster{ctx: life, cancel: cancel, dir: dir, cfg: cfg, members: map[string]*Cell{}, watchers: map[string]context.CancelFunc{}, changed: make(chan struct{}), routes: make([]assignment, cfg.Buckets)}
 	for _, name := range slices.Sorted(maps.Keys(databases)) {
 		if err := c.Add(ctx, name, databases[name]); err != nil {
 			c.Close()
@@ -115,7 +116,9 @@ func (c *Cluster) Add(ctx context.Context, name string, db *Store) error {
 	close(c.changed)
 	c.changed = make(chan struct{})
 	c.mu.Unlock()
-	c.wg.Go(func() { cell.loop(c.ctx, nil, refresh) })
+	watch, stop := context.WithCancel(c.ctx)
+	c.watchers[name] = stop
+	c.wg.Go(func() { cell.loop(watch, nil, refresh) })
 	return nil
 }
 
@@ -246,4 +249,24 @@ func (c *Cluster) Close() {
 		m.Close()
 	}
 	c.wg.Wait()
+}
+
+// Detach stops local workers after the registry publishes a sealed archive.
+// It never changes ownership or removes data. The caller closes the pool.
+func (c *Cluster) Detach(name string) {
+	c.add.Lock()
+	defer c.add.Unlock()
+	c.mu.Lock()
+	m := c.members[name]
+	if m != nil {
+		delete(c.members, name)
+		close(c.changed)
+		c.changed = make(chan struct{})
+	}
+	c.mu.Unlock()
+	if m != nil {
+		c.watchers[name]()
+		delete(c.watchers, name)
+		m.Close()
+	}
 }

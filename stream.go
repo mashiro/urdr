@@ -47,6 +47,12 @@ type Stream[S State[S, E], E proto.Message] struct {
 
 // NewStream registers a stream type.
 func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, E] {
+	if app.remote != nil {
+		if len(app.streams) > 0 {
+			panic("urdr: remote endpoint serves one stream type")
+		}
+		app.remote.typ = typ
+	}
 	app.register("registering stream type " + typ)
 	if app.cluster != nil && typ != app.cluster.StreamType() {
 		panic("urdr: stream type does not match the cluster")
@@ -200,6 +206,10 @@ func (s *Stream[S, E]) foldAt(ctx context.Context, st store.Store, id string, up
 	if upTo == noVersion {
 		return state, 0, false, nil
 	}
+	if s.app.remote != nil {
+		state, version, err = s.remoteFold(ctx, id, upTo)
+		return state, version, false, err
+	}
 	// The state at a version, for a command sent again.
 	if state, ok := s.keptAt(id, upTo); ok {
 		return state, upTo, true, nil
@@ -265,6 +275,9 @@ func (s *Stream[S, E]) foldKept(id string, kept cachedState) (S, uint64, error) 
 }
 
 func (s *Stream[S, E]) fold(ctx context.Context, id string, upTo uint64) (S, uint64, error) {
+	if s.app.remote != nil {
+		return s.remoteFold(ctx, id, upTo)
+	}
 	e, err := s.app.owner(s.ref(id))
 	if err != nil {
 		var zero S
@@ -418,6 +431,9 @@ func (s *Stream[S, E]) HistoryBefore(ctx context.Context, id string, before uint
 }
 
 func (s *Stream[S, E]) history(ctx context.Context, id string, from uint64, r store.Range) (HistoryPage[E], error) {
+	if s.app.remote != nil {
+		return HistoryPage[E]{}, singleStoreError()
+	}
 	limit := r.Limit
 	if limit > 0 && limit < math.MaxInt {
 		r.Limit++
@@ -468,7 +484,7 @@ func (s *Stream[S, E]) StateAt(ctx context.Context, id string, version uint64) (
 // Delete permanently deletes a stream's events, snapshots, unique claims, and
 // steps once every reactor has passed it.
 func (s *Stream[S, E]) Delete(ctx context.Context, id string) error {
-	if s.app.cluster != nil {
+	if s.app.cluster != nil || s.app.remote != nil {
 		return singleStoreError()
 	}
 	var followers []string

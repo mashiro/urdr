@@ -25,6 +25,7 @@ import (
 // App holds an application's streams, unique namespaces,
 // reactors, and relays. Register everything before calling Migrate or Run.
 type App struct {
+	remote       *remoteClient
 	cluster      store.Cluster
 	engines      sync.Map
 	engine       *engine.Engine
@@ -92,7 +93,9 @@ func newApp(s store.Store, c store.Cluster, opts ...Option) *App {
 	if a.tracerProvider != nil && s != nil {
 		s.Trace(a.tracerProvider)
 	}
-	a.observeStatus(a.telemetry.meter)
+	if a.remote == nil {
+		a.observeStatus(a.telemetry.meter)
+	}
 	return a
 }
 
@@ -170,6 +173,9 @@ func (s *seeding) once(ctx context.Context) bool {
 
 // Migrate initializes the event database and seeds new reactors.
 func (a *App) Migrate(ctx context.Context) (err error) {
+	if a.remote != nil {
+		return nil
+	}
 	ctx, end := a.telemetry.start(ctx, "urdr.migrate")
 	defer func() { end(err) }()
 	for _, log := range a.logs() {
@@ -237,6 +243,10 @@ func (a *App) Run(ctx context.Context, opts ...RunOption) {
 	var c runConfig
 	for _, opt := range opts {
 		opt(&c)
+	}
+	if a.remote != nil {
+		a.runRemote(ctx, &c)
+		return
 	}
 	if a.cluster != nil {
 		a.runCluster(ctx, &c)

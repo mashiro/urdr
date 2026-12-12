@@ -7,8 +7,8 @@
 // state, and watches the events
 // appended, which the service decodes. urdr proto writes the protos an
 // application imports, so that its buf workspace needs no Buf Schema
-// Registry, and urdr new starts an application. It links no database
-// driver: an application serves AdminService from its database alone with
+// Registry, and urdr new starts an application. The server links the PostgreSQL adapter.
+// An application serves AdminService with
 // admin.Serve, for the commands to reach with --addr.
 //
 // Usage:
@@ -187,6 +187,8 @@ func (c *cli) command() *ucli.Command {
 					&ucli.StringFlag{Name: "cursor", Usage: "resume watching after this opaque `cursor`"},
 				},
 			},
+			c.serverCommand(),
+			c.clusterCommand(),
 			c.protoCommand(),
 			c.newCommand(),
 		},

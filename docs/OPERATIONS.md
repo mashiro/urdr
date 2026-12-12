@@ -450,6 +450,10 @@ background delivery still requires `RemoteCommand.Send`.
 
 ### Storage clusters
 
+For independent servers follow the [server runbook](CLUSTER_SERVER.md#runbook).
+Only server replicas and local operators need storage credentials. The
+following steps apply to Apps using direct database connections.
+
 1. Back up the directory and event databases together. Use a fresh storage
    domain and a dedicated database per member. Never mix URL-based cells
    and direct storage members in one domain. Quiesce writers and workers

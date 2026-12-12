@@ -10,6 +10,11 @@ user renames and completes.
   bearer-token check.
 - `cmd/server/`: the server, set up from environment variables.
 
+For an independently deployed storage service, see the
+[cluster example](https://github.com/mashiro/urdr/blob/main/docs/CLUSTER_SERVER.md).
+Single-stream command bindings also accept streams registered on an
+`urdr.Connect` application. This starter uses embedded storage.
+
 ## Setting up
 
 Start a local PostgreSQL node (for tests and running locally):

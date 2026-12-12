@@ -128,24 +128,25 @@ func (c *Cell) advance(ctx context.Context, key string) error {
 	ref := store.StreamRef{Type: c.cfg.StreamType, ID: key}
 
 	return pgx.BeginFunc(ctx, c.dir.pool, func(tx pgx.Tx) error {
+		var hops int
 		var owner, target, previous, phase string
-		err := tx.QueryRow(ctx, `SELECT cell,target,previous_cell,phase FROM urdr_routes WHERE domain=$1 AND partition_key=$2 FOR UPDATE SKIP LOCKED`, d, key).Scan(&owner, &target, &previous, &phase)
+		err := tx.QueryRow(ctx, `SELECT cell,target,previous_cell,phase,cardinality(visited) FROM urdr_routes WHERE domain=$1 AND partition_key=$2 FOR UPDATE SKIP LOCKED`, d, key).Scan(&owner, &target, &previous, &phase, &hops)
 		if err != nil {
 			return err
 		}
 		switch {
 		case phase == "export" && owner == n:
-			if err := c.exportBucket(ctx, tx, ref, target); err != nil {
+			if err := c.exportBucket(ctx, tx, ref, target, hops); err != nil {
 				return err
 			}
 			_, err = tx.Exec(ctx, `UPDATE urdr_routes SET phase='import' WHERE domain=$1 AND partition_key=$2 RETURNING pg_notify('urdr_cell_changes','')`, d, key)
 		case phase == "import" && target == n:
-			if err := c.importBucket(ctx, tx, ref, previous); err != nil {
+			if err := c.importBucket(ctx, tx, ref, previous, hops+1); err != nil {
 				return err
 			}
 			_, err = tx.Exec(ctx, `UPDATE urdr_routes SET phase='activate',visited=array_append(visited,cell),cell=target WHERE domain=$1 AND partition_key=$2`, d, key)
 		case phase == "activate" && owner == n:
-			if err := c.activateBucket(ctx, tx, ref, previous); err != nil {
+			if err := c.activateBucket(ctx, tx, ref, previous, hops); err != nil {
 				return err
 			}
 			_, err = tx.Exec(ctx, `UPDATE urdr_routes SET phase='',target='' WHERE domain=$1 AND partition_key=$2`, d, key)

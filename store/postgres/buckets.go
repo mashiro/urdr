@@ -49,8 +49,18 @@ func queryIDs(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]stri
 
 // exportBucket fences the source before copying. A lost directory commit
 // can repeat the export from the retained source without a second writer.
-func (c *Cell) exportBucket(ctx context.Context, to pgx.Tx, bucket store.StreamRef, target string) error {
+func (c *Cell) exportBucket(ctx context.Context, to pgx.Tx, bucket store.StreamRef, target string, hops int) error {
 	return pgx.BeginFunc(ctx, c.local.pool, func(from pgx.Tx) error {
+		if _, err := from.Exec(ctx, "SELECT FROM urdr_partitions WHERE stream_type=$1 AND stream_id=$2 FOR UPDATE", bucket.Type, bucket.ID); err != nil {
+			return err
+		}
+		var current int
+		if err := from.QueryRow(ctx, `SELECT COALESCE((SELECT value::int FROM urdr_meta WHERE key=$1),0)`, "bucket/"+bucket.ID).Scan(&current); err != nil {
+			return err
+		}
+		if current != hops {
+			return ErrMoving
+		}
 		if err := retireGuard(ctx, from, bucket, target); err != nil {
 			return err
 		}
@@ -83,14 +93,37 @@ func (c *Cell) copyMembers(ctx context.Context, from, to pgx.Tx, ids []string, p
 
 // importBucket stages all streams under one guard. Clear the transfer only
 // after the local commit, in the transaction that publishes the new owner.
-func (c *Cell) importBucket(ctx context.Context, tx pgx.Tx, ref store.StreamRef, previous string) error {
+func (c *Cell) importBucket(ctx context.Context, tx pgx.Tx, ref store.StreamRef, previous string, hops int) error {
 	ids, err := queryIDs(ctx, tx, `SELECT stream_id FROM urdr_transfers WHERE domain=$1 AND bucket=$2`, c.cfg.Domain, ref.ID)
 	if err != nil {
 		return err
 	}
 	err = pgx.BeginFunc(ctx, c.local.pool, func(to pgx.Tx) error {
-		return stagePartition(ctx, to, ref, previous, func() error {
-			return c.copyMembers(ctx, tx, to, ids, streamCopy{inbox: c.cfg.Domain})
+		// The generation is local to the bucket. A delayed import must never
+		// replace a newer visit, even if it came from the same peer.
+		tag, err := to.Exec(ctx, `INSERT INTO urdr_meta(key,value) VALUES($1,$2::int::text)
+ ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value WHERE urdr_meta.value::int<EXCLUDED.value::int`, "bucket/"+ref.ID, hops)
+		if err != nil {
+			return err
+		}
+		peer := fmt.Sprintf("%d/%s", hops, previous)
+		if tag.RowsAffected() > 0 {
+			if _, err = to.Exec(ctx, `DELETE FROM urdr_partitions WHERE stream_type=$1 AND stream_id=$2 AND state='retired'`, ref.Type, ref.ID); err != nil {
+				return err
+			}
+		}
+		return stagePartition(ctx, to, ref, peer, func() error {
+			for _, table := range []string{"urdr_imports", "urdr_commands", "urdr_streams", "urdr_deleted"} {
+				if _, err := to.Exec(ctx, "DELETE FROM "+table+" WHERE stream_type=$1 AND stream_id=ANY($2::text[])", ref.Type, ids); err != nil {
+					return err
+				}
+			}
+			if err := c.copyMembers(ctx, tx, to, ids, streamCopy{inbox: c.cfg.Domain}); err != nil {
+				return err
+			}
+			// The original immutable log still supplies these versions.
+			_, err := to.Exec(ctx, `DELETE FROM urdr_imports WHERE origin=$1 AND stream_id=ANY($2::text[])`, c.source, ids)
+			return err
 		})
 	})
 	if err != nil {
@@ -104,7 +137,7 @@ func (c *Cell) importBucket(ctx context.Context, tx pgx.Tx, ref store.StreamRef,
 	return nil
 }
 
-func (c *Cell) activateBucket(ctx context.Context, tx pgx.Tx, ref store.StreamRef, previous string) error {
+func (c *Cell) activateBucket(ctx context.Context, tx pgx.Tx, ref store.StreamRef, previous string, hops int) error {
 	// The source is already fenced. Distribute the new owner first.
 	// An offline recipient can catch up after its heartbeat expires.
 	var pending bool
@@ -115,7 +148,7 @@ func (c *Cell) activateBucket(ctx context.Context, tx pgx.Tx, ref store.StreamRe
 	if pending {
 		return pgx.ErrNoRows
 	}
-	tag, err := c.local.pool.Exec(ctx, `UPDATE urdr_partitions SET state='active' WHERE stream_type=$1 AND stream_id=$2 AND state IN ('staged','active') AND peer=$3`, ref.Type, ref.ID, previous)
+	tag, err := c.local.pool.Exec(ctx, `UPDATE urdr_partitions SET state='active' WHERE stream_type=$1 AND stream_id=$2 AND state IN ('staged','active') AND peer=$3`, ref.Type, ref.ID, fmt.Sprintf("%d/%s", hops, previous))
 	if err != nil {
 		return err
 	}

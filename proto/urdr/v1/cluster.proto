@@ -1,0 +1,90 @@
+syntax = "proto3";
+
+package urdr.v1;
+
+option go_package = "github.com/mashiro/urdr/gen/urdr/v1;urdrv1";
+
+// Storage protocol for an application with independently deployed business types.
+service ClusterService {
+  rpc ReadHistory(ReadHistoryRequest) returns (ReadHistoryResponse);
+  rpc LookupDecision(LookupDecisionRequest) returns (LookupDecisionResponse);
+  rpc CommitDecision(CommitDecisionRequest) returns (CommitDecisionResponse);
+  rpc Pull(PullRequest) returns (PullResponse);
+  rpc Ack(AckRequest) returns (AckResponse);
+  rpc Passed(PassedRequest) returns (PassedResponse);
+}
+
+message ReadHistoryRequest {
+  string stream_id = 1;
+  uint64 after_version = 2;
+  uint64 through_version = 3;
+}
+
+message ReadHistoryResponse {
+  repeated ClusterRecord records = 1;
+  uint64 through_version = 2;
+}
+
+message ClusterRecord {
+  string stream_id = 1;
+  uint64 version = 2;
+  string position = 3;
+  DecidedEvent event = 4;
+  int64 recorded_micros = 5;
+  string command = 6;
+}
+
+message DecidedEvent {
+  string event_case = 1;
+  bytes data = 2;
+}
+
+message LookupDecisionRequest {
+  string stream_id = 1;
+  string command = 2;
+  string command_id = 3;
+  bytes payload = 4;
+}
+
+message LookupDecisionResponse {
+  CommitDecisionResponse outcome = 1;
+}
+
+message CommitDecisionRequest {
+  string stream_id = 1;
+  uint64 expected_version = 2;
+  string command = 3;
+  string command_id = 4;
+  // Stable request fingerprint, independent of the proposed decision.
+  bytes payload = 5;
+  repeated DecidedEvent events = 6;
+  // Serialized application rejection; mutually exclusive with events.
+  bytes rejection = 7;
+}
+
+message CommitDecisionResponse {
+  uint64 version = 1;
+  string token = 2;
+  bytes rejection = 3;
+  bool replayed = 4;
+}
+
+message PullRequest {
+  string subscriber = 1;
+}
+message PullResponse {
+  string grant_id = 1;
+  repeated ClusterRecord records = 2;
+}
+message AckRequest {
+  string subscriber = 1;
+  string grant_id = 2;
+}
+message AckResponse {}
+message PassedRequest {
+  string subscriber = 1;
+  string token = 2;
+}
+message PassedResponse {
+  bool passed = 1;
+}
