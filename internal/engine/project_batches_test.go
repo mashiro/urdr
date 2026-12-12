@@ -40,16 +40,16 @@ func TestProjectBatchesShareOneTransactionAcrossLocalGroups(t *testing.T) {
 			},
 		}
 		first := make(chan struct{})
-		go func() { defer close(first); _, _, _ = batches.submit(t.Context(), []int16{0}) }()
+		go func() { defer close(first); batches.submit(t.Context(), []int16{0}, nil) }()
 		<-entered
 		results := make(chan int, 2)
 		for _, shards := range [][]int16{{3, 1}, {2}} {
 			go func() {
-				n, _, err := batches.submit(t.Context(), shards)
-				if err != nil {
-					t.Error(err)
+				got := batches.submit(t.Context(), shards, nil)
+				if got.err != nil {
+					t.Error(got.err)
 				}
-				results <- n
+				results <- got.n
 			}()
 		}
 		synctest.Wait()
@@ -87,17 +87,17 @@ func TestProjectBatchCancellationRollsBackEveryParticipatingGroup(t *testing.T) 
 			},
 		}
 		first := make(chan struct{})
-		go func() { defer close(first); _, _, _ = batches.submit(t.Context(), []int16{0}) }()
+		go func() { defer close(first); batches.submit(t.Context(), []int16{0}, nil) }()
 		<-firstEntered
 		result := make(chan error, 2)
 		go func() {
-			n, _, err := batches.submit(t.Context(), []int16{1})
-			if n != 0 {
+			got := batches.submit(t.Context(), []int16{1}, nil)
+			if got.n != 0 {
 				t.Error("aborted batch reported progress")
 			}
-			result <- err
+			result <- got.err
 		}()
-		go func() { _, _, err := batches.submit(ctx, []int16{2}); result <- err }()
+		go func() { result <- batches.submit(ctx, []int16{2}, nil).err }()
 		synctest.Wait()
 		close(release)
 		<-first
@@ -130,7 +130,7 @@ func TestProjectBatchesBoundCombinedShardCount(t *testing.T) {
 			},
 		}
 		first := make(chan struct{})
-		go func() { defer close(first); _, _, _ = batches.submit(t.Context(), []int16{0}) }()
+		go func() { defer close(first); batches.submit(t.Context(), []int16{0}, nil) }()
 		<-entered
 		done := make(chan struct{}, 3)
 		for group := range 3 {
@@ -139,9 +139,10 @@ func TestProjectBatchesBoundCombinedShardCount(t *testing.T) {
 				shards[i] = int16(group*len(shards) + i)
 			}
 			go func() {
-				_, _, err := batches.submit(t.Context(), shards)
-				if err != nil {
-					t.Error(err)
+				// Size the batch after the queued group expands.
+				got := batches.submit(t.Context(), shards[:1], func() []int16 { return shards })
+				if got.err != nil {
+					t.Error(got.err)
 				}
 				done <- struct{}{}
 			}()
@@ -169,9 +170,9 @@ func TestProjectBatchDoesNotReportRolledBackCounts(t *testing.T) {
 			return 0, false, nil
 		},
 	}
-	n, _, err := batches.submit(t.Context(), []int16{1})
-	if err != nil || n != 0 {
-		t.Fatalf("rolled-back count=%d,%v", n, err)
+	got := batches.submit(t.Context(), []int16{1}, nil)
+	if got.err != nil || got.n != 0 {
+		t.Fatalf("rolled-back count=%d,%v", got.n, got.err)
 	}
 }
 
@@ -185,9 +186,51 @@ func TestProjectBatchPreservesFailureWithShardLocalPrefix(t *testing.T) {
 			return 0, false, apply(ctx, nil, []store.Record{{Shard: 1, Seq: 1}, {Shard: 1, Seq: 2}, {Shard: 2, Seq: 1}, {Shard: 2, Seq: 2}}, nil)
 		},
 	}
-	n, _, err := batches.submit(t.Context(), []int16{1, 2})
+	result := batches.submit(t.Context(), []int16{1, 2}, nil)
 	var got ApplyError
-	if n != 0 || !errors.As(err, &got) || got.Index != 1 || got.Key.Shard != 2 || !errors.Is(err, failure) {
-		t.Fatalf("failure=%d,%+v, want shard 2 prefix of one event", n, err)
+	if result.n != 0 || !errors.As(result.err, &got) || got.Index != 1 || got.Key.Shard != 2 || !errors.Is(result.err, failure) {
+		t.Fatalf("failure=%d,%+v, want shard 2 prefix of one event", result.n, result.err)
 	}
+}
+
+func TestProjectBatchIncludesShardsThatFellBehindWhileQueued(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := &Engine{}
+		e.listening.Store(true)
+		e.heads.seq = map[int16]uint64{1: 1}
+		l := newLag(e, "totals", []int16{1, 2, 3})
+		l.read = true
+		behind, err := l.behind(t.Context(), 0)
+		if err != nil || !slices.Equal(behind, []int16{1}) {
+			t.Fatalf("initial lag = %v, %v", behind, err)
+		}
+		release := make(chan struct{})
+		b := projectBatches{advance: func(_ context.Context, shards []int16, _ store.AdvanceFunc) (int, bool, error) {
+			if shards[0] == 0 {
+				<-release
+			} else if !slices.Equal(shards, []int16{1, 2}) {
+				t.Errorf("advanced %v, want [1 2]", shards)
+			}
+			return 0, false, nil
+		}}
+		go b.submit(t.Context(), []int16{0}, nil)
+		synctest.Wait()
+		go func() {
+			got := b.submit(t.Context(), behind, l.refresh)
+			if !slices.Equal(got.shards, []int16{1, 2}) {
+				t.Errorf("reported %v, want [1 2]", got.shards)
+			}
+		}()
+		synctest.Wait()
+		e.heads.seq[1]++
+		e.heads.seq[2] = 1
+		close(release)
+		synctest.Wait()
+		for _, sh := range []int16{1, 2} {
+			l.caught(sh)
+		}
+		if left, err := l.behind(t.Context(), 0); err != nil || len(left) > 0 {
+			t.Errorf("still behind on %v, %v", left, err)
+		}
+	})
 }

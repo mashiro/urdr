@@ -49,13 +49,7 @@ func (l *lag) behind(ctx context.Context, resumeGen uint64) ([]int16, error) {
 	l.fast = l.read && failed == l.unread && resumeGen == l.resumes && l.e.listening.Load()
 	l.positions = nil
 	if l.fast {
-		var behind []int16
-		for _, sh := range l.shards {
-			if at[sh] > l.caughtUp[sh] {
-				behind = append(behind, sh)
-			}
-		}
-		return behind, nil
+		return l.localBehind(), nil
 	}
 	// The positions say where the follower is; the heads the process knows
 	// may be behind what other processes appended.
@@ -77,4 +71,21 @@ func (l *lag) behind(ctx context.Context, resumeGen uint64) ([]int16, error) {
 // shard.
 func (l *lag) caught(shard int16) {
 	l.caughtUp[shard] = max(l.caughtUp[shard], l.at[shard])
+}
+
+// refresh takes a newer snapshot of the local heads for a queued group.
+// Heads only grow, so this keeps every shard the group already submitted.
+func (l *lag) refresh() []int16 {
+	l.at, _ = l.e.heads.at(l.shards)
+	return l.localBehind()
+}
+
+func (l *lag) localBehind() []int16 {
+	var behind []int16
+	for _, sh := range l.shards {
+		if l.at[sh] > l.caughtUp[sh] {
+			behind = append(behind, sh)
+		}
+	}
+	return behind
 }
