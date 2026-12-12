@@ -7,7 +7,7 @@ linters:
   settings:
     exhaustive:
       # The not-set case is a corrupt event, not one to handle.
-      ignore-enum-members: "_not_set_case$"
+      ignore-constants: "_not_set_case$"
 formatters:
   enable:
     - gofmt

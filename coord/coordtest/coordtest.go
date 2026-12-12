@@ -172,7 +172,10 @@ func TestSignal(t *testing.T, makeSignals func(t *testing.T) (a, b coord.Signal)
 			}
 			cancel()
 			select {
-			case <-done:
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("Listen %d returned %v when its context ended, want the context's error", i, err)
+				}
 			case <-time.After(wait):
 				t.Fatalf("Listen %d did not return when its context ended", i)
 			}

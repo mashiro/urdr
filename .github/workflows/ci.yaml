@@ -23,13 +23,13 @@ jobs:
       # releases cannot break CI.
       MISE_DISABLE_TOOLS: github:mashiro/otelop
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # No step needs the token in .git/config, which the tests and
         # npm's scripts could read.
         with:
           persist-credentials: false
       # Installs the tools pinned in mise.toml.
-      - uses: jdx/mise-action@v5
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
       # Include the tool versions in the build cache key.
       - id: tools
         shell: bash
@@ -43,7 +43,7 @@ jobs:
       # less useful). The build cache holds test results too, so a run
       # tests again only the packages whose code, or whose dependencies'
       # code, changed since the saved run.
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: cache
         with:
           path: |
@@ -64,7 +64,7 @@ jobs:
       - if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
         run: find ~/.cache/go-build -type f -mmin +90 -delete
       - if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -73,6 +73,6 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
       # Reports the coverage that the tests wrote to coverage.out
       # (.octocov.yml). Pinned, so that its releases cannot break CI.
-      - uses: k1LoW/octocov-action@v1
+      - uses: k1LoW/octocov-action@a167dc0dee441b7ffc45e1b862ab55ec0d87f278 # v1.5.2
         with:
           version: v0.83.5
