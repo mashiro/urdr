@@ -30,7 +30,7 @@
 	const keep = 500;
 	const every = 'every';
 
-	const readable = $derived(live.app?.streamTypes.filter((t) => t.readable) ?? []);
+	const readable = $derived(live.readableTypes);
 	const type = $derived(page.url.searchParams.get('type') ?? '');
 
 	let events = $state.raw<AdminEvent[]>([]);

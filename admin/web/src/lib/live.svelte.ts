@@ -14,6 +14,7 @@ const appEvery = 60_000;
 class Live {
 	status = $state.raw<GetStatusResponse>();
 	app = $state.raw<Application>();
+	readableTypes = $derived(this.app?.streamTypes.filter((t) => t.readable) ?? []);
 	// The requests pending or running.
 	active = $state.raw<Request[]>([]);
 	// Why the last poll failed, and when the next one is.
@@ -97,7 +98,7 @@ export const live = new Live();
 // readable is whether the admin server reads the events of the stream type,
 // so that its streams can be listed.
 export function readable(streamType: string): boolean {
-	return live.app?.streamTypes.some((t) => t.name === streamType && t.readable) ?? false;
+	return live.readableTypes.some((t) => t.name === streamType);
 }
 
 // health orders progress for the page: stopped first, then failing, then

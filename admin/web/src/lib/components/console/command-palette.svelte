@@ -19,7 +19,7 @@ key, opened with Ctrl+K (⌘K) or the header's search button. -->
 	let open = $state(false);
 	let search = $state('');
 	const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
-	const readable = $derived(live.app?.streamTypes.some((t) => t.readable) ?? false);
+	const readable = $derived(live.readableTypes.length > 0);
 	const eventKey = $derived(parseEventKey(search.trim().replace(/^#/, '')));
 
 	function onkeydown(e: KeyboardEvent) {
@@ -91,7 +91,7 @@ key, opened with Ctrl+K (⌘K) or the header's search button. -->
 		{/if}
 		{#if readable}
 			<Command.Group heading="Stream types">
-				{#each live.app?.streamTypes.filter((t) => t.readable) ?? [] as t (t.name)}
+				{#each live.readableTypes as t (t.name)}
 					<Command.Item value="stream {t.name}" onSelect={() => go(links.streamList(t.name))}>
 						<ListIcon /><span class="font-mono">{t.name}</span>
 						<span class="text-muted-foreground ms-auto flex items-center gap-1 text-xs">its streams<ArrowRightIcon class="size-3" /></span>

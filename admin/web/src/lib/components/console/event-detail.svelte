@@ -2,7 +2,7 @@
 <script lang="ts">
 	import { clock, count, eventCase, served } from '#lib/api.js';
 	import { links } from '#lib/links.js';
-	import { live } from '#lib/live.svelte.js';
+	import { readable } from '#lib/live.svelte.js';
 	import CaseBadge from './case-badge.svelte';
 	import JsonView from './json-view.svelte';
 	import StreamState from './stream-state.svelte';
@@ -13,9 +13,7 @@
 	const m = $derived(e?.metadata);
 	// Only the application's admin server folds a stream's events, of the
 	// stream types it can read.
-	const folds = $derived(
-		served.mode === 'embedded' && !!live.app?.streamTypes.some((t) => t.name === e?.streamType && t.readable)
-	);
+	const folds = $derived(served.mode === 'embedded' && e !== undefined && readable(e.streamType));
 </script>
 
 {#if e}

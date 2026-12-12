@@ -29,7 +29,7 @@
 	// pageSize is how many events, or streams, one read returns.
 	const pageSize = 50;
 
-	const readable = $derived(live.app?.streamTypes.filter((t) => t.readable) ?? []);
+	const readable = $derived(live.readableTypes);
 	const types = $derived((live.app?.streamTypes ?? []).map((t) => t.name));
 	const query = $derived(page.url.searchParams);
 	const type = $derived(query.get('type') ?? '');
