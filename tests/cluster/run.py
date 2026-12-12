@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -51,7 +52,7 @@ def build():
     arch = run("docker", "info", "--format", "{{.Architecture}}")
     env = dict(os.environ, GOOS="linux", GOARCH={"aarch64": "arm64", "x86_64": "amd64"}[arch], CGO_ENABLED="0")
     for name, package in [("urdr", "./cmd/urdr"), ("app", "./examples/cart/cmd/cluster")]:
-        run("go", "build", "-o", "bin/cluster/" + name, package, env=env)
+        run("go", "build", "-o", os.path.join(os.environ["URDR_DEMO_BIN"], name), package, env=env)
 
 
 apps = ["left", "right"]
@@ -81,13 +82,17 @@ def identity():
             + " " + hashlib.sha256(dc("exec", "-T", app, "env").encode()).hexdigest() for app in apps]
 
 
-def phase(label, change=None):
-    count, rate = 240, 40
+def rpc_log():
+    return dc("exec", "-T", "gateway", "cat", "/tmp/rpc.log").splitlines()
+
+
+def phase(label, change=None, count=240, rate=40, carts=24, seeded=0):
+    offset = len(rpc_log())
     start = time.monotonic()
 
     def one(i):
         before = time.monotonic()
-        add(apps[i % 2], str(i % 24), label + str(i))
+        add(apps[i % 2], str(i % carts), label + str(i))
         return (time.monotonic() - before) * 1000
 
     with concurrent.futures.ThreadPoolExecutor(12) as pool:
@@ -102,16 +107,25 @@ def phase(label, change=None):
         failed = [j.exception() for j in jobs if j.exception()]
         samples = sorted(j.result() for j in jobs if not j.exception())
     elapsed = time.monotonic() - start
-    until(lambda: int(sql("projection", "select count(*) from lines")) == len(ledger))
+    rows = rpc_log()[offset:]
+    history = [int(row.split()[2]) for row in rows if "/ReadHistory " in row]
+    commits = collections.Counter(row.split()[-1] for row in rows if "/CommitDecision 200 " in row)
+    print(label, "commits", commits, "history requests", len(history), "body bytes", sum(history), flush=True)
+    assert samples, failed[:3]
+    if failed:
+        raise AssertionError([(str(e), e.read() if isinstance(e, urllib.error.HTTPError) else None)
+                              for e in failed[:3]])
+    if label in ("short", "long", "two", "retired"):
+        assert len(commits) == 2, commits
+    until(lambda: int(sql("projection", "select count(*) from lines")) == len(ledger) + seeded)
     lag = sql("projection", "select round(percentile_cont(.95) within group(order by lag_ms)::numeric,2) from lines where phase='" + label + "'")
     print(label, "ops/s %.2f p95 %.2f ms p99 %.2f ms errors %d delivery p95 %s ms" %
           (len(samples)/elapsed, samples[int(len(samples)*.95)], samples[int(len(samples)*.99)], len(failed), lag), flush=True)
-    assert not failed, failed[:3]
 
 
-def measure(label, change=None):
+def measure(label, change=None, **load):
     sql("projection", "alter table lines alter column phase set default '" + label + "'")
-    phase(label, change)
+    phase(label, change, **load)
 
 
 def rpc(host, method, **fields):
@@ -145,13 +159,43 @@ def disconnect():
     print("Recovered lost response and redelivered unacknowledged event across replicas")
 
 
-def main(retire_founder):
+def failover():
+    dc("stop", "-t", "0", "replica")
+    offset = len(rpc_log())
+    until(lambda: sum("/CommitDecision 200 " in line for line in rpc_log()[offset:]) >= 10, 5)
+    dc("start", "replica")
+    until(lambda: rpc("replica", "ReadHistory", streamId="11"))
+    offset = len(rpc_log())
+    until(lambda: len({line.split()[-1] for line in rpc_log()[offset:]
+                       if "/CommitDecision 200 " in line}) == 2, 5)
+
+
+def interrupt(*change):
+    # Hold staging so a fast machine cannot finish the move before the crash.
+    with subprocess.Popen([*compose, "exec", "-T", "directory", "psql", "-XAtq",
+                           "-v", "ON_ERROR_STOP=1", "-U", "postgres"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as lock:
+        lock.stdin.write("BEGIN; LOCK urdr_transfers IN ACCESS EXCLUSIVE MODE; SELECT 'held';\n")
+        lock.stdin.flush()
+        assert lock.stdout.readline().strip() == "held"
+        admin(*change)
+        until(lambda: "moving=0 " not in admin("status"))
+        print("Interrupted", change[0], admin("status"), flush=True)
+        dc("kill", "server", "replica")
+        dc("start", "server", "replica")
+        until(lambda: "moving=0 " not in admin("status"))
+        lock.stdin.close()
+        assert lock.wait(timeout=5) == 0
+
+
+def main(retire_founder, benchmark):
     retiring, survivor = ("db-1", "db-2") if retire_founder else ("db-2", "db-1")
     build()
     dc("up", "-d", "--wait", "directory", "db-1", "db-2", "projection")
     sql("projection", "create table lines(pos text primary key,cart text,version bigint,quantity int,lag_ms numeric,phase text,unique(cart,version))")
-    dc("up", "-d", "server", *apps)
+    dc("up", "-d", "server")
     dc("up", "-d", "replica")
+    dc("up", "-d", "gateway", *apps)
     for app in apps:
         urls[app] = "http://" + dc("port", app, "8080")
         for db in ["directory", "db-1", "db-2"]:
@@ -159,13 +203,34 @@ def main(retire_founder):
             assert ip
             dc("exec", "-T", app, "bash", "-c", 'if timeout 1 bash -c "echo >/dev/tcp/$1/5432" 2>/dev/null; then exit 1; fi', "probe", ip)
     until(lambda: request("left", "state", cart="11") == "0 0")
+    # Wrong layouts must fail before the CLI can change this directory.
+    dc("exec", "-T", "server", "sh", "-ec",
+       "sed 's/buckets: 12/buckets: 13/' urdr.yaml >/tmp/stale.yaml; "
+       "if /urdr cluster add stale --config /tmp/stale.yaml --dsn-env STALE 2>/tmp/error; then exit 1; fi; "
+       "grep -q 'layout mismatch' /tmp/error")
     initial = identity()
     print("App PIDs, start times and configuration hashes", initial, flush=True)
+    if benchmark:
+        measure("short", count=2700, rate=60, carts=900)
+        # Seed long streams through the same fenced protocol outside the window.
+        event = rpc("server", "ReadHistory", streamId="0")["records"][0]["event"]
+        for i in range(6):
+            rpc("server", "CommitDecision", streamId=str(i), expectedVersion=totals[str(i)],
+                command="seed", commandId="seed", events=[event] * 1536)
+        until(lambda: int(sql("projection", "select count(*) from lines")) == len(ledger) + 6 * 1536)
+        measure("long", count=2700, rate=60, carts=6, seeded=6 * 1536)
+        assert identity() == initial
+        return
     disconnect()
-    old = add("left", "11", "old")
-    measure("one")
+    # Two clients race the same identity. Both must observe the same outcome.
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        attempts = [pool.submit(request, app, "add", cart="11", id="old", n=1) for app in apps]
+        old = add("left", "11", "old")
+        assert all(job.result() == old for job in attempts)
+    assert old.split()[0] == "2"
+    measure("one", failover)
     before_move = rpc("server", "ReadHistory", streamId="11")["throughVersion"]
-    measure("expand", lambda: admin("add", "db-2", "--dsn-env", "DATABASE_2_URL"))
+    measure("expand", lambda: interrupt("add", "db-2", "--dsn-env", "DATABASE_2_URL"))
     until(lambda: admin("status").count("buckets=6 moving=0") == 2)
     print(admin("status"))
     try:
@@ -194,6 +259,9 @@ def main(retire_founder):
         good = sql(other, "select stream_id from urdr_events where exists(select from urdr_partitions where state='active' and urdr_partitions.stream_id=urdr_partition_id(urdr_events.stream_id)) limit 1")
         unavailable = sql(db, "select stream_id from urdr_events where exists(select from urdr_partitions where state='active' and urdr_partitions.stream_id=urdr_partition_id(urdr_events.stream_id)) limit 1")
         dc("stop", "-t", "1", db)
+        status = admin("status")
+        assert "health=unavailable" in status and "lag=unknown" in status, status
+        assert "postgres://" not in status and "demo" not in status
         try:
             request("left", "state", cart=unavailable)
             raise AssertionError("unavailable bucket served from another database")
@@ -207,8 +275,9 @@ def main(retire_founder):
     dc("stop", "-t", "1", "third")
     dc("restart", "-t", "1", "server")
     until(lambda: request("left", "state", cart="11"))
-    measure("drain", lambda: admin("remove", retiring))
+    measure("drain", lambda: interrupt("remove", retiring))
     until(lambda: f"{retiring} detached" in admin("status"))
+    until(lambda: admin("status").count('subscriber="lines" lag=0 ') == 2)
     settled = admin("status")
     print(settled)
     if retire_founder:
@@ -217,7 +286,7 @@ def main(retire_founder):
     dc("restart", "-t", "1", "server", "replica")
     until(lambda: request("right", "state", cart="11"))
     until(lambda: rpc("replica", "ReadHistory", streamId="11"))
-    assert admin("status") == settled
+    until(lambda: admin("status") == settled)
     print(f"{retiring} remained detached and membership generations unchanged after both restarts")
     assert identity() == initial
     print("App identities unchanged")
@@ -234,7 +303,9 @@ def main(retire_founder):
     measure("retired")
     assert sql(survivor, "select count(*) from urdr_commands") == str(len(ledger))
     assert sql("projection", "select sum(quantity) from lines") == str(len(ledger))
-    assert len(set(ledger.values())) == len(ledger)
+    receipts = set(sql("projection", "select version || ' ' || pos from lines").splitlines())
+    assert len(receipts) == len(ledger) and receipts == set(ledger.values())
+    until(lambda: admin("status").count('subscriber="lines" lag=0 ') == 2)
     for cart, count in totals.items():
         assert request("left", "state", cart=cart) == f"{count} {count}"
     print("verified", len(ledger), "commands and receipts", flush=True)
@@ -244,11 +315,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--retire-founder", action="store_true",
                         help="retire the database still named in the initial YAML")
+    parser.add_argument("--benchmark", action="store_true")
     args = parser.parse_args()
-    try:
-        main(args.retire_founder)
-    except Exception:
-        print(dc("logs", "--tail", "10", "server"))
-        raise
-    finally:
-        dc("down", "-v", "--remove-orphans")
+    with tempfile.TemporaryDirectory(prefix=project) as binaries:
+        os.environ["URDR_DEMO_BIN"] = binaries
+        try:
+            main(args.retire_founder, args.benchmark)
+        except Exception:
+            print(dc("logs", "--tail", "10", "server", "replica"))
+            raise
+        finally:
+            dc("down", "-v", "--remove-orphans")

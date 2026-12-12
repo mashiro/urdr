@@ -15,7 +15,18 @@ import (
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/examples/cart"
 	v1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
+	"go.opentelemetry.io/contrib/exporters/autoexport"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 )
+
+type tracedTransport struct{ tracer trace.Tracer }
+
+func (t tracedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	ctx, span := t.tracer.Start(r.Context(), r.URL.Path)
+	defer span.End()
+	return http.DefaultTransport.RoundTrip(r.WithContext(ctx))
+}
 
 func main() {
 	ctx := context.Background()
@@ -24,7 +35,20 @@ func main() {
 		log.Fatal("invalid projection configuration")
 	}
 	defer db.Close()
-	app := urdr.Connect(os.Getenv("URDR_URL"), nil, urdr.WithMaxAttempts(80))
+	client := http.DefaultClient
+	if os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "" {
+		exporter, err := autoexport.NewSpanExporter(ctx)
+		if err != nil {
+			log.Fatal("invalid telemetry configuration")
+		}
+		tp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(exporter))
+		client = &http.Client{Transport: tracedTransport{tp.Tracer("cart")}}
+	}
+	opts := []urdr.Option{urdr.WithMaxAttempts(80)}
+	if os.Getenv("URDR_DISABLE_CACHE") == "1" {
+		opts = append(opts, urdr.WithStateCache(0))
+	}
+	app := urdr.Connect(os.Getenv("URDR_URL"), client, opts...)
 	carts := urdr.NewStream[cart.Cart, *v1.CartEvent](app, "cart")
 	add := v1.NewCartServiceAddItemCommand(carts, cart.Cart.AddItem)
 	r := urdr.NewReactor(app, "lines")
