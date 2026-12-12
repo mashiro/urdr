@@ -2029,7 +2029,10 @@ statement sent unprepared (`default_query_exec_mode=exec`) urdr's `tests`
 took 51.0, 51.4, 55.6 and 56.3 s where they took 50.5, 56.7, 58.4 and
 58.8 s as they are, on a machine at a load of ten to sixteen: no
 difference beyond what two runs differ by, and the tests keep the mode an
-application runs in.
+application runs in. `examples/cart` and the starter set the SDK up
+before the `App` is made, as the EC example does, so the migration is in
+their traces: `urdr.migrate` of the cart example on a new database is 14
+spans and 24.5 ms, and its `urdr.register` 3.4 ms.
 
 The first build of a projection by `Migrate` and the rebuild of a view go
 through the same replay, and
