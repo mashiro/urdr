@@ -2,6 +2,7 @@ package urdr_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -228,6 +229,32 @@ func emailDomain(email string) string {
 		return d
 	}
 	return "unknown"
+}
+
+func TestInlineViewPutAfterMissingUpdateIfExists(t *testing.T) {
+	t.Parallel()
+	ctx := awaitCtx(t)
+	f := newFixture(t)
+	totals := urdr.NewView[*testv1.DomainTotalsView](f.app, "totals")
+	urdr.ProjectEvent(totals, f.accounts, (*testv1.AccountEvent).GetOpened,
+		func(_ context.Context, w *urdr.ViewTx[*testv1.DomainTotalsView], e urdr.Envelope[*testv1.AccountEvent], ev *testv1.Opened) error {
+			domain := emailDomain(ev.GetEmail())
+			w.UpdateIfExists(domain, func(cur *testv1.DomainTotalsView) *testv1.DomainTotalsView {
+				t.Error("unexpected update of a missing row")
+				return cur
+			})
+			w.Put(domain, testv1.DomainTotalsView_builder{Domain: domain, AccountCount: 1}.Build())
+			return nil
+		})
+	f.migrate(t)
+
+	if _, err := f.open.Execute(ctx, openReq("1", "alice@acme.com")); err != nil {
+		t.Fatalf("%v, cause %v", err, errors.Unwrap(err))
+	}
+	got, ok, err := totals.Get(ctx, "acme.com")
+	if err != nil || !ok || got.GetAccountCount() != 1 {
+		t.Fatalf("Get(acme.com) = %v, %v, %v, want one account", got, ok, err)
+	}
 }
 
 func TestInlineViewProjectAndViewTxCoalescing(t *testing.T) {

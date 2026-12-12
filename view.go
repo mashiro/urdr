@@ -449,22 +449,28 @@ func rebuildDue(ctx context.Context, app *App, view string, version int64) (bool
 }
 
 func (sv *StreamView[S, E, V]) buildMutation(id string, state S) (store.ViewMutation, error) {
-	v := sv.project(id, state)
 	m := store.ViewMutation{View: sv.name, Version: sv.version, Indexes: sv.idxSpecs}
-	if !v.ProtoReflect().IsValid() {
-		m.Deletes = []string{id}
-		return m, nil
-	}
-	data, err := proto.Marshal(v)
-	if err != nil {
+	if err := appendViewRow(&m, id, sv.project(id, state), sv.indexes); err != nil {
 		return store.ViewMutation{}, err
 	}
-	idxVals := make(map[string]any, len(sv.indexes))
-	for _, idx := range sv.indexes {
-		idxVals[idx.spec().Name] = idx.extract(v)
-	}
-	m.Upserts = []store.ViewRow{{Key: id, Data: data, Indexes: idxVals}}
 	return m, nil
+}
+
+func appendViewRow[V proto.Message](m *store.ViewMutation, key string, val V, indexes []ViewIndexDecl[V]) error {
+	if !val.ProtoReflect().IsValid() {
+		m.Deletes = append(m.Deletes, key)
+		return nil
+	}
+	data, err := proto.Marshal(val)
+	if err != nil {
+		return err
+	}
+	row := store.ViewRow{Key: key, Data: data, Indexes: make(map[string]any, len(indexes))}
+	for _, idx := range indexes {
+		row.Indexes[idx.spec().Name] = idx.extract(val)
+	}
+	m.Upserts = append(m.Upserts, row)
+	return nil
 }
 
 func (sv *StreamView[S, E, V]) rebuild(ctx context.Context) error {
@@ -581,56 +587,6 @@ func (sv *StreamView[S, E, V]) Rebuild(ctx context.Context) error {
 }
 
 // --- View: event-driven typed materialized view (Inline OR Background) ---
-
-// ViewTx collects typed mutations for a batch of events in a View handler.
-// Read-modify-write calls (Update / UpdateIfExists) are automatically
-// prefetched in one query, folded in memory in event order, and flushed in
-// one batched upsert/delete.
-type ViewTx[V proto.Message] struct {
-	ops []viewOp[V]
-}
-
-type viewOpKind int
-
-const (
-	viewPut viewOpKind = iota
-	viewUpdate
-	viewUpdateIfExists
-	viewDelete
-)
-
-type viewOp[V proto.Message] struct {
-	kind   viewOpKind
-	key    string
-	val    V
-	update func(V) V
-}
-
-// Put writes val at key (or deletes key if val is nil/invalid).
-func (w *ViewTx[V]) Put(key string, val V) {
-	if !val.ProtoReflect().IsValid() {
-		w.Delete(key)
-		return
-	}
-	w.ops = append(w.ops, viewOp[V]{kind: viewPut, key: key, val: val})
-}
-
-// Update modifies the row at key (passing a fresh zero message if key does
-// not exist yet). Returning nil deletes the row.
-func (w *ViewTx[V]) Update(key string, fn func(cur V) V) {
-	w.ops = append(w.ops, viewOp[V]{kind: viewUpdate, key: key, update: fn})
-}
-
-// UpdateIfExists modifies the row at key only if it already exists. Returning
-// nil deletes the row.
-func (w *ViewTx[V]) UpdateIfExists(key string, fn func(cur V) V) {
-	w.ops = append(w.ops, viewOp[V]{kind: viewUpdateIfExists, key: key, update: fn})
-}
-
-// Delete deletes the row at key.
-func (w *ViewTx[V]) Delete(key string) {
-	w.ops = append(w.ops, viewOp[V]{kind: viewDelete, key: key})
-}
 
 // View is a typed protobuf materialized view updated from one or more stream
 // types, either inline in the command transaction or asynchronously per shard
@@ -790,116 +746,19 @@ func (v *View[V]) applyRecords(ctx context.Context, tx store.Tx, records []store
 	if len(w.ops) == 0 {
 		return nil
 	}
-	// Collect keys that need prefetching (first op on a key is Update or UpdateIfExists).
-	needSet := map[string]struct{}{}
-	written := map[string]bool{}
-	for _, op := range w.ops {
-		switch op.kind {
-		case viewPut, viewDelete:
-			written[op.key] = true
-		case viewUpdate, viewUpdateIfExists:
-			if !written[op.key] {
-				needSet[op.key] = struct{}{}
-			}
-		}
-	}
-	prefetched := map[string][]byte{}
-	if len(needSet) > 0 {
-		keys := make([]string, 0, len(needSet))
-		for k := range needSet {
-			keys = append(keys, k)
-		}
+
+	var rows map[string][]byte
+	if keys := w.prefetchKeys(); len(keys) > 0 {
 		var err error
-		prefetched, err = v.app.engine.Store.GetViewsTx(ctx, tx, v.name, v.version, keys)
+		rows, err = v.app.engine.Store.GetViewsTx(ctx, tx, v.name, v.version, keys)
 		if err != nil {
 			return err
-		}
-	}
-
-	// Fold all operations in memory in exact event order, coalescing repeated
-	// updates to the same key into 1 final upsert or delete!
-	type entry struct {
-		exists bool
-		val    V
-	}
-	state := make(map[string]entry, len(w.ops))
-	var order []string
-	load := func(key string) (entry, error) {
-		if e, ok := state[key]; ok {
-			return e, nil
-		}
-		order = append(order, key)
-		raw, ok := prefetched[key]
-		if !ok {
-			return entry{}, nil
-		}
-		msg := newProto[V]()
-		if err := proto.Unmarshal(raw, msg); err != nil {
-			return entry{}, err
-		}
-		return entry{exists: true, val: msg}, nil
-	}
-
-	for _, op := range w.ops {
-		switch op.kind {
-		case viewPut:
-			if _, seen := state[op.key]; !seen {
-				order = append(order, op.key)
-			}
-			state[op.key] = entry{exists: true, val: op.val}
-		case viewDelete:
-			if _, seen := state[op.key]; !seen {
-				order = append(order, op.key)
-			}
-			state[op.key] = entry{exists: false}
-		case viewUpdate:
-			cur, err := load(op.key)
-			if err != nil {
-				return err
-			}
-			arg := cur.val
-			if !cur.exists {
-				arg = newProto[V]()
-			}
-			next := op.update(arg)
-			if !next.ProtoReflect().IsValid() {
-				state[op.key] = entry{exists: false}
-			} else {
-				state[op.key] = entry{exists: true, val: next}
-			}
-		case viewUpdateIfExists:
-			cur, err := load(op.key)
-			if err != nil {
-				return err
-			}
-			if !cur.exists {
-				continue
-			}
-			next := op.update(cur.val)
-			if !next.ProtoReflect().IsValid() {
-				state[op.key] = entry{exists: false}
-			} else {
-				state[op.key] = entry{exists: true, val: next}
-			}
 		}
 	}
 
 	m := store.ViewMutation{View: v.name, Version: v.version, Indexes: v.idxSpecs}
-	for _, k := range order {
-		e := state[k]
-		if !e.exists {
-			m.Deletes = append(m.Deletes, k)
-			continue
-		}
-		data, err := proto.Marshal(e.val)
-		if err != nil {
-			return err
-		}
-		idxVals := make(map[string]any, len(v.indexes))
-		for _, idx := range v.indexes {
-			idxVals[idx.spec().Name] = idx.extract(e.val)
-		}
-		m.Upserts = append(m.Upserts, store.ViewRow{Key: k, Data: data, Indexes: idxVals})
+	if err := w.fold(rows, &m, v.indexes); err != nil {
+		return err
 	}
 	if len(m.Upserts) == 0 && len(m.Deletes) == 0 {
 		return nil
