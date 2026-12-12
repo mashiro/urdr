@@ -29,6 +29,9 @@ subscriptions over Connect, and telemetry.
 - **[Independent storage server](docs/CLUSTER_SERVER.md)**. Run
   `urdr server --config urdr.yaml` and point Apps at one endpoint with
   `urdr.Connect`. Add or retire databases without changing the Apps.
+  Try the [Docker walkthrough](docs/CLUSTER_SERVER.md#runbook) with
+  `mise exec -- python3 tests/cluster/run.py` and inspect placement and
+  delivery with `urdr cluster status`.
 - **Application-owned read models**: use `Observe` or `ObserveBatch` on
   a reactor. The application chooses its database, schema and indexes.
   Deduplicate by `Delivery.Position` and acknowledge after committing.

@@ -922,6 +922,12 @@ Supply stable stream IDs and command IDs for caller retries. Without an
 ID, only retries inside the current call share a generated ID. The request
 fingerprint excludes the ID. The server retains outcomes indefinitely.
 The App folds paginated history and retries conflicts within WithMaxAttempts.
+`WithStateCache` bounds the local event cache (64 MiB by default, zero
+disables it). Current reads ask the owner for the tail after a cached
+prefix. Each fold starts with fresh state and decodes the original bytes
+before upcasting. Explicit versions and command retries read the pinned
+history from storage. Keep the endpoint bound to the same immutable
+domain throughout the App lifetime.
 StateAt reads a particular version or the current state. The endpoint
 supports live observers and Await. Administrative history, explicit replay,
 local snapshots, transactional callbacks, multi-stream commands, Unique,

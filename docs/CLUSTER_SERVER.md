@@ -26,7 +26,11 @@ token even after handoff. A changed payload fails with InvalidArgument.
 There is no cross-stream uniqueness contract. On Aborted the client reads
 again and decides again. On transport failure it retries with the original
 identity and request. Reading back a successful decision at the recorded
-version lets the application reconstruct its typed result.
+version lets the application reconstruct its typed result. A temporary
+failure during reconstruction retries that read at the same version,
+using the remaining command attempts. Retries wait 30, 60, 90 and then
+120 ms between attempts. Bound calls with a context deadline and retain
+the original ID for any retry after exhaustion.
 
 ## Subscription protocol
 
@@ -104,6 +108,14 @@ mise exec -- python3 tests/cluster/run.py
 mise exec -- python3 tests/cluster/run.py --retire-founder
 ```
 
+Both Apps use `http://gateway:8080`. Nginx distributes requests across
+two servers. The driver counts successful CommitDecision responses by
+upstream address, stops one replica during writes and requires progress
+on the survivor. To interrupt each move deterministically, it locks the
+transfer table in the disposable directory, waits for pending routes,
+kills both servers and releases the lock after restart. Allow bounded
+retries for the resulting downtime. Never take that lock in production.
+
 The default run retires the added database, returning buckets to their
 first owner. The second run retires the original database while it is
 still listed in the mounted YAML. Both runs stop the retired database,
@@ -127,8 +139,9 @@ event databases. Back up the directory including archives, grants and
 transfer tables as sensitively as the event logs. Use a fresh domain.
 Supply DSNs with verified server certificates through the server secret
 manager. Place the same named secrets on each replica before enrollment.
-The CLI needs directory access. Reload processes after changing environment
-values. Never point an enrolled name at a replacement database.
+The CLI needs directory access.
+Run status with the member environment variables to probe live databases.
+Reload processes after changing environment values. Never point an enrolled name at a replacement database.
 
 ```yaml
 listen: ":8443"
@@ -148,17 +161,37 @@ databases:
 ```sh
 mise run build
 bin/urdr server --config urdr.yaml
-# In a local operator shell with URDR_CONFIG pointing to that file
+# In a second shell with the same secrets and configuration
+export URDR_CONFIG="$PWD/urdr.yaml"
 bin/urdr cluster status
 bin/urdr cluster add db-2 --dsn-env DATABASE_2_URL
 bin/urdr cluster status
+# Repeat status until both show health=ok, rebalance=false and moving=0
 bin/urdr cluster remove db-2
 bin/urdr cluster status
 ```
 
+Save exactly one YAML document. Use environment variable references for
+DSNs and the bearer token. A literal DSN fails validation. The directory
+pins domain, stream type and bucket count. Both the CLI and server reject
+a different layout. Resolve mismatches by restoring the matching file.
+After the first initialization, start each replica with the same file.
+Restart replicas one at a time and check readiness and status after each.
+
 Use HTTPS with a trusted CA. Pass an HTTP client that sets the
-`Authorization: Bearer …` header to `urdr.Connect`. Restrict network
-access to trusted App processes. All authenticated Apps can propose
+`Authorization: Bearer …` header to `urdr.Connect`. Given a configured
+client and the load balancer URL, connect before starting the application workers.
+
+```go
+app := urdr.Connect(os.Getenv("URDR_URL"), client)
+if err := app.Check(ctx); err != nil {
+    return err
+}
+// Register streams, commands and observers as in the cart example.
+go app.Run(ctx)
+```
+
+Restrict network access to trusted App processes. All authenticated Apps can propose
 arbitrary decisions and consume all events in this domain. The application
 must authorize its end users. Rotate credentials in a controlled restart.
 Use `insecure: true` only on an isolated development network.
@@ -181,57 +214,110 @@ restore a consistent set of directory and attached member backups, verify
 identities and resume the saved phases before admitting writes. Reconcile
 external projections independently.
 
-Monitor placement and unacknowledged grants on the directory.
+Read `bin/urdr cluster status` repeatedly during changes. For example,
 
-```sql
-SELECT cell, target, phase, count(*) FROM urdr_routes GROUP BY 1,2,3;
-SELECT subscriber, source, shard, ack, last_seq, expires
-FROM urdr_grants WHERE grant_id IS NOT NULL ORDER BY expires;
-SELECT source, shard, max(seq) FROM urdr_archive GROUP BY 1,2;
+```text
+db-1 active generation=1 buckets=6 moving=0 health=ok rebalance=false export=0 import=0 activate=0 archived=0 head=52
+  subscriber="lines" lag=2 ack=50 in_flight=1 expired=0
 ```
 
-For each active source read `SELECT shard, seq FROM urdr_shards` on its
-event database. Subtract the matching subscriber's ack (zero for a
-missing row) from each live or archived head. A handler must commit and
-acknowledge its batch of up to 128 records within ten seconds. An expired
+- `active` is desired membership. `pending` means enrollment has not
+  published a source yet. Check the server environment and database
+  permissions. `missing-env`, `invalid-config` and `unavailable` describe
+  the operator's local probe (two seconds per live member). Verify the
+  same settings on each replica. Stop and check the original database
+  if you see `identity-mismatch`.
+- `rebalance` flags unscheduled redistribution. The phase counts show
+  exports at the old owner and imports and activation at the new owner.
+  After a drain, compare archived events with the sealed head. Only
+  `detached` permits shutdown. Archived heads come from the directory.
+- Lag counts events awaiting durable acknowledgement across the source's
+  shards. Samples of the head and cursor can race with writes. An unknown
+  head gives unknown lag. Subscribers appear after their first grant
+  anywhere in the domain. Check that the expected name appears and that
+  its ack advances as the head grows. An absent subscriber has no recorded
+  grant. A zero lag does not verify the application's external effects.
+
+A handler must commit and acknowledge its batch of up to 128 records within ten seconds. An expired
 grant allows another App to repeat the work while the first is still
 running. Repeated expiry warrants investigating destination latency and
 handler failures. The directory is shared by all grants and archives.
 Provision storage for retained history and monitor write load there.
 Each server maintains a pool and background workers per attached member.
 Removing a member moves its buckets to one survivor. Plan capacity there
-before draining. Current command reads fold full histories in pages of
-256 and may become expensive on long streams.
+before draining. Apps cache immutable event bytes and still
+fold the entire stream locally. Cold reads, evictions, historical reads
+and oversized tails can require multiple pages of 256. A hot stream
+remains serialized at one owner. Adding a server increases the number
+of pools on every member and cannot split that stream.
 
-## Local acceptance results
+## Recovery results
 
-On 2026-12-13, Docker on arm64 with eight CPUs and 7.75 GiB ran
-PostgreSQL 19.0, two server replicas, two cart Apps, a directory and
-a separate projection database. Both Apps used the same server address.
-The second server independently followed placement and handled the
-redelivery probe. Both Apps failed TCP probes to the private database
-IPs and retained their PIDs (84169 and 84030), start times and environment
-hashes. A third App joined and left outside the measurement windows.
+On 2026-12-13 both retirement runs completed on Docker Desktop arm64
+with eight CPUs, 7.75 GiB, PostgreSQL 19.0 and Nginx 1.29. Each run
+matched all 1,207 unique commands to projection receipts by version and
+original position, with zero failed commands. The two Apps retained their
+PIDs, start times and environment hashes. Both were unable to reach the
+private database IPs. A third App joined and left before retirement.
 
-Each window scheduled 240 POSTs across 24 carts at 40/s for six seconds
-with up to 12 concurrent requests. HTTP timings include App decisions and
-storage calls. Delivery measures event recording to projection row insertion.
-The run checks service continuity at this offered rate. It does not measure
-saturation or establish a capacity gain.
+Each phase offered 240 commands at 40/s over 24 carts. With two live
+members, successful commits split 129/111 across servers when retiring
+the added member and 121/119 when retiring the founder. Both runs
+recovered a lost reply, rejected changed payloads and stale writes, fenced
+an expired grant and resolved old tokens after the detached database
+stopped. The deliberately abandoned subscriber retained a backlog while
+the projection subscriber reached zero lag.
 
-| Phase | Completed/s | Command p95 ms | Command p99 ms | Errors | Delivery p95 ms |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| One member | 40.11 | 5.34 | 9.91 | 0 | 30.65 |
-| Adding | 40.08 | 5.25 | 34.89 | 0 | 30.08 |
-| Two members | 40.14 | 5.02 | 6.99 | 0 | 31.44 |
-| Draining | 40.14 | 6.79 | 126.04 | 0 | 30.93 |
-| Retired member stopped | 40.14 | 4.79 | 6.45 | 0 | 30.79 |
+These are recovery tests on a shared host. During an interrupted expansion
+in the founder run, p99 reached 5,955 ms and throughput including recovery
+fell to 21.27/s. An outage can outlast a caller's retry budget. The
+following performance comparison runs separately from fault injection.
 
-The first database regained all 12 buckets after both held six active
-guards and local writes. All 1,207 unique outcomes matched receipt counts,
-projected quantities and folded versions. Both original tokens passed
-after shutdown and restart. The test also rejected a stale decision,
-a changed request and a late Ack, recovered a discarded response and
-redelivered the unacknowledged position on the other replica. Stopping
-either member failed reads for that owner while the other accepted a
-write. A settled owner accepted a write while the directory was offline.
+## Reproduce the history comparison
+
+Run sequentially on an idle host. To sample client RPCs with a local
+OTLP HTTP receiver on Docker Desktop, first export
+`OTEL_EXPORTER_OTLP_ENDPOINT=http://host.docker.internal:4318`.
+Otherwise leave the variable unset.
+
+```sh
+URDR_DISABLE_CACHE=1 OTEL_SERVICE_NAME=urdr-full mise exec -- python3 tests/cluster/run.py --benchmark
+URDR_DISABLE_CACHE=0 OTEL_SERVICE_NAME=urdr-tail mise exec -- python3 tests/cluster/run.py --benchmark
+```
+
+Each run uses fresh databases. Each window schedules 2,700 commands at
+60/s over 45 seconds with 12 client threads. The short window spreads
+three commands per cart over 900 carts. The long window adds 1,536
+events to each of six of those carts before timing another 450 commands
+per cart. Wait for all seed receipts before timing. The gateway counts
+ReadHistory response body bytes after compression, excluding HTTP headers.
+Command latency covers the HTTP call to the App. Delivery measures event
+recording to projection insertion. The App samples 10% of requests as
+OTel spans ending at response headers when a collector is configured.
+
+### Local history results
+
+On 2026-12-13 the same Docker Desktop host ran the full-read control
+first, then the default cache, with the same binaries, two Apps, two
+servers, one active member, a directory and a separate projection database.
+Both used the sampler above. No moves or failures were injected.
+
+| History | Cache | Completed/s | p95 ms | p99 ms | Errors | Delivery p95 ms | History RPCs | Body bytes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Short | Off | 60.01 | 6.23 | 8.91 | 0 | 30.89 | 2,700 | 249,271 |
+| Short | On | 60.00 | 4.94 | 6.65 | 0 | 30.93 | 2,700 | 241,840 |
+| Long | Off | 60.00 | 15.55 | 21.50 | 0 | 30.75 | 20,076 | 25,555,255 |
+| Long | On | 60.01 | 6.07 | 8.44 | 0 | 30.98 | 2,736 | 393,726 |
+
+Repeated paging dominated remote history traffic. On long streams, the
+cache cut response bytes by 98.5% and command p95 by 61%. In otelop,
+the long windows had 1,980 and 258 sampled ReadHistory spans respectively.
+Median time to response headers was 0.543 and 0.438 ms per RPC. Samples
+can omit the last export batch at container shutdown. The table uses
+gateway counts and client timings for all requests.
+
+Both runs sustained the offered rate. These single paired windows do
+not establish maximum throughput or a delivery improvement. The carts
+reuse one SKU, event payloads compress well and each cart has one writer
+during each window. Larger payloads, competing writers, cache pressure
+and different network latency can change the result.

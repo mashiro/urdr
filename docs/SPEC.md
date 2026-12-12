@@ -315,7 +315,10 @@ steps, and timers), and tag-based dynamic consistency boundaries (DCB).
 In [server mode](CLUSTER_SERVER.md), the application owns the typed
 decision and projection. A separate generic service owns the pools,
 placement and delivery. One logical endpoint serves one trusted domain.
+The App can reuse an immutable prefix of the stream. A current read always
+contacts the owner to discover the head and fetch missing events.
 The owner checks version and ownership when recording every decision.
+A retried command returns its original result at the recorded version.
 Delivery is at least once per original source and shard. A successful wait
 confirms the named subscriber acknowledged through that position. There
 is no total order across sources and no transaction spanning the read
