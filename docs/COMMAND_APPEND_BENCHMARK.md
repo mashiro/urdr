@@ -14,6 +14,11 @@ capacity estimate, and say nothing about scaling with cell count.
 
 ## Cart example under k6
 
+These measurements used the original cart workload, which waited for
+a background per-cart total after every addition. The current default
+reads inline totals. `MODE=await` now waits for a cross-cart SKU count.
+Neither workload reproduces the historical request mix exactly.
+
 ```sh
 LOAD_ADDR=127.0.0.1:28080 OTEL_SDK_DISABLED=false \
   OTEL_TRACES_SAMPLER=parentbased_traceidratio OTEL_TRACES_SAMPLER_ARG=0.05 \

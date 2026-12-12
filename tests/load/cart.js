@@ -1,19 +1,17 @@
 // A k6 load test of the cart example (examples/cart) over Connect's JSON
 // protocol: mise run load starts the server and runs it.
 //
-// Each virtual user fills a cart of its own: it creates the cart (a new
-// stream), adds items to it (an existing stream) and reads it back from its
-// state (GetCart) and from the background projection (GetTotals, waiting
-// for the command's position), then starts another cart after
-// ITEMS items. The concurrency levels in VUS run one after another, for
-// DURATION each; the summary gives each operation's throughput and
-// latency at each level.
-//
+// Each virtual user adds items to its own carts. The default workload reads
+// the cart and its inline summary. The two aggregate workloads read a SKU
+// across carts, with or without waiting for the last command's token.
+// Each VUS level runs for DURATION and reports per-operation latency.
+
 // Environment (k6 -e NAME=value):
 //
 //	BASE_URL  the server (http://127.0.0.1:8080)
 //	VUS       the concurrency levels, comma-separated (1,8,32)
 //	DURATION  how long each level runs, in seconds or minutes (20s)
+//	MODE      cart (default), aggregate (current projection), or await (read after write)
 //	ITEMS     the items added to a cart before the next one (10)
 //	COMMAND_IDS  1 to send a command id with each command, as a client that
 //	             retries safely does; the server then records each outcome
@@ -26,7 +24,12 @@ const levels = (__ENV.VUS || "1,8,32").split(",").map(Number);
 const duration = __ENV.DURATION || "20s";
 const items = Number(__ENV.ITEMS || 10);
 const commandIDs = __ENV.COMMAND_IDS === "1";
-const ops = ["CreateCart", "AddItem", "GetCart", "GetTotals"];
+const mode = __ENV.MODE || "cart";
+if (!["cart", "aggregate", "await"].includes(mode)) {
+  throw new Error("MODE must be cart, aggregate or await");
+}
+const reads = mode === "cart" ? ["GetCart", "GetTotals"] : ["GetSkuTotals"];
+const ops = ["CreateCart", "AddItem", ...reads];
 
 // seconds parses a duration such as 20s or 2m.
 function seconds(d) {
@@ -86,6 +89,10 @@ function call(op, req, ok) {
 // The cart this virtual user is filling, and how many items it has.
 let cart = null;
 let added = 0;
+// Every VU owns its SKUs across successive carts, so it knows the exact
+// number of units it has written even when other users are adding items.
+const written = new Map();
+const seen = new Map();
 
 export default function () {
   if (cart === null || added >= items) {
@@ -94,14 +101,28 @@ export default function () {
     cart = created.cartId;
     added = 0;
   }
-  const sku = `sku-${added % 3}`;
-  const result = call("AddItem", { cartId: cart, sku, quantity: 1 });
+  const sku = `sku-${__VU}-${added % 3}`;
+  const result = call("AddItem", { cartId: cart, sku, quantity: 1 }, (b) => mode !== "await" || !!b.token);
   if (result === null) return;
   added++;
-  // The inline view is written with the event, so it includes it at
-  // once; GetTotals waits for the background view to reach the token.
-  call("GetCart", { cartId: cart }, (b) => Object.values(b.lines || {}).reduce((a, q) => a + q, 0) === added);
-  call("GetTotals", { cartId: cart, after: result.token }, (b) => (b.items || 0) === added);
+  if (mode === "cart") {
+    call("GetCart", { cartId: cart }, (b) => Object.values(b.lines || {}).reduce((a, q) => a + q, 0) === added);
+    call("GetTotals", { cartId: cart }, (b) => b.items === added);
+    return;
+  }
+
+  const units = (written.get(sku) || 0) + 1;
+  written.set(sku, units);
+  const req = mode === "await" ? { sku, after: result.token } : { sku };
+  call("GetSkuTotals", req, (b) => {
+    // Proto JSON encodes int64 as a string and can omit zero.
+    const count = Number(b.items ?? 0);
+    if (mode === "await") return count === units;
+    // The projection may lag. With additions only, it cannot go backwards.
+    const previous = seen.get(sku) || 0;
+    seen.set(sku, count);
+    return count >= previous && count <= units;
+  });
 }
 
 // handleSummary prints a table of each operation at each level: requests
@@ -130,6 +151,7 @@ export function handleSummary(data) {
   }
   const widths = rows[0].map((_, i) => Math.max(...rows.map((r) => r[i].length)));
   const lines = rows.map((r) => r.map((c, i) => (i < 2 ? c.padEnd(widths[i]) : c.padStart(widths[i]))).join("  "));
+  lines.unshift(`mode: ${mode}`);
   const c = m.checks.values;
   lines.push("", `checks: ${c.passes} passed, ${c.fails} failed`);
   return { stdout: `\n${lines.join("\n")}\n\n` };

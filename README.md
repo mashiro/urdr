@@ -77,7 +77,8 @@ service CartService {
   rpc GetCart(GetCartRequest) returns (GetCartResponse) {
     option (urdr.v1.query) = {stream_id: "cart_id"};
   }
-  rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse) {
+  rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
+  rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse) {
     option (urdr.v1.query) = {after: "after"};
   }
 }
@@ -110,27 +111,16 @@ summaries := urdr.NewStreamView(app, carts, "cart_summaries",
 	},
 )
 
-// Background view with automatic batch prefetch & coalescing:
-totals := urdr.NewView[*cartv1.CartTotals](app, "cart_totals", urdr.Background())
-urdr.Project(totals, carts, func(ctx context.Context, w *urdr.ViewTx[*cartv1.CartTotals], e urdr.Envelope[*cartv1.CartEvent]) error {
-	switch e.Event.WhichEvent() {
-	case cartv1.CartEvent_ItemAdded_case:
-		qty := e.Event.GetItemAdded().GetQuantity()
-		w.Update(e.ID, func(v *cartv1.CartTotals) *cartv1.CartTotals {
-			v.SetItems(v.GetItems() + qty)
-			return v
-		})
-	case cartv1.CartEvent_ItemRemoved_case:
-		qty := e.Event.GetItemRemoved().GetQuantity()
-		w.Update(e.ID, func(v *cartv1.CartTotals) *cartv1.CartTotals {
-			v.SetItems(v.GetItems() - qty)
-			return v
-		})
-	case cartv1.CartEvent_Created_case:
-	}
-	return nil
-})
+// Aggregate each SKU across carts in the background.
+totals := urdr.NewView[*cartv1.GetSkuTotalsResponse](app, "sku_totals",
+	urdr.BackgroundMode[*cartv1.GetSkuTotalsResponse]())
+urdr.Project(totals, carts, projectSkuTotals)
 ```
+
+`GetTotals` reads one cart's inline summary as soon as a write returns.
+[`projectSkuTotals`](examples/cart/cart.go) counts units of a SKU across
+carts. `GetSkuTotals` reads that projection as it stands unless the caller
+passes a command token in `after`.
 
 ## Starting an application
 
@@ -155,11 +145,19 @@ databases by Docker Compose (`compose.yaml`):
 mise run check          # lint, generated code, console check, and all tests
 mise run test           # runs tests against disposable PostgreSQL and Redis
 mise run bench          # benchmarks on PostgreSQL
-mise run load           # k6 load test of examples/cart on PostgreSQL
+mise run load           # cart state and inline summary, no projection wait
+mise run load -e MODE=aggregate  # read SKU counts as projected
+mise run load -e MODE=await      # wait for the write before reading SKU counts
 mise run crash          # crash-recovery test loop on PostgreSQL
 mise run gen            # regenerate protobuf and urdr wiring code
 mise run console:build  # rebuild the embedded web console
 ```
+
+Each mode creates carts and adds items. The default mode reads both
+`GetCart` and `GetTotals`. The two SKU modes call only `GetSkuTotals`
+after each addition, using the same SKUs across each user's successive
+carts. Compare those two modes to measure the cost of waiting. Compare
+`AddItem` rates across workloads since the number of reads differs.
 
 ## Repository layout
 
