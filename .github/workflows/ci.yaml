@@ -55,6 +55,14 @@ jobs:
             ${{ runner.os }}-${{ steps.tools.outputs.hash }}-${{ hashFiles('compose.yaml', 'go.mod', 'go.sum', 'admin/web/package-lock.json') }}-
             ${{ runner.os }}-${{ steps.tools.outputs.hash }}-
       - run: mise run check
+      # A run restores the last saved cache and adds to it, so a cache saved
+      # as it is grows with every push: at 9.1 GB of build cache the
+      # runner's disk had no room left for its archive. Go sets the time of
+      # an entry it uses, unless that time is less than an hour old, so an
+      # entry older than the hour and this run is one the run did not use,
+      # and is left out (1.1 GB stays).
+      - if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        run: find ~/.cache/go-build -type f -mmin +90 -delete
       - if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
