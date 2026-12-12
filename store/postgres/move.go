@@ -115,7 +115,7 @@ func (p *Partitions) transfer(ctx context.Context, m Move, src, dst *Store) erro
 		return err
 	}
 	return pgx.BeginFunc(ctx, dst.pool, func(to pgx.Tx) error {
-		if err := stageStream(ctx, to, ref, m.From, func() error {
+		if err := stagePartition(ctx, to, ref, m.From, func() error {
 			return copyStream(ctx, from, to, ref, shard, streamCopy{origin: origin})
 		}); err != nil {
 			return err
@@ -156,7 +156,7 @@ func checkProgress(ctx context.Context, from pgx.Tx, ref store.StreamRef, shard 
 	return nil
 }
 
-func stageStream(ctx context.Context, to pgx.Tx, ref store.StreamRef, peer string, copyData func() error) error {
+func stagePartition(ctx context.Context, to pgx.Tx, ref store.StreamRef, peer string, copyData func() error) error {
 	tag, err := to.Exec(ctx, `INSERT INTO urdr_partitions(stream_type,stream_id,state,peer) VALUES($1,$2,'active',$3) ON CONFLICT DO NOTHING`, ref.Type, ref.ID, peer)
 	if err != nil {
 		return err

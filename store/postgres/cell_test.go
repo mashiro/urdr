@@ -327,3 +327,40 @@ func TestCellConcurrentExpansion(t *testing.T) {
 	}
 	assertOwners(t, dir, 3, 4)
 }
+
+// A founder can lose the local commit after the directory has registered
+// the cell. Retrying must recover the same assignments and existing streams.
+func TestCellRetryFounderEnrollment(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir, local := postgrestest.Open(t), postgrestest.Open(t)
+	cfg := postgres.CellConfig{Domain: "carts", StreamType: "cart", Name: "a", Endpoint: "https://a", Buckets: 12}
+	if _, err := local.Append(ctx, keyedAppend("cart", 0, "create", "added"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := local.Pool().Exec(ctx, `CREATE FUNCTION interrupt_enrollment() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN RAISE EXCEPTION 'interrupted enrollment'; END $$;
+ CREATE TRIGGER interrupt BEFORE INSERT ON urdr_meta FOR EACH ROW WHEN (NEW.key='partition_cell') EXECUTE FUNCTION interrupt_enrollment()`); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := postgres.JoinCell(ctx, dir, local, cfg); err == nil {
+		c.Close()
+		t.Fatal("enrollment unexpectedly committed")
+	}
+	assertOwners(t, dir, 1, cfg.Buckets)
+	if _, err := local.Pool().Exec(ctx, "DROP TRIGGER interrupt ON urdr_meta"); err != nil {
+		t.Fatal(err)
+	}
+	c, err := postgres.JoinCell(ctx, dir, local, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if owner, _, err := c.ResolveEndpoint(ctx, "cart"); err != nil || owner != "a" {
+		t.Fatal(owner, err)
+	}
+	if _, err := local.Append(ctx, keyedAppend("cart", 1, "update", "changed"), nil); err != nil {
+		t.Fatal(err)
+	}
+	assertOwners(t, dir, 1, cfg.Buckets)
+}

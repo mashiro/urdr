@@ -121,6 +121,8 @@ func (c *Cell) schedule(ctx context.Context) (bool, error) {
 	return false, err
 }
 
+// advance holds the directory row lock through one phase. Each local
+// commit precedes its directory update and must tolerate a lost reply.
 func (c *Cell) advance(ctx context.Context, key string) error {
 	d, n := c.cfg.Domain, c.cfg.Name
 	ref := store.StreamRef{Type: c.cfg.StreamType, ID: key}
@@ -133,49 +135,18 @@ func (c *Cell) advance(ctx context.Context, key string) error {
 		}
 		switch {
 		case phase == "export" && owner == n:
-			// Freeze first. A lost directory commit can repeat the export from
-			// the retained source, but cannot grant a second writer.
-			err = pgx.BeginFunc(ctx, c.local.pool, func(from pgx.Tx) error {
-				return c.exportBucket(ctx, from, tx, ref, target)
-			})
-			if err != nil {
+			if err := c.exportBucket(ctx, tx, ref, target); err != nil {
 				return err
 			}
 			_, err = tx.Exec(ctx, `UPDATE urdr_routes SET phase='import' WHERE domain=$1 AND partition_key=$2 RETURNING pg_notify('urdr_cell_changes','')`, d, key)
 		case phase == "import" && target == n:
-			ids, errIDs := bucketMembers(ctx, tx, `SELECT stream_id FROM urdr_transfers WHERE domain=$1 AND bucket=$2`, d, key)
-			if errIDs != nil {
-				return errIDs
-			}
-			err = pgx.BeginFunc(ctx, c.local.pool, func(to pgx.Tx) error {
-				return stageStream(ctx, to, ref, previous, func() error { return c.copyMembers(ctx, tx, to, ids, streamCopy{inbox: d}) })
-			})
-			if err != nil {
+			if err := c.importBucket(ctx, tx, ref, previous); err != nil {
 				return err
-			}
-			for _, table := range []string{"urdr_transfer_events", "urdr_transfer_commands", "urdr_transfers"} {
-				if _, err = tx.Exec(ctx, "DELETE FROM "+table+" WHERE domain=$1 AND stream_id=ANY($2::text[])", d, ids); err != nil {
-					return err
-				}
 			}
 			_, err = tx.Exec(ctx, `UPDATE urdr_routes SET phase='activate',visited=array_append(visited,cell),cell=target WHERE domain=$1 AND partition_key=$2`, d, key)
 		case phase == "activate" && owner == n:
-			// The source is already fenced. Distribute the new owner first.
-			// An offline recipient can catch up after its heartbeat expires.
-			var pending bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_route_queue q JOIN urdr_cells c
- ON c.domain=q.domain AND c.cell=q.recipient WHERE q.domain=$1 AND q.partition_key=$2 AND c.live_until>now())`, d, key).Scan(&pending); err != nil {
+			if err := c.activateBucket(ctx, tx, ref, previous); err != nil {
 				return err
-			}
-			if pending {
-				return pgx.ErrNoRows
-			}
-			tag, e := c.local.pool.Exec(ctx, `UPDATE urdr_partitions SET state='active' WHERE stream_type=$1 AND stream_id=$2 AND state IN ('staged','active') AND peer=$3`, ref.Type, key, previous)
-			if e != nil {
-				return e
-			}
-			if tag.RowsAffected() != 1 {
-				return errors.New("postgres: missing staged partition")
 			}
 			_, err = tx.Exec(ctx, `UPDATE urdr_routes SET phase='',target='' WHERE domain=$1 AND partition_key=$2`, d, key)
 		}
