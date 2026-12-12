@@ -106,12 +106,12 @@ func TestConsoleServesItsPagesAtPathsUnderThePrefix(t *testing.T) {
 	// Each page's URLs go up to the prefix; the API's address stays
 	// relative to the prefix.
 	for path, up := range map[string]string{
-		"/ops/console/projections":             "./",
-		"/ops/console/projections/":            "../",
-		"/ops/console/projections/cart_totals": "../",
-		"/ops/console/projections/a%2Fb":       "../",
-		"/ops/console/streams?type=cart":       "./",
-		"/ops/console/a/b/c":                   "../../",
+		"/ops/console/projections":            "./",
+		"/ops/console/projections/":           "../",
+		"/ops/console/projections/sku_totals": "../",
+		"/ops/console/projections/a%2Fb":      "../",
+		"/ops/console/streams?type=cart":      "./",
+		"/ops/console/a/b/c":                  "../../",
 	} {
 		res, index := get(t, srv.URL+path)
 		if res.StatusCode != http.StatusOK || res.Header.Get("Content-Type") != "text/html; charset=utf-8" || res.Header.Get("Cache-Control") != "no-cache" {
@@ -131,7 +131,7 @@ func TestConsoleServesItsPagesAtPathsUnderThePrefix(t *testing.T) {
 	if res, _ := get(t, srv.URL+"/ops/console/"+strings.Repeat("a/", 17)); res.StatusCode != http.StatusNotFound {
 		t.Errorf("a page 17 directories deep: %s, want 404", res.Status)
 	}
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodHead, srv.URL+"/ops/console/projections/cart_totals", nil)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodHead, srv.URL+"/ops/console/projections/sku_totals", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

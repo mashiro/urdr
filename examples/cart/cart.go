@@ -1,6 +1,6 @@
 // Package cart is urdr's example application: a shopping cart read from
 // its state, with an inline StreamView of cart summaries and a background
-// View of item totals.
+// View of units per SKU across carts.
 package cart
 
 import (
@@ -79,18 +79,23 @@ func summarizeCart(id string, c Cart) *cartv1.CartSummary {
 	}.Build()
 }
 
-// projectTotals updates a cart's background totals view from its events.
-func projectTotals(_ context.Context, w *urdr.ViewTx[*cartv1.GetTotalsResponse], e urdr.Envelope[*cartv1.CartEvent]) error {
-	var delta int32
+// projectSkuTotals counts units of each SKU across all carts.
+func projectSkuTotals(_ context.Context, w *urdr.ViewTx[*cartv1.GetSkuTotalsResponse], e urdr.Envelope[*cartv1.CartEvent]) error {
+	var sku string
+	var delta int64
 	switch e.Event.WhichEvent() {
 	case cartv1.CartEvent_ItemAdded_case:
-		delta = e.Event.GetItemAdded().GetQuantity()
+		added := e.Event.GetItemAdded()
+		sku, delta = added.GetSku(), int64(added.GetQuantity())
 	case cartv1.CartEvent_ItemRemoved_case:
-		delta = -e.Event.GetItemRemoved().GetQuantity()
+		removed := e.Event.GetItemRemoved()
+		sku, delta = removed.GetSku(), -int64(removed.GetQuantity())
 	case cartv1.CartEvent_Created_case:
+		return nil
 	}
-	w.Update(e.ID, func(cur *cartv1.GetTotalsResponse) *cartv1.GetTotalsResponse {
-		return cartv1.GetTotalsResponse_builder{Items: cur.GetItems() + delta}.Build()
+	w.Update(sku, func(cur *cartv1.GetSkuTotalsResponse) *cartv1.GetSkuTotalsResponse {
+		cur.SetItems(cur.GetItems() + delta)
+		return cur
 	})
 	return nil
 }
@@ -100,6 +105,7 @@ type Server struct {
 	// The command and query RPCs, from protoc-gen-urdr.
 	cartv1.CartServiceCommands
 	cartv1.CartServiceQueries
+	source    string
 	summaries *urdr.StreamView[Cart, *cartv1.CartEvent, *cartv1.CartSummary]
 }
 
@@ -115,13 +121,18 @@ func New(ctx context.Context, s store.Store, opts ...urdr.Option) (*urdr.App, []
 	app := urdr.New(s, opts...)
 	carts := urdr.NewStream[Cart, *cartv1.CartEvent](app, "cart")
 	summaries := urdr.NewStreamView(app, carts, "cart_summaries", summarizeCart)
-	totals := urdr.NewView[*cartv1.GetTotalsResponse](app, "cart_totals", urdr.BackgroundMode[*cartv1.GetTotalsResponse]())
-	urdr.Project(totals, carts, projectTotals)
+	totals := urdr.NewView[*cartv1.GetSkuTotalsResponse](app, "sku_totals", urdr.BackgroundMode[*cartv1.GetSkuTotalsResponse]())
+	urdr.Project(totals, carts, projectSkuTotals)
 
 	if err := app.Migrate(ctx); err != nil {
 		return nil, nil, err
 	}
+	source, err := s.Source(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
 	server := &Server{
+		source: source,
 		CartServiceCommands: cartv1.BindCartServiceCommands(
 			cartv1.NewCartServiceCreateCartCommand(carts, Cart.Create),
 			cartv1.NewCartServiceAddItemCommand(carts, Cart.AddItem),
@@ -129,7 +140,7 @@ func New(ctx context.Context, s store.Store, opts ...urdr.Option) (*urdr.App, []
 		),
 		CartServiceQueries: cartv1.BindCartServiceQueries(
 			cartv1.NewCartServiceGetCartQuery(carts, Cart.Get),
-			cartv1.NewCartServiceGetTotalsQuery(totals, getTotals(totals)),
+			cartv1.NewCartServiceGetSkuTotalsQuery(totals, getSkuTotals(totals)),
 		),
 		summaries: summaries,
 	}
@@ -140,16 +151,35 @@ func New(ctx context.Context, s store.Store, opts ...urdr.Option) (*urdr.App, []
 	}, nil
 }
 
-// getTotals reads a cart's totals; GetTotals runs it once the background
-// view has applied the command token the request names.
-func getTotals(totals *urdr.View[*cartv1.GetTotalsResponse]) urdr.Handler[*cartv1.GetTotalsRequest, *cartv1.GetTotalsResponse] {
-	return func(ctx context.Context, req *cartv1.GetTotalsRequest) (*cartv1.GetTotalsResponse, error) {
-		v, ok, err := totals.Get(ctx, req.GetCartId())
+// GetTotals reads the summary committed with the cart. An empty cart has
+// no summary row. A token only needs validation, even when workers are down.
+func (s *Server) GetTotals(ctx context.Context, req *cartv1.GetTotalsRequest) (*cartv1.GetTotalsResponse, error) {
+	if token := req.GetAfter(); token != "" {
+		local, err := store.LocalPosition(s.source, token)
+		if err == nil {
+			_, err = store.ParseToken(local)
+		}
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, err.Error())
+		}
+	}
+	summary, _, err := s.summaries.Get(ctx, req.GetCartId())
+	if err != nil {
+		return nil, err
+	}
+	return cartv1.GetTotalsResponse_builder{Items: summary.GetItems()}.Build(), nil
+}
+
+// getSkuTotals reads the aggregate after the generated query has waited
+// for the requested token, if any.
+func getSkuTotals(totals *urdr.View[*cartv1.GetSkuTotalsResponse]) urdr.Handler[*cartv1.GetSkuTotalsRequest, *cartv1.GetSkuTotalsResponse] {
+	return func(ctx context.Context, req *cartv1.GetSkuTotalsRequest) (*cartv1.GetSkuTotalsResponse, error) {
+		v, ok, err := totals.Get(ctx, req.GetSku())
 		if err != nil {
 			return nil, err
 		}
 		if !ok {
-			return cartv1.GetTotalsResponse_builder{}.Build(), nil
+			return cartv1.GetSkuTotalsResponse_builder{}.Build(), nil
 		}
 		return v, nil
 	}

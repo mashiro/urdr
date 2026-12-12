@@ -69,7 +69,8 @@ service CartService {
   rpc GetCart(GetCartRequest) returns (GetCartResponse) {
     option (urdr.v1.query) = {stream_id: "cart_id"};
   }
-  rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse) {
+  rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
+  rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse) {
     option (urdr.v1.query) = {after: "after"};
   }
   rpc ListCarts(ListCartsRequest) returns (ListCartsResponse);
@@ -96,8 +97,17 @@ message GetCartRequest    { string cart_id = 1; }
 message GetCartResponse   { map<string, int32> lines = 1; uint64 version = 2; }
 message GetTotalsRequest  { string cart_id = 1; string after = 2; }
 message GetTotalsResponse { int32 items = 1; }
+message GetSkuTotalsRequest { string sku = 1; string after = 2; }
+message GetSkuTotalsResponse { int64 items = 1; }
 message CartSummary       { string cart_id = 1; int32 lines = 2; int32 items = 3; }
 ```
+
+`GetTotals` reads `cart_summaries` directly. An empty cart has no row and
+returns zero. Its optional `after` is checked for token format and source
+only, since the cart write already committed the summary.
+`GetSkuTotals` counts units of a SKU across carts. The generated query
+waits for the positions in `after` when provided. Other shards may still
+have work to do.
 
 ## 2. State, decisions, evolution
 
@@ -311,7 +321,8 @@ service CartService {
   rpc GetCart(GetCartRequest) returns (GetCartResponse) {
     option (urdr.v1.query) = {stream_id: "cart_id"};
   }
-  rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse) {
+  rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
+  rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse) {
     option (urdr.v1.query) = {after: "after"};
   }
 }
@@ -411,23 +422,28 @@ types, either synchronously inside command transactions
 application processes (`urdr.BackgroundMode[V]()`).
 
 ```go
-totals := urdr.NewView[*cartv1.GetTotalsResponse](app, "cart_totals",
-	urdr.BackgroundMode[*cartv1.GetTotalsResponse](),
-	urdr.WithViewVersion[*cartv1.GetTotalsResponse](1),
-	urdr.WithViewWorkers[*cartv1.GetTotalsResponse](8),
+totals := urdr.NewView[*cartv1.GetSkuTotalsResponse](app, "sku_totals",
+	urdr.BackgroundMode[*cartv1.GetSkuTotalsResponse](),
+	urdr.WithViewVersion[*cartv1.GetSkuTotalsResponse](1),
+	urdr.WithViewWorkers[*cartv1.GetSkuTotalsResponse](8),
 )
 
-urdr.Project(totals, carts, func(_ context.Context, w *urdr.ViewTx[*cartv1.GetTotalsResponse], e urdr.Envelope[*cartv1.CartEvent]) error {
-	var delta int32
+urdr.Project(totals, carts, func(_ context.Context, w *urdr.ViewTx[*cartv1.GetSkuTotalsResponse], e urdr.Envelope[*cartv1.CartEvent]) error {
+	var sku string
+	var delta int64
 	switch e.Event.WhichEvent() {
 	case cartv1.CartEvent_ItemAdded_case:
-		delta = e.Event.GetItemAdded().GetQuantity()
+		added := e.Event.GetItemAdded()
+		sku, delta = added.GetSku(), int64(added.GetQuantity())
 	case cartv1.CartEvent_ItemRemoved_case:
-		delta = -e.Event.GetItemRemoved().GetQuantity()
+		removed := e.Event.GetItemRemoved()
+		sku, delta = removed.GetSku(), -int64(removed.GetQuantity())
 	case cartv1.CartEvent_Created_case:
+		return nil
 	}
-	w.Update(e.ID, func(cur *cartv1.GetTotalsResponse) *cartv1.GetTotalsResponse {
-		return cartv1.GetTotalsResponse_builder{Items: cur.GetItems() + delta}.Build()
+	w.Update(sku, func(cur *cartv1.GetSkuTotalsResponse) *cartv1.GetSkuTotalsResponse {
+		cur.SetItems(cur.GetItems() + delta)
+		return cur
 	})
 	return nil
 })
@@ -452,7 +468,7 @@ one batched write.
 Querying a `View[V]` with optional read-your-writes consistency:
 
 ```go
-v, ok, err := totals.Get(ctx, cartID, urdr.After(req.GetAfter()))
+v, ok, err := totals.Get(ctx, sku, urdr.After(req.GetAfter()))
 page, err := totals.List(ctx, urdr.AfterToken(req.GetAfter()), urdr.PageSize(20))
 ```
 

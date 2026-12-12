@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Runs the k6 load test of the cart example over HTTP on a fresh database of the PostgreSQL that db:up starts; test and check do not run it"
 #MISE depends=["db:up"]
-#USAGE arg "[flags]..." help="k6 run flags, such as -e VUS=1,16 -e DURATION=1m (tests/load/cart.js lists its variables)"
+#USAGE arg "[flags]..." help="k6 run flags, such as -e VUS=1,16 -e DURATION=1m or -e MODE=aggregate or -e MODE=await (tests/load/cart.js lists its variables)"
 set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 cd "$root"

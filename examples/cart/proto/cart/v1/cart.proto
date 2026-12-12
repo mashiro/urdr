@@ -31,9 +31,10 @@ service CartService {
   rpc GetCart(GetCartRequest) returns (GetCartResponse) {
     option (urdr.v1.query) = {stream_id: "cart_id"};
   }
-  // Reads the totals the background view keeps, after a command's
-  // event when the request names its consistency token.
-  rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse) {
+  // Reads one cart's item count from its inline summary.
+  rpc GetTotals(GetTotalsRequest) returns (GetTotalsResponse);
+  // Counts units of a SKU across carts, optionally waiting for a command.
+  rpc GetSkuTotals(GetSkuTotalsRequest) returns (GetSkuTotalsResponse) {
     option (urdr.v1.query) = {after: "after"};
   }
   // Lists the carts holding items, a page at a time, from the inline stream
@@ -77,7 +78,7 @@ message RemoveItemRequest {
 }
 
 // A command's response: the cart's version after it, and the consistency
-// token of its event, which GetTotals can wait for.
+// token of its event, which GetSkuTotals can wait for.
 message AddItemResponse {
   uint64 version = 1;
   string token = 2;
@@ -123,13 +124,23 @@ message GetCartResponse {
 
 message GetTotalsRequest {
   string cart_id = 1;
-  // A command's consistency token to wait for, so the totals include its
-  // event; empty reads them as they are.
+  // Optional. The inline summary already includes committed writes.
+  // If supplied, the token must belong to this database.
   string after = 2;
 }
 
 message GetTotalsResponse {
   int32 items = 1;
+}
+
+message GetSkuTotalsRequest {
+  string sku = 1 [(buf.validate.field).string.min_len = 1];
+  // Empty reads the current projection. A token waits for its events.
+  string after = 2;
+}
+
+message GetSkuTotalsResponse {
+  int64 items = 1;
 }
 
 message ListCartsRequest {
