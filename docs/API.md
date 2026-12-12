@@ -949,7 +949,18 @@ A grant for a new key may return `postgres.ErrMoving` if the chosen owner
 does not acknowledge it within two seconds. Retry through the router with
 the original command ID.
 
-`OpenCell` opens and migrates both stores with default options. `Close`
+Existing local and replicated remote routes resolve from the local database.
+A first placement, a missing route or an unfinished handoff can require the
+directory. A stale address or a suspended owner can still fail a request.
+Keep the same command ID across retries. The store checks ownership on
+stream reads and fences writes. Custom application read models need their
+own freshness rules.
+
+`OpenCell` normally opens and migrates both stores with default options.
+During an outage an enrolled cell can reopen with the same local database,
+domain, stream type, name and endpoint. An offline restart returns
+`postgres.ErrDirectoryUnavailable` for missing placements until it verifies
+the directory identity again. `Close`
 stops workers and closes those pools. For existing migrated stores, use
 `postgres.JoinCell(ctx, directory, local, postgres.CellConfig{Domain: "orders",
 StreamType: "order", Name: name, Endpoint: endpoint})`. The caller owns

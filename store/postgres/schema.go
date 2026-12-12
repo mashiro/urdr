@@ -14,7 +14,7 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-const schemaVersion = "10"
+const schemaVersion = "11"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_routes (
@@ -33,6 +33,18 @@ var schemaDDL = []string{
 	`ALTER TABLE urdr_cells ADD COLUMN IF NOT EXISTS rebalance BOOLEAN NOT NULL DEFAULT false`,
 	`ALTER TABLE urdr_domains ADD COLUMN IF NOT EXISTS discovery BOOLEAN NOT NULL DEFAULT false`,
 	`ALTER TABLE urdr_cells ADD COLUMN IF NOT EXISTS endpoint TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE urdr_cells ADD COLUMN IF NOT EXISTS seeded BOOLEAN NOT NULL DEFAULT false`,
+	`ALTER TABLE urdr_cells ADD COLUMN IF NOT EXISTS address_version BIGINT NOT NULL DEFAULT 0`,
+	`ALTER TABLE urdr_cells ADD COLUMN IF NOT EXISTS live_until TIMESTAMPTZ`,
+	`CREATE TABLE IF NOT EXISTS urdr_route_queue (
+ domain TEXT NOT NULL, recipient TEXT NOT NULL, partition_key TEXT NOT NULL,
+ receipt UUID NOT NULL DEFAULT gen_random_uuid(), PRIMARY KEY(domain,recipient,partition_key))`,
+	`CREATE INDEX IF NOT EXISTS urdr_queue_key ON urdr_route_queue(domain,partition_key)`,
+	`CREATE TABLE IF NOT EXISTS urdr_route_replica (
+ partition_key TEXT PRIMARY KEY, owner TEXT NOT NULL, hops INT NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS urdr_peer_replica (
+ cell TEXT PRIMARY KEY, endpoint TEXT NOT NULL, address_version BIGINT NOT NULL)`,
+	routePublication,
 	`CREATE UNIQUE INDEX IF NOT EXISTS urdr_cell_endpoint ON urdr_cells(domain,endpoint) WHERE endpoint<>''`,
 	`CREATE INDEX IF NOT EXISTS urdr_route_work ON urdr_routes(domain,cell,phase,partition_key) WHERE phase<>''`,
 	`CREATE INDEX IF NOT EXISTS urdr_route_target ON urdr_routes(domain,target,phase,partition_key) WHERE phase<>''`,
@@ -282,7 +294,7 @@ func (s *Store) Migrate(ctx context.Context, also func(context.Context, store.Tx
 // another number of shards is an error, whatever its version.
 func (s *Store) migrated(ctx context.Context) (bool, error) {
 	// The rows carry an error of the query.
-	rows, _ := s.pool.Query(ctx, `SELECT key, value FROM urdr_meta WHERE key IN ('schema_version', 'shard_count', 'source_id')`, once)
+	rows, _ := s.pool.Query(ctx, `SELECT key, value FROM urdr_meta WHERE key IN ('schema_version', 'shard_count', 'source_id','partition_endpoint')`, once)
 	vals, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
 		var kv [2]string
 		return kv, row.Scan(&kv[0], &kv[1])
@@ -317,6 +329,9 @@ func (s *Store) migrated(ctx context.Context) (bool, error) {
 	id := meta["source_id"]
 	if id == "" {
 		return false, nil
+	}
+	if meta["partition_endpoint"] != "" {
+		s.cellReads.Store(true)
 	}
 	s.source.Store(&id)
 	return true, nil

@@ -16,6 +16,7 @@ func (c *Cell) run(ctx context.Context) {
 	defer close(c.stopped)
 	var workers sync.WaitGroup
 	workers.Go(func() { c.listen(ctx) })
+	workers.Go(func() { c.loop(ctx, c.replicaWake, c.syncRoutes) })
 	workers.Go(func() { c.loop(ctx, c.grantWake, c.grants) })
 	workers.Go(func() { c.loop(ctx, c.moveWake, c.handoffs) })
 	workers.Wait()
@@ -178,6 +179,16 @@ func (c *Cell) advance(ctx context.Context, key string) error {
 			}
 			_, err = tx.Exec(ctx, `UPDATE urdr_routes SET phase='activate',visited=array_append(visited,cell),cell=target WHERE domain=$1 AND partition_key=$2`, d, key)
 		case phase == "activate" && owner == n:
+			// The source is already fenced. Distribute the new owner first.
+			// An offline recipient can catch up after its heartbeat expires.
+			var pending bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_route_queue q JOIN urdr_cells c
+ ON c.domain=q.domain AND c.cell=q.recipient WHERE q.domain=$1 AND q.partition_key=$2 AND c.live_until>now())`, d, key).Scan(&pending); err != nil {
+				return err
+			}
+			if pending {
+				return pgx.ErrNoRows
+			}
 			tag, e := c.local.pool.Exec(ctx, `UPDATE urdr_partitions SET state='active' WHERE stream_type=$1 AND stream_id=$2 AND state IN ('staged','active') AND peer=$3`, ref.Type, key, previous)
 			if e != nil {
 				return e
