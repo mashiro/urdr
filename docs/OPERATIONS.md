@@ -421,8 +421,12 @@ process's own append returned.
 A round reads whether the reactor is paused, its position, the
 events after it and the steps recorded for them, all as one batch outside a
 transaction, so that a reaction's steps read nothing: a step that runs is
-one statement and one that is replayed is none. For the events a reaction
-finished, the progress transaction is one round trip, a batch without BEGIN
+one statement and one that is replayed is none. Recording a step requires
+PostgreSQL 19 or later. `ON CONFLICT DO SELECT` returns the winning result
+even when another process committed it after the statement started.
+
+For the events a reaction finished, the progress transaction is one round
+trip, a batch without BEGIN
 or COMMIT: the new position, what the reaction writes (timer changes, step
 cleanup, a skipped event), the failure cleanup and the pause check travel
 together, and for a reaction that writes nothing they are the position's
