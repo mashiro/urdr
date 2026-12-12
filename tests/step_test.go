@@ -558,10 +558,10 @@ func TestAStepIsTracedInsideItsReaction(t *testing.T) {
 	// The event's steps came with the round's read, so no step reads them:
 	// a step that ran is written in one statement, a failed one writes
 	// nothing and a replayed one costs no database call.
-	check("the first try's charge", steps(reactions[0], "charge"), step{"ran", false, []string{"WITH"}})
+	check("the first try's charge", steps(reactions[0], "charge"), step{"ran", false, []string{"INSERT"}})
 	check("the first try's mail", steps(reactions[0], "mail"), step{"ran", true, nil})
 	check("the retry's charge", steps(reactions[1], "charge"), step{"replayed", false, nil})
-	check("the retry's mail", steps(reactions[1], "mail"), step{"ran", false, []string{"WITH"}})
+	check("the retry's mail", steps(reactions[1], "mail"), step{"ran", false, []string{"INSERT"}})
 	for _, reaction := range reactions {
 		if got := statementsUnder(tr, reaction); len(got) != 0 {
 			t.Errorf("urdr.react billing is the parent of the statements %q, want only its steps'", got)

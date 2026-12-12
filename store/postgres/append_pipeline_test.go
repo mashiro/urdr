@@ -924,6 +924,56 @@ func TestRefusedAppendCommitsNothing(t *testing.T) {
 	}
 }
 
+// A step can start while another process is still recording its result.
+// The winner is then absent from the losing statement's initial snapshot.
+func TestRecordStepReturnsConcurrentWinnerInOneCall(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	s, calls := tracedStore(t)
+
+	// Keep the writer and the lock check out of the call count.
+	cfg := s.Pool().Config().ConnConfig
+	cfg.Tracer = nil
+	writer, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Close(ctx) }()
+	tx, err := writer.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO urdr_steps (reactor, shard, seq, step_name, result_type, data)
+		VALUES ('mail', 3, 7, 'send', 'x.v1.Receipt', 'first')`); err != nil {
+		t.Fatal(err)
+	}
+
+	calls.calls.Store(0)
+	done := make(chan error, 1)
+	var got store.Step
+	go func() {
+		var err error
+		got, err = s.RecordStep(ctx, store.Step{Reactor: "mail", Key: store.EventKey{Shard: 3, Seq: 7}, Name: "send", Data: []byte("second")})
+		done <- err
+	}()
+	for blocked := false; !blocked; {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity
+			WHERE datname = current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil || got.Type != "x.v1.Receipt" || string(got.Data) != "first" {
+		t.Fatalf("RecordStep = %+v, %v", got, err)
+	}
+	if n := calls.calls.Load(); n != 1 {
+		t.Errorf("recording a contested step used %d database calls, want 1", n)
+	}
+}
+
 // A reaction records each step before it goes on: one statement, not a
 // transaction of its own around it.
 func TestRecordStepIsOneDatabaseCall(t *testing.T) {

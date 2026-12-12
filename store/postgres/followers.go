@@ -1189,36 +1189,17 @@ func (s *Store) Steps(ctx context.Context, reactor string, key store.EventKey) (
 	return out, rows.Err()
 }
 
-// RecordStep records st unless one already exists for (reactor, key, name),
-// and returns the step recorded. It is one statement: the primary key decides
-// between two writers, so it needs no transaction around it.
+// RecordStep returns the first result recorded for this step. DO SELECT
+// also sees a competing insert that committed after this statement began.
 func (s *Store) RecordStep(ctx context.Context, st store.Step) (store.Step, error) {
 	out := store.Step{Reactor: st.Reactor, Key: st.Key, Name: st.Name}
-	args := []any{st.Reactor, st.Key.Shard, int64(st.Key.Seq), st.Name}
 	err := s.pool.QueryRow(ctx, `
-		WITH ins AS (
-			INSERT INTO urdr_steps (reactor, shard, seq, step_name, result_type, data, recorded_at)
-			VALUES ($1, $2, $3, $4, $5, $6, now())
-			ON CONFLICT (reactor, shard, seq, step_name) DO NOTHING
-			RETURNING result_type, data
-		)
-		SELECT result_type, data FROM ins
-		UNION ALL
-		SELECT result_type, data FROM urdr_steps
-		WHERE reactor = $1 AND shard = $2 AND seq = $3 AND step_name = $4`,
-		append(args, st.Type, st.Data)...,
+		INSERT INTO urdr_steps (reactor, shard, seq, step_name, result_type, data)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (reactor, shard, seq, step_name) DO SELECT
+		RETURNING result_type, data`,
+		st.Reactor, st.Key.Shard, int64(st.Key.Seq), st.Name, st.Type, st.Data,
 	).Scan(&out.Type, &out.Data)
-	if errors.Is(err, pgx.ErrNoRows) {
-		// Another writer's record committed after this statement began: it
-		// stopped the insert and is not in the statement's snapshot.
-		err = s.pool.QueryRow(ctx, `
-			SELECT result_type, data FROM urdr_steps
-			WHERE reactor = $1 AND shard = $2 AND seq = $3 AND step_name = $4`, args...,
-		).Scan(&out.Type, &out.Data)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return st, nil
-		}
-	}
 	return out, err
 }
 

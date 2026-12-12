@@ -1,7 +1,7 @@
 # urdr
 
 urdr is a Go framework for building distributed CQRS applications on
-PostgreSQL. You define commands, events, views and queries in `.proto`,
+PostgreSQL 19 or later. You define commands, events, views and queries in `.proto`,
 write the state, command handlers and typed views in plain Go, and urdr
 does the rest: sharded event storage, optimistic concurrency, automatic
 view batching and indexing, blue-green view rebuilds, reactions, timers,
