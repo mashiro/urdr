@@ -236,7 +236,7 @@ func (s *Stream[S, E]) foldAt(ctx context.Context, st store.Store, id string, up
 // process keeps, when it keeps them up to there: the events up to a version
 // do not change, so they serve even when the stream has more by now.
 func (s *Stream[S, E]) keptAt(id string, version uint64) (state S, ok bool) {
-	if version == 0 || !s.cacheable() {
+	if s.app.remote != nil || version == 0 || !s.cacheable() {
 		return state, false
 	}
 	kept, _, ok := s.app.cache.get(s.ref(id))
