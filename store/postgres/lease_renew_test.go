@@ -9,11 +9,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mashiro/urdr/coord"
 	"github.com/mashiro/urdr/store/postgres"
-	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
 // renewals counts the statements that renew leases.
@@ -34,13 +32,8 @@ func (*renewals) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData
 func TestTheLeasesOfAProcessAreRenewedInOneStatement(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	cfg := postgrestest.Pool(t).Config()
 	seen := &renewals{}
-	cfg.ConnConfig.Tracer = seen
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	pool := tracedPool(t, seen)
 	t.Cleanup(pool.Close)
 	// Leases of 1.5 seconds are renewed every half second.
 	const ttl = 1500 * time.Millisecond

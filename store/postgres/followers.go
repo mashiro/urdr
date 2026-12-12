@@ -62,24 +62,10 @@ func (s *Store) ReadShardAfter(ctx context.Context, shard int16, afterSeq uint64
 func scanRecords(rows pgx.Rows) ([]store.Record, error) {
 	var out []store.Record
 	for rows.Next() {
-		var rec store.Record
-		var ver, seq int64
-		var causedBy string
-		if err := rows.Scan(
-			&rec.Shard, &seq, &rec.Stream.Type, &rec.Stream.ID, &ver,
-			&rec.Case, &rec.Data, &rec.RecordedAt,
-			&rec.Metadata.Command, &rec.Metadata.RunID, &causedBy,
-			&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext, &rec.StoredAt,
-		); err != nil {
-			return nil, err
-		}
-		cb, err := store.ParseEventKey(causedBy)
+		rec, err := scanRecord(rows)
 		if err != nil {
 			return nil, err
 		}
-		rec.Version = uint64(ver)
-		rec.Seq = uint64(seq)
-		rec.Metadata.CausedBy = cb
 		out = append(out, rec)
 	}
 	return out, rows.Err()
@@ -294,29 +280,9 @@ func (s *Store) AdvanceShard(ctx context.Context, projection string, shard int16
 			}
 			batch.Queue(projectionEventsSQL, shard, projection, limit)
 		}, func(br pgx.BatchResults, _ int) error {
-			version = nil
-			if versioned {
-				v := new(store.ProjectionVersion)
-				err := br.QueryRow().Scan(&v.Version, &v.Digest)
-				if err == nil {
-					version = v
-				} else if !errors.Is(err, pgx.ErrNoRows) {
-					return err
-				}
-			}
-			rows, err := br.Query()
-			if err != nil {
-				return err
-			}
-			records, err = scanRecords(rows)
-			rows.Close()
-			if err != nil {
-				return err
-			}
-			if len(records) == 0 {
-				return errEmptyProjection
-			}
-			return nil
+			var err error
+			records, version, err = readProjectionBatch(br, versioned)
+			return err
 		}, func(tx pgx.Tx) error {
 			rctx, r := tracing.Advance(ctx, &s.tracer, tracing.KindProjection, projection, started)
 			round = &r
@@ -808,7 +774,7 @@ func (s *Store) Retry(ctx context.Context, name string, key store.EventKey, appl
 			if tag.RowsAffected() == 0 {
 				return store.ErrNotSkipped
 			}
-			rec, err := s.eventTx(ctx, tx, key)
+			rec, err := scanRecord(tx.QueryRow(ctx, eventByKeySQL, key.Shard, int64(key.Seq)))
 			if errors.Is(err, store.ErrUnknownPosition) {
 				return nil
 			}
@@ -824,98 +790,11 @@ func (s *Store) Retry(ctx context.Context, name string, key store.EventKey, appl
 	})
 }
 
-func (s *Store) eventTx(ctx context.Context, tx pgx.Tx, key store.EventKey) (store.Record, error) {
-	var rec store.Record
-	var ver, seq int64
-	var causedBy string
-	err := tx.QueryRow(ctx, `
-		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
-		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
-		FROM urdr_events WHERE shard = $1 AND seq = $2`,
-		key.Shard, int64(key.Seq),
-	).Scan(
-		&rec.Shard, &seq, &rec.Stream.Type, &rec.Stream.ID, &ver,
-		&rec.Case, &rec.Data, &rec.RecordedAt,
-		&rec.Metadata.Command, &rec.Metadata.RunID, &causedBy,
-		&rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext, &rec.StoredAt,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return store.Record{}, store.ErrUnknownPosition
-	}
-	if err != nil {
-		return store.Record{}, err
-	}
-	cb, err := store.ParseEventKey(causedBy)
-	if err != nil {
-		return store.Record{}, err
-	}
-	rec.Version = uint64(ver)
-	rec.Seq = uint64(seq)
-	rec.Metadata.CausedBy = cb
-	return rec, nil
-}
-
 // SkipFailed skips the failing event for projection, advances its shard cursor,
 // clears the failure, and records RequestSkipFailed.
 func (s *Store) SkipFailed(ctx context.Context, projection string, key store.EventKey, actor string) error {
 	err := s.runTx(ctx, func(tx pgx.Tx) error {
-		var sh int16
-		var fSeq int64
-		var fErr string
-		var qErr error
-		if key.IsZero() {
-			qErr = tx.QueryRow(ctx, `
-				SELECT shard, seq, error FROM urdr_failures
-				WHERE name = $1 AND seq > 0
-				ORDER BY shard LIMIT 1`, projection,
-			).Scan(&sh, &fSeq, &fErr)
-		} else {
-			qErr = tx.QueryRow(ctx, `
-				SELECT shard, seq, error FROM urdr_failures
-				WHERE name = $1 AND shard = $2 AND seq = $3`,
-				projection, key.Shard, int64(key.Seq),
-			).Scan(&sh, &fSeq, &fErr)
-		}
-		if errors.Is(qErr, pgx.ErrNoRows) {
-			return store.ErrNotFailing
-		}
-		if qErr != nil {
-			return qErr
-		}
-		var curSeq int64
-		err := tx.QueryRow(ctx,
-			`SELECT seq FROM urdr_followers WHERE name = $1 AND shard = $2`,
-			projection, sh,
-		).Scan(&curSeq)
-		if errors.Is(err, pgx.ErrNoRows) {
-			curSeq = 0
-		} else if err != nil {
-			return err
-		}
-		if fSeq <= curSeq {
-			return store.ErrNotFailing
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO urdr_skipped (name, shard, seq, error, recorded_at)
-			VALUES ($1, $2, $3, $4, now()) ON CONFLICT (name, shard, seq) DO UPDATE SET error = EXCLUDED.error, recorded_at = EXCLUDED.recorded_at `,
-			projection, sh, fSeq, fErr,
-		); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO urdr_followers (name, shard, seq, updated_at)
-			VALUES ($1, $2, $3, now()) ON CONFLICT (name, shard) DO UPDATE SET seq = EXCLUDED.seq, updated_at = EXCLUDED.updated_at `,
-			projection, sh, fSeq,
-		); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx,
-			`DELETE FROM urdr_failures WHERE name = $1 AND shard = $2`,
-			projection, sh,
-		); err != nil {
-			return err
-		}
-		return recordInstantRequestTx(ctx, tx, store.RequestSkipFailed, projection, store.EventKey{Shard: sh, Seq: uint64(fSeq)}, actor)
+		return skipFailure(ctx, tx, projection, key, actor)
 	})
 	if err != nil {
 		return err
@@ -936,69 +815,74 @@ func (s *Store) SkipReaction(ctx context.Context, reactor string, key store.Even
 		if isPaused {
 			return store.ErrNotFailing
 		}
-		var sh int16
-		var fSeq int64
-		var fErr string
-		var qErr error
-		if key.IsZero() {
-			qErr = tx.QueryRow(ctx, `
-				SELECT shard, seq, error FROM urdr_failures
-				WHERE name = $1 AND seq > 0
-				ORDER BY shard LIMIT 1`, reactor,
-			).Scan(&sh, &fSeq, &fErr)
-		} else {
-			qErr = tx.QueryRow(ctx, `
-				SELECT shard, seq, error FROM urdr_failures
-				WHERE name = $1 AND shard = $2 AND seq = $3`,
-				reactor, key.Shard, int64(key.Seq),
-			).Scan(&sh, &fSeq, &fErr)
-		}
-		if errors.Is(qErr, pgx.ErrNoRows) {
-			return store.ErrNotFailing
-		}
-		if qErr != nil {
-			return qErr
-		}
-		var curSeq int64
-		err := tx.QueryRow(ctx,
-			`SELECT seq FROM urdr_followers WHERE name = $1 AND shard = $2`,
-			reactor, sh,
-		).Scan(&curSeq)
-		if errors.Is(err, pgx.ErrNoRows) {
-			curSeq = 0
-		} else if err != nil {
-			return err
-		}
-		if fSeq <= curSeq {
-			return store.ErrNotFailing
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO urdr_skipped (name, shard, seq, error, recorded_at)
-			VALUES ($1, $2, $3, $4, now()) ON CONFLICT (name, shard, seq) DO UPDATE SET error = EXCLUDED.error, recorded_at = EXCLUDED.recorded_at `,
-			reactor, sh, fSeq, fErr,
-		); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO urdr_followers (name, shard, seq, updated_at)
-			VALUES ($1, $2, $3, now()) ON CONFLICT (name, shard) DO UPDATE SET seq = EXCLUDED.seq, updated_at = EXCLUDED.updated_at `,
-			reactor, sh, fSeq,
-		); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx,
-			`DELETE FROM urdr_failures WHERE name = $1 AND shard = $2`,
-			reactor, sh,
-		); err != nil {
-			return err
-		}
-		return recordInstantRequestTx(ctx, tx, store.RequestSkipFailed, reactor, store.EventKey{Shard: sh, Seq: uint64(fSeq)}, actor)
+		return skipFailure(ctx, tx, reactor, key, actor)
 	})
 	if err != nil {
 		return err
 	}
 	s.announce(coord.NoticeResumed)
 	return nil
+}
+
+// skipFailure records the skip and advances the cursor only if the failure
+// is still ahead of it. A zero key selects the first failing shard.
+func skipFailure(ctx context.Context, tx pgx.Tx, name string, key store.EventKey, actor string) error {
+	var shard int16
+	var failedSeq int64
+	var reason string
+	var failure pgx.Row
+	if key.IsZero() {
+		failure = tx.QueryRow(ctx, `
+			SELECT shard, seq, error FROM urdr_failures
+			WHERE name = $1 AND seq > 0
+			ORDER BY shard LIMIT 1`, name,
+		)
+	} else {
+		failure = tx.QueryRow(ctx, `
+			SELECT shard, seq, error FROM urdr_failures
+			WHERE name = $1 AND shard = $2 AND seq = $3`,
+			name, key.Shard, int64(key.Seq),
+		)
+	}
+	if err := failure.Scan(&shard, &failedSeq, &reason); errors.Is(err, pgx.ErrNoRows) {
+		return store.ErrNotFailing
+	} else if err != nil {
+		return err
+	}
+	var currentSeq int64
+	err := tx.QueryRow(ctx,
+		`SELECT seq FROM urdr_followers WHERE name = $1 AND shard = $2`,
+		name, shard,
+	).Scan(&currentSeq)
+	if errors.Is(err, pgx.ErrNoRows) {
+		currentSeq = 0
+	} else if err != nil {
+		return err
+	}
+	if failedSeq <= currentSeq {
+		return store.ErrNotFailing
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO urdr_skipped (name, shard, seq, error, recorded_at)
+		VALUES ($1, $2, $3, $4, now()) ON CONFLICT (name, shard, seq) DO UPDATE SET error = EXCLUDED.error, recorded_at = EXCLUDED.recorded_at `,
+		name, shard, failedSeq, reason,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO urdr_followers (name, shard, seq, updated_at)
+		VALUES ($1, $2, $3, now()) ON CONFLICT (name, shard) DO UPDATE SET seq = EXCLUDED.seq, updated_at = EXCLUDED.updated_at `,
+		name, shard, failedSeq,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM urdr_failures WHERE name = $1 AND shard = $2`,
+		name, shard,
+	); err != nil {
+		return err
+	}
+	return recordInstantRequestTx(ctx, tx, store.RequestSkipFailed, name, store.EventKey{Shard: shard, Seq: uint64(failedSeq)}, actor)
 }
 
 // Seed initializes the shard cursors of each reactor that has none, in

@@ -9,10 +9,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
-	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
 
 // rollbacks counts the transactions rolled back.
@@ -31,13 +29,8 @@ func (*rollbacks) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndDat
 func TestReactorRoundsOnDifferentShardsDoNotConflict(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	cfg := postgrestest.Pool(t).Config()
 	rb := &rollbacks{}
-	cfg.ConnConfig.Tracer = rb
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	pool := tracedPool(t, rb)
 	defer pool.Close()
 	s := postgres.New(pool)
 	if err := s.Migrate(ctx, nil); err != nil {

@@ -161,16 +161,21 @@ func (s *Store) Event(ctx context.Context, key store.EventKey) (store.Record, er
 	if key.IsZero() {
 		return store.Record{}, store.ErrUnknownPosition
 	}
-	var rec store.Record
-	var ver, seq int64
-	var causedBy string
-	err := s.pool.QueryRow(ctx, `
+	return scanRecord(s.pool.QueryRow(ctx, eventByKeySQL, key.Shard, int64(key.Seq)))
+}
+
+const eventByKeySQL = `
 		SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
 		       command, run_id, caused_by, correlation_id, actor, trace_parent, COALESCE(stored_at, recorded_at)
 		FROM urdr_events
-		WHERE shard = $1 AND seq = $2`,
-		key.Shard, int64(key.Seq),
-	).Scan(
+		WHERE shard = $1 AND seq = $2`
+
+// scanRecord decodes the event columns shared by point reads and log batches.
+func scanRecord(row pgx.Row) (store.Record, error) {
+	var rec store.Record
+	var ver, seq int64
+	var causedBy string
+	err := row.Scan(
 		&rec.Shard, &seq, &rec.Stream.Type, &rec.Stream.ID, &ver,
 		&rec.Case, &rec.Data, &rec.RecordedAt,
 		&rec.Metadata.Command, &rec.Metadata.RunID, &causedBy,

@@ -74,27 +74,10 @@ CROSS JOIN LATERAL (
 ) AS events
 ORDER BY events.shard, events.seq`, shards, projection, perShard)
 		}, func(br pgx.BatchResults, _ int) error {
-			version = nil
-			if versioned {
-				v := new(store.ProjectionVersion)
-				err := br.QueryRow().Scan(&v.Version, &v.Digest)
-				if err == nil {
-					version = v
-				} else if !errors.Is(err, pgx.ErrNoRows) {
-					return err
-				}
-			}
-			rows, err := br.Query()
+			var err error
+			records, version, err = readProjectionBatch(br, versioned)
 			if err != nil {
 				return err
-			}
-			records, err = scanRecords(rows)
-			rows.Close()
-			if err != nil {
-				return err
-			}
-			if len(records) == 0 {
-				return errEmptyProjection
 			}
 			for start := 0; start < len(records); {
 				stop := start + 1
@@ -174,4 +157,32 @@ RETURNING f.stopped`, projection, appliedShards, sequences)
 		}
 	}
 	return applied, more || full, nil
+}
+
+// readProjectionBatch reads the optional schema version and the ordered
+// events for either one shard or a group of shards.
+func readProjectionBatch(br pgx.BatchResults, versioned bool) ([]store.Record, *store.ProjectionVersion, error) {
+	var version *store.ProjectionVersion
+	if versioned {
+		var v store.ProjectionVersion
+		err := br.QueryRow().Scan(&v.Version, &v.Digest)
+		if err == nil {
+			version = &v
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil, err
+		}
+	}
+	rows, err := br.Query()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	records, err := scanRecords(rows)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(records) == 0 {
+		return nil, nil, errEmptyProjection
+	}
+	return records, version, nil
 }
