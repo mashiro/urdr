@@ -324,13 +324,14 @@ has no events (true)"` error. The engine does not send such a command: it
 expects the version it loaded, or no events of a stream it takes for new.
 
 
-Background projections claim their checkpoint through a primary-key upsert and
-read the event range in one statement, with a predicate on both shard and sequence.
-The claim avoids a table-wide SERIALIZABLE predicate lock when a small checkpoint
-table favors a sequential scan. It holds only the requested checkpoint rows until
-commit; groups claim rows in shard order. Missing checkpoints start at zero.
-An empty batch rolls back its claims instead of leaving no-op writes; a failed
-apply also rolls back the claims.
+Background projections claim their checkpoints and read the event range in
+one statement, with a predicate on both shard and sequence. The claim uses
+the primary key to avoid a table-wide SERIALIZABLE predicate lock when a
+small checkpoint table favors a sequential scan. Missing checkpoints start
+at zero. PostgreSQL 19's `ON CONFLICT DO SELECT FOR UPDATE` locks existing
+rows until commit without rewriting them. Groups claim rows in shard order.
+Only shards that advance need an update. An empty batch or a failed apply
+rolls back the claims.
 Multi-shard batches use one range-read statement and one checkpoint/failure-cleanup
 statement, independent of the number of included shards. They commit checkpoints
 and failure cleanup together with view changes. Both

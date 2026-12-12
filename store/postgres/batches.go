@@ -59,7 +59,7 @@ func (s *Store) AdvanceShards(ctx context.Context, projection string, shards []i
 WITH positions AS (
  INSERT INTO urdr_followers (name,shard,seq)
  SELECT $2, shard, 0 FROM unnest($1::smallint[]) AS shards(shard) ORDER BY shard
- ON CONFLICT (name,shard) DO UPDATE SET seq=urdr_followers.seq
+ ON CONFLICT (name,shard) DO SELECT FOR UPDATE
  RETURNING shard,seq
 )
 SELECT events.*

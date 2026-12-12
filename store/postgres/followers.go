@@ -238,7 +238,7 @@ var errEmptyProjection = errors.New("postgres: empty projection batch")
 const projectionEventsSQL = `
  WITH position AS (
   INSERT INTO urdr_followers (name, shard, seq) VALUES ($2, $1, 0)
-  ON CONFLICT (name, shard) DO UPDATE SET seq=urdr_followers.seq
+  ON CONFLICT (name, shard) DO SELECT FOR UPDATE
   RETURNING seq
  )
  SELECT shard, seq, stream_type, stream_id, version, event_case, data, recorded_at,
