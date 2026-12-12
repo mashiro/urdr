@@ -33,11 +33,11 @@ func Observe[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], a
 	if stream.app != r.app {
 		panic("urdr: observer and stream belong to different applications")
 	}
-	React(r, stream, func(ctx context.Context, event Reaction[E]) error {
+	react(r, stream, nil, func(ctx context.Context, event Reaction[E]) error {
 		source := event.c.eventRecord.Source
 		if source == "" {
 			var err error
-			source, err = r.app.engine.Store.Source(ctx)
+			source, err = event.c.db.Source(ctx)
 			if err != nil {
 				return err
 			}
@@ -55,7 +55,7 @@ func ObserveBatch[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, 
 		panic("urdr: a batch observer needs a handler and its own reactor")
 	}
 	Observe(r, stream, func(ctx context.Context, d Delivery[E]) error { return apply(ctx, []Delivery[E]{d}) })
-	r.batch = func(ctx context.Context, records []store.Record, steps []store.Step) (int, func(context.Context, store.Writer) error, error) {
+	r.batch = func(ctx context.Context, db store.Store, records []store.Record, steps []store.Step) (int, func(context.Context, store.Writer) error, error) {
 		first := -1
 		batch := make([]Delivery[E], 0, len(records))
 		for i, rec := range records {
@@ -67,11 +67,11 @@ func ObserveBatch[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, 
 			}
 			event, err := stream.decode(rec)
 			if err != nil {
-				return r.reactBatch(ctx, records, steps)
+				return r.reactBatch(ctx, db, records, steps)
 			}
 			source := rec.Source
 			if source == "" {
-				source, err = r.app.engine.Store.Source(ctx)
+				source, err = db.Source(ctx)
 				if err != nil {
 					return 0, nil, err
 				}
@@ -88,7 +88,7 @@ func ObserveBatch[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, 
 		t.endReaction(spanCtx, span, who, int64(len(batch)), err)
 		if err != nil {
 			if r.giveUpAfter > 0 || errors.As(err, new(skipError)) {
-				return r.reactBatch(ctx, records, steps)
+				return r.reactBatch(ctx, db, records, steps)
 			}
 			return first, nil, engine.ApplyError{Key: records[first].Key(), Err: err}
 		}
@@ -117,27 +117,38 @@ func (s *Stream[S, E]) Replay(ctx context.Context, apply func(context.Context, D
 // ReplayBatch replays bounded batches through the initial shard heads.
 // The destination controls deduplication and publication of the rebuilt data.
 func (s *Stream[S, E]) ReplayBatch(ctx context.Context, apply func(context.Context, []Delivery[E]) error) error {
-	log := s.app.engine.Store
-	source, err := log.Source(ctx)
-	if err != nil {
-		return err
+	type capture struct {
+		db     store.Store
+		source string
+		heads  []uint64
 	}
-	heads, err := log.ShardHeads(ctx)
-	if err != nil {
-		return err
-	}
-	for shard, head := range heads {
-		if err := s.replayShard(ctx, source, int16(shard), head, apply); err != nil {
+	var logs []capture
+	for _, member := range s.app.logs() {
+		log := member.db
+		source, err := log.Source(ctx)
+		if err != nil {
 			return err
+		}
+		heads, err := log.ShardHeads(ctx)
+		if err != nil {
+			return err
+		}
+		logs = append(logs, capture{log, source, heads})
+	}
+	for _, log := range logs {
+		for shard, head := range log.heads {
+			if err := s.replayShard(ctx, log.db, log.source, int16(shard), head, apply); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-func (s *Stream[S, E]) replayShard(ctx context.Context, source string, shard int16, head uint64, apply func(context.Context, []Delivery[E]) error) error {
+func (s *Stream[S, E]) replayShard(ctx context.Context, db store.Store, source string, shard int16, head uint64, apply func(context.Context, []Delivery[E]) error) error {
 	for after := uint64(0); after < head; {
 		// Bound each read by the captured head even if the handler appends events.
-		records, err := s.app.engine.Store.ReadShardAfter(ctx, shard, after, int(min(head-after, engine.BatchSize)))
+		records, err := db.ReadShardAfter(ctx, shard, after, int(min(head-after, engine.BatchSize)))
 		if err != nil {
 			return err
 		}

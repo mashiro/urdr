@@ -36,7 +36,7 @@ type Command[S any, C proto.Message] struct {
 	newID        func() string
 	expected     func(C) uint64
 	streams      func(C) []store.StreamRef
-	fold         func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (S, []uint64, bool, error)
+	fold         func(ctx context.Context, db store.Store, refs []store.StreamRef, upTo []uint64, fresh bool) (S, []uint64, bool, error)
 	kept         []keptStream
 	load         func(ctx context.Context, cmd C) (any, error)
 	decide       func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error)
@@ -138,8 +138,8 @@ func NewCommandWith[S State[S, E], E, C proto.Message, I any](stream *Stream[S, 
 	learned := &newStreams{}
 	return newCommand(stream.app, opts, []string{stream.typ}, []keptStream{stream},
 		func(m C) []store.StreamRef { return []store.StreamRef{stream.ref(id(m))} },
-		func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (S, []uint64, bool, error) {
-			state, version, cached, err := stream.foldAt(ctx, refs[0].ID, at(upTo, 0), fresh, learned)
+		func(ctx context.Context, db store.Store, refs []store.StreamRef, upTo []uint64, fresh bool) (S, []uint64, bool, error) {
+			state, version, cached, err := stream.foldAt(ctx, db, refs[0].ID, at(upTo, 0), fresh, learned)
 			return state, []uint64{version}, cached, err
 		},
 		loader(load),
@@ -209,12 +209,15 @@ func newCommand[S any, C proto.Message](
 	types []string,
 	kept []keptStream,
 	streams func(C) []store.StreamRef,
-	fold func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (S, []uint64, bool, error),
+	fold func(ctx context.Context, db store.Store, refs []store.StreamRef, upTo []uint64, fresh bool) (S, []uint64, bool, error),
 	load func(ctx context.Context, cmd C) (any, error),
 	decide func(ctx context.Context, state S, cmd C, in any) ([][]store.NewEvent, S, error),
 	buildUniques func(streams []store.StreamRef, versions []uint64, events [][]store.NewEvent) ([]store.UniqueOp, error),
 	snapshot func(refs []store.StreamRef, before, after []uint64, state S) []store.SnapshotWrite,
 ) *Command[S, C] {
+	if len(types) > 1 {
+		app.singleStore("two-stream commands")
+	}
 	var zero C
 	msg := zero.ProtoReflect().Type()
 	app.register("binding " + string(msg.Descriptor().FullName()))
@@ -286,6 +289,9 @@ func (c *Command[S, C]) Execute(ctx context.Context, cmd C) (Result[S], error) {
 // ExecuteWith runs the command and also runs also inside the appending
 // PostgreSQL transaction after appending the events.
 func (c *Command[S, C]) ExecuteWith(ctx context.Context, cmd C, also func(ctx context.Context, tx store.Tx, res Result[S]) error) (Result[S], error) {
+	if also != nil && c.app.cluster != nil {
+		return Result[S]{}, singleStoreError()
+	}
 	var key string
 	if c.commandID != nil {
 		if id := c.commandID(cmd); id != "" {
@@ -341,7 +347,7 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 		if ref.ID != "" {
 			continue
 		}
-		if c.newID == nil {
+		if c.newID == nil || (c.app.cluster != nil && key != "") {
 			return Result[S]{}, connect.Errorf(connect.CodeInvalidArgument, "the command names no %s id", ref.Type)
 		}
 		refs[i].ID = c.newID()
@@ -381,7 +387,11 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 	if err != nil {
 		return Result[S]{}, err
 	}
-	res, err := engine.Execute(ctx, c.app.engine, engine.Command[S]{
+	e, err := c.app.owner(refs[0])
+	if err != nil {
+		return Result[S]{}, err
+	}
+	res, err := engine.Execute(ctx, e, engine.Command[S]{
 		RequestHash:  requestHash,
 		Streams:      refs,
 		Expected:     expected,
@@ -403,7 +413,9 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 			in, err = c.load(ctx, cmd)
 			return err
 		},
-		Fold: c.fold,
+		Fold: func(ctx context.Context, refs []store.StreamRef, upTo []uint64, fresh bool) (S, []uint64, bool, error) {
+			return c.fold(ctx, e.Store, refs, upTo, fresh)
+		},
 		Appended: func(records []store.Record) {
 			c.cacheAppended(refs, records)
 		},
@@ -419,7 +431,7 @@ func (c *Command[S, C]) execute(ctx context.Context, cmd C, key string, authoriz
 	})
 	observation.replayed, observation.stale = res.Replayed, res.Stale
 	if err != nil {
-		return Result[S]{}, err
+		return Result[S]{}, c.app.ownerError(e.Store, err)
 	}
 	recordCommandResult(observation.span, &res, generated)
 	// What the process keeps of a stream starts at the snapshot the
@@ -471,6 +483,9 @@ func (c *Command[S, C]) authorized(ctx context.Context, cmd C) error {
 // Send runs the command on behalf of a reaction under a deterministic
 // command id derived from the triggering event.
 func (c *Command[S, C]) Send(ctx context.Context, cause Cause, cmd C) (res Result[S], rejected *connect.Error, err error) {
+	if c.app.cluster != nil {
+		return Result[S]{}, nil, singleStoreError()
+	}
 	rc := reactionOf(cause)
 	if err := outsideSteps(ctx, "Send"); err != nil {
 		return Result[S]{}, nil, err
@@ -541,6 +556,9 @@ func (c *Command[S, C]) sendInTest(ctx context.Context, test *testReaction, cmd 
 
 // ScheduleAt schedules cmd to run at at under app command id.
 func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time, cmd C) error {
+	if c.app.cluster != nil {
+		return singleStoreError()
+	}
 	if id == "" {
 		return connect.NewError(connect.CodeInvalidArgument, "a scheduled command needs an id")
 	}
@@ -562,6 +580,9 @@ func (c *Command[S, C]) ScheduleAt(ctx context.Context, id string, at time.Time,
 
 // Unschedule cancels a command scheduled via ScheduleAt.
 func (c *Command[S, C]) Unschedule(ctx context.Context, id string) error {
+	if c.app.cluster != nil {
+		return singleStoreError()
+	}
 	if err := c.app.engine.Store.Unschedule(ctx, appKey(id)); err != nil {
 		return engine.Failure(err)
 	}
@@ -570,6 +591,9 @@ func (c *Command[S, C]) Unschedule(ctx context.Context, id string) error {
 
 // Schedule sets a reactor timer named id to send cmd at at.
 func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at time.Time, cmd C) error {
+	if c.app.cluster != nil {
+		return singleStoreError()
+	}
 	rc := reactionOf(cause)
 	if err := outsideSteps(ctx, "Schedule"); err != nil {
 		return err
@@ -589,6 +613,9 @@ func (c *Command[S, C]) Schedule(ctx context.Context, cause Cause, id string, at
 
 // Cancel cancels a reactor timer named id.
 func (c *Command[S, C]) Cancel(ctx context.Context, cause Cause, id string) error {
+	if c.app.cluster != nil {
+		return singleStoreError()
+	}
 	rc := reactionOf(cause)
 	if err := outsideSteps(ctx, "Cancel"); err != nil {
 		return err

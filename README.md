@@ -22,9 +22,10 @@ subscriptions over Connect, and telemetry.
 - **Sharded event log on PostgreSQL**: every stream hashes to a logical
   shard (default 64) with its own strictly contiguous, gap-free sequence
   `(shard, seq)`. Writes, reactors and
-  relays run across stateless Go processes sharing one PostgreSQL database, with no
-  global sequence hotspot or sequencer process. Independent database cells are
-  the scale-out design in [DISTRIBUTION.md](docs/DISTRIBUTION.md).
+  relays can share one database. For a dedicated stream type, a
+  [storage cluster](docs/API.md#storage-clusters) lets any number of App
+  instances use multiple writable PostgreSQL databases. Add a database
+  without adding an API server or changing the command and query handlers.
 - **Application-owned read models**: use `Observe` or `ObserveBatch` on
   a reactor. The application chooses its database, schema and indexes.
   Deduplicate by `Delivery.Position` and acknowledge after committing.
@@ -121,6 +122,7 @@ mise run bench          # benchmarks on PostgreSQL
 mise run load           # cart state and item count
 mise run load -e MODE=aggregate  # read SKU counts as projected
 mise run load -e MODE=await      # wait for the write before reading SKU counts
+mise run load-cluster   # compare one App on 1, 2 and 4 event databases
 mise run load-cells     # compare routed writes with 1, 2 and 4 limited PostgreSQL cells
 mise run crash          # crash-recovery test loop on PostgreSQL
 mise run gen            # regenerate protobuf and urdr wiring code
@@ -165,6 +167,16 @@ for the resource limits, workload and interpretation.
 - `examples/cart/`, `examples/starter/` — example applications.
 
 For the independent-database design, see [DISTRIBUTION.md](docs/DISTRIBUTION.md).
+
+### One application on several event databases
+
+Use `postgres.OpenCluster` with a directory and named event stores, then
+`urdr.NewCluster`. Each App binds its streams, commands and observers once.
+A request uses the stream ID to reach one database directly. Background
+workers follow each original log independently. The application owns any
+shared index. See the [cart test](examples/cart/cart_test.go) for adopting
+a single database and the [operating limits](docs/OPERATIONS.md#storage-clusters)
+before expanding.
 
 ### Independent PostgreSQL cells
 

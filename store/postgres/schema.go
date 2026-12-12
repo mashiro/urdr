@@ -14,7 +14,7 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
-const schemaVersion = "12"
+const schemaVersion = "13"
 
 var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_routes (
@@ -32,6 +32,7 @@ var schemaDDL = []string{
        PRIMARY KEY(domain,cell))`,
 	`ALTER TABLE urdr_cells ADD COLUMN IF NOT EXISTS rebalance BOOLEAN NOT NULL DEFAULT false`,
 	`ALTER TABLE urdr_domains ADD COLUMN IF NOT EXISTS buckets INT NOT NULL DEFAULT 0`,
+	`ALTER TABLE urdr_domains ADD COLUMN IF NOT EXISTS storage BOOLEAN NOT NULL DEFAULT false`,
 	`ALTER TABLE urdr_domains ADD COLUMN IF NOT EXISTS discovery BOOLEAN NOT NULL DEFAULT false`,
 	`ALTER TABLE urdr_cells ADD COLUMN IF NOT EXISTS endpoint TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE urdr_cells ADD COLUMN IF NOT EXISTS seeded BOOLEAN NOT NULL DEFAULT false`,
@@ -52,6 +53,11 @@ var schemaDDL = []string{
 	`CREATE TABLE IF NOT EXISTS urdr_partitions (
        stream_type TEXT NOT NULL, stream_id TEXT NOT NULL, state TEXT NOT NULL, peer TEXT NOT NULL DEFAULT '',
        PRIMARY KEY(stream_type,stream_id))`,
+	`CREATE OR REPLACE FUNCTION urdr_lock_owner(typ text,id text) RETURNS void LANGUAGE plpgsql AS $$
+ BEGIN
+ PERFORM 1 FROM urdr_partitions WHERE stream_type=typ AND stream_id=urdr_partition_id(id) AND state='active' FOR SHARE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'urdr: partition %/% is fenced',typ,id USING ERRCODE='UR001'; END IF;
+ END $$`,
 	`CREATE TABLE IF NOT EXISTS urdr_workers (
   scope TEXT NOT NULL, id TEXT NOT NULL, disabled INT8[] NOT NULL,
   expires_at TIMESTAMPTZ NOT NULL, PRIMARY KEY(scope,id)
@@ -333,7 +339,7 @@ func (s *Store) migrated(ctx context.Context) (bool, error) {
 	if id == "" {
 		return false, nil
 	}
-	if meta["partition_endpoint"] != "" {
+	if _, enrolled := meta["partition_endpoint"]; enrolled {
 		s.cellReads.Store(true)
 	}
 	s.source.Store(&id)

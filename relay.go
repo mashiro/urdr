@@ -28,6 +28,7 @@ const publishTimeout = 30 * time.Second
 
 // NewRelay registers a broker relay on app.
 func NewRelay(app *App, name string, pub publish.Publisher, opts ...ReactorOption) *Relay {
+	app.singleStore("relays")
 	if pub == nil {
 		panic(fmt.Sprintf("urdr: relay %q given a nil Publisher", name))
 	}

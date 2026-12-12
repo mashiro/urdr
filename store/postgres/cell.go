@@ -29,9 +29,10 @@ type CellConfig struct {
 type Cell struct {
 	renewed               time.Time
 	offline               atomic.Bool
+	reachable             atomic.Bool
 	cfg                   CellConfig
 	dir, local            *Store
-	source                string
+	source, directory     string
 	cancel                context.CancelFunc
 	stopped               chan struct{}
 	ownsPools             bool
@@ -45,6 +46,11 @@ func JoinCell(ctx context.Context, dir, local *Store, cfg CellConfig) (*Cell, er
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return nil, errors.New("postgres: cell endpoint must be an HTTP(S) service URL without credentials, query or fragment")
 	}
+	return joinCell(ctx, ctx, dir, local, cfg)
+}
+
+// A storage member has no service endpoint. Only JoinCell accepts a URL.
+func joinCell(ctx, lifetime context.Context, dir, local *Store, cfg CellConfig) (*Cell, error) {
 	if dir == nil || local == nil || cfg.Domain == "" || cfg.StreamType == "" || cfg.Name == "" {
 		return nil, errors.New("postgres: directory, local database, domain, stream type and cell name required")
 	}
@@ -67,12 +73,12 @@ func JoinCell(ctx context.Context, dir, local *Store, cfg CellConfig) (*Cell, er
 	}
 	cancel()
 	if err != nil {
-		return resumeCell(ctx, dir, local, cfg, source, err)
+		return resumeCell(ctx, lifetime, dir, local, cfg, source, err)
 	}
 	if directory == source {
 		return nil, errors.New("postgres: directory and cell need distinct databases")
 	}
-	p := partitionDomain{buckets: cfg.Buckets, dir: dir, domain: cfg.Domain, typ: cfg.StreamType, shards: local.shards}
+	p := partitionDomain{storage: cfg.Endpoint == "", buckets: cfg.Buckets, dir: dir, domain: cfg.Domain, typ: cfg.StreamType, shards: local.shards}
 	if err := p.enroll(ctx, local, cfg.Name, directory, source); err != nil {
 		return nil, err
 	}
@@ -85,7 +91,7 @@ func JoinCell(ctx context.Context, dir, local *Store, cfg CellConfig) (*Cell, er
  ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value WHERE urdr_meta.value<>EXCLUDED.value`, cfg.Endpoint); err != nil {
 		return nil, err
 	}
-	c, worker := newCell(ctx, dir, local, cfg, source)
+	c, worker := newCell(lifetime, dir, local, cfg, source, directory)
 	for {
 		more, err := c.syncRoutes(ctx)
 		if err != nil {
@@ -107,10 +113,10 @@ func JoinCell(ctx context.Context, dir, local *Store, cfg CellConfig) (*Cell, er
 	return c, nil
 }
 
-func newCell(ctx context.Context, dir, local *Store, cfg CellConfig, source string) (*Cell, context.Context) {
+func newCell(ctx context.Context, dir, local *Store, cfg CellConfig, source, directory string) (*Cell, context.Context) {
 	local.cellReads.Store(true)
 	worker, cancel := context.WithCancel(ctx)
-	c := &Cell{cfg: cfg, dir: dir, local: local, source: source, cancel: cancel, stopped: make(chan struct{}), moveWake: make(chan struct{}, 1), replicaWake: make(chan struct{}, 1)}
+	c := &Cell{cfg: cfg, dir: dir, local: local, source: source, directory: directory, cancel: cancel, stopped: make(chan struct{}), moveWake: make(chan struct{}, 1), replicaWake: make(chan struct{}, 1)}
 	return c, worker
 }
 

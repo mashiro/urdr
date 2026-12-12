@@ -45,7 +45,7 @@ func latencyPercentiles(samples []time.Duration) (time.Duration, time.Duration) 
 
 type loadCell struct {
 	app       *urdr.App
-	router    *routing.Router[loadv1connect.LoadServiceClient]
+	resolve   func(context.Context, string) (loadv1connect.LoadServiceClient, error)
 	reports   *pgxpool.Pool
 	conflicts atomic.Int64
 }
@@ -54,10 +54,9 @@ func databaseURL(addr, db string) string {
 	return "postgres://postgres:urdr@" + addr + "/" + db + "?sslmode=disable&pool_max_conns=32"
 }
 
-func startLoadCell(t *testing.T, dir *postgres.Store, addr string, i int, client *http.Client) *loadCell {
+func (c *loadCell) events(t *testing.T, addr string) *postgres.Store {
 	t.Helper()
 	ctx := t.Context()
-	c := new(loadCell)
 	cfg, err := pgxpool.ParseConfig(databaseURL(addr, "events"))
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +73,49 @@ func startLoadCell(t *testing.T, dir *postgres.Store, addr string, i int, client
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	local := postgres.New(pool)
+	return postgres.New(pool)
+}
+
+func startLoadCluster(t *testing.T, dir *postgres.Store, addrs []string, reports string, client *http.Client) *loadCell {
+	t.Helper()
+	ctx := t.Context()
+	c := new(loadCell)
+	dbs := map[string]*postgres.Store{}
+	for i, addr := range addrs {
+		dbs[fmt.Sprint(i)] = c.events(t, addr)
+	}
+	cluster, err := postgres.OpenCluster(ctx, dir, postgres.ClusterConfig{Domain: "carts", StreamType: "cart"}, dbs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cluster.Close)
+	if err := cluster.WaitRebalanced(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c.reports, err = pgxpool.New(ctx, databaseURL(reports, "postgres"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.reports.Close)
+	app, service, err := bindServer(ctx, urdr.NewCluster(cluster), c.reports, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.app = app
+	srv := httptest.NewServer(app.Handler(service))
+	t.Cleanup(srv.Close)
+	dst := loadv1connect.NewLoadServiceClient(connect.NewClient(connecthttp.NewTransport(client, srv.URL)))
+	c.resolve = func(context.Context, string) (loadv1connect.LoadServiceClient, error) { return dst, nil }
+	urdrtest.Run(t, app)
+	return c
+}
+
+func startLoadCell(t *testing.T, dir *postgres.Store, addr string, i int, client *http.Client) *loadCell {
+	t.Helper()
+	ctx := t.Context()
+	c := new(loadCell)
+	local := c.events(t, addr)
+	var err error
 	c.reports, err = pgxpool.New(ctx, databaseURL(addr, "postgres"))
 	if err != nil {
 		t.Fatal(err)
@@ -95,15 +136,15 @@ func startLoadCell(t *testing.T, dir *postgres.Store, addr string, i int, client
 	if err := cell.WaitRebalanced(ctx); err != nil {
 		t.Fatal(err)
 	}
-	c.router = routing.Discover(cell, func(url string) loadv1connect.LoadServiceClient {
+	c.resolve = routing.Discover(cell, func(url string) loadv1connect.LoadServiceClient {
 		return loadv1connect.NewLoadServiceClient(connect.NewClient(connecthttp.NewTransport(client, url)))
-	})
+	}).Resolve
 	urdrtest.Run(t, app)
 	return c
 }
 
 func (c *loadCell) add(ctx context.Context, id string) error {
-	dst, err := c.router.Resolve(ctx, id)
+	dst, err := c.resolve(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -163,14 +204,14 @@ func driveCells(t *testing.T, cells []*loadCell, workers, round int, duration ti
 			behind += r.Behind
 		}
 	}
-	t.Logf("round=%d cells=%d clients=%d elapsed=%s ok=%d errors=%d writes/s=%.1f p95=%s p99=%s conflicts=%d behind=%d lag=%s", round, len(cells), workers, elapsed, len(all), failures.Load(), float64(len(all))/elapsed.Seconds(), p95, p99, conflicts, behind, lag)
+	t.Logf("round=%d apps=%d clients=%d elapsed=%s ok=%d errors=%d writes/s=%.1f p95=%s p99=%s conflicts=%d behind=%d lag=%s", round, len(cells), workers, elapsed, len(all), failures.Load(), float64(len(all))/elapsed.Seconds(), p95, p99, conflicts, behind, lag)
 	if failures.Load() != 0 {
 		t.Fail()
 	}
 	return len(all)
 }
 
-// TestCellLoad runs only on the disposable databases from mise run load-cells.
+// TestCellLoad runs only on the disposable databases from load-cells or load-cluster.
 func TestCellLoad(t *testing.T) {
 	addrs := strings.Fields(os.Getenv("CELL_ADDRS"))
 	if len(addrs) == 0 {
@@ -195,8 +236,12 @@ func TestCellLoad(t *testing.T) {
 	t.Cleanup(transport.CloseIdleConnections)
 	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
 	var cells []*loadCell
-	for i, addr := range addrs {
-		cells = append(cells, startLoadCell(t, dir, addr, i, client))
+	if reports := os.Getenv("CLUSTER_REPORTS"); reports != "" {
+		cells = append(cells, startLoadCluster(t, dir, addrs, reports, client))
+	} else {
+		for i, addr := range addrs {
+			cells = append(cells, startLoadCell(t, dir, addr, i, client))
+		}
 	}
 	total := 0
 	for round, d := range []time.Duration{5 * time.Second, 20 * time.Second, 20 * time.Second} {

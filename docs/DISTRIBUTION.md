@@ -2,7 +2,8 @@
 
 PostgreSQL supports source-scoped positions, named remote commands, durable
 placement and automatic expansion for dedicated single-stream partitions. The
-[cell load tests](#cell-load-tests) compare local configurations.
+[cluster load tests](#storage-cluster-load-tests) hold App count constant.
+The [cell load tests](#cell-load-tests) add an App per database.
 
 ## Product contract
 
@@ -12,7 +13,9 @@ A single database is the default local deployment. Independent databases and
 application processes provide additional capacity and separate failure domains.
 No throughput or availability claim follows from the topology alone.
 
-A **cell** is an independently operated application/database deployment. A
+A **cell** is an independently operated database with its own workers.
+Direct storage clusters share App processes across cells. Service cells
+also have independent application endpoints. A
 **partition key** identifies data that must remain together within a domain.
 Logical log shards inside a database are not cells. Domains (orders, inventory,
 payments) describe business ownership; each domain can have multiple cells.
@@ -28,7 +31,7 @@ Cross-cell business processes use explicit events and compensating commands.
 2. Write deterministic state transitions and typed observers in Go.
 3. Define an order process: request reservation, request payment, confirm order;
    on rejection, release reservation or refund payment as appropriate.
-4. Start with one local PostgreSQL deployment. Configure additional cell endpoints
+4. Start with one local PostgreSQL deployment. Configure additional event databases
    without replacing business handlers with database-routing code.
 5. Inspect pending deliveries, attempts, business rejections, compensation, and
    progress through the existing admin API, CLI, console, and OpenTelemetry.
@@ -61,6 +64,47 @@ must be reconciled and refunded when the order is already canceled.
   silently convert an old payment retry into a new charge.
 - External payment providers must honor idempotency or support reconciliation.
   urdr cannot atomically commit a database transaction with an arbitrary HTTP API.
+
+## Direct database routing
+
+[Storage clusters](API.md#storage-clusters) reuse bucket placement and
+handoffs with independent App and database counts. Each App has one
+registration set and one state cache keyed by logical stream. It runs
+separate engines for source-local heads, progress, notifications and
+workers. Database membership carries no service endpoint. Process-local
+pool configuration maps durable names to stores and never goes through
+the directory.
+
+- [DeCandia et al., Dynamo §6.2, strategy 3](https://15799.courses.cs.cmu.edu/fall2013/static/papers/amazon-dynamo-sosp2007.pdf#page=12)
+  separates fixed partitions from placement. A local hash handles the
+  first write to a new key even while the directory is down. urdr keeps
+  one active owner and has no quorum replication.
+- [Adya et al., Slicer §§4.3–4.5](https://www.usenix.org/system/files/conference/osdi16/osdi16-adya.pdf#page=10)
+  separates assignment from serving. A background reader per database
+  polls the durable route revision and reloads a changed map, merging
+  by hop count. This also works when another process acknowledged the
+  update. A stale hint can cause a temporary failure. PostgreSQL guards
+  authorize reads and fence writes, including decisions without events.
+- [Lee et al., RIFL §3](https://web.eecs.umich.edu/~manosk/assets/papers/rifl.pdf#page=3)
+  ties completion records to the data that retries locate. urdr copies
+  accepted and rejected outcomes with the stream, preserving the source
+  of the original token. Observers retain at-least-once delivery. A
+  destination must commit receipts with its own effects.
+
+A domain with A App processes and C databases needs A × C pool and worker
+sets. The directory, App CPU, connection limits, storage host and a shared
+read model can each constrain growth. Each single-stream query, command
+or token wait contacts at most one event database. Membership
+changes, diagnostics and replay have different costs. No member removal
+or automatic failover is provided. The limits on hot keys, handoffs and
+directory staging below apply to both bucket modes.
+
+The PostgreSQL tests exercise adoption of an existing cart, expansion
+under two independent App registrations, concurrent duplicate commands,
+rejected payload changes, stale owners, and a closed directory and owner
+pool. They interrupt both observer forms with matching local positions
+on two logs and restart offline to verify durable progress, redelivery
+and writes to a new key.
 
 ## Routing, growth, and failure isolation
 
@@ -134,6 +178,51 @@ third-cell failure, a PostgreSQL connection blackout with an offline YAML
 restart, delayed acknowledgements, expired membership and stale writers.
 See [operational limits](OPERATIONS.md#directory-outages) for in-flight
 changes. These tests establish behavior under the described faults only.
+
+## Storage cluster load tests
+
+`mise run load-cluster` uses the cart workload below with **one App, one
+Connect endpoint, 32 closed-loop clients and one shared SKU index** at
+every database count. Each request goes to that same endpoint. The
+handler uses the generated command binding and the App resolves the
+stream locally. The index and directory each have a separate PostgreSQL
+container with 1 CPU and 512 MiB. The host runs the App, workers and
+clients outside those quotas. Each event database has a pool of up to
+32 connections. Both series share the four-database point. Database
+CPU and memory in the fixed-total series sum to 2 CPUs and 1536 MiB.
+
+Each configuration starts fresh and waits for bucket handoff before a
+five-second warm-up and two twenty-second measurements. Throughput,
+latency, conflict, backlog and receipt checks follow the definitions below.
+The test measures writes to distinct streams in a settled cluster. See
+`TestClusterExpansion` for live growth with data and two Apps.
+
+### Fixed App sample
+
+The following run used a shared Docker Desktop host with 8 virtual CPUs
+and about 8 GB of memory. Rows are in execution order. Values separated
+by a slash show the two measured rounds. An earlier development run
+overlapped other tests, so we repeated the series without running other
+repository checks alongside it.
+
+| Event DBs | CPU per DB | MiB per DB | Writes/s | p95 ms | p99 ms |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.5 | 384 | 816.2 / 805.0 | 102.4 / 104.0 | 159.4 / 163.9 |
+| 2 | 0.5 | 384 | 1149.1 / 923.8 | 93.7 / 108.7 | 151.9 / 185.3 |
+| 4 | 0.5 | 384 | 1301.0 / 1232.8 | 88.5 / 93.1 | 191.3 / 173.7 |
+| 2 | 1 | 768 | 1326.0 / 2045.9 | 69.6 / 45.6 | 117.3 / 76.3 |
+| 1 | 2 | 1536 | 2851.3 / 1995.7 | 25.4 / 36.7 | 37.3 / 60.7 |
+
+The ten measured rounds completed 289,389 commands with zero client
+errors and zero reported serialization failures or deadlocks. At the
+round boundaries the largest backlog was seven events and the maximum
+lag was 136.4 ms. Every final receipt and quantity check passed.
+
+With fixed resources per database, four databases delivered about
+1.5–1.6 times the throughput of one, with higher p99. At fixed total
+resources, a single 2 CPU database surpassed four half-CPU databases
+in both rounds. The variation between rounds and shared host limit
+what this says about other deployments.
 
 ## Cell load tests
 

@@ -61,3 +61,11 @@ with `CORS_ORIGINS=http://localhost:5173`.
 The example reads up to 100 task IDs individually and filters by owner.
 It folds history on demand for `ListTasks`. For larger workloads, maintain an
 application index with `urdr.ObserveBatch` and filter by owner in the query.
+
+## Scaling storage
+
+This starter uses one event database. Multiple servers can share it.
+For independent event databases, see the [storage cluster API](https://github.com/mashiro/urdr/blob/main/docs/API.md#storage-clusters).
+Keep the generated single-stream commands and state query. Supply stable
+task IDs on retryable creates. Replace the list scan with a shared index
+maintained by an observer and use an observer for completion notices.

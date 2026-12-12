@@ -448,6 +448,50 @@ HTTP metadata and performs no automatic retry. A failed forwarded command can
 have an unknown outcome; retry only with its original command ID. Durable
 background delivery still requires `RemoteCommand.Send`.
 
+### Storage clusters
+
+1. Back up the directory and event databases together. Use a fresh storage
+   domain and a dedicated database per member. Never mix URL-based cells
+   and direct storage members in one domain. Quiesce writers and workers
+   before adopting an existing single database. Enroll it alone first.
+   Initial map entries are processed in name order. An error can leave
+   earlier enrollments committed. Retry with the same names and databases.
+2. Give every App the same trusted configuration, including all database
+   credentials, stream definition, shard count, bucket count, observer names
+   and outcome retention. Credentials stay in the process. Each App uses a
+   pool per event database, one shared directory pool and a separate LISTEN
+   session per member. Budget connections and workers across all replicas.
+   Use PostgreSQL coordination or separate external coordination namespaces
+   for each database. The directory temporarily holds sensitive event data.
+3. Add an empty database with a new identity. Roll out its pool to every
+   App. The first `Add` or updated startup map requests a rebalance.
+   For continuous coverage, drain instances with the old configuration
+   from traffic before enabling expansion. There is no simultaneous
+   configuration switch. A stale route may hit a fence until the local
+   background refresh catches up. Retry transient failures with the same
+   IDs and payload. A timeout can mean the write committed.
+4. Monitor `urdr_cells.rebalance` and `urdr_routes.phase` as below.
+   `WaitRebalanced` covers the members attached at the start of the call
+   and refreshes this handle. It does not wait for every App's in-memory
+   map. The export, import and activation procedure below applies unchanged.
+   Drain lag and resolve skipped events at the original source. A stopped
+   worker or a failed member can delay expansion. A hot stream stays on
+   one writer. Splitting independent work requires independent stream IDs.
+5. A running App can continue serving healthy owners and their observers
+   during a database outage. No failover writer is elected. Restore the
+   same database with its ownership history. An unavailable original log
+   can block a token wait even after its stream moved. `Check` and `/readyz`
+   report whether a background probe saw at least one reachable member.
+   Inspect each database independently for full health. Startup requires
+   all configured event stores to be reachable. An enrolled set can reopen
+   offline with the directory pool disconnected (use `postgres.New` with
+   a lazy pool). Enrollment and transfers require directory recovery.
+6. Keep former owners for delivery, replay and token waits. Removing a
+   database, replacing a source with a clone or independently restoring
+   ownership metadata is unsafe. Restore a consistent backup of the entire
+   set with traffic stopped. An external index needs its own backup and
+   receipt recovery or a replay into a new destination.
+
 ### Self-registering cells
 
 Follow [the setup example](API.md#starting-a-self-registering-cell). Back up

@@ -99,10 +99,16 @@ func (c *Cell) syncRoutes(ctx context.Context) (bool, error) {
  WHERE urdr_peer_replica.address_version<EXCLUDED.address_version`, names, urls, versions); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO urdr_route_replica(partition_key,owner,hops)
+		tag, err := tx.Exec(ctx, `INSERT INTO urdr_route_replica(partition_key,owner,hops)
  SELECT * FROM unnest($1::text[],$2::text[],$3::int[]) AS u(k,o,h) WHERE k<>'' AND o<>'' ORDER BY k
  ON CONFLICT(partition_key) DO UPDATE SET owner=EXCLUDED.owner,hops=EXCLUDED.hops
  WHERE urdr_route_replica.hops<EXCLUDED.hops`, keys, owners, hops)
+		// Other processes can consume the queue. Invalidate their in-memory
+		// snapshots in the same local transaction as the routing change.
+		if err == nil && tag.RowsAffected() > 0 && c.cfg.Endpoint == "" {
+			_, err = tx.Exec(ctx, `INSERT INTO urdr_meta VALUES('route_revision',gen_random_uuid()::text)
+ ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`)
+		}
 		return err
 	})
 	if err != nil {
@@ -156,19 +162,19 @@ func (c *Cell) waitPublished(ctx context.Context, key *string) error {
 
 // resumeCell can serve durable routes during a directory outage. It cannot
 // enroll a fresh database or change a name, stream type or service address.
-func resumeCell(ctx context.Context, dir, local *Store, cfg CellConfig, source string, cause error) (*Cell, error) {
+func resumeCell(ctx, lifetime context.Context, dir, local *Store, cfg CellConfig, source string, cause error) (*Cell, error) {
 	var identity string
 	err := local.pool.QueryRow(ctx, `SELECT value::json->>0 FROM urdr_meta
  WHERE key='partition_cell' AND value::json->>1=$1 AND value::json->>2=$2 AND value::json->>3=$3
  AND EXISTS(SELECT FROM urdr_meta WHERE key='partition_endpoint' AND value=$4)
  AND EXISTS(SELECT FROM urdr_meta WHERE key='partition_buckets' AND value=$5::int::text)
  AND (SELECT count(*) FROM urdr_route_replica)=$5::int
- AND EXISTS(SELECT FROM urdr_peer_replica WHERE cell=$3 AND endpoint=$4)`,
+ AND ($4='' OR EXISTS(SELECT FROM urdr_peer_replica WHERE cell=$3 AND endpoint=$4))`,
 		cfg.Domain, cfg.StreamType, cfg.Name, cfg.Endpoint, cfg.Buckets).Scan(&identity)
 	if err != nil || identity == "" {
 		return nil, cause
 	}
-	c, worker := newCell(ctx, dir, local, cfg, source)
+	c, worker := newCell(lifetime, dir, local, cfg, source, identity)
 	c.offline.Store(true)
 	go func() {
 		for worker.Err() == nil {

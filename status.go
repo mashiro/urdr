@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/mashiro/urdr/internal/adminsvc"
@@ -21,6 +22,7 @@ type Status struct {
 // Progress summarizes a reactor or relay
 // across all shards.
 type Progress struct {
+	Source      string // Database identity for cluster progress.
 	Name        string
 	TotalEvents uint64
 	Behind      uint64
@@ -40,11 +42,20 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 	for i, r := range a.reactors {
 		reactors[i] = r.name
 	}
-	st, err := adminsvc.ReadStatus(ctx, a.engine.Store, reactors)
-	if err != nil {
-		return Status{}, err
+	var result Status
+	for _, log := range a.logs() {
+		st, err := adminsvc.ReadStatus(ctx, log.db, reactors)
+		if err != nil {
+			return Status{}, err
+		}
+		ps := progresses(st.Reactors)
+		for i := range ps {
+			ps[i].Source = log.id
+		}
+		result.Reactors = append(result.Reactors, ps...)
+		result.Overdue += st.Overdue
 	}
-	return Status{Reactors: progresses(st.Reactors), Overdue: st.Overdue}, nil
+	return result, nil
 }
 
 func progresses(ps []adminsvc.Progress) []Progress {
@@ -71,16 +82,28 @@ func progresses(ps []adminsvc.Progress) []Progress {
 
 // Check verifies connectivity to the event database.
 func (a *App) Check(ctx context.Context) error {
+	if a.cluster != nil {
+		if a.cluster.Ready() {
+			return nil
+		}
+		return connect.NewError(connect.CodeUnavailable, "no available cluster member")
+	}
 	if _, err := a.engine.Store.Overdue(ctx); err != nil {
 		return connect.NewError(connect.CodeUnavailable, "the database cannot be reached").WithCause(err)
 	}
 	return nil
 }
 
-func (a *App) failingHere() map[string]bool {
-	here := map[string]bool{}
+type localFollower struct{ source, name string }
+
+func (a *App) failingHere() map[localFollower]bool {
+	here := map[localFollower]bool{}
 	for _, r := range a.reactors {
-		here[r.name] = r.Err() != nil
+		r.mu.Lock()
+		for k := range r.errs {
+			here[localFollower{k.source, r.name}] = true
+		}
+		r.mu.Unlock()
 	}
 	return here
 }
@@ -115,11 +138,15 @@ func (a *App) observeStatus(meter metric.Meter) {
 		here := a.failingHere()
 		report := func(kind string, ps []Progress) {
 			for _, p := range ps {
-				attrs := metric.WithAttributes(followerAttrs(kind, p.Name)...)
+				tags := followerAttrs(kind, p.Name)
+				if p.Source != "" {
+					tags = append(tags, attribute.String("urdr.source", p.Source))
+				}
+				attrs := metric.WithAttributes(tags...)
 				o.ObserveInt64(behind, int64(p.Behind), attrs)
 				o.ObserveFloat64(lag, p.Lag.Seconds(), attrs)
 				var s int64
-				if here[p.Name] {
+				if here[localFollower{p.Source, p.Name}] {
 					s = 1
 				}
 				o.ObserveInt64(stopped, s, attrs)

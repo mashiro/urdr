@@ -14,14 +14,15 @@ type partitionDomain struct {
 	dir             *Store
 	domain, typ     string
 	shards, buckets int
+	storage         bool
 }
 
 // lockDomain serializes membership changes until the directory transaction ends.
 func (p partitionDomain) lockDomain(ctx context.Context, tx pgx.Tx) error {
-	tag, err := tx.Exec(ctx, `INSERT INTO urdr_domains(domain,stream_type,shards,discovery,buckets) VALUES($1,$2,$3,$4,$5)
+	tag, err := tx.Exec(ctx, `INSERT INTO urdr_domains(domain,stream_type,shards,discovery,buckets,storage) VALUES($1,$2,$3,$4,$5,$6)
  ON CONFLICT(domain) DO UPDATE SET discovery=EXCLUDED.discovery
  WHERE urdr_domains.stream_type=EXCLUDED.stream_type AND urdr_domains.shards=EXCLUDED.shards
- AND urdr_domains.discovery=EXCLUDED.discovery AND urdr_domains.buckets=EXCLUDED.buckets`, p.domain, p.typ, p.shards, p.buckets > 0, p.buckets)
+ AND urdr_domains.storage=EXCLUDED.storage AND urdr_domains.discovery=EXCLUDED.discovery AND urdr_domains.buckets=EXCLUDED.buckets`, p.domain, p.typ, p.shards, p.buckets > 0, p.buckets, p.storage)
 	if err != nil {
 		return err
 	}
@@ -93,7 +94,7 @@ func (p partitionDomain) verifyMember(ctx context.Context, name, source string) 
 	// Never recreate missing directory state from one member's local database.
 	var valid bool
 	if err := p.dir.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_cells c JOIN urdr_domains d USING(domain)
- WHERE domain=$1 AND cell=$2 AND source_id=$3 AND d.buckets=$4 AND d.discovery AND d.stream_type=$5 AND d.shards=$6)`, p.domain, name, source, p.buckets, p.typ, p.shards).Scan(&valid); err != nil {
+ WHERE domain=$1 AND cell=$2 AND source_id=$3 AND d.buckets=$4 AND d.discovery AND d.stream_type=$5 AND d.shards=$6 AND d.storage=$7)`, p.domain, name, source, p.buckets, p.typ, p.shards, p.storage).Scan(&valid); err != nil {
 		return err
 	}
 	if !valid {

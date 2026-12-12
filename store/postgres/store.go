@@ -251,13 +251,14 @@ func (s *Store) IsTransient(err error) bool {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
-	if isRetryableTxErr(err) {
+	if errors.Is(err, ErrMoving) || isRetryableTxErr(err) {
 		return true
 	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
 		switch {
-		case pgErr.Code == "40P01", // deadlock_detected
+		case pgErr.Code == "UR001", // partition fenced
+			pgErr.Code == "40P01",               // deadlock_detected
 			pgErr.Code == "55P03",               // lock_not_available
 			pgErr.Code == "57P01",               // admin_shutdown
 			pgErr.Code == "57P02",               // crash_shutdown

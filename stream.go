@@ -48,6 +48,9 @@ type Stream[S State[S, E], E proto.Message] struct {
 // NewStream registers a stream type.
 func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, E] {
 	app.register("registering stream type " + typ)
+	if app.cluster != nil && typ != app.cluster.StreamType() {
+		panic("urdr: stream type does not match the cluster")
+	}
 	if t := reflect.TypeFor[S](); t.Kind() == reflect.Pointer || t.Kind() == reflect.Interface {
 		panic(fmt.Sprintf("urdr: stream type %q has the state %v, whose zero value is nil; use a struct type", typ, t))
 	}
@@ -193,7 +196,7 @@ func (n *newStreams) read(version uint64) {
 // foldAt returns the stream's state for a command: from what the process
 // keeps, as of a new stream when the command expects one (cached is true
 // for both), or from the database.
-func (s *Stream[S, E]) foldAt(ctx context.Context, id string, upTo uint64, fresh bool, learned *newStreams) (state S, version uint64, cached bool, err error) {
+func (s *Stream[S, E]) foldAt(ctx context.Context, st store.Store, id string, upTo uint64, fresh bool, learned *newStreams) (state S, version uint64, cached bool, err error) {
 	if upTo == noVersion {
 		return state, 0, false, nil
 	}
@@ -212,7 +215,7 @@ func (s *Stream[S, E]) foldAt(ctx context.Context, id string, upTo uint64, fresh
 			return state, 0, true, nil
 		}
 	}
-	state, version, err = s.foldKeeping(ctx, id, upTo, true, fresh)
+	state, version, err = s.foldKeeping(ctx, st, id, upTo, true, fresh)
 	if err == nil && upTo == 0 {
 		learned.read(version)
 	}
@@ -262,14 +265,23 @@ func (s *Stream[S, E]) foldKept(id string, kept cachedState) (S, uint64, error) 
 }
 
 func (s *Stream[S, E]) fold(ctx context.Context, id string, upTo uint64) (S, uint64, error) {
-	return s.foldKeeping(ctx, id, upTo, false, false)
+	e, err := s.app.owner(s.ref(id))
+	if err != nil {
+		var zero S
+		return zero, 0, err
+	}
+	state, v, err := s.foldKeeping(ctx, e.Store, id, upTo, false, false)
+	if err != nil {
+		return state, v, s.app.ownerError(e.Store, err)
+	}
+	return state, v, nil
 }
 
-func (s *Stream[S, E]) foldKeeping(ctx context.Context, id string, upTo uint64, keep, replace bool) (S, uint64, error) {
+func (s *Stream[S, E]) foldKeeping(ctx context.Context, st store.Store, id string, upTo uint64, keep, replace bool) (S, uint64, error) {
 	var state S
 	var version uint64
 	ref := s.ref(id)
-	st := s.app.engine.Store
+
 	keep = keep && upTo == 0 && s.cacheable()
 	var kept cachedState
 	var size int64
@@ -410,9 +422,13 @@ func (s *Stream[S, E]) history(ctx context.Context, id string, from uint64, r st
 	if limit > 0 && limit < math.MaxInt {
 		r.Limit++
 	}
-	records, err := store.Collect(s.app.engine.Store.Load(ctx, s.ref(id), r))
+	e, err := s.app.owner(s.ref(id))
 	if err != nil {
-		return HistoryPage[E]{}, engine.Failure(err)
+		return HistoryPage[E]{}, err
+	}
+	records, err := store.Collect(e.Store.Load(ctx, s.ref(id), r))
+	if err != nil {
+		return HistoryPage[E]{}, s.app.ownerError(e.Store, engine.Failure(err))
 	}
 	page := HistoryPage[E]{Next: from}
 	if limit > 0 && len(records) > limit {
@@ -440,7 +456,7 @@ func (s *Stream[S, E]) StateAt(ctx context.Context, id string, version uint64) (
 	state, at, err := s.fold(ctx, id, version)
 	if err != nil {
 		var zero S
-		return zero, 0, engine.Failure(err)
+		return zero, 0, queryFailure(err)
 	}
 	if version > 0 && at < version {
 		var zero S
@@ -452,6 +468,9 @@ func (s *Stream[S, E]) StateAt(ctx context.Context, id string, version uint64) (
 // Delete permanently deletes a stream's events, snapshots, unique claims, and
 // steps once every reactor has passed it.
 func (s *Stream[S, E]) Delete(ctx context.Context, id string) error {
+	if s.app.cluster != nil {
+		return singleStoreError()
+	}
 	var followers []string
 	for _, r := range s.app.reactors {
 		followers = append(followers, r.name)

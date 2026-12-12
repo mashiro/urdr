@@ -48,6 +48,7 @@ func (u *UniqueTx) ReleaseAll() {
 
 // NewUnique registers a cross-stream uniqueness namespace on app.
 func NewUnique(app *App, namespace string) *Unique {
+	app.singleStore("Unique")
 	app.register("registering unique namespace " + namespace)
 	if namespace == "" {
 		panic("urdr: NewUnique requires a non-empty namespace")
@@ -67,6 +68,7 @@ func ClaimUnique[S State[S, E], E proto.Message](
 	stream *Stream[S, E],
 	fn func(e Envelope[E], tx *UniqueTx),
 ) {
+	stream.app.singleStore("Unique")
 	u.app.register("binding unique namespace " + u.namespace + " on stream " + stream.typ)
 	stream.uniques = append(stream.uniques, func(ref store.StreamRef, version uint64, ev store.NewEvent) (store.UniqueOp, bool, error) {
 		var msg E

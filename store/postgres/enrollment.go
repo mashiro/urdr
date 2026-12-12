@@ -38,8 +38,7 @@ BEGIN
   IF NEW.second_type<>'' THEN RAISE EXCEPTION 'urdr: two-stream outcomes cannot move independently'; END IF;
   IF typ='' THEN RETURN NEW; END IF;
  END IF;
- PERFORM 1 FROM urdr_partitions WHERE stream_type=typ AND stream_id=urdr_partition_id(id) AND state='active' FOR SHARE;
- IF NOT FOUND THEN RAISE EXCEPTION 'urdr: partition %/% is fenced',typ,id USING ERRCODE='UR001'; END IF;
+ PERFORM urdr_lock_owner(typ,id);
  IF TG_OP='DELETE' THEN RETURN OLD; END IF;
  RETURN NEW;
 END $$;
