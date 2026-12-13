@@ -4,7 +4,7 @@ import io
 import subprocess
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import plan
 
@@ -64,6 +64,41 @@ class Checks(unittest.TestCase):
         ]:
             with self.assertRaises(ValueError):
                 check(bad, 2)
+
+    def test_estimate(self):
+        from estimate import disk_and_ip, minutes
+
+        rates = {
+            "EBS:VolumeUsage.gp3": 0.0928,
+            "EBS:VolumeP-IOPS.gp3": 0.0058,
+            "EBS:VolumeP-Throughput.gp3": 47.5136,
+            "PublicIPv4:InUseAddress": 0.005,
+        }
+        self.assertAlmostEqual(
+            disk_and_ip(50, 3500, 218, rates), 0.005 + (4.64 + 2.9 + 4.3152) / 730
+        )
+        self.assertAlmostEqual(disk_and_ip(50, 3000, 125, rates), 0.005 + 4.64 / 730)
+        self.assertEqual(minutes({"VUS": "1,8,32", "DURATION": "20s"}), 2)
+        self.assertEqual(minutes({"VUS": "1,2", "DURATION": "3m"}), 7)
+
+    def test_estimate_before_launch(self):
+        with (
+            patch.object(
+                plan, "prices", return_value={("eu-west-3", "eu-west-3b"): 0.0288}
+            ),
+            patch("estimate.regional_rates", return_value={}),
+            patch("sys.argv", ["plan.py", "--launch"]),
+            patch.dict("os.environ", LOAD_BUNDLE="."),
+            patch("signal.signal"),
+            patch.object(plan, "run") as launch,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            launch.side_effect = lambda *_: self.assertIn(
+                "Estimated run:", output.getvalue()
+            )
+            plan.main()
+            launch.assert_called_once()
+            self.assertIn("Spot compute only", output.getvalue())
 
     def test_zone(self):
         prices = {

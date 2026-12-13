@@ -15,6 +15,7 @@ from pathlib import Path
 
 import sky
 import yaml
+from estimate import print_estimate
 from sky.catalog import aws_catalog
 
 CONFIG = yaml.safe_load(Path("load.yaml").read_text())
@@ -207,6 +208,7 @@ def main():
         "USD/h",
     )
     print(CONFIG["workload"], "per generator", flush=True)
+    print_estimate(CONFIG, region, sum(counts.values()), price)
     if args.launch:
         if not os.environ.get("LOAD_BUNDLE"):
             parser.error("Launch with the load-spot mise task")

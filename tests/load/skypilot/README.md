@@ -27,8 +27,14 @@ password is generated for each run and passed as a SkyPilot secret.
 ## Placement and cleanup
 
 The planner minimizes the sum of the Spot catalog prices times the node
-counts in a common availability zone. The estimate excludes disks, public
-IPv4 addresses and transfers. Prices and available capacity can change.
+counts in a common availability zone. Before provisioning, the planner
+prints an estimated cost range for the
+configured VU levels and duration, allowing 8–18 minutes for setup and
+cleanup. It assumes all nodes run for the full interval. It includes gp3
+storage, provisioned performance and one public IPv4 address per node
+when AWS Pricing is accessible (`pricing:GetProducts`). If the lookup
+fails it labels the estimate as compute only. Taxes and transfers are
+excluded. This range is not a spending limit. Prices and capacity can change.
 Use the default SkyPilot security group and a common private subnet so
 the three clusters can communicate. The task requests no public service
 ports. PostgreSQL uses password authentication on the private subnet.
