@@ -3,12 +3,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/exaring/otelpgx"
@@ -20,7 +22,7 @@ import (
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx); err != nil {
 		log.Fatal(err)
@@ -39,7 +41,16 @@ func writerSetting(name string) (int, error) {
 	return n, nil
 }
 
-func run(ctx context.Context) error {
+func run(ctx context.Context) (err error) {
+	shutdown, err := otel.Start(ctx, otel.WithServiceName("urdr-load"))
+	if err != nil {
+		return err
+	}
+	defer func() {
+		flush, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		err = errors.Join(err, shutdown(flush))
+	}()
 	if urls := strings.Fields(os.Getenv("LOAD_EVENT_URLS")); len(urls) > 0 {
 		return serveCluster(ctx, urls)
 	}
@@ -55,15 +66,6 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	shutdown, err := otel.Start(ctx, otel.WithServiceName("urdr-load"))
-	if err != nil {
-		return err
-	}
-	defer func() {
-		flush, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		_ = shutdown(flush)
-	}()
 	cfg.ConnConfig.Tracer = otelpgx.NewTracer()
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {

@@ -19,4 +19,5 @@ events=()
 for host in "${hosts[@]}"; do events+=("$(url "$host" events)"); done
 export LOAD_DIRECTORY_URL REPORT_URL LOAD_EVENT_URLS="${events[*]}"
 chmod +x load
+export OTEL_RESOURCE_ATTRIBUTES="service.instance.id=app-$SKYPILOT_NODE_RANK"
 exec ./load

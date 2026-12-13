@@ -1,6 +1,8 @@
 """Reject partial or failed generator reports, including log truncation."""
 
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -18,8 +20,37 @@ def check(text, count):
     return sum(int(passed) for _, passed, _ in results)
 
 
+def check_snapshot(db):
+    sql = """
+        SELECT
+          (SELECT count(*) FROM spans JOIN resources USING (resource_hash)
+           WHERE service_name = 'urdr-load'),
+          (SELECT count(*) FROM metric_series WHERE service_name = 'urdr-load')
+    """
+    result = subprocess.check_output(
+        ["duckdb", "-readonly", "-csv", "-noheader", str(db), "-c", sql], text=True
+    )
+    spans, series = map(int, result.strip().split(","))
+    if not spans or not series:
+        raise ValueError(
+            f"Incomplete urdr-load telemetry: {spans} spans, {series} metric series"
+        )
+    return spans, series
+
+
 if __name__ == "__main__":
-    count = yaml.safe_load(Path("load.yaml").read_text())["k6"]["count"]
+    root = Path(sys.argv[1]).parent
+    config = yaml.safe_load((root / "load.yaml").read_text())
+    if config["otelop"]["enabled"]:
+        if shutil.which("duckdb"):
+            spans, series = check_snapshot(root / "otelop-0/otelop.duckdb")
+            print(spans, "urdr-load spans,", series, "metric series")
+        else:
+            print(
+                "DuckDB CLI unavailable. Snapshot contents are unverified.",
+                file=sys.stderr,
+            )
+    count = config["k6"]["count"]
     print(
         check(Path(sys.argv[1]).read_text(), count),
         "checks passed across",

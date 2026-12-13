@@ -18,7 +18,9 @@ esac
 export LOAD_BUNDLE
 LOAD_BUNDLE=$(mktemp -d)
 trap 'rm -rf "$LOAD_BUNDLE"' EXIT
-mkdir "$LOAD_BUNDLE"/{app,db,k6}
+mkdir "$LOAD_BUNDLE"/{app,db,k6,otelop}
+for role in app db k6 otelop; do cp "$dir/node.py" "$LOAD_BUNDLE/$role/"; done
+cp "$dir"/otelop/{run.sh,mise.toml} "$LOAD_BUNDLE/otelop/"
 cp "$dir"/app/run.sh "$LOAD_BUNDLE/app/"
 cp "$dir"/db/{run.sh,mise.toml} "$LOAD_BUNDLE/db/"
 cp "$dir"/k6/{run.sh,mise.toml,ready.py} tests/load/cart.js "$LOAD_BUNDLE/k6/"
@@ -29,7 +31,13 @@ if [[ $1 == --build ]]; then
     "$python" -B plan.py
     exit
 fi
-mkdir -p results
-log="results/$(date -u +%Y%m%dT%H%M%SZ)-$$.log"
+umask 077
+root="${XDG_DATA_HOME:-$HOME/.local/share}/urdr/load-tests"
+mkdir -p "$root"
+export LOAD_RESULTS
+LOAD_RESULTS=$(mktemp -d "$root/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
+echo "Results in $LOAD_RESULTS"
+cp load.yaml "$LOAD_RESULTS/"
+log="$LOAD_RESULTS/run.log"
 "$python" -Bu plan.py --launch 2>&1 | tee "$log"
 "$python" -B check_results.py "$log"

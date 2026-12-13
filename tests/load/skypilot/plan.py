@@ -15,11 +15,17 @@ from pathlib import Path
 
 import sky
 import yaml
-from estimate import print_estimate
 from sky.catalog import aws_catalog
 
+from capture import collect
+from estimate import print_estimate
+
 CONFIG = yaml.safe_load(Path("load.yaml").read_text())
-ROLES = ("db", "app", "k6")
+ROLES = ("otelop", "db", "app", "k6")
+
+
+def roles(cfg):
+    return [r for r in ROLES if r != "otelop" or cfg["otelop"]["enabled"]]
 
 
 def validate(cfg):
@@ -31,6 +37,15 @@ def validate(cfg):
             r"[cm][5-9](?:a|i|i-flex)?\.(?:large|[0-9]*xlarge)", cfg[role]["type"]
         ):
             raise ValueError("Use an x86 C or M instance, e.g. c7i.xlarge")
+    telemetry = cfg["otelop"]
+    ratio = telemetry["sample_ratio"]
+    if (
+        type(telemetry["enabled"]) is not bool
+        or telemetry["count"] != 1
+        or type(ratio) not in (int, float)
+        or not 0 < ratio <= 1
+    ):
+        raise ValueError("Expected one otelop node and a trace ratio in (0, 1]")
     if cfg["resources"].get("use_spot") is not True or cfg["resources"][
         "autostop"
     ] != dict(idle_minutes=60, wait_for="none", down=True):
@@ -62,28 +77,39 @@ def cheapest(rates, counts):
     if not common:
         raise ValueError("No common spot zone for the selected roles")
     return min(
-        (sum(rates[r][zone] * counts[r] for r in ROLES), zone) for zone in common
+        (sum(rates[r][zone] * counts[r] for r in counts), zone) for zone in common
     )
 
 
 def task_for(cfg, role, region, zone, ips, password):
     n = cfg["app"]["count"]
     pool = max(8, min(64, 256 // (3 * n)))
-    env = {}
+    env = {"LOAD_ROLE": role}
     if role == "db":
         env["MAX_CONNECTIONS"] = str(max(300, 32 + n * (3 * pool + 4)))
     elif role == "app":
         env.update(DB_IPS=" ".join(ips["db"]), POOL_SIZE=str(pool))
-    else:
+        env["OTEL_SDK_DISABLED"] = "true"
+        if cfg["otelop"]["enabled"]:
+            env.update(
+                OTEL_SDK_DISABLED="false",
+                OTEL_EXPORTER_OTLP_ENDPOINT=f"http://{ips['otelop'][0]}:4317",
+                OTEL_EXPORTER_OTLP_PROTOCOL="grpc",
+                OTEL_TRACES_SAMPLER="parentbased_traceidratio",
+                OTEL_TRACES_SAMPLER_ARG=str(cfg["otelop"]["sample_ratio"]),
+                OTEL_METRIC_EXPORT_INTERVAL="5000",
+                OTEL_LOGS_EXPORTER="none",
+            )
+    elif role == "k6":
         env.update(cfg["workload"], APP_IPS=" ".join(ips["app"]))
-    command = "bash run.sh"
+    command = "python3 node.py"
     if role != "app":
         command = """set -euo pipefail
 curl -fsSL https://mise.run | sh
 export PATH="$HOME/.local/bin:$PATH"
 mise trust mise.toml
 mise install
-mise exec -- bash run.sh"""
+mise exec -- python3 node.py"""
     return sky.Task.from_yaml_config(
         {
             "name": "urdr-" + role,
@@ -95,7 +121,7 @@ mise exec -- bash run.sh"""
                 instance_type=cfg[role]["type"],
             ),
             "envs": env,
-            "secrets": {} if role == "k6" else {"PGPASSWORD": password},
+            "secrets": {"PGPASSWORD": password} if role in ("db", "app") else {},
             "run": command,
         }
     )
@@ -104,6 +130,7 @@ mise exec -- bash run.sh"""
 class LocalSky:
     """Use the local SkyPilot 0.14.3 API with the optional price table disabled."""
 
+    collect = staticmethod(collect)
     get = staticmethod(sky.get)
     down = staticmethod(sky.down)
     tail_logs = staticmethod(sky.tail_logs)
@@ -141,21 +168,26 @@ def run(cfg, region, zone, api):
     prefix = "urdr-" + uuid.uuid4().hex[:10]
     password = secrets.token_hex(32)
     ips = {}
+    handles = {}
     names = []
     pending = {}
     try:
-        for role in ROLES:
+        for role in roles(cfg):
             task = task_for(cfg, role, region, zone, ips, password)
             name = prefix + "-" + role
             names.append(name)
             print("Provisioning", name, flush=True)
             job, handle = api.get(api.launch(task, cluster_name=name))
+            handles[role] = handle
             ips[role] = handle.cached_internal_ips
             if job is None or not ips[role] or len(set(ips[role])) != task.num_nodes:
                 raise RuntimeError(f"{role}: missing job or private IPs")
             print(name, ips[role], flush=True)
-        if api.tail_logs(name, job, follow=True) != 0:
-            raise RuntimeError("k6 job failed")
+        try:
+            if api.tail_logs(name, job, follow=True) != 0:
+                raise RuntimeError("k6 job failed")
+        finally:
+            api.collect(handles)
     finally:
         failed = []
         for name in reversed(names):
@@ -179,8 +211,8 @@ def main():
     parser.add_argument("--launch", action="store_true")
     args = parser.parse_args()
     validate(CONFIG)
-    rates = {r: prices(CONFIG[r]["type"]) for r in ROLES}
-    counts = {r: CONFIG[r]["count"] for r in ROLES}
+    rates = {r: prices(CONFIG[r]["type"]) for r in roles(CONFIG)}
+    counts = {r: CONFIG[r]["count"] for r in roles(CONFIG)}
     price, (region, zone) = cheapest(rates, counts)
     print(
         datetime.now(timezone.utc).isoformat(),
@@ -188,13 +220,13 @@ def main():
             ["git", "describe", "--always", "--dirty"], text=True
         ).strip(),
     )
-    for r in ROLES:
+    for r in roles(CONFIG):
         task_for(
             CONFIG,
             r,
             region,
             zone,
-            {"db": ["10.0.0.1"], "app": ["10.0.0.2"]},
+            {"db": ["10.0.0.1"], "app": ["10.0.0.2"], "otelop": ["10.0.0.3"]},
             "placeholder",
         )
         print(
@@ -210,7 +242,7 @@ def main():
     print(CONFIG["workload"], "per generator", flush=True)
     print_estimate(CONFIG, region, sum(counts.values()), price)
     if args.launch:
-        if not os.environ.get("LOAD_BUNDLE"):
+        if not os.environ.get("LOAD_BUNDLE") or not os.environ.get("LOAD_RESULTS"):
             parser.error("Launch with the load-spot mise task")
         signal.signal(signal.SIGTERM, signal.default_int_handler)
         run(CONFIG, region, zone, LocalSky)

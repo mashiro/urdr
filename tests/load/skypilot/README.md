@@ -1,8 +1,8 @@
 # Distributed cart load test on AWS Spot
 
 Edit [load.yaml](load.yaml) to choose the number and type of PostgreSQL
-hosts, application replicas and k6 generators. All three roles run on
-separate hosts. Each run starts with empty databases.
+hosts, application replicas and k6 generators. Each role runs on separate
+hosts, including one dedicated otelop node by default. Each run starts with empty databases.
 
 Use a local SkyPilot 0.14.3 API server with AWS enabled (`sky check aws`).
 The task uses the Python interpreter from the `sky` entry point. Set
@@ -19,9 +19,9 @@ mise run load-spot -- --build   # cross-compile, stage the files and print the p
 ```
 
 **Only `mise run load-spot -- --launch` starts paid resources.** It builds
-the Linux amd64 application locally, creates three SkyPilot clusters, and
-saves the k6 log under `results/`. Each role receives only its own files.
-The PostgreSQL and k6 hosts install their tools with mise. The database
+the Linux amd64 application locally, creates one SkyPilot cluster per role,
+and prints the local results directory. Each role receives only its own files.
+The PostgreSQL, otelop and k6 hosts install their tools with mise. The database
 password is generated for each run and passed as a SkyPilot secret.
 
 ## Placement and cleanup
@@ -36,16 +36,48 @@ when AWS Pricing is accessible (`pricing:GetProducts`). If the lookup
 fails it labels the estimate as compute only. Taxes and transfers are
 excluded. This range is not a spending limit. Prices and capacity can change.
 Use the default SkyPilot security group and a common private subnet so
-the three clusters can communicate. The task requests no public service
+the clusters can communicate. The task requests no public service
 ports. PostgreSQL uses password authentication on the private subnet.
 Use disposable test data only.
 
-The launcher requests deletion of every cluster when k6 exits or a launch
-fails. Each cluster also has its own 60-minute deletion timer that starts
+After k6 exits, the launcher drains each app's OTel SDK, stops otelop,
+and downloads results via SkyPilot SSH and rsync. It requests deletion of
+every cluster even if provisioning, the workload or collection fails.
+Each cluster also has its own 60-minute deletion timer that starts
 after provisioning and file sync, before installing the role's tools.
 An interrupted launch can leave resources without a timer. After a local
 disconnect or a cleanup error, check SkyPilot and EC2 for the cluster
 names in the log and use `sky down` for any remaining clusters.
+
+## Telemetry and results
+
+Apps wait for the private OTLP gRPC listener on port 4317. The otelop UI
+and OTLP HTTP listener bind to loopback. The default trace sample ratio
+is 1% and metrics are exported every five seconds. To measure overhead,
+repeat the same workload with `otelop.enabled` set to `false`. This also
+removes the otelop host from the estimate and launch.
+
+Each run gets a private directory under
+`${XDG_DATA_HOME:-$HOME/.local/share}/urdr/load-tests/` outside the checkout.
+
+- `load.yaml` and `run.log` record the scenario, placement, estimate and k6 output.
+- `<role>-<rank>/cpu.csv` records host CPU busy percentage every second,
+  excluding idle and I/O wait. Align Unix timestamps with each generator's
+  `k6-<rank>/start.txt`, written just before k6 starts.
+- `otelop-0/otelop.duckdb` contains sampled spans and metrics. Filter on
+  service `urdr-load`, instance `app-<rank>` and the `urdr.load.database`
+  attribute (`event-0000`, `directory`, `reports`, etc.). Compare pool wait
+  metrics with request latency and CPU during the same VU stage.
+
+When the DuckDB CLI is installed, the launcher checks for spans and metric
+series after teardown. A very short run may produce no sampled traces.
+Inspect the archive read-only, or give otelop a copy so its retention
+policy cannot prune the original.
+
+```sh
+duckdb -readonly otelop-0/otelop.duckdb -c \
+  'SELECT name, count(*) FROM spans GROUP BY name ORDER BY count(*) DESC LIMIT 20'
+```
 
 ## Comparing runs
 

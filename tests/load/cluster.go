@@ -4,11 +4,16 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
+	"github.com/exaring/otelpgx"
 	"github.com/jackc/pgx/v5/pgxpool"
+	otelapi "go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/mashiro/urdr"
+	"github.com/mashiro/urdr/otel"
 	"github.com/mashiro/urdr/store/postgres"
 )
 
@@ -27,14 +32,15 @@ func openLoadCluster(ctx context.Context, directory string, urls []string) (*pos
 		}
 	}
 	for i, url := range urls {
-		db, err := waitForStore(ready, url)
+		name := fmt.Sprintf("event-%04d", i)
+		db, err := waitForStore(ready, url, name)
 		if err != nil {
 			closeMembers()
 			return nil, nil, fmt.Errorf("event database %d: %w", i, err)
 		}
-		members[fmt.Sprintf("event-%04d", i)] = db
+		members[name] = db
 	}
-	dir, err := postgres.Open(ctx, directory)
+	dir, err := waitForStore(ready, directory, "directory")
 	if err != nil {
 		closeMembers()
 		return nil, nil, err
@@ -48,8 +54,33 @@ func openLoadCluster(ctx context.Context, directory string, urls []string) (*pos
 	return cluster, func() { cluster.Close(); dir.Close(); closeMembers() }, nil
 }
 
-func waitForStore(ctx context.Context, url string) (*postgres.Store, error) {
-	pool, err := pgxpool.New(ctx, url)
+func telemetryEnabled() bool {
+	return !strings.EqualFold(strings.TrimSpace(os.Getenv("OTEL_SDK_DISABLED")), "true")
+}
+
+func loadPool(ctx context.Context, url, name string) (*pgxpool.Pool, error) {
+	if !telemetryEnabled() {
+		return pgxpool.New(ctx, url)
+	}
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, err
+	}
+	label := attribute.String("urdr.load.database", name)
+	cfg.ConnConfig.Tracer = otelpgx.NewTracer(otelpgx.WithTracerAttributes(label), otelpgx.WithMeterAttributes(label))
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := otelpgx.RecordStats(pool, otelpgx.WithStatsAttributes(label)); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	return pool, nil
+}
+
+func waitForStore(ctx context.Context, url, name string) (*postgres.Store, error) {
+	pool, err := loadPool(ctx, url, name)
 	if err != nil {
 		return nil, err
 	}
@@ -76,12 +107,17 @@ func serveCluster(ctx context.Context, urls []string) error {
 	if err := cluster.WaitRebalanced(ctx); err != nil {
 		return err
 	}
-	reports, err := pgxpool.New(ctx, os.Getenv("REPORT_URL"))
+	reports, err := loadPool(ctx, os.Getenv("REPORT_URL"), "reports")
 	if err != nil {
 		return err
 	}
 	defer reports.Close()
-	app, handler, err := bindServer(ctx, urdr.NewCluster(cluster), reports, 0)
+	var opts []urdr.Option
+	if telemetryEnabled() {
+		opts = append(opts, urdr.WithExtensions(otel.New(otel.WithoutSDKSetup(),
+			otel.WithTracerProvider(otelapi.GetTracerProvider()), otel.WithMeterProvider(otelapi.GetMeterProvider()))))
+	}
+	app, handler, err := bindServer(ctx, urdr.NewCluster(cluster, opts...), reports, 0)
 	if err != nil {
 		return err
 	}

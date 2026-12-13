@@ -1,7 +1,9 @@
 import contextlib
 import copy
 import io
+import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -22,7 +24,7 @@ class Checks(unittest.TestCase):
                     role,
                     "eu-west-3",
                     "eu-west-3c",
-                    {"db": ["10.0.0.1"], "app": ["10.0.0.2"]},
+                    {"db": ["10.0.0.1"], "app": ["10.0.0.2"], "otelop": ["10.0.0.3"]},
                     "secret",
                 )
                 res = next(iter(task.resources))
@@ -34,7 +36,127 @@ class Checks(unittest.TestCase):
                     res.to_yaml_config()["autostop"],
                     dict(idle_minutes=60, down=True, wait_for="none"),
                 )
-                self.assertEqual(bool(task.secrets), role != "k6")
+                self.assertEqual(bool(task.secrets), role in ("app", "db"))
+
+    def test_telemetry(self):
+        cfg = copy.deepcopy(plan.CONFIG)
+        ips = {"db": ["10.0.0.1"], "otelop": ["10.0.0.3"]}
+
+        def app():
+            return plan.task_for(
+                cfg, "app", "eu-west-3", "eu-west-3c", ips, "dummy"
+            ).envs
+
+        cfg["otelop"]["enabled"] = True
+        self.assertEqual(app()["OTEL_EXPORTER_OTLP_ENDPOINT"], "http://10.0.0.3:4317")
+        self.assertEqual(
+            app()["OTEL_TRACES_SAMPLER_ARG"], str(cfg["otelop"]["sample_ratio"])
+        )
+        cfg["otelop"]["enabled"] = False
+        del ips["otelop"]
+        self.assertNotIn("otelop", plan.roles(cfg))
+        self.assertEqual(app()["OTEL_SDK_DISABLED"], "true")
+        self.assertNotIn("OTEL_EXPORTER_OTLP_ENDPOINT", app())
+        cfg["otelop"]["sample_ratio"] = 1.5
+        with self.assertRaises(ValueError):
+            plan.validate(cfg)
+
+    def test_supervisor(self):
+        import node
+
+        with tempfile.TemporaryDirectory() as root, contextlib.chdir(root):
+            output = Path(root) / "urdr-results"
+            Path("run.sh").write_text("""
+                trap 'echo flushed > urdr-results/flush; exit 0' TERM
+                touch urdr-results/stop
+                for i in {1..50}; do sleep 0.1; done
+                exit 1
+            """)
+            with patch.object(node, "cpu", side_effect=[(100, 50), (200, 70)]):
+                node.supervise("otelop", output)
+            self.assertTrue((output / "done").exists())
+            self.assertTrue((output / "flush").exists())
+            self.assertIn(",80.00", (output / "cpu.csv").read_text())
+
+    def test_capture(self):
+        from capture import collect
+
+        for failure in ("none", "wal", "timeout"):
+            calls = []
+
+            def runner(role):
+                r = Mock()
+
+                def stop(*args, **kwargs):
+                    calls.append(role)
+                    return int(failure == "timeout" and role == "otelop")
+
+                def copy_files(*, source, target, up, **kwargs):
+                    self.assertFalse(up)
+                    self.assertEqual(source, "urdr-results/")
+                    self.assertEqual(calls, ["app", "app", "otelop"])
+                    dest = Path(target)
+                    (dest / "cpu.csv").write_text("unix_seconds,busy_percent\n1,10\n")
+                    if role == "otelop":
+                        (dest / "otelop.duckdb").write_bytes(b"database")
+                        if failure == "wal":
+                            (dest / "otelop.duckdb.wal").touch()
+
+                r.run.side_effect = stop
+                r.rsync.side_effect = copy_files
+                return r
+
+            handles = {role: Mock() for role in plan.ROLES}
+            for role, handle in handles.items():
+                handle.get_command_runners.return_value = [
+                    runner(role) for _ in range(2 if role == "app" else 1)
+                ]
+            with (
+                tempfile.TemporaryDirectory() as root,
+                patch.dict("os.environ", LOAD_RESULTS=root),
+            ):
+                if failure == "none":
+                    collect(handles)
+                    self.assertEqual(len(list(Path(root).glob("*/cpu.csv"))), 5)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "Incomplete capture"):
+                        collect(handles)
+                    if failure == "timeout":
+                        self.assertFalse(
+                            (Path(root) / "otelop-0/otelop.duckdb").exists()
+                        )
+
+    @unittest.skipUnless(shutil.which("duckdb"), "optional DuckDB CLI")
+    def test_snapshot(self):
+        from check_results import check_snapshot
+
+        with tempfile.TemporaryDirectory() as root:
+            db = Path(root) / "otelop.duckdb"
+            subprocess.run(
+                [
+                    "duckdb",
+                    str(db),
+                    "-c",
+                    """
+                CREATE TABLE resources AS SELECT 1 resource_hash,'urdr-load' service_name;
+                CREATE TABLE spans AS SELECT 1 resource_hash;
+                CREATE TABLE metric_series(service_name VARCHAR);
+            """,
+                ],
+                check=True,
+            )
+            with self.assertRaises(ValueError):
+                check_snapshot(db)
+            subprocess.run(
+                [
+                    "duckdb",
+                    str(db),
+                    "-c",
+                    "INSERT INTO metric_series VALUES ('urdr-load')",
+                ],
+                check=True,
+            )
+            self.assertEqual(check_snapshot(db), (1, 1))
 
     def test_payload(self):
         for role in plan.ROLES:
@@ -43,7 +165,7 @@ class Checks(unittest.TestCase):
                 role,
                 "eu-west-3",
                 "eu-west-3c",
-                {"db": ["10.0.0.1"], "app": ["10.0.0.2"]},
+                {"db": ["10.0.0.1"], "app": ["10.0.0.2"], "otelop": ["10.0.0.3"]},
                 "dummy",
             )
             payload = plan.LocalSky.payload(task, "urdr-check-" + role)
@@ -88,7 +210,7 @@ class Checks(unittest.TestCase):
             ),
             patch("estimate.regional_rates", return_value={}),
             patch("sys.argv", ["plan.py", "--launch"]),
-            patch.dict("os.environ", LOAD_BUNDLE="."),
+            patch.dict("os.environ", LOAD_BUNDLE=".", LOAD_RESULTS="."),
             patch("signal.signal"),
             patch.object(plan, "run") as launch,
             contextlib.redirect_stdout(io.StringIO()) as output,
@@ -110,7 +232,9 @@ class Checks(unittest.TestCase):
         self.assertEqual(plan.cheapest(prices, dict(app=1, db=1, k6=1)), (4, "a"))
 
     def test_cleanup(self):
-        for fail in (None, "db", "app", "k6", "logs", "down"):
+        cfg = copy.deepcopy(plan.CONFIG)
+        cfg["otelop"]["enabled"] = True
+        for fail in (None, "otelop", "db", "app", "k6", "logs", "collect", "down"):
             fake = Mock()
 
             def launch(task, cluster_name):
@@ -128,9 +252,12 @@ class Checks(unittest.TestCase):
             fake.launch.side_effect = launch
             fake.get.side_effect = lambda v: v
             fake.tail_logs.return_value = int(fail == "logs")
+            if fail == "collect":
+                fake.collect.side_effect = RuntimeError("collection failed")
             if fail == "down":
                 fake.down.side_effect = [
                     RuntimeError("first cleanup failed"),
+                    None,
                     None,
                     None,
                 ]
@@ -139,15 +266,21 @@ class Checks(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()),
                     contextlib.redirect_stderr(io.StringIO()),
                 ):
-                    plan.run(plan.CONFIG, "eu-west-3", "eu-west-3c", fake)
+                    plan.run(cfg, "eu-west-3", "eu-west-3c", fake)
                 self.assertIsNone(fail)
             except RuntimeError as e:
                 if fail == "down":
                     self.assertIn("Verify cleanup", str(e))
+                elif fail == "collect":
+                    self.assertEqual(str(e), "collection failed")
                 elif fail == "logs":
                     self.assertEqual(str(e), "k6 job failed")
                 else:
                     self.assertEqual(str(e), "launch failed")
+            if fail in (None, "logs", "down", "collect"):
+                fake.collect.assert_called_once()
+                calls = [c[0] for c in fake.method_calls]
+                self.assertLess(calls.index("collect"), calls.index("down"))
             self.assertEqual(
                 {c.args[0] for c in fake.down.call_args_list},
                 {c.kwargs["cluster_name"] for c in fake.launch.call_args_list},
