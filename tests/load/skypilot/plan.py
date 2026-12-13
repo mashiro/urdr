@@ -13,12 +13,12 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+import load_iam
 import sky
 import yaml
-from sky.catalog import aws_catalog
-
 from capture import collect
 from estimate import print_estimate
+from sky.catalog import aws_catalog
 
 CONFIG = yaml.safe_load(Path("load.yaml").read_text())
 ROLES = ("otelop", "db", "app", "k6")
@@ -127,6 +127,29 @@ mise exec -- python3 node.py"""
     )
 
 
+def launch_config(region):
+    """Scope remote identities to this request and check workspace precedence."""
+    from sky import skypilot_config
+    from sky.server.requests import payloads
+
+    config = payloads.get_override_skypilot_config_from_client()
+    identities = dict.fromkeys(
+        ("gcp", "kubernetes", "ssh", "azure", "oci", "nebius", "vast", "slurm"),
+        "NO_UPLOAD",
+    )
+    identities["aws"] = load_iam.NAME
+    for cloud, identity in identities.items():
+        config.setdefault(cloud, {})["remote_identity"] = identity
+    with skypilot_config.override_skypilot_config(config):
+        for cloud, identity in identities.items():
+            effective = skypilot_config.get_effective_workspace_region_config(
+                cloud=cloud, keys=("remote_identity",), region=region
+            )
+            if effective != identity:
+                raise RuntimeError(f"Conflicting {cloud}.remote_identity for {region}")
+    return config
+
+
 class LocalSky:
     """Use the local SkyPilot 0.14.3 API with the optional price table disabled."""
 
@@ -142,6 +165,7 @@ class LocalSky:
 
         dag = dag_utils.convert_entrypoint_to_dag(task)
         body = payloads.LaunchBody(
+            override_skypilot_config=launch_config(next(iter(task.resources)).region),
             task=dag_utils.dump_dag_to_yaml_str(dag),
             cluster_name=cluster_name,
             quiet_optimizer=True,
@@ -244,6 +268,7 @@ def main():
     if args.launch:
         if not os.environ.get("LOAD_BUNDLE") or not os.environ.get("LOAD_RESULTS"):
             parser.error("Launch with the load-spot mise task")
+        load_iam.preflight()
         signal.signal(signal.SIGTERM, signal.default_int_handler)
         run(CONFIG, region, zone, LocalSky)
     else:

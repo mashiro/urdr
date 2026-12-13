@@ -24,6 +24,36 @@ and prints the local results directory. Each role receives only its own files.
 The PostgreSQL, otelop and k6 hosts install their tools with mise. The database
 password is generated for each run and passed as a SkyPilot secret.
 
+## AWS instance permissions
+
+The launcher sets `aws.remote_identity` to the `urdr-load-autodown`
+instance profile on each request. It leaves other SkyPilot launches and the
+local AWS identity unchanged. The local identity provisions the clusters,
+passes this role to EC2 and requests teardown. Keep its credentials on the
+launcher. The nodes have no need for S3 or for local cloud credentials.
+
+In a new AWS account, an administrator can create the role and profile once
+with [load_iam.py](load_iam.py). Run it with the SkyPilot Python interpreter
+and the intended AWS account selected. The script refuses to overwrite
+existing resources. Allow time for IAM propagation before launching.
+
+```sh
+python tests/load/skypilot/load_iam.py --create
+python tests/load/skypilot/load_iam.py  # verify only
+```
+
+Before provisioning, the launcher checks the profile, EC2 trust policy and
+role policies. This requires `iam:GetInstanceProfile`, `iam:ListRolePolicies`,
+`iam:ListAttachedRolePolicies` and `iam:GetRolePolicy`. Missing or unexpected
+permissions on the role abort the launch.
+
+SkyPilot 0.14.3 uses the instance role for the 60-minute fallback timer.
+It can describe instances, VPCs and security groups across the account.
+It can terminate only Spot instances in that account with this profile
+and a matching `ray-cluster-name` tag for a urdr load test. Concurrent
+runs share this scope. Recheck the policy and tag format on SkyPilot
+upgrades. The profile persists after the run.
+
 ## Placement and cleanup
 
 The planner minimizes the sum of the Spot catalog prices times the node

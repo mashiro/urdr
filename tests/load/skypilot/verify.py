@@ -169,10 +169,74 @@ class Checks(unittest.TestCase):
                 "dummy",
             )
             payload = plan.LocalSky.payload(task, "urdr-check-" + role)
+            config = payload["override_skypilot_config"]
+            self.assertEqual(config["aws"]["remote_identity"], "urdr-load-autodown")
+            for cloud in ("gcp", "kubernetes", "ssh"):
+                self.assertEqual(config[cloud]["remote_identity"], "NO_UPLOAD")
             self.assertTrue(payload["quiet_optimizer"])
             self.assertIn("idle_minutes: 60", payload["task"])
             self.assertIn("wait_for: none", payload["task"])
             self.assertIn("workdir:", payload["task"])
+
+    def test_conflicting_identity(self):
+        from sky import skypilot_config
+
+        with patch.object(
+            skypilot_config,
+            "get_effective_workspace_region_config",
+            return_value="LOCAL_CREDENTIALS",
+        ), self.assertRaisesRegex(RuntimeError, "remote_identity"):
+            plan.launch_config("eu-west-3")
+
+    def test_instance_profile(self):
+        import load_iam
+
+        account = "123456789012"
+        doc = load_iam.permissions(account)
+        read, terminate = doc["Statement"]
+        self.assertEqual(
+            set(read["Action"]),
+            {"ec2:DescribeInstances", "ec2:DescribeSecurityGroups", "ec2:DescribeVpcs"},
+        )
+        self.assertEqual(terminate["Action"], "ec2:TerminateInstances")
+        self.assertEqual(terminate["Resource"], f"arn:aws:ec2:*:{account}:instance/*")
+        conditions = terminate["Condition"]
+        self.assertEqual(conditions["StringEquals"]["ec2:InstanceMarketType"], "spot")
+        self.assertIn("ec2:ResourceTag/ray-cluster-name", conditions["StringLike"])
+        self.assertEqual(
+            conditions["ArnEquals"]["ec2:InstanceProfile"],
+            f"arn:aws:iam::{account}:instance-profile/urdr-load-autodown",
+        )
+        iam = Mock()
+        profile = {
+            "Arn": conditions["ArnEquals"]["ec2:InstanceProfile"],
+            "Roles": [
+                {"RoleName": load_iam.NAME, "AssumeRolePolicyDocument": load_iam.TRUST}
+            ],
+        }
+        iam.get_instance_profile.return_value = {"InstanceProfile": profile}
+        iam.list_attached_role_policies.return_value = {"AttachedPolicies": []}
+        iam.list_role_policies.return_value = {"PolicyNames": [load_iam.NAME]}
+        iam.get_role_policy.return_value = {"PolicyDocument": doc}
+        load_iam.verify(iam, account)
+        for response, key, value in [
+            (
+                iam.list_attached_role_policies.return_value,
+                "AttachedPolicies",
+                ["AmazonS3FullAccess"],
+            ),
+            (
+                iam.list_role_policies.return_value,
+                "PolicyNames",
+                [load_iam.NAME, "extra"],
+            ),
+            (iam.get_role_policy.return_value, "PolicyDocument", {}),
+            (iam.list_role_policies.return_value, "IsTruncated", True),
+            (profile, "Roles", [{"RoleName": "skypilot-v1"}]),
+            (profile, "Roles", []),
+        ]:
+            with patch.dict(response, {key: value}), self.assertRaises(RuntimeError):
+                load_iam.verify(iam, account)
 
     def test_results(self):
         from check_results import check
@@ -212,6 +276,7 @@ class Checks(unittest.TestCase):
             patch("sys.argv", ["plan.py", "--launch"]),
             patch.dict("os.environ", LOAD_BUNDLE=".", LOAD_RESULTS="."),
             patch("signal.signal"),
+            patch("load_iam.preflight") as preflight,
             patch.object(plan, "run") as launch,
             contextlib.redirect_stdout(io.StringIO()) as output,
         ):
@@ -219,6 +284,11 @@ class Checks(unittest.TestCase):
                 "Estimated run:", output.getvalue()
             )
             plan.main()
+            launch.assert_called_once()
+            preflight.assert_called_once()
+            preflight.side_effect = RuntimeError("unsafe profile")
+            with self.assertRaisesRegex(RuntimeError, "unsafe profile"):
+                plan.main()
             launch.assert_called_once()
             self.assertIn("Spot compute only", output.getvalue())
 
