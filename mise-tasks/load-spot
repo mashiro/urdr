@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+#MISE description="Estimate a distributed AWS Spot load test. Only --launch provisions instances."
+#USAGE arg "[action]" help="--verify, --build or --launch"
+set -euo pipefail
+cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+dir=tests/load/skypilot
+python=${SKY_PYTHON:-}
+if [[ -z $python ]]; then
+    python=$(head -n1 "$(command -v sky)" | cut -c3-)
+    if [[ ! -x $python ]]; then python=python3; fi
+fi
+case ${1:-} in
+    "") cd "$dir"; exec "$python" -B plan.py ;;
+    --verify) cd "$dir"; exec "$python" -B verify.py ;;
+    --build|--launch) ;;
+    *) echo 'Expected --verify, --build or --launch' >&2; exit 2 ;;
+esac
+export LOAD_BUNDLE
+LOAD_BUNDLE=$(mktemp -d)
+trap 'rm -rf "$LOAD_BUNDLE"' EXIT
+mkdir "$LOAD_BUNDLE"/{app,db,k6,otelop}
+for role in app db k6 otelop; do
+    cp "$dir"/{node.py,collector.sh,collector.yaml} "$LOAD_BUNDLE/$role/"
+done
+cp "$dir"/otelop/{run.sh,mise.toml} "$LOAD_BUNDLE/otelop/"
+cp "$dir"/app/run.sh "$LOAD_BUNDLE/app/"
+cp "$dir"/db/{run.sh,mise.toml} "$LOAD_BUNDLE/db/"
+cp "$dir"/k6/{run.sh,mise.toml,ready.py} tests/load/cart.js "$LOAD_BUNDLE/k6/"
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o "$LOAD_BUNDLE/app/load" ./tests/load
+cd "$dir"
+if [[ $1 == --build ]]; then
+    file "$LOAD_BUNDLE/app/load"
+    "$python" -B plan.py
+    exit
+fi
+umask 077
+root="${XDG_DATA_HOME:-$HOME/.local/share}/urdr/load-tests"
+mkdir -p "$root"
+export LOAD_RESULTS
+LOAD_RESULTS=$(mktemp -d "$root/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
+echo "Results in $LOAD_RESULTS"
+cp load.yaml "$LOAD_RESULTS/"
+log="$LOAD_RESULTS/run.log"
+status=0
+"$python" -Bu plan.py --launch 2>&1 | tee "$log" || status=$?
+# A workload shutdown failure can still leave a complete receiver snapshot.
+if (( status == 0 )) || [[ -f "$LOAD_RESULTS/otelop-0/done" && -f "$LOAD_RESULTS/otelop-0/otelop.duckdb" ]]; then
+    "$python" -B check_results.py "$log"
+fi
+exit "$status"

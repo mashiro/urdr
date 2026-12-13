@@ -8,6 +8,8 @@
 
 // Environment (k6 -e NAME=value):
 //
+//	APP_IPS   space-separated private addresses of distributed replicas
+//	GENERATOR unique zero-based k6 node index when APP_IPS is set
 //	BASE_URL  the server (http://127.0.0.1:8080)
 //	VUS       the concurrency levels, comma-separated (1,8,32)
 //	DURATION  how long each level runs, in seconds or minutes (20s)
@@ -19,7 +21,11 @@
 import http from "k6/http";
 import { check } from "k6";
 
-const baseURL = __ENV.BASE_URL || "http://127.0.0.1:8080";
+const servers = __ENV.APP_IPS
+  ? __ENV.APP_IPS.split(/\s+/).map((ip) => `http://${ip}:8080`)
+  : [__ENV.BASE_URL || "http://127.0.0.1:8080"];
+const generator = Number(__ENV.GENERATOR || 0);
+const prefix = __ENV.APP_IPS ? `g${generator}-` : "";
 const levels = (__ENV.VUS || "1,8,32").split(",").map(Number);
 const duration = __ENV.DURATION || "20s";
 const items = Number(__ENV.ITEMS || 10);
@@ -75,8 +81,9 @@ const params = {
 // null when the call failed its check.
 function call(op, req, ok) {
   if (commandIDs && (op === "CreateCart" || op === "AddItem")) {
-    req.commandId = `${__VU}-${__ITER}-${op}-${Date.now()}`;
+    req.commandId = `${prefix}${__VU}-${__ITER}-${op}-${Date.now()}`;
   }
+  const baseURL = servers[(generator + __VU - 1 + __ITER) % servers.length];
   const res = http.post(`${baseURL}/urdrtest.load.v1.LoadService/${op}`, JSON.stringify(req), {
     ...params,
     tags: { op },
@@ -101,7 +108,7 @@ export default function () {
     cart = created.cartId;
     added = 0;
   }
-  const sku = `sku-${__VU}-${added % 3}`;
+  const sku = `${prefix}sku-${__VU}-${added % 3}`;
   const result = call("AddItem", { cartId: cart, sku, quantity: 1 }, (b) => mode !== "await" || !!b.token);
   if (result === null) return;
   added++;
@@ -152,7 +159,14 @@ export function handleSummary(data) {
   const widths = rows[0].map((_, i) => Math.max(...rows.map((r) => r[i].length)));
   const lines = rows.map((r) => r.map((c, i) => (i < 2 ? c.padEnd(widths[i]) : c.padStart(widths[i]))).join("  "));
   lines.unshift(`mode: ${mode}`);
+  if (__ENV.APP_IPS && rows.length !== 1 + levels.length * ops.length) {
+    return { stdout: `Incomplete summary for generator ${generator}\n` };
+  }
   const c = m.checks.values;
   lines.push("", `checks: ${c.passes} passed, ${c.fails} failed`);
+  if (__ENV.APP_IPS) {
+    lines.unshift(`generator: ${generator}`);
+    lines.push(`URDR_RESULT generator=${generator} checks: ${c.passes} passed, ${c.fails} failed`);
+  }
   return { stdout: `\n${lines.join("\n")}\n\n` };
 }

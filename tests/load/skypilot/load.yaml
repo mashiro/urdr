@@ -1,0 +1,18 @@
+# Each role gets its own SkyPilot cluster in one common AWS availability zone.
+otelop: {enabled: true, count: 1, type: c7i.xlarge, sample_ratio: 0.01}
+db:  {count: 1, type: c7i.xlarge}
+app: {count: 1, type: c7i.xlarge}
+k6:  {count: 1, type: c7i.xlarge}
+
+# VUS applies to each generator. Total concurrency = k6.count x VUS.
+workload:
+  MODE: cart
+  VUS: "1,8,32"
+  DURATION: "20s"
+  COMMAND_IDS: "0"
+
+resources:
+  disk_size: 50
+  disk_tier: medium
+  use_spot: true
+  autostop: {idle_minutes: 60, wait_for: none, down: true}
