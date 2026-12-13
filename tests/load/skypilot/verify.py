@@ -12,6 +12,26 @@ import plan
 
 
 class Checks(unittest.TestCase):
+    def setUp(self):
+        self.ami = "ami-0123456789abcdef0"
+        self.ssm = Mock()
+        self.ssm.get_parameter.return_value = {"Parameter": {"Value": self.ami}}
+        self.client = self.enterContext(patch("boto3.client", return_value=self.ssm))
+        self.enterContext(patch("sky.clouds.aws.AWS.get_image_size", return_value=8))
+        plan.ubuntu_image.cache_clear()
+        self.addCleanup(plan.ubuntu_image.cache_clear)
+
+    def test_ubuntu_image(self):
+        self.assertEqual(plan.ubuntu_image("eu-west-3"), self.ami)
+        self.client.assert_called_once_with("ssm", region_name="eu-west-3")
+        self.ssm.get_parameter.assert_called_once_with(
+            Name="/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
+        )
+        self.ssm.get_parameter.return_value = {"Parameter": {"Value": "invalid"}}
+        with self.assertRaises(ValueError):
+            plan.ubuntu_image("us-east-2")
+        self.client.assert_called_with("ssm", region_name="us-east-2")
+
     def test_layout(self):
         for counts in [(1, 1, 1), (2, 4, 1), (4, 16, 16)]:
             cfg = copy.deepcopy(plan.CONFIG)
@@ -32,11 +52,14 @@ class Checks(unittest.TestCase):
                 self.assertEqual(res.instance_type, cfg[role]["type"])
                 self.assertEqual(res.zone, "eu-west-3c")
                 self.assertTrue(res.use_spot)
+                self.assertEqual(res.image_id, {"eu-west-3": self.ami})
                 self.assertEqual(
                     res.to_yaml_config()["autostop"],
                     dict(idle_minutes=60, down=True, wait_for="none"),
                 )
                 self.assertEqual(bool(task.secrets), role in ("app", "db"))
+
+        self.ssm.get_parameter.assert_called_once()
 
     def test_telemetry(self):
         cfg = copy.deepcopy(plan.CONFIG)
@@ -177,6 +200,7 @@ class Checks(unittest.TestCase):
             self.assertIn("idle_minutes: 60", payload["task"])
             self.assertIn("wait_for: none", payload["task"])
             self.assertIn("workdir:", payload["task"])
+            self.assertIn(self.ami, payload["task"])
 
     def test_conflicting_identity(self):
         from sky import skypilot_config

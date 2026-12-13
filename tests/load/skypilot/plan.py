@@ -11,8 +11,10 @@ import subprocess
 import sys
 import uuid
 from datetime import datetime, timezone
+from functools import cache
 from pathlib import Path
 
+import boto3
 import load_iam
 import sky
 import yaml
@@ -81,6 +83,18 @@ def cheapest(rates, counts):
     )
 
 
+@cache
+def ubuntu_image(region):
+    """Resolve one Canonical Ubuntu Server 24.04 LTS AMI per region per run."""
+    ssm = boto3.client("ssm", region_name=region)
+    image = ssm.get_parameter(
+        Name="/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
+    )["Parameter"]["Value"]
+    if not re.fullmatch(r"ami-[0-9a-f]{17}", image):
+        raise ValueError(f"Invalid Ubuntu AMI for {region}")
+    return image
+
+
 def task_for(cfg, role, region, zone, ips, password):
     n = cfg["app"]["count"]
     pool = max(8, min(64, 256 // (3 * n)))
@@ -119,6 +133,7 @@ mise exec -- python3 node.py"""
                 cfg["resources"],
                 infra=f"aws/{region}/{zone}",
                 instance_type=cfg[role]["type"],
+                image_id=ubuntu_image(region),
             ),
             "envs": env,
             "secrets": {"PGPASSWORD": password} if role in ("db", "app") else {},
@@ -244,6 +259,7 @@ def main():
             ["git", "describe", "--always", "--dirty"], text=True
         ).strip(),
     )
+    print(region, "Ubuntu Server 24.04 LTS", ubuntu_image(region))
     for r in roles(CONFIG):
         task_for(
             CONFIG,

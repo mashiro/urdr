@@ -24,6 +24,20 @@ and prints the local results directory. Each role receives only its own files.
 The PostgreSQL, otelop and k6 hosts install their tools with mise. The database
 password is generated for each run and passed as a SkyPilot secret.
 
+## Ubuntu image
+
+After selecting the region, the launcher resolves Canonical's current Ubuntu
+Server 24.04 LTS amd64 gp3 AMI once for all roles. The local AWS identity
+needs `ssm:GetParameter` on the public parameter
+`/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id`
+for estimates and launches. The EC2 instance role needs no SSM access.
+If resolution fails, the launcher stops before provisioning.
+
+Ubuntu 24.04 supplies the runtime libraries needed by otelop 3.1.0.
+SkyPilot installs its runtime during provisioning, which may take longer
+than with the prebuilt image. Check the region and AMI ID in `run.log`
+when comparing results across runs. The image can change between runs.
+
 ## AWS instance permissions
 
 The launcher sets `aws.remote_identity` to the `urdr-load-autodown`
