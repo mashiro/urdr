@@ -41,7 +41,24 @@ func writerSetting(name string) (int, error) {
 	return n, nil
 }
 
+// loadDatabases keeps the stores available to the SDK's final status collection.
+type loadDatabases struct {
+	closeEvents func()
+	reports     *pgxpool.Pool
+}
+
+func (db *loadDatabases) close() {
+	if db.reports != nil {
+		db.reports.Close()
+	}
+	if db.closeEvents != nil {
+		db.closeEvents()
+	}
+}
+
 func run(ctx context.Context) (err error) {
+	var db loadDatabases
+	defer db.close()
 	shutdown, err := otel.Start(ctx, otel.WithServiceName("urdr-load"))
 	if err != nil {
 		return err
@@ -52,7 +69,7 @@ func run(ctx context.Context) (err error) {
 		err = errors.Join(err, shutdown(flush))
 	}()
 	if urls := strings.Fields(os.Getenv("LOAD_EVENT_URLS")); len(urls) > 0 {
-		return serveCluster(ctx, urls)
+		return db.serveCluster(ctx, urls)
 	}
 	checkpointWriters, err := writerSetting("CHECKPOINT_WRITERS")
 	if err != nil {
@@ -71,14 +88,13 @@ func run(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
-	reports, err := pgxpool.New(ctx, os.Getenv("REPORT_URL"))
+	db.closeEvents = pool.Close
+	db.reports, err = pgxpool.New(ctx, os.Getenv("REPORT_URL"))
 	if err != nil {
 		return err
 	}
-	defer reports.Close()
 	events := postgres.New(pool, postgres.WithCheckpointWriters(checkpointWriters))
-	app, service, err := newServer(ctx, events, reports, reportWriters,
+	app, service, err := newServer(ctx, events, db.reports, reportWriters,
 		urdr.WithExtensions(otel.New(otel.WithoutSDKSetup())))
 	if err != nil {
 		return err

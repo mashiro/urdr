@@ -98,26 +98,25 @@ func waitForStore(ctx context.Context, url, name string) (*postgres.Store, error
 	}
 }
 
-func serveCluster(ctx context.Context, urls []string) error {
+func (db *loadDatabases) serveCluster(ctx context.Context, urls []string) error {
 	cluster, closeAll, err := openLoadCluster(ctx, os.Getenv("LOAD_DIRECTORY_URL"), urls)
 	if err != nil {
 		return err
 	}
-	defer closeAll()
+	db.closeEvents = closeAll
 	if err := cluster.WaitRebalanced(ctx); err != nil {
 		return err
 	}
-	reports, err := loadPool(ctx, os.Getenv("REPORT_URL"), "reports")
+	db.reports, err = loadPool(ctx, os.Getenv("REPORT_URL"), "reports")
 	if err != nil {
 		return err
 	}
-	defer reports.Close()
 	var opts []urdr.Option
 	if telemetryEnabled() {
 		opts = append(opts, urdr.WithExtensions(otel.New(otel.WithoutSDKSetup(),
 			otel.WithTracerProvider(otelapi.GetTracerProvider()), otel.WithMeterProvider(otelapi.GetMeterProvider()))))
 	}
-	app, handler, err := bindServer(ctx, urdr.NewCluster(cluster, opts...), reports, 0)
+	app, handler, err := bindServer(ctx, urdr.NewCluster(cluster, opts...), db.reports, 0)
 	if err != nil {
 		return err
 	}

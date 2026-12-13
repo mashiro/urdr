@@ -1,7 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -76,5 +81,49 @@ func TestClusterTelemetry(t *testing.T) {
 	defer pool.Close()
 	if pool.Config().ConnConfig.Tracer != nil {
 		t.Fatal("disabled tracing still installed")
+	}
+}
+
+// TestClusterMetricShutdown cancels serving after the first status export.
+// The SDK collects database-backed gauges once more during shutdown.
+func TestClusterMetricShutdown(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	var final atomic.Bool
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		if bytes.Contains(body, []byte("urdr.lag.events")) {
+			if ctx.Err() != nil {
+				final.Store(true)
+			}
+			cancel()
+		}
+	}))
+	defer receiver.Close()
+	defer otel.SetMeterProvider(otel.GetMeterProvider())
+	defer otel.SetTextMapPropagator(otel.GetTextMapPropagator())
+	db := func() string { return postgrestest.Pool(t).Config().ConnString() }
+	t.Setenv("LOAD_DIRECTORY_URL", db())
+	t.Setenv("LOAD_EVENT_URLS", db())
+	t.Setenv("REPORT_URL", db())
+	t.Setenv("ADDR", "127.0.0.1:0")
+	t.Setenv("OTEL_SDK_DISABLED", "false")
+	t.Setenv("OTEL_TRACES_EXPORTER", "none")
+	t.Setenv("OTEL_LOGS_EXPORTER", "none")
+	t.Setenv("OTEL_METRICS_EXPORTER", "otlp")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", "http/protobuf")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", receiver.URL+"/v1/metrics")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_COMPRESSION", "none")
+	t.Setenv("OTEL_METRIC_EXPORT_INTERVAL", "500")
+	if err := run(ctx); err != nil {
+		t.Fatalf("shutdown: %+v", err)
+	}
+	if !final.Load() {
+		t.Fatal("missing final reactor status metrics")
 	}
 }
