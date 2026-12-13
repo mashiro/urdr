@@ -99,6 +99,8 @@ def task_for(cfg, role, region, zone, ips, password):
     n = cfg["app"]["count"]
     pool = max(8, min(64, 256 // (3 * n)))
     env = {"LOAD_ROLE": role}
+    if cfg["otelop"]["enabled"]:
+        env["HOST_OTLP"] = "self" if role == "otelop" else f"{ips['otelop'][0]}:4317"
     if role == "db":
         env["MAX_CONNECTIONS"] = str(max(300, 32 + n * (3 * pool + 4)))
     elif role == "app":
@@ -107,7 +109,7 @@ def task_for(cfg, role, region, zone, ips, password):
         if cfg["otelop"]["enabled"]:
             env.update(
                 OTEL_SDK_DISABLED="false",
-                OTEL_EXPORTER_OTLP_ENDPOINT=f"http://{ips['otelop'][0]}:4317",
+                OTEL_EXPORTER_OTLP_ENDPOINT=f"http://{env['HOST_OTLP']}",
                 OTEL_EXPORTER_OTLP_PROTOCOL="grpc",
                 OTEL_TRACES_SAMPLER="parentbased_traceidratio",
                 OTEL_TRACES_SAMPLER_ARG=str(cfg["otelop"]["sample_ratio"]),

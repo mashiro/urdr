@@ -1,19 +1,19 @@
-"""Run one role on a fresh Linux node and sample host CPU until it exits."""
+"""Keep a host Collector alongside each workload until the workload finishes."""
 
 import os
 import socket
 import subprocess
 import time
+from contextlib import ExitStack
 from pathlib import Path
-from urllib.parse import urlparse
 
 
 def wait_receiver(endpoint):
-    url = urlparse(endpoint)
+    host, port = endpoint.split(":")
     deadline = time.monotonic() + 300
     while True:
         try:
-            socket.create_connection((url.hostname, url.port), timeout=2).close()
+            socket.create_connection((host, int(port)), timeout=2).close()
             return
         except OSError:
             if time.monotonic() >= deadline:
@@ -21,39 +21,62 @@ def wait_receiver(endpoint):
             time.sleep(1)
 
 
-def cpu():
-    # Exclude guest times already included in user and nice.
-    with open("/proc/stat") as stats:
-        ticks = list(map(int, stats.readline().split()[1:9]))
-    return sum(ticks), ticks[3] + ticks[4]
+def start_collector(role):
+    endpoint = os.getenv("HOST_OTLP")
+    if not endpoint:
+        return None
+    if endpoint == "self":
+        endpoint = os.environ["SKYPILOT_NODE_IPS"].split()[0] + ":4317"
+    wait_receiver(endpoint)
+    host = f"{role}-{os.environ['SKYPILOT_NODE_RANK']}"
+    env = {
+        "HOME": os.environ["HOME"],
+        "PATH": os.environ["PATH"],
+        "HOST_OTLP": endpoint,
+        "OTEL_RESOURCE_ATTRIBUTES": f"service.name=urdr-host,service.instance.id={host},host.name={host},urdr.load.role={role}",
+    }
+    subprocess.run(["bash", "collector.sh"], env=env, check=True)
+    return subprocess.Popen(["./otelcol", "--config=collector.yaml"], env=env)
+
+
+def stop(child):
+    if child.poll() is None:
+        child.terminate()
+        try:
+            child.wait(timeout=40)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+            raise
+    if child.returncode:
+        raise subprocess.CalledProcessError(child.returncode, child.args)
 
 
 def supervise(role, output):
     output.mkdir(mode=0o700)
-    if role == "app" and os.getenv("OTEL_SDK_DISABLED") == "false":
-        wait_receiver(os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"])
-    with (output / "cpu.csv").open("w", buffering=1) as log:
-        print("unix_seconds,busy_percent", file=log)
-        total, idle = cpu()
-        child = subprocess.Popen(["bash", "run.sh"])
-        while True:
-            try:
-                code = child.wait(timeout=1)
-                break
-            except subprocess.TimeoutExpired:
-                current, resting = cpu()
-                if current > total:
-                    busy = 100 * (1 - (resting - idle) / (current - total))
-                    print(f"{time.time():.3f},{busy:.2f}", file=log)
-                total, idle = current, resting
-            if (output / "stop").exists():
-                child.terminate()
-                code = child.wait(timeout=40)
-                break
-    if code:
-        raise SystemExit(code)
+    with ExitStack() as stack:
+        # Stop each host Collector before its OTLP receiver. On workload
+        # nodes, keep the Collector running until the workload has exited.
+        if role == "otelop":
+            child = subprocess.Popen(["bash", "run.sh"])
+            stack.callback(stop, child)
+        collector = start_collector(role)
+        if collector:
+            stack.callback(stop, collector)
+        if role != "otelop":
+            child = subprocess.Popen(["bash", "run.sh"])
+            stack.callback(stop, child)
+        while child.poll() is None and not (output / "stop").exists():
+            if collector and collector.poll() is not None:
+                raise RuntimeError("Host Collector exited early")
+            time.sleep(0.5)
     (output / "done").touch()
 
 
 if __name__ == "__main__":
-    supervise(os.environ["LOAD_ROLE"], Path.home() / "urdr-results")
+    results = Path.home() / "urdr-results"
+    try:
+        supervise(os.environ["LOAD_ROLE"], results)
+    except Exception:
+        (results / "failed").touch()
+        raise

@@ -19,6 +19,7 @@ if [[ "$SKYPILOT_NODE_RANK" == 0 ]]; then
 fi
 createdb events
 echo "PostgreSQL ready on $host"
+trap 'exit 0' TERM
 while pg_ctl status >/dev/null; do sleep 3; done
 tail -100 "$tmp/postgres.log" >&2
 exit 1

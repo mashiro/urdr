@@ -84,8 +84,9 @@ the clusters can communicate. The task requests no public service
 ports. PostgreSQL uses password authentication on the private subnet.
 Use disposable test data only.
 
-After k6 exits, the launcher drains each app's OTel SDK, stops otelop,
-and downloads results via SkyPilot SSH and rsync. It requests deletion of
+After k6 exits, the launcher drains the apps and their Collectors, stops
+PostgreSQL and its Collectors, then stops the otelop host's Collector before
+closing DuckDB. It downloads results via SkyPilot SSH and rsync. It requests deletion of
 every cluster even if provisioning, the workload or collection fails.
 Each cluster also has its own 60-minute deletion timer that starts
 after provisioning and file sync, before installing the role's tools.
@@ -96,25 +97,33 @@ names in the log and use `sky down` for any remaining clusters.
 ## Telemetry and results
 
 Apps wait for the private OTLP gRPC listener on port 4317. The otelop UI
-and OTLP HTTP listener bind to loopback. The default trace sample ratio
-is 1% and metrics are exported every five seconds. To measure overhead,
+and OTLP HTTP listener bind to loopback. Apps sample 1% of traces by default
+and export application metrics every five seconds. To measure overhead,
 repeat the same workload with `otelop.enabled` set to `false`. This also
-removes the otelop host from the estimate and launch.
+removes the otelop host from the estimate and launch and skips all Collectors.
+
+With telemetry enabled, every node runs the core OpenTelemetry Collector,
+including the k6 and otelop hosts. [collector.sh](collector.sh) verifies the
+Linux amd64 release checksum. [collector.yaml](collector.yaml) samples CPU
+(including I/O wait), memory, disk I/O, filesystem usage, network traffic and
+load averages every second. The Collectors send metrics directly to otelop.
+Filter by service `urdr-host` and `service.instance.id` (e.g. `db-0`).
+These measurements cover the whole host, including the Collector itself.
 
 Each run gets a private directory under
 `${XDG_DATA_HOME:-$HOME/.local/share}/urdr/load-tests/` outside the checkout.
 
 - `load.yaml` and `run.log` record the scenario, placement, estimate and k6 output.
-- `<role>-<rank>/cpu.csv` records host CPU busy percentage every second,
-  excluding idle and I/O wait. Align Unix timestamps with each generator's
-  `k6-<rank>/start.txt`, written just before k6 starts.
+- `k6-<rank>/start.txt` records Unix time just before each generator starts.
 - `otelop-0/otelop.duckdb` contains sampled spans and metrics. Filter on
   service `urdr-load`, instance `app-<rank>` and the `urdr.load.database`
   attribute (`event-0000`, `directory`, `reports`, etc.). Compare pool wait
   metrics with request latency and CPU during the same VU stage.
 
 When the DuckDB CLI is installed, the launcher checks for spans and metric
-series after teardown. A very short run may produce no sampled traces.
+series after teardown. It checks all six host metric groups per node for
+samples near both ends of the workload (within three seconds) and coverage
+of at least 90% of its seconds. A very short run may produce no sampled traces.
 Inspect the archive read-only, or give otelop a copy so its retention
 policy cannot prune the original.
 

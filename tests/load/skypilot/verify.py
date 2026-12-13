@@ -37,6 +37,7 @@ class Checks(unittest.TestCase):
             cfg = copy.deepcopy(plan.CONFIG)
             for role, count in zip(("k6", "app", "db"), counts):
                 cfg[role]["count"] = count
+            cfg["otelop"]["enabled"] = True
             plan.validate(cfg)
             for role in plan.ROLES:
                 task = plan.task_for(
@@ -46,6 +47,10 @@ class Checks(unittest.TestCase):
                     "eu-west-3c",
                     {"db": ["10.0.0.1"], "app": ["10.0.0.2"], "otelop": ["10.0.0.3"]},
                     "secret",
+                )
+                self.assertEqual(
+                    task.envs["HOST_OTLP"],
+                    "self" if role == "otelop" else "10.0.0.3:4317",
                 )
                 res = next(iter(task.resources))
                 self.assertEqual(task.num_nodes, cfg[role]["count"])
@@ -80,6 +85,7 @@ class Checks(unittest.TestCase):
         self.assertNotIn("otelop", plan.roles(cfg))
         self.assertEqual(app()["OTEL_SDK_DISABLED"], "true")
         self.assertNotIn("OTEL_EXPORTER_OTLP_ENDPOINT", app())
+        self.assertNotIn("HOST_OTLP", app())
         cfg["otelop"]["sample_ratio"] = 1.5
         with self.assertRaises(ValueError):
             plan.validate(cfg)
@@ -90,16 +96,55 @@ class Checks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, contextlib.chdir(root):
             output = Path(root) / "urdr-results"
             Path("run.sh").write_text("""
-                trap 'echo flushed > urdr-results/flush; exit 0' TERM
+                trap 'test -e urdr-results/drained || exit 1; echo flushed > urdr-results/flush; exit 0' TERM
+                sleep 0.2
                 touch urdr-results/stop
                 for i in {1..50}; do sleep 0.1; done
                 exit 1
             """)
-            with patch.object(node, "cpu", side_effect=[(100, 50), (200, 70)]):
+            Path("collector.sh").write_text("exit 0")
+            Path("otelcol").write_text("""#!/usr/bin/env bash
+                trap 'touch urdr-results/drained; exit 0' TERM
+                echo "$OTEL_RESOURCE_ATTRIBUTES" > urdr-results/identity
+                for i in {1..50}; do sleep 0.1; done
+                exit 1
+            """)
+            Path("otelcol").chmod(0o700)
+            with (
+                patch.object(node, "wait_receiver"),
+                patch.dict(
+                    "os.environ",
+                    HOST_OTLP="self",
+                    SKYPILOT_NODE_RANK="0",
+                    SKYPILOT_NODE_IPS="10.0.0.1",
+                ),
+            ):
                 node.supervise("otelop", output)
             self.assertTrue((output / "done").exists())
             self.assertTrue((output / "flush").exists())
-            self.assertIn(",80.00", (output / "cpu.csv").read_text())
+            self.assertTrue((output / "drained").exists())
+            self.assertIn(
+                "service.instance.id=otelop-0", (output / "identity").read_text()
+            )
+            self.assertFalse((output / "cpu.csv").exists())
+
+    def test_host_samples(self):
+        from check_results import HOST_METRICS, verify_hosts
+
+        counts = {"app": 2, "k6": 1}
+        rows = [
+            (host, name, 100, 119, 20)
+            for host in ("app-0", "app-1", "k6-0")
+            for name in HOST_METRICS
+        ]
+        verify_hosts(rows, counts, 100, 120)
+        for incomplete in (
+            rows[1:],
+            rows[:-1],
+            [(*rows[0][:2], 100, 105, 6), *rows[1:]],
+        ):
+            with self.assertRaises(ValueError):
+                verify_hosts(incomplete, counts, 100, 120)
 
     def test_capture(self):
         from capture import collect
@@ -117,10 +162,12 @@ class Checks(unittest.TestCase):
                 def copy_files(*, source, target, up, **kwargs):
                     self.assertFalse(up)
                     self.assertEqual(source, "urdr-results/")
-                    self.assertEqual(calls, ["app", "app", "otelop"])
+                    self.assertEqual(calls, ["app", "app", "db", "otelop"])
                     dest = Path(target)
-                    (dest / "cpu.csv").write_text("unix_seconds,busy_percent\n1,10\n")
-                    if role == "otelop":
+                    if role == "k6":
+                        (dest / "start.txt").write_text("100")
+                    else:
+                        self.assertEqual(role, "otelop")
                         (dest / "otelop.duckdb").write_bytes(b"database")
                         if failure == "wal":
                             (dest / "otelop.duckdb.wal").touch()
@@ -140,7 +187,7 @@ class Checks(unittest.TestCase):
             ):
                 if failure == "none":
                     collect(handles)
-                    self.assertEqual(len(list(Path(root).glob("*/cpu.csv"))), 5)
+                    self.assertTrue((Path(root) / "k6-0/start.txt").exists())
                 else:
                     with self.assertRaisesRegex(RuntimeError, "Incomplete capture"):
                         collect(handles)
@@ -415,7 +462,7 @@ class Checks(unittest.TestCase):
         self.assertIn("URDR_RESULT generator=1 checks: 4 passed, 0 failed", out)
 
     def test_files(self):
-        for f in Path(".").glob("*/*.sh"):
+        for f in [Path("collector.sh"), *Path(".").glob("*/*.sh")]:
             subprocess.run(["shellcheck", str(f)], check=True)
         subprocess.run(
             ["node", "--input-type=module", "--check"],

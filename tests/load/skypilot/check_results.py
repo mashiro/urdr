@@ -1,5 +1,6 @@
 """Reject partial or failed generator reports, including log truncation."""
 
+import csv
 import re
 import shutil
 import subprocess
@@ -18,6 +19,60 @@ def check(text, count):
     if any(int(passed) < 1 or int(failed) for _, passed, failed in results):
         raise ValueError("Unsuccessful checks")
     return sum(int(passed) for _, passed, _ in results)
+
+
+HOST_METRICS = (
+    "system.cpu.utilization",
+    "system.memory.usage",
+    "system.disk.io",
+    "system.filesystem.usage",
+    "system.network.io",
+    "system.cpu.load_average.1m",
+)
+
+
+def verify_hosts(rows, counts, start, end):
+    missing = {
+        (f"{role}-{rank}", metric)
+        for role, count in counts.items()
+        for rank in range(count)
+        for metric in HOST_METRICS
+    }
+    for host, metric, first, last, samples in rows:
+        if (
+            float(first) <= start + 3
+            and float(last) >= end - 3
+            and int(samples) >= max(1, (end - start) * 0.9)
+        ):
+            missing.discard((host, metric))
+    if missing:
+        raise ValueError(f"Missing or incomplete host metrics: {sorted(missing)}")
+
+
+def check_hosts(db, config):
+    counts = {role: config[role]["count"] for role in ("app", "db", "otelop", "k6")}
+    start = max(
+        float((db.parent.parent / f"k6-{i}" / "start.txt").read_text())
+        for i in range(counts["k6"])
+    )
+    load = config["workload"]
+    duration = int(load["DURATION"][:-1]) * (
+        60 if load["DURATION"].endswith("m") else 1
+    )
+    end = start + (duration + 5) * len(load["VUS"].split(",")) - 5
+    sql = f"""
+        SELECT r.attributes->>'service.instance.id' AS host, s.metric_name,
+               min(epoch(p.ts)),max(epoch(p.ts)),count(distinct floor(epoch(p.ts)))
+        FROM metric_points p JOIN metric_series s USING(series_key)
+        JOIN resources r ON r.resource_hash=s.resource_hash
+        WHERE r.service_name='urdr-host' AND epoch(p.ts) BETWEEN {start} AND {end}
+        GROUP BY ALL
+    """
+    rows = subprocess.check_output(
+        ["duckdb", "-readonly", "-csv", "-noheader", str(db), "-c", sql], text=True
+    )
+    verify_hosts(csv.reader(rows.splitlines()), counts, start, end)
+    print("Verified host metrics on", sum(counts.values()), "nodes")
 
 
 def check_snapshot(db):
@@ -43,6 +98,7 @@ if __name__ == "__main__":
     config = yaml.safe_load((root / "load.yaml").read_text())
     if config["otelop"]["enabled"]:
         if shutil.which("duckdb"):
+            check_hosts(root / "otelop-0/otelop.duckdb", config)
             spans, series = check_snapshot(root / "otelop-0/otelop.duckdb")
             print(spans, "urdr-load spans,", series, "metric series")
         else:

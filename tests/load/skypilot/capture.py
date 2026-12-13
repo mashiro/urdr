@@ -7,7 +7,7 @@ from pathlib import Path
 
 def drain(runner):
     command = """cd "$HOME/urdr-results" && touch stop &&
-        timeout 45 bash -c 'until test -f done; do sleep 1; done'"""
+        timeout 45 bash -c 'until test -f done; do test ! -f failed || exit 1; sleep 1; done'"""
     if runner.run(command, stream_logs=False, timeout=55) != 0:
         raise RuntimeError("Remote process did not shut down cleanly")
 
@@ -21,8 +21,8 @@ def download(runner, dest):
         stream_logs=False,
         timeout=180,
     )
-    if not (dest / "cpu.csv").is_file():
-        raise RuntimeError(f"Missing CPU samples in {dest}")
+    if dest.name.startswith("k6-") and not (dest / "start.txt").is_file():
+        raise RuntimeError(f"Missing k6 start time in {dest}")
 
 
 def collect(handles):
@@ -34,7 +34,7 @@ def collect(handles):
     errors = []
     unsafe = set()
     with ThreadPoolExecutor(max_workers=32) as pool:
-        for role in ("app", "otelop"):
+        for role in ("app", "db", "otelop"):
             jobs = [pool.submit(drain, r) for r in nodes.get(role, [])]
             for i, job in enumerate(jobs):
                 if job.exception():
@@ -44,6 +44,7 @@ def collect(handles):
         jobs = {
             pool.submit(download, r, root / f"{role}-{i}"): f"{role}-{i}"
             for role, runners in nodes.items()
+            if role in ("k6", "otelop")
             for i, r in enumerate(runners)
             if (role, i) not in unsafe
         }
