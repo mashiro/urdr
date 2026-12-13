@@ -251,6 +251,10 @@ and oversized tails can require multiple pages of 256. A hot stream
 remains serialized at one owner. Adding a server increases the number
 of pools on every member and cannot split that stream.
 
+See [the independent server scaling experiment](CLUSTER_SCALING.md)
+for one, two and four event databases at fixed per-member and fixed
+total resource limits.
+
 ## Recovery results
 
 On 2026-12-13 both retirement runs completed on Docker Desktop arm64
