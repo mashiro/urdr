@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+#MISE description="Estimate a distributed AWS Spot load test. Only --launch provisions instances."
+#USAGE arg "[action]" help="--verify, --build or --launch"
+set -euo pipefail
+cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+dir=tests/load/skypilot
+python=${SKY_PYTHON:-}
+if [[ -z $python ]]; then
+    python=$(head -n1 "$(command -v sky)" | cut -c3-)
+    if [[ ! -x $python ]]; then python=python3; fi
+fi
+case ${1:-} in
+    "") cd "$dir"; exec "$python" -B plan.py ;;
+    --verify) cd "$dir"; exec "$python" -B verify.py ;;
+    --build|--launch) ;;
+    *) echo 'Expected --verify, --build or --launch' >&2; exit 2 ;;
+esac
+export LOAD_BUNDLE
+LOAD_BUNDLE=$(mktemp -d)
+trap 'rm -rf "$LOAD_BUNDLE"' EXIT
+mkdir "$LOAD_BUNDLE"/{app,db,k6}
+cp "$dir"/app/run.sh "$LOAD_BUNDLE/app/"
+cp "$dir"/db/{run.sh,mise.toml} "$LOAD_BUNDLE/db/"
+cp "$dir"/k6/{run.sh,mise.toml,ready.py} tests/load/cart.js "$LOAD_BUNDLE/k6/"
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o "$LOAD_BUNDLE/app/load" ./tests/load
+cd "$dir"
+if [[ $1 == --build ]]; then
+    file "$LOAD_BUNDLE/app/load"
+    "$python" -B plan.py
+    exit
+fi
+mkdir -p results
+log="results/$(date -u +%Y%m%dT%H%M%SZ)-$$.log"
+"$python" -Bu plan.py --launch 2>&1 | tee "$log"
+"$python" -B check_results.py "$log"

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/exaring/otelpgx"
@@ -39,6 +40,9 @@ func writerSetting(name string) (int, error) {
 }
 
 func run(ctx context.Context) error {
+	if urls := strings.Fields(os.Getenv("LOAD_EVENT_URLS")); len(urls) > 0 {
+		return serveCluster(ctx, urls)
+	}
 	checkpointWriters, err := writerSetting("CHECKPOINT_WRITERS")
 	if err != nil {
 		return err
