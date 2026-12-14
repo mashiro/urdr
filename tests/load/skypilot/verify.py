@@ -27,8 +27,9 @@ class Checks(unittest.TestCase):
                     plan.check_identities()
 
     def test_job_status(self):
-        running = subprocess.CalledProcessError(101, "sky")
-        with patch.object(plan, "sky", side_effect=[running, "Job 7: SUCCEEDED"]) as sky:
+        running = '{"cluster":[{"job_id":7,"status":"RUNNING"}]}'
+        succeeded = running.replace("RUNNING", "SUCCEEDED")
+        with patch.object(plan, "sky", side_effect=[running, succeeded]) as sky:
             with patch("plan.time.sleep"):
                 plan.wait_for_job("cluster", "7", 60)
             self.assertEqual(sky.call_count, 2)
@@ -216,13 +217,10 @@ echo "${K6_OTEL_GRPC_EXPORTER_ENDPOINT:-} ${K6_OTEL_GRPC_EXPORTER_INSECURE:-} ${
     def test_results(self):
         from check_results import check
 
-        line = "URDR_RESULT generator=0 checks: 5 passed, 0 failed"
-        self.assertEqual(check(line + "\n" + line.replace("=0", "=1"), 2), 10)
-        for bad in [
-            line,
-            line + line,
-            line + line.replace("=0", "=1").replace("0 failed", "1 failed"),
-        ]:
+        one = dict(generator=0, start="100.123", passed=5, failed=0, summary="table")
+        two = dict(one, generator=1)
+        self.assertEqual(check([one, two], 2), 10)
+        for bad in ([one], [one, one], [one, dict(two, failed=1)], [one, dict(two, start="")]):
             with self.assertRaises(ValueError):
                 check(bad, 2)
 
@@ -260,7 +258,7 @@ echo "${K6_OTEL_GRPC_EXPORTER_ENDPOINT:-} ${K6_OTEL_GRPC_EXPORTER_INSECURE:-} ${
             .replace("export ", "")
         )
         js = (
-            """const __ENV={APP_IPS:"10.0.0.1 10.0.0.2",GENERATOR:"1",VUS:"1"};
+            """const __ENV={APP_IPS:"10.0.0.1 10.0.0.2",GENERATOR:"1",VUS:"1",URDR_SUMMARY:"summary.json",URDR_START:"100.123"};
         """
             + source
             + """
@@ -270,11 +268,13 @@ echo "${K6_OTEL_GRPC_EXPORTER_ENDPOINT:-} ${K6_OTEL_GRPC_EXPORTER_INSECURE:-} ${
             metrics["http_req_duration{scenario:vus_1,op:"+op+"}"]={values:{count:1,med:1,"p(95)":2,"p(99)":3}};
             metrics["checks{scenario:vus_1,check:"+op+"}"]={values:{fails:0}};
         }
-        console.log(handleSummary({metrics}).stdout);
+        const result=JSON.parse(handleSummary({metrics})["summary.json"]);
+        if (result.start !== "100.123" || result.generator !== 1 || result.passed !== 4 || result.failed !== 0) throw Error("bad summary");
+        console.log(result.summary);
         """
         )
         out = subprocess.check_output(["node"], input=js, text=True)
-        self.assertIn("URDR_RESULT generator=1 checks: 4 passed, 0 failed", out)
+        self.assertIn("checks: 4 passed, 0 failed", out)
 
     def test_files(self):
         for f in [Path("collector.sh"), *Path(".").glob("*/*.sh")]:

@@ -53,9 +53,11 @@ def stop(child):
 
 
 def supervise(role, output):
-    if os.environ["SKYPILOT_NODE_RANK"] == "0":
-        print("URDR_IPS", *os.environ["SKYPILOT_NODE_IPS"].split(), flush=True)
     output.mkdir(mode=0o700)
+    if role != "k6":
+        # Preserve the original job's rank order even if exec runs elsewhere.
+        ips = " ".join(os.environ["SKYPILOT_NODE_IPS"].split())
+        (output / "ips.txt").write_text(f"URDR_IPS {ips}\n")
     with ExitStack() as stack:
         # Stop each host Collector before its OTLP receiver. On workload
         # nodes, keep the Collector running until the workload has exited.
@@ -72,10 +74,6 @@ def supervise(role, output):
             if collector and collector.poll() is not None:
                 raise RuntimeError("Host Collector exited early")
             time.sleep(0.5)
-    if role == "k6":
-        # Keep the start time beside the final summary for bounded log reads.
-        start = (output / "start.txt").read_text().strip()
-        print("URDR_START", os.environ["SKYPILOT_NODE_RANK"], start, flush=True)
     (output / "done").touch()
 
 

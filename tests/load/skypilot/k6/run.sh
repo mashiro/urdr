@@ -10,6 +10,7 @@ if [[ -n ${HOST_OTLP:-} ]]; then
     output=(--out opentelemetry --tag "generator=$GENERATOR")
 fi
 python3 ready.py
-date +%s.%N > "$HOME/urdr-results/start.txt"
+start=$(date +%s.%N)
 exec k6 run -q "${output[@]}" -e "GENERATOR=$GENERATOR" -e "APP_IPS=$APP_IPS" \
+    -e "URDR_SUMMARY=$HOME/urdr-results/summary.json" -e "URDR_START=$start" \
     -e "MODE=$MODE" -e "VUS=$VUS" -e "DURATION=$DURATION" -e "COMMAND_IDS=$COMMAND_IDS" cart.js

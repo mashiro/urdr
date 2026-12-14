@@ -65,7 +65,7 @@ or unavailable quote stops the run. It does not search all common zones for a gl
 Every task requires Spot. After each launch, `sky status -o json` must
 report the expected workspace, region, machine type, node count, Spot
 market and 60-minute autodown. SkyPilot's status omits the actual zone.
-The run log records requested placement. A capacity failure
+The run record includes requested placement. A capacity failure
 ends the run. Replan before retrying.
 
 The estimate multiplies each one-node CLI quote (rounded to cents per
@@ -76,9 +76,10 @@ are counted for every VU stage, five seconds of grace per stage and
 8–18 minutes of setup and cleanup. Taxes and transfers are excluded.
 The range is not a spending limit.
 
-The launcher reads a bounded tail of each service job log for private
-addresses. It waits for k6 via `sky logs --status`, then reads the tail
-for final summaries and start times. Missing records fail the run.
+The launcher uses `sky queue -o json` to track each submitted job by ID.
+It uses `sky exec` to read the service jobs’ private IP lists in their
+original rank order and each generator’s JSON summary after completion.
+Missing records fail the run. No job log download or parsing is needed.
 After k6 finishes, `sky exec` signals every app node, then PostgreSQL,
 then otelop. The launcher waits for each original job and checks its exit
 status. Collectors drain before the receiver closes DuckDB. A separate
@@ -87,15 +88,14 @@ numbered AES-GCM authenticated frames encoded in Base64. A fresh secret
 key is passed by name. An authenticated end record detects truncation.
 The launcher publishes the snapshot only after verification. Treat missing,
 duplicated or corrupted output as a failed capture. SkyPilot log retention
-and throughput can limit large transfers. No arbitrary files are retrieved
-by `sky logs`.
+and throughput can limit large transfers.
 
 Even after a partial launch or failed capture the launcher attempts
 `sky down -y` for every attempted name in reverse order and checks
 `sky status --refresh -o json`. Each cluster also requests deletion
 60 minutes after provisioning and file sync, before installing role tools.
 An interruption can leave a pending request or resources without a timer.
-After disconnects or errors, check the exact names in `run.log` and repeat
+After disconnects or errors, check the planned names in `run.json` and repeat
 `sky down -y NAME` for remaining clusters. An empty SkyPilot listing alone
 cannot prove provider-side cleanup. Escalate unresolved costs or resources
 to the account administrator.
@@ -125,8 +125,11 @@ These measurements cover the whole host, including the Collector itself.
 Each run gets a private directory under
 `${XDG_DATA_HOME:-$HOME/.local/share}/urdr/load-tests/` outside the checkout.
 
-- `load.yaml`, `revision.txt` and `run.log` record the scenario, source revision, placement, estimate and k6 output.
-- `k6-<rank>/start.txt` records Unix time just before each generator starts.
+- `load.yaml` and `revision.txt` record the scenario and source revision.
+- `run.json` records the requested placement, workspace, planned cluster
+  names and estimated cost before the first launch.
+- `k6-<rank>/summary.json` records the Unix start time, check counts and
+  per-operation summary in both telemetry modes.
 - `otelop-0/otelop.duckdb` contains sampled spans and metrics. Filter on
   service `urdr-load`, instance `app-<rank>` and the `urdr.load.database`
   attribute (`event-0000`, `directory`, `reports`, etc.). Compare pool wait

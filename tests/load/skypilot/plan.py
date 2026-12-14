@@ -205,8 +205,7 @@ def estimate(cfg):
         print(infra, count, "x", kind, price, "USD/h each")
         total += price * count
     print(cfg["workload"], "per generator")
-    print_estimate(cfg, sum(counts.values()), total)
-    return infra
+    return infra, print_estimate(cfg, sum(counts.values()), total)
 
 
 def check_cluster(name, task, workspace):
@@ -232,60 +231,61 @@ def check_cluster(name, task, workspace):
         raise RuntimeError(f"{name}: unexpected placement, Spot status or autodown")
 
 
-def private_ips(name, job, count):
-    deadline = time.monotonic() + 360
-    while True:
-        text = sky("logs", "--no-follow", "--tail", "128", name, job)
-        rows = re.findall(r"URDR_IPS ([^\r\n]+)", text)
-        if rows:
-            hosts = rows[0].split()
-            private = [
-                ipaddress.ip_network(cidr)
-                for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
-            ]
-            if (
-                len(rows) != 1
-                or len(hosts) != count
-                or len(set(hosts)) != count
-                or any(not any(ipaddress.IPv4Address(h) in net for net in private)
-                       for h in hosts)
-            ):
-                raise RuntimeError(f"{name}: invalid private IPs")
-            return hosts
-        if time.monotonic() >= deadline:
-            raise RuntimeError(f"{name}: missing private IPs")
-        time.sleep(3)
+def private_ips(name, count):
+    command = """cd "$HOME" &&
+        timeout 360 bash -c 'until test -s urdr-results/ips.txt; do sleep 1; done' &&
+        cat urdr-results/ips.txt"""
+    text = sky("exec", name, command, timeout=420)
+    rows = re.findall(r"URDR_IPS ([^\r\n]+)", text)
+    hosts = rows[0].split() if len(rows) == 1 else []
+    private = [
+        ipaddress.ip_network(cidr)
+        for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+    ]
+    if (
+        len(hosts) != count
+        or len(set(hosts)) != count
+        or any(not any(ipaddress.IPv4Address(h) in net for net in private)
+               for h in hosts)
+    ):
+        raise RuntimeError(f"{name}: missing or invalid private IPs")
+    return hosts
 
 
 def wait_for_job(name, job, timeout):
     deadline = time.monotonic() + timeout
     while True:
-        try:
-            sky("logs", "--status", name, job, timeout=60)
+        # SkyPilot 0.14.3 can print a progress line before the JSON object.
+        text = sky("queue", "-o", "json", name, timeout=60)
+        start = re.search(r"^\{", text, re.M)
+        if not start:
+            raise RuntimeError(f"{name}: missing job queue")
+        data = json.loads(text[start.start():])
+        matches = [row["status"] for row in data[name] if row["job_id"] == int(job)]
+        if matches == ["SUCCEEDED"]:
             return
-        except subprocess.CalledProcessError as exc:
-            # SkyPilot 0.14.3 returns 101 only for an unfinished job.
-            if exc.returncode != 101:
-                raise
+        if len(matches) != 1 or matches[0] not in ("INIT", "PENDING", "SETTING_UP", "RUNNING"):
+            raise RuntimeError(f"{name}: unexpected job {job} status {matches}")
         if time.monotonic() >= deadline:
             raise TimeoutError(f"{name}: job {job} did not finish")
         time.sleep(2)
 
 
-def generators(name, job, count, levels, root):
+def generators(name, job, count, root):
     wait_for_job(name, job, 3600)
-    # Four operations per VU level plus summary headers and shutdown messages.
-    tail = count * (4 * levels + 32)
-    text = sky("logs", "--no-follow", "--tail", str(tail), name, job)
-    print(text, flush=True)
-    starts = re.findall(r"URDR_START (\d+) (\d+\.\d+)", text)
-    if sorted(int(i) for i, _ in starts) != list(range(count)):
-        raise RuntimeError("Missing or duplicate generator start")
-    for i, start in starts:
-        dest = root / f"k6-{int(i)}"
+    command = """cd "$HOME/urdr-results" && test -f done && test -s summary.json &&
+        printf 'URDR_K6 %s\\n' "$(cat summary.json)" """
+    text = sky("exec", name, "--num-nodes", str(count), command)
+    results = [
+        json.loads(line.partition("URDR_K6 ")[2])
+        for line in text.splitlines() if "URDR_K6 {" in line
+    ]
+    check(results, count)
+    for item in results:
+        dest = root / f"k6-{item['generator']}"
         dest.mkdir()
-        (dest / "start.txt").write_text(start + "\n")
-    check(text, count)
+        (dest / "summary.json").write_text(json.dumps(item) + "\n")
+        print(item["summary"], flush=True)
 
 
 def collect(cfg, jobs, root):
@@ -333,16 +333,18 @@ def cleanup(names):
         raise RuntimeError("Verify cleanup: sky down -y " + " ".join(failed))
 
 
-def run(cfg, infra, workspace, root):
+def run(cfg, infra, workspace, root, cost):
     prefix = "urdr-" + uuid.uuid4().hex[:10]
+    clusters = {role: f"{prefix}-{role}" for role in roles(cfg)}
+    record = dict(infra=infra, workspace=workspace, clusters=list(clusters.values()), estimate=cost)
+    (root / "run.json").write_text(json.dumps(record, indent=2) + "\n")
     password = secrets.token_hex(32)
     ips = {}
     names = []
     jobs = {}
     try:
-        for role in roles(cfg):
+        for role, name in clusters.items():
             task = task_for(cfg, role, infra, ips)
-            name = prefix + "-" + role
             if json.loads(sky("status", "-o", "json", name)) != []:
                 raise RuntimeError(f"Refusing to reuse {name}")
             names.append(name)
@@ -360,10 +362,9 @@ def run(cfg, infra, workspace, root):
             check_cluster(name, task, workspace)
             jobs[role] = name, job
             if role == "k6":
-                levels = len(cfg["workload"]["VUS"].split(","))
-                generators(name, job, task["num_nodes"], levels, root)
+                generators(name, job, task["num_nodes"], root)
             else:
-                ips[role] = private_ips(name, job, task["num_nodes"])
+                ips[role] = private_ips(name, task["num_nodes"])
                 print(name, ips[role], flush=True)
     finally:
         try:
@@ -387,7 +388,7 @@ def main():
             parser.error("Launch with the load-spot mise task")
     server()
     print(datetime.now(timezone.utc).isoformat())
-    infra = estimate(CONFIG)
+    infra, cost = estimate(CONFIG)
     if not args.launch:
         print("Plan only. No resources requested.")
         return
@@ -395,7 +396,7 @@ def main():
     if not workspace:
         raise RuntimeError("SkyPilot could not resolve a writable workspace")
     signal.signal(signal.SIGTERM, signal.default_int_handler)
-    run(CONFIG, infra, workspace, Path(os.environ["LOAD_RESULTS"]))
+    run(CONFIG, infra, workspace, Path(os.environ["LOAD_RESULTS"]), cost)
 
 
 if __name__ == "__main__":

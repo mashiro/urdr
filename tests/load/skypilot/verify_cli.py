@@ -1,6 +1,7 @@
 """Exercise the process boundary without importing or contacting SkyPilot."""
 
 import ast
+import json
 import subprocess
 import sys
 import tempfile
@@ -59,28 +60,30 @@ elif cmd == "launch":
             sys.exit(1)
         (root / name).write_text(json.dumps(task))
         print("Job ID: 7")
-elif cmd == "logs":
-    assert args[-1] == "7"
-    if "--tail" in args:
-        assert int(args[args.index("--tail") + 1]) > 0
-    role = args[-2].split("-")[-1]
-    if "--status" in args:
-        if fail == "status" and role == "k6":
-            sys.exit(100)
-        sys.exit(0)
-    assert "--no-follow" in args and "--tail" in args
-    if role == "k6":
-        if fail != "start":
-            print("URDR_START 0 100.123")
-        if fail == "multi":
-            print("URDR_START 1 100.456")
-            print("URDR_RESULT generator=1 checks: 5 passed, 0 failed")
-        if fail != "logs":
-            print("URDR_RESULT generator=0 checks: 5 passed, 0 failed")
-    else:
-        print("URDR_IPS", {"otelop":"10.0.0.1", "db":"10.0.0.2", "app":"10.0.0.3"}[role])
+elif cmd == "queue":
+    assert "-o" in args and "json" in args
+    name = args[-1]
+    status = "FAILED" if fail == "status" and name.endswith("-k6") else "SUCCEEDED"
+    print("Fetching job queue for:", name)
+    print(json.dumps({name: [dict(job_id=8, status="FAILED"), dict(job_id=7, status=status)]}, indent=2))
 elif cmd == "exec":
-    if "snapshot" in args[-1]:
+    role = args[1].split("-")[-1]
+    if "ips.txt" in args[-1]:
+        print("URDR_IPS", {"otelop":"10.0.0.1", "db":"10.0.0.2", "app":"10.0.0.3"}[role])
+    elif "summary.json" in args[-1]:
+        assert role == "k6"
+        count = 2 if fail == "multi" else 1
+        assert int(args[args.index("--num-nodes")+1]) == count
+        if fail != "missing":
+            for rank in range(count):
+                data = dict(generator=rank, start=["100.123","100.456"][rank],
+                            passed=5, failed=0, summary="k6 table")
+                if fail == "start":
+                    del data["start"]
+                print("(pid=10) URDR_K6", json.dumps(data))
+                if fail == "duplicate-result":
+                    print("URDR_K6", json.dumps(data))
+    elif "snapshot" in args[-1]:
         directory = root / "urdr-results"
         directory.mkdir()
         (directory / "done").touch()
@@ -148,6 +151,7 @@ class CLI(unittest.TestCase):
             self.assertFalse((root / "calls").exists())
             return
         calls = (root / "calls").read_text().splitlines()
+        self.assertFalse(any(c.startswith("logs ") for c in calls))
         started = [c.split()[c.split().index("-c")+1] for c in calls
                    if c.startswith("launch ") and "--dryrun" not in c]
         ended = [c.split()[-1] for c in calls if c.startswith("down ")]
@@ -160,12 +164,16 @@ class CLI(unittest.TestCase):
         if fail in ("remote", "demand", "workspace", "mixed-zone"):
             self.assertFalse(started)
             return
+        record = json.loads((root / "run.json").read_text())
+        self.assertEqual(record["clusters"][:len(started)], started)
+        self.assertGreater(record["estimate"]["low_usd"], 0)
+        self.assertFalse((root / "run.log").exists())
         if fail == "off":
             self.assertEqual([n.split("-")[-1] for n in started], ["db", "app", "k6"])
             self.assertFalse(any("snapshot" in c for c in calls))
             return
         if fail == "multi":
-            self.assertEqual((root / "k6-1/start.txt").read_text().strip(), "100.456")
+            self.assertTrue((root / "k6-1/summary.json").is_file())
         self.assertEqual(len(started), {"app": 3, "fallback": 2, "timer": 1}.get(fail, 4))
         if fail == "timer":
             return
@@ -181,7 +189,7 @@ class CLI(unittest.TestCase):
             self.assertEqual(drained, started[:3][::-1])
             self.assertNotIn("URDR_SNAPSHOT", proc.stdout + proc.stderr)
             self.assertIn("Estimated run:", proc.stdout)
-            self.assertEqual((root / "k6-0/start.txt").read_text().strip(), "100.123")
+            self.assertTrue((root / "k6-0/summary.json").is_file())
 
     def test_lifecycle(self):
         for path in Path(".").glob("*.py"):
@@ -195,7 +203,7 @@ class CLI(unittest.TestCase):
                     self.assertNotIn(module.split(".")[0], {"sky", "boto3", "botocore"})
         for fail in (
             "", "plan", "multi", "off", "start", "fallback", "timer", "linger", "remote", "override", "demand",
-            "mixed-zone", "workspace", "app", "logs", "status",
+            "mixed-zone", "workspace", "app", "missing", "duplicate-result", "status",
             "drain", "wal", "short", "duplicate", "damage", "down",
         ):
             with self.subTest(fail=fail):

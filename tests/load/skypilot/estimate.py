@@ -43,3 +43,9 @@ def print_estimate(cfg, nodes, compute):
         "Excludes tax and transfers. No hard spending cap.",
         flush=True,
     )
+    return {
+        "spot_usd_per_hour": compute,
+        "assumed_disk_and_ip_usd_per_hour": extra,
+        "low_usd": hourly * low / 60,
+        "high_usd": hourly * high / 60,
+    }

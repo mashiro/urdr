@@ -10,6 +10,8 @@
 //
 //	APP_IPS   space-separated private addresses of distributed replicas
 //	GENERATOR unique zero-based k6 node index when APP_IPS is set
+//	URDR_SUMMARY  optional path for a distributed generator's JSON report
+//	URDR_START    Unix seconds just before starting that generator
 //	BASE_URL  the server (http://127.0.0.1:8080)
 //	VUS       the concurrency levels, comma-separated (1,8,32)
 //	DURATION  how long each level runs, in seconds or minutes (20s)
@@ -164,9 +166,11 @@ export function handleSummary(data) {
   }
   const c = m.checks.values;
   lines.push("", `checks: ${c.passes} passed, ${c.fails} failed`);
-  if (__ENV.APP_IPS) {
-    lines.unshift(`generator: ${generator}`);
-    lines.push(`URDR_RESULT generator=${generator} checks: ${c.passes} passed, ${c.fails} failed`);
+  if (__ENV.APP_IPS) lines.unshift(`generator: ${generator}`);
+  const summary = `\n${lines.join("\n")}\n\n`;
+  if (__ENV.URDR_SUMMARY) {
+    const result = { generator, start: __ENV.URDR_START, passed: c.passes, failed: c.fails, summary };
+    return { [__ENV.URDR_SUMMARY]: JSON.stringify(result) };
   }
-  return { stdout: `\n${lines.join("\n")}\n\n` };
+  return { stdout: summary };
 }

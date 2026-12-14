@@ -1,6 +1,7 @@
-"""Reject partial or failed generator reports, including log truncation."""
+"""Validate structured generator reports and the captured telemetry."""
 
 import csv
+import json
 import re
 import shutil
 import subprocess
@@ -10,15 +11,16 @@ from pathlib import Path
 import yaml
 
 
-def check(text, count):
-    results = re.findall(
-        r"URDR_RESULT generator=(\d+) checks: (\d+) passed, (\d+) failed", text
-    )
-    if len(results) != count or {int(i) for i, _, _ in results} != set(range(count)):
+def check(results, count):
+    ranks = [item["generator"] for item in results]
+    if len(results) != count or set(ranks) != set(range(count)):
         raise ValueError("Missing or duplicate generator summary")
-    if any(int(passed) < 1 or int(failed) for _, passed, failed in results):
-        raise ValueError("Unsuccessful checks")
-    return sum(int(passed) for _, passed, _ in results)
+    for item in results:
+        if not re.fullmatch(r"[0-9]+\.[0-9]+", item["start"]):
+            raise ValueError("Missing or invalid generator start")
+        if item["passed"] < 1 or item["failed"] != 0:
+            raise ValueError("Unsuccessful checks")
+    return sum(item["passed"] for item in results)
 
 
 HOST_METRICS = (
@@ -49,12 +51,8 @@ def verify_hosts(rows, counts, start, end):
         raise ValueError(f"Missing or incomplete host metrics: {sorted(missing)}")
 
 
-def check_hosts(db, config):
+def check_hosts(db, config, start):
     counts = {role: config[role]["count"] for role in ("app", "db", "otelop", "k6")}
-    start = max(
-        float((db.parent.parent / f"k6-{i}" / "start.txt").read_text())
-        for i in range(counts["k6"])
-    )
     load = config["workload"]
     duration = int(load["DURATION"][:-1]) * (
         60 if load["DURATION"].endswith("m") else 1
@@ -114,11 +112,18 @@ def check_snapshot(db):
 
 
 if __name__ == "__main__":
-    root = Path(sys.argv[1]).parent
+    root = Path(sys.argv[1])
     config = yaml.safe_load((root / "load.yaml").read_text())
+    count = config["k6"]["count"]
+    results = [
+        json.loads((root / f"k6-{i}" / "summary.json").read_text())
+        for i in range(count)
+    ]
+    print(check(results, count), "checks passed across", count, "generators")
     if config["otelop"]["enabled"]:
         if shutil.which("duckdb"):
-            check_hosts(root / "otelop-0/otelop.duckdb", config)
+            start = max(float(item["start"]) for item in results)
+            check_hosts(root / "otelop-0/otelop.duckdb", config, start)
             check_generators(root / "otelop-0/otelop.duckdb", config["k6"]["count"])
             spans, series = check_snapshot(root / "otelop-0/otelop.duckdb")
             print(spans, "urdr-load spans,", series, "metric series")
@@ -127,10 +132,3 @@ if __name__ == "__main__":
                 "DuckDB CLI unavailable. Snapshot contents are unverified.",
                 file=sys.stderr,
             )
-    count = config["k6"]["count"]
-    print(
-        check(Path(sys.argv[1]).read_text(), count),
-        "checks passed across",
-        count,
-        "generators",
-    )
