@@ -63,7 +63,7 @@ elif cmd == "launch":
 elif cmd == "queue":
     assert "-o" in args and "json" in args
     name = args[-1]
-    status = "FAILED" if fail == "status" and name.endswith("-k6") else "SUCCEEDED"
+    status = "FAILED" if fail in ("status", "partial", "threshold") and name.endswith("-k6") else "SUCCEEDED"
     print("Fetching job queue for:", name)
     print(json.dumps({name: [dict(job_id=8, status="FAILED"), dict(job_id=7, status=status)]}, indent=2))
 elif cmd == "exec":
@@ -72,12 +72,16 @@ elif cmd == "exec":
         print("URDR_IPS", {"otelop":"10.0.0.1", "db":"10.0.0.2", "app":"10.0.0.3"}[role])
     elif "summary.json" in args[-1]:
         assert role == "k6"
-        count = 2 if fail == "multi" else 1
+        if fail in ("status", "partial", "threshold"):
+            assert "-f failed" in args[-1]
+        count = 2 if fail in ("multi", "partial") else 1
         assert int(args[args.index("--num-nodes")+1]) == count
         if fail != "missing":
             for rank in range(count):
-                data = dict(generator=rank, start=["100.123","100.456"][rank],
-                            passed=5, failed=0, summary="k6 table")
+                if fail == "partial" and rank == 1:
+                    continue
+                data = dict(generator=rank, start=["100.123","100.456"][rank], complete=True,
+                            passed=5, failed=int(fail in ("threshold","checks")), summary="k6 table")
                 if fail == "start":
                     del data["start"]
                 print("(pid=10) URDR_K6", json.dumps(data))
@@ -139,7 +143,7 @@ class CLI(unittest.TestCase):
             "import plan; "
             "[plan.CONFIG[r].update(count=1, type='c7i.xlarge') for r in plan.ROLES]; "
             f"plan.CONFIG['otelop']['enabled'] = {fail != 'off'}; "
-            f"plan.CONFIG['k6']['count'] = {2 if fail == 'multi' else 1}; "
+            f"plan.CONFIG['k6']['count'] = {2 if fail in ('multi', 'partial') else 1}; "
             "plan.CONFIG['db']['type'] = 'm7i.xlarge'; plan.main()"
         )]
         if fail != "plan":
@@ -174,6 +178,12 @@ class CLI(unittest.TestCase):
             return
         if fail == "multi":
             self.assertTrue((root / "k6-1/summary.json").is_file())
+        if fail in ("threshold", "status", "partial", "checks"):
+            summary = root / "k6-0/summary.json"
+            self.assertTrue(summary.is_file(), proc.stderr)
+            self.assertEqual(json.loads(summary.read_text())["failed"], int(fail in ("threshold", "checks")))
+            self.assertFalse((root / "k6-1/summary.json").exists())
+            self.assertIn("Unsuccessful checks" if fail == "checks" else "FAILED", proc.stderr)
         self.assertEqual(len(started), {"app": 3, "fallback": 2, "timer": 1}.get(fail, 4))
         if fail == "timer":
             return
@@ -204,6 +214,7 @@ class CLI(unittest.TestCase):
         for fail in (
             "", "plan", "multi", "off", "start", "fallback", "timer", "linger", "remote", "override", "demand",
             "mixed-zone", "workspace", "app", "missing", "duplicate-result", "status",
+            "threshold", "partial", "checks",
             "drain", "wal", "short", "duplicate", "damage", "down",
         ):
             with self.subTest(fail=fail):

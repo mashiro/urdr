@@ -146,7 +146,9 @@ export function handleSummary(data) {
       const tags = `{scenario:vus_${vus},op:${op}}`;
       const d = m[`http_req_duration${tags}`];
       if (!d || d.values.count === 0) continue;
-      const failed = m[`checks{scenario:vus_${vus},check:${op}}`].values.fails;
+      const checks = m[`checks{scenario:vus_${vus},check:${op}}`];
+      if (!checks) continue;
+      const failed = checks.values.fails;
       rows.push([
         String(vus),
         op,
@@ -161,15 +163,14 @@ export function handleSummary(data) {
   const widths = rows[0].map((_, i) => Math.max(...rows.map((r) => r[i].length)));
   const lines = rows.map((r) => r.map((c, i) => (i < 2 ? c.padEnd(widths[i]) : c.padStart(widths[i]))).join("  "));
   lines.unshift(`mode: ${mode}`);
-  if (__ENV.APP_IPS && rows.length !== 1 + levels.length * ops.length) {
-    return { stdout: `Incomplete summary for generator ${generator}\n` };
-  }
-  const c = m.checks.values;
+  const complete = rows.length === 1 + levels.length * ops.length;
+  if (__ENV.APP_IPS && !complete) lines.push(`Incomplete summary for generator ${generator}`);
+  const c = m.checks?.values ?? { passes: 0, fails: 0 };
   lines.push("", `checks: ${c.passes} passed, ${c.fails} failed`);
   if (__ENV.APP_IPS) lines.unshift(`generator: ${generator}`);
   const summary = `\n${lines.join("\n")}\n\n`;
   if (__ENV.URDR_SUMMARY) {
-    const result = { generator, start: __ENV.URDR_START, passed: c.passes, failed: c.fails, summary };
+    const result = { generator, start: __ENV.URDR_START, passed: c.passes, failed: c.fails, complete, summary };
     return { [__ENV.URDR_SUMMARY]: JSON.stringify(result) };
   }
   return { stdout: summary };

@@ -157,12 +157,41 @@ echo "${K6_OTEL_GRPC_EXPORTER_ENDPOINT:-} ${K6_OTEL_GRPC_EXPORTER_INSECURE:-} ${
     def test_k6_points(self):
         from check_results import check_generators
 
+        config = {"workload": {"DURATION": "10s", "VUS": "1,8"}}
+        results = [dict(generator=i, start=str(100 + i)) for i in range(2)]
+        rows = [
+            f"{rank},vus_{vus},{metric},{start + rank + second}"
+            for rank in range(2)
+            for vus, start in [(1, 100), (8, 115)]
+            for metric in ("http_req_duration", "checks.total")
+            for second in range(1, 11)
+        ]
         with patch("check_results.subprocess.check_output") as query:
-            query.return_value = "0,http_req_duration\n0,checks.total\n1,http_req_duration\n"
-            with self.assertRaisesRegex(ValueError, "1"):
-                check_generators(Path("test.duckdb"), 2)
-            query.return_value += "1,checks.occurred\n"
-            check_generators(Path("test.duckdb"), 2)
+            def verify(points):
+                query.return_value = "\n".join(points)
+                check_generators(Path("test.duckdb"), config, results)
+
+            verify(rows)
+            verify(rows[1:])  # Allow jitter in the first export.
+            verify([*rows[:9], "0,vus_1,http_req_duration,112.5", *rows[10:]])
+            for partial in (rows[10:], rows[:-8], rows[:23] + rows[29:], rows[:43] + rows[49:]):
+                with self.assertRaisesRegex(ValueError, "k6"):
+                    verify(partial)
+
+    def test_partial_capture(self):
+        import sys
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "load.yaml").write_text("k6: {count: 2}\notelop: {enabled: true}\n")
+            (root / "k6-0").mkdir()
+            (root / "k6-0/summary.json").write_text("{}")
+            args = [sys.executable, "-B", "check_results.py", tmp]
+            partial = subprocess.run([*args, "--partial"], capture_output=True, text=True)
+            self.assertEqual(partial.returncode, 0, partial.stderr)
+            self.assertNotIn("checks passed", partial.stdout)
+            strict = subprocess.run(args, capture_output=True, text=True)
+            self.assertNotEqual(strict.returncode, 0)
 
     def test_host_samples(self):
         from check_results import HOST_METRICS, verify_hosts
@@ -217,10 +246,13 @@ echo "${K6_OTEL_GRPC_EXPORTER_ENDPOINT:-} ${K6_OTEL_GRPC_EXPORTER_INSECURE:-} ${
     def test_results(self):
         from check_results import check
 
-        one = dict(generator=0, start="100.123", passed=5, failed=0, summary="table")
+        one = dict(generator=0, start="100.123", passed=5, failed=0, summary="table", complete=True)
         two = dict(one, generator=1)
         self.assertEqual(check([one, two], 2), 10)
-        for bad in ([one], [one, one], [one, dict(two, failed=1)], [one, dict(two, start="")]):
+        for bad in (
+            [one], [one, one], [one, dict(two, failed=1)],
+            [one, dict(two, complete=False)], [one, dict(two, start="")],
+        ):
             with self.assertRaises(ValueError):
                 check(bad, 2)
 
@@ -263,13 +295,14 @@ echo "${K6_OTEL_GRPC_EXPORTER_ENDPOINT:-} ${K6_OTEL_GRPC_EXPORTER_INSECURE:-} ${
             + source
             + """
         const metrics={checks:{values:{passes:4,fails:0}}};
-        if(!handleSummary({metrics}).stdout.includes("Incomplete summary"))throw Error("incomplete");
+        const incomplete=JSON.parse(handleSummary({metrics})["summary.json"]);
+        if(incomplete.complete !== false)throw Error("incomplete");
         for (const op of ops) {
             metrics["http_req_duration{scenario:vus_1,op:"+op+"}"]={values:{count:1,med:1,"p(95)":2,"p(99)":3}};
             metrics["checks{scenario:vus_1,check:"+op+"}"]={values:{fails:0}};
         }
         const result=JSON.parse(handleSummary({metrics})["summary.json"]);
-        if (result.start !== "100.123" || result.generator !== 1 || result.passed !== 4 || result.failed !== 0) throw Error("bad summary");
+        if (!result.complete || result.start !== "100.123" || result.generator !== 1 || result.passed !== 4 || result.failed !== 0) throw Error("bad summary");
         console.log(result.summary);
         """
         )

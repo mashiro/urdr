@@ -252,7 +252,7 @@ def private_ips(name, count):
     return hosts
 
 
-def wait_for_job(name, job, timeout):
+def wait_for_job(name, job, timeout, *, allow_failed=False):
     deadline = time.monotonic() + timeout
     while True:
         # SkyPilot 0.14.3 can print a progress line before the JSON object.
@@ -262,8 +262,8 @@ def wait_for_job(name, job, timeout):
             raise RuntimeError(f"{name}: missing job queue")
         data = json.loads(text[start.start():])
         matches = [row["status"] for row in data[name] if row["job_id"] == int(job)]
-        if matches == ["SUCCEEDED"]:
-            return
+        if matches == ["SUCCEEDED"] or (allow_failed and matches == ["FAILED"]):
+            return matches[0]
         if len(matches) != 1 or matches[0] not in ("INIT", "PENDING", "SETTING_UP", "RUNNING"):
             raise RuntimeError(f"{name}: unexpected job {job} status {matches}")
         if time.monotonic() >= deadline:
@@ -272,20 +272,28 @@ def wait_for_job(name, job, timeout):
 
 
 def generators(name, job, count, root):
-    wait_for_job(name, job, 3600)
-    command = """cd "$HOME/urdr-results" && test -f done && test -s summary.json &&
-        printf 'URDR_K6 %s\\n' "$(cat summary.json)" """
+    status = wait_for_job(name, job, 3600, allow_failed=True)
+    # A failed threshold still produces a report. Let other ranks return
+    # theirs even when one generator exited without writing a file.
+    command = """if cd "$HOME/urdr-results" && [[ -f done || -f failed ]] && [[ -s summary.json ]]; then
+        printf 'URDR_K6 %s\\n' "$(cat summary.json)"
+    fi"""
     text = sky("exec", name, "--num-nodes", str(count), command)
     results = [
         json.loads(line.partition("URDR_K6 ")[2])
         for line in text.splitlines() if "URDR_K6 {" in line
     ]
-    check(results, count)
     for item in results:
-        dest = root / f"k6-{item['generator']}"
+        rank = item["generator"]
+        if type(rank) is not int or not 0 <= rank < count:
+            raise ValueError("Invalid generator rank")
+        dest = root / f"k6-{rank}"
         dest.mkdir()
         (dest / "summary.json").write_text(json.dumps(item) + "\n")
         print(item["summary"], flush=True)
+    if status == "FAILED":
+        raise RuntimeError(f"{name}: job {job} FAILED, saved {len(results)}/{count} reports")
+    check(results, count)
 
 
 def collect(cfg, jobs, root):

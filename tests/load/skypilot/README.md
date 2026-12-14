@@ -79,7 +79,9 @@ The range is not a spending limit.
 The launcher uses `sky queue -o json` to track each submitted job by ID.
 It uses `sky exec` to read the service jobs’ private IP lists in their
 original rank order and each generator’s JSON summary after completion.
-Missing records fail the run. No job log download or parsing is needed.
+Even if k6 fails a threshold, the launcher saves available reports before
+teardown. A missing, duplicate, incomplete or failed report still fails the
+run. No job log download or parsing is needed.
 After k6 finishes, `sky exec` signals every app node, then PostgreSQL,
 then otelop. The launcher waits for each original job and checks its exit
 status. Collectors drain before the receiver closes DuckDB. A separate
@@ -129,15 +131,20 @@ Each run gets a private directory under
 - `run.json` records the requested placement, workspace, planned cluster
   names and estimated cost before the first launch.
 - `k6-<rank>/summary.json` records the Unix start time, check counts and
-  per-operation summary in both telemetry modes.
+  per-operation summary in both telemetry modes. The `complete` flag tells
+  whether every operation was measured at every VU level.
 - `otelop-0/otelop.duckdb` contains sampled spans and metrics. Filter on
   service `urdr-load`, instance `app-<rank>` and the `urdr.load.database`
   attribute (`event-0000`, `directory`, `reports`, etc.). Compare pool wait
   metrics with request latency and CPU during the same VU stage.
 
 When the DuckDB CLI is installed, the launcher checks for spans and metric
-series after teardown. It requires request duration and check data points
-for each k6 generator. It checks all six host metric groups per node for
+series after teardown. For each generator and VU stage it requires request
+duration and check samples with gaps of at most three seconds. This allows
+jitter around the one-second export interval and excludes the five-second
+grace periods. A gap indicates insufficient time resolution. It cannot
+identify the cause or establish that the receiver dropped a batch.
+The launcher checks all six host metric groups per node for
 samples near both ends of the workload (within three seconds) and coverage
 of at least 90% of its seconds. A very short run may produce no sampled traces.
 Inspect the archive read-only, or give otelop a copy so its retention

@@ -38,10 +38,13 @@ LOAD_RESULTS=$(mktemp -d "$root/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
 echo "Results in $LOAD_RESULTS"
 cp load.yaml "$LOAD_RESULTS/"
 git describe --always --dirty > "$LOAD_RESULTS/revision.txt"
-status=0
-"$python" -Bu plan.py --launch || status=$?
-# A workload shutdown failure can still leave a complete receiver snapshot.
-if (( status == 0 )) || [[ -f "$LOAD_RESULTS/otelop-0/done" && -f "$LOAD_RESULTS/otelop-0/otelop.duckdb" ]]; then
+if "$python" -Bu plan.py --launch; then
     "$python" -B check_results.py "$LOAD_RESULTS"
+else
+    status=$?
+    # A shutdown failure can still leave a complete capture. Preserve its exit code.
+    if [[ -f "$LOAD_RESULTS/otelop-0/done" && -f "$LOAD_RESULTS/otelop-0/otelop.duckdb" ]]; then
+        "$python" -B check_results.py "$LOAD_RESULTS" --partial || true
+    fi
+    exit "$status"
 fi
-exit "$status"
