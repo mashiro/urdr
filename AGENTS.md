@@ -78,6 +78,21 @@ Follow these unless the owner says otherwise:
   how to handle duplicates and what a successful wait guarantees. Never
   promise an atomic commit across independent systems.
 
+## Performance tests
+
+Use the [standard SkyPilot load-test setup](tests/load/skypilot/README.md)
+for performance measurements, including experiments. Keep otelop enabled.
+Have SkyPilot install otelop automatically in `setup` and start it in
+`run`. Send application traces and metrics, each generator's metrics and
+all nodes' host metrics to that receiver over OTLP. Drain the exporters
+and stop otelop, then retrieve the original `otelop-0/otelop.duckdb`
+before tearing down the clusters. Keep it with the run results and report
+its path. Inspect it read-only.
+
+`mise run load-spot -- --verify` tests the launcher locally with a fake CLI.
+Planning can contact cloud services. Only `mise run load-spot -- --launch`
+provisions paid resources.
+
 ## Commands
 
 The development tools are in `mise.toml`, including otelop for telemetry
@@ -100,7 +115,7 @@ they are scripts in `mise-tasks/`.
   PostgreSQL (`mise run db:up`).
 - `mise run load [k6 flags]`: builds the dedicated server in `tests/load`
   on a fresh PostgreSQL database and drives it with `tests/load/cart.js`.
-  Its OTLP service name is `urdr-load`. Telemetry
+  Use this for local smoke tests. Its OTLP service name is `urdr-load`. Telemetry
   is off by default (`OTEL_SDK_DISABLED=true`); pass
   `OTEL_SDK_DISABLED=false` when inspecting traces with `otelop`. Set
   `LOAD_ADDR` when something else serves `127.0.0.1:8080`, and pass

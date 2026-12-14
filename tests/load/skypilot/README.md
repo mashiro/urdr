@@ -27,7 +27,10 @@ Spot quote stops the run. Recheck CLI output formats when upgrading.
 **Only `mise run load-spot -- --launch` starts paid resources.** It builds
 locally, prints the private results directory and repeats planning before
 provisioning. Each role receives only its own staged files through its
-task YAML. PostgreSQL, otelop and k6 install tools with mise. Only the
+task YAML. SkyPilot runs `setup` on each node to install the host Collector
+when enabled and uses mise to install PostgreSQL, otelop and k6 on their
+respective nodes. The `run` step starts the node supervisor, which manages
+the Collector and the role process through shutdown. Only the
 database and app receive the random per-run password, via
 `--secret PGPASSWORD` with the value in the CLI process environment.
 
@@ -106,9 +109,9 @@ to the account administrator.
 
 Apps wait for the private OTLP gRPC listener on port 4317. The otelop UI
 and OTLP HTTP listener bind to loopback. Apps sample 1% of traces by default
-and export application metrics every five seconds. To measure overhead,
-repeat the same workload with `otelop.enabled` set to `false`. This also
-removes the otelop host from the estimate and launch and skips all Collectors.
+and export application metrics every five seconds. Keep `otelop.enabled`
+set to `true` for performance measurements. Disabling it removes the otelop
+host from the estimate and launch and skips all Collectors.
 
 Each k6 generator uses the [native OpenTelemetry output](https://grafana.com/docs/k6/latest/results-output/real-time/opentelemetry/)
 to send metrics directly to the same private OTLP endpoint every second.

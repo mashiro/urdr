@@ -52,6 +52,15 @@ class Checks(unittest.TestCase):
                     task["envs"]["HOST_OTLP"],
                     "self" if role == "otelop" else "10.0.0.3:4317",
                 )
+                self.assertIn("bash collector.sh", task["setup"])
+                self.assertNotIn("node.py", task["setup"])
+                self.assertIn("python3 node.py", task["run"])
+                self.assertNotIn("install", task["run"])
+                if role != "app":
+                    self.assertIn("mise install", task["setup"])
+                    self.assertEqual(task["run"], '"$HOME/.local/bin/mise" exec -- python3 node.py')
+                if role == "otelop":
+                    self.assertIn("otelop --version", task["setup"])
                 res = task["resources"]
                 self.assertEqual(task["num_nodes"], cfg[role]["count"])
                 self.assertEqual(res["instance_type"], cfg[role]["type"])
@@ -100,8 +109,8 @@ class Checks(unittest.TestCase):
                 for i in {1..50}; do sleep 0.1; done
                 exit 1
             """)
-            Path("collector.sh").write_text("exit 0")
             Path("otelcol").write_text("""#!/usr/bin/env bash
+                if [[ $1 == validate ]]; then exit 0; fi
                 trap 'touch urdr-results/drained; exit 0' TERM
                 echo "$OTEL_RESOURCE_ATTRIBUTES" > urdr-results/identity
                 for i in {1..50}; do sleep 0.1; done

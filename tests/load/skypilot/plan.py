@@ -98,18 +98,20 @@ def task_for(cfg, role, infra, ips):
             )
     elif role == "k6":
         env.update(cfg["workload"], APP_IPS=" ".join(ips["app"]))
+    setup = "set -euo pipefail\n"
+    if cfg["otelop"]["enabled"]:
+        setup += 'env -i HOME="$HOME" PATH="$PATH" bash collector.sh\n'
     command = "python3 node.py"
     if role != "app":
-        command = """set -euo pipefail
-curl -fsSL https://mise.run | sh
+        setup += """curl -fsSL https://mise.run | sh
 export PATH="$HOME/.local/bin:$PATH"
 mise trust mise.toml
 mise install
 if [[ $LOAD_ROLE == otelop ]]; then
     mise exec -- otelop --version
     python3 -c 'from cryptography.hazmat.primitives.ciphers.aead import AESGCM'
-fi
-mise exec -- python3 node.py"""
+fi"""
+        command = '"$HOME/.local/bin/mise" exec -- python3 node.py'
     return {
         "name": "urdr-" + role,
         "workdir": str((Path(os.environ["LOAD_BUNDLE"]) / role).resolve()),
@@ -118,6 +120,7 @@ mise exec -- python3 node.py"""
             cfg["resources"], infra=infra, instance_type=cfg[role]["type"]
         ),
         "envs": env,
+        "setup": setup,
         "run": command,
     }
 

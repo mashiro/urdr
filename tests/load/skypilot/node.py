@@ -35,7 +35,7 @@ def start_collector(role):
         "HOST_OTLP": endpoint,
         "OTEL_RESOURCE_ATTRIBUTES": f"service.name=urdr-host,service.instance.id={host},host.name={host},urdr.load.role={role}",
     }
-    subprocess.run(["bash", "collector.sh"], env=env, check=True)
+    subprocess.run(["./otelcol", "validate", "--config=collector.yaml"], env=env, check=True)
     return subprocess.Popen(["./otelcol", "--config=collector.yaml"], env=env)
 
 
