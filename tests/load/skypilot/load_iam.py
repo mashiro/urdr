@@ -1,8 +1,9 @@
-"""Instance permissions for SkyPilot 0.14.3 autodown on AWS Spot."""
+"""Compare the administrator's approval with the exact autodown policy."""
 
 import json
+import re
+import time
 
-import boto3
 
 NAME = "urdr-load-autodown"
 TRUST = {
@@ -51,61 +52,31 @@ def permissions(account):
     }
 
 
-def verify(iam, account):
-    profile = iam.get_instance_profile(InstanceProfileName=NAME)["InstanceProfile"]
-    roles = profile["Roles"]
-    managed = iam.list_attached_role_policies(RoleName=NAME)
-    inline = iam.list_role_policies(RoleName=NAME)
-    if (
-        profile["Arn"] != f"arn:aws:iam::{account}:instance-profile/{NAME}"
-        or len(roles) != 1
-        or roles[0]["RoleName"] != NAME
-        or roles[0]["AssumeRolePolicyDocument"] != TRUST
-        or managed.get("IsTruncated")
-        or managed["AttachedPolicies"]
-        or inline.get("IsTruncated")
-        or inline["PolicyNames"] != [NAME]
-        or iam.get_role_policy(RoleName=NAME, PolicyName=NAME)["PolicyDocument"]
-        != permissions(account)
-    ):
+def expected_profile(account):
+    return {
+        "arn": f"arn:aws:iam::{account}:instance-profile/{NAME}",
+        "roles": [NAME],
+        "trust": TRUST,
+        "managed": [],
+        "inline": {NAME: permissions(account)},
+    }
+
+
+def review(path, identities):
+    if not path.is_file():
         raise RuntimeError(
-            f"Unexpected IAM configuration for {NAME}. Refusing to launch."
+            f"SkyPilot cannot verify IAM. Missing administrator approval at {path}"
         )
-
-
-def preflight():
-    verify(boto3.client("iam"), boto3.client("sts").get_caller_identity()["Account"])
-
-
-def create():
-    """Create a fresh profile once. Never overwrite an existing role or profile."""
-    iam = boto3.client("iam")
-    account = boto3.client("sts").get_caller_identity()["Account"]
-    try:
-        iam.get_instance_profile(InstanceProfileName=NAME)
-    except iam.exceptions.NoSuchEntityException:
-        pass
-    else:
-        raise RuntimeError(f"Instance profile {NAME} already exists")
-    iam.create_role(
-        RoleName=NAME,
-        AssumeRolePolicyDocument=json.dumps(TRUST),
-        Description="SkyPilot autodown for urdr Spot load tests",
-    )
-    iam.put_role_policy(
-        RoleName=NAME, PolicyName=NAME, PolicyDocument=json.dumps(permissions(account))
-    )
-    iam.create_instance_profile(InstanceProfileName=NAME)
-    iam.add_role_to_instance_profile(InstanceProfileName=NAME, RoleName=NAME)
-
-
-if __name__ == "__main__":
-    import argparse
-
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--create", action="store_true")
-    if parser.parse_args().create:
-        create()
-    else:
-        preflight()
-        print(f"Verified {NAME}")
+    record = json.loads(path.read_text())
+    account = record["account"]
+    if (
+        not record["user"]
+        or not record["workspace"]
+        or not 0 <= time.time() - record["reviewed_at"] < 3600
+        or record["identities"] != identities
+        or not re.fullmatch(r"[0-9]{12}", account)
+        or record["profile"] != expected_profile(account)
+        or not re.fullmatch(r"ami-[0-9a-f]{17}", record["image"])
+    ):
+        raise RuntimeError("Expired or mismatched approval. Refusing to launch.")
+    return record

@@ -53,6 +53,8 @@ def stop(child):
 
 
 def supervise(role, output):
+    if os.environ["SKYPILOT_NODE_RANK"] == "0":
+        print("URDR_IPS", *os.environ["SKYPILOT_NODE_IPS"].split(), flush=True)
     output.mkdir(mode=0o700)
     with ExitStack() as stack:
         # Stop each host Collector before its OTLP receiver. On workload
