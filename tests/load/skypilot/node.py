@@ -103,7 +103,8 @@ def supervise(role, output):
 
 def interrupt(signum, _frame):
     signal.signal(signum, signal.SIG_IGN)
-    raise InterruptedError(f"Signal {signum}")
+    # Timed subprocess waits can catch OSError, including InterruptedError.
+    raise RuntimeError(f"Signal {signum}")
 
 
 if __name__ == "__main__":

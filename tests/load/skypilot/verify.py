@@ -1,6 +1,8 @@
 import copy
+import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -89,6 +91,32 @@ class Checks(unittest.TestCase):
         cfg["otelop"]["sample_ratio"] = 1.5
         with self.assertRaises(ValueError):
             plan.validate(cfg)
+
+    def test_interrupt_while_waiting_for_generator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Interrupt the node during its timed wait for a finite generator.
+            (root / "run.sh").write_text("""
+echo $$ > generator.pid
+sleep 0.2
+kill -INT "$PPID"
+sleep 1
+touch completed
+""")
+            output = root / "results"
+            result = subprocess.run(
+                [sys.executable, "-B", str(Path("node.py").resolve())],
+                cwd=root, env=dict(PATH="/bin:/usr/bin", LOAD_ROLE="k6", LOAD_OUTPUT=str(output),
+                                   SKYPILOT_NODE_IPS="127.0.0.1", SKYPILOT_NODE_RANK="0"),
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Signal 2", result.stderr)
+            self.assertTrue((output / "failed").exists())
+            self.assertFalse((output / "done").exists())
+            self.assertFalse((root / "completed").exists())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int((root / "generator.pid").read_text()), 0)
 
     def test_k6_output(self):
         # No network barrier, real k6 or application in this test.
