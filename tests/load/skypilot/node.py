@@ -72,6 +72,10 @@ def supervise(role, output):
             if collector and collector.poll() is not None:
                 raise RuntimeError("Host Collector exited early")
             time.sleep(0.5)
+    if role == "k6":
+        # Keep the start time beside the final summary for bounded log reads.
+        start = (output / "start.txt").read_text().strip()
+        print("URDR_START", os.environ["SKYPILOT_NODE_RANK"], start, flush=True)
     (output / "done").touch()
 
 

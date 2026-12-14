@@ -16,7 +16,6 @@ from pathlib import Path
 
 import yaml
 
-import load_iam
 from capture import restore
 from check_results import check
 from estimate import print_estimate
@@ -76,7 +75,7 @@ def validate(cfg):
         raise ValueError("Invalid duration")
 
 
-def task_for(cfg, role, infra, ips, image):
+def task_for(cfg, role, infra, ips):
     n = cfg["app"]["count"]
     pool = max(8, min(64, 256 // (3 * n)))
     env = {"LOAD_ROLE": role}
@@ -106,13 +105,17 @@ curl -fsSL https://mise.run | sh
 export PATH="$HOME/.local/bin:$PATH"
 mise trust mise.toml
 mise install
+if [[ $LOAD_ROLE == otelop ]]; then
+    mise exec -- otelop --version
+    python3 -c 'from cryptography.hazmat.primitives.ciphers.aead import AESGCM'
+fi
 mise exec -- python3 node.py"""
     return {
         "name": "urdr-" + role,
         "workdir": str((Path(os.environ["LOAD_BUNDLE"]) / role).resolve()),
         "num_nodes": cfg[role]["count"],
         "resources": dict(
-            cfg["resources"], infra=infra, instance_type=cfg[role]["type"], image_id=image
+            cfg["resources"], infra=infra, instance_type=cfg[role]["type"]
         ),
         "envs": env,
         "run": command,
@@ -120,14 +123,13 @@ mise exec -- python3 node.py"""
 
 
 ENDPOINT = "http://127.0.0.1:46580"
-APPROVAL = Path("/etc/urdr/load-spot.json")
 
 
 def sky(*args, secret=None, timeout=180, output=None):
     env = dict(
         os.environ,
         SKYPILOT_API_SERVER_ENDPOINT=ENDPOINT,
-        SKYPILOT_PROJECT_CONFIG=str(Path("identity.yaml").resolve()),
+        SKYPILOT_PROJECT_CONFIG=str(Path(".sky.yaml").resolve()),
     )
     for name in ("PGPASSWORD", "SNAPSHOT_KEY"):
         env.pop(name, None)
@@ -143,16 +145,15 @@ def sky(*args, secret=None, timeout=180, output=None):
         return re.sub(r"\x1b\[[0-9;]*m", "", proc.stdout.decode())
 
 
-def identities():
-    identity = yaml.safe_load(Path("identity.yaml").read_text())
+def check_identities():
+    identity = yaml.safe_load(Path(".sky.yaml").read_text())
     expected = {
         k: {"remote_identity": "NO_UPLOAD"}
         for k in ("azure", "gcp", "kubernetes", "nebius", "oci", "slurm", "ssh", "vast")
     }
-    expected["aws"] = {"remote_identity": load_iam.NAME}
+    expected["aws"] = {"remote_identity": "urdr-load-autodown"}
     if identity != expected or "SKYPILOT_CONFIG" in os.environ:
         raise RuntimeError("Unexpected SkyPilot identity configuration")
-    return identity
 
 
 def server():
@@ -164,7 +165,6 @@ def server():
         or info["client"]["version"] != "0.14.3"
     ):
         raise RuntimeError("Expected local SkyPilot 0.14.3")
-    return info["user"]
 
 
 def launch_yaml(task, *flags, secret=None, timeout=180):
@@ -235,7 +235,7 @@ def check_cluster(name, task, workspace):
 def private_ips(name, job, count):
     deadline = time.monotonic() + 360
     while True:
-        text = sky("logs", "--no-follow", "--tail", "0", name, job)
+        text = sky("logs", "--no-follow", "--tail", "128", name, job)
         rows = re.findall(r"URDR_IPS ([^\r\n]+)", text)
         if rows:
             hosts = rows[0].split()
@@ -257,10 +257,27 @@ def private_ips(name, job, count):
         time.sleep(3)
 
 
-def generators(name, job, count, root):
-    text = sky("logs", "--tail", "0", name, job, timeout=3600)
+def wait_for_job(name, job, timeout):
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            sky("logs", "--status", name, job, timeout=60)
+            return
+        except subprocess.CalledProcessError as exc:
+            # SkyPilot 0.14.3 returns 101 only for an unfinished job.
+            if exc.returncode != 101:
+                raise
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"{name}: job {job} did not finish")
+        time.sleep(2)
+
+
+def generators(name, job, count, levels, root):
+    wait_for_job(name, job, 3600)
+    # Four operations per VU level plus summary headers and shutdown messages.
+    tail = count * (4 * levels + 32)
+    text = sky("logs", "--no-follow", "--tail", str(tail), name, job)
     print(text, flush=True)
-    sky("logs", "--status", name, job)
     starts = re.findall(r"URDR_START (\d+) (\d+\.\d+)", text)
     if sorted(int(i) for i, _ in starts) != list(range(count)):
         raise RuntimeError("Missing or duplicate generator start")
@@ -282,8 +299,7 @@ def collect(cfg, jobs, root):
                 "exec", name, "--num-nodes", str(cfg[role]["count"]),
                 'cd "$HOME/urdr-results" && touch stop',
             )
-            sky("logs", name, job, timeout=120)
-            sky("logs", "--status", name, job)
+            wait_for_job(name, job, 120)
             if role == "otelop":
                 key = secrets.token_hex(32)
                 with tempfile.TemporaryFile() as stream:
@@ -317,7 +333,7 @@ def cleanup(names):
         raise RuntimeError("Verify cleanup: sky down -y " + " ".join(failed))
 
 
-def run(cfg, infra, image, workspace, root):
+def run(cfg, infra, workspace, root):
     prefix = "urdr-" + uuid.uuid4().hex[:10]
     password = secrets.token_hex(32)
     ips = {}
@@ -325,13 +341,13 @@ def run(cfg, infra, image, workspace, root):
     jobs = {}
     try:
         for role in roles(cfg):
-            task = task_for(cfg, role, infra, ips, image)
+            task = task_for(cfg, role, infra, ips)
             name = prefix + "-" + role
             if json.loads(sky("status", "-o", "json", name)) != []:
                 raise RuntimeError(f"Refusing to reuse {name}")
             names.append(name)
             print("Provisioning", name, flush=True)
-            flags = ["-d", "-c", name]
+            flags = ["-d", "-c", name, "--workspace", workspace]
             secret = None
             if role in ("db", "app"):
                 flags.extend(["--secret", "PGPASSWORD"])
@@ -344,7 +360,8 @@ def run(cfg, infra, image, workspace, root):
             check_cluster(name, task, workspace)
             jobs[role] = name, job
             if role == "k6":
-                generators(name, job, task["num_nodes"], root)
+                levels = len(cfg["workload"]["VUS"].split(","))
+                generators(name, job, task["num_nodes"], levels, root)
             else:
                 ips[role] = private_ips(name, job, task["num_nodes"])
                 print(name, ips[role], flush=True)
@@ -364,28 +381,21 @@ def main():
     if args.validate:
         print("Validated load.yaml locally.")
         return
-    requested = identities()
+    check_identities()
     if args.launch:
         if not os.environ.get("LOAD_BUNDLE") or not os.environ.get("LOAD_RESULTS"):
             parser.error("Launch with the load-spot mise task")
-        review = load_iam.review(APPROVAL, requested)
-    user = server()
+    server()
     print(datetime.now(timezone.utc).isoformat())
     infra = estimate(CONFIG)
     if not args.launch:
         print("Plan only. No resources requested.")
         return
     workspace = json.loads(sky("workspace", "info", "-o", "json"))["workspace"]
-    if (
-        user != review["user"]
-        or workspace != review["workspace"]
-        or infra.split("/")[1] != review["region"]
-    ):
-        raise RuntimeError("Approval does not cover this user, workspace and region")
-    image = review["image"]
-    print(infra, "Ubuntu Server 24.04 LTS", image)
+    if not workspace:
+        raise RuntimeError("SkyPilot could not resolve a writable workspace")
     signal.signal(signal.SIGTERM, signal.default_int_handler)
-    run(CONFIG, infra, image, workspace, Path(os.environ["LOAD_RESULTS"]))
+    run(CONFIG, infra, workspace, Path(os.environ["LOAD_RESULTS"]))
 
 
 if __name__ == "__main__":

@@ -14,7 +14,24 @@ from verify_cli import CLI
 class Checks(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict("os.environ", LOAD_BUNDLE="."))
-        self.ami = "ami-0123456789abcdef0"
+
+    def test_identity_boundary(self):
+        identity = Path(".sky.yaml").read_text()
+        for invalid in (
+            identity.replace("urdr-load-autodown", "SERVICE_ACCOUNT"),
+            identity.replace("urdr-load-autodown", "NO_UPLOAD"),
+            identity.replace("NO_UPLOAD", "LOCAL_CREDENTIALS"),
+        ):
+            with patch.object(Path, "read_text", return_value=invalid):
+                with self.assertRaises(RuntimeError):
+                    plan.check_identities()
+
+    def test_job_status(self):
+        running = subprocess.CalledProcessError(101, "sky")
+        with patch.object(plan, "sky", side_effect=[running, "Job 7: SUCCEEDED"]) as sky:
+            with patch("plan.time.sleep"):
+                plan.wait_for_job("cluster", "7", 60)
+            self.assertEqual(sky.call_count, 2)
 
     def test_layout(self):
         for counts in [(1, 1, 1), (2, 4, 1), (4, 16, 16)]:
@@ -29,7 +46,6 @@ class Checks(unittest.TestCase):
                     role,
                     "aws/eu-west-3/eu-west-3c",
                     {"db": ["10.0.0.1"], "app": ["10.0.0.2"], "otelop": ["10.0.0.3"]},
-                    self.ami,
                 )
                 self.assertEqual(
                     task["envs"]["HOST_OTLP"],
@@ -40,7 +56,7 @@ class Checks(unittest.TestCase):
                 self.assertEqual(res["instance_type"], cfg[role]["type"])
                 self.assertEqual(res["infra"], "aws/eu-west-3/eu-west-3c")
                 self.assertTrue(res["use_spot"])
-                self.assertEqual(res["image_id"], self.ami)
+                self.assertNotIn("image_id", res)
                 self.assertEqual(
                     res["autostop"],
                     dict(idle_minutes=60, down=True, wait_for="none"),
@@ -53,7 +69,7 @@ class Checks(unittest.TestCase):
 
         def app():
             return plan.task_for(
-                cfg, "app", "aws/eu-west-3/eu-west-3c", ips, self.ami
+                cfg, "app", "aws/eu-west-3/eu-west-3c", ips
             )["envs"]
 
         cfg["otelop"]["enabled"] = True
@@ -108,6 +124,44 @@ class Checks(unittest.TestCase):
                 "service.instance.id=otelop-0", (output / "identity").read_text()
             )
             self.assertFalse((output / "cpu.csv").exists())
+
+    def test_k6_output(self):
+        # No network barrier, real k6 or application in this test.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "urdr-results").mkdir()
+            (root / "ready.py").touch()
+            fake = root / "k6"
+            fake.write_text("""#!/bin/bash
+echo "$*"
+echo "${K6_OTEL_GRPC_EXPORTER_ENDPOINT:-} ${K6_OTEL_GRPC_EXPORTER_INSECURE:-} ${K6_OTEL_SERVICE_NAME:-}"
+""")
+            fake.chmod(0o700)
+            env = dict(
+                HOME=tmp, PATH=f"{tmp}:/bin:/usr/bin", SKYPILOT_NODE_RANK="2",
+                APP_IPS="10.0.0.3", MODE="cart", VUS="1", DURATION="1s", COMMAND_IDS="0",
+            )
+            for endpoint in ("10.0.0.1:4317", ""):
+                output = subprocess.check_output(
+                    ["bash", str(Path("k6/run.sh").resolve())],
+                    cwd=tmp, env=dict(env, HOST_OTLP=endpoint), text=True,
+                )
+                if endpoint:
+                    self.assertIn("--out opentelemetry", output)
+                    self.assertIn("--tag generator=2", output)
+                    self.assertIn("10.0.0.1:4317 true urdr-k6", output)
+                else:
+                    self.assertNotIn("--out", output)
+
+    def test_k6_points(self):
+        from check_results import check_generators
+
+        with patch("check_results.subprocess.check_output") as query:
+            query.return_value = "0,http_req_duration\n0,checks.total\n1,http_req_duration\n"
+            with self.assertRaisesRegex(ValueError, "1"):
+                check_generators(Path("test.duckdb"), 2)
+            query.return_value += "1,checks.occurred\n"
+            check_generators(Path("test.duckdb"), 2)
 
     def test_host_samples(self):
         from check_results import HOST_METRICS, verify_hosts

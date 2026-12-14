@@ -75,6 +75,26 @@ def check_hosts(db, config):
     print("Verified host metrics on", sum(counts.values()), "nodes")
 
 
+def check_generators(db, count):
+    sql = """
+        SELECT DISTINCT s.attributes->>'generator', s.metric_name
+        FROM metric_series s JOIN metric_points p USING(series_key)
+        WHERE s.service_name='urdr-k6'
+    """
+    result = subprocess.check_output(
+        ["duckdb", "-readonly", "-csv", "-noheader", str(db), "-c", sql], text=True
+    )
+    missing = {
+        (str(i), metric) for i in range(count) for metric in ("http_req_duration", "checks")
+    }
+    for rank, name in csv.reader(result.splitlines()):
+        # k6 exports Rate metrics as multiple counters.
+        missing.discard((rank, name.split(".")[0]))
+    if missing:
+        raise ValueError(f"Missing k6 metrics: {sorted(missing)}")
+    print("Verified k6 metrics on", count, "generators")
+
+
 def check_snapshot(db):
     sql = """
         SELECT
@@ -99,6 +119,7 @@ if __name__ == "__main__":
     if config["otelop"]["enabled"]:
         if shutil.which("duckdb"):
             check_hosts(root / "otelop-0/otelop.duckdb", config)
+            check_generators(root / "otelop-0/otelop.duckdb", config["k6"]["count"])
             spans, series = check_snapshot(root / "otelop-0/otelop.duckdb")
             print(spans, "urdr-load spans,", series, "metric series")
         else:

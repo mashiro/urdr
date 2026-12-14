@@ -31,59 +31,41 @@ task YAML. PostgreSQL, otelop and k6 install tools with mise. Only the
 database and app receive the random per-run password, via
 `--secret PGPASSWORD` with the value in the CLI process environment.
 
-## Required administrator review
+## SkyPilot environment
 
-SkyPilot cannot attest the AWS caller account, effective IAM policies,
-workspace or region overrides, or image provenance. Launch fails closed
-without a recent administrator review. This repository neither creates nor
-modifies IAM resources. Use a dedicated, trusted local server. If the site
-cannot enforce the following conditions for the run, do not approve it.
+Use the existing local SkyPilot server and workspace. The standard
+[project configuration](.sky.yaml) requests the restricted
+`urdr-load-autodown` instance profile on AWS and disables credential
+uploads for the other configured providers. The launcher rejects changes
+to those settings and an overriding `SKYPILOT_CONFIG`. It never creates a
+profile, reads cloud credentials or retries with a default role.
 
-1. Restrict the launcher to the intended account, Spot only and passing
-   only the `urdr-load-autodown` instance profile. Never allow an on-demand
-   fallback. Use the default SkyPilot security group and a common private
-   subnet. The task requests no public service ports. Use disposable data.
-2. Check the sole EC2 role, its trust document and its complete inline and
-   attached policies against [load_iam.py](load_iam.py). The role can
-   describe instances, VPCs and security groups. It may terminate only
-   Spot instances in that account with that profile and a matching
-   `ray-cluster-name` load-test tag. Concurrent load tests share this scope.
-3. Check that the effective identities for the selected workspace and
-   region match [identity.yaml](identity.yaml) with no credential upload.
-   The CLI uses this file as its project config. Keep other providers
-   disabled and exclude policy or configuration changes during the run.
-4. Verify a Canonical Ubuntu Server 24.04 LTS amd64 gp3 AMI in the planned
-   region with Python 3 and cryptography available to the otelop task.
-   All roles use the same image. Ubuntu 24.04 supplies otelop's runtime
-   libraries. SkyPilot installs its runtime during provisioning.
+SkyPilot 0.14.3 gives server workspace settings priority over the project.
+Its CLI reports the selected workspace but cannot prove the effective
+instance profile, permissions or credential mount policy. Use a trusted
+workspace that preserves these settings and only allows the restricted
+profile. A conflicting workspace is unsupported. The existing profile
+allows instance, VPC and security group discovery and termination of
+matching load-test Spot instances with that profile. Using only
+`NO_UPLOAD` for AWS would allow SkyPilot's default profile.
 
-Install the review as **data** in `/etc/urdr/load-spot.json` on the launcher.
-Only administrators should be able to modify this file and its directory.
-Record observed values, including complete policies. Never store credentials.
-The JSON object must contain these fields.
-
-| Field | Value |
-| --- | --- |
-| `reviewed_at` | Unix seconds at review, less than one hour old at launch |
-| `user`, `workspace` | `user` from `sky api info -o json` and resolved `workspace` ID from `sky workspace info -o json` |
-| `account`, `region`, `image` | Twelve-digit account string, planned AWS region and reviewed AMI ID |
-| `identities` | Effective cloud-to-identity mapping in the shape of `identity.yaml` |
-| `profile` | Object with `arn`, `roles` (names), `trust` (document), `managed` (empty list) and `inline` (policy name to document), matching `expected_profile(account)` |
-
-The launcher compares the record with the requested identities, CLI user,
-workspace, region and expected policy. This is an offline comparison.
-It cannot detect subsequent IAM drift or a different AWS account behind
-the same server. Withdraw the review if any condition changes.
+SkyPilot chooses the host image. The otelop task checks its runtime
+libraries and Python cryptography before reporting its address. An
+incompatible image stops the run before the database or generators start.
+Use a common private subnet and the default SkyPilot security group.
+The tasks request no public service ports. Use disposable test data.
 
 ## Placement, cost and cleanup
 
-SkyPilot selects an AWS availability zone for the most numerous machine
-type. The planner quotes other types in that same zone and stops if any
-is unavailable. It does not search all common zones for a global minimum.
+The first dry run specifies only `infra: aws` for the most numerous
+machine type. SkyPilot selects a Spot zone. Independent launches do not
+share placement automatically, so the planner quotes the remaining types
+and runs every role with the same optimizer-selected zone. A conflicting
+or unavailable quote stops the run. It does not search all common zones for a global minimum.
 Every task requires Spot. After each launch, `sky status -o json` must
 report the expected workspace, region, machine type, node count, Spot
 market and 60-minute autodown. SkyPilot's status omits the actual zone.
-The run log records requested placement and image. A capacity failure
+The run log records requested placement. A capacity failure
 ends the run. Replan before retrying.
 
 The estimate multiplies each one-node CLI quote (rounded to cents per
@@ -94,7 +76,9 @@ are counted for every VU stage, five seconds of grace per stage and
 8–18 minutes of setup and cleanup. Taxes and transfers are excluded.
 The range is not a spending limit.
 
-Each role reports its private addresses through its numbered job log.
+The launcher reads a bounded tail of each service job log for private
+addresses. It waits for k6 via `sky logs --status`, then reads the tail
+for final summaries and start times. Missing records fail the run.
 After k6 finishes, `sky exec` signals every app node, then PostgreSQL,
 then otelop. The launcher waits for each original job and checks its exit
 status. Collectors drain before the receiver closes DuckDB. A separate
@@ -124,6 +108,12 @@ and export application metrics every five seconds. To measure overhead,
 repeat the same workload with `otelop.enabled` set to `false`. This also
 removes the otelop host from the estimate and launch and skips all Collectors.
 
+Each k6 generator uses the [native OpenTelemetry output](https://grafana.com/docs/k6/latest/results-output/real-time/opentelemetry/)
+to send metrics directly to the same private OTLP endpoint every second.
+Filter by service `urdr-k6` and tag `generator`, then by `scenario` and
+`op` for request latency. Turning telemetry off also disables the k6
+exporter. The final k6 summary remains available in both modes.
+
 With telemetry enabled, every node runs the core OpenTelemetry Collector,
 including the k6 and otelop hosts. [collector.sh](collector.sh) verifies the
 Linux amd64 release checksum. [collector.yaml](collector.yaml) samples CPU
@@ -143,7 +133,8 @@ Each run gets a private directory under
   metrics with request latency and CPU during the same VU stage.
 
 When the DuckDB CLI is installed, the launcher checks for spans and metric
-series after teardown. It checks all six host metric groups per node for
+series after teardown. It requires request duration and check data points
+for each k6 generator. It checks all six host metric groups per node for
 samples near both ends of the workload (within three seconds) and coverage
 of at least 90% of its seconds. A very short run may produce no sampled traces.
 Inspect the archive read-only, or give otelop a copy so its retention
