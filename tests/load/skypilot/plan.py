@@ -1,26 +1,25 @@
 """Plan by default. Only --launch provisions AWS resources."""
 
 import argparse
+import ipaddress
 import json
-import math
 import os
 import re
 import secrets
 import signal
 import subprocess
-import sys
+import tempfile
+import time
 import uuid
 from datetime import datetime, timezone
-from functools import cache
 from pathlib import Path
 
-import boto3
-import load_iam
-import sky
 import yaml
-from capture import collect
+
+from capture import restore
+from check_results import check
 from estimate import print_estimate
-from sky.catalog import aws_catalog
+
 
 CONFIG = yaml.safe_load(Path("load.yaml").read_text())
 ROLES = ("otelop", "db", "app", "k6")
@@ -48,11 +47,23 @@ def validate(cfg):
         or not 0 < ratio <= 1
     ):
         raise ValueError("Expected one otelop node and a trace ratio in (0, 1]")
-    if cfg["resources"].get("use_spot") is not True or cfg["resources"][
-        "autostop"
-    ] != dict(idle_minutes=60, wait_for="none", down=True):
+    resources = cfg["resources"]
+    if (
+        set(resources) != {"disk_size", "disk_tier", "autostop", "use_spot"}
+        or resources["disk_tier"] != "medium"
+        or type(resources["disk_size"]) is not int
+        or resources["disk_size"] < 1
+        or resources["use_spot"] is not True
+        or resources["autostop"] != dict(idle_minutes=60, wait_for="none", down=True)
+        or resources["autostop"]["down"] is not True
+    ):
         raise ValueError("Spot and 60-minute autodown must be enabled")
     load = cfg["workload"]
+    if (
+        set(load) != {"VUS", "DURATION", "MODE", "COMMAND_IDS"}
+        or load["COMMAND_IDS"] not in ("0", "1")
+    ):
+        raise ValueError("Unexpected workload environment")
     levels = [int(v) for v in load["VUS"].split(",")]
     if (
         min(levels) < 1
@@ -64,38 +75,7 @@ def validate(cfg):
         raise ValueError("Invalid duration")
 
 
-def prices(kind):
-    zones = {}
-    for region in aws_catalog.get_region_zones_for_instance_type(kind, True):
-        for zone in region.zones:
-            cost = aws_catalog.get_hourly_cost(kind, True, region.name, zone.name)
-            if math.isfinite(cost) and cost > 0:
-                zones[region.name, zone.name] = cost
-    return zones
-
-
-def cheapest(rates, counts):
-    common = set.intersection(*(set(p) for p in rates.values()))
-    if not common:
-        raise ValueError("No common spot zone for the selected roles")
-    return min(
-        (sum(rates[r][zone] * counts[r] for r in counts), zone) for zone in common
-    )
-
-
-@cache
-def ubuntu_image(region):
-    """Resolve one Canonical Ubuntu Server 24.04 LTS AMI per region per run."""
-    ssm = boto3.client("ssm", region_name=region)
-    image = ssm.get_parameter(
-        Name="/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
-    )["Parameter"]["Value"]
-    if not re.fullmatch(r"ami-[0-9a-f]{17}", image):
-        raise ValueError(f"Invalid Ubuntu AMI for {region}")
-    return image
-
-
-def task_for(cfg, role, region, zone, ips, password):
+def task_for(cfg, role, infra, ips):
     n = cfg["app"]["count"]
     pool = max(8, min(64, 256 // (3 * n)))
     env = {"LOAD_ROLE": role}
@@ -125,172 +105,306 @@ curl -fsSL https://mise.run | sh
 export PATH="$HOME/.local/bin:$PATH"
 mise trust mise.toml
 mise install
+if [[ $LOAD_ROLE == otelop ]]; then
+    mise exec -- otelop --version
+    python3 -c 'from cryptography.hazmat.primitives.ciphers.aead import AESGCM'
+fi
 mise exec -- python3 node.py"""
-    return sky.Task.from_yaml_config(
-        {
-            "name": "urdr-" + role,
-            "workdir": str((Path(os.environ.get("LOAD_BUNDLE", ".")) / role).resolve()),
-            "num_nodes": cfg[role]["count"],
-            "resources": dict(
-                cfg["resources"],
-                infra=f"aws/{region}/{zone}",
-                instance_type=cfg[role]["type"],
-                image_id=ubuntu_image(region),
-            ),
-            "envs": env,
-            "secrets": {"PGPASSWORD": password} if role in ("db", "app") else {},
-            "run": command,
-        }
+    return {
+        "name": "urdr-" + role,
+        "workdir": str((Path(os.environ["LOAD_BUNDLE"]) / role).resolve()),
+        "num_nodes": cfg[role]["count"],
+        "resources": dict(
+            cfg["resources"], infra=infra, instance_type=cfg[role]["type"]
+        ),
+        "envs": env,
+        "run": command,
+    }
+
+
+ENDPOINT = "http://127.0.0.1:46580"
+
+
+def sky(*args, secret=None, timeout=180, output=None):
+    env = dict(
+        os.environ,
+        SKYPILOT_API_SERVER_ENDPOINT=ENDPOINT,
+        SKYPILOT_PROJECT_CONFIG=str(Path(".sky.yaml").resolve()),
     )
-
-
-def launch_config(region):
-    """Scope remote identities to this request and check workspace precedence."""
-    from sky import skypilot_config
-    from sky.server.requests import payloads
-
-    config = payloads.get_override_skypilot_config_from_client()
-    identities = dict.fromkeys(
-        ("gcp", "kubernetes", "ssh", "azure", "oci", "nebius", "vast", "slurm"),
-        "NO_UPLOAD",
+    for name in ("PGPASSWORD", "SNAPSHOT_KEY"):
+        env.pop(name, None)
+    if secret:
+        env.update(secret)
+    # Never echo raw launch errors, task environment or snapshot frames.
+    proc = subprocess.run(
+        ["sky", *args], env=env, timeout=timeout, check=True,
+        stdin=subprocess.DEVNULL, stdout=output or subprocess.PIPE,
+        stderr=subprocess.PIPE,
     )
-    identities["aws"] = load_iam.NAME
-    for cloud, identity in identities.items():
-        config.setdefault(cloud, {})["remote_identity"] = identity
-    with skypilot_config.override_skypilot_config(config):
-        for cloud, identity in identities.items():
-            effective = skypilot_config.get_effective_workspace_region_config(
-                cloud=cloud, keys=("remote_identity",), region=region
+    if output is None:
+        return re.sub(r"\x1b\[[0-9;]*m", "", proc.stdout.decode())
+
+
+def check_identities():
+    identity = yaml.safe_load(Path(".sky.yaml").read_text())
+    expected = {
+        k: {"remote_identity": "NO_UPLOAD"}
+        for k in ("azure", "gcp", "kubernetes", "nebius", "oci", "slurm", "ssh", "vast")
+    }
+    expected["aws"] = {"remote_identity": "urdr-load-autodown"}
+    if identity != expected or "SKYPILOT_CONFIG" in os.environ:
+        raise RuntimeError("Unexpected SkyPilot identity configuration")
+
+
+def server():
+    info = json.loads(sky("api", "info", "-o", "json"))
+    if (
+        info["server"]["url"] != ENDPOINT
+        or info["server"]["status"] != "healthy"
+        or info["server"]["version"] != "0.14.3"
+        or info["client"]["version"] != "0.14.3"
+    ):
+        raise RuntimeError("Expected local SkyPilot 0.14.3")
+
+
+def launch_yaml(task, *flags, secret=None, timeout=180):
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml") as f:
+        yaml.safe_dump(task, f)
+        f.flush()
+        return sky("launch", "-y", *flags, f.name, secret=secret, timeout=timeout)
+
+
+def quote(cfg, kind, infra):
+    task = {"resources": dict(cfg["resources"], infra=infra, instance_type=kind)}
+    table = launch_yaml(task, "--dryrun")
+    rows = re.findall(
+        r"AWS\s+\(([a-z]+(?:-[a-z]+)+-\d+[a-z])\)\s+" + re.escape(kind)
+        + r"\[Spot\]\s+\S+\s+\S+\s+\S+\s+(\d+\.\d+)\s+✔", table, re.I,
+    )
+    if len(rows) != 1 or float(rows[0][1]) <= 0:
+        raise RuntimeError(f"No unambiguous SkyPilot Spot quote for {kind}")
+    zone, price = rows[0]
+    return f"aws/{zone[:-1]}/{zone}", float(price)
+
+
+def estimate(cfg):
+    # SkyPilot prints only the best zone per instance type. Use the most
+    # numerous type as the anchor, then quote all others in that zone.
+    counts = {}
+    for role in roles(cfg):
+        kind = cfg[role]["type"]
+        counts[kind] = counts.get(kind, 0) + cfg[role]["count"]
+    anchor = max(counts, key=counts.get)
+    infra, price = quote(cfg, anchor, "aws")
+    total = 0
+    for kind, count in counts.items():
+        if kind != anchor:
+            other, price = quote(cfg, kind, infra)
+            if other != infra:
+                raise RuntimeError("No common Spot zone")
+        print(infra, count, "x", kind, price, "USD/h each")
+        total += price * count
+    print(cfg["workload"], "per generator")
+    return infra, print_estimate(cfg, sum(counts.values()), total)
+
+
+def check_cluster(name, task, workspace):
+    records = json.loads(sky("status", "-o", "json", name))
+    if len(records) != 1:
+        raise RuntimeError(f"{name}: missing or ambiguous SkyPilot status")
+    record = records[0]
+    count = task["num_nodes"]
+    resources = task["resources"]
+    description = record["resources_str_full"]
+    if (
+        record["name"] != name
+        or record["status"] != "UP"
+        or record["workspace"] != workspace
+        or record["cloud"].lower() != "aws"
+        or record["region"] != resources["infra"].split("/")[1]
+        or record["nodes"] != count
+        or record["autostop"] != 60
+        or record["to_down"] is not True
+        or not description.startswith(f"{count}x[spot](")
+        or resources["instance_type"] not in description
+    ):
+        raise RuntimeError(f"{name}: unexpected placement, Spot status or autodown")
+
+
+def private_ips(name, count):
+    command = """cd "$HOME" &&
+        timeout 360 bash -c 'until test -s urdr-results/ips.txt; do sleep 1; done' &&
+        cat urdr-results/ips.txt"""
+    text = sky("exec", name, command, timeout=420)
+    rows = re.findall(r"URDR_IPS ([^\r\n]+)", text)
+    hosts = rows[0].split() if len(rows) == 1 else []
+    private = [
+        ipaddress.ip_network(cidr)
+        for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+    ]
+    if (
+        len(hosts) != count
+        or len(set(hosts)) != count
+        or any(not any(ipaddress.IPv4Address(h) in net for net in private)
+               for h in hosts)
+    ):
+        raise RuntimeError(f"{name}: missing or invalid private IPs")
+    return hosts
+
+
+def wait_for_job(name, job, timeout, *, allow_failed=False):
+    deadline = time.monotonic() + timeout
+    while True:
+        # SkyPilot 0.14.3 can print a progress line before the JSON object.
+        text = sky("queue", "-o", "json", name, timeout=60)
+        start = re.search(r"^\{", text, re.M)
+        if not start:
+            raise RuntimeError(f"{name}: missing job queue")
+        data = json.loads(text[start.start():])
+        matches = [row["status"] for row in data[name] if row["job_id"] == int(job)]
+        if matches == ["SUCCEEDED"] or (allow_failed and matches == ["FAILED"]):
+            return matches[0]
+        if len(matches) != 1 or matches[0] not in ("INIT", "PENDING", "SETTING_UP", "RUNNING"):
+            raise RuntimeError(f"{name}: unexpected job {job} status {matches}")
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"{name}: job {job} did not finish")
+        time.sleep(2)
+
+
+def generators(name, job, count, root):
+    status = wait_for_job(name, job, 3600, allow_failed=True)
+    # A failed threshold still produces a report. Let other ranks return
+    # theirs even when one generator exited without writing a file.
+    command = """if cd "$HOME/urdr-results" && [[ -f done || -f failed ]] && [[ -s summary.json ]]; then
+        printf 'URDR_K6 %s\\n' "$(cat summary.json)"
+    fi"""
+    text = sky("exec", name, "--num-nodes", str(count), command)
+    results = [
+        json.loads(line.partition("URDR_K6 ")[2])
+        for line in text.splitlines() if "URDR_K6 {" in line
+    ]
+    for item in results:
+        rank = item["generator"]
+        if type(rank) is not int or not 0 <= rank < count:
+            raise ValueError("Invalid generator rank")
+        dest = root / f"k6-{rank}"
+        dest.mkdir()
+        (dest / "summary.json").write_text(json.dumps(item) + "\n")
+        print(item["summary"], flush=True)
+    if status == "FAILED":
+        raise RuntimeError(f"{name}: job {job} FAILED, saved {len(results)}/{count} reports")
+    check(results, count)
+
+
+def collect(cfg, jobs, root):
+    errors = []
+    for role in ("app", "db", "otelop"):
+        if role not in jobs:
+            continue
+        name, job = jobs[role]
+        try:
+            sky(
+                "exec", name, "--num-nodes", str(cfg[role]["count"]),
+                'cd "$HOME/urdr-results" && touch stop',
             )
-            if effective != identity:
-                raise RuntimeError(f"Conflicting {cloud}.remote_identity for {region}")
-    return config
+            wait_for_job(name, job, 120)
+            if role == "otelop":
+                key = secrets.token_hex(32)
+                with tempfile.TemporaryFile() as stream:
+                    sky(
+                        "exec", name, "--secret", "SNAPSHOT_KEY",
+                        "python3 capture.py snapshot",
+                        secret={"SNAPSHOT_KEY": key}, output=stream, timeout=600,
+                    )
+                    stream.seek(0)
+                    restore(stream, bytes.fromhex(key), root / "otelop-0")
+        except Exception as exc:
+            errors.append(f"{name}: {type(exc).__name__}")
+    if errors:
+        raise RuntimeError("Incomplete capture: " + ", ".join(errors))
 
 
-class LocalSky:
-    """Use the local SkyPilot 0.14.3 API with the optional price table disabled."""
-
-    collect = staticmethod(collect)
-    get = staticmethod(sky.get)
-    down = staticmethod(sky.down)
-    tail_logs = staticmethod(sky.tail_logs)
-
-    @staticmethod
-    def payload(task, cluster_name):
-        from sky.server.requests import payloads
-        from sky.utils import dag_utils
-
-        dag = dag_utils.convert_entrypoint_to_dag(task)
-        body = payloads.LaunchBody(
-            override_skypilot_config=launch_config(next(iter(task.resources)).region),
-            task=dag_utils.dump_dag_to_yaml_str(dag),
-            cluster_name=cluster_name,
-            quiet_optimizer=True,
-        )
-        return json.loads(body.model_dump_json())
-
-    @staticmethod
-    def launch(task, cluster_name):
-        from sky.server import common
-
-        if not common.is_api_server_local():
-            raise RuntimeError("This launcher requires the local SkyPilot API server")
-        from sky.client import sdk
-        from sky.utils import dag_utils
-
-        sdk.validate(dag_utils.convert_entrypoint_to_dag(task))
-        response = common.make_authenticated_request(
-            "POST", "/launch", json=LocalSky.payload(task, cluster_name), timeout=5
-        )
-        return common.get_request_id(response)
+def cleanup(names):
+    failed = []
+    for name in reversed(names):
+        try:
+            result = sky("down", "-y", name, timeout=300)
+            # 0.14.3 can exit zero after reporting a per-cluster failure.
+            if (
+                f"Terminating cluster {name}...done." not in result
+                or json.loads(sky("status", "--refresh", "-o", "json", name)) != []
+            ):
+                failed.append(name)
+        except (Exception, KeyboardInterrupt):
+            failed.append(name)
+    if failed:
+        raise RuntimeError("Verify cleanup: sky down -y " + " ".join(failed))
 
 
-def run(cfg, region, zone, api):
+def run(cfg, infra, workspace, root, cost):
     prefix = "urdr-" + uuid.uuid4().hex[:10]
+    clusters = {role: f"{prefix}-{role}" for role in roles(cfg)}
+    record = dict(infra=infra, workspace=workspace, clusters=list(clusters.values()), estimate=cost)
+    (root / "run.json").write_text(json.dumps(record, indent=2) + "\n")
     password = secrets.token_hex(32)
     ips = {}
-    handles = {}
     names = []
-    pending = {}
+    jobs = {}
     try:
-        for role in roles(cfg):
-            task = task_for(cfg, role, region, zone, ips, password)
-            name = prefix + "-" + role
+        for role, name in clusters.items():
+            task = task_for(cfg, role, infra, ips)
+            if json.loads(sky("status", "-o", "json", name)) != []:
+                raise RuntimeError(f"Refusing to reuse {name}")
             names.append(name)
             print("Provisioning", name, flush=True)
-            job, handle = api.get(api.launch(task, cluster_name=name))
-            handles[role] = handle
-            ips[role] = handle.cached_internal_ips
-            if job is None or not ips[role] or len(set(ips[role])) != task.num_nodes:
-                raise RuntimeError(f"{role}: missing job or private IPs")
-            print(name, ips[role], flush=True)
-        try:
-            if api.tail_logs(name, job, follow=True) != 0:
-                raise RuntimeError("k6 job failed")
-        finally:
-            api.collect(handles)
+            flags = ["-d", "-c", name, "--workspace", workspace]
+            secret = None
+            if role in ("db", "app"):
+                flags.extend(["--secret", "PGPASSWORD"])
+                secret = {"PGPASSWORD": password}
+            text = launch_yaml(task, *flags, secret=secret, timeout=1800)
+            ids = re.findall(r"^Job ID: (\d+)\s*$", text, re.M)
+            if len(ids) != 1:
+                raise RuntimeError(f"{name}: missing or ambiguous job ID")
+            job = ids[0]
+            check_cluster(name, task, workspace)
+            jobs[role] = name, job
+            if role == "k6":
+                generators(name, job, task["num_nodes"], root)
+            else:
+                ips[role] = private_ips(name, task["num_nodes"])
+                print(name, ips[role], flush=True)
     finally:
-        failed = []
-        for name in reversed(names):
-            try:
-                pending[name] = api.down(name)
-            except Exception as exc:
-                print(exc, file=sys.stderr)
-                failed.append(name)
-        for name, request in pending.items():
-            try:
-                api.get(request)
-            except Exception as exc:
-                print(exc, file=sys.stderr)
-                failed.append(name)
-        if failed:
-            raise RuntimeError("Verify cleanup: sky down -y " + " ".join(failed))
+        try:
+            collect(cfg, jobs, root)
+        finally:
+            cleanup(names)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--launch", action="store_true")
+    parser.add_argument("--validate", action="store_true")
     args = parser.parse_args()
     validate(CONFIG)
-    rates = {r: prices(CONFIG[r]["type"]) for r in roles(CONFIG)}
-    counts = {r: CONFIG[r]["count"] for r in roles(CONFIG)}
-    price, (region, zone) = cheapest(rates, counts)
-    print(
-        datetime.now(timezone.utc).isoformat(),
-        subprocess.check_output(
-            ["git", "describe", "--always", "--dirty"], text=True
-        ).strip(),
-    )
-    print(region, "Ubuntu Server 24.04 LTS", ubuntu_image(region))
-    for r in roles(CONFIG):
-        task_for(
-            CONFIG,
-            r,
-            region,
-            zone,
-            {"db": ["10.0.0.1"], "app": ["10.0.0.2"], "otelop": ["10.0.0.3"]},
-            "placeholder",
-        )
-        print(
-            r, counts[r], "x", CONFIG[r]["type"], rates[r][region, zone], "USD/h each"
-        )
-    print(
-        zone,
-        sum(counts.values()),
-        "nodes, catalog spot compute only:",
-        round(price, 5),
-        "USD/h",
-    )
-    print(CONFIG["workload"], "per generator", flush=True)
-    print_estimate(CONFIG, region, sum(counts.values()), price)
+    if args.validate:
+        print("Validated load.yaml locally.")
+        return
+    check_identities()
     if args.launch:
         if not os.environ.get("LOAD_BUNDLE") or not os.environ.get("LOAD_RESULTS"):
             parser.error("Launch with the load-spot mise task")
-        load_iam.preflight()
-        signal.signal(signal.SIGTERM, signal.default_int_handler)
-        run(CONFIG, region, zone, LocalSky)
-    else:
+    server()
+    print(datetime.now(timezone.utc).isoformat())
+    infra, cost = estimate(CONFIG)
+    if not args.launch:
         print("Plan only. No resources requested.")
+        return
+    workspace = json.loads(sky("workspace", "info", "-o", "json"))["workspace"]
+    if not workspace:
+        raise RuntimeError("SkyPilot could not resolve a writable workspace")
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    run(CONFIG, infra, workspace, Path(os.environ["LOAD_RESULTS"]), cost)
 
 
 if __name__ == "__main__":

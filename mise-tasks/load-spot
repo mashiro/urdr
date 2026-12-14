@@ -4,11 +4,7 @@
 set -euo pipefail
 cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 dir=tests/load/skypilot
-python=${SKY_PYTHON:-}
-if [[ -z $python ]]; then
-    python=$(head -n1 "$(command -v sky)" | cut -c3-)
-    if [[ ! -x $python ]]; then python=python3; fi
-fi
+python=${SKY_PYTHON:-python3}
 case ${1:-} in
     "") cd "$dir"; exec "$python" -B plan.py ;;
     --verify) cd "$dir"; exec "$python" -B verify.py ;;
@@ -22,6 +18,7 @@ mkdir "$LOAD_BUNDLE"/{app,db,k6,otelop}
 for role in app db k6 otelop; do
     cp "$dir"/{node.py,collector.sh,collector.yaml} "$LOAD_BUNDLE/$role/"
 done
+cp "$dir"/capture.py "$LOAD_BUNDLE/otelop/"
 cp "$dir"/otelop/{run.sh,mise.toml} "$LOAD_BUNDLE/otelop/"
 cp "$dir"/app/run.sh "$LOAD_BUNDLE/app/"
 cp "$dir"/db/{run.sh,mise.toml} "$LOAD_BUNDLE/db/"
@@ -30,7 +27,7 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o "$LOAD_BUNDLE/app/lo
 cd "$dir"
 if [[ $1 == --build ]]; then
     file "$LOAD_BUNDLE/app/load"
-    "$python" -B plan.py
+    "$python" -B plan.py --validate
     exit
 fi
 umask 077
@@ -40,11 +37,14 @@ export LOAD_RESULTS
 LOAD_RESULTS=$(mktemp -d "$root/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
 echo "Results in $LOAD_RESULTS"
 cp load.yaml "$LOAD_RESULTS/"
-log="$LOAD_RESULTS/run.log"
-status=0
-"$python" -Bu plan.py --launch 2>&1 | tee "$log" || status=$?
-# A workload shutdown failure can still leave a complete receiver snapshot.
-if (( status == 0 )) || [[ -f "$LOAD_RESULTS/otelop-0/done" && -f "$LOAD_RESULTS/otelop-0/otelop.duckdb" ]]; then
-    "$python" -B check_results.py "$log"
+git describe --always --dirty > "$LOAD_RESULTS/revision.txt"
+if "$python" -Bu plan.py --launch; then
+    "$python" -B check_results.py "$LOAD_RESULTS"
+else
+    status=$?
+    # A shutdown failure can still leave a complete capture. Preserve its exit code.
+    if [[ -f "$LOAD_RESULTS/otelop-0/done" && -f "$LOAD_RESULTS/otelop-0/otelop.duckdb" ]]; then
+        "$python" -B check_results.py "$LOAD_RESULTS" --partial || true
+    fi
+    exit "$status"
 fi
-exit "$status"

@@ -54,6 +54,10 @@ def stop(child):
 
 def supervise(role, output):
     output.mkdir(mode=0o700)
+    if role != "k6":
+        # Preserve the original job's rank order even if exec runs elsewhere.
+        ips = " ".join(os.environ["SKYPILOT_NODE_IPS"].split())
+        (output / "ips.txt").write_text(f"URDR_IPS {ips}\n")
     with ExitStack() as stack:
         # Stop each host Collector before its OTLP receiver. On workload
         # nodes, keep the Collector running until the workload has exited.

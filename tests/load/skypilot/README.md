@@ -4,95 +4,103 @@ Edit [load.yaml](load.yaml) to choose the number and type of PostgreSQL
 hosts, application replicas and k6 generators. Each role runs on separate
 hosts, including one dedicated otelop node by default. Each run starts with empty databases.
 
-Use a local SkyPilot 0.14.3 API server with AWS enabled (`sky check aws`).
-The task uses the Python interpreter from the `sky` entry point. Set
-`SKY_PYTHON` to the interpreter with SkyPilot installed if using a shim.
-The planner uses SkyPilot's AWS catalog and local request types, so check
-the integration when upgrading SkyPilot.
+Use Python 3.11+ with PyYAML and cryptography. Set `SKY_PYTHON` to the
+interpreter path if needed. The launcher calls the standard `sky` CLI.
+It needs no SkyPilot or AWS Python packages in its own interpreter.
 
 From the repository root, these commands do not provision instances.
 
 ```sh
-mise run load-spot              # show the placement and hourly compute estimate
-mise run load-spot -- --verify  # mock provisioning and cleanup, check scripts with ShellCheck and Node
-mise run load-spot -- --build   # cross-compile, stage the files and print the plan
+mise run load-spot -- --verify  # fake sky, ShellCheck and Node
+mise run load-spot -- --build   # stage the Linux amd64 binary and validate load.yaml locally
+mise run load-spot              # ask SkyPilot for a Spot plan and estimate
 ```
+
+The first two commands skip SkyPilot. Planning and launching require a
+local SkyPilot 0.14.3 client and API server at `http://127.0.0.1:46580`
+with AWS enabled. **Planning can contact cloud services.** It uses
+`sky launch --dryrun` with resource-only YAML, without workdirs or secrets.
+Use a compatible PrettyTable version (3.16.0) in the SkyPilot environment
+if the optimizer rejects `hrules`. A missing, ambiguous or unrecognized
+Spot quote stops the run. Recheck CLI output formats when upgrading.
 
 **Only `mise run load-spot -- --launch` starts paid resources.** It builds
-the Linux amd64 application locally, creates one SkyPilot cluster per role,
-and prints the local results directory. Each role receives only its own files.
-The PostgreSQL, otelop and k6 hosts install their tools with mise. The database
-password is generated for each run and passed as a SkyPilot secret.
+locally, prints the private results directory and repeats planning before
+provisioning. Each role receives only its own staged files through its
+task YAML. PostgreSQL, otelop and k6 install tools with mise. Only the
+database and app receive the random per-run password, via
+`--secret PGPASSWORD` with the value in the CLI process environment.
 
-## Ubuntu image
+## SkyPilot environment
 
-After selecting the region, the launcher resolves Canonical's current Ubuntu
-Server 24.04 LTS amd64 gp3 AMI once for all roles. The local AWS identity
-needs `ssm:GetParameter` on the public parameter
-`/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id`
-for estimates and launches. The EC2 instance role needs no SSM access.
-If resolution fails, the launcher stops before provisioning.
+Use the existing local SkyPilot server and workspace. The standard
+[project configuration](.sky.yaml) requests the restricted
+`urdr-load-autodown` instance profile on AWS and disables credential
+uploads for the other configured providers. The launcher rejects changes
+to those settings and an overriding `SKYPILOT_CONFIG`. It never creates a
+profile, reads cloud credentials or retries with a default role.
 
-Ubuntu 24.04 supplies the runtime libraries needed by otelop 3.1.0.
-SkyPilot installs its runtime during provisioning, which may take longer
-than with the prebuilt image. Check the region and AMI ID in `run.log`
-when comparing results across runs. The image can change between runs.
+SkyPilot 0.14.3 gives server workspace settings priority over the project.
+Its CLI reports the selected workspace but cannot prove the effective
+instance profile, permissions or credential mount policy. Use a trusted
+workspace that preserves these settings and only allows the restricted
+profile. A conflicting workspace is unsupported. The existing profile
+allows instance, VPC and security group discovery and termination of
+matching load-test Spot instances with that profile. Using only
+`NO_UPLOAD` for AWS would allow SkyPilot's default profile.
 
-## AWS instance permissions
+SkyPilot chooses the host image. The otelop task checks its runtime
+libraries and Python cryptography before reporting its address. An
+incompatible image stops the run before the database or generators start.
+Use a common private subnet and the default SkyPilot security group.
+The tasks request no public service ports. Use disposable test data.
 
-The launcher sets `aws.remote_identity` to the `urdr-load-autodown`
-instance profile on each request. It leaves other SkyPilot launches and the
-local AWS identity unchanged. The local identity provisions the clusters,
-passes this role to EC2 and requests teardown. Keep its credentials on the
-launcher. The nodes have no need for S3 or for local cloud credentials.
+## Placement, cost and cleanup
 
-In a new AWS account, an administrator can create the role and profile once
-with [load_iam.py](load_iam.py). Run it with the SkyPilot Python interpreter
-and the intended AWS account selected. The script refuses to overwrite
-existing resources. Allow time for IAM propagation before launching.
+The first dry run specifies only `infra: aws` for the most numerous
+machine type. SkyPilot selects a Spot zone. Independent launches do not
+share placement automatically, so the planner quotes the remaining types
+and runs every role with the same optimizer-selected zone. A conflicting
+or unavailable quote stops the run. It does not search all common zones for a global minimum.
+Every task requires Spot. After each launch, `sky status -o json` must
+report the expected workspace, region, machine type, node count, Spot
+market and 60-minute autodown. SkyPilot's status omits the actual zone.
+The run record includes requested placement. A capacity failure
+ends the run. Replan before retrying.
 
-```sh
-python tests/load/skypilot/load_iam.py --create
-python tests/load/skypilot/load_iam.py  # verify only
-```
+The estimate multiplies each one-node CLI quote (rounded to cents per
+hour) by its count. [estimate.py](estimate.py) adds illustrative gp3
+rates for storage, 3,500 IOPS and 218 MiB/s, plus one public IPv4 address
+per node. These rates are assumptions and can differ by region. All nodes
+are counted for every VU stage, five seconds of grace per stage and
+8–18 minutes of setup and cleanup. Taxes and transfers are excluded.
+The range is not a spending limit.
 
-Before provisioning, the launcher checks the profile, EC2 trust policy and
-role policies. This requires `iam:GetInstanceProfile`, `iam:ListRolePolicies`,
-`iam:ListAttachedRolePolicies` and `iam:GetRolePolicy`. Missing or unexpected
-permissions on the role abort the launch.
+The launcher uses `sky queue -o json` to track each submitted job by ID.
+It uses `sky exec` to read the service jobs’ private IP lists in their
+original rank order and each generator’s JSON summary after completion.
+Even if k6 fails a threshold, the launcher saves available reports before
+teardown. A missing, duplicate, incomplete or failed report still fails the
+run. No job log download or parsing is needed.
+After k6 finishes, `sky exec` signals every app node, then PostgreSQL,
+then otelop. The launcher waits for each original job and checks its exit
+status. Collectors drain before the receiver closes DuckDB. A separate
+`sky exec` streams only a closed, nonempty database without a WAL as
+numbered AES-GCM authenticated frames encoded in Base64. A fresh secret
+key is passed by name. An authenticated end record detects truncation.
+The launcher publishes the snapshot only after verification. Treat missing,
+duplicated or corrupted output as a failed capture. SkyPilot log retention
+and throughput can limit large transfers.
 
-SkyPilot 0.14.3 uses the instance role for the 60-minute fallback timer.
-It can describe instances, VPCs and security groups across the account.
-It can terminate only Spot instances in that account with this profile
-and a matching `ray-cluster-name` tag for a urdr load test. Concurrent
-runs share this scope. Recheck the policy and tag format on SkyPilot
-upgrades. The profile persists after the run.
-
-## Placement and cleanup
-
-The planner minimizes the sum of the Spot catalog prices times the node
-counts in a common availability zone. Before provisioning, the planner
-prints an estimated cost range for the
-configured VU levels and duration, allowing 8–18 minutes for setup and
-cleanup. It assumes all nodes run for the full interval. It includes gp3
-storage, provisioned performance and one public IPv4 address per node
-when AWS Pricing is accessible (`pricing:GetProducts`). If the lookup
-fails it labels the estimate as compute only. Taxes and transfers are
-excluded. This range is not a spending limit. Prices and capacity can change.
-Use the default SkyPilot security group and a common private subnet so
-the clusters can communicate. The task requests no public service
-ports. PostgreSQL uses password authentication on the private subnet.
-Use disposable test data only.
-
-After k6 exits, the launcher drains the apps and their Collectors, stops
-PostgreSQL and its Collectors, then stops the otelop host's Collector before
-closing DuckDB. It downloads results via SkyPilot SSH and rsync. It requests deletion of
-every cluster even if provisioning, the workload or collection fails.
-Each cluster also has its own 60-minute deletion timer that starts
-after provisioning and file sync, before installing the role's tools.
-An interrupted launch can leave resources without a timer. After a local
-disconnect or a cleanup error, check SkyPilot and EC2 for the cluster
-names in the log and use `sky down` for any remaining clusters.
+Even after a partial launch or failed capture the launcher attempts
+`sky down -y` for every attempted name in reverse order and checks
+`sky status --refresh -o json`. Each cluster also requests deletion
+60 minutes after provisioning and file sync, before installing role tools.
+An interruption can leave a pending request or resources without a timer.
+After disconnects or errors, check the planned names in `run.json` and repeat
+`sky down -y NAME` for remaining clusters. An empty SkyPilot listing alone
+cannot prove provider-side cleanup. Escalate unresolved costs or resources
+to the account administrator.
 
 ## Telemetry and results
 
@@ -101,6 +109,12 @@ and OTLP HTTP listener bind to loopback. Apps sample 1% of traces by default
 and export application metrics every five seconds. To measure overhead,
 repeat the same workload with `otelop.enabled` set to `false`. This also
 removes the otelop host from the estimate and launch and skips all Collectors.
+
+Each k6 generator uses the [native OpenTelemetry output](https://grafana.com/docs/k6/latest/results-output/real-time/opentelemetry/)
+to send metrics directly to the same private OTLP endpoint every second.
+Filter by service `urdr-k6` and tag `generator`, then by `scenario` and
+`op` for request latency. Turning telemetry off also disables the k6
+exporter. The final k6 summary remains available in both modes.
 
 With telemetry enabled, every node runs the core OpenTelemetry Collector,
 including the k6 and otelop hosts. [collector.sh](collector.sh) verifies the
@@ -113,15 +127,24 @@ These measurements cover the whole host, including the Collector itself.
 Each run gets a private directory under
 `${XDG_DATA_HOME:-$HOME/.local/share}/urdr/load-tests/` outside the checkout.
 
-- `load.yaml` and `run.log` record the scenario, placement, estimate and k6 output.
-- `k6-<rank>/start.txt` records Unix time just before each generator starts.
+- `load.yaml` and `revision.txt` record the scenario and source revision.
+- `run.json` records the requested placement, workspace, planned cluster
+  names and estimated cost before the first launch.
+- `k6-<rank>/summary.json` records the Unix start time, check counts and
+  per-operation summary in both telemetry modes. The `complete` flag tells
+  whether every operation was measured at every VU level.
 - `otelop-0/otelop.duckdb` contains sampled spans and metrics. Filter on
   service `urdr-load`, instance `app-<rank>` and the `urdr.load.database`
   attribute (`event-0000`, `directory`, `reports`, etc.). Compare pool wait
   metrics with request latency and CPU during the same VU stage.
 
 When the DuckDB CLI is installed, the launcher checks for spans and metric
-series after teardown. It checks all six host metric groups per node for
+series after teardown. For each generator and VU stage it requires request
+duration and check samples with gaps of at most three seconds. This allows
+jitter around the one-second export interval and excludes the five-second
+grace periods. A gap indicates insufficient time resolution. It cannot
+identify the cause or establish that the receiver dropped a batch.
+The launcher checks all six host metric groups per node for
 samples near both ends of the workload (within three seconds) and coverage
 of at least 90% of its seconds. A very short run may produce no sampled traces.
 Inspect the archive read-only, or give otelop a copy so its retention
