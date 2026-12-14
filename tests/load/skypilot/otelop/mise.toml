@@ -1,2 +1,6 @@
 [tools]
 "github:mashiro/otelop" = "3.1.0"
+
+[daemons.otelop]
+run = "bash service.sh otelop"
+ready_output = "OTLP gRPC"

@@ -16,13 +16,10 @@ LOAD_BUNDLE=$(mktemp -d)
 trap 'rm -rf "$LOAD_BUNDLE"' EXIT
 mkdir "$LOAD_BUNDLE"/{app,db,k6,otelop}
 for role in app db k6 otelop; do
-    cp "$dir"/{node.py,collector.sh,collector.yaml} "$LOAD_BUNDLE/$role/"
+    cp "$dir"/{node.py,install.sh,runtime.sh,service.sh,collector.sh,collector.toml,collector.yaml} "$dir/$role"/{run.sh,mise.toml} "$LOAD_BUNDLE/$role/"
 done
 cp "$dir"/capture.py "$LOAD_BUNDLE/otelop/"
-cp "$dir"/otelop/{run.sh,mise.toml} "$LOAD_BUNDLE/otelop/"
-cp "$dir"/app/run.sh "$LOAD_BUNDLE/app/"
-cp "$dir"/db/{run.sh,mise.toml} "$LOAD_BUNDLE/db/"
-cp "$dir"/k6/{run.sh,mise.toml,ready.py} tests/load/cart.js "$LOAD_BUNDLE/k6/"
+cp "$dir"/k6/ready.py tests/load/cart.js "$LOAD_BUNDLE/k6/"
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o "$LOAD_BUNDLE/app/load" ./tests/load
 cd "$dir"
 if [[ $1 == --build ]]; then

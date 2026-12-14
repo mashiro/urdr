@@ -12,5 +12,5 @@ fi
 python3 ready.py
 start=$(date +%s.%N)
 exec k6 run "${flags[@]}" -e "GENERATOR=$GENERATOR" -e "APP_IPS=$APP_IPS" \
-    -e "URDR_SUMMARY=$HOME/urdr-results/summary.json" -e "URDR_START=$start" \
+    -e "URDR_SUMMARY=$LOAD_OUTPUT/summary.json" -e "URDR_START=$start" \
     -e "MODE=$MODE" -e "VUS=$VUS" -e "DURATION=$DURATION" -e "COMMAND_IDS=$COMMAND_IDS" cart.js
