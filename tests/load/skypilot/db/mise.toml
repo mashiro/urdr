@@ -1,2 +1,6 @@
 [tools]
 postgres = "19.0"
+
+[daemons.db]
+run = "bash service.sh db"
+ready_cmd = 'pg_isready -q -h "$PGHOST" -p 55432 -U postgres'

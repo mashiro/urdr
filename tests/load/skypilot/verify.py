@@ -1,7 +1,8 @@
-import contextlib
 import copy
+import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -52,6 +53,9 @@ class Checks(unittest.TestCase):
                     task["envs"]["HOST_OTLP"],
                     "self" if role == "otelop" else "10.0.0.3:4317",
                 )
+                self.assertEqual(task["setup"], "bash runtime.sh setup")
+                self.assertEqual(task["run"], "bash runtime.sh run")
+                self.assertTrue(Path(role, "mise.toml").is_file())
                 res = task["resources"]
                 self.assertEqual(task["num_nodes"], cfg[role]["count"])
                 self.assertEqual(res["instance_type"], cfg[role]["type"])
@@ -88,43 +92,31 @@ class Checks(unittest.TestCase):
         with self.assertRaises(ValueError):
             plan.validate(cfg)
 
-    def test_supervisor(self):
-        import node
-
-        with tempfile.TemporaryDirectory() as root, contextlib.chdir(root):
-            output = Path(root) / "urdr-results"
-            Path("run.sh").write_text("""
-                trap 'test -e urdr-results/drained || exit 1; echo flushed > urdr-results/flush; exit 0' TERM
-                sleep 0.2
-                touch urdr-results/stop
-                for i in {1..50}; do sleep 0.1; done
-                exit 1
-            """)
-            Path("collector.sh").write_text("exit 0")
-            Path("otelcol").write_text("""#!/usr/bin/env bash
-                trap 'touch urdr-results/drained; exit 0' TERM
-                echo "$OTEL_RESOURCE_ATTRIBUTES" > urdr-results/identity
-                for i in {1..50}; do sleep 0.1; done
-                exit 1
-            """)
-            Path("otelcol").chmod(0o700)
-            with (
-                patch.object(node, "wait_receiver"),
-                patch.dict(
-                    "os.environ",
-                    HOST_OTLP="self",
-                    SKYPILOT_NODE_RANK="0",
-                    SKYPILOT_NODE_IPS="10.0.0.1",
-                ),
-            ):
-                node.supervise("otelop", output)
-            self.assertTrue((output / "done").exists())
-            self.assertTrue((output / "flush").exists())
-            self.assertTrue((output / "drained").exists())
-            self.assertIn(
-                "service.instance.id=otelop-0", (output / "identity").read_text()
+    def test_interrupt_while_waiting_for_generator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Interrupt the node during its timed wait for a finite generator.
+            (root / "run.sh").write_text("""
+echo $$ > generator.pid
+sleep 0.2
+kill -INT "$PPID"
+sleep 1
+touch completed
+""")
+            output = root / "results"
+            result = subprocess.run(
+                [sys.executable, "-B", str(Path("node.py").resolve())],
+                cwd=root, env=dict(PATH="/bin:/usr/bin", LOAD_ROLE="k6", LOAD_OUTPUT=str(output),
+                                   SKYPILOT_NODE_IPS="127.0.0.1", SKYPILOT_NODE_RANK="0"),
+                capture_output=True, text=True, timeout=10,
             )
-            self.assertFalse((output / "cpu.csv").exists())
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Signal 2", result.stderr)
+            self.assertTrue((output / "failed").exists())
+            self.assertFalse((output / "done").exists())
+            self.assertFalse((root / "completed").exists())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int((root / "generator.pid").read_text()), 0)
 
     def test_k6_output(self):
         # No network barrier, real k6 or application in this test.
@@ -139,7 +131,7 @@ echo "${K6_OTEL_GRPC_EXPORTER_ENDPOINT:-} ${K6_OTEL_GRPC_EXPORTER_INSECURE:-} ${
 """)
             fake.chmod(0o700)
             env = dict(
-                HOME=tmp, PATH=f"{tmp}:/bin:/usr/bin", SKYPILOT_NODE_RANK="2",
+                HOME=tmp, LOAD_OUTPUT=str(root/"urdr-results"), PATH=f"{tmp}:/bin:/usr/bin", SKYPILOT_NODE_RANK="2",
                 APP_IPS="10.0.0.3", MODE="cart", VUS="1", DURATION="1s", COMMAND_IDS="0",
             )
             for endpoint in ("10.0.0.1:4317", ""):
@@ -310,7 +302,7 @@ echo "${K6_OTEL_GRPC_EXPORTER_ENDPOINT:-} ${K6_OTEL_GRPC_EXPORTER_INSECURE:-} ${
         self.assertIn("checks: 4 passed, 0 failed", out)
 
     def test_files(self):
-        for f in [Path("collector.sh"), *Path(".").glob("*/*.sh")]:
+        for f in [*Path(".").glob("*.sh"), *Path(".").glob("*/*.sh")]:
             subprocess.run(["shellcheck", str(f)], check=True)
         subprocess.run(
             ["node", "--input-type=module", "--check"],

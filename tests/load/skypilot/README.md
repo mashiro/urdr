@@ -27,9 +27,45 @@ Spot quote stops the run. Recheck CLI output formats when upgrading.
 **Only `mise run load-spot -- --launch` starts paid resources.** It builds
 locally, prints the private results directory and repeats planning before
 provisioning. Each role receives only its own staged files through its
-task YAML. PostgreSQL, otelop and k6 install tools with mise. Only the
-database and app receive the random per-run password, via
-`--secret PGPASSWORD` with the value in the CLI process environment.
+task YAML. Only the database and app receive the random per-run password,
+via `--secret PGPASSWORD` with the value in the CLI process environment.
+
+## Node lifecycle
+
+SkyPilot runs [runtime.sh](runtime.sh) in two steps in the same fresh
+workdir on each node, including App nodes.
+
+1. `setup` installs [mise 2026.12.6 and pitchfork 2.38.0](install.sh)
+   from their Linux x86_64 releases and checks both SHA-256 digests. It
+   installs the host Collector when enabled, adds the local dependencies
+   to the staged role configuration and runs `mise install`. Each job
+   uses a private `.home` and `.tools` directory. Experimental mise
+   features are enabled only in the job. Keep the workdir private and
+   short enough for Unix sockets. Reusing a workdir is unsupported.
+2. `run` calls [node.py](node.py) with the installed tools offline.
+   `mise daemons start` starts dependencies and waits for readiness.
+   The otelop node starts its receiver before its Collector. On database
+   and App nodes the Collector starts first. PostgreSQL runs in the
+   foreground after initdb. Once pg_isready succeeds, the job creates
+   the databases. App readiness uses `/readyz`. The generators still
+   wait for all replicas and each other before running k6 once.
+
+The SkyPilot job stays attached and checks `mise daemons ls --json`.
+An unexpected daemon exit fails the job. A stop request or interruption
+unwinds services in reverse order, then stops only this job's pitchfork
+supervisor. A requested stop can return success even when a process
+fails during shutdown. [service.sh](service.sh) records a marker only
+after the foreground process exits successfully. A missing marker fails
+the job and prevents publication of an incomplete snapshot.
+
+For live logs, in the staged workdir use `bash runtime.sh logs app`
+(or `db`, `otelop`, `collector`). Logs stay on that node until teardown.
+For a local lifecycle test, put the pinned mise and pitchfork binaries
+on PATH and run `python3 -B verify_daemons.py` in this directory with
+the Python dependencies above. It uses private temporary homes and
+stand-in processes to check startup, early exit, failed flush and
+interruptions during startup and normal operation. No cloud access or
+tool downloads are needed.
 
 ## SkyPilot environment
 
@@ -106,9 +142,9 @@ to the account administrator.
 
 Apps wait for the private OTLP gRPC listener on port 4317. The otelop UI
 and OTLP HTTP listener bind to loopback. Apps sample 1% of traces by default
-and export application metrics every five seconds. To measure overhead,
-repeat the same workload with `otelop.enabled` set to `false`. This also
-removes the otelop host from the estimate and launch and skips all Collectors.
+and export application metrics every five seconds. Keep `otelop.enabled`
+set to `true` for performance measurements. Disabling it removes the otelop
+host from the estimate and launch and skips all Collectors.
 
 Each k6 generator uses the [native OpenTelemetry output](https://grafana.com/docs/k6/latest/results-output/real-time/opentelemetry/)
 to send metrics directly to the same private OTLP endpoint every second.
