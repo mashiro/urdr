@@ -26,6 +26,12 @@ type remoteClient struct {
 	endpoint string
 }
 
+// historyPrefix scopes a lookup page to one command attempt and cache prefix.
+type historyPrefix struct {
+	ref   store.StreamRef
+	after uint64
+}
+
 // Connect attaches typed handlers to a single storage endpoint. Supply an
 // HTTP client with the endpoint's TLS and authentication configuration.
 func Connect(endpoint string, client *http.Client, opts ...Option) *App {
@@ -60,9 +66,15 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 	}
 	start := version
 	for {
-		page, err := s.app.remote.ReadHistory(ctx, v1.ReadHistoryRequest_builder{StreamId: id, AfterVersion: version, ThroughVersion: through}.Build())
-		if err != nil {
-			return state, version, err
+		var page *v1.ReadHistoryResponse
+		if through == 0 {
+			page, _ = ctx.Value(historyPrefix{ref, version}).(*v1.ReadHistoryResponse)
+		}
+		if page == nil {
+			page, err = s.app.remote.ReadHistory(ctx, v1.ReadHistoryRequest_builder{StreamId: id, AfterVersion: version, ThroughVersion: through}.Build())
+			if err != nil {
+				return state, version, err
+			}
 		}
 		if through != 0 && page.GetThroughVersion() != through || page.GetThroughVersion() < version {
 			return state, version, connect.NewError(connect.CodeDataLoss, "history version changed")
@@ -117,8 +129,13 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 		if attempt > 0 && !remoteRetry(ctx, attempt) {
 			return zero, ctx.Err()
 		}
+		foldCtx := ctx
 		if attempt > 0 || len(hash) > 0 {
-			lookup, err := c.app.remote.LookupDecision(ctx, v1.LookupDecisionRequest_builder{StreamId: refs[0].ID, Command: c.name, CommandId: key, Payload: hash}.Build())
+			req := v1.LookupDecisionRequest_builder{StreamId: refs[0].ID, Command: c.name, CommandId: key, Payload: hash}.Build()
+			if c.load == nil && expected == 0 {
+				req.SetHistoryAfterVersion(c.app.cache.prefixVersion(refs[0]))
+			}
+			lookup, err := c.app.remote.LookupDecision(ctx, req)
 			if err != nil {
 				last = err
 				if connect.CodeOf(err) == connect.CodeUnavailable {
@@ -130,6 +147,9 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 				var empty S
 				return c.remoteResult(ctx, refs, lookup.GetOutcome(), empty, attempt)
 			}
+			if req.HasHistoryAfterVersion() && lookup.HasHistory() {
+				foldCtx = context.WithValue(ctx, historyPrefix{refs[0], req.GetHistoryAfterVersion()}, lookup.GetHistory())
+			}
 		}
 		if !prepared && c.load != nil {
 			var err error
@@ -139,7 +159,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 			}
 			prepared = true
 		}
-		state, versions, _, err := c.fold(ctx, nil, refs, nil, true)
+		state, versions, _, err := c.fold(foldCtx, nil, refs, nil, true)
 		if err != nil {
 			last = err
 			if connect.CodeOf(err) == connect.CodeUnavailable {
@@ -259,16 +279,34 @@ func (a *App) runRemote(ctx context.Context, c *runConfig) {
 		if !c.runs(r) || len(r.handlers) == 0 {
 			continue
 		}
-		wg.Go(func() {
-			for ctx.Err() == nil {
-				if err := r.pull(ctx); err != nil && !remotePause(ctx) {
-					return
+		for range r.workers {
+			wg.Go(func() {
+				for ctx.Err() == nil {
+					if err := r.pull(ctx); err != nil && !remotePause(ctx) {
+						return
+					}
 				}
-			}
-		})
+			})
+		}
 	}
 	<-ctx.Done()
 	wg.Wait()
+}
+
+// remoteRecord retains the entire scoped identity for nonnumeric remote positions.
+func remoteRecord(token string) (store.Record, error) {
+	source, pos, err := store.PositionSource(token)
+	if err != nil || pos == "" {
+		return store.Record{}, connect.NewError(connect.CodeDataLoss, "invalid remote position")
+	}
+	if len(pos) == 15 && strings.HasPrefix(pos, "v1") && token == store.ScopePosition(source, pos) {
+		return store.Record{Source: source, RemotePosition: token, Shard: int16(pos[2])}, nil
+	}
+	key, err := store.ParseEventKey(pos)
+	if err != nil {
+		return store.Record{}, err
+	}
+	return store.Record{Source: source, Shard: key.Shard, Seq: key.Seq}, nil
 }
 
 func (r *Reactor) pull(ctx context.Context) error {
@@ -283,15 +321,17 @@ func (r *Reactor) pull(ctx context.Context) error {
 	}
 	var records []store.Record
 	for _, rec := range batch.GetRecords() {
-		source, pos, err := store.PositionSource(rec.GetPosition())
+		record, err := remoteRecord(rec.GetPosition())
 		if err != nil {
 			return err
 		}
-		key, err := store.ParseEventKey(pos)
-		if err != nil {
-			return err
-		}
-		records = append(records, store.Record{Source: source, Stream: store.StreamRef{ID: rec.GetStreamId(), Type: c.typ}, Shard: key.Shard, Seq: key.Seq, Version: rec.GetVersion(), RecordedAt: time.UnixMicro(rec.GetRecordedMicros()), Metadata: store.Metadata{Command: rec.GetCommand()}, Case: rec.GetEvent().GetEventCase(), Data: rec.GetEvent().GetData()})
+		record.Stream = store.StreamRef{ID: rec.GetStreamId(), Type: c.typ}
+		record.Version = rec.GetVersion()
+		record.RecordedAt = time.UnixMicro(rec.GetRecordedMicros())
+		record.Metadata.Command = rec.GetCommand()
+		record.Case = rec.GetEvent().GetEventCase()
+		record.Data = rec.GetEvent().GetData()
+		records = append(records, record)
 	}
 	if r.batch != nil {
 		n, _, err := r.batch(ctx, nil, records, nil)

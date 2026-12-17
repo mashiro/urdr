@@ -391,13 +391,16 @@ func (b0 DecidedEvent_builder) Build() *DecidedEvent {
 }
 
 type LookupDecisionRequest struct {
-	state                protoimpl.MessageState `protogen:"opaque.v1"`
-	xxx_hidden_StreamId  string                 `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3"`
-	xxx_hidden_Command   string                 `protobuf:"bytes,2,opt,name=command,proto3"`
-	xxx_hidden_CommandId string                 `protobuf:"bytes,3,opt,name=command_id,json=commandId,proto3"`
-	xxx_hidden_Payload   []byte                 `protobuf:"bytes,4,opt,name=payload,proto3"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	state                          protoimpl.MessageState `protogen:"opaque.v1"`
+	xxx_hidden_StreamId            string                 `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3"`
+	xxx_hidden_Command             string                 `protobuf:"bytes,2,opt,name=command,proto3"`
+	xxx_hidden_CommandId           string                 `protobuf:"bytes,3,opt,name=command_id,json=commandId,proto3"`
+	xxx_hidden_Payload             []byte                 `protobuf:"bytes,4,opt,name=payload,proto3"`
+	xxx_hidden_HistoryAfterVersion uint64                 `protobuf:"varint,5,opt,name=history_after_version,json=historyAfterVersion,proto3,oneof"`
+	XXX_raceDetectHookData         protoimpl.RaceDetectHookData
+	XXX_presence                   [1]uint32
+	unknownFields                  protoimpl.UnknownFields
+	sizeCache                      protoimpl.SizeCache
 }
 
 func (x *LookupDecisionRequest) Reset() {
@@ -453,6 +456,13 @@ func (x *LookupDecisionRequest) GetPayload() []byte {
 	return nil
 }
 
+func (x *LookupDecisionRequest) GetHistoryAfterVersion() uint64 {
+	if x != nil {
+		return x.xxx_hidden_HistoryAfterVersion
+	}
+	return 0
+}
+
 func (x *LookupDecisionRequest) SetStreamId(v string) {
 	x.xxx_hidden_StreamId = v
 }
@@ -472,6 +482,23 @@ func (x *LookupDecisionRequest) SetPayload(v []byte) {
 	x.xxx_hidden_Payload = v
 }
 
+func (x *LookupDecisionRequest) SetHistoryAfterVersion(v uint64) {
+	x.xxx_hidden_HistoryAfterVersion = v
+	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 4, 5)
+}
+
+func (x *LookupDecisionRequest) HasHistoryAfterVersion() bool {
+	if x == nil {
+		return false
+	}
+	return protoimpl.X.Present(&(x.XXX_presence[0]), 4)
+}
+
+func (x *LookupDecisionRequest) ClearHistoryAfterVersion() {
+	protoimpl.X.ClearPresent(&(x.XXX_presence[0]), 4)
+	x.xxx_hidden_HistoryAfterVersion = 0
+}
+
 type LookupDecisionRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -479,6 +506,8 @@ type LookupDecisionRequest_builder struct {
 	Command   string
 	CommandId string
 	Payload   []byte
+	// On a miss, request the first history page after this immutable prefix.
+	HistoryAfterVersion *uint64
 }
 
 func (b0 LookupDecisionRequest_builder) Build() *LookupDecisionRequest {
@@ -489,12 +518,17 @@ func (b0 LookupDecisionRequest_builder) Build() *LookupDecisionRequest {
 	x.xxx_hidden_Command = b.Command
 	x.xxx_hidden_CommandId = b.CommandId
 	x.xxx_hidden_Payload = b.Payload
+	if b.HistoryAfterVersion != nil {
+		protoimpl.X.SetPresentNonAtomic(&(x.XXX_presence[0]), 4, 5)
+		x.xxx_hidden_HistoryAfterVersion = *b.HistoryAfterVersion
+	}
 	return m0
 }
 
 type LookupDecisionResponse struct {
 	state              protoimpl.MessageState  `protogen:"opaque.v1"`
 	xxx_hidden_Outcome *CommitDecisionResponse `protobuf:"bytes,1,opt,name=outcome,proto3"`
+	xxx_hidden_History *ReadHistoryResponse    `protobuf:"bytes,2,opt,name=history,proto3"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -531,8 +565,19 @@ func (x *LookupDecisionResponse) GetOutcome() *CommitDecisionResponse {
 	return nil
 }
 
+func (x *LookupDecisionResponse) GetHistory() *ReadHistoryResponse {
+	if x != nil {
+		return x.xxx_hidden_History
+	}
+	return nil
+}
+
 func (x *LookupDecisionResponse) SetOutcome(v *CommitDecisionResponse) {
 	x.xxx_hidden_Outcome = v
+}
+
+func (x *LookupDecisionResponse) SetHistory(v *ReadHistoryResponse) {
+	x.xxx_hidden_History = v
 }
 
 func (x *LookupDecisionResponse) HasOutcome() bool {
@@ -542,14 +587,27 @@ func (x *LookupDecisionResponse) HasOutcome() bool {
 	return x.xxx_hidden_Outcome != nil
 }
 
+func (x *LookupDecisionResponse) HasHistory() bool {
+	if x == nil {
+		return false
+	}
+	return x.xxx_hidden_History != nil
+}
+
 func (x *LookupDecisionResponse) ClearOutcome() {
 	x.xxx_hidden_Outcome = nil
+}
+
+func (x *LookupDecisionResponse) ClearHistory() {
+	x.xxx_hidden_History = nil
 }
 
 type LookupDecisionResponse_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	Outcome *CommitDecisionResponse
+	// Optional on a miss. The same access rules as ReadHistory apply.
+	History *ReadHistoryResponse
 }
 
 func (b0 LookupDecisionResponse_builder) Build() *LookupDecisionResponse {
@@ -557,6 +615,7 @@ func (b0 LookupDecisionResponse_builder) Build() *LookupDecisionResponse {
 	b, x := &b0, m0
 	_, _ = b, x
 	x.xxx_hidden_Outcome = b.Outcome
+	x.xxx_hidden_History = b.History
 	return m0
 }
 
@@ -1207,15 +1266,18 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\fDecidedEvent\x12\x1d\n" +
 	"\n" +
 	"event_case\x18\x01 \x01(\tR\teventCase\x12\x12\n" +
-	"\x04data\x18\x02 \x01(\fR\x04data\"\x87\x01\n" +
+	"\x04data\x18\x02 \x01(\fR\x04data\"\xda\x01\n" +
 	"\x15LookupDecisionRequest\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x18\n" +
 	"\acommand\x18\x02 \x01(\tR\acommand\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x03 \x01(\tR\tcommandId\x12\x18\n" +
-	"\apayload\x18\x04 \x01(\fR\apayload\"S\n" +
+	"\apayload\x18\x04 \x01(\fR\apayload\x127\n" +
+	"\x15history_after_version\x18\x05 \x01(\x04H\x00R\x13historyAfterVersion\x88\x01\x01B\x18\n" +
+	"\x16_history_after_version\"\x8b\x01\n" +
 	"\x16LookupDecisionResponse\x129\n" +
-	"\aoutcome\x18\x01 \x01(\v2\x1f.urdr.v1.CommitDecisionResponseR\aoutcome\"\xff\x01\n" +
+	"\aoutcome\x18\x01 \x01(\v2\x1f.urdr.v1.CommitDecisionResponseR\aoutcome\x126\n" +
+	"\ahistory\x18\x02 \x01(\v2\x1c.urdr.v1.ReadHistoryResponseR\ahistory\"\xff\x01\n" +
 	"\x15CommitDecisionRequest\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12)\n" +
 	"\x10expected_version\x18\x02 \x01(\x04R\x0fexpectedVersion\x12\x18\n" +
@@ -1281,25 +1343,26 @@ var file_urdr_v1_cluster_proto_depIdxs = []int32{
 	2,  // 0: urdr.v1.ReadHistoryResponse.records:type_name -> urdr.v1.ClusterRecord
 	3,  // 1: urdr.v1.ClusterRecord.event:type_name -> urdr.v1.DecidedEvent
 	7,  // 2: urdr.v1.LookupDecisionResponse.outcome:type_name -> urdr.v1.CommitDecisionResponse
-	3,  // 3: urdr.v1.CommitDecisionRequest.events:type_name -> urdr.v1.DecidedEvent
-	2,  // 4: urdr.v1.PullResponse.records:type_name -> urdr.v1.ClusterRecord
-	0,  // 5: urdr.v1.ClusterService.ReadHistory:input_type -> urdr.v1.ReadHistoryRequest
-	4,  // 6: urdr.v1.ClusterService.LookupDecision:input_type -> urdr.v1.LookupDecisionRequest
-	6,  // 7: urdr.v1.ClusterService.CommitDecision:input_type -> urdr.v1.CommitDecisionRequest
-	8,  // 8: urdr.v1.ClusterService.Pull:input_type -> urdr.v1.PullRequest
-	10, // 9: urdr.v1.ClusterService.Ack:input_type -> urdr.v1.AckRequest
-	12, // 10: urdr.v1.ClusterService.Passed:input_type -> urdr.v1.PassedRequest
-	1,  // 11: urdr.v1.ClusterService.ReadHistory:output_type -> urdr.v1.ReadHistoryResponse
-	5,  // 12: urdr.v1.ClusterService.LookupDecision:output_type -> urdr.v1.LookupDecisionResponse
-	7,  // 13: urdr.v1.ClusterService.CommitDecision:output_type -> urdr.v1.CommitDecisionResponse
-	9,  // 14: urdr.v1.ClusterService.Pull:output_type -> urdr.v1.PullResponse
-	11, // 15: urdr.v1.ClusterService.Ack:output_type -> urdr.v1.AckResponse
-	13, // 16: urdr.v1.ClusterService.Passed:output_type -> urdr.v1.PassedResponse
-	11, // [11:17] is the sub-list for method output_type
-	5,  // [5:11] is the sub-list for method input_type
-	5,  // [5:5] is the sub-list for extension type_name
-	5,  // [5:5] is the sub-list for extension extendee
-	0,  // [0:5] is the sub-list for field type_name
+	1,  // 3: urdr.v1.LookupDecisionResponse.history:type_name -> urdr.v1.ReadHistoryResponse
+	3,  // 4: urdr.v1.CommitDecisionRequest.events:type_name -> urdr.v1.DecidedEvent
+	2,  // 5: urdr.v1.PullResponse.records:type_name -> urdr.v1.ClusterRecord
+	0,  // 6: urdr.v1.ClusterService.ReadHistory:input_type -> urdr.v1.ReadHistoryRequest
+	4,  // 7: urdr.v1.ClusterService.LookupDecision:input_type -> urdr.v1.LookupDecisionRequest
+	6,  // 8: urdr.v1.ClusterService.CommitDecision:input_type -> urdr.v1.CommitDecisionRequest
+	8,  // 9: urdr.v1.ClusterService.Pull:input_type -> urdr.v1.PullRequest
+	10, // 10: urdr.v1.ClusterService.Ack:input_type -> urdr.v1.AckRequest
+	12, // 11: urdr.v1.ClusterService.Passed:input_type -> urdr.v1.PassedRequest
+	1,  // 12: urdr.v1.ClusterService.ReadHistory:output_type -> urdr.v1.ReadHistoryResponse
+	5,  // 13: urdr.v1.ClusterService.LookupDecision:output_type -> urdr.v1.LookupDecisionResponse
+	7,  // 14: urdr.v1.ClusterService.CommitDecision:output_type -> urdr.v1.CommitDecisionResponse
+	9,  // 15: urdr.v1.ClusterService.Pull:output_type -> urdr.v1.PullResponse
+	11, // 16: urdr.v1.ClusterService.Ack:output_type -> urdr.v1.AckResponse
+	13, // 17: urdr.v1.ClusterService.Passed:output_type -> urdr.v1.PassedResponse
+	12, // [12:18] is the sub-list for method output_type
+	6,  // [6:12] is the sub-list for method input_type
+	6,  // [6:6] is the sub-list for extension type_name
+	6,  // [6:6] is the sub-list for extension extendee
+	0,  // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_urdr_v1_cluster_proto_init() }
@@ -1307,6 +1370,7 @@ func file_urdr_v1_cluster_proto_init() {
 	if File_urdr_v1_cluster_proto != nil {
 		return
 	}
+	file_urdr_v1_cluster_proto_msgTypes[4].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

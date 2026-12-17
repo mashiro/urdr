@@ -187,3 +187,75 @@ func TestRemoteHistoryTail(t *testing.T) {
 		t.Fatal("served cached state without a live owner")
 	}
 }
+
+// A committed effect can survive shutdown without its Ack. A replacement
+// must see the original receipt key and can then advance the cursor.
+func TestRemoteWorkersRedeliverAfterShutdown(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	dir, db := postgrestest.Open(t), postgrestest.Open(t)
+	c := accountCluster(t, dir, map[string]*postgres.Store{"a": db})
+	reg, err := cluster.Bootstrap(ctx, dir, map[string]string{"a": "DB_A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(cluster.Handler(c, reg))
+	defer srv.Close()
+	app := urdr.Connect(srv.URL, srv.Client())
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	cmd := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit)
+	out, err := cmd.Execute(ctx, depositReq("11", 7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipts := postgrestest.Pool(t)
+	if _, err = receipts.Exec(ctx, "CREATE TABLE applied (position text PRIMARY KEY)"); err != nil {
+		t.Fatal(err)
+	}
+	subscribe := func(first bool) (*urdr.Reactor, func()) {
+		client := urdr.Connect(srv.URL, srv.Client())
+		stream := urdr.NewStream[Account, *testv1.AccountEvent](client, "account")
+		r := urdr.NewReactor(client, "reports", urdr.WithWorkers(2))
+		committed := make(chan struct{}, 1)
+		urdr.Observe(r, stream, func(ctx context.Context, d urdr.Delivery[*testv1.AccountEvent]) error {
+			tag, err := receipts.Exec(ctx, "INSERT INTO applied VALUES ($1) ON CONFLICT DO NOTHING", d.Position)
+			if err != nil {
+				t.Errorf("apply: %v", err)
+				return err
+			}
+			if d.Position != out.Token || (tag.RowsAffected() == 1) != first {
+				t.Errorf("unexpected receipt %q inserted %d", d.Position, tag.RowsAffected())
+			}
+			if first {
+				committed <- struct{}{}
+				<-ctx.Done()
+			}
+			return nil
+		})
+		run, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); client.Run(run) }()
+		if first {
+			select {
+			case <-committed:
+			case <-ctx.Done():
+				stop()
+				<-done
+				t.Fatal(ctx.Err())
+			}
+		}
+		return r, func() { stop(); <-done }
+	}
+	_, stop := subscribe(true)
+	stop()
+	tag, err := dir.Pool().Exec(ctx, "UPDATE urdr_grants SET expires=now() WHERE subscriber='reports' AND ack=0 AND grant_id IS NOT NULL")
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatal(tag, err)
+	}
+	r, stop := subscribe(false)
+	defer stop()
+	if err := r.Await(ctx, out.Token); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -587,6 +587,8 @@ func (s StreamRef) String() string { return s.Type + "-" + s.ID }
 
 // Record is a stored event in the sharded log.
 type Record struct {
+	// RemotePosition carries an opaque remote delivery identity when there is no numeric sequence.
+	RemotePosition string
 	// Source is populated when a record crosses a database boundary.
 	Source  string
 	Stream  StreamRef

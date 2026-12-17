@@ -28,7 +28,9 @@ type Envelope[E proto.Message] struct {
 	key store.EventKey
 }
 
-// Key returns the event's key in the sharded log, "<shard>:<seq>".
+// Key returns the event's numeric log key, "<shard>:<seq>".
+// For remote deliveries without a numeric sequence it is unset.
+// Use Delivery.Position for deduplication across all layouts.
 func (e Envelope[E]) Key() store.EventKey {
 	return e.key
 }

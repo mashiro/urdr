@@ -1,0 +1,100 @@
+package urdr_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+	"github.com/mashiro/urdr"
+	v1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	testv1 "github.com/mashiro/urdr/internal/gen/urdrtest/v1"
+	"google.golang.org/protobuf/proto"
+)
+
+type lookupHistory struct {
+	urdrv1connect.UnimplementedClusterServiceHandler
+	page            *v1.ReadHistoryResponse
+	started, resume chan struct{}
+	reads, commits  atomic.Int32
+}
+
+func (s *lookupHistory) LookupDecision(ctx context.Context, req *v1.LookupDecisionRequest) (*v1.LookupDecisionResponse, error) {
+	if !req.HasHistoryAfterVersion() || req.GetHistoryAfterVersion() != 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "expected cold prefix")
+	}
+	close(s.started)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-s.resume:
+	}
+	return v1.LookupDecisionResponse_builder{History: s.page}.Build(), nil
+}
+
+func (s *lookupHistory) ReadHistory(_ context.Context, r *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error) {
+	s.reads.Add(1)
+	if r.GetAfterVersion() == 0 {
+		return s.page, nil
+	}
+	return v1.ReadHistoryResponse_builder{ThroughVersion: 1}.Build(), nil
+}
+
+func (s *lookupHistory) CommitDecision(_ context.Context, r *v1.CommitDecisionRequest) (*v1.CommitDecisionResponse, error) {
+	s.commits.Add(1)
+	return v1.CommitDecisionResponse_builder{Version: r.GetExpectedVersion() + 1, Token: "ok"}.Build(), nil
+}
+
+func TestLookupPageAfterConcurrentCacheFill(t *testing.T) {
+	t.Parallel()
+	data, err := proto.Marshal(testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 7}.Build()}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := v1.DecidedEvent_builder{EventCase: "deposited", Data: data}.Build()
+	record := v1.ClusterRecord_builder{StreamId: "11", Version: 1, Event: event}.Build()
+	page := v1.ReadHistoryResponse_builder{ThroughVersion: 1, Records: []*v1.ClusterRecord{record}}.Build()
+	for _, fill := range []bool{false, true} {
+		s := &lookupHistory{page: page, started: make(chan struct{}), resume: make(chan struct{})}
+		server := connect.NewServer()
+		urdrv1connect.RegisterClusterServiceHandler(server, s)
+		mux := http.NewServeMux()
+		connecthttp.Mount(mux, server)
+		srv := httptest.NewServer(mux)
+		defer srv.Close()
+		app := urdr.Connect(srv.URL, srv.Client())
+		accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+		cmd := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit, urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			got, err := cmd.Execute(ctx, withID(depositReq("11", 3), "next"))
+			if err == nil && (got.Version != 2 || got.State.Balance != 10) {
+				t.Errorf("wrong state: %v", got)
+			}
+			done <- err
+		}()
+		select {
+		case <-s.started:
+		case err := <-done:
+			t.Fatal("lookup skipped", err)
+		}
+		var want int32
+		if fill {
+			// Advance the local immutable prefix while the lookup is in flight.
+			if _, _, err := accounts.StateAt(ctx, "11", 0); err != nil {
+				t.Fatal(err)
+			}
+			want = 2 // The independent fill and a fresh tail read after version one.
+		}
+		close(s.resume)
+		if err := <-done; err != nil || s.reads.Load() != want || s.commits.Load() != 1 {
+			t.Fatal(fill, err, s.reads.Load(), s.commits.Load())
+		}
+	}
+}

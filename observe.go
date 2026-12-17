@@ -23,6 +23,13 @@ func delivery[E proto.Message](source string, e Envelope[E]) Delivery[E] {
 	return Delivery[E]{Envelope: e, Position: store.ScopePosition(source, e.Key().String())}
 }
 
+func observedDelivery[E proto.Message](source string, r store.Record, e Envelope[E]) Delivery[E] {
+	if r.RemotePosition != "" {
+		return Delivery[E]{Envelope: e, Position: r.RemotePosition}
+	}
+	return delivery(source, e)
+}
+
 // Observe registers a typed event handler on r. Return nil only after the
 // destination has accepted the write. A crash before r saves its progress
 // can repeat the call. Different shards can call apply concurrently.
@@ -42,7 +49,7 @@ func Observe[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], a
 				return err
 			}
 		}
-		return apply(ctx, delivery(source, event.Envelope))
+		return apply(ctx, observedDelivery(source, event.c.eventRecord, event.Envelope))
 	})
 }
 
@@ -76,7 +83,7 @@ func ObserveBatch[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, 
 					return 0, nil, err
 				}
 			}
-			batch = append(batch, delivery(source, envelope(rec, event)))
+			batch = append(batch, observedDelivery(source, rec, envelope(rec, event)))
 		}
 		if first < 0 {
 			return len(records), nil, nil

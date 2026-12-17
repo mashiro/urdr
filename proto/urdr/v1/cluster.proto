@@ -44,10 +44,14 @@ message LookupDecisionRequest {
   string command = 2;
   string command_id = 3;
   bytes payload = 4;
+  // On a miss, request the first history page after this immutable prefix.
+  optional uint64 history_after_version = 5;
 }
 
 message LookupDecisionResponse {
   CommitDecisionResponse outcome = 1;
+  // Optional on a miss. The same access rules as ReadHistory apply.
+  ReadHistoryResponse history = 2;
 }
 
 message CommitDecisionRequest {

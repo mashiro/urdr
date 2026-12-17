@@ -761,8 +761,8 @@ Key invariants every adapter satisfies (verified by `store/storetest`):
 
 ### Follower placement and progress snapshots
 
-Background work defaults to `min(shards, 8)` lease groups. `WithWorkers(n)`
-sets that group budget; it is not multiplied by the number of processes.
+Direct database connections default to `min(shards, 8)` lease groups.
+`WithWorkers(n)` sets the group budget across all processes.
 Processes running the same follower and group count register membership,
 rebalance groups, and retain SQL or Redis leases for exclusion. More processes
 than groups do not add follower parallelism. Use consistent group counts across
@@ -918,6 +918,18 @@ single-stream commands, state queries, Observe or ObserveBatch and use
 server. See the [cart application](../examples/cart/cmd/cluster/main.go)
 and [wire protocol](../proto/urdr/v1/cluster.proto).
 
+A connected App runs one Pull loop per active observer by default.
+Use `urdr.NewReactor(app, "reports", urdr.WithWorkers(2))` to run two
+loops for that subscriber in each App. The handler and its dependencies
+must support concurrent calls. Each loop finishes one batch and waits for
+its Ack before pulling again. The server assigns available shards.
+Different shards can finish in either order.
+
+Use the complete `Delivery.Position` for receipt keys. The experimental
+[commit-ordered Gateway](../experiments/foundationdbcart/STAMPED.md)
+returns a scoped opaque position. Its `Envelope.Key().IsZero()` is true
+because it has no numeric sequence. Stream versions still start at one.
+
 Supply stable stream IDs and command IDs for caller retries. Without an
 ID, only retries inside the current call share a generated ID. The request
 fingerprint excludes the ID. The server retains outcomes indefinitely.
@@ -928,6 +940,15 @@ prefix. Each fold starts with fresh state and decodes the original bytes
 before upcasting. Explicit versions and command retries read the pinned
 history from storage. Keep the endpoint bound to the same immutable
 domain throughout the App lifetime.
+
+For a keyed command without an input loader or an explicit version,
+the client asks `LookupDecision` for the first history page after its
+cached version. A server may return that page on a miss. The client
+uses it only for that attempt and prefix, then reads any remaining
+pages through the same version. When the prefix changes or the server
+omits the page, the client calls `ReadHistory`. The experimental FDB
+Gateway supplies pages. The PostgreSQL service uses separate reads.
+
 StateAt reads a particular version or the current state. The endpoint
 supports live observers and Await. Administrative history, explicit replay,
 local snapshots, transactional callbacks, multi-stream commands, Unique,

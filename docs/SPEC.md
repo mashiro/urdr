@@ -317,12 +317,21 @@ decision and projection. A separate generic service owns the pools,
 placement and delivery. One logical endpoint serves one trusted domain.
 The App can reuse an immutable prefix of the stream. A current read always
 contacts the owner to discover the head and fetch missing events.
+The owner can include the first history page in a command lookup miss.
+Saved outcomes take precedence over current history.
 The owner checks version and ownership when recording every decision.
 A retried command returns its original result at the recorded version.
-Delivery is at least once per original source and shard. A successful wait
+Delivery is at least once per original source and shard. A connected App
+can run concurrent Pull loops per subscriber. Only one unexpired grant
+can advance a given subscriber on a given source and shard. A successful wait
 confirms the named subscriber acknowledged through that position. There
 is no total order across sources and no transaction spanning the read
 model and the acknowledgement.
+
+The experimental [stamped layout](FDB_DELIVERY.md) assumes the writer
+preserves all committed events. Its wait checks the target and subscriber
+checkpoint. Damage to an earlier event can go undetected until audit.
+This layout is opt-in and does not change PostgreSQL delivery.
 
 The following describes direct connections.
 
