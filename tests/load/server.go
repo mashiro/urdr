@@ -7,54 +7,18 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"connectrpc.com/connect/v2"
-
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/internal/coalesce"
 	loadv1 "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/gen/urdrtest/load/v1/loadv1connect"
+	"github.com/mashiro/urdr/internal/loadcart"
 	"github.com/mashiro/urdr/store"
 )
-
-type cart struct {
-	lines map[string]int32
-	items int32
-}
-
-func (c cart) Apply(e *loadv1.CartEvent) cart {
-	switch e.WhichEvent() {
-	case loadv1.CartEvent_Created_case:
-		c.lines = make(map[string]int32)
-	case loadv1.CartEvent_ItemAdded_case:
-		if c.lines == nil {
-			c.lines = make(map[string]int32)
-		}
-		item := e.GetItemAdded()
-		c.lines[item.GetSku()] += item.GetQuantity()
-		c.items += item.GetQuantity()
-	}
-	return c
-}
-
-func (c cart) create(context.Context, *loadv1.CreateCartRequest) ([]*loadv1.CartEvent, error) {
-	if c.lines != nil {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, "cart exists")
-	}
-	return urdr.Events(loadv1.Created_builder{}.CartEvent()), nil
-}
-
-func (cart) add(_ context.Context, req *loadv1.AddItemRequest) ([]*loadv1.CartEvent, error) {
-	return urdr.Events(loadv1.ItemAdded_builder{Sku: req.GetSku(), Quantity: req.GetQuantity()}.CartEvent()), nil
-}
-
-func (c cart) get(context.Context, *loadv1.GetCartRequest) (*loadv1.GetCartResponse, error) {
-	return loadv1.GetCartResponse_builder{Lines: c.lines}.Build(), nil
-}
 
 type server struct {
 	loadv1.LoadServiceCommands
 	loadv1.LoadServiceQueries
-	carts   *urdr.Stream[cart, *loadv1.CartEvent]
+	carts   *urdr.Stream[loadcart.State, *loadv1.CartEvent]
 	reports *pgxpool.Pool
 }
 
@@ -63,7 +27,7 @@ func newServer(ctx context.Context, s store.Store, reports *pgxpool.Pool, report
 }
 
 func bindServer(ctx context.Context, app *urdr.App, reports *pgxpool.Pool, reportWriters int) (*urdr.App, urdr.HandlerOption, error) {
-	carts := urdr.NewStream[cart, *loadv1.CartEvent](app, "cart")
+	carts := urdr.NewStream[loadcart.State, *loadv1.CartEvent](app, "cart")
 	srv := &server{carts: carts, reports: reports}
 	if _, err := reports.Exec(ctx, `CREATE TABLE IF NOT EXISTS receipts (position text PRIMARY KEY);
  CREATE TABLE IF NOT EXISTS totals (sku text PRIMARY KEY,items bigint NOT NULL)`); err != nil {
@@ -78,11 +42,11 @@ func bindServer(ctx context.Context, app *urdr.App, reports *pgxpool.Pool, repor
 		return err
 	})
 	srv.LoadServiceCommands = loadv1.BindLoadServiceCommands(
-		loadv1.NewLoadServiceCreateCartCommand(carts, cart.create),
-		loadv1.NewLoadServiceAddItemCommand(carts, cart.add),
+		loadv1.NewLoadServiceCreateCartCommand(carts, loadcart.State.Create),
+		loadv1.NewLoadServiceAddItemCommand(carts, loadcart.State.Add),
 	)
 	srv.LoadServiceQueries = loadv1.BindLoadServiceQueries(
-		loadv1.NewLoadServiceGetCartQuery(carts, cart.get),
+		loadv1.NewLoadServiceGetCartQuery(carts, loadcart.State.Get),
 		loadv1.NewLoadServiceGetSkuTotalsQuery(totals, srv.getSkuTotals),
 	)
 	if err := app.Migrate(ctx); err != nil {
@@ -148,7 +112,7 @@ func (s *server) GetTotals(ctx context.Context, req *loadv1.GetTotalsRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	return loadv1.GetTotalsResponse_builder{Items: c.items}.Build(), nil
+	return loadv1.GetTotalsResponse_builder{Items: c.Items}.Build(), nil
 }
 
 func (s *server) getSkuTotals(ctx context.Context, req *loadv1.GetSkuTotalsRequest) (*loadv1.GetSkuTotalsResponse, error) {

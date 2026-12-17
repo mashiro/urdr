@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Checks the Fleet CLI and load scripts offline"
+set -euo pipefail
+cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+shellcheck "$0" mise-tasks/build/fleet tools/fleet/*.sh experiments/foundationdbcart/capacity-build.sh
+node --input-type=module --check <tests/load/cart.js
+node --input-type=module --check <experiments/foundationdbcart/capacity.js
+go test -count=1 ./tools/fleet/...
+golangci-lint run ./tools/fleet/...

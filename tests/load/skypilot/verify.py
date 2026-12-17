@@ -295,6 +295,11 @@ echo "${K6_OTEL_GRPC_EXPORTER_ENDPOINT:-} ${K6_OTEL_GRPC_EXPORTER_INSECURE:-} ${
         }
         const result=JSON.parse(handleSummary({metrics})["summary.json"]);
         if (!result.complete || result.start !== "100.123" || result.generator !== 1 || result.passed !== 4 || result.failed !== 0) throw Error("bad summary");
+        delete __ENV.URDR_SUMMARY;
+        const marker = "URDR_RESULT generator=1 checks: 4 passed, 0 failed";
+        if (!handleSummary({metrics}).stdout.split("\\n").includes(marker)) throw Error("missing fleet result");
+        delete metrics["checks{scenario:vus_1,check:AddItem}"];
+        if (handleSummary({metrics}).stdout.includes("URDR_RESULT")) throw Error("incomplete fleet result");
         console.log(result.summary);
         """
         )

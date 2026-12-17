@@ -168,6 +168,10 @@ export function handleSummary(data) {
   const c = m.checks?.values ?? { passes: 0, fails: 0 };
   lines.push("", `checks: ${c.passes} passed, ${c.fails} failed`);
   if (__ENV.APP_IPS) lines.unshift(`generator: ${generator}`);
+  // Fleet reads stdout. SkyPilot collects a separate JSON report.
+  if (__ENV.APP_IPS && !__ENV.URDR_SUMMARY && complete) {
+    lines.push(`URDR_RESULT generator=${generator} checks: ${c.passes} passed, ${c.fails} failed`);
+  }
   const summary = `\n${lines.join("\n")}\n\n`;
   if (__ENV.URDR_SUMMARY) {
     const result = { generator, start: __ENV.URDR_START, passed: c.passes, failed: c.fails, complete, summary };
