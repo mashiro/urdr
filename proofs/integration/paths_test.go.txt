@@ -1,0 +1,296 @@
+package urdr
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"iter"
+	"sync"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect/v2"
+	"github.com/mashiro/urdr/cluster"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	rpc "github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/store"
+	"google.golang.org/protobuf/types/known/structpb"
+)
+
+// The lock stands in for an atomic store transaction. No SQL is executed.
+type proofPathDB struct {
+	store.Store
+	mu    sync.Mutex
+	log   []store.Record
+	saved map[string]store.Outcome
+}
+type proofPathOwner struct {
+	store.Cluster
+	db     *proofPathDB
+	source string
+}
+
+func (*proofPathOwner) StreamType() string { return "counter" }
+func (o *proofPathOwner) Owner(store.StreamRef) (string, store.Store, error) {
+	return o.source, o.db, nil
+}
+func (d *proofPathDB) Append(_ context.Context, a store.Append, _ func(context.Context, store.Tx, []store.Record) error) ([]store.Record, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := *a.Outcome
+	if old, ok := d.saved[out.Key]; ok {
+		return nil, &store.DuplicateCommandError{Outcome: old}
+	}
+	w := a.Writes[0]
+	start := len(d.log)
+	if w.Expected != uint64(start) {
+		return nil, store.ErrVersionConflict
+	}
+	for _, e := range w.Events {
+		n := uint64(len(d.log) + 1)
+		r := store.Record{Stream: w.Stream, Version: n, Seq: n, Data: e.Data, Case: e.Case}
+		d.log = append(d.log, r)
+		out.Token = r.Key().String()
+	}
+	d.saved[out.Key] = out
+	return d.log[start:], nil
+}
+func (d *proofPathDB) Outcome(_ context.Context, key string, _ time.Duration) (store.Outcome, bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	o, ok := d.saved[key]
+	return o, ok, nil
+}
+func (d *proofPathDB) Load(_ context.Context, _ store.StreamRef, r store.Range) iter.Seq2[store.Record, error] {
+	return func(yield func(store.Record, error) bool) {
+		if r.Newest {
+			if len(d.log) > 0 {
+				yield(d.log[len(d.log)-1], nil)
+			}
+			return
+		}
+		n := 0
+		for _, e := range d.log {
+			if e.Version > r.After && (r.Before == 0 || e.Version < r.Before) {
+				n++
+				if !yield(e, nil) || n == r.Limit {
+					return
+				}
+			}
+		}
+	}
+}
+func proofPathReq(id string, at uint64) *v.CommitDecisionRequest {
+	return v.CommitDecisionRequest_builder{StreamId: "s", Command: "add", CommandId: id, ExpectedVersion: at, Payload: []byte(id), Events: []*v.DecidedEvent{v.DecidedEvent_builder{EventCase: "add"}.Build()}}.Build()
+}
+func proofPathSetup() (*proofPathOwner, *cluster.Service) {
+	o := &proofPathOwner{source: "A", db: &proofPathDB{saved: map[string]store.Outcome{}}}
+	return o, cluster.NewService(o, nil)
+}
+func TestProofRace(t *testing.T) {
+	for _, same := range []bool{false, true} {
+		o, s := proofPathSetup()
+		start := make(chan struct{})
+		done := make(chan string, 2)
+		for i := range 2 {
+			go func() {
+				id := fmt.Sprint(i)
+				if same {
+					id = "k"
+				}
+				<-start
+				r, err := s.CommitDecision(t.Context(), proofPathReq(id, 0))
+				switch {
+				case connect.CodeOf(err) == connect.CodeAborted:
+					done <- "conflict"
+				case err != nil || r.GetVersion() != 1 || r.GetToken() != store.ScopePosition("A", "0:1"):
+					done <- "bad"
+				case r.GetReplayed():
+					done <- "replay"
+				default:
+					done <- "first"
+				}
+			}()
+		}
+		close(start)
+		counts := map[string]int{}
+		for range 2 {
+			counts[<-done]++
+		}
+		want := "conflict"
+		if same {
+			want = "replay"
+		}
+		if counts["first"] != 1 || counts[want] != 1 || len(o.db.log) != 1 {
+			t.Fatal(counts)
+		}
+		if same {
+			req := proofPathReq("k", 1)
+			req.SetPayload([]byte("changed"))
+			if _, err := s.CommitDecision(t.Context(), req); connect.CodeOf(err) != connect.CodeInvalidArgument {
+				t.Fatal(err)
+			}
+		}
+		t.Log(same, counts)
+	}
+}
+func TestProofMove(t *testing.T) {
+	o, s := proofPathSetup()
+	for i := 0; i < 258; i++ {
+		if i == 256 {
+			// Fixture for the post-import image. Preserve the source identity.
+			dst := &proofPathDB{log: append([]store.Record(nil), o.db.log...), saved: map[string]store.Outcome{}}
+			for j := range dst.log {
+				dst.log[j].Source = o.source
+			}
+			for k, out := range o.db.saved {
+				out.Token = store.ScopeOutcome(o.source, out.Token)
+				dst.saved[k] = out
+			}
+			o.db = dst
+			o.source = "B"
+		}
+		if _, err := s.CommitDecision(t.Context(), proofPathReq(fmt.Sprint(i), uint64(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, after := range []uint64{0, 256} {
+		page, err := s.ReadHistory(t.Context(), v.ReadHistoryRequest_builder{StreamId: "s", AfterVersion: after, ThroughVersion: 258}.Build())
+		if err != nil || len(page.GetRecords()) != min(256, 258-int(after)) {
+			t.Fatal(page, err)
+		}
+		for i, r := range page.GetRecords() {
+			n := after + uint64(i) + 1
+			src := "A"
+			if n > 256 {
+				src = "B"
+			}
+			if r.GetVersion() != n || r.GetPosition() != store.ScopePosition(src, fmt.Sprintf("0:%d", n)) {
+				t.Fatal(r)
+			}
+		}
+	}
+	r, err := s.CommitDecision(t.Context(), proofPathReq("0", 0))
+	if err != nil || !r.GetReplayed() || r.GetToken() != store.ScopePosition("A", "0:1") {
+		t.Fatal(r, err)
+	}
+}
+
+type proofPathRemote struct {
+	*cluster.Service
+	commits, lookups, pinned int
+}
+
+func (x *proofPathRemote) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
+	x.commits++
+	_, err := x.Service.CommitDecision(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	if _, err = x.Service.CommitDecision(ctx, proofPathReq("peer", 1)); err != nil {
+		return nil, err
+	}
+	return nil, connect.NewError(connect.CodeUnavailable, "lost reply")
+}
+func (x *proofPathRemote) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest) (*v.LookupDecisionResponse, error) {
+	x.lookups++
+	return x.Service.LookupDecision(ctx, r)
+}
+
+type proofPathCount int
+
+func (n proofPathCount) Apply(*structpb.Value) proofPathCount { return n + 1 }
+func TestProofLostReply(t *testing.T) {
+	o, s := proofPathSetup()
+	remote := &proofPathRemote{Service: s}
+	a := Connect("http://unused", nil)
+	a.remote.ClusterServiceClient = remote
+	stream := NewStream[proofPathCount, *structpb.Value](a, "counter")
+	decisions := 0
+	c := NewCommand(stream, func(*structpb.Value) string { return "s" }, func(n proofPathCount, _ context.Context, _ *structpb.Value) ([]*structpb.Value, error) {
+		decisions++
+		return Events(structpb.NewNumberValue(1)), nil
+	})
+	r, err := c.executeRemote(t.Context(), structpb.NewStringValue("request"), []store.StreamRef{stream.ref("s")}, "k", []byte("k"), 0)
+	if err != nil || r.Version != 1 || r.State != 1 || r.Token != store.ScopePosition("A", "0:1") || len(o.db.log) != 2 || remote.commits != 1 || decisions != 1 || remote.lookups != 2 || remote.pinned != 2 {
+		t.Fatal(r, err, remote, decisions)
+	}
+	t.Logf("recovered %d at head %d with %d decision", r.Version, len(o.db.log), decisions)
+}
+
+type proofPathDelivery struct {
+	rpc.ClusterServiceClient
+	acks int
+}
+
+func (*proofPathDelivery) Pull(context.Context, *v.PullRequest) (*v.PullResponse, error) {
+	var recs []*v.ClusterRecord
+	for i := 1; i <= 2; i++ {
+		recs = append(recs, v.ClusterRecord_builder{StreamId: "s", Version: uint64(i), Position: store.ScopePosition("A", fmt.Sprintf("0:%d", i))}.Build())
+	}
+	return v.PullResponse_builder{GrantId: "g", Records: recs}.Build(), nil
+}
+func (d *proofPathDelivery) Ack(_ context.Context, r *v.AckRequest) (*v.AckResponse, error) {
+	if r.GetGrantId() != "g" || r.GetSubscriber() != "sub" {
+		panic("wrong grant")
+	}
+	d.acks++
+	return v.AckResponse_builder{}.Build(), nil
+}
+func TestProofDelivery(t *testing.T) {
+	a := Connect("http://unused", nil)
+	d := &proofPathDelivery{}
+	a.remote.ClusterServiceClient = d
+	a.remote.typ = "counter"
+	r := NewReactor(a, "sub")
+	var seen []uint64
+	r.handlers["counter"] = []reactionHandler{func(_ context.Context, e store.Record, _ *cause) error {
+		seen = append(seen, e.Seq)
+		if len(seen) == 2 {
+			return errors.New("interrupted")
+		}
+		return nil
+	}}
+	if r.pull(t.Context()) == nil || d.acks != 0 {
+		t.Fatal(seen, d.acks)
+	}
+	if err := r.pull(t.Context()); err != nil || d.acks != 1 || fmt.Sprint(seen) != "[1 2 1 2]" {
+		t.Fatal(err, seen, d.acks)
+	}
+	t.Log(seen, d.acks)
+}
+
+func (x *proofPathRemote) ReadHistory(ctx context.Context, req *v.ReadHistoryRequest) (*v.ReadHistoryResponse, error) {
+	if req.GetThroughVersion() != 0 {
+		x.pinned++
+		if req.GetThroughVersion() != 1 {
+			panic("wrong pinned version")
+		}
+		if x.pinned == 1 {
+			return nil, connect.NewError(connect.CodeUnavailable, "read interrupted")
+		}
+	}
+	return x.Service.ReadHistory(ctx, req)
+}
+func (d *proofPathDB) Reject(ctx context.Context, o store.Outcome, at []store.StreamVersion, _ time.Duration) error {
+	_, err := d.Append(ctx, store.Append{Writes: []store.Write{{Stream: at[0].Stream, Expected: at[0].Version}}, Outcome: &o}, nil)
+	return err
+}
+func TestProofEmpty(t *testing.T) {
+	for _, rejection := range []string{"", "rejected"} {
+		o, s := proofPathSetup()
+		r := proofPathReq("k", 0)
+		r.SetEvents(nil)
+		r.SetRejection([]byte(rejection))
+		if _, err := s.CommitDecision(t.Context(), r); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.CommitDecision(t.Context(), proofPathReq("peer", 0)); err != nil {
+			t.Fatal(err)
+		}
+		replay, err := s.CommitDecision(t.Context(), r)
+		if err != nil || !replay.GetReplayed() || replay.GetVersion() != 0 || replay.GetToken() != "" || string(replay.GetRejection()) != rejection || len(o.db.log) != 1 {
+			t.Fatal(err, replay)
+		}
+	}
+}

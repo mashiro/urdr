@@ -1,0 +1,111 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/scratch/tuple"
+	"github.com/mashiro/urdr/store"
+	"math"
+	"testing"
+	"time"
+)
+
+type gateway struct {
+	source       string
+	blockEntries int
+	index        *decisionIndex
+}
+
+func gap() error     { return errors.New("gap") }
+func invalid() error { return errors.New("invalid") }
+func makeJob(id string, n int) *job {
+	return &job{r: v.CommitDecisionRequest_builder{StreamId: id, Events: make([]*v.DecidedEvent, n)}.Build()}
+}
+func TestStamp(t *testing.T) {
+	g := &gateway{source: "s", blockEntries: 8}
+	var block []byte
+	var all []tuple.Versionstamp
+	for i, n := range []int{2, 1, 4, 2} {
+		// Two transaction orders in each database version.
+		stamp := binary.BigEndian.AppendUint64(nil, uint64(100+i/2))
+		stamp = binary.BigEndian.AppendUint16(stamp, uint16(i%2))
+		for ordinal := 3; ordinal < 3+n; ordinal++ {
+			raw := binary.BigEndian.AppendUint16(stamp, uint16(ordinal))
+			token := g.token(3, raw)
+			s, err := g.stamp(3, token)
+			if err != nil || !bytes.Equal(s.TransactionVersion[:], stamp) || s.UserVersion != uint16(ordinal) {
+				t.Fatal(s, err)
+			}
+			if _, err := g.stamp(2, token); err == nil {
+				t.Fatal("wrong shard accepted")
+			}
+			all = append(all, s)
+		}
+		body := binary.BigEndian.AppendUint16(stamp, uint16(2+n))
+		body = binary.BigEndian.AppendUint64(body, uint64(len(all)))
+		body = binary.BigEndian.AppendUint16(body, uint16(n))
+		block = append(body, block...)
+	}
+	for start := range all {
+		for end := start + 1; end <= len(all); end++ {
+			got := make([]tuple.Versionstamp, end-start)
+			if err := g.blockPositions(block, uint64(start), got); err != nil {
+				t.Fatal(err)
+			}
+			for i, s := range got {
+				if s != all[start+i] {
+					t.Fatal(start, end, i, s)
+				}
+			}
+		}
+	}
+	t.Log("all 45 nonempty intervals matched")
+}
+func TestGroup(t *testing.T) {
+	for n := 0; n <= 256; n++ {
+		for m := 0; m <= 256; m++ {
+			want := 2
+			if n+m > 256 {
+				want = 1
+			}
+			if width([]*job{makeJob("a", n), makeJob("b", m)}, 8) != want {
+				t.Fatal(n, m)
+			}
+		}
+	}
+	if width([]*job{makeJob("a", 1), makeJob("a", 1)}, 8) != 1 {
+		t.Fatal("duplicate stream")
+	}
+	jobs := []*job{makeJob("a", 1), makeJob("b", 1)}
+	c := &headCache{mixed: true}
+	now := time.Unix(1, 0)
+	for i, j := range jobs {
+		stamp := binary.BigEndian.AppendUint64(nil, uint64(i+1))
+		c.publish([]*job{j}, [][]byte{{1}}, append(stamp, 0, 0), []uint16{0}, now)
+	}
+	v, heads := c.lookup(jobs, now)
+	if v != 2 || heads[0] != nil || heads[1] == nil {
+		t.Fatal(v, heads)
+	}
+	if v, _ = c.lookup(jobs, now.Add(50*time.Millisecond)); v != 0 {
+		t.Fatal("expired hint")
+	}
+}
+func TestDecisionPrefix(t *testing.T) {
+	d := newDecisionIndex(32)
+	d.confirm("s", "second", 2)
+	if d.absent("s", "second", 2) {
+		t.Fatal("gap accepted")
+	}
+	d.confirm("s", "first", 1)
+	if d.absent("s", "first", 1) || d.absent("s", "second", 2) {
+		t.Fatal("incorrect negative")
+	}
+	d.confirm("s", "second", 2)
+	if d.absent("s", "second", 2) || d.absent("s", "first", 2) {
+		t.Fatal("replay missed")
+	}
+}

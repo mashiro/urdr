@@ -1,0 +1,6 @@
+{
+  "Replace": {
+    "proof_paths_test.go": "proofs/integration/paths_test.go.txt",
+    "proof_read_test.go": "proofs/consistency/read/boundary_test.go.txt"
+  }
+}

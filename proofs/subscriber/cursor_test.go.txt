@@ -1,0 +1,141 @@
+package cursorproof
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connectinprocess"
+	"github.com/jackc/pgx/v5"
+	"github.com/mashiro/urdr"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	rpc "github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/store"
+	"github.com/mashiro/urdr/subscriber"
+	"google.golang.org/protobuf/types/known/structpb"
+)
+
+// Supply two rows in ascending sequence with the same StoredAt per queued SELECT.
+type Store struct {
+	store.Store
+	shards int
+	pool   fakePool
+}
+
+func (*Store) ShardHeads(context.Context) ([]uint64, error) { return []uint64{2}, nil }
+func (*Store) Source(context.Context) (string, error)       { return "A", nil }
+func (*Store) Shards() int                                  { return 1 }
+
+type fakePool struct{}
+type fakeBatch struct {
+	pgx.BatchResults
+	q []*pgx.QueuedQuery
+}
+
+func (fakePool) SendBatch(_ context.Context, b *pgx.Batch) pgx.BatchResults {
+	return &fakeBatch{q: b.QueuedQueries}
+}
+func (b *fakeBatch) Query() (pgx.Rows, error) {
+	q := b.q[0]
+	b.q = b.q[1:]
+	if q.SQL != readShardAfterSQL || q.Arguments[0].(int16) != 0 {
+		panic("unexpected query")
+	}
+	if len(b.q) != 0 {
+		panic("duplicate queue")
+	}
+	after := q.Arguments[1].(int64)
+	return &fakeRows{n: after, end: min(2, after+int64(q.Arguments[2].(int)))}, nil
+}
+func (b *fakeBatch) Close() error {
+	if len(b.q) != 0 {
+		panic("unread query")
+	}
+	return nil
+}
+
+type fakeRows struct {
+	pgx.Rows
+	n, end int64
+}
+
+func (r *fakeRows) Next() bool { r.n++; return r.n <= r.end }
+func (*fakeRows) Close()       {}
+func (*fakeRows) Err() error   { return nil }
+func (r *fakeRows) Scan(d ...any) error {
+	*d[1].(*int64) = r.n
+	*d[2].(*string) = "counter"
+	*d[3].(*string) = "s"
+	*d[4].(*int64) = r.n
+	*d[6].(*[]byte) = []byte{0x1a, 1, 'x'}
+	*d[14].(*time.Time) = time.Unix(100, 0)
+	return nil
+}
+
+type number int
+
+func (n number) Apply(*structpb.Value) number { return n + 1 }
+
+type checkpoint struct {
+	saved   string
+	cancel  context.CancelFunc
+	stop    int
+	cursors []uint64
+}
+
+func (c *checkpoint) Load(context.Context) (string, error) { return c.saved, nil }
+func (c *checkpoint) Save(_ context.Context, s string) error {
+	local, err := store.LocalPosition("A", s)
+	if err != nil {
+		return err
+	}
+	cur, err := store.DecodeCursor(local)
+	if err != nil {
+		return err
+	}
+	c.saved = s
+	c.cursors = append(c.cursors, cur[0])
+	if len(c.cursors) == c.stop {
+		c.cancel()
+	}
+	return nil
+}
+func TestSubscription(t *testing.T) {
+	db := &Store{shards: 1}
+	a := urdr.New(db)
+	s := urdr.NewStream[number, *structpb.Value](a, "counter")
+	srv := connect.NewServer()
+	rpc.RegisterEventServiceHandler(srv, urdr.NewEventService(a, s))
+	client := rpc.NewEventServiceClient(connect.NewClient(connectinprocess.New(srv)))
+	run := func(c *checkpoint, stop int, opts ...subscriber.Option) []uint64 {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		c.cancel = cancel
+		c.stop = stop
+		var seen []uint64
+		err := subscriber.Run(ctx, client, c, func(_ context.Context, e *v.Event) error {
+			seen = append(seen, e.GetVersion())
+			return nil
+		}, opts...)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err, seen)
+		}
+		return seen
+	}
+	cp := &checkpoint{}
+	one := run(cp, 1, subscriber.Shards(0))
+	two := run(cp, 2, subscriber.Shards(0))
+	t.Log("normal restart", one, two, cp.cursors)
+	if fmt.Sprint(one) != "[1]" || fmt.Sprint(two) != "[2]" {
+		t.Fatal(one, two)
+	}
+	dup := &checkpoint{}
+	seen := run(dup, 2, subscriber.Shards(0), subscriber.Shards(0))
+	t.Log("overlapping shard options", seen, dup.cursors)
+	if fmt.Sprint(seen) != "[1 2]" || fmt.Sprint(dup.cursors) != "[1 2]" {
+		t.Fatalf("expected one ordered pass, got %v with cursors %v", seen, dup.cursors)
+	}
+}
