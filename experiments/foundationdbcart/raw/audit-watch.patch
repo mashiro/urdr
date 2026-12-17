@@ -1,0 +1,92 @@
+--- a/_dense/stamped.go
++++ b/_dense/stamped.go
+@@ -316,0 +317 @@
++		started := time.Now()
+@@ -344 +345,4 @@
+-			checked, e := g.auditRanges(j, c.n, c.last)
++			at := time.Now()
++			var w scanWatch
++			checked, e := g.watchRanges(j, c.n, c.last, &w)
++			w.report(started, at, j, c.n, checked)
+--- a/_dense/range.go
++++ b/_dense/range.go
+@@ -17,0 +18,3 @@
++	return g.watchRanges(j, total, last, new(scanWatch))
++}
++func (g *gateway) watchRanges(j int, total uint64, last string, w *scanWatch) (bool, error) {
+@@ -22,0 +26 @@
++				w.restart++
+@@ -26 +30 @@
+-			return g.compareRanges(j, total, last, func(begin, end fdb.Key) ([]fdb.KeyValue, error) {
++			return g.watchCompare(w, j, total, last, func(begin, end fdb.Key) ([]fdb.KeyValue, error) {
+@@ -27,0 +32 @@
++					w.expired++
+@@ -40 +45 @@
+-	return g.compareRanges(j, total, last, g.auditRows)
++	return g.watchCompare(w, j, total, last, g.auditRows)
+@@ -45,0 +51,3 @@
++	return g.watchCompare(new(scanWatch), j, total, last, read)
++}
++func (g *gateway) watchCompare(w *scanWatch, j int, total uint64, last string, read func(fdb.Key, fdb.Key) ([]fdb.KeyValue, error)) (bool, error) {
+@@ -60 +68 @@
+-		rows, e := read(begin, end)
++		rows, e := w.read(false, read, begin, end)
+@@ -95 +103 @@
+-		rows, e := read(begin, end)
++		rows, e := w.read(true, read, begin, end)
+--- /dev/null
++++ b/_dense/watch.go
+@@ -0,0 +1,31 @@
++package main
++
++import (
++	"fmt"
++	"github.com/apple/foundationdb/bindings/go/src/fdb"
++	"time"
++)
++
++type scanWatch struct {
++	logPages, historyPages, restart, expired int
++	logTime, historyTime, longest            time.Duration
++}
++
++func (w *scanWatch) note(history bool, d time.Duration) {
++	if history {
++		w.historyPages++
++		w.historyTime += d
++	} else {
++		w.logPages++
++		w.logTime += d
++	}
++	w.longest = max(w.longest, d)
++}
++func (w *scanWatch) read(history bool, fn func(fdb.Key, fdb.Key) ([]fdb.KeyValue, error), begin, end fdb.Key) ([]fdb.KeyValue, error) {
++	t := time.Now()
++	defer func() { w.note(history, time.Since(t)) }()
++	return fn(begin, end)
++}
++func (w *scanWatch) report(start, cut time.Time, j int, n uint64, ok bool) {
++	fmt.Println("SHARDWATCH", start.UnixMicro(), j, n, cut.Sub(start).Microseconds(), time.Since(cut).Microseconds(), w.logPages, w.logTime.Microseconds(), w.historyPages, w.historyTime.Microseconds(), w.longest.Microseconds(), w.restart, w.expired, ok)
++}
+--- /dev/null
++++ b/_dense/watch_test.go
+@@ -0,0 +1,19 @@
++package main
++
++import (
++	"testing"
++	"testing/synctest"
++	"time"
++)
++
++func TestStampedWatch(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		var w scanWatch
++		w.note(false, 20*time.Millisecond)
++		w.note(true, 75*time.Millisecond)
++		w.note(true, time.Millisecond)
++		if w.logPages != 1 || w.historyPages != 2 || w.logTime != 20*time.Millisecond || w.historyTime != 76*time.Millisecond || w.longest != 75*time.Millisecond {
++			t.Fatal(w)
++		}
++	})
++}

@@ -1,0 +1,19 @@
+--- cluster_client.go
++++ cluster_client.go
+@@ -4,0 +5 @@
++	"fmt"
+@@ -330,0 +332 @@
++	started := time.Now()
+@@ -339,0 +342 @@
++	pulled := time.Now()
+@@ -369,0 +373 @@
++	sent := time.Now()
+@@ -370,0 +375,8 @@
++	if err == nil && len(records) > 0 {
++		done := time.Now()
++		var age int64
++		for _, r := range records {
++			age += done.Sub(r.RecordedAt).Microseconds()
++		}
++		fmt.Println("VISIT", done.UnixMicro(), store.Shard(records[0].Stream, 64), len(records), age, pulled.Sub(started).Microseconds(), sent.Sub(pulled).Microseconds(), done.Sub(sent).Microseconds())
++	}

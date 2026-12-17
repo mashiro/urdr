@@ -1,0 +1,63 @@
+--- capacity.py
++++ capacity.py
+@@ -18 +18 @@
+-blocks = (('earlythree',3),('earlytwo',2),('threea',3),('twoa',2),('twob',2),('threeb',3))
++blocks = (('earlythree',3),('earlytwo',2))
+@@ -521 +521 @@
+-                    levels = [64] if phase.startswith('early') else rates if phase.endswith('a') else reverse
++                    levels = [512] if phase.startswith('early') else rates if phase.endswith('a') else reverse
+--- capacity_cli.py
++++ capacity_cli.py
+@@ -213 +213,12 @@
+-        text = queue(root,name,deadline)
++        try:
++            text = queue(root,name,deadline)
++        except subprocess.SubprocessError:
++            remaining = deadline-time.time()
++            if remaining > 0:
++                try:
++                    tail = sky('logs',name,str(job_id),'--no-follow','--tail','200',
++                               timeout=min(30,remaining))
++                    (root/'diagnostic.log').write_text(tail)
++                except (OSError,subprocess.SubprocessError) as exc:
++                    print('diagnostic failed',type(exc).__name__,flush=True)
++            raise
+@@ -247 +258 @@
+-                    levels = [64]
++                    levels = [512]
+@@ -341 +352 @@
+-                or group['nodes']!=3 or group['status']!='UP' or group['autostop']!=25
++                or group['nodes']!=3 or group['status']!='UP' or group['autostop']!=13
+@@ -348,12 +359 @@
+-        except (Exception,KeyboardInterrupt) as error:
+-            # An exec may already have taken effect when its log stream
+-            # times out. Read the main job for evidence, never resubmit.
+-            remaining = stop-180-time.time()
+-            if (isinstance(error,(subprocess.TimeoutExpired,subprocess.CalledProcessError))
+-                    and 'logs' not in error.cmd[:2] and remaining>0):
+-                try:
+-                    tail = sky('logs',name,ids[0],'--no-follow','--tail','200',
+-                               timeout=min(30,remaining))
+-                    (root/'diagnostic.log').write_text(tail)
+-                except (OSError,subprocess.SubprocessError) as exc:
+-                    print('diagnostic failed',type(exc).__name__,flush=True)
++        except (Exception,KeyboardInterrupt):
+@@ -388,2 +388,2 @@
+-    start=time.monotonic()
+-    stop=int(time.time()+WORK)
++    start=time.monotonic()-(time.time()-1797301636.094954)
++    stop=1797303136
+@@ -422 +422 @@
+-            setup='timeout 300 bash capacity-node.sh container-install',run='timeout 1440 bash capacity-node.sh container-run',
++            setup='timeout 300 bash capacity-node.sh container-install',run='timeout 780 bash capacity-node.sh container-run',
+@@ -424 +424 @@
+-                 disk_tier='medium',autostop=dict(idle_minutes=25,wait_for='none',down=True))):
++                 disk_tier='medium',autostop=dict(idle_minutes=13,wait_for='none',down=True))):
+--- capacity.yaml
++++ capacity.yaml
+@@ -12 +12 @@
+-    idle_minutes: 25
++    idle_minutes: 13
+@@ -16 +16 @@
+-run: timeout 1440 bash capacity-node.sh container-run
++run: timeout 780 bash capacity-node.sh container-run

@@ -1,0 +1,29 @@
+--- cluster_client.go
++++ cluster_client.go
+@@ -14 +14,2 @@
+-	v1 "github.com/mashiro/urdr/gen/urdr/v1"
++	"github.com/mashiro/urdr/experiments/foundationdbcart/_probe/optin"
++	v1 "github.com/mashiro/urdr/gen/urdr/v1"
+@@ -34,0 +36,7 @@
++// ConnectTrial binds the local benchmark writer without an HTTP storage hop.
++func ConnectTrial(rpc urdrv1connect.ClusterServiceClient) *App {
++	return newApp(nil, nil, func(a *App) {
++		a.remote = &remoteClient{ClusterServiceClient: rpc}
++	})
++}
++
+@@ -133 +141,10 @@
+-		if attempt > 0 || len(hash) > 0 {
++		// Only the private, pure cart binding may propose a new stream.
++		// CommitDecision checks the saved outcome before comparing versions.
++		var through []uint64
++		if attempt == 0 && len(hash) > 0 && c.load == nil && c.expected == nil &&
++			c.name == "urdrtest.load.v1.AddItemRequest" && refs[0].Type == "cart" && ctx.Value(optin.Add{}) == c {
++			if err := ctx.Err(); err != nil {
++				return zero, err
++			}
++			through = []uint64{0}
++		} else if attempt > 0 || len(hash) > 0 {
+@@ -162 +179 @@
+-		state, versions, _, err := c.fold(foldCtx, nil, refs, nil, true)
++		state, versions, _, err := c.fold(foldCtx, nil, refs, through, true)
