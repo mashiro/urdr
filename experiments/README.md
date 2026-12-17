@@ -6,6 +6,7 @@ and do not ship a production FoundationDB adapter.
 - [Position allocation and delivery](fdbpositions/README.md)
 - [Cart workload, build and local runs](foundationdbcart/README.md)
 - [Scaling results](foundationdbcart/SCALING.md)
+- [Two-cell Fleet trial and local rate replay](foundationdbcart/HYBRID_FLEET.md)
 - [Fleet setup and audit](foundationdbcart/CAPACITY_FLEET.md)
 - [Bounded transaction and cursor checks](../proofs/foundationdb/README.md)
 
