@@ -1,0 +1,134 @@
+//go:build fdb
+
+// Package history stores immutable delivery copies outside the event store.
+package history
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"google.golang.org/protobuf/proto"
+)
+
+var errMismatch = errors.New("inconsistent history copy")
+
+type Replica struct {
+	db       *pgxpool.Pool
+	scope    int64
+	position func(*v.ClusterRecord) ([]byte, error)
+}
+
+func Open(ctx context.Context, db *pgxpool.Pool, source string, position func(*v.ClusterRecord) ([]byte, error)) (*Replica, error) {
+	if _, err := db.Exec(ctx, `CREATE TABLE IF NOT EXISTS history_sources(
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text UNIQUE NOT NULL);
+ CREATE TABLE IF NOT EXISTS compact_history(
+ source bigint, stream text, version bigint, position bytea NOT NULL, kind text NOT NULL, body bytea NOT NULL,
+ PRIMARY KEY(source,stream,version), UNIQUE(source,position))`); err != nil {
+		return nil, err
+	}
+	r := &Replica{db: db, position: position}
+	err := db.QueryRow(ctx, `INSERT INTO history_sources(name) VALUES($1)
+ ON CONFLICT(name) DO UPDATE SET name=excluded.name RETURNING id`, source).Scan(&r.scope)
+	if err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+func (r *Replica) Save(ctx context.Context, records []*v.ClusterRecord) error {
+	rows := make([][]any, len(records))
+	for i, rec := range records {
+		data, err := proto.MarshalOptions{Deterministic: true}.Marshal(rec)
+		if err != nil {
+			return err
+		}
+		hash := sha256.Sum256(data)
+
+		position, err := r.position(rec)
+		if err != nil {
+			return err
+		}
+		rows[i] = []any{r.scope, rec.GetStreamId(), rec.GetVersion(), position, rec.GetEvent().GetEventCase(), append(hash[:], data...)}
+	}
+	{
+		// COPY is atomic. A unique collision may be redelivery after a lost ACK.
+		n, err := r.db.CopyFrom(ctx, pgx.Identifier{"compact_history"}, []string{"source", "stream", "version", "position", "kind", "body"}, pgx.CopyFromRows(rows))
+		if err == nil {
+			if n != int64(len(records)) {
+				return errMismatch
+			}
+			return nil
+		}
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+			return err
+		}
+	}
+	return pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		var batch pgx.Batch
+		for _, row := range rows {
+			batch.Queue(`INSERT INTO compact_history AS saved VALUES($1,$2,$3,$4,$5,$6)
+ ON CONFLICT(source,stream,version) DO UPDATE SET body=excluded.body
+ WHERE saved.body=excluded.body AND saved.position=excluded.position
+ AND saved.kind=excluded.kind`, row...)
+		}
+		results := tx.SendBatch(ctx, &batch)
+		defer results.Close()
+		for range records {
+			tag, err := results.Exec()
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != 1 {
+				return errMismatch
+			}
+		}
+		return results.Close()
+	})
+}
+
+func (r *Replica) Read(ctx context.Context, id string, after uint64, limit int) map[uint64]*v.ClusterRecord {
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Millisecond)
+	defer cancel()
+	rows, err := r.db.Query(ctx, "SELECT body FROM compact_history WHERE source=$1 AND stream=$2 AND version>$3 ORDER BY version LIMIT $4", r.scope, id, after, limit)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	copies := make(map[uint64]*v.ClusterRecord)
+	for rows.Next() {
+		var data []byte
+		if rows.Scan(&data) != nil {
+			return nil
+		}
+		rec := new(v.ClusterRecord)
+		if proto.Unmarshal(checkedBody(data), rec) != nil || !rec.HasEvent() {
+			return nil
+		}
+		copies[rec.GetVersion()] = rec
+	}
+	if rows.Err() != nil {
+		return nil
+	}
+
+	return copies
+}
+
+func checkedBody(data []byte) []byte {
+	if len(data) < sha256.Size {
+		return nil
+	}
+	body := data[sha256.Size:]
+	hash := sha256.Sum256(body)
+	if !bytes.Equal(hash[:], data[:sha256.Size]) {
+		return nil
+	}
+	return body
+}

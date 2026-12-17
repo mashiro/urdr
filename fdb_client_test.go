@@ -1,0 +1,80 @@
+//go:build fdb
+
+package urdr_test
+
+import (
+	"context"
+	"testing"
+
+	"connectrpc.com/connect/v2"
+	"github.com/mashiro/urdr"
+	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
+	"github.com/mashiro/urdr/internal/fdbcell"
+	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
+	"github.com/mashiro/urdr/internal/loadcart"
+)
+
+type clientProbe struct {
+	urdrv1connect.ClusterServiceClient
+	commits, lookups int
+	lose             bool
+}
+
+func (c *clientProbe) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest) (*v.LookupDecisionResponse, error) {
+	c.lookups++
+	return c.ClusterServiceClient.LookupDecision(ctx, r)
+}
+
+func (c *clientProbe) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
+	c.commits++
+	out, err := c.ClusterServiceClient.CommitDecision(ctx, r)
+	if err == nil && c.lose {
+		c.lose = false
+		return nil, connect.NewError(connect.CodeUnavailable, "reply lost")
+	}
+	return out, err
+}
+
+func TestCellClient(t *testing.T) {
+	open := func() (*clientProbe, *urdr.Command[loadcart.State, *load.AddItemRequest]) {
+		g, e := fdbcell.Open("/tmp/4500.cluster", "client", "client")
+		if e != nil {
+			t.Fatal(e)
+		}
+		probe := &clientProbe{ClusterServiceClient: g.Client()}
+		stream := urdr.NewStream[loadcart.State, *load.CartEvent](urdr.ConnectCell(probe), "cart")
+		stream.SnapshotEvery(1, "load-cart-binary-v1")
+		stream.SnapshotWith(encodeCart, decodeCart)
+		return probe, load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)
+	}
+	a, one := open()
+	b, two := open()
+	add := func(cmd *urdr.Command[loadcart.State, *load.AddItemRequest], id string, want uint64) string {
+		t.Helper()
+		out, e := cmd.Execute(urdr.ProposeCell(t.Context(), cmd), load.AddItemRequest_builder{CartId: "cart", CommandId: id, Sku: "tea", Quantity: 2}.Build())
+		if e != nil || out.Version != want || out.Token == "" || uint64(out.State.Lines["tea"]) != 2*want {
+			t.Fatal(out, e)
+		}
+		return out.Token
+	}
+	token := add(one, "first", 1)
+	add(one, "second", 2)
+	if a.lookups != 0 || a.commits != 2 {
+		t.Fatal(a)
+	}
+	add(two, "third", 3)
+	if b.lookups != 1 || b.commits != 2 {
+		t.Fatal(b)
+	}
+	a.lose = true
+	add(one, "fourth", 4)
+	if a.lose || a.commits != 4 || a.lookups != 2 {
+		t.Fatal(a)
+	}
+	_, cold := open()
+	if add(cold, "first", 1) != token {
+		t.Fatal("original token changed")
+	}
+	add(cold, "fifth", 5)
+}

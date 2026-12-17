@@ -10,7 +10,6 @@ import (
 	"github.com/mashiro/urdr/store"
 	"math"
 	"testing"
-	"time"
 )
 
 type gateway struct {
@@ -78,20 +77,6 @@ func TestGroup(t *testing.T) {
 	}
 	if width([]*job{makeJob("a", 1), makeJob("a", 1)}, 8) != 1 {
 		t.Fatal("duplicate stream")
-	}
-	jobs := []*job{makeJob("a", 1), makeJob("b", 1)}
-	c := &headCache{mixed: true}
-	now := time.Unix(1, 0)
-	for i, j := range jobs {
-		stamp := binary.BigEndian.AppendUint64(nil, uint64(i+1))
-		c.publish([]*job{j}, [][]byte{{1}}, append(stamp, 0, 0), []uint16{0}, now)
-	}
-	v, heads := c.lookup(jobs, now)
-	if v != 2 || heads[0] != nil || heads[1] == nil {
-		t.Fatal(v, heads)
-	}
-	if v, _ = c.lookup(jobs, now.Add(50*time.Millisecond)); v != 0 {
-		t.Fatal("expired hint")
 	}
 }
 func TestDecisionPrefix(t *testing.T) {

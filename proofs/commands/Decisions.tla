@@ -9,7 +9,7 @@ Init == /\ log = <<>> /\ saved=[k \in Clients |-> 0]
         /\ reply=[i \in Clients |-> 0] /\ ids \in {<<1,1>>,<<1,2>>}
         /\ payload \in {<<1,1>>,<<1,2>>} /\ lost={}
 Read(i) == /\ pc[i]="read"
-           /\ expected'=[expected EXCEPT ![i]=Len(log)]
+           /\ \E prefix \in 0..Len(log): expected'=[expected EXCEPT ![i]=prefix]
            /\ pc'=[pc EXCEPT ![i]="commit"]
            /\ UNCHANGED <<log,saved,reply,ids,payload,lost>>
 Commit(i) ==

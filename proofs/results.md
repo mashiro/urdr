@@ -2,15 +2,18 @@
 
 | Configuration | Generated | Distinct | Queued | Depth | Outcome |
 |---|---:|---:|---:|---:|---|
+| [Cells-normal](foundationdb/Cells-normal.cfg) | 1820 | 289 | 0 | 19 | No violation |
+| [Cells-rebind](foundationdb/Cells-rebind.cfg) | 13 | 6 | 3 | 3 | Injected fault / Pinned |
+| [Cells-scope](foundationdb/Cells-scope.cfg) | 453 | 94 | 17 | 9 | Injected fault / Durable |
 | [Checkpoint-early](subscriber/Checkpoint-early.cfg) | 22 | 21 | 18 | 2 | Injected fault / Processed |
 | [Checkpoint-normal](subscriber/Checkpoint-normal.cfg) | 1280 | 496 | 0 | 11 | No violation |
 | [Cursor-legacy](subscriber/Cursor-legacy.cfg) | 199 | 118 | 35 | 4 | Old implementation / Ordered |
 | [Cursor-normal](subscriber/Cursor-normal.cfg) | 282 | 141 | 0 | 4 | No violation |
 | [Cursor-repeat](subscriber/Cursor-repeat.cfg) | 282 | 141 | 0 | 4 | No violation |
-| [Decisions-cas](commands/Decisions-cas.cfg) | 165 | 91 | 46 | 5 | Injected fault / Fresh |
-| [Decisions-dedup](commands/Decisions-dedup.cfg) | 108 | 60 | 32 | 5 | Injected fault / Unique |
-| [Decisions-latest](commands/Decisions-latest.cfg) | 373 | 167 | 32 | 7 | Injected fault / Original |
-| [Decisions-normal](commands/Decisions-normal.cfg) | 531 | 207 | 0 | 9 | No violation |
+| [Decisions-cas](commands/Decisions-cas.cfg) | 178 | 90 | 46 | 5 | Injected fault / Fresh |
+| [Decisions-dedup](commands/Decisions-dedup.cfg) | 122 | 63 | 34 | 5 | Injected fault / Unique |
+| [Decisions-latest](commands/Decisions-latest.cfg) | 407 | 167 | 31 | 7 | Injected fault / Original |
+| [Decisions-normal](commands/Decisions-normal.cfg) | 563 | 207 | 0 | 9 | No violation |
 | [Grants-early](subscriber/Grants-early.cfg) | 8 | 7 | 4 | 3 | Injected fault / Covered |
 | [Grants-late](subscriber/Grants-late.cfg) | 55 | 35 | 20 | 5 | Injected fault / Fenced |
 | [Grants-normal](subscriber/Grants-normal.cfg) | 7377 | 2110 | 0 | 16 | No violation |

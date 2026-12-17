@@ -26,6 +26,12 @@ type remoteClient struct {
 	endpoint string
 }
 
+// proposalRef limits a speculative fold to the initial CAS for one stream.
+type proposalRef struct{}
+
+// proposalCommand identifies a pure command whose decision may be discarded.
+type proposalCommand struct{}
+
 // historyPrefix scopes a lookup page to one command attempt and cache prefix.
 type historyPrefix struct {
 	ref   store.StreamRef
@@ -57,6 +63,9 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 		state, version, err = s.foldKept(id, kept)
 		if err != nil {
 			return state, version, err
+		}
+		if ctx.Value(proposalRef{}) == ref {
+			return state, version, nil
 		}
 		// Readers may still hold this slice when concurrent folds append.
 		kept.events = slices.Clip(kept.events)
@@ -124,13 +133,20 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 	}
 	var input any
 	prepared := false
+	propose := len(hash) > 0 && c.load == nil && c.expected == nil && c.app.cache != nil && ctx.Value(proposalCommand{}) == c
 	var last error
 	for attempt := 0; attempt < c.app.engine.MaxAttempts; attempt++ {
-		if attempt > 0 && !remoteRetry(ctx, attempt) {
+		refresh := propose && attempt == 1 && connect.CodeOf(last) == connect.CodeAborted
+		if attempt > 0 && !refresh && !remoteRetry(ctx, attempt) {
 			return zero, ctx.Err()
 		}
 		foldCtx := ctx
-		if attempt > 0 || len(hash) > 0 {
+		if propose && attempt == 0 {
+			if err := ctx.Err(); err != nil {
+				return zero, err
+			}
+			foldCtx = context.WithValue(ctx, proposalRef{}, refs[0])
+		} else if attempt > 0 || len(hash) > 0 {
 			req := v1.LookupDecisionRequest_builder{StreamId: refs[0].ID, Command: c.name, CommandId: key, Payload: hash}.Build()
 			if c.load == nil && expected == 0 {
 				req.SetHistoryAfterVersion(c.app.cache.prefixVersion(refs[0]))
@@ -203,6 +219,14 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 				continue
 			}
 			return zero, err
+		}
+		// Publish only a newly committed state. A replay belongs to another decision.
+		if propose && !out.GetReplayed() && len(out.GetRejection()) == 0 && len(req.GetEvents()) == 1 && out.GetVersion() == versions[0]+1 {
+			for _, w := range c.snapshot(refs, versions, []uint64{out.GetVersion()}, next) {
+				if c.app.cache.fits(w.Stream, int64(len(w.Snapshot.Data))) {
+					c.app.cache.put(w.Stream, cachedState{base: w.Snapshot.Version, snapshot: slices.Clone(w.Snapshot.Data)}, false)
+				}
+			}
 		}
 		return c.remoteResult(ctx, refs, out, next, attempt)
 	}

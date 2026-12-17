@@ -4,12 +4,14 @@ cd "$(dirname "$0")/../.."
 export GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local
 mkdir -p scratch/tuple
 printf 'package tuple\ntype Versionstamp struct { TransactionVersion [10]byte; UserVersion uint16 }\n' >scratch/tuple/tuple.go
-d=experiments/foundationdbcart/_dense
-cp "$d/head_cache.go" "$d/decision_index.go" scratch/
+d=internal/fdbcell
+for name in decision_index; do
+ sed '/^\/\/go:build/d;s/package fdbcell/package main/' "$d/$name.go" >"scratch/$name.go"
+done
 {
  cat proofs/foundationdb/stamps_test.go.txt
- sed -n '20,31p;109,122p' "$d/batch.go"
- sed -n '38,57p' "$d/stamped.go"
- sed -n '19,30p;58,82p' "$d/hybrid.go"
+ sed -n '/^type answer struct/,/^}/p; /^type job struct/,/^}/p; /^func width(/,/^}/p' "$d/batch.go"
+ sed -n '/^func (g .* token(/,/^}/p; /^func (g .* stamp(/,/^}/p; /^func decodeStamp(/,/^}/p' "$d/stamped.go"
+ sed -n '/^const entryBytes/p; /^func (g .* blockEnd(/,/^}/p; /^func (g .* blockPositions(/,/^}/p' "$d/hybrid.go"
 } >scratch/stamps_test.go
-go test -mod=readonly -count=1 -v scratch/stamps_test.go scratch/head_cache.go scratch/decision_index.go
+go test -mod=readonly -count=1 -v scratch/stamps_test.go scratch/decision_index.go
