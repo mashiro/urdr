@@ -80,18 +80,16 @@ Follow these unless the owner says otherwise:
 
 ## Performance tests
 
-Use the [standard SkyPilot load-test setup](tests/load/skypilot/README.md)
-for performance measurements, including experiments. Keep otelop enabled.
-Have SkyPilot install otelop automatically in `setup` and start it in
-`run`. Send application traces and metrics, each generator's metrics and
-all nodes' host metrics to that receiver over OTLP. Drain the exporters
-and stop otelop, then retrieve the original `otelop-0/otelop.duckdb`
-before tearing down the clusters. Keep it with the run results and report
-its path. Inspect it read-only.
+Use the [EC2 Fleet and SSM CLI](tools/fleet/README.md) for distributed
+performance measurements. Keep otelop enabled. Send application traces
+and metrics, generator metrics and all nodes' host metrics to the
+receiver over OTLP. Drain exporters and stop otelop before retrieving
+the original `otelop-0/otelop.duckdb`. Keep it with the run results,
+report its path and inspect it read-only.
 
-`mise run load-spot -- --verify` tests the launcher locally with a fake CLI.
-Planning can contact cloud services. Only `mise run load-spot -- --launch`
-provisions paid resources.
+`mise run test:fleet` checks the CLI and load scripts offline.
+`mise run build:fleet` builds the controller. Follow the Fleet guide
+for cloud permissions, resource costs, cleanup and evidence checks.
 
 ## Commands
 

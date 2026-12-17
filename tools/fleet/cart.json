@@ -1,0 +1,11 @@
+{
+  "DB": {"Count": 1, "Type": "c7i.xlarge"},
+  "App": {"Count": 1, "Type": "c7i.xlarge"},
+  "K6": {"Count": 1, "Type": "c7i.xlarge"},
+  "Otelop": {"Count": 1, "Type": "c7i.xlarge"},
+  "Sample": 0.01,
+  "Mode": "cart",
+  "VUs": "1,8,32",
+  "Duration": "20s",
+  "CommandIDs": false
+}

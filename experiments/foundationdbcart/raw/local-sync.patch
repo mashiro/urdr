@@ -1,0 +1,5 @@
+--- a/server_sync.c
++++ b/server_sync.c
+@@ -38 +38 @@
+-        if (!strncmp(path, "/data/", 6)) {
++        if (!strncmp(path, "/tmp/data/", 10) || !strncmp(path, "/tmp/txn/", 9)) {

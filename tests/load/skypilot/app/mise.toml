@@ -1,3 +1,0 @@
-[daemons.app]
-run = "bash service.sh app"
-ready_cmd = 'curl -fsS --max-time 2 "http://$NODE_IP:8080/readyz"'

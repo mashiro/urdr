@@ -138,8 +138,10 @@ func (s *Stream[S, E]) encode(e E) (store.NewEvent, error) {
 }
 
 func (s *Stream[S, E]) decode(r store.Record) (E, error) {
-	if dec, ok := r.Decoded.(E); ok {
-		return s.current(dec), nil
+	// An upcaster may mutate its input. Always start from the stored bytes
+	// when one is registered, even for events returned by Append.
+	if dec, ok := r.Decoded.(E); ok && s.upcast == nil {
+		return dec, nil
 	}
 	var zero E
 	e := zero.ProtoReflect().Type().New().Interface().(E)

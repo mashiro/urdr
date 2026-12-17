@@ -7,7 +7,7 @@ linters:
     depguard:
       rules:
         load:
-          files: ["**/tests/load/*.go", "**/tests/load/**/*.go"]
+          files: ["**/tests/load/*.go", "**/tests/load/**/*.go", "**/tools/fleet/*.go", "**/tools/fleet/**/*.go"]
           deny:
             - pkg: github.com/mashiro/urdr/examples/
               desc: Use the load service and its own generated types.

@@ -1,0 +1,88 @@
+--- cluster_client.go
++++ cluster_client.go
+@@ -38,6 +38,16 @@
+    })...)
+ }
+
++// commandPage belongs only to the current attempt. An intervening cache
++// eviction or concurrent writer can change the starting version.
++type commandPage struct {
++	ref   store.StreamRef
++	after uint64
++	page  *v1.ReadHistoryResponse
++}
++
++type commandPageKey struct{}
++
+ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64) (state S, version uint64, err error) {
+    // Reuse only immutable events. Always ask the current owner for the
+    // head, even when this process was the last writer.
+@@ -60,7 +70,15 @@
+    }
+    start := version
+    for {
+-		page, err := s.app.remote.ReadHistory(ctx, v1.ReadHistoryRequest_builder{StreamId: id, AfterVersion: version, ThroughVersion: through}.Build())
++		var page *v1.ReadHistoryResponse
++		if through == 0 && version == start {
++			if p, ok := ctx.Value(commandPageKey{}).(commandPage); ok && p.ref == ref && p.after == version {
++				page = p.page
++			}
++		}
++		if page == nil {
++			page, err = s.app.remote.ReadHistory(ctx, v1.ReadHistoryRequest_builder{StreamId: id, AfterVersion: version, ThroughVersion: through}.Build())
++		}
+        if err != nil {
+            return state, version, err
+        }
+@@ -117,8 +135,15 @@
+        if attempt > 0 && !remoteRetry(ctx, attempt) {
+            return zero, ctx.Err()
+        }
++		foldCtx := ctx
+        if attempt > 0 || len(hash) > 0 {
+-			lookup, err := c.app.remote.LookupDecision(ctx, v1.LookupDecisionRequest_builder{StreamId: refs[0].ID, Command: c.name, CommandId: key, Payload: hash}.Build())
++			req := v1.LookupDecisionRequest_builder{StreamId: refs[0].ID, Command: c.name, CommandId: key, Payload: hash}.Build()
++			// External loaders retain the original lookup, load, fold order.
++			if c.load == nil {
++				kept, _, _ := c.app.cache.get(refs[0])
++				req.SetAfterVersion(kept.version())
++			}
++			lookup, err := c.app.remote.LookupDecision(ctx, req)
+            if err != nil {
+                last = err
+                if connect.CodeOf(err) == connect.CodeUnavailable {
+@@ -130,6 +155,9 @@
+                var empty S
+                return c.remoteResult(ctx, refs, lookup.GetOutcome(), empty, attempt)
+            }
++			if req.HasAfterVersion() && lookup.HasHistory() {
++				foldCtx = context.WithValue(ctx, commandPageKey{}, commandPage{refs[0], req.GetAfterVersion(), lookup.GetHistory()})
++			}
+        }
+        if !prepared && c.load != nil {
+            var err error
+@@ -139,7 +167,7 @@
+            }
+            prepared = true
+        }
+-		state, versions, _, err := c.fold(ctx, nil, refs, nil, true)
++		state, versions, _, err := c.fold(foldCtx, nil, refs, nil, true)
+        if err != nil {
+            last = err
+            if connect.CodeOf(err) == connect.CodeUnavailable {
+--- proto/urdr/v1/cluster.proto
++++ proto/urdr/v1/cluster.proto
+@@ -44,10 +44,13 @@
+   string command = 2;
+   string command_id = 3;
+   bytes payload = 4;
++  // When present, return the first page after this version on a miss.
++  optional uint64 after_version = 5;
+ }
+
+ message LookupDecisionResponse {
+   CommitDecisionResponse outcome = 1;
++  ReadHistoryResponse history = 2;
+ }
+
+ message CommitDecisionRequest {

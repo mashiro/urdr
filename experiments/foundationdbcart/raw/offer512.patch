@@ -1,0 +1,15 @@
+--- a/_offer/main.go
++++ b/_offer/main.go
+@@ -17,0 +18,2 @@
++	case "512":
++		return &http.Transport{MaxIdleConnsPerHost: 512, MaxConnsPerHost: 512}
+--- a/_offer/pool_test.go
++++ b/_offer/pool_test.go
+@@ -40,0 +41,7 @@
++func TestOfferPool512(t *testing.T) {
++	t.Setenv("FDB_BOUNDED_OFFER", "512")
++	tr := offerTransport()
++	if tr.MaxConnsPerHost != 512 || tr.MaxIdleConnsPerHost != 512 {
++		t.Fatalf("active %d, idle %d", tr.MaxConnsPerHost, tr.MaxIdleConnsPerHost)
++	}
++}

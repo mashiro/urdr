@@ -10,8 +10,11 @@ run several server replicas behind its endpoint.
 ## Command protocol
 
 LookupDecision checks a command ID and payload before the App loads external
-input and after an ambiguous response. Read a page of the logical stream
-in version order. Pin the upper version
+input and after an ambiguous response. A server that supports
+`history_after_version` may include the first history page on a miss.
+Apply the same read permissions and ownership checks as ReadHistory
+before returning history. Zero requests the stream from the start.
+Omitting the field requests only the outcome. Pin the upper version
 on the first page and return the original event identities on every page.
 The application folds the bytes and sends a conditional decision with the
 stream ID, expected version, command name, ID, request fingerprint, and
@@ -43,6 +46,18 @@ the callback commits its own effects, it acknowledges the batch. A crash
 between the two can repeat delivery. The destination commits a receipt
 keyed by original position together with its effect. Wait resolves the
 token's source and checks that subscriber's durable cursor.
+
+The experimental [stamped Gateway](../experiments/foundationdbcart/STAMPED.md)
+uses the same RPC fields. Its scoped local identity contains the two bytes
+`v1`, one unsigned shard byte and 12 opaque bytes. Receivers preserve the
+entire token for deduplication. Only the originating Gateway orders it.
+
+With `urdr.WithWorkers(n)` each connected App can hold up to n batches
+in progress per observer, including handlers waiting on the destination.
+A handler can outlive its grant. The server rejects a stale Ack but
+cannot cancel a write to another database. Deduplicate even when only
+one App is running. During an outage work on a source requires its log
+and the shared directory to remain reachable.
 
 ## Membership, handoff and retirement
 

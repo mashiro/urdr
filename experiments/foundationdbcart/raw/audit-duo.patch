@@ -1,0 +1,114 @@
+--- a/_dense/stamped.go
++++ b/_dense/stamped.go
+@@ -8,0 +9,2 @@
++	"os"
++	"sync"
+@@ -316 +318 @@
+-	for j := range g.shards {
++	check := func(j int) error {
+@@ -353 +355 @@
+-				continue
++				return nil
+@@ -372,0 +375,10 @@
++			}
++		}
++		return nil
++	}
++
++	duo := g.shardRead && os.Getenv("PRIVATE_DUO") == "1"
++	for j := 0; j < g.shards; j++ {
++		if !duo || j+1 >= g.shards {
++			if err := check(j); err != nil {
++				return err
+@@ -373,0 +386 @@
++			continue
+@@ -374,0 +388,13 @@
++		var wg sync.WaitGroup
++		var left error
++		wg.Go(func() { left = check(j) })
++		right := check(j + 1)
++		wg.Wait()
++		if left != nil {
++			return left
++		}
++		if right != nil {
++			return right
++		}
++		j++
++
+--- /dev/null
++++ b/_dense/duo_test.go
+@@ -0,0 +1,73 @@
++package main
++
++import (
++	"connectrpc.com/connect/v2"
++	"fmt"
++	"github.com/apple/foundationdb/bindings/go/src/fdb"
++	v "github.com/mashiro/urdr/gen/urdr/v1"
++	"testing"
++	"time"
++)
++
++func TestStampedDuo(t *testing.T) {
++	t.Setenv("FDB_STAMPED", "1")
++	t.Setenv("FDB_RANGE_AUDIT", "1")
++	t.Setenv("FDB_SHARD_READ", "1")
++	t.Setenv("PRIVATE_DUO", "1")
++	a, b := pair(t, 3)
++	ctx := t.Context()
++	var ids [3]string
++	for i := 0; ids[0] == "" || ids[1] == "" || ids[2] == ""; i++ {
++		id := fmt.Sprint(i)
++		ids[a.shard(id)] = id
++	}
++	for _, id := range ids {
++		if _, e := b.CommitDecision(ctx, decision(id, "once", 0, 1)); e != nil {
++			t.Fatal(e)
++		}
++	}
++	ready := make(chan struct{}, 3)
++	release := make(chan struct{})
++	a.auditPause = func() { ready <- struct{}{}; <-release }
++	done := make(chan error, 1)
++	go func() { done <- a.auditLog() }()
++	defer func() {
++		if release != nil {
++			close(release)
++			<-done
++		}
++	}()
++	for range 2 {
++		select {
++		case <-ready:
++		case <-time.After(2 * time.Second):
++			t.Fatal("second shard did not enter")
++		}
++	}
++	req := v.PullRequest_builder{Subscriber: "check"}.Build()
++	if _, e := b.Pull(ctx, req); connect.CodeOf(e) != connect.CodeDataLoss {
++		t.Fatal("early grant", e)
++	}
++	close(release)
++	if e := <-done; e != nil {
++		release = nil
++		t.Fatal(e)
++	}
++	release = nil
++	if len(ready) != 1 {
++		t.Fatal("missing odd shard")
++	}
++	a.auditPause = nil
++	if _, e := b.Pull(ctx, req); e != nil {
++		t.Fatal(e)
++	}
++	if _, e := b.db.Transact(func(tx fdb.Transaction) (any, error) { tx.Clear(a.key("history", ids[1], 1)); return nil, nil }); e != nil {
++		t.Fatal(e)
++	}
++	if e := a.auditLog(); connect.CodeOf(e) != connect.CodeDataLoss {
++		t.Fatal("missing history", e)
++	}
++	if _, e := b.Pull(ctx, req); connect.CodeOf(e) != connect.CodeDataLoss {
++		t.Fatal("missing fence", e)
++	}
++}

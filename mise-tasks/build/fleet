@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Builds the developer-only Spot load test CLI into bin/fleet"
+set -euo pipefail
+cd "${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+go build -trimpath -o bin/fleet ./tools/fleet

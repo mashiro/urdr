@@ -1,0 +1,43 @@
+--- a/capacity.py
++++ b/capacity.py
+@@ -14 +14 @@
+-blocks = (('earlytwo',2),('earlythree',3),('twoa',2),('threea',3),('threeb',3),('twob',2))
++blocks = (('earlythree',3),('threea',3),('earlytwo',2),('twoa',2),('twob',2),('threeb',3))
+@@ -393 +393 @@
+-                        if phase=='threeb':
++                        if phase=='twob':
+--- a/capacity_cli.py
++++ b/capacity_cli.py
+@@ -123 +123 @@
+-    if phase != 'earlytwo' and (root/'earlytwo-ready0').read_text() != capacity.connection('earlytwo',ips,stop):
++    if phase != 'earlythree' and (root/'earlythree-ready0').read_text() != capacity.connection('earlythree',ips,stop):
+@@ -274 +274 @@
+-                or not resources.startswith('3x[spot](') or not re.search(r'\bc7i\.xlarge\b',resources)
++                or not resources.startswith('3x[spot](') or not re.search(r'\bc6a\.xlarge\b',resources)
+@@ -336 +336 @@
+-            resources=dict(infra='aws',instance_type='c7i.xlarge',use_spot=True,disk_size=50,
++            resources=dict(infra='aws',instance_type='c6a.xlarge',use_spot=True,disk_size=50,
+@@ -355 +355 @@
+-    if 'c7i.xlarge[Spot]' not in output or 'Dryrun finished.' not in output:
++    if 'c6a.xlarge[Spot]' not in output or 'Dryrun finished.' not in output:
+@@ -365 +365 @@
+-                   if r['InstanceType']=='c7i.xlarge' and r['Arch']=='x86_64')
++                   if r['InstanceType']=='c6a.xlarge' and r['Arch']=='x86_64')
+--- a/capacity_report.py
++++ b/capacity_report.py
+@@ -9 +9 @@
+-blocks = ('twoa','threea','threeb','twob')
++blocks = ('threea','twoa','twob','threeb')
+--- a/capacity_test.py
++++ b/capacity_test.py
+@@ -45 +45 @@
+-                    patch('capacity.measure',side_effect=[64,64,512,1024,None,None]) as measure:
++                    patch('capacity.measure',side_effect=[64,512,64,1024,None,None]) as measure:
+@@ -66 +66 @@
+-                        [64],[64],[256,512,1024,2048],[256,512,1024,2048],[1024,512,256],[1024,512,256]])
++                        [64],[256,512,1024,2048],[64],[256,512,1024,2048],[1024,512,256],[1024,512,256]])
+--- a/capacity.yaml
++++ b/capacity.yaml
+@@ -6 +6 @@
+-  instance_type: c7i.xlarge
++  instance_type: c6a.xlarge

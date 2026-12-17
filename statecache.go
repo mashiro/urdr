@@ -104,6 +104,21 @@ func newCachedStream(ref store.StreamRef, state cachedState) *cachedStream {
 	return &cachedStream{ref: ref, cachedState: state, size: size}
 }
 
+// prefixVersion guesses the next fold's starting point without promoting
+// an entry that a saved decision might never need.
+func (c *stateCache) prefixVersion(ref store.StreamRef) uint64 {
+	if c == nil {
+		return 0
+	}
+	sh := c.shard(ref)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if el := sh.streams[ref]; el != nil {
+		return el.Value.(*cachedStream).version()
+	}
+	return 0
+}
+
 func (c *stateCache) get(ref store.StreamRef) (state cachedState, shared, ok bool) {
 	if c == nil {
 		return cachedState{}, false, false

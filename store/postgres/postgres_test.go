@@ -361,6 +361,11 @@ func TestReadAfterDoesNotSkipWhenTimestampsReverseWithinShard(t *testing.T) {
 	if err != nil || len(records) != 2 || records[0].Seq != 1 || records[1].Seq != 2 {
 		t.Fatalf("page = %v,%v; want sequences 1,2", records, err)
 	}
+	// Overlapping shard selections still name one ordered queue.
+	records, next, err := s.ReadAfter(t.Context(), nil, []int16{0, 0}, 4)
+	if err != nil || len(records) != 2 || records[0].Seq != 1 || records[1].Seq != 2 || next[0] != 2 {
+		t.Fatalf("repeated shard: got %d records, cursor %v, %v, want 1,2 once", len(records), next, err)
+	}
 }
 
 // Fresh concurrent deployments must serialize DDL, not race pg_catalog inserts.

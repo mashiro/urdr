@@ -1,0 +1,150 @@
+--- a/_offer/main.go
++++ b/_offer/main.go
+@@ -84,2 +84,12 @@
+-	if samples != nil {
+-		reportWrites(samples, rate)
++	if samples != nil {
++		f, err := os.OpenFile("/tmp/write-timeline", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
++		if err != nil {
++			panic(err)
++		}
++		if err := writeTimeline(f, samples, rate, start); err != nil {
++			panic(err)
++		}
++		if err := f.Close(); err != nil {
++			panic(err)
++		}
++		reportWrites(samples, rate)
+--- /dev/null
++++ b/_offer/timeline.go
+@@ -0,0 +1,22 @@
++package main
++
++import (
++	"bufio"
++	"fmt"
++	"io"
++	"time"
++)
++
++// writeTimeline preserves the scheduled order before reportWrites sorts the samples.
++func writeTimeline(dst io.Writer, samples []writeSample, rate int, start time.Time) error {
++	out := bufio.NewWriter(dst)
++	for i, p := range samples {
++		due := start.Add(time.Duration(i*sampleEvery) * time.Second / time.Duration(rate)).UnixMicro()
++		if !p.valid() {
++			fmt.Fprintln(out, "FLOW", due, "invalid")
++			continue
++		}
++		fmt.Fprintln(out, "FLOW", due, p.Dispatch, p.Acquire, p.Total, p.Serve, p.Read, p.Stage, p.Commit, p.Attempts, p.Version)
++	}
++	return out.Flush()
++}
+--- /dev/null
++++ b/_offer/timeline_test.go
+@@ -0,0 +1,23 @@
++package main
++
++import (
++	"bytes"
++	"testing"
++	"time"
++)
++
++func TestWriteTimeline(t *testing.T) {
++	s := []writeSample{
++		{Total: 27, Dispatch: 2, Acquire: 9, Serve: 15, Read: 5, Stage: 3, Commit: 4, Attempts: 1, Version: 2},
++		{Total: 23, Dispatch: 1, Acquire: 7, Serve: 15, Read: 5, Stage: 3, Commit: 4, Attempts: 1, Version: 2},
++		{},
++	}
++	var b bytes.Buffer
++	if err := writeTimeline(&b, s, 8192, time.UnixMicro(100)); err != nil {
++		t.Fatal(err)
++	}
++	const want = "FLOW 100 2 9 27 15 5 3 4 1 2\nFLOW 4006 1 7 23 15 5 3 4 1 2\nFLOW 7912 invalid\n"
++	if b.String() != want {
++		t.Fatal(b.String())
++	}
++}
+--- /dev/null
++++ b/_sched/main.go
+@@ -0,0 +1,62 @@
++package main
++
++import (
++	"bufio"
++	"errors"
++	"fmt"
++	"os"
++	"os/signal"
++	"strconv"
++	"strings"
++	"syscall"
++	"time"
++)
++
++func decode(b []byte) ([3]uint64, error) {
++	var v [3]uint64
++	fields := strings.Fields(string(b))
++	if len(fields) != len(v) {
++		return v, errors.New("invalid schedstat")
++	}
++	for i, s := range fields {
++		n, e := strconv.ParseUint(s, 10, 64)
++		if e != nil {
++			return v, e
++		}
++		v[i] = n
++	}
++	return v, nil
++}
++
++func read(pid string) [3]uint64 {
++	b, e := os.ReadFile("/proc/" + pid + "/task/" + pid + "/schedstat")
++	if e != nil {
++		panic(e)
++	}
++	v, e := decode(b)
++	if e != nil {
++		panic(e)
++	}
++	return v
++}
++
++func main() {
++	stop := make(chan os.Signal, 1)
++	signal.Notify(stop, syscall.SIGTERM)
++	tick := time.NewTicker(5 * time.Millisecond)
++	defer tick.Stop()
++	out := bufio.NewWriter(os.Stdout)
++	for {
++		select {
++		case <-stop:
++			if e := out.Flush(); e != nil {
++				panic(e)
++			}
++			return
++		case <-tick.C:
++			start := time.Now().UnixMicro()
++			a, b := read(os.Args[1]), read(os.Args[2])
++			fmt.Fprintln(out, "SCHED", start, time.Now().UnixMicro(), a[0], a[1], a[2], b[0], b[1], b[2])
++		}
++	}
++}
+--- /dev/null
++++ b/_sched/main_test.go
+@@ -0,0 +1,14 @@
++package main
++
++import "testing"
++
++func TestDecode(t *testing.T) {
++	for _, raw := range []string{"", "100 10", "100 10 1 0", "100 -10 5", "100 10 bad"} {
++		if _, e := decode([]byte(raw)); e == nil {
++			t.Fatal(raw)
++		}
++	}
++	if x, e := decode([]byte("100 12 4\n")); e != nil || x != [3]uint64{100, 12, 4} {
++		t.Fatal(x, e)
++	}
++}

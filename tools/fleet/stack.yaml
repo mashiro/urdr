@@ -1,0 +1,177 @@
+Description: Shared urdr Spot load test resources
+Parameters:
+  Vpc:
+    Type: AWS::EC2::VPC::Id
+  Image:
+    Type: AWS::EC2::Image::Id
+Resources:
+  Node:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+  Profile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref Node]
+  Automation:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ssm.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:automation-execution/*'
+      Policies:
+        - PolicyName: Discover
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [ec2:DescribeInstances, ec2:DescribeInstanceStatus, ec2:DescribeTags, tag:GetResources]
+                Resource: '*'
+  Scheduler:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: scheduler.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+                aws:SourceArn: !Sub 'arn:aws:scheduler:${AWS::Region}:${AWS::AccountId}:schedule-group/default'
+      Policies:
+        - PolicyName: RunTermination
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ssm:StartAutomationExecution
+                Resource:
+                  - !Sub 'arn:aws:ssm:${AWS::Region}::document/AWS-TerminateEC2Instance'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}::automation-definition/AWS-TerminateEC2Instance:*'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:automation-execution/*'
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt Automation.Arn
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: ssm.amazonaws.com
+  Termination:
+    Type: AWS::IAM::Policy
+    Properties:
+      Roles: [!Ref Scheduler, !Ref Automation]
+      PolicyName: TerminateLoadInstances
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: ec2:TerminateInstances
+            Resource: !Sub 'arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*'
+            Condition:
+              StringLike:
+                ec2:ResourceTag/UrdrRun: 'urdr-????????????????????????????????'
+  Peers:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: urdr load test peers
+      VpcId: !Ref Vpc
+  FoundationDB:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt Peers.GroupId
+      SourceSecurityGroupId: !GetAtt Peers.GroupId
+      IpProtocol: tcp
+      FromPort: 4500
+      ToPort: 4501
+  Gateway:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt Peers.GroupId
+      SourceSecurityGroupId: !GetAtt Peers.GroupId
+      IpProtocol: tcp
+      FromPort: 8401
+      ToPort: 8401
+  App:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt Peers.GroupId
+      SourceSecurityGroupId: !GetAtt Peers.GroupId
+      IpProtocol: tcp
+      FromPort: 8080
+      ToPort: 8080
+  Driver:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt Peers.GroupId
+      SourceSecurityGroupId: !GetAtt Peers.GroupId
+      IpProtocol: tcp
+      FromPort: 8700
+      ToPort: 8700
+  OTLP:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt Peers.GroupId
+      SourceSecurityGroupId: !GetAtt Peers.GroupId
+      IpProtocol: tcp
+      FromPort: 4317
+      ToPort: 4317
+  Postgres:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt Peers.GroupId
+      SourceSecurityGroupId: !GetAtt Peers.GroupId
+      IpProtocol: tcp
+      FromPort: 55432
+      ToPort: 55432
+  Barrier:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt Peers.GroupId
+      SourceSecurityGroupId: !GetAtt Peers.GroupId
+      IpProtocol: tcp
+      FromPort: 17654
+      ToPort: 17654
+  Launch:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref Image
+        IamInstanceProfile:
+          Arn: !GetAtt Profile.Arn
+        SecurityGroupIds: [!GetAtt Peers.GroupId]
+        MetadataOptions:
+          HttpTokens: required
+        BlockDeviceMappings:
+          - DeviceName: /dev/sda1
+            Ebs:
+              VolumeType: gp3
+              VolumeSize: 50
+              Encrypted: true
+              DeleteOnTermination: true
+Outputs:
+  Template:
+    Value: !Ref Launch
+  Version:
+    Value: !GetAtt Launch.LatestVersionNumber
+  SchedulerRole:
+    Value: !GetAtt Scheduler.Arn
+  AutomationRole:
+    Value: !GetAtt Automation.Arn
+  Group:
+    Value: !GetAtt Peers.GroupId

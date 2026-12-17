@@ -1,0 +1,37 @@
+receivers:
+  host_metrics:
+    collection_interval: 1s
+    initial_delay: 0s
+    scrapers:
+      cpu:
+        metrics:
+          system.cpu.utilization:
+            enabled: true
+      memory:
+      disk:
+      filesystem:
+        include_virtual_filesystems: true
+        include_mount_points:
+          match_type: strict
+          mount_points: ["/"]
+      network:
+      load:
+processors:
+  resource_detection:
+    detectors: [env]
+  batch:
+    timeout: 1s
+exporters:
+  otlp_grpc:
+    endpoint: ${env:HOST_OTLP}
+    tls:
+      insecure: true
+service:
+  telemetry:
+    metrics:
+      level: none
+  pipelines:
+    metrics:
+      receivers: [host_metrics]
+      processors: [resource_detection, batch]
+      exporters: [otlp_grpc]

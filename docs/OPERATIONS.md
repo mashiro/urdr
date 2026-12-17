@@ -6,6 +6,10 @@ and its operators do. [SPEC.md](SPEC.md) says what urdr guarantees and
 [API.md](API.md) how an application uses it; this document follows those
 guarantees through failures on PostgreSQL.
 
+For the experimental FoundationDB layout, see the
+[stamped log audit and recovery procedure](../experiments/foundationdbcart/STAMPED.md#operation).
+A failed audit blocks delivery even when command writes continue.
+
 ## 1. A process stopping
 
 A process can stop at any point: killed, out of memory, or the machine
@@ -451,6 +455,14 @@ background delivery still requires `RemoteCommand.Send`.
 ### Storage clusters
 
 For independent servers follow the [server runbook](CLUSTER_SERVER.md#runbook).
+Increase `WithWorkers` on a connected App when independent shards wait
+on I/O. Watch durable acknowledgements, lag per shard, empty requests,
+and destination lock waits. Adding Apps multiplies the polling budget.
+A single busy shard still has one current grant. If an App fails, another
+can retry after grant expiry using the same subscriber name and receipts.
+Changing the worker count requires no data migration.
+When measuring command traffic, a lookup miss can also supply the first
+history page. Count both lookup and history calls when comparing servers.
 Use `urdr cluster status` on a server host to check placement, member
 identity, archive progress and subscriber lag. A missing member credential
 in the operator shell leaves its live head and lag unknown.

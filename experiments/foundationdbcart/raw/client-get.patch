@@ -1,0 +1,140 @@
+--- a/_dense/gateway.go
++++ b/_dense/gateway.go
+@@ -36,0 +37 @@
++	heads               *headBudget
+@@ -153,0 +155,5 @@
++	if os.Getenv("PRIVATE_TRACE") == "1" {
++		if err := fdb.Options().SetTraceEnable("/tmp/client"); err != nil {
++			return nil, err
++		}
++	}
+--- a/_dense/stamped.go
++++ b/_dense/stamped.go
+@@ -7,0 +8 @@
++	"fmt"
+@@ -8,0 +10,2 @@
++	"os"
++	"sync/atomic"
+@@ -126,0 +130,2 @@
++var traceCounter atomic.Uint64
++
+@@ -131,0 +137 @@
++	trace := timing != nil && os.Getenv("PRIVATE_TRACE") == "1" && traceCounter.Add(1)%16 == 1
+@@ -139,0 +146,8 @@
++			if trace {
++				if e := tx.Options().SetDebugTransactionIdentifier("ticket-" + id); e != nil {
++					return nil, e
++				}
++				if e := tx.Options().SetLogTransaction(); e != nil {
++					return nil, e
++				}
++			}
+@@ -142,4 +156,19 @@
+-		h := tx.Get(head)
+-		if timing != nil && timing.probe != nil {
+-			timing.probe(tx)
+-			timing.version = time.Since(timing.start)
++		var h fdb.FutureByteSlice
++		func() {
++			if g.heads != nil {
++				if g.heads.enter(ctx) != nil {
++					return
++				}
++				defer g.heads.leave()
++			}
++			h = tx.Get(head)
++			if timing != nil && timing.probe != nil {
++				timing.probe(tx)
++				timing.version = time.Since(timing.start)
++			}
++			if g.heads != nil {
++				h.MustGet()
++			}
++		}()
++		if h == nil {
++			return nil, ctx.Err()
+@@ -207,0 +237,3 @@
++		if trace {
++			fmt.Println("TICKET", id, timing.start.UnixMicro(), timing.version.Microseconds(), timing.read.Sub(timing.start).Microseconds(), timing.staged.Sub(timing.start).Microseconds(), timing.committed.Sub(timing.start).Microseconds(), timing.attempts)
++		}
+@@ -412,0 +445,19 @@
++}
++
++type headBudget struct {
++	slots           chan struct{}
++	active, waiting atomic.Int64
++}
++
++func (b *headBudget) enter(ctx context.Context) error {
++	if b.slots != nil {
++		b.waiting.Add(1)
++		defer b.waiting.Add(-1)
++		select {
++		case b.slots <- struct{}{}:
++		case <-ctx.Done():
++			return ctx.Err()
++		}
++	}
++	b.active.Add(1)
++	return nil
+@@ -413,0 +465,6 @@
++func (b *headBudget) leave() {
++	b.active.Add(-1)
++	if b.slots != nil {
++		<-b.slots
++	}
++}
+--- a/_dense/direct_test.go
++++ b/_dense/direct_test.go
+@@ -11,0 +12,2 @@
++	"testing/synctest"
++	"time"
+@@ -57 +59,17 @@
+-	if e := serveCapacity(os.Getenv("ADDR"), mux, nil); e != nil {
++	g.heads = &headBudget{}
++	if os.Getenv("PRIVATE_LIMIT") == "56" {
++		g.heads.slots = make(chan struct{}, 56)
++	}
++	sample := func(ctx context.Context) {
++		ticker := time.NewTicker(2 * time.Millisecond)
++		defer ticker.Stop()
++		for {
++			select {
++			case <-ctx.Done():
++				return
++			case <-ticker.C:
++				fmt.Println("HEADS", time.Now().UnixMicro(), g.heads.active.Load(), g.heads.waiting.Load())
++			}
++		}
++	}
++	if e := serveCapacity(os.Getenv("ADDR"), mux, sample); e != nil {
+@@ -89,0 +108,29 @@
++
++func TestStampedHeadBudget(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		gate := headBudget{slots: make(chan struct{}, 1)}
++		if err := gate.enter(t.Context()); err != nil {
++			t.Fatal(err)
++		}
++		ctx, cancel := context.WithCancel(t.Context())
++		defer cancel()
++		done := make(chan error, 1)
++		go func() { done <- gate.enter(ctx) }()
++		synctest.Wait()
++		if gate.active.Load() != 1 || gate.waiting.Load() != 1 {
++			t.Fatal("unexpected head concurrency")
++		}
++		cancel()
++		if <-done != context.Canceled || gate.waiting.Load() != 0 {
++			t.Fatal("leaked waiter")
++		}
++		gate.leave()
++		if err := gate.enter(t.Context()); err != nil {
++			t.Fatal(err)
++		}
++		gate.leave()
++		if gate.active.Load() != 0 || len(gate.slots) != 0 {
++			t.Fatal("leaked head slot")
++		}
++	})
++}

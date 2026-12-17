@@ -1,0 +1,80 @@
+--- a/_offer/main.go
++++ b/_offer/main.go
+@@ -57 +57 @@
+-	client := &http.Client{Timeout: 3 * time.Second, Transport: offerTransport()}
++	client := &http.Client{Timeout: 3 * time.Second, Transport: &streamBudget{base: offerTransport(), slots: make(chan struct{}, 192)}}
+@@ -91,0 +92,33 @@
++
++type streamBudget struct {
++	base  http.RoundTripper
++	slots chan struct{}
++}
++
++func (p *streamBudget) RoundTrip(r *http.Request) (*http.Response, error) {
++	select {
++	case <-r.Context().Done():
++		if r.Body != nil {
++			r.Body.Close()
++		}
++		return nil, r.Context().Err()
++	case p.slots <- struct{}{}:
++	}
++	res, err := p.base.RoundTrip(r)
++	if err != nil {
++		<-p.slots
++		return nil, err
++	}
++	res.Body = &heldBody{ReadCloser: res.Body, release: sync.OnceFunc(func() { <-p.slots })}
++	return res, nil
++}
++
++type heldBody struct {
++	io.ReadCloser
++	release func()
++}
++
++func (b *heldBody) Close() error {
++	defer b.release()
++	return b.ReadCloser.Close()
++}
+--- a/_offer/mux_test.go
++++ b/_offer/mux_test.go
+@@ -36,0 +37,38 @@
++
++func TestMuxPermit(t *testing.T) {
++	t.Setenv("PRIVATE_MUX", "1")
++	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.ProtoMajor != 2 {
++			t.Errorf("unexpected protocol")
++		}
++		w.Write([]byte("reply"))
++	}))
++	server.Config.Protocols = new(http.Protocols)
++	server.Config.Protocols.SetUnencryptedHTTP2(true)
++	server.Start()
++	defer server.Close()
++	tr := offerTransport()
++	defer tr.CloseIdleConnections()
++	p := &streamBudget{base: tr, slots: make(chan struct{}, 1)}
++	c := &http.Client{Transport: p, Timeout: 2 * time.Second}
++	one, e := c.Post(server.URL, "text/plain", nil)
++	if e != nil {
++		t.Fatal(e)
++	}
++	if len(p.slots) != 1 {
++		t.Fatal("slot released before close")
++	}
++	if _, e := (&http.Client{Transport: p, Timeout: 20 * time.Millisecond}).Post(server.URL, "text/plain", nil); e == nil {
++		t.Fatal("waiter escaped deadline")
++	}
++	one.Body.Close()
++	one.Body.Close()
++	r, e := c.Post(server.URL, "text/plain", nil)
++	if e != nil {
++		t.Fatal(e)
++	}
++	r.Body.Close()
++	if len(p.slots) != 0 {
++		t.Fatal("leaked permit")
++	}
++}

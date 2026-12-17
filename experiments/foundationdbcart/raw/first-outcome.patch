@@ -1,0 +1,169 @@
+--- a/_dense/stamped.go
++++ b/_dense/stamped.go
+@@ -107 +107 @@
+-// Layout 7 gives even a stream with only no-event outcomes a head.
++// Layout 8 gives even a stream with only no-event outcomes a head.
+@@ -111 +111,18 @@
+-func (g *gateway) headNumber(raw []byte) (uint64, error) {
++// inlineOutcome decodes the first eventful decision while it still owns the head.
++// The versionstamp ordinal is the last zero-based event index in that decision.
++func inlineOutcome(head []byte) (string, []byte, error) {
++	if len(head) <= 8 {
++		return "", nil, nil
++	}
++	if len(head) < 15 || binary.BigEndian.Uint16(head[10:12]) >= 256 || bytes.Equal(head[:10], make([]byte, 10)) {
++		return "", nil, gap()
++	}
++	end := 14 + int(binary.BigEndian.Uint16(head[12:14]))
++	if end >= len(head) || !valid(string(head[14:end])) {
++		return "", nil, gap()
++	}
++	raw := append(bytes.Clone(head[:12]), head[end:]...)
++	return string(head[14:end]), raw, nil
++}
++
++func (g *gateway) headNumber(raw []byte) (uint64, error) {
+@@ -112 +129,7 @@
+-	if g.headProbe && string(raw) == emptyHead {
++	if g.headProbe && len(raw) > 8 {
++		if _, _, e := inlineOutcome(raw); e != nil {
++			return 0, e
++		}
++		return uint64(binary.BigEndian.Uint16(raw[10:12])) + 1, nil
++	}
++	if g.headProbe && string(raw) == emptyHead {
+@@ -154 +177,13 @@
+-		current, err := g.headNumber(h.MustGet())
++		var firstID string
++		var original []byte
++		if g.headProbe {
++			var e error
++			firstID, original, e = inlineOutcome(h.MustGet())
++			if e != nil {
++				return nil, e
++			}
++			if firstID == r.GetCommandId() {
++				return g.outcome(j, original, r.GetCommand(), r.GetPayload())
++			}
++		}
++		current, err := g.headNumber(h.MustGet())
+@@ -193 +228,12 @@
+-		tx.Set(head, binary.BigEndian.AppendUint64(nil, current+n))
++		if g.headProbe && h.MustGet() == nil && 14+len(r.GetCommandId())+len(raw) <= maxValue {
++			data := binary.BigEndian.AppendUint16(nil, uint16(len(r.GetCommandId())))
++			data = append(data, r.GetCommandId()...)
++			stampedValue(tx, head, uint16(n-1), append(data, raw...))
++		} else {
++			// Move the original stamped bytes intact in the transaction replacing the head.
++			if firstID != "" {
++				tx.Set(g.key("outcome", id, firstID), original)
++			}
++			tx.Set(head, binary.BigEndian.AppendUint64(nil, current+n))
++			stampedValue(tx, key, uint16(n-1), raw)
++		}
+@@ -195 +240,0 @@
+-		stampedValue(tx, key, uint16(n-1), raw)
+--- a/_dense/gateway.go
++++ b/_dense/gateway.go
+@@ -194 +194 @@
+-				layoutID = 7
++				layoutID = 8
+@@ -422 +422 @@
+-		if r.HasHistoryAfterVersion() {
++		if g.headProbe || r.HasHistoryAfterVersion() {
+@@ -425,2 +425,12 @@
+-		out, err := g.outcome(g.shard(id), prior.MustGet(), r.GetCommand(), r.GetPayload())
+-		if err != nil || out != nil || head == nil {
++		raw := prior.MustGet()
++		if g.headProbe && raw == nil {
++			cmd, data, e := inlineOutcome(head.MustGet())
++			if e != nil {
++				return nil, e
++			}
++			if cmd == r.GetCommandId() {
++				raw = data
++			}
++		}
++		out, err := g.outcome(g.shard(id), raw, r.GetCommand(), r.GetPayload())
++		if err != nil || out != nil || !r.HasHistoryAfterVersion() {
+--- a/_dense/sustain_audit_test.go
++++ b/_dense/sustain_audit_test.go
+@@ -8 +8,2 @@
+-	"fmt"
++	"encoding/binary"
++	"fmt"
+@@ -51 +52,17 @@
+-			consume(k, kv.Value)
++			if g.headProbe && k[0] == "head" && len(kv.Value) > 8 {
++				if len(k) != 2 {
++					t.Fatal(k)
++				}
++				cmd, raw, err := inlineOutcome(kv.Value)
++				if err != nil || cmd == "" {
++					t.Fatal(k, err)
++				}
++				n, err := g.headNumber(kv.Value)
++				if err != nil {
++					t.Fatal(k, err)
++				}
++				consume(k, binary.BigEndian.AppendUint64(nil, n))
++				consume(tuple.Tuple{"outcome", k[1], cmd}, raw)
++				continue
++			}
++			consume(k, kv.Value)
+--- /dev/null
++++ b/_dense/inline_test.go
+@@ -0,0 +1,53 @@
++package main
++
++import (
++	"github.com/apple/foundationdb/bindings/go/src/fdb"
++	v "github.com/mashiro/urdr/gen/urdr/v1"
++	"testing"
++)
++
++func TestStampedInline(t *testing.T) {
++	t.Setenv("FDB_STAMPED", "1")
++	t.Setenv("FDB_RANGE_AUDIT", "1")
++	t.Setenv("FDB_HEAD_PROBE", "1")
++	a, b := pair(t, 1)
++	ctx := t.Context()
++	r := decision("cart", "first", 0, 2)
++	first, e := a.CommitDecision(ctx, r)
++	if e != nil || first.GetVersion() != 2 || first.GetToken() == "" {
++		t.Fatal(first, e)
++	}
++	for i := 0; i < 3; i++ {
++		x, e := a.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
++			return tx.Get(a.key("outcome", "cart", "first")).MustGet() != nil, nil
++		})
++		if e != nil || x != (i == 2) {
++			t.Fatal("separate first outcome", i, x, e)
++		}
++		h, e := b.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamId: "cart"}.Build())
++		if e != nil || len(h.GetRecords()) != []int{2, 2, 3}[i] {
++			t.Fatal(i, h, e)
++		}
++		out, e := b.LookupDecision(ctx, v.LookupDecisionRequest_builder{StreamId: "cart", CommandId: "first", Command: "add", Payload: r.GetPayload()}.Build())
++		if e != nil || out.GetOutcome().GetToken() != first.GetToken() || !out.GetOutcome().GetReplayed() {
++			t.Fatal(i, out, e)
++		}
++		again, e := b.CommitDecision(ctx, r)
++		if e != nil || !again.GetReplayed() || again.GetVersion() != 2 || again.GetToken() != first.GetToken() {
++			t.Fatal(i, again, e)
++		}
++		bad := decision("cart", "first", 0, 2)
++		bad.SetPayload([]byte("changed"))
++		if _, e = b.CommitDecision(ctx, bad); e == nil {
++			t.Fatal("accepted changed payload")
++		}
++		if i < 2 {
++			if _, e = a.CommitDecision(ctx, decision("cart", []string{"zero", "next"}[i], 2, i)); e != nil {
++				t.Fatal(e)
++			}
++		}
++	}
++	if e := a.auditLog(); e != nil {
++		t.Fatal(e)
++	}
++}

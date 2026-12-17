@@ -106,6 +106,9 @@ func (a *App) Store() store.Store {
 }
 
 func (a *App) defaultWorkers() int {
+	if a.remote != nil {
+		return 1
+	}
 	shards := store.DefaultShards
 	if a.engine.Store != nil {
 		shards = a.engine.Store.Shards()

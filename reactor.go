@@ -50,8 +50,8 @@ type workerShard struct {
 	shard  int16
 }
 
-// WithWorkers sets how many shard worker groups run the reactor concurrently
-// (default min(shards, 8)).
+// WithWorkers sets concurrent shard worker groups (default min(shards, 8)).
+// On a connected App it sets concurrent Pull loops per reactor (default one).
 func WithWorkers(n int) ReactorOption {
 	if n < 1 {
 		panic(fmt.Sprintf("urdr: WithWorkers(%d) must be >= 1", n))

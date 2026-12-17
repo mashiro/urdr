@@ -1,0 +1,60 @@
+--- database.go
++++ database.go
+@@ -30,0 +31,2 @@
++	"fmt"
++	"os"
+@@ -31,0 +34 @@
++	"sync/atomic"
+@@ -38,0 +42,3 @@
++var sampleNumber atomic.Uint64
++var traceSamples = os.Getenv("TRACE_SAMPLES") == "1"
++
+@@ -231,0 +238,12 @@
++				var label string
++				if traceSamples {
++					if n := sampleNumber.Add(1); n%128 == 0 {
++						label = fmt.Sprintf("cart%d", n)
++						if e := tr.Options().SetDebugTransactionIdentifier(label); e != nil {
++							panic(e)
++						}
++						if e := tr.Options().SetServerRequestTracing(); e != nil {
++							panic(e)
++						}
++					}
++				}
+@@ -237,0 +256,3 @@
++				if label != "" {
++					fmt.Printf("sample %s %d %d %d %t\n", label, probeEpoch.UnixNano()+submitted, probeEpoch.UnixNano()+signal, probeEpoch.UnixNano()+done, err == nil)
++				}
+--- local_test.go
++++ local_test.go
+@@ -10,0 +11,2 @@
++	"strconv"
++	"strings"
+@@ -55,0 +58,7 @@
++	if os.Getenv("TRACE_SAMPLES") == "1" {
++		fdb.MustAPIVersion(740)
++		if err := fdb.Options().SetTraceEnable("/tmp"); err != nil {
++			t.Fatal(err)
++		}
++		defer time.Sleep(2 * time.Second)
++	}
+@@ -63,6 +72,6 @@
+-	levels := []int{32, 8, 32, 64, 128, 256, 512, 512, 256, 128, 64, 32, 8}
+-	run := os.Getenv("FUTURE_RUN")
+-	if run != "" {
+-		levels = []int{32, 128, 256}
+-		if run == "3" || run == "4" {
+-			levels = []int{32, 256, 128}
++	levels := []int{32}
++	run := "1"
++	for _, value := range strings.Split(os.Getenv("STAGES"), ",") {
++		n, err := strconv.Atoi(value)
++		if err != nil || n < 1 {
++			t.Fatal(value)
+@@ -69,0 +79 @@
++		levels = append(levels, n)
+@@ -72,0 +83,3 @@
++			if (i+j)%2 == 0 {
++				continue
++			}

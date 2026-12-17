@@ -1,0 +1,758 @@
+diff --git a/cluster_client.go b/cluster_client.go
+index c15e87e..6d90b20 100644
+--- a/cluster_client.go
++++ b/cluster_client.go
+@@ -13,0 +14 @@ import (
++	"github.com/mashiro/urdr/experiments/foundationdbcart/_probe/optin"
+@@ -28,0 +30,3 @@ type remoteClient struct {
++// proposalRef allows only the initial CAS attempt to use a local prefix.
++type proposalRef struct{}
++
+@@ -60,0 +65,3 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
++		if ctx.Value(proposalRef{}) == ref {
++			return state, version, nil
++		}
+@@ -126,0 +134,3 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
++	// This binding is pure and its decision can be safely discarded.
++	propose := len(hash) > 0 && c.load == nil && c.expected == nil && c.app.cache != nil &&
++		c.name == "urdrtest.load.v1.AddItemRequest" && refs[0].Type == "cart" && ctx.Value(optin.Add{}) == c
+@@ -129 +139 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
+-		if attempt > 0 && !remoteRetry(ctx, attempt) {
++		if attempt > 0 && !(propose && attempt == 1 && connect.CodeOf(last) == connect.CodeAborted) && !remoteRetry(ctx, attempt) {
+@@ -133 +143,6 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
+-		if attempt > 0 || len(hash) > 0 {
++		if propose && attempt == 0 {
++			if err := ctx.Err(); err != nil {
++				return zero, err
++			}
++			foldCtx = context.WithValue(ctx, proposalRef{}, refs[0])
++		} else if attempt > 0 || len(hash) > 0 {
+@@ -206,0 +222,8 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
++		// Publish only a newly committed state. A replay belongs to another decision.
++		if propose && !out.GetReplayed() && len(out.GetRejection()) == 0 && len(req.GetEvents()) == 1 && out.GetVersion() == versions[0]+1 {
++			for _, w := range c.snapshot(refs, versions, []uint64{out.GetVersion()}, next) {
++				if c.app.cache.fits(w.Stream, int64(len(w.Snapshot.Data))) {
++					c.app.cache.put(w.Stream, cachedState{base: w.Snapshot.Version, snapshot: slices.Clone(w.Snapshot.Data)}, false)
++				}
++			}
++		}
+@@ -371,0 +395,5 @@ func (c *remoteClient) check(ctx context.Context) error {
++
++// ConnectTrial binds the benchmark to a co-located Gateway through the same typed contract.
++func ConnectTrial(rpc urdrv1connect.ClusterServiceClient) *App {
++	return newApp(nil, nil, func(a *App) { a.remote = &remoteClient{ClusterServiceClient: rpc} })
++}
+diff --git a/experiments/foundationdbcart/_dense/gateway.go b/experiments/foundationdbcart/_dense/gateway.go
+index ba5393c..2f4e03a 100644
+--- a/experiments/foundationdbcart/_dense/gateway.go
++++ b/experiments/foundationdbcart/_dense/gateway.go
+@@ -162 +162 @@ func openLayout(domain, typ, source string, shards int, generation uint64) (*gat
+-	db, err := fdb.OpenDatabase("/tmp/fdb.cluster")
++	db, err := fdb.OpenDatabase("fdb.cluster")
+diff --git a/experiments/foundationdbcart/_dense/hybrid_cells_test.go b/experiments/foundationdbcart/_dense/hybrid_cells_test.go
+index 170a3a6..23e5501 100644
+--- a/experiments/foundationdbcart/_dense/hybrid_cells_test.go
++++ b/experiments/foundationdbcart/_dense/hybrid_cells_test.go
+@@ -87 +87 @@ func syncTrial(t *testing.T, phase string) {
+-	if err := meetCell(ctx, "/sync", phase, int(id[0]-'0')); err != nil {
++	if err := meetCell(ctx, "../sync", phase, int(id[0]-'0')); err != nil {
+diff --git a/experiments/foundationdbcart/_dense/hybrid_child_test.go b/experiments/foundationdbcart/_dense/hybrid_child_test.go
+index 20a1eba..1d858dc 100644
+--- a/experiments/foundationdbcart/_dense/hybrid_child_test.go
++++ b/experiments/foundationdbcart/_dense/hybrid_child_test.go
+@@ -82 +82 @@ func serveHybridChild(t *testing.T, bind func(*readCounts) http.Handler) {
+-		l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: ip, Port: 9091})
++		l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: ip, Port: 8401})
+@@ -87 +87 @@ func serveHybridChild(t *testing.T, bind func(*readCounts) http.Handler) {
+-		if err := l.SetDeadline(time.Now().Add(120 * time.Second)); err != nil {
++		if err := l.SetDeadline(time.Now().Add(240 * time.Second)); err != nil {
+@@ -107 +107 @@ func serveHybridChild(t *testing.T, bind func(*readCounts) http.Handler) {
+-		listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: remote.LocalAddr().(*net.TCPAddr).IP})
++		listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: remote.LocalAddr().(*net.TCPAddr).IP, Port: 8080})
+@@ -131,10 +130,0 @@ func serveHybridChild(t *testing.T, bind func(*readCounts) http.Handler) {
+-		if remote != nil && in.Text() == "cpu" {
+-			data, err := os.ReadFile("/sys/fs/cgroup/cpu.stat")
+-			if err != nil {
+-				t.Fatal(err)
+-			}
+-			if err := sendServiceCPU(remote, data); err != nil {
+-				t.Fatal(err)
+-			}
+-			continue
+-		}
+@@ -244 +234 @@ func remoteApp(t *testing.T, host string, g *gateway) *childGateway {
+-	conn, err := net.DialTimeout("tcp4", net.JoinHostPort(host, "9091"), 5*time.Second)
++	conn, err := net.DialTimeout("tcp4", net.JoinHostPort(host, "8401"), 5*time.Second)
+@@ -249 +239 @@ func remoteApp(t *testing.T, host string, g *gateway) *childGateway {
+-	if err := conn.SetDeadline(time.Now().Add(120 * time.Second)); err != nil {
++	if err := conn.SetDeadline(time.Now().Add(240 * time.Second)); err != nil {
+diff --git a/experiments/foundationdbcart/_dense/hybrid_compare_test.go b/experiments/foundationdbcart/_dense/hybrid_compare_test.go
+index a50300a..2331919 100644
+--- a/experiments/foundationdbcart/_dense/hybrid_compare_test.go
++++ b/experiments/foundationdbcart/_dense/hybrid_compare_test.go
+@@ -104 +104 @@ func compareLayout(t *testing.T, mode string, index int, connect func(urdrv1conn
+-	cpu := os.Getenv("HYBRID_CPU") != ""
++	timings := os.Getenv("HYBRID_SERVICE") != ""
+@@ -120 +120 @@ func compareLayout(t *testing.T, mode string, index int, connect func(urdrv1conn
+-		if cpu {
++		if timings {
+@@ -293,6 +292,0 @@ func compareLayout(t *testing.T, mode string, index int, connect func(urdrv1conn
+-		var before [8]int64
+-		var ioStart [4]int64
+-		if cpu {
+-			before = hybridCPU(t, children)
+-			ioStart = hybridIO(t)
+-		}
+@@ -345,18 +339 @@ func compareLayout(t *testing.T, mode string, index int, connect func(urdrv1conn
+-		if cpu {
+-			after := hybridCPU(t, children)
+-			ioEnd := hybridIO(t)
+-			if os.Getenv("HYBRID_MEMORY") == "1" {
+-				reportMemory(t, phase)
+-			}
+-			for i := range ioEnd {
+-				ioEnd[i] -= ioStart[i]
+-			}
+-			if os.Getenv("HYBRID_CLUSTER") == "" {
+-				fmt.Println("DISK", t.Name(), phase, ioEnd[0], ioEnd[1], ioEnd[2], ioEnd[3])
+-			} else {
+-				after[1], after[6] = -1, -1
+-				before[1], before[6] = 0, 0
+-			}
+-			for i := range after {
+-				after[i] -= before[i]
+-			}
++		if timings {
+@@ -378 +355 @@ func compareLayout(t *testing.T, mode string, index int, connect func(urdrv1conn
+-			fmt.Println("CPU", t.Name(), phase, end.Sub(at).Microseconds(), after[0], after[1], after[2], after[3], after[4], after[5], totals[0], totals[1], totals[2]/1000, totals[3]/1000, totals[4]/1000, after[6], after[7])
++			fmt.Println("WRITE", t.Name(), phase, end.Sub(at).Microseconds(), totals[0], totals[1], totals[2]/1000, totals[3]/1000, totals[4]/1000)
+diff --git a/experiments/foundationdbcart/_dense/hybrid_cpu_test.go b/experiments/foundationdbcart/_dense/hybrid_cpu_test.go
+index c2fa6e2..0aeba95 100644
+--- a/experiments/foundationdbcart/_dense/hybrid_cpu_test.go
++++ b/experiments/foundationdbcart/_dense/hybrid_cpu_test.go
+@@ -12 +11,0 @@ import (
+-	"strconv"
+@@ -18,75 +16,0 @@ import (
+-func TestHybridCPU(t *testing.T) {
+-	got, err := cpuCounters([]byte("nr_throttled 6\nusage_usec 100\nnr_periods 8\nthrottled_usec 72\nuser_usec 88\n"))
+-	if err != nil || got != [4]int64{100, 8, 6, 72} {
+-		t.Fatal(got, err)
+-	}
+-	for _, bad := range []string{"", "usage_usec x", "usage_usec 7\nnr_periods 1\nnr_throttled 1"} {
+-		if _, err := cpuCounters([]byte(bad)); err == nil {
+-			t.Fatal(bad)
+-		}
+-	}
+-}
+-
+-func cpuCounters(data []byte) ([4]int64, error) {
+-	var result [4]int64
+-	fields := strings.Fields(string(data))
+-	for i, key := range []string{"usage_usec", "nr_periods", "nr_throttled", "throttled_usec"} {
+-		found := false
+-		for j := 0; j+1 < len(fields); j += 2 {
+-			if fields[j] != key {
+-				continue
+-			}
+-			value, err := strconv.ParseInt(fields[j+1], 10, 64)
+-			if err != nil {
+-				return result, err
+-			}
+-			result[i] = value
+-			found = true
+-			break
+-		}
+-		if !found {
+-			return result, fmt.Errorf("missing %s in cpu.stat", key)
+-		}
+-	}
+-	return result, nil
+-}
+-
+-func hybridCPU(t *testing.T, children []*childGateway) [8]int64 {
+-	t.Helper()
+-	read := func(path string) []byte {
+-		data, err := os.ReadFile(path)
+-		if err != nil {
+-			t.Fatal(err)
+-		}
+-		return data
+-	}
+-	usage, err := cpuCounters(read("/sys/fs/cgroup/cpu.stat"))
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	var gw, txn int64
+-	for _, c := range children {
+-		if c.remote != nil {
+-			if _, err := fmt.Fprintln(c.in, "cpu"); err != nil {
+-				t.Fatal(err)
+-			}
+-			var counters [4]int64
+-			if err := c.stats.Decode(&counters); err != nil {
+-				t.Fatal(err)
+-			}
+-			gw += counters[0]
+-			fmt.Println("SERVICE_CPU", t.Name(), counters[0], counters[1], counters[2], counters[3])
+-		} else {
+-			gw += ticks(string(read(fmt.Sprintf("/proc/%d/stat", c.cmd.Process.Pid)))) * 10000
+-		}
+-	}
+-	if pid := os.Getenv("TXN_PID"); pid != "" {
+-		txn = ticks(string(read("/proc/"+pid+"/stat"))) * 10000
+-	}
+-	var storage int64
+-	if os.Getenv("HYBRID_CLUSTER") == "" {
+-		storage = ticks(string(read("/proc/"+os.Getenv("FDB_PID")+"/stat"))) * 10000
+-	}
+-	return [8]int64{ticks(string(read("/proc/self/stat"))) * 10000, storage, usage[0], usage[1], usage[2], usage[3], txn, gw}
+-}
+-
+@@ -133 +57 @@ func checkCurrentPlacement(t *testing.T, when string) bool {
+-	b, err := exec.CommandContext(t.Context(), "fdbcli", "-C", "/tmp/fdb.cluster", "--timeout", "8", "--exec", "status json").Output()
++	b, err := exec.CommandContext(t.Context(), "fdbcli", "-C", "fdb.cluster", "--timeout", "8", "--exec", "status json").Output()
+diff --git a/experiments/foundationdbcart/_dense/hybrid_memory_test.go b/experiments/foundationdbcart/_dense/hybrid_memory_test.go
+deleted file mode 100644
+index 99d0c5e..0000000
+--- a/experiments/foundationdbcart/_dense/hybrid_memory_test.go
++++ /dev/null
+@@ -1,69 +0,0 @@
+-//go:build densesystem
+-
+-package main
+-
+-import (
+-	"fmt"
+-	"os"
+-	"strconv"
+-	"strings"
+-	"testing"
+-)
+-
+-func TestHybridMemory(t *testing.T) {
+-	const stat = "file 5678\npgscan 2\nanon 1234\nworkingset_refault_file 3\npgmajfault 4\n"
+-	const psi = "some avg10=0.12 total=99\nfull avg10=0.00 total=21\n"
+-	got, err := memoryCounters(stat, psi)
+-	if err != nil || got != [6]uint64{1234, 5678, 2, 3, 4, 21} {
+-		t.Fatal(got, err)
+-	}
+-	for _, bad := range [][2]string{{"", psi}, {stat, "some total=10"}, {stat, "full total=x"}, {stat, "full total=-1"}, {stat + "anon x", psi}} {
+-		if _, err := memoryCounters(bad[0], bad[1]); err == nil {
+-			t.Fatal(bad)
+-		}
+-	}
+-}
+-
+-// memoryCounters reads Linux cgroup v2 gauges and cumulative counters. The
+-// final element is time in microseconds with all tasks stalled.
+-func memoryCounters(stat, pressure string) (out [6]uint64, err error) {
+-	var seen int
+-	for line := range strings.Lines(stat) {
+-		key, value, _ := strings.Cut(strings.TrimSpace(line), " ")
+-		for i, field := range []string{"anon", "file", "pgscan", "workingset_refault_file", "pgmajfault"} {
+-			if key == field {
+-				out[i], err = strconv.ParseUint(value, 10, 64)
+-				if err != nil {
+-					return out, err
+-				}
+-				seen |= 1 << i
+-			}
+-		}
+-	}
+-	if seen == 31 {
+-		for line := range strings.Lines(pressure) {
+-			if strings.HasPrefix(line, "full ") {
+-				_, value, _ := strings.Cut(strings.TrimSpace(line), " total=")
+-				out[5], err = strconv.ParseUint(value, 10, 64)
+-				return out, err
+-			}
+-		}
+-	}
+-	return out, fmt.Errorf("incomplete cgroup memory statistics")
+-}
+-
+-func reportMemory(t *testing.T, phase string) {
+-	t.Helper()
+-	read := func(file string) string {
+-		data, err := os.ReadFile("/sys/fs/cgroup/memory." + file)
+-		if err != nil {
+-			t.Fatal(err)
+-		}
+-		return string(data)
+-	}
+-	m, err := memoryCounters(read("stat"), read("pressure"))
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	fmt.Println("MEMORY", t.Name(), phase, m[0], m[1], m[2], m[3], m[4], m[5])
+-}
+diff --git a/experiments/foundationdbcart/_dense/hybrid_remote_test.go b/experiments/foundationdbcart/_dense/hybrid_remote_test.go
+index 4417eb9..59df389 100644
+--- a/experiments/foundationdbcart/_dense/hybrid_remote_test.go
++++ b/experiments/foundationdbcart/_dense/hybrid_remote_test.go
+@@ -6,2 +5,0 @@ import (
+-	"bytes"
+-	"encoding/json"
+@@ -9 +6,0 @@ import (
+-	"io"
+@@ -49,24 +45,0 @@ func (h serviceHello) endpoint(host string, want shopIdentity) (string, error) {
+-
+-func TestHybridServiceCPU(t *testing.T) {
+-	var b bytes.Buffer
+-	if err := sendServiceCPU(&b, []byte("usage_usec 25\nnr_periods 2\nnr_throttled 1\nthrottled_usec 9\n")); err != nil {
+-		t.Fatal(err)
+-	}
+-	var cpu [4]int64
+-	if err := json.NewDecoder(&b).Decode(&cpu); err != nil || cpu != [4]int64{25, 2, 1, 9} {
+-		t.Fatal(cpu, err)
+-	}
+-	if err := sendServiceCPU(&b, []byte("usage_usec 3\n")); err == nil || b.Len() != 0 {
+-		t.Fatal("incomplete counters")
+-	}
+-}
+-
+-// sendServiceCPU samples the service cgroup independently of the
+-// driver. The service and the driver need no shared PID namespace.
+-func sendServiceCPU(w io.Writer, data []byte) error {
+-	cpu, err := cpuCounters(data)
+-	if err != nil {
+-		return err
+-	}
+-	return json.NewEncoder(w).Encode(cpu)
+-}
+diff --git a/experiments/foundationdbcart/capacity-build.sh b/experiments/foundationdbcart/capacity-build.sh
+index 4d5bf1a..62bba09 100644
+--- a/experiments/foundationdbcart/capacity-build.sh
++++ b/experiments/foundationdbcart/capacity-build.sh
+@@ -3,0 +4 @@ set -euo pipefail
++bash fleet-check.sh
+@@ -28,3 +29,2 @@ pkg=./experiments/foundationdbcart/_dense
+-go build "${flags[@]}" -tags="$TAGS" -o /out/gateway "$pkg"
+-go test "${flags[@]}" -tags="densesystem${TAGS:+,$TAGS}" -c -o /out/systemtest "$pkg"
+-/out/systemtest -test.run "^Test(StreamKeys|AuditKey|CapacityK6Receipts|CapacityOwners|CapacityPlan|SustainTiming|MockAudit)$" -test.v
++go test "${flags[@]}" -tags="densesystem,hybridpropose" -c -o /out/systemtest "$pkg"
++/out/systemtest -test.run "^Test(HybridEndpoint|HybridReplicas|HybridCommon|HybridRemotePlacement)$" -test.v
+diff --git a/experiments/foundationdbcart/fleet-check.sh b/experiments/foundationdbcart/fleet-check.sh
+new file mode 100644
+index 0000000..77a9d42
+--- /dev/null
++++ b/experiments/foundationdbcart/fleet-check.sh
+@@ -0,0 +1,7 @@
++#!/bin/bash
++set -eu
++# The load generator must work on hosts without a cgroup CPU controller.
++if grep -nE '/sys/fs/cgroup|hybridCPU\(|reportMemory\(|sendServiceCPU\(|"cpu"[[:space:]]*\)' _dense/hybrid*go; then
++  echo "Unexpected host sampling in the pair workload" >&2
++  exit 1
++fi
+diff --git a/tools/fleet/bundle.go b/tools/fleet/bundle.go
+index 6ad03e2..7116fac 100644
+--- a/tools/fleet/bundle.go
++++ b/tools/fleet/bundle.go
+@@ -28 +28 @@ func (r run) role(i int) string {
+-		return []string{"storage", "storage", "storage", "gateway", "gateway", "driver", "generator"}[i]
++		return []string{"service", "storage", "storage", "service", "storage", "driver", "receiver"}[i]
+@@ -94,2 +94,2 @@ func (r run) bundle(path, role, password string) (err error) {
+-	case "gateway":
+-		paths = append(paths, experiment+".local/capacity/gateway")
++	case "service":
++		paths = append(paths, experiment+".local/capacity/systemtest")
+@@ -99,3 +98,0 @@ func (r run) bundle(path, role, password string) (err error) {
+-	case "generator":
+-		paths = append(paths, experiment+"capacity.js")
+-		tools = "k6 = \"2.4.0\"\n\"github:mashiro/otelop\" = \"3.1.0\""
+@@ -106 +103 @@ func (r run) bundle(path, role, password string) (err error) {
+-	case "otelop":
++	case "otelop", "receiver":
+diff --git a/tools/fleet/capture.go b/tools/fleet/capture.go
+index 0b477f9..b5eda24 100644
+--- a/tools/fleet/capture.go
++++ b/tools/fleet/capture.go
+@@ -84 +84 @@ func (j job) export(ctx context.Context, dir string, progress bool) error {
+-		for _, name := range []string{"ready", "driver", "start", "stats", "seed", "pre"} {
++		for _, name := range []string{"ready", "driver", "left", "right", "service", "start", "stats", "seed", "pre"} {
+@@ -104,19 +104 @@ func (j job) progress(ctx context.Context) error {
+-	if read(tmp, "fdb-5/ready") != connection(j.nodes, j.stop().Unix()) {
+-		return errors.Join(err, errors.New("missing driver generation"))
+-	}
+-	log := read(tmp, "fdb-5/driver")
+-	pos := strings.LastIndex(log, "\nDRAIN ")
+-	if pos < 0 {
+-		return err
+-	}
+-	end := strings.IndexByte(log[pos+1:], '\n')
+-	if end < 0 {
+-		return err
+-	}
+-	log = log[:pos+end+2]
+-	rows, e := windows(log)
+-	if e != nil || len(rows) == 0 {
+-		return errors.Join(err, e)
+-	}
+-	dest := filepath.Join(j.root, fmt.Sprintf("progress-%d", rows[len(rows)-1].Rate))
+-	if _, e = os.Stat(dest); e == nil {
++	if err != nil {
+@@ -125,7 +107 @@ func (j job) progress(ctx context.Context) error {
+-	if e = os.WriteFile(filepath.Join(tmp, "fdb-5/driver"), []byte(log), 0600); e != nil {
+-		return e
+-	}
+-	if e = (run{root: tmp}).save("results.json", report{Stages: rows, Audit: "unconfirmed", Placement: "unconfirmed"}); e != nil {
+-		return e
+-	}
+-	return errors.Join(err, os.Rename(tmp, dest))
++	return os.Rename(tmp, filepath.Join(j.root, fmt.Sprintf("pair-%d", time.Now().Unix())))
+@@ -178,0 +155,3 @@ func (j job) check() error {
++	if j.cart == nil {
++		return j.checkPair()
++	}
+diff --git a/tools/fleet/inspect.go b/tools/fleet/inspect.go
+index 06ab0f4..ed02fc2 100644
+--- a/tools/fleet/inspect.go
++++ b/tools/fleet/inspect.go
+@@ -67,0 +68,3 @@ func (r run) inspect(ctx context.Context) error {
++	if r.cart == nil {
++		return r.inspectPair(ctx, db)
++	}
+@@ -110 +113,5 @@ func (r run) checkHosts(rows []sample, start, end int64) error {
+-	for i := range r.cart.Types() {
++	size := 7
++	if r.cart != nil {
++		size = len(r.cart.Types())
++	}
++	for i := range size {
+@@ -112 +119 @@ func (r run) checkHosts(rows []sample, start, end int64) error {
+-			key := r.cart.Name(i) + "/" + metric
++			key := r.name(i) + "/" + metric
+diff --git a/tools/fleet/job.go b/tools/fleet/job.go
+index 4ffb5ee..9f25d14 100644
+--- a/tools/fleet/job.go
++++ b/tools/fleet/job.go
+@@ -196,0 +197,5 @@ func (j job) execute(ctx context.Context) (err error) {
++	if j.cart == nil {
++		if err = j.phase(workCtx, 150*time.Second, "disk", j.disk); err != nil {
++			return err
++		}
++	}
+diff --git a/tools/fleet/main.go b/tools/fleet/main.go
+index 1b539d3..ab86cb2 100644
+--- a/tools/fleet/main.go
++++ b/tools/fleet/main.go
+@@ -267,0 +268,6 @@ func selectRegion(ctx context.Context, call api, action string, cart *spec.Cart,
++	for len(rows) > 0 && !rows[0].Configured {
++		rows = rows[1:]
++	}
++	if len(rows) == 0 {
++		return errors.New("no configured region")
++	}
+diff --git a/tools/fleet/node/evidence.go b/tools/fleet/node/evidence.go
+index 5b5b867..e671811 100644
+--- a/tools/fleet/node/evidence.go
++++ b/tools/fleet/node/evidence.go
+@@ -74 +74 @@ func export() error {
+-	for _, name := range []string{"ready", "pre", "seed", "driver", "stats", "start"} {
++	for _, name := range []string{"ready", "pre", "seed", "driver", "left", "right", "service", "stats", "start"} {
+diff --git a/tools/fleet/node/main.go b/tools/fleet/node/main.go
+index 54d2c56..26ad97e 100644
+--- a/tools/fleet/node/main.go
++++ b/tools/fleet/node/main.go
+@@ -80 +80 @@ func (n host) database(g *group) error {
+-		args := []string{"./fdbserver", "-C", "/tmp/fdb.cluster", "-p", addr, "-c", role, "-i", fmt.Sprintf("%016x", n.rank+1), "-d", filepath.Join(os.Getenv("HOME"), "data-"+role), "-L", "/tmp", "-m", "2GiB", "-M", "256MB", "--cache-memory", "512MiB", "--knob_min_shard_bytes=1000000", "--knob_max_shard_bytes=4000000", "--knob_shard_bytes_per_sqrt_bytes=30"}
++		args := []string{"./fdbserver", "-C", "/tmp/fdb.cluster", "-p", addr, "-c", role, "-i", fmt.Sprintf("%016x", n.rank+1), "-d", filepath.Join("/mnt/urdr-data", "data-"+role), "-L", "/tmp", "-m", "2GiB", "-M", "256MB", "--cache-memory", "128MiB", "--knob_storage_commit_interval", "0.09", "--knob_min_shard_bytes=1000000", "--knob_max_shard_bytes=4000000", "--knob_shard_bytes_per_sqrt_bytes=30"}
+@@ -213,10 +213 @@ func (n host) work(ctx context.Context) (err error) {
+-		switch n.rank {
+-		case 0, 1, 2:
+-			err = n.database(g)
+-		case 3, 4:
+-			err = n.gateway(g)
+-		case 5:
+-			err = n.app(g)
+-		case 6:
+-			err = n.generate(g.ctx)
+-		}
++		err = n.pair(g)
+diff --git a/tools/fleet/node/pair.go b/tools/fleet/node/pair.go
+new file mode 100644
+index 0000000..a77665b
+--- /dev/null
++++ b/tools/fleet/node/pair.go
+@@ -0,0 +1,117 @@
++package main
++
++import (
++	"errors"
++	"fmt"
++	"os"
++	"os/exec"
++	"strconv"
++	"strings"
++)
++
++func (n host) members(i int) []string {
++	if i == 0 {
++		return n.ips[:3]
++	}
++	return []string{n.ips[3], n.ips[4], n.ips[6]}
++}
++func (n host) quorum(i int) string {
++	return "trial:first@" + strings.Join(n.members(i), ":4500,") + ":4500"
++}
++func (n host) pair(g *group) error {
++	if n.rank == 5 {
++		return n.drivers(g)
++	}
++	cell := n.rank / 3
++	if n.rank == 6 {
++		cell = 1
++	}
++	cluster := n.quorum(cell)
++	if err := os.WriteFile("fdb.cluster", []byte(cluster+"\n"), 0600); err != nil {
++		return err
++	}
++	if err := os.WriteFile("/tmp/fdb.cluster", []byte(cluster+"\n"), 0600); err != nil {
++		return err
++	}
++	n.ips = n.members(cell)
++	if n.rank == 6 {
++		n.rank = 2
++	} else {
++		n.rank %= 3
++	}
++	if err := n.database(g); err != nil {
++		return err
++	}
++	if n.rank != 0 {
++		return nil
++	}
++	domain := "TestHybridBoundary/0-shop-" + strconv.Itoa(cell)
++	cmd := exec.CommandContext(g.ctx, "./systemtest", "-test.run", "^TestHybridAppChild$", "-test.v", "-test.timeout=360s")
++	cmd.Env = append(os.Environ(), "HYBRID_DOMAIN="+domain, "HYBRID_SOURCE=source-"+domain, "HYBRID_LISTEN="+n.ip())
++	cmd.Env = append(cmd.Env, strings.Fields("GOMAXPROCS=3 HYBRID_SHARDS=2 FDB_STAMPED=1 FDB_HYBRID=1 FDB_HEAD_PROBE=1 FDB_RANGE_AUDIT=1 FDB_SMALL_HEAD=1 FDB_SHORT_KEYS=1 FDB_WIDE_PULL=1 FDB_DECISION_INDEX=1 HYBRID_HINT=1 HYBRID_PACKET=1 HYBRID_LINES=1 HYBRID_BINARY=1 HYBRID_ROTATE=1")...)
++	return logged(cmd, "service")
++}
++func logged(cmd *exec.Cmd, path string) error {
++	f, err := os.Create(path)
++	if err != nil {
++		return err
++	}
++	cmd.Stdout, cmd.Stderr = f, f
++	return errors.Join(cmd.Run(), f.Close())
++}
++func (n host) drivers(g *group) error {
++	ctx := g.ctx
++	if err := os.Mkdir("sync", 0700); err != nil {
++		return err
++	}
++	if err := exec.CommandContext(ctx, "initdb", "--locale=C", "-E", "UTF8", "-U", "postgres", "--auth-local=trust", "--auth-host=reject").Run(); err != nil {
++		return err
++	}
++	if err := g.start("postgres", []string{"postgres", "-k", "/tmp", "-h", ""}); err != nil {
++		return err
++	}
++	if err := until(ctx, func() bool {
++		return exec.CommandContext(ctx, "pg_isready", "-q", "-h", "/tmp", "-U", "postgres").Run() == nil
++	}); err != nil {
++		return err
++	}
++	for i := range 2 {
++		for _, ip := range n.members(i) {
++			for _, port := range []string{":4500", ":4501"} {
++				if err := ready(ctx, ip+port); err != nil {
++					return err
++				}
++			}
++		}
++		dir := "shop" + strconv.Itoa(i)
++		if err := os.Mkdir(dir, 0700); err != nil {
++			return err
++		}
++		if err := exec.CommandContext(ctx, "createdb", "--maintenance-db=postgres", dir).Run(); err != nil {
++			return err
++		}
++		path := dir + "/fdb.cluster"
++		if err := os.WriteFile(path, []byte(n.quorum(i)+"\n"), 0600); err != nil {
++			return err
++		}
++		b, err := exec.CommandContext(ctx, "fdbcli", "-C", path, "--timeout", "25", "--exec", "configure new double ssd-rocksdb-v1 logs=3").Output()
++		if err != nil || strings.TrimSpace(string(b)) != "Database created" {
++			return fmt.Errorf("configure %q %v", b, err)
++		}
++	}
++	done := make(chan error, 2)
++	for i, name := range []string{"left", "right"} {
++		go func() {
++			id := strconv.Itoa(i)
++			cmd := exec.CommandContext(ctx, "../systemtest", "-test.run", "^TestHybridBoundary$/^0$", "-test.v", "-test.timeout=520s")
++			cmd.Dir = "shop" + id
++			cmd.Env = append(os.Environ(), "PGDATABASE="+cmd.Dir, "HYBRID_CELL="+id, "HYBRID_CLUSTER="+n.quorum(i), "HYBRID_SERVICE="+n.members(i)[0])
++			cmd.Env = append(cmd.Env, strings.Fields("GOMAXPROCS=3 ROLE=writer FDB_WRITER_POOL=1 FDB_REUSE=1 HYBRID_COMPARE=1 HYBRID_CELL_TRIAL=1 HYBRID_TRANSPORT=cpu HYBRID_LONG=1 HYBRID_ROTATE=1 HYBRID_LINES=1 HYBRID_BINARY=1 HYBRID_DURATION=sustained HYBRID_PACE=pair HYBRID_MODEL=binary HYBRID_SMALL_HEAD=1 HYBRID_VECTOR=1 HYBRID_PACKET=1 HYBRID_INGRESS=1 HYBRID_JOINED=1 HYBRID_OPAQUE=1 HYBRID_SHORT_KEYS=1 HYBRID_DECISION_INDEX=1 HYBRID_ADVANCE=1 HYBRID_SQL_STATS=1 HYBRID_COMPACT_SQL=1 HYBRID_HINT=1 HYBRID_SWEEP=wide HYBRID_PROPOSE=all HYBRID_APP=1 HYBRID_RECENT=1 HYBRID_BULK=1 HYBRID_ROLES=1 HYBRID_GATEWAYS=2")...)
++			done <- logged(cmd, name)
++		}()
++	}
++	if err := errors.Join(<-done, <-done); err != nil {
++		return err
++	}
++	return marker("complete")
++}
+diff --git a/tools/fleet/node/pair_test.go b/tools/fleet/node/pair_test.go
+new file mode 100644
+index 0000000..f6690b0
+--- /dev/null
++++ b/tools/fleet/node/pair_test.go
+@@ -0,0 +1,10 @@
++package main
++
++import "testing"
++
++func TestPair(t *testing.T) {
++	n := host{ips: []string{"a", "b", "c", "d", "e", "f", "g"}}
++	if n.quorum(0) != "trial:first@a:4500,b:4500,c:4500" || n.quorum(1) != "trial:first@d:4500,e:4500,g:4500" {
++		t.Fatal("overlapping cells")
++	}
++}
+diff --git a/tools/fleet/pair.go b/tools/fleet/pair.go
+new file mode 100644
+index 0000000..71342e6
+--- /dev/null
++++ b/tools/fleet/pair.go
+@@ -0,0 +1,67 @@
++package main
++
++import (
++	"context"
++	"fmt"
++	"math"
++	"regexp"
++	"strings"
++)
++
++func proof(data string, i int) bool {
++	for _, pattern := range []string{fmt.Sprintf("SOURCE TestHybridBoundary/0 source-TestHybridBoundary/0-shop-%d", i), "RPC TestHybridBoundary/0 0 0 671744", "SQL_PROOF TestHybridBoundary/0 671744 [0-9]+", "AUDIT TestHybridBoundary/0 [0-9]+", "--- PASS: TestHybridBoundary .*", "PASS"} {
++		if len(regexp.MustCompile("(?m)^"+pattern+"$").FindAllString(data, -1)) != 1 {
++			return false
++		}
++	}
++	return !strings.Contains(data, "FAIL")
++}
++func (j job) checkPair() error {
++	for i := range 7 {
++		if read(j.root, j.name(i)+"/ready") != connection(j.nodes, j.stop().Unix()) || read(j.root, j.name(i)+"/stats") == "" {
++			return fmt.Errorf("host %d incomplete", i)
++		}
++	}
++	for i, name := range []string{"left", "right"} {
++		if !proof(read(j.root, "fdb-5/"+name), i) || !strings.Contains(read(j.root, j.name(i*3)+"/service"), "--- PASS: TestHybridAppChild ") {
++			return fmt.Errorf("unconfirmed shop %d", i)
++		}
++	}
++	return nil
++}
++func (r run) inspectPair(ctx context.Context, db string) error {
++	var start, end int64 = math.MaxInt64, 0
++	for i, name := range []string{"left", "right"} {
++		data := read(r.root, "fdb-5/"+name)
++		if !proof(data, i) {
++			return fmt.Errorf("missing proof %d", i)
++		}
++		count := 0
++		for line := range strings.SplitSeq(data, "\n") {
++			if strings.HasPrefix(line, "BOUNDARY ") {
++				var block int
++				var us int64
++				if _, e := fmt.Sscanf(line, "BOUNDARY TestHybridBoundary/0 %d %d", &block, &us); e != nil || block != count || us <= 0 {
++					return fmt.Errorf("invalid boundary")
++				}
++				start = min(start, us/1000)
++				end = max(end, us/1000)
++				count++
++			}
++		}
++		if count != 41 {
++			return fmt.Errorf("missing blocks")
++		}
++	}
++	var rows []sample
++	if e := query(ctx, db, fmt.Sprintf(`SELECT r.attributes->>'service.instance.id' AS host,s.metric_name AS metric,
++ min(epoch_ms(p.ts)) AS firstMS,max(epoch_ms(p.ts)) AS lastMS,count(distinct floor(epoch(p.ts))) AS seconds
++ FROM metric_points p JOIN metric_series s USING(series_key) JOIN resources r ON r.resource_hash=s.resource_hash
++ WHERE r.service_name='urdr-host' AND epoch_ms(p.ts) BETWEEN %d AND %d GROUP BY ALL;`, start, end), &rows); e != nil {
++		return e
++	}
++	if e := r.checkHosts(rows, start, end); e != nil {
++		return e
++	}
++	return r.save("telemetry.json", object{"hosts": rows})
++}
+diff --git a/tools/fleet/pair_test.go b/tools/fleet/pair_test.go
+new file mode 100644
+index 0000000..9cd9781
+--- /dev/null
++++ b/tools/fleet/pair_test.go
+@@ -0,0 +1,13 @@
++package main
++
++import (
++	"strings"
++	"testing"
++)
++
++func TestPair(t *testing.T) {
++	const valid = "SOURCE TestHybridBoundary/0 source-TestHybridBoundary/0-shop-0\nRPC TestHybridBoundary/0 0 0 671744\nSQL_PROOF TestHybridBoundary/0 671744 1\nAUDIT TestHybridBoundary/0 1\n--- PASS: TestHybridBoundary (100s)\nPASS\n"
++	if !proof(valid, 0) || proof(valid, 1) || proof(strings.Replace(valid, "0 0 671744", "1 0 671744", 1), 0) || proof(strings.Replace(valid, "SQL_PROOF", "x", 1), 0) || proof(strings.Replace(valid, "AUDIT", "", 1), 0) {
++		t.Fatal("wrong evidence acceptance")
++	}
++}
+diff --git a/tools/fleet/prepare.go b/tools/fleet/prepare.go
+new file mode 100644
+index 0000000..f5d01f5
+--- /dev/null
++++ b/tools/fleet/prepare.go
+@@ -0,0 +1,49 @@
++package main
++
++import (
++	"context"
++	"fmt"
++	"os"
++	"os/exec"
++	"regexp"
++	"strconv"
++	"strings"
++)
++
++func (j job) disk(ctx context.Context, i int) error {
++	if i == 5 {
++		return nil
++	}
++	n := j.nodes[i]
++	cmd := exec.CommandContext(ctx, "bash", os.Getenv("d")+"/vol", j.pool.Region, strconv.Itoa(i), n.InstanceId, n.Placement.AvailabilityZone)
++	cmd.Stderr = os.Stderr
++	raw, err := cmd.Output()
++	if err != nil {
++		return err
++	}
++	v := strings.TrimSpace(string(raw))
++	if !regexp.MustCompile("^vol-[a-f0-9]+$").MatchString(v) {
++		return fmt.Errorf("bad volume id")
++	}
++	msg, err := j.command(ctx, i, "mount-data", fmt.Sprintf(`
++serial=%s
++for i in $(seq 1 30);do
++ dev=$(lsblk -dn -o NAME,SERIAL | awk -v s="$serial" '$2==s{print "/dev/"$1}')
++ test -z "$dev" || break
++ sleep 1
++done
++test -b "$dev"
++test "$(lsblk -dn -o SERIAL "$dev" | tr -d ' ')" = "$serial"
++test -z "$(lsblk -n -o MOUNTPOINT "$dev" | tr -d ' ')"
++test -z "$(wipefs --noheadings "$dev")"
++mkfs.ext4 -q "$dev"
++mkdir /mnt/urdr-data
++mount "$dev" /mnt/urdr-data
++chown ubuntu:ubuntu /mnt/urdr-data
++mountpoint -q /mnt/urdr-data
++echo "$serial $dev"`, strings.ReplaceAll(v, "-", "")))
++	if err == nil {
++		j.log("disks.log", fmt.Sprintf("rank %d %s", i, msg))
++	}
++	return err
++}

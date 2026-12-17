@@ -1,0 +1,12 @@
+--- a/cluster_client.go
++++ b/cluster_client.go
+@@ -62,0 +63 @@
++		size = int64(len(kept.snapshot))
+@@ -106,0 +108,7 @@
++				// Only the opt-in experiment uses a process-local state snapshot.
++				// A later command still checks the head. Pinned reads bypass it.
++				if s.snapshotEvery > 0 && version-kept.base >= s.snapshotEvery {
++					if data, e := s.encodeState(state); e == nil && cache.fits(ref, int64(len(data))) {
++						kept = cachedState{base: version, snapshot: slices.Clone(data)}
++					}
++				}

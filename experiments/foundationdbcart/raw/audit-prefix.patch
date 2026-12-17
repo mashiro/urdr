@@ -1,0 +1,70 @@
+--- /dev/null
++++ b/_dense/cliff_test.go
+@@ -0,0 +1,67 @@
++//go:build densesystem
++
++package main
++
++import (
++	"encoding/binary"
++	"fmt"
++	"github.com/apple/foundationdb/bindings/go/src/fdb"
++	v "github.com/mashiro/urdr/gen/urdr/v1"
++	"google.golang.org/protobuf/proto"
++	"testing"
++	"time"
++)
++
++type cliffDB struct {
++	fdb.Transactor
++	calls int
++}
++
++func (d *cliffDB) ReadTransact(f func(fdb.ReadTransaction) (any, error)) (any, error) {
++	d.calls++
++	return d.Transactor.ReadTransact(f)
++}
++func TestCliff(t *testing.T) {
++	for _, k := range []string{"FDB_STAMPED", "FDB_RANGE_AUDIT", "FDB_SHARD_READ", "FDB_EXACT_AUDIT"} {
++		t.Setenv(k, "1")
++	}
++	g, err := open("cliff", "cart", "shop-1", 1)
++	if err != nil {
++		t.Fatal(err)
++	}
++	db := &cliffDB{Transactor: g.db}
++	g.db = db
++	id := func(i int) string { return fmt.Sprintf("cart%08d", i*7919%131072) }
++	count := 0
++	for _, n := range []int{32768, 32769, 49152, 65536, 65537} {
++		for count < n {
++			end := min(count+512, n)
++			_, err = g.db.Transact(func(tx fdb.Transaction) (any, error) {
++				for i := count; i < end; i++ {
++					k := id(i)
++					b, e := proto.Marshal(v.ClusterRecord_builder{StreamId: k, Version: 1, Command: "urdrtest.load.v1.AddItemRequest", RecordedMicros: 1797397278000000, Event: v.DecidedEvent_builder{EventCase: "added", Data: []byte(k)}.Build()}.Build())
++					if e != nil {
++						return nil, e
++					}
++					if e = g.stageRecord(tx, 0, k, 1, uint16(i-count), b); e != nil {
++						return nil, e
++					}
++				}
++				tx.Set(g.key("counter", 0), binary.LittleEndian.AppendUint64(nil, uint64(end)))
++				return nil, nil
++			})
++			if err != nil {
++				t.Fatal(err)
++			}
++			count = end
++		}
++		for trial := 0; trial < 4; trial++ {
++			db.calls = 0
++			start := time.Now()
++			if err = g.auditLog(); err != nil {
++				t.Fatal(err)
++			}
++			fmt.Println("CLIFF", n, trial, db.calls, time.Since(start).Microseconds())
++		}
++	}
++}
