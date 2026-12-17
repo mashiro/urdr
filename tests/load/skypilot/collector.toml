@@ -1,3 +1,0 @@
-[daemons.collector]
-run = "bash service.sh collector"
-ready_output = "Everything is ready"

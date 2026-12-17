@@ -128,7 +128,6 @@ mise run bench          # benchmarks on PostgreSQL
 mise run load           # cart state and item count
 mise run load -e MODE=aggregate  # read SKU counts as projected
 mise run load -e MODE=await      # wait for the write before reading SKU counts
-mise run load-spot      # estimate a distributed AWS Spot run without launching it
 mise run build:fleet    # build the developer-only AWS Spot test CLI
 mise run load-cluster   # compare one App on 1, 2 and 4 event databases
 mise run load-cells     # compare routed writes with 1, 2 and 4 limited PostgreSQL cells
@@ -138,7 +137,6 @@ mise run console:build  # rebuild the embedded web console
 ```
 
 For separate k6, application and database hosts, see the
-[SkyPilot load test](tests/load/skypilot/README.md) and the
 [EC2 Fleet and SSM developer CLI](tools/fleet/README.md).
 See [local consistency checks](proofs/README.md) for the TLA+ models and
 [experiment notes](experiments/README.md) for the FoundationDB trials.

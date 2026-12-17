@@ -18,7 +18,3 @@ cmd/urdr/urdr
 # Local agent settings; the skills in .claude/skills are shared
 .claude/*
 !.claude/skills/
-
-# Local SkyPilot load test output
-/tests/load/skypilot/results/
-/tests/load/skypilot/__pycache__/

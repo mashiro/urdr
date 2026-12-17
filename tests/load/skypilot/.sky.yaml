@@ -1,9 +1,0 @@
-aws: {remote_identity: urdr-load-autodown}
-gcp: {remote_identity: NO_UPLOAD}
-kubernetes: {remote_identity: NO_UPLOAD}
-ssh: {remote_identity: NO_UPLOAD}
-azure: {remote_identity: NO_UPLOAD}
-oci: {remote_identity: NO_UPLOAD}
-nebius: {remote_identity: NO_UPLOAD}
-vast: {remote_identity: NO_UPLOAD}
-slurm: {remote_identity: NO_UPLOAD}
