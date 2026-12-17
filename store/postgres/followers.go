@@ -95,8 +95,11 @@ func (s *Store) ReadAfter(ctx context.Context, cursor store.Cursor, shards []int
 			}
 		}
 	} else {
+		// A shard must contribute only one queue to the merge.
+		seen := make(map[int16]bool)
 		for _, sh := range shards {
-			if int(sh) >= 0 && int(sh) < len(heads) && heads[sh] > cursor[sh] {
+			if int(sh) >= 0 && int(sh) < len(heads) && heads[sh] > cursor[sh] && !seen[sh] {
+				seen[sh] = true
 				target = append(target, sh)
 			}
 		}

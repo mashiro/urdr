@@ -85,3 +85,31 @@ func TestUpcastRewritesOldEventsWhereverTheyAreRead(t *testing.T) {
 		t.Errorf("subscribed event = %v, want MoneyIn of 300 cents", &event)
 	}
 }
+
+func TestCachedUpcast(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.migrate(t)
+	for id, every := range map[string]uint64{"a": 0, "b": 10} {
+		reader := f.anotherProcess()
+		reader.accounts.SnapshotEvery(every, "v1")
+		reader.accounts.Upcast(func(e *testv1.AccountEvent) *testv1.AccountEvent {
+			if d := e.GetDeposited(); d != nil {
+				d.SetAmount(d.GetAmount() * 100)
+			}
+			return e
+		})
+		// The first event is loaded from storage and the second comes from Append.
+		deposit(t, f, id, 1)
+		if got := deposit(t, reader, id, 2); got.State.Balance != 300 {
+			t.Fatalf("command balance = %d, want 300", got.State.Balance)
+		}
+		for _, version := range []uint64{1, 2, 2} {
+			state, at, err := reader.accounts.StateAt(t.Context(), id, version)
+			want := []int64{0, 100, 300}[version]
+			if err != nil || at != version || state.Balance != want {
+				t.Errorf("snapshot interval %d, version %d: got %+v at %d, %v, want balance %d", every, version, state, at, err, want)
+			}
+		}
+	}
+}
