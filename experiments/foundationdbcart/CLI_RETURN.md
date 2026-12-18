@@ -1,7 +1,7 @@
 # Storage crossover attempt on 2026-12-15 JST
 
 > Historical record. For offline replay, use the recorded revision or
-> `34d20af` for retired scripts. For new runs see [Fleet and SSM](CAPACITY_FLEET.md).
+> `34d20af` for retired scripts. For new runs see [Fleet and SSM](../../tools/fleet/CAPACITY_FLEET.md).
 
 
 **No capacity multiplier is available.** Only the two-holder screen

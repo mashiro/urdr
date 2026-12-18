@@ -1,14 +1,19 @@
 # Replicated pair on Spot
 
-Apply this experimental
-patch only to a disposable checkout of this commit. It includes the
+For the current [Fleet ascent](../../tools/fleet/CAPACITY_FLEET.md) and
+[public client](../../docs/FOUNDATIONDB.md), see the [comparison](../README.md).
+To reconstruct this deployment, use the [patch](raw/hybrid-fleet.patch)
+in a disposable checkout of **19afdb4**. It includes the
 proposal change and replaces the original six-stage FDB workload there.
 Keep the normal Fleet binary separate.
 
 ```sh
+git worktree add --detach ../urdr-pair-replay 19afdb4
+cd ../urdr-pair-replay
 git apply --index --unidiff-zero experiments/foundationdbcart/raw/hybrid-fleet.patch
 go test ./tools/fleet/... -run '^TestPair$'
 go build -o bin/fleet-pair ./tools/fleet
+go build -o bin/fleet-lock ./tools/fleet/lock
 # Set FDB_AMD and LOAD_LOCK as in the Fleet procedure.
 bin/fleet-lock bin/fleet-pair build --scenario fdb
 ```
@@ -79,14 +84,13 @@ tests with the same five opt-in skips after removing three probe tests.
 
 ## December 18 retry on seven Spot hosts
 
-The [left](testdata/pair-0.txt) and [right](testdata/pair-1.txt)
+The [left](../../tools/fleet/testdata/pair-0.txt) and [right](../../tools/fleet/testdata/pair-1.txt)
 fixtures contain only the source, block boundaries and per-second counts
-used by the summary test. Recompute the rates from the repository root
+used by the summary test. Recompute the rates from the current main checkout
 without applying the deployment patch or starting services.
 
 ```sh
-HYBRID_RESULTS="$PWD/experiments/foundationdbcart/testdata/pair" \
-  go test -count=1 -v experiments/foundationdbcart/_dense/hybrid_seconds_test.go
+go test -count=1 -v ./tools/fleet -run '^TestHybridSummary$'
 ```
 
 The fixtures cannot verify SQL, placement, replication or host telemetry.

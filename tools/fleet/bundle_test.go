@@ -105,3 +105,24 @@ func TestSampleCoverage(t *testing.T) {
 		}
 	}
 }
+
+func TestCapacityBundles(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, path := range []string{output + "agent", output + "gateway", output + "systemtest", source + "collector.sh", source + "collector.yaml", source + "install.sh", "tests/load/capacity.js"} {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(path), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for role, want := range map[string]string{"gateway": output + "gateway", "driver": output + "systemtest", "generator": "tests/load/capacity.js"} {
+		path := filepath.Join(t.TempDir(), role+".tar.gz")
+		if err := (run{}).bundle(path, role, ""); err != nil {
+			t.Fatal(err)
+		}
+		if files := unpack(t, path); files[filepath.Base(want)] != want {
+			t.Fatalf("%s bundle missing %s", role, want)
+		}
+	}
+}

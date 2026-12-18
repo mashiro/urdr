@@ -128,7 +128,7 @@ even in a second without completions.
 
 ```sh
 HYBRID_RESULTS="$PWD/raw/hybrid-bridge-sustained-room" \
-  go test -count=1 -v _dense/hybrid_seconds_test.go
+  go test -count=1 -v ../../tools/fleet -run '^TestHybridSummary$'
 ```
 
 The second injection (`raw/hybrid-bridge-extended-recovery-failed.txt`)

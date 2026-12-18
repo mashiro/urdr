@@ -1,7 +1,7 @@
 # Storage width continuation, 2026-12-14
 
 > Historical record. For offline replay, use the recorded revision or
-> `34d20af` for retired scripts. For new runs see [Fleet and SSM](CAPACITY_FLEET.md).
+> `34d20af` for retired scripts. For new runs see [Fleet and SSM](../../tools/fleet/CAPACITY_FLEET.md).
 
 
 **No measured independent-host scaling factor.** The three-host Spot

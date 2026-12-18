@@ -1,16 +1,19 @@
 # Seven-host ascent with EC2 Fleet and Systems Manager
 
-Follow [shared setup, permissions, offline verification and recovery](../../tools/fleet/README.md).
+Follow [shared setup, permissions, offline verification and recovery](README.md).
 Run from the repository root. Use a cached Linux amd64 golang:1.27.5
 Docker image and a populated Go module cache including
 github.com/apple/foundationdb/bindings/go@v0.0.0-20260924201714-3ce230b69616.
 Set FDB_AMD to the absolute directory of the two [FoundationDB 7.4.8 assets](https://github.com/apple/foundationdb/releases/tag/7.4.8)
 named in [capacity-build.sh](capacity-build.sh). The offline container
 checks the driver tests and builds the gateway and driver after the
-host verifies the checksums.
+host verifies the checksums. The build writes gateway and systemtest
+to `bin/fleet-linux/` alongside the agent. The generator bundle includes
+[capacity.js](../../tests/load/capacity.js). See the [experiment index](../../experiments/README.md)
+for the separate replicated pair and public client paths.
 
 The default uses layout 1. For the experimental [stream-local keys and
-local write measurements](DENSE.md#local-write-cost-of-layout-3), set
+local write measurements](../../experiments/foundationdbcart/DENSE.md#local-write-cost-of-layout-3), set
 `FDB_STREAM_KEYS=1` on the host for both build and launch. Launch rebuilds
 the binaries. The build applies the same `streamkeys` tag to the Gateway
 and the driver. Use a fresh database. The formats cannot be mixed.

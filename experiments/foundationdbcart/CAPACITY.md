@@ -1,6 +1,6 @@
 # Dense cart capacity by number of storage hosts
 
-See [the current Fleet procedure](CAPACITY_FLEET.md).
+See [the current Fleet procedure](../../tools/fleet/CAPACITY_FLEET.md).
 All allocation commands and pool policies below are historical. The previous
 authorization is spent. See [the last interrupted audit](SPOT_SEQUENCE.md)
 and [the shared-host continuation](CAPACITY_RESULTS.md).

@@ -1,9 +1,14 @@
 # FoundationDB cart trial
 
-For the continuous seven-host experiment see [EC2 Fleet and SSM](CAPACITY_FLEET.md).
+For the continuous seven-host experiment see [EC2 Fleet and SSM](../../tools/fleet/CAPACITY_FLEET.md).
 
-Isolated experiment against urdr a235b9c (#219). No production adapter or
-module dependency changes. [SCALING.md](SCALING.md) describes the
+See the [experiment index](../README.md) for the public layout 17 client,
+the separate two-shop trial and the scope of each result.
+
+## Original overlay build
+
+These historical instructions target urdr a235b9c (#219) with the trial
+sources. The current module already includes the FoundationDB binding. [SCALING.md](SCALING.md) describes the
 trial-only combined command lookup and the scaling controls. The builds
 use `overlay.sh` to patch disposable copies of the client and protocol
 with `command.patch`, regenerate the protobuf messages with Buf and

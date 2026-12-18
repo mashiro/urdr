@@ -1,5 +1,3 @@
-//go:build densesystem
-
 package main
 
 import (
@@ -61,7 +59,7 @@ func commonSeconds(a, b shopWindow) ([]int, error) {
 func TestHybridSummary(t *testing.T) {
 	prefix := os.Getenv("HYBRID_RESULTS")
 	if prefix == "" {
-		t.Skip()
+		prefix = "testdata/pair"
 	}
 	read := func(i int) shopWindow {
 		t.Helper()
@@ -69,7 +67,7 @@ func TestHybridSummary(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		w := shopWindow{wall: make(map[int64]int)}
 		scan := bufio.NewScanner(f)
 		total := 0

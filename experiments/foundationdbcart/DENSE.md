@@ -289,7 +289,7 @@ before skipping empty history ranges, allocated 161,370–163,462 bytes
 and 816–818 objects per command via the proxy, versus 42,444–42,459
 bytes and 566 objects directly. The host was heavily contended. These
 counts do not establish a CPU, throughput or tail-latency improvement.
-The [current Fleet route](CAPACITY_FLEET.md) assigns each write shard
+The [current Fleet route](../../tools/fleet/CAPACITY_FLEET.md) assigns each write shard
 to one Gateway. The direct comparison above rotated individual RPCs.
 
 On an unguarded layout the gateway can answer a validated empty history

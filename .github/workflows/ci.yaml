@@ -54,6 +54,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ steps.tools.outputs.hash }}-${{ hashFiles('compose.yaml', 'go.mod', 'go.sum', 'admin/web/package-lock.json') }}-
             ${{ runner.os }}-${{ steps.tools.outputs.hash }}-
+      - run: mise run test:fleet
       - run: mise run check
       # A run restores the last saved cache and adds to it, so a cache saved
       # as it is grows with every push: at 9.1 GB of build cache the
