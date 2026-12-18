@@ -53,7 +53,7 @@ func sample(ctx context.Context) {
 				continue
 			}
 			switch fields[1] {
-			case "(fdbserver)", "(postgres)", "(gateway)", "(systemtest)", "(k6)", "(otelop)", "(otelcol)":
+			case "(fdbserver)", "(postgres)", "(fdbload)", "(load)", "(k6)", "(otelop)", "(otelcol)":
 				row[fields[0]] = []string{fields[1], fields[13], fields[14], fields[23]}
 			}
 		}
@@ -71,7 +71,12 @@ func sample(ctx context.Context) {
 // export only reads text evidence. The receiver has a separate close barrier.
 func export() error {
 	files := map[string]string{}
-	for _, name := range []string{"ready", "pre", "seed", "driver", "stats", "start"} {
+	names := []string{"ready", "driver", "stats", "start"}
+	for _, pattern := range []string{"pre-*.json", "status/*.json"} {
+		found, _ := filepath.Glob(pattern)
+		names = append(names, found...)
+	}
+	for _, name := range names {
 		b, err := os.ReadFile(name)
 		if os.IsNotExist(err) {
 			continue

@@ -89,7 +89,7 @@ func TestNative(t *testing.T) {
 		return out.String(), next
 	}
 	out, next := stage("A", 64, 0)
-	var gate Gate
+	var gate drive.Gate
 	// One storage process takes every write. The gate opens three
 	// samples after status first reports its write rate.
 	if results(t, out, "GATE", &gate) != 1 || !gate.Settled || gate.Commands < 450 || gate.Commands%150 != 0 {
@@ -99,7 +99,7 @@ func TestNative(t *testing.T) {
 	if results(t, out, "WINDOW", &w) != 2 || w.Target != 100 || w.Offered != 100 || w.OK != 100 || w.Failed != 0 || w.ServeP99 <= 0 {
 		t.Fatal(out)
 	}
-	var audit Audit
+	var audit drive.Audit
 	if results(t, out, "AUDIT", &audit) != 1 || audit.Confirmed != next || next != 64+gate.Commands+50+100 || audit.Lost+audit.Invalid != 0 {
 		t.Fatal(out, next)
 	}
@@ -111,7 +111,7 @@ func TestNative(t *testing.T) {
 	if results(t, out, "AUDIT", &audit) != 1 || audit.Confirmed != last || last != next+gate.Commands+50+100 {
 		t.Fatal(out, last)
 	}
-	if results(t, out, "SEED", new(Drained)) != 0 {
+	if results(t, out, "SEED", new(drive.Drained)) != 0 {
 		t.Fatal("a reused cluster is not seeded again")
 	}
 	cancel()

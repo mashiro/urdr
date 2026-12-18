@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -65,11 +64,7 @@ func (d *driver) flags(f *flag.FlagSet) {
 	f.DurationVar(&d.chunk, "chunk", 10*time.Second, "warm-up load between status samples")
 }
 
-// emit prints one result line: a tag, the stage and a JSON document.
-func (d *driver) emit(tag string, value any) {
-	b, _ := json.Marshal(value)
-	_, _ = fmt.Fprintln(d.out, tag, d.stage, string(b))
-}
+func (d *driver) emit(tag string, value any) { drive.Emit(d.out, tag, d.stage, value) }
 
 func (d *driver) add(ctx context.Context, i int, id string) (string, error) {
 	r, err := d.clients[i].AddItem(ctx, load.AddItemRequest_builder{CartId: id, CommandId: "once", Sku: "sku", Quantity: 2}.Build())
@@ -131,20 +126,13 @@ func (d *driver) keep(slots []drive.Slot) error {
 	return failed
 }
 
-// Drained is how far the subscriber got after a window.
-type Drained struct {
-	Seconds          float64
-	Committed, Acked uint64
-	Complete         bool
-}
-
 // wait gives the subscriber up to the limit to acknowledge every
 // committed event.
-func (d *driver) wait(ctx context.Context, limit time.Duration) (Drained, error) {
+func (d *driver) wait(ctx context.Context, limit time.Duration) (drive.Drained, error) {
 	start := time.Now()
 	for {
 		n, a, err := d.store.Progress(projection)
-		out := Drained{Seconds: time.Since(start).Seconds(), Committed: n, Acked: a, Complete: n == a}
+		out := drive.Drained{Seconds: time.Since(start).Seconds(), Committed: n, Acked: a, Complete: n == a}
 		if err != nil || n != uint64(len(d.sent)) {
 			return out, fmt.Errorf("store counts %d events for %d answered commands: %v", n, len(d.sent), err)
 		}
@@ -171,20 +159,12 @@ func (d *driver) sample(ctx context.Context, file string) (cluster.Load, error) 
 	return s.Load(), err
 }
 
-// Gate is how the warm-up ended.
-type Gate struct {
-	Settled  bool
-	Seconds  float64
-	Commands int
-	Last     string
-}
-
 // warmup loads the cluster until every storage process takes writes.
 // A small database sits on one storage team, and measuring it would
 // show no effect of adding storage.
-func (d *driver) warmup(ctx context.Context, file string) (Gate, error) {
+func (d *driver) warmup(ctx context.Context, file string) (drive.Gate, error) {
 	var gate cluster.Gate
-	out := Gate{}
+	out := drive.Gate{}
 	start := time.Now()
 	for time.Since(start) < d.settle {
 		slots, _ := d.send(ctx, d.warm, int(float64(d.warm)*d.chunk.Seconds()), d.chunk)
@@ -205,11 +185,8 @@ func (d *driver) warmup(ctx context.Context, file string) (Gate, error) {
 	return out, ctx.Err()
 }
 
-// Audit compares the answered commands with the receipts.
-type Audit struct{ Receipts, Confirmed, Lost, Invalid int }
-
-func (d *driver) audit(ctx context.Context, db *pgxpool.Pool) (Audit, error) {
-	var out Audit
+func (d *driver) audit(ctx context.Context, db *pgxpool.Pool) (drive.Audit, error) {
+	var out drive.Audit
 	if err := d.store.Audit(ctx); err != nil {
 		return out, err
 	}
@@ -313,7 +290,7 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 		drained, e := d.wait(ctx, d.drain)
 		d.emit("DRAIN", struct {
 			Target int
-			Drained
+			drive.Drained
 		}{0, drained})
 		if e != nil {
 			return e
@@ -341,17 +318,14 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 		stop()
 		watching.Wait()
 		w := drive.Summarize(slots, rate, d.window)
-		d.emit("WINDOW", struct {
-			Start int64
-			drive.Window
-		}{start.UnixMicro(), w})
+		d.emit("WINDOW", drive.Measured{Start: start.UnixMicro(), Window: w})
 		if err = d.keep(slots); err != nil {
 			return fmt.Errorf("window %d: %w", rate, err)
 		}
 		drained, e := d.wait(ctx, d.drain)
 		d.emit("DRAIN", struct {
 			Target int
-			Drained
+			drive.Drained
 		}{rate, drained})
 		if e != nil {
 			return e
