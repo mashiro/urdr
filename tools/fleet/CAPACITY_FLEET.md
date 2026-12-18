@@ -3,13 +3,23 @@
 Follow [shared setup, permissions, offline verification and recovery](README.md).
 Run from the repository root. Use a cached Linux amd64 golang:1.27.5
 Docker image and a populated Go module cache including
-github.com/apple/foundationdb/bindings/go@v0.0.0-20260924201714-3ce230b69616.
-Set FDB_AMD to the absolute directory of the two [FoundationDB 7.4.8 assets](https://github.com/apple/foundationdb/releases/tag/7.4.8)
-named in [capacity-build.sh](capacity-build.sh). The offline container
+github.com/apple/foundationdb/bindings/go@v0.0.0-20261117083047-9aaa93799b2b.
+Set FDB_AMD to the absolute directory of the two [FoundationDB 8.0.1 assets](https://github.com/apple/foundationdb/releases/tag/8.0.1)
+`foundationdb-clients_8.0.1-1_amd64.deb` and `fdbserver.x86_64`. The offline container
 checks the driver tests and builds the gateway and driver after the
 host verifies the checksums. The build writes gateway and systemtest
 to `bin/fleet-linux/` alongside the agent. The generator bundle includes
 [capacity.js](../../tests/load/capacity.js).
+
+## Comparing runs
+
+Use the same [8.0.1 release pins](fdb-release.sh) for the server and
+C client on every host and the matching Go binding above with API 740.
+Record the urdr commit, binding revision, asset hashes, architecture,
+machine types, topology, storage settings, load windows and telemetry
+settings with each run. Rerun the baseline and candidate under matched
+conditions. Keep previous measurements as historical observations.
+Local arm64 tests verify correctness and cannot establish Fleet throughput.
 
 ## Command and delivery paths
 

@@ -108,7 +108,7 @@ func TestSampleCoverage(t *testing.T) {
 
 func TestCapacityBundles(t *testing.T) {
 	t.Chdir(t.TempDir())
-	for _, path := range []string{output + "agent", output + "gateway", output + "systemtest", source + "collector.sh", source + "collector.yaml", source + "install.sh", "tests/load/capacity.js"} {
+	for _, path := range []string{output + "agent", output + "gateway", output + "systemtest", source + "collector.sh", source + "collector.yaml", source + "install.sh", source + "fdb-release.sh", "tests/load/capacity.js"} {
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -121,7 +121,11 @@ func TestCapacityBundles(t *testing.T) {
 		if err := (run{}).bundle(path, role, ""); err != nil {
 			t.Fatal(err)
 		}
-		if files := unpack(t, path); files[filepath.Base(want)] != want {
+		files := unpack(t, path)
+		if files["fdb-release.sh"] != source+"fdb-release.sh" {
+			t.Fatalf("%s bundle missing FDB release pins", role)
+		}
+		if files[filepath.Base(want)] != want {
 			t.Fatalf("%s bundle missing %s", role, want)
 		}
 	}

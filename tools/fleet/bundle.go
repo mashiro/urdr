@@ -71,6 +71,7 @@ func (r run) bundle(path, role, password string) (err error) {
 		paths = append(paths, source+"collector.sh", source+"collector.yaml")
 	}
 	if r.cart == nil {
+		paths = append(paths, source+"fdb-release.sh")
 		if err = write("fdb", nil); err != nil {
 			return err
 		}

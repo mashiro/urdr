@@ -2,6 +2,14 @@
 set -eu
 cd "$(dirname "$0")/../.."
 : "${OUT:?absolute scratch directory}"
+. ./tools/fleet/fdb-release.sh
+: "${FDB_ARM:?absolute directory of cached arm64 assets}"
+client=foundationdb-clients_${fdb_version}-1_aarch64.deb
+(cd "$FDB_ARM"; shasum -a 256 -c <<HASH
+$fdb_server_arm64  fdbserver.aarch64
+$fdb_client_arm64  $client
+HASH
+)
 sock=$(docker volume create)
 pg=
 cleanup() {
@@ -10,9 +18,14 @@ cleanup() {
 }
 trap cleanup EXIT
 pg=$(docker run -d --pull=never --network none -e POSTGRES_HOST_AUTH_METHOD=trust -v "$sock:/var/run/postgresql" postgres:19.0)
-docker run --rm --network none --pull=never --cpus=2 --memory=3g \
+docker run --rm --platform linux/arm64 -v "$FDB_ARM:/assets:ro" -e client="$client" --network none --pull=never --cpus=2 --memory=3g \
  -v "$sock:/var/run/postgresql" -v "$PWD:/repo:ro" -v "$OUT:/out" -v "$(go env GOMODCACHE):/go/pkg/mod:ro" \
- -w /repo -e GOFLAGS="${GOFLAGS:-}" -e GOPROXY=off -e GOSUMDB=off -e GOCACHE=/out/cache -e GOMAXPROCS=2 urdr-fdb748 sh -ec '
+ -w /repo -e GOFLAGS="${GOFLAGS:-}" -e GOPROXY=off -e GOSUMDB=off -e GOCACHE=/out/cache -e GOMAXPROCS=2 golang:1.27.5 sh -ec '
+dpkg-deb -x "/assets/$client" /
+ldconfig
+install /assets/fdbserver.aarch64 /usr/bin/fdbserver
+fdbserver --version
+fdbcli --version
 go list -mod=readonly -deps . ./store/postgres >/out/default-deps
 if grep -F github.com/apple/foundationdb /out/default-deps; then exit 1; fi
 go list -mod=readonly -tags=fdb -deps . ./internal/fdbcell ./store/foundationdb >/out/deps
