@@ -13,7 +13,6 @@ import (
 )
 
 const source = "tools/fleet/"
-const experiment = "experiments/foundationdbcart/"
 const output = "bin/fleet-linux/"
 
 func (r run) name(i int) string {
@@ -92,12 +91,12 @@ func (r run) bundle(path, role, password string) (err error) {
 	tools := ""
 	switch role {
 	case "gateway":
-		paths = append(paths, experiment+".local/capacity/gateway")
+		paths = append(paths, output+"gateway")
 	case "driver":
-		paths = append(paths, experiment+".local/capacity/systemtest")
+		paths = append(paths, output+"systemtest")
 		tools = "postgres = \"19.0\""
 	case "generator":
-		paths = append(paths, experiment+"capacity.js")
+		paths = append(paths, "tests/load/capacity.js")
 		tools = "k6 = \"2.4.0\"\n\"github:mashiro/otelop\" = \"3.1.0\""
 	case "app":
 		paths = append(paths, output+"load")

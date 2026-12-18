@@ -50,6 +50,11 @@ test, waiting until background work has caught up.
 
 ## 3. Commands
 
+A connected App may opt into [speculative execution](API.md#speculative-execution)
+for a pure decision. The first attempt may use an unverified cache prefix.
+Only the authoritative command outcome and stream version determine whether
+it commits. Ordinary calls retain their lookup order.
+
 - **Streams**: a command names its stream by type and id (e.g. `cart-42`).
   A stream with no events starts at version 0 from the state type's zero
   value. Every stream maps deterministically to a logical shard

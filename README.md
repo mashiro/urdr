@@ -144,7 +144,7 @@ mise run console:build  # rebuild the embedded web console
 For separate k6, application and database hosts, see the
 [EC2 Fleet and SSM developer CLI](tools/fleet/README.md).
 See [local consistency checks](proofs/README.md) for the TLA+ models and
-[experiment notes](experiments/README.md) for the FoundationDB trials.
+[FoundationDB history](docs/FDB_HISTORY.md) for the original trials and replay instructions.
 
 `mise run load` runs [a dedicated k6 target](tests/load) on two fresh
 PostgreSQL databases on one server. The application commits SKU totals and

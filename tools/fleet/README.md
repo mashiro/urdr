@@ -49,7 +49,7 @@ urdr-load spans and metrics and six host metric groups on every host
 covering at least 90% of seconds with three seconds of edge tolerance.
 Small samples and short runs can fail these checks. Preserve nodes.json,
 cart.json, plan.json, the closed otelop-0/otelop.duckdb and telemetry.json.
-The [FoundationDB ascent](../../experiments/foundationdbcart/CAPACITY_FLEET.md)
+The [FoundationDB ascent](CAPACITY_FLEET.md)
 has separate build, launch and audit instructions.
 
 ## Preparation

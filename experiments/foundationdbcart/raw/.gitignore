@@ -1,3 +1,0 @@
-# Keep local measurements out of Git.
-*
-!.gitignore

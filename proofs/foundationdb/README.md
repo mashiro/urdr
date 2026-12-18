@@ -2,15 +2,11 @@
 
 [Domain](Domain.tla) · [Cells](Cells.tla) · [Stamps](Stamps.tla) · [Results](../results.md) · [Model runner](../README.md)
 
-The reference is the successful December 18 pair in
-[HYBRID_FLEET.md](../../experiments/foundationdbcart/HYBRID_FLEET.md) at
-19afdb4. Its raw/hybrid-fleet.patch selected the joined AddItem service,
-binary snapshots, local proposals, packets and two independent databases.
-The patch also changed cloud placement, instrumentation and load generation.
-None is needed to compile [internal/fdbcell](../../internal/fdbcell).
-The [public adapter](../../docs/FOUNDATIONDB.md) binds a set of stream types
-and an initial shard count per domain. Both cart and task tests use urdr.ConnectClient. Only the
-cart test enables speculative execution through ProposeCell.
+The [public client](../../docs/FOUNDATIONDB.md) binds a set of stream
+types and an initial shard count per domain. The [historical pair](../../docs/FDB_HISTORY.md)
+motivated the local commit and replay tests. TestCellClient uses
+ExecuteSpeculative. TestNativeCapacity runs the Fleet cart binding with
+two HTTP endpoints, SQL receipts, a real subscriber and final ACK checks.
 
 ## Run against native storage
 
@@ -21,10 +17,13 @@ the modules in go.sum. Set LOAD_LOCK to the existing shared host lock.
     export OUT=$(mktemp -d)
     go run ./tools/fleet/lock sh proofs/foundationdb/native.sh
 
-Pass env GOFLAGS=-race before sh to enable Go race instrumentation.
-The runner builds three test binaries offline, verifies that the gateway
+To run all native tests with the race detector and standard pointer checks, use
+
+    go run ./tools/fleet/lock env GOFLAGS=-race sh proofs/foundationdb/native.sh
+
+The runner builds four test binaries offline, verifies that the gateway
 and core have no pgx dependency and runs two single-process FDB databases
-on loopback. Only the history replica uses pgx. PostgreSQL is reached over
+on loopback. The history replica and Fleet test driver use pgx. PostgreSQL is reached over
 a private socket. Docker removes the services and socket volume on exit.
 The native run is separate from the portable model runner.
 
@@ -75,7 +74,7 @@ regression is a finding on this cart path.
 
 ## Local checks on the integrated path
 
-All twelve native tests passed with Go race instrumentation. TestTasks forces a stale head and a lost reply through the public task binding. TestAuditRenewal advances the clock past expiry before Pull and Passed. In a disposable
+The original twelve native tests passed with Go race instrumentation before the Fleet placement check was added. TestTasks forces a stale head and a lost reply through the public task binding. TestAuditRenewal advances the clock past expiry before Pull and Passed. In a disposable
 copy, bypassing the layout mismatch check made TestCells fail with
 `source rebound`. Resetting the base and final ordinal per packet member
 made TestPacket report 1 and 2 instead of 1 and 4 for a shared stamp.

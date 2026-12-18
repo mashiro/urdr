@@ -95,6 +95,14 @@ failure can persist a halt while commands still commit. Stop writers,
 investigate and recover a consistent copy before restarting. Never clear a
 halt to bypass verification.
 
+## Connected commands
+
+The [Fleet cart service](../tools/fleet/capacity/main.go) runs a generated
+command beside the client. It opts into [speculative execution](API.md#speculative-execution)
+and uses a binary snapshot for its own cache. Other Apps keep the default
+lookup unless they choose the same option. The [historical comparisons](FDB_HISTORY.md)
+use different workloads and layouts.
+
 ## Ownership and recovery
 
 Reserve the database keyspace for the adapter. Assign every independent

@@ -45,14 +45,14 @@ func TestCellClient(t *testing.T) {
 		probe := &clientProbe{ClusterClient: g}
 		stream := urdr.NewStream[loadcart.State, *load.CartEvent](urdr.ConnectClient(probe), "cart")
 		stream.SnapshotEvery(1, "load-cart-binary-v1")
-		stream.SnapshotWith(encodeCart, decodeCart)
+		stream.SnapshotWith(loadcart.Encode, loadcart.Decode)
 		return probe, load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)
 	}
 	a, one := open()
 	b, two := open()
 	add := func(cmd *urdr.Command[loadcart.State, *load.AddItemRequest], id string, want uint64) string {
 		t.Helper()
-		out, e := cmd.Execute(urdr.ProposeCell(t.Context(), cmd), load.AddItemRequest_builder{CartId: "cart", CommandId: id, Sku: "tea", Quantity: 2}.Build())
+		out, e := cmd.ExecuteSpeculative(t.Context(), load.AddItemRequest_builder{CartId: "cart", CommandId: id, Sku: "tea", Quantity: 2}.Build())
 		if e != nil || out.Version != want || out.Token == "" || uint64(out.State.Lines["tea"]) != 2*want {
 			t.Fatal(out, e)
 		}

@@ -203,9 +203,14 @@ func (g *gateway) stampedPage(tx fdb.ReadTransaction, j int, after string, n int
 	}
 	// A page can interleave streams. Check every version and stamp
 	// against one directory window per stream at the same read version.
+	// Issue all independent head reads before waiting on any one stream.
+	heads := make(map[store.StreamRef]fdb.FutureByteSlice, len(byStream))
+	for ref := range byStream {
+		heads[ref] = tx.Get(g.streamKey("head", ref))
+	}
 	for ref, group := range byStream {
 		after := group[0].GetVersion() - 1
-		stamps, err := g.positions(tx, ref, after, len(group), tx.Get(g.streamKey("head", ref)).MustGet())
+		stamps, err := g.positions(tx, ref, after, len(group), heads[ref].MustGet())
 		if err != nil {
 			return nil, err
 		}

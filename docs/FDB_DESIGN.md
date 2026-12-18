@@ -1,9 +1,12 @@
 # urdr on one logical FoundationDB cluster
 
+Historical design notes. For the current layout and supported operations,
+see [FoundationDB](FOUNDATIONDB.md).
+
 Design proposal against `94be2d5`. PostgreSQL remains the built-in store.
 Start with the independent server protocol and preserve dense shard positions.
 Evaluate sparse positions separately. See the subsequent
-[storage comparison](../experiments/fdbpositions/OWNED.md) and
+[storage comparison](https://github.com/mashiro/urdr/blob/7452ca518cced4dba8b722252f0e8945cb459bfa/experiments/fdbpositions/OWNED.md) and
 [proposed delivery trust boundaries](FDB_DELIVERY.md). The latter
 requires a separate decision about delayed detection of missing rows.
 
@@ -29,7 +32,7 @@ The cell shares capacity and failure risk across all its Apps.
 | --- | --- |
 | [README](../README.md), [SPEC](SPEC.md), [API](API.md), [Store](../store/store.go), [positions](../store/token.go) | Local Append allocates consecutive sequences from 1 per shard, default 64. Stream version and shard sequence differ. EventKey, cursor vectors, exact lag and progress use the latter. |
 | [Cluster server](CLUSTER_SERVER.md), [decisions](../cluster/service.go), [delivery](../cluster/delivery.go) | Today the server resolves a fenced owner, calls Append or Reject and uses PostgreSQL Directory grants per subscriber, source and shard with database time. Keep pinned reads, replay and range grants. The remote API covers one stream type and single-stream commands including empty success. Local NewCommand2, Unique and inline callbacks are outside that API. |
-| [Trial service](../experiments/foundationdbcart/_trial/service.go), [App patch](../experiments/foundationdbcart/command.patch), [SQL](../experiments/foundationdbcart/_trial/main.go) | The trial accepts one event or rejection. It writes h/e/o and one L + ten-byte stamp key per success. It encodes the stamp as source and stream version as seq. Pull reads up to 512 after one progress key. Ack takes a maximum using the last stamp as grant ID. Two consumers can advance each other's progress, and there is no proof of an unbroken acknowledged prefix. Keep combined lookup with first history page, serial paging and synchronous commit as experimental controls. |
+| [Trial service](https://github.com/mashiro/urdr/blob/7452ca518cced4dba8b722252f0e8945cb459bfa/experiments/foundationdbcart/_trial/service.go), [App patch](https://github.com/mashiro/urdr/blob/7452ca518cced4dba8b722252f0e8945cb459bfa/experiments/foundationdbcart/command.patch), [SQL](https://github.com/mashiro/urdr/blob/7452ca518cced4dba8b722252f0e8945cb459bfa/experiments/foundationdbcart/_trial/main.go) | The trial accepts one event or rejection. It writes h/e/o and one L + ten-byte stamp key per success. It encodes the stamp as source and stream version as seq. Pull reads up to 512 after one progress key. Ack takes a maximum using the last stamp as grant ID. Two consumers can advance each other's progress, and there is no proof of an unbroken acknowledged prefix. Keep combined lookup with first history page, serial paging and synchronous commit as experimental controls. |
 
 ## Layout A — keep the contract
 
@@ -290,7 +293,7 @@ Never silently interpret a missing record as acknowledged.
    Require one writer authority and reconciled recovery within budget.
    No HA claim beyond the tested topology.
 
-These controls follow [LOCAL_FINDINGS](../experiments/foundationdbcart/LOCAL_FINDINGS.md).
+These controls follow [LOCAL_FINDINGS](https://github.com/mashiro/urdr/blob/7452ca518cced4dba8b722252f0e8945cb459bfa/experiments/foundationdbcart/LOCAL_FINDINGS.md).
 The local 200 adds/s split increased read cost in both orders. Earlier
 paired gains bundled several changes. Log push covered 38–52% of pending
 time in the local timing study with shared resources. Recruitment did

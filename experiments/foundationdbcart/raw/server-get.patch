@@ -1,6 +1,0 @@
---- a/_dense/stamped.go
-+++ b/_dense/stamped.go
-@@ -149,0 +150,3 @@
-+				if e := tx.Options().SetServerRequestTracing(); e != nil {
-+					return nil, e
-+				}

@@ -296,6 +296,21 @@ PostgreSQL transaction before commit (for application writes that must
 commit atomically with the command). Use `postgres.Tx(tx)` if native
 `pgx.Tx` features are needed.
 
+### Speculative execution
+
+`cmd.ExecuteSpeculative(ctx, req)` can save a lookup for an identified
+single-stream command on a connected App. Use it only when the decision
+is pure, accepts a possibly empty or stale state, and can be discarded
+even for a duplicate. Authorization still runs. The server checks the
+command identity, payload and expected stream version before appending.
+A conflict triggers a lookup and a fresh fold. A replay returns the
+recorded result. Keep side effects in observers.
+
+Use a stable command ID. Without a request hash or state cache, with an
+input loader or expected-version accessor, or on a local App, this follows
+`Execute`. Generated bindings and normal RPC calls continue to use
+`Execute` by default.
+
 ### Validating requests
 
 `app.Serve` and `app.Handler` validate every RPC request against its
@@ -925,8 +940,8 @@ must support concurrent calls. Each loop finishes one batch and waits for
 its Ack before pulling again. The server assigns available shards.
 Different shards can finish in either order.
 
-Use the complete `Delivery.Position` for receipt keys. The experimental
-[commit-ordered Gateway](../experiments/foundationdbcart/STAMPED.md)
+Use the complete `Delivery.Position` for receipt keys. The
+[FoundationDB client](FOUNDATIONDB.md)
 returns a scoped opaque position. Its `Envelope.Key().IsZero()` is true
 because it has no numeric sequence. Stream versions still start at one.
 
