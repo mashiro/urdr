@@ -5,6 +5,7 @@ package fdbcell
 import (
 	"context"
 	"encoding/binary"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
@@ -20,16 +21,19 @@ func (g *gateway) commitStampedGroup(jobs []*job) groupResults {
 		headData, prior []byte
 	}
 	firstAttempt, hinted := true, false
+	var t timing
 	var confirmed []uint64
 	var future fdb.FutureKey
 	last := make([]uint16, len(jobs))
 	stage := func(tx fdb.Transaction) (*groupResults, error) {
+		t.begin()
 		future = nil
 		hinted = false
 		if firstAttempt && g.hint != nil {
 			if v := g.hint.version(g.now()); v > 0 {
 				tx.SetReadVersion(v)
 				hinted = true
+				t.hinted = true
 				g.hint.used.Add(1)
 			}
 			firstAttempt = false
@@ -43,6 +47,7 @@ func (g *gateway) commitStampedGroup(jobs []*job) groupResults {
 			h, k := g.streamKey("head", ref), g.streamKey("outcome", ref, x.r.GetCommandId())
 			reads[i] = read{head: h, key: k, h: tx.Get(h)}
 		}
+		t.issued = time.Now()
 		for i, x := range jobs {
 			a := &reads[i]
 			a.headData = a.h.MustGet()
@@ -61,6 +66,7 @@ func (g *gateway) commitStampedGroup(jobs []*job) groupResults {
 			}
 			reads[i].prior = a.o.MustGet()
 		}
+		t.read = time.Now()
 		var next uint16
 		answers := make(groupResults, len(jobs))
 		for i, x := range jobs {
@@ -84,6 +90,7 @@ func (g *gateway) commitStampedGroup(jobs []*job) groupResults {
 		if next > 0 {
 			future = tx.GetVersionstamp()
 		}
+		t.staged = time.Now()
 		return &answers, nil
 	}
 	results, err := run(context.Background(), g.db.Transact, stage)
@@ -93,6 +100,11 @@ func (g *gateway) commitStampedGroup(jobs []*job) groupResults {
 	if hinted && connect.CodeOf(err) == connect.CodeAborted {
 		results, err = run(context.Background(), g.db.Transact, stage)
 	}
+	t.returned = time.Now()
+	// The members that follow a failed group commit one by one. The
+	// packet keeps the timing of the shared attempt and says it split.
+	t.split = err != nil && connect.CodeOf(err) != connect.CodeUnavailable
+	t.keep(jobs[0].ctx, timing.commit)
 	if err == nil && g.index != nil {
 		for i, res := range *results {
 			if res.err == nil && !res.out.GetReplayed() {
@@ -127,7 +139,7 @@ func (g *gateway) commitStampedGroup(jobs []*job) groupResults {
 		if connect.CodeOf(err) == connect.CodeUnavailable {
 			answers[i].err = err
 		} else {
-			answers[i].out, answers[i].err = g.commitStamped(x.ctx, x.r)
+			answers[i].out, answers[i].err = g.commitStamped(withTiming(x.ctx, nil), x.r)
 		}
 	}
 	return answers

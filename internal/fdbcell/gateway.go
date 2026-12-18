@@ -205,18 +205,25 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 		return nil, invalid()
 	}
 
+	var t timing
+	defer func() { t.keep(ctx, timing.lookup) }()
 	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.LookupDecisionResponse, error) {
+		t.begin()
 		ref := streamRef(r)
 		prior := tx.Get(g.streamKey("outcome", ref, r.GetCommandId()))
 		var head fdb.FutureByteSlice
 		if r.HasHistoryAfterVersion() {
 			head = tx.Get(g.streamKey("head", ref))
 		}
-		out, err := g.outcome(g.shard(ref), prior.MustGet(), r.GetCommand(), r.GetPayload())
+		t.issued = time.Now()
+		data := prior.MustGet()
+		t.read = time.Now()
+		out, err := g.outcome(g.shard(ref), data, r.GetCommand(), r.GetPayload())
 		if err != nil || out != nil || head == nil {
 			return v.LookupDecisionResponse_builder{Outcome: out}.Build(), err
 		}
 		raw := head.MustGet()
+		t.staged = time.Now()
 		n, err := g.headNumber(raw)
 		if err != nil {
 			return nil, err

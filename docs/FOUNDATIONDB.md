@@ -105,6 +105,23 @@ failure can persist a halt while commands still commit. Stop writers,
 investigate and recover a consistent copy before restarting. Never clear a
 halt to bypass verification.
 
+## Where a decision spends its time
+
+When the caller's span is recording, a lookup and a commit add where
+their storage transaction spent its time, in microseconds. A commit
+adds `urdr.fdb.tx.attempts`, `urdr.fdb.tx.issue_us` (sending the reads),
+`urdr.fdb.tx.read_us` (waiting for them), `urdr.fdb.tx.stage_us` (staging
+the writes) and `urdr.fdb.tx.commit_us` (waiting for the commit). A
+retried transaction reports its last attempt. `urdr.fdb.tx.hinted` marks
+a reused read version. Through the co-located client the span also has
+`urdr.fdb.packet` (decisions sharing the transaction), `urdr.fdb.queue_us`
+(waiting for the packet to leave) and `urdr.fdb.dispatch_us`. A packet
+whose members committed separately has no transaction steps, and
+`urdr.fdb.tx.split` marks a shared attempt that fell back to them. A
+lookup adds `urdr.fdb.lookup.attempts`, `issue_us`, `outcome_us` and
+`head_us` under the same prefix. Nothing is measured for the caller
+without a recording span.
+
 ## Connected commands
 
 The [Fleet cart service](../tools/fleet/capacity/main.go) runs a generated
