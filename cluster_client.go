@@ -19,11 +19,30 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// ClusterClient serves one stream type through the cluster protocol.
+// Implementations must support concurrent calls and check storage readiness.
+type ClusterClient interface {
+	urdrv1connect.ClusterServiceClient
+	StreamType() string
+	Check(context.Context) error
+}
+
+// ConnectClient attaches typed handlers to an in-process cluster client.
+// The caller owns the client. The same feature limits as Connect apply.
+func ConnectClient(client ClusterClient, opts ...Option) *App {
+	typ := client.StreamType()
+	if typ == "" {
+		panic("urdr: empty cluster stream type")
+	}
+	return newApp(nil, nil, append(opts, func(a *App) {
+		a.remote = &remoteClient{ClusterServiceClient: client, typ: typ, check: client.Check}
+	})...)
+}
+
 type remoteClient struct {
 	urdrv1connect.ClusterServiceClient
-	typ      string
-	client   *http.Client
-	endpoint string
+	typ   string
+	check func(context.Context) error
 }
 
 // proposalRef limits a speculative fold to the initial CAS for one stream.
@@ -45,8 +64,10 @@ func Connect(endpoint string, client *http.Client, opts ...Option) *App {
 		client = http.DefaultClient
 	}
 	rpc := urdrv1connect.NewClusterServiceClient(connect.NewClient(connecthttp.NewTransport(client, endpoint)))
+	endpoint = strings.TrimRight(endpoint, "/")
+	check := func(ctx context.Context) error { return checkEndpoint(ctx, client, endpoint) }
 	return newApp(nil, nil, append(opts, func(a *App) {
-		a.remote = &remoteClient{ClusterServiceClient: rpc, client: client, endpoint: strings.TrimRight(endpoint, "/")}
+		a.remote = &remoteClient{ClusterServiceClient: rpc, check: check}
 	})...)
 }
 
@@ -378,12 +399,12 @@ func (r *Reactor) pull(ctx context.Context) error {
 	return err
 }
 
-func (c *remoteClient) check(ctx context.Context) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint+"/readyz", nil)
+func checkEndpoint(ctx context.Context, client *http.Client, endpoint string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/readyz", nil)
 	if err != nil {
 		return err
 	}
-	resp, err := c.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return connect.NewError(connect.CodeUnavailable, "storage endpoint unavailable")
 	}

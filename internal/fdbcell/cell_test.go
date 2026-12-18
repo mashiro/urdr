@@ -14,18 +14,23 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// openCart binds a two-shard cart gateway to one durable layout-16 database.
+func openCart(path, domain, source string) (*gateway, error) {
+	return OpenStream(path, domain, source, "cart")
+}
+
 func TestCells(t *testing.T) {
-	a, err := Open("/tmp/4500.cluster", "left", "A")
+	a, err := openCart("/tmp/4500.cluster", "left", "A")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open("/tmp/4500.cluster", "left", "B"); err == nil {
+	if _, err := openCart("/tmp/4500.cluster", "left", "B"); err == nil {
 		t.Fatal("source rebound")
 	}
-	if _, err := Open("/tmp/4500.cluster", "other", "A"); err == nil {
+	if _, err := openCart("/tmp/4500.cluster", "other", "A"); err == nil {
 		t.Fatal("domain rebound")
 	}
-	b, err := Open("/tmp/4501.cluster", "right", "B")
+	b, err := openCart("/tmp/4501.cluster", "right", "B")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +40,7 @@ func TestCells(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	peer, err := Open("/tmp/4500.cluster", "left", "A")
+	peer, err := openCart("/tmp/4500.cluster", "left", "A")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +70,7 @@ func decision(id, key string, expected uint64, n int) *v.CommitDecisionRequest {
 
 func TestPacket(t *testing.T) {
 	ctx := t.Context()
-	g, e := Open("/tmp/4500.cluster", "packet", "packet")
+	g, e := openCart("/tmp/4500.cluster", "packet", "packet")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -79,7 +84,7 @@ func TestPacket(t *testing.T) {
 	if ea != nil || eb != nil || sa.TransactionVersion != sb.TransactionVersion || sa.UserVersion != 1 || sb.UserVersion != 4 {
 		t.Fatal(sa, sb, ea, eb)
 	}
-	peer, e := Open("/tmp/4500.cluster", "packet", "packet")
+	peer, e := openCart("/tmp/4500.cluster", "packet", "packet")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -103,7 +108,7 @@ func TestRecovery(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now()
 	reopen := func() *gateway {
-		g, e := Open("/tmp/4501.cluster", "delivery", "delivery")
+		g, e := openCart("/tmp/4501.cluster", "delivery", "delivery")
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -127,7 +132,7 @@ func TestRecovery(t *testing.T) {
 	if _, e = g.CommitDecision(ctx, decision("cart", "next", 256, 1)); e != nil {
 		t.Fatal(e)
 	}
-	if e = g.Audit(); e != nil {
+	if e = g.Audit(ctx); e != nil {
 		t.Fatal(e)
 	}
 	req := v.PullRequest_builder{Subscriber: "copy"}.Build()
@@ -190,7 +195,7 @@ func TestRecovery(t *testing.T) {
 // TestIndependentBindings shows the limit of database-local ownership.
 func TestIndependentBindings(t *testing.T) {
 	for _, path := range []string{"/tmp/4500.cluster", "/tmp/4501.cluster"} {
-		g, err := Open(path, "duplicated", "duplicated")
+		g, err := openCart(path, "duplicated", "duplicated")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -201,7 +206,7 @@ func TestIndependentBindings(t *testing.T) {
 }
 
 func TestConcurrentReplay(t *testing.T) {
-	g, e := Open("/tmp/4500.cluster", "replay", "replay")
+	g, e := openCart("/tmp/4500.cluster", "replay", "replay")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -254,7 +259,7 @@ func TestSourceScope(t *testing.T) {
 	var first *v.PullResponse
 	for i, path := range []string{"/tmp/4500.cluster", "/tmp/4501.cluster"} {
 		name := "shop" + strconv.Itoa(i)
-		g, e := Open(path, name, name)
+		g, e := openCart(path, name, name)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -266,7 +271,7 @@ func TestSourceScope(t *testing.T) {
 		if _, e = g.CommitDecision(ctx, decision("same", "same", 0, 1)); e != nil {
 			t.Fatal(e)
 		}
-		if e = g.Audit(); e != nil {
+		if e = g.Audit(ctx); e != nil {
 			t.Fatal(e)
 		}
 		p, e := g.Pull(ctx, v.PullRequest_builder{Subscriber: "copy"}.Build())
@@ -292,5 +297,36 @@ func TestSourceScope(t *testing.T) {
 		if rows := r.Read(ctx, "same", 0, 1); !proto.Equal(rows[1], p.GetRecords()[0]) {
 			t.Fatal(rows)
 		}
+	}
+}
+
+func TestAuditRenewal(t *testing.T) {
+	ctx := t.Context()
+	g, err := OpenStream("/tmp/4500.cluster", "renew", "renew", "order")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	g.now = func() time.Time { return now }
+	c := g.Client()
+	out, err := c.CommitDecision(ctx, decision("order", "write", 0, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := v.PassedRequest_builder{Subscriber: "reader", Token: out.GetToken()}.Build()
+	if passed, err := c.Passed(ctx, req); err != nil || passed.GetPassed() {
+		t.Fatal(passed, err)
+	}
+	now = now.Add(auditLifetime + time.Second)
+	page, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "reader"}.Build())
+	if err != nil || len(page.GetRecords()) != 1 {
+		t.Fatal(page, err)
+	}
+	if _, err = c.Ack(ctx, v.AckRequest_builder{Subscriber: "reader", GrantId: page.GetGrantId()}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(auditLifetime + time.Second)
+	if passed, err := c.Passed(ctx, req); err != nil || !passed.GetPassed() {
+		t.Fatal(passed, err)
 	}
 }

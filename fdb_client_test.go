@@ -9,26 +9,26 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/mashiro/urdr"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
-	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
-	"github.com/mashiro/urdr/internal/fdbcell"
+
 	load "github.com/mashiro/urdr/internal/gen/urdrtest/load/v1"
 	"github.com/mashiro/urdr/internal/loadcart"
+	"github.com/mashiro/urdr/store/foundationdb"
 )
 
 type clientProbe struct {
-	urdrv1connect.ClusterServiceClient
+	urdr.ClusterClient
 	commits, lookups int
 	lose             bool
 }
 
 func (c *clientProbe) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest) (*v.LookupDecisionResponse, error) {
 	c.lookups++
-	return c.ClusterServiceClient.LookupDecision(ctx, r)
+	return c.ClusterClient.LookupDecision(ctx, r)
 }
 
 func (c *clientProbe) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
 	c.commits++
-	out, err := c.ClusterServiceClient.CommitDecision(ctx, r)
+	out, err := c.ClusterClient.CommitDecision(ctx, r)
 	if err == nil && c.lose {
 		c.lose = false
 		return nil, connect.NewError(connect.CodeUnavailable, "reply lost")
@@ -38,12 +38,12 @@ func (c *clientProbe) CommitDecision(ctx context.Context, r *v.CommitDecisionReq
 
 func TestCellClient(t *testing.T) {
 	open := func() (*clientProbe, *urdr.Command[loadcart.State, *load.AddItemRequest]) {
-		g, e := fdbcell.Open("/tmp/4500.cluster", "client", "client")
+		g, e := foundationdb.Open("/tmp/4500.cluster", "client", "client", "cart")
 		if e != nil {
 			t.Fatal(e)
 		}
-		probe := &clientProbe{ClusterServiceClient: g.Client()}
-		stream := urdr.NewStream[loadcart.State, *load.CartEvent](urdr.ConnectCell(probe), "cart")
+		probe := &clientProbe{ClusterClient: g}
+		stream := urdr.NewStream[loadcart.State, *load.CartEvent](urdr.ConnectClient(probe), "cart")
 		stream.SnapshotEvery(1, "load-cart-binary-v1")
 		stream.SnapshotWith(encodeCart, decodeCart)
 		return probe, load.NewLoadServiceAddItemCommand(stream, loadcart.State.Add)

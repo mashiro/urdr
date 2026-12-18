@@ -37,14 +37,15 @@ type gateway struct {
 	turns               sync.Map
 }
 
-// Open binds a two-shard cart gateway to one durable layout-16 database.
-func Open(path, domain, source string) (*gateway, error) {
-	const typ = "cart"
+// OpenStream binds a fixed two-shard layout to a single stream type.
+func OpenStream(path, domain, source, typ string) (*gateway, error) {
 	const shards = 2
-	if !valid(domain) || !valid(source) {
+	if !valid(typ) || !valid(domain) || !valid(source) {
 		return nil, errors.New("invalid layout")
 	}
-	fdb.MustAPIVersion(740)
+	if err := fdb.APIVersion(740); err != nil {
+		return nil, err
+	}
 	db, err := fdb.OpenDatabase(path)
 	if err != nil {
 		return nil, err
@@ -55,10 +56,7 @@ func Open(path, domain, source string) (*gateway, error) {
 	if err = db.Options().SetTransactionRetryLimit(20); err != nil {
 		return nil, err
 	}
-	layout := fdb.Key(tuple.Tuple{"dense", "layout", domain}.Pack())
-	owner := fdb.Key(tuple.Tuple{"dense", "source", source}.Pack())
-
-	config := tuple.Tuple{16, typ, source, shards}.Pack()
+	layout, owner, config := binding(domain, source, typ, shards)
 	_, err = db.Transact(func(tx fdb.Transaction) (any, error) {
 		a, b := tx.Get(layout), tx.Get(owner)
 		old, bound := a.MustGet(), b.MustGet()
@@ -247,4 +245,24 @@ func (g *gateway) CompactPosition(rec *v.ClusterRecord) ([]byte, error) {
 		return nil, err
 	}
 	return append([]byte{byte(j)}, s.Bytes()...), nil
+}
+
+func binding(domain, source, typ string, shards int) (fdb.Key, fdb.Key, []byte) {
+	return tuple.Tuple{"dense", "layout", domain}.Pack(), tuple.Tuple{"dense", "source", source}.Pack(), tuple.Tuple{16, typ, source, shards}.Pack()
+}
+
+// StreamType returns the type bound to the domain.
+func (g *gateway) StreamType() string { return g.typ }
+
+// Check verifies that storage still has the expected layout and source.
+func (g *gateway) Check(ctx context.Context) error {
+	_, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*struct{}, error) {
+		layoutKey, ownerKey, config := binding(g.domain, g.source, g.typ, g.shards)
+		layout, owner := tx.Get(layoutKey), tx.Get(ownerKey)
+		if !bytes.Equal(layout.MustGet(), config) || string(owner.MustGet()) != g.domain {
+			return nil, gap()
+		}
+		return &struct{}{}, nil
+	})
+	return err
 }

@@ -1,4 +1,4 @@
-# Two fixed cart cells
+# Two fixed cells
 
 [Cells](Cells.tla) · [Stamps](Stamps.tla) · [Results](../results.md) · [Model runner](../README.md)
 
@@ -8,11 +8,9 @@ The reference is the successful December 18 pair in
 binary snapshots, local proposals, packets and two independent databases.
 The patch also changed cloud placement, instrumentation and load generation.
 None is needed to compile [internal/fdbcell](../../internal/fdbcell).
-The internal gateway implements the six ClusterService calls for one
-cart type. It does not implement store.Store, timers or a public adapter.
-Normal builds omit the tagged package. ConnectCell and ProposeCell are
-test bindings. Exposing an in-process transport and allowing speculative
-execution of application code would require an API decision.
+The [public adapter](../../docs/FOUNDATIONDB.md) binds one stream type
+per domain. Both cart and task tests use urdr.ConnectClient. Only the
+cart test enables speculative execution through ProposeCell.
 
 ## Run against native storage
 
@@ -24,7 +22,7 @@ the modules in go.sum. Set LOAD_LOCK to the existing shared host lock.
     go run ./tools/fleet/lock sh proofs/foundationdb/native.sh
 
 Pass env GOFLAGS=-race before sh to enable Go race instrumentation.
-The runner builds both test binaries offline, verifies that the gateway
+The runner builds three test binaries offline, verifies that the gateway
 and core have no pgx dependency and runs two single-process FDB databases
 on loopback. Only the history replica uses pgx. PostgreSQL is reached over
 a private socket. Docker removes the services and socket volume on exit.
@@ -34,7 +32,7 @@ The native run is separate from the portable model runner.
 
 | Safety check | Go path and witness |
 | --- | --- |
-| Cells.Bind and Pinned | Open atomically binds domain, layout 16, cart, source and two shards to one database. TestCells rejects both directions of reassignment. |
+| Cells.Bind and Pinned | OpenStream atomically binds domain, layout 16, stream type, source and two shards to one database. TestCells rejects both directions of reassignment. |
 | Decisions.Read, Commit and Resolve | TestCellClient runs the generated command with loadcart.State.Add and binary snapshots. executeRemote proposes a cached prefix once, refreshes on conflict, and recovers the original version and token after a dropped successful reply. TestCells races two writers at one expected version. TestConcurrentReplay sends eight identical commands and checks one fresh result, then reads across two sealed blocks. |
 | Stamps.Read, Conflict and Commit | Client admits up to eight requests in 250 microseconds. commitPacket groups distinct streams within the byte and 256-event limits. commitStampedGroup reads heads with conflicts, checks the complete decision prefix and recalculates ordinals on retry. TestPacket checks a shared ten-byte stamp, final ordinals 1 and 4, independent fallback, replay and payload mismatch. |
 | Stamps.Consume and Resume | stampedPage resumes after the full stamp and ordinal. Audit checks the directory and shard cut. TestRecovery verifies all 256 rows on redelivery, then version 257 through ACK and advance. |
@@ -69,7 +67,7 @@ regression is a finding on this cart path.
 
 ## Local checks on the integrated path
 
-All seven native tests passed with Go race instrumentation. In a disposable
+All nine native tests passed with Go race instrumentation. TestTasks forces a stale head and a lost reply through the public task binding. TestAuditRenewal advances the clock past expiry before Pull and Passed. In a disposable
 copy, bypassing the layout mismatch check made TestCells fail with
 `source rebound`. Resetting the base and final ordinal per packet member
 made TestPacket report 1 and 2 instead of 1 and 4 for a shared stamp.

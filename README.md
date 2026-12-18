@@ -12,6 +12,10 @@ subscriptions over Connect, and telemetry.
 > application gets urdr's own protos (`urdr/v1/options.proto` and the rest)
 > from `urdr proto`, without the Buf Schema Registry (docs/API.md §3).
 
+For single-stream Apps, the optional [FoundationDB client](docs/FOUNDATIONDB.md)
+supports commands, state reads and observers through the cluster protocol.
+It requires the `fdb` build tag. PostgreSQL remains the full-featured store.
+
 ## What it does
 
 - **Commands over Connect** (connect-go v2): a command loads its stream's

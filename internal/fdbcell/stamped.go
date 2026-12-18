@@ -246,20 +246,18 @@ func (g *gateway) audited(tx fdb.ReadTransaction) error {
 	return nil
 }
 
-// auditLog fixes an upper key and total at one read version per shard.
-// Appends after that cut cannot move the earlier positions.
 // Audit verifies both shard prefixes and renews delivery eligibility.
-func (g *gateway) Audit() error {
+func (g *gateway) Audit(ctx context.Context) error {
 	start := g.now()
 	for j := range g.shards {
-		if err := g.auditShard(j); err != nil {
+		if err := g.auditShard(ctx, j); err != nil {
 			return err
 		}
 	}
 	return g.publishAudit(start)
 }
 
-func (g *gateway) auditShard(j int) error {
+func (g *gateway) auditShard(ctx context.Context, j int) error {
 	type cut struct {
 		n    uint64
 		last string
@@ -289,6 +287,9 @@ func (g *gateway) auditShard(j int) error {
 	after := ""
 	left := c.n
 	for left > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		n := int(min(left, 256))
 		page, e := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) { return g.stampedPage(tx, j, after, n, true) })
 		if e != nil {

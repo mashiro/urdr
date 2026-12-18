@@ -6,8 +6,8 @@ and its operators do. [SPEC.md](SPEC.md) says what urdr guarantees and
 [API.md](API.md) how an application uses it; this document follows those
 guarantees through failures on PostgreSQL.
 
-For the experimental FoundationDB layout, see the
-[stamped log audit and recovery procedure](../experiments/foundationdbcart/STAMPED.md#operation).
+For the optional FoundationDB client, follow the
+[ownership, audit and recovery guide](FOUNDATIONDB.md).
 A failed audit blocks delivery even when command writes continue.
 
 ## 1. A process stopping
