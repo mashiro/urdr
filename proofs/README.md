@@ -6,14 +6,14 @@
 | Expected versions, command identity and lost responses | [Decisions](commands/README.md) |
 | Ownership transfer, interruption and history | [Handoff](handoff/README.md) |
 | Delivery, grants, acknowledgement, shard order and restart | [Grants, Cursor and Checkpoint](subscriber/README.md) |
-| Transaction stamps, grouped writes and resume | [Stamps](foundationdb/README.md) |
+| Two fixed cells, transaction stamps, SQL replay and native tests | [Cells and Stamps](foundationdb/README.md) |
 
 [Recorded model results](results.md) and [PostgreSQL regression tests](integration/README.md)
 describe the cache and shard fixes. These are bounded safety checks. Stuttering
 is allowed. Neither eventual progress nor native database isolation follows
 from a successful model run.
 
-## Run all models and Go comparisons
+## Run all models and portable Go comparisons
 
 Use a POSIX shell with tar, shasum, Java 21 and Go 1.27.5. Run from the
 repository root. Install Go using the repository's mise configuration or
@@ -31,10 +31,10 @@ copies inputs into a fresh temporary directory, disables Go downloads and
 runs the Go overlays, extracted helpers and TLC with one worker. Logs stay
 under the printed path. The [case list](integration/cases) requires every
 configuration to run and specifies the expected invariant for each negative
-control. The 27 configurations comprise 12 ordinary checks and 15 expected
+control. The 30 configurations comprise 13 ordinary checks and 17 expected
 violations, including the two previous regressions. All Go tests must pass.
 
-The manifest pins the reviewed source revision, including the FDB experiment.
+The manifest pins the reviewed source revision, including the tagged FDB gateway.
 If local edits differ, reproduce the committed tree without touching the
 checkout. With TLA_JAR and the tool paths already exported, run the following
 from the root of this commit.

@@ -1,37 +1,75 @@
-# FoundationDB transaction stamps and replay
+# Two fixed cells
 
-[Stamps](Stamps.tla) · [Results](../results.md) · [Run](../README.md)
+[Cells](Cells.tla) · [Stamps](Stamps.tla) · [Results](../results.md) · [Model runner](../README.md)
 
-The pinned experiment under experiments/foundationdbcart/_dense
-dispatches from gateway.go:547 to queued or direct writes. In
-stamped.go:139-204, commitStamped reads the head and checks the outcome
-unless a missing head rules out a prior decision. stageStamped at 455
-checks expected version and stages the outcome, records, counter and
-head in the same transaction. Empty decisions consume no ordinal.
-stamped_group.go:33-145 repeats conflict reads and computes ordinals
-across the group on each transaction attempt. The committed ten-byte
-stamp plus two-byte ordinal orders events. stampedPage at 206 resumes
-after the complete key.
+The reference is the successful December 18 pair in
+[HYBRID_FLEET.md](../../experiments/foundationdbcart/HYBRID_FLEET.md) at
+19afdb4. Its raw/hybrid-fleet.patch selected the joined AddItem service,
+binary snapshots, local proposals, packets and two independent databases.
+The patch also changed cloud placement, instrumentation and load generation.
+None is needed to compile [internal/fdbcell](../../internal/fdbcell).
+The [public adapter](../../docs/FOUNDATIONDB.md) binds one stream type
+per domain. Both cart and task tests use urdr.ConnectClient. Only the
+cart test enables speculative execution through ProposeCell.
 
-Stamps-single checks competing attempts on one stream. It also applies
-to the earlier local experiment that inlined staging into commitStamped.
-That variant removed hybrid fields and stageStamped. Its grouped path
-was not verified as a build. The committed sources include stageStamped.
-No uncommitted file is needed here.
+## Run against native storage
 
-Stamps-normal has two competing groups for streams {1,2} and {2,3} on one shard,
-one command per stream, each producing zero to two events. Read captures
-previously decided keys. A conflicting change forces a new read. Commit
-skips replays, concatenates fresh events with transaction-wide ordinals
-and makes the outcomes visible together. Stamp ranks stand for ordered
-ten-byte values. Consume steps by one committed row. Resume compares
-against the complete prefix. Native conflicts, tuple encoding, audits,
-future errors, arbitrary cache races and independent group fallback are
-outside the model. stamps.sh uses unchanged functions from batch.go, stamped.go and hybrid.go, plus head_cache.go and
-decision_index.go, a two-field Versionstamp stand-in, and synthetic block bytes. It
-loads no FDB library. The Go checks include two transaction orders at the
-same database version and nonzero initial ordinals.
+Use a cached Linux image named urdr-fdb748 with Go 1.27.5, FDB 7.4.8
+server, CLI, C headers and library, a cached postgres:19.0 image and
+the modules in go.sum. Set LOAD_LOCK to the existing shared host lock.
 
-- blind omits the conflict retry and duplicates a stream's event. Atomic fails.
-- reset restarts ordinals per stream. Ordered fails.
-- stampOnly discards a sibling after the same transaction stamp. Resume fails.
+    export OUT=$(mktemp -d)
+    go run ./tools/fleet/lock sh proofs/foundationdb/native.sh
+
+Pass env GOFLAGS=-race before sh to enable Go race instrumentation.
+The runner builds three test binaries offline, verifies that the gateway
+and core have no pgx dependency and runs two single-process FDB databases
+on loopback. Only the history replica uses pgx. PostgreSQL is reached over
+a private socket. Docker removes the services and socket volume on exit.
+The native run is separate from the portable model runner.
+
+## What corresponds to the code
+
+| Safety check | Go path and witness |
+| --- | --- |
+| Cells.Bind and Pinned | OpenStream atomically binds domain, layout 16, stream type, source and two shards to one database. TestCells rejects both directions of reassignment. |
+| Decisions.Read, Commit and Resolve | TestCellClient runs the generated command with loadcart.State.Add and binary snapshots. executeRemote proposes a cached prefix once, refreshes on conflict, and recovers the original version and token after a dropped successful reply. TestCells races two writers at one expected version. TestConcurrentReplay sends eight identical commands and checks one fresh result, then reads across two sealed blocks. |
+| Stamps.Read, Conflict and Commit | Client admits up to eight requests in 250 microseconds. commitPacket groups distinct streams within the byte and 256-event limits. commitStampedGroup reads heads with conflicts, checks the complete decision prefix and recalculates ordinals on retry. TestPacket checks a shared ten-byte stamp, final ordinals 1 and 4, independent fallback, replay and payload mismatch. |
+| Stamps.Consume and Resume | stampedPage resumes after the full stamp and ordinal. Audit checks the directory and shard cut. TestRecovery verifies all 256 rows on redelivery, then version 257 through ACK and advance. |
+| Cells.Persist, Recover and Ack, Grants.Fenced | CopyAndAdvance saves before ACK. history.Replica.Save retries duplicate COPY through byte-checked upserts. TestRecovery drops the ACK, opens a fresh gateway, advances the lease clock and checks stale grants, conflicting copies and Passed. TestSourceScope rejects a foreign grant and position with equal stream IDs and separate SQL source scopes. |
+
+Cells bounds each database to two appends and one outstanding page.
+Recovery abstracts loss of volatile state followed by lease expiry. The
+model assumes distinct configured sources for active writers. Rebind
+breaks Pinned in three states. Scope allows the first cell's receipt for
+row one to advance the second cell with no local receipt. Both are
+injected faults. A separate real boundary is reproducible in
+TestIndependentBindings. Two independent databases accept the same
+domain, source and first write if configured identically. There is no
+global fence. The handoff model describes a different protocol. Live
+migration would need an external freeze, verified copy and routing cutover.
+
+Stamps-normal uses overlapping groups {1,2} and {2,3} on one shard with
+zero to two events per decision. Stamps-single competes on one stream.
+Blind omits a conflict retry, reset reuses an ordinal and stampOnly skips
+a sibling. The portable stamps.sh extracts the current functions by name
+and uses synthetic bytes and a two-field Versionstamp substitute. The
+native tests exercise actual FDB transactions separately.
+
+These are bounded safety checks. They do not demonstrate quorum recovery,
+a process or host crash, failover, eventual progress, or sustained rates.
+A hot stream still contends on its head. A failed cell has no automatic
+replacement. New cells can take new domains. A shared SQL host can delay
+copies for both cells. A successful Passed reflects an acknowledged
+position. SQL and FDB commit separately. Redelivery is possible and callers must preserve the save-before-ACK
+order. Neither the PostgreSQL cursor regression nor the cached conversion
+regression is a finding on this cart path.
+
+## Local checks on the integrated path
+
+All nine native tests passed with Go race instrumentation. TestTasks forces a stale head and a lost reply through the public task binding. TestAuditRenewal advances the clock past expiry before Pull and Passed. In a disposable
+copy, bypassing the layout mismatch check made TestCells fail with
+`source rebound`. Resetting the base and final ordinal per packet member
+made TestPacket report 1 and 2 instead of 1 and 4 for a shared stamp.
+These mutations were confined to the copy. The [portable results](../results.md)
+record TLC state counts separately.

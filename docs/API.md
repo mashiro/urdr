@@ -956,6 +956,15 @@ reactions, timers and relays require other modes. Use a new subscriber
 name to consume the log from the beginning. See the
 [operations guide](CLUSTER_SERVER.md).
 
+### In-process cluster clients
+
+`urdr.ConnectClient(client, opts...)` accepts a caller-owned `urdr.ClusterClient`.
+It embeds the generated `urdrv1connect.ClusterServiceClient` and adds
+`StreamType() string` and `Check(context.Context) error`. Registering a
+different type panics. The connected App limits above apply. See the
+[FoundationDB setup and task example](FOUNDATIONDB.md) for
+`foundationdb.Open(clusterFile, domain, source, streamType)`.
+
 ### Storage clusters
 
 The rest of this section covers direct connections.

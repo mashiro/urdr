@@ -7,6 +7,11 @@ applications easily, without having to think about the machinery.
 what makes the better CQRS implementation; where the better choice depends
 on the use case, let the application choose.**
 
+The full storage contract below describes PostgreSQL. An optional
+[FoundationDB client](FOUNDATIONDB.md) implements the single-stream
+cluster protocol with fixed ownership, per-stream compare-and-set and
+opaque, source-scoped positions. Its delivery order is per shard.
+
 ## 1. Requirements
 
 - **Easy**: an application developer writes domain logic and typed read

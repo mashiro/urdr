@@ -25,3 +25,6 @@ subscriber/Cursor-repeat pass
 subscriber/Grants-early Covered
 subscriber/Grants-late Fenced
 subscriber/Grants-normal pass
+foundationdb/Cells-normal pass
+foundationdb/Cells-scope Durable
+foundationdb/Cells-rebind Pinned

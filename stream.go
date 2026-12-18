@@ -51,6 +51,9 @@ func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, 
 		if len(app.streams) > 0 {
 			panic("urdr: remote endpoint serves one stream type")
 		}
+		if app.remote.typ != "" && app.remote.typ != typ {
+			panic("urdr: stream type does not match the cluster")
+		}
 		app.remote.typ = typ
 	}
 	app.register("registering stream type " + typ)

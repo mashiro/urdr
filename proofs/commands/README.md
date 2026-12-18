@@ -7,10 +7,12 @@ to stream plus command ID. The service checks command and payload digest
 on replay. store/postgres/events.go:318-359,395-410,503-522,565-676,696-748
 implements conditional stream creation/update, key claim, events and
 outcome in the keyed transaction. The unkeyed fast path is excluded.
-Read and Commit are separate. Commit abstracts one successful database
+Read may choose any committed prefix to cover the initial local proposal
+in [the two-cell client](../foundationdb/README.md). Allowing stale reads
+on retries overapproximates the client. Read and Commit are separate. Commit abstracts one successful database
 transaction. Conflict leaves no durable changes. Resolve models returning
 the saved version or rejecting a different payload. Lose discards the
-response only. cluster_client.go:128-151,199-245 looks up the same identity
+response only. executeRemote in cluster_client.go looks up the same identity
 and reconstructs a replay at the recorded version. command.go:184-192
 distinguishes a recorded version zero from a request for latest.
 
