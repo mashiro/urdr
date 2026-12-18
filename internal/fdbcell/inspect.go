@@ -55,10 +55,7 @@ func (g *gateway) Placement(samples []Sample) (int, map[string]map[string]int, e
 	if err != nil {
 		return 0, nil, err
 	}
-	result, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
-		if e := tx.Options().SetIncludePortInAddress(); e != nil {
-			return nil, e
-		}
+	result, err := inspectPlacement(g.clusterFile, func(tx probe) (any, error) {
 		owners := map[string]map[string]int{}
 		for _, s := range samples {
 			j := g.shard(s.Ref)
@@ -67,10 +64,10 @@ func (g *gateway) Placement(samples []Sample) (int, map[string]map[string]int, e
 				return nil, e
 			}
 			for kind, key := range map[string]fdb.Key{"head": g.streamKey("head", s.Ref), "history": g.key("log", j, stamp), "outcome": g.streamKey("outcome", s.Ref, s.CommandID)} {
-				if len(tx.Get(key).MustGet()) == 0 {
-					return nil, fmt.Errorf("missing %s for %s", kind, s.Ref.ID)
+				addresses, err := tx.addresses(key)
+				if err != nil {
+					return nil, fmt.Errorf("%s %s: %w", kind, s.Ref.ID, err)
 				}
-				addresses := tx.LocalityGetAddressesForKey(key).MustGet()
 				sort.Strings(addresses)
 				if owners[kind] == nil {
 					owners[kind] = map[string]int{}

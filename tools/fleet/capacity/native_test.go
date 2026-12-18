@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"connectrpc.com/connect/v2"
 	"github.com/mashiro/urdr/internal/fdbcell"
 	"github.com/mashiro/urdr/store"
 )
@@ -77,6 +79,29 @@ func TestNativeCapacity(t *testing.T) {
 	_, owners, err := g.Placement([]fdbcell.Sample{{Ref: store.StreamRef{Type: "cart", ID: s.id}, CommandID: "app/once", Position: s.token}})
 	if err != nil || len(owners) != 3 {
 		t.Fatal(owners, err)
+	}
+	samples := make([]fdbcell.Sample, len(slots))
+	for i, s := range slots {
+		samples[i] = fdbcell.Sample{Ref: store.StreamRef{Type: "cart", ID: s.id}, CommandID: "app/once", Position: s.token}
+	}
+	_, teams, err := g.Placement(samples)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range []string{"head", "history", "outcome"} {
+		if len(teams[family]) != 1 || teams[family]["127.0.0.1:4500"] != len(samples) {
+			t.Fatal(family, teams)
+		}
+	}
+	t.Logf("verified %v", teams)
+	samples[0].CommandID = "app/missing"
+	if _, _, err := g.Placement(samples[:1]); err == nil || !strings.Contains(err.Error(), "outcome "+slots[0].id+": missing key") {
+		t.Fatalf("expected missing outcome, got %v", err)
+	}
+	samples[0].CommandID = "app/once"
+	samples[0].Position = "invalid"
+	if _, _, err := g.Placement(samples[:1]); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("expected invalid position, got %v", err)
 	}
 	if d := auditReceipts(t, g, db, slots); d.Confirmed != 128 {
 		t.Fatal(d)

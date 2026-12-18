@@ -33,6 +33,7 @@ type gateway struct {
 	blockEntries   int
 	index          *decisionIndex
 	db             fdb.Transactor
+	clusterFile    string
 	domain, source string
 	types          []string
 	shards         int
@@ -86,7 +87,7 @@ func Open(path, domain, source string, shards int, types ...string) (*gateway, e
 		return nil, err
 	}
 
-	return &gateway{blockEntries: 8, index: newDecisionIndex(1 << 20), hint: new(readHint), db: db, domain: domain, types: types, source: source, shards: shards, now: time.Now}, nil
+	return &gateway{clusterFile: path, blockEntries: 8, index: newDecisionIndex(1 << 20), hint: new(readHint), db: db, domain: domain, types: types, source: source, shards: shards, now: time.Now}, nil
 }
 
 func (g *gateway) key(kind string, parts ...tuple.TupleElement) fdb.Key {
