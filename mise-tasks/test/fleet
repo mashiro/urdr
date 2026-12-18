@@ -7,11 +7,11 @@ node --input-type=module --check <tests/load/cart.js
 node --test tests/load/cart-summary.test.mjs
 node --input-type=module --check <tests/load/capacity.js
 # The native driver is an explicit build target outside ordinary Go tests.
-driver=./experiments/foundationdbcart/_dense
-go list -tags=densesystem "$driver"
+driver=./tools/fleet/capacity
+go list -tags=fdb "$driver"
 packages=$(go list ./...)
-if grep -q '^github.com/mashiro/urdr/experiments/' <<<"$packages"; then
-  echo "Go discovered a trial package in the default build" >&2
+if grep -qx 'github.com/mashiro/urdr/tools/fleet/capacity' <<<"$packages"; then
+  echo "Go discovered the native capacity driver in the default build" >&2
   exit 1
 fi
 go test -count=1 ./tools/fleet/...

@@ -1,6 +1,0 @@
---- a/_dense/delivery.go
-+++ b/_dense/delivery.go
-@@ -7,0 +8 @@
-+	"log"
-@@ -314,0 +316 @@
-+				log.Printf("ACKFENCE %d %d %d %d %d", g.now().UnixMicro(), ticket.Shard, ticket.After, ticket.End, ticket.Expires.UnixMicro())

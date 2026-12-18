@@ -47,7 +47,7 @@ between the two can repeat delivery. The destination commits a receipt
 keyed by original position together with its effect. Wait resolves the
 token's source and checks that subscriber's durable cursor.
 
-The experimental [stamped Gateway](../experiments/foundationdbcart/STAMPED.md)
+The [FoundationDB client](FOUNDATIONDB.md)
 uses the same RPC fields. Its scoped local identity contains the two bytes
 `v1`, one unsigned shard byte and 12 opaque bytes. Receivers preserve the
 entire token for deduplication. Only the originating Gateway orders it.

@@ -1,7 +1,10 @@
 # Trust boundaries for FoundationDB delivery
 
-Design and [opt-in local trial](../experiments/foundationdbcart/STAMPED.md) for the experimental FDB Gateway. The default
-[dense Gateway](../experiments/foundationdbcart/DENSE.md#delivery)
+Historical design notes. For the current layout and supported operations,
+see [FoundationDB](FOUNDATIONDB.md).
+
+Design and [opt-in local trial](https://github.com/mashiro/urdr/blob/7452ca518cced4dba8b722252f0e8945cb459bfa/experiments/foundationdbcart/STAMPED.md) for the experimental FDB Gateway. The historical
+[dense Gateway](https://github.com/mashiro/urdr/blob/7452ca518cced4dba8b722252f0e8945cb459bfa/experiments/foundationdbcart/DENSE.md#delivery)
 keeps its synchronous checks. PostgreSQL and existing numeric positions
 retain their delivery and wait semantics.
 
@@ -88,7 +91,7 @@ an external application actually performed its work.
    conflict tracking. Check epoch, pause, expiry and generation. Seek
    strictly after the checkpoint within that source and shard, in key
    order, subject to a byte limit. The default is at most 32 events.
-   The [local wide Pull trial](../experiments/foundationdbcart/STORAGE.md)
+   The [local wide Pull trial](https://github.com/mashiro/urdr/blob/7452ca518cced4dba8b722252f0e8945cb459bfa/experiments/foundationdbcart/STORAGE.md)
    allows up to 256 for stamped delivery. Never skip an
    undecodable row. Verify key scope, order, envelope and stream routing.
    Keep required predecessor checks across moves. Store one grant with
@@ -151,7 +154,7 @@ or compare stamps across restores. Rollback after new writes requires
 another fenced transition and reconciliation. Reverting code alone
 cannot recover those writes.
 
-The [existing trial criteria](../experiments/fdbpositions/README.md#decision-rule-fixed-before-implementation)
+The [existing trial criteria](https://github.com/mashiro/urdr/blob/7452ca518cced4dba8b722252f0e8945cb459bfa/experiments/fdbpositions/README.md#decision-rule-fixed-before-implementation)
 still apply. The sparse append experiment did not pass them. This
 isolated App trial explores the cost of a different trust boundary. Before any switch, obtain
 explicit acceptance of delayed corruption detection and the repair
@@ -164,6 +167,6 @@ Pull and after grant. Demonstrate which faults stop immediately and which
 require audit, including an audit outage. Measure HTTP and ACK throughput,
 p95/p99, outstanding events, audit age, errors and final reconciliation.
 
-The [December 16 probe](../experiments/fdbpositions/OWNED.md#delivery-results)
+The [December 16 probe](https://github.com/mashiro/urdr/blob/7452ca518cced4dba8b722252f0e8945cb459bfa/experiments/fdbpositions/OWNED.md#delivery-results)
 measured a full unread-range count for sparse positions. Its 2.849 ms
 median at 4,096 pending events does not measure this proposed path.

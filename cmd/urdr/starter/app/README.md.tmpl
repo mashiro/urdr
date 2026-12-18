@@ -14,6 +14,8 @@ For an independently deployed storage service, see the
 [cluster example](https://github.com/mashiro/urdr/blob/main/docs/CLUSTER_SERVER.md).
 Single-stream command bindings also accept streams registered on an
 `urdr.Connect` application. This starter uses embedded storage.
+On a connected App, keep using Execute unless the decision is pure and
+safe to discard on replay. See [ExecuteSpeculative](https://github.com/mashiro/urdr/blob/main/docs/API.md#speculative-execution).
 
 ## Setting up
 

@@ -51,6 +51,15 @@ type proposalRef struct{}
 // proposalCommand identifies a pure command whose decision may be discarded.
 type proposalCommand struct{}
 
+// ExecuteSpeculative lets a connected App try the cached stream prefix before
+// looking up an identified command. Only use a pure decision that is safe to
+// discard, even on replay. A conflict refreshes the prefix. Local commands,
+// commands with a loader or an expected version, and commands without a
+// payload hash or state cache follow Execute.
+func (c *Command[S, C]) ExecuteSpeculative(ctx context.Context, cmd C) (Result[S], error) {
+	return c.Execute(context.WithValue(ctx, proposalCommand{}, c), cmd)
+}
+
 // historyPrefix scopes a lookup page to one command attempt and cache prefix.
 type historyPrefix struct {
 	ref   store.StreamRef
@@ -215,6 +224,12 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 		if err != nil {
 			rej := engine.Rejection(err)
 			if !engine.IsDecision(rej.Code()) {
+				// The proposed state may be stale, even on a retry of a saved command.
+				if propose && attempt == 0 {
+					propose = false
+					attempt--
+					continue
+				}
 				return zero, err
 			}
 			status := &statuspb.Status{Code: int32(rej.Code()), Message: rej.Message()}

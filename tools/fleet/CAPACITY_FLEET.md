@@ -9,49 +9,28 @@ named in [capacity-build.sh](capacity-build.sh). The offline container
 checks the driver tests and builds the gateway and driver after the
 host verifies the checksums. The build writes gateway and systemtest
 to `bin/fleet-linux/` alongside the agent. The generator bundle includes
-[capacity.js](../../tests/load/capacity.js). See the [experiment index](../../experiments/README.md)
-for the separate replicated pair and public client paths.
+[capacity.js](../../tests/load/capacity.js).
 
-The default uses layout 1. For the experimental [stream-local keys and
-local write measurements](../../experiments/foundationdbcart/DENSE.md#local-write-cost-of-layout-3), set
-`FDB_STREAM_KEYS=1` on the host for both build and launch. Launch rebuilds
-the binaries. The build applies the same `streamkeys` tag to the Gateway
-and the driver. Use a fresh database. The formats cannot be mixed.
-The alternative reduced local write volume but regressed p99 in matched
-runs. Its effect on EBS has not been measured.
+## Command and delivery paths
 
-The writer sends two RPCs for a fresh AddItem to the Gateway selected
-by the existing 64-shard cart hash. LookupDecision reads the outcome
-and head together. On a miss it supplies the first history page, which
-is empty for a new cart. CommitDecision checks the version and records
-the decision. Rank 3 accepts
-even shards (`-write-slot 0`) and rank 4 accepts odd shards
-(`-write-slot 1`). Each Gateway rejects commits for the other slot.
-The subscriber continues to rotate RPCs across both Gateways.
+Both service hosts run the [generated AddItem command](capacity/main.go)
+with the public [layout 17 client](../../docs/FOUNDATIONDB.md). The
+writer forwards each request to rank 3 for even shards and 4 for odd
+shards. Both enforce their slot. One shard can dominate its service.
+The two services share one database. Losing a service stops writes to
+its slot. Scaling out requires changing the routing and admission rules
+together. Stop writers before changing the mapping. Keep the 64 shards
+fixed or provision a new domain and migrate offline.
 
-Each shard has one FIFO drainer. It commits up to eight distinct queued
-carts together without waiting to fill a batch. A hot shard can queue
-64 requests before admission fails. Other shards can commit in parallel.
-The counter remains a transactional read and write. Positions, replay,
-ACKs and the final audit use the same durable format as before.
-
-Run exactly one live Gateway per slot. This fixed assignment has no
-automatic takeover. Losing a Gateway blocks writes to its half until
-recovery. Stop the old writer and Gateways before changing the mapping.
-More slots would require changing both the writer and admission rule.
-No stored data needs to move while the shard hash and count stay fixed.
-Overlapping owners or external writers can still cause FDB retries.
-
-On sampled CommitDecision server spans, `fdb.queued` marks admission
-and each `fdb.attempt` starts a transaction callback. `fdb.reads_done`
-marks completion of the normal reads and `fdb.staged` marks the end of
-staging for the entire batch. Multiple RPCs can share one attempt.
-On success, time from staging to `fdb.return` includes commit and client
-overhead. Another
-attempt instead includes retry handling and possible backoff. A callback
-finding an existing outcome emits `fdb.replay`. Interpret these events
-with the RPC status. They cannot identify individual FDB error codes or
-separate network time from durable commit time.
+Each request targets a fresh cart with a stable command ID. The pure
+decision opts into ExecuteSpeculative. The client groups up to eight
+distinct streams. The subscriber uses ObserveBatch with four workers
+and stores one SQL receipt per position before acknowledging. The
+driver seeds 65,536 carts through the same binding and checks durable
+progress before measuring. It samples head, log and outcome ownership
+and verifies the log against stream directories at the end. Use a fresh
+database. See [historical trials](../../docs/FDB_HISTORY.md) for the
+retired dense layouts and the independent two-shop workload.
 
 ```sh
 bin/fleet-lock bin/fleet build --scenario fdb
@@ -68,7 +47,7 @@ IPv4 addresses suffices. Multiple eligible AZs are preferred.
 
 ## Operation and evidence
 
-Sorted EC2 IDs in nodes.json give ranks 0–2 FDB, 3–4 Gateway, 5 App,
+Sorted EC2 IDs in nodes.json give ranks 0–2 FDB, 3–4 cart services, 5 writer,
 subscriber, PostgreSQL and audit, 6 k6 and otelop. All seven
 must be running Spot instances in the selected pool with distinct IPv4
 addresses. Every agent must be online and every install must succeed

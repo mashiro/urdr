@@ -98,3 +98,48 @@ func TestLookupPageAfterConcurrentCacheFill(t *testing.T) {
 		}
 	}
 }
+
+func TestExplicitProposal(t *testing.T) {
+	t.Parallel()
+	s := &lookupHistory{started: make(chan struct{}), resume: make(chan struct{})}
+	close(s.resume)
+	app := urdr.ConnectClient(s)
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	cmd := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit, urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
+	got, err := cmd.ExecuteSpeculative(t.Context(), withID(depositReq("11", 3), "first"))
+	if err != nil || got.Version != 1 || got.State.Balance != 3 || s.commits.Load() != 1 || s.reads.Load() != 0 {
+		t.Fatal(got, err, s.commits.Load(), s.reads.Load())
+	}
+	select {
+	case <-s.started:
+		t.Fatal("unexpected lookup")
+	default:
+	}
+}
+
+func (*lookupHistory) StreamTypes() []string       { return []string{"account"} }
+func (*lookupHistory) Check(context.Context) error { return nil }
+
+func TestSpeculativeFailureRefreshesState(t *testing.T) {
+	t.Parallel()
+	data, err := proto.Marshal(testv1.AccountEvent_builder{Deposited: testv1.Deposited_builder{Amount: 7}.Build()}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := v1.DecidedEvent_builder{EventCase: "deposited", Data: data}.Build()
+	record := v1.ClusterRecord_builder{StreamType: "account", StreamId: "11", Version: 1, Event: event}.Build()
+	s := &lookupHistory{page: v1.ReadHistoryResponse_builder{ThroughVersion: 1, Records: []*v1.ClusterRecord{record}}.Build(), started: make(chan struct{}), resume: make(chan struct{})}
+	close(s.resume)
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](urdr.ConnectClient(s), "account")
+	decide := func(a Account, ctx context.Context, r *testv1.DepositRequest) ([]*testv1.AccountEvent, error) {
+		if a.Balance == 0 {
+			return nil, connect.NewError(connect.CodeInternal, "missing prefix")
+		}
+		return a.Deposit(ctx, r)
+	}
+	cmd := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, decide, urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
+	got, err := cmd.ExecuteSpeculative(t.Context(), withID(depositReq("11", 3), "next"))
+	if err != nil || got.State.Balance != 10 || s.commits.Load() != 1 {
+		t.Fatal(got, err)
+	}
+}

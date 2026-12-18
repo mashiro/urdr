@@ -2,15 +2,11 @@
 
 [Domain](Domain.tla) · [Cells](Cells.tla) · [Stamps](Stamps.tla) · [Results](../results.md) · [Model runner](../README.md)
 
-The reference is the successful December 18 pair in
-[HYBRID_FLEET.md](../../experiments/foundationdbcart/HYBRID_FLEET.md) at
-19afdb4. Its raw/hybrid-fleet.patch selected the joined AddItem service,
-binary snapshots, local proposals, packets and two independent databases.
-The patch also changed cloud placement, instrumentation and load generation.
-None is needed to compile [internal/fdbcell](../../internal/fdbcell).
-The [public adapter](../../docs/FOUNDATIONDB.md) binds a set of stream types
-and an initial shard count per domain. Both cart and task tests use urdr.ConnectClient. Only the
-cart test enables speculative execution through ProposeCell.
+The [public client](../../docs/FOUNDATIONDB.md) binds a set of stream
+types and an initial shard count per domain. The [historical pair](../../docs/FDB_HISTORY.md)
+motivated the local commit and replay tests. TestCellClient uses
+ExecuteSpeculative. TestNativeCapacity runs the Fleet cart binding with
+two HTTP endpoints, SQL receipts, a real subscriber and final ACK checks.
 
 ## Run against native storage
 
@@ -22,9 +18,9 @@ the modules in go.sum. Set LOAD_LOCK to the existing shared host lock.
     go run ./tools/fleet/lock sh proofs/foundationdb/native.sh
 
 Pass env GOFLAGS=-race before sh to enable Go race instrumentation.
-The runner builds three test binaries offline, verifies that the gateway
+The runner builds four test binaries offline, verifies that the gateway
 and core have no pgx dependency and runs two single-process FDB databases
-on loopback. Only the history replica uses pgx. PostgreSQL is reached over
+on loopback. The history replica and Fleet test driver use pgx. PostgreSQL is reached over
 a private socket. Docker removes the services and socket volume on exit.
 The native run is separate from the portable model runner.
 

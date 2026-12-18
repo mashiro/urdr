@@ -12,6 +12,10 @@ Reopen with the same domain, source, stream type set and shard count.
 An incompatible layout fails to open. There is no online repartitioning.
 A failed audit blocks delivery even when command writes continue.
 
+For [speculative calls](API.md#speculative-execution), retry a lost reply
+with the same ID and payload. The decision can run again before the saved
+outcome is discovered. Never perform external writes from that decision.
+
 ## 1. A process stopping
 
 A process can stop at any point: killed, out of memory, or the machine
