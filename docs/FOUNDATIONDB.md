@@ -1,12 +1,22 @@
 # FoundationDB domains and shards
 
-Build with `go build -tags=fdb`, cgo enabled, and the FoundationDB 7.4
-C headers and client library installed. The [native tests](../proofs/foundationdb/README.md)
-use 7.4.8. Ordinary builds and PostgreSQL Apps need none of these.
-The client selects API version 740 for the process. The Go binding caches
-database handles by cluster file. Use a dedicated cluster file because
-Open sets a five-second transaction timeout and a retry limit of 20 on
-that handle. Reuse the client across requests.
+Build with `go build -tags=fdb`, cgo enabled and FoundationDB 8.0.1
+C headers and client library installed. Use the matching server and
+[Go binding](https://github.com/apple/foundationdb/tree/8.0.1/bindings/go)
+pinned in go.mod. Ordinary builds and PostgreSQL Apps need none of these.
+
+The 8.0.1 binding supports API versions 200 through 800. The client
+and its C placement probe retain API 740 to preserve process-wide
+behavior. Neither uses features introduced in API 800. This does not
+imply that different server releases can share a cluster.
+The [native tests](../proofs/foundationdb/README.md) exercise both paths.
+The placement probe copies each address pointer into aligned storage
+because [the upstream Go call](https://github.com/apple/foundationdb/issues/14894)
+can still fail pointer checks on Linux arm64 with 8.0.1.
+
+The Go binding caches database handles by cluster file. Use a dedicated
+cluster file because Open sets a five-second transaction timeout and a
+retry limit of 20 on that handle. Reuse the client across requests.
 
 A single App can issue independent cart and task commands with the same
 stream ID and command ID. Supply stable IDs on retries. Each command

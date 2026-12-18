@@ -1,0 +1,7 @@
+#!/bin/sh
+# Shared by the offline builds and Fleet installer.
+export fdb_version=8.0.1
+export fdb_server_arm64=edf8c17588e4b820f594f6e8b2721b909ecb404b7c61dbbd3bf345666530abb8
+export fdb_server_amd64=5ca7388ad5c068bc7477c522fb8e29d22f29f3adc9292c60191d15d368103125
+export fdb_client_arm64=14542ae2a383c4615456065261bbc68b5c5f1d21a8f0869dd08e4ba40679631e
+export fdb_client_amd64=8b76d1a786ff271ffd76beca7532c8aaf0a045875faf6b1a12f7c408cacc0b54

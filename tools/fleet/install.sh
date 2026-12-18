@@ -4,11 +4,13 @@ set -euo pipefail
 umask 077
 if [[ -f collector.yaml ]]; then bash collector.sh; fi
 if [[ -f fdb ]]; then
-    url=https://github.com/apple/foundationdb/releases/download/7.4.8
-    curl -fsSL --max-time 120 "$url/foundationdb-clients_7.4.8-1_amd64.deb" -o clients.deb
+    # shellcheck source=tools/fleet/fdb-release.sh
+    . ./fdb-release.sh
+    url=https://github.com/apple/foundationdb/releases/download/${fdb_version}
+    curl -fsSL --max-time 120 "$url/foundationdb-clients_${fdb_version}-1_amd64.deb" -o clients.deb
     curl -fsSL --max-time 120 "$url/fdbserver.x86_64" -o fdbserver
-    echo 'ab61eba47af65c960ccf1aa0f317af1790bf1c601cbd3d6659237bdce8c69120  fdbserver' | sha256sum -c -
-    echo '4a97efef549c583c3938266cfa71a17199421be5747c2cf0a4cca65b8e64fb63  clients.deb' | sha256sum -c -
+    echo "$fdb_server_amd64  fdbserver" | sha256sum -c -
+    echo "$fdb_client_amd64  clients.deb" | sha256sum -c -
     dpkg-deb -x clients.deb client
     chmod 700 fdbserver
 fi

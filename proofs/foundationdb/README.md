@@ -10,9 +10,14 @@ two HTTP endpoints, SQL receipts, a real subscriber and final ACK checks.
 
 ## Run against native storage
 
-Use a cached Linux image named urdr-fdb748 with Go 1.27.5, FDB 7.4.8
-server, CLI, C headers and library, a cached postgres:19.0 image and
-the modules in go.sum. Set LOAD_LOCK to the existing shared host lock.
+Cache Linux arm64 images `golang:1.27.5` and `postgres:19.0` and the
+modules in go.sum. Set LOAD_LOCK to the existing shared host lock.
+Set FDB_ARM to the absolute directory containing
+`foundationdb-clients_8.0.1-1_aarch64.deb` and `fdbserver.aarch64`
+from [8.0.1](https://github.com/apple/foundationdb/releases/tag/8.0.1).
+The runner checks both SHA-256 digests against the
+[shared release pins](../../tools/fleet/fdb-release.sh) and installs
+the client, headers, CLI and server inside the disposable container.
 
     export OUT=$(mktemp -d)
     go run ./tools/fleet/lock sh proofs/foundationdb/native.sh
