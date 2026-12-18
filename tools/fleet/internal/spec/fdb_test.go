@@ -2,6 +2,7 @@ package spec
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -60,13 +61,14 @@ func TestFDBDefault(t *testing.T) {
 	if f.Processes(7, 0) != nil || len(f.Processes(7, 1)) != 4 || f.Processes(9, 1) != nil {
 		t.Fatal("storage hosts outside a stage stay idle")
 	}
-	if f.Receiver() != 14 {
+	if rank, _ := f.Receiver(); rank != 14 {
 		t.Fatal(f.Receiver())
 	}
 	f.Telemetry = "driver"
-	if f.Validate() != nil || f.Receiver() != 13 {
-		t.Fatal(f.Receiver())
+	if rank, _ := f.Receiver(); f.Validate() != nil || rank != 13 {
+		t.Fatal(rank)
 	}
+	f.Telemetry = "sql"
 	if got := f.Coordinators(); !slices.Equal(got, []int{0, 1, 2}) {
 		t.Fatal(got)
 	}
@@ -76,13 +78,31 @@ func TestFDBDefault(t *testing.T) {
 	if got := f.Configure(2); got != "configure logs=10 commit_proxies=5 grv_proxies=2 resolvers=1" {
 		t.Fatal(got)
 	}
+	ips := make([]string, 15)
+	for i := range ips {
+		ips[i] = fmt.Sprintf("10.0.0.%d", i+1)
+	}
+	if got := f.Cluster(0, 77, ips); got != "trial:A77@10.0.0.1:4500,10.0.0.2:4500,10.0.0.3:4500" {
+		t.Fatal(got)
+	}
+	// A reused cluster keeps the name of the stage that created it.
+	if f.Cluster(2, 77, ips) != f.Cluster(1, 77, ips) || f.Created(2) != 1 || f.Cluster(1, 77, ips) == f.Cluster(0, 77, ips) {
+		t.Fatal(f.Cluster(2, 77, ips))
+	}
+	classes := f.Classes(0, ips)
+	if len(classes) != 28 || classes["10.0.0.1:4501"] != "transaction" || classes["10.0.0.5:8080"] != "stateless" || classes["10.0.0.7:8080"] != "storage" || classes["10.0.0.8:4500"] != "" {
+		t.Fatal(classes)
+	}
+	if f.Role(6) != "storage" || f.Role(13) != "driver" || f.Rank("sql") != 14 || f.Rank("driver") != 13 || f.Rank("otelop") != -1 {
+		t.Fatal(f.Role(6))
+	}
 	if got := f.Apps(0); !slices.Equal(got, []int{9, 10}) {
 		t.Fatal(got)
 	}
 	if got := f.Apps(1); !slices.Equal(got, []int{9, 10, 11, 12}) {
 		t.Fatal(got)
 	}
-	if f.Limit().Minutes() != 60 || f.SettleLimit().Minutes() != 6 || f.Work().Minutes() != 50 {
+	if f.Limit().Minutes() != 60 || f.SettleLimit().Minutes() != 5 || f.DrainLimit().Minutes() != 3 || f.Work().Minutes() != 56 {
 		t.Fatal(f.Limit(), f.SettleLimit())
 	}
 }
@@ -108,7 +128,9 @@ func TestFDBRejects(t *testing.T) {
 		"descending rates":    func(f *FDB) { f.Stages[0].Rates = []int{32000, 16000} },
 		"repeated stage":      func(f *FDB) { f.Stages[1].Name = "A" },
 		"past deadline":       func(f *FDB) { f.Deadline = "90m" },
-		"work past deadline":  func(f *FDB) { f.Settle = "20m" },
+		"work past deadline":  func(f *FDB) { f.Settle = "9m" },
+		"relative data":       func(f *FDB) { f.DataDir = "data" },
+		"no drain limit":      func(f *FDB) { f.Drain = "" },
 		"sample":              func(f *FDB) { f.Sample = 0 },
 		"two SQL hosts":       func(f *FDB) { f.SQL.Count = 2 },
 		"receiver on an App":  func(f *FDB) { f.Telemetry = "app" },

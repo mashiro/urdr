@@ -3,8 +3,10 @@ package spec
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -32,15 +34,18 @@ type Stage struct {
 // processes on them, and the stages to measure. Telemetry names the
 // role whose single host also runs the otelop receiver.
 type FDB struct {
-	Log, Storage             Hosts
-	App, Driver, SQL         Role
-	Ports                    []int
-	Redundancy, Engine       string
-	Telemetry                string
-	Stages                   []Stage
-	Seed                     int
-	Window, Settle, Deadline string
-	Sample                   float64
+	Log, Storage       Hosts
+	App, Driver, SQL   Role
+	Ports              []int
+	Redundancy, Engine string
+	Telemetry          string
+	Stages             []Stage
+	Seed               int
+	// DataDir is where FoundationDB hosts keep their data: the mount
+	// point of the instance store.
+	DataDir                         string
+	Window, Settle, Drain, Deadline string
+	Sample                          float64
 }
 
 // Process is one fdbserver on a host.
@@ -98,11 +103,14 @@ func (f FDB) Limit() time.Duration { return duration(f.Deadline) }
 // SettleLimit bounds the wait for data distribution before a stage's load.
 func (f FDB) SettleLimit() time.Duration { return duration(f.Settle) }
 
+// DrainLimit bounds the wait for the subscriber after a window.
+func (f FDB) DrainLimit() time.Duration { return duration(f.Drain) }
+
 // Work estimates the whole run including launch and teardown.
 func (f FDB) Work() time.Duration {
 	total := fdbSetup + fdbTeardown
 	for _, s := range f.Stages {
-		total += fdbStage + f.SettleLimit() + time.Duration(len(s.Rates))*(duration(f.Window)+fdbGap)
+		total += fdbStage + f.SettleLimit() + f.DrainLimit() + time.Duration(len(s.Rates))*(duration(f.Window)+fdbGap)
 	}
 	return total
 }
@@ -134,8 +142,8 @@ func (f FDB) Validate() error {
 	if f.copies() == 0 || !slices.Contains([]string{"ssd", "ssd-redwood-v1", "ssd-rocksdb-v1", "memory"}, f.Engine) {
 		return errors.New("invalid redundancy or storage engine")
 	}
-	if f.Seed < 1 || duration(f.Window) < time.Second || f.SettleLimit() <= 0 || f.Sample <= 0 || f.Sample > 1 {
-		return errors.New("invalid seed, window, settle limit or sample ratio")
+	if f.Seed < 1 || duration(f.Window) < time.Second || f.SettleLimit() <= 0 || f.DrainLimit() <= 0 || !filepath.IsAbs(f.DataDir) || f.Sample <= 0 || f.Sample > 1 {
+		return errors.New("invalid seed, window, settle or drain limit, data directory or sample ratio")
 	}
 	if len(f.Stages) == 0 || f.Stages[0].Reuse {
 		return errors.New("the first stage needs a new cluster")
@@ -219,9 +227,52 @@ func (f FDB) Processes(rank, stage int) []Process {
 }
 
 // Receiver returns the rank that runs the otelop receiver.
-func (f FDB) Receiver() int {
-	names := []string{"log", "storage", "app", "driver", "sql"}
-	return f.base(slices.Index(names, f.Telemetry))
+func (f FDB) Receiver() (int, bool) {
+	return f.Rank(f.Telemetry), true
+}
+
+// Role returns the role of a rank without its index.
+func (f FDB) Role(rank int) string {
+	role, _, _ := strings.Cut(f.Name(rank), "-")
+	return role
+}
+
+// Created returns the stage that created the cluster a stage runs on.
+func (f FDB) Created(stage int) int {
+	for f.Stages[stage].Reuse {
+		stage--
+	}
+	return stage
+}
+
+// Cluster returns the connection string of a stage's cluster. The run
+// identifies its clusters by its deadline.
+func (f FDB) Cluster(stage int, stop int64, ips []string) string {
+	var coordinators []string
+	for _, rank := range f.Coordinators() {
+		coordinators = append(coordinators, fmt.Sprintf("%s:%d", ips[rank], f.Ports[0]))
+	}
+	return fmt.Sprintf("trial:%s%d@%s", f.Stages[f.Created(stage)].Name, stop, strings.Join(coordinators, ","))
+}
+
+// Classes returns the process class at every address of a stage.
+func (f FDB) Classes(stage int, ips []string) map[string]string {
+	classes := map[string]string{}
+	for rank := range f.Types() {
+		for _, p := range f.Processes(rank, stage) {
+			classes[fmt.Sprintf("%s:%d", ips[rank], p.Port)] = p.Class
+		}
+	}
+	return classes
+}
+
+// Rank returns the first rank of a role, or -1.
+func (f FDB) Rank(role string) int {
+	i := slices.Index([]string{"log", "storage", "app", "driver", "sql"}, role)
+	if i < 0 {
+		return -1
+	}
+	return f.base(i)
 }
 
 // Coordinators returns the ranks whose first process coordinates.

@@ -14,8 +14,10 @@
     {"Name": "C", "Reuse": true, "Storage": 4, "App": 4, "Logs": 10, "CommitProxies": 5, "GRVProxies": 2, "Resolvers": 1, "Lanes": 1024, "Rates": [32000, 64000, 128000]}
   ],
   "Seed": 65536,
+  "DataDir": "/data",
   "Window": "30s",
-  "Settle": "6m",
+  "Settle": "5m",
+  "Drain": "3m",
   "Deadline": "60m",
   "Sample": 0.003
 }
