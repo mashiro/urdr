@@ -8,15 +8,17 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/jackc/pgx/v5/pgxpool"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/internal/fdbcell/history"
+	"github.com/mashiro/urdr/store"
 	"google.golang.org/protobuf/proto"
 )
 
-// openCart binds a two-shard cart gateway to one durable layout-16 database.
+// openCart binds a two-shard cart gateway to one durable layout-17 database.
 func openCart(path, domain, source string) (*gateway, error) {
-	return OpenStream(path, domain, source, "cart")
+	return Open(path, domain, source, 2, "cart")
 }
 
 func TestCells(t *testing.T) {
@@ -65,7 +67,7 @@ func decision(id, key string, expected uint64, n int) *v.CommitDecisionRequest {
 	for i := range events {
 		events[i] = v.DecidedEvent_builder{EventCase: "added", Data: []byte{byte(i)}}.Build()
 	}
-	return v.CommitDecisionRequest_builder{StreamId: id, Command: "add", CommandId: key, Payload: []byte(key), ExpectedVersion: expected, Events: events}.Build()
+	return v.CommitDecisionRequest_builder{StreamType: "cart", StreamId: id, Command: "add", CommandId: key, Payload: []byte(key), ExpectedVersion: expected, Events: events}.Build()
 }
 
 func TestPacket(t *testing.T) {
@@ -79,8 +81,8 @@ func TestPacket(t *testing.T) {
 	if errs[0] != nil || errs[1] != nil {
 		t.Fatal(errs)
 	}
-	sa, ea := g.stamp(g.shard("a"), out[0].GetToken())
-	sb, eb := g.stamp(g.shard("b"), out[1].GetToken())
+	sa, ea := g.stamp(g.shard(store.StreamRef{Type: "cart", ID: "a"}), out[0].GetToken())
+	sb, eb := g.stamp(g.shard(store.StreamRef{Type: "cart", ID: "b"}), out[1].GetToken())
 	if ea != nil || eb != nil || sa.TransactionVersion != sb.TransactionVersion || sa.UserVersion != 1 || sb.UserVersion != 4 {
 		t.Fatal(sa, sb, ea, eb)
 	}
@@ -182,11 +184,11 @@ func TestRecovery(t *testing.T) {
 	if _, e = g.CopyAndAdvance(ctx, "copy", next); e != nil {
 		t.Fatal(e)
 	}
-	if rows := r.Read(ctx, "cart", 0, 257); len(rows) != 257 {
+	if rows := r.Read(ctx, store.StreamRef{Type: "cart", ID: "cart"}, 0, 257); len(rows) != 257 {
 		t.Fatal(len(rows))
 	}
 
-	page, e := g.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamId: "cart", AfterVersion: 255}.Build())
+	page, e := g.ReadHistory(ctx, v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: "cart", AfterVersion: 255}.Build())
 	if e != nil || len(page.GetRecords()) != 2 || page.GetRecords()[0].GetPosition() != first.GetToken() {
 		t.Fatal(page, e)
 	}
@@ -238,7 +240,7 @@ func TestConcurrentReplay(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	page, e := c.ReadHistory(t.Context(), v.ReadHistoryRequest_builder{StreamId: "shared"}.Build())
+	page, e := c.ReadHistory(t.Context(), v.ReadHistoryRequest_builder{StreamType: "cart", StreamId: "shared"}.Build())
 	if e != nil || len(page.GetRecords()) != 18 || page.GetRecords()[0].GetPosition() != token {
 		t.Fatal(e, page)
 	}
@@ -287,14 +289,14 @@ func TestSourceScope(t *testing.T) {
 			if _, e = g.Ack(ctx, v.AckRequest_builder{Subscriber: "copy", GrantId: first.GetGrantId()}.Build()); connect.CodeOf(e) != connect.CodeAborted {
 				t.Fatal(e)
 			}
-			if rows := r.Read(ctx, "same", 0, 1); len(rows) != 0 {
+			if rows := r.Read(ctx, store.StreamRef{Type: "cart", ID: "same"}, 0, 1); len(rows) != 0 {
 				t.Fatal("foreign history")
 			}
 		}
 		if _, e = g.CopyAndAdvance(ctx, "copy", p); e != nil {
 			t.Fatal(e)
 		}
-		if rows := r.Read(ctx, "same", 0, 1); !proto.Equal(rows[1], p.GetRecords()[0]) {
+		if rows := r.Read(ctx, store.StreamRef{Type: "cart", ID: "same"}, 0, 1); !proto.Equal(rows[1], p.GetRecords()[0]) {
 			t.Fatal(rows)
 		}
 	}
@@ -302,7 +304,7 @@ func TestSourceScope(t *testing.T) {
 
 func TestAuditRenewal(t *testing.T) {
 	ctx := t.Context()
-	g, err := OpenStream("/tmp/4500.cluster", "renew", "renew", "order")
+	g, err := Open("/tmp/4500.cluster", "renew", "renew", 2, "cart")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,5 +330,138 @@ func TestAuditRenewal(t *testing.T) {
 	now = now.Add(auditLifetime + time.Second)
 	if passed, err := c.Passed(ctx, req); err != nil || !passed.GetPassed() {
 		t.Fatal(passed, err)
+	}
+}
+
+func TestTypedPacket(t *testing.T) {
+	ctx := t.Context()
+	open := func() *gateway {
+		g, e := Open("/tmp/4500.cluster", "typed-packet", "packet-source", 1, "task", "cart")
+		if e != nil {
+			t.Fatal(e)
+		}
+		return g
+	}
+	g := open()
+	a, b := decision("same", "key", 0, 2), decision("same", "key", 0, 3)
+	b.SetStreamType("task")
+	b.SetPayload([]byte("different"))
+	out, errs := g.commitPacket(ctx, []*v.CommitDecisionRequest{a, b})
+	if errs[0] != nil || errs[1] != nil {
+		t.Fatal(errs)
+	}
+	sa, ea := g.stamp(0, out[0].GetToken())
+	sb, eb := g.stamp(0, out[1].GetToken())
+	if ea != nil || eb != nil || sa.TransactionVersion != sb.TransactionVersion || sa.UserVersion != 1 || sb.UserVersion != 4 {
+		t.Fatal(sa, sb, ea, eb)
+	}
+	peer := open()
+	if err := peer.Audit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	req := v.PullRequest_builder{Subscriber: "reader"}.Build()
+	page, e := peer.Pull(ctx, req)
+	if e != nil || len(page.GetRecords()) != 5 {
+		t.Fatal(page, e)
+	}
+	db, e := pgxpool.New(ctx, "host=/var/run/postgresql user=postgres dbname=postgres")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	replica, e := history.Open(ctx, db, g.source, g.CompactPosition)
+	if e != nil {
+		t.Fatal(e)
+	}
+	peer.AttachReplica(replica)
+	if _, e = peer.CopyAndAdvance(ctx, "reader", page); e != nil {
+		t.Fatal(e)
+	}
+	offset := 0
+	for i, cmd := range []*v.CommitDecisionRequest{a, b} {
+		ref := streamRef(cmd)
+		records := replica.Read(ctx, ref, 0, 5)
+		if len(records) != len(cmd.GetEvents()) {
+			t.Fatal(ref, records)
+		}
+		for j := range cmd.GetEvents() {
+			rec := page.GetRecords()[offset]
+			offset++
+			if streamRef(rec) != ref || rec.GetVersion() != uint64(j+1) || !proto.Equal(rec, records[rec.GetVersion()]) {
+				t.Fatal(i, j, rec)
+			}
+		}
+		got, e := g.Passed(ctx, v.PassedRequest_builder{Subscriber: "reader", Token: out[i].GetToken()}.Build())
+		if e != nil || !got.GetPassed() {
+			t.Fatal(got, e)
+		}
+	}
+	if p, e := open().Pull(ctx, req); e != nil || p.GetGrantId() != "" {
+		t.Fatal(p, e)
+	}
+	// Replace only the task directory with the cart's head. The log is intact.
+	if _, e = g.db.Transact(func(tx fdb.Transaction) (any, error) {
+		tx.Set(g.streamKey("head", streamRef(b)), tx.Get(g.streamKey("head", streamRef(a))).MustGet())
+		return nil, nil
+	}); e != nil {
+		t.Fatal(e)
+	}
+	if e = peer.Audit(ctx); connect.CodeOf(e) != connect.CodeDataLoss {
+		t.Fatal("foreign head accepted", e)
+	}
+	if _, e = open().Pull(ctx, req); connect.CodeOf(e) != connect.CodeDataLoss {
+		t.Fatal("audit halt lost", e)
+	}
+}
+
+func TestShardBoundary(t *testing.T) {
+	const file = "/tmp/4500.cluster"
+	for _, n := range []int{-1, 0, 257} {
+		if _, e := Open(file, "bounds", "bounds", n, "cart"); e == nil {
+			t.Fatal(n)
+		}
+	}
+	for _, types := range [][]string{nil, {""}, {"cart", "cart"}} {
+		if _, e := Open(file, "bounds", "bounds", 256, types...); e == nil {
+			t.Fatal(types)
+		}
+	}
+	g, e := Open(file, "bounds", "bounds", 256, "cart")
+	if e != nil {
+		t.Fatal(e)
+	}
+	ctx := t.Context()
+	bad := decision("same", "key", 0, 1)
+	bad.SetStreamType("unknown")
+	if _, e = g.Client().CommitDecision(ctx, bad); connect.CodeOf(e) != connect.CodeInvalidArgument {
+		t.Fatal(e)
+	}
+	for _, j := range []int{0, 255} {
+		var ref store.StreamRef
+		for i := 0; i < 10000; i++ {
+			ref = store.StreamRef{Type: "cart", ID: strconv.Itoa(i)}
+			if g.shard(ref) == j {
+				break
+			}
+		}
+		out, e := g.CommitDecision(ctx, decision(ref.ID, "key", 0, 1))
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, e = g.stamp(j, out.GetToken()); e != nil {
+			t.Fatal(j, e)
+		}
+	}
+	if e = g.Audit(ctx); e != nil {
+		t.Fatal(e)
+	}
+	for _, j := range []int{255, 0} {
+		p, e := g.pull(ctx, v.PullRequest_builder{Subscriber: "reader"}.Build(), j)
+		if e != nil || len(p.GetRecords()) != 1 || g.shard(streamRef(p.GetRecords()[0])) != j {
+			t.Fatal(j, p, e)
+		}
+		if _, e = g.Ack(ctx, v.AckRequest_builder{Subscriber: "reader", GrantId: p.GetGrantId()}.Build()); e != nil {
+			t.Fatal(e)
+		}
 	}
 }

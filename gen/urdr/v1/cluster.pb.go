@@ -25,6 +25,7 @@ type ReadHistoryRequest struct {
 	xxx_hidden_StreamId       string                 `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3"`
 	xxx_hidden_AfterVersion   uint64                 `protobuf:"varint,2,opt,name=after_version,json=afterVersion,proto3"`
 	xxx_hidden_ThroughVersion uint64                 `protobuf:"varint,3,opt,name=through_version,json=throughVersion,proto3"`
+	xxx_hidden_StreamType     string                 `protobuf:"bytes,4,opt,name=stream_type,json=streamType,proto3"`
 	unknownFields             protoimpl.UnknownFields
 	sizeCache                 protoimpl.SizeCache
 }
@@ -75,6 +76,13 @@ func (x *ReadHistoryRequest) GetThroughVersion() uint64 {
 	return 0
 }
 
+func (x *ReadHistoryRequest) GetStreamType() string {
+	if x != nil {
+		return x.xxx_hidden_StreamType
+	}
+	return ""
+}
+
 func (x *ReadHistoryRequest) SetStreamId(v string) {
 	x.xxx_hidden_StreamId = v
 }
@@ -87,12 +95,17 @@ func (x *ReadHistoryRequest) SetThroughVersion(v uint64) {
 	x.xxx_hidden_ThroughVersion = v
 }
 
+func (x *ReadHistoryRequest) SetStreamType(v string) {
+	x.xxx_hidden_StreamType = v
+}
+
 type ReadHistoryRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
 	StreamId       string
 	AfterVersion   uint64
 	ThroughVersion uint64
+	StreamType     string
 }
 
 func (b0 ReadHistoryRequest_builder) Build() *ReadHistoryRequest {
@@ -102,6 +115,7 @@ func (b0 ReadHistoryRequest_builder) Build() *ReadHistoryRequest {
 	x.xxx_hidden_StreamId = b.StreamId
 	x.xxx_hidden_AfterVersion = b.AfterVersion
 	x.xxx_hidden_ThroughVersion = b.ThroughVersion
+	x.xxx_hidden_StreamType = b.StreamType
 	return m0
 }
 
@@ -186,6 +200,7 @@ type ClusterRecord struct {
 	xxx_hidden_Event          *DecidedEvent          `protobuf:"bytes,4,opt,name=event,proto3"`
 	xxx_hidden_RecordedMicros int64                  `protobuf:"varint,5,opt,name=recorded_micros,json=recordedMicros,proto3"`
 	xxx_hidden_Command        string                 `protobuf:"bytes,6,opt,name=command,proto3"`
+	xxx_hidden_StreamType     string                 `protobuf:"bytes,7,opt,name=stream_type,json=streamType,proto3"`
 	unknownFields             protoimpl.UnknownFields
 	sizeCache                 protoimpl.SizeCache
 }
@@ -257,6 +272,13 @@ func (x *ClusterRecord) GetCommand() string {
 	return ""
 }
 
+func (x *ClusterRecord) GetStreamType() string {
+	if x != nil {
+		return x.xxx_hidden_StreamType
+	}
+	return ""
+}
+
 func (x *ClusterRecord) SetStreamId(v string) {
 	x.xxx_hidden_StreamId = v
 }
@@ -281,6 +303,10 @@ func (x *ClusterRecord) SetCommand(v string) {
 	x.xxx_hidden_Command = v
 }
 
+func (x *ClusterRecord) SetStreamType(v string) {
+	x.xxx_hidden_StreamType = v
+}
+
 func (x *ClusterRecord) HasEvent() bool {
 	if x == nil {
 		return false
@@ -301,6 +327,7 @@ type ClusterRecord_builder struct {
 	Event          *DecidedEvent
 	RecordedMicros int64
 	Command        string
+	StreamType     string
 }
 
 func (b0 ClusterRecord_builder) Build() *ClusterRecord {
@@ -313,6 +340,7 @@ func (b0 ClusterRecord_builder) Build() *ClusterRecord {
 	x.xxx_hidden_Event = b.Event
 	x.xxx_hidden_RecordedMicros = b.RecordedMicros
 	x.xxx_hidden_Command = b.Command
+	x.xxx_hidden_StreamType = b.StreamType
 	return m0
 }
 
@@ -397,6 +425,7 @@ type LookupDecisionRequest struct {
 	xxx_hidden_CommandId           string                 `protobuf:"bytes,3,opt,name=command_id,json=commandId,proto3"`
 	xxx_hidden_Payload             []byte                 `protobuf:"bytes,4,opt,name=payload,proto3"`
 	xxx_hidden_HistoryAfterVersion uint64                 `protobuf:"varint,5,opt,name=history_after_version,json=historyAfterVersion,proto3,oneof"`
+	xxx_hidden_StreamType          string                 `protobuf:"bytes,6,opt,name=stream_type,json=streamType,proto3"`
 	XXX_raceDetectHookData         protoimpl.RaceDetectHookData
 	XXX_presence                   [1]uint32
 	unknownFields                  protoimpl.UnknownFields
@@ -463,6 +492,13 @@ func (x *LookupDecisionRequest) GetHistoryAfterVersion() uint64 {
 	return 0
 }
 
+func (x *LookupDecisionRequest) GetStreamType() string {
+	if x != nil {
+		return x.xxx_hidden_StreamType
+	}
+	return ""
+}
+
 func (x *LookupDecisionRequest) SetStreamId(v string) {
 	x.xxx_hidden_StreamId = v
 }
@@ -484,7 +520,11 @@ func (x *LookupDecisionRequest) SetPayload(v []byte) {
 
 func (x *LookupDecisionRequest) SetHistoryAfterVersion(v uint64) {
 	x.xxx_hidden_HistoryAfterVersion = v
-	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 4, 5)
+	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 4, 6)
+}
+
+func (x *LookupDecisionRequest) SetStreamType(v string) {
+	x.xxx_hidden_StreamType = v
 }
 
 func (x *LookupDecisionRequest) HasHistoryAfterVersion() bool {
@@ -508,6 +548,7 @@ type LookupDecisionRequest_builder struct {
 	Payload   []byte
 	// On a miss, request the first history page after this immutable prefix.
 	HistoryAfterVersion *uint64
+	StreamType          string
 }
 
 func (b0 LookupDecisionRequest_builder) Build() *LookupDecisionRequest {
@@ -519,9 +560,10 @@ func (b0 LookupDecisionRequest_builder) Build() *LookupDecisionRequest {
 	x.xxx_hidden_CommandId = b.CommandId
 	x.xxx_hidden_Payload = b.Payload
 	if b.HistoryAfterVersion != nil {
-		protoimpl.X.SetPresentNonAtomic(&(x.XXX_presence[0]), 4, 5)
+		protoimpl.X.SetPresentNonAtomic(&(x.XXX_presence[0]), 4, 6)
 		x.xxx_hidden_HistoryAfterVersion = *b.HistoryAfterVersion
 	}
+	x.xxx_hidden_StreamType = b.StreamType
 	return m0
 }
 
@@ -628,6 +670,7 @@ type CommitDecisionRequest struct {
 	xxx_hidden_Payload         []byte                 `protobuf:"bytes,5,opt,name=payload,proto3"`
 	xxx_hidden_Events          *[]*DecidedEvent       `protobuf:"bytes,6,rep,name=events,proto3"`
 	xxx_hidden_Rejection       []byte                 `protobuf:"bytes,7,opt,name=rejection,proto3"`
+	xxx_hidden_StreamType      string                 `protobuf:"bytes,8,opt,name=stream_type,json=streamType,proto3"`
 	unknownFields              protoimpl.UnknownFields
 	sizeCache                  protoimpl.SizeCache
 }
@@ -708,6 +751,13 @@ func (x *CommitDecisionRequest) GetRejection() []byte {
 	return nil
 }
 
+func (x *CommitDecisionRequest) GetStreamType() string {
+	if x != nil {
+		return x.xxx_hidden_StreamType
+	}
+	return ""
+}
+
 func (x *CommitDecisionRequest) SetStreamId(v string) {
 	x.xxx_hidden_StreamId = v
 }
@@ -742,6 +792,10 @@ func (x *CommitDecisionRequest) SetRejection(v []byte) {
 	x.xxx_hidden_Rejection = v
 }
 
+func (x *CommitDecisionRequest) SetStreamType(v string) {
+	x.xxx_hidden_StreamType = v
+}
+
 type CommitDecisionRequest_builder struct {
 	_ [0]func() // Prevents comparability and use of unkeyed literals for the builder.
 
@@ -753,7 +807,8 @@ type CommitDecisionRequest_builder struct {
 	Payload []byte
 	Events  []*DecidedEvent
 	// Serialized application rejection; mutually exclusive with events.
-	Rejection []byte
+	Rejection  []byte
+	StreamType string
 }
 
 func (b0 CommitDecisionRequest_builder) Build() *CommitDecisionRequest {
@@ -767,6 +822,7 @@ func (b0 CommitDecisionRequest_builder) Build() *CommitDecisionRequest {
 	x.xxx_hidden_Payload = b.Payload
 	x.xxx_hidden_Events = &b.Events
 	x.xxx_hidden_Rejection = b.Rejection
+	x.xxx_hidden_StreamType = b.StreamType
 	return m0
 }
 
@@ -1248,36 +1304,42 @@ var File_urdr_v1_cluster_proto protoreflect.FileDescriptor
 
 const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"\n" +
-	"\x15urdr/v1/cluster.proto\x12\aurdr.v1\"\x7f\n" +
+	"\x15urdr/v1/cluster.proto\x12\aurdr.v1\"\xa0\x01\n" +
 	"\x12ReadHistoryRequest\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12#\n" +
 	"\rafter_version\x18\x02 \x01(\x04R\fafterVersion\x12'\n" +
-	"\x0fthrough_version\x18\x03 \x01(\x04R\x0ethroughVersion\"p\n" +
+	"\x0fthrough_version\x18\x03 \x01(\x04R\x0ethroughVersion\x12\x1f\n" +
+	"\vstream_type\x18\x04 \x01(\tR\n" +
+	"streamType\"p\n" +
 	"\x13ReadHistoryResponse\x120\n" +
 	"\arecords\x18\x01 \x03(\v2\x16.urdr.v1.ClusterRecordR\arecords\x12'\n" +
-	"\x0fthrough_version\x18\x02 \x01(\x04R\x0ethroughVersion\"\xd2\x01\n" +
+	"\x0fthrough_version\x18\x02 \x01(\x04R\x0ethroughVersion\"\xf3\x01\n" +
 	"\rClusterRecord\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x04R\aversion\x12\x1a\n" +
 	"\bposition\x18\x03 \x01(\tR\bposition\x12+\n" +
 	"\x05event\x18\x04 \x01(\v2\x15.urdr.v1.DecidedEventR\x05event\x12'\n" +
 	"\x0frecorded_micros\x18\x05 \x01(\x03R\x0erecordedMicros\x12\x18\n" +
-	"\acommand\x18\x06 \x01(\tR\acommand\"A\n" +
+	"\acommand\x18\x06 \x01(\tR\acommand\x12\x1f\n" +
+	"\vstream_type\x18\a \x01(\tR\n" +
+	"streamType\"A\n" +
 	"\fDecidedEvent\x12\x1d\n" +
 	"\n" +
 	"event_case\x18\x01 \x01(\tR\teventCase\x12\x12\n" +
-	"\x04data\x18\x02 \x01(\fR\x04data\"\xda\x01\n" +
+	"\x04data\x18\x02 \x01(\fR\x04data\"\xfb\x01\n" +
 	"\x15LookupDecisionRequest\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x18\n" +
 	"\acommand\x18\x02 \x01(\tR\acommand\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x03 \x01(\tR\tcommandId\x12\x18\n" +
 	"\apayload\x18\x04 \x01(\fR\apayload\x127\n" +
-	"\x15history_after_version\x18\x05 \x01(\x04H\x00R\x13historyAfterVersion\x88\x01\x01B\x18\n" +
+	"\x15history_after_version\x18\x05 \x01(\x04H\x00R\x13historyAfterVersion\x88\x01\x01\x12\x1f\n" +
+	"\vstream_type\x18\x06 \x01(\tR\n" +
+	"streamTypeB\x18\n" +
 	"\x16_history_after_version\"\x8b\x01\n" +
 	"\x16LookupDecisionResponse\x129\n" +
 	"\aoutcome\x18\x01 \x01(\v2\x1f.urdr.v1.CommitDecisionResponseR\aoutcome\x126\n" +
-	"\ahistory\x18\x02 \x01(\v2\x1c.urdr.v1.ReadHistoryResponseR\ahistory\"\xff\x01\n" +
+	"\ahistory\x18\x02 \x01(\v2\x1c.urdr.v1.ReadHistoryResponseR\ahistory\"\xa0\x02\n" +
 	"\x15CommitDecisionRequest\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12)\n" +
 	"\x10expected_version\x18\x02 \x01(\x04R\x0fexpectedVersion\x12\x18\n" +
@@ -1286,7 +1348,9 @@ const file_urdr_v1_cluster_proto_rawDesc = "" +
 	"command_id\x18\x04 \x01(\tR\tcommandId\x12\x18\n" +
 	"\apayload\x18\x05 \x01(\fR\apayload\x12-\n" +
 	"\x06events\x18\x06 \x03(\v2\x15.urdr.v1.DecidedEventR\x06events\x12\x1c\n" +
-	"\trejection\x18\a \x01(\fR\trejection\"\x82\x01\n" +
+	"\trejection\x18\a \x01(\fR\trejection\x12\x1f\n" +
+	"\vstream_type\x18\b \x01(\tR\n" +
+	"streamType\"\x82\x01\n" +
 	"\x16CommitDecisionResponse\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x14\n" +
 	"\x05token\x18\x02 \x01(\tR\x05token\x12\x1c\n" +

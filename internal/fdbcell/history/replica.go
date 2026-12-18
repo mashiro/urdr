@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/store"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -27,15 +28,15 @@ type Replica struct {
 
 func Open(ctx context.Context, db *pgxpool.Pool, source string, position func(*v.ClusterRecord) ([]byte, error)) (*Replica, error) {
 	if _, err := db.Exec(ctx, `CREATE TABLE IF NOT EXISTS history_sources(
- id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text UNIQUE NOT NULL);
+ ref bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text UNIQUE NOT NULL);
  CREATE TABLE IF NOT EXISTS compact_history(
- source bigint, stream text, version bigint, position bytea NOT NULL, kind text NOT NULL, body bytea NOT NULL,
- PRIMARY KEY(source,stream,version), UNIQUE(source,position))`); err != nil {
+ source bigint, stream_type text, stream text, version bigint, position bytea NOT NULL, kind text NOT NULL, body bytea NOT NULL,
+ PRIMARY KEY(source,stream_type,stream,version), UNIQUE(source,position))`); err != nil {
 		return nil, err
 	}
 	r := &Replica{db: db, position: position}
 	err := db.QueryRow(ctx, `INSERT INTO history_sources(name) VALUES($1)
- ON CONFLICT(name) DO UPDATE SET name=excluded.name RETURNING id`, source).Scan(&r.scope)
+ ON CONFLICT(name) DO UPDATE SET name=excluded.name RETURNING ref`, source).Scan(&r.scope)
 	if err != nil {
 		return nil, err
 	}
@@ -55,11 +56,11 @@ func (r *Replica) Save(ctx context.Context, records []*v.ClusterRecord) error {
 		if err != nil {
 			return err
 		}
-		rows[i] = []any{r.scope, rec.GetStreamId(), rec.GetVersion(), position, rec.GetEvent().GetEventCase(), append(hash[:], data...)}
+		rows[i] = []any{r.scope, rec.GetStreamType(), rec.GetStreamId(), rec.GetVersion(), position, rec.GetEvent().GetEventCase(), append(hash[:], data...)}
 	}
 	{
 		// COPY is atomic. A unique collision may be redelivery after a lost ACK.
-		n, err := r.db.CopyFrom(ctx, pgx.Identifier{"compact_history"}, []string{"source", "stream", "version", "position", "kind", "body"}, pgx.CopyFromRows(rows))
+		n, err := r.db.CopyFrom(ctx, pgx.Identifier{"compact_history"}, []string{"source", "stream_type", "stream", "version", "position", "kind", "body"}, pgx.CopyFromRows(rows))
 		if err == nil {
 			if n != int64(len(records)) {
 				return errMismatch
@@ -74,8 +75,8 @@ func (r *Replica) Save(ctx context.Context, records []*v.ClusterRecord) error {
 	return pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
 		var batch pgx.Batch
 		for _, row := range rows {
-			batch.Queue(`INSERT INTO compact_history AS saved VALUES($1,$2,$3,$4,$5,$6)
- ON CONFLICT(source,stream,version) DO UPDATE SET body=excluded.body
+			batch.Queue(`INSERT INTO compact_history AS saved VALUES($1,$2,$3,$4,$5,$6,$7)
+ ON CONFLICT(source,stream_type,stream,version) DO UPDATE SET body=excluded.body
  WHERE saved.body=excluded.body AND saved.position=excluded.position
  AND saved.kind=excluded.kind`, row...)
 		}
@@ -94,10 +95,10 @@ func (r *Replica) Save(ctx context.Context, records []*v.ClusterRecord) error {
 	})
 }
 
-func (r *Replica) Read(ctx context.Context, id string, after uint64, limit int) map[uint64]*v.ClusterRecord {
+func (r *Replica) Read(ctx context.Context, ref store.StreamRef, after uint64, limit int) map[uint64]*v.ClusterRecord {
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Millisecond)
 	defer cancel()
-	rows, err := r.db.Query(ctx, "SELECT body FROM compact_history WHERE source=$1 AND stream=$2 AND version>$3 ORDER BY version LIMIT $4", r.scope, id, after, limit)
+	rows, err := r.db.Query(ctx, "SELECT body FROM compact_history WHERE source=$1 AND stream_type=$2 AND stream=$3 AND version>$4 ORDER BY version LIMIT $5", r.scope, ref.Type, ref.ID, after, limit)
 	if err != nil {
 		return nil
 	}

@@ -39,8 +39,8 @@ func (g *gateway) commitStampedGroup(jobs []*job) groupResults {
 		}
 		reads := make([]read, len(jobs))
 		for i, x := range jobs {
-			id := x.r.GetStreamId()
-			h, k := g.key("head", id), g.key("outcome", id, x.r.GetCommandId())
+			ref := streamRef(x.r)
+			h, k := g.streamKey("head", ref), g.streamKey("outcome", ref, x.r.GetCommandId())
 			reads[i] = read{head: h, key: k, h: tx.Get(h)}
 		}
 		for i, x := range jobs {
@@ -51,7 +51,7 @@ func (g *gateway) commitStampedGroup(jobs []*job) groupResults {
 				return nil, e
 			}
 			confirmed[i] = count + 1
-			if !g.index.absent(x.r.GetStreamId(), x.r.GetCommandId(), count) {
+			if !g.index.absent(streamRef(x.r), x.r.GetCommandId(), count) {
 				a.o = tx.Get(a.key)
 			}
 		}
@@ -65,7 +65,7 @@ func (g *gateway) commitStampedGroup(jobs []*job) groupResults {
 		answers := make(groupResults, len(jobs))
 		for i, x := range jobs {
 			r := x.r
-			j := g.shard(r.GetStreamId())
+			j := g.shard(streamRef(r))
 			a := reads[i]
 			if raw := a.prior; raw != nil {
 				answers[i].out, answers[i].err = g.outcome(j, raw, r.GetCommand(), r.GetPayload())
@@ -97,7 +97,7 @@ func (g *gateway) commitStampedGroup(jobs []*job) groupResults {
 		for i, res := range *results {
 			if res.err == nil && !res.out.GetReplayed() {
 				r := jobs[i].r
-				g.index.confirm(r.GetStreamId(), r.GetCommandId(), confirmed[i])
+				g.index.confirm(streamRef(r), r.GetCommandId(), confirmed[i])
 			}
 		}
 	}
@@ -112,7 +112,7 @@ func (g *gateway) commitStampedGroup(jobs []*job) groupResults {
 			}
 			for i, res := range *results {
 				if res.err == nil && !res.out.GetReplayed() && len(jobs[i].r.GetEvents()) != 0 {
-					res.out.SetToken(g.token(g.shard(jobs[i].r.GetStreamId()), binary.BigEndian.AppendUint16(stamp, last[i])))
+					res.out.SetToken(g.token(g.shard(streamRef(jobs[i].r)), binary.BigEndian.AppendUint16(stamp, last[i])))
 				}
 			}
 			return *results

@@ -24,8 +24,11 @@ type Service struct {
 // NewService uses the domain and stream type enrolled on the cluster.
 func NewService(c store.Cluster, r *Registry) *Service { return &Service{cluster: c, registry: r} }
 
-func (s *Service) owner(id string) (store.StreamRef, string, store.Store, error) {
+func (s *Service) owner(typ, id string) (store.StreamRef, string, store.Store, error) {
 	ref := store.StreamRef{Type: s.cluster.StreamType(), ID: id}
+	if typ != "" && typ != ref.Type {
+		return ref, "", nil, connect.NewError(connect.CodeInvalidArgument, "wrong stream type")
+	}
 	if id == "" {
 		return ref, "", nil, connect.NewError(connect.CodeInvalidArgument, "stream ID required")
 	}
@@ -51,7 +54,7 @@ func storageError(err error) error {
 
 // ReadHistory returns at most 256 records through a fixed version.
 func (s *Service) ReadHistory(ctx context.Context, r *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error) {
-	ref, source, db, err := s.owner(r.GetStreamId())
+	ref, source, db, err := s.owner(r.GetStreamType(), r.GetStreamId())
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +79,7 @@ func (s *Service) ReadHistory(ctx context.Context, r *v1.ReadHistoryRequest) (*v
 		if err != nil {
 			return nil, storageError(err)
 		}
-		records = append(records, v1.ClusterRecord_builder{StreamId: ref.ID, Version: rec.Version, Position: store.ScopePosition(cmp.Or(rec.Source, source), rec.Key().String()), Event: v1.DecidedEvent_builder{EventCase: rec.Case, Data: rec.Data}.Build()}.Build())
+		records = append(records, v1.ClusterRecord_builder{StreamType: ref.Type, StreamId: ref.ID, Version: rec.Version, Position: store.ScopePosition(cmp.Or(rec.Source, source), rec.Key().String()), Event: v1.DecidedEvent_builder{EventCase: rec.Case, Data: rec.Data}.Build()}.Build())
 	}
 	if len(records) == 0 {
 		return nil, connect.NewError(connect.CodeOutOfRange, "version beyond history")
@@ -87,7 +90,7 @@ func (s *Service) ReadHistory(ctx context.Context, r *v1.ReadHistoryRequest) (*v
 
 // CommitDecision atomically validates a decision and records its outcome.
 func (s *Service) CommitDecision(ctx context.Context, r *v1.CommitDecisionRequest) (*v1.CommitDecisionResponse, error) {
-	ref, source, db, err := s.owner(r.GetStreamId())
+	ref, source, db, err := s.owner(r.GetStreamType(), r.GetStreamId())
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +151,7 @@ func recorded(ref store.StreamRef, source string, out store.Outcome, command str
 // LookupDecision recovers an acknowledged or ambiguous commit before the
 // application reloads its external input or makes a new decision.
 func (s *Service) LookupDecision(ctx context.Context, r *v1.LookupDecisionRequest) (*v1.LookupDecisionResponse, error) {
-	ref, source, db, err := s.owner(r.GetStreamId())
+	ref, source, db, err := s.owner(r.GetStreamType(), r.GetStreamId())
 	if err != nil {
 		return nil, err
 	}

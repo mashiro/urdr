@@ -14,6 +14,10 @@
 | [Decisions-dedup](commands/Decisions-dedup.cfg) | 122 | 63 | 34 | 5 | Injected fault / Unique |
 | [Decisions-latest](commands/Decisions-latest.cfg) | 407 | 167 | 31 | 7 | Injected fault / Original |
 | [Decisions-normal](commands/Decisions-normal.cfg) | 563 | 207 | 0 | 9 | No violation |
+| [Domain-cursor](foundationdb/Domain-cursor.cfg) | 14 | 11 | 6 | 3 | Injected fault / Covered |
+| [Domain-id](foundationdb/Domain-id.cfg) | 4 | 4 | 2 | 2 | Injected fault / Original |
+| [Domain-normal](foundationdb/Domain-normal.cfg) | 68 | 29 | 0 | 5 | No violation |
+| [Domain-resize](foundationdb/Domain-resize.cfg) | 25 | 12 | 7 | 3 | Injected fault / Original |
 | [Grants-early](subscriber/Grants-early.cfg) | 8 | 7 | 4 | 3 | Injected fault / Covered |
 | [Grants-late](subscriber/Grants-late.cfg) | 55 | 35 | 20 | 5 | Injected fault / Fenced |
 | [Grants-normal](subscriber/Grants-normal.cfg) | 7377 | 2110 | 0 | 16 | No violation |

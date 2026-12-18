@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"hash/maphash"
 	"sync"
+
+	"github.com/mashiro/urdr/store"
 )
 
 // decisionIndex can rule out a command only when it witnessed every
@@ -14,7 +16,7 @@ import (
 type decisionIndex struct {
 	mu          sync.Mutex
 	seed        maphash.Seed
-	streams     map[string]*knownDecisions
+	streams     map[store.StreamRef]*knownDecisions
 	size, limit int
 }
 
@@ -24,20 +26,20 @@ type knownDecisions struct {
 }
 
 func newDecisionIndex(limit int) *decisionIndex {
-	return &decisionIndex{seed: maphash.MakeSeed(), streams: make(map[string]*knownDecisions), limit: limit}
+	return &decisionIndex{seed: maphash.MakeSeed(), streams: make(map[store.StreamRef]*knownDecisions), limit: limit}
 }
 
-func (d *decisionIndex) absent(id, command string, count uint64) bool {
-	return count == 0 || d.absentThrough(id, command) == count
+func (d *decisionIndex) absent(ref store.StreamRef, command string, count uint64) bool {
+	return count == 0 || d.absentThrough(ref, command) == count
 }
 
 // absentThrough returns the complete prefix that excludes command.
 // Zero means unknown. A caller must match a positive prefix against
 // the conflict-tracked durable count before omitting a read.
-func (d *decisionIndex) absentThrough(id, command string) uint64 {
+func (d *decisionIndex) absentThrough(ref store.StreamRef, command string) uint64 {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	k := d.streams[id]
+	k := d.streams[ref]
 	if k == nil {
 		return 0
 	}
@@ -48,10 +50,10 @@ func (d *decisionIndex) absentThrough(id, command string) uint64 {
 	return k.count
 }
 
-func (d *decisionIndex) confirm(id, command string, count uint64) {
+func (d *decisionIndex) confirm(ref store.StreamRef, command string, count uint64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	k := d.streams[id]
+	k := d.streams[ref]
 	if d.size >= d.limit {
 		clear(d.streams)
 		d.size = 0
@@ -62,7 +64,7 @@ func (d *decisionIndex) confirm(id, command string, count uint64) {
 			return
 		}
 		k = &knownDecisions{ids: make(map[uint64]struct{})}
-		d.streams[id] = k
+		d.streams[ref] = k
 	}
 	if k.count+1 != count {
 		return

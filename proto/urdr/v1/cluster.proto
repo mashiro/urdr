@@ -18,6 +18,7 @@ message ReadHistoryRequest {
   string stream_id = 1;
   uint64 after_version = 2;
   uint64 through_version = 3;
+  string stream_type = 4;
 }
 
 message ReadHistoryResponse {
@@ -32,6 +33,7 @@ message ClusterRecord {
   DecidedEvent event = 4;
   int64 recorded_micros = 5;
   string command = 6;
+  string stream_type = 7;
 }
 
 message DecidedEvent {
@@ -46,6 +48,7 @@ message LookupDecisionRequest {
   bytes payload = 4;
   // On a miss, request the first history page after this immutable prefix.
   optional uint64 history_after_version = 5;
+  string stream_type = 6;
 }
 
 message LookupDecisionResponse {
@@ -64,6 +67,7 @@ message CommitDecisionRequest {
   repeated DecidedEvent events = 6;
   // Serialized application rejection; mutually exclusive with events.
   bytes rejection = 7;
+  string stream_type = 8;
 }
 
 message CommitDecisionResponse {

@@ -28,3 +28,7 @@ subscriber/Grants-normal pass
 foundationdb/Cells-normal pass
 foundationdb/Cells-scope Durable
 foundationdb/Cells-rebind Pinned
+foundationdb/Domain-normal pass
+foundationdb/Domain-id Original
+foundationdb/Domain-resize Original
+foundationdb/Domain-cursor Covered

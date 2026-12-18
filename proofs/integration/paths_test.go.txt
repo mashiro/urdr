@@ -226,7 +226,7 @@ type proofPathDelivery struct {
 func (*proofPathDelivery) Pull(context.Context, *v.PullRequest) (*v.PullResponse, error) {
 	var recs []*v.ClusterRecord
 	for i := 1; i <= 2; i++ {
-		recs = append(recs, v.ClusterRecord_builder{StreamId: "s", Version: uint64(i), Position: store.ScopePosition("A", fmt.Sprintf("0:%d", i))}.Build())
+		recs = append(recs, v.ClusterRecord_builder{StreamType: "counter", StreamId: "s", Version: uint64(i), Position: store.ScopePosition("A", fmt.Sprintf("0:%d", i))}.Build())
 	}
 	return v.PullResponse_builder{GrantId: "g", Records: recs}.Build(), nil
 }
@@ -241,7 +241,7 @@ func TestProofDelivery(t *testing.T) {
 	a := Connect("http://unused", nil)
 	d := &proofPathDelivery{}
 	a.remote.ClusterServiceClient = d
-	a.remote.typ = "counter"
+	a.remote.types = []string{"counter"}
 	r := NewReactor(a, "sub")
 	var seen []uint64
 	r.handlers["counter"] = []reactionHandler{func(_ context.Context, e store.Record, _ *cause) error {

@@ -8,8 +8,10 @@ import (
 	"crypto/sha256"
 	"errors"
 	"math"
+	"slices"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"connectrpc.com/connect/v2"
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
@@ -25,22 +27,34 @@ const (
 )
 
 type gateway struct {
-	hint                *readHint
-	tail                *recentEvents
-	replica             Replica
-	blockEntries        int
-	index               *decisionIndex
-	db                  fdb.Transactor
-	domain, typ, source string
-	shards              int
-	now                 func() time.Time
-	turns               sync.Map
+	hint           *readHint
+	tail           *recentEvents
+	replica        Replica
+	blockEntries   int
+	index          *decisionIndex
+	db             fdb.Transactor
+	domain, source string
+	types          []string
+	shards         int
+	now            func() time.Time
+	turns          sync.Map
 }
 
-// OpenStream binds a fixed two-shard layout to a single stream type.
-func OpenStream(path, domain, source, typ string) (*gateway, error) {
-	const shards = 2
-	if !valid(typ) || !valid(domain) || !valid(source) {
+// Open binds an immutable stream type set and shard count to a domain.
+func Open(path, domain, source string, shards int, types ...string) (*gateway, error) {
+	// Tokens and replica positions encode the shard in one byte.
+	if shards < 1 || shards > 256 || len(types) == 0 || !valid(domain) || !valid(source) {
+		return nil, errors.New("invalid layout")
+	}
+	types = slices.Clone(types)
+	slices.Sort(types)
+	for i, typ := range types {
+		if !valid(typ) || i > 0 && types[i-1] == typ {
+			return nil, errors.New("invalid stream type")
+		}
+	}
+	layout, owner, config := binding(domain, source, types, shards)
+	if len(config) > maxValue {
 		return nil, errors.New("invalid layout")
 	}
 	if err := fdb.APIVersion(740); err != nil {
@@ -56,7 +70,7 @@ func OpenStream(path, domain, source, typ string) (*gateway, error) {
 	if err = db.Options().SetTransactionRetryLimit(20); err != nil {
 		return nil, err
 	}
-	layout, owner, config := binding(domain, source, typ, shards)
+
 	_, err = db.Transact(func(tx fdb.Transaction) (any, error) {
 		a, b := tx.Get(layout), tx.Get(owner)
 		old, bound := a.MustGet(), b.MustGet()
@@ -72,15 +86,22 @@ func OpenStream(path, domain, source, typ string) (*gateway, error) {
 		return nil, err
 	}
 
-	return &gateway{blockEntries: 8, index: newDecisionIndex(1 << 20), hint: new(readHint), db: db, domain: domain, typ: typ, source: source, shards: shards, now: time.Now}, nil
+	return &gateway{blockEntries: 8, index: newDecisionIndex(1 << 20), hint: new(readHint), db: db, domain: domain, types: types, source: source, shards: shards, now: time.Now}, nil
 }
 
 func (g *gateway) key(kind string, parts ...tuple.TupleElement) fdb.Key {
 	return append(tuple.Tuple{[]byte(g.domain), kind}, parts...).Pack()
 }
 
-func (g *gateway) shard(id string) int {
-	return int(store.Shard(store.StreamRef{Type: g.typ, ID: id}, g.shards))
+func (g *gateway) shard(ref store.StreamRef) int { return int(store.Shard(ref, g.shards)) }
+
+func (g *gateway) streamKey(kind string, ref store.StreamRef, parts ...tuple.TupleElement) fdb.Key {
+	return g.key(kind, append(tuple.Tuple{ref.Type, ref.ID}, parts...)...)
+}
+
+func (g *gateway) accepts(ref store.StreamRef) bool {
+	_, ok := slices.BinarySearch(g.types, ref.Type)
+	return ok && valid(ref.ID)
 }
 
 func run[Tx, T any](ctx context.Context, runner func(func(Tx) (any, error)) (any, error), fn func(Tx) (*T, error)) (*T, error) {
@@ -112,8 +133,8 @@ func (g *gateway) readWindow(ctx context.Context, r *v.ReadHistoryRequest, limit
 	if limit < 1 || limit > widePageSize {
 		return nil, invalid()
 	}
-	id := r.GetStreamId()
-	if !valid(id) {
+	ref := streamRef(r)
+	if !g.accepts(ref) {
 		return nil, invalid()
 	}
 	var copies func() map[uint64]*v.ClusterRecord
@@ -123,13 +144,13 @@ func (g *gateway) readWindow(ctx context.Context, r *v.ReadHistoryRequest, limit
 		ready := make(chan struct{})
 		var rows map[uint64]*v.ClusterRecord
 		after := r.GetAfterVersion()
-		go func() { defer close(ready); rows = g.replica.Read(readCtx, id, after, limit) }()
+		go func() { defer close(ready); rows = g.replica.Read(readCtx, ref, after, limit) }()
 		defer func() { cancel(); <-ready }()
 		copies = func() map[uint64]*v.ClusterRecord { <-ready; return rows }
 	}
 
 	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.ReadHistoryResponse, error) {
-		raw := tx.Get(g.key("head", id)).MustGet()
+		raw := tx.Get(g.streamKey("head", ref)).MustGet()
 		n, err := g.headNumber(raw)
 		if err != nil {
 			return nil, err
@@ -146,7 +167,7 @@ func (g *gateway) readWindow(ctx context.Context, r *v.ReadHistoryRequest, limit
 			return nil, connect.NewError(connect.CodeOutOfRange, "missing version")
 		}
 		if after < through {
-			return g.blockPage(tx, id, after, through, raw, copies, limit)
+			return g.blockPage(tx, ref, after, through, raw, copies, limit)
 		}
 		return v.ReadHistoryResponse_builder{ThroughVersion: through}.Build(), nil
 	})
@@ -179,18 +200,18 @@ func saved(raw []byte, name string, payload []byte) (*v.CommitDecisionResponse, 
 }
 
 func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest) (*v.LookupDecisionResponse, error) {
-	if !valid(r.GetStreamId()) || !valid(r.GetCommandId()) || !valid(r.GetCommand()) || len(r.GetPayload()) > maxValue {
+	if !g.accepts(streamRef(r)) || !valid(r.GetCommandId()) || !valid(r.GetCommand()) || len(r.GetPayload()) > maxValue {
 		return nil, invalid()
 	}
 
 	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.LookupDecisionResponse, error) {
-		id := r.GetStreamId()
-		prior := tx.Get(g.key("outcome", id, r.GetCommandId()))
+		ref := streamRef(r)
+		prior := tx.Get(g.streamKey("outcome", ref, r.GetCommandId()))
 		var head fdb.FutureByteSlice
 		if r.HasHistoryAfterVersion() {
-			head = tx.Get(g.key("head", id))
+			head = tx.Get(g.streamKey("head", ref))
 		}
-		out, err := g.outcome(g.shard(id), prior.MustGet(), r.GetCommand(), r.GetPayload())
+		out, err := g.outcome(g.shard(ref), prior.MustGet(), r.GetCommand(), r.GetPayload())
 		if err != nil || out != nil || head == nil {
 			return v.LookupDecisionResponse_builder{Outcome: out}.Build(), err
 		}
@@ -205,7 +226,7 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 		}
 		var page *v.ReadHistoryResponse
 		if after < n {
-			page, err = g.blockPage(tx, id, after, n, raw, nil, pageSize)
+			page, err = g.blockPage(tx, ref, after, n, raw, nil, pageSize)
 		} else {
 			page = v.ReadHistoryResponse_builder{ThroughVersion: n}.Build()
 		}
@@ -213,11 +234,11 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 	})
 }
 
-func validateDecision(r *v.CommitDecisionRequest) error {
-	id, cmd := r.GetStreamId(), r.GetCommandId()
+func (g *gateway) validateDecision(r *v.CommitDecisionRequest) error {
+	ref, cmd := streamRef(r), r.GetCommandId()
 	n := uint64(len(r.GetEvents()))
 	expected := r.GetExpectedVersion()
-	if !valid(id) || !valid(cmd) || !valid(r.GetCommand()) || n > 256 || expected > math.MaxInt64-n || n > 0 && len(r.GetRejection()) > 0 || len(r.GetPayload()) > maxValue || proto.Size(r) > 1<<20 {
+	if !g.accepts(ref) || !valid(cmd) || !valid(r.GetCommand()) || n > 256 || expected > math.MaxInt64-n || n > 0 && len(r.GetRejection()) > 0 || len(r.GetPayload()) > maxValue || proto.Size(r) > 1<<20 {
 		return invalid()
 	}
 	for _, e := range r.GetEvents() {
@@ -229,17 +250,17 @@ func validateDecision(r *v.CommitDecisionRequest) error {
 }
 
 func (g *gateway) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
-	if err := validateDecision(r); err != nil {
+	if err := g.validateDecision(r); err != nil {
 		return nil, err
 	}
 	return g.commitStamped(ctx, r)
 }
 
-func valid(s string) bool { return len(s) > 0 && len(s) <= 512 }
+func valid(s string) bool { return len(s) > 0 && len(s) <= 512 && utf8.ValidString(s) }
 
 // CompactPosition validates a scoped token before storing it in SQL.
 func (g *gateway) CompactPosition(rec *v.ClusterRecord) ([]byte, error) {
-	j := g.shard(rec.GetStreamId())
+	j := g.shard(streamRef(rec))
 	s, err := g.stamp(j, rec.GetPosition())
 	if err != nil {
 		return nil, err
@@ -247,17 +268,21 @@ func (g *gateway) CompactPosition(rec *v.ClusterRecord) ([]byte, error) {
 	return append([]byte{byte(j)}, s.Bytes()...), nil
 }
 
-func binding(domain, source, typ string, shards int) (fdb.Key, fdb.Key, []byte) {
-	return tuple.Tuple{"dense", "layout", domain}.Pack(), tuple.Tuple{"dense", "source", source}.Pack(), tuple.Tuple{16, typ, source, shards}.Pack()
+func binding(domain, source string, types []string, shards int) (fdb.Key, fdb.Key, []byte) {
+	config := tuple.Tuple{17, source, shards}
+	for _, typ := range types {
+		config = append(config, typ)
+	}
+	return tuple.Tuple{"dense", "layout", domain}.Pack(), tuple.Tuple{"dense", "source", source}.Pack(), config.Pack()
 }
 
-// StreamType returns the type bound to the domain.
-func (g *gateway) StreamType() string { return g.typ }
+// StreamTypes returns the types bound to the domain.
+func (g *gateway) StreamTypes() []string { return slices.Clone(g.types) }
 
 // Check verifies that storage still has the expected layout and source.
 func (g *gateway) Check(ctx context.Context) error {
 	_, err := run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*struct{}, error) {
-		layoutKey, ownerKey, config := binding(g.domain, g.source, g.typ, g.shards)
+		layoutKey, ownerKey, config := binding(g.domain, g.source, g.types, g.shards)
 		layout, owner := tx.Get(layoutKey), tx.Get(ownerKey)
 		if !bytes.Equal(layout.MustGet(), config) || string(owner.MustGet()) != g.domain {
 			return nil, gap()

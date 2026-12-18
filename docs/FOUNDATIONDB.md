@@ -1,4 +1,4 @@
-# FoundationDB for a single stream type
+# FoundationDB domains and shards
 
 Build with `go build -tags=fdb`, cgo enabled, and the FoundationDB 7.4
 C headers and client library installed. The [native tests](../proofs/foundationdb/README.md)
@@ -8,8 +8,9 @@ database handles by cluster file. Use a dedicated cluster file because
 Open sets a five-second transaction timeout and a retry limit of 20 on
 that handle. Reuse the client across requests.
 
-This example uses the starter's task events and generated command binding.
-Supply stable task and command IDs on retries.
+A single App can issue independent cart and task commands with the same
+stream ID and command ID. Supply stable IDs on retries. Each command
+commits separately, so the cart can exist even if task creation fails.
 
 ```go
 package example
@@ -18,19 +19,28 @@ import (
     "context"
 
     "github.com/mashiro/urdr"
+    "github.com/mashiro/urdr/examples/cart"
+    cartv1 "github.com/mashiro/urdr/examples/cart/gen/cart/v1"
     task "github.com/mashiro/urdr/examples/starter/gen/tasks/v1"
     "github.com/mashiro/urdr/examples/starter/tasks"
     "github.com/mashiro/urdr/store/foundationdb"
 )
 
 func create(ctx context.Context, file, id, commandID string) error {
-    client, err := foundationdb.Open(file, "work", "work-east-1", "task")
+    client, err := foundationdb.Open(file, "work", "work-east-1", 3, "cart", "task")
     if err != nil {
         return err
     }
     app := urdr.ConnectClient(client)
+    carts := urdr.NewStream[cart.Cart, *cartv1.CartEvent](app, "cart")
     stream := urdr.NewStream[tasks.Task, *task.TaskEvent](app, "task")
     command := task.NewTaskServiceCreateTaskCommand(stream, tasks.Task.Create)
+    createCart := cartv1.NewCartServiceCreateCartCommand(carts, cart.Cart.Create)
+    if _, err := createCart.Execute(ctx, cartv1.CreateCartRequest_builder{
+        CartId: id, CommandId: commandID,
+    }.Build()); err != nil {
+        return err
+    }
     _, err = command.Execute(urdr.WithActor(ctx, "alice"), task.CreateTaskRequest_builder{
         TaskId: id, CommandId: commandID, Title: "Pack order",
     }.Build())
@@ -49,9 +59,22 @@ The storage server CLI and dynamic placement remain PostgreSQL features.
 
 ## Write and delivery limits
 
-Open atomically binds a domain to layout 16, one stream type, a durable
-source ID and two shards. Names and IDs must be nonempty and at most
-512 bytes. A decision can contain up to 256 events and fit in a 1 MiB
+Open atomically binds layout 17, a durable source ID, 1–256 shards and
+a nonempty set of distinct stream types to the domain. Reordering the
+types is safe. Changing the set, source or shard count fails on reopen.
+Use a fresh domain and source for a new layout. There is no migration
+from layout 16 or live resharding. Names and IDs must be nonempty UTF-8
+of at most 512 bytes. The packed configuration must fit in 64 KiB.
+
+Heads, command outcomes and history directories use separate type and ID
+tuple fields. `store.Shard` hashes both fields. Types share each shard's
+log and subscriber cursor. A position contains the source, a one-byte
+shard number, the transaction stamp and an event ordinal unique within
+the packet. Delivery follows log order within a shard. There is no order
+across shards. A reactor advances past types it does not observe. Keep
+the same handlers on all workers sharing a reactor name.
+
+A decision can contain up to 256 events and fit in a 1 MiB
 request. Each encoded record and outcome including stamp must fit in
 64 KiB. The client can group up to eight different streams in one
 transaction. An admitted write may complete after cancellation. Retry
@@ -65,7 +88,7 @@ can cause redelivery. Await confirms progress through the token on its
 shard. It cannot make external effects atomic with the acknowledgement.
 
 Pull and Passed run an initial full log audit and renew it on demand after
-45 seconds per client. Verification scans both shards and competes with
+45 seconds per client. Verification scans all shards and competes with
 traffic. Logs must remain small enough to finish within the 90-second
 validity window. Expiry stops delivery until renewal. A detected integrity
 failure can persist a halt while commands still commit. Stop writers,
@@ -85,4 +108,4 @@ stop and fence the old writers and consumers, copy the complete database
 including source bindings, outcomes and grants, verify the restored log
 and application receipts, then switch routing before resuming. Keep the
 old copy offline. The [bounded models](../proofs/foundationdb/README.md)
-cover fixed ownership and stamp ordering only.
+cover fixed ownership, typed routing, cursor isolation and stamp ordering.

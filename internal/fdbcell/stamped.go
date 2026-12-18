@@ -88,7 +88,7 @@ func (g *gateway) outcome(j int, raw []byte, command string, payload []byte) (*v
 	return out, nil
 }
 
-// Layout 16 gives even a stream with only no-event outcomes a head.
+// Layout 17 gives even a stream with only no-event outcomes a head.
 // The absence of a head therefore rules out every prior command ID.
 const emptyHead = "empty"
 
@@ -107,15 +107,15 @@ func (g *gateway) headNumber(raw []byte) (uint64, error) {
 }
 
 func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
-	id := r.GetStreamId()
-	j := g.shard(id)
+	ref := streamRef(r)
+	j := g.shard(ref)
 	n := uint64(len(r.GetEvents()))
 	var confirmed uint64
 	var future fdb.FutureKey
 	out, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*v.CommitDecisionResponse, error) {
 		future = nil
 		confirmed = 0
-		head, key := g.key("head", id), g.key("outcome", id, r.GetCommandId())
+		head, key := g.streamKey("head", ref), g.streamKey("outcome", ref, r.GetCommandId())
 		h := tx.Get(head)
 		// A normal conflict read serializes concurrent first decisions. Keep
 		// both reads in flight for proposals on existing versions.
@@ -140,7 +140,7 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest)
 		return out, nil
 	})
 	if err == nil && confirmed != 0 {
-		g.index.confirm(id, r.GetCommandId(), confirmed)
+		g.index.confirm(ref, r.GetCommandId(), confirmed)
 	}
 	if err != nil || future == nil {
 		return out, err
@@ -184,9 +184,9 @@ func (g *gateway) stampedPage(tx fdb.ReadTransaction, j int, after string, n int
 	}
 	n = len(rows)
 	records := make([]*v.ClusterRecord, n)
-	var byStream map[string][]*v.ClusterRecord
+	var byStream map[store.StreamRef][]*v.ClusterRecord
 	if verify {
-		byStream = make(map[string][]*v.ClusterRecord)
+		byStream = make(map[store.StreamRef][]*v.ClusterRecord)
 	}
 	for i, row := range rows {
 		rec := new(v.ClusterRecord)
@@ -197,15 +197,15 @@ func (g *gateway) stampedPage(tx fdb.ReadTransaction, j int, after string, n int
 		rec.SetPosition(g.token(j, s.Bytes()))
 		records[i] = rec
 		if verify {
-			id := rec.GetStreamId()
-			byStream[id] = append(byStream[id], rec)
+			ref := streamRef(rec)
+			byStream[ref] = append(byStream[ref], rec)
 		}
 	}
 	// A page can interleave streams. Check every version and stamp
 	// against one directory window per stream at the same read version.
-	for id, group := range byStream {
+	for ref, group := range byStream {
 		after := group[0].GetVersion() - 1
-		stamps, err := g.positions(tx, id, after, len(group), tx.Get(g.key("head", id)).MustGet())
+		stamps, err := g.positions(tx, ref, after, len(group), tx.Get(g.streamKey("head", ref)).MustGet())
 		if err != nil {
 			return nil, err
 		}
@@ -227,7 +227,7 @@ func (g *gateway) decodeLogRow(j int, prefix fdb.Key, row fdb.KeyValue, rec *v.C
 		return tuple.Versionstamp{}, gap()
 	}
 	row.Value = checkedBody(row.Value)
-	if proto.Unmarshal(row.Value, rec) != nil || !rec.HasEvent() || !valid(rec.GetStreamId()) || g.shard(rec.GetStreamId()) != j || rec.GetVersion() == 0 || rec.GetPosition() != "" {
+	if proto.Unmarshal(row.Value, rec) != nil || !rec.HasEvent() || !g.accepts(streamRef(rec)) || g.shard(streamRef(rec)) != j || rec.GetVersion() == 0 || rec.GetPosition() != "" {
 		return tuple.Versionstamp{}, gap()
 	}
 	return decodeStamp(suffix[1:]), nil
@@ -246,7 +246,7 @@ func (g *gateway) audited(tx fdb.ReadTransaction) error {
 	return nil
 }
 
-// Audit verifies both shard prefixes and renews delivery eligibility.
+// Audit verifies all shard prefixes and renews delivery eligibility.
 func (g *gateway) Audit(ctx context.Context) error {
 	start := g.now()
 	for j := range g.shards {
@@ -344,7 +344,7 @@ func (g *gateway) passedStamp(ctx context.Context, name, token, local string) (*
 		data := tx.Get(g.key("log", j, s)).MustGet()
 		rec := new(v.ClusterRecord)
 		data = checkedBody(data)
-		if proto.Unmarshal(data, rec) != nil || !rec.HasEvent() || rec.GetPosition() != "" || !valid(rec.GetStreamId()) || rec.GetVersion() == 0 || g.shard(rec.GetStreamId()) != j {
+		if proto.Unmarshal(data, rec) != nil || !rec.HasEvent() || rec.GetPosition() != "" || !g.accepts(streamRef(rec)) || rec.GetVersion() == 0 || g.shard(streamRef(rec)) != j {
 			return nil, gap()
 		}
 		if err := g.checkPosition(tx, rec, s); err != nil {
@@ -369,7 +369,7 @@ func (g *gateway) passedStamp(ctx context.Context, name, token, local string) (*
 // stageStamped reserves consecutive ordinals starting at base. The caller must
 // abort the entire transaction if any mutation fails.
 func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionRequest, head, key fdb.Key, headData []byte, base uint16) (*v.CommitDecisionResponse, error) {
-	id := r.GetStreamId()
+	ref := streamRef(r)
 	n := uint64(len(r.GetEvents()))
 	current, err := g.headNumber(headData)
 
@@ -408,7 +408,7 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 	now := g.now().UnixMicro()
 	for i, event := range r.GetEvents() {
 		version := current + uint64(i) + 1
-		rec := v.ClusterRecord_builder{StreamId: id, Version: version, Command: r.GetCommand(), RecordedMicros: now, Event: event}.Build()
+		rec := v.ClusterRecord_builder{StreamType: ref.Type, StreamId: ref.ID, Version: version, Command: r.GetCommand(), RecordedMicros: now, Event: event}.Build()
 		data, err := proto.Marshal(rec)
 		if err != nil || len(data)+12 > maxValue {
 			return nil, invalid()
@@ -417,7 +417,7 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 			return nil, err
 		}
 	}
-	if err := g.stageBlock(tx, id, headData, current+n, base+uint16(n-1), uint16(n)); err != nil {
+	if err := g.stageBlock(tx, ref, headData, current+n, base+uint16(n-1), uint16(n)); err != nil {
 		return nil, err
 	}
 	tx.Add(g.key("counter", j), binary.LittleEndian.AppendUint64(nil, n))

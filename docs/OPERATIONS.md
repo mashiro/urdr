@@ -8,6 +8,8 @@ guarantees through failures on PostgreSQL.
 
 For the optional FoundationDB client, follow the
 [ownership, audit and recovery guide](FOUNDATIONDB.md).
+Reopen with the same domain, source, stream type set and shard count.
+An incompatible layout fails to open. There is no online repartitioning.
 A failed audit blocks delivery even when command writes continue.
 
 ## 1. A process stopping
