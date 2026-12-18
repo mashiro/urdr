@@ -1,0 +1,23 @@
+{
+  "Log": {"Count": 3, "Type": "c7i.xlarge", "Transaction": 1, "Stateless": 3},
+  "Storage": {"Count": 2, "Type": "c7i.xlarge", "Storage": 1},
+  "App": {"Count": 2, "Type": "c7i.xlarge"},
+  "Driver": {"Count": 1, "Type": "c7i.xlarge"},
+  "SQL": {"Count": 1, "Type": "c7i.xlarge"},
+  "Telemetry": "sql",
+  "Ports": [4500, 4501, 4502, 4503],
+  "Redundancy": "double",
+  "Engine": "ssd",
+  "Stages": [
+    {"Name": "A", "Storage": 2, "App": 1, "Logs": 3, "CommitProxies": 3, "GRVProxies": 1, "Resolvers": 1, "Lanes": 16, "Rates": [100, 200]},
+    {"Name": "B", "Reuse": true, "Storage": 2, "App": 2, "Logs": 3, "CommitProxies": 4, "GRVProxies": 2, "Resolvers": 1, "Lanes": 32, "Rates": [100, 200]},
+    {"Name": "C", "Storage": 2, "App": 2, "Logs": 3, "CommitProxies": 3, "GRVProxies": 1, "Resolvers": 1, "Lanes": 32, "Rates": [200]}
+  ],
+  "Seed": 256,
+  "DataDir": "/tmp/rehearsal/data",
+  "Window": "5s",
+  "Settle": "90s",
+  "Drain": "60s",
+  "Deadline": "45m",
+  "Sample": 1
+}
