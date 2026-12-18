@@ -115,7 +115,7 @@ func (s *Service) grant(ctx context.Context, name string, log sourceLog, pool *p
 			return nil, errors.New("log gap")
 		}
 		last = rec.Key()
-		return v1.ClusterRecord_builder{StreamId: rec.Stream.ID, Version: rec.Version, Position: store.ScopePosition(log.ID, last.String()), RecordedMicros: rec.RecordedAt.UnixMicro(), Command: rec.Metadata.Command, Event: v1.DecidedEvent_builder{EventCase: rec.Case, Data: rec.Data}.Build()}.Build(), nil
+		return v1.ClusterRecord_builder{StreamType: s.cluster.StreamType(), StreamId: rec.Stream.ID, Version: rec.Version, Position: store.ScopePosition(log.ID, last.String()), RecordedMicros: rec.RecordedAt.UnixMicro(), Command: rec.Metadata.Command, Event: v1.DecidedEvent_builder{EventCase: rec.Case, Data: rec.Data}.Build()}.Build(), nil
 	})
 	if err != nil || len(records) == 0 {
 		return nil, err

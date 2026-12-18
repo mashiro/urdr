@@ -16,7 +16,7 @@ type unavailableCluster struct {
 	err error
 }
 
-func (unavailableCluster) StreamType() string            { return "task" }
+func (unavailableCluster) StreamTypes() []string         { return []string{"task"} }
 func (c unavailableCluster) Check(context.Context) error { return c.err }
 
 func TestConnectClient(t *testing.T) {

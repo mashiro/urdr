@@ -8,8 +8,9 @@ what makes the better CQRS implementation; where the better choice depends
 on the use case, let the application choose.**
 
 The full storage contract below describes PostgreSQL. An optional
-[FoundationDB client](FOUNDATIONDB.md) implements the single-stream
-cluster protocol with fixed ownership, per-stream compare-and-set and
+[FoundationDB client](FOUNDATIONDB.md) supports multiple stream types
+per domain and a fixed initial shard count (1–256). It uses fixed
+ownership, per-stream compare-and-set, single-stream commands and
 opaque, source-scoped positions. Its delivery order is per shard.
 
 ## 1. Requirements

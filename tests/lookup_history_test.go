@@ -56,7 +56,7 @@ func TestLookupPageAfterConcurrentCacheFill(t *testing.T) {
 		t.Fatal(err)
 	}
 	event := v1.DecidedEvent_builder{EventCase: "deposited", Data: data}.Build()
-	record := v1.ClusterRecord_builder{StreamId: "11", Version: 1, Event: event}.Build()
+	record := v1.ClusterRecord_builder{StreamType: "account", StreamId: "11", Version: 1, Event: event}.Build()
 	page := v1.ReadHistoryResponse_builder{ThroughVersion: 1, Records: []*v1.ClusterRecord{record}}.Build()
 	for _, fill := range []bool{false, true} {
 		s := &lookupHistory{page: page, started: make(chan struct{}), resume: make(chan struct{})}

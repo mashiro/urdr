@@ -6,13 +6,13 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
-	"hash/crc32"
 	"math"
 	"sync/atomic"
 
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/tuple"
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/store"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -31,7 +31,7 @@ func (g *gateway) blockEnd(raw []byte) (uint64, error) {
 	return end, nil
 }
 
-func (g *gateway) stageBlock(tx fdb.Transaction, id string, prior []byte, end uint64, last, count uint16) error {
+func (g *gateway) stageBlock(tx fdb.Transaction, ref store.StreamRef, prior []byte, end uint64, last, count uint16) error {
 	prior, decisions, err := g.splitHead(prior)
 	if err != nil {
 		return err
@@ -40,7 +40,7 @@ func (g *gateway) stageBlock(tx fdb.Transaction, id string, prior []byte, end ui
 		prior = nil
 	}
 	if len(prior) == g.blockEntries*entryBytes {
-		tx.Set(g.key("directory", id, end-uint64(count)), prior)
+		tx.Set(g.streamKey("directory", ref, end-uint64(count)), prior)
 		prior = nil
 	}
 	data := binary.BigEndian.AppendUint64(nil, end)
@@ -50,7 +50,7 @@ func (g *gateway) stageBlock(tx fdb.Transaction, id string, prior []byte, end ui
 		data = binary.BigEndian.AppendUint64(data, decisions+1)
 	}
 
-	stampedValue(tx, g.key("head", id), last, data)
+	stampedValue(tx, g.streamKey("head", ref), last, data)
 	return nil
 }
 
@@ -81,7 +81,7 @@ func (g *gateway) blockPositions(raw []byte, after uint64, stamps []tuple.Versio
 	return nil
 }
 
-func (g *gateway) positions(tx fdb.ReadTransaction, id string, after uint64, n int, raw []byte) ([]tuple.Versionstamp, error) {
+func (g *gateway) positions(tx fdb.ReadTransaction, ref store.StreamRef, after uint64, n int, raw []byte) ([]tuple.Versionstamp, error) {
 	raw, _, err := g.splitHead(raw)
 	if err != nil {
 		return nil, err
@@ -95,15 +95,15 @@ func (g *gateway) positions(tx fdb.ReadTransaction, id string, after uint64, n i
 		return nil, err
 	}
 	if result[0] == (tuple.Versionstamp{}) {
-		bounds, err := fdb.PrefixRange(g.key("directory", id))
+		bounds, err := fdb.PrefixRange(g.streamKey("directory", ref))
 		if err != nil {
 			return nil, err
 		}
-		bounds.Begin = g.key("directory", id, after+1)
+		bounds.Begin = g.streamKey("directory", ref, after+1)
 		rows := tx.GetRange(bounds, fdb.RangeOptions{Limit: 1 + (n+g.blockEntries-2)/g.blockEntries}).GetSliceOrPanic()
 		for _, row := range rows {
 			last, err := g.blockEnd(row.Value)
-			if err != nil || len(row.Value) != g.blockEntries*entryBytes || !bytes.Equal(row.Key, g.key("directory", id, last)) {
+			if err != nil || len(row.Value) != g.blockEntries*entryBytes || !bytes.Equal(row.Key, g.streamKey("directory", ref, last)) {
 				return nil, gap()
 			}
 			if err := g.blockPositions(row.Value, after, result); err != nil {
@@ -134,8 +134,8 @@ func checkedBody(data []byte) []byte {
 	return body
 }
 
-func (g *gateway) blockPage(tx fdb.ReadTransaction, id string, after, through uint64, raw []byte, prefetch func() map[uint64]*v.ClusterRecord, limit int) (*v.ReadHistoryResponse, error) {
-	stamps, err := g.positions(tx, id, after, int(min(uint64(limit), through-after)), raw)
+func (g *gateway) blockPage(tx fdb.ReadTransaction, ref store.StreamRef, after, through uint64, raw []byte, prefetch func() map[uint64]*v.ClusterRecord, limit int) (*v.ReadHistoryResponse, error) {
+	stamps, err := g.positions(tx, ref, after, int(min(uint64(limit), through-after)), raw)
 	if err != nil {
 		return nil, err
 	}
@@ -143,17 +143,17 @@ func (g *gateway) blockPage(tx fdb.ReadTransaction, id string, after, through ui
 	if prefetch != nil {
 		copies = prefetch()
 	}
-	j := g.shard(id)
+	j := g.shard(ref)
 	bodies := make([]fdb.FutureByteSlice, len(stamps))
 	records := make([]*v.ClusterRecord, len(stamps))
 	for i, s := range stamps {
 		version := after + uint64(i) + 1
-		if r := copies[version]; r != nil && r.HasEvent() && r.GetVersion() == version && r.GetStreamId() == id && r.GetPosition() == g.token(j, s.Bytes()) {
+		if r := copies[version]; r != nil && r.HasEvent() && r.GetVersion() == version && streamRef(r) == ref && r.GetPosition() == g.token(j, s.Bytes()) {
 			records[i] = r
 			continue
 		}
 		if g.tail != nil {
-			if r := g.tail.get(id, version, g.token(j, s.Bytes())); r != nil {
+			if r := g.tail.get(ref, version, g.token(j, s.Bytes())); r != nil {
 				records[i] = r
 				continue
 			}
@@ -165,7 +165,7 @@ func (g *gateway) blockPage(tx fdb.ReadTransaction, id string, after, through ui
 			continue
 		}
 		rec := new(v.ClusterRecord)
-		if proto.Unmarshal(checkedBody(f.MustGet()), rec) != nil || !rec.HasEvent() || rec.GetPosition() != "" || rec.GetStreamId() != id || rec.GetVersion() != after+uint64(i)+1 {
+		if proto.Unmarshal(checkedBody(f.MustGet()), rec) != nil || !rec.HasEvent() || rec.GetPosition() != "" || streamRef(rec) != ref || rec.GetVersion() != after+uint64(i)+1 {
 			return nil, gap()
 		}
 		rec.SetPosition(g.token(j, stamps[i].Bytes()))
@@ -175,7 +175,7 @@ func (g *gateway) blockPage(tx fdb.ReadTransaction, id string, after, through ui
 }
 
 func (g *gateway) checkPosition(tx fdb.ReadTransaction, rec *v.ClusterRecord, s tuple.Versionstamp) error {
-	positions, err := g.positions(tx, rec.GetStreamId(), rec.GetVersion()-1, 1, tx.Get(g.key("head", rec.GetStreamId())).MustGet())
+	positions, err := g.positions(tx, streamRef(rec), rec.GetVersion()-1, 1, tx.Get(g.streamKey("head", streamRef(rec))).MustGet())
 	if err != nil || positions[0] != s {
 		return gap()
 	}
@@ -189,19 +189,19 @@ type recentEvents struct {
 	hits  atomic.Int64
 }
 
-func (r *recentEvents) slot(id string) *atomic.Pointer[v.ClusterRecord] {
-	return &r.slots[crc32.ChecksumIEEE([]byte(id))%uint32(len(r.slots))]
+func (r *recentEvents) slot(ref store.StreamRef) *atomic.Pointer[v.ClusterRecord] {
+	return &r.slots[store.Shard(ref, len(r.slots))]
 }
 
 func (r *recentEvents) put(rec *v.ClusterRecord) {
 	if proto.Size(rec) <= 4096 {
-		r.slot(rec.GetStreamId()).Store(rec)
+		r.slot(streamRef(rec)).Store(rec)
 	}
 }
 
-func (r *recentEvents) get(id string, version uint64, position string) *v.ClusterRecord {
-	rec := r.slot(id).Load()
-	if rec == nil || rec.GetStreamId() != id || rec.GetVersion() != version || rec.GetPosition() != position {
+func (r *recentEvents) get(ref store.StreamRef, version uint64, position string) *v.ClusterRecord {
+	rec := r.slot(ref).Load()
+	if rec == nil || streamRef(rec) != ref || rec.GetVersion() != version || rec.GetPosition() != position {
 		return nil
 	}
 	r.hits.Add(1)

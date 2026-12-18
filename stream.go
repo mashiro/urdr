@@ -48,13 +48,12 @@ type Stream[S State[S, E], E proto.Message] struct {
 // NewStream registers a stream type.
 func NewStream[S State[S, E], E proto.Message](app *App, typ string) *Stream[S, E] {
 	if app.remote != nil {
-		if len(app.streams) > 0 {
-			panic("urdr: remote endpoint serves one stream type")
-		}
-		if app.remote.typ != "" && app.remote.typ != typ {
+		if len(app.remote.types) == 0 {
+			// An HTTP endpoint serves one type, declared by the first registration.
+			app.remote.types = []string{typ}
+		} else if !slices.Contains(app.remote.types, typ) {
 			panic("urdr: stream type does not match the cluster")
 		}
-		app.remote.typ = typ
 	}
 	app.register("registering stream type " + typ)
 	if app.cluster != nil && typ != app.cluster.StreamType() {

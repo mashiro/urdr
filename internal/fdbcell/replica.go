@@ -6,12 +6,13 @@ import (
 	"context"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/store"
 )
 
 // Replica persists immutable history before delivery advances.
 type Replica interface {
 	Save(context.Context, []*v.ClusterRecord) error
-	Read(context.Context, string, uint64, int) map[uint64]*v.ClusterRecord
+	Read(context.Context, store.StreamRef, uint64, int) map[uint64]*v.ClusterRecord
 }
 
 // AttachReplica configures the local reader before serving requests.

@@ -7,8 +7,18 @@ import (
 	"sync"
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/store"
 	"google.golang.org/protobuf/proto"
 )
+
+type streamMessage interface {
+	GetStreamType() string
+	GetStreamId() string
+}
+
+func streamRef(m streamMessage) store.StreamRef {
+	return store.StreamRef{Type: m.GetStreamType(), ID: m.GetStreamId()}
+}
 
 type answer struct {
 	out *v.CommitDecisionResponse
@@ -24,16 +34,16 @@ type groupResults []answer
 
 // width selects a FIFO prefix of validated requests without waiting for more.
 func width(waiting []*job, limit int) int {
-	seen := map[string]bool{}
+	seen := map[store.StreamRef]bool{}
 	size, events := 0, 0
 	for i, x := range waiting {
-		id := x.r.GetStreamId()
+		ref := streamRef(x.r)
 		size += x.size
 		events += len(x.r.GetEvents())
-		if i == limit || seen[id] || size > 1<<20 || events > 256 {
+		if i == limit || seen[ref] || size > 1<<20 || events > 256 {
 			return i
 		}
-		seen[id] = true
+		seen[ref] = true
 	}
 	return len(waiting)
 }
@@ -43,7 +53,7 @@ func (g *gateway) commitPacket(ctx context.Context, commands []*v.CommitDecision
 	jobs := make([]*job, len(commands))
 	batch := len(commands) > 1 && len(commands) <= 8
 	for i, r := range commands {
-		if validateDecision(r) != nil {
+		if g.validateDecision(r) != nil {
 			batch = false
 			break
 		}

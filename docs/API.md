@@ -960,10 +960,12 @@ name to consume the log from the beginning. See the
 
 `urdr.ConnectClient(client, opts...)` accepts a caller-owned `urdr.ClusterClient`.
 It embeds the generated `urdrv1connect.ClusterServiceClient` and adds
-`StreamType() string` and `Check(context.Context) error`. Registering a
-different type panics. The connected App limits above apply. See the
-[FoundationDB setup and task example](FOUNDATIONDB.md) for
-`foundationdb.Open(clusterFile, domain, source, streamType)`.
+`StreamTypes() []string` and `Check(context.Context) error`. Register any
+of the advertised types on the same App. An undeclared type panics.
+Requests and records carry both `stream_type` and `stream_id`. Each command
+still targets one stream. The HTTP endpoint serves one type. See the
+[FoundationDB example](FOUNDATIONDB.md) for
+`foundationdb.Open(clusterFile, domain, source, shards, streamTypes...)`.
 
 ### Storage clusters
 

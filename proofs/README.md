@@ -31,7 +31,7 @@ copies inputs into a fresh temporary directory, disables Go downloads and
 runs the Go overlays, extracted helpers and TLC with one worker. Logs stay
 under the printed path. The [case list](integration/cases) requires every
 configuration to run and specifies the expected invariant for each negative
-control. The 30 configurations comprise 13 ordinary checks and 17 expected
+control. The 34 configurations comprise 14 ordinary checks and 20 expected
 violations, including the two previous regressions. All Go tests must pass.
 
 The manifest pins the reviewed source revision, including the tagged FDB gateway.

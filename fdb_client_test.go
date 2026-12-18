@@ -38,7 +38,7 @@ func (c *clientProbe) CommitDecision(ctx context.Context, r *v.CommitDecisionReq
 
 func TestCellClient(t *testing.T) {
 	open := func() (*clientProbe, *urdr.Command[loadcart.State, *load.AddItemRequest]) {
-		g, e := foundationdb.Open("/tmp/4500.cluster", "client", "client", "cart")
+		g, e := foundationdb.Open("/tmp/4500.cluster", "client", "client", 2, "cart")
 		if e != nil {
 			t.Fatal(e)
 		}

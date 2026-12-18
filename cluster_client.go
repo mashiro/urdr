@@ -19,29 +19,29 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// ClusterClient serves one stream type through the cluster protocol.
+// ClusterClient serves a fixed set of stream types through the cluster protocol.
 // Implementations must support concurrent calls and check storage readiness.
 type ClusterClient interface {
 	urdrv1connect.ClusterServiceClient
-	StreamType() string
+	StreamTypes() []string
 	Check(context.Context) error
 }
 
 // ConnectClient attaches typed handlers to an in-process cluster client.
 // The caller owns the client. The same feature limits as Connect apply.
 func ConnectClient(client ClusterClient, opts ...Option) *App {
-	typ := client.StreamType()
-	if typ == "" {
+	types := slices.Clone(client.StreamTypes())
+	if len(types) == 0 || slices.Contains(types, "") {
 		panic("urdr: empty cluster stream type")
 	}
 	return newApp(nil, nil, append(opts, func(a *App) {
-		a.remote = &remoteClient{ClusterServiceClient: client, typ: typ, check: client.Check}
+		a.remote = &remoteClient{ClusterServiceClient: client, types: types, check: client.Check}
 	})...)
 }
 
 type remoteClient struct {
 	urdrv1connect.ClusterServiceClient
-	typ   string
+	types []string
 	check func(context.Context) error
 }
 
@@ -101,7 +101,7 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 			page, _ = ctx.Value(historyPrefix{ref, version}).(*v1.ReadHistoryResponse)
 		}
 		if page == nil {
-			page, err = s.app.remote.ReadHistory(ctx, v1.ReadHistoryRequest_builder{StreamId: id, AfterVersion: version, ThroughVersion: through}.Build())
+			page, err = s.app.remote.ReadHistory(ctx, v1.ReadHistoryRequest_builder{StreamType: s.typ, StreamId: id, AfterVersion: version, ThroughVersion: through}.Build())
 			if err != nil {
 				return state, version, err
 			}
@@ -111,7 +111,7 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 		}
 		through = page.GetThroughVersion()
 		for _, record := range page.GetRecords() {
-			if record.GetVersion() != version+1 || record.GetVersion() > through || record.GetStreamId() != id {
+			if record.GetVersion() != version+1 || record.GetVersion() > through || record.GetStreamId() != id || record.GetStreamType() != s.typ {
 				return state, version, connect.NewError(connect.CodeDataLoss, "history gap")
 			}
 			event, err := s.decode(store.Record{Stream: ref, Version: record.GetVersion(), Case: record.GetEvent().GetEventCase(), Data: record.GetEvent().GetData()})
@@ -168,7 +168,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 			}
 			foldCtx = context.WithValue(ctx, proposalRef{}, refs[0])
 		} else if attempt > 0 || len(hash) > 0 {
-			req := v1.LookupDecisionRequest_builder{StreamId: refs[0].ID, Command: c.name, CommandId: key, Payload: hash}.Build()
+			req := v1.LookupDecisionRequest_builder{StreamType: refs[0].Type, StreamId: refs[0].ID, Command: c.name, CommandId: key, Payload: hash}.Build()
 			if c.load == nil && expected == 0 {
 				req.SetHistoryAfterVersion(c.app.cache.prefixVersion(refs[0]))
 			}
@@ -204,7 +204,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 			}
 			return zero, err
 		}
-		req := v1.CommitDecisionRequest_builder{StreamId: refs[0].ID, ExpectedVersion: versions[0], Command: c.name, CommandId: key, Payload: hash}.Build()
+		req := v1.CommitDecisionRequest_builder{StreamType: refs[0].Type, StreamId: refs[0].ID, ExpectedVersion: versions[0], Command: c.name, CommandId: key, Payload: hash}.Build()
 		var next S
 		var events [][]store.NewEvent
 		if expected != 0 && versions[0] != expected {
@@ -370,7 +370,10 @@ func (r *Reactor) pull(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		record.Stream = store.StreamRef{ID: rec.GetStreamId(), Type: c.typ}
+		if !slices.Contains(c.types, rec.GetStreamType()) {
+			return connect.NewError(connect.CodeDataLoss, "unknown stream type")
+		}
+		record.Stream = store.StreamRef{ID: rec.GetStreamId(), Type: rec.GetStreamType()}
 		record.Version = rec.GetVersion()
 		record.RecordedAt = time.UnixMicro(rec.GetRecordedMicros())
 		record.Metadata.Command = rec.GetCommand()
@@ -385,7 +388,7 @@ func (r *Reactor) pull(ctx context.Context) error {
 		}
 	} else {
 		for _, rec := range records {
-			for _, h := range r.handlers[c.typ] {
+			for _, h := range r.handlers[rec.Stream.Type] {
 				if err := h(ctx, rec, &cause{eventRecord: rec}); err != nil {
 					return err
 				}

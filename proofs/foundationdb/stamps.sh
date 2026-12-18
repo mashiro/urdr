@@ -10,7 +10,7 @@ for name in decision_index; do
 done
 {
  cat proofs/foundationdb/stamps_test.go.txt
- sed -n '/^type answer struct/,/^}/p; /^type job struct/,/^}/p; /^func width(/,/^}/p' "$d/batch.go"
+ sed -n '/^type streamMessage interface/,/^}/p; /^func streamRef(/,/^}/p; /^type answer struct/,/^}/p; /^type job struct/,/^}/p; /^func width(/,/^}/p' "$d/batch.go"
  sed -n '/^func (g .* token(/,/^}/p; /^func (g .* stamp(/,/^}/p; /^func decodeStamp(/,/^}/p' "$d/stamped.go"
  sed -n '/^const entryBytes/p; /^func (g .* blockEnd(/,/^}/p; /^func (g .* blockPositions(/,/^}/p' "$d/hybrid.go"
 } >scratch/stamps_test.go

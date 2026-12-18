@@ -1,6 +1,6 @@
 # Two fixed cells
 
-[Cells](Cells.tla) · [Stamps](Stamps.tla) · [Results](../results.md) · [Model runner](../README.md)
+[Domain](Domain.tla) · [Cells](Cells.tla) · [Stamps](Stamps.tla) · [Results](../results.md) · [Model runner](../README.md)
 
 The reference is the successful December 18 pair in
 [HYBRID_FLEET.md](../../experiments/foundationdbcart/HYBRID_FLEET.md) at
@@ -8,8 +8,8 @@ The reference is the successful December 18 pair in
 binary snapshots, local proposals, packets and two independent databases.
 The patch also changed cloud placement, instrumentation and load generation.
 None is needed to compile [internal/fdbcell](../../internal/fdbcell).
-The [public adapter](../../docs/FOUNDATIONDB.md) binds one stream type
-per domain. Both cart and task tests use urdr.ConnectClient. Only the
+The [public adapter](../../docs/FOUNDATIONDB.md) binds a set of stream types
+and an initial shard count per domain. Both cart and task tests use urdr.ConnectClient. Only the
 cart test enables speculative execution through ProposeCell.
 
 ## Run against native storage
@@ -32,11 +32,19 @@ The native run is separate from the portable model runner.
 
 | Safety check | Go path and witness |
 | --- | --- |
-| Cells.Bind and Pinned | OpenStream atomically binds domain, layout 16, stream type, source and two shards to one database. TestCells rejects both directions of reassignment. |
+| Cells.Bind and Pinned | Open atomically binds domain, layout 17, stream types, source and shard count to one database. TestCells rejects both directions of reassignment. |
 | Decisions.Read, Commit and Resolve | TestCellClient runs the generated command with loadcart.State.Add and binary snapshots. executeRemote proposes a cached prefix once, refreshes on conflict, and recovers the original version and token after a dropped successful reply. TestCells races two writers at one expected version. TestConcurrentReplay sends eight identical commands and checks one fresh result, then reads across two sealed blocks. |
 | Stamps.Read, Conflict and Commit | Client admits up to eight requests in 250 microseconds. commitPacket groups distinct streams within the byte and 256-event limits. commitStampedGroup reads heads with conflicts, checks the complete decision prefix and recalculates ordinals on retry. TestPacket checks a shared ten-byte stamp, final ordinals 1 and 4, independent fallback, replay and payload mismatch. |
 | Stamps.Consume and Resume | stampedPage resumes after the full stamp and ordinal. Audit checks the directory and shard cut. TestRecovery verifies all 256 rows on redelivery, then version 257 through ACK and advance. |
 | Cells.Persist, Recover and Ack, Grants.Fenced | CopyAndAdvance saves before ACK. history.Replica.Save retries duplicate COPY through byte-checked upserts. TestRecovery drops the ACK, opens a fresh gateway, advances the lease clock and checks stale grants, conflicting copies and Passed. TestSourceScope rejects a foreign grant and position with equal stream IDs and separate SQL source scopes. |
+
+Domain models cart and task with a common ID and command ID on one,
+two or three shards. The extracted Go tests compare route vectors,
+packet admission and decision prefixes. The id fault shares an outcome,
+resize changes the route after commit and cursor advances unrelated
+shards. TestDomain exercises both handlers in one App on real storage.
+TestTypedPacket checks mixed transaction ordinals, SQL copies and ACK
+after reopening. TestShardBoundary exercises shards 0 and 255.
 
 Cells bounds each database to two appends and one outstanding page.
 Recovery abstracts loss of volatile state followed by lease expiry. The
@@ -67,7 +75,7 @@ regression is a finding on this cart path.
 
 ## Local checks on the integrated path
 
-All nine native tests passed with Go race instrumentation. TestTasks forces a stale head and a lost reply through the public task binding. TestAuditRenewal advances the clock past expiry before Pull and Passed. In a disposable
+All twelve native tests passed with Go race instrumentation. TestTasks forces a stale head and a lost reply through the public task binding. TestAuditRenewal advances the clock past expiry before Pull and Passed. In a disposable
 copy, bypassing the layout mismatch check made TestCells fail with
 `source rebound`. Resetting the base and final ordinal per packet member
 made TestPacket report 1 and 2 instead of 1 and 4 for a shared stamp.
