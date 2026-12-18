@@ -17,7 +17,18 @@ the modules in go.sum. Set LOAD_LOCK to the existing shared host lock.
     export OUT=$(mktemp -d)
     go run ./tools/fleet/lock sh proofs/foundationdb/native.sh
 
-Pass env GOFLAGS=-race before sh to enable Go race instrumentation.
+Run the ordinary suite first. With Go 1.27.5 on Linux arm64, plain
+`-race` also enables pointer alignment checks. The pinned FoundationDB
+binding reads a C string array in `futureStringSlice.Get` (futures.go:453)
+during the storage placement check. An unaligned address there can stop
+the process before the race run finishes. To run the full suite with the
+race detector, omit pointer checks only for that binding package.
+
+    go run ./tools/fleet/lock env GOFLAGS='-race -gcflags=github.com/apple/foundationdb/bindings/go/src/fdb=-d=checkptr=0' sh proofs/foundationdb/native.sh
+
+The race detector stays enabled throughout. Pointer checks remain enabled
+for urdr, including the placement caller.
+
 The runner builds four test binaries offline, verifies that the gateway
 and core have no pgx dependency and runs two single-process FDB databases
 on loopback. The history replica and Fleet test driver use pgx. PostgreSQL is reached over
@@ -71,7 +82,7 @@ regression is a finding on this cart path.
 
 ## Local checks on the integrated path
 
-All twelve native tests passed with Go race instrumentation. TestTasks forces a stale head and a lost reply through the public task binding. TestAuditRenewal advances the clock past expiry before Pull and Passed. In a disposable
+The original twelve native tests passed with Go race instrumentation before the Fleet placement check was added. TestTasks forces a stale head and a lost reply through the public task binding. TestAuditRenewal advances the clock past expiry before Pull and Passed. In a disposable
 copy, bypassing the layout mismatch check made TestCells fail with
 `source rebound`. Resetting the base and final ordinal per packet member
 made TestPacket report 1 and 2 instead of 1 and 4 for a shared stamp.
