@@ -1,0 +1,302 @@
+{
+ "client": {
+  "database_status": {
+   "available": true
+  }
+ },
+ "cluster": {
+  "cluster_controller_timestamp": 1797614122,
+  "configuration": {
+   "coordinators_count": 3,
+   "logs": 3,
+   "redundancy_mode": "double",
+   "storage_engine": "ssd-2"
+  },
+  "connection_string": "trial:stageB@10.0.0.1:4500,10.0.0.2:4500,10.0.0.3:4500",
+  "data": {
+   "moving_data": {
+    "highest_priority": 950,
+    "in_flight_bytes": 30000000,
+    "in_queue_bytes": 16000000,
+    "total_written_bytes": 29123205
+   },
+   "partitions_count": 52,
+   "state": {
+    "description": "Repartitioning",
+    "healthy": true,
+    "min_replicas_remaining": 2,
+    "name": "healthy_repartitioning"
+   }
+  },
+  "database_available": true,
+  "full_replication": true,
+  "generation": 3,
+  "processes": {
+   "00000000000000000000000000000001": {
+    "address": "10.0.0.2:4500",
+    "class_type": "transaction",
+    "cpu": {
+     "usage_cores": 0.0148926
+    },
+    "locality": {
+     "machineid": "0000000000000002",
+     "processid": "00000000000000000000000000000001",
+     "zoneid": "0000000000000002"
+    },
+    "roles": [
+     {
+      "role": "coordinator"
+     },
+     {
+      "input_bytes": {
+       "counter": 167158480,
+       "hz": 1629850,
+       "roughness": 3000260
+      },
+      "role": "log"
+     }
+    ],
+    "run_loop_busy": 0.0096
+   },
+   "00000000000000000000000000000002": {
+    "address": "10.0.0.2:4501",
+    "class_type": "storage",
+    "cpu": {
+     "usage_cores": 0.350086
+    },
+    "locality": {
+     "machineid": "0000000000000002",
+     "processid": "00000000000000000000000000000002",
+     "zoneid": "0000000000000002"
+    },
+    "roles": [
+     {
+      "finished_queries": {
+       "counter": 766482,
+       "hz": 31239.8,
+       "roughness": 62.8166
+      },
+      "input_bytes": {
+       "counter": 811391248,
+       "hz": 45075800,
+       "roughness": 154304
+      },
+      "mutations": {
+       "counter": 838671,
+       "hz": 47016.9,
+       "roughness": 160.186
+      },
+      "query_queue_max": 513,
+      "role": "storage",
+      "stored_bytes": 119454580
+     }
+    ],
+    "run_loop_busy": 0.332
+   },
+   "00000000000000000000000000000003": {
+    "address": "10.0.0.2:8700",
+    "class_type": "stateless",
+    "cpu": {
+     "usage_cores": 0.028963100000000002
+    },
+    "locality": {
+     "machineid": "0000000000000002",
+     "processid": "00000000000000000000000000000003",
+     "zoneid": "0000000000000002"
+    },
+    "roles": [
+     {
+      "role": "master"
+     },
+     {
+      "role": "data_distributor"
+     },
+     {
+      "role": "ratekeeper"
+     },
+     {
+      "role": "consistency_scan"
+     },
+     {
+      "role": "commit_proxy"
+     },
+     {
+      "role": "resolver"
+     }
+    ],
+    "run_loop_busy": 0.0158
+   },
+   "00000000000000000000000000000004": {
+    "address": "10.0.0.3:4500",
+    "class_type": "transaction",
+    "cpu": {
+     "usage_cores": 0.0146742
+    },
+    "locality": {
+     "machineid": "0000000000000003",
+     "processid": "00000000000000000000000000000004",
+     "zoneid": "0000000000000003"
+    },
+    "roles": [
+     {
+      "role": "coordinator"
+     },
+     {
+      "input_bytes": {
+       "counter": 241453378,
+       "hz": 1790900.0000000002,
+       "roughness": 3292280
+      },
+      "role": "log"
+     }
+    ],
+    "run_loop_busy": 0.0097
+   },
+   "00000000000000000000000000000005": {
+    "address": "10.0.0.3:4501",
+    "class_type": "storage",
+    "cpu": {
+     "usage_cores": 0.26027300000000003
+    },
+    "locality": {
+     "machineid": "0000000000000003",
+     "processid": "00000000000000000000000000000005",
+     "zoneid": "0000000000000003"
+    },
+    "roles": [
+     {
+      "finished_queries": {
+       "counter": 1147390,
+       "hz": 11675,
+       "roughness": 91.3895
+      },
+      "input_bytes": {
+       "counter": 1475424324,
+       "hz": 12167500,
+       "roughness": 21796300
+      },
+      "mutations": {
+       "counter": 1506878,
+       "hz": 12253.4,
+       "roughness": 21949.1
+      },
+      "query_queue_max": 328,
+      "role": "storage",
+      "stored_bytes": 104635755
+     }
+    ],
+    "run_loop_busy": 0.2349
+   },
+   "00000000000000000000000000000006": {
+    "address": "10.0.0.3:8700",
+    "class_type": "stateless",
+    "cpu": {
+     "usage_cores": 0.0163863
+    },
+    "locality": {
+     "machineid": "0000000000000003",
+     "processid": "00000000000000000000000000000006",
+     "zoneid": "0000000000000003"
+    },
+    "roles": [
+     {
+      "role": "cluster_controller"
+     },
+     {
+      "role": "commit_proxy"
+     }
+    ],
+    "run_loop_busy": 0.0068
+   },
+   "00000000000000000000000000000007": {
+    "address": "10.0.0.1:4500",
+    "class_type": "transaction",
+    "cpu": {
+     "usage_cores": 0.0151914
+    },
+    "locality": {
+     "machineid": "0000000000000001",
+     "processid": "00000000000000000000000000000007",
+     "zoneid": "0000000000000001"
+    },
+    "roles": [
+     {
+      "role": "coordinator"
+     },
+     {
+      "input_bytes": {
+       "counter": 243604007,
+       "hz": 1821660,
+       "roughness": 3362550
+      },
+      "role": "log"
+     }
+    ],
+    "run_loop_busy": 0.0104
+   },
+   "00000000000000000000000000000008": {
+    "address": "10.0.0.1:4501",
+    "class_type": "storage",
+    "cpu": {
+     "usage_cores": 0.36279900000000004
+    },
+    "locality": {
+     "machineid": "0000000000000001",
+     "processid": "00000000000000000000000000000008",
+     "zoneid": "0000000000000001"
+    },
+    "roles": [
+     {
+      "finished_queries": {
+       "counter": 1125360,
+       "hz": 18296.2,
+       "roughness": 76.1926
+      },
+      "input_bytes": {
+       "counter": 1394876954,
+       "hz": 11164300,
+       "roughness": 10204200.000000002
+      },
+      "mutations": {
+       "counter": 1510515,
+       "hz": 11676.7,
+       "roughness": 21206.7
+      },
+      "query_queue_max": 649,
+      "role": "storage",
+      "stored_bytes": 108306504
+     }
+    ],
+    "run_loop_busy": 0.3519
+   },
+   "00000000000000000000000000000009": {
+    "address": "10.0.0.1:8700",
+    "class_type": "stateless",
+    "cpu": {
+     "usage_cores": 0.038349900000000006
+    },
+    "locality": {
+     "machineid": "0000000000000001",
+     "processid": "00000000000000000000000000000009",
+     "zoneid": "0000000000000001"
+    },
+    "roles": [
+     {
+      "role": "commit_proxy"
+     },
+     {
+      "role": "grv_proxy"
+     }
+    ],
+    "run_loop_busy": 0.0242
+   }
+  },
+  "qos": {
+   "performance_limited_by": {
+    "description": "The database is not being saturated by the workload.",
+    "name": "workload",
+    "reason_id": 2
+   }
+  }
+ }
+}
