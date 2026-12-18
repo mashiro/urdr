@@ -53,19 +53,27 @@ func small(t *testing.T) run {
 	return run{fdb: &f, layout: f, pool: pool{Types: f.Types()}}
 }
 
-// driverLog is what the driver prints for the first stages of a workload.
+// driverLog is what the driver prints for the first stages of a
+// workload. Its last window of every stage is beyond what the lanes can
+// send: a tenth of its commands stay unsent.
 func driverLog(f *spec.FDB, stages int) string {
 	var log strings.Builder
-	carts := f.Seed
+	carts, answered := f.Seed, f.Seed
 	for _, s := range f.Stages[:stages] {
 		log.WriteString("STEP " + s.Name + " 1 serving\n")
 		if !s.Reuse {
 			drive.Emit(&log, "SEED", s.Name, drive.Drained{Complete: true})
 		}
 		drive.Emit(&log, "GATE", s.Name, drive.Gate{Settled: true, Commands: 10})
-		carts += 10
+		carts, answered = carts+10, answered+10
 		for i, rate := range s.Rates {
-			drive.Emit(&log, "WINDOW", s.Name, drive.Measured{Start: 1700000000000000 + int64(carts)*1000000 + int64(i), Window: drive.Window{Target: rate, Offered: rate, OK: rate, InWindow: rate}})
+			unsent := 0
+			if i == len(s.Rates)-1 {
+				unsent = rate / 10
+			}
+			sent := rate - unsent
+			answered += sent
+			drive.Emit(&log, "WINDOW", s.Name, drive.Measured{Start: 1700000000000000 + int64(carts)*1000000 + int64(i), Window: drive.Window{Target: rate, Offered: rate, Sent: sent, Unsent: unsent, OK: sent, InWindow: sent}})
 			drive.Emit(&log, "DRAIN", s.Name, struct {
 				Target int
 				drive.Drained
@@ -73,7 +81,7 @@ func driverLog(f *spec.FDB, stages int) string {
 			carts += rate
 		}
 		drive.Emit(&log, "NEXT", s.Name, carts)
-		drive.Emit(&log, "AUDIT", s.Name, drive.Audit{Receipts: carts, Confirmed: carts})
+		drive.Emit(&log, "AUDIT", s.Name, drive.Audit{Receipts: answered, Confirmed: answered})
 	}
 	return log.String()
 }
@@ -91,7 +99,8 @@ func TestVerify(t *testing.T) {
 		"unconfirmed":   log[:strings.LastIndex(log, "AUDIT B ")] + "AUDIT B \"unconfirmed\"\n",
 		"unsettled":     strings.Replace(log, `"Settled":true`, `"Settled":false`, 1),
 		"failed":        strings.Replace(log, `"Failed":0`, `"Failed":3`, 1),
-		"other count":   strings.Replace(log, "NEXT A ", "NEXT A 1", 1),
+		"invalid":       strings.Replace(log, `"Invalid":0`, `"Invalid":2`, 1),
+		"stage failed":  driverLog(f, 1) + "FAILED B \"no roles\"\n",
 	} {
 		if r, err = verify(f, bad); err == nil || len(r.Stages) == 0 {
 			t.Fatal("accepted", name)

@@ -103,7 +103,7 @@ func (f FDB) Limit() time.Duration { return duration(f.Deadline) }
 // SettleLimit bounds the wait for data distribution before a stage's load.
 func (f FDB) SettleLimit() time.Duration { return duration(f.Settle) }
 
-// DrainLimit bounds the wait for the subscriber after a window.
+// DrainLimit bounds the waits for the subscriber over one stage.
 func (f FDB) DrainLimit() time.Duration { return duration(f.Drain) }
 
 // Work estimates the whole run including launch and teardown.

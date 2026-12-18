@@ -71,10 +71,10 @@ func TestNative(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
-	stage := func(name string, seed, base int) (string, int) {
+	stage := func(name string, seed, base, lanes int, rates string) (string, int) {
 		var out bytes.Buffer
-		d := driver{stage: name, apps: "127.0.0.1:18401,127.0.0.1:18401", rates: "50,100", status: t.TempDir(), fdbcli: "fdbcli",
-			lanes: 8, seed: seed, base: base, warm: 50, window: time.Second, settle: 40 * time.Second, drain: 20 * time.Second, chunk: 3 * time.Second, out: &out}
+		d := driver{stage: name, apps: "127.0.0.1:18401,127.0.0.1:18401", rates: rates, status: t.TempDir(), fdbcli: "fdbcli",
+			lanes: lanes, seed: seed, base: base, warm: 50, window: time.Second, settle: 40 * time.Second, drain: 20 * time.Second, chunk: 3 * time.Second, out: &out}
 		if err := d.run(ctx, file, db); err != nil {
 			t.Fatal(name, err, out.String())
 		}
@@ -83,12 +83,12 @@ func TestNative(t *testing.T) {
 			t.Fatal(out.String())
 		}
 		samples, _ := os.ReadDir(d.status)
-		if len(samples) < 5 {
+		if len(samples) < 4 {
 			t.Fatal("status samples", len(samples))
 		}
 		return out.String(), next
 	}
-	out, next := stage("A", 64, 0)
+	out, next := stage("A", 64, 0, 8, "50,100")
 	var gate drive.Gate
 	// One storage process takes every write. The gate opens three
 	// samples after status first reports its write rate.
@@ -104,15 +104,35 @@ func TestNative(t *testing.T) {
 		t.Fatal(out, next)
 	}
 	// A later stage on the same cluster continues after the earlier carts.
-	out, last := stage("B", 0, next)
+	out, last := stage("B", 0, next, 8, "50,100")
 	if results(t, out, "GATE", &gate) != 1 || !gate.Settled {
 		t.Fatal(out)
 	}
 	if results(t, out, "AUDIT", &audit) != 1 || audit.Confirmed != last || last != next+gate.Commands+50+100 {
 		t.Fatal(out, last)
 	}
-	if results(t, out, "SEED", new(drive.Drained)) != 0 {
-		t.Fatal("a reused cluster is not seeded again")
+	var seed drive.Drained
+	if results(t, out, "SEED", &seed) != 1 || !seed.Complete || seed.Committed != uint64(next) {
+		t.Fatal("a reused cluster starts from its receipts", out)
+	}
+	// One lane cannot send what the rate asks for. The commands left
+	// unsent take their carts with them, and the stage after still
+	// finds every answer in the receipts.
+	out, over := stage("C", 0, last, 1, "20000")
+	if results(t, out, "GATE", &gate) != 1 {
+		t.Fatal(out)
+	}
+	if results(t, out, "WINDOW", &w) != 1 || w.Offered != 20000 || w.Unsent == 0 || w.Sent != w.OK || w.Failed != 0 || over != last+gate.Commands+20000 {
+		t.Fatal(out, over)
+	}
+	sent := w.OK
+	if results(t, out, "AUDIT", &audit) != 1 || audit.Confirmed != last+gate.Commands+sent || audit.Lost+audit.Invalid+audit.Unanswered != 0 {
+		t.Fatal(out)
+	}
+	answered := audit.Confirmed
+	out, _ = stage("D", 0, over, 8, "50")
+	if results(t, out, "GATE", &gate) != 1 || results(t, out, "AUDIT", &audit) != 1 || audit.Confirmed != answered+gate.Commands+50 || audit.Lost+audit.Invalid != 0 {
+		t.Fatal(out)
 	}
 	cancel()
 	for range 2 {

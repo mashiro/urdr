@@ -9,9 +9,9 @@
   "Redundancy": "double",
   "Engine": "ssd",
   "Stages": [
-    {"Name": "A", "Storage": 2, "App": 2, "Logs": 8, "CommitProxies": 3, "GRVProxies": 1, "Resolvers": 1, "Lanes": 512, "Rates": [16000, 32000, 64000]},
-    {"Name": "B", "Storage": 4, "App": 4, "Logs": 8, "CommitProxies": 3, "GRVProxies": 1, "Resolvers": 1, "Lanes": 1024, "Rates": [32000, 64000, 128000]},
-    {"Name": "C", "Reuse": true, "Storage": 4, "App": 4, "Logs": 10, "CommitProxies": 5, "GRVProxies": 2, "Resolvers": 1, "Lanes": 1024, "Rates": [32000, 64000, 128000]}
+    {"Name": "A", "Storage": 2, "App": 2, "Logs": 8, "CommitProxies": 3, "GRVProxies": 1, "Resolvers": 1, "Lanes": 4096, "Rates": [16000, 32000, 64000]},
+    {"Name": "B", "Storage": 4, "App": 4, "Logs": 8, "CommitProxies": 3, "GRVProxies": 1, "Resolvers": 1, "Lanes": 4096, "Rates": [32000, 64000, 128000]},
+    {"Name": "C", "Reuse": true, "Storage": 4, "App": 4, "Logs": 10, "CommitProxies": 5, "GRVProxies": 2, "Resolvers": 1, "Lanes": 4096, "Rates": [32000, 64000, 128000]}
   ],
   "Seed": 65536,
   "DataDir": "/data",

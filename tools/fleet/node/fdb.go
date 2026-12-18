@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/mashiro/urdr/tools/fleet/internal/cluster"
+	"github.com/mashiro/urdr/tools/fleet/internal/drive"
 )
 
 // The driver host conducts the stages and every other host follows the
@@ -296,56 +297,25 @@ func (n host) conduct(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = log.Close() }()
-	note := func(stage, text string) { _, _ = fmt.Fprintln(log, "STEP", stage, time.Now().UnixMilli(), text) }
-	base := 0
+	c := conductor{host: n, log: log, publish: publish, password: strings.TrimSpace(string(password))}
+	broken := false
 	for i, s := range f.Stages {
-		d := desired{Stage: i, Cluster: f.Cluster(i, n.stopUnix, n.ips)}
-		if file := n.clusterFile(d.Cluster); !exists(file) {
-			if err = os.WriteFile(file, []byte(d.Cluster+"\n"), 0600); err != nil {
-				return err
-			}
+		// One stage's failure costs that stage and those that reuse its
+		// cluster. A later new cluster is measured all the same.
+		var failure error
+		if s.Reuse && broken {
+			failure = errors.New("skipped: an earlier stage on its cluster failed")
+		} else {
+			failure = c.stage(ctx, i)
+			broken = failure != nil
 		}
-		publish(d)
-		note(s.Name, "servers")
-		for addr := range f.Classes(i, n.ips) {
-			if err = ready(ctx, addr); err != nil {
-				return err
-			}
-		}
-		reply, e := n.fdbcli(ctx, i, f.Configure(i))
-		if e != nil || !strings.Contains(reply, "Database created") && !strings.Contains(reply, "Configuration changed") {
-			return fmt.Errorf("stage %s configure: %q %v", s.Name, reply, e)
-		}
-		note(s.Name, "configured")
-		if err = n.recruited(ctx, i); err != nil {
+		if err = context.Cause(ctx); err != nil {
 			return err
 		}
-		d.Serving = true
-		publish(d)
-		note(s.Name, "recruited")
-		for _, rank := range f.Apps(i) {
-			if err = ready(ctx, fmt.Sprintf("http://%s:%d/readyz", n.ips[rank], appPort)); err != nil {
-				return err
-			}
+		if failure != nil {
+			drive.Emit(log, "FAILED", s.Name, failure.Error())
 		}
-		if err = ready(ctx, fmt.Sprintf("http://%s:%d/readyz", n.ips[f.Rank("sql")], subscribePort)); err != nil {
-			return err
-		}
-		note(s.Name, "serving")
-		args := n.driveArgs(i, base)
-		cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-		cmd.Env = append(os.Environ(), n.driveEnv(i, strings.TrimSpace(string(password)))...)
-		var out strings.Builder
-		cmd.Stdout, cmd.Stderr = io.MultiWriter(log, &out), log
-		if err = cmd.Run(); err != nil {
-			return fmt.Errorf("stage %s: %w", s.Name, err)
-		}
-		if base, err = next(out.String(), s.Name); err != nil {
-			return err
-		}
-		d.Serving = false
-		publish(d)
-		note(s.Name, "measured")
+		publish(desired{Stage: i, Cluster: f.Cluster(i, n.stopUnix, n.ips)})
 		// Give the Apps and the subscriber time to leave the cluster.
 		select {
 		case <-ctx.Done():
@@ -355,4 +325,74 @@ func (n host) conduct(ctx context.Context) error {
 	}
 	publish(desired{Stage: len(f.Stages) - 1})
 	return marker("complete")
+}
+
+// conductor runs stages for the driver host.
+type conductor struct {
+	host
+	log      io.Writer
+	publish  func(desired)
+	password string
+	// base is how many carts the cluster of the last stage holds.
+	base int
+}
+
+func (c *conductor) note(stage, text string) {
+	_, _ = fmt.Fprintln(c.log, "STEP", stage, time.Now().UnixMilli(), text)
+}
+
+// stage brings up one stage, runs its load and leaves its processes to
+// the next state the caller publishes.
+func (c *conductor) stage(ctx context.Context, i int) error {
+	f, s := c.fdb, c.fdb.Stages[i]
+	d := desired{Stage: i, Cluster: f.Cluster(i, c.stopUnix, c.ips)}
+	if file := c.clusterFile(d.Cluster); !exists(file) {
+		if err := os.WriteFile(file, []byte(d.Cluster+"\n"), 0600); err != nil {
+			return err
+		}
+	}
+	c.publish(d)
+	c.note(s.Name, "servers")
+	starting, started := context.WithTimeout(ctx, time.Minute)
+	defer started()
+	for addr := range f.Classes(i, c.ips) {
+		if err := ready(starting, addr); err != nil {
+			return fmt.Errorf("%s: %w", addr, err)
+		}
+	}
+	reply, err := c.fdbcli(ctx, i, f.Configure(i))
+	if err != nil || !strings.Contains(reply, "Database created") && !strings.Contains(reply, "Configuration changed") {
+		return fmt.Errorf("configure: %q %v", reply, err)
+	}
+	c.note(s.Name, "configured")
+	if err = c.recruited(ctx, i); err != nil {
+		return err
+	}
+	d.Serving = true
+	c.publish(d)
+	c.note(s.Name, "recruited")
+	serving, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	for _, rank := range f.Apps(i) {
+		if err = ready(serving, fmt.Sprintf("http://%s:%d/readyz", c.ips[rank], appPort)); err != nil {
+			return fmt.Errorf("%s: %w", f.Name(rank), err)
+		}
+	}
+	if err = ready(serving, fmt.Sprintf("http://%s:%d/readyz", c.ips[f.Rank("sql")], subscribePort)); err != nil {
+		return fmt.Errorf("subscriber: %w", err)
+	}
+	c.note(s.Name, "serving")
+	args := c.driveArgs(i, c.base)
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	cmd.Env = append(os.Environ(), c.driveEnv(i, c.password)...)
+	var out strings.Builder
+	cmd.Stdout, cmd.Stderr = io.MultiWriter(c.log, &out), c.log
+	if err = cmd.Run(); err != nil {
+		return fmt.Errorf("driver: %w", err)
+	}
+	if c.base, err = next(out.String(), s.Name); err != nil {
+		return err
+	}
+	c.note(s.Name, "measured")
+	return nil
 }

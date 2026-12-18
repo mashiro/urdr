@@ -28,9 +28,9 @@ func verify(f *spec.FDB, log string) (report, error) {
 	}
 	var problems []error
 	for i, want := range f.Stages {
+		// A failed stage does not keep the driver from the next new cluster.
 		if i >= len(stages) || stages[i].Name != want.Name {
-			problems = append(problems, fmt.Errorf("stage %s was not measured", want.Name))
-			break
+			return r, errors.Join(append(problems, fmt.Errorf("stage %s was not measured", want.Name))...)
 		}
 		s := stages[i]
 		if e := s.Complete(want.Rates); e != nil {
@@ -40,8 +40,11 @@ func verify(f *spec.FDB, log string) (report, error) {
 		if s.Gate == nil || !s.Gate.Settled {
 			problems = append(problems, fmt.Errorf("stage %s was measured before its storage processes shared the load", s.Name))
 		}
-		if s.Audit == nil || s.Audit.Lost != 0 || s.Audit.Invalid != 0 || s.Audit.Confirmed != s.Carts {
+		switch {
+		case s.Audit == nil:
 			problems = append(problems, fmt.Errorf("stage %s left its receipts unconfirmed", s.Name))
+		case s.Audit.Lost != 0 || s.Audit.Invalid != 0 || s.Audit.Confirmed == 0:
+			problems = append(problems, fmt.Errorf("stage %s: receipts differ from the answers: %+v", s.Name, *s.Audit))
 		}
 	}
 	return r, errors.Join(problems...)

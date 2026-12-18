@@ -9,7 +9,7 @@
   "Redundancy": "double",
   "Engine": "ssd",
   "Stages": [
-    {"Name": "A", "Storage": 2, "App": 1, "Logs": 3, "CommitProxies": 3, "GRVProxies": 1, "Resolvers": 1, "Lanes": 16, "Rates": [100, 200]},
+    {"Name": "A", "Storage": 2, "App": 1, "Logs": 3, "CommitProxies": 3, "GRVProxies": 1, "Resolvers": 1, "Lanes": 16, "Rates": [100, 50000]},
     {"Name": "B", "Reuse": true, "Storage": 2, "App": 2, "Logs": 3, "CommitProxies": 4, "GRVProxies": 2, "Resolvers": 1, "Lanes": 32, "Rates": [100, 200]},
     {"Name": "C", "Storage": 2, "App": 2, "Logs": 3, "CommitProxies": 3, "GRVProxies": 1, "Resolvers": 1, "Lanes": 32, "Rates": [200]}
   ],

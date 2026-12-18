@@ -113,13 +113,13 @@ func TestUnits(t *testing.T) {
 func TestDriveArgs(t *testing.T) {
 	n := fdbHost(t, 13)
 	got := strings.Join(n.driveArgs(0, 0), " ")
-	want := "./fdbload drive -cluster /work/A77.cluster -stage A -apps 10.0.0.10:8401,10.0.0.11:8401 -rates 16000,32000,64000 -status status -lanes 512 -window 30s -settle 5m0s -drain 3m0s -warm 16000 -seed 65536"
+	want := "./fdbload drive -cluster /work/A77.cluster -stage A -apps 10.0.0.10:8401,10.0.0.11:8401 -rates 16000,32000,64000 -status status -lanes 4096 -window 30s -settle 5m0s -drain 3m0s -warm 16000 -seed 65536"
 	if got != want {
 		t.Fatal(got)
 	}
 	// A reused cluster continues after the carts of the stage before.
 	got = strings.Join(n.driveArgs(2, 1234), " ")
-	if !strings.HasSuffix(got, "-lanes 1024 -window 30s -settle 5m0s -drain 3m0s -warm 32000 -base 1234") || !strings.Contains(got, "-cluster /work/B77.cluster -stage C -apps 10.0.0.10:8401,10.0.0.11:8401,10.0.0.12:8401,10.0.0.13:8401") {
+	if !strings.HasSuffix(got, "-lanes 4096 -window 30s -settle 5m0s -drain 3m0s -warm 32000 -base 1234") || !strings.Contains(got, "-cluster /work/B77.cluster -stage C -apps 10.0.0.10:8401,10.0.0.11:8401,10.0.0.12:8401,10.0.0.13:8401") {
 		t.Fatal(got)
 	}
 	if !slices.Contains(n.driveEnv(2, "secret"), "PGDATABASE=b77") || !slices.Contains(n.driveEnv(2, "secret"), "PGHOST=10.0.0.15") {

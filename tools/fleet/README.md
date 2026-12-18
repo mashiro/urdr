@@ -70,10 +70,10 @@ or commit roles are added, so every stage states all three.
 | Telemetry | The role (`driver` or `sql`) whose host also runs the otelop receiver. |
 | Ports | One port per fdbserver process on a host. All must be open within the security group. |
 | Redundancy, Engine | `configure new` arguments, such as `double` and `ssd`. |
-| Stages | Name, the Storage and App hosts in use, the recruited Logs, CommitProxies, GRVProxies and Resolvers, the Lanes (commands in flight at most) and the Rates in commands per second, one window each. Reuse keeps the previous stage's cluster and data and only changes role counts. |
+| Stages | Name, the Storage and App hosts in use, the recruited Logs, CommitProxies, GRVProxies and Resolvers, the Lanes (commands in flight at most) and the Rates in commands per second, one window each. Keep Lanes equal across stages and above the highest rate times its expected latency. Otherwise the lanes and not the cluster limit a window, and stages cannot be compared. Reuse keeps the previous stage's cluster and data and only changes role counts. |
 | Seed | Carts created on a new cluster before any load. |
 | DataDir | Mount point of the instance store on log and storage hosts. |
-| Window, Settle, Drain | Length of a measured window, the longest warm-up, and the longest wait for the subscriber after a window. |
+| Window, Settle, Drain | Length of a measured window, the longest warm-up, and the longest total wait for the subscriber in one stage. |
 | Deadline | Time from the first request to forced termination, at most one hour. Validation rejects stages that do not fit. |
 | Sample | Trace sampling ratio. |
 
@@ -96,8 +96,15 @@ processes its role has in that state. For each stage the driver
 5. sends each rate for one Window as an open loop: a command leaves when
    it is due and a lane is free, and commands still unsent when the
    window ends count as Unsent,
-6. waits after each window for the subscriber, up to Drain, and
+6. waits after each window for the subscriber, while the stage has
+   Drain left, and
 7. compares every answered command with the receipts in PostgreSQL.
+
+A stage records what goes wrong and carries on: commands that fail or
+stay unsent, a status the cluster cannot give, a subscriber that falls
+behind. A stage that cannot start or whose driver stops is recorded as
+Failed. Stages reusing its cluster are skipped and the next new cluster
+is measured all the same.
 
 A small database lives on one storage team. Without the warm-up, added
 storage hosts would hold no data and the stage would measure nothing.
@@ -111,9 +118,14 @@ the window (PerSecond), and microsecond latencies: Total from the due
 time, Wait before sending and Serve for the request. Failure says why
 the run as a whole does not count:
 
-- a stage or window is missing, or a command failed,
-- the warm-up ended at Settle before storage shared the load, or
-- the subscriber had not caught up, so the receipts are unconfirmed.
+- a stage failed or a window is missing, or a command failed,
+- the warm-up ended at Settle before storage shared the load,
+- the subscriber had not caught up, so the receipts are unconfirmed, or
+- an answer has no receipt (Lost) or a receipt matches no answer (Invalid).
+
+Unanswered receipts belong to commands that failed for the driver and
+committed all the same. Carts counts the carts offered so far, sent or
+not, so it exceeds the receipts after an overloaded window.
 
 Stages listed before the failure stay valid on their own terms. Read
 Gate.Settled and Audit per stage. The controller copies the driver's
@@ -136,8 +148,9 @@ OUT=$(mktemp -d) FDB_ARM=/absolute/arm64/assets bin/fleet-lock tools/fleet/rehea
 
 This runs every host's agent of [rehearse.json](rehearse.json) in one
 container, each on its own loopback address, with real fdbserver,
-PostgreSQL and workload processes. It covers a new cluster, a reused
-cluster with changed role counts, the warm-up, the audit and shutdown,
+PostgreSQL and workload processes. It covers a new cluster, a window
+beyond what the lanes can send, a reused cluster with changed role
+counts, the warm-up, the audit and shutdown,
 and checks the evidence like a paid run. A stub receiver counts the
 exported spans and metrics. It needs the arm64 assets of the
 [native tests](../../proofs/foundationdb/README.md) and cached

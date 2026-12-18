@@ -20,11 +20,17 @@ type Gate struct {
 	Settled  bool
 	Seconds  float64
 	Commands int
-	Last     string
+	// Failed counts the warm-up steps in which a command failed.
+	Failed int `json:",omitempty"`
+	Last   string
 }
 
 // Audit compares the answered commands with the subscriber's receipts.
-type Audit struct{ Receipts, Confirmed, Lost, Invalid int }
+// Confirmed answers have their receipt and Lost ones do not. Unanswered
+// receipts belong to commands that failed for the driver and committed
+// all the same. Invalid receipts match no command or differ from its
+// answer.
+type Audit struct{ Receipts, Confirmed, Unanswered, Lost, Invalid int }
 
 // Measured is one window and the subscriber's catch-up after it.
 type Measured struct {
@@ -35,11 +41,16 @@ type Measured struct {
 
 // Stage is everything the driver reported for one stage.
 type Stage struct {
-	Name    string
+	Name string
+	// Failed is why the stage stopped early, if it did.
+	Failed string `json:",omitempty"`
+	// Seed is the subscriber's catch-up before the stage's load: after
+	// seeding a new cluster, or on taking over a reused one.
 	Seed    *Drained `json:",omitempty"`
 	Gate    *Gate    `json:",omitempty"`
 	Windows []Measured
-	// Carts is how many carts the cluster holds after the stage.
+	// Carts is how many carts the stage and those before it on the
+	// same cluster offered, sent or not.
 	Carts int
 	// Audit is nil when the subscriber had not caught up.
 	Audit *Audit `json:",omitempty"`
@@ -84,6 +95,9 @@ func Parse(log string) ([]Stage, error) {
 					s.Windows[n-1].Drain = &v.Drained
 				}
 			}
+		case "FAILED":
+			v := new(string)
+			into, after = v, func(s *Stage) { s.Failed = *v }
 		case "NEXT":
 			v := new(int)
 			into, after = v, func(s *Stage) { s.Carts = *v }
@@ -112,12 +126,18 @@ func Parse(log string) ([]Stage, error) {
 
 // Complete reports what a stage lacks to count as measured at the rates.
 func (s Stage) Complete(rates []int) error {
+	if s.Failed != "" {
+		return fmt.Errorf("stage %s failed: %s", s.Name, s.Failed)
+	}
 	if len(s.Windows) != len(rates) || s.Carts == 0 {
 		return fmt.Errorf("stage %s measured %d of %d windows", s.Name, len(s.Windows), len(rates))
 	}
 	for i, w := range s.Windows {
-		if w.Target != rates[i] || w.Failed != 0 || w.Drain == nil {
-			return fmt.Errorf("stage %s window %d: target %d, %d failed", s.Name, rates[i], w.Target, w.Failed)
+		if w.Target != rates[i] || w.Drain == nil {
+			return fmt.Errorf("stage %s measured %d in place of %d", s.Name, w.Target, rates[i])
+		}
+		if w.Failed != 0 {
+			return fmt.Errorf("stage %s at %d: %d commands failed", s.Name, w.Target, w.Failed)
 		}
 	}
 	return nil

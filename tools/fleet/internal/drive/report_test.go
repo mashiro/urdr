@@ -48,6 +48,10 @@ func TestParse(t *testing.T) {
 	if b.Audit != nil || b.Gate != nil || b.Complete([]int{50}) == nil {
 		t.Fatal(b)
 	}
+	Emit(&log, "FAILED", "C", "no roles")
+	if stages, err = Parse(log.String()); err != nil || len(stages) != 3 || stages[2].Complete(nil) == nil || stages[2].Failed != "no roles" {
+		t.Fatal(stages, err)
+	}
 	if _, err = Parse("WINDOW A {broken\n"); err == nil {
 		t.Fatal("broken line")
 	}

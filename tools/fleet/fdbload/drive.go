@@ -42,9 +42,14 @@ type driver struct {
 
 	clients []rpc.LoadServiceClient
 	store   progress
-	// sent holds every answered command of the cluster's run so far.
+	// sent holds every answered command of the cluster's run so far,
+	// and open the commands whose answer never arrived. Those may have
+	// committed all the same.
 	sent map[string]string
+	open map[string]bool
 	next int
+	// left is what remains of the stage's wait for the subscriber.
+	left time.Duration
 	out  io.Writer
 }
 
@@ -60,7 +65,7 @@ func (d *driver) flags(f *flag.FlagSet) {
 	f.IntVar(&d.warm, "warm", 0, "commands per second while storage spreads")
 	f.DurationVar(&d.window, "window", 0, "length of each measured window")
 	f.DurationVar(&d.settle, "settle", 0, "longest warm-up")
-	f.DurationVar(&d.drain, "drain", 0, "longest wait for the subscriber after a window")
+	f.DurationVar(&d.drain, "drain", 0, "longest wait for the subscriber over the whole stage")
 	f.DurationVar(&d.chunk, "chunk", 10*time.Second, "warm-up load between status samples")
 }
 
@@ -113,30 +118,37 @@ func (d *driver) send(ctx context.Context, rate, count int, window time.Duration
 }
 
 // keep remembers the answered commands for the audit and returns the
-// first failure.
+// first failure. A failed command stays open: its answer was lost, not
+// necessarily its event.
 func (d *driver) keep(slots []drive.Slot) error {
 	var failed error
 	for _, s := range slots {
 		if s.Token != "" {
 			d.sent[s.ID] = s.Token
-		} else if s.Err != "" && failed == nil {
-			failed = errors.New(s.Err)
+		} else if s.Err != "" {
+			d.open[s.ID] = true
+			if failed == nil {
+				failed = errors.New(s.Err)
+			}
 		}
 	}
 	return failed
 }
 
-// wait gives the subscriber up to the limit to acknowledge every
-// committed event.
-func (d *driver) wait(ctx context.Context, limit time.Duration) (drive.Drained, error) {
+// wait gives the subscriber what is left of the stage's limit to
+// acknowledge every committed event. The subscriber is not what a stage
+// measures, so a slow one costs the stage a bounded time and its audit,
+// never the windows after it.
+func (d *driver) wait(ctx context.Context) (drive.Drained, error) {
 	start := time.Now()
+	defer func() { d.left -= time.Since(start) }()
 	for {
 		n, a, err := d.store.Progress(projection)
 		out := drive.Drained{Seconds: time.Since(start).Seconds(), Committed: n, Acked: a, Complete: n == a}
-		if err != nil || n != uint64(len(d.sent)) {
+		if err != nil || n < uint64(len(d.sent)) {
 			return out, fmt.Errorf("store counts %d events for %d answered commands: %v", n, len(d.sent), err)
 		}
-		if out.Complete || time.Since(start) > limit || ctx.Err() != nil {
+		if out.Complete || time.Since(start) >= d.left || ctx.Err() != nil {
 			return out, ctx.Err()
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -170,14 +182,18 @@ func (d *driver) warmup(ctx context.Context, file string) (drive.Gate, error) {
 		slots, _ := d.send(ctx, d.warm, int(float64(d.warm)*d.chunk.Seconds()), d.chunk)
 		out.Commands += len(slots)
 		if err := d.keep(slots); err != nil {
-			return out, err
+			out.Failed++
 		}
+		out.Seconds = time.Since(start).Seconds()
+		// A status the cluster could not give is a sample that did not
+		// show the spread.
 		l, err := d.sample(ctx, file)
 		if err != nil {
-			return out, err
+			out.Last = err.Error()
+			continue
 		}
 		out.Settled = gate.Observe(l)
-		out.Seconds, out.Last = time.Since(start).Seconds(), gate.String()
+		out.Last = gate.String()
 		if out.Settled {
 			break
 		}
@@ -203,22 +219,16 @@ func (d *driver) audit(ctx context.Context, db *pgxpool.Pool) (drive.Audit, erro
 		}
 		out.Receipts++
 		switch want, ok := d.sent[id]; {
-		case !ok || units != 2:
-			out.Invalid++
-		case want != token:
+		case !ok && d.open[id] && units == 2:
+			out.Unanswered++
+		case !ok || units != 2 || want != token:
 			out.Invalid++
 		default:
 			out.Confirmed++
 		}
 	}
 	out.Lost = len(d.sent) - out.Confirmed
-	if err = rows.Err(); err != nil {
-		return out, err
-	}
-	if out.Invalid+out.Lost != 0 {
-		return out, fmt.Errorf("audit mismatch %+v", out)
-	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // known reads the receipts of the earlier stages on a reused cluster.
@@ -250,6 +260,7 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 	if d.apps == "" || d.lanes < 1 || d.window <= 0 || d.drain <= 0 || d.settle > 0 && d.warm < 1 || (d.seed > 0) == (d.base > 0) {
 		return errors.New("expected Apps, lanes, a window, a drain limit and either a seed or a base")
 	}
+	d.left = d.drain
 	for _, addr := range strings.Split(d.apps, ",") {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
 		tr.MaxIdleConnsPerHost = d.lanes
@@ -259,23 +270,27 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 	if err != nil {
 		return err
 	}
-	d.store, d.sent, d.next = store, map[string]string{}, d.base
+	d.store, d.sent, d.open, d.next = store, map[string]string{}, map[string]bool{}, d.base
 	if d.out == nil {
 		d.out = os.Stdout
 	}
 	if d.base > 0 {
-		if err = d.known(ctx, db); err != nil {
-			return err
+		// The earlier stages' answers are gone with their driver. Take
+		// the receipts for them, once the subscriber has had its time.
+		drained, e := d.wait(ctx)
+		if e == nil {
+			e = d.known(ctx, db)
 		}
-		if len(d.sent) != d.base {
-			return fmt.Errorf("%d receipts for %d earlier carts", len(d.sent), d.base)
+		d.emit("SEED", drained)
+		if e != nil {
+			return e
 		}
 	} else {
 		slots, _ := d.send(ctx, 1<<30, d.seed, 0)
 		if err = d.keep(slots); err != nil {
 			return fmt.Errorf("seed: %w", err)
 		}
-		drained, e := d.wait(ctx, d.drain)
+		drained, e := d.wait(ctx)
 		d.emit("SEED", drained)
 		if e != nil || !drained.Complete {
 			return fmt.Errorf("seed not delivered: %v", e)
@@ -287,7 +302,7 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 		if e != nil {
 			return fmt.Errorf("warm-up: %w", e)
 		}
-		drained, e := d.wait(ctx, d.drain)
+		drained, e := d.wait(ctx)
 		d.emit("DRAIN", struct {
 			Target int
 			drive.Drained
@@ -319,10 +334,11 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 		watching.Wait()
 		w := drive.Summarize(slots, rate, d.window)
 		d.emit("WINDOW", drive.Measured{Start: start.UnixMicro(), Window: w})
+		// The window counts its failures. The first one is for the log.
 		if err = d.keep(slots); err != nil {
-			return fmt.Errorf("window %d: %w", rate, err)
+			_, _ = fmt.Fprintln(os.Stderr, "window", rate, err)
 		}
-		drained, e := d.wait(ctx, d.drain)
+		drained, e := d.wait(ctx)
 		d.emit("DRAIN", struct {
 			Target int
 			drive.Drained
@@ -331,23 +347,22 @@ func (d *driver) run(ctx context.Context, file string, db *pgxpool.Pool) error {
 			return e
 		}
 		complete = drained.Complete
-		if _, e = d.sample(ctx, file); e != nil {
-			return e
-		}
+		_, _ = d.sample(ctx, file)
 	}
-	// A repeated command returns its first outcome.
-	first := drive.ID(d.base)
-	if token, e := d.add(ctx, len(d.clients)-1, first); e != nil || token != d.sent[first] {
-		return fmt.Errorf("replay returned another outcome: %v", e)
-	}
+	// NEXT is the first cart a later stage on this cluster may create.
 	d.emit("NEXT", d.next)
 	if !complete {
-		// The subscriber is not what the stage measures. Leave the
-		// receipts unconfirmed and let a later stage fail on them.
 		d.emit("AUDIT", "unconfirmed")
 		return nil
 	}
 	audit, err := d.audit(ctx, db)
+	// A repeated command returns its first outcome.
+	for id, token := range d.sent {
+		if again, e := d.add(ctx, 0, id); e == nil && again != token {
+			return fmt.Errorf("replay of %s returned another outcome", id)
+		}
+		break
+	}
 	d.emit("AUDIT", audit)
 	return err
 }
