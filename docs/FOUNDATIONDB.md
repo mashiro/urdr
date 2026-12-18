@@ -119,16 +119,15 @@ a reused read version. Through the co-located client the span also has
 whose members committed separately has no transaction steps, and
 `urdr.fdb.tx.split` marks a shared attempt that fell back to them. A
 lookup adds `urdr.fdb.lookup.attempts`, `issue_us`, `outcome_us` and
-`head_us` under the same prefix. Nothing is measured for the caller
+`head_us` under the same prefix. Nothing is recorded for a caller
 without a recording span.
 
 ## Connected commands
 
-The [Fleet cart service](../tools/fleet/capacity/main.go) runs a generated
-command beside the client. It opts into [speculative execution](API.md#speculative-execution)
-and uses a binary snapshot for its own cache. Other Apps keep the default
-lookup unless they choose the same option. The [historical comparisons](FDB_HISTORY.md)
-use different workloads and layouts.
+The [Fleet workload](../tools/fleet/fdbload/main.go) runs generated
+commands beside the client with the default lookup. An App opts into
+[speculative execution](API.md#speculative-execution) per command. The
+[historical comparisons](FDB_HISTORY.md) use different workloads and layouts.
 
 ## Ownership and recovery
 

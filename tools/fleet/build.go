@@ -20,7 +20,7 @@ func buildPayload(ctx context.Context, fdb bool) error {
 	if !fdb {
 		return build("load", "./tests/load")
 	}
-	cmd := exec.CommandContext(ctx, "bash", source+"capacity-build.sh")
+	cmd := exec.CommandContext(ctx, "bash", source+"fdb-build.sh")
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	return cmd.Run()
 }

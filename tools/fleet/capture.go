@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -53,45 +54,52 @@ sha256sum %s | cut -d ' ' -f1`, work, lifetime, phase, time.Now().UnixNano(), po
 	}
 	return nil
 }
-func (j job) export(ctx context.Context, dir string, progress bool) error {
-	phase, port := "export", 18989
-	if progress {
-		phase, port = "progress", 18988
+
+// fetch downloads one rank's text evidence into dir.
+func (j job) fetch(ctx context.Context, i int, dir, phase string, port int) error {
+	rank := filepath.Join(dir, j.name(i))
+	if err := os.MkdirAll(rank, 0700); err != nil {
+		return err
 	}
-	return j.each(ctx, phase, func(ctx context.Context, i int) error {
-		rank := filepath.Join(dir, j.name(i))
-		if err := os.MkdirAll(rank, 0700); err != nil {
+	path := filepath.Join(rank, "evidence.gz")
+	if err := j.download(ctx, i, phase, path, port); err != nil {
+		return err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	z, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = z.Close() }()
+	var files map[string]string
+	if err = json.NewDecoder(z).Decode(&files); err != nil {
+		return err
+	}
+	for name, data := range files {
+		if !filepath.IsLocal(name) {
+			return fmt.Errorf("unsafe evidence name %q", name)
+		}
+		if err = os.MkdirAll(filepath.Join(rank, filepath.Dir(name)), 0700); err != nil {
 			return err
 		}
-		path := filepath.Join(rank, "evidence.gz")
-		if err := j.download(ctx, i, phase, path, port); err != nil {
+		if err = os.WriteFile(filepath.Join(rank, name), []byte(data), 0600); err != nil {
 			return err
 		}
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = f.Close() }()
-		z, err := gzip.NewReader(f)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = z.Close() }()
-		var files map[string]string
-		if err = json.NewDecoder(z).Decode(&files); err != nil {
-			return err
-		}
-		for _, name := range []string{"ready", "driver", "start", "stats", "seed", "pre"} {
-			if data := files[name]; data != "" {
-				if err = os.WriteFile(filepath.Join(rank, name), []byte(data), 0600); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	})
+	}
+	return nil
 }
 func read(dir, name string) string { b, _ := os.ReadFile(filepath.Join(dir, name)); return string(b) }
+
+// driver is the rank whose log holds the FoundationDB results.
+func (j job) driver() int { return j.fdb.Rank("driver") }
+
+// progress keeps a copy of the driver's evidence while the run goes on.
+// A reclaimed driver host then loses the stage it was measuring, not
+// the stages before it.
 func (j job) progress(ctx context.Context) error {
 	tmp, err := os.MkdirTemp(j.root, ".progress-")
 	if err != nil {
@@ -100,46 +108,32 @@ func (j job) progress(ctx context.Context) error {
 	defer func() { _ = os.RemoveAll(tmp) }()
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	err = j.export(ctx, tmp, true)
-	if read(tmp, "fdb-5/ready") != connection(j.nodes, j.stop().Unix()) {
-		return errors.Join(err, errors.New("missing driver generation"))
-	}
-	log := read(tmp, "fdb-5/driver")
-	pos := strings.LastIndex(log, "\nDRAIN ")
-	if pos < 0 {
+	if err = j.fetch(ctx, j.driver(), tmp, "progress", 18988); err != nil {
 		return err
 	}
-	end := strings.IndexByte(log[pos+1:], '\n')
-	if end < 0 {
+	if read(tmp, j.name(j.driver())+"/ready") != strconv.FormatInt(j.stop().Unix(), 10) {
+		return errors.New("missing driver generation")
+	}
+	dest := filepath.Join(j.root, "progress")
+	if err = os.RemoveAll(dest); err != nil {
 		return err
 	}
-	log = log[:pos+end+2]
-	rows, e := windows(log)
-	if e != nil || len(rows) == 0 {
-		return errors.Join(err, e)
+	return os.Rename(tmp, dest)
+}
+
+// drains lists the roles to stop together, in order: what writes before
+// what it writes to, and the telemetry receiver's host last.
+func (j job) drains() [][]string {
+	if j.cart != nil {
+		return [][]string{{"k6", "app"}, {"db", "otelop"}}
 	}
-	dest := filepath.Join(j.root, fmt.Sprintf("progress-%d", rows[len(rows)-1].Rate))
-	if _, e = os.Stat(dest); e == nil {
-		return err
-	}
-	if e = os.WriteFile(filepath.Join(tmp, "fdb-5/driver"), []byte(log), 0600); e != nil {
-		return e
-	}
-	if e = (run{root: tmp}).save("results.json", report{Stages: rows, Audit: "unconfirmed", Placement: "unconfirmed"}); e != nil {
-		return e
-	}
-	return errors.Join(err, os.Rename(tmp, dest))
+	return [][]string{{"driver", "app"}, {"log", "storage"}, {"sql"}}
 }
 func (j job) capture(ctx context.Context) error {
 	var drain error
-	// Keep databases alive through app shutdown and the receiver through all collectors.
-	phases := [][]string{nil}
-	if j.cart != nil {
-		phases = [][]string{{"k6", "app"}, {"db", "otelop"}}
-	}
-	for _, roles := range phases {
+	for _, roles := range j.drains() {
 		drain = errors.Join(drain, j.phase(ctx, 60*time.Second, "drain", func(ctx context.Context, i int) error {
-			if roles != nil && j.role(i) != roles[0] && j.role(i) != roles[1] {
+			if !slices.Contains(roles, j.role(i)) {
 				return nil
 			}
 			_, e := j.command(ctx, i, "drain", "cd "+work+`; touch finish; timeout 45 sh -c 'until test -f drained; do sleep .2; done'; test ! -f failed`)
@@ -150,10 +144,10 @@ func (j job) capture(ctx context.Context) error {
 	go func() {
 		c, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
-		exported <- j.export(c, j.root, false)
+		exported <- j.each(c, "export", func(ctx context.Context, i int) error { return j.fetch(ctx, i, j.root, "export", 18989) })
 	}()
 	var seal error
-	if j.enabled() {
+	if rank, ok := j.receiver(); ok {
 		dest := filepath.Join(j.root, "otelop-0")
 		seal = os.MkdirAll(dest, 0700)
 		name := "otelop.duckdb"
@@ -161,7 +155,7 @@ func (j job) capture(ctx context.Context) error {
 			name += ".unconfirmed"
 		}
 		if seal == nil {
-			seal = j.download(ctx, len(j.nodes)-1, "seal", filepath.Join(dest, name), 18990)
+			seal = j.download(ctx, rank, "seal", filepath.Join(dest, name), 18990)
 		}
 		if seal == nil && drain == nil {
 			seal = os.WriteFile(filepath.Join(dest, "done"), nil, 0600)
@@ -176,55 +170,28 @@ func (j job) check() error {
 	if j.cart != nil {
 		return j.cartResults()
 	}
-	stop := j.stop().Unix()
-	cluster := connection(j.nodes, stop)
-	r, err := verify(read(j.root, "fdb-5/driver"), read(j.root, "fdb-5/pre"), cluster, stop)
+	// The last export can be missing or shorter than the copy taken
+	// while the driver host was still there.
+	name := j.name(j.driver())
+	log := read(j.root, name+"/driver")
+	if kept := read(j.root, "progress/"+name+"/driver"); len(kept) > len(log) {
+		log = kept
+	}
+	r, err := verify(j.fdb, log)
 	if _, e := os.Stat(filepath.Join(j.root, "node-loss.json")); e == nil {
 		r.Loss = true
 		err = errors.Join(err, errors.New("node loss"))
 	}
-	if err != nil {
-		// A lost driver can leave the last export shorter than a checkpoint.
-		// Recover only completed windows, never proof of the final audit.
-		for i := len(rates) - 1; i >= len(r.Stages); i-- {
-			dir := filepath.Join(j.root, fmt.Sprintf("progress-%d", rates[i]), "fdb-5")
-			if read(dir, "ready") != cluster {
-				continue
-			}
-			rows, e := windows(read(dir, "driver"))
-			if e == nil && len(rows) == i+1 {
-				r.Stages = rows
-				break
-			}
-		}
-	}
-	if e := j.save("results.json", r); e != nil {
-		return e
-	}
-	if err != nil {
-		return err
-	}
+	stop := strconv.FormatInt(j.stop().Unix(), 10)
 	for i := range j.nodes {
-		if read(j.root, j.name(i)+"/ready") != cluster || strings.TrimSpace(read(j.root, j.name(i)+"/stats")) == "" {
-			return fmt.Errorf("missing or stale rank %d", i)
+		if read(j.root, j.name(i)+"/ready") != stop || strings.TrimSpace(read(j.root, j.name(i)+"/stats")) == "" {
+			err = errors.Join(err, fmt.Errorf("missing or stale evidence of %s", j.name(i)))
 		}
 	}
-	var seeds []int
-	for _, line := range strings.Split(read(j.root, "fdb-5/seed"), "\n") {
-		if strings.HasPrefix(line, "SEEDED ") {
-			if e := json.Unmarshal([]byte(line[7:]), &seeds); e != nil {
-				return e
-			}
-		}
+	if err != nil {
+		r.Failure = err.Error()
 	}
-	n := 0
-	for _, v := range seeds {
-		n += v
-	}
-	if n != 65536 || len(seeds) != 64 {
-		return errors.New("seed mismatch")
-	}
-	return nil
+	return errors.Join(err, j.save("results.json", r))
 }
 func (j job) cartResults() error {
 	var log strings.Builder

@@ -22,9 +22,6 @@ type job struct {
 }
 
 func (j job) stop() time.Time { return j.start.Add(j.limit() - 5*time.Minute) }
-func connection(nodes []instance, stop int64) string {
-	return fmt.Sprintf("trial:earlythree%d@%s:4500,%s:4500,%s:4500", stop, nodes[0].PrivateIpAddress, nodes[1].PrivateIpAddress, nodes[2].PrivateIpAddress)
-}
 func (j job) log(file, line string) {
 	f, err := os.OpenFile(filepath.Join(j.root, file), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err == nil {
@@ -131,12 +128,28 @@ systemd-run --unit=width-upload --uid=ubuntu --working-directory=%s /usr/bin/sys
 	}
 	_, err = j.command(ctx, i, "install", fmt.Sprintf(`
 systemctl stop width-upload
-cd %s
+%scd %s
 echo '%s  bundle' | sha256sum -c -
 runuser -u ubuntu -- tar xzf bundle
 rm bundle
-runuser -u ubuntu -- env HOME=/home/ubuntu timeout 300 bash install.sh`, work, sha))
+runuser -u ubuntu -- env HOME=/home/ubuntu timeout 300 bash install.sh`, j.disk(i), work, sha))
 	return err
+}
+
+// disk returns the commands that put a FoundationDB host's data
+// directory on its instance store, so that no process shares a network
+// volume. A host without such a disk fails the installation.
+func (j job) disk(i int) string {
+	if j.fdb == nil || j.role(i) != "log" && j.role(i) != "storage" {
+		return ""
+	}
+	return fmt.Sprintf(`disk=$(lsblk -dno NAME,MODEL | awk '/Instance Storage/ {print "/dev/" $1; exit}')
+test -b "$disk"
+mkfs.ext4 -q -E nodiscard "$disk"
+install -d %[1]s
+mount -o defaults,noatime,discard "$disk" %[1]s
+chown ubuntu:ubuntu %[1]s
+`, j.fdb.DataDir)
 }
 func (j job) startNode(ctx context.Context, i int) error {
 	var ips []string
@@ -200,7 +213,7 @@ func (j job) execute(ctx context.Context) (err error) {
 	err = j.phase(workCtx, 40*time.Second, "start", j.startNode)
 	var wg sync.WaitGroup
 	if err == nil {
-		if j.cart == nil {
+		if j.fdb != nil {
 			wg.Go(func() {
 				tick := time.NewTicker(time.Minute)
 				defer tick.Stop()

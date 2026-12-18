@@ -14,7 +14,7 @@ import (
 )
 
 func TestLifecycle(t *testing.T) {
-	for _, mode := range []string{"ok", "lag", "slow", "single", "interrupt", "driver-lost", "partial", "lost", "ambiguous", "unarmed", "residue", "mixed", "online", "install", "corrupt", "volume", "sql", "ack"} {
+	for _, mode := range []string{"ok", "lag", "slow", "single", "interrupt", "driver-lost", "partial", "lost", "ambiguous", "unarmed", "residue", "mixed", "online", "install", "corrupt", "volume", "audit"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
 			p := pool{Region: "region-1", Template: "lt-1", Version: "2", Subnets: []string{"subnet-a", "subnet-b"}}
@@ -25,7 +25,10 @@ func TestLifecycle(t *testing.T) {
 			var calls []string
 			active := true
 			reads := 0
-			n := 7
+			r := small(t)
+			hosts := len(r.pool.Types)
+			p.Types = r.pool.Types
+			n := hosts
 			if mode == "partial" {
 				n = 3
 			}
@@ -49,7 +52,7 @@ func TestLifecycle(t *testing.T) {
 					}
 					response = object{"ScheduleArn": "arn"}
 				case "update-schedule":
-					if !strings.Contains(fmt.Sprint(in), "ec2:terminateInstances") || !strings.Contains(fmt.Sprint(in), "i-6") {
+					if !strings.Contains(fmt.Sprint(in), "ec2:terminateInstances") || !strings.Contains(fmt.Sprint(in), ids[len(ids)-1]) {
 						t.Fatal(in)
 					}
 					response = object{"ScheduleArn": "arn"}
@@ -66,7 +69,7 @@ func TestLifecycle(t *testing.T) {
 						t.Fatal(in)
 					}
 					opt := in["SpotOptions"].(object)
-					if opt["MinTargetCapacity"] != 7 || opt["SingleAvailabilityZone"] != true || opt["SingleInstanceType"] != true || opt["AllocationStrategy"] != "capacity-optimized" {
+					if opt["MinTargetCapacity"] != hosts || opt["SingleAvailabilityZone"] != true || opt["SingleInstanceType"] != true || opt["AllocationStrategy"] != "capacity-optimized" {
 						t.Fatal(opt)
 					}
 					overrides := in["LaunchTemplateConfigs"].([]object)[0]["Overrides"].([]object)
@@ -137,10 +140,10 @@ func TestLifecycle(t *testing.T) {
 				return json.Unmarshal(b, out)
 			}
 			called := false
-			r := run{root: root, id: "urdr-test", pool: p, aws: mock, start: time.Now(), pause: time.Millisecond}
+			r.root, r.id, r.pool, r.aws, r.start, r.pause = root, "urdr-test", p, mock, time.Now(), time.Millisecond
 			err := r.execute(context.Background(), func(_ context.Context, nodes []instance) error {
 				called = true
-				if len(nodes) != 7 {
+				if len(nodes) != hosts {
 					t.Fatal(nodes)
 				}
 				if !slices.Contains(calls, "update-schedule") {
@@ -149,7 +152,7 @@ func TestLifecycle(t *testing.T) {
 				if mode == "residue" || mode == "volume" {
 					return nil
 				}
-				if err := r.save("stop", r.start.Add(25*time.Minute).Unix()); err != nil {
+				if err := r.save("stop", r.start.Add(r.limit()-5*time.Minute).Unix()); err != nil {
 					t.Fatal(err)
 				}
 				return simulate(t, r, nodes, mode)

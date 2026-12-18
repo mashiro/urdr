@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mashiro/urdr/tools/fleet/internal/drive"
 	"github.com/mashiro/urdr/tools/fleet/internal/spec"
 )
 
@@ -82,43 +83,48 @@ func TestOriginal(t *testing.T) {
 	}
 	base := "http://" + addr + "/v1/"
 	start := time.Now().Add(-420 * time.Second).UnixMilli()
-	var rows []stage
+	fdb := small(t)
 	cart := spec.Cart{DB: spec.Role{Count: 1}, App: spec.Role{Count: 1}, K6: spec.Role{Count: 1}, Otelop: spec.Role{Count: 1}, VUs: "1", Duration: "5s"}
-	for i, rate := range rates {
-		ms := start + int64(i*60000)
-		rows = append(rows, stage{Rate: rate, Start: ms})
-		ts := (ms + 20000) * 1000000
-		var metrics []object
-		point := func(service, host, name string, labels map[string]string, nanos int64) {
-			resource := object{"attributes": attrs(map[string]string{"service.name": service, "service.instance.id": host})}
-			data := object{"attributes": attrs(labels), "timeUnixNano": fmt.Sprint(nanos), "asDouble": 1}
-			metric := object{"name": name, "gauge": object{"dataPoints": []object{data}}}
-			metrics = append(metrics, object{"resource": resource, "scopeMetrics": []object{{"metrics": []object{metric}}}})
+	var metrics []object
+	point := func(service, host, name string, nanos int64) {
+		resource := object{"attributes": attrs(map[string]string{"service.name": service, "service.instance.id": host})}
+		data := object{"timeUnixNano": fmt.Sprint(nanos), "asDouble": 1}
+		metric := object{"name": name, "gauge": object{"dataPoints": []object{data}}}
+		metrics = append(metrics, object{"resource": resource, "scopeMetrics": []object{{"metrics": []object{metric}}}})
+	}
+	span := func(service string, id int, nanos int64) {
+		resource := object{"attributes": attrs(map[string]string{"service.name": service})}
+		row := object{"name": "write", "traceId": fmt.Sprintf("%032x", id), "spanId": fmt.Sprintf("%016x", id), "kind": 1, "startTimeUnixNano": fmt.Sprint(nanos), "endTimeUnixNano": fmt.Sprint(nanos + 100000)}
+		send(t, base+"traces", object{"resourceSpans": []object{{"resource": resource, "scopeSpans": []object{{"spans": []object{row}}}}}})
+	}
+	// The measured windows of the FoundationDB workload, a minute apart.
+	var stages []drive.Stage
+	for i, s := range fdb.fdb.Stages {
+		measured := drive.Stage{Name: s.Name}
+		for k, rate := range s.Rates {
+			ms := start + int64((2*i+k+1)*60000)
+			measured.Windows = append(measured.Windows, drive.Measured{Start: ms * 1000, Window: drive.Window{Target: rate}})
+			ts := (ms + 500) * 1000000
+			for rank := range fdb.layout.Types() {
+				point("urdr-host", fdb.name(rank), "system.cpu.utilization", ts)
+			}
+			for _, rank := range fdb.fdb.Apps(i) {
+				point("urdr-fdb-app", fdb.name(rank), "urdr.fdb.client.busyness", ts)
+			}
+			span("urdr-fdb-app", 2*i+k+1, ts)
 		}
-		for rank := range 7 {
-			point("urdr-host", fmt.Sprintf("fdb-%d", rank), "system.cpu.time", nil, ts)
-		}
-		for _, host := range []string{"gateway-3", "gateway-4"} {
-			point("urdr-fdb-gateway", host, "urdr.commands", nil, ts)
-		}
-		point("urdr-k6", "generator", "http_reqs", map[string]string{"rate": fmt.Sprint(rate), "phase": "earlythree"}, ts)
-		if i == 0 {
-			point("urdr-load", "app-0", "urdr.commands", nil, ts)
-			for rank := range 4 {
-				for _, metric := range hostMetrics {
-					for j := range 6 {
-						point("urdr-host", cart.Name(rank), metric, nil, (start+int64(j*1000))*1000000)
-					}
-				}
+		stages = append(stages, measured)
+	}
+	point("urdr-load", "app-0", "urdr.commands", start*1000000)
+	for rank := range 4 {
+		for _, metric := range hostMetrics {
+			for j := range 6 {
+				point("urdr-host", cart.Name(rank), metric, (start+int64(j*1000))*1000000)
 			}
 		}
-		send(t, base+"metrics", object{"resourceMetrics": metrics})
-		for k, name := range []string{"urdr-fdb-writer", "urdr-load"} {
-			resource := object{"attributes": attrs(map[string]string{"service.name": name, "urdr.fdb.phase": "earlythree"})}
-			span := object{"name": "write", "traceId": fmt.Sprintf("%032x", 2*i+k+1), "spanId": fmt.Sprintf("%016x", 2*i+k+1), "kind": 1, "startTimeUnixNano": fmt.Sprint(ts), "endTimeUnixNano": fmt.Sprint(ts + 100000)}
-			send(t, base+"traces", object{"resourceSpans": []object{{"resource": resource, "scopeSpans": []object{{"spans": []object{span}}}}}})
-		}
 	}
+	send(t, base+"metrics", object{"resourceMetrics": metrics})
+	span("urdr-load", 100, start*1000000)
 	time.Sleep(2 * time.Second)
 	if err := cmd.Process.Signal(os.Interrupt); err != nil {
 		t.Fatal(err)
@@ -155,21 +161,30 @@ func TestOriginal(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	r := run{root: root}
-	if err = r.save("results.json", report{Stages: rows}); err != nil {
+	r := fdb
+	r.root = root
+	if err = r.save("results.json", report{Stages: stages}); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
 	if err = r.inspect(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// A window without telemetry cannot be explained.
+	stages[0].Windows[0].Start -= 3600e6
+	if err = r.save("results.json", report{Stages: stages}); err != nil {
+		t.Fatal(err)
+	}
+	if r.inspect(ctx) == nil {
+		t.Fatal("accepted a window without telemetry")
+	}
+	r = run{root: root, cart: &cart, layout: cart}
 	if err = os.Mkdir(filepath.Join(root, "k6-0"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err = os.WriteFile(filepath.Join(root, "k6-0/start"), []byte(fmt.Sprint(start)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	r.cart = &cart
 	if err = r.inspect(ctx); err != nil {
 		t.Fatal(err)
 	}

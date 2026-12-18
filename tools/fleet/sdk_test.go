@@ -24,7 +24,7 @@ func TestSDK(t *testing.T) {
 	cfg := aws.Config{Region: "us-east-1", BaseEndpoint: &srv.URL, Credentials: aws.AnonymousCredentials{}, RetryMaxAttempts: 1}
 	r := run{pool: pool{Template: "lt-1", Version: "1", Subnets: []string{"subnet-1"}}, id: "run"}
 	var result receipt
-	if err := sdk(cfg)(context.Background(), cfg.Region, "ec2", "create-fleet", r.request(), &result); err != nil || result.FleetId != "fleet-test" || fmt.Sprint(result.Instances) != "[{[i-1]}]" {
+	if err := sdk(cfg)(context.Background(), cfg.Region, "ec2", "create-fleet", r.order(kind, 7, "run"), &result); err != nil || result.FleetId != "fleet-test" || fmt.Sprint(result.Instances) != "[{[i-1]}]" {
 		t.Fatal(err, result)
 	}
 }

@@ -30,14 +30,18 @@ func simulate(t *testing.T, r run, nodes []instance, mode string) error {
 	contents := map[string][]byte{}
 	outputs := map[string]string{}
 	stop := r.start.Add(r.limit() - 5*time.Minute).Unix()
-	log, pre := auditFixture(t, nodes, stop)
-	if mode == "ack" {
-		log = strings.Replace(log, " 0] <nil>\n--- PASS:", " 1] <nil>\n--- PASS:", 1)
+	// The roles a failure mode hits: the driver holds the results and the
+	// receiver the telemetry.
+	log, driver, sink := "", "", ""
+	if rank, ok := r.receiver(); ok {
+		sink = nodes[rank].InstanceId
 	}
-	if mode == "sql" {
-		log = strings.Replace(log, "AUDITED receipts", "missing receipts", 1)
+	if r.fdb != nil {
+		log, driver = driverLog(r.fdb, len(r.fdb.Stages)), nodes[r.fdb.Rank("driver")].InstanceId
+		if mode == "audit" {
+			log = strings.Replace(log, `"Lost":0`, `"Lost":1`, 1)
+		}
 	}
-	seed := "SEEDED [" + strings.Repeat("1024,", 63) + "1024]"
 	r.aws = func(ctx context.Context, region, service, action string, in object, out any) error {
 		mu.Lock()
 		defer mu.Unlock()
@@ -69,13 +73,13 @@ func simulate(t *testing.T, r run, nodes []instance, mode string) error {
 				cancel()
 				return ctx.Err()
 			}
-			if mode == "driver-lost" && id == "i-5" && (phase == "monitor" || phase == "drain" || phase == "export") {
+			if mode == "driver-lost" && id == driver && (phase == "monitor" || phase == "drain" || phase == "export") {
 				return errors.New("driver unreachable")
 			}
-			if mode == "lost" && id == "i-6" && (phase == "drain" || phase == "seal") {
+			if mode == "lost" && id == sink && (phase == "drain" || phase == "seal") {
 				script := in["Parameters"].(map[string][]string)["commands"][0]
 				if strings.Contains(script, "test ! -f failed") {
-					return errors.New("k6 interrupted")
+					return errors.New("workload interrupted")
 				}
 			}
 			if id == "i-2" && (phase == mode || mode == "lost" && (phase == "monitor" || phase == "drain" || phase == "export")) {
@@ -92,9 +96,9 @@ func simulate(t *testing.T, r run, nodes []instance, mode string) error {
 			case "progress", "export", "seal":
 				data := []byte("original")
 				if phase != "seal" {
-					files := map[string]string{"ready": connection(nodes, stop), "stats": "{}\n"}
+					files := map[string]string{"ready": strconv.FormatInt(stop, 10), "stats": "{}\n"}
 					if r.role(i) == "driver" {
-						files["driver"], files["pre"], files["seed"] = log, pre, seed
+						files["driver"], files["pre-A.json"], files["status/A-1.json"] = log, "{}", "{}"
 					}
 					if r.role(i) == "k6" {
 						files["driver"] = fmt.Sprintf("URDR_RESULT generator=%d checks: 5 passed, 0 failed\n", i-r.cart.DB.Count-r.cart.App.Count)
@@ -139,27 +143,37 @@ func simulate(t *testing.T, r run, nodes []instance, mode string) error {
 		return os.WriteFile(path, data, 0600)
 	}
 	j := job{run: r, nodes: nodes, paths: paths, tx: tx}
-	if (mode == "ok" || mode == "driver-lost") && r.cart == nil {
-		progress := "progress-1280"
+	if (mode == "ok" || mode == "driver-lost") && r.fdb != nil {
 		if mode == "driver-lost" {
-			progress = "progress-768"
-			log, _, _ = strings.Cut(log, "STAGE 896 ")
+			log = driverLog(r.fdb, 1)
 		}
 		if err := j.progress(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := os.Stat(filepath.Join(r.root, progress, "results.json")); err != nil {
-			t.Fatal(err)
+		if read(r.root, "progress/"+r.name(r.fdb.Rank("driver"))+"/driver") != log {
+			t.Fatal("missing copy of the driver's log")
 		}
 	}
 	err := j.execute(ctx)
-	if mode == "driver-lost" {
+	if r.fdb != nil {
 		var result report
-		if e := json.Unmarshal([]byte(read(r.root, "results.json")), &result); e != nil || len(result.Stages) != 3 || result.Stages[2].Rate != 768 || !result.Loss || result.Audit != "unconfirmed" || result.Placement != "unconfirmed" {
-			t.Fatal("missing partial evidence", e, len(result.Stages), result.Audit, result.Placement)
+		e := json.Unmarshal([]byte(read(r.root, "results.json")), &result)
+		switch mode {
+		case "ok":
+			if e != nil || len(result.Stages) != 2 || result.Failure != "" || read(r.root, r.name(r.fdb.Rank("driver"))+"/status/A-1.json") == "" {
+				t.Fatal("missing results", e, result)
+			}
+		case "driver-lost":
+			if e != nil || len(result.Stages) != 1 || !result.Loss || result.Failure == "" {
+				t.Fatal("missing partial evidence", e, result)
+			}
+		case "audit":
+			if e != nil || len(result.Stages) != 2 || !strings.Contains(result.Failure, "receipts") {
+				t.Fatal("accepted a lost receipt", e, result)
+			}
 		}
 	}
-	if mode == "interrupt" && (!errors.Is(err, context.Canceled) || len(calls["diagnose"]) != 7 || len(calls["drain"]) != 7 || read(r.root, "otelop-0/otelop.duckdb") != "original") {
+	if mode == "interrupt" && (!errors.Is(err, context.Canceled) || len(calls["diagnose"]) != len(nodes) || len(calls["drain"]) != len(nodes) || read(r.root, "otelop-0/otelop.duckdb") != "original") {
 		t.Fatal("interrupted recovery", calls, err)
 	}
 	if mode == "lost" && read(r.root, "otelop-0/otelop.duckdb.unconfirmed") != "original" {
@@ -194,7 +208,7 @@ func TestStandard(t *testing.T) {
 		}
 		c.DB.Count, c.App.Count, c.K6.Count, c.Otelop.Count = 2, 2, 2, telemetry
 		c.App.Type = "m7i.xlarge"
-		r := run{root: t.TempDir(), start: time.Now(), cart: &c}
+		r := run{root: t.TempDir(), start: time.Now(), cart: &c, layout: c}
 		if err := r.save("stop", r.start.Add(r.limit()-5*time.Minute).Unix()); err != nil {
 			t.Fatal(err)
 		}
@@ -230,7 +244,7 @@ func TestMixedOrders(t *testing.T) {
 			t.Fatal(err)
 		}
 		c.App.Type = "m7i.xlarge"
-		r := run{root: t.TempDir(), id: "urdr-mixed", cart: &c, start: time.Now(), pool: pool{Types: c.Types(), Subnets: []string{"a", "b"}}}
+		r := run{root: t.TempDir(), id: "urdr-mixed", cart: &c, layout: c, start: time.Now(), pool: pool{Types: c.Types(), Subnets: []string{"a", "b"}}}
 		var rows []object
 		var orders, removed int
 		r.aws = func(_ context.Context, region, service, action string, in object, out any) error {
@@ -301,7 +315,9 @@ func TestMixedOrders(t *testing.T) {
 func TestLaunchTools(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
-	r := run{cart: &spec.Cart{}}
+	r := seven()
+	r.cart.Otelop.Count = 0
+	r.layout = *r.cart
 	if err := r.checkTools(); err == nil {
 		t.Fatal("missing session plugin")
 	}
@@ -311,10 +327,23 @@ func TestLaunchTools(t *testing.T) {
 	if err := r.checkTools(); err != nil {
 		t.Fatal(err)
 	}
-	r.cart.Otelop.Count = 1
-	for _, scenario := range []run{r, {}} {
+	for _, scenario := range []run{seven(), small(t)} {
 		if err := scenario.checkTools(); err == nil || !strings.Contains(err.Error(), "duckdb") {
 			t.Fatal("missing DuckDB", err)
 		}
+	}
+}
+
+func TestDisk(t *testing.T) {
+	r := small(t)
+	j := job{run: r}
+	for i := range r.layout.Types() {
+		script := j.disk(i)
+		if want := r.role(i) == "log" || r.role(i) == "storage"; (script != "") != want || want && !strings.Contains(script, "mount -o defaults,noatime,discard \"$disk\" /data") {
+			t.Fatal(r.name(i), script)
+		}
+	}
+	if (job{run: seven()}).disk(0) != "" {
+		t.Fatal("a cart host formats a disk")
 	}
 }

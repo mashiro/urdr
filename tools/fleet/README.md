@@ -21,6 +21,11 @@ its closed DuckDB through a local stream and queries the copy. Tests use
 in-memory services and a loopback SDK endpoint. These test no live IAM,
 AMI, systemd services, SSM tunnel, Spot capacity or teardown.
 
+Building the FoundationDB workload needs Docker with a cached
+`golang:1.27.5` amd64 image and FDB_AMD set to the absolute directory
+holding `foundationdb-clients_8.0.1-1_amd64.deb` and `fdbserver.x86_64`
+from [8.0.1](https://github.com/apple/foundationdb/releases/tag/8.0.1).
+
 ```sh
 test -f "$LOAD_LOCK" || exit 1
 mise run build:fleet
@@ -49,8 +54,95 @@ urdr-load spans and metrics and six host metric groups on every host
 covering at least 90% of seconds with three seconds of edge tolerance.
 Small samples and short runs can fail these checks. Preserve nodes.json,
 cart.json, plan.json, the closed otelop-0/otelop.duckdb and telemetry.json.
-The [FoundationDB ascent](CAPACITY_FLEET.md)
-has separate build, launch and audit instructions.
+
+## FoundationDB workload
+
+`bin/fleet launch --scenario fdb` measures AddItem through the
+[FoundationDB client](../../docs/FOUNDATIONDB.md) in the stages of
+[fdb.json](fdb.json). Copy it and set LOAD_FDB to its absolute path to
+change them. The run answers whether throughput grows when storage, Apps
+or commit roles are added, so every stage states all three.
+
+| Field | Meaning |
+| --- | --- |
+| Log, Storage | Count and Type of the FoundationDB hosts and the fdbserver processes of each class on every host. Log hosts run transaction and stateless processes, storage hosts only storage. The first three log hosts coordinate. |
+| App, Driver, SQL | Hosts of the command service, of the load generator, and of PostgreSQL with the subscriber that writes receipts. |
+| Telemetry | The role (`driver` or `sql`) whose host also runs the otelop receiver. |
+| Ports | One port per fdbserver process on a host. All must be open within the security group. |
+| Redundancy, Engine | `configure new` arguments, such as `double` and `ssd`. |
+| Stages | Name, the Storage and App hosts in use, the recruited Logs, CommitProxies, GRVProxies and Resolvers, the Lanes (commands in flight at most) and the Rates in commands per second, one window each. Reuse keeps the previous stage's cluster and data and only changes role counts. |
+| Seed | Carts created on a new cluster before any load. |
+| DataDir | Mount point of the instance store on log and storage hosts. |
+| Window, Settle, Drain | Length of a measured window, the longest warm-up, and the longest wait for the subscriber after a window. |
+| Deadline | Time from the first request to forced termination, at most one hour. Validation rejects stages that do not fit. |
+| Sample | Trace sampling ratio. |
+
+Log and storage types need an NVMe instance store. Installation formats
+the first one with ext4 and mounts it at DataDir with `noatime,discard`.
+FoundationDB then never writes to the network root volume. A host without
+an instance store fails the installation.
+
+The driver host conducts the run. It publishes which cluster exists and
+whether the stage serves, and every other host runs exactly the
+processes its role has in that state. For each stage the driver
+
+1. starts the stage's fdbserver processes and configures the database,
+2. waits until the cluster is healthy and reports exactly the configured
+   classes and role counts, and keeps that status as `pre-NAME.json`,
+3. starts the Apps and the subscriber, and seeds a new cluster,
+4. warms up at the first rate until every storage process takes at least
+   a quarter of the mean write rate over three samples with a steady
+   shard count, or until Settle,
+5. sends each rate for one Window as an open loop: a command leaves when
+   it is due and a lane is free, and commands still unsent when the
+   window ends count as Unsent,
+6. waits after each window for the subscriber, up to Drain, and
+7. compares every answered command with the receipts in PostgreSQL.
+
+A small database lives on one storage team. Without the warm-up, added
+storage hosts would hold no data and the stage would measure nothing.
+
+### Results
+
+`results.json` holds one entry per stage with the warm-up (Gate), every
+window and the receipt audit. A window reports the commands Offered,
+Sent, answered InWindow or Late, and Failed, the rate answered within
+the window (PerSecond), and microsecond latencies: Total from the due
+time, Wait before sending and Serve for the request. Failure says why
+the run as a whole does not count:
+
+- a stage or window is missing, or a command failed,
+- the warm-up ended at Settle before storage shared the load, or
+- the subscriber had not caught up, so the receipts are unconfirmed.
+
+Stages listed before the failure stay valid on their own terms. Read
+Gate.Settled and Audit per stage. The controller copies the driver's
+evidence to `progress/` every minute, so a reclaimed driver host loses
+the stage in flight and keeps the earlier ones.
+
+The driver's directory also holds `status/STAGE-TIME.json`, a cluster
+status sample every five seconds of a window and after every warm-up
+step. Use them for per-process load. The closed
+`otelop-0/otelop.duckdb` holds host metrics of every rank, App spans
+with the [transaction timings](../../docs/FOUNDATIONDB.md#where-a-decision-spends-its-time)
+and `urdr.fdb.client.busyness`. `bin/fleet inspect` requires all three
+in every measured window and writes telemetry.json.
+
+### Rehearsal
+
+```sh
+OUT=$(mktemp -d) FDB_ARM=/absolute/arm64/assets bin/fleet-lock tools/fleet/rehearse.sh
+```
+
+This runs every host's agent of [rehearse.json](rehearse.json) in one
+container, each on its own loopback address, with real fdbserver,
+PostgreSQL and workload processes. It covers a new cluster, a reused
+cluster with changed role counts, the warm-up, the audit and shutdown,
+and checks the evidence like a paid run. A stub receiver counts the
+exported spans and metrics. It needs the arm64 assets of the
+[native tests](../../proofs/foundationdb/README.md) and cached
+`golang:1.27.5` and `postgres:19.0` images. It says nothing about
+performance, instance stores, SSM or Spot.
 
 ## Preparation
 
@@ -68,12 +160,14 @@ has separate build, launch and audit instructions.
   Inspect templates and effective permissions beforehand. Only the explicit
   setup commands manage IAM roles and security groups.
 * Use one subnet per AZ in the same isolated VPC in each region. Allow
-  private TCP within a dedicated security group on 4500–4501 (FDB),
-  8401 (gateways), 8080 and 8700 (App and driver), 4317 (OTLP), 55432 (cart PostgreSQL) and 17654 (k6 barrier).
+  private TCP within a dedicated security group on 4500–4501, 8700 and
+  8080 (FoundationDB processes, cart Apps and the subscriber), 8401
+  (FoundationDB Apps), 4317 (OTLP), 55432 (PostgreSQL) and 17654 (k6
+  barrier and the driver's desired state).
   The experiment has unauthenticated peer services. Allow no public
   inbound traffic. Allow DNS, time sync, SSM/ssmmessages and required
   regional endpoints and HTTPS downloads for the pinned
-  tools from GitHub and mise sources. Verify the requested Spot vCPU quota (28 for FDB), SSM command and concurrent session quotas, and existing EC2
+  tools from GitHub and mise sources. Verify the requested Spot vCPU quota (64 for the default fdb.json), SSM command and concurrent session quotas, and existing EC2
   Spot service-linked role. An [instant Fleet](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-prerequisites.html) does not need the Fleet service-linked role. Check the account, region policies,
   rolling spend and idle state independently before every launch.
 
@@ -179,8 +273,8 @@ region. Substitute real values for every placeholder.
 
 ## Region selection
 
-Run `bin/fleet regions --scenario fdb` for seven hosts or `bin/fleet regions`
-for the cart workload. This reads AWS without provisioning. No pool file is
+Run `bin/fleet regions --scenario fdb` for the FoundationDB workload or
+`bin/fleet regions` for the cart workload. This reads AWS without provisioning. No pool file is
 required. With LOAD_POOLS set, configured regions use those subnets. Other
 regions use available default subnets with automatic public IPv4 assignment
 for discovery only. Inspect connectivity, AMI and permissions before setup.
@@ -225,8 +319,8 @@ probability. Breakdown reports the following points.
 Each component is rounded to hundredths before summing. SpotHourlyUSD
 is the highest hourly compute quote across eligible AZs for the full fleet.
 EstimatedUSD uses SpotHourlyUSD plus
-USD 0.02 per host hour for incidentals, for one hour on cart or half an
-hour on FDB. Network, taxes, scheduling and lifetime may add cost.
+USD 0.02 per host hour for incidentals, for the workload's deadline: one
+hour on cart and Deadline on FDB. Network, taxes, scheduling and lifetime may add cost.
 There is no spending cap.
 
 Zones expose raw AWS [placement scores](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-placement-score.html)
@@ -305,10 +399,11 @@ or controller can lose the original.
 
 ## Deadline and recovery
 
-The clock starts before scheduling. Launch and work share 52 minutes for cart or 22 for FDB.
-Capture ends at minute 55 or 25 and cleanup at minute 60 or 30. Before CreateFleet a
+The clock starts before scheduling. The deadline is one hour for cart
+and Deadline for FDB. Launch and work end eight minutes before it,
+capture five minutes before it and cleanup at the deadline. Before CreateFleet a
 one-time [Scheduler universal target](https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-universal.html)
-at minute 57 or 27 rounded down in UTC requests [AWS-TerminateEC2Instance](https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-terminateec2instance.html)
+three minutes before the deadline, rounded down in UTC, requests [AWS-TerminateEC2Instance](https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-terminateec2instance.html)
 by exact run tag. After validating all IDs the same schedule switches to
 EC2 TerminateInstances directly, independent of host registration.
 The schedule self-deletes after delivery. Delivery has minute precision.
