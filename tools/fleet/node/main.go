@@ -73,6 +73,9 @@ func (n host) run(ctx context.Context) (err error) {
 	sink, enabled := n.layout.Receiver()
 	receive := enabled && n.rank == sink
 	receiver := newGroup(ctx)
+	// Killing the receiver leaves a database nobody can accept. Closing
+	// a large one takes a while, and the controller waits two minutes.
+	receiver.grace = 100 * time.Second
 	defer func() { err = errors.Join(err, receiver.stop()) }()
 	if receive {
 		if err = receiver.start("otelop", []string{"otelop", "start", "--foreground", "--http", "127.0.0.1:4319", "--otlp-grpc", n.endpoint(), "--otlp-http", "127.0.0.1:4318", "--storage-path", "otelop.duckdb", "--storage-memory-limit", "2GB"}); err != nil {

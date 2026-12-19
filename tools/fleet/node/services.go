@@ -23,11 +23,13 @@ type group struct {
 	cancel   context.CancelCauseFunc
 	children []child
 	err      error
+	// grace is how long a child may take to exit before it is killed.
+	grace time.Duration
 }
 
 func newGroup(ctx context.Context) *group {
 	ctx, cancel := context.WithCancelCause(ctx)
-	return &group{ctx: ctx, cancel: cancel}
+	return &group{ctx: ctx, cancel: cancel, grace: 35 * time.Second}
 }
 func (g *group) start(name string, args []string, env ...string) error {
 	if err := context.Cause(g.ctx); err != nil {
@@ -73,7 +75,7 @@ func (g *group) stop() error {
 			if e != nil || err != nil {
 				g.err = errors.Join(g.err, fmt.Errorf("stop %s: %v %v", c.name, e, err))
 			}
-		case <-time.After(35 * time.Second):
+		case <-time.After(g.grace):
 			_ = c.proc.Kill()
 			g.err = errors.Join(g.err, <-c.done)
 			g.err = errors.Join(g.err, fmt.Errorf("stop timeout: %s", c.name))

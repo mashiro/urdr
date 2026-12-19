@@ -261,9 +261,9 @@ func (j job) execute(ctx context.Context) (err error) {
 		err = j.monitor(workCtx)
 	}
 	cancel()
-	capture, end := context.WithTimeout(recovery, 3*time.Minute)
-	defer end()
-	result := j.capture(capture)
+	// Results are what the run was for. Collecting them may take all the
+	// time that is left before teardown.
+	result := j.capture(recovery)
 	wg.Wait()
 	return errors.Join(err, result, j.check())
 }

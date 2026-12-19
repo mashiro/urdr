@@ -3,9 +3,11 @@ package main
 import (
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,41 +20,90 @@ import (
 func (j job) download(ctx context.Context, i int, phase, path string, port int) error {
 	script := fmt.Sprintf("cd %s\n", work)
 	name := phase + ".gz"
-	if phase == "seal" {
+	lifetime := 180
+	switch phase {
+	case "seal":
 		// done proves the receiver closed cleanly. A failed workload is
 		// checked during drain and makes the recovered file unconfirmed.
-		name = "otelop.duckdb"
+		// The database travels compressed, and the session may take all
+		// the time that is left.
+		name = "otelop.duckdb.gz"
 		script += `touch seal
-timeout 42 sh -c 'until test -f done; do sleep .2; done'
+timeout 120 sh -c 'until test -f done; do sleep .2; done'
 test -s otelop.duckdb
 test ! -e otelop.duckdb.wal
+test -s otelop.duckdb.gz || { gzip -1 -c otelop.duckdb > otelop.duckdb.part; mv otelop.duckdb.part otelop.duckdb.gz; }
+chmod 644 otelop.duckdb.gz
 `
-	} else {
-		script += fmt.Sprintf("runuser -u ubuntu -- ./agent export > %s\nchmod 644 %s\n", name, name)
-	}
-	lifetime := 180
-	if phase == "progress" {
+		if end, ok := ctx.Deadline(); ok {
+			lifetime = max(lifetime, int(time.Until(end).Seconds()))
+		}
+	case "progress":
 		lifetime = 45
+		fallthrough
+	default:
+		script += fmt.Sprintf("runuser -u ubuntu -- ./agent export > %s\nchmod 644 %s\n", name, name)
 	}
 	script += fmt.Sprintf(`systemd-run --collect --uid=ubuntu --working-directory=%s --property=RuntimeMaxSec=%d --unit=width-%s-%d /usr/bin/systemd-socket-activate --inetd --accept --listen=127.0.0.1:%d -- /bin/cat %s
 wc -c < %s
 sha256sum %s | cut -d ' ' -f1`, work, lifetime, phase, time.Now().UnixNano(), port, name, name, name)
+	if phase == "seal" {
+		script += "\nsha256sum otelop.duckdb | cut -d ' ' -f1"
+	}
 	text, err := j.command(ctx, i, phase, script)
 	if err != nil {
 		return err
 	}
 	var size int64
-	var sha string
-	if _, err = fmt.Sscan(text, &size, &sha); err != nil {
+	var sha, original string
+	if phase != "seal" {
+		if _, err = fmt.Sscan(text, &size, &sha); err != nil {
+			return err
+		}
+		return j.tx(ctx, j.nodes[i].InstanceId, port, path, false, size, sha)
+	}
+	if _, err = fmt.Sscan(text, &size, &sha, &original); err != nil {
 		return err
 	}
-	if err = j.tx(ctx, j.nodes[i].InstanceId, port, path, false, size, sha); err != nil {
+	packed := path + ".gz"
+	if err = j.tx(ctx, j.nodes[i].InstanceId, port, packed, false, size, sha); err != nil {
 		return err
 	}
-	if phase == "seal" {
-		return os.WriteFile(filepath.Join(filepath.Dir(path), "sha256"), []byte(sha+"\n"), 0600)
+	if err = inflate(packed, path, original); err != nil {
+		return err
 	}
-	return nil
+	return os.WriteFile(filepath.Join(filepath.Dir(path), "sha256"), []byte(original+"\n"), 0600)
+}
+
+// inflate writes the file that packed compresses to path and removes
+// packed, provided the result has the digest sha.
+func inflate(packed, path, sha string) (err error) {
+	in, err := os.Open(packed)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+	z, err := gzip.NewReader(in)
+	if err != nil {
+		return err
+	}
+	part := path + ".part"
+	out, err := os.OpenFile(part, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(out, h), z)
+	if err = errors.Join(err, z.Close(), out.Close()); err == nil && fmt.Sprintf("%x", h.Sum(nil)) != sha {
+		err = errors.New("capture digest mismatch")
+	}
+	if err != nil {
+		return errors.Join(err, os.Remove(part))
+	}
+	if err = os.Rename(part, path); err != nil {
+		return err
+	}
+	return os.Remove(packed)
 }
 
 // fetch downloads one rank's text evidence into dir.

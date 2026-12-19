@@ -118,6 +118,14 @@ func simulate(t *testing.T, r run, nodes []instance, mode string) error {
 					data = buf.Bytes()
 				}
 				text = fmt.Sprintf("%d %x", len(data), sha256.Sum256(data))
+				if phase == "seal" {
+					var buf bytes.Buffer
+					z := gzip.NewWriter(&buf)
+					_, _ = z.Write(data)
+					_ = z.Close()
+					text = fmt.Sprintf("%d %x %x", buf.Len(), sha256.Sum256(buf.Bytes()), sha256.Sum256(data))
+					data = buf.Bytes()
+				}
 				if phase == "seal" && mode == "corrupt" {
 					data = data[:4]
 				}

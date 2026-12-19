@@ -70,9 +70,27 @@ func sample(ctx context.Context) {
 
 // export only reads text evidence. The receiver has a separate close barrier.
 func export() error {
+	files, err := evidence()
+	if err != nil {
+		return err
+	}
+	z := gzip.NewWriter(os.Stdout)
+	if err := json.NewEncoder(z).Encode(files); err != nil {
+		return err
+	}
+	return z.Close()
+}
+
+// logTail is how much of the end of one process's output is kept.
+const logTail = 256 << 10
+
+// evidence collects the text files of the working directory. The output
+// of every process comes along, so that one that stalls or exits can be
+// explained after its host is gone.
+func evidence() (map[string]string, error) {
 	files := map[string]string{}
 	names := []string{"ready", "driver", "stats", "start"}
-	for _, pattern := range []string{"pre-*.json", "status/*.json"} {
+	for _, pattern := range []string{"pre-*.json", "status/*.json", "*.log"} {
 		found, _ := filepath.Glob(pattern)
 		names = append(names, found...)
 	}
@@ -82,16 +100,15 @@ func export() error {
 			continue
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if name == "stats" {
 			b = b[:bytes.LastIndexByte(b, '\n')+1]
 		}
+		if strings.HasSuffix(name, ".log") && len(b) > logTail {
+			b = b[len(b)-logTail:]
+		}
 		files[name] = string(b)
 	}
-	z := gzip.NewWriter(os.Stdout)
-	if err := json.NewEncoder(z).Encode(files); err != nil {
-		return err
-	}
-	return z.Close()
+	return files, nil
 }

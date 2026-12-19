@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -44,5 +45,19 @@ func TestCleanStop(t *testing.T) {
 	}
 	if err := group.stop(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEvidence(t *testing.T) {
+	t.Chdir(t.TempDir())
+	long := strings.Repeat("x", logTail) + "end"
+	for name, data := range map[string]string{"ready": "1", "subscriber-a-0.log": "stuck\n", "app.log": long, "password": "secret"} {
+		if err := os.WriteFile(name, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := evidence()
+	if err != nil || files["subscriber-a-0.log"] != "stuck\n" || len(files["app.log"]) != logTail || !strings.HasSuffix(files["app.log"], "end") || files["ready"] != "1" || len(files) != 3 {
+		t.Fatal(err, len(files))
 	}
 }

@@ -435,7 +435,7 @@ controller during launch can still leave resources. No hard billing
 deadline or remote verification is guaranteed.
 
 On SIGINT, SIGTERM or SIGHUP the controller stops work and attempts
-capture for up to three minutes and diagnostics for up to 20 seconds.
+capture until five minutes before the deadline and diagnostics for up to 20 seconds.
 Both must finish before the cleanup window. A canceled run still fails.
 A hard kill or a lost connection can prevent recovery.
 
