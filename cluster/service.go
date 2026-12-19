@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"math"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -16,14 +17,76 @@ import (
 	"github.com/mashiro/urdr/store"
 )
 
+type sourceShard struct {
+	source string
+	shard  int16
+}
+
 // Service routes opaque stream records to their fenced owners.
 type Service struct {
 	cluster  store.Cluster
 	registry *Registry
+
+	headsMu    sync.RWMutex
+	knownHeads map[sourceShard]uint64
+
+	warnMu     sync.Mutex
+	lastWarnAt map[string]time.Time
 }
 
 // NewService uses the domain and stream type enrolled on the cluster.
-func NewService(c store.Cluster, r *Registry) *Service { return &Service{cluster: c, registry: r} }
+func NewService(c store.Cluster, r *Registry) *Service {
+	return &Service{
+		cluster:    c,
+		registry:   r,
+		knownHeads: map[sourceShard]uint64{},
+		lastWarnAt: map[string]time.Time{},
+	}
+}
+
+func (s *Service) recordHead(source string, shard int16, seq uint64) {
+	if source == "" || seq == 0 {
+		return
+	}
+	k := sourceShard{source: source, shard: shard}
+	s.headsMu.RLock()
+	cur := s.knownHeads[k]
+	s.headsMu.RUnlock()
+	if cur >= seq {
+		return
+	}
+	s.headsMu.Lock()
+	if s.knownHeads[k] < seq {
+		s.knownHeads[k] = seq
+	}
+	s.headsMu.Unlock()
+}
+
+func (s *Service) knownHead(source string, shard int16) uint64 {
+	s.headsMu.RLock()
+	seq := s.knownHeads[sourceShard{source: source, shard: shard}]
+	s.headsMu.RUnlock()
+	return seq
+}
+
+const probeWarnInterval = 30 * time.Second
+
+func (s *Service) shouldWarnProbe(source string) bool {
+	now := time.Now()
+	s.warnMu.Lock()
+	defer s.warnMu.Unlock()
+	if last, ok := s.lastWarnAt[source]; ok && now.Sub(last) < probeWarnInterval {
+		return false
+	}
+	s.lastWarnAt[source] = now
+	return true
+}
+
+func (s *Service) clearProbeWarn(source string) {
+	s.warnMu.Lock()
+	delete(s.lastWarnAt, source)
+	s.warnMu.Unlock()
+}
 
 func (s *Service) owner(typ, id string) (store.StreamRef, string, store.Store, error) {
 	ref := store.StreamRef{Type: s.cluster.StreamType(), ID: id}
@@ -60,7 +123,7 @@ func (s *Service) ReadHistory(ctx context.Context, r *v1.ReadHistoryRequest) (*v
 		return nil, err
 	}
 	through := r.GetThroughVersion()
-	if through > math.MaxInt64 || (through > 0 && r.GetAfterVersion() > through) {
+	if r.GetAfterVersion() > math.MaxInt64 || through > math.MaxInt64 || (through > 0 && r.GetAfterVersion() > through) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid version range")
 	}
 	type historyPageReader interface {
@@ -150,7 +213,9 @@ func (s *Service) CommitDecision(ctx context.Context, r *v1.CommitDecisionReques
 		var records []store.Record
 		records, err = db.Append(ctx, store.Append{Writes: []store.Write{write}, Outcome: &out, Metadata: meta, TraceContext: r.GetTraceParent()}, nil)
 		if len(records) > 0 {
-			out.Token = records[len(records)-1].Key().String()
+			last := records[len(records)-1]
+			out.Token = last.Key().String()
+			s.recordHead(source, last.Shard, last.Seq)
 		}
 	}
 	replayed := errors.Is(err, store.ErrDuplicateCommand)

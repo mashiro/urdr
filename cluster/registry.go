@@ -12,6 +12,7 @@ import (
 )
 
 // Registry holds one endpoint's durable configuration and delivery state.
+// One directory database serves one Registry (one domain/stream_type layout).
 type Registry struct{ pool *pgxpool.Pool }
 
 const schema = `
@@ -101,9 +102,10 @@ func (r *Registry) Remove(ctx context.Context, name string) error {
 			return err
 		}
 		var target string
-		err := tx.QueryRow(ctx, `SELECT name FROM urdr_members WHERE name<>$1 AND state='active'
- AND NOT EXISTS(SELECT FROM urdr_members m LEFT JOIN urdr_cells c ON c.domain=$2 AND c.cell=m.name WHERE m.state='draining' OR (m.state='active' AND (c.cell IS NULL OR c.rebalance)))
- AND NOT EXISTS(SELECT FROM urdr_routes WHERE domain=$2 AND phase<>'') ORDER BY name LIMIT 1`, name, domain).Scan(&target)
+		err := tx.QueryRow(ctx, `SELECT m.name FROM urdr_members m JOIN urdr_cells c ON c.domain=$2 AND c.cell=m.name
+ WHERE m.name<>$1 AND m.state='active'
+ AND NOT EXISTS(SELECT FROM urdr_members m2 LEFT JOIN urdr_cells c2 ON c2.cell=m2.name WHERE m2.state='draining' OR (m2.state='active' AND (c2.cell IS NULL OR (c2.domain=$2 AND c2.rebalance))))
+ AND NOT EXISTS(SELECT FROM urdr_routes WHERE domain=$2 AND phase<>'') ORDER BY m.name LIMIT 1`, name, domain).Scan(&target)
 		if err != nil {
 			return errors.New("last member or placement pending")
 		}
@@ -124,12 +126,11 @@ func (r *Registry) Archive(ctx context.Context, name string, db *postgres.Store)
 	if err != nil {
 		return false, err
 	}
-	done := false
+	copiedAll := false
 	err = r.change(ctx, func(tx pgx.Tx) error {
 		var ready bool
-		var domain string
-		if err := tx.QueryRow(ctx, `SELECT m.state='draining' AND NOT EXISTS(SELECT FROM urdr_routes WHERE domain=c.domain AND (cell=$1 OR phase<>'')), c.domain
- FROM urdr_members m JOIN urdr_cells c ON c.cell=m.name WHERE m.name=$1 AND c.source_id=$2`, name, source).Scan(&ready, &domain); err != nil || !ready {
+		if err := tx.QueryRow(ctx, `SELECT m.state='draining' AND NOT EXISTS(SELECT FROM urdr_routes WHERE domain=c.domain AND (cell=$1 OR phase<>''))
+ FROM urdr_members m JOIN urdr_cells c ON c.cell=m.name WHERE m.name=$1 AND c.source_id=$2`, name, source).Scan(&ready); err != nil || !ready {
 			return err
 		}
 		var sealed bool
@@ -156,19 +157,38 @@ func (r *Registry) Archive(ctx context.Context, name string, db *postgres.Store)
 		if err != nil || n == 2048 {
 			return err
 		}
-		shardCount := db.Shards()
-		var srcCounts, srcMax, dstCounts, dstMax []int64
-		if err = db.Pool().QueryRow(ctx, `SELECT array_agg(c ORDER BY i), array_agg(m ORDER BY i)
- FROM generate_series(0,$1::int-1) i CROSS JOIN LATERAL
- (SELECT count(*) c, coalesce(max(seq),0) m FROM urdr_events WHERE shard=i) x`, shardCount).Scan(&srcCounts, &srcMax); err != nil {
+		copiedAll = true
+		return nil
+	})
+	if err != nil || !copiedAll {
+		return false, err
+	}
+
+	// Count the sealed source outside the global registry advisory lock so
+	// large member retirements do not block concurrent Add/Remove operations.
+	var sealed bool
+	if err := db.Pool().QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM urdr_partitions WHERE state<>'retired')`).Scan(&sealed); err != nil || !sealed {
+		return false, err
+	}
+	shardCount := db.Shards()
+	srcCounts, srcMax, err := shardStats(ctx, db.Pool(), shardCount, `SELECT shard, count(*), max(seq) FROM urdr_events GROUP BY shard`)
+	if err != nil {
+		return false, err
+	}
+
+	done := false
+	err = r.change(ctx, func(tx pgx.Tx) error {
+		var ready bool
+		var domain string
+		if err := tx.QueryRow(ctx, `SELECT m.state='draining' AND NOT EXISTS(SELECT FROM urdr_routes WHERE domain=c.domain AND (cell=$1 OR phase<>'')), c.domain
+ FROM urdr_members m JOIN urdr_cells c ON c.cell=m.name WHERE m.name=$1 AND c.source_id=$2`, name, source).Scan(&ready, &domain); err != nil || !ready {
 			return err
 		}
-		if err = tx.QueryRow(ctx, `SELECT array_agg(c ORDER BY i), array_agg(m ORDER BY i)
- FROM generate_series(0,$2::int-1) i CROSS JOIN LATERAL
- (SELECT count(*) c, coalesce(max(seq),0) m FROM urdr_archive WHERE source=$1 AND shard=i) x`, source, shardCount).Scan(&dstCounts, &dstMax); err != nil {
+		dstCounts, dstMax, err := shardStats(ctx, tx, shardCount, `SELECT shard, count(*), max(seq) FROM urdr_archive WHERE source=$1 GROUP BY shard`, source)
+		if err != nil {
 			return err
 		}
-		if len(srcCounts) != shardCount || !slices.Equal(srcCounts, dstCounts) || !slices.Equal(srcMax, dstMax) {
+		if !slices.Equal(srcCounts, dstCounts) || !slices.Equal(srcMax, dstMax) {
 			return errors.New("archive incomplete")
 		}
 		if _, err = tx.Exec(ctx, "UPDATE urdr_cells SET seeded=false WHERE domain=$1 AND cell=$2", domain, name); err != nil {
@@ -179,4 +199,31 @@ func (r *Registry) Archive(ctx context.Context, name string, db *postgres.Store)
 		return err
 	})
 	return done, err
+}
+
+type queryable interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+func shardStats(ctx context.Context, q queryable, shardCount int, sql string, args ...any) (counts, maxSeq []int64, err error) {
+	counts = make([]int64, shardCount)
+	maxSeq = make([]int64, shardCount)
+	rows, err := q.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sh int16
+		var c, m int64
+		if err := rows.Scan(&sh, &c, &m); err != nil {
+			return nil, nil, err
+		}
+		if int(sh) < 0 || int(sh) >= shardCount {
+			return nil, nil, errors.New("archive shard out of range")
+		}
+		counts[sh] = c
+		maxSeq[sh] = m
+	}
+	return counts, maxSeq, rows.Err()
 }

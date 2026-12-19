@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -265,6 +266,14 @@ func TestRoundTripBucketMoveAfterDelete(t *testing.T) {
 		t.Fatal("no stream ID routed to member b")
 	}
 	ref := store.StreamRef{Type: "order", ID: movedID}
+
+	// On retired cell a after moving a -> b, snapshot reads must also fail with ErrMoving.
+	if _, _, _, err := a.LoadFromSnapshot(ctx, ref, "v1", 0); !errors.Is(err, postgres.ErrMoving) {
+		t.Fatalf("LoadFromSnapshot on retired bucket cell a = %v, want ErrMoving", err)
+	}
+	if _, _, err := a.LoadSnapshot(ctx, ref, "v1", 0); !errors.Is(err, postgres.ErrMoving) {
+		t.Fatalf("LoadSnapshot on retired bucket cell a = %v, want ErrMoving", err)
+	}
 
 	// Delete the stream on b, then retire b so its bucket moves back b -> a.
 	if err := b.Delete(ctx, ref, nil); err != nil {
@@ -549,5 +558,153 @@ func TestDeliverySupportsMoreThanDefaultShards(t *testing.T) {
 	}
 	if res, err := svc.Passed(ctx, v1.PassedRequest_builder{Subscriber: "sub", Token: out.GetToken()}.Build()); err != nil || !res.GetPassed() {
 		t.Fatalf("Passed for shard >= 64: %v %v", res, err)
+	}
+}
+
+func TestReadHistoryPinnedThroughAndBounds(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dir, a := postgrestest.Open(t), postgrestest.Open(t)
+	cl, err := postgres.OpenCluster(ctx, dir, postgres.ClusterConfig{Domain: "orders", StreamType: "order", Buckets: 12}, map[string]*postgres.Store{"a": a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	svc := cluster.NewService(cl, nil)
+
+	events := make([]*v1.DecidedEvent, 300)
+	for i := range events {
+		events[i] = v1.DecidedEvent_builder{EventCase: "added", Data: []byte("1")}.Build()
+	}
+	if _, err := svc.CommitDecision(ctx, v1.CommitDecisionRequest_builder{
+		StreamId: "long-1", Command: "order.add", CommandId: "seed-300", Events: events,
+	}.Build()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pinned through_version well below stream head must return exactly 1..10.
+	page, err := svc.ReadHistory(ctx, v1.ReadHistoryRequest_builder{
+		StreamType: "order", StreamId: "long-1", AfterVersion: 0, ThroughVersion: 10,
+	}.Build())
+	if err != nil || page.GetThroughVersion() != 10 || len(page.GetRecords()) != 10 || page.GetRecords()[9].GetVersion() != 10 {
+		t.Fatalf("pinned ReadHistory(0..10) = through:%d len:%d err:%v", page.GetThroughVersion(), len(page.GetRecords()), err)
+	}
+
+	// Verify EXPLAIN ANALYZE stops at ~10 rows rather than scanning all 300.
+	ref := store.StreamRef{Type: "order", ID: "long-1"}
+	shard := store.Shard(ref, a.Shards())
+	rows, err := a.Pool().Query(ctx, `EXPLAIN (ANALYZE, FORMAT TEXT)
+		WITH active AS (SELECT EXISTS (SELECT 1 FROM urdr_partitions WHERE stream_type = $2 AND stream_id = urdr_partition_id($3) AND state = 'active') AS ok),
+		head AS (
+			SELECT CASE WHEN NOT active.ok THEN -1::INT8 WHEN $5::INT8 > 0 THEN $5::INT8 ELSE 0 END AS v, active.ok FROM active
+		)
+		SELECT 0::INT2 AS kind, ''::text AS origin, head.v AS version, 0::INT8 AS seq, NULL::bytea AS data, ''::text AS event_case FROM head
+		UNION ALL
+		SELECT 1::INT2 AS kind, h.origin, h.version, h.seq, h.data, h.event_case
+		FROM (
+			SELECT origin, version, seq, data, event_case
+			FROM (SELECT shard,seq,stream_type,stream_id,version,event_case,data,''::text AS origin FROM urdr_events
+			      UNION ALL SELECT shard,seq,stream_type,stream_id,version,event_case,data,origin FROM urdr_imports) AS history
+			WHERE (SELECT ok FROM head) AND shard = $1 AND stream_type = $2 AND stream_id = $3
+			  AND NOT EXISTS (SELECT 1 FROM urdr_deleted WHERE shard = $1 AND stream_type = $2 AND stream_id = $3)
+			  AND version > $4 AND version <= (SELECT v FROM head)
+			ORDER BY version ASC LIMIT $6
+		) h ORDER BY kind, version`, shard, "order", "long-1", int64(0), int64(10), 256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var planLines []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatal(err)
+		}
+		planLines = append(planLines, line)
+	}
+	fullPlan := strings.Join(planLines, "\n")
+	if strings.Contains(fullPlan, "rows=300") {
+		t.Errorf("ReadHistoryPage scanned all 300 rows instead of bounding by through_version:\n%s", fullPlan)
+	}
+
+	// after > head and after > MaxInt64 must both return InvalidArgument.
+	if _, err := svc.ReadHistory(ctx, v1.ReadHistoryRequest_builder{
+		StreamType: "order", StreamId: "long-1", AfterVersion: 301,
+	}.Build()); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Errorf("after > head returned %v, want InvalidArgument", err)
+	}
+	if _, err := svc.ReadHistory(ctx, v1.ReadHistoryRequest_builder{
+		StreamType: "order", StreamId: "long-1", AfterVersion: uint64(math.MaxInt64) + 1,
+	}.Build()); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Errorf("after > MaxInt64 returned %v, want InvalidArgument", err)
+	}
+}
+
+func TestDeliveryAdvancesDeletedTail(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dir, a := postgrestest.Open(t), postgrestest.Open(t)
+	cl, err := postgres.OpenCluster(ctx, dir, postgres.ClusterConfig{Domain: "orders", StreamType: "order", Buckets: 12}, map[string]*postgres.Store{"a": a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	reg, err := cluster.Bootstrap(ctx, dir, map[string]string{"a": "DB_A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := cluster.NewService(cl, reg)
+
+	// Find two stream IDs on the same shard.
+	firstID := "tail-1"
+	targetShard := store.Shard(store.StreamRef{Type: "order", ID: firstID}, a.Shards())
+	var secondID string
+	for i := 2; i < 10000; i++ {
+		cand := fmt.Sprintf("tail-%d", i)
+		if store.Shard(store.StreamRef{Type: "order", ID: cand}, a.Shards()) == targetShard {
+			secondID = cand
+			break
+		}
+	}
+	if secondID == "" {
+		t.Fatal("failed to find colliding shard stream")
+	}
+	out1, err := svc.CommitDecision(ctx, v1.CommitDecisionRequest_builder{
+		StreamId: firstID, Command: "order.add", CommandId: "t1",
+		Events: []*v1.DecidedEvent{v1.DecidedEvent_builder{EventCase: "added", Data: []byte("1")}.Build()},
+	}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out2, err := svc.CommitDecision(ctx, v1.CommitDecisionRequest_builder{
+		StreamId: secondID, Command: "order.add", CommandId: "t2",
+		Events: []*v1.DecidedEvent{v1.DecidedEvent_builder{EventCase: "added", Data: []byte("2")}.Build()},
+	}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Delete the tail stream (seq=2) before the subscriber pulls.
+	if err := a.Delete(ctx, store.StreamRef{Type: "order", ID: secondID}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// First Pull delivers seq=1; Ack advances ack to 1.
+	batch, err := svc.Pull(ctx, v1.PullRequest_builder{Subscriber: "sub"}.Build())
+	if err != nil || len(batch.GetRecords()) != 1 || batch.GetRecords()[0].GetPosition() != out1.GetToken() {
+		t.Fatalf("first pull: %v %v", batch, err)
+	}
+	if _, err := svc.Ack(ctx, v1.AckRequest_builder{Subscriber: "sub", GrantId: batch.GetGrantId()}.Build()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Next Pull sees no live events past ack=1 and advances ack past the deleted tail (seq=2).
+	empty, err := svc.Pull(ctx, v1.PullRequest_builder{Subscriber: "sub"}.Build())
+	if err != nil || empty.GetGrantId() != "" {
+		t.Fatalf("second pull: %v %v", empty, err)
+	}
+	if res, err := svc.Passed(ctx, v1.PassedRequest_builder{Subscriber: "sub", Token: out2.GetToken()}.Build()); err != nil || !res.GetPassed() {
+		t.Fatalf("Passed on deleted tail after pull = %v, %v; want Passed=true", res, err)
 	}
 }

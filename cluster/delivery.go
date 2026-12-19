@@ -78,10 +78,12 @@ func (s *Service) Pull(ctx context.Context, req *v1.PullRequest) (*v1.PullRespon
 		probe, cancel := context.WithTimeout(ctx, time.Second)
 		out, err := s.grant(probe, name, log, pool)
 		cancel()
-		if err == nil && out != nil {
-			return out, nil
-		}
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil {
+		if err == nil {
+			s.clearProbeWarn(log.ID)
+			if out != nil {
+				return out, nil
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil && s.shouldWarnProbe(log.ID) {
 			slog.WarnContext(ctx, "cluster pull probe failed", "subscriber", name, "source", log.ID, "err", err)
 		}
 	}
@@ -157,8 +159,14 @@ func (s *Service) grant(ctx context.Context, name string, log sourceLog, pool *p
 			Event:          v1.DecidedEvent_builder{EventCase: rec.Case, Data: rec.Data}.Build(),
 		}.Build(), nil
 	})
-	if err != nil || len(records) == 0 {
+	if err != nil {
 		return nil, err
+	}
+	if len(records) == 0 {
+		if !log.Archived {
+			_ = s.advanceDeletedTails(ctx, name, log.ID, shards, offsets, pool)
+		}
+		return nil, nil
 	}
 	var id string
 	err = dir.QueryRow(ctx, `INSERT INTO urdr_grants AS g(subscriber,source,shard,ack,last_seq,grant_id,expires)
@@ -169,6 +177,48 @@ func (s *Service) grant(ctx context.Context, name string, log sourceLog, pool *p
 		return nil, err
 	}
 	return v1.PullResponse_builder{GrantId: id, Records: records}.Build(), nil
+}
+
+// advanceDeletedTails advances subscriber ack past shard tails whose events
+// were deleted so lag returns to zero and Passed does not hang on deleted ranges.
+func (s *Service) advanceDeletedTails(ctx context.Context, subscriber, source string, shards []int16, offsets []int64, pool *pgxpool.Pool) error {
+	rows, err := pool.Query(ctx, `SELECT u.sh, u.pos, s.seq
+ FROM unnest($1::smallint[],$2::bigint[]) u(sh,pos)
+ JOIN urdr_shards s ON s.shard=u.sh
+ WHERE s.seq > u.pos
+   AND NOT EXISTS(SELECT 1 FROM urdr_events WHERE shard=u.sh AND seq>u.pos AND seq<=s.seq)`, shards, offsets)
+	if err != nil {
+		return err
+	}
+	var advShards []int16
+	var advPrevs, advHeads []int64
+	var sh int16
+	var prev, head int64
+	_, err = pgx.ForEachRow(rows, []any{&sh, &prev, &head}, func() error {
+		advShards = append(advShards, sh)
+		advPrevs = append(advPrevs, prev)
+		advHeads = append(advHeads, head)
+		return nil
+	})
+	if err != nil || len(advShards) == 0 {
+		return err
+	}
+	_, err = s.registry.pool.Exec(ctx, `WITH rows(sh, prev, head) AS (
+ SELECT * FROM unnest($3::smallint[], $4::bigint[], $5::bigint[])
+), ins AS (
+ INSERT INTO urdr_grants AS g(subscriber, source, shard, ack, last_seq)
+ SELECT $1, $2, sh, head, head FROM rows WHERE prev = 0
+ ON CONFLICT (subscriber, source, shard) DO UPDATE
+ SET ack = EXCLUDED.ack, last_seq = EXCLUDED.last_seq, expires = NULL, grant_id = NULL
+ WHERE g.ack = 0 AND (g.expires IS NULL OR g.expires <= clock_timestamp())
+)
+UPDATE urdr_grants g
+SET ack = r.head, last_seq = r.head, expires = NULL, grant_id = NULL
+FROM rows r
+WHERE r.prev > 0 AND g.subscriber = $1 AND g.source = $2 AND g.shard = r.sh
+  AND g.ack = r.prev AND (g.expires IS NULL OR g.expires <= clock_timestamp())`,
+		subscriber, source, advShards, advPrevs, advHeads)
+	return err
 }
 
 // Ack fences a late handler even if no replacement has yet claimed its range.
@@ -221,6 +271,9 @@ func (s *Service) Passed(ctx context.Context, req *v1.PassedRequest) (*v1.Passed
 		}
 		return v1.PassedResponse_builder{Passed: false}.Build(), nil
 	}
+	if key.Seq <= s.knownHead(source, key.Shard) {
+		return v1.PassedResponse_builder{Passed: false}.Build(), nil
+	}
 	sources, _ := s.cluster.Sources()
 	db := sources[source]
 	if db == nil {
@@ -230,6 +283,7 @@ func (s *Service) Passed(ctx context.Context, req *v1.PassedRequest) (*v1.Passed
 	if err := postgres.Pool(db).QueryRow(ctx, `SELECT coalesce((SELECT seq FROM urdr_shards WHERE shard=$1),0)`, key.Shard).Scan(&seq); err != nil {
 		return nil, storageError(err)
 	}
+	s.recordHead(source, key.Shard, uint64(seq))
 	if key.Seq > uint64(seq) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "position ahead of log")
 	}

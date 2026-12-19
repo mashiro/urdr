@@ -267,8 +267,12 @@ func (o *Operator) Serve(parent context.Context) error {
 		select {
 		case <-ctx.Done():
 			shut, done := context.WithTimeout(context.Background(), 5*time.Second)
-			defer done()
-			return srv.Shutdown(shut)
+			err := srv.Shutdown(shut)
+			done()
+			if err != nil {
+				_ = srv.Close()
+			}
+			return err
 		case err := <-stopped:
 			if errors.Is(err, http.ErrServerClosed) {
 				return nil
