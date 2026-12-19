@@ -108,30 +108,60 @@ func (s *Service) grant(ctx context.Context, name string, log sourceLog, pool *p
 	if err != nil || len(shards) == 0 {
 		return nil, err
 	}
-	query := `WITH candidate AS (SELECT sh,pos FROM unnest($1::smallint[],$2::bigint[]) u(sh,pos)
- JOIN urdr_shards ON shard=sh WHERE seq>pos AND EXISTS(SELECT 1 FROM urdr_events WHERE shard=sh AND seq>pos) ORDER BY random() LIMIT 1)
- SELECT ` + fields + ` FROM urdr_events,candidate WHERE shard=sh AND seq>pos ORDER BY seq LIMIT 128`
+	query := `WITH behind AS MATERIALIZED (
+ SELECT u.sh, u.pos, s.seq AS head
+ FROM unnest($1::smallint[], $2::bigint[]) u(sh, pos)
+ JOIN urdr_shards s ON s.shard = u.sh
+ WHERE s.seq > u.pos
+), live AS MATERIALIZED (
+ SELECT sh, pos FROM behind
+ WHERE EXISTS(SELECT 1 FROM urdr_events WHERE shard = sh AND seq > pos)
+ ORDER BY random() LIMIT 1
+)
+(SELECT 1::smallint AS kind, ` + fields + `
+ FROM urdr_events, live
+ WHERE shard = live.sh AND seq > live.pos
+ ORDER BY seq LIMIT 128)
+UNION ALL
+SELECT 0::smallint AS kind, b.sh, b.head, ''::text, 0::bigint, ''::text, NULL::bytea, 'epoch'::timestamptz, ''::text, ''::text, ''::text, ''::text, ''::text, ''::text
+FROM behind b
+WHERE NOT EXISTS(SELECT 1 FROM live)`
 	args := []any{shards, offsets}
 	if log.Archived {
-		query = `WITH candidate AS (SELECT sh,pos FROM unnest($1::smallint[],$2::bigint[]) u(sh,pos)
+		query = `WITH candidate AS (SELECT sh, pos FROM unnest($1::smallint[], $2::bigint[]) u(sh, pos)
  WHERE EXISTS(SELECT FROM urdr_archive WHERE source=$3 AND shard=sh AND seq>pos) ORDER BY random() LIMIT 1)
- SELECT ` + fields + ` FROM urdr_archive,candidate WHERE source=$3 AND shard=sh AND seq>pos ORDER BY seq LIMIT 128`
+ SELECT 1::smallint AS kind, ` + fields + ` FROM urdr_archive, candidate WHERE source=$3 AND shard=sh AND seq>pos ORDER BY seq LIMIT 128`
 		args = append(args, log.ID)
 	}
 	rows, err = pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	var first, last store.EventKey
 	var prevAck int64
-	records, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*v1.ClusterRecord, error) {
+	var records []*v1.ClusterRecord
+	var advShards []int16
+	var advPrevs, advHeads []int64
+	for rows.Next() {
+		var kind int16
 		var rec store.Record
 		var causedBy string
-		if err := row.Scan(
+		if err := rows.Scan(
+			&kind,
 			&rec.Shard, &rec.Seq, &rec.Stream.ID, &rec.Version, &rec.Case, &rec.Data, &rec.RecordedAt,
 			&rec.Metadata.Command, &rec.Metadata.RunID, &causedBy, &rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext,
 		); err != nil {
 			return nil, err
+		}
+		if kind == 0 {
+			i := slices.Index(shards, rec.Shard)
+			if i >= 0 && int64(rec.Seq) > offsets[i] {
+				advShards = append(advShards, rec.Shard)
+				advPrevs = append(advPrevs, offsets[i])
+				advHeads = append(advHeads, int64(rec.Seq))
+			}
+			continue
 		}
 		if first.IsZero() {
 			i := slices.Index(shards, rec.Shard)
@@ -144,7 +174,7 @@ func (s *Service) grant(ctx context.Context, name string, log sourceLog, pool *p
 			return nil, errors.New("non-monotonic log sequence")
 		}
 		last = rec.Key()
-		return v1.ClusterRecord_builder{
+		records = append(records, v1.ClusterRecord_builder{
 			StreamType:     s.cluster.StreamType(),
 			StreamId:       rec.Stream.ID,
 			Version:        rec.Version,
@@ -157,14 +187,14 @@ func (s *Service) grant(ctx context.Context, name string, log sourceLog, pool *p
 			Actor:          rec.Metadata.Actor,
 			TraceParent:    rec.TraceContext,
 			Event:          v1.DecidedEvent_builder{EventCase: rec.Case, Data: rec.Data}.Build(),
-		}.Build(), nil
-	})
-	if err != nil {
+		}.Build())
+	}
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	if len(records) == 0 {
-		if !log.Archived {
-			_ = s.advanceDeletedTails(ctx, name, log.ID, shards, offsets, pool)
+		if len(advShards) > 0 {
+			_ = s.advanceDeletedTails(ctx, name, log.ID, advShards, advPrevs, advHeads)
 		}
 		return nil, nil
 	}
@@ -181,29 +211,8 @@ func (s *Service) grant(ctx context.Context, name string, log sourceLog, pool *p
 
 // advanceDeletedTails advances subscriber ack past shard tails whose events
 // were deleted so lag returns to zero and Passed does not hang on deleted ranges.
-func (s *Service) advanceDeletedTails(ctx context.Context, subscriber, source string, shards []int16, offsets []int64, pool *pgxpool.Pool) error {
-	rows, err := pool.Query(ctx, `SELECT u.sh, u.pos, s.seq
- FROM unnest($1::smallint[],$2::bigint[]) u(sh,pos)
- JOIN urdr_shards s ON s.shard=u.sh
- WHERE s.seq > u.pos
-   AND NOT EXISTS(SELECT 1 FROM urdr_events WHERE shard=u.sh AND seq>u.pos AND seq<=s.seq)`, shards, offsets)
-	if err != nil {
-		return err
-	}
-	var advShards []int16
-	var advPrevs, advHeads []int64
-	var sh int16
-	var prev, head int64
-	_, err = pgx.ForEachRow(rows, []any{&sh, &prev, &head}, func() error {
-		advShards = append(advShards, sh)
-		advPrevs = append(advPrevs, prev)
-		advHeads = append(advHeads, head)
-		return nil
-	})
-	if err != nil || len(advShards) == 0 {
-		return err
-	}
-	_, err = s.registry.pool.Exec(ctx, `WITH rows(sh, prev, head) AS (
+func (s *Service) advanceDeletedTails(ctx context.Context, subscriber, source string, advShards []int16, advPrevs, advHeads []int64) error {
+	_, err := s.registry.pool.Exec(ctx, `WITH rows(sh, prev, head) AS (
  SELECT * FROM unnest($3::smallint[], $4::bigint[], $5::bigint[])
 ), ins AS (
  INSERT INTO urdr_grants AS g(subscriber, source, shard, ack, last_seq)
