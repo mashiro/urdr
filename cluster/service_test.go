@@ -2,6 +2,7 @@ package cluster_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -199,5 +200,127 @@ func TestLookupDecisionRejectsRetiredOwner(t *testing.T) {
 		StreamType: "order", StreamId: movedID,
 	}.Build()); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("LookupDecision with empty command/id returned %v, want InvalidArgument", err)
+	}
+}
+
+func TestRoundTripBucketMoveAfterDelete(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dir, a, b, c3 := postgrestest.Open(t), postgrestest.Open(t), postgrestest.Open(t), postgrestest.Open(t)
+	cl, err := postgres.OpenCluster(ctx, dir, postgres.ClusterConfig{Domain: "orders", StreamType: "order", Buckets: 12}, map[string]*postgres.Store{"a": a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	reg, err := cluster.Bootstrap(ctx, dir, map[string]string{"a": "DB_A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create streams with snapshots on founding member a across multiple buckets.
+	appendedByID := map[string]store.Record{}
+	for _, id := range []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"} {
+		ref := store.StreamRef{Type: "order", ID: id}
+		recs, err := a.Append(ctx, store.Append{
+			Writes: []store.Write{{Stream: ref, Expected: 0, Events: []store.NewEvent{{Case: "added", Data: []byte("1")}}}},
+			Snapshots: []store.SnapshotWrite{{
+				Stream: ref, StateVersion: "v1", Snapshot: store.Snapshot{Version: 1, Data: []byte(`{"n":1}`)},
+			}},
+		}, nil)
+		if err != nil || len(recs) != 1 {
+			t.Fatalf("append %s on a: %v %v", id, recs, err)
+		}
+		appendedByID[id] = recs[0]
+	}
+
+	// Move half the buckets from a -> b.
+	if err := reg.Add(ctx, "b", "DB_B"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Add(ctx, "b", b); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.WaitRebalanced(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sourceA, err := a.Source(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceB, err := b.Source(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var movedID string
+	for id := range appendedByID {
+		owner, _, err := cl.Owner(store.StreamRef{Type: "order", ID: id})
+		if err == nil && owner == sourceB {
+			movedID = id
+			break
+		}
+	}
+	if movedID == "" {
+		t.Fatal("no stream ID routed to member b")
+	}
+	ref := store.StreamRef{Type: "order", ID: movedID}
+
+	// Delete the stream on b, then retire b so its bucket moves back b -> a.
+	if err := b.Delete(ctx, ref, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Remove(ctx, "b"); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		done, err := reg.Archive(ctx, "b", b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if done {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	if err := cl.WaitRebalanced(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if owner, _, err := cl.Owner(ref); err != nil || owner != sourceA {
+		t.Fatalf("owner after draining b = %q (%v), want %q", owner, err, sourceA)
+	}
+
+	// On a (former owner), deleted events and snapshots must not resurrect.
+	if recs, err := store.Collect(a.Load(ctx, ref, store.Range{})); err != nil || len(recs) != 0 {
+		t.Fatalf("Load after round-trip delete = %v, %v; want empty", recs, err)
+	}
+	if _, hasSnap, tail, err := a.LoadFromSnapshot(ctx, ref, "v1", 0); err != nil || hasSnap || len(tail) != 0 {
+		t.Fatalf("LoadFromSnapshot after round-trip delete = hasSnap:%v tail:%v err:%v; want empty", hasSnap, tail, err)
+	}
+	if _, hasSnap, err := a.LoadSnapshot(ctx, ref, "v1", 0); err != nil || hasSnap {
+		t.Fatalf("LoadSnapshot after round-trip delete = hasSnap:%v err:%v; want none", hasSnap, err)
+	}
+	if _, err := a.Append(ctx, store.Append{Writes: []store.Write{{Stream: ref, Expected: 0, Events: []store.NewEvent{{Case: "added", Data: []byte("2")}}}}}, nil); !errors.Is(err, store.ErrDeleted) {
+		t.Fatalf("Append after round-trip delete = %v, want ErrDeleted", err)
+	}
+	// Original log on a remains intact for delivery/archive.
+	orig := appendedByID[movedID]
+	origLog, err := a.ReadShardAfter(ctx, orig.Shard, orig.Seq-1, 1)
+	if err != nil || len(origLog) != 1 || origLog[0].Seq != orig.Seq {
+		t.Fatalf("original log on a = %v, %v; want immutable record at %v", origLog, err, orig.Key())
+	}
+
+	// Moving the bucket away from a again (a -> c3) must succeed without copyStream failing on leftover events.
+	if err := reg.Add(ctx, "c3", "DB_C3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Add(ctx, "c3", c3); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.WaitRebalanced(ctx); err != nil {
+		t.Fatalf("subsequent move after round-trip delete failed: %v", err)
 	}
 }

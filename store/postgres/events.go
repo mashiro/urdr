@@ -24,7 +24,10 @@ const historyColumns = `shard,seq,stream_type,stream_id,version,event_case,data,
 
 // streamHistory is only for stream reads. Imported events keep their source
 // key and must never enter the destination's reactor or subscription log.
-const streamHistory = `(SELECT ` + historyColumns + `, ''::text AS origin FROM urdr_events
+// Exclude deleted streams so a round-trip move after Delete never resurrects
+// events that remain in the former owner's original log.
+const streamHistory = `(SELECT ` + historyColumns + `, ''::text AS origin FROM urdr_events e
+ WHERE NOT EXISTS (SELECT 1 FROM urdr_deleted d WHERE d.shard = e.shard AND d.stream_type = e.stream_type AND d.stream_id = e.stream_id)
  UNION ALL SELECT ` + historyColumns + `, origin FROM urdr_imports) AS history`
 
 // fenceError translates the partition ownership trigger error into ErrMoving.

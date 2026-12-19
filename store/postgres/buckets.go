@@ -113,7 +113,7 @@ func (c *Cell) importBucket(ctx context.Context, tx pgx.Tx, ref store.StreamRef,
 			}
 		}
 		return stagePartition(ctx, to, ref, peer, func() error {
-			for _, table := range []string{"urdr_imports", "urdr_commands", "urdr_streams", "urdr_deleted"} {
+			for _, table := range []string{"urdr_imports", "urdr_snapshots", "urdr_commands", "urdr_streams", "urdr_deleted"} {
 				if _, err := to.Exec(ctx, "DELETE FROM "+table+" WHERE stream_type=$1 AND stream_id=ANY($2::text[])", ref.Type, ids); err != nil {
 					return err
 				}
