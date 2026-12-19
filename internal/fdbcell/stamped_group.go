@@ -88,8 +88,11 @@ func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 			j := g.shard(streamRef(r))
 			a := reads[i]
 			if raw := a.prior; raw != nil {
-				answers[i].out, answers[i].err = g.outcome(j, raw, r.GetCommand(), r.GetPayload())
-				continue
+				out, err := g.outcome(j, raw, r.GetCommand(), r.GetPayload())
+				if err != nil || out != nil {
+					answers[i].out, answers[i].err = out, err
+					continue
+				}
 			}
 			out, e := g.stageStamped(tx, j, r, a.head, a.key, a.headData, next)
 			if e != nil {

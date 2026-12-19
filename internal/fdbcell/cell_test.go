@@ -765,3 +765,94 @@ func TestSnapshotPersistence(t *testing.T) {
 		t.Fatalf("after oversized snapshot, expected snap@35 + 6 tail, got snap=%v tail=%d err=%v", res2.GetSnapshot(), len(res2.GetRecords()), err)
 	}
 }
+
+func TestOutcomeRetentionAndPurge(t *testing.T) {
+	ctx := t.Context()
+	base := time.Now().Truncate(time.Second)
+	now := base
+
+	// 1. Default retention=0: explicit outcomes stay forever, ephemeral outcomes expire after 1h and get purged.
+	g, err := Open("/tmp/4500.cluster", "ret-default", "ret-default", 2, "cart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.now = func() time.Time { return now }
+
+	expReq := decision("s1", "explicit-1", 0, 1)
+	if _, err := g.CommitDecision(ctx, expReq); err != nil {
+		t.Fatal(err)
+	}
+	ephReq := decision("s1", "generated/ephemeral-1", 1, 1)
+	ephReq.SetEphemeralOutcome(true)
+	if _, err := g.CommitDecision(ctx, ephReq); err != nil {
+		t.Fatal(err)
+	}
+
+	// Within 1h: both replay and purge deletes nothing.
+	now = base.Add(30 * time.Minute)
+	if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 0 {
+		t.Fatalf("PurgeExpiredOutcomes before expiry = %d, %v; want 0", n, err)
+	}
+	if out, err := g.CommitDecision(ctx, ephReq); err != nil || !out.GetReplayed() {
+		t.Fatalf("ephemeral replay before 1h = %v, %v; want replayed", out, err)
+	}
+
+	// Past 1h: ephemeral outcome expires and PurgeExpiredOutcomes deletes both outcome and index key;
+	// explicit outcome remains intact and still replays.
+	now = base.Add(time.Hour + time.Second)
+	if lk, err := g.LookupDecision(ctx, v.LookupDecisionRequest_builder{
+		StreamType: "cart", StreamId: "s1", Command: "add", CommandId: "generated/ephemeral-1", Payload: []byte("generated/ephemeral-1"),
+	}.Build()); err != nil || lk.HasOutcome() {
+		t.Fatalf("LookupDecision on expired ephemeral = %v, %v; want absent", lk, err)
+	}
+	if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 1 {
+		t.Fatalf("PurgeExpiredOutcomes after 1h = %d, %v; want 1", n, err)
+	}
+	if raw, err := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
+		return tx.Get(g.streamKey("outcome", store.StreamRef{Type: "cart", ID: "s1"}, "generated/ephemeral-1")).MustGet(), nil
+	}); err != nil || raw.([]byte) != nil {
+		t.Fatalf("ephemeral outcome key still exists after purge: %v, %v", raw, err)
+	}
+	if out, err := g.CommitDecision(ctx, expReq); err != nil || !out.GetReplayed() {
+		t.Fatalf("explicit outcome after ephemeral purge = %v, %v; want replayed", out, err)
+	}
+
+	// 2. Explicit retention=10m: outcome expires, can be reused with a new payload, and purging
+	// the old expiry index entry must NOT delete the newer reused outcome.
+	now = base
+	g2, err := OpenWithOptions("/tmp/4501.cluster", "ret-explicit", "ret-explicit", 2, []string{"cart"}, WithOutcomeRetention(10*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g2.now = func() time.Time { return now }
+
+	first := decision("s2", "cmd-reuse", 0, 1)
+	if _, err := g2.CommitDecision(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	// Advance past 10m WITHOUT purging yet, and reuse "cmd-reuse" with a new payload & expected version 1.
+	now = base.Add(11 * time.Minute)
+	second := decision("s2", "cmd-reuse", 1, 1)
+	second.SetPayload([]byte("new-payload"))
+	out2, err := g2.CommitDecision(ctx, second)
+	if err != nil || out2.GetReplayed() || out2.GetVersion() != 2 {
+		t.Fatalf("reused expired command = %v, %v; want fresh version 2", out2, err)
+	}
+	// Now purge cleans the stale 10m index entry, while keeping the live 21m outcome intact!
+	if n, err := g2.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 1 {
+		t.Fatalf("purge stale index entry = %d, %v; want 1", n, err)
+	}
+	if replay2, err := g2.CommitDecision(ctx, second); err != nil || !replay2.GetReplayed() || replay2.GetVersion() != 2 {
+		t.Fatalf("live reused outcome after stale purge = %v, %v; want replayed version 2", replay2, err)
+	}
+	// Advance past 21m and verify the newer outcome is purged cleanly.
+	now = base.Add(22 * time.Minute)
+	if n, err := g2.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 1 {
+		t.Fatalf("purge second outcome = %d, %v; want 1", n, err)
+	}
+	if raw, err := g2.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
+		return tx.Get(g2.streamKey("outcome", store.StreamRef{Type: "cart", ID: "s2"}, "cmd-reuse")).MustGet(), nil
+	}); err != nil || raw.([]byte) != nil {
+		t.Fatalf("expired explicit outcome key still exists after purge: %v, %v", raw, err)
+	}
+}

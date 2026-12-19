@@ -960,10 +960,12 @@ because it has no numeric sequence. Stream versions still start at one.
 
 Supply stable stream IDs and command IDs for caller retries. Without an
 ID, only retries inside the current call share a generated ID marked
-`ephemeral_outcome`; on the PostgreSQL cluster server, a background task
-prunes ephemeral outcomes older than one hour in bounded batches and honors
-optional `outcome_retention` in cluster YAML for explicit keys (the
-FoundationDB client currently retains outcomes indefinitely). The request
+`ephemeral_outcome`; both the PostgreSQL cluster server and the
+FoundationDB client prune ephemeral outcomes older than one hour in bounded
+background batches, and honor optional outcome retention
+(`outcome_retention` in cluster YAML for PostgreSQL, or
+`foundationdb.OpenWithOptions(..., foundationdb.WithOutcomeRetention(d))`
+for FoundationDB) for explicit keys. The request
 fingerprint excludes the ID.
 The App folds paginated history, updates its local cache after committed
 decisions, and retries conflicts within WithMaxAttempts. When a stream

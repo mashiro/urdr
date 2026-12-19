@@ -4,15 +4,45 @@
 package foundationdb
 
 import (
+	"time"
+
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/internal/fdbcell"
 )
+
+// Option configures a FoundationDB cluster client.
+type Option func(*config)
+
+type config struct {
+	opts []fdbcell.Option
+}
+
+// WithOutcomeRetention sets how long explicit command outcomes remain eligible
+// for duplicate replay before expiry and background pruning (0 keeps explicit
+// outcomes indefinitely).
+func WithOutcomeRetention(d time.Duration) Option {
+	return func(c *config) {
+		c.opts = append(c.opts, fdbcell.WithOutcomeRetention(d))
+	}
+}
 
 // Open binds domain to source, shards (1–256) and the set of stream types in the database identified by
 // clusterFile. Pass the returned client to urdr.ConnectClient. Never run
 // writable copies of a source in different databases.
 func Open(clusterFile, domain, source string, shards int, streamTypes ...string) (urdr.ClusterClient, error) {
-	g, err := fdbcell.Open(clusterFile, domain, source, shards, streamTypes...)
+	return OpenWithOptions(clusterFile, domain, source, shards, streamTypes)
+}
+
+// OpenWithOptions binds domain to source, shards (1–256), and streamTypes with
+// optional client settings.
+func OpenWithOptions(clusterFile, domain, source string, shards int, streamTypes []string, opts ...Option) (urdr.ClusterClient, error) {
+	var cfg config
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	g, err := fdbcell.OpenWithOptions(clusterFile, domain, source, shards, streamTypes, cfg.opts...)
 	if err != nil {
 		return nil, err
 	}
