@@ -12,11 +12,11 @@ import (
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 	"connectrpc.com/connect/v2/connectproto"
-	"go.opentelemetry.io/otel/trace"
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/engine"
 	"github.com/mashiro/urdr/store"
+	"go.opentelemetry.io/otel/trace"
 	statuspb "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/protobuf/proto"
 )

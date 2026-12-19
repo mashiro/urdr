@@ -46,7 +46,7 @@ type stubPullCluster struct {
 	acks    atomic.Int32
 }
 
-func (*stubPullCluster) StreamTypes() []string   { return []string{"task"} }
+func (*stubPullCluster) StreamTypes() []string       { return []string{"task"} }
 func (*stubPullCluster) Check(context.Context) error { return nil }
 
 func (s *stubPullCluster) Pull(ctx context.Context, _ *v1.PullRequest) (*v1.PullResponse, error) {
