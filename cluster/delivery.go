@@ -124,7 +124,11 @@ func (s *Service) grant(ctx context.Context, name string, log sourceLog, pool *p
 	var prevAck int64
 	records, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*v1.ClusterRecord, error) {
 		var rec store.Record
-		if err := row.Scan(&rec.Shard, &rec.Seq, &rec.Stream.ID, &rec.Version, &rec.Case, &rec.Data, &rec.RecordedAt, &rec.Metadata.Command); err != nil {
+		var causedBy string
+		if err := row.Scan(
+			&rec.Shard, &rec.Seq, &rec.Stream.ID, &rec.Version, &rec.Case, &rec.Data, &rec.RecordedAt,
+			&rec.Metadata.Command, &rec.Metadata.RunID, &causedBy, &rec.Metadata.CorrelationID, &rec.Metadata.Actor, &rec.TraceContext,
+		); err != nil {
 			return nil, err
 		}
 		if first.IsZero() {
@@ -138,7 +142,20 @@ func (s *Service) grant(ctx context.Context, name string, log sourceLog, pool *p
 			return nil, errors.New("non-monotonic log sequence")
 		}
 		last = rec.Key()
-		return v1.ClusterRecord_builder{StreamType: s.cluster.StreamType(), StreamId: rec.Stream.ID, Version: rec.Version, Position: store.ScopePosition(log.ID, last.String()), RecordedMicros: rec.RecordedAt.UnixMicro(), Command: rec.Metadata.Command, Event: v1.DecidedEvent_builder{EventCase: rec.Case, Data: rec.Data}.Build()}.Build(), nil
+		return v1.ClusterRecord_builder{
+			StreamType:     s.cluster.StreamType(),
+			StreamId:       rec.Stream.ID,
+			Version:        rec.Version,
+			Position:       store.ScopePosition(log.ID, last.String()),
+			RecordedMicros: rec.RecordedAt.UnixMicro(),
+			Command:        rec.Metadata.Command,
+			RunId:          rec.Metadata.RunID,
+			CausedBy:       causedBy,
+			CorrelationId:  rec.Metadata.CorrelationID,
+			Actor:          rec.Metadata.Actor,
+			TraceParent:    rec.TraceContext,
+			Event:          v1.DecidedEvent_builder{EventCase: rec.Case, Data: rec.Data}.Build(),
+		}.Build(), nil
 	})
 	if err != nil || len(records) == 0 {
 		return nil, err

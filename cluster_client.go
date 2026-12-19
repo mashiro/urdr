@@ -155,7 +155,7 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 	}
 }
 
-func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.StreamRef, key string, hash []byte, expected uint64) (Result[S], error) {
+func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.StreamRef, key string, hash []byte, expected uint64, meta store.Metadata, traceParent string) (Result[S], error) {
 	var zero Result[S]
 	if len(refs) != 1 {
 		return zero, singleStoreError()
@@ -215,7 +215,19 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 			}
 			return zero, err
 		}
-		req := v1.CommitDecisionRequest_builder{StreamType: refs[0].Type, StreamId: refs[0].ID, ExpectedVersion: versions[0], Command: c.name, CommandId: key, Payload: hash}.Build()
+		req := v1.CommitDecisionRequest_builder{
+			StreamType:      refs[0].Type,
+			StreamId:        refs[0].ID,
+			ExpectedVersion: versions[0],
+			Command:         c.name,
+			CommandId:       key,
+			Payload:         hash,
+			RunId:           meta.RunID,
+			CausedBy:        meta.CausedBy.String(),
+			CorrelationId:   meta.CorrelationID,
+			Actor:           meta.Actor,
+			TraceParent:     traceParent,
+		}.Build()
 		var next S
 		var events [][]store.NewEvent
 		if expected != 0 && versions[0] != expected {
@@ -394,6 +406,17 @@ func (r *Reactor) pull(ctx context.Context) error {
 		record.Version = rec.GetVersion()
 		record.RecordedAt = time.UnixMicro(rec.GetRecordedMicros())
 		record.Metadata.Command = rec.GetCommand()
+		record.Metadata.RunID = rec.GetRunId()
+		record.Metadata.CorrelationID = rec.GetCorrelationId()
+		record.Metadata.Actor = rec.GetActor()
+		record.TraceContext = rec.GetTraceParent()
+		if cb := rec.GetCausedBy(); cb != "" {
+			key, err := store.ParseEventKey(cb)
+			if err != nil {
+				return connect.NewError(connect.CodeDataLoss, "invalid caused_by event key")
+			}
+			record.Metadata.CausedBy = key
+		}
 		record.Case = rec.GetEvent().GetEventCase()
 		record.Data = rec.GetEvent().GetData()
 		records = append(records, record)

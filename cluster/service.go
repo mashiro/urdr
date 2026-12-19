@@ -134,8 +134,21 @@ func (s *Service) CommitDecision(ctx context.Context, r *v1.CommitDecisionReques
 	if len(out.Rejection) > 0 {
 		err = db.Reject(ctx, out, out.Streams, 0)
 	} else {
+		causedBy, cerr := store.ParseEventKey(r.GetCausedBy())
+		if cerr != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid caused_by event key")
+		}
+		meta := store.Metadata{
+			Command: r.GetCommand(),
+			RunID:   r.GetRunId(),
+			Origin: store.Origin{
+				CausedBy:      causedBy,
+				CorrelationID: r.GetCorrelationId(),
+				Actor:         r.GetActor(),
+			},
+		}
 		var records []store.Record
-		records, err = db.Append(ctx, store.Append{Writes: []store.Write{write}, Outcome: &out, Metadata: store.Metadata{Command: r.GetCommand()}}, nil)
+		records, err = db.Append(ctx, store.Append{Writes: []store.Write{write}, Outcome: &out, Metadata: meta, TraceContext: r.GetTraceParent()}, nil)
 		if len(records) > 0 {
 			out.Token = records[len(records)-1].Key().String()
 		}

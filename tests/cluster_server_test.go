@@ -259,3 +259,98 @@ func TestRemoteWorkersRedeliverAfterShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRemoteMetadataPropagation(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dir, a, b := postgrestest.Open(t), postgrestest.Open(t), postgrestest.Open(t)
+	c := accountCluster(t, dir, map[string]*postgres.Store{"a": a})
+	reg, err := cluster.Bootstrap(ctx, dir, map[string]string{"a": "DB_A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(cluster.Handler(c, reg))
+	defer srv.Close()
+
+	app := urdr.Connect(srv.URL, srv.Client())
+	accounts := urdr.NewStream[Account, *testv1.AccountEvent](app, "account")
+	cmd := urdr.NewCommand(accounts, (*testv1.DepositRequest).GetAccountId, Account.Deposit,
+		urdr.WithCommandID((*testv1.DepositRequest).GetCommandId, (*testv1.DepositRequest).SetCommandId))
+
+	cmdCtx := urdr.WithActor(urdr.WithCorrelationID(ctx, "corr-42"), "alice")
+	out, err := cmd.Execute(cmdCtx, withID(depositReq("meta-1", 10), "cmd-meta-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertDelivery := func(subName string) string {
+		t.Helper()
+		client := urdr.Connect(srv.URL, srv.Client())
+		stream := urdr.NewStream[Account, *testv1.AccountEvent](client, "account")
+		r := urdr.NewReactor(client, subName)
+		gotCh := make(chan urdr.Delivery[*testv1.AccountEvent], 1)
+		urdr.Observe(r, stream, func(_ context.Context, d urdr.Delivery[*testv1.AccountEvent]) error {
+			select {
+			case gotCh <- d:
+			default:
+			}
+			return nil
+		})
+		runCtx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); client.Run(runCtx) }()
+		defer func() { stop(); <-done }()
+		if err := r.Await(ctx, out.Token); err != nil {
+			t.Fatal(err)
+		}
+		d := <-gotCh
+		if d.Metadata.Actor != "alice" {
+			t.Errorf("%s: actor = %q, want alice", subName, d.Metadata.Actor)
+		}
+		if d.Metadata.CorrelationID != "corr-42" {
+			t.Errorf("%s: correlation_id = %q, want corr-42", subName, d.Metadata.CorrelationID)
+		}
+		if d.Metadata.RunID == "" {
+			t.Errorf("%s: run_id is empty, want non-empty", subName)
+		}
+		if d.Metadata.Command == "" {
+			t.Errorf("%s: command is empty, want non-empty", subName)
+		}
+		return d.IdempotencyKey("charge")
+	}
+
+	liveKey := assertDelivery("live-meta")
+
+	// Archive member a and verify metadata and IdempotencyKey survive archival.
+	if err := reg.Add(ctx, "b", "DB_B"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Add(ctx, "b", b); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.WaitRebalanced(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Remove(ctx, "a"); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		done, err := reg.Archive(ctx, "a", a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if done {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	archKey := assertDelivery("arch-meta")
+	if archKey != liveKey {
+		t.Errorf("archived IdempotencyKey = %q, want %q", archKey, liveKey)
+	}
+}

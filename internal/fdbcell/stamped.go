@@ -420,7 +420,19 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 	now := g.now().UnixMicro()
 	for i, event := range r.GetEvents() {
 		version := current + uint64(i) + 1
-		rec := v.ClusterRecord_builder{StreamType: ref.Type, StreamId: ref.ID, Version: version, Command: r.GetCommand(), RecordedMicros: now, Event: event}.Build()
+		rec := v.ClusterRecord_builder{
+			StreamType:     ref.Type,
+			StreamId:       ref.ID,
+			Version:        version,
+			Command:        r.GetCommand(),
+			RecordedMicros: now,
+			RunId:          r.GetRunId(),
+			CausedBy:       r.GetCausedBy(),
+			CorrelationId:  r.GetCorrelationId(),
+			Actor:          r.GetActor(),
+			TraceParent:    r.GetTraceParent(),
+			Event:          event,
+		}.Build()
 		data, err := proto.Marshal(rec)
 		if err != nil || len(data)+12 > maxValue {
 			return nil, invalid()
