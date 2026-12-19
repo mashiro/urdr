@@ -66,6 +66,8 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 				  AND version > $4 AND ($5::INT8 = 0 OR version < $5)
 				ORDER BY version ` + order + limitSQL
 			if fenced {
+				// active is a 1-row CTE, so PostgreSQL evaluates the inner ORDER BY
+				// in the Merge Append and streams h in version order when active.ok is true.
 				q = `WITH active AS (SELECT ` + activePartitionSQL + ` AS ok)
 					SELECT 0::INT2 AS kind, ''::text AS origin, 0::INT8 AS version, 0::INT8 AS seq, NULL::bytea AS data, ''::text AS event_case
 					FROM active WHERE NOT active.ok
@@ -415,10 +417,10 @@ func (s *Store) ReadHistoryPage(ctx context.Context, stream store.StreamRef, aft
 		SELECT 1::INT2 AS kind, h.origin, h.version, h.seq, h.data, h.event_case
 		FROM (
 			SELECT origin, version, seq, data, event_case
-			FROM ` + streamHistory + `, head
+			FROM ` + streamHistory + `
 			WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
 			  AND ` + notDeletedSQL + `
-			  AND version > $4 AND version <= head.v
+			  AND version > $4 AND version <= (SELECT v FROM head)
 			ORDER BY version ASC
 			LIMIT $6
 		) h
@@ -443,10 +445,10 @@ func (s *Store) ReadHistoryPage(ctx context.Context, stream store.StreamRef, aft
 		SELECT 1::INT2 AS kind, h.origin, h.version, h.seq, h.data, h.event_case
 		FROM (
 			SELECT origin, version, seq, data, event_case
-			FROM ` + streamHistory + `, head
-			WHERE head.ok AND shard = $1 AND stream_type = $2 AND stream_id = $3
+			FROM ` + streamHistory + `
+			WHERE (SELECT ok FROM head) AND shard = $1 AND stream_type = $2 AND stream_id = $3
 			  AND ` + notDeletedSQL + `
-			  AND version > $4 AND version <= head.v
+			  AND version > $4 AND version <= (SELECT v FROM head)
 			ORDER BY version ASC
 			LIMIT $6
 		) h
