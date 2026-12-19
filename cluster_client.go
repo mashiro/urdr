@@ -2,6 +2,7 @@ package urdr
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 	"connectrpc.com/connect/v2/connectproto"
+	"go.opentelemetry.io/otel/trace"
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/gen/urdr/v1/urdrv1connect"
 	"github.com/mashiro/urdr/internal/engine"
@@ -396,17 +398,27 @@ func (r *Reactor) pull(ctx context.Context) error {
 		record.Data = rec.GetEvent().GetData()
 		records = append(records, record)
 	}
-	if r.batch != nil {
-		n, _, err := r.batch(ctx, nil, records, nil)
-		if err != nil || n != len(records) {
-			return err
-		}
-	} else {
-		for _, rec := range records {
-			for _, h := range r.handlers[rec.Stream.Type] {
-				if err := h(ctx, rec, &cause{eventRecord: rec}); err != nil {
+	if len(records) > 0 {
+		shard := workerShard{records[0].Source, records[0].Shard}
+		if r.batch != nil {
+			n, _, err := r.batch(ctx, nil, records, nil)
+			if err != nil {
+				r.setErr(shard, err)
+				return err
+			}
+			if n != len(records) {
+				err := errors.New("urdr: remote batch observer did not consume all records")
+				r.setErr(shard, err)
+				return err
+			}
+			r.setErr(shard, nil)
+		} else {
+			for _, rec := range records {
+				if err := r.observeRemote(ctx, rec); err != nil {
+					r.setErr(workerShard{rec.Source, rec.Shard}, err)
 					return err
 				}
+				r.setErr(workerShard{rec.Source, rec.Shard}, nil)
 			}
 		}
 	}
@@ -415,6 +427,27 @@ func (r *Reactor) pull(ctx context.Context) error {
 	}
 	_, err = c.Ack(ctx, v1.AckRequest_builder{Subscriber: r.name, GrantId: batch.GetGrantId()}.Build())
 	return err
+}
+
+func (r *Reactor) observeRemote(ctx context.Context, rec store.Record) (err error) {
+	handlers := r.handlers[rec.Stream.Type]
+	if len(handlers) == 0 {
+		return nil
+	}
+	t := r.app.telemetry
+	who := reactorAttrs(r)
+	ctx, links := continuing(ctx, rec.TraceContext)
+	ctx, span := t.tracer.Start(ctx, "urdr.observe "+r.name, trace.WithSpanKind(trace.SpanKindConsumer), trace.WithLinks(links...),
+		trace.WithAttributes(append(who, streamAttr(rec.Stream.String()), eventAttr(rec), eventKeyAttr(rec.Key()))...))
+	defer func() { t.endReaction(ctx, span, who, 1, err) }()
+	c := &cause{eventRecord: rec, reactor: r.name, key: rec.Key(), storedAt: storedAt(rec), origin: following(rec), app: r.app}
+	ctx = withOrigin(ctx, c.origin)
+	for _, h := range handlers {
+		if err = h(ctx, rec, c); err != nil {
+			return engine.ApplyError{Key: rec.Key(), Err: err}
+		}
+	}
+	return nil
 }
 
 func checkEndpoint(ctx context.Context, client *http.Client, endpoint string) error {

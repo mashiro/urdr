@@ -74,6 +74,9 @@ func ObserveBatch[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, 
 			}
 			event, err := stream.decode(rec)
 			if err != nil {
+				if db == nil {
+					return first, nil, engine.ApplyError{Key: rec.Key(), Err: err}
+				}
 				return r.reactBatch(ctx, db, records, steps)
 			}
 			source := rec.Source
@@ -94,7 +97,7 @@ func ObserveBatch[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, 
 		err := apply(spanCtx, batch)
 		t.endReaction(spanCtx, span, who, int64(len(batch)), err)
 		if err != nil {
-			if r.giveUpAfter > 0 || errors.As(err, new(skipError)) {
+			if db != nil && (r.giveUpAfter > 0 || errors.As(err, new(skipError))) {
 				return r.reactBatch(ctx, db, records, steps)
 			}
 			return first, nil, engine.ApplyError{Key: records[first].Key(), Err: err}
