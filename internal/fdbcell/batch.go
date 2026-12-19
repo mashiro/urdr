@@ -9,7 +9,6 @@ import (
 
 	v "github.com/mashiro/urdr/gen/urdr/v1"
 	"github.com/mashiro/urdr/store"
-	"google.golang.org/protobuf/proto"
 )
 
 type streamMessage interface {
@@ -70,39 +69,43 @@ func (g *gateway) commitPacketWithContexts(ctxs []context.Context, commands []*v
 	if len(commands) == 0 {
 		return out, errs
 	}
-	allDone := true
-	for _, c := range ctxs {
-		if c.Err() == nil {
-			allDone = false
-			break
+	liveIdx := make([]int, 0, len(commands))
+	liveJobs := make([]*job, 0, len(commands))
+	for i, r := range commands {
+		if err := ctxs[i].Err(); err != nil {
+			errs[i] = err
+			continue
 		}
+		liveIdx = append(liveIdx, i)
+		liveJobs = append(liveJobs, &job{ctx: ctxs[i], r: r, size: decisionSize(r)})
 	}
-	if allDone {
-		for i, c := range ctxs {
-			errs[i] = c.Err()
-		}
+	if len(liveJobs) == 0 {
 		return out, errs
 	}
-	jobs := make([]*job, len(commands))
-	batch := len(commands) > 1 && len(commands) <= 8
-	for i, r := range commands {
-		if ctxs[i].Err() != nil || g.validateDecision(r) != nil {
-			batch = false
+	batch := len(liveJobs) > 1 && len(liveJobs) <= 8
+	if batch {
+		for _, j := range liveJobs {
+			if g.validateDecision(j.r) != nil {
+				batch = false
+				break
+			}
 		}
-		jobs[i] = &job{ctx: ctxs[i], r: r, size: proto.Size(r)}
 	}
-	if batch && width(jobs, 8) == len(jobs) {
-		for i, a := range g.commitStampedGroup(jobs, holder) {
+	if batch && width(liveJobs, 8) == len(liveJobs) {
+		for k, a := range g.commitStampedGroup(liveJobs, holder) {
+			i := liveIdx[k]
 			out[i], errs[i] = a.out, a.err
 		}
-	} else if len(commands) == 1 {
-		callCtx, cancel := context.WithTimeout(ctxs[0], packetTimeout)
+	} else if len(liveJobs) == 1 {
+		i := liveIdx[0]
+		callCtx, cancel := context.WithTimeout(ctxs[i], packetTimeout)
 		defer cancel()
-		out[0], errs[0] = g.CommitDecision(withTiming(callCtx, holder), commands[0])
+		out[i], errs[i] = g.CommitDecision(withTiming(callCtx, holder), commands[i])
 	} else {
 		// Concurrent transactions cannot share the packet's one timing.
 		var wg sync.WaitGroup
-		for i, r := range commands {
+		for _, i := range liveIdx {
+			r := commands[i]
 			wg.Go(func() {
 				callCtx, cancel := context.WithTimeout(ctxs[i], packetTimeout)
 				defer cancel()

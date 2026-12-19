@@ -63,10 +63,14 @@ a lost response, a cold StateAt read, Observe, Run and Await. The client
 implements all `ClusterService` operations directly (`ReadHistory`,
 `ReadStreamPage`, `LookupDecision`, `CommitDecision`, `Pull`, `RenewGrant`,
 `Ack`, `Passed`, `CaptureReplay`, and `ReadReplay`), including per-stream
-snapshots (up to 64 KiB) when `SnapshotEvery` is configured and automatic
+snapshots (up to 64 KiB; larger snapshots are skipped without failing the
+commit) when `SnapshotEvery` is configured and adaptive sharded background
 pruning of ephemeral unkeyed outcomes after one hour (use
 `foundationdb.OpenWithOptions` with `foundationdb.WithOutcomeRetention` to
-expire explicit command outcomes as well). App.Store returns nil and
+expire explicit command outcomes as well — positive values below 10s are
+raised to 10s, and after expiry a retried or redelivered command with the
+same key executes again, so size retention above your maximum retry and
+redelivery window). App.Store returns nil and
 App.Migrate does nothing. App.Check verifies the durable binding and fails
 with `DataLoss` if the log audit has halted the cell; it does not certify
 delivery progress. Use the PostgreSQL store for multi-stream commands,
@@ -90,26 +94,37 @@ the packet. Delivery follows log order within a shard. There is no order
 across shards. A reactor advances past types it does not observe. Keep
 the same handlers on all workers sharing a reactor name.
 
-A decision can contain up to 256 events and fit in a 1 MiB
-request. Each encoded record and outcome including stamp must fit in
-64 KiB. The client can group up to eight different streams in one
-transaction. An admitted write may complete after cancellation. Retry
-the same command ID with the same payload to resolve uncertain results.
+A decision can contain up to 256 events and fit in a 1 MiB request
+(excluding snapshots larger than 64 KiB, which are skipped on FoundationDB).
+Each encoded record and outcome including stamp must fit in 64 KiB. The
+client can group up to eight different streams in one transaction. An
+admitted write may complete after cancellation. Retry the same command ID
+with the same payload to resolve uncertain results.
 
 Each subscriber has durable per-shard grants. Commit application effects
 before returning success and deduplicate on the full Delivery.Position.
-The grant lasts ten seconds with a 250 ms clock skew allowance. Keep clocks
-synchronized and handlers short. A lost acknowledgement or expired grant
+The grant lasts ten seconds with a 1 s clock skew allowance. While a slow
+handler runs, the client automatically renews its grant up to a maximum
+grant age of five minutes by default (configurable via
+`foundationdb.WithMaxGrantAge`; after that cap `RenewGrant` returns
+`Aborted` and the client cancels the batch context). Keep clocks
+synchronized and handlers bounded. A lost acknowledgement or expired grant
 can cause redelivery. Await confirms progress through the token on its
 shard. It cannot make external effects atomic with the acknowledgement.
 
-Pull and Passed run an initial full log audit and renew it on demand after
-45 seconds per client. Verification scans all shards and competes with
-traffic. Logs must remain small enough to finish within the 90-second
-validity window. Expiry stops delivery until renewal. A detected integrity
-failure can persist a halt while commands still commit. Stop writers,
-investigate and recover a consistent copy before restarting. Never clear a
-halt to bypass verification.
+Delivery RPCs renew the shared audit incrementally in parallel across shards
+from each shard's recorded `audit_cut` watermark, with proactive background
+renewal after 45 seconds and singleflight coalescing with exponential backoff
+on failure. Call `foundationdb.Audit(ctx, client)` to run an on-demand full
+audit from offset 0 across every shard. If audit renewal lags past the
+90-second validity window, delivery RPCs return retryable `Unavailable` until
+renewal succeeds. A detected shard log or directory integrity failure writes
+`"halt"` to the cell's audit key so `Check()` (`/readyz`), `CommitDecision`,
+and all delivery RPCs fail with `DataLoss`. A corrupt subscriber `lane` is
+isolated by marking only that subscriber lane halted without halting cell
+writes or unrelated subscribers. Stop writers, investigate and recover a
+consistent copy before clearing a cell halt (see [OPERATIONS.md](OPERATIONS.md#foundationdb-audit-and-recovery)).
+Never clear a halt to bypass verification.
 
 ## Where a decision spends its time
 

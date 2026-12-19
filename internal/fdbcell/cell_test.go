@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +20,20 @@ import (
 	"github.com/mashiro/urdr/store"
 	"google.golang.org/protobuf/proto"
 )
+
+type testClock struct {
+	ns atomic.Int64
+}
+
+func newTestClock(t time.Time) *testClock {
+	c := &testClock{}
+	c.ns.Store(t.UnixNano())
+	return c
+}
+
+func (c *testClock) Now() time.Time   { return time.Unix(0, c.ns.Load()) }
+func (c *testClock) Set(t time.Time)  { c.ns.Store(t.UnixNano()) }
+func (c *testClock) Add(d time.Duration) { c.ns.Add(int64(d)) }
 
 // openCart binds a two-shard cart gateway to one durable layout-17 database.
 func openCart(path, domain, source string) (*gateway, error) {
@@ -112,13 +127,13 @@ func TestPacket(t *testing.T) {
 
 func TestRecovery(t *testing.T) {
 	ctx := t.Context()
-	now := time.Now()
+	clk := newTestClock(time.Now())
 	reopen := func() *gateway {
 		g, e := openCart("/tmp/4501.cluster", "delivery", "delivery")
 		if e != nil {
 			t.Fatal(e)
 		}
-		g.now = func() time.Time { return now }
+		g.setClock(clk.Now)
 		return g
 	}
 	g := reopen()
@@ -159,7 +174,7 @@ func TestRecovery(t *testing.T) {
 		}
 	}
 	passed(false)
-	now = now.Add(lease + 2*skew)
+	clk.Add(lease + 2*skew)
 	g = reopen()
 	q, e := g.Pull(ctx, req)
 	if e != nil || len(q.GetRecords()) != 256 || q.GetGrantId() == p.GetGrantId() {
@@ -312,8 +327,8 @@ func TestAuditRenewal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now()
-	g.now = func() time.Time { return now }
+	clk := newTestClock(time.Now())
+	g.setClock(clk.Now)
 	c := g.Client()
 	out, err := c.CommitDecision(ctx, decision("order", "write", 0, 1))
 	if err != nil {
@@ -323,7 +338,7 @@ func TestAuditRenewal(t *testing.T) {
 	if passed, err := c.Passed(ctx, req); err != nil || passed.GetPassed() {
 		t.Fatal(passed, err)
 	}
-	now = now.Add(auditLifetime + time.Second)
+	clk.Add(auditLifetime + time.Second)
 	page, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "reader"}.Build())
 	if err != nil || len(page.GetRecords()) != 1 {
 		t.Fatal(page, err)
@@ -331,7 +346,7 @@ func TestAuditRenewal(t *testing.T) {
 	if _, err = c.Ack(ctx, v.AckRequest_builder{Subscriber: "reader", GrantId: page.GetGrantId()}.Build()); err != nil {
 		t.Fatal(err)
 	}
-	now = now.Add(auditLifetime + time.Second)
+	clk.Add(auditLifetime + time.Second)
 	if passed, err := c.Passed(ctx, req); err != nil || !passed.GetPassed() {
 		t.Fatal(passed, err)
 	}
@@ -521,13 +536,13 @@ func TestCommitDecisionContextAndValidation(t *testing.T) {
 func TestAuditIncrementalMonotonicAndHalt(t *testing.T) {
 	ctx := t.Context()
 	base := time.Now().Truncate(time.Microsecond)
-	now := base
+	clk := newTestClock(base)
 	open := func() *gateway {
 		g, err := Open("/tmp/4501.cluster", "inc-audit", "inc-audit", 2, "cart")
 		if err != nil {
 			t.Fatal(err)
 		}
-		g.now = func() time.Time { return now }
+		g.setClock(clk.Now)
 		return g
 	}
 	g := open()
@@ -535,10 +550,13 @@ func TestAuditIncrementalMonotonicAndHalt(t *testing.T) {
 		t.Fatalf("Check on fresh cell = %v", err)
 	}
 
+	var lastTok string
 	for i := range 5 {
-		if _, err := g.CommitDecision(ctx, decision("s1", fmt.Sprintf("k-%d", i), uint64(i), 1)); err != nil {
+		out, err := g.CommitDecision(ctx, decision("s1", fmt.Sprintf("k-%d", i), uint64(i), 1))
+		if err != nil {
 			t.Fatal(err)
 		}
+		lastTok = out.GetToken()
 	}
 	exp1, err := g.auditIncremental(ctx)
 	if err != nil {
@@ -555,7 +573,7 @@ func TestAuditIncrementalMonotonicAndHalt(t *testing.T) {
 
 	// A slower client with an earlier clock must not roll back the published audit expiry.
 	slower := open()
-	slower.now = func() time.Time { return base.Add(-30 * time.Second) }
+	slower.setClock(func() time.Time { return base.Add(-30 * time.Second) })
 	if _, err := slower.auditIncremental(ctx); err != nil {
 		t.Fatalf("slower incremental audit = %v", err)
 	}
@@ -571,11 +589,13 @@ func TestAuditIncrementalMonotonicAndHalt(t *testing.T) {
 
 	// Appending more events advances the watermark incrementally.
 	for i := 5; i < 8; i++ {
-		if _, err := g.CommitDecision(ctx, decision("s1", fmt.Sprintf("k-%d", i), uint64(i), 1)); err != nil {
+		out, err := g.CommitDecision(ctx, decision("s1", fmt.Sprintf("k-%d", i), uint64(i), 1))
+		if err != nil {
 			t.Fatal(err)
 		}
+		lastTok = out.GetToken()
 	}
-	now = base.Add(10 * time.Second)
+	clk.Set(base.Add(10 * time.Second))
 	if _, err := g.auditIncremental(ctx); err != nil {
 		t.Fatalf("second incremental audit = %v", err)
 	}
@@ -587,37 +607,67 @@ func TestAuditIncrementalMonotonicAndHalt(t *testing.T) {
 		t.Fatalf("audit_cut after 8 events = %v, %v; want 8", cutCount, err)
 	}
 
-	// A corrupt subscriber lane triggers audit halt and blocks Check and CommitDecision.
+	// A corrupt subscriber lane is isolated to that subscriber without halting cell-wide writes.
 	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
 		tx.Set(g.key("lane", "broken", j), encode(lane{Checkpoint: 999, Generation: 1, Position: "bad"}))
 		return nil, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := g.auditIncremental(ctx); err != nil {
+		t.Fatalf("audit with corrupt subscriber lane = %v, want isolated lane halt without cell halt", err)
+	}
+	if _, err := g.Pull(ctx, v.PullRequest_builder{Subscriber: "broken"}.Build()); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Fatalf("Pull on halted subscriber lane = %v, want DataLoss", err)
+	}
+	if _, err := g.Passed(ctx, v.PassedRequest_builder{Subscriber: "broken", Token: lastTok}.Build()); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Fatalf("Passed on halted subscriber lane = %v, want DataLoss", err)
+	}
+	if err := g.Check(ctx); err != nil {
+		t.Fatalf("Check after single-lane halt = %v, want healthy cell", err)
+	}
+	if p, err := g.Pull(ctx, v.PullRequest_builder{Subscriber: "healthy"}.Build()); err != nil || len(p.GetRecords()) == 0 {
+		t.Fatalf("healthy subscriber Pull after broken-lane halt = %v, %v", p, err)
+	}
+	if _, err := g.CommitDecision(ctx, decision("s2", "after-lane-halt", 0, 1)); err != nil {
+		t.Fatalf("CommitDecision after single-lane halt = %v, want success", err)
+	}
+
+	// Corrupting the shard log itself triggers cell-wide audit halt and blocks Check and CommitDecision.
+	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
+		s, e := g.stamp(j, lastTok)
+		if e != nil {
+			return nil, e
+		}
+		tx.Set(g.key("log", j, s), []byte("corrupted-log-row"))
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := g.auditIncremental(ctx); connect.CodeOf(err) != connect.CodeDataLoss {
-		t.Fatalf("corrupt lane audit = %v, want DataLoss", err)
+		t.Fatalf("corrupt log audit = %v, want DataLoss", err)
 	}
 	if err := g.Check(ctx); connect.CodeOf(err) != connect.CodeDataLoss {
-		t.Fatalf("Check after halt = %v, want DataLoss", err)
+		t.Fatalf("Check after cell halt = %v, want DataLoss", err)
 	}
-	if _, err := g.CommitDecision(ctx, decision("s2", "after-halt", 0, 1)); connect.CodeOf(err) != connect.CodeDataLoss {
-		t.Fatalf("CommitDecision after halt = %v, want DataLoss", err)
+	if _, err := g.CommitDecision(ctx, decision("s2", "after-halt", 1, 1)); connect.CodeOf(err) != connect.CodeDataLoss {
+		t.Fatalf("CommitDecision after cell halt = %v, want DataLoss", err)
 	}
 	c := g.Client()
 	if _, err := c.CommitDecision(ctx, decision("s3", "after-halt-client", 0, 1)); connect.CodeOf(err) != connect.CodeDataLoss {
-		t.Fatalf("Client.CommitDecision after halt = %v, want DataLoss", err)
+		t.Fatalf("Client.CommitDecision after cell halt = %v, want DataLoss", err)
 	}
 }
 
 func TestHistoryReverseRenewAndReplay(t *testing.T) {
 	ctx := t.Context()
 	base := time.Now().Truncate(time.Microsecond)
-	now := base
+	clk := newTestClock(base)
 	g, err := Open("/tmp/4500.cluster", "enh-238", "enh-238", 2, "cart", "task")
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.now = func() time.Time { return now }
+	g.setClock(clk.Now)
 	c := g.Client()
 
 	for i := range 5 {
@@ -655,7 +705,7 @@ func TestHistoryReverseRenewAndReplay(t *testing.T) {
 	if err != nil || pulled.GetGrantId() == "" {
 		t.Fatalf("Pull = %v, %v", pulled, err)
 	}
-	now = base.Add(lease / 2)
+	clk.Set(base.Add(lease / 2))
 	renewed, err := c.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: "slow", GrantId: pulled.GetGrantId()}.Build())
 	if err != nil || renewed.GetGrantId() != pulled.GetGrantId() {
 		t.Fatalf("RenewGrant = %v, %v (want immutable grant ID %q)", renewed, err, pulled.GetGrantId())
@@ -664,7 +714,7 @@ func TestHistoryReverseRenewAndReplay(t *testing.T) {
 	if renewed2, err := c.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: "slow", GrantId: pulled.GetGrantId()}.Build()); err != nil || renewed2.GetGrantId() != pulled.GetGrantId() {
 		t.Fatalf("idempotent RenewGrant = %v, %v", renewed2, err)
 	}
-	now = base.Add(lease + skew)
+	clk.Set(base.Add(lease + skew))
 	if _, err := c.Ack(ctx, v.AckRequest_builder{Subscriber: "slow", GrantId: pulled.GetGrantId()}.Build()); err != nil {
 		t.Fatalf("Ack with renewed grant = %v", err)
 	}
@@ -752,31 +802,36 @@ func TestSnapshotPersistence(t *testing.T) {
 		t.Fatalf("FDB LookupDecision snapshot = %v, %v", lookup, err)
 	}
 
-	// Oversized snapshot (> maxValue) is silently skipped without failing the command.
+	// Oversized snapshot (> maxValue and even > 1 MiB) is skipped without failing or wedging the stream.
 	bigSnap := decision("snap-stream", "k-big", 40, 1)
 	bigSnap.SetSnapshot(v.StreamSnapshot_builder{StateVersion: "v1", Version: 41, Data: make([]byte, maxValue)}.Build())
 	if _, err := c.CommitDecision(ctx, bigSnap); err != nil {
 		t.Fatalf("CommitDecision with oversized snapshot = %v", err)
 	}
+	hugeSnap := decision("snap-stream", "k-huge", 41, 1)
+	hugeSnap.SetSnapshot(v.StreamSnapshot_builder{StateVersion: "v1", Version: 42, Data: make([]byte, 1500<<10)}.Build())
+	if _, err := c.CommitDecision(ctx, hugeSnap); err != nil {
+		t.Fatalf("CommitDecision with >1MiB snapshot = %v", err)
+	}
 	res2, err := c.ReadHistory(ctx, v.ReadHistoryRequest_builder{
 		StreamType: "cart", StreamId: "snap-stream", SnapshotStateVersion: "v1",
 	}.Build())
-	if err != nil || !res2.HasSnapshot() || res2.GetSnapshot().GetVersion() != 35 || len(res2.GetRecords()) != 6 {
-		t.Fatalf("after oversized snapshot, expected snap@35 + 6 tail, got snap=%v tail=%d err=%v", res2.GetSnapshot(), len(res2.GetRecords()), err)
+	if err != nil || !res2.HasSnapshot() || res2.GetSnapshot().GetVersion() != 35 || len(res2.GetRecords()) != 7 {
+		t.Fatalf("after oversized snapshots, expected snap@35 + 7 tail, got snap=%v tail=%d err=%v", res2.GetSnapshot(), len(res2.GetRecords()), err)
 	}
 }
 
 func TestOutcomeRetentionAndPurge(t *testing.T) {
 	ctx := t.Context()
 	base := time.Now().Truncate(time.Second)
-	now := base
+	clk := newTestClock(base)
 
-	// 1. Default retention=0: explicit outcomes stay forever, ephemeral outcomes expire after 1h and get purged.
-	g, err := Open("/tmp/4500.cluster", "ret-default", "ret-default", 2, "cart")
+	// 1. Default retention=0: explicit outcomes stay forever, ephemeral outcomes expire after 1h and get purged across shards.
+	g, err := Open("/tmp/4500.cluster", "ret-default", "ret-default", 8, "cart")
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.now = func() time.Time { return now }
+	g.setClock(clk.Now)
 
 	expReq := decision("s1", "explicit-1", 0, 1)
 	if _, err := g.CommitDecision(ctx, expReq); err != nil {
@@ -787,9 +842,17 @@ func TestOutcomeRetentionAndPurge(t *testing.T) {
 	if _, err := g.CommitDecision(ctx, ephReq); err != nil {
 		t.Fatal(err)
 	}
+	// Commit additional ephemeral outcomes spread across multiple shards.
+	for i := range 12 {
+		req := decision(fmt.Sprintf("shard-s-%d", i), fmt.Sprintf("generated/e-%d", i), 0, 1)
+		req.SetEphemeralOutcome(true)
+		if _, err := g.CommitDecision(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// Within 1h: both replay and purge deletes nothing.
-	now = base.Add(30 * time.Minute)
+	clk.Set(base.Add(30 * time.Minute))
 	if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 0 {
 		t.Fatalf("PurgeExpiredOutcomes before expiry = %d, %v; want 0", n, err)
 	}
@@ -797,16 +860,16 @@ func TestOutcomeRetentionAndPurge(t *testing.T) {
 		t.Fatalf("ephemeral replay before 1h = %v, %v; want replayed", out, err)
 	}
 
-	// Past 1h: ephemeral outcome expires and PurgeExpiredOutcomes deletes both outcome and index key;
+	// Past 1h: all 13 ephemeral outcomes across all shards expire and get purged;
 	// explicit outcome remains intact and still replays.
-	now = base.Add(time.Hour + time.Second)
+	clk.Set(base.Add(time.Hour + time.Second))
 	if lk, err := g.LookupDecision(ctx, v.LookupDecisionRequest_builder{
 		StreamType: "cart", StreamId: "s1", Command: "add", CommandId: "generated/ephemeral-1", Payload: []byte("generated/ephemeral-1"),
 	}.Build()); err != nil || lk.HasOutcome() {
 		t.Fatalf("LookupDecision on expired ephemeral = %v, %v; want absent", lk, err)
 	}
-	if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 1 {
-		t.Fatalf("PurgeExpiredOutcomes after 1h = %d, %v; want 1", n, err)
+	if n, err := g.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 13 {
+		t.Fatalf("PurgeExpiredOutcomes after 1h = %d, %v; want 13", n, err)
 	}
 	if raw, err := g.db.ReadTransact(func(tx fdb.ReadTransaction) (any, error) {
 		return tx.Get(g.streamKey("outcome", store.StreamRef{Type: "cart", ID: "s1"}, "generated/ephemeral-1")).MustGet(), nil
@@ -819,19 +882,19 @@ func TestOutcomeRetentionAndPurge(t *testing.T) {
 
 	// 2. Explicit retention=10m: outcome expires, can be reused with a new payload, and purging
 	// the old expiry index entry must NOT delete the newer reused outcome.
-	now = base
+	clk.Set(base)
 	g2, err := OpenWithOptions("/tmp/4501.cluster", "ret-explicit", "ret-explicit", 2, []string{"cart"}, WithOutcomeRetention(10*time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
-	g2.now = func() time.Time { return now }
+	g2.setClock(clk.Now)
 
 	first := decision("s2", "cmd-reuse", 0, 1)
 	if _, err := g2.CommitDecision(ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	// Advance past 10m WITHOUT purging yet, and reuse "cmd-reuse" with a new payload & expected version 1.
-	now = base.Add(11 * time.Minute)
+	clk.Set(base.Add(11 * time.Minute))
 	second := decision("s2", "cmd-reuse", 1, 1)
 	second.SetPayload([]byte("new-payload"))
 	out2, err := g2.CommitDecision(ctx, second)
@@ -846,7 +909,7 @@ func TestOutcomeRetentionAndPurge(t *testing.T) {
 		t.Fatalf("live reused outcome after stale purge = %v, %v; want replayed version 2", replay2, err)
 	}
 	// Advance past 21m and verify the newer outcome is purged cleanly.
-	now = base.Add(22 * time.Minute)
+	clk.Set(base.Add(22 * time.Minute))
 	if n, err := g2.PurgeExpiredOutcomes(ctx, 0); err != nil || n != 1 {
 		t.Fatalf("purge second outcome = %d, %v; want 1", n, err)
 	}
@@ -854,5 +917,62 @@ func TestOutcomeRetentionAndPurge(t *testing.T) {
 		return tx.Get(g2.streamKey("outcome", store.StreamRef{Type: "cart", ID: "s2"}, "cmd-reuse")).MustGet(), nil
 	}); err != nil || raw.([]byte) != nil {
 		t.Fatalf("expired explicit outcome key still exists after purge: %v, %v", raw, err)
+	}
+}
+
+func TestGroupCommitIsolatesStreamCorruption(t *testing.T) {
+	ctx := t.Context()
+	g, err := Open("/tmp/4500.cluster", "group-isolate", "group-isolate", 2, "cart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt one stream's head so splitHead returns gap() (DataLoss).
+	badRef := store.StreamRef{Type: "cart", ID: "corrupt-stream"}
+	if _, err := g.db.Transact(func(tx fdb.Transaction) (any, error) {
+		tx.Set(g.streamKey("head", badRef), []byte("bad"))
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	outs, errs := g.commitPacket(ctx, []*v.CommitDecisionRequest{
+		decision("corrupt-stream", "k-bad", 0, 1),
+		decision("healthy-stream", "k-good", 0, 1),
+	})
+	if connect.CodeOf(errs[0]) != connect.CodeDataLoss {
+		t.Fatalf("corrupt member err = %v, want DataLoss", errs[0])
+	}
+	if errs[1] != nil || outs[1].GetVersion() != 1 {
+		t.Fatalf("healthy sibling failed in group packet: out=%v err=%v", outs[1], errs[1])
+	}
+}
+
+func TestRenewGrantMaxAgeCap(t *testing.T) {
+	ctx := t.Context()
+	base := time.Now().Truncate(time.Second)
+	clk := newTestClock(base)
+	g, err := OpenWithOptions("/tmp/4501.cluster", "grant-cap", "grant-cap", 2, []string{"cart"}, WithMaxGrantAge(25*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.setClock(clk.Now)
+	c := g.Client()
+	if _, err := c.CommitDecision(ctx, decision("s1", "k1", 0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	pulled, err := c.Pull(ctx, v.PullRequest_builder{Subscriber: "capped"}.Build())
+	if err != nil || pulled.GetGrantId() == "" {
+		t.Fatalf("Pull = %v, %v", pulled, err)
+	}
+	// Renew cleanly at t=8s, t=16s, t=22s.
+	for _, off := range []time.Duration{8 * time.Second, 16 * time.Second, 22 * time.Second} {
+		clk.Set(base.Add(off))
+		if _, err := c.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: "capped", GrantId: pulled.GetGrantId()}.Build()); err != nil {
+			t.Fatalf("RenewGrant at %v = %v, want nil", off, err)
+		}
+	}
+	// At t=25s (before lease expires at 32s, but at maxGrantAge=25s), RenewGrant must abort.
+	clk.Set(base.Add(25 * time.Second))
+	if _, err := c.RenewGrant(ctx, v.RenewGrantRequest_builder{Subscriber: "capped", GrantId: pulled.GetGrantId()}.Build()); connect.CodeOf(err) != connect.CodeAborted {
+		t.Fatalf("RenewGrant at maxGrantAge = %v, want Aborted", err)
 	}
 }

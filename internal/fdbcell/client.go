@@ -4,6 +4,7 @@ package fdbcell
 
 import (
 	"context"
+	random "math/rand/v2"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,6 +13,16 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
+
+const (
+	auditBackoffBase = time.Second
+	auditBackoffMax  = 30 * time.Second
+)
+
+type auditFlight struct {
+	done chan struct{}
+	err  error
+}
 
 type packet struct {
 	ctxs      []context.Context
@@ -28,14 +39,17 @@ type packet struct {
 
 type client struct {
 	*gateway
-	mu           sync.Mutex
-	pending      *packet
-	auditMu      sync.Mutex
-	renewAt      atomic.Int64
-	validUntil   atomic.Int64
-	bgRunning    atomic.Bool
-	nextPurgeAt  atomic.Int64
-	purgeRunning atomic.Bool
+	mu                sync.Mutex
+	pending           *packet
+	auditMu           sync.Mutex
+	auditInFlight     *auditFlight
+	auditFails        int
+	auditLastErr      error
+	auditBackoffUntil atomic.Int64
+	renewAt           atomic.Int64
+	validUntil        atomic.Int64
+	nextPurgeAt       atomic.Int64
+	purgeRunning      atomic.Bool
 }
 
 // Client returns a co-located client with one bounded packet queue.
@@ -104,21 +118,25 @@ func (c *client) send(p *packet) {
 }
 
 func (c *client) maybePurgeOutcomes() {
-	nowNS := c.now().UnixNano()
-	next := c.nextPurgeAt.Load()
-	if next == 0 {
-		c.nextPurgeAt.CompareAndSwap(0, nowNS+int64(5*time.Minute))
+	nowNS := c.clockNow().UnixNano()
+	if nowNS < c.nextPurgeAt.Load() || !c.purgeRunning.CompareAndSwap(false, true) {
 		return
 	}
-	if nowNS < next || !c.purgeRunning.CompareAndSwap(false, true) {
-		return
-	}
-	c.nextPurgeAt.Store(nowNS + int64(outcomePurgeInterval))
+	// Reserve a short floor so concurrent callers do not spin before the worker reschedules.
+	c.nextPurgeAt.Store(nowNS + int64(outcomePurgeBusyInterval))
 	go func() {
 		defer c.purgeRunning.Store(false)
 		bgCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		_, _ = c.PurgeExpiredOutcomes(bgCtx, 2048)
+		n, err := c.PurgeExpiredOutcomes(bgCtx, outcomePurgeBatch)
+		doneNS := c.clockNow().UnixNano()
+		delay := outcomePurgeIdleInterval
+		if err != nil || n >= outcomePurgeBatch {
+			delay = outcomePurgeBusyInterval + time.Duration(random.Int64N(int64(outcomePurgeBusyInterval)))
+		} else {
+			delay += time.Duration(random.Int64N(int64(5 * time.Minute)))
+		}
+		c.nextPurgeAt.Store(doneNS + int64(delay))
 	}()
 }
 
@@ -134,31 +152,74 @@ func (c *client) ensureAudit(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	now := c.now()
-	nowNS := now.UnixNano()
+	nowNS := c.clockNow().UnixNano()
 	if nowNS < c.renewAt.Load() {
 		return nil
 	}
 	if until := c.validUntil.Load(); until > 0 && nowNS < until-int64(skew) {
-		if c.bgRunning.CompareAndSwap(false, true) {
-			go func() {
-				defer c.bgRunning.Store(false)
-				bgCtx, cancel := context.WithTimeout(context.Background(), auditLifetime/2)
-				defer cancel()
-				_ = c.runIncrementalAudit(bgCtx)
-			}()
+		if nowNS >= c.auditBackoffUntil.Load() {
+			c.auditMu.Lock()
+			if c.auditInFlight == nil && c.clockNow().UnixNano() >= c.auditBackoffUntil.Load() {
+				c.startAuditFlightLocked()
+			}
+			c.auditMu.Unlock()
 		}
 		return nil
 	}
 	c.auditMu.Lock()
-	defer c.auditMu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
+	if f := c.auditInFlight; f != nil {
+		c.auditMu.Unlock()
+		return waitAuditFlight(ctx, f)
 	}
-	if c.now().UnixNano() < c.renewAt.Load() {
+	nowNS = c.clockNow().UnixNano()
+	if nowNS < c.renewAt.Load() {
+		c.auditMu.Unlock()
 		return nil
 	}
-	return c.runIncrementalAudit(ctx)
+	if nowNS < c.auditBackoffUntil.Load() && c.auditLastErr != nil {
+		err := c.auditLastErr
+		c.auditMu.Unlock()
+		return err
+	}
+	f := c.startAuditFlightLocked()
+	c.auditMu.Unlock()
+	return waitAuditFlight(ctx, f)
+}
+
+func waitAuditFlight(ctx context.Context, f *auditFlight) error {
+	select {
+	case <-f.done:
+		return f.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *client) startAuditFlightLocked() *auditFlight {
+	f := &auditFlight{done: make(chan struct{})}
+	c.auditInFlight = f
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), auditLifetime/2)
+		err := c.runIncrementalAudit(bgCtx)
+		cancel()
+
+		c.auditMu.Lock()
+		f.err = err
+		if err != nil {
+			c.auditFails++
+			c.auditLastErr = err
+			backoff := min(auditBackoffBase<<min(c.auditFails-1, 5), auditBackoffMax)
+			c.auditBackoffUntil.Store(c.clockNow().UnixNano() + int64(backoff))
+		} else {
+			c.auditFails = 0
+			c.auditLastErr = nil
+			c.auditBackoffUntil.Store(0)
+		}
+		c.auditInFlight = nil
+		close(f.done)
+		c.auditMu.Unlock()
+	}()
+	return f
 }
 
 func (c *client) runIncrementalAudit(ctx context.Context) error {

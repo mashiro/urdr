@@ -24,9 +24,10 @@ type sourceShard struct {
 
 // Service routes opaque stream records to their fenced owners.
 type Service struct {
-	cluster   store.Cluster
-	registry  *Registry
-	retention time.Duration
+	cluster     store.Cluster
+	registry    *Registry
+	retention   time.Duration
+	maxGrantAge time.Duration
 
 	headsMu    sync.RWMutex
 	knownHeads map[sourceShard]uint64
@@ -34,6 +35,8 @@ type Service struct {
 	warnMu     sync.Mutex
 	lastWarnAt map[string]time.Time
 }
+
+const defaultMaxGrantAge = 5 * time.Minute
 
 // ServiceOption configures a Service.
 type ServiceOption func(*Service)
@@ -44,13 +47,24 @@ func WithOutcomeRetention(d time.Duration) ServiceOption {
 	return func(s *Service) { s.retention = d }
 }
 
+// WithMaxGrantAge bounds how long one delivery grant can be renewed before
+// RenewGrant rejects it with Aborted (default 5m; 0 disables the cap).
+func WithMaxGrantAge(d time.Duration) ServiceOption {
+	return func(s *Service) {
+		if d >= 0 {
+			s.maxGrantAge = d
+		}
+	}
+}
+
 // NewService uses the domain and stream type enrolled on the cluster.
 func NewService(c store.Cluster, r *Registry, opts ...ServiceOption) *Service {
 	s := &Service{
-		cluster:    c,
-		registry:   r,
-		knownHeads: map[sourceShard]uint64{},
-		lastWarnAt: map[string]time.Time{},
+		cluster:     c,
+		registry:    r,
+		maxGrantAge: defaultMaxGrantAge,
+		knownHeads:  map[sourceShard]uint64{},
+		lastWarnAt:  map[string]time.Time{},
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -161,45 +175,70 @@ func (s *Service) ReadHistory(ctx context.Context, r *v1.ReadHistoryRequest) (*v
 	if after > math.MaxInt64 || through > math.MaxInt64 || (through > 0 && after > through) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid version range")
 	}
+	type historyPageReader interface {
+		ReadHistoryPage(ctx context.Context, stream store.StreamRef, after, through uint64, limit int) (uint64, []store.Record, error)
+	}
 	if after == 0 && r.GetSnapshotStateVersion() != "" {
-		snap, ok, tail, err := db.LoadFromSnapshot(ctx, ref, r.GetSnapshotStateVersion(), through)
+		snap, ok, err := db.LoadSnapshot(ctx, ref, r.GetSnapshotStateVersion(), through)
 		if err != nil {
 			return nil, storageError(err)
 		}
 		if ok {
-			head := snap.Version
-			if len(tail) > 0 {
-				head = tail[len(tail)-1].Version
-			}
-			if through > 0 && head < through {
-				return nil, connect.NewError(connect.CodeOutOfRange, "version beyond history")
-			}
-			if through == 0 {
-				through = head
-			}
-			if len(tail) > 256 {
-				tail = tail[:256]
-			}
-			out := v1.ReadHistoryResponse_builder{
-				ThroughVersion: through,
-				Snapshot: v1.StreamSnapshot_builder{
-					StateVersion: r.GetSnapshotStateVersion(),
-					Version:      snap.Version,
-					Data:         snap.Data,
-				}.Build(),
+			snapMsg := v1.StreamSnapshot_builder{
+				StateVersion: r.GetSnapshotStateVersion(),
+				Version:      snap.Version,
+				Data:         snap.Data,
 			}.Build()
-			if len(tail) > 0 {
-				records := make([]*v1.ClusterRecord, 0, len(tail))
-				for _, rec := range tail {
-					records = append(records, clusterRecordFromStore(ref, source, rec, false))
-				}
-				out.SetRecords(records)
+			if through > 0 && snap.Version == through {
+				return v1.ReadHistoryResponse_builder{
+					ThroughVersion: through,
+					Snapshot:       snapMsg,
+				}.Build(), nil
 			}
-			return out, nil
+			var resolved uint64
+			var tail []store.Record
+			if reader, ok := db.(historyPageReader); ok {
+				resolved, tail, err = reader.ReadHistoryPage(ctx, ref, snap.Version, through, 256)
+				if err != nil {
+					return nil, storageError(err)
+				}
+			} else {
+				resolved = through
+				if resolved == 0 {
+					for rec, err := range db.Load(ctx, ref, store.Range{Newest: true, Limit: 1, DataOnly: true}) {
+						if err != nil {
+							return nil, storageError(err)
+						}
+						resolved = rec.Version
+					}
+				}
+				if resolved > snap.Version {
+					for rec, err := range db.Load(ctx, ref, store.Range{After: snap.Version, Before: resolved + 1, Limit: 256, DataOnly: true}) {
+						if err != nil {
+							return nil, storageError(err)
+						}
+						tail = append(tail, rec)
+					}
+				}
+			}
+			if resolved >= snap.Version {
+				if through > 0 && resolved > snap.Version && (len(tail) == 0 || (len(tail) < 256 && tail[len(tail)-1].Version < through)) {
+					return nil, connect.NewError(connect.CodeOutOfRange, "version beyond history")
+				}
+				out := v1.ReadHistoryResponse_builder{
+					ThroughVersion: resolved,
+					Snapshot:       snapMsg,
+				}.Build()
+				if len(tail) > 0 {
+					records := make([]*v1.ClusterRecord, 0, len(tail))
+					for _, rec := range tail {
+						records = append(records, clusterRecordFromStore(ref, source, rec, false))
+					}
+					out.SetRecords(records)
+				}
+				return out, nil
+			}
 		}
-	}
-	type historyPageReader interface {
-		ReadHistoryPage(ctx context.Context, stream store.StreamRef, after, through uint64, limit int) (uint64, []store.Record, error)
 	}
 	var raw []store.Record
 	if reader, ok := db.(historyPageReader); ok {

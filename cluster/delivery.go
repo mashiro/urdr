@@ -199,9 +199,9 @@ WHERE NOT EXISTS(SELECT 1 FROM live)`
 		return nil, nil
 	}
 	var id string
-	err = dir.QueryRow(ctx, `INSERT INTO urdr_grants AS g(subscriber,source,shard,ack,last_seq,grant_id,expires)
- VALUES($1,$2,$3,$4,$5,gen_random_uuid(),clock_timestamp()+interval '10 seconds')
- ON CONFLICT(subscriber,source,shard) DO UPDATE SET last_seq=excluded.last_seq,grant_id=excluded.grant_id,expires=excluded.expires
+	err = dir.QueryRow(ctx, `INSERT INTO urdr_grants AS g(subscriber,source,shard,ack,last_seq,grant_id,expires,issued_at)
+ VALUES($1,$2,$3,$4,$5,gen_random_uuid(),clock_timestamp()+interval '10 seconds',clock_timestamp())
+ ON CONFLICT(subscriber,source,shard) DO UPDATE SET last_seq=excluded.last_seq,grant_id=excluded.grant_id,expires=excluded.expires,issued_at=excluded.issued_at
  WHERE g.ack=excluded.ack AND (g.expires IS NULL OR g.expires<=clock_timestamp()) RETURNING grant_id::text`, name, log.ID, first.Shard, prevAck, last.Seq).Scan(&id)
 	if err != nil {
 		return nil, err
@@ -218,11 +218,11 @@ func (s *Service) advanceDeletedTails(ctx context.Context, subscriber, source st
  INSERT INTO urdr_grants AS g(subscriber, source, shard, ack, last_seq)
  SELECT $1, $2, sh, head, head FROM rows WHERE prev = 0
  ON CONFLICT (subscriber, source, shard) DO UPDATE
- SET ack = EXCLUDED.ack, last_seq = EXCLUDED.last_seq, expires = NULL, grant_id = NULL
+ SET ack = EXCLUDED.ack, last_seq = EXCLUDED.last_seq, expires = NULL, grant_id = NULL, issued_at = NULL
  WHERE g.ack = 0 AND (g.expires IS NULL OR g.expires <= clock_timestamp())
 )
 UPDATE urdr_grants g
-SET ack = r.head, last_seq = r.head, expires = NULL, grant_id = NULL
+SET ack = r.head, last_seq = r.head, expires = NULL, grant_id = NULL, issued_at = NULL
 FROM rows r
 WHERE r.prev > 0 AND g.subscriber = $1 AND g.source = $2 AND g.shard = r.sh
   AND g.ack = r.prev AND (g.expires IS NULL OR g.expires <= clock_timestamp())`,
@@ -259,11 +259,28 @@ func (s *Service) RenewGrant(ctx context.Context, req *v1.RenewGrantRequest) (*v
 	if !isUUID(req.GetGrantId()) {
 		return nil, connect.NewError(connect.CodeAborted, "grant expired")
 	}
-	tag, err := s.registry.pool.Exec(ctx, `UPDATE urdr_grants SET expires=clock_timestamp()+interval '10 seconds' WHERE subscriber=$1 AND grant_id=$2::uuid AND expires>clock_timestamp()`, req.GetSubscriber(), req.GetGrantId())
+	var err error
+	var rowsAffected int64
+	if s.maxGrantAge > 0 {
+		tag, e := s.registry.pool.Exec(ctx, `UPDATE urdr_grants
+ SET expires=clock_timestamp()+interval '10 seconds'
+ WHERE subscriber=$1 AND grant_id=$2::uuid AND expires>clock_timestamp()
+   AND (issued_at IS NULL OR clock_timestamp() < issued_at + $3::interval)`,
+			req.GetSubscriber(), req.GetGrantId(), s.maxGrantAge)
+		err = e
+		rowsAffected = tag.RowsAffected()
+	} else {
+		tag, e := s.registry.pool.Exec(ctx, `UPDATE urdr_grants
+ SET expires=clock_timestamp()+interval '10 seconds'
+ WHERE subscriber=$1 AND grant_id=$2::uuid AND expires>clock_timestamp()`,
+			req.GetSubscriber(), req.GetGrantId())
+		err = e
+		rowsAffected = tag.RowsAffected()
+	}
 	if err != nil {
 		return nil, storageError(err)
 	}
-	if tag.RowsAffected() == 0 {
+	if rowsAffected == 0 {
 		return nil, connect.NewError(connect.CodeAborted, "grant expired")
 	}
 	return v1.RenewGrantResponse_builder{GrantId: req.GetGrantId()}.Build(), nil
@@ -274,7 +291,7 @@ func (s *Service) Ack(ctx context.Context, req *v1.AckRequest) (*v1.AckResponse,
 	if !isUUID(req.GetGrantId()) {
 		return nil, connect.NewError(connect.CodeAborted, "grant expired")
 	}
-	tag, err := s.registry.pool.Exec(ctx, `UPDATE urdr_grants SET ack=last_seq,expires=NULL,grant_id=NULL WHERE subscriber=$1 AND grant_id=$2::uuid AND expires>clock_timestamp()`, req.GetSubscriber(), req.GetGrantId())
+	tag, err := s.registry.pool.Exec(ctx, `UPDATE urdr_grants SET ack=last_seq,expires=NULL,grant_id=NULL,issued_at=NULL WHERE subscriber=$1 AND grant_id=$2::uuid AND expires>clock_timestamp()`, req.GetSubscriber(), req.GetGrantId())
 	if err != nil {
 		return nil, storageError(err)
 	}

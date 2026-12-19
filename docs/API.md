@@ -941,9 +941,11 @@ A connected App runs one Pull loop per active observer by default.
 Use `urdr.NewReactor(app, "reports", urdr.WithWorkers(2))` to run two
 loops for that subscriber in each App. The handler and its dependencies
 must support concurrent calls. Each loop finishes one batch and waits for
-its Ack before pulling again. While a slow handler runs, the client
-periodically calls `RenewGrant` to keep its lease alive (and cancels the
-batch context if renewal returns `Aborted`). The server assigns available shards.
+its Ack before pulling again. While a slow handler runs, the client periodically calls `RenewGrant`
+(retrying transient errors before the lease deadline) to keep its lease alive
+up to the five-minute maximum grant age, and cancels the batch context if
+renewal aborts or reaches the deadline or maximum duration. The server
+assigns available shards.
 Different shards can finish in either order. Because `ClusterService` has
 no durable skip store, returning an error (including `urdr.Skip`) leaves
 the batch unacknowledged so the shard retries after the grant expires;
@@ -965,13 +967,17 @@ FoundationDB client prune ephemeral outcomes older than one hour in bounded
 background batches, and honor optional outcome retention
 (`outcome_retention` in cluster YAML for PostgreSQL, or
 `foundationdb.OpenWithOptions(..., foundationdb.WithOutcomeRetention(d))`
-for FoundationDB) for explicit keys. The request
-fingerprint excludes the ID.
+for FoundationDB) for explicit keys. Once an outcome expires, a subsequent
+retry or redelivery with the same command ID executes the command again, so
+size explicit retention above the longest retry and redelivery window. The
+request fingerprint excludes the ID.
 The App folds paginated history, updates its local cache after committed
 decisions, and retries conflicts within WithMaxAttempts. When a stream
-configures `SnapshotEvery`, `CommitDecision` persists the encoded snapshot
-atomically whenever a commit crosses a multiple of `n` (in `urdr_snapshots`
-on PostgreSQL and under a per-stream `snap` key up to 64 KiB on FoundationDB),
+configures `SnapshotEvery` (requiring a valid 1–512 byte UTF-8
+`stateVersion`), `CommitDecision` persists the encoded snapshot atomically
+whenever a commit crosses a multiple of `n` (in `urdr_snapshots` on
+PostgreSQL and under a per-stream `snap` key up to 64 KiB on FoundationDB;
+larger snapshots on FoundationDB are skipped without failing the commit),
 and cold reads (`after_version == 0`) load the latest matching snapshot
 together with only the tail events after it.
 `WithStateCache` bounds the local event cache (64 MiB by default, zero

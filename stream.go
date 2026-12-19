@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
@@ -97,6 +98,9 @@ func (s *Stream[S, E]) Upcast(fn func(E) E) {
 // SnapshotEvery stores snapshots every n versions under stateVersion.
 func (s *Stream[S, E]) SnapshotEvery(n uint64, stateVersion string) {
 	s.app.register("SnapshotEvery of " + s.typ)
+	if n > 0 && (stateVersion == "" || len(stateVersion) > 512 || !utf8.ValidString(stateVersion)) {
+		panic(fmt.Sprintf("urdr: SnapshotEvery of %s requires a valid stateVersion (1-512 UTF-8 bytes)", s.typ))
+	}
 	s.snapshotEvery = n
 	s.snapshotVersion = stateVersion
 }

@@ -30,8 +30,9 @@ ALTER TABLE urdr_archive ADD COLUMN IF NOT EXISTS actor text NOT NULL DEFAULT ''
 ALTER TABLE urdr_archive ADD COLUMN IF NOT EXISTS trace_parent text NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS urdr_grants(
  subscriber text, source text, shard smallint, ack bigint NOT NULL DEFAULT 0,
- last_seq bigint, grant_id uuid UNIQUE, expires timestamptz,
- PRIMARY KEY(subscriber,source,shard));`
+ last_seq bigint, grant_id uuid UNIQUE, expires timestamptz, issued_at timestamptz,
+ PRIMARY KEY(subscriber,source,shard));
+ALTER TABLE urdr_grants ADD COLUMN IF NOT EXISTS issued_at timestamptz;`
 
 var memberName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,80}$`)
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -575,9 +576,17 @@ func (s *Stream[S, E]) remoteHistory(ctx context.Context, id string, from uint64
 }
 
 func (s *Stream[S, E]) remoteReplayBatch(ctx context.Context, apply func(context.Context, []Delivery[E]) error) error {
-	captured, err := s.app.remote.CaptureReplay(ctx, v1.CaptureReplayRequest_builder{StreamType: s.typ}.Build())
-	if err != nil {
-		return err
+	maxAttempts := max(s.app.engine.MaxAttempts, 8)
+	var captured *v1.CaptureReplayResponse
+	var err error
+	for attempt := 1; ; attempt++ {
+		captured, err = s.app.remote.CaptureReplay(ctx, v1.CaptureReplayRequest_builder{StreamType: s.typ}.Build())
+		if err == nil {
+			break
+		}
+		if connect.CodeOf(err) != connect.CodeUnavailable || attempt >= maxAttempts || !remoteRetry(ctx, attempt) {
+			return err
+		}
 	}
 	for _, cut := range captured.GetCuts() {
 		after := ""
@@ -585,16 +594,22 @@ func (s *Stream[S, E]) remoteReplayBatch(ctx context.Context, apply func(context
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			res, err := s.app.remote.ReadReplay(ctx, v1.ReadReplayRequest_builder{
-				StreamType:    s.typ,
-				Source:        cut.GetSource(),
-				Shard:         cut.GetShard(),
-				AfterPosition: after,
-				EndPosition:   cut.GetEndPosition(),
-				Limit:         engine.BatchSize,
-			}.Build())
-			if err != nil {
-				return err
+			var res *v1.ReadReplayResponse
+			for attempt := 1; ; attempt++ {
+				res, err = s.app.remote.ReadReplay(ctx, v1.ReadReplayRequest_builder{
+					StreamType:    s.typ,
+					Source:        cut.GetSource(),
+					Shard:         cut.GetShard(),
+					AfterPosition: after,
+					EndPosition:   cut.GetEndPosition(),
+					Limit:         engine.BatchSize,
+				}.Build())
+				if err == nil {
+					break
+				}
+				if connect.CodeOf(err) != connect.CodeUnavailable || attempt >= maxAttempts || !remoteRetry(ctx, attempt) {
+					return err
+				}
 			}
 			recs := res.GetRecords()
 			if len(recs) > 0 {
@@ -632,28 +647,74 @@ func (s *Stream[S, E]) remoteReplayBatch(ctx context.Context, apply func(context
 	return nil
 }
 
-const (
-	remoteGrantLease        = 10 * time.Second
-	remoteGrantRenewTimeout = 3 * time.Second
+const remoteGrantRenewTimeout = 3 * time.Second
+
+var (
+	remoteGrantLease         = 10 * time.Second
+	remoteGrantRenewInterval = 4 * time.Second
+	remoteGrantRetryDelay    = 500 * time.Millisecond
+	remoteGrantMaxDuration   = 5 * time.Minute
+
+	errGrantExpired = errors.New("urdr: delivery grant expired")
+	errGrantTooLong = errors.New("urdr: delivery grant exceeded maximum duration")
 )
 
-var remoteGrantRenewInterval = 4 * time.Second
-
-func (r *Reactor) startGrantRenewal(parent context.Context, grantMu *sync.Mutex, grantID *string, cancelBatch context.CancelFunc) func() {
+func (r *Reactor) startGrantRenewal(parent context.Context, grantMu *sync.Mutex, grantID *string, cancelBatch context.CancelFunc, onFatal func(error)) func() {
 	interval := remoteGrantRenewInterval
 	if interval <= 0 {
 		return func() {}
 	}
+	lease := remoteGrantLease
+	leaseMargin := min(time.Second, lease/5)
+	deadlineDur := lease - leaseMargin
+	if deadlineDur <= 0 {
+		deadlineDur = lease
+	}
+	maxDur := remoteGrantMaxDuration
+	retryDelay := remoteGrantRetryDelay
+	if retryDelay <= 0 {
+		retryDelay = 500 * time.Millisecond
+	}
+
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	stopped := false
-	grantDeadline := time.Now().Add(remoteGrantLease - time.Second)
+	grantDeadline := time.Now().Add(deadlineDur)
 	renewCtx, stopRPC := context.WithCancel(parent)
-	var timer *time.Timer
-	var schedule func()
+	var renewTimer, deadlineTimer, maxTimer *time.Timer
+	stopTimersLocked := func() {
+		stopped = true
+		if renewTimer != nil {
+			renewTimer.Stop()
+		}
+		if deadlineTimer != nil {
+			deadlineTimer.Stop()
+		}
+		if maxTimer != nil {
+			maxTimer.Stop()
+		}
+	}
+	abort := func(err error) {
+		mu.Lock()
+		if stopped {
+			mu.Unlock()
+			return
+		}
+		stopTimersLocked()
+		mu.Unlock()
+		if onFatal != nil {
+			onFatal(err)
+		}
+		cancelBatch()
+	}
+
+	var schedule func(delay time.Duration)
 	// schedule must be called with mu held.
-	schedule = func() {
-		timer = time.AfterFunc(interval, func() {
+	schedule = func(delay time.Duration) {
+		if delay < 0 {
+			delay = 0
+		}
+		renewTimer = time.AfterFunc(delay, func() {
 			mu.Lock()
 			if stopped {
 				mu.Unlock()
@@ -680,39 +741,61 @@ func (r *Reactor) startGrantRenewal(parent context.Context, grantMu *sync.Mutex,
 					grantMu.Unlock()
 				}
 				mu.Lock()
-				grantDeadline = started.Add(remoteGrantLease - time.Second)
-				if !stopped && renewCtx.Err() == nil {
-					schedule()
+				if stopped || renewCtx.Err() != nil {
+					mu.Unlock()
+					return
 				}
+				grantDeadline = started.Add(deadlineDur)
+				rem := time.Until(grantDeadline)
+				if rem <= 0 {
+					stopTimersLocked()
+					mu.Unlock()
+					if onFatal != nil {
+						onFatal(errGrantExpired)
+					}
+					cancelBatch()
+					return
+				}
+				if deadlineTimer != nil {
+					deadlineTimer.Reset(rem)
+				}
+				schedule(min(interval, rem))
 				mu.Unlock()
 				return
 			}
 			if connect.CodeOf(err) == connect.CodeAborted {
-				cancelBatch()
+				abort(err)
 				return
 			}
 			mu.Lock()
-			expired := !time.Now().Before(grantDeadline)
-			if expired {
+			if stopped || renewCtx.Err() != nil {
 				mu.Unlock()
+				return
+			}
+			rem := time.Until(grantDeadline)
+			if rem <= 0 {
+				stopTimersLocked()
+				mu.Unlock()
+				if onFatal != nil {
+					onFatal(errGrantExpired)
+				}
 				cancelBatch()
 				return
 			}
-			if !stopped && renewCtx.Err() == nil {
-				schedule()
-			}
+			schedule(min(retryDelay, rem))
 			mu.Unlock()
 		})
 	}
 	mu.Lock()
-	schedule()
+	deadlineTimer = time.AfterFunc(deadlineDur, func() { abort(errGrantExpired) })
+	if maxDur > 0 {
+		maxTimer = time.AfterFunc(maxDur, func() { abort(errGrantTooLong) })
+	}
+	schedule(min(interval, deadlineDur))
 	mu.Unlock()
 	return func() {
 		mu.Lock()
-		stopped = true
-		if timer != nil {
-			timer.Stop()
-		}
+		stopTimersLocked()
 		mu.Unlock()
 		stopRPC()
 		wg.Wait()
@@ -741,7 +824,12 @@ func (r *Reactor) pull(ctx context.Context) error {
 	grantID := batch.GetGrantId()
 	batchCtx, cancelBatch := context.WithCancel(ctx)
 	defer cancelBatch()
-	stopRenew := r.startGrantRenewal(ctx, &grantMu, &grantID, cancelBatch)
+	var fatalErr atomic.Pointer[error]
+	stopRenew := r.startGrantRenewal(ctx, &grantMu, &grantID, cancelBatch, func(err error) {
+		if err != nil {
+			fatalErr.CompareAndSwap(nil, &err)
+		}
+	})
 	defer stopRenew()
 	var runErr error
 	if len(records) > 0 {
@@ -771,6 +859,14 @@ func (r *Reactor) pull(ctx context.Context) error {
 	}
 	stopRenew()
 	cancelBatch()
+	if f := fatalErr.Load(); f != nil {
+		if len(records) > 0 {
+			r.setErr(workerShard{records[0].Source, records[0].Shard}, *f)
+		}
+		if runErr == nil || errors.Is(runErr, context.Canceled) {
+			return *f
+		}
+	}
 	if runErr != nil {
 		return runErr
 	}
