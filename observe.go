@@ -40,7 +40,36 @@ func Observe[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], a
 	if stream.app != r.app {
 		panic("urdr: observer and stream belong to different applications")
 	}
-	react(r, stream, nil, func(ctx context.Context, event Reaction[E]) error {
+	observe(r, stream, nil, apply)
+}
+
+// ObserveTo registers a typed handler for a single event case of stream on r,
+// using the event union's getter (e.g. (*cartv1.CartEvent).GetItemAdded).
+// Return nil only after the destination has accepted the write. A crash before
+// r saves its progress can repeat the call. Different shards can call apply
+// concurrently.
+func ObserveTo[S State[S, E], E, V proto.Message](
+	r *Reactor,
+	stream *Stream[S, E],
+	get func(E) V,
+	apply func(context.Context, Delivery[E], V) error,
+) {
+	if get == nil || apply == nil {
+		panic("urdr: nil observer")
+	}
+	if stream.app != r.app {
+		panic("urdr: observer and stream belong to different applications")
+	}
+	observe(r, stream, casesTaken(stream.oneof, get), func(ctx context.Context, d Delivery[E]) error {
+		if v := get(d.Event); v.ProtoReflect().IsValid() {
+			return apply(ctx, d, v)
+		}
+		return nil
+	})
+}
+
+func observe[S State[S, E], E proto.Message](r *Reactor, stream *Stream[S, E], cases []string, apply func(context.Context, Delivery[E]) error) {
+	react(r, stream, cases, func(ctx context.Context, event Reaction[E]) error {
 		source := event.c.eventRecord.Source
 		if source == "" {
 			var err error

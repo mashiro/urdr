@@ -8,6 +8,7 @@ import (
 	"errors"
 	"time"
 
+	"connectrpc.com/connect/v2"
 	"github.com/mashiro/urdr"
 	"github.com/mashiro/urdr/internal/fdbcell"
 )
@@ -58,6 +59,37 @@ func Open(clusterFile, domain, source string, shards int, streamTypes ...string)
 	return OpenWithOptions(clusterFile, domain, source, shards, streamTypes)
 }
 
+type cellClient interface {
+	urdr.ClusterClient
+	Audit(context.Context) error
+	SubscriberProgress(context.Context, []string) ([]fdbcell.SubscriberProgress, error)
+}
+
+type clientAdapter struct {
+	cellClient
+}
+
+func (c *clientAdapter) SubscriberProgress(ctx context.Context, subscribers []string) ([]urdr.Progress, error) {
+	raw, err := c.cellClient.SubscriberProgress(ctx, subscribers)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]urdr.Progress, len(raw))
+	for i, p := range raw {
+		out[i] = urdr.Progress{
+			Source:      p.Source,
+			Name:        p.Name,
+			TotalEvents: p.TotalEvents,
+			Behind:      p.Behind,
+		}
+		if p.Halted {
+			out[i].Err = connect.NewError(connect.CodeDataLoss, "subscriber lane halted")
+			out[i].Stopped = true
+		}
+	}
+	return out, nil
+}
+
 // OpenWithOptions binds domain to source, shards (1–256), and streamTypes with
 // optional client settings.
 func OpenWithOptions(clusterFile, domain, source string, shards int, streamTypes []string, opts ...Option) (urdr.ClusterClient, error) {
@@ -71,5 +103,5 @@ func OpenWithOptions(clusterFile, domain, source string, shards int, streamTypes
 	if err != nil {
 		return nil, err
 	}
-	return g.Client(), nil
+	return &clientAdapter{cellClient: g.Client()}, nil
 }

@@ -435,6 +435,7 @@ read the actor with `urdr.ActorFrom(ctx)`.
 - **Stream history & deletion**:
   - `carts.History(ctx, id, afterVersion, limit)` (ascending)
   - `carts.HistoryBefore(ctx, id, beforeVersion, limit)` (descending)
+  - `carts.State(ctx, id)` reads the latest stream state and version.
   - `carts.StateAt(ctx, id, version)` (`0` for latest). The state at a
     version is built from the events the process keeps when it keeps them
     up to there, without a database call: a reaction or a handler that
@@ -668,6 +669,12 @@ app := urdr.New(s,
   `urdrtest.React` with `urdrtest.Rejecting`, `urdrtest.Recorded`,
   `urdrtest.RecordedResult`, `urdrtest.Sent`, `urdrtest.ThenSent`,
   `urdrtest.Scheduled`, `urdrtest.Canceled`.
+- **Connected / FoundationDB app tests (no database or cgo)**:
+  `urdrtest.NewCluster("cart", "order")` creates an in-memory
+  `urdr.ClusterClient` and `urdr.ClusterStatus` that you pass to
+  `urdr.ConnectClient`. Commands, snapshots, `History`, `HistoryBefore`,
+  `Replay`, `Observe`, `ObserveTo`, `ObserveBatch`, `Await`, `App.Status`,
+  `urdrtest.Run(t, app)`, and `urdrtest.Settle(t, app)` all run in-process.
 - **PostgreSQL integration tests**:
   `postgrestest.Open(t)` or `postgrestest.Pool(t)` (package
   `store/postgres/postgrestest`) creates an isolated PostgreSQL
@@ -696,7 +703,7 @@ need them — never in `urdr`, `store`, `coord`, or `publish`.
 
 | Package | Contents |
 | --- | --- |
-| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveBatch`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer` |
+| `github.com/mashiro/urdr` | Core CQRS + ES API: `App`, `Stream`, `Command`, `Observe`, `ObserveTo`, `ObserveBatch`, `ClusterClient`, `ClusterStatus`, `Unique`, `UniqueTx`, `Reactor`, `Relay`, `StateQuery`, `AwaitQuery`, `Awaiter`, `Paginate`, `ServeEvents`, `Expose`, `Authorized`, `AdminServer` |
 | `github.com/mashiro/urdr/store` | Adapter contract: `Store`, `Database`, `Events`, `Uniques`, `Log`, `Followers`, `Steps`, `Overview`, `Timers`, `RequestQueue`, `Notices`, `Tx`, `EventKey`, `Cursor`, `TokenFor` |
 | `github.com/mashiro/urdr/store/postgres` | PostgreSQL native adapter (`pgx/v5`): `New`, `Store`, `Option`, `WithShards`, `WithCheckpointWriters`, `WithSignal`, `WithLeases`, `WithLeaseTTL`, `WithPollInterval`, `Pool`, `Tx` |
 | `github.com/mashiro/urdr/store/postgres/postgrestest` | Isolated per-test PostgreSQL database helper: `Open`, `Pool`, `URL` |
@@ -832,6 +839,15 @@ with an `after` field can wait on this reactor. The wait covers the
 handler's acknowledgement, including any skips. If the handler enqueues
 work, the wait covers enqueueing only. Do not skip failed writes when a
 query requires every change.
+
+To handle a single event case without writing a `switch`, use `ObserveTo`:
+
+```go
+urdr.ObserveTo(indexer, carts, (*cartv1.CartEvent).GetItemAdded,
+    func(ctx context.Context, d urdr.Delivery[*cartv1.CartEvent], ev *cartv1.ItemAdded) error {
+        return index.AddLine(ctx, d.Position, d.ID, ev.GetSku(), ev.GetQuantity())
+    })
+```
 
 For batches, use a dedicated reactor with one handler:
 
@@ -995,10 +1011,13 @@ pages through the same version. When the prefix changes or the server
 omits the page, the client calls `ReadHistory`. The experimental FDB
 Gateway supplies pages. The PostgreSQL service uses separate reads.
 
-StateAt reads a particular version or the current state. The endpoint
-supports live observers and Await. Administrative history, explicit replay,
-local snapshots, transactional callbacks, multi-stream commands, Unique,
-reactions, timers and relays require other modes. Use a new subscriber
+`State` / `StateAt` read the current state or a particular version. Connected
+Apps support `History`, `HistoryBefore`, `Replay`, `ReplayBatch`, `Observe`,
+`ObserveTo`, `ObserveBatch`, and `Await` (plus `App.Status`, `urdrtest.Settle`,
+and OpenTelemetry lag metrics when the `ClusterClient` implements
+`urdr.ClusterStatus`, such as FoundationDB and `urdrtest.NewCluster`).
+Administrative history, transactional callbacks, multi-stream commands,
+`Unique`, reactions, timers and relays require other modes. Use a new subscriber
 name to consume the log from the beginning. See the
 [operations guide](CLUSTER_SERVER.md).
 
@@ -1006,7 +1025,9 @@ name to consume the log from the beginning. See the
 
 `urdr.ConnectClient(client, opts...)` accepts a caller-owned `urdr.ClusterClient`.
 It embeds the generated `urdrv1connect.ClusterServiceClient` and adds
-`StreamTypes() []string` and `Check(context.Context) error`. Register any
+`StreamTypes() []string` and `Check(context.Context) error`. Clients that also
+implement `urdr.ClusterStatus` (`SubscriberProgress`) enable `App.Status`,
+`urdrtest.Settle`, and OpenTelemetry `urdr.lag.events` / `urdr.stopped` metrics. Register any
 of the advertised types on the same App. An undeclared type panics.
 Requests and records carry both `stream_type` and `stream_id`. Each command
 still targets one stream. The HTTP endpoint serves one type. See the

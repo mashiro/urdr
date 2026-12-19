@@ -479,6 +479,11 @@ func (s *Stream[S, E]) history(ctx context.Context, id string, from uint64, r st
 	return page, nil
 }
 
+// State returns a stream's current state and version.
+func (s *Stream[S, E]) State(ctx context.Context, id string) (S, uint64, error) {
+	return s.StateAt(ctx, id, 0)
+}
+
 // StateAt returns a stream's state at version (latest when 0).
 func (s *Stream[S, E]) StateAt(ctx context.Context, id string, version uint64) (S, uint64, error) {
 	if state, ok := s.keptAt(id, version); ok {
