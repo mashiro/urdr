@@ -27,29 +27,47 @@ const historyColumns = `shard,seq,stream_type,stream_id,version,event_case,data,
 const streamHistory = `(SELECT ` + historyColumns + `, ''::text AS origin FROM urdr_events
  UNION ALL SELECT ` + historyColumns + `, origin FROM urdr_imports) AS history`
 
-// checkRead rejects stale routed reads at the serving cell. Delivery and
-// replay continue to use the original log independently of current ownership.
-func (s *Store) checkRead(ctx context.Context, ref store.StreamRef) error {
-	if !s.cellReads.Load() {
-		return nil
-	}
-	var active bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM urdr_partitions WHERE stream_type=$1 AND stream_id=urdr_partition_id($2) AND state='active')`, ref.Type, ref.ID).Scan(&active); err != nil {
-		return err
-	}
-	if !active {
+// fenceError translates the partition ownership trigger error into ErrMoving.
+func fenceError(err error) error {
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "UR001" {
 		return ErrMoving
 	}
-	return nil
+	return err
+}
+
+// queryFenced runs q with a shared partition ownership lock in one implicit
+// transaction when cellReads is enabled, preventing handoff TOCTOU windows.
+func (s *Store) queryFenced(ctx context.Context, ref store.StreamRef, q string, args ...any) (pgx.Rows, func(), error) {
+	if !s.cellReads.Load() {
+		rows, err := s.pool.Query(ctx, q, args...)
+		if err != nil {
+			return nil, nil, err
+		}
+		return rows, rows.Close, nil
+	}
+	var batch pgx.Batch
+	batch.Queue(`SELECT urdr_lock_owner($1,$2)`, ref.Type, ref.ID)
+	batch.Queue(q, args...)
+	br := s.pool.SendBatch(ctx, &batch)
+	if _, err := br.Exec(); err != nil {
+		_ = br.Close()
+		return nil, nil, fenceError(err)
+	}
+	rows, err := br.Query()
+	if err != nil {
+		_ = br.Close()
+		return nil, nil, fenceError(err)
+	}
+	cleanup := func() {
+		rows.Close()
+		_ = br.Close()
+	}
+	return rows, cleanup, nil
 }
 
 // Load streams a stream's events in version order (or newest first).
 func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range) iter.Seq2[store.Record, error] {
 	return func(yield func(store.Record, error) bool) {
-		if err := s.checkRead(ctx, stream); err != nil {
-			yield(store.Record{}, err)
-			return
-		}
 		if r.After > math.MaxInt64 {
 			return
 		}
@@ -82,12 +100,12 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 				  AND version > $4 AND ($5::INT8 = 0 OR version < $5)
 				ORDER BY version ` + order + limitSQL
 		}
-		rows, err := s.pool.Query(ctx, q, args...)
+		rows, done, err := s.queryFenced(ctx, stream, q, args...)
 		if err != nil {
 			yield(store.Record{}, err)
 			return
 		}
-		defer rows.Close()
+		defer done()
 		for rows.Next() {
 			rec := store.Record{Stream: stream, Shard: shard}
 			var ver, seq int64
@@ -127,15 +145,12 @@ func (s *Store) Load(ctx context.Context, stream store.StreamRef, r store.Range)
 
 // LoadFromSnapshot loads a stream's snapshot and subsequent events in one query.
 func (s *Store) LoadFromSnapshot(ctx context.Context, stream store.StreamRef, stateVersion string, upTo uint64) (store.Snapshot, bool, []store.Record, error) {
-	if err := s.checkRead(ctx, stream); err != nil {
-		return store.Snapshot{}, false, nil, err
-	}
 	shard := store.Shard(stream, s.shards)
 	upToArg := int64(0)
 	if upTo > 0 && upTo <= math.MaxInt64 {
 		upToArg = int64(upTo)
 	}
-	rows, err := s.pool.Query(ctx, `
+	rows, done, err := s.queryFenced(ctx, stream, `
 		WITH snap AS (
 			SELECT version, data FROM urdr_snapshots
 			WHERE shard = $1 AND stream_type = $2 AND stream_id = $3 AND state_version = $4
@@ -155,7 +170,7 @@ func (s *Store) LoadFromSnapshot(ctx context.Context, stream store.StreamRef, st
 	if err != nil {
 		return store.Snapshot{}, false, nil, err
 	}
-	defer rows.Close()
+	defer done()
 	var snap store.Snapshot
 	var hasSnap bool
 	var records []store.Record
@@ -278,29 +293,94 @@ func (s *Store) Streams(ctx context.Context, f store.StreamFilter) ([]store.Stre
 
 // LoadSnapshot returns a stream's snapshot for stateVersion at or before upTo.
 func (s *Store) LoadSnapshot(ctx context.Context, stream store.StreamRef, stateVersion string, upTo uint64) (store.Snapshot, bool, error) {
-	if err := s.checkRead(ctx, stream); err != nil {
-		return store.Snapshot{}, false, err
-	}
 	shard := store.Shard(stream, s.shards)
 	upToArg := int64(0)
 	if upTo > 0 && upTo <= math.MaxInt64 {
 		upToArg = int64(upTo)
 	}
-	var ver int64
-	var data []byte
-	err := s.pool.QueryRow(ctx, `
+	rows, done, err := s.queryFenced(ctx, stream, `
 		SELECT version, data FROM urdr_snapshots
 		WHERE shard = $1 AND stream_type = $2 AND stream_id = $3 AND state_version = $4
 		  AND ($5::INT8 = 0 OR version <= $5)`,
 		shard, stream.Type, stream.ID, stateVersion, upToArg,
-	).Scan(&ver, &data)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return store.Snapshot{}, false, nil
-	}
+	)
 	if err != nil {
 		return store.Snapshot{}, false, err
 	}
-	return store.Snapshot{Version: uint64(ver), Data: data}, true, nil
+	defer done()
+	if !rows.Next() {
+		return store.Snapshot{}, false, rows.Err()
+	}
+	var ver int64
+	var data []byte
+	if err := rows.Scan(&ver, &data); err != nil {
+		return store.Snapshot{}, false, err
+	}
+	return store.Snapshot{Version: uint64(ver), Data: data}, true, rows.Err()
+}
+
+// ReadHistoryPage atomically reads a stream's head version (when through is 0)
+// and up to limit events in (after, through] under the partition ownership lock.
+func (s *Store) ReadHistoryPage(ctx context.Context, stream store.StreamRef, after, through uint64, limit int) (uint64, []store.Record, error) {
+	if after > math.MaxInt64 || through > math.MaxInt64 {
+		return 0, nil, errors.New("postgres: version out of range")
+	}
+	shard := store.Shard(stream, s.shards)
+	rows, done, err := s.queryFenced(ctx, stream, `
+		WITH head AS (
+			SELECT CASE WHEN $5::INT8 > 0 THEN $5::INT8 ELSE COALESCE((
+				SELECT version FROM `+streamHistory+`
+				WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
+				ORDER BY version DESC LIMIT 1
+			), 0) END AS v
+		)
+		SELECT 0::INT2 AS kind, ''::text AS origin, head.v AS version, 0::INT8 AS seq, NULL::bytea AS data, ''::text AS event_case
+		FROM head
+		UNION ALL
+		SELECT 1::INT2 AS kind, h.origin, h.version, h.seq, h.data, h.event_case
+		FROM (
+			SELECT origin, version, seq, data, event_case
+			FROM `+streamHistory+`, head
+			WHERE shard = $1 AND stream_type = $2 AND stream_id = $3
+			  AND version > $4 AND version <= head.v
+			ORDER BY version ASC
+			LIMIT $6
+		) h
+		ORDER BY kind, version`,
+		shard, stream.Type, stream.ID, int64(after), int64(through), limit,
+	)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer done()
+	var resolved uint64
+	var records []store.Record
+	for rows.Next() {
+		var kind int16
+		var origin, evCase string
+		var ver, seq int64
+		var data []byte
+		if err := rows.Scan(&kind, &origin, &ver, &seq, &data, &evCase); err != nil {
+			return 0, nil, err
+		}
+		if kind == 0 {
+			resolved = uint64(ver)
+			continue
+		}
+		records = append(records, store.Record{
+			Stream:  stream,
+			Source:  origin,
+			Shard:   shard,
+			Version: uint64(ver),
+			Seq:     uint64(seq),
+			Data:    data,
+			Case:    evCase,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return 0, nil, err
+	}
+	return resolved, records, nil
 }
 
 // appendSnapshotSQL stores a snapshot with an append that stands, unless a
@@ -1043,6 +1123,33 @@ func (s *Store) Outcome(ctx context.Context, key string, retention time.Duration
 		return store.Outcome{}, false, nil
 	}
 	if err != nil {
+		return store.Outcome{}, false, err
+	}
+	if retention > 0 && time.Since(recordedAt) > retention {
+		return store.Outcome{}, false, nil
+	}
+	return o, true, nil
+}
+
+// OutcomeFor returns the recorded outcome for key under stream's active
+// partition ownership lock when cellReads is enabled.
+func (s *Store) OutcomeFor(ctx context.Context, stream store.StreamRef, key string, retention time.Duration) (store.Outcome, bool, error) {
+	if !s.cellReads.Load() {
+		return s.Outcome(ctx, key, retention)
+	}
+	rows, done, err := s.queryFenced(ctx, stream, `SELECT `+outcomeColumns+` FROM urdr_commands WHERE key = $1`, key)
+	if err != nil {
+		return store.Outcome{}, false, err
+	}
+	defer done()
+	if !rows.Next() {
+		return store.Outcome{}, false, rows.Err()
+	}
+	o, recordedAt, err := scanOutcome(rows)
+	if err != nil {
+		return store.Outcome{}, false, err
+	}
+	if err := rows.Err(); err != nil {
 		return store.Outcome{}, false, err
 	}
 	if retention > 0 && time.Since(recordedAt) > retention {

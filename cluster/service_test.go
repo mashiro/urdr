@@ -10,6 +10,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/mashiro/urdr/cluster"
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
+	"github.com/mashiro/urdr/store"
 	"github.com/mashiro/urdr/store/postgres"
 	"github.com/mashiro/urdr/store/postgres/postgrestest"
 )
@@ -130,4 +131,73 @@ func TestMemberStatus(t *testing.T) {
 	check("lag=unknown")
 	t.Setenv("DB_A", dir.Pool().Config().ConnString())
 	check("health=identity-mismatch")
+}
+
+type pinnedOwnerCluster struct {
+	store.Cluster
+	source string
+	db     store.Store
+}
+
+func (p pinnedOwnerCluster) Owner(store.StreamRef) (string, store.Store, error) {
+	return p.source, p.db, nil
+}
+
+func TestLookupDecisionRejectsRetiredOwner(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dir, a, b := postgrestest.Open(t), postgrestest.Open(t), postgrestest.Open(t)
+	c, err := postgres.OpenCluster(ctx, dir, postgres.ClusterConfig{Domain: "orders", StreamType: "order", Buckets: 12}, map[string]*postgres.Store{"a": a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := c.Add(ctx, "b", b); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.WaitRebalanced(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Find a stream ID owned by b so a is retired for its bucket.
+	sourceB, err := b.Source(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceA, err := a.Source(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var movedID string
+	for _, candidate := range []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16"} {
+		owner, _, err := c.Owner(store.StreamRef{Type: "order", ID: candidate})
+		if err == nil && owner == sourceB {
+			movedID = candidate
+			break
+		}
+	}
+	if movedID == "" {
+		t.Fatal("no stream ID routed to member b")
+	}
+
+	// Point LookupDecision and ReadHistory at retired owner a (simulating stale route cache).
+	staleSvc := cluster.NewService(pinnedOwnerCluster{Cluster: c, source: sourceA, db: a}, nil)
+	if _, err := staleSvc.LookupDecision(ctx, v1.LookupDecisionRequest_builder{
+		StreamType: "order", StreamId: movedID, Command: "order.add", CommandId: "k1",
+	}.Build()); connect.CodeOf(err) != connect.CodeUnavailable {
+		t.Fatalf("LookupDecision on retired owner returned %v, want Unavailable", err)
+	}
+	if _, err := staleSvc.ReadHistory(ctx, v1.ReadHistoryRequest_builder{
+		StreamType: "order", StreamId: movedID,
+	}.Build()); connect.CodeOf(err) != connect.CodeUnavailable {
+		t.Fatalf("ReadHistory on retired owner returned %v, want Unavailable", err)
+	}
+
+	// Reject empty command or command ID.
+	liveSvc := cluster.NewService(c, nil)
+	if _, err := liveSvc.LookupDecision(ctx, v1.LookupDecisionRequest_builder{
+		StreamType: "order", StreamId: movedID,
+	}.Build()); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("LookupDecision with empty command/id returned %v, want InvalidArgument", err)
+	}
 }

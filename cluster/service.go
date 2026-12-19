@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"math"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	v1 "github.com/mashiro/urdr/gen/urdr/v1"
@@ -59,30 +60,52 @@ func (s *Service) ReadHistory(ctx context.Context, r *v1.ReadHistoryRequest) (*v
 		return nil, err
 	}
 	through := r.GetThroughVersion()
-	if through == 0 {
-		for rec, err := range db.Load(ctx, ref, store.Range{Newest: true, Limit: 1, DataOnly: true}) {
-			if err != nil {
-				return nil, storageError(err)
-			}
-			through = rec.Version
-		}
-	}
-	if through > math.MaxInt64 || r.GetAfterVersion() > through {
+	if through > math.MaxInt64 || (through > 0 && r.GetAfterVersion() > through) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid version range")
+	}
+	type historyPageReader interface {
+		ReadHistoryPage(ctx context.Context, stream store.StreamRef, after, through uint64, limit int) (uint64, []store.Record, error)
+	}
+	var raw []store.Record
+	if reader, ok := db.(historyPageReader); ok {
+		through, raw, err = reader.ReadHistoryPage(ctx, ref, r.GetAfterVersion(), through, 256)
+		if err != nil {
+			return nil, storageError(err)
+		}
+		if through > math.MaxInt64 || r.GetAfterVersion() > through {
+			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid version range")
+		}
+	} else {
+		if through == 0 {
+			for rec, err := range db.Load(ctx, ref, store.Range{Newest: true, Limit: 1, DataOnly: true}) {
+				if err != nil {
+					return nil, storageError(err)
+				}
+				through = rec.Version
+			}
+		}
+		if through > math.MaxInt64 || r.GetAfterVersion() > through {
+			return nil, connect.NewError(connect.CodeInvalidArgument, "invalid version range")
+		}
+		if through > r.GetAfterVersion() {
+			for rec, err := range db.Load(ctx, ref, store.Range{After: r.GetAfterVersion(), Before: through + 1, Limit: 256, DataOnly: true}) {
+				if err != nil {
+					return nil, storageError(err)
+				}
+				raw = append(raw, rec)
+			}
+		}
 	}
 	out := v1.ReadHistoryResponse_builder{ThroughVersion: through}.Build()
 	if through == r.GetAfterVersion() {
 		return out, nil
 	}
-	var records []*v1.ClusterRecord
-	for rec, err := range db.Load(ctx, ref, store.Range{After: r.GetAfterVersion(), Before: through + 1, Limit: 256, DataOnly: true}) {
-		if err != nil {
-			return nil, storageError(err)
-		}
-		records = append(records, v1.ClusterRecord_builder{StreamType: ref.Type, StreamId: ref.ID, Version: rec.Version, Position: store.ScopePosition(cmp.Or(rec.Source, source), rec.Key().String()), Event: v1.DecidedEvent_builder{EventCase: rec.Case, Data: rec.Data}.Build()}.Build())
-	}
-	if len(records) == 0 {
+	if len(raw) == 0 {
 		return nil, connect.NewError(connect.CodeOutOfRange, "version beyond history")
+	}
+	records := make([]*v1.ClusterRecord, 0, len(raw))
+	for _, rec := range raw {
+		records = append(records, v1.ClusterRecord_builder{StreamType: ref.Type, StreamId: ref.ID, Version: rec.Version, Position: store.ScopePosition(cmp.Or(rec.Source, source), rec.Key().String()), Event: v1.DecidedEvent_builder{EventCase: rec.Case, Data: rec.Data}.Build()}.Build())
 	}
 	out.SetRecords(records)
 	return out, nil
@@ -155,7 +178,20 @@ func (s *Service) LookupDecision(ctx context.Context, r *v1.LookupDecisionReques
 	if err != nil {
 		return nil, err
 	}
-	out, exists, err := db.Outcome(ctx, decisionKey(ref.ID, r.GetCommandId()), 0)
+	if r.GetCommandId() == "" || r.GetCommand() == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "command and command ID required")
+	}
+	key := decisionKey(ref.ID, r.GetCommandId())
+	type fencedOutcomeReader interface {
+		OutcomeFor(ctx context.Context, stream store.StreamRef, key string, retention time.Duration) (store.Outcome, bool, error)
+	}
+	var out store.Outcome
+	var exists bool
+	if reader, ok := db.(fencedOutcomeReader); ok {
+		out, exists, err = reader.OutcomeFor(ctx, ref, key, 0)
+	} else {
+		out, exists, err = db.Outcome(ctx, key, 0)
+	}
 	if err != nil {
 		return nil, storageError(err)
 	}

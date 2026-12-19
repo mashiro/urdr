@@ -303,7 +303,7 @@ func (s *Store) Migrate(ctx context.Context, also func(context.Context, store.Tx
 // another number of shards is an error, whatever its version.
 func (s *Store) migrated(ctx context.Context) (bool, error) {
 	// The rows carry an error of the query.
-	rows, _ := s.pool.Query(ctx, `SELECT key, value FROM urdr_meta WHERE key IN ('schema_version', 'shard_count', 'source_id','partition_endpoint')`, once)
+	rows, _ := s.pool.Query(ctx, `SELECT key, value FROM urdr_meta WHERE key IN ('schema_version', 'shard_count', 'source_id', 'partition_endpoint', 'partition_cell')`, once)
 	vals, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
 		var kv [2]string
 		return kv, row.Scan(&kv[0], &kv[1])
@@ -340,6 +340,8 @@ func (s *Store) migrated(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	if _, enrolled := meta["partition_endpoint"]; enrolled {
+		s.cellReads.Store(true)
+	} else if _, enrolled := meta["partition_cell"]; enrolled {
 		s.cellReads.Store(true)
 	}
 	s.source.Store(&id)
