@@ -28,12 +28,14 @@ type packet struct {
 
 type client struct {
 	*gateway
-	mu         sync.Mutex
-	pending    *packet
-	auditMu    sync.Mutex
-	renewAt    atomic.Int64
-	validUntil atomic.Int64
-	bgRunning  atomic.Bool
+	mu           sync.Mutex
+	pending      *packet
+	auditMu      sync.Mutex
+	renewAt      atomic.Int64
+	validUntil   atomic.Int64
+	bgRunning    atomic.Bool
+	nextPurgeAt  atomic.Int64
+	purgeRunning atomic.Bool
 }
 
 // Client returns a co-located client with one bounded packet queue.
@@ -43,6 +45,9 @@ func (g *gateway) Client() *client { return &client{gateway: g} }
 func (c *client) CommitDecision(ctx context.Context, r *v.CommitDecisionRequest) (*v.CommitDecisionResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if r.GetEphemeralOutcome() || c.outcomeRetention > 0 {
+		c.maybePurgeOutcomes()
 	}
 	queued := time.Now()
 	c.mu.Lock()
@@ -98,6 +103,25 @@ func (c *client) send(p *packet) {
 	p.responses, p.errors = c.commitPacketWithContexts(p.ctxs, p.requests, &p.tx)
 }
 
+func (c *client) maybePurgeOutcomes() {
+	nowNS := c.now().UnixNano()
+	next := c.nextPurgeAt.Load()
+	if next == 0 {
+		c.nextPurgeAt.CompareAndSwap(0, nowNS+int64(5*time.Minute))
+		return
+	}
+	if nowNS < next || !c.purgeRunning.CompareAndSwap(false, true) {
+		return
+	}
+	c.nextPurgeAt.Store(nowNS + int64(outcomePurgeInterval))
+	go func() {
+		defer c.purgeRunning.Store(false)
+		bgCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, _ = c.PurgeExpiredOutcomes(bgCtx, 2048)
+	}()
+}
+
 // Pull renews the shared audit before delivery, without a background worker.
 func (c *client) Pull(ctx context.Context, r *v.PullRequest) (*v.PullResponse, error) {
 	if err := c.ensureAudit(ctx); err != nil {
@@ -148,6 +172,7 @@ func (c *client) runIncrementalAudit(ctx context.Context) error {
 	}
 	for cur := c.renewAt.Load(); renewNS > cur && !c.renewAt.CompareAndSwap(cur, renewNS); cur = c.renewAt.Load() {
 	}
+	c.maybePurgeOutcomes()
 	return nil
 }
 

@@ -70,16 +70,16 @@ func (g *gateway) stageRecord(tx fdb.Transaction, j int, ordinal uint16, data []
 
 func (g *gateway) outcome(j int, raw []byte, command string, payload []byte) (*v.CommitDecisionResponse, error) {
 	if raw == nil {
-		return saved(raw, command, payload)
+		return saved(raw, command, payload, g.now())
 	}
 	if len(raw) < 12 {
 		return nil, gap()
 	}
-	out, err := saved(raw[12:], command, payload)
-	if err != nil {
+	out, err := saved(raw[12:], command, payload, g.now())
+	if err != nil || out == nil {
 		return nil, err
 	}
-	if out == nil || out.GetToken() != "" {
+	if out.GetToken() != "" {
 		return nil, gap()
 	}
 	if !bytes.Equal(raw[:12], make([]byte, 12)) {
@@ -128,7 +128,10 @@ func (g *gateway) commitStamped(ctx context.Context, r *v.CommitDecisionRequest)
 		// both reads in flight for proposals on existing versions.
 		if r.GetExpectedVersion() != 0 || h.MustGet() != nil {
 			if prior := tx.Get(key).MustGet(); prior != nil {
-				return g.outcome(j, prior, r.GetCommand(), r.GetPayload())
+				out, err := g.outcome(j, prior, r.GetCommand(), r.GetPayload())
+				if err != nil || out != nil {
+					return out, err
+				}
 			}
 		}
 		headData := h.MustGet()
@@ -592,9 +595,18 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 	if err != nil {
 		return nil, err
 	}
-	raw := tuple.Tuple{r.GetCommand(), hash[:], data}.Pack()
+	expiresAt := g.outcomeExpiry(r.GetEphemeralOutcome())
+	var raw []byte
+	if expiresAt > 0 {
+		raw = tuple.Tuple{r.GetCommand(), hash[:], data, expiresAt}.Pack()
+	} else {
+		raw = tuple.Tuple{r.GetCommand(), hash[:], data}.Pack()
+	}
 	if len(raw)+12 > maxValue {
 		return nil, invalid()
+	}
+	if expiresAt > 0 {
+		tx.Set(g.outcomeExpiryKey(expiresAt, ref, r.GetCommandId()), nil)
 	}
 	if n == 0 {
 		if g.index != nil {
@@ -672,4 +684,98 @@ func decodeSnapshot(raw []byte) (uint64, []byte, bool) {
 		return 0, nil, false
 	}
 	return ver, raw[8:], true
+}
+
+func (g *gateway) outcomeExpiry(ephemeral bool) int64 {
+	var d time.Duration
+	if ephemeral {
+		d = g.ephemeralRetention
+	}
+	if g.outcomeRetention > 0 && (d == 0 || g.outcomeRetention < d) {
+		d = g.outcomeRetention
+	}
+	if d <= 0 {
+		return 0
+	}
+	return g.now().Add(d).Unix()
+}
+
+func (g *gateway) outcomeExpiryKey(expiresAt int64, ref store.StreamRef, commandID string) fdb.Key {
+	return g.key("outcome_exp", expiresAt, ref.Type, ref.ID, commandID)
+}
+
+// PurgeExpiredOutcomes removes expired command outcomes in bounded batches of
+// 256 index entries. If limit > 0, at most limit index entries are processed.
+func (g *gateway) PurgeExpiredOutcomes(ctx context.Context, limit int) (int, error) {
+	const batchSize = 256
+	total := 0
+	for {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		batchLimit := batchSize
+		if limit > 0 {
+			rem := limit - total
+			if rem <= 0 {
+				return total, nil
+			}
+			if rem < batchLimit {
+				batchLimit = rem
+			}
+		}
+		now := g.now()
+		res, err := run(ctx, g.db.Transact, func(tx fdb.Transaction) (*int, error) {
+			rng, err := fdb.PrefixRange(g.key("outcome_exp"))
+			if err != nil {
+				return nil, err
+			}
+			rng.End = g.key("outcome_exp", now.Unix()+1)
+			rows := tx.GetRange(rng, fdb.RangeOptions{Limit: batchLimit, Mode: fdb.StreamingModeWantAll}).GetSliceOrPanic()
+			if len(rows) == 0 {
+				zero := 0
+				return &zero, nil
+			}
+			type entry struct {
+				idxKey fdb.Key
+				outKey fdb.Key
+				fut    fdb.FutureByteSlice
+			}
+			entries := make([]entry, 0, len(rows))
+			for _, kv := range rows {
+				parts, e := tuple.Unpack(kv.Key)
+				if e != nil || len(parts) != 6 {
+					tx.Clear(kv.Key)
+					continue
+				}
+				typ, ok1 := parts[3].(string)
+				id, ok2 := parts[4].(string)
+				cmdID, ok3 := parts[5].(string)
+				if !ok1 || !ok2 || !ok3 {
+					tx.Clear(kv.Key)
+					continue
+				}
+				outKey := g.streamKey("outcome", store.StreamRef{Type: typ, ID: id}, cmdID)
+				entries = append(entries, entry{
+					idxKey: kv.Key,
+					outKey: outKey,
+					fut:    tx.Get(outKey),
+				})
+			}
+			for _, e := range entries {
+				tx.Clear(e.idxKey)
+				if outcomeExpired(e.fut.MustGet(), now) {
+					tx.Clear(e.outKey)
+				}
+			}
+			n := len(rows)
+			return &n, nil
+		})
+		if err != nil {
+			return total, err
+		}
+		total += *res
+		if *res < batchLimit {
+			return total, nil
+		}
+	}
 }

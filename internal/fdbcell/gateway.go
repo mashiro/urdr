@@ -22,27 +22,51 @@ import (
 )
 
 const (
-	pageSize = 32
-	maxValue = 64 << 10
+	pageSize                  = 32
+	maxValue                  = 64 << 10
+	ephemeralOutcomeRetention = time.Hour
+	outcomePurgeInterval      = time.Hour
 )
 
 type gateway struct {
-	hint           *readHint
-	tail           *recentEvents
-	replica        Replica
-	blockEntries   int
-	index          *decisionIndex
-	db             fdb.Transactor
-	clusterFile    string
-	domain, source string
-	types          []string
-	shards         int
-	now            func() time.Time
-	turns          sync.Map
+	hint               *readHint
+	tail               *recentEvents
+	replica            Replica
+	blockEntries       int
+	index              *decisionIndex
+	db                 fdb.Transactor
+	clusterFile        string
+	domain, source     string
+	types              []string
+	shards             int
+	outcomeRetention   time.Duration
+	ephemeralRetention time.Duration
+	now                func() time.Time
+	turns              sync.Map
+}
+
+// Option configures a FoundationDB gateway.
+type Option func(*gateway)
+
+// WithOutcomeRetention sets how long explicit command outcomes remain eligible
+// for duplicate replay before expiry and background pruning (0 keeps explicit
+// outcomes indefinitely).
+func WithOutcomeRetention(d time.Duration) Option {
+	return func(g *gateway) {
+		if d > 0 {
+			g.outcomeRetention = d
+		}
+	}
 }
 
 // Open binds an immutable stream type set and shard count to a domain.
 func Open(path, domain, source string, shards int, types ...string) (*gateway, error) {
+	return OpenWithOptions(path, domain, source, shards, types)
+}
+
+// OpenWithOptions binds an immutable stream type set and shard count to a
+// domain with optional gateway settings.
+func OpenWithOptions(path, domain, source string, shards int, types []string, opts ...Option) (*gateway, error) {
 	// Tokens and replica positions encode the shard in one byte.
 	if shards < 1 || shards > 256 || len(types) == 0 || !valid(domain) || !valid(source) {
 		return nil, errors.New("invalid layout")
@@ -87,7 +111,25 @@ func Open(path, domain, source string, shards int, types ...string) (*gateway, e
 		return nil, err
 	}
 
-	return &gateway{clusterFile: path, blockEntries: 8, index: newDecisionIndex(1 << 20), hint: new(readHint), db: db, domain: domain, types: types, source: source, shards: shards, now: time.Now}, nil
+	g := &gateway{
+		clusterFile:        path,
+		blockEntries:       8,
+		index:              newDecisionIndex(1 << 20),
+		hint:               new(readHint),
+		db:                 db,
+		domain:             domain,
+		types:              types,
+		source:             source,
+		shards:             shards,
+		ephemeralRetention: ephemeralOutcomeRetention,
+		now:                time.Now,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(g)
+		}
+	}
+	return g, nil
 }
 
 func (g *gateway) key(kind string, parts ...tuple.TupleElement) fdb.Key {
@@ -266,13 +308,22 @@ func (g *gateway) ReadStreamPage(ctx context.Context, r *v.ReadStreamPageRequest
 	})
 }
 
-func saved(raw []byte, name string, payload []byte) (*v.CommitDecisionResponse, error) {
+func saved(raw []byte, name string, payload []byte, now time.Time) (*v.CommitDecisionResponse, error) {
 	if raw == nil {
 		return nil, nil
 	}
 	prior, err := tuple.Unpack(raw)
-	if err != nil || len(prior) != 3 {
+	if err != nil || (len(prior) != 3 && len(prior) != 4) {
 		return nil, gap()
+	}
+	if len(prior) == 4 {
+		expiresAt, ok := prior[3].(int64)
+		if !ok {
+			return nil, gap()
+		}
+		if expiresAt > 0 && now.Unix() >= expiresAt {
+			return nil, nil
+		}
 	}
 	command, ok := prior[0].(string)
 	digest, hashOK := prior[1].([]byte)
@@ -290,6 +341,20 @@ func saved(raw []byte, name string, payload []byte) (*v.CommitDecisionResponse, 
 	}
 	out.SetReplayed(true)
 	return out, nil
+}
+
+// outcomeExpired reports whether a raw stored outcome value has a finite expiry
+// at or before now.
+func outcomeExpired(raw []byte, now time.Time) bool {
+	if len(raw) < 12 {
+		return false
+	}
+	prior, err := tuple.Unpack(raw[12:])
+	if err != nil || len(prior) != 4 {
+		return false
+	}
+	expiresAt, ok := prior[3].(int64)
+	return ok && expiresAt > 0 && now.Unix() >= expiresAt
 }
 
 func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest) (*v.LookupDecisionResponse, error) {

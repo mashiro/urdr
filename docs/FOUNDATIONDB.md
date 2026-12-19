@@ -60,11 +60,17 @@ func create(ctx context.Context, file, id, commandID string) error {
 
 See [TestTasks](../store/foundationdb/client_test.go) for two writers,
 a lost response, a cold StateAt read, Observe, Run and Await. The client
-implements the six ClusterService operations directly. App.Store returns
-nil and App.Migrate does nothing. App.Check reads the durable binding.
-It does not certify delivery progress. Use the PostgreSQL store for
-multi-stream commands, Unique, transactional callbacks, administrative
-history, explicit Replay, stored snapshots, timers, reactions and relays.
+implements all `ClusterService` operations directly (`ReadHistory`,
+`ReadStreamPage`, `LookupDecision`, `CommitDecision`, `Pull`, `RenewGrant`,
+`Ack`, `Passed`, `CaptureReplay`, and `ReadReplay`), including per-stream
+snapshots (up to 64 KiB) when `SnapshotEvery` is configured and automatic
+pruning of ephemeral unkeyed outcomes after one hour (use
+`foundationdb.OpenWithOptions` with `foundationdb.WithOutcomeRetention` to
+expire explicit command outcomes as well). App.Store returns nil and
+App.Migrate does nothing. App.Check verifies the durable binding and fails
+with `DataLoss` if the log audit has halted the cell; it does not certify
+delivery progress. Use the PostgreSQL store for multi-stream commands,
+Unique, transactional callbacks, timers, reactions and relays.
 The storage server CLI and dynamic placement remain PostgreSQL features.
 
 ## Write and delivery limits
