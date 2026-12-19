@@ -14,7 +14,7 @@ import (
 // commitStampedGroup shares one stamp across a bounded FIFO prefix of
 // distinct streams. Each event retains a unique ordinal. A retry must
 // reconstruct the responses and offsets from the new transaction.
-func (g *gateway) commitStampedGroup(jobs []*job) groupResults {
+func (g *gateway) commitStampedGroup(jobs []*job, holder *timing) groupResults {
 	type read struct {
 		head, key       fdb.Key
 		h, o            fdb.FutureByteSlice
@@ -26,6 +26,16 @@ func (g *gateway) commitStampedGroup(jobs []*job) groupResults {
 	var future fdb.FutureKey
 	last := make([]uint16, len(jobs))
 	stage := func(tx fdb.Transaction) (*groupResults, error) {
+		allDone := true
+		for _, x := range jobs {
+			if x.ctx.Err() == nil {
+				allDone = false
+				break
+			}
+		}
+		if allDone {
+			return nil, jobs[0].ctx.Err()
+		}
 		t.begin()
 		future = nil
 		hinted = false
@@ -41,6 +51,7 @@ func (g *gateway) commitStampedGroup(jobs []*job) groupResults {
 		if g.index != nil {
 			confirmed = make([]uint64, len(jobs))
 		}
+		audit := tx.Snapshot().Get(g.auditKey())
 		reads := make([]read, len(jobs))
 		for i, x := range jobs {
 			ref := streamRef(x.r)
@@ -48,6 +59,9 @@ func (g *gateway) commitStampedGroup(jobs []*job) groupResults {
 			reads[i] = read{head: h, key: k, h: tx.Get(h)}
 		}
 		t.issued = time.Now()
+		if string(audit.MustGet()) == "halt" {
+			return nil, connect.NewError(connect.CodeDataLoss, "log audit halted")
+		}
 		for i, x := range jobs {
 			a := &reads[i]
 			a.headData = a.h.MustGet()
@@ -93,18 +107,24 @@ func (g *gateway) commitStampedGroup(jobs []*job) groupResults {
 		t.staged = time.Now()
 		return &answers, nil
 	}
-	results, err := run(context.Background(), g.db.Transact, stage)
+	groupCtx, cancel := context.WithTimeout(context.Background(), packetTimeout)
+	defer cancel()
+	results, err := run(groupCtx, g.db.Transact, stage)
 	// A caller may already have seen a newer write than the hint.
 	// A version mismatch aborts staging before commit. Try the whole
 	// group with a current view before falling back to individual writes.
 	if hinted && connect.CodeOf(err) == connect.CodeAborted {
-		results, err = run(context.Background(), g.db.Transact, stage)
+		results, err = run(groupCtx, g.db.Transact, stage)
 	}
 	t.returned = time.Now()
 	// The members that follow a failed group commit one by one. The
 	// packet keeps the timing of the shared attempt and says it split.
 	t.split = err != nil && connect.CodeOf(err) != connect.CodeUnavailable
-	t.keep(jobs[0].ctx, timing.commit)
+	if holder != nil {
+		*holder = t
+	} else {
+		t.keep(jobs[0].ctx, timing.commit)
+	}
 	if err == nil && g.index != nil {
 		for i, res := range *results {
 			if res.err == nil && !res.out.GetReplayed() {
@@ -136,10 +156,12 @@ func (g *gateway) commitStampedGroup(jobs []*job) groupResults {
 	// normal command-ID recovery at the caller.
 	answers := make(groupResults, len(jobs))
 	for i, x := range jobs {
-		if connect.CodeOf(err) == connect.CodeUnavailable {
+		if code := connect.CodeOf(err); code == connect.CodeUnavailable || code == connect.CodeDataLoss {
 			answers[i].err = err
 		} else {
-			answers[i].out, answers[i].err = g.commitStamped(withTiming(x.ctx, nil), x.r)
+			callCtx, cancel := context.WithTimeout(x.ctx, packetTimeout)
+			answers[i].out, answers[i].err = g.commitStamped(withTiming(callCtx, nil), x.r)
+			cancel()
 		}
 	}
 	return answers

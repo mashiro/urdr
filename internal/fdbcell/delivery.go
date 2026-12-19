@@ -20,7 +20,7 @@ import (
 const (
 	widePageSize = 256
 	lease        = 10 * time.Second
-	skew         = 250 * time.Millisecond
+	skew         = time.Second
 )
 
 type lane struct {
