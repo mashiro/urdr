@@ -17,11 +17,15 @@ before returning history. Zero requests the stream from the start.
 Omitting the field requests only the outcome. Pin the upper version
 on the first page and return the original event identities on every page.
 The application folds the bytes and sends a conditional decision with the
-stream ID, expected version, command name, ID, request fingerprint, and
+stream ID, expected version, command name, ID, request fingerprint, optional
+encoded stream snapshot (when crossing a `SnapshotEvery` boundary), and
 either serialized events or a rejection. The server selects the owner and
 checks its bucket guard and expected version in the transaction that writes
-the events and outcome. Empty decisions and rejections undergo both checks.
-No transaction extends across RPCs.
+the events, snapshot, and outcome. Empty decisions and rejections undergo both checks.
+No transaction extends across RPCs. On a cold fold (`after_version == 0`) with
+`snapshot_state_version`, `ReadHistory` and `LookupDecision` return the latest
+matching snapshot together with only the tail events after it (after a bucket
+handoff, `urdr_snapshots` is rebuilt on the next `SnapshotEvery` commit).
 
 The retry identity is scoped to the same logical stream. A matching retry
 returns the original result version, rejection or success, and original

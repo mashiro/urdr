@@ -870,3 +870,73 @@ func TestClusterHistoryReplayRenewAndRetention(t *testing.T) {
 		t.Fatalf("after explicit purge: remaining=%d, want 0", expCount)
 	}
 }
+
+func TestClusterSnapshotPersistence(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dir, a := postgrestest.Open(t), postgrestest.Open(t)
+	cl, err := postgres.OpenCluster(ctx, dir, postgres.ClusterConfig{Domain: "orders", StreamType: "order", Buckets: 8}, map[string]*postgres.Store{"a": a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	reg, err := cluster.Bootstrap(ctx, dir, map[string]string{"a": "DB_A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := cluster.NewService(cl, reg)
+
+	// Invalid snapshot version must be rejected.
+	if _, err := svc.CommitDecision(ctx, v1.CommitDecisionRequest_builder{
+		StreamId: "bad-snap", Command: "order.add", CommandId: "bad-1",
+		Events:   []*v1.DecidedEvent{v1.DecidedEvent_builder{EventCase: "added", Data: []byte("1")}.Build()},
+		Snapshot: v1.StreamSnapshot_builder{StateVersion: "v1", Version: 99, Data: []byte("snap")}.Build(),
+	}.Build()); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("invalid snapshot version = %v, want InvalidArgument", err)
+	}
+
+	// Commit 15 events with a snapshot persisted at version 10.
+	for i := range 15 {
+		req := v1.CommitDecisionRequest_builder{
+			StreamId: "s1", ExpectedVersion: uint64(i), Command: "order.add", CommandId: fmt.Sprintf("c-%d", i),
+			Events: []*v1.DecidedEvent{v1.DecidedEvent_builder{EventCase: "added", Data: []byte(fmt.Sprintf("e%d", i+1))}.Build()},
+		}.Build()
+		if i+1 == 10 {
+			req.SetSnapshot(v1.StreamSnapshot_builder{StateVersion: "v1", Version: 10, Data: []byte("state-at-10")}.Build())
+		}
+		if _, err := svc.CommitDecision(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Cold read with matching state_version returns snapshot@10 + only 5 tail records (11..15).
+	res, err := svc.ReadHistory(ctx, v1.ReadHistoryRequest_builder{
+		StreamId: "s1", SnapshotStateVersion: "v1",
+	}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.GetThroughVersion() != 15 || !res.HasSnapshot() || res.GetSnapshot().GetVersion() != 10 || string(res.GetSnapshot().GetData()) != "state-at-10" {
+		t.Fatalf("snapshot ReadHistory = through=%d snap=%v", res.GetThroughVersion(), res.GetSnapshot())
+	}
+	if len(res.GetRecords()) != 5 || res.GetRecords()[0].GetVersion() != 11 || res.GetRecords()[4].GetVersion() != 15 {
+		t.Fatalf("tail records = %d (%v)", len(res.GetRecords()), res.GetRecords())
+	}
+
+	// Explicit through_version before the snapshot falls back to full events 1..7.
+	early, err := svc.ReadHistory(ctx, v1.ReadHistoryRequest_builder{
+		StreamId: "s1", ThroughVersion: 7, SnapshotStateVersion: "v1",
+	}.Build())
+	if err != nil || early.HasSnapshot() || len(early.GetRecords()) != 7 || early.GetThroughVersion() != 7 {
+		t.Fatalf("early ReadHistory = snap=%v len=%d through=%d err=%v", early.HasSnapshot(), len(early.GetRecords()), early.GetThroughVersion(), err)
+	}
+
+	// Mismatched state_version falls back to full events 1..15.
+	miss, err := svc.ReadHistory(ctx, v1.ReadHistoryRequest_builder{
+		StreamId: "s1", SnapshotStateVersion: "v2",
+	}.Build())
+	if err != nil || miss.HasSnapshot() || len(miss.GetRecords()) != 15 {
+		t.Fatalf("mismatched state_version = snap=%v len=%d err=%v", miss.HasSnapshot(), len(miss.GetRecords()), err)
+	}
+}

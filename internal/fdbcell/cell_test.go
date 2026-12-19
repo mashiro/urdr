@@ -708,3 +708,60 @@ func TestHistoryReverseRenewAndReplay(t *testing.T) {
 		t.Fatalf("replayed cart events = %v, want 5", cartVersions)
 	}
 }
+
+func TestSnapshotPersistence(t *testing.T) {
+	ctx := t.Context()
+	g, err := Open("/tmp/4501.cluster", "snap-238", "snap-238", 2, "cart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := g.Client()
+
+	// Commit 40 events (> pageSize 32) with snapshot persisted at version 35.
+	for i := range 40 {
+		req := decision("snap-stream", fmt.Sprintf("k-%d", i), uint64(i), 1)
+		if i+1 == 35 {
+			req.SetSnapshot(v.StreamSnapshot_builder{StateVersion: "v1", Version: 35, Data: []byte("snap-35")}.Build())
+		}
+		if _, err := c.CommitDecision(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Cold ReadHistory with snapshot_state_version returns snapshot@35 + 5 tail events in 1 RPC.
+	res, err := c.ReadHistory(ctx, v.ReadHistoryRequest_builder{
+		StreamType: "cart", StreamId: "snap-stream", SnapshotStateVersion: "v1",
+	}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.GetThroughVersion() != 40 || !res.HasSnapshot() || res.GetSnapshot().GetVersion() != 35 || string(res.GetSnapshot().GetData()) != "snap-35" {
+		t.Fatalf("FDB snapshot ReadHistory = through=%d snap=%v", res.GetThroughVersion(), res.GetSnapshot())
+	}
+	if len(res.GetRecords()) != 5 || res.GetRecords()[0].GetVersion() != 36 || res.GetRecords()[4].GetVersion() != 40 {
+		t.Fatalf("FDB tail records = %d", len(res.GetRecords()))
+	}
+
+	// LookupDecision miss with history_after_version=0 also returns snapshot@35 + tail.
+	zero := uint64(0)
+	lookup, err := c.LookupDecision(ctx, v.LookupDecisionRequest_builder{
+		StreamType: "cart", StreamId: "snap-stream", Command: "add", CommandId: "unseen",
+		HistoryAfterVersion: &zero, SnapshotStateVersion: "v1",
+	}.Build())
+	if err != nil || !lookup.HasHistory() || !lookup.GetHistory().HasSnapshot() || lookup.GetHistory().GetSnapshot().GetVersion() != 35 || len(lookup.GetHistory().GetRecords()) != 5 {
+		t.Fatalf("FDB LookupDecision snapshot = %v, %v", lookup, err)
+	}
+
+	// Oversized snapshot (> maxValue) is silently skipped without failing the command.
+	bigSnap := decision("snap-stream", "k-big", 40, 1)
+	bigSnap.SetSnapshot(v.StreamSnapshot_builder{StateVersion: "v1", Version: 41, Data: make([]byte, maxValue)}.Build())
+	if _, err := c.CommitDecision(ctx, bigSnap); err != nil {
+		t.Fatalf("CommitDecision with oversized snapshot = %v", err)
+	}
+	res2, err := c.ReadHistory(ctx, v.ReadHistoryRequest_builder{
+		StreamType: "cart", StreamId: "snap-stream", SnapshotStateVersion: "v1",
+	}.Build())
+	if err != nil || !res2.HasSnapshot() || res2.GetSnapshot().GetVersion() != 35 || len(res2.GetRecords()) != 6 {
+		t.Fatalf("after oversized snapshot, expected snap@35 + 6 tail, got snap=%v tail=%d err=%v", res2.GetSnapshot(), len(res2.GetRecords()), err)
+	}
+}

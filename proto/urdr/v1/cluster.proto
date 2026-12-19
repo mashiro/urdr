@@ -18,16 +18,26 @@ service ClusterService {
   rpc ReadReplay(ReadReplayRequest) returns (ReadReplayResponse);
 }
 
+message StreamSnapshot {
+  string state_version = 1;
+  uint64 version = 2;
+  bytes data = 3;
+}
+
 message ReadHistoryRequest {
   string stream_id = 1;
   uint64 after_version = 2;
   uint64 through_version = 3;
   string stream_type = 4;
+  // When after_version == 0, ask storage to return the latest snapshot for this
+  // state_version together with the tail after it.
+  string snapshot_state_version = 5;
 }
 
 message ReadHistoryResponse {
   repeated ClusterRecord records = 1;
   uint64 through_version = 2;
+  StreamSnapshot snapshot = 3;
 }
 
 message ReadStreamPageRequest {
@@ -73,6 +83,9 @@ message LookupDecisionRequest {
   optional uint64 history_after_version = 5;
   string stream_type = 6;
   bool ephemeral_outcome = 7;
+  // When history_after_version == 0, ask storage to include the latest snapshot
+  // for this state_version in the miss history response.
+  string snapshot_state_version = 8;
 }
 
 message LookupDecisionResponse {
@@ -99,6 +112,8 @@ message CommitDecisionRequest {
   string trace_parent = 13;
   // Marks an internally generated retry key that no caller can replay after the request finishes.
   bool ephemeral_outcome = 14;
+  // Optional encoded stream state at expected_version + len(events) to persist atomically.
+  StreamSnapshot snapshot = 15;
 }
 
 message CommitDecisionResponse {

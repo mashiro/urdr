@@ -538,3 +538,119 @@ func TestRemoteHistoryReplayAndPostCommitCache(t *testing.T) {
 		t.Fatalf("Replay IDs = %v, want [t1 t2 t3]", replayed)
 	}
 }
+
+type stubSnapshotCluster struct {
+	urdrv1connect.ClusterServiceClient
+	mu            sync.Mutex
+	records       []*v1.ClusterRecord
+	snapshot      *v1.StreamSnapshot
+	corruptSnap   bool
+	readCalls     int
+	readSnapState []string
+}
+
+func (*stubSnapshotCluster) StreamTypes() []string       { return []string{"task"} }
+func (*stubSnapshotCluster) Check(context.Context) error { return nil }
+
+func (s *stubSnapshotCluster) ReadHistory(_ context.Context, req *v1.ReadHistoryRequest) (*v1.ReadHistoryResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.readCalls++
+	s.readSnapState = append(s.readSnapState, req.GetSnapshotStateVersion())
+	through := uint64(len(s.records))
+	if req.GetThroughVersion() > 0 && req.GetThroughVersion() < through {
+		through = req.GetThroughVersion()
+	}
+	after := req.GetAfterVersion()
+	var snap *v1.StreamSnapshot
+	if after == 0 && req.GetSnapshotStateVersion() != "" && s.snapshot != nil && s.snapshot.GetStateVersion() == req.GetSnapshotStateVersion() && s.snapshot.GetVersion() <= through {
+		snap = proto.CloneOf(s.snapshot)
+		if s.corruptSnap {
+			snap.SetData([]byte("not-valid-json"))
+		}
+		after = snap.GetVersion()
+	}
+	var out []*v1.ClusterRecord
+	for _, r := range s.records {
+		if r.GetVersion() > after && r.GetVersion() <= through {
+			out = append(out, r)
+		}
+	}
+	res := v1.ReadHistoryResponse_builder{ThroughVersion: through, Records: out}.Build()
+	if snap != nil {
+		res.SetSnapshot(snap)
+	}
+	return res, nil
+}
+
+func (s *stubSnapshotCluster) CommitDecision(_ context.Context, req *v1.CommitDecisionRequest) (*v1.CommitDecisionResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ver := req.GetExpectedVersion()
+	var lastPos string
+	for _, ev := range req.GetEvents() {
+		ver++
+		lastPos = store.ScopePosition("src1", fmt.Sprintf("0:%d", len(s.records)+1))
+		s.records = append(s.records, v1.ClusterRecord_builder{
+			StreamType: req.GetStreamType(),
+			StreamId:   req.GetStreamId(),
+			Version:    ver,
+			Position:   lastPos,
+			Command:    req.GetCommand(),
+			Event:      ev,
+		}.Build())
+	}
+	if req.HasSnapshot() {
+		s.snapshot = proto.CloneOf(req.GetSnapshot())
+	}
+	return v1.CommitDecisionResponse_builder{Version: ver, Token: lastPos}.Build(), nil
+}
+
+func TestRemoteSnapshotPersistenceAndCorruptFallback(t *testing.T) {
+	stub := &stubSnapshotCluster{}
+	writer := urdr.ConnectClient(stub)
+	ws := urdr.NewStream[tasks.Task, *task.TaskEvent](writer, "task")
+	ws.SnapshotEvery(2, "task-v1")
+	create := urdr.NewCommand(ws, (*task.CreateTaskRequest).GetTaskId, tasks.Task.Create)
+	rename := urdr.NewCommand(ws, (*task.RenameTaskRequest).GetTaskId, tasks.Task.Rename)
+	ctx := t.Context()
+
+	if _, err := create.Execute(ctx, task.CreateTaskRequest_builder{TaskId: "t1", Title: "v1"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rename.Execute(ctx, task.RenameTaskRequest_builder{TaskId: "t1", Title: "v2"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rename.Execute(ctx, task.RenameTaskRequest_builder{TaskId: "t1", Title: "v3"}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	if stub.snapshot == nil || stub.snapshot.GetVersion() != 2 || stub.snapshot.GetStateVersion() != "task-v1" {
+		t.Fatalf("persisted snapshot = %v, want version 2 task-v1", stub.snapshot)
+	}
+
+	// Cold reader (cache disabled) loads snapshot@2 + 1 tail event in 1 RPC.
+	stub.readCalls = 0
+	stub.readSnapState = nil
+	cold := urdr.ConnectClient(stub, urdr.WithStateCache(0))
+	cs := urdr.NewStream[tasks.Task, *task.TaskEvent](cold, "task")
+	cs.SnapshotEvery(2, "task-v1")
+	state, ver, err := cs.StateAt(ctx, "t1", 0)
+	if err != nil || ver != 3 || state.Title != "v3" {
+		t.Fatalf("cold StateAt = %+v ver=%d err=%v", state, ver, err)
+	}
+	if stub.readCalls != 1 || stub.readSnapState[0] != "task-v1" {
+		t.Fatalf("cold readCalls=%d snapStates=%v, want 1 [task-v1]", stub.readCalls, stub.readSnapState)
+	}
+
+	// Corrupt snapshot falls back cleanly to full event fold.
+	stub.corruptSnap = true
+	stub.readCalls = 0
+	stub.readSnapState = nil
+	state, ver, err = cs.StateAt(ctx, "t1", 0)
+	if err != nil || ver != 3 || state.Title != "v3" {
+		t.Fatalf("corrupt fallback StateAt = %+v ver=%d err=%v", state, ver, err)
+	}
+	if stub.readCalls != 2 || stub.readSnapState[0] != "task-v1" || stub.readSnapState[1] != "" {
+		t.Fatalf("corrupt fallback readCalls=%d snapStates=%v, want 2 [task-v1 \"\"]", stub.readCalls, stub.readSnapState)
+	}
+}

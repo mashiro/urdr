@@ -642,7 +642,34 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 	if err := g.stageBlock(tx, ref, headData, current+n, base+uint16(n-1), uint16(n)); err != nil {
 		return nil, err
 	}
+	if r.HasSnapshot() {
+		snap := r.GetSnapshot()
+		if !valid(snap.GetStateVersion()) || snap.GetVersion() != current+n {
+			return nil, invalid()
+		}
+		if 8+len(snap.GetData()) <= maxValue {
+			tx.Set(g.streamKey("snap", ref, snap.GetStateVersion()), encodeSnapshot(snap.GetVersion(), snap.GetData()))
+		}
+	}
 	tx.Add(g.key("counter", j), binary.LittleEndian.AppendUint64(nil, n))
 	stampedValue(tx, key, base+uint16(n-1), raw)
 	return out, nil
+}
+
+func encodeSnapshot(version uint64, data []byte) []byte {
+	buf := make([]byte, 8+len(data))
+	binary.BigEndian.PutUint64(buf[:8], version)
+	copy(buf[8:], data)
+	return buf
+}
+
+func decodeSnapshot(raw []byte) (uint64, []byte, bool) {
+	if len(raw) < 8 {
+		return 0, nil, false
+	}
+	ver := binary.BigEndian.Uint64(raw[:8])
+	if ver == 0 || ver > math.MaxInt64 {
+		return 0, nil, false
+	}
+	return ver, raw[8:], true
 }

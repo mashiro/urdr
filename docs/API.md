@@ -966,7 +966,12 @@ optional `outcome_retention` in cluster YAML for explicit keys (the
 FoundationDB client currently retains outcomes indefinitely). The request
 fingerprint excludes the ID.
 The App folds paginated history, updates its local cache after committed
-decisions, and retries conflicts within WithMaxAttempts.
+decisions, and retries conflicts within WithMaxAttempts. When a stream
+configures `SnapshotEvery`, `CommitDecision` persists the encoded snapshot
+atomically whenever a commit crosses a multiple of `n` (in `urdr_snapshots`
+on PostgreSQL and under a per-stream `snap` key up to 64 KiB on FoundationDB),
+and cold reads (`after_version == 0`) load the latest matching snapshot
+together with only the tail events after it.
 `WithStateCache` bounds the local event cache (64 MiB by default, zero
 disables it). Current reads ask the owner for the tail after a cached
 prefix. Each fold starts with fresh state and decodes the original bytes
