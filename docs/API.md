@@ -504,9 +504,12 @@ urdr.ReactTo(fulfilment, orders, (*orderv1.OrderEvent).GetPlaced,
   with shard progress. Requests outside a reactor use
   `cmd.ScheduleAt(ctx, key, due, req)` and `cmd.Unschedule(ctx, key)`.
 - **Failure handling & operations**:
-  - Return `urdr.Skip(err)` to give up on an event immediately.
+  - Return `urdr.Skip(err)` to give up on an event immediately on a direct
+    store (on a connected App via `urdr.Connect` / `urdr.ConnectClient`,
+    `urdr.Skip` is treated as a regular delivery error and retried without
+    acking because `ClusterService` has no skip table).
   - `WithGiveUpAfter(d)` automatically skips an event after failing for
-    `d`.
+    `d` (panics on a connected App).
   - `reactor.Pause(ctx)` / `reactor.Resume(ctx)` pause/resume across all
     processes. Another process reacts to the events it appends itself until
     the notice of the pause reaches it, at the latest by its next poll.
@@ -938,7 +941,10 @@ Use `urdr.NewReactor(app, "reports", urdr.WithWorkers(2))` to run two
 loops for that subscriber in each App. The handler and its dependencies
 must support concurrent calls. Each loop finishes one batch and waits for
 its Ack before pulling again. The server assigns available shards.
-Different shards can finish in either order.
+Different shards can finish in either order. Because `ClusterService` has
+no durable skip store, returning an error (including `urdr.Skip`) leaves
+the batch unacknowledged so the shard retries after the grant expires;
+`WithGiveUpAfter` panics on a connected App.
 
 Use the complete `Delivery.Position` for receipt keys. The
 [FoundationDB client](FOUNDATIONDB.md)

@@ -417,6 +417,9 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 		tx.Set(key, append(make([]byte, 12), raw...))
 		return out, nil
 	}
+	if _, err := store.ParseEventKey(r.GetCausedBy()); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid caused_by event key")
+	}
 	now := g.now().UnixMicro()
 	for i, event := range r.GetEvents() {
 		version := current + uint64(i) + 1
@@ -434,7 +437,7 @@ func (g *gateway) stageStamped(tx fdb.Transaction, j int, r *v.CommitDecisionReq
 			Event:          event,
 		}.Build()
 		data, err := proto.Marshal(rec)
-		if err != nil || len(data)+12 > maxValue {
+		if err != nil || len(data)+32 > maxValue {
 			return nil, invalid()
 		}
 		if err := g.stageRecord(tx, j, base+uint16(i), data); err != nil {
