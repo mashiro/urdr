@@ -85,24 +85,26 @@ func (r *Registry) Add(ctx context.Context, name, env string) error {
 // Remove atomically schedules a drain from a settled generation.
 func (r *Registry) Remove(ctx context.Context, name string) error {
 	return r.change(ctx, func(tx pgx.Tx) error {
-		var state string
-		if err := tx.QueryRow(ctx, "SELECT state FROM urdr_members WHERE name=$1", name).Scan(&state); err != nil || state != "active" {
+		var state, domain string
+		if err := tx.QueryRow(ctx, `SELECT m.state, coalesce(c.domain,'')
+ FROM urdr_members m LEFT JOIN urdr_cells c ON c.cell=m.name
+ WHERE m.name=$1`, name).Scan(&state, &domain); err != nil || state != "active" || domain == "" {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "SELECT FROM urdr_domains FOR UPDATE"); err != nil {
+		if _, err := tx.Exec(ctx, "SELECT FROM urdr_domains WHERE domain=$1 FOR UPDATE", domain); err != nil {
 			return err
 		}
 		var target string
 		err := tx.QueryRow(ctx, `SELECT name FROM urdr_members WHERE name<>$1 AND state='active'
- AND NOT EXISTS(SELECT FROM urdr_members m LEFT JOIN urdr_cells c ON c.cell=m.name WHERE m.state='draining' OR (m.state='active' AND (c.cell IS NULL OR c.rebalance)))
- AND NOT EXISTS(SELECT FROM urdr_routes WHERE phase<>'') ORDER BY name LIMIT 1`, name).Scan(&target)
+ AND NOT EXISTS(SELECT FROM urdr_members m LEFT JOIN urdr_cells c ON c.domain=$2 AND c.cell=m.name WHERE m.state='draining' OR (m.state='active' AND (c.cell IS NULL OR c.rebalance)))
+ AND NOT EXISTS(SELECT FROM urdr_routes WHERE domain=$2 AND phase<>'') ORDER BY name LIMIT 1`, name, domain).Scan(&target)
 		if err != nil {
 			return errors.New("last member or placement pending")
 		}
 		if _, err = tx.Exec(ctx, `UPDATE urdr_members SET state='draining',generation=DEFAULT WHERE name=$1`, name); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE urdr_routes SET phase='export',previous_cell=cell,target=$2 WHERE cell=$1`, name, target)
+		_, err = tx.Exec(ctx, `UPDATE urdr_routes SET phase='export',previous_cell=cell,target=$2 WHERE domain=$3 AND cell=$1`, name, target, domain)
 		return err
 	})
 }
@@ -110,7 +112,7 @@ func (r *Registry) Remove(ctx context.Context, name string) error {
 const fields = "shard,seq,stream_id,version,event_case,data,recorded_at,command"
 
 // Archive copies a bounded page from a fenced database and publishes only
-// after every shard matches its durable head. A retry resumes at the next key.
+// after every shard matches its sealed source log. A retry resumes at the next key.
 func (r *Registry) Archive(ctx context.Context, name string, db *postgres.Store) (bool, error) {
 	source, err := db.Source(ctx)
 	if err != nil {
@@ -119,8 +121,9 @@ func (r *Registry) Archive(ctx context.Context, name string, db *postgres.Store)
 	done := false
 	err = r.change(ctx, func(tx pgx.Tx) error {
 		var ready bool
-		if err := tx.QueryRow(ctx, `SELECT state='draining' AND NOT EXISTS(SELECT FROM urdr_routes WHERE cell=$1 OR phase<>'')
- FROM urdr_members JOIN urdr_cells ON cell=name WHERE name=$1 AND source_id=$2`, name, source).Scan(&ready); err != nil || !ready {
+		var domain string
+		if err := tx.QueryRow(ctx, `SELECT m.state='draining' AND NOT EXISTS(SELECT FROM urdr_routes WHERE domain=c.domain AND (cell=$1 OR phase<>'')), c.domain
+ FROM urdr_members m JOIN urdr_cells c ON c.cell=m.name WHERE m.name=$1 AND c.source_id=$2`, name, source).Scan(&ready, &domain); err != nil || !ready {
 			return err
 		}
 		var sealed bool
@@ -147,18 +150,22 @@ func (r *Registry) Archive(ctx context.Context, name string, db *postgres.Store)
 		if err != nil || n == 2048 {
 			return err
 		}
-		var heads, counts []int64
-		if err = db.Pool().QueryRow(ctx, "SELECT array_agg(seq ORDER BY shard) FROM urdr_shards").Scan(&heads); err != nil {
+		shardCount := db.Shards()
+		var srcCounts, srcMax, dstCounts, dstMax []int64
+		if err = db.Pool().QueryRow(ctx, `SELECT array_agg(c ORDER BY i), array_agg(m ORDER BY i)
+ FROM generate_series(0,$1::int-1) i CROSS JOIN LATERAL
+ (SELECT count(*) c, coalesce(max(seq),0) m FROM urdr_events WHERE shard=i) x`, shardCount).Scan(&srcCounts, &srcMax); err != nil {
 			return err
 		}
-		if err = tx.QueryRow(ctx, `SELECT array_agg(n ORDER BY i) FROM generate_series(0,$2::int-1) i CROSS JOIN LATERAL
- (SELECT CASE WHEN count(*)=coalesce(max(seq),0) THEN count(*) ELSE -1 END n FROM urdr_archive WHERE source=$1 AND shard=i) x`, source, len(heads)).Scan(&counts); err != nil {
+		if err = tx.QueryRow(ctx, `SELECT array_agg(c ORDER BY i), array_agg(m ORDER BY i)
+ FROM generate_series(0,$2::int-1) i CROSS JOIN LATERAL
+ (SELECT count(*) c, coalesce(max(seq),0) m FROM urdr_archive WHERE source=$1 AND shard=i) x`, source, shardCount).Scan(&dstCounts, &dstMax); err != nil {
 			return err
 		}
-		if len(heads) != db.Shards() || !slices.Equal(counts, heads) {
+		if len(srcCounts) != shardCount || !slices.Equal(srcCounts, dstCounts) || !slices.Equal(srcMax, dstMax) {
 			return errors.New("archive incomplete")
 		}
-		if _, err = tx.Exec(ctx, "UPDATE urdr_cells SET seeded=false WHERE cell=$1", name); err != nil {
+		if _, err = tx.Exec(ctx, "UPDATE urdr_cells SET seeded=false WHERE domain=$1 AND cell=$2", domain, name); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, "UPDATE urdr_members SET state='detached',generation=DEFAULT WHERE name=$1", name)

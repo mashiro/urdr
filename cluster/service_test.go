@@ -3,6 +3,7 @@ package cluster_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -322,5 +323,231 @@ func TestRoundTripBucketMoveAfterDelete(t *testing.T) {
 	}
 	if err := cl.WaitRebalanced(ctx); err != nil {
 		t.Fatalf("subsequent move after round-trip delete failed: %v", err)
+	}
+}
+
+func TestPassedValidatesSourceShardAndHead(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dir, a := postgrestest.Open(t), postgrestest.Open(t)
+	cl, err := postgres.OpenCluster(ctx, dir, postgres.ClusterConfig{Domain: "orders", StreamType: "order", Buckets: 12}, map[string]*postgres.Store{"a": a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	reg, err := cluster.Bootstrap(ctx, dir, map[string]string{"a": "DB_A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := cluster.NewService(cl, reg)
+	out, err := svc.CommitDecision(ctx, v1.CommitDecisionRequest_builder{
+		StreamId: "11", Command: "order.add", CommandId: "k1",
+		Events: []*v1.DecidedEvent{v1.DecidedEvent_builder{EventCase: "added", Data: []byte("1")}.Build()},
+	}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcA, err := a.Source(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, localPos, err := store.PositionSource(out.GetToken())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := store.ParseEventKey(localPos)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Empty token, unknown source, out-of-range shard, and ahead-of-head seq must be rejected.
+	for _, tc := range []struct {
+		name  string
+		token string
+	}{
+		{"empty", ""},
+		{"foreign_source", store.ScopePosition("foreign-db", "0:1")},
+		{"shard_out_of_range", store.ScopePosition(srcA, "99:1")},
+		{"ahead_of_head", store.ScopePosition(srcA, fmt.Sprintf("%d:%d", key.Shard, key.Seq+5))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := svc.Passed(ctx, v1.PassedRequest_builder{Subscriber: "sub", Token: tc.token}.Build()); connect.CodeOf(err) != connect.CodeInvalidArgument {
+				t.Errorf("Passed(%s) = %v, want InvalidArgument", tc.name, err)
+			}
+		})
+	}
+
+	// Valid unacked token returns Passed=false; after Pull+Ack it returns Passed=true.
+	res, err := svc.Passed(ctx, v1.PassedRequest_builder{Subscriber: "sub", Token: out.GetToken()}.Build())
+	if err != nil || res.GetPassed() {
+		t.Fatalf("before ack: %v %v", res, err)
+	}
+	batch, err := svc.Pull(ctx, v1.PullRequest_builder{Subscriber: "sub"}.Build())
+	if err != nil || len(batch.GetRecords()) != 1 {
+		t.Fatalf("pull: %v %v", batch, err)
+	}
+	if _, err := svc.Ack(ctx, v1.AckRequest_builder{Subscriber: "sub", GrantId: batch.GetGrantId()}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	res, err = svc.Passed(ctx, v1.PassedRequest_builder{Subscriber: "sub", Token: out.GetToken()}.Build())
+	if err != nil || !res.GetPassed() {
+		t.Fatalf("after ack: %v %v", res, err)
+	}
+}
+
+func TestDeliveryAndArchiveHandleDeletedStreamGaps(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dir, a, b := postgrestest.Open(t), postgrestest.Open(t), postgrestest.Open(t)
+
+	// Find two stream IDs on the same shard.
+	firstID := "gap-1"
+	firstRef := store.StreamRef{Type: "order", ID: firstID}
+	targetShard := store.Shard(firstRef, a.Shards())
+	var secondID string
+	for i := 2; i < 10000; i++ {
+		cand := fmt.Sprintf("gap-%d", i)
+		if store.Shard(store.StreamRef{Type: "order", ID: cand}, a.Shards()) == targetShard {
+			secondID = cand
+			break
+		}
+	}
+	if secondID == "" {
+		t.Fatal("failed to find colliding shard stream")
+	}
+
+	// Append to both on founding DB a, then delete firstID to create a seq=1 gap before enrollment.
+	if _, err := a.Append(ctx, store.Append{Writes: []store.Write{{Stream: firstRef, Expected: 0, Events: []store.NewEvent{{Case: "added", Data: []byte("1")}}}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	secondRef := store.StreamRef{Type: "order", ID: secondID}
+	kept, err := a.Append(ctx, store.Append{Writes: []store.Write{{Stream: secondRef, Expected: 0, Events: []store.NewEvent{{Case: "added", Data: []byte("2")}}}}}, nil)
+	if err != nil || len(kept) != 1 || kept[0].Seq != 2 {
+		t.Fatalf("append second: %v %v", kept, err)
+	}
+	if err := a.Delete(ctx, firstRef, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	cl, err := postgres.OpenCluster(ctx, dir, postgres.ClusterConfig{Domain: "orders", StreamType: "order", Buckets: 12}, map[string]*postgres.Store{"a": a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	reg, err := cluster.Bootstrap(ctx, dir, map[string]string{"a": "DB_A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := cluster.NewService(cl, reg)
+	srcA, err := a.Source(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keptToken := store.ScopePosition(srcA, kept[0].Key().String())
+
+	// Pull and Ack must cross the seq=1 gap cleanly on live DB a.
+	batch, err := svc.Pull(ctx, v1.PullRequest_builder{Subscriber: "live-sub"}.Build())
+	if err != nil || len(batch.GetRecords()) != 1 || batch.GetRecords()[0].GetPosition() != keptToken {
+		t.Fatalf("live pull across gap: %v %v", batch, err)
+	}
+	if _, err := svc.Ack(ctx, v1.AckRequest_builder{Subscriber: "live-sub", GrantId: batch.GetGrantId()}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := svc.Passed(ctx, v1.PassedRequest_builder{Subscriber: "live-sub", Token: keptToken}.Build()); err != nil || !res.GetPassed() {
+		t.Fatalf("live Passed across gap: %v %v", res, err)
+	}
+
+	// Add b, drain a, and Archive a despite the deleted-stream gap.
+	if err := reg.Add(ctx, "b", "DB_B"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Add(ctx, "b", b); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.WaitRebalanced(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Remove(ctx, "a"); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		done, err := reg.Archive(ctx, "a", a)
+		if err != nil {
+			t.Fatalf("Archive failed on deleted-stream gap: %v", err)
+		}
+		if done {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+
+	// A new subscriber pulling from archived source a must also succeed across the gap.
+	archBatch, err := svc.Pull(ctx, v1.PullRequest_builder{Subscriber: "arch-sub"}.Build())
+	if err != nil || len(archBatch.GetRecords()) != 1 || archBatch.GetRecords()[0].GetPosition() != keptToken {
+		t.Fatalf("archived pull across gap: %v %v", archBatch, err)
+	}
+	if _, err := svc.Ack(ctx, v1.AckRequest_builder{Subscriber: "arch-sub", GrantId: archBatch.GetGrantId()}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := svc.Passed(ctx, v1.PassedRequest_builder{Subscriber: "arch-sub", Token: keptToken}.Build()); err != nil || !res.GetPassed() {
+		t.Fatalf("archived Passed across gap: %v %v", res, err)
+	}
+}
+
+func TestDeliverySupportsMoreThanDefaultShards(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dir := postgrestest.Open(t)
+	aPool := postgrestest.Pool(t)
+	a := postgres.New(aPool, postgres.WithShards(96))
+	if err := a.Migrate(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	cl, err := postgres.OpenCluster(ctx, dir, postgres.ClusterConfig{Domain: "orders", StreamType: "order", Buckets: 12}, map[string]*postgres.Store{"a": a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	reg, err := cluster.Bootstrap(ctx, dir, map[string]string{"a": "DB_A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := cluster.NewService(cl, reg)
+
+	// Find a stream ID hashing to shard >= 64.
+	var highShardID string
+	for i := range 1000 {
+		cand := fmt.Sprintf("hi-%d", i)
+		if store.Shard(store.StreamRef{Type: "order", ID: cand}, 96) >= 64 {
+			highShardID = cand
+			break
+		}
+	}
+	if highShardID == "" {
+		t.Fatal("failed to find stream ID for shard >= 64")
+	}
+	out, err := svc.CommitDecision(ctx, v1.CommitDecisionRequest_builder{
+		StreamId: highShardID, Command: "order.add", CommandId: "k1",
+		Events: []*v1.DecidedEvent{v1.DecidedEvent_builder{EventCase: "added", Data: []byte("1")}.Build()},
+	}.Build())
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := svc.Pull(ctx, v1.PullRequest_builder{Subscriber: "sub"}.Build())
+	if err != nil || len(batch.GetRecords()) != 1 || batch.GetRecords()[0].GetPosition() != out.GetToken() {
+		t.Fatalf("pull for shard >= 64: %v %v", batch, err)
+	}
+	if _, err := svc.Ack(ctx, v1.AckRequest_builder{Subscriber: "sub", GrantId: batch.GetGrantId()}.Build()); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := svc.Passed(ctx, v1.PassedRequest_builder{Subscriber: "sub", Token: out.GetToken()}.Build()); err != nil || !res.GetPassed() {
+		t.Fatalf("Passed for shard >= 64: %v %v", res, err)
 	}
 }

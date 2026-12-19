@@ -163,10 +163,10 @@ type member struct {
 }
 
 func (r *Registry) members(ctx context.Context) ([]member, error) {
-	rows, err := r.pool.Query(ctx, `SELECT name,env,state,generation,
- (SELECT count(*) FROM urdr_routes WHERE cell=name),
- (SELECT count(*) FROM urdr_routes WHERE (cell=name OR target=name) AND phase<>'')
- FROM urdr_members ORDER BY name`)
+	rows, err := r.pool.Query(ctx, `SELECT m.name,m.env,m.state,m.generation,
+ (SELECT count(*) FROM urdr_routes rt WHERE rt.domain=c.domain AND rt.cell=m.name),
+ (SELECT count(*) FROM urdr_routes rt WHERE rt.domain=c.domain AND (rt.cell=m.name OR rt.target=m.name) AND rt.phase<>'')
+ FROM urdr_members m LEFT JOIN urdr_cells c ON c.cell=m.name ORDER BY m.name`)
 	if err != nil {
 		return nil, err
 	}
@@ -266,7 +266,9 @@ func (o *Operator) Serve(parent context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			return srv.Close()
+			shut, done := context.WithTimeout(context.Background(), 5*time.Second)
+			defer done()
+			return srv.Shutdown(shut)
 		case err := <-stopped:
 			if errors.Is(err, http.ErrServerClosed) {
 				return nil
