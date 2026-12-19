@@ -161,6 +161,43 @@ func (s *Service) ReadHistory(ctx context.Context, r *v1.ReadHistoryRequest) (*v
 	if after > math.MaxInt64 || through > math.MaxInt64 || (through > 0 && after > through) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid version range")
 	}
+	if after == 0 && r.GetSnapshotStateVersion() != "" {
+		snap, ok, tail, err := db.LoadFromSnapshot(ctx, ref, r.GetSnapshotStateVersion(), through)
+		if err != nil {
+			return nil, storageError(err)
+		}
+		if ok {
+			head := snap.Version
+			if len(tail) > 0 {
+				head = tail[len(tail)-1].Version
+			}
+			if through > 0 && head < through {
+				return nil, connect.NewError(connect.CodeOutOfRange, "version beyond history")
+			}
+			if through == 0 {
+				through = head
+			}
+			if len(tail) > 256 {
+				tail = tail[:256]
+			}
+			out := v1.ReadHistoryResponse_builder{
+				ThroughVersion: through,
+				Snapshot: v1.StreamSnapshot_builder{
+					StateVersion: r.GetSnapshotStateVersion(),
+					Version:      snap.Version,
+					Data:         snap.Data,
+				}.Build(),
+			}.Build()
+			if len(tail) > 0 {
+				records := make([]*v1.ClusterRecord, 0, len(tail))
+				for _, rec := range tail {
+					records = append(records, clusterRecordFromStore(ref, source, rec, false))
+				}
+				out.SetRecords(records)
+			}
+			return out, nil
+		}
+	}
 	type historyPageReader interface {
 		ReadHistoryPage(ctx context.Context, stream store.StreamRef, after, through uint64, limit int) (uint64, []store.Record, error)
 	}
@@ -291,8 +328,20 @@ func (s *Service) CommitDecision(ctx context.Context, r *v1.CommitDecisionReques
 				Actor:         r.GetActor(),
 			},
 		}
+		var snapshots []store.SnapshotWrite
+		if r.HasSnapshot() && len(write.Events) > 0 {
+			snap := r.GetSnapshot()
+			if snap.GetStateVersion() == "" || snap.GetVersion() != expected+uint64(len(write.Events)) {
+				return nil, connect.NewError(connect.CodeInvalidArgument, "invalid snapshot")
+			}
+			snapshots = []store.SnapshotWrite{{
+				Stream:       ref,
+				StateVersion: snap.GetStateVersion(),
+				Snapshot:     store.Snapshot{Version: snap.GetVersion(), Data: snap.GetData()},
+			}}
+		}
 		var records []store.Record
-		records, err = db.Append(ctx, store.Append{Writes: []store.Write{write}, Outcome: &out, Retention: s.retention, Metadata: meta, TraceContext: r.GetTraceParent()}, nil)
+		records, err = db.Append(ctx, store.Append{Writes: []store.Write{write}, Snapshots: snapshots, Outcome: &out, Retention: s.retention, Metadata: meta, TraceContext: r.GetTraceParent()}, nil)
 		if len(records) > 0 {
 			last := records[len(records)-1]
 			out.Token = last.Key().String()

@@ -152,7 +152,13 @@ func (g *gateway) readWindow(ctx context.Context, r *v.ReadHistoryRequest, limit
 	}
 
 	return run(ctx, g.db.ReadTransact, func(tx fdb.ReadTransaction) (*v.ReadHistoryResponse, error) {
-		raw := tx.Get(g.streamKey("head", ref)).MustGet()
+		headF := tx.Get(g.streamKey("head", ref))
+		sv := r.GetSnapshotStateVersion()
+		var snapF fdb.FutureByteSlice
+		if r.GetAfterVersion() == 0 && sv != "" && valid(sv) {
+			snapF = tx.Get(g.streamKey("snap", ref, sv))
+		}
+		raw := headF.MustGet()
 		n, err := g.headNumber(raw)
 		if err != nil {
 			return nil, err
@@ -167,6 +173,20 @@ func (g *gateway) readWindow(ctx context.Context, r *v.ReadHistoryRequest, limit
 		}
 		if through > n {
 			return nil, connect.NewError(connect.CodeOutOfRange, "missing version")
+		}
+		if snapF != nil {
+			if snapVer, snapData, ok := decodeSnapshot(snapF.MustGet()); ok && snapVer <= through {
+				snapMsg := v.StreamSnapshot_builder{StateVersion: sv, Version: snapVer, Data: snapData}.Build()
+				if snapVer == through {
+					return v.ReadHistoryResponse_builder{ThroughVersion: through, Snapshot: snapMsg}.Build(), nil
+				}
+				page, err := g.blockPage(tx, ref, snapVer, through, raw, nil, limit)
+				if err != nil {
+					return nil, err
+				}
+				page.SetSnapshot(snapMsg)
+				return page, nil
+			}
 		}
 		if after < through {
 			return g.blockPage(tx, ref, after, through, raw, copies, limit)
@@ -284,8 +304,13 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 		ref := streamRef(r)
 		prior := tx.Get(g.streamKey("outcome", ref, r.GetCommandId()))
 		var head fdb.FutureByteSlice
+		var snapF fdb.FutureByteSlice
+		sv := r.GetSnapshotStateVersion()
 		if r.HasHistoryAfterVersion() {
 			head = tx.Get(g.streamKey("head", ref))
+			if r.GetHistoryAfterVersion() == 0 && sv != "" && valid(sv) {
+				snapF = tx.Get(g.streamKey("snap", ref, sv))
+			}
 		}
 		t.issued = time.Now()
 		data := prior.MustGet()
@@ -305,6 +330,20 @@ func (g *gateway) LookupDecision(ctx context.Context, r *v.LookupDecisionRequest
 			return nil, invalid()
 		}
 		var page *v.ReadHistoryResponse
+		if snapF != nil {
+			if snapVer, snapData, ok := decodeSnapshot(snapF.MustGet()); ok && snapVer <= n {
+				snapMsg := v.StreamSnapshot_builder{StateVersion: sv, Version: snapVer, Data: snapData}.Build()
+				if snapVer == n {
+					page = v.ReadHistoryResponse_builder{ThroughVersion: n, Snapshot: snapMsg}.Build()
+				} else {
+					page, err = g.blockPage(tx, ref, snapVer, n, raw, nil, pageSize)
+					if err == nil {
+						page.SetSnapshot(snapMsg)
+					}
+				}
+				return v.LookupDecisionResponse_builder{History: page}.Build(), err
+			}
+		}
 		if after < n {
 			page, err = g.blockPage(tx, ref, after, n, raw, nil, pageSize)
 		} else {

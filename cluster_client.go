@@ -3,6 +3,7 @@ package urdr
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -106,13 +107,19 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 		}
 	}
 	start := version
+	useSnapshot := version == 0 && s.snapshotEvery > 0 && s.snapshotVersion != ""
+	skipPrefetch := false
 	for {
 		var page *v1.ReadHistoryResponse
-		if through == 0 {
+		if through == 0 && !skipPrefetch {
 			page, _ = ctx.Value(historyPrefix{ref, version}).(*v1.ReadHistoryResponse)
 		}
 		if page == nil {
-			page, err = s.app.remote.ReadHistory(ctx, v1.ReadHistoryRequest_builder{StreamType: s.typ, StreamId: id, AfterVersion: version, ThroughVersion: through}.Build())
+			req := v1.ReadHistoryRequest_builder{StreamType: s.typ, StreamId: id, AfterVersion: version, ThroughVersion: through}.Build()
+			if version == 0 && useSnapshot {
+				req.SetSnapshotStateVersion(s.snapshotVersion)
+			}
+			page, err = s.app.remote.ReadHistory(ctx, req)
 			if err != nil {
 				return state, version, err
 			}
@@ -121,6 +128,34 @@ func (s *Stream[S, E]) remoteFold(ctx context.Context, id string, through uint64
 			return state, version, connect.NewError(connect.CodeDataLoss, "history version changed")
 		}
 		through = page.GetThroughVersion()
+		if page.HasSnapshot() {
+			snap := page.GetSnapshot()
+			if !useSnapshot || snap.GetStateVersion() != s.snapshotVersion || snap.GetVersion() <= version || snap.GetVersion() > through {
+				useSnapshot = false
+				skipPrefetch = true
+				continue
+			}
+			decoded, derr := s.decodeState(snap.GetData())
+			if derr != nil {
+				slog.WarnContext(ctx, "urdr: ignoring remote snapshot that does not decode", "stream", ref, "err", derr)
+				useSnapshot = false
+				skipPrefetch = true
+				continue
+			}
+			state = decoded
+			version = snap.GetVersion()
+			useSnapshot = false
+			if keep {
+				snapData := slices.Clone(snap.GetData())
+				size = int64(len(snapData))
+				if cache.fits(ref, size) {
+					kept = cachedState{base: version, snapshot: snapData}
+				} else {
+					keep = false
+					kept = cachedState{}
+				}
+			}
+		}
 		for _, record := range page.GetRecords() {
 			if record.GetVersion() != version+1 || record.GetVersion() > through || record.GetStreamId() != id || record.GetStreamType() != s.typ {
 				return state, version, connect.NewError(connect.CodeDataLoss, "history gap")
@@ -182,7 +217,13 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 		} else if attempt > 0 || len(hash) > 0 {
 			req := v1.LookupDecisionRequest_builder{StreamType: refs[0].Type, StreamId: refs[0].ID, Command: c.name, CommandId: key, Payload: hash, EphemeralOutcome: ephemeral}.Build()
 			if c.load == nil && expected == 0 {
-				req.SetHistoryAfterVersion(c.app.cache.prefixVersion(refs[0]))
+				after := c.app.cache.prefixVersion(refs[0])
+				req.SetHistoryAfterVersion(after)
+				if after == 0 && len(c.kept) > 0 {
+					if sv := c.kept[0].snapshotStateVersion(); sv != "" {
+						req.SetSnapshotStateVersion(sv)
+					}
+				}
 			}
 			lookup, err := c.app.remote.LookupDecision(ctx, req)
 			if err != nil {
@@ -237,6 +278,7 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 		} else {
 			events, next, err = c.decide(ctx, state, cmd, input)
 		}
+		var snaps []store.SnapshotWrite
 		if err != nil {
 			rej := engine.Rejection(err)
 			if !engine.IsDecision(rej.Code()) {
@@ -263,6 +305,16 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 				batch = append(batch, v1.DecidedEvent_builder{EventCase: e.Case, Data: e.Data}.Build())
 			}
 			req.SetEvents(batch)
+			if len(batch) > 0 {
+				snaps = c.snapshot(refs, versions, []uint64{versions[0] + uint64(len(batch))}, next)
+				if len(snaps) > 0 {
+					req.SetSnapshot(v1.StreamSnapshot_builder{
+						StateVersion: snaps[0].StateVersion,
+						Version:      snaps[0].Snapshot.Version,
+						Data:         snaps[0].Snapshot.Data,
+					}.Build())
+				}
+			}
 		}
 		out, err := c.app.remote.CommitDecision(ctx, req)
 		if err != nil {
@@ -274,7 +326,6 @@ func (c *Command[S, C]) executeRemote(ctx context.Context, cmd C, refs []store.S
 		}
 		// Publish only newly committed state. A replay belongs to another decision.
 		if c.app.cache != nil && !out.GetReplayed() && len(out.GetRejection()) == 0 && len(req.GetEvents()) > 0 && out.GetVersion() == versions[0]+uint64(len(req.GetEvents())) {
-			snaps := c.snapshot(refs, versions, []uint64{out.GetVersion()}, next)
 			if len(snaps) > 0 {
 				for _, w := range snaps {
 					if c.app.cache.fits(w.Stream, int64(len(w.Snapshot.Data))) {

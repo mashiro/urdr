@@ -47,6 +47,7 @@ type Command[S any, C proto.Message] struct {
 type keptStream interface {
 	seed(id string)
 	appended(ref store.StreamRef, records []store.Record)
+	snapshotStateVersion() string
 }
 
 // Result is the outcome of executing a command.

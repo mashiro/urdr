@@ -399,6 +399,13 @@ func (s *Stream[S, E]) appended(ref store.StreamRef, records []store.Record) {
 	}
 }
 
+func (s *Stream[S, E]) snapshotStateVersion() string {
+	if s.snapshotEvery == 0 {
+		return ""
+	}
+	return s.snapshotVersion
+}
+
 // snapshot returns the snapshot to store with the events that take the
 // stream from the version before to version, in state: one whenever they
 // pass a multiple of SnapshotEvery. The append stores it with the events.
