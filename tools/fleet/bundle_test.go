@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/mashiro/urdr/tools/fleet/internal/spec"
@@ -28,7 +29,7 @@ func TestRoleBundles(t *testing.T) {
 	}
 	for _, enabled := range []int{1, 0} {
 		c.Otelop.Count = enabled
-		r := run{root: t.TempDir(), cart: &c, pool: pool{Types: c.Types()}}
+		r := run{root: t.TempDir(), cart: &c, layout: c, pool: pool{Types: c.Types()}}
 		paths, err := r.bundles()
 		if err != nil || len(paths) != 3+enabled {
 			t.Fatal(paths, err)
@@ -88,7 +89,7 @@ func TestSampleCoverage(t *testing.T) {
 	if err := json.Unmarshal([]byte(read(".", "cart.json")), &c); err != nil {
 		t.Fatal(err)
 	}
-	r := run{cart: &c}
+	r := run{cart: &c, layout: c}
 	var rows []sample
 	for i := range c.Types() {
 		for _, m := range hostMetrics {
@@ -106,9 +107,10 @@ func TestSampleCoverage(t *testing.T) {
 	}
 }
 
-func TestCapacityBundles(t *testing.T) {
+func TestFDBBundles(t *testing.T) {
+	r := small(t)
 	t.Chdir(t.TempDir())
-	for _, path := range []string{output + "agent", output + "gateway", output + "systemtest", source + "collector.sh", source + "collector.yaml", source + "install.sh", source + "fdb-release.sh", "tests/load/capacity.js"} {
+	for _, path := range []string{output + "agent", output + "fdbload", source + "collector.sh", source + "collector.yaml", source + "install.sh", source + "fdb-release.sh"} {
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -116,17 +118,24 @@ func TestCapacityBundles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for role, want := range map[string]string{"gateway": output + "gateway", "driver": output + "systemtest", "generator": "tests/load/capacity.js"} {
-		path := filepath.Join(t.TempDir(), role+".tar.gz")
-		if err := (run{}).bundle(path, role, ""); err != nil {
-			t.Fatal(err)
-		}
+	r.root = t.TempDir()
+	paths, err := r.bundles()
+	if err != nil || len(paths) != 5 {
+		t.Fatal(paths, err)
+	}
+	for role, path := range paths {
 		files := unpack(t, path)
-		if files["fdb-release.sh"] != source+"fdb-release.sh" {
-			t.Fatalf("%s bundle missing FDB release pins", role)
+		var f spec.FDB
+		if err = json.Unmarshal([]byte(files["fdb.json"]), &f); err != nil || f.Validate() != nil {
+			t.Fatal(role, err)
 		}
-		if files[filepath.Base(want)] != want {
-			t.Fatalf("%s bundle missing %s", role, want)
+		_, marked := files["fdb"]
+		tools := files["mise.toml"]
+		if !marked || files["agent"] == "" || files["fdb-release.sh"] == "" || files["collector.yaml"] == "" ||
+			(files["fdbload"] != "") != (role == "app" || role == "driver" || role == "sql") ||
+			(files["password"] != "") != (role == "driver" || role == "sql") ||
+			strings.Contains(tools, "postgres") != (role == "sql") || strings.Contains(tools, "otelop") != (role == "sql") {
+			t.Fatal("unexpected contents for", role, tools)
 		}
 	}
 }

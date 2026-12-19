@@ -10,24 +10,25 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/mashiro/urdr/tools/fleet/internal/spec"
 )
 
 const source = "tools/fleet/"
 const output = "bin/fleet-linux/"
+const postgresTool = "postgres = \"19.0\""
 
-func (r run) name(i int) string {
-	if r.cart != nil {
-		return r.cart.Name(i)
-	}
-	return fmt.Sprintf("fdb-%d", i)
-}
-func (r run) enabled() bool { return r.cart == nil || r.cart.Otelop.Count == 1 }
-func (r run) role(i int) string {
-	if r.cart == nil {
-		return []string{"storage", "storage", "storage", "gateway", "gateway", "driver", "generator"}[i]
-	}
-	role, _, _ := strings.Cut(r.cart.Name(i), "-")
-	return role
+func (r run) name(i int) string { return r.layout.Name(i) }
+
+// receiver returns the rank that collects telemetry, if any does.
+func (r run) receiver() (int, bool) { return r.layout.Receiver() }
+func (r run) enabled() bool         { _, ok := r.receiver(); return ok }
+func (r run) role(i int) string     { return spec.RoleOf(r.layout, i) }
+
+// receives reports whether hosts of the role include the receiver.
+func (r run) receives(role string) bool {
+	rank, ok := r.receiver()
+	return ok && r.role(rank) == role
 }
 func (r run) bundles() (map[string]string, error) {
 	secret := make([]byte, 32)
@@ -70,47 +71,50 @@ func (r run) bundle(path, role, password string) (err error) {
 	if r.enabled() {
 		paths = append(paths, source+"collector.sh", source+"collector.yaml")
 	}
-	if r.cart == nil {
+	name, secret := "cart.json", role == "app" || role == "db"
+	var tools []string
+	if r.fdb != nil {
+		// Every FoundationDB host needs the client, and the servers too.
+		name, secret = "fdb.json", role == "driver" || role == "sql"
 		paths = append(paths, source+"fdb-release.sh")
 		if err = write("fdb", nil); err != nil {
 			return err
 		}
-	} else {
-		b, e := json.Marshal(r.cart)
-		if e != nil {
-			return e
+		switch role {
+		case "app", "driver":
+			paths = append(paths, output+"fdbload")
+		case "sql":
+			paths = append(paths, output+"fdbload")
+			tools = append(tools, postgresTool)
 		}
-		if err = write("cart.json", b); err != nil {
+	} else {
+		switch role {
+		case "app":
+			paths = append(paths, output+"load")
+		case "db":
+			tools = append(tools, postgresTool)
+		case "k6":
+			paths = append(paths, "tests/load/cart.js")
+			tools = append(tools, "k6 = \"2.4.0\"")
+		}
+	}
+	if r.receives(role) {
+		tools = append(tools, "\"github:mashiro/otelop\" = \"3.1.0\"")
+	}
+	b, e := json.Marshal(r.layout)
+	if e != nil {
+		return e
+	}
+	if err = write(name, b); err != nil {
+		return err
+	}
+	if secret {
+		if err = write("password", []byte(password)); err != nil {
 			return err
 		}
-		if role == "app" || role == "db" {
-			if err = write("password", []byte(password)); err != nil {
-				return err
-			}
-		}
 	}
-	tools := ""
-	switch role {
-	case "gateway":
-		paths = append(paths, output+"gateway")
-	case "driver":
-		paths = append(paths, output+"systemtest")
-		tools = "postgres = \"19.0\""
-	case "generator":
-		paths = append(paths, "tests/load/capacity.js")
-		tools = "k6 = \"2.4.0\"\n\"github:mashiro/otelop\" = \"3.1.0\""
-	case "app":
-		paths = append(paths, output+"load")
-	case "db":
-		tools = "postgres = \"19.0\""
-	case "otelop":
-		tools = "\"github:mashiro/otelop\" = \"3.1.0\""
-	case "k6":
-		paths = append(paths, "tests/load/cart.js")
-		tools = "k6 = \"2.4.0\""
-	}
-	if tools != "" {
-		if err = write("mise.toml", []byte("[tools]\n"+tools+"\n")); err != nil {
+	if len(tools) > 0 {
+		if err = write("mise.toml", []byte("[tools]\n"+strings.Join(tools, "\n")+"\n")); err != nil {
 			return err
 		}
 	}

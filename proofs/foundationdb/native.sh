@@ -33,14 +33,14 @@ if grep -F github.com/jackc/pgx /out/deps; then exit 1; fi
 go test -mod=readonly -tags=fdb -c -o /out/cell.test ./internal/fdbcell
 go test -mod=readonly -tags=fdb -c -o /out/client.test .
 go test -mod=readonly -tags=fdb -c -o /out/tasks.test ./store/foundationdb
-go test -mod=readonly -tags=fdb -c -o /out/capacity.test ./tools/fleet/capacity
+go test -mod=readonly -tags=fdb -c -o /out/fdbload.test ./tools/fleet/fdbload
 for port in 4500 4501; do
   echo cell:c$port@127.0.0.1:$port >/tmp/$port.cluster
   fdbserver -C /tmp/$port.cluster -p 127.0.0.1:$port -d /tmp/data$port -L /tmp -m 1GiB -M 128MB --cache-memory 64MiB &
   fdbcli -C /tmp/$port.cluster --timeout 20 --exec "configure new single ssd"
 done
 cp /tmp/4500.cluster /tmp/fdb.cluster
-ROLE=native PGHOST=/var/run/postgresql PGUSER=postgres PGDATABASE=postgres /out/capacity.test -test.v -test.timeout=90s
+ROLE=native PGHOST=/var/run/postgresql PGUSER=postgres PGDATABASE=postgres /out/fdbload.test -test.v -test.timeout=110s
 /out/tasks.test -test.v -test.timeout=60s
 /out/cell.test -test.v -test.timeout=60s
 /out/client.test -test.v -test.run "^TestCellClient$" -test.timeout=60s'

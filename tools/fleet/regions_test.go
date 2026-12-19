@@ -87,7 +87,7 @@ func TestRegionSelection(t *testing.T) {
 				b, _ := json.Marshal(reply)
 				return json.Unmarshal(b, out)
 			}
-			result, err := survey(t.Context(), call, nil, nil, now)
+			result, err := survey(t.Context(), call, nil, seven().layout, now)
 			if err != nil || len(result) != 2 || result[0].Region != test.want || len(result[0].Subnets) != 1 || result[0].Subnets[0] != "s1" || result[0].RequiredVCPU != 28 || len(result[0].Zones) != 2 {
 				t.Fatal(err, result)
 			}
@@ -144,7 +144,7 @@ func TestWinnerOutsidePools(t *testing.T) {
 		b, _ := json.Marshal(data)
 		return json.Unmarshal(b, out)
 	}, "winner", "configured")
-	err := selectRegion(t.Context(), call, "launch", nil, "test", []pool{{Region: "configured", Subnets: []string{"s1"}}})
+	err := selectRegion(t.Context(), call, "launch", seven(), "test", []pool{{Region: "configured", Subnets: []string{"s1"}}})
 	if err == nil || !strings.Contains(err.Error(), "winner") {
 		t.Fatalf("did not stop for setup of the highest-scoring region: %v", err)
 	}

@@ -40,7 +40,7 @@ func TestPlan(t *testing.T) {
 			b, _ := json.Marshal(rows)
 			return json.Unmarshal(b, out)
 		}
-		plans, err := survey(context.Background(), withSurvey(mock, "west", "east"), []pool{{Region: "west", Subnets: []string{"s1", "s2"}}, {Region: "east", Subnets: []string{"s1", "s2"}}}, nil, time.Now())
+		plans, err := survey(context.Background(), withSurvey(mock, "west", "east"), []pool{{Region: "west", Subnets: []string{"s1", "s2"}}, {Region: "east", Subnets: []string{"s1", "s2"}}}, seven().layout, time.Now())
 		if missing {
 			if err != nil || plans[0].Excluded == "" {
 				t.Fatal("accepted invalid price")
@@ -76,7 +76,8 @@ func TestSingleSubnetConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("LOAD_POOLS", config)
-	args := []string{"plan", "--scenario", "fdb"}
+	planSeven(t)
+	args := []string{"plan"}
 
 	if err := driver(context.Background(), args, withSurvey(mock, "east")); err != nil {
 		t.Fatal(err)
@@ -114,22 +115,22 @@ func TestEligibleSubnets(t *testing.T) {
 		return json.Unmarshal(b, out)
 	}
 	one := pool{Region: "one", Subnets: []string{"a", "b"}}
-	plans, err := survey(context.Background(), withSurvey(mock, one.Region), []pool{one}, nil, time.Now())
+	plans, err := survey(context.Background(), withSurvey(mock, one.Region), []pool{one}, seven().layout, time.Now())
 	if err != nil || len(plans) != 1 {
 		t.Fatal(err, plans)
 	}
-	request := (run{pool: plans[0].pool}).request()
+	request := (run{pool: plans[0].pool}).order(kind, 7, "")
 	overrides := request["LaunchTemplateConfigs"].([]object)[0]["Overrides"].([]object)
 	if len(overrides) != 1 || overrides[0]["SubnetId"] != "a" || request["SpotOptions"].(object)["MinTargetCapacity"] != 7 {
 		t.Fatal(request)
 	}
 	multi := pool{Region: "multi", Subnets: one.Subnets}
-	plans, err = survey(context.Background(), withSurvey(mock, one.Region, "multi"), []pool{one, multi}, nil, time.Now())
+	plans, err = survey(context.Background(), withSurvey(mock, one.Region, "multi"), []pool{one, multi}, seven().layout, time.Now())
 	if err != nil || len(plans) != 2 || plans[0].Region != "multi" {
 		t.Fatal(err, plans)
 	}
 	one.Region = "short"
-	if plans, err = survey(context.Background(), withSurvey(mock, one.Region), []pool{one}, nil, time.Now()); err != nil || plans[0].Excluded == "" {
+	if plans, err = survey(context.Background(), withSurvey(mock, one.Region), []pool{one}, seven().layout, time.Now()); err != nil || plans[0].Excluded == "" {
 		t.Fatal("accepted subnets with six addresses each")
 	}
 }

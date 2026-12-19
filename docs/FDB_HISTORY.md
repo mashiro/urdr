@@ -1,7 +1,7 @@
 # FoundationDB design history
 
 The [current client](FOUNDATIONDB.md) uses layout 17. The
-[Fleet ascent](../tools/fleet/CAPACITY_FLEET.md) exercises one database
+[Fleet workload](../tools/fleet/README.md#foundationdb-workload) exercises one database
 through that client. No historical rate describes this configuration.
 
 - [Position comparison](https://github.com/mashiro/urdr/blob/7452ca5/experiments/fdbpositions/OWNED.md).
